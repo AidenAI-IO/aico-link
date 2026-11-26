@@ -1,13 +1,28 @@
 #include "frame_processing.h"
 #include "frame_service_client.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <chrono>
 #include <string.h>
 
 namespace {
 
+volatile sig_atomic_t stop_stream = 0;
+void stop_stream_handler(int) { stop_stream = 1; }
+
+bool parse_number(const char* text, uint32_t maximum, uint32_t* out) {
+    char* end = nullptr;
+    unsigned long value = strtoul(text, &end, 10);
+    if (!text[0] || !end || *end || value < 1 || value > maximum) return false;
+    *out = static_cast<uint32_t>(value);
+    return true;
+}
+
 void usage(const char* program) {
     fprintf(stderr,
-            "Usage: %s [--socket PATH] <health|latest-frame|screenshot|list-frames|restart> [--out PATH]\n",
+            "Usage: %s [--socket PATH] <health|latest-frame|screenshot|video-stream|list-frames|restart> [--out PATH]\n"
+            "       video-stream [--fps 1..60] [--quality 1..100] [--seconds N] (MJPEG to --out or stdout)\n",
             program);
 }
 
@@ -25,12 +40,27 @@ int main(int argc, char** argv) {
     const char* socket_path = "/tmp/frame_service.sock";
     const char* command = nullptr;
     const char* out_path = nullptr;
+    aico::VideoStreamOptions stream_options;
+    uint32_t seconds = 0;
+    bool stream_flags = false;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
             socket_path = argv[++i];
         } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             out_path = argv[++i];
+        } else if ((strcmp(argv[i], "--fps") == 0 || strcmp(argv[i], "--quality") == 0 ||
+                    strcmp(argv[i], "--seconds") == 0) && i + 1 < argc) {
+            const char* flag = argv[i++];
+            uint32_t* value = strcmp(flag, "--fps") == 0 ? &stream_options.fps
+                : strcmp(flag, "--quality") == 0 ? &stream_options.quality : &seconds;
+            uint32_t maximum = strcmp(flag, "--fps") == 0 ? 60
+                : strcmp(flag, "--quality") == 0 ? 100 : 86400;
+            if (!parse_number(argv[i], maximum, value)) {
+                usage(argv[0]);
+                return 2;
+            }
+            stream_flags = true;
         } else if (!command) {
             command = argv[i];
         } else {
@@ -39,7 +69,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!command) {
+    if (!command || (stream_flags && strcmp(command, "video-stream") != 0)) {
         usage(argv[0]);
         return 2;
     }
@@ -52,9 +82,10 @@ int main(int argc, char** argv) {
             fprintf(stderr, "health failed: %s\n", aico::frame_service_status_to_string(status));
             return 1;
         }
-        printf("state=%s capture_mode=%s latest_seq=%llu frame_age_ms=%llu ring=%u/%u consecutive_failures=%u last_error=%s last_recovery_ts=%llu avg_frame_serve_latency_ms=%.3f avg_capture_copy_latency_ms=%.3f\n",
+        printf("state=%s capture_mode=%s active_video_streams=%u latest_seq=%llu frame_age_ms=%llu ring=%u/%u consecutive_failures=%u last_error=%s last_recovery_ts=%llu avg_frame_serve_latency_ms=%.3f avg_capture_copy_latency_ms=%.3f\n",
                health.state.c_str(),
                health.capture_mode.empty() ? "-" : health.capture_mode.c_str(),
+               health.active_video_streams,
                static_cast<unsigned long long>(health.latest_seq),
                static_cast<unsigned long long>(health.frame_age_ms),
                health.ring_buffer_used,
@@ -64,6 +95,41 @@ int main(int argc, char** argv) {
                static_cast<unsigned long long>(health.last_recovery_ts),
                health.avg_frame_serve_latency_ms,
                health.avg_capture_copy_latency_ms);
+        return 0;
+    }
+
+    if (strcmp(command, "video-stream") == 0) {
+        aico::FrameVideoStream stream;
+        aico::FrameServiceStatus status = stream.open(socket_path, stream_options);
+        if (status != aico::FrameServiceStatus::OK) {
+            fprintf(stderr, "video-stream failed: %s\n", aico::frame_service_status_to_string(status));
+            return 1;
+        }
+        FILE* output = out_path ? fopen(out_path, "wb") : stdout;
+        if (!output) {
+            fprintf(stderr, "failed to open %s\n", out_path);
+            return 1;
+        }
+        signal(SIGINT, stop_stream_handler);
+        signal(SIGTERM, stop_stream_handler);
+        signal(SIGPIPE, SIG_IGN);
+        const auto started = std::chrono::steady_clock::now();
+        while (!stop_stream) {
+            if (seconds > 0 && std::chrono::steady_clock::now() - started >= std::chrono::seconds(seconds)) break;
+            aico::FrameResult frame;
+            status = stream.read_frame(&frame);
+            if (status != aico::FrameServiceStatus::OK) break;
+            if (fwrite(frame.data.data(), 1, frame.data.size(), output) != frame.data.size()) {
+                status = aico::FrameServiceStatus::TRANSPORT_ERROR;
+                break;
+            }
+        }
+        stream.close();
+        if ((out_path ? fclose(output) : fflush(output)) != 0) status = aico::FrameServiceStatus::TRANSPORT_ERROR;
+        if (status != aico::FrameServiceStatus::OK) {
+            fprintf(stderr, "video-stream failed: %s\n", aico::frame_service_status_to_string(status));
+            return 1;
+        }
         return 0;
     }
 

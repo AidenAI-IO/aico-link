@@ -685,6 +685,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Coordinate debug tool. Live frames come from POST /api/providers/screenshot.
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap)
+	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
+	mux.HandleFunc("/video-preview", s.handleVideoPreview)
 	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebug)
 	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebug)
 	mux.HandleFunc("/keyboard-tap-android-keys", s.handleKeyboardTapAndroidKeys)

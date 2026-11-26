@@ -41,6 +41,7 @@ const coordinateDebugHTML = `<!DOCTYPE html>
 .debug-info-item { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .debug-info-label { color: var(--muted); }
 .debug-info-value { color: var(--text); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; text-align: right; overflow-wrap: anywhere; }
+.debug-link { display: block; margin-top: 12px; text-align: center; text-decoration: none; }
 @media (max-width: 760px) { .debug-layout { grid-template-columns: 1fr; } .debug-workspace { padding: 16px; } }
 </style>
 </head>
@@ -51,6 +52,11 @@ const coordinateDebugHTML = `<!DOCTYPE html>
 </header>
 <main class="debug-layout">
 <aside class="debug-controls" aria-label="Coordinate controls">
+<section class="debug-card">
+<h2>Video stream</h2>
+<p class="debug-hint">Watch live HDMI video and inspect frame rate.</p>
+<a class="debug-button primary debug-link" href="/video-preview">Open video preview</a>
+</section>
 <section class="debug-card">
 <h2>Screenshot</h2>
 <button class="debug-button primary" id="loadDeviceBtn">Capture device screen</button>

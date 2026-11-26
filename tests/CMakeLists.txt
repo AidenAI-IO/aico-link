@@ -119,6 +119,19 @@ add_executable(audio_service_cli_host
 )
 target_include_directories(audio_service_cli_host PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+add_executable(frame_service_cli_host
+    ${CMAKE_SOURCE_DIR}/src/frame_service_cli.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_service_client.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_service_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_processing.cpp
+    ${CMAKE_SOURCE_DIR}/src/service_status.cpp
+    ${CMAKE_SOURCE_DIR}/src/uds_client.cpp
+    ${CMAKE_SOURCE_DIR}/src/uds_message.cpp
+    ${CMAKE_SOURCE_DIR}/src/cJSON/cJSON.c
+)
+target_include_directories(frame_service_cli_host PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party/stb)
+
 add_executable(aico_tests
     test_main.cpp
     contract_fixtures_test.cpp
@@ -158,9 +171,10 @@ target_include_directories(aico_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
 
-add_dependencies(aico_tests audio_service_cli_host)
+add_dependencies(aico_tests audio_service_cli_host frame_service_cli_host)
 
 target_compile_definitions(aico_tests PRIVATE
+    AICO_FRAME_CLI_PATH="$<TARGET_FILE:frame_service_cli_host>"
     AICO_AUDIO_CLI_PATH="$<TARGET_FILE:audio_service_cli_host>"
     AICO_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )

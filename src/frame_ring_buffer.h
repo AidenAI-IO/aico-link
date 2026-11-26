@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frame_service_protocol.h"
+#include "frame_image.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -12,6 +13,7 @@ namespace aico {
 struct FrameBufferFrame {
     FrameMetadata metadata;
     std::vector<uint8_t> data;
+    std::shared_ptr<const FrameImage> image;
 };
 
 class FrameRingBuffer {

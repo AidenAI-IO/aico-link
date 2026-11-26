@@ -4,7 +4,7 @@ sidebar_position: 4
 
 # Frame Service: HDMI Frame Capture Service
 
-`frame_service` is a long-running C++ service that exclusively owns `/dev/video0` and provides fresh screenshots through a Unix domain socket. It keeps the device and V4L2 MMAP buffers open. By default it pauses streaming between requests instead of continuously dequeuing frames; an `agent.toml` setting can keep STREAMON active for latency and power measurements.
+`frame_service` is a long-running C++ service that exclusively owns `/dev/video0` and provides screenshots and video subscriptions through a Unix domain socket. It keeps the device and V4L2 MMAP buffers open. By default it pauses streaming between requests instead of continuously dequeuing frames; an `agent.toml` setting can keep STREAMON active for latency and power measurements.
 
 ## Why Frame Service is Needed
 
@@ -12,7 +12,7 @@ Allowing multiple processes to directly open `/dev/video0` can lead to resource 
 
 - Completes HDMI sync / EDID / DV timings / VI initialization at startup;
 - Calls `VIDIOC_STREAMOFF` while idle, then requeues buffers and calls `VIDIOC_STREAMON` for each frame request;
-- Keeps raw frame bytes only for the lifetime of the active request rather than retaining a production ring buffer;
+- Keeps one latest frame while video subscribers are active; on-demand requests retain bytes only for their lifetime;
 - Provides frames to consumers (Agent, CLI, HTTP examples, etc.) through a socket;
 - Supports restarting the capture manager on errors.
 
@@ -181,10 +181,130 @@ additional frames of margin. Saving a changed value in Config Web restarts
 Frame Service so the new policy takes effect immediately. An explicit
 `--warmup-frames` value overrides this mode-aware default for diagnostics.
 
+## Video Streaming and Concurrent Screenshots
+
+A `video_stream` request subscribes to consecutive frames on a dedicated UDS
+connection. The first subscriber enables continuous capture; additional
+subscribers share that capture worker. The worker runs the configured warm-up
+once when entering streaming and keeps STREAMON active while subscribers exist.
+Each subscriber selects its own output rate (1–60 FPS, default 15) and format
+(`jpeg` by default, or `raw`). The requested FPS is an upper limit; source rate,
+encoding, and transport can reduce the actual rate.
+Encoding and socket writes count toward each subscriber's frame period; the
+service does not add a full frame interval after sending or emit catch-up bursts.
+
+On supported RV1106 boards, NV12 and RK628D `nv16-to-nv12` subscriptions use exported V4L2 DMA
+buffers and RGA to copy or convert into a six-slot, VENC-aligned DMA pool. The camera buffer is
+requeued immediately after the synchronous RGA operation, so subscribers cannot
+hold up camera DMA. For 1080p, the visible image remains 1920x1080 while the
+hardware allocation includes a virtual height of 1088. Full-frame JPEG requests
+encode directly from that allocation, with one cached JPEG result per frame and
+quality. DMA JPEG crops use the same persistent source layout and change only
+the hardware crop rectangle; changing output dimensions does not recreate the
+channel or copy cropped pixels into another allocation. Process-wide channel
+ownership keeps the DMA encoder separate from the encoder for CPU-backed
+screenshots, including Rockit versions that accept a second creation of an
+existing channel. Raw responses and crop detection materialize compact NV12
+when needed. An exact centered `minimal_width` JPEG crop resolves its geometry
+from metadata and never reads raw pixels on the CPU. Wire metadata and payload
+layout remain unchanged.
+
+The DMA pool consumes about 18 MiB at 1080p and is bounded independently of the
+subscriber count. Frame references keep a slot alive until its readers finish;
+when all slots are occupied, capture falls back to the CPU copy path instead of
+blocking the camera. Pausing capture releases the pool after outstanding readers
+finish. Recovery can replace a pool without invalidating those readers. Hardware
+initialization, DMA export, RGA or VENC failures also retain the compatible CPU
+and software-encoding paths. Set `FRAME_SERVICE_DMA_CAPTURE=0` in the service
+environment to disable DMA capture for diagnostics; selecting
+`FRAME_SERVICE_JPEG_ENCODER=software` disables this path as well. Logs include
+`dma_pool_ready` and periodic `venc_dma_encoded` events when it is active.
+
+During streaming, existing `latest_frame` requests and screenshot callers use
+the latest captured raw frame, with the same crop/JPEG options as before. A
+`since_seq` request waits for a newer stream frame. The service retains only the
+latest frame, rather than a history: `get_frame` can retrieve that sequence,
+and `list_frames` exposes that one frame. A stream reader can save a JPEG
+payload directly as a `.jpg` screenshot; raw frames can use the existing BMP
+conversion helpers. Sequences and timestamps identify the same source frame
+across video and screenshot responses.
+
+Slow subscribers skip old frames and have independent socket send timeouts;
+they do not occupy the screenshot payload send slot. At most eight video
+subscriptions are accepted. Closing a subscription connection releases it.
+After the last subscriber exits, the latest raw frame is released and the
+configured idle policy resumes: STREAMOFF by default, or STREAMON with no
+background dequeues when `keep_streamon = true`. HDMI failures terminate
+subscriptions with `SERVICE_RECOVERING`; clients reconnect after recovery.
+`health.active_video_streams` exposes the active count. `capture_mode` remains
+`on_demand` for compatibility with existing screenshot clients.
+
+Example: record MJPEG for ten seconds, and take a concurrent screenshot in
+another terminal:
+
+```bash
+frame_service_cli --socket /run/frame_service/frame_service.sock video-stream \
+  --fps 15 --quality 80 --seconds 10 --out /tmp/video.mjpg
+frame_service_cli --socket /run/frame_service/frame_service.sock screenshot \
+  --out /tmp/screenshot.bmp
+```
+
+Omit `--out` to write MJPEG payloads to stdout, or omit `--seconds` to run until
+interrupted. A host with FFmpeg can play or remux the output, for example:
+`ffplay -f mjpeg -framerate 15 /tmp/video.mjpg`. The file contains consecutive
+JPEG images without a container or timestamps; UDS responses carry timestamps
+and full frame metadata. See the [protocol reference](../06-protocols/service-protocols.md)
+for envelope framing and options.
+
+The C++ SDK provides a dedicated reader:
+
+```cpp
+aico::FrameVideoStream stream;
+aico::VideoStreamOptions options;
+options.fps = 15;
+if (stream.open("/run/frame_service/frame_service.sock", options) ==
+    aico::FrameServiceStatus::OK) {
+    aico::FrameResult frame;
+    while (stream.read_frame(&frame) == aico::FrameServiceStatus::OK) {
+        // Consume frame.data; JPEG payloads can also be saved as screenshots.
+    }
+}
+stream.close();
+```
+
+`open` connects and writes the request; `read_frame` reports subscription
+rejection, capture errors, or transport failure. Serialize calls on one reader
+instance. Use a separate `FrameServiceClient` for concurrent screenshots.
+
+## Browser Video Preview
+
+Open the Agent's `/coordinate-debug` page and select **Open video preview**
+to visit the dedicated `/video-preview` page, then select **Start video preview**.
+The preview defaults to 30 FPS and JPEG quality 80. Stop playback before changing
+the requested frame rate (15, 30, or 60 FPS) or quality. The preview displays
+the received resolution, rendered FPS, JPEG bandwidth, and frame sequence.
+These measurements include HTTP transfer and browser decoding; requested FPS
+is an upper limit. Screenshot and coordinate controls remain on `/coordinate-debug`,
+linked from the preview page.
+
+The Agent bridges `GET /api/coordinate-debug/video?fps=30&quality=80` to one
+Frame Service `video_stream` subscription and returns
+`multipart/x-mixed-replace` JPEG frames. Each part includes `Content-Length`,
+`X-Frame-Seq`, `X-Frame-Width`, and `X-Frame-Height`. This requires a Frame
+Service build with `video_stream` support and uses the configured
+`hid.frame_socket`. It previews the full HDMI frame independently of the
+screenshot provider's ADB fallback and crop settings.
+
+The endpoint uses the Agent's existing access controls. Closing the page,
+stopping playback, or hiding the tab releases its subscription. A slow viewer
+has a bounded HTTP write timeout and its own Frame Service connection. HDMI
+recovery or an unavailable service stops playback with an error; select
+**Start video preview** again after the source is ready.
+
 ## Resource and Power Boundary
 
-On-demand mode removes retained production frame copies and continuous frame
-dequeue/copy work. It intentionally keeps the video fd and four driver MMAP
+Without video subscribers, on-demand mode removes retained production frame
+copies and continuous frame dequeue/copy work. It intentionally keeps the video fd and four driver MMAP
 buffers allocated so HDMI does not need full EDID/timing reinitialization on
 every screenshot. The HDMI bridge itself also remains configured. Therefore:
 
@@ -196,7 +316,7 @@ every screenshot. The HDMI bridge itself also remains configured. Therefore:
 ## CLI
 
 ```bash
-frame_service_cli [--socket PATH] <health|latest-frame|screenshot|list-frames|restart> [--out PATH]
+frame_service_cli [--socket PATH] <health|latest-frame|screenshot|video-stream|list-frames|restart> [--out PATH]
 ```
 
 Examples:
@@ -205,13 +325,14 @@ Examples:
 frame_service_cli --socket /tmp/frame_service.sock health
 frame_service_cli --socket /tmp/frame_service.sock screenshot --out /tmp/screenshot.bmp
 frame_service_cli --socket /tmp/frame_service.sock latest-frame --out /tmp/frame.raw
+frame_service_cli --socket /tmp/frame_service.sock video-stream --fps 30 --seconds 10 --out /tmp/video.mjpeg
 frame_service_cli --socket /tmp/frame_service.sock list-frames
 frame_service_cli --socket /tmp/frame_service.sock restart
 ```
 
-`list-frames` returns an empty list in on-demand mode. `get_frame` remains in
-the wire protocol for compatibility but returns `FRAME_NOT_FOUND`, because raw
-frames are released after their requesting connection finishes.
+`list-frames` returns an empty list when no video subscriptions are active.
+During streaming it lists the latest frame, which `get_frame` can retrieve.
+Older sequences return `FRAME_NOT_FOUND`.
 
 ## Relationship with Agent
 

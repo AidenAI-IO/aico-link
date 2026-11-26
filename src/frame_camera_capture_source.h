@@ -2,6 +2,7 @@
 
 #include "aico_sdk.h"
 #include "frame_capture_manager.h"
+#include "frame_dma_buffer.h"
 #include <string>
 
 namespace aico {
@@ -14,12 +15,14 @@ public:
     bool pause() override;
     bool resume() override;
     bool capture(CapturedFrame* frame) override;
+    bool capture_stream(CapturedFrame* frame) override;
     bool discard() override;
     void close() override;
 
 private:
     static std::string detect_hdmi_subdev(std::string* name);
     void sync_config_strings();
+    bool fill_metadata(const VideoFrame& video_frame, size_t bytes, CapturedFrame* frame);
 
     CameraConfig config_;
     std::string device_name_;
@@ -38,6 +41,7 @@ private:
     bool force_trigger_pending_;
     int lock_fd_;
     CameraCapture camera_;
+    FrameDmaPool dma_pool_;
 };
 
 }  // namespace aico

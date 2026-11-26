@@ -4,7 +4,9 @@
 #include "frame_processing.h"
 #include "cJSON/cJSON.h"
 #include "uds_message.h"
+#include <algorithm>
 #include <chrono>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +26,7 @@ FrameServiceServer::FrameServiceServer(const char* socket_path, size_t ring_capa
       // period for a healthy capture stream.
       state_("STARTING"),
       running_(false),
+      active_video_streams_(0),
       on_demand_latest_seq_(0),
       on_demand_capture_ts_ns_(0),
       avg_frame_serve_latency_ms_(0.0),
@@ -253,6 +256,31 @@ void FrameServiceServer::set_capture_handler(const CaptureHandler& handler) {
     capture_handler_ = handler;
 }
 
+void FrameServiceServer::set_stream_handler(const std::function<void(bool)>& handler) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stream_handler_ = handler;
+}
+
+void FrameServiceServer::publish_stream_frame(const FrameMetadata& metadata,
+                                              std::vector<uint8_t>&& data,
+                                              std::shared_ptr<const FrameImage> image) {
+    std::shared_ptr<FrameBufferFrame> frame(new FrameBufferFrame());
+    frame->metadata = metadata;
+    frame->metadata.bytes = image ? metadata.bytes : data.size();
+    frame->data = std::move(data);
+    frame->image = std::move(image);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_ || active_video_streams_ == 0) return;
+        frame->metadata.seq = ++on_demand_latest_seq_;
+        on_demand_capture_ts_ns_ = metadata.capture_ts_ns;
+        stream_frame_ = frame;
+        consecutive_failures_ = 0;
+        state_ = "RUNNING";
+    }
+    frame_cv_.notify_all();
+}
+
 void FrameServiceServer::set_restart_handler(const std::function<void()>& handler) {
     std::lock_guard<std::mutex> lock(mutex_);
     restart_handler_ = handler;
@@ -262,6 +290,7 @@ void FrameServiceServer::record_recovery(const std::string& error, bool count_fa
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = "RECOVERING";
+        stream_frame_.reset();
         last_recovery_ts_ = monotonic_ns();
         if (count_failure) {
             ++consecutive_failures_;
@@ -374,6 +403,299 @@ FrameServiceStatus FrameServiceServer::write_payload_message(int fd,
     return status;
 }
 
+FrameServiceStatus FrameServiceServer::write_frame_response(
+    int fd, const char* method, const std::shared_ptr<const FrameBufferFrame>& frame,
+    bool stale, cJSON* request) {
+    std::string format = json_string(request, "format");
+    if (format.empty()) format = "raw";
+    int quality = static_cast<int>(json_u32(request, "quality"));
+    if (quality <= 0) quality = 80;
+    bool crop_black = json_bool(request, "crop_black");
+    uint64_t requested_minimal_width = json_u64(request, "minimal_width");
+    uint64_t requested_screen_width = json_u64(request, "screen_width");
+    uint64_t requested_screen_height = json_u64(request, "screen_height");
+    uint64_t started_ns = monotonic_ns();
+    FrameMetadata metadata = frame->metadata;
+    if (stale) {
+        metadata.stale = true;
+    }
+    const uint32_t minimal_width = requested_minimal_width > metadata.width
+                                       ? metadata.width
+                                       : static_cast<uint32_t>(requested_minimal_width);
+    const uint32_t screen_width = requested_screen_width > UINT32_MAX
+                                      ? 0
+                                      : static_cast<uint32_t>(requested_screen_width);
+    const uint32_t screen_height = requested_screen_height > UINT32_MAX
+                                       ? 0
+                                       : static_cast<uint32_t>(requested_screen_height);
+
+    if (frame->image && format == "jpeg") {
+        std::vector<uint8_t> jpeg;
+        FrameMetadata encoded_metadata = metadata;
+        bool encoded = false;
+        if (!crop_black) {
+            encoded = frame->image->encode_jpeg(quality, &jpeg);
+            encoded_metadata.source_width = metadata.width;
+            encoded_metadata.source_height = metadata.height;
+            encoded_metadata.crop_x = encoded_metadata.crop_y = 0;
+            encoded_metadata.crop_width = metadata.width;
+            encoded_metadata.crop_height = metadata.height;
+        } else if (minimal_width > 0 && !(screen_width > 0 && screen_height > 0) &&
+                   metadata.bytes <= SIZE_MAX &&
+                   resolve_frame_center_crop(metadata, static_cast<size_t>(metadata.bytes),
+                                               minimal_width, metadata.height, &encoded_metadata)) {
+            encoded = frame->image->encode_jpeg_crop(
+                quality, encoded_metadata.crop_x, encoded_metadata.crop_y,
+                encoded_metadata.crop_width, encoded_metadata.crop_height, &jpeg);
+        }
+        if (encoded) {
+            metadata = encoded_metadata;
+            metadata.stride = 0;
+            metadata.planes.clear();
+            metadata.pixel_format = "jpeg";
+            metadata.bytes = jpeg.size();
+            const std::string header = std::string("{\"type\":\"response\",\"method\":\"") + method +
+                "\",\"status\":\"OK\",\"frame\":" + frame_metadata_json(metadata) + "}";
+            const FrameServiceStatus status = strcmp(method, "video_stream") == 0
+                ? write_uds_message(fd, header, jpeg) : write_payload_message(fd, header, jpeg);
+            if (status == FrameServiceStatus::OK) record_serve_latency(started_ns);
+            return status;
+        }
+    }
+    std::vector<uint8_t> materialized;
+    if (frame->image && !frame->image->copy_raw(&materialized))
+        return FrameServiceStatus::INTERNAL_ERROR;
+    const std::vector<uint8_t>& raw_data = frame->image ? materialized : frame->data;
+
+    std::vector<uint8_t> transformed_payload;
+    const std::vector<uint8_t>* payload = &raw_data;
+    FrameMetadata transformed_metadata = metadata;
+    std::vector<uint8_t> cropped_raw_payload;
+    enum class RequestedCropMode { kAspect, kCentered, kBlackBars };
+    const RequestedCropMode crop_mode =
+        screen_width > 0 && screen_height > 0
+            ? RequestedCropMode::kAspect
+            : minimal_width > 0 ? RequestedCropMode::kCentered
+                                 : RequestedCropMode::kBlackBars;
+    const auto resolve_requested_crop = [&]() -> bool {
+        if (crop_mode == RequestedCropMode::kAspect) {
+            return resolve_frame_center_aspect_auto_crop(
+                metadata, raw_data, screen_width, screen_height,
+                &transformed_metadata);
+        }
+        if (crop_mode == RequestedCropMode::kCentered) {
+            return resolve_frame_center_crop(metadata, raw_data, minimal_width,
+                                             metadata.height, &transformed_metadata);
+        }
+        return resolve_frame_black_bars_crop(metadata, raw_data,
+                                             &transformed_metadata);
+    };
+    const auto materialize_requested_crop = [&]() -> bool {
+        if (crop_mode == RequestedCropMode::kAspect) {
+            return crop_frame_center_aspect_auto(
+                metadata, raw_data, screen_width, screen_height,
+                &transformed_metadata, &cropped_raw_payload);
+        }
+        if (crop_mode == RequestedCropMode::kCentered) {
+            return crop_frame_horizontal_center(metadata, raw_data, minimal_width,
+                                                &transformed_metadata,
+                                                &cropped_raw_payload);
+        }
+        return crop_frame_black_bars(metadata, raw_data,
+                                     &transformed_metadata,
+                                     &cropped_raw_payload);
+    };
+
+    if (crop_black && format == "jpeg") {
+        if (!resolve_requested_crop()) {
+            crop_black = false;
+            transformed_metadata = metadata;
+        }
+    } else if (crop_black && format == "raw") {
+        if (!materialize_requested_crop()) {
+            crop_black = false;
+            transformed_metadata = metadata;
+        } else {
+            payload = &cropped_raw_payload;
+        }
+    }
+    if (format == "jpeg") {
+        const uint32_t source_width = metadata.width;
+        const uint32_t source_height = metadata.height;
+        uint32_t encoded_width = 0, encoded_height = 0;
+        uint32_t crop_x = 0, crop_y = 0;
+        const uint32_t venc_crop_x = crop_black ? transformed_metadata.crop_x : 0;
+        const uint32_t venc_crop_y = crop_black ? transformed_metadata.crop_y : 0;
+        const uint32_t venc_crop_width = crop_black
+                                             ? transformed_metadata.crop_width
+                                             : metadata.width;
+        const uint32_t venc_crop_height = crop_black
+                                              ? transformed_metadata.crop_height
+                                              : metadata.height;
+        const bool venc_encoded =
+            (frame->image && frame->image->encode_jpeg_crop(
+                quality, venc_crop_x, venc_crop_y, venc_crop_width, venc_crop_height,
+                &transformed_payload)) ||
+            ((metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv") &&
+            encode_yuv_to_jpeg_hw_with_crop(
+                raw_data, metadata.width, metadata.height,
+                metadata.pixel_format, quality,
+                venc_crop_x, venc_crop_y, venc_crop_width, venc_crop_height,
+                &transformed_payload));
+        if (venc_encoded) {
+            encoded_width = venc_crop_width;
+            encoded_height = venc_crop_height;
+            crop_x = venc_crop_x;
+            crop_y = venc_crop_y;
+        } else {
+            if (crop_black) {
+                if (!materialize_requested_crop()) {
+                    crop_black = false;
+                    transformed_metadata = metadata;
+                    payload = &raw_data;
+                } else {
+                    payload = &cropped_raw_payload;
+                }
+            }
+            uint32_t encoder_crop_x = 0, encoder_crop_y = 0;
+            if (!encode_yuv_to_jpeg_hw(*payload, transformed_metadata, quality,
+                                       &transformed_payload,
+                                       &encoded_width, &encoded_height,
+                                       &encoder_crop_x, &encoder_crop_y,
+                                       0, false)) {
+                return FrameServiceStatus::INTERNAL_ERROR;
+            }
+            crop_x = encoder_crop_x;
+            crop_y = encoder_crop_y;
+        }
+        payload = &transformed_payload;
+        metadata.source_width = source_width;
+        metadata.source_height = source_height;
+        metadata.crop_x = crop_x;
+        metadata.crop_y = crop_y;
+        metadata.crop_width = encoded_width;
+        metadata.crop_height = encoded_height;
+        metadata.width = encoded_width;
+        metadata.height = encoded_height;
+        metadata.stride = 0;
+        metadata.planes.clear();
+        metadata.pixel_format = "jpeg";
+        metadata.bytes = payload->size();
+    } else if (format == "raw" && crop_black) {
+        metadata = transformed_metadata;
+    }
+
+    std::string header = std::string("{\"type\":\"response\",\"method\":\"") + method +
+                         "\",\"status\":\"OK\",\"frame\":" + frame_metadata_json(metadata) + "}";
+    // Video sockets have their own bounded send timeout. A stalled
+    // subscriber must never occupy the screenshot payload send slot.
+    FrameServiceStatus status = strcmp(method, "video_stream") == 0
+        ? write_uds_message(fd, header, *payload)
+        : write_payload_message(fd, header, *payload);
+    if (status == FrameServiceStatus::OK) {
+        record_serve_latency(started_ns);
+    }
+    return status;
+}
+
+// Subscription options are bounded before allocating capture work or waiting.
+static bool stream_option(cJSON* request, const char* name, uint32_t fallback,
+                          uint32_t maximum, uint32_t* out) {
+    cJSON* item = cJSON_GetObjectItem(request, name);
+    if (!item) {
+        *out = fallback;
+        return true;
+    }
+    if (item->type != cJSON_Number || !(item->valuedouble >= 1) ||
+        !(item->valuedouble <= maximum)) return false;
+    *out = static_cast<uint32_t>(item->valuedouble);
+    return item->valuedouble == *out;
+}
+
+void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
+    uint32_t fps = 15, timeout_ms = 4000, quality = 80;
+    std::string format = json_string(request, "format");
+    if (!cJSON_GetObjectItem(request, "format")) {
+        format = "jpeg";
+        cJSON_AddStringToObject(request, "format", "jpeg");
+    }
+    if ((format != "raw" && format != "jpeg") ||
+        !stream_option(request, "fps", 15, 60, &fps) ||
+        !stream_option(request, "timeout_ms", 4000, 60000, &timeout_ms) ||
+        !stream_option(request, "quality", 80, 100, &quality)) {
+        write_uds_message(fd, status_response("video_stream", FrameServiceStatus::INTERNAL_ERROR), {});
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_ || !stream_handler_ || active_video_streams_ >= 8) {
+            write_uds_message(fd, status_response("video_stream", FrameServiceStatus::SERVICE_RECOVERING), {});
+            return;
+        }
+        if (++active_video_streams_ == 1) {
+            stream_frame_.reset();
+            stream_handler_(true);
+        }
+    }
+
+    // Per-subscriber backpressure cannot hold the screenshot send semaphore.
+    struct timeval send_timeout;
+    send_timeout.tv_sec = 1;
+    send_timeout.tv_usec = 0;
+    ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
+    uint64_t since_seq = json_u64(request, "since_seq");
+    typedef std::chrono::steady_clock Clock;
+    const std::chrono::microseconds interval((1000000 + fps - 1) / fps);
+    Clock::time_point next_frame = Clock::now();
+    Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    FrameServiceStatus status = FrameServiceStatus::OK;
+    while (true) {
+        struct pollfd peer = {fd, POLLIN, 0};
+        if (::poll(&peer, 1, 0) > 0) break;  // close or unexpected input
+        std::shared_ptr<const FrameBufferFrame> frame;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (!running_ || state_ == "RECOVERING") {
+                status = FrameServiceStatus::SERVICE_RECOVERING;
+                break;
+            }
+            const Clock::time_point now = Clock::now();
+            if (now >= next_frame && stream_frame_ && stream_frame_->metadata.seq > since_seq) {
+                frame = stream_frame_;
+            } else if (now >= deadline) {
+                status = FrameServiceStatus::TIMEOUT;
+                break;
+            } else {
+                Clock::time_point wake = std::min(deadline, now + std::chrono::milliseconds(100));
+                if (next_frame > now) wake = std::min(wake, next_frame);
+                frame_cv_.wait_until(lock, wake);
+                continue;
+            }
+        }
+        // Count encoding and socket writes toward the frame period. Starting
+        // the timer after sending adds that work to every requested interval.
+        // Anchor to this frame's start so a delayed client never catches up
+        // with a burst of frames.
+        next_frame = Clock::now() + interval;
+        status = write_frame_response(fd, "video_stream", frame, false, request);
+        if (status != FrameServiceStatus::OK) break;
+        since_seq = frame->metadata.seq;
+        // A low requested FPS is intentional, not a frame timeout.
+        deadline = std::max(next_frame, Clock::now()) + std::chrono::milliseconds(timeout_ms);
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (--active_video_streams_ == 0) {
+            stream_handler_(false);
+            stream_frame_.reset();
+        }
+    }
+    frame_cv_.notify_all();
+    if (status != FrameServiceStatus::OK && status != FrameServiceStatus::TRANSPORT_ERROR) {
+        write_uds_message(fd, status_response("video_stream", status), {});
+    }
+}
+
 void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
     cJSON* root = cJSON_Parse(request.header_json.c_str());
     if (!root) {
@@ -389,10 +711,12 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         uint64_t last_recovery_ts = 0;
         uint64_t latest_seq = 0;
         bool on_demand = false;
+        uint32_t active_video_streams = 0;
         double avg_capture_copy_latency_ms = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             state = state_;
+            active_video_streams = active_video_streams_;
             consecutive_failures = consecutive_failures_;
             last_error = last_error_;
             last_recovery_ts = last_recovery_ts_;
@@ -403,6 +727,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         std::string header = "{\"type\":\"response\",\"method\":\"health\",\"status\":\"OK\"";
         header += ",\"state\":\"" + escape_json(state) + "\"";
         header += ",\"capture_mode\":\"" + std::string(on_demand ? "on_demand" : "buffered") + "\"";
+        header += ",\"active_video_streams\":" + std::to_string(active_video_streams);
         header += ",\"latest_seq\":" + std::to_string(latest_seq);
         header += ",\"frame_age_ms\":" + std::to_string(frame_age_ms());
         header += ",\"ring_buffer_size\":" + std::to_string(on_demand ? 0 : ring_.capacity());
@@ -414,22 +739,19 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         header += ",\"avg_capture_copy_latency_ms\":" + std::to_string(avg_capture_copy_latency_ms);
         header += "}";
         write_uds_message(fd, header, std::vector<uint8_t>());
+    } else if (method == "video_stream") {
+        serve_video_stream(root, fd);
+        // A subscription owns this connection until it ends. Do not allow a
+        // partially written stream message to be followed by another request.
+        ::shutdown(fd, SHUT_RDWR);
     } else if (method == "latest_frame") {
         const PeerIdentity peer = peer_identity(fd);
         uint64_t since_seq = json_u64(root, "since_seq");
         uint32_t timeout_ms = json_u32(root, "timeout_ms");
         std::string format = json_string(root, "format");
-        int quality = static_cast<int>(json_u32(root, "quality"));
-        uint64_t requested_minimal_width = json_u64(root, "minimal_width");
-        uint64_t requested_screen_width = json_u64(root, "screen_width");
-        uint64_t requested_screen_height = json_u64(root, "screen_height");
-        if (quality <= 0) {
-            quality = 80;
-        }
         if (format.empty()) {
             format = "raw";
         }
-        bool crop_black = json_bool(root, "crop_black");
 
         std::shared_ptr<const FrameBufferFrame> frame;
         bool recovering = false;
@@ -451,7 +773,31 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                        timeout_ms, format.c_str());
         const uint64_t request_started_ns = monotonic_ns();
         FrameServiceStatus status = FrameServiceStatus::NO_NEW_FRAME;
-        if (capture_handler) {
+        bool streaming = false;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            streaming = active_video_streams_ > 0;
+            if (streaming) {
+                const uint32_t wait_ms = timeout_ms > 0 ? timeout_ms : 4000;
+                frame_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [&]() {
+                    return !running_ || state_ == "RECOVERING" || active_video_streams_ == 0 ||
+                           (stream_frame_ && stream_frame_->metadata.seq > since_seq);
+                });
+                streaming = active_video_streams_ > 0;
+                if (state_ == "RECOVERING" || !running_) {
+                    status = FrameServiceStatus::SERVICE_RECOVERING;
+                    streaming = true;
+                } else if (streaming) {
+                    frame = stream_frame_;
+                    status = frame && frame->metadata.seq > since_seq
+                        ? FrameServiceStatus::OK : FrameServiceStatus::TIMEOUT;
+                }
+            }
+        }
+        if (streaming) {
+            // The stream worker owns capture; screenshots only retain a frame
+            // reference while cropping, encoding, or writing their response.
+        } else if (capture_handler) {
             FrameMetadata metadata;
             std::vector<uint8_t> data;
             const uint64_t capture_started_ns = monotonic_ns();
@@ -498,7 +844,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                            static_cast<unsigned long long>(request_id),
                            frame_service_status_to_string(status),
                            static_cast<unsigned long long>(request_capture_elapsed_ms),
-                           frame ? frame->data.size() : 0U);
+                           frame ? static_cast<size_t>(frame->metadata.bytes) : 0U);
         } else {
             AICO_LOG_WARN("server", "capture_request_resolved",
                            "request_id=%llu status=%s capture_elapsed_ms=%llu bytes=0",
@@ -507,142 +853,9 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                            static_cast<unsigned long long>(request_capture_elapsed_ms));
         }
         if (status == FrameServiceStatus::OK) {
-            uint64_t started_ns = monotonic_ns();
-            FrameMetadata metadata = frame->metadata;
-            if (recovering) {
-                metadata.stale = true;
-            }
-            const uint32_t minimal_width = requested_minimal_width > metadata.width
-                                               ? metadata.width
-                                               : static_cast<uint32_t>(requested_minimal_width);
-            const uint32_t screen_width = requested_screen_width > UINT32_MAX
-                                              ? 0
-                                              : static_cast<uint32_t>(requested_screen_width);
-            const uint32_t screen_height = requested_screen_height > UINT32_MAX
-                                               ? 0
-                                               : static_cast<uint32_t>(requested_screen_height);
-
-            std::vector<uint8_t> transformed_payload;
-            const std::vector<uint8_t>* payload = &frame->data;
-            FrameMetadata transformed_metadata = metadata;
-            std::vector<uint8_t> cropped_raw_payload;
-            enum class RequestedCropMode { kAspect, kCentered, kBlackBars };
-            const RequestedCropMode crop_mode =
-                screen_width > 0 && screen_height > 0
-                    ? RequestedCropMode::kAspect
-                    : minimal_width > 0 ? RequestedCropMode::kCentered
-                                         : RequestedCropMode::kBlackBars;
-            const auto resolve_requested_crop = [&]() -> bool {
-                if (crop_mode == RequestedCropMode::kAspect) {
-                    return resolve_frame_center_aspect_auto_crop(
-                        metadata, frame->data, screen_width, screen_height,
-                        &transformed_metadata);
-                }
-                if (crop_mode == RequestedCropMode::kCentered) {
-                    return resolve_frame_center_crop(metadata, frame->data, minimal_width,
-                                                     metadata.height, &transformed_metadata);
-                }
-                return resolve_frame_black_bars_crop(metadata, frame->data,
-                                                     &transformed_metadata);
-            };
-            const auto materialize_requested_crop = [&]() -> bool {
-                if (crop_mode == RequestedCropMode::kAspect) {
-                    return crop_frame_center_aspect_auto(
-                        metadata, frame->data, screen_width, screen_height,
-                        &transformed_metadata, &cropped_raw_payload);
-                }
-                if (crop_mode == RequestedCropMode::kCentered) {
-                    return crop_frame_horizontal_center(metadata, frame->data, minimal_width,
-                                                        &transformed_metadata,
-                                                        &cropped_raw_payload);
-                }
-                return crop_frame_black_bars(metadata, frame->data,
-                                             &transformed_metadata,
-                                             &cropped_raw_payload);
-            };
-
-            if (crop_black && format == "jpeg") {
-                if (!resolve_requested_crop()) {
-                    crop_black = false;
-                    transformed_metadata = metadata;
-                }
-            } else if (crop_black && format == "raw") {
-                if (!materialize_requested_crop()) {
-                    crop_black = false;
-                    transformed_metadata = metadata;
-                } else {
-                    payload = &cropped_raw_payload;
-                }
-            }
-            if (format == "jpeg") {
-                const uint32_t source_width = metadata.width;
-                const uint32_t source_height = metadata.height;
-                uint32_t encoded_width = 0, encoded_height = 0;
-                uint32_t crop_x = 0, crop_y = 0;
-                const uint32_t venc_crop_x = crop_black ? transformed_metadata.crop_x : 0;
-                const uint32_t venc_crop_y = crop_black ? transformed_metadata.crop_y : 0;
-                const uint32_t venc_crop_width = crop_black
-                                                     ? transformed_metadata.crop_width
-                                                     : metadata.width;
-                const uint32_t venc_crop_height = crop_black
-                                                      ? transformed_metadata.crop_height
-                                                      : metadata.height;
-                const bool venc_encoded =
-                    (metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv") &&
-                    encode_yuv_to_jpeg_hw_with_crop(
-                        frame->data, metadata.width, metadata.height,
-                        metadata.pixel_format, quality,
-                        venc_crop_x, venc_crop_y, venc_crop_width, venc_crop_height,
-                        &transformed_payload);
-                if (venc_encoded) {
-                    encoded_width = venc_crop_width;
-                    encoded_height = venc_crop_height;
-                    crop_x = venc_crop_x;
-                    crop_y = venc_crop_y;
-                } else {
-                    if (crop_black) {
-                        if (!materialize_requested_crop()) {
-                            crop_black = false;
-                            transformed_metadata = metadata;
-                            payload = &frame->data;
-                        } else {
-                            payload = &cropped_raw_payload;
-                        }
-                    }
-                    uint32_t encoder_crop_x = 0, encoder_crop_y = 0;
-                    if (!encode_yuv_to_jpeg_hw(*payload, transformed_metadata, quality,
-                                               &transformed_payload,
-                                               &encoded_width, &encoded_height,
-                                               &encoder_crop_x, &encoder_crop_y,
-                                               0, false)) {
-                        write_uds_message(fd, status_response("latest_frame", FrameServiceStatus::INTERNAL_ERROR), std::vector<uint8_t>());
-                        cJSON_Delete(root);
-                        return;
-                    }
-                    crop_x = encoder_crop_x;
-                    crop_y = encoder_crop_y;
-                }
-                payload = &transformed_payload;
-                metadata.source_width = source_width;
-                metadata.source_height = source_height;
-                metadata.crop_x = crop_x;
-                metadata.crop_y = crop_y;
-                metadata.crop_width = encoded_width;
-                metadata.crop_height = encoded_height;
-                metadata.width = encoded_width;
-                metadata.height = encoded_height;
-                metadata.stride = 0;
-                metadata.planes.clear();
-                metadata.pixel_format = "jpeg";
-                metadata.bytes = payload->size();
-            } else if (format == "raw" && crop_black) {
-                metadata = transformed_metadata;
-            }
-
-            std::string header = "{\"type\":\"response\",\"method\":\"latest_frame\",\"status\":\"OK\",\"frame\":" +
-                                 frame_metadata_json(metadata) + "}";
-            if (write_payload_message(fd, header, *payload) == FrameServiceStatus::OK) {
-                record_serve_latency(started_ns);
+            status = write_frame_response(fd, "latest_frame", frame, recovering, root);
+            if (status != FrameServiceStatus::OK && status != FrameServiceStatus::TRANSPORT_ERROR) {
+                write_uds_message(fd, status_response("latest_frame", status), std::vector<uint8_t>());
             }
         } else {
             write_uds_message(fd, status_response("latest_frame", status), std::vector<uint8_t>());
@@ -655,15 +868,21 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             std::lock_guard<std::mutex> lock(mutex_);
             on_demand = static_cast<bool>(capture_handler_);
         }
-        FrameServiceStatus status = on_demand
-            ? FrameServiceStatus::FRAME_NOT_FOUND
-            : ring_.get_frame_ref(seq, &frame);
+        FrameServiceStatus status;
+        if (on_demand) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            frame = stream_frame_;
+            status = frame && frame->metadata.seq == seq
+                ? FrameServiceStatus::OK : FrameServiceStatus::FRAME_NOT_FOUND;
+        } else {
+            status = ring_.get_frame_ref(seq, &frame);
+        }
         if (status == FrameServiceStatus::OK) {
-            uint64_t started_ns = monotonic_ns();
-            std::string header = "{\"type\":\"response\",\"method\":\"get_frame\",\"status\":\"OK\",\"frame\":" +
-                                 frame_metadata_json(frame->metadata) + "}";
-            if (write_payload_message(fd, header, frame->data) == FrameServiceStatus::OK) {
-                record_serve_latency(started_ns);
+            // get_frame retains its compact raw wire format for DMA images.
+            cJSON_DeleteItemFromObject(root, "format");
+            status = write_frame_response(fd, "get_frame", frame, false, root);
+            if (status != FrameServiceStatus::OK && status != FrameServiceStatus::TRANSPORT_ERROR) {
+                write_uds_message(fd, status_response("get_frame", status), {});
             }
         } else {
             write_uds_message(fd, status_response("get_frame", status), std::vector<uint8_t>());
@@ -675,9 +894,13 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             std::lock_guard<std::mutex> lock(mutex_);
             on_demand = static_cast<bool>(capture_handler_);
         }
-        std::vector<FrameMetadata> frames = on_demand
-            ? std::vector<FrameMetadata>()
-            : ring_.list_frames(count);
+        std::vector<FrameMetadata> frames;
+        if (on_demand) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stream_frame_) frames.push_back(stream_frame_->metadata);
+        } else {
+            frames = ring_.list_frames(count);
+        }
         std::string header = "{\"type\":\"response\",\"method\":\"list_frames\",\"status\":\"OK\",\"frames\":[";
         for (size_t i = 0; i < frames.size(); ++i) {
             if (i > 0) header += ",";

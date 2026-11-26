@@ -9,6 +9,7 @@ namespace aico {
 struct HealthResult {
     std::string state;
     std::string capture_mode;
+    uint32_t active_video_streams = 0;
     uint64_t latest_seq = 0;
     uint64_t frame_age_ms = 0;
     uint32_t ring_buffer_size = 0;
@@ -27,6 +28,32 @@ struct FrameResult {
 
 struct FrameListResult {
     std::vector<FrameMetadata> frames;
+};
+
+struct VideoStreamOptions {
+    std::string format = "jpeg";
+    uint32_t fps = 15;
+    uint32_t quality = 80;
+    uint32_t timeout_ms = 4000;
+    uint64_t since_seq = 0;
+    bool crop_black = false;
+};
+
+// A dedicated subscription connection. Close it to stop streaming. Each read
+// returns one complete frame that can also be saved as a screenshot.
+// As with FrameServiceClient, callers serialize access to one instance.
+class FrameVideoStream {
+public:
+    FrameVideoStream();
+    ~FrameVideoStream();
+    FrameServiceStatus open(const char* socket_path, const VideoStreamOptions& options = VideoStreamOptions());
+    FrameServiceStatus read_frame(FrameResult* out);
+    void close();
+
+private:
+    FrameVideoStream(const FrameVideoStream&) = delete;
+    FrameVideoStream& operator=(const FrameVideoStream&) = delete;
+    int fd_;
 };
 
 class FrameServiceClient {

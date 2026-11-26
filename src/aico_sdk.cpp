@@ -1201,6 +1201,7 @@ static uint32_t to_v4l2_pixel_format(const char* fmt) {
 struct CaptureBuffer {
     void* start = nullptr;
     size_t length = 0;
+    int dma_fd = -1;
 };
 
 class CameraCaptureImpl {
@@ -1234,6 +1235,9 @@ public:
 
     void cleanup_buffers() {
         for (size_t i = 0; i < buffers.size(); ++i) {
+            if (buffers[i].dma_fd >= 0) {
+                ::close(buffers[i].dma_fd);
+            }
             if (buffers[i].start) {
                 munmap(buffers[i].start, buffers[i].length);
             }
@@ -1767,11 +1771,29 @@ bool CameraCapture::resume() {
 }
 
 bool CameraCapture::get_frame(VideoFrame& frame) {
+    return get_frame_timeout(frame, -1);
+}
+
+bool CameraCapture::get_frame_timeout(VideoFrame& frame, int timeout_ms) {
     if (!impl_->initialized || impl_->running || impl_->frame_held) {
         return false;
     }
 
-    return impl_->acquire_frame(&frame, -1);
+    return impl_->acquire_frame(&frame, timeout_ms);
+}
+
+int CameraCapture::frame_dma_fd() {
+    if (!impl_->frame_held || impl_->held_data_offset != 0) return -1;
+    CaptureBuffer& buffer = impl_->buffers[impl_->held_buffer.index];
+    if (buffer.dma_fd < 0) {
+        struct v4l2_exportbuffer exported = {};
+        exported.type = impl_->buf_type;
+        exported.index = impl_->held_buffer.index;
+        exported.flags = O_CLOEXEC;
+        if (xioctl(impl_->video_fd, VIDIOC_EXPBUF, &exported) < 0) return -1;
+        buffer.dma_fd = exported.fd;
+    }
+    return buffer.dma_fd;
 }
 
 bool CameraCapture::capture_frame(VideoFrame& frame, std::vector<uint8_t>& buffer) {

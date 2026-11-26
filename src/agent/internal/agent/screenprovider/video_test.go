@@ -1,0 +1,90 @@
+package screenprovider
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFrameVideoSubscription(t *testing.T) {
+	for _, scenario := range []string{"cancel", "invalid JPEG", "size mismatch", "recovering"} {
+		t.Run(scenario, func(t *testing.T) {
+			socket := filepath.Join(t.TempDir(), "frame.sock")
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			closed := make(chan error, 1)
+			go func() {
+				conn, err := listener.Accept()
+				if err != nil {
+					closed <- err
+					return
+				}
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				header, _, err := ReadUDSMessage(conn)
+				if err != nil {
+					closed <- err
+					return
+				}
+				var request map[string]any
+				if err := json.Unmarshal(header, &request); err != nil {
+					t.Error(err)
+				}
+				if request["method"] != "video_stream" || request["format"] != "jpeg" ||
+					request["fps"] != float64(30) || request["quality"] != float64(80) {
+					t.Errorf("unexpected subscription: %s", header)
+				}
+				jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+				response := `{"method":"video_stream","status":"OK","frame":{"seq":"42","width":1920,"height":1080,"pixel_format":"jpeg","bytes":"4"}}`
+				switch scenario {
+				case "invalid JPEG":
+					jpeg[0] = 0
+				case "size mismatch":
+					response = strings.Replace(response, `"bytes":"4"`, `"bytes":"5"`, 1)
+				case "recovering":
+					response = `{"method":"video_stream","status":"SERVICE_RECOVERING"}`
+				}
+				if err := WriteUDSMessage(conn, []byte(response), jpeg); err != nil {
+					closed <- err
+					return
+				}
+				var buffer [1]byte
+				_, err = conn.Read(buffer[:])
+				closed <- err
+			}()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			frames := 0
+			err = NewFrameService(socket).StreamJPEG(ctx, 30, 80, func(meta *FrameMetadata, jpeg []byte) error {
+				frames++
+				if meta.Seq != 42 || len(jpeg) != 4 {
+					t.Errorf("unexpected frame: %+v %x", meta, jpeg)
+				}
+				cancel()
+				return nil
+			})
+			if err == nil {
+				t.Fatal("expected subscription to end")
+			}
+			if want := scenario == "cancel"; (frames == 1) != want {
+				t.Fatalf("invalid frame reached consumer: scenario=%s frames=%d", scenario, frames)
+			}
+			select {
+			case err := <-closed:
+				if err != io.EOF {
+					t.Fatalf("subscription socket was not closed: %v", err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("subscription did not release its socket")
+			}
+		})
+	}
+}

@@ -2,6 +2,9 @@
 #include "aico_log.h"
 #include "rk628_hdmi_mode.h"
 #include "frame_service_defaults.h"
+#include "frame_layout.h"
+#include "frame_jpeg_encoder.h"
+#include <algorithm>
 #include <chrono>
 #include <dirent.h>
 #include <errno.h>
@@ -329,6 +332,7 @@ bool FrameCameraCaptureSource::open() {
 }
 
 bool FrameCameraCaptureSource::pause() {
+    dma_pool_.reset();
     return camera_.pause();
 }
 
@@ -347,11 +351,37 @@ bool FrameCameraCaptureSource::capture(CapturedFrame* frame) {
         return false;
     }
 
+    if (!fill_metadata(video_frame, buffer.size(), frame)) return false;
+    frame->data.swap(buffer);
+    return true;
+}
+
+bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
+    if (!frame || output_format_ != "nv12" || !frame_dma_capture_enabled())
+        return capture(frame);
+    VideoFrame video_frame{};
+    if (!camera_.get_frame_timeout(video_frame, 500)) return false;
+    frame->image = dma_pool_.copy_frame(video_frame, camera_.frame_dma_fd(), downsample_nv16_);
+    bool ok = true;
+    if (!frame->image) {
+        const size_t readable = std::min<size_t>(video_frame.buffer_capacity, video_frame.length);
+        ok = compact_nv12(static_cast<const uint8_t*>(video_frame.data), readable,
+                           video_frame.width, video_frame.height, video_frame.stride, &frame->data,
+                           downsample_nv16_ ? ChromaLayout::NV16 : ChromaLayout::NV12);
+    }
+    camera_.release_frame();
+    const uint64_t bytes = static_cast<uint64_t>(video_frame.width) * video_frame.height * 3U / 2U;
+    return ok && bytes <= std::numeric_limits<size_t>::max() &&
+           fill_metadata(video_frame, static_cast<size_t>(bytes), frame);
+}
+
+bool FrameCameraCaptureSource::fill_metadata(const VideoFrame& video_frame, size_t bytes,
+                                            CapturedFrame* frame) {
     frame->metadata.capture_ts_ns = video_frame.timestamp * 1000ULL;
     frame->metadata.width = video_frame.width;
     frame->metadata.height = video_frame.height;
     frame->metadata.pixel_format = output_format_;
-    frame->metadata.bytes = buffer.size();
+    frame->metadata.bytes = bytes;
     if (output_format_ == "nv12") {
         frame->metadata.stride = video_frame.width;
     } else if (video_frame.stride > 0) {
@@ -369,11 +399,11 @@ bool FrameCameraCaptureSource::capture(CapturedFrame* frame) {
             ? y_bytes_u64 / 2U : y_bytes_u64;
         if (y_bytes_u64 > std::numeric_limits<uint32_t>::max() ||
             uv_bytes_u64 > std::numeric_limits<uint32_t>::max() ||
-            y_bytes_u64 + uv_bytes_u64 > buffer.size()) {
+            y_bytes_u64 + uv_bytes_u64 > bytes) {
             AICO_LOG_ERROR("camera", "frame_layout_incomplete",
                             "format=%s width=%u height=%u bytes=%zu expected=%llu",
                             output_format_.c_str(), video_frame.width, video_frame.height,
-                            buffer.size(),
+                            bytes,
                             static_cast<unsigned long long>(y_bytes_u64 + uv_bytes_u64));
             return false;
         }
@@ -390,7 +420,6 @@ bool FrameCameraCaptureSource::capture(CapturedFrame* frame) {
         uv_plane.bytes = uv_bytes;
         frame->metadata.planes.push_back(uv_plane);
     }
-    frame->data.swap(buffer);
     return true;
 }
 
@@ -404,6 +433,7 @@ void FrameCameraCaptureSource::close() {
     AICO_LOG_INFO("camera_source", "close_started",
                    "open_attempts=%llu lock_fd=%d",
                    static_cast<unsigned long long>(open_attempts_), lock_fd_);
+    dma_pool_.reset();
     camera_.stop();
     if (lock_fd_ >= 0) {
         ::close(lock_fd_);
