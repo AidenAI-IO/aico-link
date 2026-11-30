@@ -2233,23 +2233,29 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// does not want the rest, and otherwise queues them to be finished once
 	// the user's turn has been answered.
 	settleInterruptedTaskUpdates := func(batch []agenttask.Task, verdict agent.InterruptedReportVerdict, why string) {
-		// Clear words bring a result back in full; unclear ones only ask.
-		retelling := realtimeRetell
-		if verdict != agent.InterruptedReportWanted {
-			retelling = realtimeAskToRetell
-		}
 		var settled, dropped []agenttask.Task
 		for _, task := range batch {
+			// Clear words bring a result back in full; unclear ones only ask.
+			// Each earlier interruption steps it down once more, from telling
+			// to asking to dropping, so a result the user keeps speaking over
+			// does not come back for the whole session.
+			step := interruptions[task.ID] - 1
+			if verdict != agent.InterruptedReportWanted {
+				step++
+			}
 			switch {
 			case realtimeTaskAwaitsUserAction(task):
 				// The task cannot go on until the user acts, so the request
-				// is told again in full whatever their words were.
+				// is told again whatever their words were.
 				unheardTaskUpdates[task.ID] = realtimeRetell
 				settled = append(settled, task)
-			case verdict == agent.InterruptedReportUnwanted || (verdict == agent.InterruptedReportUnsure && interruptions[task.ID] > 1):
+			case verdict == agent.InterruptedReportUnwanted || step > 1:
 				dropped = append(dropped, task)
+			case step == 1:
+				unheardTaskUpdates[task.ID] = realtimeAskToRetell
+				settled = append(settled, task)
 			default:
-				unheardTaskUpdates[task.ID] = retelling
+				unheardTaskUpdates[task.ID] = realtimeRetell
 				settled = append(settled, task)
 			}
 		}
@@ -2859,8 +2865,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					logging.Infof("agent", "realtime", "Standby canceled by new user speech")
 				}
 				// The user spoke over an update, before or while it played.
-				if err := noteInterruptedTaskUpdates(); err != nil {
-					return err
+				// While its response is still running, the provider may yet
+				// reject this speech as turn_invalid and the response plays
+				// on; its terminal event tells which, cancelled or completed.
+				if !(canInterrupt && turnState.responseActive) {
+					if err := noteInterruptedTaskUpdates(); err != nil {
+						return err
+					}
 				}
 				if activeNotificationToken != "" {
 					if notificationDrainDone == nil {

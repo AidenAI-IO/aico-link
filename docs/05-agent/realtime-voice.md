@@ -178,11 +178,12 @@ When the user speaks over a result:
   result (decision op `interrupted_report`, see
   [Configuration](configuration.md)): if they want it, it is told again briefly
   once they are answered; if they do not, it is dropped; if that is unclear,
-  the model only asks whether they want to hear it. A result spoken over again
-  with unclear words is dropped, so it never comes back a third time.
+  the model only asks whether they want to hear it. Each time the same result
+  is spoken over again, it steps down once more, from telling to asking to
+  dropping, so a result the user keeps speaking over does not keep coming back.
 - A request for the user to act on the device (`request_user_action`) is
   never dropped: the task waits for that action, so the request is told again
-  in full once the user is answered, whatever their words were.
+  once the user is answered, whatever their words were.
 
 The board cannot tell how much of an interrupted result the user heard: it
 only sees when audio was sent, and voice clients play from their own buffer.
