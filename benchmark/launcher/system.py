@@ -116,6 +116,28 @@ class System:
         """sys.platform of the host: darwin, linux, or win32."""
         return sys.platform
 
+    def open_console(self, args: Sequence[str], *, cwd: Path) -> None:
+        """Open interactive setup without capturing sign-in input or output in logs."""
+        if sys.platform == "win32":
+            subprocess.Popen(list(args), cwd=str(cwd), creationflags=subprocess.CREATE_NEW_CONSOLE)
+        elif sys.platform == "darwin":
+            import shlex
+            command = "cd " + shlex.quote(str(cwd)) + " && " + shlex.join(args)
+            result = self.run(["osascript", "-e", "on run argv", "-e", 'tell application "Terminal" to do script (item 1 of argv)',
+                               "-e", "end run", command], timeout=15)
+            if result.returncode:
+                raise RuntimeError("Cannot open Terminal for iPhone setup. Run python -m ios_device.prepare manually.")
+        else:
+            raise RuntimeError("Interactive iPhone setup requires Windows or macOS.")
+
+    def wait_for_exit(self, pid: int, module: str, timeout: float) -> bool:
+        deadline = self.monotonic() + timeout
+        while self.process_runs_module(pid, module):
+            if self.monotonic() >= deadline:
+                return False
+            self.sleep(0.2)
+        return True
+
     # -- network ------------------------------------------------------------
 
     def http_status(self, url: str, timeout: float = 2.0) -> int:
@@ -212,6 +234,8 @@ class System:
         popen_kwargs: dict[str, Any] = {}
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
+        elif sys.platform == "win32":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         with log_path.open("ab") as log:
             proc = subprocess.Popen(
                 args,
@@ -233,6 +257,15 @@ class System:
         if proc is not None and proc.poll() is not None:
             self._bridge_procs.pop(pid, None)
             return ""
+        if sys.platform == "win32":
+            if proc is not None:
+                return subprocess.list2cmdline(proc.args)
+            result = self.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine"],
+                timeout=5,
+            )
+            return result.stdout.strip() if result.returncode == 0 else ""
         if not pid_alive(pid):
             return ""
         proc_cmdline = Path(f"/proc/{pid}/cmdline")
@@ -259,7 +292,10 @@ class System:
                 proc.kill()
                 proc.wait()
             return
-        terminate_pid(pid, wait_sec=wait_sec)
+        if sys.platform == "win32":
+            self.run(["taskkill.exe", "/PID", str(pid), "/F"], timeout=wait_sec)
+        else:
+            terminate_pid(pid, wait_sec=wait_sec)
 
     # -- MobileGym ----------------------------------------------------------
 

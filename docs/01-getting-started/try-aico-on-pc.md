@@ -38,7 +38,7 @@ runs the image with one click. The bridge types are:
 - **Host desktop**: this computer's screen, mouse, and keyboard (macOS and
   Linux);
 - **iPhone Mirroring**: a real iPhone through macOS iPhone Mirroring;
-- **iOS device**: a real iPhone over USB through WebDriverAgent (macOS);
+- **iOS device**: a real iPhone over USB through WebDriverAgent (macOS or Windows);
 - **Virtual iPhone**: a vphone-cli virtual iPhone (macOS);
 - **Custom bridge**: any Environment Bridge you already run.
 
@@ -58,6 +58,12 @@ minutes. Launcher instances use a PC settings profile, including models, search,
 language, logs and export, Realtime/Classic voice providers, and memory retention
 and reset. The overview links to the container terminal when it is enabled;
 board-only controls are unavailable.
+For an unprepared iPhone on Windows, select **iOS device** and click
+**Prepare / renew iPhone**. Setup pairs the phone and guides Developer Mode,
+then signs and installs WDA with your Apple ID in a local console; no Mac is
+required. Use **Check** to verify startup and signing expiry before starting.
+See the [iOS setup requirements](../../benchmark/ios_device/README.md#prerequisites-and-installation).
+
 ADB device selection and connections remain in the launcher. The rest of this
 page describes the Compose sandbox and manual bridge setup.
 

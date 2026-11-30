@@ -29,7 +29,7 @@ Docker 沙箱是在没有 Luckfox 开发板的情况下运行 Aico 的最快方�
 - **Android (ADB)**：通过 `adb` 连接的手机、模拟器或虚拟机；
 - **Host desktop**：这台电脑的屏幕、鼠标和键盘（macOS 和 Linux）；
 - **iPhone Mirroring**：通过 macOS iPhone 镜像连接的真实 iPhone；
-- **iOS device**：通过 WebDriverAgent 经 USB 连接的真实 iPhone（macOS）；
+- **iOS device**：通过 WebDriverAgent 经 USB 连接的真实 iPhone（macOS 或 Windows）；
 - **Virtual iPhone**：vphone-cli 虚拟 iPhone（macOS）；
 - **Custom bridge**：你已经在运行的任意 Environment Bridge。
 
@@ -45,6 +45,12 @@ make launcher
 否则这些桥接会在空闲 30 分钟后释放路由。Launcher 实例使用 PC 设置配置，包括模型、搜索、语言、日志与导出、
 Realtime/Classic 语音提供商，以及记忆保留与重置。启用容器终端时，概览页会提供指向它的链接；
 仅适用于开发板的控件不可用。ADB 设备选择和连接仍在启动器中完成。本页其余部分介绍 Compose 沙箱和手动桥接设置。
+
+For an unprepared iPhone on Windows, select **iOS device** and click
+**Prepare / renew iPhone**. Setup pairs the phone and guides Developer Mode,
+then signs and installs WDA with your Apple ID in a local console; no Mac is
+required. Use **Check** to verify startup and signing expiry before starting.
+See the [iOS setup requirements](../../benchmark/ios_device/README.md#prerequisites-and-installation).
 
 ## 前提条件
 

@@ -95,7 +95,7 @@ fixed ports under the instance's advanced options.
 | Android (ADB) | An Android phone, emulator, or VM | [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and an authorized device. **Check** lists devices from `adb devices` and reports a missing or wrong **adb path**. |
 | Host desktop | This computer's screen, mouse, and keyboard | macOS or Linux with a graphical session. See [Host desktop](#host-desktop). |
 | iPhone Mirroring | A real iPhone through Apple's iPhone Mirroring app | macOS with iPhone Mirroring set up and Xcode Command Line Tools. See [iPhone Mirroring](#iphone-mirroring). |
-| iOS device | A real iPhone over USB through WebDriverAgent | macOS, Xcode, and a signed WebDriverAgent installed on the phone. See [iOS device](#ios-device). |
+| iOS device | A real iPhone over USB through WebDriverAgent | macOS or Windows, Apple USB drivers on Windows, and a signed WebDriverAgent installed on the phone. See [iOS device](#ios-device). |
 | Virtual iPhone | A [vphone-cli](../../docs/10-benchmark/vphone-cli-setup-guide-en.md) virtual iPhone | macOS with a running vphone VM. See [Virtual iPhone](#virtual-iphone). |
 | Custom bridge | Any service that implements the [Environment Bridge Protocol](../environment_bridge.md) | A running bridge. Enter the URL the Agent container should use, normally `http://host.docker.internal:<port>`; `127.0.0.1` and `localhost` are rewritten to `host.docker.internal` for the container. The launcher checks `/health` at the address containers reach this computer at and derives the device type from the reported platform. On Linux that address is the Docker bridge gateway (usually `172.17.0.1`), so a bridge on this computer must listen on `0.0.0.0` or that gateway; a bridge that listens only on `127.0.0.1` is reported by **Check** and refused at start. |
 
@@ -144,7 +144,7 @@ container first, which releases that route, and then stops the bridge the
 launcher started (a bridge process on this computer or the MobileGym
 container). A bridge process is signalled only while its command line still
 runs the bridge module, so a recycled process id is never stopped. The iOS
-device bridge gets 15 seconds to stop WebDriverAgent and close its device
+device bridge receives a cooperative stop request on Windows and POSIX and gets 15 seconds to stop WebDriverAgent and close its device
 tunnel before it is killed; the other bridge processes get 5 seconds.
 
 The Host desktop, iPhone Mirroring, and iOS device bridges release a route
@@ -222,25 +222,35 @@ through `host.docker.internal`.
 ### iOS Device
 
 Controls an iPhone over USB through WebDriverAgent (WDA) and pymobiledevice3.
-Requires macOS with full Xcode.
+Run the bridge on macOS or Windows. First-time Windows setup requires iOS 17.4+
+and Apple Devices for USB support. A phone does not need WDA already installed
+and no Mac is required. The initial signing-helper build needs Rust plus the
+Windows C++ Build Tools, or a built helper selected with `AICO_WDA_SIGNER`.
 
-1. **One-time WDA setup (manual).** Sign and install WebDriverAgent with your
-   Apple development team, as described in
-   [Prerequisites and Installation](../ios_device/README.md#prerequisites-and-installation)
-   (`python -m ios_device.setup ...`). The launcher does not sign or install WDA.
-2. Connect the iPhone by USB, enable Developer Mode, unlock it, and accept
-   **Trust This Computer**.
-3. Click **Install dependencies** (or let the first start do it), then
-   **Check**. Check lists the connected USB iPhones, then probes the selected
-   one: WDA connection, lock state, and whether input is available.
+1. Connect and unlock the iPhone, then choose **Prepare / renew iPhone**.
+   Setup opens a local console for pairing, Developer Mode instructions, Apple
+   sign-in, verification codes, signing and installation. Complete the steps
+   there; the Launcher does not capture those credentials.
+2. Follow any trust, restart, developer-trust and UI Automation prompts on the
+   phone. Setup verifies XCTest startup and a screenshot after installation.
+3. Return here and click **Check**. It lists connected phones, reports WDA,
+   lock/input availability and signing expiry. It prepares a missing DDI after a
+   phone restart. Then save and start.
 
-**Device** may stay empty when exactly one iPhone is connected. **WebDriverAgent
-runner** is the bundle ID of the installed runner (default
-`io.aiden.aico.WebDriverAgentRunner.xctrunner`). **Permission policy file** is
-an optional JSON file of rules for answering iOS permission prompts; see
+**Device** can stay empty with exactly one USB iPhone. **WebDriverAgent runner**
+defaults to `auto`, which discovers the installed Aico runner's team-specific
+bundle ID. Existing explicitly configured custom runners remain supported.
+**Permission policy file** is optional; see
 [Opt-in Automatic Permission Rules](../ios_device/README.md#opt-in-automatic-permission-rules).
-Only one WDA controller can drive a device at a time, so stop Xcode test runs
-or other WDA sessions on that phone first.
+
+Free signing usually expires after seven days. Stop the instance and run
+**Prepare / renew iPhone** with the original Apple account/team to renew. Check
+shows a reminder when fewer than two days remain. Renewal never automatically
+revokes other certificates or deletes a runner to work around signing errors.
+See [first installation and renewal](../ios_device/README.md#prerequisites-and-installation)
+for toolchain requirements, credential handling, limits, and the manual CLI.
+Only one setup/probe/controller can own a phone at a time. Close other WDA
+controllers such as Xcode test runs before using this bridge.
 
 ### Virtual iPhone
 
@@ -344,7 +354,7 @@ docker ps -a --filter label=io.aico.launcher.instance
 - Instances publish Config Web and the Agent Web UI on `127.0.0.1` only. The
   ADB and desktop bridges listen where `host.docker.internal` resolves:
   `127.0.0.1` on macOS and Windows, and the Docker bridge gateway on Linux. The
-  iPhone bridges are macOS-only and listen on `127.0.0.1`. Bridges are
+  iPhone bridges listen on `127.0.0.1`. Bridges are
   unauthenticated, so other containers on the same host can reach them; a
   running desktop bridge lets them control this computer.
 - User paths (permission policy, env file, socket, SSH key) must be absolute

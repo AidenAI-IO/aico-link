@@ -1,0 +1,42 @@
+name: iOS PC setup
+
+on:
+  pull_request:
+    paths:
+      - 'benchmark/ios_device/**'
+      - 'benchmark/launcher/**'
+      - 'benchmark/tests/test_ios_provision.py'
+      - 'benchmark/tests/test_launcher.py'
+      - '.github/workflows/ios-pc-setup.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            benchmark
+      - name: Select Rust toolchain
+        run: rustup default 1.97.1
+      - name: Check signing helper formatting
+        run: cargo fmt --check --manifest-path benchmark/ios_device/signer/Cargo.toml
+      - name: Test the signing helper
+        run: cargo test --locked --manifest-path benchmark/ios_device/signer/Cargo.toml
+      - name: Build the Windows signing helper
+        run: cargo build --release --locked --manifest-path benchmark/ios_device/signer/Cargo.toml
+      - uses: astral-sh/setup-uv@v6
+      - name: Test Windows preparation and cooperative bridge shutdown
+        working-directory: benchmark
+        run: uv run --locked pytest -q tests/test_ios_provision.py tests/test_launcher.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aico-wda-sign-windows-x64
+          path: benchmark/ios_device/signer/target/release/aico-wda-sign.exe
+          if-no-files-found: error

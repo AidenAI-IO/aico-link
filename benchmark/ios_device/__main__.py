@@ -21,6 +21,7 @@ def main(argv=None):
     parser.add_argument("--task-id", default="ios-device")
     parser.add_argument("--permission-policy", type=Path, help="Explicit prompt/button signatures to handle automatically before screenshots")
     parser.add_argument("--probe", action="store_true", help="Check USB and WDA without sending input or applying permission rules")
+    parser.add_argument("--stop-file", type=Path, help="Launcher-owned request for cooperative shutdown")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535 or not args.task_id.strip():
         parser.error("port must be in [0, 65535] and task-id must not be empty")
@@ -31,6 +32,8 @@ def main(argv=None):
         transport = USBTransport(args.udid, args.xctrunner)
         device = IOSDevice(transport, policy)
         info = device.check_device()
+        if transport.runner:
+            info.update(runner=transport.runner_bundle_id, signing_expires_at=transport.signing_expires_at)
         if args.probe:
             print(json.dumps(info, indent=2))
             return 0
@@ -42,7 +45,9 @@ def main(argv=None):
         stopped = threading.Event()
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, lambda *_: stopped.set())
-        stopped.wait()
+        while not stopped.wait(0.2):
+            if args.stop_file and args.stop_file.exists():
+                break
         return 0
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         print(str(exc), file=sys.stderr)

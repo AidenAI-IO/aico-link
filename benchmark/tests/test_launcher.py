@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -25,6 +26,55 @@ from launcher.net import container_proxy, container_side_url, host_side_url
 from launcher.server import COOKIE_NAME, Launcher, create_server
 from launcher.store import Store, lock_state_dir
 from launcher.system import System
+
+
+def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path):
+    """Exercise the real entrypoint and process on both POSIX and Windows, without a phone."""
+    from launcher.bridges import IOSDeviceBridge
+    from launcher.bridgebase import BridgeContext
+
+    ready, closed, stop_file = (tmp_path / name for name in ("ready", "closed", "stop"))
+    fixture = tmp_path / "ios_shutdown_fixture.py"
+    fixture.write_text(
+        "from pathlib import Path\n"
+        "from types import SimpleNamespace\n"
+        "import ios_device.__main__ as entry\n"
+        f"ready, closed = Path({str(ready)!r}), Path({str(closed)!r})\n"
+        "class Transport:\n"
+        "    runner = None\n"
+        "    def __init__(self, *_): pass\n"
+        "    def close(self): closed.touch()\n"
+        "class Server:\n"
+        "    state = SimpleNamespace(acquire=lambda *_: None)\n"
+        "    def __init__(self, *_, **kw): pass\n"
+        "    def start(self): ready.touch(); return 'http://127.0.0.1:1'\n"
+        "    def stop(self): pass\n"
+        "entry.USBTransport = Transport\n"
+        "entry.IOSDevice = lambda *_: SimpleNamespace(check_device=lambda: {})\n"
+        "entry.IOSServer = Server\n"
+        f"entry.main(['--stop-file', {str(stop_file)!r}])\n"
+    )
+    system = System()
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    pid = system.start_process([sys.executable, "-u", "-m", "ios_shutdown_fixture"],
+                               cwd=tmp_path, log_path=tmp_path / "bridge.log", env=env)
+    proc = system._bridge_procs[pid]
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists(), (tmp_path / "bridge.log").read_text()
+        ctx = BridgeContext("test", {}, {}, system, None, tmp_path, tmp_path / "bridge.log",
+                            runtime={"bridge_pid": pid, "bridge_module": "ios_shutdown_fixture",
+                                     "bridge_stop_file": str(stop_file)})
+        IOSDeviceBridge().stop(ctx)
+        assert proc.wait(timeout=2) == 0
+        assert closed.exists(), "WDA transport.close() was skipped"
+        assert not stop_file.exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
 
 
 class FakeSystem(System):
@@ -71,7 +121,7 @@ class FakeSystem(System):
             return done(self._uv(args))
         if args[0] in {"xcode-select", "xcrun"}:
             return done(out="/usr/bin/swiftc\n") if self.xcode else done(1, err="no developer tools")
-        if args[0].endswith("/bin/python") and "-c" in args:  # pyenv import probe
+        if Path(args[0]).name in {"python", "python.exe"} and "-c" in args:  # pyenv import probe
             return done() if self.deps_installed else done(1, err="ModuleNotFoundError")
         if args[2:5] == ["pymobiledevice3", "usbmux", "list"]:
             return done(out=self.usbmux)
@@ -120,7 +170,7 @@ class FakeSystem(System):
 
     def _uv(self, args: list[str]) -> int:
         if args[1:2] == ["venv"]:  # uv venv --python 3.12 DIR
-            python = Path(args[-1]) / "bin" / "python"
+            python = pyenv.PythonEnv(Path(args[-1]).name, ()).python(Path(args[-1]).parent.parent)
             python.parent.mkdir(parents=True)
             python.touch()
         if args[1:3] == ["pip", "install"]:
@@ -171,6 +221,9 @@ class FakeSystem(System):
         self.events.append(f"terminate {pid}")
         self.pids.pop(pid, None)
 
+    def open_console(self, args, *, cwd):
+        self.calls.append([str(arg) for arg in args])
+
     def post_json(self, url, payload, *, headers=None, timeout=10.0) -> int:
         self.posts.append((url, dict(headers or {})))
         return 200
@@ -191,6 +244,19 @@ class FakeSystem(System):
 @pytest.fixture
 def fake() -> FakeSystem:
     return FakeSystem()
+
+
+def test_first_ios_setup_opens_local_console_without_requiring_installed_wda(app, fake):
+    fake.os = "win32"
+    fake.xcode = False
+    fake.usbmux = "[]"
+    result = app.run_action("ios_device", "prepare_device", {"config": {}})
+    assert result["ok"]
+    command = fake.calls[-1]
+    assert command[1:3] == ["-m", "ios_device.prepare"]
+    assert "--state-dir" in command and "--pause" in command
+    assert "does not mean WDA is ready" in result["message"]
+    assert not fake.started, "setup must have an interactive console, not a logged bridge process"
 
 
 @pytest.fixture
@@ -585,7 +651,7 @@ def test_host_bridges_start_with_route_python_and_bind_host(
 
     (argv,) = fake.started
     if expected["python"] == "venv":
-        assert argv[0] == str(app.state_dir / "pyenv" / bridge_type / "bin" / "python")
+        assert argv[0] == str(pyenv.PythonEnv(bridge_type, ()).python(app.state_dir))
         assert any(call[1:3] == ["pip", "install"] for call in fake.calls), "missing dependencies are installed"
     else:
         assert argv[0] == sys.executable
@@ -638,7 +704,7 @@ def test_required_checkbox_must_be_confirmed(app: Launcher, fake: FakeSystem):
         ("darwin", True, {"adb"}, {"desktop", "iphone_mirroring", "ios_device", "vphone", "adb_android"}),
         ("darwin", False, set(), {"desktop", "ios_device", "vphone", "adb_android"}),
         ("linux", True, set(), {"desktop", "adb_android"}),
-        ("win32", True, set(), {"adb_android"}),
+        ("win32", True, set(), {"ios_device", "adb_android"}),
     ],
 )
 def test_availability_comes_from_cached_host_facts(app: Launcher, fake: FakeSystem, os_name, xcode, missing, expected):
@@ -715,7 +781,7 @@ def test_pyenv_reuses_or_installs(tmp_path: Path, fake: FakeSystem, python_exist
             pyenv.ensure(fake, env, tmp_path, run)
         return
     python, installed = pyenv.ensure(fake, env, tmp_path, run)
-    assert python == str(tmp_path / "pyenv" / "demo" / "bin" / "python")
+    assert python == str(pyenv.PythonEnv("demo", ()).python(tmp_path))
     assert steps == expected_steps and installed == bool(expected_steps)
 
 
@@ -774,7 +840,7 @@ def test_vphone_start_passes_the_values_the_launcher_resolved(
 
     (argv,) = fake.started
     flags = {argv[i]: argv[i + 1] for i in range(len(argv) - 1) if argv[i].startswith("--")}
-    assert flags["--socket"] == "/vm/from-file.sock"
+    assert flags["--socket"] == str(Path("/vm/from-file.sock"))
     assert flags["--env-file"] == str(env_file)
     assert (flags["--guest-ssh-port"], flags["--guest-ssh-user"]) == ("2222", "mobile")
 

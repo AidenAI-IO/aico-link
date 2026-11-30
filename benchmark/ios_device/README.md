@@ -13,15 +13,61 @@ this target, especially its `quick_actions.json`.
 
 ## Prerequisites and Installation
 
-The supported setup uses macOS, full Xcode, an Apple Development signing team,
-and a USB-connected iPhone with Developer Mode enabled. Unlock the phone,
-approve **Trust This Computer**, and finish any developer authorization shown
-by iOS/Xcode. These initial trust and developer prompts require the user;
-the bridge reports connection failures instead of attempting to approve them.
-Xcode must support the connected iOS version and prepare its developer image
-and CoreDevice tunnel. Open the device in Xcode's Devices and Simulators first.
-On macOS, runner startup prefers Apple's native developer tunnel; the upstream
-tunnel selector falls back to userspace if the native tunnel is unavailable.
+The Launcher supports first-time setup on Windows and macOS. A phone does not
+need WDA installed beforehand. Windows USB setup requires iOS 17.4 or later,
+[Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k), and the Apple
+Mobile Device Service running. Keep the phone unlocked and connected by USB.
+
+1. Start [Aico Launcher](../launcher/README.md) and select **iOS device**.
+2. Click **Prepare / renew iPhone**. It installs the isolated Python dependencies
+   and opens a local setup console. This action opens setup; it does not report
+   the phone as ready until setup and the subsequent **Check** succeed.
+3. Tap **Trust This Computer** on the phone. Setup reveals Developer Mode when
+   needed. Enable it under **Settings > Privacy & Security > Developer Mode**,
+   restart and confirm it on the phone, then run the action again.
+4. Sign in with your own Apple ID and complete 2FA in the local console. Select
+   the intended development team if more than one is available. The first build
+   needs [Rust](https://rustup.rs/) and, on Windows, the MSVC C++ Build Tools.
+   Alternatively set `AICO_WDA_SIGNER` to a built `aico-wda-sign` executable.
+   Neither a Mac nor Xcode is needed on the Windows installation path.
+5. Setup downloads the pinned Appium WDA device build, checks its SHA-256,
+   registers this device, obtains a development certificate and provisioning
+   profile, signs the runner and its nested code, and installs it. It never
+   revokes other certificates or uninstalls an existing runner to fix a failure.
+6. If iOS asks, trust your developer under **Settings > General > VPN & Device
+   Management**, enable **UI Automation**, and enter the passcode on the phone.
+   Press Enter in setup. It prepares the developer disk image (DDI), starts
+   XCTest, creates a WDA session, and captures a screenshot without sending input.
+7. Return to Launcher and click **Check**, then save and start the instance.
+
+Passwords and verification codes are read only in the local console, never
+through the Launcher API, configuration, command arguments, or logs. The signing
+key and anisette identity use the OS credential store. The anisette v3 service
+(default: `https://ani.iloader.app`) supplies machine-identity data; Apple receives
+the sign-in requests. CLI users can choose another HTTPS v3 service with
+`--anisette-url`. Setup does not save the Apple password for unattended renewal.
+
+Free Personal Team profiles usually last seven days and remain subject to
+Apple's sideloaded-app and App ID limits. **Check** reports the actual matching
+profile expiry and reminds you to renew within two days of expiry. Stop the
+instance and run **Prepare / renew iPhone** with the same Apple account/team to
+renew; the runner ID stays stable and an expired profile does not prevent renewal.
+Existing custom runners can still be selected with an explicit bundle ID. The
+new setup flow manages only Aico runners and does not replace custom signing.
+
+The bridge checks DDI services each time it starts and downloads/personalizes
+and mounts the image when needed, including after a phone restart. Initial DDI
+preparation needs internet access. Setup, probes and controllers hold one device
+lease, so concurrent Aico processes cannot renew or drive the same phone. Stop
+other XCTest controllers such as Xcode or Appium yourself.
+
+The pinned artifacts are Appium WebDriverAgent `16.15.3` (BSD-3-Clause), device
+archive SHA-256 `2176793538d902f6b1e61291e9997f68d306541f222ea715d256a7c6ce9d4fc5`,
+and `pymobiledevice3==11.52.1`. The cross-platform signing helper uses the pinned
+MIT-licensed isideload protocol library and LGPL-licensed apple-codesign-quick; see
+[signer/README.md](signer/README.md). This implementation was built and tested
+without contacting an Apple account. End-to-end Windows first install, renewal,
+and physical-device signing still require verification on a real Windows host.
 
 From `benchmark/`, create a separate Python environment:
 
@@ -31,7 +77,7 @@ uv venv --python 3.12 "$AICO_IOS_ENV"
 uv pip install --python "$AICO_IOS_ENV/bin/python" -r ios_device/requirements.txt
 ```
 
-WDA must be signed and installed before running the bridge. Obtain an upstream
+For the optional Xcode build path on a Mac, obtain an upstream
 WDA checkout and record the revision used. The implementation was exercised
 with WDA revision `3d6a4e03cdd673e540289c610f7e189f8ffea434` and
 pymobiledevice3 `11.52.1` on iOS 27.2.1. The helper copies the checkout before
@@ -50,10 +96,26 @@ append `.xctrunner` when starting the installed runner. Signing/provisioning
 errors must be resolved in Xcode with your own account. No signing keys or
 account credentials belong in this repository.
 
+CLI setup using a prepared Python environment (use `Scripts\python.exe` on
+Windows):
+
+```powershell
+cd benchmark
+uv venv --python 3.12 .venv-ios
+uv pip install --python .venv-ios\Scripts\python.exe -r ios_device/requirements.txt
+.venv-ios\Scripts\python.exe -m ios_device.prepare --state-dir ..\.cache\launcher
+```
+
 ## Start the Bridge and Agent
 
-After installing the signed runner, start the complete local workflow from
-the repository root with `python3 scripts/local_agent.py ios`. It builds the
+On Windows, use Launcher with Docker Desktop. `scripts/local_agent.py` is the
+separate native-host workflow and still requires macOS for iPhone targets.
+Leave **WebDriverAgent runner** at `auto` to discover the Aico runner's actual
+team-specific installed bundle ID. For manual bridge startup, use
+`--xctrunner auto` or an explicit runner ID.
+
+On macOS, after installing a signed runner, start the complete local workflow from
+the repository root with `python3 scripts/local_agent.py ios --xctrunner auto`. It builds the
 Agent, prepares dependencies, opens Config Web, and starts this bridge with
 the correct quick actions and task route. The manual commands below are for
 debugging the bridge separately.
