@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -176,23 +177,22 @@ def test_ios_runner_rejects_non_string_configuration(field):
 def test_ios_forced_stop_verifies_the_per_start_stop_file(tmp_path, same_start):
     from launcher.bridges import IOSDeviceBridge
     from launcher.bridgebase import BridgeContext
-    import shlex
     system = FakeSystem()
     stop_file = tmp_path / "folder with spaces" / "stop-original"
     actual_stop = stop_file if same_start else stop_file.with_name("stop-other")
     command = [sys.executable, "-m", "ios_device", "--stop-file", str(actual_stop)]
-    system.pids[123] = subprocess.list2cmdline(command) if sys.platform == "win32" else shlex.join(command)
+    pid = system.start_process(command, cwd=tmp_path, log_path=tmp_path / "bridge.log")
     ctx = BridgeContext("test", {}, {}, system, None, tmp_path, tmp_path / "bridge.log",
-                        runtime={"bridge_pid": 123, "bridge_module": "ios_device", "bridge_stop_file": str(stop_file)})
+                        runtime={"bridge_pid": pid, "bridge_module": "ios_device", "bridge_stop_file": str(stop_file)})
     bridge = IOSDeviceBridge()
     bridge.stop_timeout_sec = 0.2
     if same_start:
         bridge.stop(ctx)
-        assert not stop_file.exists() and 123 not in system.pids
+        assert not stop_file.exists() and pid not in system.pids
     else:
         with pytest.raises(RuntimeError, match="identity cannot be confirmed"):
             bridge.stop(ctx)
-        assert stop_file.exists() and 123 in system.pids
+        assert stop_file.exists() and pid in system.pids
 
 
 class FakeSystem(System):
@@ -327,7 +327,7 @@ class FakeSystem(System):
         args = [str(arg) for arg in args]
         pid = self.next_pid
         self.next_pid += 1
-        self.pids[pid] = " ".join(args)
+        self.pids[pid] = subprocess.list2cmdline(args) if sys.platform == "win32" else shlex.join(args)
         self.started.append(args)
         self.events.append(f"bridge-start {pid}")
         return pid
