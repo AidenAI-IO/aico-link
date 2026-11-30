@@ -141,19 +141,19 @@ func TestGetLocalizedModelsForProvider(t *testing.T) {
 
 func TestLocalizedProviderModelsIncludeProviderScopedReasoningCapability(t *testing.T) {
 	models := GetLocalizedModelsForProvider("openai", localeEnglishUS)
-	for _, item := range models {
-		if item.ID != "gpt-4o" {
-			continue
-		}
-		if item.Spec == nil || item.Spec.Reasoning == nil {
-			t.Fatalf("gpt-4o spec = %#v, want explicit unsupported reasoning capability", item.Spec)
-		}
-		if item.Spec.Reasoning.Supported {
-			t.Fatalf("gpt-4o reasoning = %#v, want unsupported", item.Spec.Reasoning)
-		}
-		return
+	if len(models) == 0 {
+		t.Fatal("expected openai models")
 	}
-	t.Fatal("openai display models do not include gpt-4o")
+	for _, item := range models {
+		if item.Spec == nil || item.Spec.Reasoning == nil {
+			t.Fatalf("%s spec = %#v, want reasoning capability from provider-scoped lookup", item.ID, item.Spec)
+		}
+	}
+	// Registry still carries gpt-4o as unsupported even when it is not displayed.
+	spec, ok := LookupModelSpec("openai", "gpt-4o")
+	if !ok || spec.Reasoning == nil || spec.Reasoning.Supported {
+		t.Fatalf("gpt-4o reasoning = ok=%v %+v, want unsupported", ok, spec.Reasoning)
+	}
 }
 
 func TestParseModelCatalogRejectsBadDefault(t *testing.T) {
