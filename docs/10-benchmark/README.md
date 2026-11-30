@@ -482,11 +482,16 @@ Task-selection metadata distinguishes a repetition change from changed coverage;
 older records without that metadata retain a general coverage-change notice.
 
 The daily benchmark workflow generates `dashboard.html` with the last 7 days
-of pass@1 trends and efficiency metrics. A switch at the top selects
-**Last 7 days** or **Latest run**. Each view opens with a summary of overall
-pass@1 and evaluation coverage, their change from the previous 7 days or the
-previous run, and each test area's pass@1, change, and coverage, expandable to
-its datasets. The 7-day view, which matches the Lark card, continues with
+of pass@1 trends and efficiency metrics. Scheduled and manually dispatched
+runs publish the dashboard and its JSON to `benchmark/daily/` on OSS. Retention
+follows the bucket's existing lifecycle configuration. The Actions summary
+links to the dashboard.
+
+A switch at the top selects **Last 7 days** or **Latest run**. Each view opens
+with a summary of overall pass@1 and evaluation coverage, their change from
+the previous 7 days or the previous run, and each test area's pass@1, change,
+and coverage, expandable to its datasets. The 7-day view, which matches the
+Lark card, continues with
 dataset trends; the latest-run view continues with each dataset's latest
 results and failure details. Overall rates pool usable eligible first attempts
 and exclude diagnostic suites. A separate `benchmark-weekly-report.yml`
