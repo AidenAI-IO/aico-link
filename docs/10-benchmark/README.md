@@ -482,7 +482,10 @@ Task-selection metadata distinguishes a repetition change from changed coverage;
 older records without that metadata retain a general coverage-change notice.
 
 The daily benchmark workflow generates `dashboard.html` with the last 7 days
-of pass@1 trends and efficiency metrics. The dashboard opens with the agent
+of pass@1 trends and efficiency metrics. Scheduled and manually dispatched
+runs publish the dashboard and its JSON to `benchmark/daily/` on OSS. Retention
+follows the bucket's existing lifecycle configuration. The Actions summary
+links to the dashboard. The dashboard opens with the agent
 models and overall pass@1 for the latest workflow run. The overall rate pools
 passes across eligible first attempts and is unavailable if any dataset lacks
 complete first-attempt counts. A separate `benchmark-weekly-report.yml`
