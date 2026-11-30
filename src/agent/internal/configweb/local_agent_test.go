@@ -130,7 +130,7 @@ func TestLocalAgentConfigRoundTrip(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
-		for _, forbidden := range []string{"local-test-secret", "keyboard_layout", "tap_wakeup_enabled", "wifi_status", "system_env", `"tts"`, `"storage"`} {
+		for _, forbidden := range []string{"local-test-secret", "keyboard_layout", "tap_wakeup_enabled", "wifi_status", "system_env", `"storage"`} {
 			if strings.Contains(w.Body.String(), forbidden) {
 				t.Fatalf("%s exposes %s", path, forbidden)
 			}
@@ -193,7 +193,7 @@ func TestLocalAgentUnreadableConfigReportsRepairState(t *testing.T) {
 func TestLocalAgentRejectsBoardOperations(t *testing.T) {
 	s := localTestServer(t, "http://127.0.0.1:1")
 	before, _ := os.ReadFile(s.options.AgentConfigPath)
-	for _, patch := range []string{`{"hid":{"keyboard_layout":"azerty"}}`, `{"agent":{"input_mode":"stt"}}`, `{"agent":null}`, `{"model_providers":null}`, `{"model":{"gpio_pin":1}}`, `{"model_providers":{"main":{"unknown":true}}}`, `{"agent":{"timezone":"UTC"},"storage":{}}`, `{"_provider_renames":{"tts_providers":{}}}`} {
+	for _, patch := range []string{`{"hid":{"keyboard_layout":"azerty"}}`, `{"agent":null}`, `{"model_providers":null}`, `{"model":{"gpio_pin":1}}`, `{"model_providers":{"main":{"unknown":true}}}`, `{"agent":{"timezone":"UTC"},"storage":{}}`, `{"_provider_renames":{"tts_providers":{}}}`} {
 		for _, step := range []struct{ method, path string }{{"PATCH", "/api/config"}, {"POST", "/api/config/plan"}} {
 			w := localRequest(s, step.method, step.path, `{"config":`+patch+`}`)
 			if w.Code != 400 {
@@ -209,7 +209,7 @@ func TestLocalAgentRejectsBoardOperations(t *testing.T) {
 	if w := localRequest(s, "POST", "/api/config/test", `{"section":"tts","values":{}}`); w.Code != 400 {
 		t.Fatal("voice test was exposed")
 	}
-	for _, path := range []string{"/wifi", "/firmware", "/advanced/config", "/basic", "/voice"} {
+	for _, path := range []string{"/wifi", "/firmware", "/advanced/config", "/basic"} {
 		if w := localRequest(s, "GET", path, ""); w.Code != 404 {
 			t.Fatalf("board page %s: %d", path, w.Code)
 		}
@@ -256,7 +256,12 @@ func TestLocalAgentLoopbackBoundaryAndEnvironment(t *testing.T) {
 	}
 }
 
-func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
+func TestLocalAgentPCSettingsRoundTrip(t *testing.T) {
+	t.Run("native", func(t *testing.T) { testPCSettingsRoundTrip(t, false) })
+	t.Run("container", func(t *testing.T) { testPCSettingsRoundTrip(t, true) })
+}
+
+func testPCSettingsRoundTrip(t *testing.T, container bool) {
 	resetCalls := 0
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
@@ -269,49 +274,57 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"applied":false,"pending":true,"state":"pending"}`)
 	}))
 	defer runtime.Close()
-	base := localTestServer(t, runtime.URL)
-	options := base.options
-	options.LocalAgent = false
-	options.ContainerAgent = true
-	options.BindAddress = "0.0.0.0"
-	options.AgentInitScript = "/bin/true"
-	s, err := NewServer(options)
-	if err != nil {
-		t.Fatal(err)
+	s := localTestServer(t, runtime.URL)
+	shell := "local settings"
+	if container {
+		options := s.options
+		options.LocalAgent = false
+		options.ContainerAgent = true
+		options.BindAddress = "0.0.0.0"
+		options.AgentInitScript = filepath.Join(t.TempDir(), "agent-service")
+		if err := os.WriteFile(options.AgentInitScript, []byte("#!/bin/sh\ntest \"$1\" = restart\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		s, err = NewServer(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+		shell = "PC settings"
+		if err := os.WriteFile(filepath.Join(options.WebRoot, "container.html"), []byte(shell), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AICO_PUBLIC_AGENT_WEB_PORT", "51278")
+		t.Setenv("AICO_ENABLE_TERMINAL", "0")
+		t.Setenv("AICO_CLASSIC_VOICE", "0")
+		w := localRequest(s, "GET", "/api/device/status", "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"url":"http://127.0.0.1:51278"`) || !strings.Contains(w.Body.String(), `"device_type":"Android"`) ||
+			!strings.Contains(w.Body.String(), `"classic_voice_enabled":false`) || strings.Contains(w.Body.String(), `"terminal_url"`) {
+			t.Fatalf("container status: %d %s", w.Code, w.Body)
+		}
+		t.Setenv("AICO_ENABLE_TERMINAL", "1")
+		t.Setenv("AICO_CLASSIC_VOICE", "1")
+		w = localRequest(s, "GET", "/api/device/status", "")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"terminal_url":"http://127.0.0.1:51278/webtty/"`) ||
+			!strings.Contains(w.Body.String(), `"classic_voice_enabled":true`) {
+			t.Fatalf("enabled container capabilities: %d %s", w.Code, w.Body)
+		}
 	}
-	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
 	if s.storage != nil || s.services != nil || s.usbHTTP != nil || s.lanAccess != nil {
-		t.Fatal("container settings initialized board services")
-	}
-	if err := os.WriteFile(filepath.Join(options.WebRoot, "container.html"), []byte("PC settings"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("AICO_PUBLIC_AGENT_WEB_PORT", "51278")
-	t.Setenv("AICO_ENABLE_TERMINAL", "0")
-	t.Setenv("AICO_CLASSIC_VOICE", "0")
-	w := localRequest(s, "GET", "/api/device/status", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"url":"http://127.0.0.1:51278"`) || !strings.Contains(w.Body.String(), `"device_type":"Android"`) ||
-		!strings.Contains(w.Body.String(), `"classic_voice_enabled":false`) || strings.Contains(w.Body.String(), `"terminal_url"`) {
-		t.Fatalf("container status: %d %s", w.Code, w.Body)
-	}
-	t.Setenv("AICO_ENABLE_TERMINAL", "1")
-	t.Setenv("AICO_CLASSIC_VOICE", "1")
-	w = localRequest(s, "GET", "/api/device/status", "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"terminal_url":"http://127.0.0.1:51278/webtty/"`) ||
-		!strings.Contains(w.Body.String(), `"classic_voice_enabled":true`) {
-		t.Fatalf("enabled container capabilities: %d %s", w.Code, w.Body)
+		t.Fatal("PC settings initialized board services")
 	}
 	for _, path := range []string{"/", "/voice/model", "/model/main", "/memory"} {
-		if w := localRequest(s, "GET", path, ""); w.Code != 200 || w.Body.String() != "PC settings" {
-			t.Fatalf("container route %s: %d %s", path, w.Code, w.Body)
+		if w := localRequest(s, "GET", path, ""); w.Code != 200 || w.Body.String() != shell {
+			t.Fatalf("PC route %s: %d %s", path, w.Code, w.Body)
 		}
 	}
 	patch := `{"config":{"agent":{"input_mode":"realtime"},"voice_model":{"provider":"browser"},"voice_model_providers":{"browser":{"type":"openai","api_key":"voice-test-secret","model":"gpt-realtime"}}}}`
-	w = localRequest(s, "PATCH", "/api/config", patch)
+	w := localRequest(s, "PATCH", "/api/config", patch)
 	if w.Code != 200 || strings.Contains(w.Body.String(), "voice-test-secret") {
 		t.Fatalf("voice settings: %d %s", w.Code, w.Body)
 	}
-	cfg, err := agent.LoadRuntimeConfig(options.AgentConfigPath)
+	cfg, err := agent.LoadRuntimeConfig(s.options.AgentConfigPath)
 	if err != nil || cfg.VoiceModel.APIKey != "voice-test-secret" {
 		t.Fatalf("voice settings did not persist: %v", err)
 	}
@@ -324,7 +337,7 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("Classic preference update: %d %s", w.Code, w.Body)
 	}
-	cfg, err = agent.LoadRuntimeConfig(options.AgentConfigPath)
+	cfg, err = agent.LoadRuntimeConfig(s.options.AgentConfigPath)
 	if err != nil || cfg.InputMode != "stt" || cfg.STT.Language != "zh" || cfg.STT.APIKey != "stt-test-secret" ||
 		cfg.TTS.APIKey != "tts-test-secret" || cfg.TTS.Speed != 1.2 || cfg.QuickCapture.ScreenMemoryTTL != "30d" || cfg.VoiceNotifications.RetentionDays != 14 ||
 		cfg.Device.DeviceType != "iOS" {
@@ -333,7 +346,7 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 	for _, path := range []string{"/api/device/snapshot", "/api/config", "/api/config/schema"} {
 		w := localRequest(s, "GET", path, "")
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `"voice_model"`) || strings.Contains(w.Body.String(), "test-secret") {
-			t.Fatalf("container voice configuration %s: %d %s", path, w.Code, w.Body)
+			t.Fatalf("PC voice configuration %s: %d %s", path, w.Code, w.Body)
 		}
 		var payload struct {
 			Config   map[string]json.RawMessage `json:"config"`
@@ -349,18 +362,18 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 		}
 		for _, forbidden := range []string{"device", "audio", "storage"} {
 			if _, exposed := payload.Config[forbidden]; exposed {
-				t.Fatalf("container configuration %s exposes %s", path, forbidden)
+				t.Fatalf("PC configuration %s exposes %s", path, forbidden)
 			}
 			for _, section := range payload.Sections {
 				if section.Name == forbidden {
-					t.Fatalf("container schema exposes %s", forbidden)
+					t.Fatalf("PC schema exposes %s", forbidden)
 				}
 			}
 		}
 		for _, required := range []string{"stt", "stt_providers", "tts", "tts_providers", "quick_capture", "voice_notifications"} {
 			if path != "/api/config/schema" {
 				if _, exposed := payload.Config[required]; !exposed {
-					t.Fatalf("container configuration %s omits %s", path, required)
+					t.Fatalf("PC configuration %s omits %s", path, required)
 				}
 			} else {
 				found := false
@@ -370,13 +383,13 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 						for _, field := range section.Fields {
 							if (required == "quick_capture" && (field.Key == "enabled" || field.Key == "gpio_pin")) ||
 								(required == "voice_notifications" && field.Key == "enabled") {
-								t.Fatalf("container schema exposes hardware fields in %s", required)
+								t.Fatalf("PC schema exposes hardware fields in %s", required)
 							}
 						}
 					}
 				}
 				if !found {
-					t.Fatalf("container schema omits %s", required)
+					t.Fatalf("PC schema omits %s", required)
 				}
 			}
 		}
@@ -397,21 +410,25 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 		}
 	}
 	w = localRequest(s, "POST", "/api/memory/reset", "")
-	if w.Code != 200 || resetCalls != 1 || !strings.Contains(w.Body.String(), `"agent_restart_scheduled":true`) {
-		t.Fatalf("container memory reset: %d %s (calls=%d)", w.Code, w.Body, resetCalls)
+	if w.Code != 200 || resetCalls != 1 || !strings.Contains(w.Body.String(), fmt.Sprintf(`"agent_restart_scheduled":%t`, container)) {
+		t.Fatalf("PC memory reset: %d %s (calls=%d)", w.Code, w.Body, resetCalls)
 	}
 	if err := s.waitForAgentRestart(time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(s.llmLogDir(), 0700); err != nil {
+	logDir := s.options.ConfigDir()
+	if container {
+		logDir = filepath.Join(logDir, "log")
+	}
+	if err := os.MkdirAll(logDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.llmLogDir(), "agent.log"), []byte("container agent log"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(logDir, "agent.log"), []byte("PC agent log"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	w = localRequest(s, "GET", "/api/logs/support", "")
 	if w.Code != 200 {
-		t.Fatalf("container support archive: %d", w.Code)
+		t.Fatalf("PC support archive: %d", w.Code)
 	}
 	gz, err := gzip.NewReader(w.Body)
 	if err != nil {
@@ -430,25 +447,25 @@ func TestLocalAgentContainerSettingsRoundTrip(t *testing.T) {
 		}
 		if header.Name == "agent.log" {
 			data, _ := io.ReadAll(archive)
-			foundAgent = string(data) == "container agent log"
+			foundAgent = string(data) == "PC agent log"
 		}
 		if strings.HasPrefix(header.Name, "services/") || strings.HasPrefix(header.Name, "diagnostics/") || header.Name == "dmesg.log" {
-			t.Fatalf("container archive includes board diagnostics: %s", header.Name)
+			t.Fatalf("PC archive includes board diagnostics: %s", header.Name)
 		}
 	}
 	if !foundAgent {
-		t.Fatal("container archive omits the Agent log")
+		t.Fatal("PC archive omits the Agent log")
 	}
 	for _, path := range []string{"/wifi", "/firmware", "/storage", "/api/system/environment", "/api/services"} {
 		if w := localRequest(s, "GET", path, ""); w.Code != 404 {
-			t.Fatalf("container exposes %s: %d", path, w.Code)
+			t.Fatalf("PC exposes %s: %d", path, w.Code)
 		}
 	}
 	request := httptest.NewRequest("GET", "http://attacker.example/api/config", nil)
 	w = httptest.NewRecorder()
 	s.ServeHTTP(w, request)
 	if w.Code != 403 {
-		t.Fatal("container settings accepted a non-loopback browser host")
+		t.Fatal("PC settings accepted a non-loopback browser host")
 	}
 }
 

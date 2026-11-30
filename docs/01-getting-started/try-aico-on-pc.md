@@ -247,9 +247,10 @@ accepts a loopback bind. `--port` and `--agent-url` support other local ports.
 The command inherits the host process environment, including explicit proxy
 settings; it does not load the board's system environment or Wi-Fi proxy.
 
-The host profile provides model providers and credential tests, the main and
-decision models, prompts and context limits, web search, language, time zone,
-and Agent/model logs. API keys remain write-only. Both the API and navigation
+The native host serves the same PC settings as Launcher, including model
+providers, conversation, search, language, time zone, Realtime and Classic voice,
+memory retention and reset, and Agent logs and support-log export. API keys
+remain write-only. Both the API and navigation
 exclude board Wi-Fi, GPIO, voice hardware, storage maintenance, firmware, and
 system-service controls. Device type and environment bridge connections remain
 launch arguments; the overview reports the running Agent's actual target type.
