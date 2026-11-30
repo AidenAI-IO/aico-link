@@ -167,6 +167,7 @@ from this change:
 - Recovery entry through J2-18 in debug mode.
 - The GX8002 image itself: the `configs/aico_link_sch_v2_19.config` preset
   on branch `hw-v2` of `gx8002-lvp-tws` drives the wake line low for 100 ms
-  per recognition and logs on UART0. It has not been built or flashed.
+  per recognition and logs on UART0. It builds and passes the SDK image
+  checker; it has not been flashed.
 - GX8002 firmware download and its UART protocol on `/dev/ttyS4`, which this
   change does not implement.
