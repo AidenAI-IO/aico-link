@@ -36,6 +36,7 @@ func (t *LocationTool) Name() string { return toolBridgeLocation }
 func (t *LocationTool) Description() string {
 	return `Read the connected phone's current location (one fix) via the phone bridge. ` +
 		`Returns latitude, longitude, accuracy_m, captured_at, age_seconds, precise and, unless include_address is false, an address resolved on the phone (name, street, district, city, region, country, formatted). ` +
+		`With "cached": true the result is the district-level area recorded when Aico App was last open (see age_seconds and note): name only the district or city and say it may be out of date. ` +
 		`Use it only when the request depends on where the user is now, such as places nearby, directions, local weather, or "where am I"; request accuracy "coarse" when the city or district is enough. ` +
 		`The location is personal: use it for the current request and do not save it to memory unless the user asks.`
 }

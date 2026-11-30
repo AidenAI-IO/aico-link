@@ -664,6 +664,14 @@ provisional Always that the app cannot tell apart from a real one.
 When reverse geocoding fails, `address` is omitted and `address_error`
 explains why; the coordinates are still returned.
 
+Each time the iOS app comes to the foreground with location access, it records
+one coarse fix and its district-level address (no street or place name). When
+a fresh fix is impossible (While Using with the app in the background) or fails,
+and that record is under 24 hours old, the response returns it with
+`"cached": true`, `"precise": false`, its `age_seconds`, and a `note` telling the
+Agent to name only the district or city. Without a recent record the read fails
+as described above.
+
 ---
 
 ### 12. `health_query`
