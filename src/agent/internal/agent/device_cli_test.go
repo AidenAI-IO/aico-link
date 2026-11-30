@@ -565,7 +565,7 @@ func TestDeviceCLIAppDataRequiresTransportWithoutCapturingScreen(t *testing.T) {
 func TestDeviceCLITypeVerifiesAtTappedFieldWithoutRetapping(t *testing.T) {
 	var hints []*focusPointArgs
 	gesture := &stubTool{name: "touch_gesture", output: "ok"}
-	settle := &stubTool{name: "wait_for_stable_screen", output: `{"ok":true,"stable":true}`}
+	settle := &stubTool{name: "wait_for_stable_screen", output: `{"ok":true,"stable":true,"frames_differed":true}`}
 	typing := &stubTool{name: "enter_text", callFn: func(ctx context.Context, _ string) (string, error) {
 		hints = append(hints, deviceCLIFocusHint(ctx))
 		return `{"ok":true}`, nil
@@ -584,8 +584,10 @@ func TestDeviceCLITypeVerifiesAtTappedFieldWithoutRetapping(t *testing.T) {
 			t.Fatalf("%q: %+v, err=%v", args, result, err)
 		}
 	}
-	want := &focusPointArgs{X: 120, Y: 340, alreadyFocused: true}
-	if len(hints) != 3 || !reflect.DeepEqual(hints[0], want) || !reflect.DeepEqual(hints[1], want) || hints[2] != nil {
+	// Only the tap of the same type --at may be repeated after an app switch.
+	tapped := &focusPointArgs{X: 120, Y: 340, alreadyFocused: true, refocusable: true}
+	earlier := &focusPointArgs{X: 120, Y: 340, alreadyFocused: true}
+	if len(hints) != 3 || !reflect.DeepEqual(hints[0], tapped) || !reflect.DeepEqual(hints[1], earlier) || hints[2] != nil {
 		t.Fatalf("focus hints = %+v, want the tapped field until another UI action", hints)
 	}
 	if len(gesture.inputs) != 2 || !strings.Contains(gesture.inputs[0], `"x":120`) || strings.Contains(typing.inputs[0], "focus") {
@@ -593,5 +595,32 @@ func TestDeviceCLITypeVerifiesAtTappedFieldWithoutRetapping(t *testing.T) {
 	}
 	if len(settle.inputs) != 1 {
 		t.Fatalf("only typing right after a tap waits for the field to settle, got %d waits", len(settle.inputs))
+	}
+}
+
+func TestDeviceCLIFocusAndActionBookkeeping(t *testing.T) {
+	gesture := &stubTool{name: "touch_gesture", output: "ok"}
+	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"touch_gesture": gesture}}}}
+
+	// An App data command may switch to the companion app, so it clears the field.
+	capture := &deviceCLICapture{deferObservation: true, focus: &focusPointArgs{X: 1, Y: 2}}
+	_, _ = executeDeviceCLI(context.Background(), s, []string{"app", "clipboard", "read"}, capture)
+	if capture.focus != nil || !capture.focusChanged {
+		t.Fatalf("App data command kept the remembered field: %+v", capture.focus)
+	}
+
+	// type --at dispatches a tap and the text entry: reserve both before the first.
+	full := &deviceCLICapture{deferObservation: true, calls: make([]deviceCLIToolEvidence, maxDeviceCLIActions-1)}
+	if _, err := executeDeviceCLI(context.Background(), s, []string{"type", "--at", "1", "2", "x"}, full); err == nil || len(gesture.inputs) != 0 {
+		t.Fatalf("type --at exceeded the action limit: err=%v gestures=%v", err, gesture.inputs)
+	}
+
+	// look evidence reports the final capture, not the request.
+	look := &deviceCLICapture{deferObservation: true}
+	if result, err := executeDeviceCLI(context.Background(), s, []string{"look"}, look); err != nil || result.IsError {
+		t.Fatalf("look request failed: %+v, err=%v", result, err)
+	}
+	if err := look.finishShell(context.Background(), s.runtime, true); err == nil || len(look.calls) != 1 || !look.calls[0].IsError {
+		t.Fatalf("failed final capture must leave look evidence failed: err=%v calls=%+v", err, look.calls)
 	}
 }

@@ -40,14 +40,26 @@ const maxDeviceCLIActions = 64
 
 type deviceCLIFocusHintKey struct{}
 
+// deviceCLIFocusHintValue is the field location handed to enter_text.
+type deviceCLIFocusHintValue struct {
+	point *focusPointArgs
+	// tappedNow marks the tap of this type --at command. Only that point may be
+	// tapped again, after a Bridge app switch drops focus; an earlier point only
+	// locates the field for verification.
+	tappedNow bool
+}
+
 const (
 	// A tapped field stays the presumed typing target across shell calls for
-	// this long; any other UI action clears it sooner.
-	deviceCLIFocusTTL = time.Minute
-	// Typing right after a tap waits for the field and keyboard to settle,
-	// bounded by this timeout, instead of a fixed focus delay.
-	deviceCLITypeSettleTimeoutMs = 1000
-	deviceCLITypeSettleFallback  = 300 * time.Millisecond
+	// this long; any other UI action, App data command, or new tap clears it
+	// sooner. It is a verification hint, never a tap target.
+	deviceCLIFocusTTL = 30 * time.Second
+	// Typing right after a tap waits for the field to settle. A visible change
+	// such as a keyboard animation ends the wait once the screen is stable; if
+	// nothing changed yet, wait at least the quiet minimum after the tap, for a
+	// keyboard that appears late. Neither exceeds the cap after the tap.
+	deviceCLITypeSettleCap   = time.Second
+	deviceCLITypeSettleQuiet = 500 * time.Millisecond
 )
 
 // deviceCLIFocusMemory carries the last tapped point between shell calls.
@@ -76,12 +88,13 @@ func (m *deviceCLIFocusMemory) store(point *focusPointArgs) {
 // deviceCLIFocusHint returns the field a Device CLI shell tapped before typing.
 // enter_text uses it to verify the field without tapping it again.
 func deviceCLIFocusHint(ctx context.Context) *focusPointArgs {
-	point, _ := ctx.Value(deviceCLIFocusHintKey{}).(*focusPointArgs)
-	if point == nil {
+	value, _ := ctx.Value(deviceCLIFocusHintKey{}).(deviceCLIFocusHintValue)
+	if value.point == nil {
 		return nil
 	}
-	hint := *point
+	hint := *value.point
 	hint.alreadyFocused = true
+	hint.refocusable = value.tappedNow
 	return &hint
 }
 
@@ -96,8 +109,9 @@ type deviceCLICapture struct {
 	activityReported  bool
 	activitySucceeded bool
 	focus             *focusPointArgs // last tapped field, if no UI action followed
-	focusTapped       bool            // the previous action in this shell was that tap
+	focusTappedAt     time.Time       // set while the previous action in this shell was that tap
 	focusChanged      bool
+	lookEvidence      []int            // indexes of look screenshot evidence, settled by the final capture
 	zoom              *image.Rectangle // look --region: attach a detail crop of the final frame
 	zoomFrame         deviceCLIZoom
 }
@@ -106,7 +120,7 @@ func (c *deviceCLICapture) setFocus(point *focusPointArgs) {
 	c.focus, c.focusChanged = point, true
 }
 
-// trackFocus keeps the tapped field only until another UI action may move focus.
+// trackFocus keeps the tapped field only until another action may move focus.
 func (c *deviceCLICapture) trackFocus(call devicecli.Call, result ToolInvokeResponse, err error) {
 	succeeded := err == nil && !result.IsError
 	switch {
@@ -114,32 +128,47 @@ func (c *deviceCLICapture) trackFocus(call devicecli.Call, result ToolInvokeResp
 		point, ok := call.Input["point"].(map[string]int)
 		if !succeeded || !ok {
 			c.setFocus(nil)
-			c.focusTapped = false
+			c.focusTappedAt = time.Time{}
 			return
 		}
 		c.setFocus(&focusPointArgs{X: float64(point["x"]), Y: float64(point["y"])})
-		c.focusTapped = true
+		c.focusTappedAt = time.Now()
 	case call.Tool == "enter_text":
-		c.focusTapped = false
+		c.focusTappedAt = time.Time{}
 	case call.Tool == "screenshot":
 	default:
+		// Includes App data commands, which may switch to the companion app.
 		c.setFocus(nil)
-		c.focusTapped = false
+		c.focusTappedAt = time.Time{}
 	}
 }
 
-// settleForTyping waits for focus effects such as a keyboard animation after a
-// tap. A stable screen ends the wait early; without a stability probe, use a
-// short fixed delay.
+// settleForTyping waits for focus effects such as a keyboard animation after
+// the tap at tappedAt, within deviceCLITypeSettleCap of that tap.
 func (c *deviceCLICapture) settleForTyping(ctx context.Context, s *Server) {
-	c.focusTapped = false
-	result, err := invokeDeviceHTTP(ctx, s, devicecli.Call{
-		Tool: "wait_for_stable_screen", Input: map[string]any{"timeout_ms": deviceCLITypeSettleTimeoutMs},
-	})
-	if err == nil && !result.IsError {
+	tappedAt := c.focusTappedAt
+	c.focusTappedAt = time.Time{}
+	waitCtx, cancel := context.WithDeadline(ctx, tappedAt.Add(deviceCLITypeSettleCap))
+	defer cancel()
+	changed := false
+	if remaining := time.Until(tappedAt.Add(deviceCLITypeSettleCap)); remaining > 0 {
+		result, err := invokeDeviceHTTP(waitCtx, s, devicecli.Call{
+			Tool: "wait_for_stable_screen", Input: map[string]any{"timeout_ms": remaining.Milliseconds()},
+		})
+		var observed struct {
+			Stable         bool  `json:"stable"`
+			FramesDiffered *bool `json:"frames_differed"`
+		}
+		if err == nil && !result.IsError && json.Unmarshal([]byte(result.Output), &observed) == nil {
+			changed = observed.Stable && observed.FramesDiffered != nil && *observed.FramesDiffered
+		}
+	}
+	if changed {
 		return
 	}
-	_ = sleepWithContext(ctx, deviceCLITypeSettleFallback)
+	if wait := time.Until(tappedAt.Add(deviceCLITypeSettleQuiet)); wait > 0 {
+		_ = sleepWithContext(waitCtx, wait)
+	}
 }
 
 // Prefer the installed sibling on native launches; otherwise use the image PATH.
@@ -222,6 +251,14 @@ func (s *Server) handleDeviceCLIDrag(w http.ResponseWriter, req *http.Request) {
 	}, "Expected drag X1 Y1 X2 Y2 or drag-start X Y")
 }
 
+// handleDeviceCLIType runs type --at with the same tap, settle, and field hint
+// as a foreground shell, instead of enter_text's fixed focus delay.
+func (s *Server) handleDeviceCLIType(w http.ResponseWriter, req *http.Request) {
+	s.handleStandaloneDeviceCLI(w, req, func(args []string) bool {
+		return len(args) == 5 && args[0] == "type" && args[1] == "--at"
+	}, "Expected type --at X Y TEXT")
+}
+
 func (s *Server) handleDeviceCLIApp(w http.ResponseWriter, req *http.Request) {
 	s.handleStandaloneDeviceCLI(w, req, func(args []string) bool {
 		return len(args) >= 2 && args[0] == "app"
@@ -297,7 +334,7 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 		return ToolInvokeResponse{IsError: true, Error: err.Error(), ToolError: NewToolError(CodeInvalidArguments, err.Error())}, nil
 	}
 	scoped := context.WithValue(ctx, deviceCLICaptureKey{}, capture)
-	if len(capture.calls)+len(calls) > maxDeviceCLIActions {
+	if len(capture.calls)+deviceCLIActionCount(calls) > maxDeviceCLIActions {
 		return ToolInvokeResponse{}, fmt.Errorf("device-cli action limit per shell reached; continue in a new shell call")
 	}
 	if args[0] == "look" {
@@ -311,17 +348,24 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 				capture.zoom = &region
 				input["region"] = []int{region.Min.X, region.Min.Y, region.Max.X, region.Max.Y}
 			}
-			capture.calls = append(capture.calls, deviceCLIToolEvidence{Tool: "screenshot", Input: input})
+			// The frame is captured at shell exit; the evidence stays failed
+			// unless finishShell captures it.
+			capture.lookEvidence = append(capture.lookEvidence, len(capture.calls))
+			capture.calls = append(capture.calls, deviceCLIToolEvidence{Tool: "screenshot", Input: input, IsError: true})
 			return ToolInvokeResponse{}, nil
 		}
 		// Return the raw screenshot only to the CLI process, which saves the file.
 		return capture.invoke(scoped, s, calls[0])
 	}
 	if calls[0].AppData {
-		// Data-only operations do not trigger a final capture.
+		// Data-only operations do not trigger a final capture. They may switch
+		// to the companion app, so a remembered field no longer locates focus.
+		capture.setFocus(nil)
+		capture.focusTappedAt = time.Time{}
 		return capture.invoke(scoped, s, calls[0])
 	}
-	if capture.deferObservation {
+	if capture.deferObservation || typeAtFocus(calls[0]) != nil {
+		// Standalone type --at shares the foreground tap, settle, and hint path.
 		return capture.executeInShell(scoped, s, calls)
 	}
 	// Standalone HTTP drag retains its existing per-phase verification.
@@ -354,6 +398,26 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 	return result, nil
 }
 
+// typeAtFocus returns the field point of a type --at command.
+func typeAtFocus(call devicecli.Call) map[string]int {
+	if call.Tool != "enter_text" {
+		return nil
+	}
+	at, _ := call.Input["focus"].(map[string]int)
+	return at
+}
+
+// deviceCLIActionCount counts dispatched actions, including the tap of type --at.
+func deviceCLIActionCount(calls []devicecli.Call) int {
+	n := len(calls)
+	for _, call := range calls {
+		if typeAtFocus(call) != nil {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls []devicecli.Call) (ToolInvokeResponse, error) {
 	ctx = context.WithValue(ctx, compositeDragKey{}, &c.drag)
 	var result ToolInvokeResponse
@@ -364,7 +428,8 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 		c.needsScreenshot = true
 		callCtx := ctx
 		if call.Tool == "enter_text" {
-			if at, ok := call.Input["focus"].(map[string]int); ok {
+			tappedNow := false
+			if at := typeAtFocus(call); at != nil {
 				// type --at: tap through the recorded CLI path, then type without
 				// a second tap or the fixed focus delay of enter_text's focus input.
 				tap := devicecli.Call{Tool: "touch_gesture", Input: map[string]any{"type": "tap", "point": at}}
@@ -380,12 +445,13 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 					}
 				}
 				call.Input = input
+				tappedNow = true
 			}
-			if c.focusTapped {
+			if !c.focusTappedAt.IsZero() {
 				c.settleForTyping(ctx, s)
 			}
 			if c.focus != nil {
-				callCtx = context.WithValue(ctx, deviceCLIFocusHintKey{}, c.focus)
+				callCtx = context.WithValue(ctx, deviceCLIFocusHintKey{}, deviceCLIFocusHintValue{point: c.focus, tappedNow: tappedNow})
 			}
 		}
 		var err error
@@ -446,6 +512,9 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	}
 	if len(c.frame.ImageBytes) == 0 {
 		return fmt.Errorf("final screenshot unavailable; inspect the screen before retrying any action")
+	}
+	for _, i := range c.lookEvidence {
+		c.calls[i].IsError = false
 	}
 	if c.zoom != nil {
 		// Crop the full-resolution capture before the model frame is downscaled.

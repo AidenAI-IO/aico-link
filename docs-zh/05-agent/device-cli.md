@@ -14,8 +14,8 @@ device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, th
 
 横纵坐标均归一化为 0–1000。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。每次成功点按后固定等待 50 毫秒。运行 `device-cli` 的 shell 命令默认超时为 120 秒而不是 30 秒，以便打开 App 和 URL 的回退流程能够完成。下一步依赖新界面时，请拆成单独调用。命令链失败或超时后，先检查最终画面，因为前面的操作可能已经执行。若画面已旋转，方向检查可在派发前拒绝坐标输入。
 
-- `device-cli type --at X Y TEXT` 点按 X Y 处的编辑框，等待画面稳定（最多 1 秒）后输入文本。`device-cli type TEXT` 使用当前已聚焦的编辑框。两者都像不带 `route` 的 `enter_text` 一样选择路径：Phone Bridge 剪贴板可用时使用剪贴板并校验编辑框，否则使用设备输入（优先原生输入，其他情况下使用 HID/IME）。上一个操作是点按时，校验会把该点作为编辑框位置，不会再次点按；其他界面操作会清除该位置。
-- `device-cli app type TEXT` 强制使用 Phone Bridge 剪贴板路径，写入请求文本或确认已准备的剪贴板，再向当前焦点发送粘贴快捷键。命令报告剪贴板操作和粘贴派发结果，前台 shell 会附加最终截图。若派发失败且文本可能已插入，先检查画面再重试。iOS 未启用 PiP 时，需要最近准备的匹配剪贴板和可用的直接读取路径。
+- `device-cli type --at X Y TEXT` 点按 X Y 处的编辑框，等待画面稳定（最多 1 秒）后输入文本。`device-cli type TEXT` 使用当前已聚焦的编辑框。两者都像不带 `route` 的 `enter_text` 一样选择路径：环境提供原生输入时使用原生输入，否则在 Phone Bridge 剪贴板可用时使用剪贴板，其他情况下使用 HID/IME。原生输入和剪贴板路径会校验编辑框。上一个操作是点按时，校验会把该点作为编辑框位置，不会再次点按。其他界面操作、App 数据命令或超过 30 秒都会清除该位置。只有同一条 `type --at` 的点按会在 iOS Bridge 流程切换 App 并返回后重新点按。
+- `device-cli app type TEXT` 强制使用 Phone Bridge 剪贴板路径，写入请求文本或确认已准备的剪贴板，再向当前焦点发送粘贴快捷键，然后校验编辑框，不会回退到设备输入。前台 shell 会附加最终截图。若粘贴失败或无法校验且文本可能已插入，先检查画面再重试。iOS 未启用 PiP 时，需要最近准备的匹配剪贴板和可用的直接读取路径。
 
 文本输入使用 `device-cli type`。只有任务要求使用伴侣 App 粘贴路径时才使用 `device-cli app type`。多行文本使用一个包含实际换行的单引号参数。shell 工具的 JSON 示例为 `{"command":"device-cli type --at 500 600 'First line\nSecond line'"}`。避免 Bash 风格的 `$'...'` 和作为文本传入的字面量 `\n`。
 
@@ -64,7 +64,7 @@ device-cli app notification send --title Reminder --body 'Check the calendar' --
 
 ## 键盘快捷键
 
-`device-cli key meta+a` 和 `device-cli key meta a` 都会同时按下 Meta 和 A。支持多个修饰键，例如 `key ctrl+shift+tab`。全选等平台语义操作优先使用 `device-cli quick select_all`。
+`device-cli key meta+a` 和 `device-cli key meta a` 都会同时按下 Meta 和 A：一条 `key` 命令中的所有按键组成一个组合键。按顺序按键时，请使用多条 `key` 命令。支持多个修饰键，例如 `key ctrl+shift+tab`。全选等平台语义操作优先使用 `device-cli quick select_all`。
 
 未知按键或格式错误的组合键会返回非零状态。在 Agent shell 中，即使管道或后续成功命令掩盖了 CLI 的退出状态，失败的 `key` 请求也会将工具结果标记为失败。需要在失败后停止时，使用 `&&` 并避免掩盖退出状态的管道。
 

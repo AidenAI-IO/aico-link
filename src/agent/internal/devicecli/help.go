@@ -38,17 +38,17 @@ non-string value as JSON, and uses a JSON object for multiple result fields.`
 
 var helpNotes = map[string]string{
 	"app":                "App commands use the available companion routes. Use --help on a group or action to narrow this list.",
-	"app type":           "Paste into the focused field using the companion App clipboard. This does not verify the final field contents.",
+	"app type":           "Paste into the focused field using only the companion App clipboard, then verify the field. There is no device-input fallback.",
 	"app clipboard":      "Read prints the raw text (empty output is valid). Write an empty string to clear the clipboard.",
 	"app clipboard read": "Print only the clipboard text, without adding a newline.",
 	"app calendar":       "Use RFC3339 times with a timezone. For query, --start aliases --from and --end aliases --to.",
 	"app contacts":       "Repeat --phone-number or --email to supply multiple values.",
 	"app notification":   "Use an RFC3339 time with a timezone for --schedule-at. Omit it to send immediately; sound defaults to false.",
 	"look":               "Attach the screen to the shell result at shell exit; --region also attaches a detail crop. --save (or --dir) saves a JPEG (default directory /tmp) and prints its path instead. Region coordinates are normalized to 0–1000.",
-	"type":               "Enter text in the focused field; the companion clipboard is used and verified when available, otherwise device input. --at X Y taps the field first and waits for it to settle.",
+	"type":               "Enter text in the focused field through native insertion when available, otherwise the companion clipboard when usable, otherwise device input; native and clipboard entry verify the field. --at X Y taps the field first and waits for it to settle (at most 1 second).",
 	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. In an Agent shell, request a screenshot at shell exit.",
 	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap.",
-	"key":                "Use key meta+a or key meta a for a chord. Use key '+' for a literal plus.",
+	"key":                "All keys are pressed together as one chord: key meta+a or key meta a. Use separate key commands for a sequence. Use key '+' for a literal plus.",
 	"quick":              "Use a semantic action such as app_switch, dismiss_panel, copy, or paste.",
 }
 

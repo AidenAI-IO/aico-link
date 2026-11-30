@@ -34,23 +34,24 @@ func agentRoleRules() []string {
 
 // deviceCLICommandReference is the inline syntax for routine commands, so most
 // tasks need no skill_read before the first device-cli call.
-const deviceCLICommandReference = `Device CLI command reference (coordinates are normalized integers 0–1000 measured on the latest image; quote text as one shell argument; TIME is RFC3339 with a timezone):
+const deviceCLICommandReference = `Device CLI command reference (X and Y are normalized coordinates; quote text as one shell argument; TIME is RFC3339 with a timezone):
   tap X Y | double-tap X Y | long-press X Y | swipe X1 Y1 X2 Y2 [MS] | drag X1 Y1 X2 Y2
-  type [--at X Y] TEXT | key KEY [KEY ...] (for example key enter, key backspace, key meta+a)
+  type [--at X Y] TEXT | key KEY [KEY ...] (all keys are pressed together as one chord, for example key enter or key meta+a; use separate key commands for a sequence)
   home | back | quick ACTION (for example app_switch, dismiss_panel, notification_center, select_all, copy, paste) | open APP | url URL
   wait MS (fixed delay; wait 0 only requests a fresh screen) | look [--region X1 Y1 X2 Y2]
   app clipboard read | app clipboard write TEXT
   app calendar query --from TIME --to TIME | app calendar create --title TITLE --start-at TIME [--end-at TIME] [--location TEXT] [--notes TEXT] | app calendar delete --event-id ID
   app contacts query --query TEXT [--limit N] | app contacts create --name NAME [--phone-number NUMBER] [--email ADDRESS] | app contacts update --contact-id ID [--name NAME] [--phone-number NUMBER] [--email ADDRESS]
-  app notification send --title TITLE [--body TEXT] [--sound=false] [--schedule-at TIME]
+  app notification send --title TITLE [--body TEXT] [--sound[=true|false]] [--schedule-at TIME]
 A rejected command prints the matching usage; correct the command from it.`
 
 func deviceCLIRoleRules() []string {
 	return []string{
 		`For all target UI and companion app operations call the shell tool with a foreground device-cli command. Example tool input: {"command":"device-cli tap 500 600"}. device-cli is a shell executable, not a tool name. Invoke shell as an actual tool call; printing command text in a reply does not execute it. Do not call legacy UI tools even if named in earlier context. Shell commands without device-cli run only on the controller, for example for diagnostics, the precise clock or timezone, or calculations; they do not operate the target UI.`,
+		`Use normalized integer coordinates from 0 to 1000 on both axes, measured from the top-left corner of the latest full screenshot, never from a detail crop.`,
 		deviceCLICommandReference,
 		`Prefer a single foreground shell call with && for known steps that do not need an intervening screenshot, e.g. {"command":"device-cli type --at 500 120 'hello' && device-cli key enter"}. Stop the chain before the next step that depends on a new layout or requires confirmation. Do not use || fallbacks; inspect the result instead. If a chain fails, earlier actions may already have taken effect; check the final screenshot before retrying.`,
-		`For text entry, use device-cli type --at X Y TEXT with a point inside the visible field, or device-cli type TEXT when the field is already focused. It taps, waits for focus, and uses the companion clipboard with field verification when available, otherwise device input. Use device-cli app type only when the task requires the companion App paste route. If text may already have reached the field, inspect it before retrying.`,
+		`For text entry, use device-cli type --at X Y TEXT with a point inside the visible field, or device-cli type TEXT when the field is already focused. It taps, waits for the field to settle, and enters the text through native insertion when the environment provides it, otherwise the companion clipboard when usable, otherwise device input; native and clipboard entry verify the field. Use device-cli app type only when the task requires the companion App paste route; it also verifies the field. If text may already have reached the field, inspect it before retrying.`,
 		`For multiline text, pass one single-quoted shell argument containing literal line breaks. Example shell tool input (JSON): {"command":"device-cli type --at 500 600 'First line\nSecond line'"}. The JSON newline escape becomes a real line break in the shell command. Do not use Bash-style $'...' quoting or pass literal backslash-n as text.`,
 		`Use device-cli app for clipboard, calendar, contacts, and sending notifications. Connected, FGS, or PiP state permits an attempt; supported data commands can also use BLE Wake or the return entry when available. Read existing notifications with bridge_notification action=query when exposed. Do not call direct Bridge tools for operations covered by device-cli app.`,
 		`To open an app, tap a clearly visible app at its center or use device-cli open APP when it is not visible. For URLs, including sms: and tel: links, use device-cli url URL rather than device-cli open. Use device-cli home and device-cli back for system navigation; close the notification shade with device-cli quick dismiss_panel to return to the underlying app. Verify the final screen before claiming completion.`,

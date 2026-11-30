@@ -31,17 +31,19 @@ an input before dispatch if the display has turned since the Agent saw it.
 - `device-cli type --at X Y TEXT` taps the editable field at X Y, waits until
   the screen is stable (at most 1 second), and enters the text. `device-cli type
   TEXT` uses the field that is already focused. Both choose the route like
-  `enter_text` without `route`: the Phone Bridge clipboard with field
-  verification when it is usable, otherwise device input (native insertion
-  where available, otherwise HID/IME). When the previous action was a tap,
-  verification uses that point as the field location and does not tap it again;
-  any other UI action clears it.
+  `enter_text` without `route`: native insertion when the environment provides
+  it, otherwise the Phone Bridge clipboard when it is usable, otherwise HID/IME.
+  Native insertion and the clipboard route verify the field. When the previous
+  action was a tap, verification uses that point as the field location without
+  tapping it again. Another UI action, an App data command, or 30 seconds
+  clears that point. Only the tap of the same `type --at` is repeated, after an
+  iOS Bridge flow switches apps and back.
 - `device-cli app type TEXT` forces the Phone Bridge clipboard route. It
   writes the requested text or confirms the prepared clipboard before sending the paste shortcut to the focused
-  field. A successful clipboard operation and paste dispatch are sufficient;
-  it does not read the field back or fall back to device typing. The foreground
-  shell still attaches its normal final screenshot. If dispatch fails and the
-  text may already be present, inspect the screen before retrying. On iOS
+  field, then verifies the field. It does not fall back to device typing. The foreground
+  shell still attaches its normal final screenshot. If the paste fails or cannot
+  be verified and the text may already be present, inspect the screen before
+  retrying. On iOS
   without PiP, this command needs a recently prepared matching clipboard and a usable direct clipboard read route.
 
 Use `device-cli type` for text entry. Use `device-cli app type` only when a
@@ -129,7 +131,8 @@ keep their existing routing and UI fallbacks.
 ## Keyboard shortcuts
 
 `device-cli key meta+a` and `device-cli key meta a` both press Meta and A
-simultaneously. Multiple modifiers are supported, for example `key ctrl+shift+tab`.
+simultaneously: all keys of one `key` command form a single chord. Use separate
+`key` commands for a sequence. Multiple modifiers are supported, for example `key ctrl+shift+tab`.
 For platform-specific actions such as Select All, prefer `device-cli quick select_all`.
 An unknown key or malformed chord makes the CLI exit nonzero. In an Agent shell,
 a failed `key` request also marks the tool result as failed, even if a pipe or a

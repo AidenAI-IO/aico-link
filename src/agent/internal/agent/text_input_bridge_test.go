@@ -17,7 +17,7 @@ func callEnterTextBridgeForTest(ctx context.Context, tool *textInputBridge, inpu
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
 		return "", err
 	}
-	result, _ := tool.runClipboardFirstResult(ctx, args, true)
+	result, _ := tool.runClipboardFirstResult(ctx, args, false)
 	return jsonString(result), nil
 }
 
@@ -521,6 +521,7 @@ func TestDeviceCLITextRoutesDoNotSwitchBackends(t *testing.T) {
 		name, route, platform, code                 string
 		connected, fgs, pip, writeFails, pasteFails bool
 		fresh                                       bool // no prepared clipboard
+		unverified                                  bool // the pasted text is not seen in the field
 		wantWrites, wantPastes                      int
 		wantDevice                                  bool
 	}{
@@ -530,7 +531,8 @@ func TestDeviceCLITextRoutesDoNotSwitchBackends(t *testing.T) {
 		{name: "app pastes through PiP without WebSocket", route: "app", platform: "ios", pip: true, wantWrites: 1, wantPastes: 1},
 		{name: "app refreshes an Android clipboard even after a recorded write", route: "app", platform: "android", connected: true, wantWrites: 1, wantPastes: 1},
 		{name: "app write failure does not fall back", route: "app", platform: "android", connected: true, writeFails: true, wantWrites: 1, code: CodeToolExecutionFailed},
-		{name: "app ambiguous paste failure does not replay", route: "app", platform: "ios", pip: true, pasteFails: true, wantWrites: 1, wantPastes: 1, code: CodeToolExecutionFailed},
+		{name: "app ambiguous paste failure does not replay", route: "app", platform: "ios", pip: true, pasteFails: true, unverified: true, wantWrites: 1, wantPastes: 1, code: CodeToolExecutionFailed},
+		{name: "app reports an unverified paste", route: "app", platform: "android", connected: true, unverified: true, wantWrites: 1, wantPastes: 1, code: CodeToolExecutionFailed},
 		{name: "connected but no usable paste route", route: "app", platform: "ios", connected: true, code: CodeModuleUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -553,7 +555,7 @@ func TestDeviceCLITextRoutesDoNotSwitchBackends(t *testing.T) {
 				return `{"ok":true}`, nil
 			}}
 			shot := &recordingTextInputTool{name: "screenshot", out: `{"format":"jpeg","width":100,"height":100,"data":"abc"}`}
-			vision := &nativeVerificationStub{err: fmt.Errorf("unexpected vision verification")}
+			vision := &nativeVerificationStub{analysis: textInputScreenAnalysis{TargetMatched: !tc.unverified, FieldText: text}}
 			hw := &textInputHardwareDeps{deviceTypeFn: func() string { return tc.platform }, keyboardText: typing, keyboardTap: keyboard,
 				quickAction: quick, screenshot: shot}
 			writes := 0
@@ -579,10 +581,10 @@ func TestDeviceCLITextRoutesDoNotSwitchBackends(t *testing.T) {
 			if err != nil || result.IsError != (tc.code != "") || (tc.code != "" && (result.ToolError == nil || result.ToolError.Code != tc.code)) {
 				t.Fatalf("unexpected result %+v, err=%v", result, err)
 			}
-			if tc.route == "app" && (len(shot.calls) != 0 || vision.calls != 0) {
-				t.Fatalf("explicit app typing must not capture or verify the field: screenshots=%d vision=%d", len(shot.calls), vision.calls)
+			if tc.route == "app" && tc.wantPastes > 0 && !tc.pasteFails && vision.calls != 1 {
+				t.Fatalf("explicit app typing must verify the pasted field once, got %d checks", vision.calls)
 			}
-			if tc.pasteFails && !strings.Contains(result.Error, "Text may already be present") {
+			if (tc.pasteFails || tc.unverified) && !strings.Contains(result.Error, "Text may already be present") {
 				t.Fatalf("ambiguous dispatch must warn against replay: %q", result.Error)
 			}
 			if writes != tc.wantWrites || len(quick.inputs) != tc.wantPastes || (len(typing.calls) > 0) != tc.wantDevice || (!tc.wantDevice && len(keyboard.calls) > 0) {

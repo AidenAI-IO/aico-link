@@ -92,6 +92,9 @@ func run(base string, args []string, stdout io.Writer) error {
 	if calls[0].AppData {
 		return runCall(client, base+"/api/device-cli/app", args, "", nil, stdout)
 	}
+	if len(args) == 5 && args[0] == "type" && args[1] == "--at" {
+		return runCall(client, base+"/api/device-cli/type", args, "", nil, stdout)
+	}
 	if args[0] == "drag" || args[0] == "drag-start" {
 		return runCall(client, base+"/api/device-cli/drag", args, "", nil, stdout)
 	}
