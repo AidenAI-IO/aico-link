@@ -283,7 +283,10 @@ it('saves a typed main model id through the combobox field', async () => {
   app.model.dispose();
 });
 it('excludes rejected custom models from saved choices', async () => {
-  const config = { model: { provider: 'demo', model: 'original' }, model_providers: { demo: { type: 'openai' } } };
+  const config = {
+    model: { provider: 'demo', model: 'original' },
+    model_providers: { demo: { type: 'openai' } },
+  };
   const send: Transport = async (path) => {
     if (path.startsWith('/api/models')) return { models: [] };
     if (path === '/api/config/plan') throw { status: 400, error: 'rejected' };
