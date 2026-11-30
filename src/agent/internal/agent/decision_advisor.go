@@ -211,6 +211,8 @@ type jevResult[T any] struct {
 // confident decision-model answer is used as soon as it arrives and the main
 // model call is canceled; otherwise the main model's answer is used. An
 // unconfident answer therefore never adds latency over the main model alone.
+// A main model that fails is no answer, however fast it fails: the decision
+// model is still awaited, and its confident answer is used.
 func decideRace[T any](ctx context.Context, p decisionPoint[T], cfg DecisionModelConfig, client *decision.Client) (T, bool, error) {
 	minConfidence := cfg.MinConfidenceOrDefault()
 	type llmResult struct {
@@ -246,9 +248,27 @@ func decideRace[T any](ctx context.Context, p decisionPoint[T], cfg DecisionMode
 		var zero T
 		return zero, false, ctx.Err()
 	case llm := <-llmDone:
+		cancelLLM()
+		if llm.err != nil {
+			select {
+			case got := <-jevDone:
+				jev = &got
+			case <-ctx.Done():
+				return llm.value, true, llm.err
+			}
+			if jev.err == nil && jev.outcome.Confident {
+				logComparison(p, provider, jev.outcome, nil, jev.ms, llm.value, llm.err, llm.ms, "llm_error")
+				return jev.outcome.Value, false, nil
+			}
+			fallback := "low_confidence"
+			if jev.err != nil {
+				fallback = "error: " + jev.err.Error()
+			}
+			logComparison(p, provider, jev.outcome, jev.err, jev.ms, llm.value, llm.err, llm.ms, fallback)
+			return llm.value, true, llm.err
+		}
 		// The main model answered first; its answer stands. The decision
 		// model's answer is still logged for comparison once it arrives.
-		cancelLLM()
 		go func() {
 			got := <-jevDone
 			logComparison(p, provider, got.outcome, got.err, got.ms, llm.value, llm.err, llm.ms, "llm_first")

@@ -900,7 +900,8 @@ api_key = "sk-or-..."
 Each decision below asks both models at once. A decision-model answer that
 reaches `min_confidence` is used as soon as it arrives and the main-model call
 is canceled; otherwise the main model's answer is used, so an unsure decision
-model adds no latency.
+model adds no latency. When the main-model call fails, the decision model is
+still awaited and its confident answer is used.
 
 | Op in the log           | Decision                                          | What the decision model may decide       |
 | ----------------------- | ------------------------------------------------- | ---------------------------------------- |
@@ -976,6 +977,15 @@ because a notification's text is controlled by third parties; `recall_memory`
 still finds them, and any memory not recalled automatically, by topic. An unsure answer or a failed
 request recalls nothing. The memory texts offered are sent to the decision
 model provider.
+
+When the user speaks over a background-task result in a realtime session,
+their words are judged once they are transcribed (`interrupted_report`): do
+they still want the rest of the result? Like the decisions in the table, both
+models are asked and a confident decision-model answer wins; without a
+decision model the main model answers alone, bounded at 8 seconds. The answer
+is "wanted", "unwanted", or "unsure", and a failed request counts as unsure.
+The result text and the user's words are sent to the model providers. See
+[Realtime Voice](realtime-voice.md) for what each answer does.
 
 The TypeSafe API is region-restricted (HTTP 451 outside supported regions);
 the Agent reaches every decision provider through the same proxy environment it
