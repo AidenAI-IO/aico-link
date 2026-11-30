@@ -306,14 +306,22 @@ it('excludes rejected custom models from saved choices', async () => {
 });
 it('warns after saving a model when the connection probe fails', async () => {
   let config: Configuration = {
-    model: { provider: 'demo', model: 'original' },
+    model: {
+      provider: 'demo',
+      model: 'original',
+      reasoning_effort: 'high',
+      temperature: 0.2,
+    },
     model_providers: { demo: { type: 'openai' } },
   };
+  let probe: Record<string, unknown> | undefined;
   const send: Transport = async (path, options) => {
     if (path.startsWith('/api/models')) return { models: [{ id: 'listed', recommended: true }] };
     if (path === '/api/config/plan') return { apply: 'live' };
-    if (path === '/api/config/test')
+    if (path === '/api/config/test') {
+      probe = JSON.parse(String(options?.body || '{}')).values;
       return { ok: false, results: [{ passed: false, detail: '401' }] };
+    }
     if (options?.method === 'PATCH') {
       config = {
         ...config,
@@ -333,6 +341,12 @@ it('warns after saving a model when the connection probe fails', async () => {
   expect(config.model?.model).toBe('listed');
   await act(flush);
   expect(screen.getByText('Connection failed: 401')).toBeTruthy();
+  expect(probe).toMatchObject({
+    provider: 'demo',
+    model: 'listed',
+    reasoning_effort: 'high',
+    temperature: 0.2,
+  });
   app.model.dispose();
 });
 it.each(['voice', 'decision'])(

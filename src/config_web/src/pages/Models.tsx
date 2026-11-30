@@ -142,15 +142,20 @@ export async function warnIfModelUnreachable(
   values: { provider?: string; model?: string },
 ) {
   const provider = String(values.provider || '').trim();
-  const model = String(values.model || '').trim();
-  if (!provider || !model) return;
+  const modelId = String(values.model || '').trim();
+  if (!provider || !modelId) return;
+  // Merge the just-selected provider/model onto the saved model section so the
+  // probe keeps temperature / reasoning_effort / … instead of zeroing them and
+  // falling back to provider defaults (same shape as the manual ConnectionTest).
+  const saved = section(props.model.store.get(props.model.config) || {}, 'model');
+  const probe = { ...saved, provider, model: modelId };
   try {
     const response = await props.model.send<{
       ok?: boolean;
       results?: { passed: boolean; detail?: string }[];
     }>('/api/config/test', {
       method: 'POST',
-      ...json({ section: 'model', values: { provider, model } }),
+      ...json({ section: 'model', values: probe }),
     });
     if (response.ok) return;
     const detail = response.results?.find((entry) => !entry.passed)?.detail?.trim();
@@ -895,6 +900,12 @@ export function ProviderEditPage(props: PageProps) {
           catalog.models.find((model) => model.recommended)?.id ||
           catalog.models[0]?.id ||
           current;
+      // Offline / empty catalogues must not PATCH an empty model.model — the
+      // agent rejects that for every real provider and the switch would fail.
+      if (!String(selected).trim()) {
+        toast(msg('model.switch_needs_model', '无法切换：模型目录不可用，且当前没有可用的模型 ID'));
+        return;
+      }
       const result = await saver.apply(
         'model.provider',
         await selectModel(props, name, record.type, selected, saver.config.model?.reasoning_effort),
