@@ -80,6 +80,9 @@ type PhoneEnvironment struct {
 	SystemApps       []AvailableAppInfo     `json:"system_apps,omitempty"`
 	ThirdPartyApps   []AvailableAppInfo     `json:"third_party_apps,omitempty"`
 	AvailableApps    []AvailableAppInfo     `json:"available_apps,omitempty"`
+	// ConnectedApps lists the apps whose data the user let Aico read, e.g.
+	// health, location, calendar, contacts, notifications.
+	ConnectedApps []string `json:"connected_apps,omitempty"`
 }
 
 type PhoneBatteryInfo struct {
@@ -119,27 +122,31 @@ type PhoneBridgeStatus struct {
 }
 
 type PhoneBridge struct {
-	mu                     sync.Mutex
-	conn                   *websocket.Conn
-	connected              bool
-	platform               string
-	configuredPlatform     string
-	phoneID                string
-	lastHeartbeatAt        time.Time
-	appState               string
-	appStateAt             time.Time
-	deviceOrientation      string
-	deviceOrientationAt    time.Time
-	returnEntry            string
-	returnEntryOK          bool
-	returnEntrySeen        bool
-	pipBridgeEnabled       bool
-	pipBridgeSeen          bool
-	fgsBridgeEnabled       bool
-	fgsBridgeSeen          bool
-	fgsBridgeAt            time.Time
-	environment            *PhoneEnvironment
-	environmentAt          time.Time
+	mu                  sync.Mutex
+	conn                *websocket.Conn
+	connected           bool
+	platform            string
+	configuredPlatform  string
+	phoneID             string
+	lastHeartbeatAt     time.Time
+	appState            string
+	appStateAt          time.Time
+	deviceOrientation   string
+	deviceOrientationAt time.Time
+	returnEntry         string
+	returnEntryOK       bool
+	returnEntrySeen     bool
+	pipBridgeEnabled    bool
+	pipBridgeSeen       bool
+	fgsBridgeEnabled    bool
+	fgsBridgeSeen       bool
+	fgsBridgeAt         time.Time
+	environment         *PhoneEnvironment
+	environmentAt       time.Time
+	// The last reported connected apps and phone time zone. Unlike
+	// environment they outlive a disconnect: an iOS app in the background
+	// (PiP, BLE Wake) often has no WebSocket but still serves data commands.
+	companionFacts         CompanionFacts
 	hidConnectionState     func() (connected, known bool)
 	hidConnected           bool
 	hidConnectionKnown     bool
@@ -521,6 +528,7 @@ func (pb *PhoneBridge) handleEnvironmentEvent(resp BridgeCommandResponse) bool {
 	}
 	pb.environment = &env
 	pb.environmentAt = time.Now()
+	pb.rememberCompanionFactsLocked(env)
 	pb.lastHeartbeatAt = pb.environmentAt
 	if hasPhoneScreenDimensions(env.Screen) &&
 		(pb.phoneID != "" || (pb.hidConnectionKnown && pb.hidConnected)) {
@@ -920,6 +928,18 @@ func (pb *PhoneBridge) UpdateState() map[string]string {
 		ret["app_platform"] = ""
 	}
 
+	// The phone data the user connected and the phone's time zone, kept
+	// across disconnects so a backgrounded app still reports them.
+	facts := pb.CompanionAppFacts()
+	ret["app_connected_apps"] = ""
+	if facts.Known {
+		ret["app_connected_apps"] = "none"
+		if len(facts.ConnectedApps) > 0 {
+			ret["app_connected_apps"] = strings.Join(facts.ConnectedApps, ",")
+		}
+	}
+	ret["app_time_zone"] = facts.TimeZone
+
 	return ret
 }
 
@@ -1177,7 +1197,72 @@ func clonePhoneEnvironment(env PhoneEnvironment) PhoneEnvironment {
 	if len(env.AvailableApps) > 0 {
 		env.AvailableApps = append([]AvailableAppInfo(nil), env.AvailableApps...)
 	}
+	if len(env.ConnectedApps) > 0 {
+		env.ConnectedApps = append([]string(nil), env.ConnectedApps...)
+	}
 	return env
+}
+
+// CompanionFacts is what the companion app last reported about the user's
+// phone, kept across disconnects.
+type CompanionFacts struct {
+	// Known is false until an environment report arrives; an older app that
+	// does not send connected_apps leaves it false.
+	Known         bool
+	ConnectedApps []string
+	TimeZone      string
+}
+
+// rememberCompanionFactsLocked records the facts from an environment report.
+// Callers hold pb.mu.
+func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
+	if tz := strings.TrimSpace(env.TimeZone); tz != "" {
+		pb.companionFacts.TimeZone = tz
+	}
+	if env.ConnectedApps == nil {
+		return
+	}
+	apps := make([]string, 0, len(env.ConnectedApps))
+	for _, app := range env.ConnectedApps {
+		if app = strings.ToLower(strings.TrimSpace(app)); app != "" {
+			apps = append(apps, app)
+		}
+	}
+	pb.companionFacts.Known = true
+	pb.companionFacts.ConnectedApps = apps
+}
+
+// CompanionAppFacts returns the connected apps and phone time zone last
+// reported by the companion app.
+func (pb *PhoneBridge) CompanionAppFacts() CompanionFacts {
+	if pb == nil {
+		return CompanionFacts{}
+	}
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	facts := pb.companionFacts
+	facts.ConnectedApps = append([]string(nil), facts.ConnectedApps...)
+	return facts
+}
+
+// CompanionAppSummary describes the connected apps and phone time zone for a
+// model that does not receive the <state> block, such as the realtime voice
+// model. It returns "" before the companion app has reported them.
+func (pb *PhoneBridge) CompanionAppSummary() string {
+	facts := pb.CompanionAppFacts()
+	var parts []string
+	if facts.Known {
+		apps := "none"
+		if len(facts.ConnectedApps) > 0 {
+			apps = strings.Join(facts.ConnectedApps, ", ")
+		}
+		parts = append(parts, "Phone data the user connected in Aico App: "+apps+
+			". Data from an app not listed cannot be read; ask the user to connect it in Aico App under Connected Apps.")
+	}
+	if facts.TimeZone != "" {
+		parts = append(parts, "The user's phone time zone is "+facts.TimeZone+"; use it for dates such as today, yesterday, or last night.")
+	}
+	return strings.Join(parts, " ")
 }
 
 // ApplyBenchmarkStatus replaces the runtime Phone Bridge state for benchmark-only
@@ -1247,6 +1332,7 @@ func (pb *PhoneBridge) ApplyBenchmarkStatus(status PhoneBridgeStatus) error {
 		}
 		pb.environment = &env
 		pb.environmentAt = now
+		pb.rememberCompanionFactsLocked(env)
 		if hasPhoneScreenDimensions(env.Screen) &&
 			(pb.phoneID != "" || (pb.hidConnectionKnown && pb.hidConnected)) {
 			pb.screenCache = env.Screen

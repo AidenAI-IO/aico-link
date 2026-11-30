@@ -310,7 +310,8 @@ Failure example:
     "battery": {"level": 0.87, "charging": true},
     "system_apps": [{"name": "Camera", "available": true, "category": "system", "availability_source": "builtin"}],
     "third_party_apps": [{"name": "WeChat", "available": true, "category": "third_party", "availability_source": "can_open_url"}],
-    "available_apps": [{"name": "WeChat", "available": true, "category": "third_party"}]
+    "available_apps": [{"name": "WeChat", "available": true, "category": "third_party"}],
+    "connected_apps": ["health", "location", "calendar"]
   }
 }
 ```

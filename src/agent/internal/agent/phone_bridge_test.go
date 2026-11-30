@@ -21,7 +21,7 @@ func TestPhoneBridgeUpdateStateDoesNotExposeUnknownValues(t *testing.T) {
 			t.Errorf("%s = %q, want false", key, got)
 		}
 	}
-	for _, key := range []string{"app_state", "app_platform"} {
+	for _, key := range []string{"app_state", "app_platform", "app_connected_apps", "app_time_zone"} {
 		if got := state[key]; got != "" {
 			t.Errorf("%s = %q, want empty", key, got)
 		}
@@ -285,5 +285,42 @@ func TestPhoneBridgeHandlesOrientationEvent(t *testing.T) {
 				t.Fatalf("orientation = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPhoneBridgeStateKeepsConnectedAppsAcrossDisconnect(t *testing.T) {
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	report := func(data string) {
+		bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment", Data: json.RawMessage(data)})
+	}
+
+	// An app that predates connected_apps reports none: the field stays unknown.
+	report(`{"platform":"ios","time_zone":"Asia/Shanghai"}`)
+	if state := bridge.UpdateState(); state["app_connected_apps"] != "" || state["app_time_zone"] != "Asia/Shanghai" {
+		t.Fatalf("state = %v, want unknown apps and the phone time zone", state)
+	}
+
+	report(`{"platform":"ios","time_zone":"Asia/Shanghai","connected_apps":["Health"," location "]}`)
+	if got := bridge.UpdateState()["app_connected_apps"]; got != "health,location" {
+		t.Fatalf("app_connected_apps = %q, want health,location", got)
+	}
+
+	// The WebSocket drops while the app serves background commands.
+	bridge.mu.Lock()
+	bridge.connected = false
+	bridge.environment = nil
+	bridge.mu.Unlock()
+	state := bridge.UpdateState()
+	if state["app_connected_apps"] != "health,location" || state["app_time_zone"] != "Asia/Shanghai" {
+		t.Fatalf("state after disconnect = %v, want the last report kept", state)
+	}
+	if summary := bridge.CompanionAppSummary(); !strings.Contains(summary, "health, location") || !strings.Contains(summary, "Asia/Shanghai") {
+		t.Fatalf("summary = %q", summary)
+	}
+
+	report(`{"platform":"ios","connected_apps":[]}`)
+	if got := bridge.UpdateState()["app_connected_apps"]; got != "none" {
+		t.Fatalf("app_connected_apps = %q, want none after the user disconnects everything", got)
 	}
 }

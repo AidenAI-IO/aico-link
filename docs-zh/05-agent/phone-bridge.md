@@ -289,7 +289,8 @@ iOS Wake 订阅者时，范围更窄的 BLE Wake 允许列表会在一个非敏�
     "battery": {"level": 0.87, "charging": true},
     "system_apps": [{"name": "Camera", "available": true, "category": "system", "availability_source": "builtin"}],
     "third_party_apps": [{"name": "WeChat", "available": true, "category": "third_party", "availability_source": "can_open_url"}],
-    "available_apps": [{"name": "WeChat", "available": true, "category": "third_party"}]
+    "available_apps": [{"name": "WeChat", "available": true, "category": "third_party"}],
+    "connected_apps": ["health", "location", "calendar"]
   }
 }
 ```

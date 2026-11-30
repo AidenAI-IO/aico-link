@@ -1111,7 +1111,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		tools = append(tools,
 			realtimeVoiceToolDefinition(
 				realtimeCreateTaskTool,
-				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it.",
+				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it.",
 				map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1655,7 +1655,21 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// The opening time goes only to the provider. The stored user context
 	// keeps the stable instructions: a time in them would differ every
 	// session and rewrite the stored system message each time.
-	sessionConfig.Instructions = realtimeInstructionsWithSessionTime(sessionConfig.Instructions, time.Now(), cfg.TimezoneOrDefault())
+	// The realtime model gets no <state> block, so it learns the phone's
+	// connected apps and time zone here; dates follow the phone's zone.
+	sessionTimezone, phoneSummary := cfg.TimezoneOrDefault(), ""
+	if runtime != nil {
+		if bridge := runtime.PhoneBridge(); bridge != nil {
+			if tz := bridge.CompanionAppFacts().TimeZone; tz != "" {
+				sessionTimezone = tz
+			}
+			phoneSummary = bridge.CompanionAppSummary()
+		}
+	}
+	sessionConfig.Instructions = realtimeInstructionsWithSessionTime(sessionConfig.Instructions, time.Now(), sessionTimezone)
+	if phoneSummary != "" {
+		sessionConfig.Instructions += "\n\n" + phoneSummary
+	}
 
 	providerName := realtimeProviderType(cfg)
 	logging.Infof("agent", "realtime", "Connecting: provider=%s model=%s region=%s workspace_configured=%t endpoint_override=%t",
