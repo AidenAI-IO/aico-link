@@ -28,7 +28,7 @@ GATT Wake 提示。App 打开一个短暂的后台窗口，用其稳定的 `phon
 执行原生命令，并通过 HTTP 提交结果。BLE 从不承载命令或结果载荷，因此使用 BLE Wake
 时手机必须保持连接在开发板的 USB ECM 网络上。该路由不支持剪贴板读写和联系人更新。
 
-PiP Bridge 是一种范围很窄的后台队列模式。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见。在该状态下，公开的 `open_app` 工具会选择可见的系统搜索，而不是其内部的 Phone Bridge 路由；`open_url` 等仅限前台的命令会通过已上报的灵动岛入口恢复配套 App；只有由命令类型（`clipboard_*`、`calendar_*`、`contacts_*`、`notification_send`）支撑的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`）可以使用 HTTP 队列。
+PiP Bridge 是一种范围很窄的后台队列模式。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见。在该状态下，公开的 `open_app` 工具会选择可见的系统搜索，而不是其内部的 Phone Bridge 路由；`open_url` 等仅限前台的命令会通过已上报的灵动岛入口恢复配套 App；只有由命令类型（`clipboard_*`、`calendar_*`、`contacts_*`、`notification_send`、`location_get`、`health_query`）支撑的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`、`bridge_location`、`bridge_health`）可以使用 HTTP 队列。
 
 Android FGS Bridge 也是一种 HTTP 队列模式。前台服务轮询 `/api/phone-bridge/commands?platform=android&phone_id=<stable>&app_state=background&fgs_bridge_enabled=true&limit=10`；开发板将其视为仅用于后台安全数据命令的后台队列消费者。它不把 WebSocket 当作可靠的 Android 后台传输，也不通过 FGS 队列暴露 `open_app`。
 
@@ -674,7 +674,8 @@ FGS Bridge，授予定位权限后该前台服务会声明 `location` 类型。
   `total`（最多 366 天）。它作用于累计类指标和心率类指标，这些指标返回 `total`
   （或 `avg`/`min`/`max`）以及 `buckets`。
 
-睡眠按夜分组，以醒来的日期为键：在当地时间 18:00 之前结束的睡眠归到当天。来自多个来源的
+睡眠按夜分组，以醒来的日期为键：在当地时间 18:00 之前结束的睡眠归到当天。一段睡眠样本
+只计入其结束时间所在的请求范围，因此跨午夜的一晚只会出现在一个按天的请求中。来自多个来源的
 重叠样本会先合并再计算。`body_mass` 返回范围内的样本（最新在前）；范围内没有时返回
 `latest_before_range`。
 

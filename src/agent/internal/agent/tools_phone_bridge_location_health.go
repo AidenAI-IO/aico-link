@@ -219,6 +219,12 @@ func sendBridgeDataCommand(ctx context.Context, bridge *PhoneBridge, restorer *P
 			SetToolError(ctx, te)
 			return toolErrorString(te), nil
 		}
+		// JSON null decodes to a nil map without an error.
+		if result == nil {
+			te := NewToolError(CodeToolExecutionFailed, cmd.Type+" returned null data")
+			SetToolError(ctx, te)
+			return toolErrorString(te), nil
+		}
 	}
 	result["ok"] = true
 	if restored {

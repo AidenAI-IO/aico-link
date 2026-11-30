@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -34,5 +35,19 @@ func TestHealthToolRejectsInvalidRequestsBeforeSending(t *testing.T) {
 				t.Fatalf("output = %q error=%#v, want invalid_arguments mentioning %q", out, te, tt.want)
 			}
 		})
+	}
+}
+
+func TestBridgeDataToolRejectsNullData(t *testing.T) {
+	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
+		return BridgeCommandResponse{ID: cmd.ID, Data: json.RawMessage(`null`)}
+	})
+	ctx, _ := WithToolError(context.Background())
+	out, err := NewLocationTool(bridge, nil).Call(ctx, `{}`)
+	if err != nil {
+		t.Fatalf("Call returned err: %v", err)
+	}
+	if te := ToolErrorFromContext(ctx); te == nil || te.Code != CodeToolExecutionFailed {
+		t.Fatalf("output = %q error=%#v, want tool_execution_failed", out, te)
 	}
 }

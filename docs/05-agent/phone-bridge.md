@@ -653,9 +653,10 @@ Use the phone environment timezone when it is available. The Agent can use `shel
    visible system UI.
 2. `open_url` and bridge data tools may restore a backgrounded iOS Aico companion app
    through a confirmed Dynamic Island entry before sending their command.
-3. PiP/FGS background routes allow clipboard, calendar, contacts, and local
-   notification commands through the HTTP queue. BLE Wake uses only calendar
-   create/query/delete, contacts query/create, and notification send.
+3. PiP/FGS background routes allow clipboard, calendar, contacts, local
+   notification, location, and health commands through the HTTP queue. BLE Wake
+   uses only calendar create/query/delete, contacts query/create, notification
+   send, location read, and health query.
 4. Before each conversational run, unavailable App tools and actions are
    filtered from the Agent catalog. The HTTP catalog remains complete for
    direct diagnostics.

@@ -33,7 +33,7 @@ so the phone must remain connected to the board's USB ECM network while using
 BLE Wake. Clipboard read/write and contacts update are not supported by this
 route.
 
-PiP Bridge is a narrow background queue mode. When the app reports `pip_bridge_enabled=true` while backgrounded, the PiP session runs silently and the Dynamic Island return entry stays visible. In that state, the public `open_app` tool selects visible system search instead of its internal Phone Bridge route, foreground-only commands such as `open_url` restore the companion app through a reported Dynamic Island entry, and only background-safe data tools (`bridge_clipboard`, `bridge_calendar`, `bridge_contacts`, `bridge_notification`) backed by command types (`clipboard_*`, `calendar_*`, `contacts_*`, `notification_send`) may use the HTTP queue.
+PiP Bridge is a narrow background queue mode. When the app reports `pip_bridge_enabled=true` while backgrounded, the PiP session runs silently and the Dynamic Island return entry stays visible. In that state, the public `open_app` tool selects visible system search instead of its internal Phone Bridge route, foreground-only commands such as `open_url` restore the companion app through a reported Dynamic Island entry, and only background-safe data tools (`bridge_clipboard`, `bridge_calendar`, `bridge_contacts`, `bridge_notification`, `bridge_location`, `bridge_health`) backed by command types (`clipboard_*`, `calendar_*`, `contacts_*`, `notification_send`, `location_get`, `health_query`) may use the HTTP queue.
 
 Android FGS Bridge is also an HTTP queue mode. The foreground service polls `/api/phone-bridge/commands?platform=android&phone_id=<stable>&app_state=background&fgs_bridge_enabled=true&limit=10`; the board treats that as a background queue consumer for background-safe data commands only. It does not treat WebSocket as a reliable Android background transport, and it does not expose `open_app` through the FGS queue.
 
@@ -696,7 +696,9 @@ Read aggregated health data. Read-only; the app never writes health data.
   rate metrics, which return a `total` (or `avg`/`min`/`max`) plus `buckets`.
 
 Sleep is grouped per night and keyed by the wake-up date: sleep that ends
-before 18:00 local time belongs to that day. Overlapping samples from several
+before 18:00 local time belongs to that day. A sleep sample counts toward the
+request whose range contains its end, so a night that crosses midnight appears
+in one daily request only. Overlapping samples from several
 sources are merged before they are measured. `body_mass` returns the samples in
 the range, newest first, or `latest_before_range` when the range has none.
 
