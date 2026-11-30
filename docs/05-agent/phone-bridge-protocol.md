@@ -705,7 +705,9 @@ Read aggregated health data. Read-only; the app never writes health data.
 
 Sleep is grouped per night and keyed by the wake-up date: sleep that ends
 before 18:00 local time belongs to that day. Each sleep sample counts toward the
-request whose range contains its end. A night whose samples all end on one side
+request whose range contains its end, with the range taken as `(from, to]`: a
+sample that ends exactly at a shared boundary belongs to the earlier request, so
+adjacent ranges neither double-count nor drop it. A night whose samples all end on one side
 of a range boundary is reported by one request; a night whose samples end on
 both sides of a boundary (for example an awake sample ending at 23:30 and the
 rest after midnight) is split between the two requests. Query a range that
