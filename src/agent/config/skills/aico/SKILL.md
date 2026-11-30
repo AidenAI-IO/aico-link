@@ -222,8 +222,9 @@ control skill for invocation syntax; do not construct Bridge wire requests in `s
 | `health_query` | Read-only hourly, daily, or total aggregates for the requested metrics and RFC3339 range |
 
 Location and health data are personal. Read them only when the request needs them, and do not save
-them to memory unless the user asks. On iOS, location in the background needs Location set to
-Always for Aico App, and Health data cannot be read while the phone is locked; on Android, Health
+them to memory unless the user asks. On iOS, a location read while Aico App is in the background
+returns the district recorded when the app was last open (`cached: true`), and Health data cannot
+be read while the phone is locked; on Android, Health
 Connect reads in the background need its background-access permission. A `permission_denied` or
 `app_backgrounded` result names the step the user must take.
 

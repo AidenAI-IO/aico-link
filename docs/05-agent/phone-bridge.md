@@ -636,8 +636,8 @@ Use the phone environment timezone when it is available. The Agent can use `shel
 - **Notification reading**: Android system-notification ingestion separately
   requires the user to enable the companion app (currently listed as `Aiden`) under Settings > Notification access.
   `POST_NOTIFICATIONS` alone does not grant access to other apps' notifications.
-- **Location**: iOS needs the location usage descriptions and Always access
-  for background reads; Android needs `ACCESS_FINE_LOCATION` or
+- **Location**: iOS asks for While Using only, so a background read returns
+  the district recorded when the app was last open; Android needs `ACCESS_FINE_LOCATION` or
   `ACCESS_COARSE_LOCATION`, and the FGS Bridge adds the `location`
   foreground-service type once one is granted.
 - **Health**: iOS needs the HealthKit entitlement and

@@ -628,12 +628,11 @@ Read the phone's current location once. Read-only.
 - `max_age_seconds` (optional): Reuse a cached fix up to this old, default 120.
 
 **iOS implementation**: One-shot `CLLocationManager.requestLocation()` and
-`CLGeocoder` reverse geocoding. iOS starts location services in the
-background (PiP Bridge, BLE Wake) only with Always; with While Using, a
-background read returns `app_backgrounded`. The app asks in two steps: While
-Using when the user connects Location, then Always when the user taps Change to
-Always. Asking for Always first would turn a While Using answer into a
-provisional Always that the app cannot tell apart from a real one.
+`CLGeocoder` reverse geocoding. The app asks only for While Using. iOS gives
+such an app no location while it is in the background (PiP Bridge, BLE Wake),
+so a background read returns the cached district described below, or
+`app_backgrounded` when there is none. A user who sets Always in Settings gets
+fresh background fixes.
 **Android implementation**: `LocationManagerCompat.getCurrentLocation()` and
 `Geocoder`. Background reads go through the FGS Bridge, which declares the
 `location` foreground-service type once location permission is granted.
@@ -815,9 +814,8 @@ Use standard libraries for parsing (iOS `ISO8601DateFormatter`, Android `Instant
   <string>Used to query and manage contacts</string>
   ```
 - **Notification**: Request user authorization through `UNUserNotificationCenter.current().requestAuthorization(...)` before scheduling notifications.
-- **Location**: `NSLocationWhenInUseUsageDescription` and
-  `NSLocationAlwaysAndWhenInUseUsageDescription`. The app requests While
-  Using first and Always on a separate tap, which iOS prompts for only once.
+- **Location**: `NSLocationWhenInUseUsageDescription`. The app requests
+  While Using only.
 - **Health**: The `com.apple.developer.healthkit` entitlement and
   `NSHealthShareUsageDescription`. The app requests read access only; the
   system sheet lets the user choose each type.

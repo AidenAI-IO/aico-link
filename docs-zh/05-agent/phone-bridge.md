@@ -606,7 +606,7 @@ App 启动和 URL 的语义是分开的：要启动浏览器本身，请用 `{"a
 - **通知读取**：Android 系统通知采集还需要用户在“设置 > 通知使用权”中
   单独启用配套 App（目前显示为 `Aiden`）。
   仅有 `POST_NOTIFICATIONS` 并不能访问其他 App 的通知。
-- **位置**：iOS 需要定位用途说明，后台读取需要“始终”权限；Android 需要
+- **位置**：iOS 只申请“使用期间”权限，因此后台读取返回 App 上次打开时记录的区县；Android 需要
   `ACCESS_FINE_LOCATION` 或 `ACCESS_COARSE_LOCATION`，授予其一后 FGS Bridge 会加上
   `location` 前台服务类型。
 - **健康**：iOS 需要 HealthKit entitlement 和 `NSHealthShareUsageDescription`，锁屏时无法读取；

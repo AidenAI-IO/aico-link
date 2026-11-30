@@ -612,10 +612,9 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
 - `max_age_seconds`（可选）：可复用的缓存定位的最大时长，默认 120。
 
 **iOS 实现**：一次性的 `CLLocationManager.requestLocation()`，并用 `CLGeocoder`
-反向地理编码。iOS 只在“始终”权限下允许在后台（PiP Bridge、BLE Wake）启动定位；
-只有“使用期间”权限时，后台读取会返回 `app_backgrounded`。App 分两步申请：用户连接位置时
-申请“使用期间”，点击“改为始终”时再申请“始终”。如果一开始就申请“始终”，用户选择“使用期间”
-后会得到临时的“始终”授权，App 无法把它和真正的“始终”区分开。
+反向地理编码。App 只申请“使用期间”权限。iOS 不会在后台（PiP Bridge、BLE Wake）为这样的
+App 提供定位，因此后台读取会返回下文所述的缓存区县，没有缓存时返回 `app_backgrounded`。
+用户在系统设置中改为“始终”后，后台也能获得实时定位。
 **Android 实现**：`LocationManagerCompat.getCurrentLocation()` 和 `Geocoder`。后台读取走
 FGS Bridge，授予定位权限后该前台服务会声明 `location` 类型。
 
@@ -785,9 +784,7 @@ App 不可见时读取需要 `READ_HEALTH_DATA_IN_BACKGROUND`。
   <string>Used to query and manage contacts</string>
   ```
 - **通知**：在安排通知之前，通过 `UNUserNotificationCenter.current().requestAuthorization(...)` 请求用户授权。
-- **位置**：`NSLocationWhenInUseUsageDescription` 和
-  `NSLocationAlwaysAndWhenInUseUsageDescription`。App 先申请“使用期间”，再在用户单独点击时
-  申请“始终”，iOS 只会弹出一次这个提示。
+- **位置**：`NSLocationWhenInUseUsageDescription`。App 只申请“使用期间”权限。
 - **健康**：`com.apple.developer.healthkit` entitlement 和
   `NSHealthShareUsageDescription`。App 只申请读取权限；系统授权页让用户逐项选择数据类型。
 
