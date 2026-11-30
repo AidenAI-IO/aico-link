@@ -259,9 +259,6 @@ func (t conactTool) Call(ctx context.Context, input string) (string, error) {
 }
 
 func (c *conactRun) tools(exec *executor.LLMExecutor) []langtools.Tool {
-	obj := func(p map[string]any, required ...string) map[string]any {
-		return map[string]any{"properties": p, "required": required, "additionalProperties": false}
-	}
 	str := map[string]any{"type": "string"}
 	bounded := func(fn func(context.Context, string) (string, error)) func(context.Context, string) (string, error) {
 		return func(ctx context.Context, in string) (string, error) {
@@ -279,8 +276,8 @@ func (c *conactRun) tools(exec *executor.LLMExecutor) []langtools.Tool {
 		}
 	}
 	return []langtools.Tool{
-		conactTool{conactFold, "At a completed visual subtask boundary, replace intermediate observations with verified facts and a fresh screen. Preserve exact IDs, filenames, values and decisions verbatim. Use at most once without another device action.", obj(map[string]any{"subtask_name": str, "extracted_facts": map[string]any{"type": "array", "items": str}, "next_goal": str}, "subtask_name", "extracted_facts", "next_goal"), bounded(func(ctx context.Context, in string) (string, error) { return c.fold(ctx, exec.ContextManager(), in) })},
-		conactTool{conactSearch, "Find previously observed semantic screen landmarks. Read-only; use the current screen as authority.", obj(map[string]any{"query": str}), bounded(func(_ context.Context, in string) (string, error) {
+		conactTool{conactFold, "At a completed visual subtask boundary, replace intermediate observations with verified facts and a fresh screen. Preserve exact IDs, filenames, values and decisions verbatim. Use at most once without another device action.", objectArgsSchema(map[string]any{"subtask_name": str, "extracted_facts": map[string]any{"type": "array", "items": str}, "next_goal": str}, "subtask_name", "extracted_facts", "next_goal"), bounded(func(ctx context.Context, in string) (string, error) { return c.fold(ctx, exec.ContextManager(), in) })},
+		conactTool{conactSearch, "Find previously observed semantic screen landmarks. Read-only; use the current screen as authority.", objectArgsSchema(map[string]any{"query": str}), bounded(func(_ context.Context, in string) (string, error) {
 			var a struct{ Query string }
 			if json.Unmarshal([]byte(in), &a) != nil {
 				return "error: expected a query object", nil
@@ -295,7 +292,7 @@ func (c *conactRun) tools(exec *executor.LLMExecutor) []langtools.Tool {
 			}
 			return utgJSON(map[string]any{"matched_current_label": label, "landmarks": results, "tips": c.graph.Tips[:min(len(c.graph.Tips), 3)]}), nil
 		})},
-		conactTool{conactGoto, "Return a route guide between known landmarks. This does not execute anything. Confirm each hop from a fresh screenshot. Non-navigation intents require explicit selection and never authorize an action.", obj(map[string]any{"target": str, "current_label": str, "intent": map[string]any{"type": "string", "enum": utgIntents}}, "target"), bounded(func(_ context.Context, in string) (string, error) { return c.guide(in), nil })},
+		conactTool{conactGoto, "Return a route guide between known landmarks. This does not execute anything. Confirm each hop from a fresh screenshot. Non-navigation intents require explicit selection and never authorize an action.", objectArgsSchema(map[string]any{"target": str, "current_label": str, "intent": map[string]any{"type": "string", "enum": utgIntents}}, "target"), bounded(func(_ context.Context, in string) (string, error) { return c.guide(in), nil })},
 	}
 }
 

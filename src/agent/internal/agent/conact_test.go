@@ -21,6 +21,28 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+func TestConactToolSchemasEncodeRequiredAsArray(t *testing.T) {
+	c := &conactRun{}
+	for _, tool := range (&FunctionAgent{Tools: c.tools(nil)}).toolsAsLLM() {
+		t.Run(tool.Function.Name, func(t *testing.T) {
+			data, err := json.Marshal(tool.Function.Parameters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema map[string]json.RawMessage
+			if err := json.Unmarshal(data, &schema); err != nil {
+				t.Fatal(err)
+			}
+			if required, ok := schema["required"]; ok {
+				var names []string
+				if err := json.Unmarshal(required, &names); err != nil || names == nil {
+					t.Fatalf("required must be a JSON array when present, got %s", required)
+				}
+			}
+		})
+	}
+}
+
 func TestConactFoldPreservesFactsAndSourceRevision(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
