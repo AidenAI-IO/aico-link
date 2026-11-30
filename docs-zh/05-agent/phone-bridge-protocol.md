@@ -614,7 +614,8 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
 **iOS 实现**：一次性的 `CLLocationManager.requestLocation()`，并用 `CLGeocoder`
 反向地理编码。App 只申请“使用期间”权限。iOS 不会在后台（PiP Bridge、BLE Wake）为这样的
 App 提供定位，因此后台读取会返回下文所述的缓存区县，没有缓存时返回 `app_backgrounded`。
-用户在系统设置中改为“始终”后，后台也能获得实时定位。
+App 没有声明 `NSLocationAlwaysAndWhenInUseUsageDescription`，系统设置中不会出现“始终”选项，
+后台也无法获得实时定位。
 **Android 实现**：`LocationManagerCompat.getCurrentLocation()` 和 `Geocoder`。后台读取走
 FGS Bridge，授予定位权限后该前台服务会声明 `location` 类型。
 

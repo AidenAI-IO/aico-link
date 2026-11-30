@@ -631,8 +631,9 @@ Read the phone's current location once. Read-only.
 `CLGeocoder` reverse geocoding. The app asks only for While Using. iOS gives
 such an app no location while it is in the background (PiP Bridge, BLE Wake),
 so a background read returns the cached district described below, or
-`app_backgrounded` when there is none. A user who sets Always in Settings gets
-fresh background fixes.
+`app_backgrounded` when there is none. The app does not declare
+`NSLocationAlwaysAndWhenInUseUsageDescription`, so Settings offers no Always
+option and there is no fresh background fix.
 **Android implementation**: `LocationManagerCompat.getCurrentLocation()` and
 `Geocoder`. Background reads go through the FGS Bridge, which declares the
 `location` foreground-service type once location permission is granted.
