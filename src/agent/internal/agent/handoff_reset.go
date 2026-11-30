@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,12 +65,10 @@ func (r *Runtime) clearPersistedRoutinesState() error {
 	var state routines.State
 	if err := json.Unmarshal(data, &state); err != nil {
 		// Unreadable state still carries previous-user schedules. Replace it
-		// with an empty list that keeps OwnsTimer set so the next manager
-		// start can reconcile and cancel any armed MCU countdown.
-		return writeHandoffClearedRoutinesState(path, routines.State{
-			Version:   1,
-			OwnsTimer: true,
-		})
+		// with an empty list without claiming timer ownership: ownership is
+		// unknown, and inventing OwnsTimer:true could cancel an independently
+		// programmed MCU countdown on the next start.
+		return writeHandoffClearedRoutinesState(path, routines.State{Version: 1})
 	}
 	version := state.Version
 	if version == 0 {
@@ -94,7 +93,29 @@ func writeHandoffClearedRoutinesState(path string, cleared routines.State) error
 		return err
 	}
 	encoded = append(encoded, '\n')
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("persist cleared routines state: %w", err)
+	}
+	// Mirror routines.Manager.commit: write a complete temp file, then rename.
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".routines-*")
+	if err != nil {
+		return fmt.Errorf("persist cleared routines state: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("persist cleared routines state: %w", err)
+	}
+	var writeErr error
+	if _, writeErr = temporary.Write(encoded); writeErr == nil {
+		writeErr = temporary.Sync()
+	}
+	writeErr = errors.Join(writeErr, temporary.Close())
+	if writeErr != nil {
+		return fmt.Errorf("persist cleared routines state: %w", writeErr)
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("persist cleared routines state: %w", err)
 	}
 	return nil

@@ -137,7 +137,15 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if restartErr != nil {
-		writeJSONError(w, http.StatusInternalServerError, "configuration was reset, but Agent restart failed: "+restartErr.Error())
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":                      false,
+			"persisted":               true,
+			"applied":                 true,
+			"agent_restart_scheduled": false,
+			"error":                   "configuration was reset, but Agent restart failed: " + restartErr.Error(),
+			"credential_env_cleared":  credentialEnvCleared,
+			"revision":                revision,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

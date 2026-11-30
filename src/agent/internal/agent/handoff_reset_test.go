@@ -107,7 +107,7 @@ func TestClearRoutinesWithoutManagerClearsPersistedState(t *testing.T) {
 	}
 }
 
-func TestClearRoutinesWithoutManagerRewritesUnreadableStateWithOwnership(t *testing.T) {
+func TestClearRoutinesWithoutManagerRewritesUnreadableStateWithoutOwnership(t *testing.T) {
 	configDir := t.TempDir()
 	path := filepath.Join(configDir, "routines", "state.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -127,7 +127,7 @@ func TestClearRoutinesWithoutManagerRewritesUnreadableStateWithOwnership(t *test
 	if strings.Contains(string(data), "not-json") {
 		t.Fatalf("unreadable payload remained: %s", data)
 	}
-	if !strings.Contains(string(data), `"owns_timer": true`) {
-		t.Fatalf("unreadable clear dropped timer ownership: %s", data)
+	if strings.Contains(string(data), `"owns_timer": true`) {
+		t.Fatalf("unreadable clear invented timer ownership: %s", data)
 	}
 }
