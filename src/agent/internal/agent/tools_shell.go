@@ -17,11 +17,13 @@ import (
 
 const (
 	shellDefaultTimeoutSeconds = 30.0
-	shellMaxTimeoutSeconds     = 300.0
-	shellDefaultPollBytes      = 12000
-	shellMaxPollBytes          = 100000
-	shellDefaultPTYRows        = 40
-	shellDefaultPTYCols        = 120
+	// App launch and URL fallbacks can outlast the general default.
+	shellDeviceCLIDefaultTimeoutSeconds = 120.0
+	shellMaxTimeoutSeconds              = 300.0
+	shellDefaultPollBytes               = 12000
+	shellMaxPollBytes                   = 100000
+	shellDefaultPTYRows                 = 40
+	shellDefaultPTYCols                 = 120
 )
 
 type ShellTool struct {
@@ -54,7 +56,7 @@ func (t *ShellTool) Description() string {
 func (t *ShellTool) ArgsSchema() map[string]any {
 	return objectArgsSchema(map[string]any{
 		"command":    stringArgSchema("Shell command to run for foreground execution or background start. Required unless driving an existing session."),
-		"timeout":    numberArgSchema("Execution timeout in seconds (default 30, max 300)."),
+		"timeout":    numberArgSchema("Execution timeout in seconds (default 30, or 120 for device-cli commands; max 300)."),
 		"workdir":    stringArgSchema("Working directory for the command (default: current directory)."),
 		"background": boolArgSchema("Start a long-running shell session and return a session_id immediately."),
 		"pty":        boolArgSchema("Run the command in a pseudo-terminal."),
@@ -92,6 +94,9 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	}
 
 	timeoutSecs := shellDefaultTimeoutSeconds
+	if t.deviceCLI && strings.Contains(command, "device-cli") {
+		timeoutSecs = shellDeviceCLIDefaultTimeoutSeconds
+	}
 	if v, ok := arguments["timeout"].(float64); ok && v > 0 {
 		timeoutSecs = v
 		if timeoutSecs > shellMaxTimeoutSeconds {

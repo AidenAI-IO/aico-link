@@ -47,8 +47,8 @@ func TestRolePromptCarriesNoDate(t *testing.T) {
 func TestRolePromptRoutesDeviceControlThroughCLI(t *testing.T) {
 	rt := NewRuntimeWithDeps(Config{ConfigDir: t.TempDir()}, nil, nil, nil, NewSkillIndex())
 	prompt := rt.buildAgentProfile(rt.skills, nil, "").SystemPrompt
-	if strings.Contains(prompt, "device-operator") || !strings.Contains(prompt, "load device-cli with skill_read") {
-		t.Fatal("runtime prompt must route device work through the Device CLI skill")
+	if strings.Contains(prompt, "device-operator") || !strings.Contains(prompt, deviceCLICommandReference) {
+		t.Fatal("runtime prompt must route device work through the inline Device CLI reference")
 	}
 }
 

@@ -129,6 +129,10 @@ func (t *EnterTextTool) enterTextInner(ctx context.Context, input string, option
 		metrics.characters.Store(int64(len([]rune(publicArgs.Text))))
 		args := publicArgs.toEngineArgs()
 		args.ReplaceField = options.replaceField
+		if args.Focus == nil {
+			// Device CLI typing after a tap: verify at that field without tapping it again.
+			args.Focus = deviceCLIFocusHint(batchCtx)
+		}
 		if strings.TrimSpace(args.Text) == "" {
 			return enterTextToolFailure(batchCtx, CodeInvalidArguments, "Provide non-empty text, then retry enter_text."), nil
 		}

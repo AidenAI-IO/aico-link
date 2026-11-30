@@ -520,10 +520,11 @@ func TestDeviceCLITextRoutesDoNotSwitchBackends(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, platform, code                 string
 		connected, fgs, pip, writeFails, pasteFails bool
+		fresh                                       bool // no prepared clipboard
 		wantWrites, wantPastes                      int
 		wantDevice                                  bool
 	}{
-		{name: "type bypasses connected app", route: "type", platform: "android", connected: true, wantDevice: true},
+		{name: "type uses device input without a companion route", route: "type", platform: "android", fresh: true, wantDevice: true},
 		{name: "app requires transport even with cached clipboard", route: "app", platform: "android", code: CodeBridgeNotConnected},
 		{name: "app pastes through FGS without WebSocket", route: "app", platform: "android", fgs: true, wantWrites: 1, wantPastes: 1},
 		{name: "app pastes through PiP without WebSocket", route: "app", platform: "ios", pip: true, wantWrites: 1, wantPastes: 1},
@@ -540,7 +541,7 @@ func TestDeviceCLITextRoutesDoNotSwitchBackends(t *testing.T) {
 				pb.appState = "background"
 				pb.fgsBridgeSeen, pb.fgsBridgeEnabled, pb.fgsBridgeAt = tc.fgs, tc.fgs, time.Now()
 				pb.pipBridgeSeen, pb.pipBridgeEnabled = tc.pip, tc.pip
-			} else if !tc.connected || tc.platform == "android" {
+			} else if !tc.fresh && (!tc.connected || tc.platform == "android") {
 				pb.NoteClipboardWrite(text)
 			}
 			typing := &recordingTextInputTool{name: "keyboard_text", out: "ok"}

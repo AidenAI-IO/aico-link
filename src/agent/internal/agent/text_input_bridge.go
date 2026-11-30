@@ -183,6 +183,12 @@ func (t *textInputBridge) runLegacyBridgeFlow(ctx context.Context, platform stri
 	if _, err := t.callQuickAction(ctx, "app_switch_back"); err != nil {
 		return textViaBridgeResult{Attempted: true, Err: err}
 	}
+	if args.Focus != nil && args.Focus.alreadyFocused {
+		// Switching apps drops the earlier focus, so tap the field again.
+		refocus := *args.Focus
+		refocus.alreadyFocused = false
+		args.Focus = &refocus
+	}
 	return t.finishClipboardPaste(ctx, platform, args, verify)
 }
 

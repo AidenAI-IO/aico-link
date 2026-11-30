@@ -1,15 +1,18 @@
 package devicecli
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Keep the root listing and subcommand help on the same command reference.
 var commandUsage = []string{
-	"look [--dir DIRECTORY] [--region X1 Y1 X2 Y2]",
+	"look [--region X1 Y1 X2 Y2] [--save] [--dir DIRECTORY]",
 	"wait [milliseconds]",
 	"home", "back", "enter",
 	"tap X Y", "double-tap X Y", "long-press X Y",
 	"swipe X1 Y1 X2 Y2 [milliseconds]", "drag X1 Y1 X2 Y2",
-	"drag-start X Y", "drag-release X Y", "type TEXT", "key KEY [KEY ...]",
+	"drag-start X Y", "drag-release X Y", "type [--at X Y] TEXT", "key KEY [KEY ...]",
 	"app type TEXT", "app clipboard read", "app clipboard write TEXT",
 	"app calendar query --from TIME --to TIME",
 	"app calendar create --title TITLE --start-at TIME [--end-at TIME] [--all-day] [--location TEXT] [--notes TEXT] [--alarm-minutes-before N]",
@@ -27,7 +30,8 @@ App commands use the available companion routes. Calendar and scheduled notifica
 Repeat --phone-number or --email to supply multiple values.
 For chords, use key meta+a or key meta a. Use key '+' for a literal plus.
 Coordinates are integers from 0 to 1000. Quote text as one shell argument.
-look prints the saved JPEG path. wait pauses for 0–30000 ms (default: 2000 ms).
+look attaches the screen to the shell result; --region adds a detail crop, and --save
+or --dir saves a JPEG and prints its path instead. wait pauses for 0–30000 ms (default: 2000 ms).
 Exit status 0 means success; failures exit nonzero and report errors on stderr.
 Stdout is empty for acknowledgements, prints a single string verbatim or a single
 non-string value as JSON, and uses a JSON object for multiple result fields.`
@@ -40,7 +44,8 @@ var helpNotes = map[string]string{
 	"app calendar":       "Use RFC3339 times with a timezone. For query, --start aliases --from and --end aliases --to.",
 	"app contacts":       "Repeat --phone-number or --email to supply multiple values.",
 	"app notification":   "Use an RFC3339 time with a timezone for --schedule-at. Omit it to send immediately; sound defaults to false.",
-	"look":               "Save a JPEG (default directory /tmp) and print its path. Region coordinates are normalized to 0–1000.",
+	"look":               "Attach the screen to the shell result at shell exit; --region also attaches a detail crop. --save (or --dir) saves a JPEG (default directory /tmp) and prints its path instead. Region coordinates are normalized to 0–1000.",
+	"type":               "Enter text in the focused field; the companion clipboard is used and verified when available, otherwise device input. --at X Y taps the field first and waits for it to settle.",
 	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. In an Agent shell, request a screenshot at shell exit.",
 	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap.",
 	"key":                "Use key meta+a or key meta a for a chord. Use key '+' for a literal plus.",
@@ -94,4 +99,26 @@ func CommandHelp(args []string) (text string, requested bool) {
 		text += "\n\n" + strings.Join(notes, "\n")
 	}
 	return text, true
+}
+
+// WithUsage appends the closest command reference to a parse error, so the
+// caller can correct the command without a separate --help call.
+func WithUsage(args []string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var words []string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") || len(words) == 3 {
+			break
+		}
+		words = append(words, arg)
+	}
+	for n := len(words); n > 0; n-- {
+		help, _ := CommandHelp(append(append([]string(nil), words[:n]...), "--help"))
+		if help != "" {
+			return fmt.Errorf("%w\n%s", err, help)
+		}
+	}
+	return fmt.Errorf("%w\n%s", err, Usage)
 }

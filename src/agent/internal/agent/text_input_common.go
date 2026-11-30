@@ -281,6 +281,9 @@ func focusPointArgSchema(description string) map[string]any {
 type focusPointArgs struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
+	// alreadyFocused marks a location the caller tapped itself. It still
+	// anchors field verification but is not tapped again.
+	alreadyFocused bool
 }
 
 func (p *focusPointArgs) UnmarshalJSON(data []byte) error {

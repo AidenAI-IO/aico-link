@@ -53,7 +53,7 @@ func (r *Runtime) RunRealtimeShell(ctx context.Context, tool langtools.Tool, inp
 	}
 	return VisualToolObservation{
 		toolContent: content,
-		followups:   deviceCLIStateMessages(execution.Result.deviceFrame),
+		followups:   deviceCLIStateMessages(execution.Result.deviceFrame, execution.Result.deviceZoom),
 	}
 }
 

@@ -102,6 +102,7 @@ type Runtime struct {
 	userContextResetGen     uint64
 	storage                 *StorageManager
 	screenState             *screen.ScreenState
+	deviceCLIFocus          deviceCLIFocusMemory
 	phoneBridge             *PhoneBridge
 	storageMonitor          *StorageMonitor
 	ttsManager              *tts.ProviderManager
