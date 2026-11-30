@@ -105,7 +105,7 @@ export function VoicePage(props: PageProps) {
   const schema = useSchema(props.model);
   const [mode, setMode] = useAtom(props.model.voiceMode);
   const saved = saver.config.agent?.input_mode;
-  const disabled = props.model.container && snapshot.agent_status?.classic_voice_enabled === false;
+  const disabled = snapshot.agent_status?.classic_voice_enabled === false;
   const kinds: VoiceKind[] = mode === 'realtime' ? ['realtime'] : ['stt', 'tts'];
   const preview = mode !== saved;
   const ready = hasModePrerequisites(saver.config, mode);
