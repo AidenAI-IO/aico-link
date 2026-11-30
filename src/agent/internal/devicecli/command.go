@@ -237,6 +237,9 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 			return nil, fmt.Errorf("invalid app %s option %q; use --%s", command, flag, strings.Join(allowed, ", --"))
 		}
 		key := strings.ReplaceAll(name, "-", "_")
+		if name == "address" {
+			key = "include_address"
+		}
 		if _, exists := fields[key]; exists {
 			return nil, fmt.Errorf("duplicate app option %s", flag)
 		}
@@ -252,9 +255,6 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 		case "all-day", "sound", "address":
 			if inline && value != "true" && value != "false" {
 				return nil, fmt.Errorf("%s expects true or false", flag)
-			}
-			if name == "address" {
-				key = "include_address"
 			}
 			fields[key] = !inline || value == "true"
 		case "alarm-minutes-before", "limit", "badge":

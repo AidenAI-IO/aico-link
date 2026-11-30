@@ -688,6 +688,12 @@ func projectToolSpecificJSONResult(call ToolCall, output string, maxTokens int) 
 		if len(request) > 0 {
 			root["query"] = request
 		}
+	} else if toolName == toolBridgeLocation || toolName == toolBridgeHealth {
+		// Their results reuse request names such as metrics at the top level;
+		// keep the request apart so it does not overwrite the data.
+		if len(request) > 0 {
+			root["request"] = request
+		}
 	} else {
 		for key, value := range request {
 			root[key] = value

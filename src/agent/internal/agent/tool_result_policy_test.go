@@ -841,6 +841,16 @@ func TestToolResultPolicyUsesPhoneBridgeDataProjections(t *testing.T) {
 			}),
 			wants: []string{`"action":"query"`, `"query":"Alice"`, `"contacts_total":2`, `"contact_id":"contact_1"`, `"permission_status":"authorized"`},
 		},
+		{
+			// The result's metrics object must survive the request's metrics list.
+			name: "health query",
+			call: ToolCall{Spec: ToolSpec{Name: toolBridgeHealth}, Input: `{"metrics":["steps"],"from":"2026-07-01T00:00:00+08:00","to":"2026-07-08T00:00:00+08:00","granularity":"hour"}`},
+			output: mustMarshalToolResultJSON(t, map[string]any{
+				"ok":      true,
+				"metrics": map[string]any{"steps": map[string]any{"total": 8123, "notes": strings.Repeat("detail ", 3_000)}},
+			}),
+			wants: []string{`"total":8123`, `"request":{`, `"granularity":"hour"`},
+		},
 	}
 
 	for _, tt := range tests {

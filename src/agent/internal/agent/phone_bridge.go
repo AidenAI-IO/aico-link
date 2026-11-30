@@ -144,9 +144,11 @@ type PhoneBridge struct {
 	environment         *PhoneEnvironment
 	environmentAt       time.Time
 	// The last reported connected apps and phone time zone. Unlike
-	// environment they outlive a disconnect: an iOS app in the background
-	// (PiP, BLE Wake) often has no WebSocket but still serves data commands.
+	// environment they outlive a WebSocket disconnect: an iOS app in the
+	// background (PiP, BLE Wake) often has no WebSocket but still serves data
+	// commands. They clear when HID disconnects or another phone connects.
 	companionFacts         CompanionFacts
+	companionFactsPhone    string
 	hidConnectionState     func() (connected, known bool)
 	hidConnected           bool
 	hidConnectionKnown     bool
@@ -368,6 +370,7 @@ func (pb *PhoneBridge) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	pb.connected = true
 	pb.platform = platform
 	pb.updateHIDConnectionPhoneLocked(phoneID)
+	pb.forgetOtherPhoneCompanionFactsLocked(phoneID)
 	pb.phoneID = phoneID
 	pb.lastHeartbeatAt = time.Now()
 	pb.environment = nil
@@ -1114,6 +1117,8 @@ func (pb *PhoneBridge) applyHIDConnectionStateLocked(connected, known bool) {
 	pb.hidConnectionPhone = ""
 	pb.environment = nil
 	pb.environmentAt = time.Time{}
+	pb.companionFacts = CompanionFacts{}
+	pb.companionFactsPhone = ""
 	pb.screenCache = screen.PhoneScreenInfo{}
 	pb.screenCachePhoneID = ""
 	pb.screenCacheHIDID = ""
@@ -1216,7 +1221,16 @@ type CompanionFacts struct {
 // rememberCompanionFactsLocked records the facts from an environment report.
 // Callers hold pb.mu.
 func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
+	pb.forgetOtherPhoneCompanionFactsLocked(pb.phoneID)
+	if pb.phoneID != "" {
+		pb.companionFactsPhone = pb.phoneID
+	}
 	if tz := strings.TrimSpace(env.TimeZone); tz != "" {
+		// A zone the controller cannot render would fall back to UTC; drop
+		// it so the configured zone applies instead of a stale or wrong one.
+		if !KnownTimezone(tz) {
+			tz = ""
+		}
 		pb.companionFacts.TimeZone = tz
 	}
 	if env.ConnectedApps == nil {
@@ -1230,6 +1244,17 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 	}
 	pb.companionFacts.Known = true
 	pb.companionFacts.ConnectedApps = apps
+}
+
+// forgetOtherPhoneCompanionFactsLocked clears facts reported by a different
+// phone. Callers hold pb.mu.
+func (pb *PhoneBridge) forgetOtherPhoneCompanionFactsLocked(phoneID string) {
+	phoneID = strings.TrimSpace(phoneID)
+	if phoneID == "" || pb.companionFactsPhone == "" || pb.companionFactsPhone == phoneID {
+		return
+	}
+	pb.companionFacts = CompanionFacts{}
+	pb.companionFactsPhone = ""
 }
 
 // CompanionAppFacts returns the connected apps and phone time zone last
@@ -1290,6 +1315,10 @@ func (pb *PhoneBridge) ApplyBenchmarkStatus(status PhoneBridgeStatus) error {
 	pb.refreshHIDConnectionNow()
 	pb.mu.Lock()
 	pb.updateHIDConnectionPhoneLocked(status.PhoneID)
+	// Each benchmark case states the whole bridge state; facts from the
+	// previous case must not carry over.
+	pb.companionFacts = CompanionFacts{}
+	pb.companionFactsPhone = ""
 	pb.connected = status.Connected
 	pb.platform = platform
 	pb.phoneID = strings.TrimSpace(status.PhoneID)

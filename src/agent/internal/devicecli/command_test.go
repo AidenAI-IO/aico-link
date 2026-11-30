@@ -163,6 +163,7 @@ func TestAppFlagsPreserveBridgeTypes(t *testing.T) {
 		{[]string{"location", "get", "--accuracy", "coarse", "--address=false"}, map[string]any{"action": "get", "accuracy": "coarse", "include_address": false}},
 		{[]string{"health", "query", "--metric", "steps", "--metric=sleep", "--start", "2030-01-01T00:00:00+08:00", "--end", "2030-01-08T00:00:00+08:00", "--granularity", "total"}, map[string]any{"action": "query", "metrics": []string{"steps", "sleep"}, "from": "2030-01-01T00:00:00+08:00", "to": "2030-01-08T00:00:00+08:00", "granularity": "total"}},
 		{[]string{"location", "get", "--accuracy", "exact"}, nil},
+		{[]string{"location", "get", "--address=false", "--address"}, nil},
 		{[]string{"health", "query", "--from", "2030-01-01T00:00:00+08:00", "--to", "2030-01-02T00:00:00+08:00"}, nil},
 		{[]string{"health", "query", "--metric", "steps", "--from", "2030-01-01T00:00:00+08:00", "--to", "2030-01-02T00:00:00+08:00", "--granularity", "week"}, nil},
 		{[]string{"contacts", "query", "--limit", "0"}, nil},

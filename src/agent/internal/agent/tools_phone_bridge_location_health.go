@@ -50,6 +50,7 @@ func (t *LocationTool) ArgsSchema() map[string]any {
 }
 
 type locationArgs struct {
+	Action         string `json:"action"`
 	Accuracy       string `json:"accuracy"`
 	IncludeAddress *bool  `json:"include_address"`
 }
@@ -62,6 +63,11 @@ func (t *LocationTool) Call(ctx context.Context, input string) (string, error) {
 			SetToolError(ctx, te)
 			return toolErrorString(te), nil
 		}
+	}
+	if action := strings.ToLower(strings.TrimSpace(args.Action)); action != "" && action != "get" {
+		te := NewToolError(CodeInvalidArguments, fmt.Sprintf("unknown action %q, the only action is \"get\"", args.Action))
+		SetToolError(ctx, te)
+		return toolErrorString(te), nil
 	}
 	accuracy := strings.ToLower(strings.TrimSpace(args.Accuracy))
 	switch accuracy {
@@ -124,6 +130,7 @@ func (t *HealthTool) ArgsSchema() map[string]any {
 }
 
 type healthArgs struct {
+	Action      string   `json:"action"`
 	Metrics     []string `json:"metrics"`
 	From        string   `json:"from"`
 	To          string   `json:"to"`
@@ -147,6 +154,10 @@ func (t *HealthTool) Call(ctx context.Context, input string) (string, error) {
 	var args healthArgs
 	if err := json.Unmarshal([]byte(strings.TrimSpace(input)), &args); err != nil {
 		return invalid(fmt.Sprintf("invalid input: %v. Expected JSON like {\"metrics\":[\"steps\"],\"from\":\"2026-07-10T00:00:00+08:00\",\"to\":\"2026-07-11T00:00:00+08:00\"}", err))
+	}
+
+	if action := strings.ToLower(strings.TrimSpace(args.Action)); action != "" && action != "query" {
+		return invalid(fmt.Sprintf("unknown action %q, the only action is \"query\"", args.Action))
 	}
 
 	metrics := make([]string, 0, len(args.Metrics))
@@ -213,19 +224,24 @@ func sendBridgeDataCommand(ctx context.Context, bridge *PhoneBridge, restorer *P
 		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
-	result := map[string]any{}
-	if len(resp.Data) > 0 {
-		if err := json.Unmarshal(resp.Data, &result); err != nil {
-			te := NewToolError(CodeToolExecutionFailed, fmt.Sprintf("decode %s data: %v", cmd.Type, err))
-			SetToolError(ctx, te)
-			return toolErrorString(te), nil
-		}
-		// JSON null decodes to a nil map without an error.
-		if result == nil {
-			te := NewToolError(CodeToolExecutionFailed, cmd.Type+" returned null data")
-			SetToolError(ctx, te)
-			return toolErrorString(te), nil
-		}
+	// A read that succeeds must carry data; ok alone would let the model
+	// report a location or health value it never received.
+	if len(resp.Data) == 0 {
+		te := NewToolError(CodeToolExecutionFailed, cmd.Type+" returned no data")
+		SetToolError(ctx, te)
+		return toolErrorString(te), nil
+	}
+	var result map[string]any
+	if err := json.Unmarshal(resp.Data, &result); err != nil {
+		te := NewToolError(CodeToolExecutionFailed, fmt.Sprintf("decode %s data: %v", cmd.Type, err))
+		SetToolError(ctx, te)
+		return toolErrorString(te), nil
+	}
+	// JSON null decodes to a nil map without an error.
+	if result == nil {
+		te := NewToolError(CodeToolExecutionFailed, cmd.Type+" returned null data")
+		SetToolError(ctx, te)
+		return toolErrorString(te), nil
 	}
 	result["ok"] = true
 	if restored {

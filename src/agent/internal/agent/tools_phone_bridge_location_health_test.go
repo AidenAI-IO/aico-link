@@ -20,6 +20,7 @@ func TestHealthToolRejectsInvalidRequestsBeforeSending(t *testing.T) {
 		{"hour range too long", `{"metrics":["steps"],"from":"2026-07-01T00:00:00+08:00","to":"2026-07-09T00:00:00+08:00","granularity":"hour"}`, "at most 7 days"},
 		{"day range too long", `{"metrics":["sleep"],"from":"2026-01-01T00:00:00+08:00","to":"2026-06-01T00:00:00+08:00"}`, "at most 92 days"},
 		{"unknown granularity", `{"metrics":["steps"],"from":"2026-07-01T00:00:00+08:00","to":"2026-07-02T00:00:00+08:00","granularity":"week"}`, "unknown granularity"},
+		{"unknown action", `{"action":"delete","metrics":["steps"],"from":"2026-07-01T00:00:00+08:00","to":"2026-07-02T00:00:00+08:00"}`, "unknown action"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -38,16 +39,31 @@ func TestHealthToolRejectsInvalidRequestsBeforeSending(t *testing.T) {
 	}
 }
 
-func TestBridgeDataToolRejectsNullData(t *testing.T) {
-	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
-		return BridgeCommandResponse{ID: cmd.ID, Data: json.RawMessage(`null`)}
-	})
+func TestLocationToolRejectsUnknownActionBeforeSending(t *testing.T) {
 	ctx, _ := WithToolError(context.Background())
-	out, err := NewLocationTool(bridge, nil).Call(ctx, `{}`)
+	out, err := NewLocationTool(nil, nil).Call(ctx, `{"action":"set"}`)
 	if err != nil {
 		t.Fatalf("Call returned err: %v", err)
 	}
-	if te := ToolErrorFromContext(ctx); te == nil || te.Code != CodeToolExecutionFailed {
-		t.Fatalf("output = %q error=%#v, want tool_execution_failed", out, te)
+	if te := ToolErrorFromContext(ctx); te == nil || te.Code != CodeInvalidArguments || !strings.Contains(out, "unknown action") {
+		t.Fatalf("output = %q error=%#v, want invalid_arguments", out, te)
+	}
+}
+
+func TestBridgeDataToolRejectsMissingData(t *testing.T) {
+	for _, data := range []string{"", "null"} {
+		t.Run("data="+data, func(t *testing.T) {
+			bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
+				return BridgeCommandResponse{ID: cmd.ID, Data: json.RawMessage(data)}
+			})
+			ctx, _ := WithToolError(context.Background())
+			out, err := NewLocationTool(bridge, nil).Call(ctx, `{}`)
+			if err != nil {
+				t.Fatalf("Call returned err: %v", err)
+			}
+			if te := ToolErrorFromContext(ctx); te == nil || te.Code != CodeToolExecutionFailed {
+				t.Fatalf("output = %q error=%#v, want tool_execution_failed", out, te)
+			}
+		})
 	}
 }

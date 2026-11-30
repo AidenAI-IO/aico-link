@@ -323,4 +323,50 @@ func TestPhoneBridgeStateKeepsConnectedAppsAcrossDisconnect(t *testing.T) {
 	if got := bridge.UpdateState()["app_connected_apps"]; got != "none" {
 		t.Fatalf("app_connected_apps = %q, want none after the user disconnects everything", got)
 	}
+
+	// A zone the controller cannot render is dropped, not kept stale.
+	report(`{"platform":"ios","time_zone":"GMT+08:00"}`)
+	if got := bridge.UpdateState()["app_time_zone"]; got != "" {
+		t.Fatalf("app_time_zone = %q, want empty for an unknown zone", got)
+	}
+}
+
+func TestPhoneBridgeCompanionFactsDoNotOutliveThePhone(t *testing.T) {
+	tests := []struct {
+		name  string
+		leave func(*PhoneBridge)
+	}{
+		{"another phone connects", func(pb *PhoneBridge) {
+			pb.mu.Lock()
+			pb.forgetOtherPhoneCompanionFactsLocked("phone-b")
+			pb.mu.Unlock()
+		}},
+		{"hid disconnects", func(pb *PhoneBridge) {
+			pb.mu.Lock()
+			pb.applyHIDConnectionStateLocked(true, true)
+			pb.applyHIDConnectionStateLocked(false, true)
+			pb.mu.Unlock()
+		}},
+		{"next benchmark case", func(pb *PhoneBridge) {
+			if err := pb.ApplyBenchmarkStatus(PhoneBridgeStatus{Connected: true, Platform: "ios"}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bridge := newPhoneBridgeForTest()
+			defer bridge.queue.Stop()
+			bridge.mu.Lock()
+			bridge.phoneID = "phone-a"
+			bridge.mu.Unlock()
+			bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment",
+				Data: json.RawMessage(`{"platform":"ios","time_zone":"Asia/Shanghai","connected_apps":["health"]}`)})
+
+			tt.leave(bridge)
+			if facts := bridge.CompanionAppFacts(); facts.Known || facts.TimeZone != "" {
+				t.Fatalf("facts = %#v, want cleared", facts)
+			}
+		})
+	}
 }
