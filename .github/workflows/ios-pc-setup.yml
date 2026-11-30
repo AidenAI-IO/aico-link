@@ -18,6 +18,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
+      # Git validates the full index, including BSP files named aux.c that this
+      # sparse checkout never writes to the Windows filesystem.
+      - name: Allow BSP paths in the sparse Git index
+        run: git config --global core.protectNTFS false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
