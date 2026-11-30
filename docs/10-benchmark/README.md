@@ -608,7 +608,8 @@ forced to 1. `ci.gate_verdict` then reruns only the tasks that did not pass, and
 fails the job (check name `baseline-gate`) when a task passes in neither run.
 The job summary marks each such task as a `regression` when a run scored it as
 failed, or as `unverified` when no run produced a score (judge error, timeout,
-skipped, or missing result). A failed attempt that made no tool call but wrote
+skipped, a failure the runner marked as not attributable to the Agent, or
+missing result). A failed attempt that made no tool call but wrote
 tool-call markup such as `<parcel_call>` or `default_api:<tool>` into its reply
 is recorded as `model_format`. This is a model output defect, seen in about 5%
 of attempts with `google/gemini-3.5-flash-lite`, rather than a change in the
@@ -620,7 +621,10 @@ not generate a dashboard, so task subsets never appear as suite regressions.
 
 The repository is public and the benchmark runs on a self-hosted runner with
 benchmark credentials, so pull request code never runs there automatically. A
-maintainer who has reviewed a pull request adds the `run-baseline-gate` label.
+maintainer reviews the pull request's current head commit and then adds the
+`run-baseline-gate` label. The gate tests whatever commit is the head when the
+label is added, so check that no commit was pushed after your review before
+adding it.
 That triggers the Benchmark workflow through `pull_request_target`, whose
 definition always comes from `main`, so a pull request cannot change the
 trigger. The workflow:
@@ -635,7 +639,9 @@ trigger. The workflow:
    the result table on the pull request.
 
 A later push is not tested until a maintainer adds the label again, which also
-cancels a gate run still in progress for that pull request. Fork pull requests
+cancels a gate run still in progress for that pull request; the cancelled run
+leaves the `baseline-gate` status to its successor. A run cancelled by hand
+still reports `error`. Fork pull requests
 work the same way, because the label, not the author, starts the run.
 `scripts/test_github_actions_self_hosted_safety.sh` accepts this one guard for
 pull request code on the self-hosted runner, and only when `pull_request_target`

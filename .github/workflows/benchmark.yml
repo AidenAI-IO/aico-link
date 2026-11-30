@@ -921,6 +921,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: read
       pull-requests: write
       statuses: write
     steps:
@@ -945,6 +946,18 @@ jobs:
           RUNS_DIR: ${{ runner.temp }}/gate/runs
         run: |
           set -uo pipefail
+          # A newer run-baseline-gate label cancels this run and starts a
+          # successor, which owns the status from then on. The label event
+          # exists before the successor starts, so checking for it has no race;
+          # a run cancelled by hand has no newer label and still reports.
+          started="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          newer="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events" \
+            --jq "[.[] | select(.event == \"labeled\" and .label.name == \"run-baseline-gate\" and .created_at > \"$started\")] | length" |
+            awk '{n += $1} END {print n + 0}')"
+          if [[ "$newer" != "0" ]]; then
+            echo "A newer run-baseline-gate label superseded this run; leaving the status to its run." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           summary="$RUNNER_TEMP/gate-summary.md"
           if [[ -d "$RUNS_DIR" ]]; then
             # Actions runs this script with bash -e: capture the verdict's exit
@@ -958,7 +971,9 @@ jobs:
             code=2
           fi
           cat "$summary" >> "$GITHUB_STEP_SUMMARY"
-          passed="$(grep -oE '^[0-9]+/[0-9]+ gated task' "$summary" | head -1 | cut -d' ' -f1)"
+          # No count line when there were no results or the gate list failed to
+          # load; the lookup must not end the script before the error status.
+          passed="$(grep -oE '^[0-9]+/[0-9]+ gated task' "$summary" | head -1 | cut -d' ' -f1 || true)"
           case "$code" in
             0) state=success; description="Passed ${passed:-}" ;;
             1) state=failure; description="Failed ${passed:-}" ;;

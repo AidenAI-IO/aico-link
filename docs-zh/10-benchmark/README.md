@@ -472,7 +472,7 @@ pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但�
 
 `baseline-gate` profile 将每个被门禁的任务运行一次，并把 `BENCHMARK_REPEATS` 强制设为 1。随后 `ci.gate_verdict` 只重跑未通过的任务，
 当某个任务在两次运行中都未通过时，作业（检查名 `baseline-gate`）失败。作业摘要把这类任务标记为 `regression`（某次运行将其评为失败），
-或 `unverified`（没有任何运行产生评分：评分模型错误、超时、跳过或缺少结果）。如果一次失败的尝试没有调用任何工具，
+或 `unverified`（没有任何运行产生评分：评分模型错误、超时、跳过、runner 标记为不归因于 Agent 的失败，或缺少结果）。如果一次失败的尝试没有调用任何工具，
 却在回复中写出了 `<parcel_call>` 或 `default_api:<tool>` 这类工具调用标记，就记为 `model_format`。这是模型输出缺陷，
 在 `google/gemini-3.5-flash-lite` 的尝试中约占 5%，并不代表 Agent 的决策发生了变化。仅以这种方式失败的任务会作为警告报告，
 不会使门禁失败。门禁运行不会发布到 Langfuse，也不会生成看板，因此任务子集永远不会显示为套件退化。
@@ -480,7 +480,8 @@ pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但�
 #### 检查 pull request
 
 仓库是公开的，而基准测试运行在带有基准凭据的自托管 runner 上，因此 pull request 的代码不会自动在那里运行。
-审查过 pull request 的维护者会添加 `run-baseline-gate` 标签。它通过 `pull_request_target` 触发 Benchmark 工作流，
+维护者审查 pull request 当前的 head 提交后再添加 `run-baseline-gate` 标签。门禁测试的是添加标签那一刻的 head 提交，
+因此添加前请确认审查之后没有新的提交推送进来。它通过 `pull_request_target` 触发 Benchmark 工作流，
 而该事件的工作流定义始终来自 `main`，所以 pull request 无法修改触发条件。工作流会：
 
 1. 移除标签，并在 pull request 的 head 提交上设置一个 pending 状态的 `baseline-gate` 提交状态；
@@ -489,7 +490,8 @@ pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但�
 4. 在 GitHub 托管的 runner 上用 `main` 的 `ci.gate_verdict` 判定结果，将 `baseline-gate` 状态设为 success、failure 或 error，
    并把结果表格评论到 pull request 上。
 
-之后的推送不会被测试，直到维护者再次添加标签；再次添加标签还会取消该 pull request 仍在进行中的门禁运行。
+之后的推送不会被测试，直到维护者再次添加标签；再次添加标签还会取消该 pull request 仍在进行中的门禁运行，
+被取消的运行会把 `baseline-gate` 状态留给新的运行。手动取消的运行仍会报告 `error`。
 来自 fork 的 pull request 也以同样方式运行，因为启动运行的是标签而不是作者。
 `scripts/test_github_actions_self_hosted_safety.sh` 只接受这一种让 pull request 代码进入自托管 runner 的守卫，
 并且要求 `pull_request_target` 只响应 `labeled` 事件。

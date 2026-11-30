@@ -64,7 +64,8 @@ class TaskVerdict:
     def kind(self) -> str:
         """Regression when a pass scored the task as failed; model_format when
         every unscored-or-failed pass was a text tool call; otherwise
-        unverified (judge error, timeout, skipped or missing)."""
+        unverified (judge error, timeout, skipped, an environment failure the
+        runner did not score, or a missing result)."""
         if "failed" in self.statuses:
             return "regression"
         if self.statuses and all(status == "model_format" for status in self.statuses):
@@ -105,7 +106,13 @@ def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
         if not isinstance(row, dict) or not row.get("task_id"):
             continue
         status = str(row.get("status") or "unknown")
-        if status == "failed" and _wrote_tool_call_as_text(run_dir, row):
+        metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+        if status == "failed" and metrics.get("agent_eligible") is False:
+            # The runner marks a failure it did not score against the Agent
+            # (for example a setup step whose evidence was unavailable) as
+            # ineligible: it is an environment failure, not a regression.
+            status = "environment"
+        elif status == "failed" and _wrote_tool_call_as_text(run_dir, row):
             status = "model_format"
         statuses.setdefault(str(row["task_id"]), []).append(status)
     return statuses

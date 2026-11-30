@@ -7,7 +7,7 @@ from ci.gate_verdict import TEXT_TOOL_CALL, judge, retry_matrix
 from ci.plan import SuiteCase
 
 CASE = SuiteCase(id="local", suite="suites/s.json", environment="isolated",
-                 task_ids=["stable", "flaky", "broken", "unscored", "text_call"])
+                 task_ids=["stable", "flaky", "broken", "unscored", "text_call", "setup_env"])
 
 
 def _write(runs_dir: Path, prefix: str, statuses: dict[str, str]) -> None:
@@ -22,7 +22,9 @@ def _write(runs_dir: Path, prefix: str, statuses: dict[str, str]) -> None:
             json.dumps({"tool_calls": [], "final_response": reply}), encoding="utf-8"
         )
         rows.append({"task_id": task_id, "status": status,
-                     "artifact_dir": f"/runner/benchmark/runs/{run_dir.name}/tasks/{task_id}"})
+                     "artifact_dir": f"/runner/benchmark/runs/{run_dir.name}/tasks/{task_id}",
+                     # The runner marks an unscored setup failure as ineligible.
+                     "metrics": {"agent_eligible": task_id != "setup_env"}})
     (run_dir / "results.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
     )
@@ -33,14 +35,15 @@ def test_gate_passes_a_task_once_any_pass_succeeds_and_retries_only_the_rest(
 ) -> None:
     _write(tmp_path, "first", {"stable": "passed", "flaky": "failed",
                                "broken": "failed", "unscored": "judge_error",
-                               "text_call": "failed"})
+                               "text_call": "failed", "setup_env": "failed"})
     first = judge((CASE,), runs_dir=tmp_path, run_id_prefixes=["first"])
     assert retry_matrix((CASE,), first)["include"][0]["task_ids"] == [
-        "flaky", "broken", "unscored", "text_call",
+        "flaky", "broken", "unscored", "text_call", "setup_env",
     ]
 
     # The retry omits "unscored" entirely, as when its case fails to start.
-    _write(tmp_path, "retry", {"flaky": "passed", "broken": "failed", "text_call": "failed"})
+    _write(tmp_path, "retry", {"flaky": "passed", "broken": "failed", "text_call": "failed",
+                               "setup_env": "failed"})
     final = {v.task_id: v for v in judge((CASE,), runs_dir=tmp_path,
                                          run_id_prefixes=["first", "retry"])}
 
@@ -52,6 +55,8 @@ def test_gate_passes_a_task_once_any_pass_succeeds_and_retries_only_the_rest(
     assert final["broken"].blocking and final["unscored"].blocking
     assert final["text_call"].statuses == ("model_format", "model_format")
     assert final["text_call"].kind == "model_format" and not final["text_call"].blocking
+    assert final["setup_env"].statuses == ("environment", "environment")
+    assert final["setup_env"].kind == "unverified" and final["setup_env"].blocking
 
 
 @pytest.mark.parametrize(("reply", "text_call"), [
