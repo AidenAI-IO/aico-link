@@ -66,6 +66,10 @@ development profile. This helper cannot establish its original signing team,
 so preparation stops before Apple sign-in. Renew it with the original signing
 tool, or remove only that runner on the phone yourself and run preparation to
 install a team-specific runner. Setup never removes it automatically.
+Signing expiry is matched to the installed runner's App ID prefix and team
+where available; a legacy App ID prefix may differ from its Team ID. If the
+device does not expose the signed identity and several prefixes match, Check
+stops with an ambiguity error instead of using another app's profile expiry.
 
 The bridge checks DDI services each time it starts and downloads/personalizes
 and mounts the image when needed, including after a phone restart. Initial DDI

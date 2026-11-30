@@ -98,7 +98,18 @@ fn validate_profile_values(
         || entitlements
             .get("application-identifier")
             .and_then(plist::Value::as_string)
-            != Some(format!("{team}.{bundle}").as_str())
+            .is_none_or(|identifier| {
+                !data
+                    .get("ApplicationIdentifierPrefix")
+                    .and_then(plist::Value::as_array)
+                    .is_some_and(|prefixes| {
+                        prefixes.iter().any(|prefix| {
+                            prefix.as_string().is_some_and(|prefix| {
+                                !prefix.is_empty() && identifier == format!("{prefix}.{bundle}")
+                            })
+                        })
+                    })
+            })
         || entitlements
             .get("get-task-allow")
             .and_then(plist::Value::as_boolean)
@@ -274,6 +285,10 @@ mod tests {
     fn rejects_a_profile_for_another_device_or_non_development_install() {
         let mut data = plist::Dictionary::new();
         data.insert(
+            "ApplicationIdentifierPrefix".into(),
+            vec![plist::Value::String("TEAM".into())].into(),
+        );
+        data.insert(
             "ProvisionedDevices".into(),
             vec![plist::Value::String("phone".into())].into(),
         );
@@ -290,6 +305,25 @@ mod tests {
             validate_profile_values(&data, &entitlements, "TEAM", "TEAM", "runner", "phone")
                 .is_ok()
         );
+        data.insert(
+            "ApplicationIdentifierPrefix".into(),
+            vec![plist::Value::String("LEGACY".into())].into(),
+        );
+        entitlements.insert("application-identifier".into(), "LEGACY.runner".into());
+        assert!(
+            validate_profile_values(&data, &entitlements, "TEAM", "TEAM", "runner", "phone")
+                .is_ok()
+        );
+        entitlements.insert("application-identifier".into(), "OTHER.runner".into());
+        assert!(
+            validate_profile_values(&data, &entitlements, "TEAM", "TEAM", "runner", "phone")
+                .is_err()
+        );
+        data.insert(
+            "ApplicationIdentifierPrefix".into(),
+            vec![plist::Value::String("TEAM".into())].into(),
+        );
+        entitlements.insert("application-identifier".into(), "TEAM.runner".into());
         assert!(
             validate_profile_values(&data, &entitlements, "TEAM", "TEAM", "runner", "other")
                 .is_err()

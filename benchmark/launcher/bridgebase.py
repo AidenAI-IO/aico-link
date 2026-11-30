@@ -22,7 +22,7 @@ from runner.platform import TargetPlatform, resolve_environment_platform
 from . import BENCHMARK_ROOT, validation
 from . import pyenv
 from .docker import Docker
-from .system import System
+from .system import ProcessQueryError, System
 
 if TYPE_CHECKING:  # pragma: no cover
     from .bridges import HostFacts
@@ -431,12 +431,18 @@ class HostProcessBridge(BridgeType):
             ctx.system.terminate(pid, wait_sec=self.stop_timeout_sec)
 
     def problem(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> str:
-        if not self._alive(runtime, system):
-            return f"The {self.process_label} process is no longer running."
+        try:
+            if not self._alive(runtime, system):
+                return f"The {self.process_label} process is no longer running."
+        except ProcessQueryError as exc:
+            return str(exc)
         return ""
 
     def has_leftovers(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> bool:
-        return self._alive(runtime, system)
+        try:
+            return self._alive(runtime, system)
+        except ProcessQueryError:
+            return True  # Keep the runtime and device claim until exit is confirmed.
 
     def renew(self, instance_id: str, runtime: dict[str, Any], system: System) -> str:
         """Claim the route again through POST /api/setup.

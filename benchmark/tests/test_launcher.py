@@ -25,10 +25,11 @@ from launcher.instances import Conflict, agent_container, choose_ports
 from launcher.net import container_proxy, container_side_url, host_side_url
 from launcher.server import COOKIE_NAME, Launcher, create_server
 from launcher.store import Store, lock_state_dir
-from launcher.system import System
+from launcher.system import ProcessQueryError, System
 
 
-def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path):
+@pytest.mark.parametrize("tracked", [False, True])
+def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path, tracked):
     """Exercise the real entrypoint and process on both POSIX and Windows, without a phone."""
     from launcher.bridges import IOSDeviceBridge
     from launcher.bridgebase import BridgeContext
@@ -64,6 +65,8 @@ def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path):
         while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ready.exists(), (tmp_path / "bridge.log").read_text()
+        if not tracked:
+            system._bridge_procs.pop(pid)  # Launcher restart loses its Popen handle.
         ctx = BridgeContext("test", {}, {}, system, None, tmp_path, tmp_path / "bridge.log",
                             runtime={"bridge_pid": pid, "bridge_module": "ios_shutdown_fixture",
                                      "bridge_stop_file": str(stop_file)})
@@ -75,6 +78,63 @@ def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
+
+
+@pytest.mark.parametrize("responses,success", [
+    ([(0, '{"command_line":"python -m ios_device"}'), (1, ""), (0, "null")], True),
+    ([(1, "")], False),
+    ([(0, "")], False),
+    ([(0, '{"command_line":null}')], False),
+])
+def test_windows_process_query_retries_unknown_exit(monkeypatch, responses, success):
+    import launcher.system as system_module
+    monkeypatch.setattr(system_module.sys, "platform", "win32")
+    system = System()
+    remaining = list(responses)
+    clock = [0.0]
+    monkeypatch.setattr(system, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(system, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def run(args, **kwargs):
+        code, output = remaining.pop(0) if len(remaining) > 1 else remaining[0]
+        return subprocess.CompletedProcess(args, code, output, "")
+
+    monkeypatch.setattr(system, "run", run)
+    assert system.wait_for_exit(123, "ios_device", 0.6) is success
+    assert clock[0] >= (0.4 if success else 0.6)
+
+
+@pytest.mark.parametrize("unknown_at", [0, 1])
+def test_ios_stop_retains_request_when_windows_identity_is_unknown(tmp_path, monkeypatch, unknown_at):
+    from launcher.bridges import IOSDeviceBridge
+    from launcher.bridgebase import BridgeContext
+    import launcher.system as system_module
+    monkeypatch.setattr(system_module.sys, "platform", "win32")
+    system = System()
+    clock, queries, killed = [0.0], [], []
+    monkeypatch.setattr(system, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(system, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(system, "terminate", lambda *args, **kwargs: killed.append(args))
+
+    def run(args, **kwargs):
+        queries.append(args)
+        if len(queries) <= unknown_at:
+            return subprocess.CompletedProcess(args, 0, '{"command_line":"python -m ios_device"}', "")
+        return subprocess.CompletedProcess(args, 1, "", "CIM query failed")
+
+    monkeypatch.setattr(system, "run", run)
+    stop_file = tmp_path / "stop"
+    ctx = BridgeContext("test", {}, {}, system, None, tmp_path, tmp_path / "bridge.log",
+                        runtime={"bridge_pid": 123, "bridge_module": "ios_device", "bridge_stop_file": str(stop_file)})
+    bridge = IOSDeviceBridge()
+    bridge.stop_timeout_sec = 0.4
+    with pytest.raises(ProcessQueryError):
+        bridge.stop(ctx)
+    assert stop_file.exists() and not killed
+    assert bridge.has_leftovers(ctx.runtime, {}, system)
+    monkeypatch.setattr(system, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0, "null", ""))
+    bridge.stop(ctx)
+    assert not stop_file.exists()
 
 
 class FakeSystem(System):

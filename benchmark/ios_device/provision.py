@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import stat
 import sys
@@ -75,23 +76,33 @@ def choose_runner(apps, requested="auto"):
     return candidates[0]
 
 
-def profile_expiry(profiles, bundle_id, udid, *, now=None):
+def profile_expiry(profiles, bundle_id, udid, *, signing_identifier=None, team_id=None, now=None):
     """Use a matching device development profile, preferring an exact App ID."""
-    expiries = []
-    exact_expiries = []
+    prefix = None
+    if signing_identifier:
+        prefix, _, signed_bundle = signing_identifier.partition(".")
+        if not prefix or signed_bundle != bundle_id:
+            raise ValueError("The installed WDA signing identity does not match its bundle ID.")
+    candidates = []
     for profile in profiles:
         data = profile.plist
         entitlements = data.get("Entitlements", {})
         identifier = entitlements.get("application-identifier", "")
-        app_id = identifier.partition(".")[2]
+        profile_prefix, _, app_id = identifier.partition(".")
+        if not profile_prefix or (prefix and profile_prefix != prefix):
+            continue
+        if team_id and team_id not in data.get("TeamIdentifier", []):
+            continue
         matches = app_id in (bundle_id, "*") or (app_id.endswith(".*") and bundle_id.startswith(app_id[:-1]))
         if (matches and entitlements.get("get-task-allow") is True
                 and udid in data.get("ProvisionedDevices", [])):
             expiry = data.get("ExpirationDate")
             if isinstance(expiry, datetime):
                 expiry = expiry.replace(tzinfo=timezone.utc) if expiry.tzinfo is None else expiry
-                (exact_expiries if app_id == bundle_id else expiries).append(expiry)
-    expiries = exact_expiries or expiries
+                candidates.append((profile_prefix, expiry, app_id == bundle_id))
+    if not prefix and len({candidate[0] for candidate in candidates}) > 1:
+        raise ValueError("Several signing prefixes match this WDA runner. Its signing identity cannot be confirmed; prepare / renew it with the original Apple team.")
+    expiries = [expiry for _, expiry, exact in candidates if exact] or [expiry for _, expiry, _ in candidates]
     if not expiries:
         raise ValueError("No development provisioning profile matches this WDA runner and iPhone. Prepare / renew it with the original Apple team.")
     expiry = max(expiries)
@@ -161,8 +172,21 @@ async def installed_runner(lockdown, requested="auto"):
     async with InstallationProxyService(lockdown) as proxy:
         apps = await proxy.get_apps()
     bundle_id = choose_runner(apps, requested)
+    info = apps[bundle_id]
+    entitlements = info.get("Entitlements") or {}
+    signing_identifier = entitlements.get("application-identifier")
+    identifier = info.get("ApplicationIdentifier") or ""
+    if not signing_identifier and identifier.endswith("." + bundle_id):
+        signing_identifier = identifier
+    team_id = entitlements.get("com.apple.developer.team-identifier")
+    suffix = bundle_id.removeprefix(RUNNER_PREFIX + ".")
+    if not team_id and requested == "auto" and re.fullmatch(r"[A-Z0-9]{10}", suffix):
+        # The setup helper binds this suffix to the selected Apple team. App ID
+        # prefixes may differ from that team, so do not treat it as the prefix.
+        team_id = suffix
     async with MisagentService(lockdown) as profiles:
-        expiry = profile_expiry(await profiles.copy_all(), bundle_id, lockdown.udid)
+        expiry = profile_expiry(await profiles.copy_all(), bundle_id, lockdown.udid,
+                                signing_identifier=signing_identifier, team_id=team_id)
     return bundle_id, expiry
 
 

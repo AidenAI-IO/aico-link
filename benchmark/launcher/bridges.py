@@ -896,12 +896,17 @@ class IOSDeviceBridge(HostProcessBridge):
     def stop(self, ctx: BridgeContext) -> None:
         pid, module = self._pid(ctx.runtime)
         stop_file = ctx.runtime.get("bridge_stop_file")
-        if stop_file and self._alive(ctx.runtime, ctx.system):
+        if stop_file:
             path = Path(stop_file)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
             if not ctx.system.wait_for_exit(pid, module, self.stop_timeout_sec):
-                ctx.system.terminate(pid, wait_sec=1)
+                # A failed identity query must retain the request and must not
+                # authorize killing an untracked (possibly recycled) PID.
+                if self._alive(ctx.runtime, ctx.system):
+                    ctx.system.terminate(pid, wait_sec=1)
+                if not ctx.system.wait_for_exit(pid, module, 1):
+                    raise RuntimeError("iOS bridge exit is not confirmed. The shutdown request is retained; retry stopping the instance.")
             path.unlink(missing_ok=True)
         else:
             super().stop(ctx)

@@ -897,11 +897,13 @@ api_key = "sk-or-..."
 # base_url = "https://openrouter.ai/api/alpha"
 ```
 
-Each decision below asks both models at once. A decision-model answer that
+Each decision below asks both models at once. For racing decisions, a decision-model answer that
 reaches `min_confidence` is used as soon as it arrives and the main-model call
 is canceled; otherwise the main model's answer is used, so an unsure decision
 model adds no latency. When the main-model call fails, the decision model is
-still awaited and its confident answer is used.
+still awaited and its confident answer is used. `screen_analysis` merges the two
+answers instead: when its main-model call fails, it returns that error without
+waiting for or using the decision-model answer.
 
 | Op in the log           | Decision                                          | What the decision model may decide       |
 | ----------------------- | ------------------------------------------------- | ---------------------------------------- |

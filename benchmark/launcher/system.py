@@ -36,6 +36,10 @@ def runs_module(command_line: str, module: str) -> bool:
     )
 
 
+class ProcessQueryError(RuntimeError):
+    """The process identity could not be checked; its exit is not confirmed."""
+
+
 class System:
     """Real host implementation; tests override individual methods."""
 
@@ -132,11 +136,15 @@ class System:
 
     def wait_for_exit(self, pid: int, module: str, timeout: float) -> bool:
         deadline = self.monotonic() + timeout
-        while self.process_runs_module(pid, module):
+        while True:
+            try:
+                if not self.process_runs_module(pid, module):
+                    return True
+            except ProcessQueryError:
+                pass  # Retry transient query failures without assuming exit.
             if self.monotonic() >= deadline:
                 return False
             self.sleep(0.2)
-        return True
 
     # -- network ------------------------------------------------------------
 
@@ -250,7 +258,7 @@ class System:
         return int(proc.pid)
 
     def pid_command(self, pid: int) -> str:
-        """Return the command line of pid, or '' when unknown or gone."""
+        """Return the command line, or '' when gone; failed Windows queries raise."""
         if pid <= 0:
             return ""
         proc = self._bridge_procs.get(pid)
@@ -262,10 +270,23 @@ class System:
                 return subprocess.list2cmdline(proc.args)
             result = self.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine"],
+                 "$ErrorActionPreference = 'Stop'; "
+                 f"$process = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}'; "
+                 "if ($null -eq $process) { 'null' } else { "
+                 "@{command_line = $process.CommandLine} | ConvertTo-Json -Compress }"],
                 timeout=5,
             )
-            return result.stdout.strip() if result.returncode == 0 else ""
+            if result.returncode == 0:
+                try:
+                    info = json.loads(result.stdout)
+                    if info is None:
+                        return ""
+                    command = info.get("command_line")
+                    if isinstance(command, str) and command.strip():
+                        return command.strip()
+                except (ValueError, AttributeError):
+                    pass
+            raise ProcessQueryError(f"Cannot confirm whether process {pid} has exited. Retry stopping the instance.")
         if not pid_alive(pid):
             return ""
         proc_cmdline = Path(f"/proc/{pid}/cmdline")
