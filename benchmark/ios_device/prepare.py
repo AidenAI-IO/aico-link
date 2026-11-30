@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from contextlib import ExitStack
 
-from .provision import DeviceLease, download_wda, runner_candidates, unpack_wda
+from .provision import RUNNER_PREFIX, DeviceLease, download_wda, runner_candidates, unpack_wda
 
 
 async def phone(udid=None):
@@ -79,6 +79,13 @@ async def prepare(args, stack):
             candidates = runner_candidates(await proxy.get_apps())
         if len(candidates) > 1:
             raise ValueError("Several Aico runners are installed. Keep the intended runner and select its original signing team; automatic renewal is ambiguous.")
+        if candidates == [RUNNER_PREFIX]:
+            raise ValueError(
+                "The legacy WDA runner has no signing-team suffix and cannot be renewed by this helper. "
+                "Your installed app is preserved. Select its explicit bundle ID in Launcher to keep using it, "
+                "and renew with its original signing tool. To migrate, remove only that runner on the iPhone "
+                "yourself, then run Prepare / renew iPhone to install a team-specific runner."
+            )
         device_name = lockdown.all_values.get("DeviceName", "iPhone")
     signer = signer_binary()
     archive = download_wda(args.state_dir / "ios-setup/artifacts")

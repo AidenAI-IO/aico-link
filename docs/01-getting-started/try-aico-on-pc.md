@@ -42,11 +42,14 @@ runs the image with one click. The bridge types are:
 - **Virtual iPhone**: a vphone-cli virtual iPhone (macOS);
 - **Custom bridge**: any Environment Bridge you already run.
 
-From the repository root:
+On macOS or Linux, from the repository root:
 
 ```bash
 make launcher
 ```
+
+On Windows, use the PowerShell checkout and Launcher commands under **Get the
+Source** below; `make` is not required.
 
 Open the URL the launcher prints. It needs Docker and
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/). See the
@@ -83,12 +86,44 @@ The sandbox does not build or use the vendored `pico-sdk/` BSP.
 
 ## Get the Source
 
-The basic sandbox does not require a recursive clone:
+On macOS or Linux, the basic sandbox does not require a recursive clone:
 
 ```bash
 git clone https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
+
+### Windows (PowerShell)
+
+Install Git, `uv`, and Docker Desktop, then start Docker Desktop with its Linux
+container engine. For iOS also install Apple Devices, Rust 1.97.1, and the MSVC
+C++ Build Tools with the **Desktop development with C++** workload and a Windows
+SDK, or select a prebuilt signing helper with `AICO_WDA_SIGNER`.
+
+The unused BSP contains Windows-reserved names such as `aux.c`. Exclude it before
+the first checkout; these Git settings apply only to this repository:
+
+```powershell
+git clone --no-checkout https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
+cd aico-link-firmware
+git config core.protectNTFS false
+git config core.autocrlf false
+git sparse-checkout set --no-cone '/*' '!/pico-sdk/'
+git checkout
+cd benchmark
+uv run --locked python -m launcher
+```
+
+Keep this process running. In Launcher, build the image, select **iOS device**,
+and use **Prepare / renew iPhone**, followed by **Check**, then save and start.
+Complete Apple sign-in in its local console and trust/Developer Mode prompts on
+the phone. Configure a real model provider and API key in Config Web after the
+instance starts. The default `fake` model only returns a demonstration response.
+See the [Launcher guide](../../benchmark/launcher/README.md#start-the-launcher)
+for proxy configuration and the
+[iOS setup guide](../../benchmark/ios_device/README.md#prerequisites-and-installation)
+for signing and developer authorization. Use Launcher for Windows iOS; the
+remaining `make`/shell examples describe the Compose sandbox.
 
 ## Start the Sandbox
 

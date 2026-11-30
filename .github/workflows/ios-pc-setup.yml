@@ -3,6 +3,11 @@ name: iOS PC setup
 on:
   pull_request:
     paths:
+      - '.gitattributes'
+      - '.dockerignore'
+      - 'docker/dev/**'
+      - 'src/agent/**'
+      - 'src/config_web/**'
       - 'benchmark/ios_device/**'
       - 'benchmark/launcher/**'
       - 'benchmark/tests/test_ios_provision.py'
@@ -14,6 +19,54 @@ permissions:
   contents: read
 
 jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Exercise the image with the CRLF checkout behavior of Git for Windows.
+      - name: Enable Windows-style checkout
+        run: git config --global core.autocrlf true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitattributes
+            /.dockerignore
+            /docker/dev/
+            /src/agent/
+            /src/config_web/
+            /benchmark/ios_device/quick_actions.json
+            /benchmark/iphone_mirroring/quick_actions.json
+      - name: Build the PC image
+        run: docker build -f docker/dev/Dockerfile -t aico-ios-pc-smoke .
+      - name: Start the PC profile and check both web services
+        shell: bash
+        run: |
+          container=aico-ios-pc-smoke
+          cleanup() {
+            docker logs "$container" || true
+            docker rm -f -v "$container" || true
+          }
+          trap cleanup EXIT
+          docker run -d --init --name "$container" \
+            -e AICO_CONFIG_WEB_PROFILE=container \
+            -p 127.0.0.1::80 -p 127.0.0.1::8080 aico-ios-pc-smoke
+          config_address=$(docker port "$container" 80/tcp)
+          agent_address=$(docker port "$container" 8080/tcp)
+          for attempt in {1..60}; do
+            if curl -fsS --max-time 2 "http://$config_address/" >/dev/null 2>&1 \
+              && curl -fsS --max-time 2 "http://$agent_address/api/tools" >/dev/null 2>&1; then
+              exit 0
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]; then
+              break
+            fi
+            sleep 1
+          done
+          echo "PC container did not serve Config Web and Agent Web" >&2
+          exit 1
+
   windows:
     runs-on: windows-2022
     timeout-minutes: 30

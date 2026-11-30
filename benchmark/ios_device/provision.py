@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import plistlib
 import shutil
 import stat
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -19,6 +21,7 @@ WDA_SHA256 = "2176793538d902f6b1e61291e9997f68d306541f222ea715d256a7c6ce9d4fc5"
 RUNNER_PREFIX = "io.aiden.aico.WebDriverAgentRunner.xctrunner"
 RENEW_BEFORE_DAYS = 2
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
+DDI_DOWNLOAD_STOP_TIMEOUT_SEC = 5
 
 
 class DeviceLease:
@@ -81,7 +84,7 @@ def profile_expiry(profiles, bundle_id, udid, *, now=None):
         entitlements = data.get("Entitlements", {})
         identifier = entitlements.get("application-identifier", "")
         app_id = identifier.partition(".")[2]
-        matches = app_id == bundle_id or (app_id.endswith(".*") and bundle_id.startswith(app_id[:-1]))
+        matches = app_id in (bundle_id, "*") or (app_id.endswith(".*") and bundle_id.startswith(app_id[:-1]))
         if (matches and entitlements.get("get-task-allow") is True
                 and udid in data.get("ProvisionedDevices", [])):
             expiry = data.get("ExpirationDate")
@@ -163,9 +166,42 @@ async def installed_runner(lockdown, requested="auto"):
     return bundle_id, expiry
 
 
+async def _download_developer_image(kind):
+    """Isolate the dependency's synchronous network/cache work from the USB loop."""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "ios_device.ddi", kind,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await process.communicate()
+    finally:
+        # Cancelling a thread would leave its download running, and asyncio.run
+        # would wait for it on exit. A child can be stopped and reaped instead.
+        if process.returncode is None:
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            # Keep draining pipes: waiting alone can hang if a verbose child
+            # filled a pipe before cancellation.
+            drain = asyncio.create_task(process.communicate())
+            try:
+                await asyncio.wait_for(asyncio.shield(drain), DDI_DOWNLOAD_STOP_TIMEOUT_SEC)
+            except asyncio.TimeoutError:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await drain
+    if process.returncode:
+        detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
+        raise RuntimeError(f"Developer image download failed: {detail}")
+    return json.loads(stdout)
+
+
 async def ensure_developer_image(rsd):
     from pymobiledevice3.exceptions import AlreadyMountedError
-    from pymobiledevice3.services.mobile_image_mounter import auto_mount
+    from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, uses_cryptex_image
 
     def ready():
         services = (rsd.peer_info or {}).get("Services", {})
@@ -174,7 +210,19 @@ async def ensure_developer_image(rsd):
     if ready():
         return
     try:
-        await auto_mount(rsd)
+        # Both upstream DDI paths fetch synchronously. Download in a child, but
+        # keep every mounter, cryptex and RSD operation on this owning loop.
+        if uses_cryptex_image(rsd):
+            from pymobiledevice3.services.cryptexd import CryptexdService
+
+            async with PersonalizedImageMounter(lockdown=rsd) as mounter:
+                await mounter.raise_if_cannot_mount()
+            restore_dir = await _download_developer_image("cryptex")
+            await CryptexdService(rsd).auto_install_ddi(restore_dir=Path(restore_dir))
+        else:
+            paths = await _download_developer_image("personalized")
+            async with PersonalizedImageMounter(lockdown=rsd) as mounter:
+                await mounter.mount(*(Path(path) for path in paths))
     except AlreadyMountedError:
         pass
     # The service list was captured before mounting; refresh it before XCTest lookup.

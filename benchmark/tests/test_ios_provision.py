@@ -4,11 +4,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
+import os
 import plistlib
 import stat
 import subprocess
 import sys
 import zipfile
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,8 +47,12 @@ def test_renewal_does_not_accept_another_device_or_an_expired_profile():
     with pytest.raises(ValueError, match="expired"):
         profile_expiry([profile(delta=-1), profile(udid="other", delta=365), profile(development=False)],
                        "example.runner", "phone", now=now)
-    with pytest.raises(ValueError, match="No development"):
-        profile_expiry([profile(bundle="T.*")], "example.runner", "phone", now=now)
+    assert profile_expiry([profile(bundle="T.*")], "example.runner", "phone", now=now) > now
+    for invalid in (profile(bundle="T.*", udid="other"), profile(bundle="T.*", development=False)):
+        with pytest.raises(ValueError, match="No development"):
+            profile_expiry([invalid], "example.runner", "phone", now=now)
+    with pytest.raises(ValueError, match="expired"):
+        profile_expiry([profile(bundle="T.*", delta=-1)], "example.runner", "phone", now=now)
     assert profile_expiry([profile(delta=-1), profile(delta=7)], "example.runner", "phone", now=now) > now
     assert profile_expiry([profile(bundle="T.example.*")], "example.runner", "phone", now=now) > now
     with pytest.raises(ValueError, match="expired"):
@@ -106,9 +113,9 @@ def test_setup_lease_excludes_other_processes_and_is_released_after_failure(tmp_
     assert result.returncode == 0, result.stderr
 
 
-def test_developer_image_preparation_refreshes_services_and_never_remounts_ready_device(monkeypatch):
-    mounted, opened = [], []
-    fake_module = SimpleNamespace(auto_mount=None)
+@pytest.mark.parametrize("cryptex", [False, True])
+def test_developer_image_preparation_refreshes_services_and_never_remounts_ready_device(monkeypatch, cryptex):
+    mounted, opened, downloads = [], [], []
     fake_errors = SimpleNamespace(AlreadyMountedError=type("AlreadyMountedError", (Exception,), {}))
 
     class Rsd:
@@ -122,16 +129,181 @@ def test_developer_image_preparation_refreshes_services_and_never_remounts_ready
             self.peer_info = {"Services": {"com.apple.dt.testmanagerd.remote": {"Port": 1},
                                            "com.apple.instruments.dtservicehub": {"Port": 2}}}
 
-    async def mount(rsd):
-        mounted.append(rsd)
+    class Mounter:
+        def __init__(self, *, lockdown):
+            self.rsd = lockdown
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def raise_if_cannot_mount(self): pass
+        async def mount(self, *paths):
+            mounted.append((self.rsd, paths, asyncio.get_running_loop()))
 
-    fake_module.auto_mount = mount
+    class Cryptex:
+        def __init__(self, rsd): self.rsd = rsd
+        async def auto_install_ddi(self, *, restore_dir):
+            mounted.append((self.rsd, restore_dir, asyncio.get_running_loop()))
+
+    async def download(kind):
+        downloads.append(kind)
+        return "restore" if kind == "cryptex" else ["image", "manifest", "trustcache"]
+
+    fake_module = SimpleNamespace(PersonalizedImageMounter=Mounter, uses_cryptex_image=lambda _: cryptex)
     monkeypatch.setitem(sys.modules, "pymobiledevice3.services.mobile_image_mounter", fake_module)
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.services.cryptexd", SimpleNamespace(CryptexdService=Cryptex))
     monkeypatch.setitem(sys.modules, "pymobiledevice3.exceptions", fake_errors)
+    monkeypatch.setattr(provision, "_download_developer_image", download)
     rsd = Rsd()
-    asyncio.run(ensure_developer_image(rsd))
-    asyncio.run(ensure_developer_image(rsd))
-    assert mounted == [rsd] and opened == ["close", "connect"]
+
+    async def check():
+        await ensure_developer_image(rsd)
+        await ensure_developer_image(rsd)
+        paths = Path("restore") if cryptex else tuple(Path(p) for p in ("image", "manifest", "trustcache"))
+        assert mounted == [(rsd, paths, asyncio.get_running_loop())]
+
+    asyncio.run(check())
+    assert downloads == ["cryptex" if cryptex else "personalized"]
+    assert opened == ["close", "connect"]
+
+
+@pytest.mark.parametrize("force_kill", [False, True])
+def test_developer_image_download_timeout_reaps_child(monkeypatch, force_kill):
+    events = []
+
+    class Download:
+        returncode = None
+        async def communicate(self):
+            if not events:
+                events.append("downloading")
+                await asyncio.Event().wait()
+            while self.returncode is None:
+                await asyncio.sleep(0)
+            events.append("reaped")
+            return b"", b""
+        def terminate(self):
+            events.append("terminate")
+            if not force_kill:
+                self.returncode = -15
+        def kill(self):
+            events.append("kill")
+            self.returncode = -9
+
+    async def spawn(*args, **kwargs):
+        return Download()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(provision, "DDI_DOWNLOAD_STOP_TIMEOUT_SEC", 0.2)
+
+    async def check():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(provision._download_developer_image("personalized"), 0.05)
+        # The same event loop remains usable after cancelling the blocking fetch.
+        await asyncio.sleep(0)
+
+    asyncio.run(check())
+    assert events == ["downloading", "terminate", *(["kill"] if force_kill else []), "reaped"]
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_developer_image_download_reports_paths_or_failure(monkeypatch, returncode):
+    class Download:
+        async def communicate(self):
+            return json.dumps(["image", "manifest", "trustcache"]).encode(), b"download refused"
+
+    process = Download()
+    process.returncode = returncode
+
+    async def spawn(*args, **kwargs): return process
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    if returncode:
+        with pytest.raises(RuntimeError, match="download refused"):
+            asyncio.run(provision._download_developer_image("personalized"))
+    else:
+        assert asyncio.run(provision._download_developer_image("personalized")) == ["image", "manifest", "trustcache"]
+
+
+def test_blocking_ddi_child_is_cancelled_and_partial_cache_can_be_retried(tmp_path, monkeypatch):
+    package = tmp_path / "pymobiledevice3"
+    (package / "services").mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "services/__init__.py").write_text("")
+    (package / "common.py").write_text(
+        "from pathlib import Path\ndef get_home_folder():\n    return Path(" + repr(str(tmp_path)) + ")\n"
+    )
+    # Reproduce the dependency's synchronous download and manifest cache check.
+    (package / "services/mobile_image_mounter.py").write_text('''
+import time
+from pymobiledevice3.common import get_home_folder
+def fetch_personalized_ddi():
+    root = get_home_folder()
+    cache = root / "Xcode_iOS_DDI_Personalized"
+    manifest = cache / "BuildManifest.plist"
+    if not (root / "started").exists():
+        manifest.write_text("partial")
+        (root / "started").touch()
+        time.sleep(60)
+    assert not manifest.exists(), "partial cache was reused"
+    manifest.write_text("complete")
+    return cache / "Image.dmg", manifest, cache / "Image.trustcache"
+''')
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(tmp_path), str(Path(__file__).resolve().parents[1]))))
+    children = []
+    original_spawn = asyncio.create_subprocess_exec
+
+    async def spawn(*args, **kwargs):
+        child = await original_spawn(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+
+    async def check():
+        download = asyncio.create_task(provision._download_developer_image("personalized"))
+        try:
+            async def started():
+                while not (tmp_path / "started").exists():
+                    await asyncio.sleep(0.01)
+            await asyncio.wait_for(started(), 10)
+        finally:
+            download.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await download
+        assert children[0].returncode is not None
+        paths = await asyncio.wait_for(provision._download_developer_image("personalized"), 10)
+        assert Path(paths[1]).read_text() == "complete"
+        assert not (Path(paths[1]).parent / ".aico-download-incomplete").exists()
+
+    asyncio.run(check())
+
+
+def test_legacy_runner_is_rejected_before_build_download_or_apple_sign_in(tmp_path, monkeypatch):
+    from ios_device import prepare
+
+    class Phone:
+        product_version = "17.5"
+        udid = "legacy-test-phone"
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def get_developer_mode_status(self): return True
+
+    class Proxy:
+        def __init__(self, _): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *_): pass
+        async def get_apps(self):
+            return {provision.RUNNER_PREFIX: {"CFBundleExecutable": "WebDriverAgentRunner-Runner"}}
+
+    async def phone(_): return Phone()
+    monkeypatch.setattr(prepare, "phone", phone)
+    monkeypatch.setattr(prepare, "DeviceLease", lambda udid: DeviceLease(udid, tmp_path))
+    monkeypatch.setattr(prepare, "signer_binary", lambda: pytest.fail("legacy runner reached signer"))
+    monkeypatch.setattr(prepare, "download_wda", lambda *_: pytest.fail("legacy runner reached download"))
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.services.amfi", SimpleNamespace(AmfiService=object))
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.services.installation_proxy", SimpleNamespace(InstallationProxyService=Proxy))
+    with pytest.raises(ValueError, match="legacy WDA runner"):
+        with ExitStack() as stack:
+            asyncio.run(prepare.prepare(SimpleNamespace(udid=Phone.udid), stack))
+    with DeviceLease(Phone.udid, tmp_path):
+        pass  # A failed migration check must release the phone for normal use.
 
 
 def test_install_verifies_actual_runner_after_installation(tmp_path, monkeypatch):

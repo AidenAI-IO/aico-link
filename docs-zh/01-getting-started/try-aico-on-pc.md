@@ -33,11 +33,13 @@ Docker 沙箱是在没有 Luckfox 开发板的情况下运行 Aico 的最快方�
 - **Virtual iPhone**：vphone-cli 虚拟 iPhone（macOS）；
 - **Custom bridge**：你已经在运行的任意 Environment Bridge。
 
-在仓库根目录下运行：
+在 macOS 或 Linux 上，从仓库根目录运行：
 
 ```bash
 make launcher
 ```
+
+Windows 用户请使用下方“获取源码”中的 PowerShell 克隆和 Launcher 启动命令，无需安装 `make`。
 
 打开启动器打印的 URL。它需要 Docker 和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)。
 关于桥接的前提条件、状态、安全性和故障排查，参见 [Aico Launcher 指南](../../benchmark/launcher/README.md)。
@@ -46,11 +48,10 @@ make launcher
 Realtime/Classic 语音提供商，以及记忆保留与重置。启用容器终端时，概览页会提供指向它的链接；
 仅适用于开发板的控件不可用。ADB 设备选择和连接仍在启动器中完成。本页其余部分介绍 Compose 沙箱和手动桥接设置。
 
-For an unprepared iPhone on Windows, select **iOS device** and click
-**Prepare / renew iPhone**. Setup pairs the phone and guides Developer Mode,
-then signs and installs WDA with your Apple ID in a local console; no Mac is
-required. Use **Check** to verify startup and signing expiry before starting.
-See the [iOS setup requirements](../../benchmark/ios_device/README.md#prerequisites-and-installation).
+如果 Windows 上连接的 iPhone 尚未准备好，请选择 **iOS device** 并点击
+**Prepare / renew iPhone**。安装流程会配对手机、引导启用开发者模式，并在本地控制台中
+使用你的 Apple ID 签名和安装 WDA，无需 Mac。启动实例前，先用 **Check** 验证 WDA
+启动情况和签名到期时间。参见 [iOS 安装要求](../../benchmark/ios_device/README.md#prerequisites-and-installation)。
 
 ## 前提条件
 
@@ -66,12 +67,41 @@ See the [iOS setup requirements](../../benchmark/ios_device/README.md#prerequisi
 
 ## 获取源码
 
-基础沙箱不需要递归克隆：
+在 macOS 或 Linux 上，基础沙箱不需要递归克隆：
 
 ```bash
 git clone https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
+
+### Windows（PowerShell）
+
+安装 Git、`uv` 和 Docker Desktop，并启动 Docker Desktop 的 Linux 容器引擎。
+iOS 还需要 Apple Devices、Rust 1.97.1，以及包含 **Desktop development with C++**
+工作负载和 Windows SDK 的 MSVC C++ Build Tools；也可以通过 `AICO_WDA_SIGNER`
+指定已经构建好的签名工具。
+
+未使用的 BSP 包含 `aux.c` 等 Windows 保留文件名。请在首次检出前排除该目录；
+以下 Git 设置只作用于这个仓库：
+
+```powershell
+git clone --no-checkout https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
+cd aico-link-firmware
+git config core.protectNTFS false
+git config core.autocrlf false
+git sparse-checkout set --no-cone '/*' '!/pico-sdk/'
+git checkout
+cd benchmark
+uv run --locked python -m launcher
+```
+
+请保持该进程运行。在 Launcher 中构建镜像、选择 **iOS device**，先执行
+**Prepare / renew iPhone** 和 **Check**，然后保存并启动。在本地控制台中完成 Apple
+登录，在手机上确认信任和开发者模式提示。实例启动后，在 Config Web 中配置真实的模型
+提供商和 API key；默认 `fake` 模型只返回演示回复。
+代理配置参见 [Launcher 指南](../../benchmark/launcher/README.md#start-the-launcher)，
+签名和开发者授权参见 [iOS 安装指南](../../benchmark/ios_device/README.md#prerequisites-and-installation)。
+Windows iOS 请使用 Launcher；下文的 `make`/shell 示例介绍 Compose 沙箱。
 
 ## 启动沙箱
 

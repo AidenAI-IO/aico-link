@@ -14,9 +14,14 @@ this target, especially its `quick_actions.json`.
 ## Prerequisites and Installation
 
 The Launcher supports first-time setup on Windows and macOS. A phone does not
-need WDA installed beforehand. Windows USB setup requires iOS 17.4 or later,
-[Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k), and the Apple
-Mobile Device Service running. Keep the phone unlocked and connected by USB.
+need WDA installed beforehand. Windows USB setup requires iOS 17.4 or later and
+[Apple Devices](https://apps.microsoft.com/detail/9np83lwlpz9k). Open Apple Devices
+and check that it recognizes the USB phone. Depending on its version, USB support
+runs through Apple Mobile Device Service or `AppleMobileDeviceProcess.exe`;
+the absence of a service with that name alone does not indicate a driver failure.
+Keep the phone unlocked and connected by USB. Use the
+[Windows PowerShell checkout and startup commands](../launcher/README.md#start-the-launcher)
+to avoid Windows-incompatible BSP paths.
 
 1. Start [Aico Launcher](../launcher/README.md) and select **iOS device**.
 2. Click **Prepare / renew iPhone**. It installs the isolated Python dependencies
@@ -27,7 +32,8 @@ Mobile Device Service running. Keep the phone unlocked and connected by USB.
    restart and confirm it on the phone, then run the action again.
 4. Sign in with your own Apple ID and complete 2FA in the local console. Select
    the intended development team if more than one is available. The first build
-   needs [Rust](https://rustup.rs/) and, on Windows, the MSVC C++ Build Tools.
+   needs [Rust 1.97.1](https://rustup.rs/) and, on Windows, the MSVC C++ Build Tools
+   with the **Desktop development with C++** workload and a Windows SDK.
    Alternatively set `AICO_WDA_SIGNER` to a built `aico-wda-sign` executable.
    Neither a Mac nor Xcode is needed on the Windows installation path.
 5. Setup downloads the pinned Appium WDA device build, checks its SHA-256,
@@ -54,10 +60,20 @@ instance and run **Prepare / renew iPhone** with the same Apple account/team to
 renew; the runner ID stays stable and an expired profile does not prevent renewal.
 Existing custom runners can still be selected with an explicit bundle ID. The
 new setup flow manages only Aico runners and does not replace custom signing.
+The legacy unsuffixed `io.aiden.aico.WebDriverAgentRunner.xctrunner` remains
+usable by selecting its explicit bundle ID, including with a valid wildcard
+development profile. This helper cannot establish its original signing team,
+so preparation stops before Apple sign-in. Renew it with the original signing
+tool, or remove only that runner on the phone yourself and run preparation to
+install a team-specific runner. Setup never removes it automatically.
 
 The bridge checks DDI services each time it starts and downloads/personalizes
 and mounts the image when needed, including after a phone restart. Initial DDI
-preparation needs internet access. Setup, probes and controllers hold one device
+preparation needs internet access. Blocking DDI downloads run in a separate
+process, which is stopped and reaped if the preparation deadline expires or the
+operation is cancelled; USB/RSD operations stay on their owning event loop.
+An interrupted cache is marked for download again on the next attempt.
+Setup, probes and controllers hold one device
 lease, so concurrent Aico processes cannot renew or drive the same phone. Stop
 other XCTest controllers such as Xcode or Appium yourself.
 
@@ -65,9 +81,25 @@ The pinned artifacts are Appium WebDriverAgent `16.15.3` (BSD-3-Clause), device
 archive SHA-256 `2176793538d902f6b1e61291e9997f68d306541f222ea715d256a7c6ce9d4fc5`,
 and `pymobiledevice3==11.52.1`. The cross-platform signing helper uses the pinned
 MIT-licensed isideload protocol library and LGPL-licensed apple-codesign-quick; see
-[signer/README.md](signer/README.md). This implementation was built and tested
-without contacting an Apple account. End-to-end Windows first install, renewal,
-and physical-device signing still require verification on a real Windows host.
+[signer/README.md](signer/README.md).
+
+### Windows physical-device validation
+
+On November 30, 2026, a first installation was exercised on Windows 11 build
+26100 with Docker Desktop 4.100.1, an `iPhone13,2` running iOS 27.2.1, and the
+pinned WDA/pymobiledevice3 versions above. Apple sign-in and developer trust were
+completed in the local console/on the phone. Launcher Check reported WDA
+connected, the phone unlocked, input available, and a seven-day signing profile.
+The PC instance started and both Config Web and Agent Web responded. A screenshot
+requested through the Agent returned a fresh 1170 x 2532 JPEG from the USB bridge.
+
+This verifies initial installation and capture, not gesture/text execution.
+Renewal with the same Apple team, recovery after restarting the phone, Home/swipe
+gestures, and Unicode input still require physical-device acceptance testing.
+The automated tests exercise profile matching, early legacy-runner rejection,
+DDI download cancellation and bridge lifecycle without an Apple account or phone.
+
+### Manual setup
 
 From `benchmark/`, create a separate Python environment:
 

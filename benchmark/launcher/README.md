@@ -15,7 +15,7 @@ and is not part of the device firmware.
 Requirements: Docker Desktop or Docker Engine, Git, and
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
 
-From the repository root:
+On macOS or Linux, from the repository root:
 
 ```bash
 make launcher
@@ -27,6 +27,34 @@ or, equivalently:
 cd benchmark
 uv run python -m launcher
 ```
+
+On Windows, use PowerShell with Docker Desktop running Linux containers. A
+normal checkout includes BSP paths such as `aux.c` that Windows cannot create.
+For a new PC-only checkout, exclude that unused tree before checking out files:
+
+```powershell
+git clone --no-checkout https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
+cd aico-link-firmware
+git config core.protectNTFS false
+git config core.autocrlf false
+git sparse-checkout set --no-cone '/*' '!/pico-sdk/'
+git checkout
+cd benchmark
+uv run --locked python -m launcher
+```
+
+Both Git settings apply only to this checkout. `pico-sdk/` stays excluded and is
+not needed for the Launcher or iOS bridge. The container's Linux scripts are
+also pinned to LF in `.gitattributes` so Git for Windows cannot turn their
+shebangs into CRLF. No `make`, WSL shell, or MobileGym submodule is needed for
+this Launcher command.
+
+If this network requires a proxy, configure Docker Desktop's proxy and set
+`HTTP_PROXY` and `HTTPS_PROXY` in PowerShell before starting the Launcher.
+Enable **Pass host proxy settings** in Launcher settings for build steps and
+Agent containers. Docker Desktop's registry proxy alone does not configure
+host-side BuildKit authentication or Rust downloads. Keep local device traffic
+out of the proxy with `NO_PROXY=localhost,127.0.0.1,host.docker.internal`.
 
 The launcher prints a URL such as
 `http://127.0.0.1:4180/?token=...` and opens it in your browser. Open that exact
