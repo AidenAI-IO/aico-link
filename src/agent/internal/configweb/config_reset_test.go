@@ -162,11 +162,34 @@ model = "gpt-test"
 
 func TestQuoteSystemEnvValueQuotesShellOperators(t *testing.T) {
 	quoted := quoteSystemEnvValue(`http://user:p&ss@proxy.example:8080`)
-	if !strings.HasPrefix(quoted, `"`) || !strings.HasSuffix(quoted, `"`) {
-		t.Fatalf("proxy with & stayed unquoted: %s", quoted)
+	if quoted != `'http://user:p&ss@proxy.example:8080'` {
+		t.Fatalf("proxy with & = %s", quoted)
 	}
 	if got := quoteSystemEnvValue("plain"); got != "plain" {
 		t.Fatalf("plain value = %q", got)
+	}
+}
+
+func TestQuoteSystemEnvValueRoundTripsThroughParseSystemEnv(t *testing.T) {
+	cases := []struct {
+		key   string
+		value string
+	}{
+		{"HTTP_PROXY", `http://user:p$ss@proxy.example:8080`},
+		{"HTTP_PROXY", `http://user:p&ss@proxy.example:8080`},
+		{"ANDROID_SERIAL", `say "hi"`},
+		{"ANDROID_SERIAL", `path\with\slash`},
+		{"ANDROID_SERIAL", `has'quote`},
+	}
+	for _, tc := range cases {
+		line := tc.key + "=" + quoteSystemEnvValue(tc.value) + "\n"
+		assignments, err := parseSystemEnv(line)
+		if err != nil {
+			t.Fatalf("parse %s=%q rendered as %s: %v", tc.key, tc.value, line, err)
+		}
+		if len(assignments) != 1 || assignments[0].Key != tc.key || assignments[0].Value != tc.value {
+			t.Fatalf("round-trip %s=%q via %s => %#v", tc.key, tc.value, strings.TrimSpace(line), assignments)
+		}
 	}
 }
 

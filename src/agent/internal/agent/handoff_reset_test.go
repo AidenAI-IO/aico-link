@@ -80,6 +80,7 @@ func TestClearRoutinesWithoutManagerClearsPersistedState(t *testing.T) {
   "cursor": "evt-9",
   "generation": "g1",
   "owns_timer": true,
+  "timer_due": "2030-01-02T03:04:05Z",
   "routines": [{"id":"r1","task":"old user","session_id":"s1","status":"scheduled"}]
 }`), 0o600); err != nil {
 		t.Fatal(err)
@@ -92,15 +93,21 @@ func TestClearRoutinesWithoutManagerClearsPersistedState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "old user") || strings.Contains(string(data), `"owns_timer": true`) {
+	if strings.Contains(string(data), "old user") {
 		t.Fatalf("previous routines remained: %s", data)
 	}
 	if !strings.Contains(string(data), `"cursor": "evt-9"`) {
 		t.Fatalf("cursor was dropped: %s", data)
 	}
+	if !strings.Contains(string(data), `"owns_timer": true`) {
+		t.Fatalf("timer ownership was dropped: %s", data)
+	}
+	if !strings.Contains(string(data), `"timer_due": "2030-01-02T03:04:05Z"`) {
+		t.Fatalf("timer due was dropped: %s", data)
+	}
 }
 
-func TestClearRoutinesWithoutManagerRemovesUnreadableState(t *testing.T) {
+func TestClearRoutinesWithoutManagerRewritesUnreadableStateWithOwnership(t *testing.T) {
 	configDir := t.TempDir()
 	path := filepath.Join(configDir, "routines", "state.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -113,7 +120,14 @@ func TestClearRoutinesWithoutManagerRemovesUnreadableState(t *testing.T) {
 	if err := runtime.ClearRoutines(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("unreadable state remained: %v", err)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "not-json") {
+		t.Fatalf("unreadable payload remained: %s", data)
+	}
+	if !strings.Contains(string(data), `"owns_timer": true`) {
+		t.Fatalf("unreadable clear dropped timer ownership: %s", data)
 	}
 }

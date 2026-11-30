@@ -185,7 +185,14 @@ export function AdvancedPage({ model, navigate }: PageProps) {
                       await model.resources.snapshot.refresh();
                       toast(msg('config.reset_done', '配置已重置，Agent 正在重启'));
                     } catch (error) {
-                      toast(apiError(error).message);
+                      const failure = apiError(error);
+                      // Partial success already rewrote agent.toml; still hand
+                      // the companion App into setup and refresh the snapshot.
+                      if (failure.persisted) {
+                        postToHost({ type: 'aico_config_reset' });
+                        void model.resources.snapshot.refresh();
+                      }
+                      toast(failure.message);
                     } finally {
                       resetInFlight.current = false;
                       setResetting(false);

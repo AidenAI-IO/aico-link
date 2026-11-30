@@ -97,8 +97,10 @@ scheduling. Loading unchanged state does not rewrite it; persisting recovered
 interrupted work still requires writable storage. A Config Web handoff reset is
 different: when the routines manager never started but `state.json` still
 exists, reset clears the previous user's schedules on disk (preserving the event
-cursor when the file is still parseable, otherwise removing the file) so a
-successful reset cannot leave their tasks visible after restart.
+cursor and timer ownership when the file is still parseable; rewriting an
+unreadable file as an empty owned state so the next start can cancel an armed
+MCU countdown) so a successful reset cannot leave their tasks visible after
+restart.
 
 The normal lifecycle is:
 

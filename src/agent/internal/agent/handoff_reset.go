@@ -63,25 +63,32 @@ func (r *Runtime) clearPersistedRoutinesState() error {
 	}
 	var state routines.State
 	if err := json.Unmarshal(data, &state); err != nil {
-		// Unreadable state still carries the previous user's schedules; remove
-		// it so reset cannot report success while they remain on disk.
-		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
-			return fmt.Errorf("remove unreadable routines state: %w", removeErr)
-		}
-		return nil
+		// Unreadable state still carries previous-user schedules. Replace it
+		// with an empty list that keeps OwnsTimer set so the next manager
+		// start can reconcile and cancel any armed MCU countdown.
+		return writeHandoffClearedRoutinesState(path, routines.State{
+			Version:   1,
+			OwnsTimer: true,
+		})
 	}
 	version := state.Version
 	if version == 0 {
 		version = 1
 	}
-	// Empty the schedule list and timer ownership; keep the event cursor when
-	// the file was still parseable.
-	cleared := routines.State{
+	// Empty the schedule list but keep timer ownership/due so a later
+	// StartRoutines reconcile can cancel an armed MCU countdown. Keep the
+	// event cursor when the file was still parseable.
+	return writeHandoffClearedRoutinesState(path, routines.State{
 		Version:    version,
 		Routines:   nil,
 		Generation: state.Generation,
 		Cursor:     state.Cursor,
-	}
+		OwnsTimer:  state.OwnsTimer,
+		TimerDue:   state.TimerDue,
+	})
+}
+
+func writeHandoffClearedRoutinesState(path string, cleared routines.State) error {
 	encoded, err := json.MarshalIndent(cleared, "", "  ")
 	if err != nil {
 		return err

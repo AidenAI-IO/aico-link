@@ -309,7 +309,7 @@ func quoteSystemEnvValue(value string) string {
 	if value == "" {
 		return `""`
 	}
-	if strings.IndexFunc(value, func(r rune) bool {
+	needsQuote := strings.IndexFunc(value, func(r rune) bool {
 		switch r {
 		case ' ', '\t', '"', '\'', '#', '$', '`', '\\',
 			'&', ';', '|', '<', '>', '(', ')':
@@ -317,14 +317,21 @@ func quoteSystemEnvValue(value string) string {
 		default:
 			return false
 		}
-	}) < 0 {
+	}) >= 0
+	if !needsQuote {
 		return value
+	}
+	// parseSystemEnv copies single-quoted content verbatim and rejects
+	// backslash/$/backtick inside double quotes, so prefer single quotes when
+	// the value has no apostrophe.
+	if !strings.ContainsRune(value, '\'') {
+		return "'" + value + "'"
 	}
 	var b strings.Builder
 	b.WriteByte('"')
 	for _, r := range value {
 		switch r {
-		case '\\', '"', '$', '`':
+		case '\\', '"':
 			b.WriteByte('\\')
 			b.WriteRune(r)
 		default:
