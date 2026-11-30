@@ -24,7 +24,7 @@ import { matches, sectionFields, fieldLabel, optionsFor, placeholderFor } from '
 import type { Field } from '../lib/schema';
 import { apiError, json } from '../api/client';
 import { getActiveLocale, msg, resolve, t } from '../lib/i18n';
-import { ChoiceRow, CustomValue } from '../components/choices';
+import { ChoiceRow } from '../components/choices';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Row, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError, ValueField } from '../components/fields';
@@ -267,12 +267,7 @@ export function MainModelPage(props: PageProps) {
         </Row>
       </Group>
       <Group caption={msg('model.section_model', '模型配置')}>
-        <Row
-          label={msg('model.model', '模型')}
-          value={String(model.model || resolve(msg('model.not_set', '未设置')))}
-          chevron
-          onPress={() => props.navigate('/model/models')}
-        />
+        <MainModelField props={props} saver={saver} model={model} type={type} />
       </Group>
       <Group caption={msg('model.section_parameters', '参数设置')}>
         {numberField(
@@ -617,83 +612,84 @@ export function ProvidersPage(props: PageProps) {
     </div>
   );
 }
-export function ModelPicker(props: PageProps) {
-  const saver = useSettings(props, msg('model.model', '模型'), '/model/main');
-  const selected = saver.config.model || {};
-  const type = saver.config.model_providers?.[selected.provider || '']?.type || '';
+/** Combobox model field: type to filter the provider catalogue (decision-model style). */
+function MainModelField({
+  props,
+  saver,
+  model,
+  type,
+}: {
+  props: PageProps;
+  saver: ReturnType<typeof useSettings>;
+  model: Record<string, unknown>;
+  type: string;
+}) {
   const history = useAtomValue(props.model.modelHistory);
   const localeRevision = useAtomValue(props.model.locale);
-  const [query, setQuery] = useState('');
   const scope = modelScope(
     'model',
-    selected.provider || '',
-    saver.config.model_providers?.[selected.provider || ''] || {},
+    String(model.provider || ''),
+    saver.config.model_providers?.[String(model.provider || '')] || {},
   );
   const catalog = useQuery(
     (signal) =>
-      props.model.send<ModelCatalogue>(
-        `/api/models?provider=${encodeURIComponent(type)}&locale=${getActiveLocale()}`,
-        { signal },
-      ),
+      type
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?provider=${encodeURIComponent(type)}&locale=${getActiveLocale()}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] }),
     [type, props.model, localeRevision],
   );
-  async function choose(model: string) {
-    const provider = selected.provider || '';
-    const outcome = await saver.apply(
-      'model.model',
-      await selectModel(props, provider, type, model, selected.reasoning_effort),
-    );
-    if (outcome !== 'saved') return;
-    props.navigate('/model/main');
-    void warnIfModelUnreachable(props, { provider, model });
-  }
-  const needle = query.trim().toLowerCase();
-  const models = withModelHistory(catalog.data?.models || [], history[scope]).filter((model) => {
-    if (!needle) return true;
-    const haystack = `${model.id} ${model.name || ''} ${model.description || ''}`.toLowerCase();
-    return haystack.includes(needle);
-  });
+  const suggestions = withModelHistory(catalog.data?.models || [], history[scope]).map((entry) =>
+    entry.recommended
+      ? {
+          ...entry,
+          name: entry.name || entry.id,
+          description: [resolve(msg('provider.recommended', '推荐')), entry.description || '']
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : entry,
+  );
+  return (
+    <>
+      <QueryError {...catalog} />
+      <ValueField
+        label={msg('model.model', '模型')}
+        saved={model.model}
+        action="main-model"
+        placeholder={resolve(msg('model.custom_model_placeholder', '输入模型 ID'))}
+        description={msg(
+          'model.main_model_help',
+          '输入时显示该厂商模型建议，也可填写列表外的模型 ID',
+        )}
+        suggestions={suggestions}
+        onCommit={async (value) => {
+          const next = String(value || '').trim();
+          if (!next) return 'invalid';
+          const provider = String(model.provider || '');
+          const outcome = await saver.apply(
+            'model.model',
+            await selectModel(props, provider, type, next, model.reasoning_effort),
+          );
+          if (outcome === 'saved') void warnIfModelUnreachable(props, { provider, model: next });
+          return outcome;
+        }}
+      />
+    </>
+  );
+}
+
+export function ModelPicker(props: PageProps) {
+  // Kept for /model/models deep links; same combobox as the main model page.
+  const saver = useSettings(props, msg('model.model', '模型'), '/model/main');
+  const selected = saver.config.model || {};
+  const type = saver.config.model_providers?.[selected.provider || '']?.type || '';
   return (
     <div className="ds-screen">
-      <QueryError {...catalog} />
       <Group>
-        <div className="ds-form-card">
-          <input
-            className="ds-input"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={resolve(msg('model.search_placeholder', '搜索模型'))}
-            aria-label={resolve(msg('model.search_placeholder', '搜索模型'))}
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-          />
-        </div>
-      </Group>
-      <Group>
-        {models.map((model) => (
-          <Row
-            key={model.id}
-            label={model.name || model.id}
-            description={
-              model.recommended
-                ? [resolve(msg('provider.recommended', '推荐')), model.description || model.id]
-                    .filter(Boolean)
-                    .join(' · ')
-                : model.description || model.id
-            }
-            onPress={() => void choose(model.id)}
-          >
-            {selected.model === model.id && <SelectedCheck />}
-          </Row>
-        ))}
-      </Group>
-      <Group>
-        <CustomValue
-          label={msg('model.custom_model', '其他模型')}
-          placeholder={msg('model.custom_model_placeholder', '输入模型 ID')}
-          onUse={choose}
-        />
+        <MainModelField props={props} saver={saver} model={selected} type={type} />
       </Group>
     </div>
   );

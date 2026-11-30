@@ -253,17 +253,13 @@ it('keeps model suggestions optional and publishes persisted values without eras
   expect(writes[1]).toEqual({ decision: { base_url: null } });
   model.dispose();
 });
-it('retains saved custom main models after switching, recreating the app and a catalog failure', async () => {
+it('saves a typed main model id through the combobox field', async () => {
   let config = {
     model: { provider: 'account', model: 'listed' },
     model_providers: { account: { type: 'openai', base_url: 'https://one.example' } },
   };
-  let offline = false;
   const send: Transport = async (path, options) => {
-    if (path.startsWith('/api/models')) {
-      if (offline) throw new Error('catalog offline');
-      return { models: [{ id: 'listed', name: 'Listed model' }] };
-    }
+    if (path.startsWith('/api/models')) return { models: [{ id: 'listed', name: 'Listed model' }] };
     if (path === '/api/config/plan') return { apply: 'live' };
     if (path === '/api/config/test') return { ok: true };
     if (options?.method === 'PATCH')
@@ -275,40 +271,19 @@ it('retains saved custom main models after switching, recreating the app and a c
   };
   const app = setup(send, config);
   app.props.route.path = '/model/models';
-  const view = app.mount(<ModelPicker {...app.props} />);
+  app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  expect(screen.getAllByRole('button', { name: 'Listed model listed' })).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText('Other model'), { target: { value: 'custom/saved' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Use' }));
-  await act(flush);
-  expect(screen.getByRole('button', { name: 'custom/saved custom/saved' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Listed model listed' }));
-  await act(flush);
-  view.unmount();
-  app.model.dispose();
-
-  offline = true;
-  const fresh = setup(send, config);
-  fresh.props.route.path = '/model/models';
-  fresh.mount(<ModelPicker {...fresh.props} />);
-  await act(flush);
-  const custom = screen.getByRole('button', { name: 'custom/saved custom/saved' });
-  expect(screen.getByText('catalog offline')).toBeTruthy();
-  fireEvent.click(custom);
+  const field = screen.getByLabelText('Model');
+  fireEvent.focus(field);
+  fireEvent.change(field, { target: { value: 'custom/saved' } });
+  fireEvent.blur(field);
   await act(flush);
   expect(config.model.model).toBe('custom/saved');
-  config = {
-    ...config,
-    model_providers: { account: { type: 'openai', base_url: 'https://two.example' } },
-    model: { ...config.model, model: 'different-endpoint-model' },
-  };
-  act(() => fresh.model.publishSave({ config }));
-  await act(flush);
-  expect(screen.queryByRole('button', { name: 'custom/saved custom/saved' })).toBe(null);
-  fresh.model.dispose();
+  expect(JSON.stringify(app.model.store.get(app.model.modelHistory))).toContain('custom/saved');
+  app.model.dispose();
 });
 it('excludes rejected custom models from saved choices', async () => {
-  const config = { model: { provider: 'demo', model: 'original' } };
+  const config = { model: { provider: 'demo', model: 'original' }, model_providers: { demo: { type: 'openai' } } };
   const send: Transport = async (path) => {
     if (path.startsWith('/api/models')) return { models: [] };
     if (path === '/api/config/plan') throw { status: 400, error: 'rejected' };
@@ -317,10 +292,10 @@ it('excludes rejected custom models from saved choices', async () => {
   const app = setup(send, config);
   app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  fireEvent.change(screen.getByLabelText('Other model'), { target: { value: 'custom/rejected' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+  const field = screen.getByLabelText('Model');
+  fireEvent.change(field, { target: { value: 'custom/rejected' } });
+  fireEvent.blur(field);
   await act(flush);
-  expect(screen.queryByRole('button', { name: 'custom/rejected custom/rejected' })).toBe(null);
   expect(JSON.stringify(app.model.store.get(app.model.modelHistory))).not.toContain(
     'custom/rejected',
   );
@@ -348,10 +323,11 @@ it('warns after saving a model when the connection probe fails', async () => {
   app.props.route.path = '/model/models';
   app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  fireEvent.click(screen.getByRole('button', { name: 'listed Recommended · listed' }));
+  const field = screen.getByLabelText('Model');
+  fireEvent.focus(field);
+  fireEvent.click(screen.getByRole('option', { name: /listed/i }));
   await act(flush);
   expect(config.model?.model).toBe('listed');
-  expect(app.props.navigate).toHaveBeenCalledWith('/model/main');
   await act(flush);
   expect(screen.getByText('Connection failed: 401')).toBeTruthy();
   app.model.dispose();

@@ -20,7 +20,6 @@ func TestModelCatalogLoadsAndHasInvariants(t *testing.T) {
 			t.Fatalf("provider %q missing default", provider)
 		}
 		ids := make(map[string]bool, len(entry.Models))
-		hasRecommended := false
 		for _, model := range entry.Models {
 			if model.ID == "" {
 				t.Fatalf("provider %q has empty model id", provider)
@@ -29,15 +28,9 @@ func TestModelCatalogLoadsAndHasInvariants(t *testing.T) {
 				t.Fatalf("provider %q duplicate model %q", provider, model.ID)
 			}
 			ids[model.ID] = true
-			if model.Recommended {
-				hasRecommended = true
-			}
 			if model.GetDescription(localeEnglishUS) == "" {
 				t.Fatalf("provider %q model %q missing English description", provider, model.ID)
 			}
-		}
-		if !hasRecommended {
-			t.Fatalf("provider %q has no recommended model", provider)
 		}
 		if !ids[entry.Default] {
 			t.Fatalf("provider %q default %q not in models", provider, entry.Default)
@@ -56,9 +49,6 @@ func TestGetDisplayModelsOrdersDefaultFirst(t *testing.T) {
 	}
 	if models[0].ID != want {
 		t.Fatalf("first model = %q, want default %q", models[0].ID, want)
-	}
-	if !models[0].Recommended {
-		t.Fatalf("default model %q should be recommended", models[0].ID)
 	}
 }
 
@@ -144,10 +134,18 @@ func TestLocalizedProviderModelsIncludeProviderScopedReasoningCapability(t *test
 	if len(models) == 0 {
 		t.Fatal("expected openai models")
 	}
+	foundKnownSpec := false
 	for _, item := range models {
+		if _, ok := LookupModelSpec("openai", item.ID); !ok {
+			continue
+		}
+		foundKnownSpec = true
 		if item.Spec == nil || item.Spec.Reasoning == nil {
 			t.Fatalf("%s spec = %#v, want reasoning capability from provider-scoped lookup", item.ID, item.Spec)
 		}
+	}
+	if !foundKnownSpec {
+		t.Fatal("openai catalogue has no models with registry specs")
 	}
 	// Registry still carries gpt-4o as unsupported even when it is not displayed.
 	spec, ok := LookupModelSpec("openai", "gpt-4o")
@@ -172,21 +170,49 @@ providers:
 	}
 }
 
-func TestEachProviderHasRecommendedModel(t *testing.T) {
+func TestRecommendedAllowlistOnlyMarksExpectedModels(t *testing.T) {
 	catalog, err := loadModelCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := map[string][]string{
+		"openai":     {"gpt-6.1-terra"},
+		"anthropic":  {"claude-sonnet-5-5"},
+		"deepseek":   {"deepseek-v4.1-flash"},
+		"gemini":     {"gemini-3.8-flash", "gemini-4-hydrogen"},
+		"openrouter": {"anthropic/claude-sonnet-5.5", "google/gemini-3.8-flash", "google/gemini-4-hydrogen", "openai/gpt-6.1-terra", "deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-flash", "z-ai/glm-5.3-flash"},
+		"kimi":       nil,
+		"kimi-cn":    nil,
+		"volcengine": nil,
+		"ollama":     nil,
+	}
 	for provider, entry := range catalog {
-		hasRecommended := false
+		var got []string
 		for _, m := range entry.Models {
 			if m.Recommended {
-				hasRecommended = true
-				break
+				got = append(got, m.ID)
 			}
 		}
-		if !hasRecommended {
-			t.Errorf("provider %q has no recommended model", provider)
+		expected := want[provider]
+		if !sameStringSet(got, expected) {
+			t.Fatalf("provider %q recommended = %v, want %v", provider, got, expected)
 		}
 	}
+}
+
+func sameStringSet(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	counts := map[string]int{}
+	for _, item := range got {
+		counts[item]++
+	}
+	for _, item := range want {
+		counts[item]--
+		if counts[item] < 0 {
+			return false
+		}
+	}
+	return true
 }

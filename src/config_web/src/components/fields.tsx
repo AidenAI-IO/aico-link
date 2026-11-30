@@ -144,7 +144,7 @@ export function ValueField({
   const text = draft ?? confirmed;
   const query = text.trim().toLowerCase();
   const matches = (suggestions || []).filter((entry) =>
-    `${entry.id} ${entry.name || ''}`.toLowerCase().includes(query),
+    `${entry.id} ${entry.name || ''} ${entry.description || ''}`.toLowerCase().includes(query),
   );
   const expanded = showSuggestions && matches.length > 0;
   const active = expanded ? matches[activeSuggestion] : undefined;
@@ -283,8 +283,8 @@ export function ValueField({
           onClick={() => chooseSuggestion(entry.id)}
         >
           <span className="ds-suggestion__name">{entry.name || entry.id}</span>
-          {entry.name && entry.name !== entry.id && (
-            <span className="ds-suggestion__id">{entry.id}</span>
+          {(entry.description || (entry.name && entry.name !== entry.id)) && (
+            <span className="ds-suggestion__id">{entry.description || entry.id}</span>
           )}
         </button>
       ))}

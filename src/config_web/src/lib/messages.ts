@@ -1232,6 +1232,8 @@ export const messages: Record<string, Record<string, string>> = {
     'model.context_window': 'Context window (tokens)',
     'model.custom_model': 'Other model',
     'model.custom_model_placeholder': 'A model name not in the list',
+    'model.main_model_help':
+      'Type to see suggestions from this provider, or enter another model ID',
     'model.search_placeholder': 'Search models',
     'model.edit_provider_title': 'Edit provider',
     'fields.use': 'Use',
@@ -2508,6 +2510,7 @@ export const messages: Record<string, Record<string, string>> = {
     'model.context_window': '上下文窗口（Token）',
     'model.custom_model': '其他模型',
     'model.custom_model_placeholder': '输入列表中没有的模型名称',
+    'model.main_model_help': '输入时显示该厂商模型建议，也可填写列表外的模型 ID',
     'model.search_placeholder': '搜索模型',
     'model.edit_provider_title': '编辑提供商',
     'fields.use': '使用',

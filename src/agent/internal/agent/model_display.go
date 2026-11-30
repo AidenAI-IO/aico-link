@@ -112,7 +112,6 @@ func parseModelCatalogYAML(raw []byte) (map[string]providerModelCatalog, error) 
 		}
 		seen := make(map[string]struct{}, len(entry.Models))
 		models := make([]ModelDisplayInfo, 0, len(entry.Models))
-		var hasRecommended bool
 		for _, item := range entry.Models {
 			id := strings.TrimSpace(item.ID)
 			if id == "" {
@@ -122,17 +121,11 @@ func parseModelCatalogYAML(raw []byte) (map[string]providerModelCatalog, error) 
 				return nil, fmt.Errorf("model catalog provider %q has duplicate model %q", key, id)
 			}
 			seen[id] = struct{}{}
-			if item.Recommended {
-				hasRecommended = true
-			}
 			models = append(models, ModelDisplayInfo{
 				ID:           id,
 				Recommended:  item.Recommended,
 				Descriptions: item.Descriptions,
 			})
-		}
-		if !hasRecommended {
-			return nil, fmt.Errorf("model catalog provider %q has no recommended model", key)
 		}
 		def := strings.TrimSpace(entry.Default)
 		if def == "" {
