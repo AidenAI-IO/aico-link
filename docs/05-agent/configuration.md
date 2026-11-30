@@ -900,7 +900,8 @@ api_key = "sk-or-..."
 Each decision below asks both models at once. A decision-model answer that
 reaches `min_confidence` is used as soon as it arrives and the main-model call
 is canceled; otherwise the main model's answer is used, so an unsure decision
-model adds no latency.
+model adds no latency. When the main-model call fails, the decision model is
+still awaited and its confident answer is used.
 
 | Op in the log           | Decision                                          | What the decision model may decide       |
 | ----------------------- | ------------------------------------------------- | ---------------------------------------- |
