@@ -23,6 +23,7 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `POST /api/config/test` | 校验配置和设备环境，但不保存 |
 | 配置 | `GET /api/config/backup` | 下载已持久化的分组 `agent.toml` 备份 |
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
+| 配置 | `POST /api/config/reset` | 将 Agent 设置恢复为未完成引导的状态，清除记忆/任务历史与定时任务，保留 Wi-Fi 与设备密码，然后重启 Agent |
 | 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent |
 | 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
 | 模型 | `GET /api/models?provider=...&locale=...` | 返回本地化的模型目录；`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
@@ -64,9 +65,17 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 
 通过普通 POST 即可重启或重置某些内容的端点（`POST
 /api/agent/restart`、`/api/device/reboot`、`/api/memory/reset`、
-`/api/conversation/reset`）以及 `POST /api/config/plan` 会以 `403` 拒绝跨站请求：
-即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，或 `Origin` 指向其他主机的请求。
-不带 `Origin` 的请求（curl、配套 App 的原生代码）会被接受。
+`/api/conversation/reset`、`/api/config/reset`）以及 `POST /api/config/plan`
+会以 `403` 拒绝跨站请求：即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，
+或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）
+会被接受。
+
+`POST /api/config/reset` 需要 JSON 请求体 `{"confirm":"reset-config"}`。它会把
+`agent.toml` 恢复为未设置状态，同时保留设备身份、存储和 frame-service 表；清除
+对话/记忆、任务 episodes、schedules/routines，以及 `mcp-servers.json` 等 Agent
+旁路文件；从 `/userdata/system/env` 去掉凭证类变量并保留代理设置；然后重启
+Agent。Wi-Fi 配置、设备密码、OTA 身份和 MCP 访问令牌会保留。这不是整机刷机，
+也不同于备份还原。
 
 设置分区下的路径（`/wifi`、`/basic`、`/conversation`、`/model`、`/voice`、`/memory`、`/storage`、
 `/advanced`、`/firmware` 及其下的任意路径）会返回设置页面，以便页面可以被重新加载或直接链接；

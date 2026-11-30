@@ -26,6 +26,7 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Configuration | `POST /api/config/test` | Validate configuration and the device environment without saving |
 | Configuration | `GET /api/config/backup` | Download the persisted grouped `agent.toml` backup |
 | Configuration | `PUT /api/config/backup` | Validate, atomically restore, and apply a grouped TOML backup |
+| Configuration | `POST /api/config/reset` | Reset Agent setup configuration for companion-app onboarding, clear memory/task history and schedules, keep Wi-Fi and the device password, then restart the Agent |
 | Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent |
 | Conversation | `POST /api/conversation/reset` | Clear the current conversation history only; memory is kept and the Agent keeps running |
 | Models | `GET /api/models?provider=...&locale=...` | Return the localized model catalog; `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
@@ -69,10 +70,20 @@ test, or storage-management handlers on port 8080.
 
 The endpoints that restart or reset something from a plain POST (`POST
 /api/agent/restart`, `/api/device/reboot`, `/api/memory/reset`,
-`/api/conversation/reset`) and `POST /api/config/plan` refuse cross-site
-requests with `403`: a browser request whose `Sec-Fetch-Site` is `cross-site`,
-or whose `Origin` names another host. Requests without an `Origin` (curl, the
-companion app's native code) are accepted.
+`/api/conversation/reset`, `/api/config/reset`) and `POST /api/config/plan`
+refuse cross-site requests with `403`: a browser request whose
+`Sec-Fetch-Site` is `cross-site`, or whose `Origin` names another host.
+Requests without an `Origin` (curl, the companion app's native code) are
+accepted.
+
+`POST /api/config/reset` requires the JSON body
+`{"confirm":"reset-config"}`. It restores `agent.toml` to an unset setup state
+while preserving device identity, storage, and frame-service tables; clears
+conversation/memory, task episodes, schedules/routines, and Agent sidecar files
+such as `mcp-servers.json`; strips credential variables from
+`/userdata/system/env` while keeping proxy settings; and restarts the Agent.
+Wi-Fi profiles, the device password, OTA identity, and MCP access tokens are
+kept. This is not a full factory flash and is not the same as backup restore.
 
 Paths under the settings sections (`/wifi`, `/basic`, `/conversation`,
 `/model`, `/voice`, `/memory`, `/storage`, `/advanced`, `/firmware`, and

@@ -1,0 +1,199 @@
+package configweb
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"aico-agent/internal/agent"
+	"aico-agent/internal/configupdate"
+	"github.com/BurntSushi/toml"
+)
+
+func TestBuildHandoffResetAgentTOMLKeepsDeviceAndDropsCredentials(t *testing.T) {
+	current := []byte(`
+[basic_settings.device]
+device_type = "iOS"
+[basic_settings.device.hid]
+keyboard_layout = "qwerty"
+[basic_settings.language_timezone]
+locale = "zh-CN"
+[model_settings.providers.openai-main]
+type = "openai"
+api_key = "sk-live"
+[model_settings.model]
+provider = "openai-main"
+model = "gpt-test"
+[storage_settings.storage]
+mount_point = "/mnt/sdcard"
+[advanced_settings.hardware.frame_service]
+keep_streamon = true
+`)
+	reset, err := buildHandoffResetAgentTOML(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grouped map[string]any
+	if _, err := toml.Decode(string(reset), &grouped); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := grouped["model_settings"]; ok {
+		t.Fatalf("model_settings should be cleared: %#v", grouped["model_settings"])
+	}
+	if _, ok := grouped["basic_settings"].(map[string]any)["language_timezone"]; ok {
+		t.Fatal("language_timezone should be cleared for setup again")
+	}
+	device := grouped["basic_settings"].(map[string]any)["device"].(map[string]any)
+	if device["device_type"] != "iOS" {
+		t.Fatalf("device_type = %#v", device["device_type"])
+	}
+	hid := device["hid"].(map[string]any)
+	if hid["keyboard_layout"] != "qwerty" {
+		t.Fatalf("keyboard_layout = %#v", hid["keyboard_layout"])
+	}
+	storage := grouped["storage_settings"].(map[string]any)["storage"].(map[string]any)
+	if storage["mount_point"] != "/mnt/sdcard" {
+		t.Fatalf("storage = %#v", storage)
+	}
+	frame := grouped["advanced_settings"].(map[string]any)["hardware"].(map[string]any)["frame_service"].(map[string]any)
+	if frame["keep_streamon"] != true {
+		t.Fatalf("frame_service = %#v", frame)
+	}
+	if err := validateCanonicalConfigBackup(reset); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigResetProxiesHandoffResetRewritesConfigAndSchedulesRestart(t *testing.T) {
+	var handoffCalls atomic.Int64
+	var sawKeyOnDisk atomic.Bool
+	configPath := ""
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/handoff-reset" {
+			t.Fatalf("upstream request = %s %s", r.Method, r.URL.Path)
+		}
+		handoffCalls.Add(1)
+		data, _ := os.ReadFile(configPath)
+		if !strings.Contains(string(data), "sk-live") {
+			sawKeyOnDisk.Store(true)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	}))
+	defer upstream.Close()
+
+	options := testOptions(t)
+	options.AgentHTTPBaseURL = upstream.URL
+	options.AgentInitScript = "/bin/true"
+	configPath = options.AgentConfigPath
+	if err := os.WriteFile(options.AgentConfigPath, []byte(`
+[basic_settings.device]
+device_type = "Android"
+[model_settings.providers.openai-main]
+type = "openai"
+api_key = "sk-live"
+[model_settings.model]
+provider = "openai-main"
+model = "gpt-test"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(options.SystemEnvPath, []byte("OPENAI_API_KEY=live\nHTTP_PROXY=http://proxy.example\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/config/reset", strings.NewReader(`{"confirm":"reset-config"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	server.APIHandler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["agent_restart_scheduled"] != true || payload["credential_env_cleared"] != true {
+		t.Fatalf("payload=%v", payload)
+	}
+	if handoffCalls.Load() != 1 {
+		t.Fatalf("handoff-reset calls = %d, want 1", handoffCalls.Load())
+	}
+	if !sawKeyOnDisk.Load() {
+		t.Fatal("expected credentials to be removed from disk before handoff-reset")
+	}
+	data, err := os.ReadFile(options.AgentConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "sk-live") || strings.Contains(string(data), "openai-main") {
+		t.Fatalf("credentials remained in config:\n%s", data)
+	}
+	cfg, err := agent.LoadResolvedConfig(options.AgentConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dto := configupdate.FromAgentConfig(cfg)
+	for name, provider := range dto.ModelProviders {
+		if provider.HasAPIKey {
+			t.Fatalf("provider %q still reports has_api_key", name)
+		}
+	}
+	if cfg.Device.DeviceType != "Android" {
+		t.Fatalf("device_type = %q, want Android", cfg.Device.DeviceType)
+	}
+	env, err := os.ReadFile(options.SystemEnvPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(env), "OPENAI_API_KEY") {
+		t.Fatalf("credential env remained: %s", env)
+	}
+	if !strings.Contains(string(env), "HTTP_PROXY=") {
+		t.Fatalf("proxy env was removed: %s", env)
+	}
+}
+
+func TestConfigResetRequiresConfirmToken(t *testing.T) {
+	server, err := NewServer(testOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := httptest.NewRecorder()
+	server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/reset", strings.NewReader(`{}`)))
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+}
+
+func TestConfigResetRejectsCrossOriginBrowserRequests(t *testing.T) {
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+	}))
+	defer upstream.Close()
+	options := testOptions(t)
+	options.AgentHTTPBaseURL = upstream.URL
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "http://device.local/api/config/reset", strings.NewReader(`{"confirm":"reset-config"}`))
+	req.Header.Set("Origin", "https://attacker.example")
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	server.APIHandler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("handoff-reset calls = %d, want 0", calls.Load())
+	}
+}

@@ -85,7 +85,9 @@ speech. The scheduled task can use the existing execution tools as usual.
 State is stored atomically in `<config_dir>/routines/state.json`, including the
 event cursor, pending work, schedule/session mapping, and latest result. The
 normal configuration directory is `/userdata/agent`. State files have mode
-`0600`. No model credentials are stored in them.
+`0600`. No model credentials are stored in them. Config Web configuration reset
+cancels every routine, releases the MCU wakeup timer when owned, and persists an
+empty routine list while keeping the event cursor.
 
 If loading or recovering the routine state fails, the daemon logs the error and
 continues serving HTTP and voice requests without the `schedule` tool. It keeps

@@ -7,14 +7,16 @@ import { Modal, confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
 import { isEmbedded } from '../lib/environment';
+import { postToHost } from '../lib/host';
 import { CONTAINER_ITEMS, LOCAL_ITEMS } from '../app/navItems';
 import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
-import { Button, Group, ResourceError, Row, Switch, Text } from '../components/ui';
+import { Button, Group, Icon, ResourceError, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
+import { apiError } from '../api/client';
 
 const report = (error: unknown) => toast(error instanceof Error ? error.message : String(error));
 const json = (body: unknown) => ({
@@ -137,6 +139,49 @@ export function AdvancedPage({ model, navigate }: PageProps) {
         />
       </Group>
       <USBInternet model={model} />
+      {!model.local && (
+        <Group>
+          <Row
+            labelTone="danger"
+            leading={<Icon name="alertBadge" className="ds-row__badge" />}
+            label={msg('config.reset', '重置配置')}
+            descriptionFlush
+            description={msg(
+              'config.reset_help',
+              '将 Agent 配置恢复为未设置状态，并清除对话、记忆、任务历史与定时任务。Wi-Fi、设备密码与设备身份会保留。完成后可用 Companion App 重新完成设置。',
+            )}
+            action="reset-config"
+            onPress={async () => {
+              if (
+                !(await confirmSheet({
+                  title: msg('config.reset_confirm_title', '确认重置配置？'),
+                  body: msg(
+                    'config.reset_confirm_body',
+                    '将清除模型密钥等配置、对话与记忆、任务历史和定时任务，并重启 Agent。Wi-Fi 与设备密码会保留。此操作不可撤销。',
+                  ),
+                  danger: true,
+                }))
+              ) {
+                return;
+              }
+              try {
+                await model.send('/api/config/reset', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ confirm: 'reset-config' }),
+                });
+                // Tell the companion App to clear its local onboarding flag
+                // and reopen setup; a standalone browser ignores this.
+                postToHost({ type: 'aico_config_reset' });
+                await model.resources.snapshot.refresh();
+                toast(msg('config.reset_done', '配置已重置，Agent 正在重启'));
+              } catch (error) {
+                toast(apiError(error).message);
+              }
+            }}
+          />
+        </Group>
+      )}
     </div>
   );
 }

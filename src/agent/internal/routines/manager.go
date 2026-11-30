@@ -219,6 +219,45 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 	return m.state.Routines[i], nil
 }
 
+// Clear removes every routine, releases the MCU wakeup timer when owned, and
+// persists an empty routine list. Cursor and generation are kept so wake-event
+// reconciliation does not replay old MCU events after a handoff reset.
+func (m *Manager) Clear(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	if m.activeStop != nil {
+		m.activeStop()
+	}
+	owned := m.state.OwnsTimer
+	next := m.snapshot()
+	next.Routines = nil
+	// Keep OwnsTimer so reconcile can cancel an active MCU timer before the
+	// durable empty state drops ownership.
+	if err := m.commit(next); err != nil {
+		return err
+	}
+	if owned {
+		m.reconcileLocked(ctx)
+		if m.timerErr != "" {
+			return fmt.Errorf("clear routines: %s", m.timerErr)
+		}
+	}
+	if len(m.state.Routines) > 0 || m.state.OwnsTimer || !m.state.TimerDue.IsZero() {
+		cleared := m.snapshot()
+		cleared.Routines = nil
+		cleared.OwnsTimer = false
+		cleared.TimerDue = time.Time{}
+		if err := m.commit(cleared); err != nil {
+			return err
+		}
+	}
+	m.signal(m.changed)
+	return nil
+}
+
 func (m *Manager) snapshot() State {
 	s := m.state
 	s.Routines = slices.Clone(s.Routines)
@@ -488,7 +527,7 @@ func (m *Manager) worker() {
 			}
 			stop()
 			for {
-				if saveErr := m.finish(i, result, err, shutdown); saveErr == nil {
+				if saveErr := m.finish(r.ID, result, err, shutdown); saveErr == nil {
 					break
 				}
 				// Keep the result in memory while retrying a transient disk error.
@@ -506,11 +545,15 @@ func (m *Manager) worker() {
 	}
 }
 
-func (m *Manager) finish(i int, result string, runErr error, shutdown bool) error {
+func (m *Manager) finish(id string, result string, runErr error, shutdown bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.activeID, m.activeStop = "", nil
 	next := m.snapshot()
+	i := slices.IndexFunc(next.Routines, func(r Routine) bool { return r.ID == id })
+	if i < 0 {
+		return nil
+	}
 	current := &next.Routines[i]
 	if current.Status != "running" {
 		return nil

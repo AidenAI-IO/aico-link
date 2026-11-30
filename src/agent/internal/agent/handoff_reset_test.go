@@ -1,0 +1,69 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestClearHandoffSidecarsRemovesUserDataAndKeepsIdentity(t *testing.T) {
+	configDir := t.TempDir()
+	memoryDir := filepath.Join(configDir, "memory")
+	if err := os.MkdirAll(filepath.Join(memoryDir, "skill-utg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(memoryDir, "skill-utg", "ios.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	extractionPath := filepath.Join(memoryDir, "extraction.yaml")
+	if err := os.WriteFile(extractionPath, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mcp-servers.json", QuickActionsFileName, androidSearchEntriesFileName, phoneScreenCacheFileName} {
+		if err := os.WriteFile(filepath.Join(configDir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, "skills", "custom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, "skill-state"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "skill-state", "usage.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tlsDir := filepath.Join(configDir, "tls")
+	if err := os.MkdirAll(tlsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tlsDir, "keep"), []byte("cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runtime := &Runtime{config: Config{ConfigDir: configDir}}
+	if err := runtime.clearHandoffSidecars(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mcp-servers.json", QuickActionsFileName, androidSearchEntriesFileName, phoneScreenCacheFileName, "skills", "skill-state"} {
+		if _, err := os.Stat(filepath.Join(configDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s still present: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(memoryDir, "skill-utg")); !os.IsNotExist(err) {
+		t.Fatalf("skill-utg still present: %v", err)
+	}
+	if data, err := os.ReadFile(extractionPath); err != nil || string(data) != "keep" {
+		t.Fatalf("extraction.yaml changed: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(tlsDir, "keep")); err != nil {
+		t.Fatalf("tls identity removed: %v", err)
+	}
+}
+
+func TestClearRoutinesWithoutManagerIsNoop(t *testing.T) {
+	runtime := &Runtime{}
+	if err := runtime.ClearRoutines(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

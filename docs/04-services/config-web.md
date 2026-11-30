@@ -86,6 +86,9 @@ serves model providers, conversation, search, MCP servers, language, time zone,
 and logs without initializing board services. Launcher containers use
 `--container-agent`, adding both Realtime and Classic voice provider settings,
 screen/notification memory retention, memory reset, and Agent support-log export.
+Board profiles also expose Advanced → Reset configuration (`POST /api/config/reset`)
+to return setup settings to an unset state and clear memory, task history, and
+schedules while keeping Wi-Fi and the device password.
 The shared voice pages retain STT/TTS credentials, models, and Extra settings.
 Voice tabs select a configuration view in frontend memory without planning,
 saving, or applying a mode change. The selection survives subpage navigation and

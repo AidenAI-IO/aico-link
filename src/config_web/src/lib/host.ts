@@ -10,6 +10,8 @@
  *   - `aico_config_save_state` {title, dirty, apply, action_label}; `title`
  *     and `action_label` arrive translated into the device's language
  *   - `aico_config_restart` {apply, phase: 'started' | 'finished' | 'failed'}
+ *   - `aico_config_reset` — board handoff reset finished; App should clear
+ *     local onboarding and reopen companion setup
  */
 
 /**

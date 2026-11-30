@@ -25,6 +25,7 @@ const (
 	apiConfigTest
 	apiMemoryReset
 	apiConversationReset
+	apiConfigReset
 	apiSpeaker
 	apiModels
 	apiSTTTestStart
@@ -109,6 +110,7 @@ var apiRoutes = []apiRoute{
 	{apiConfigTest, routeVariant{http.MethodPost, apiPrefix + "/config/test"}},
 	{apiMemoryReset, routeVariant{http.MethodPost, apiPrefix + "/memory/reset"}},
 	{apiConversationReset, routeVariant{http.MethodPost, apiPrefix + "/conversation/reset"}},
+	{apiConfigReset, routeVariant{http.MethodPost, apiPrefix + "/config/reset"}},
 	{apiModels, routeVariant{http.MethodGet, apiPrefix + "/models"}},
 	{apiSTTTestStart, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/start"}},
 	{apiSTTTestStop, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/stop"}},
@@ -279,6 +281,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleConversationReset(w, r)
 	case apiMemoryReset:
 		s.handleMemoryReset(w, r)
+	case apiConfigReset:
+		s.handleConfigReset(w, r)
 	case apiSpeaker:
 		s.handleSpeakerProxy(w, r)
 	case apiModels:
@@ -387,6 +391,7 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiConfigUpdate, apiConfigLocale, apiConfigTest, apiMemoryReset, apiConversationReset,
+		apiConfigReset,
 		apiSTTTestStart, apiSTTTestStop, apiStorageFormat, apiStorageEject,
 		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,
