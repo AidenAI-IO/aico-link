@@ -32,7 +32,7 @@ The RV1106 image and the MCU image each serve SCH v1 and SCH V2.19.
 | Voice chip | ASRPRO | GX8002D (J9) with separate 3.3 V (U31) and 1.2 V core (U30) supplies | MCU |
 | Voice wake, MCU PA0 | Active high, idle low | Pulled up to MCU_3V3 by R224, active low | MCU |
 | Voice core supply enable, MCU PB0 | Not connected | GX8002_CORE_PWR_EN | MCU |
-| Voice UART, RV1106 pins 91/90 (UART4 M1) | ASRPRO UART | GX8002 UART0 through R210/R173 | Unchanged (`/dev/ttyS4`) |
+| Voice UART, RV1106 pins 91/90 (UART4 M1 RX/TX) | ASRPRO TX/RX | GX8002 UART0 RX/TX through R210/R173: RX to RX and TX to TX | UART4 disabled; see [Voice chip UART](#voice-chip-uart) |
 | Microphone | On-board microphone, buffered by U25 into codec MIC0; bias from ASRPRO | Microphone on FPC connector J10, same U25 buffer into codec MIC0; bias and buffer supply from the GX8002 3.3 V rail. Codec MIC1 and MICBIAS go to J2-5/6/7 | Unchanged capture path. It needs MCU PA1 on, which holds whenever the RV1106 is powered |
 | RV1106 pin 87, GPIO1_D1 | RV_HOLD to MCU PA8 | Not connected | Device tree keeps the output; no effect |
 | MCU PA8 | RV_HOLD | EXT_WAKE_IN from J2-18 | MCU, wake source 7 |
@@ -85,13 +85,47 @@ across a reset enters Loader mode; at run time it is reported as the
   attached to J2. No device is described on it. On SCH v1 the two pins are on
   the header without pull-ups and the bus is idle. I2C1 M1 must not be
   selected: it takes the Bluetooth UART0 pins.
+- **UART4.** Disabled, and its two pins are claimed as pulled-up GPIO inputs;
+  see [Voice chip UART](#voice-chip-uart). `/dev/ttyS4` no longer exists on
+  either revision. `/dev/ttyS5` keeps its name.
 - **Comments** record which nodes apply to which revision. The `rv-hold`
-  output, UART4 for the voice chip, UART5 for the MCU, the RK628, TF card,
-  Wi-Fi/Bluetooth, audio and CPU regulator nodes are unchanged.
+  output, UART5 for the MCU, the RK628, TF card, Wi-Fi/Bluetooth, audio and
+  CPU regulator nodes are unchanged.
 
 GPIO1_B0, GPIO1_C6 and GPIO1_C7 are not claimed by any node, so userspace can
-request them. GPIO1_C6 and GPIO1_C7 are also the UART4 M1 CTS/RTS pins; the
-voice UART does not use flow control and must not select them.
+request them.
+
+### Voice chip UART
+
+SCH V2.19 connects the RV1106 to the GX8002 download UART with the two
+directions crossed for a UART:
+
+| RV1106 pin | RV1106 function | SCH v1 | SCH V2.19 |
+| ---: | --- | --- | --- |
+| 91, GPIO1_C4 | UART4_RX_M1 | ASRPRO TX | GX8002 UART0_RX (pin 7), through R210 (1 kΩ) |
+| 90, GPIO1_C5 | UART4_TX_M1 | ASRPRO RX | GX8002 UART0_TX (pin 6), through R173 (0 Ω) |
+
+The pin functions come from the Rockchip RV1106G pin list and the kernel
+pinctrl table, and the GX8002 pins from its datasheet; the same pin numbering
+is confirmed on the board by the working MCU UART and RK628 I2C. Neither pin
+has another UART function, so the RV1106 can neither send to the GX8002 nor
+read its log on V2.19.
+
+With UART4 enabled, pin 90 would be a push-pull output wired to the GX8002 TX
+output through 0 Ω, and the two would drive against each other whenever the
+GX8002 prints. UART4 is therefore disabled for both revisions; no program
+used `/dev/ttyS4`. Both pins are GPIO inputs with pull-ups: that keeps the
+GX8002 RX input (V2.19) and the ASRPRO RX input (SCH v1) at the UART idle
+level, where the pads' reset pull-downs would outweigh the 100 kΩ pull-up
+R209 on the GX8002 RX. Before the kernel applies this, and while the RV1106
+is unpowered, the GX8002 RX is not held high.
+
+The RV1106 also has no line to reset or power-cycle the GX8002: the power
+MCU switches both of its supplies. The GX8002 is therefore flashed through
+J2 with MODE high (J2-13 RX, J2-14 TX, J2-15 core supply enable), not from
+the RV1106. Flashing from the RV1106 would need pins 91 and 90 swapped on
+the board, or crossed at R173 and R210, and an MCU command to power-cycle the
+GX8002.
 
 The image rebuild is required for these changes: the device tree is part of
 the BSP boot image, not of the Agent package.
@@ -169,5 +203,7 @@ from this change:
   on branch `hw-v2` of `gx8002-lvp-tws` drives the wake line low for 100 ms
   per recognition and logs on UART0. It builds and passes the SDK image
   checker; it has not been flashed.
-- GX8002 firmware download and its UART protocol on `/dev/ttyS4`, which this
-  change does not implement.
+- The crossed voice UART: confirm on the board that RV1106 pin 90 reaches
+  the GX8002 TX output, and that the GX8002 starts with its RX held low while
+  the RV1106 is unpowered or still booting.
+- GX8002 flashing through J2 with MODE high.

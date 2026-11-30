@@ -259,9 +259,15 @@ class AicoCustomBoardTest(unittest.TestCase):
             self.node("&acodec"),
         )
         self.assertNotIn("spk-con-gpios", self.dts)
+        # SCH V2.19 wires the UART4 M1 TX pin to the GX8002 UART0 TX output.
+        # UART4 must not drive it: the pins stay pulled-up GPIO inputs.
         voice = self.node("&uart4")
-        self.assertIn('status = "okay";', voice)
-        self.assertIn("pinctrl-0 = <&uart4m1_xfer>;", voice)
+        self.assertIn('status = "disabled";', voice)
+        self.assertNotIn("uart4m1_xfer", self.dts)
+        idle = self.node("voice_uart_idle: voice-uart-idle")
+        for pin in ("RK_PC4", "RK_PC5"):
+            self.assertIn(f"<1 {pin} RK_FUNC_GPIO &pcfg_pull_up>", idle)
+        self.assertIn("pinctrl-0 = <&voice_uart_idle>;", self.node("&pinctrl"))
         # UART2 M1 is owned by the FIQ recovery console.
         self.assertIn('status = "disabled";', self.node("&uart2"))
 

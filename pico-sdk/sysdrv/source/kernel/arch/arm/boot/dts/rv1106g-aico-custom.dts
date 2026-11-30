@@ -15,6 +15,8 @@
  *   pin 63 GPIO0_A4     v1 unconnected        V2.19 deep-sleep wake from MCU PA12
  *   pins 64/65 GPIO0_A5/A6  v1 header UART1 RTS/CTS  V2.19 I2C1 on J2
  *   pins 77/83/84 GPIO1_B0/C6/C7  v1 unconnected     V2.19 GPIOs on J2
+ *   pins 91/90 GPIO1_C4/C5  v1 ASRPro TX/RX   V2.19 GX8002 UART0 RX/TX
+ *                           (not usable as UART4; see &uart4)
  * The model string stays "Aico Link SCH v1": userspace and the image audit
  * use it as the board family name.
  */
@@ -562,11 +564,17 @@
 	status = "disabled";
 };
 
-/* Voice chip UART (v1 ASRPro, V2.19 GX8002 UART0): GPIO1_C4/C5, pins 91/90. */
+/*
+ * Voice chip UART pins: GPIO1_C4 (pin 91, UART4_RX_M1) and GPIO1_C5 (pin 90,
+ * UART4_TX_M1).  SCH v1 wires them to the ASRPro TX and RX.  SCH V2.19 wires
+ * them the other way round for a UART: pin 91 to GX8002 UART0_RX (through
+ * R210) and pin 90 to GX8002 UART0_TX (through R173, 0 ohm).  An enabled
+ * UART4 would drive its TX against the GX8002 TX output, so UART4 stays
+ * disabled and both pins are held as pulled-up GPIO inputs (voice_uart_idle).
+ * Nothing in userspace uses /dev/ttyS4.
+ */
 &uart4 {
-	status = "okay";
-	pinctrl-names = "default";
-	pinctrl-0 = <&uart4m1_xfer>;
+	status = "disabled";
 };
 
 /* GD32L235 LPUART1: GPIO1_D2/D3, pins 86/85. */
@@ -584,6 +592,23 @@
 
 /**************************** PINCTRL ******************************/
 &pinctrl {
+	/* No device owns the voice chip UART pins; claim them here. */
+	pinctrl-names = "default";
+	pinctrl-0 = <&voice_uart_idle>;
+
+	voice {
+		/*
+		 * Pull-ups keep the GX8002 UART0_RX (V2.19, pin 91) and the
+		 * ASRPro RX (v1, pin 90) at the UART idle level.  The pads
+		 * reset to pull-down, which would outweigh the 100k pull-up
+		 * R209 on the GX8002 RX.
+		 */
+		voice_uart_idle: voice-uart-idle {
+			rockchip,pins =
+				<1 RK_PC4 RK_FUNC_GPIO &pcfg_pull_up>,
+				<1 RK_PC5 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
 	tf-card {
 		sdmmc0_power_en: sdmmc0-power-en {
 			rockchip,pins = <0 RK_PA1 RK_FUNC_GPIO &pcfg_pull_none>;
