@@ -1211,8 +1211,7 @@ func clonePhoneEnvironment(env PhoneEnvironment) PhoneEnvironment {
 // CompanionFacts is what the companion app last reported about the user's
 // phone, kept across disconnects.
 type CompanionFacts struct {
-	// Known is false until an environment report arrives; an older app that
-	// does not send connected_apps leaves it false.
+	// Known is false until an environment report arrives.
 	Known         bool
 	ConnectedApps []string
 	TimeZone      string
@@ -1232,9 +1231,6 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 			tz = ""
 		}
 		pb.companionFacts.TimeZone = tz
-	}
-	if env.ConnectedApps == nil {
-		return
 	}
 	apps := make([]string, 0, len(env.ConnectedApps))
 	for _, app := range env.ConnectedApps {

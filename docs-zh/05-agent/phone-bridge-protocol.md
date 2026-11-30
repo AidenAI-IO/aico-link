@@ -183,7 +183,7 @@ iOS BLE Wake 不包含剪贴板读写和联系人更新。WebSocket 断开时，
 }
 ```
 
-`system_apps` 表示系统内置 App/能力；在 iOS 上不依赖 `canOpenURL` 判断是否存在。`third_party_apps` 表示第三方候选 App，在 iOS 上通过 `canOpenURL` 探测，在 Android 上通过包是否可启动探测。`available_apps` 是为兼容旧开发板保留的遗留第三方候选摘要；新实现应优先读取拆分后的字段。`connected_apps` 列出用户在“连接应用”中允许 Aico 读取数据的 App（`health`、`location`、`calendar`、`contacts`、`notifications`）；空列表表示一个都没有，不发送该字段的 App 视为未上报。开发板在断开后保留最后一次的列表和 `time_zone`，并在 Agent 状态中以 `app_connected_apps` 和 `app_time_zone` 提供。
+`system_apps` 表示系统内置 App/能力；在 iOS 上不依赖 `canOpenURL` 判断是否存在。`third_party_apps` 表示第三方候选 App，在 iOS 上通过 `canOpenURL` 探测，在 Android 上通过包是否可启动探测。`available_apps` 是为兼容旧开发板保留的遗留第三方候选摘要；新实现应优先读取拆分后的字段。`connected_apps` 列出用户在“连接应用”中允许 Aico 读取数据的 App（`health`、`location`、`calendar`、`contacts`、`notifications`）；列表为空或缺失都表示一个都没有。开发板在断开后保留最后一次的列表和 `time_zone`，并在 Agent 状态中以 `app_connected_apps` 和 `app_time_zone` 提供。
 
 ## 命令类型
 

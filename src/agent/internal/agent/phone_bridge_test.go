@@ -295,10 +295,10 @@ func TestPhoneBridgeStateKeepsConnectedAppsAcrossDisconnect(t *testing.T) {
 		bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment", Data: json.RawMessage(data)})
 	}
 
-	// An app that predates connected_apps reports none: the field stays unknown.
+	// A report without connected_apps means nothing is connected.
 	report(`{"platform":"ios","time_zone":"Asia/Shanghai"}`)
-	if state := bridge.UpdateState(); state["app_connected_apps"] != "" || state["app_time_zone"] != "Asia/Shanghai" {
-		t.Fatalf("state = %v, want unknown apps and the phone time zone", state)
+	if state := bridge.UpdateState(); state["app_connected_apps"] != "none" || state["app_time_zone"] != "Asia/Shanghai" {
+		t.Fatalf("state = %v, want no connected apps and the phone time zone", state)
 	}
 
 	report(`{"platform":"ios","time_zone":"Asia/Shanghai","connected_apps":["Health"," location "]}`)

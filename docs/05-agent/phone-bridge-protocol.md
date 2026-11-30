@@ -197,7 +197,7 @@ Island recovery.
 }
 ```
 
-`system_apps` represents system built-in apps/capabilities; on iOS doesn't depend on `canOpenURL` to determine existence; `third_party_apps` represents third-party candidate apps, probed via `canOpenURL` on iOS and package launchability on Android. `available_apps` is a legacy third-party candidate summary for old board compatibility; new implementations should prioritize reading the split fields. `connected_apps` lists the apps whose data the user let Aico read under Connected Apps (`health`, `location`, `calendar`, `contacts`, `notifications`); an empty list means none, and an app that omits the field reports nothing. The board keeps the last list and `time_zone` after a disconnect and exposes them as `app_connected_apps` and `app_time_zone` in the Agent state.
+`system_apps` represents system built-in apps/capabilities; on iOS doesn't depend on `canOpenURL` to determine existence; `third_party_apps` represents third-party candidate apps, probed via `canOpenURL` on iOS and package launchability on Android. `available_apps` is a legacy third-party candidate summary for old board compatibility; new implementations should prioritize reading the split fields. `connected_apps` lists the apps whose data the user let Aico read under Connected Apps (`health`, `location`, `calendar`, `contacts`, `notifications`); an empty or missing list means none. The board keeps the last list and `time_zone` after a disconnect and exposes them as `app_connected_apps` and `app_time_zone` in the Agent state.
 
 ## Command Types
 
