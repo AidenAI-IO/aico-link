@@ -212,6 +212,8 @@ class System:
         popen_kwargs: dict[str, Any] = {}
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
+        elif sys.platform == "win32":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         with log_path.open("ab") as log:
             proc = subprocess.Popen(
                 args,
@@ -233,6 +235,15 @@ class System:
         if proc is not None and proc.poll() is not None:
             self._bridge_procs.pop(pid, None)
             return ""
+        if sys.platform == "win32":
+            if proc is not None:
+                return subprocess.list2cmdline(proc.args)
+            result = self.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').CommandLine"],
+                timeout=5,
+            )
+            return result.stdout.strip() if result.returncode == 0 else ""
         if not pid_alive(pid):
             return ""
         proc_cmdline = Path(f"/proc/{pid}/cmdline")
@@ -259,7 +270,10 @@ class System:
                 proc.kill()
                 proc.wait()
             return
-        terminate_pid(pid, wait_sec=wait_sec)
+        if sys.platform == "win32":
+            self.run(["taskkill.exe", "/PID", str(pid), "/F"], timeout=wait_sec)
+        else:
+            terminate_pid(pid, wait_sec=wait_sec)
 
     # -- MobileGym ----------------------------------------------------------
 

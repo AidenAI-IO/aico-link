@@ -95,7 +95,7 @@ fixed ports under the instance's advanced options.
 | Android (ADB) | An Android phone, emulator, or VM | [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and an authorized device. **Check** lists devices from `adb devices` and reports a missing or wrong **adb path**. |
 | Host desktop | This computer's screen, mouse, and keyboard | macOS or Linux with a graphical session. See [Host desktop](#host-desktop). |
 | iPhone Mirroring | A real iPhone through Apple's iPhone Mirroring app | macOS with iPhone Mirroring set up and Xcode Command Line Tools. See [iPhone Mirroring](#iphone-mirroring). |
-| iOS device | A real iPhone over USB through WebDriverAgent | macOS, Xcode, and a signed WebDriverAgent installed on the phone. See [iOS device](#ios-device). |
+| iOS device | A real iPhone over USB through WebDriverAgent | macOS or Windows, Apple USB drivers on Windows, and a signed WebDriverAgent installed on the phone. See [iOS device](#ios-device). |
 | Virtual iPhone | A [vphone-cli](../../docs/10-benchmark/vphone-cli-setup-guide-en.md) virtual iPhone | macOS with a running vphone VM. See [Virtual iPhone](#virtual-iphone). |
 | Custom bridge | Any service that implements the [Environment Bridge Protocol](../environment_bridge.md) | A running bridge. Enter the URL the Agent container should use, normally `http://host.docker.internal:<port>`; `127.0.0.1` and `localhost` are rewritten to `host.docker.internal` for the container. The launcher checks `/health` at the address containers reach this computer at and derives the device type from the reported platform. On Linux that address is the Docker bridge gateway (usually `172.17.0.1`), so a bridge on this computer must listen on `0.0.0.0` or that gateway; a bridge that listens only on `127.0.0.1` is reported by **Check** and refused at start. |
 
@@ -222,7 +222,7 @@ through `host.docker.internal`.
 ### iOS Device
 
 Controls an iPhone over USB through WebDriverAgent (WDA) and pymobiledevice3.
-Requires macOS with full Xcode.
+Run the bridge on macOS or Windows. On Windows, install Apple Devices for the USB drivers. Signing and installing the runner through the bundled setup script requires macOS with full Xcode.
 
 1. **One-time WDA setup (manual).** Sign and install WebDriverAgent with your
    Apple development team, as described in
@@ -344,7 +344,7 @@ docker ps -a --filter label=io.aico.launcher.instance
 - Instances publish Config Web and the Agent Web UI on `127.0.0.1` only. The
   ADB and desktop bridges listen where `host.docker.internal` resolves:
   `127.0.0.1` on macOS and Windows, and the Docker bridge gateway on Linux. The
-  iPhone bridges are macOS-only and listen on `127.0.0.1`. Bridges are
+  iPhone bridges listen on `127.0.0.1`. Bridges are
   unauthenticated, so other containers on the same host can reach them; a
   running desktop bridge lets them control this computer.
 - User paths (permission policy, env file, socket, SSH key) must be absolute

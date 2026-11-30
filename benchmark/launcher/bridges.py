@@ -714,8 +714,8 @@ class IOSDeviceBridge(HostProcessBridge):
     stop_timeout_sec = IOS_STOP_TIMEOUT_SEC
 
     def availability(self, host: "HostFacts") -> tuple[bool, str]:
-        if host.platform != "darwin":
-            return False, "Requires macOS with Xcode"
+        if host.platform not in {"darwin", "win32"}:
+            return False, "Requires macOS or Windows with Apple USB drivers"
         return True, ""
 
     def fields(self, host: "HostFacts") -> list[dict[str, Any]]:
@@ -747,9 +747,13 @@ class IOSDeviceBridge(HostProcessBridge):
         ]
 
     def notes(self, host: "HostFacts") -> list[str]:
+        setup_note = (
+            "On Windows, install Apple Devices and prepare the signed WDA runner on the iPhone using a Mac."
+            if host.platform == "win32"
+            else "Sign and install WebDriverAgent with your Apple team using python -m ios_device.setup."
+        )
         return [
-            "One-time setup is manual: sign and install WebDriverAgent with your Apple team "
-            "(python -m ios_device.setup, see benchmark/ios_device/README.md, Prerequisites and Installation).",
+            setup_note,
             "Connect the iPhone by USB, enable Developer Mode, unlock it, and accept Trust This Computer.",
             "Only one WebDriverAgent controller can drive a device at a time; stop other WDA sessions first.",
             "Dependencies (pymobiledevice3) go into a launcher-managed Python 3.12 environment; Start installs them when missing.",
@@ -792,6 +796,8 @@ class IOSDeviceBridge(HostProcessBridge):
         checks = [deps]
         devices, error = self._list(host.system, python)
         if devices is None:
+            if host.platform == "win32" and "usbmuxd socket" in error:
+                error += " Install Apple Devices and verify that Apple Mobile Device Service is running."
             checks.append(check("USB devices", False, f"usbmux list failed: {error}"))
             return probe_result(checks, options={"udid": []}, device_type="iOS")
         in_use = host.devices_in_use()

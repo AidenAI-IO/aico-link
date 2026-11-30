@@ -71,7 +71,7 @@ class FakeSystem(System):
             return done(self._uv(args))
         if args[0] in {"xcode-select", "xcrun"}:
             return done(out="/usr/bin/swiftc\n") if self.xcode else done(1, err="no developer tools")
-        if args[0].endswith("/bin/python") and "-c" in args:  # pyenv import probe
+        if Path(args[0]).name in {"python", "python.exe"} and "-c" in args:  # pyenv import probe
             return done() if self.deps_installed else done(1, err="ModuleNotFoundError")
         if args[2:5] == ["pymobiledevice3", "usbmux", "list"]:
             return done(out=self.usbmux)
@@ -120,7 +120,7 @@ class FakeSystem(System):
 
     def _uv(self, args: list[str]) -> int:
         if args[1:2] == ["venv"]:  # uv venv --python 3.12 DIR
-            python = Path(args[-1]) / "bin" / "python"
+            python = pyenv.PythonEnv(Path(args[-1]).name, ()).python(Path(args[-1]).parent.parent)
             python.parent.mkdir(parents=True)
             python.touch()
         if args[1:3] == ["pip", "install"]:
@@ -585,7 +585,7 @@ def test_host_bridges_start_with_route_python_and_bind_host(
 
     (argv,) = fake.started
     if expected["python"] == "venv":
-        assert argv[0] == str(app.state_dir / "pyenv" / bridge_type / "bin" / "python")
+        assert argv[0] == str(pyenv.PythonEnv(bridge_type, ()).python(app.state_dir))
         assert any(call[1:3] == ["pip", "install"] for call in fake.calls), "missing dependencies are installed"
     else:
         assert argv[0] == sys.executable
@@ -638,7 +638,7 @@ def test_required_checkbox_must_be_confirmed(app: Launcher, fake: FakeSystem):
         ("darwin", True, {"adb"}, {"desktop", "iphone_mirroring", "ios_device", "vphone", "adb_android"}),
         ("darwin", False, set(), {"desktop", "ios_device", "vphone", "adb_android"}),
         ("linux", True, set(), {"desktop", "adb_android"}),
-        ("win32", True, set(), {"adb_android"}),
+        ("win32", True, set(), {"ios_device", "adb_android"}),
     ],
 )
 def test_availability_comes_from_cached_host_facts(app: Launcher, fake: FakeSystem, os_name, xcode, missing, expected):
@@ -715,7 +715,7 @@ def test_pyenv_reuses_or_installs(tmp_path: Path, fake: FakeSystem, python_exist
             pyenv.ensure(fake, env, tmp_path, run)
         return
     python, installed = pyenv.ensure(fake, env, tmp_path, run)
-    assert python == str(tmp_path / "pyenv" / "demo" / "bin" / "python")
+    assert python == str(pyenv.PythonEnv("demo", ()).python(tmp_path))
     assert steps == expected_steps and installed == bool(expected_steps)
 
 
@@ -774,7 +774,7 @@ def test_vphone_start_passes_the_values_the_launcher_resolved(
 
     (argv,) = fake.started
     flags = {argv[i]: argv[i + 1] for i in range(len(argv) - 1) if argv[i].startswith("--")}
-    assert flags["--socket"] == "/vm/from-file.sock"
+    assert flags["--socket"] == str(Path("/vm/from-file.sock"))
     assert flags["--env-file"] == str(env_file)
     assert (flags["--guest-ssh-port"], flags["--guest-ssh-user"]) == ("2222", "mobile")
 

@@ -13,7 +13,7 @@ this target, especially its `quick_actions.json`.
 
 ## Prerequisites and Installation
 
-The supported setup uses macOS, full Xcode, an Apple Development signing team,
+Signing and installing WDA with the bundled setup script uses macOS, full Xcode, an Apple Development signing team,
 and a USB-connected iPhone with Developer Mode enabled. Unlock the phone,
 approve **Trust This Computer**, and finish any developer authorization shown
 by iOS/Xcode. These initial trust and developer prompts require the user;
@@ -22,6 +22,8 @@ Xcode must support the connected iOS version and prepare its developer image
 and CoreDevice tunnel. Open the device in Xcode's Devices and Simulators first.
 On macOS, runner startup prefers Apple's native developer tunnel; the upstream
 tunnel selector falls back to userspace if the native tunnel is unavailable.
+
+On Windows, install Apple Devices, verify Apple Mobile Device Service is running, and connect and trust the iPhone. Use a device with a signed WDA runner already installed. The bridge starts XCTest through the pymobiledevice3 userspace tunnel.
 
 From `benchmark/`, create a separate Python environment:
 

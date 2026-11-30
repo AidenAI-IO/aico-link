@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import threading
+import sys
 from contextlib import AsyncExitStack, suppress
 
 from desktop.bridge.device import DesktopDeviceError
@@ -71,7 +72,7 @@ class USBTransport:
                 # macOS's native developer tunnel completes XCTest handshakes
                 # that may stall on the userspace transport after reconnecting.
                 rsd = await self.stack.enter_async_context(PreferredRsdTunnel(
-                    serial=lockdown.udid, autopair=False, prefer_native=True))
+                    serial=lockdown.udid, autopair=False, prefer_native=sys.platform == "darwin"))
                 config = await TestConfig.create_for(rsd, runner_bundle_id=xctrunner)
                 self.runner = asyncio.create_task(XCUITestService(rsd).run(config))
                 deadline = self.loop.time() + 30
