@@ -703,9 +703,12 @@ Read aggregated health data. Read-only; the app never writes health data.
   rate metrics, which return a `total` (or `avg`/`min`/`max`) plus `buckets`.
 
 Sleep is grouped per night and keyed by the wake-up date: sleep that ends
-before 18:00 local time belongs to that day. A sleep sample counts toward the
-request whose range contains its end, so a night that crosses midnight appears
-in one daily request only. Overlapping samples from several
+before 18:00 local time belongs to that day. Each sleep sample counts toward the
+request whose range contains its end. A night whose samples all end on one side
+of a range boundary is reported by one request; a night whose samples end on
+both sides of a boundary (for example an awake sample ending at 23:30 and the
+rest after midnight) is split between the two requests. Query a range that
+covers the whole night, such as noon to noon, to get it in one response. Overlapping samples from several
 sources are merged before they are measured. `body_mass` returns the samples in
 the range, newest first, or `latest_before_range` when the range has none.
 
