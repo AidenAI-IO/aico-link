@@ -1323,11 +1323,21 @@ At the end of a run, the runner tries to upload the report to the agent board's
 ### Cross-run dashboard and weekly report
 
 The daily benchmark workflow generates `dashboard.html` and
-`dashboard-data.json` for each run using history from its own branch.
+`dashboard-data.json` for each run using history from its own branch. Scheduled
+and manually dispatched runs upload these two files to
+`oss://firmware-agent/benchmark/daily/<run-id>-<run-attempt>/` and link the
+dashboard from the Actions summary using `BENCHMARK_REPORT_BASE_URL`. The
+14-day GitHub Actions diagnostic artifact includes the per-suite reports and
+raw evidence.
+
+Daily OSS objects follow the bucket's existing lifecycle configuration. The
+Actions OSS key needs `oss:PutObject` on `benchmark/daily/*`. An upload failure
+appears in the Actions step log and leaves the benchmark verdict intact.
+
 A separate `benchmark-weekly-report.yml`
 workflow runs every Thursday at 01:07 UTC (09:07 Asia/Shanghai). It reads
 history from the workflow's branch in Langfuse by default, writes `weekly-report.md`
-to the step summary, keeps the HTML and JSON artifacts for 90 days, and sends a
+to the step summary, keeps the GitHub Actions artifacts for 90 days, and sends a
 Lark card when `BENCHMARK_REPORT_LARK_WEBHOOK_URL` and
 `BENCHMARK_REPORT_LARK_WEBHOOK_SECRET` are configured. The card shows effective
 pass@1 and evaluation coverage side by side, with their changes from the
@@ -1358,7 +1368,8 @@ repository Actions variable `BENCHMARK_REPORT_BASE_URL` to that origin, for
 example `https://reports.example.com`. The workflow appends
 `/benchmark/weekly/<run-number>-<run-attempt>/dashboard.html`. Without
 `BENCHMARK_REPORT_BASE_URL`, files are still uploaded but notifications are
-skipped with a configuration warning.
+skipped with a configuration warning. The lifecycle rules on the bucket
+govern retention of the `benchmark/weekly/` objects.
 
 Completed current-run metrics supplement Langfuse while publication is delayed
 or fails. API failures, missing measurements, and unreadable local runs appear

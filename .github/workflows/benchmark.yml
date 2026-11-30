@@ -652,6 +652,7 @@ jobs:
           --run-timeout-sec 300
           --summary-path "$GITHUB_STEP_SUMMARY"
       - name: Generate benchmark dashboard
+        id: generate_dashboard
         if: ${{ always() }}
         # The dashboard is a reporting side channel: losing it must not turn a
         # passing benchmark into a failed job.
@@ -662,7 +663,7 @@ jobs:
           RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
           REPORT_BRANCH: ${{ github.ref_name }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           # History is read from Langfuse v4 experiments and paginated scores.
           # Local metrics include this run even if publication is delayed or fails.
           uv run python -m ci.generate_dashboard \
@@ -792,7 +793,17 @@ jobs:
               --publish-dir "$BENCHMARK_REPORT_PUBLISH_DIR"
               --base-url "$BENCHMARK_REPORT_BASE_URL"
             )
-          elif [[ -n "$BENCHMARK_REPORT_PUBLISH_DIR" || -n "$BENCHMARK_REPORT_BASE_URL" ]]; then
-            echo "::warning::Both BENCHMARK_REPORT_PUBLISH_DIR and BENCHMARK_REPORT_BASE_URL are required for direct report links"
+          elif [[ -n "$BENCHMARK_REPORT_PUBLISH_DIR" ]]; then
+            echo "::warning::Set BENCHMARK_REPORT_BASE_URL to link reports from BENCHMARK_REPORT_PUBLISH_DIR"
           fi
           uv run python -m ci.publish_reports "${args[@]}"
+      - name: Publish daily benchmark dashboard to OSS
+        if: ${{ !cancelled() && steps.generate_dashboard.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: benchmark
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          BENCHMARK_REPORT_BASE_URL: ${{ vars.BENCHMARK_REPORT_BASE_URL }}
+        run: uv run --no-project --python 3.12 --with oss2==2.19.1 python -m ci.publish_dashboard_oss
