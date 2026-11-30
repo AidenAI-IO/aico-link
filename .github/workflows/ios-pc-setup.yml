@@ -29,6 +29,8 @@ jobs:
             benchmark
       - name: Select Rust toolchain
         run: rustup default 1.97.1
+      - name: Install the formatter for the pinned toolchain
+        run: rustup component add rustfmt --toolchain 1.97.1
       - name: Check signing helper formatting
         run: cargo fmt --check --manifest-path benchmark/ios_device/signer/Cargo.toml
       - name: Test the signing helper
