@@ -5,7 +5,7 @@ import { Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeviceState } from '../state/device';
 import type { Configuration, PageProps, Transport } from '../types';
-import { DecisionPage, ModelPicker, ProviderForm } from '../pages/Models';
+import { DecisionPage, ModelPicker, ProviderForm, recordLabel } from '../pages/Models';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -899,4 +899,12 @@ it('does not save settings when apply planning is unavailable', async () => {
     ),
   ).toBe(false);
   model.dispose();
+});
+
+it('labels a known provider and keeps a dangling provider name readable', () => {
+  expect(recordLabel('openrouter', { type: 'openrouter' })).toBe('OpenRouter');
+  expect(recordLabel('openrouter', undefined)).toBe('openrouter');
+  expect(recordLabel('relay-1', { type: 'openai', base_url: 'https://relay.example/v1' })).toBe(
+    'relay-1 (OpenAI)',
+  );
 });

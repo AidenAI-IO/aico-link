@@ -65,8 +65,12 @@ export const providerLabel = (type: string) =>
     ),
   );
 export function recordLabel(name: string, record?: ProviderRecord) {
-  const label = providerLabel(record?.type || '');
-  return name.toLowerCase() === (record?.type || '').toLowerCase() ? label : `${name} (${label})`;
+  const type = record?.type || '';
+  // A dangling model.provider with no model_providers entry used to render as
+  // "openrouter ()" once providerLabel('') resolved to an empty string.
+  if (!type) return name;
+  const label = providerLabel(type);
+  return name.toLowerCase() === type.toLowerCase() ? label : `${name} (${label})`;
 }
 export const DECISION_PROVIDERS = ['typesafe', 'openai', 'gemini', 'openrouter'];
 export interface ModelSpec {
@@ -122,8 +126,11 @@ export async function selectModel(
   if (effort) {
     const catalog = await props.model
       .send<ModelCatalogue>(`/api/models?${new URLSearchParams({ provider: type, model })}`)
-      .catch(() => ({ models: [] }) as ModelCatalogue);
-    if (!effortChoices(catalog.spec)?.includes(String(effort)))
+      .catch(() => null);
+    // Only clear when the catalogue actually answers; an offline miss must not
+    // invent a generic effort list and wipe a still-valid stored value.
+    const choices = catalog ? effortChoices(catalog.spec) : null;
+    if (choices && !choices.includes(String(effort)))
       patch.model = { provider, model, reasoning_effort: '' };
   }
   return patch;
@@ -210,10 +217,12 @@ export function MainModelPage(props: PageProps) {
   const localeRevision = useAtomValue(props.model.locale);
   const catalogue = useQuery(
     (signal) =>
-      props.model.send<ModelCatalogue>(
-        `/api/models?${new URLSearchParams({ provider: type, model: String(model.model || ''), locale: getActiveLocale() })}`,
-        { signal },
-      ),
+      type
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?${new URLSearchParams({ provider: type, model: String(model.model || ''), locale: getActiveLocale() })}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] } as ModelCatalogue),
     [props.model, type, model.model, localeRevision],
   );
   const efforts = effortChoices(catalogue.data?.spec);
@@ -874,9 +883,11 @@ export function ProviderEditPage(props: PageProps) {
   const type = record?.type || props.route.query?.type || 'openai';
   async function choose(name: string, record: ProviderRecord) {
     try {
-      const catalog = await props.model.send<ModelCatalogue>(
-        `/api/models?provider=${encodeURIComponent(record.type)}`,
-      );
+      // Catalogue misses must not block switching the main provider — fall back
+      // the same way selectModel does when /api/models is unreachable.
+      const catalog = await props.model
+        .send<ModelCatalogue>(`/api/models?provider=${encodeURIComponent(record.type)}`)
+        .catch(() => ({ models: [] }) as ModelCatalogue);
       const current = saver.config.model?.model || '';
       const selected = catalog.models.some((model) => model.id === current)
         ? current
