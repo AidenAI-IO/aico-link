@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"aico-agent/internal/devicecli"
 	"bytes"
 	"encoding/base64"
 	"errors"
@@ -581,6 +582,24 @@ func TestStateHookDoesNotInjectUTGLandmarksInStandaloneRealtime(t *testing.T) {
 	for _, msg := range manager.CloneMessageList() {
 		if strings.Contains(msg.Content, "Optional Skill-UTG landmarks") {
 			t.Fatalf("standalone realtime injected a UTG banner: %q", msg.Content)
+		}
+	}
+}
+
+// The inline reference replaces a skill_read before App commands, so a flag
+// missing from it leaves the model to guess or fall back to the UI.
+func TestDeviceCLIReferenceCoversAppFlags(t *testing.T) {
+	for _, line := range strings.Split(devicecli.Usage, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "app ") {
+			continue
+		}
+		for _, word := range strings.Fields(line) {
+			flag := strings.Trim(word, "[]")
+			flag, _, _ = strings.Cut(flag, "[")
+			if strings.HasPrefix(flag, "--") && !strings.Contains(deviceCLICommandReference, flag) {
+				t.Errorf("inline Device CLI reference omits %s from %q", flag, line)
+			}
 		}
 	}
 }
