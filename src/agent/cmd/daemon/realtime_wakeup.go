@@ -2874,9 +2874,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					if err := noteInterruptedTaskUpdates(); err != nil {
 						return err
 					}
-				} else if len(spokenTaskUpdates) > 0 && spokenTaskUpdatesAudioBytes > 0 {
-					// The speech already sent is dropped below and not played
-					// again if the response goes on, so it was not heard in full.
+				} else if len(spokenTaskUpdates) > 0 {
+					// Speech of it already sent is dropped below, and speech that
+					// arrives while the user speaks is ignored as stale; neither
+					// is played again if the response goes on, so it is not
+					// heard in full.
 					spokenTaskUpdatesSilenced = true
 				}
 				if activeNotificationToken != "" {

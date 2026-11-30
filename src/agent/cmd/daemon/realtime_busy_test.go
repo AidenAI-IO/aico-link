@@ -1419,48 +1419,59 @@ func TestRealtimeRepeatedInterruptionStepsResultDown(t *testing.T) {
 }
 
 // Speech the provider rejects as turn_invalid while a result is still being
-// generated is not an interruption: the response plays on. The speech already
-// sent was dropped for it, though, so the result is told again, without a
-// note or a decision on words the user never said.
+// generated is not an interruption: the response plays on. Speech of it was
+// dropped for that speech, though, whether it was sent before or arrived
+// during it, so the result is told again, without a note or a decision on
+// words the user never said.
 func TestRealtimeInvalidTurnOverTaskResultIsNotAnInterruption(t *testing.T) {
-	previous := decideRealtimeInterruptedResult
-	decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
-		t.Error("judged words over a result the user was not speaking over")
-		return agent.InterruptedReportUnsure
-	}
-	defer func() { decideRealtimeInterruptedResult = previous }()
-	manager := agenttask.NewManager(staticTaskRunner{result: "the report is ready"})
-	defer manager.Close()
-	busyTestTasks = manager
-	defer func() { busyTestTasks = nil }()
-	var noErr error
-	s, _, done := startBusyTestSessionConfigured(t, 60*time.Second, false, &noErr, 0, false)
-	if _, err := manager.Create("prepare the report"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-s.created:
-	case err := <-done:
-		t.Fatalf("session ended: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("task result was not delivered")
-	}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r1", ItemID: "r1-item", PCM: make([]byte, 6400)}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted, ItemID: "speech-1"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech-1", Status: "turn_invalid"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r1", ItemID: "r1-item", PCM: make([]byte, 6400)}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
-	select {
-	case <-s.created:
-	case <-time.After(3 * time.Second):
-		t.Fatal("result whose speech was dropped was not told again")
-	}
-	if last := s.lastText(); !strings.Contains(last, "tell it again briefly") || !strings.Contains(last, "the report is ready") {
-		t.Fatalf("result not told again: %q", last)
-	}
-	if s.countTexts("Private note for the assistant") != 0 {
-		t.Fatal("an invalid turn was noted as speech over the result")
+	for _, dropped := range []string{"sent before the speech", "arriving during the speech"} {
+		t.Run(dropped, func(t *testing.T) {
+			previous := decideRealtimeInterruptedResult
+			decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
+				t.Error("judged words over a result the user was not speaking over")
+				return agent.InterruptedReportUnsure
+			}
+			defer func() { decideRealtimeInterruptedResult = previous }()
+			manager := agenttask.NewManager(staticTaskRunner{result: "the report is ready"})
+			defer manager.Close()
+			busyTestTasks = manager
+			defer func() { busyTestTasks = nil }()
+			var noErr error
+			s, _, done := startBusyTestSessionConfigured(t, 60*time.Second, false, &noErr, 0, false)
+			if _, err := manager.Create("prepare the report"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-s.created:
+			case err := <-done:
+				t.Fatalf("session ended: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("task result was not delivered")
+			}
+			audio := realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r1", ItemID: "r1-item", PCM: make([]byte, 6400)}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
+			if dropped == "sent before the speech" {
+				s.events <- audio
+			}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted, ItemID: "speech-1"}
+			if dropped == "arriving during the speech" {
+				s.events <- audio
+			}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech-1", Status: "turn_invalid"}
+			s.events <- audio
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
+			select {
+			case <-s.created:
+			case <-time.After(3 * time.Second):
+				t.Fatal("result whose speech was dropped was not told again")
+			}
+			if last := s.lastText(); !strings.Contains(last, "tell it again briefly") || !strings.Contains(last, "the report is ready") {
+				t.Fatalf("result not told again: %q", last)
+			}
+			if s.countTexts("Private note for the assistant") != 0 {
+				t.Fatal("an invalid turn was noted as speech over the result")
+			}
+		})
 	}
 }
 
