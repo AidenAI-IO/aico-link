@@ -35,9 +35,9 @@ The board is the WebSocket server, so it does not need to discover the phone's D
 
 The board also exposes `/api/phone-bridge/commands` and `/api/phone-bridge/results` HTTP queue endpoints, but React Native JS, WebSocket, and polling timers in the iOS background must not be treated as a general tool execution path. On iOS, Phone Bridge is normally a foreground fast path: if the Aico companion app is backgrounded and the app has reported `return_entry=dynamic_island`, Agent restores the Aico companion app through Dynamic Island, waits for foreground WebSocket bridge reconnection, then executes the requested tool command. Lock-screen Live Activity entries require visual confirmation rather than fixed-coordinate tapping.
 
-PiP Bridge is a narrow exception. When the app reports `pip_bridge_enabled=true` while backgrounded, the PiP session runs silently and the Dynamic Island return entry stays visible, so foreground-only commands such as `open_url` still restore the companion app through Dynamic Island. `pip_bridge_enabled` is the authoritative PiP transport signal for background-safe data commands; ordinary foreground app-state timestamps are not an additional PiP expiry. The HTTP catalog remains complete for direct diagnostics, while the conversational Agent catalog is filtered from live runtime capabilities before each run. `open_app` remains exposed because it can fall back to SearchLaunchApp; only executable background-safe data tools (`bridge_clipboard`, `bridge_calendar`, `bridge_contacts`, `bridge_notification`) are exposed through the HTTP queue, and unavailable App actions are omitted.
+PiP Bridge is a narrow exception. When the app reports `pip_bridge_enabled=true` while backgrounded, the PiP session runs silently and the Dynamic Island return entry stays visible, so foreground-only commands such as `open_url` still restore the companion app through Dynamic Island. `pip_bridge_enabled` is the authoritative PiP transport signal for background-safe data commands; ordinary foreground app-state timestamps are not an additional PiP expiry. The HTTP catalog remains complete for direct diagnostics, while the conversational Agent catalog is filtered from live runtime capabilities before each run. `open_app` remains exposed because it can fall back to SearchLaunchApp; only executable background-safe data tools (`bridge_clipboard`, `bridge_calendar`, `bridge_contacts`, `bridge_notification`, `bridge_location`, `bridge_health`) are exposed through the HTTP queue, and unavailable App actions are omitted.
 
-BLE Wake provides an on-demand iOS background route for a narrower command set: calendar create/query/delete, contacts query/create, and local notification send. Clipboard read/write is not reliable in the iOS background, and contacts update is not exposed through BLE Wake; those calls return an explicit `app_backgrounded` error unless foreground Phone Bridge, PiP, or Dynamic Island restoration provides another executable route. Before each Agent run, runtime capability filtering checks whether `ble_service` reports a connected Wake subscriber and exposes only executable tools and actions. The command is then placed in the existing HTTP queue and the board makes a best-effort `wake` call. BLE carries only the wake hint: the app polls with its `phone_id`, executes the native module, and posts the structured result over HTTP. The phone must therefore remain connected to the board's USB ECM network; BLE is not a replacement command transport. If BLE is unavailable, those App-only tools are omitted unless another route such as foreground Phone Bridge, PiP/FGS polling, or Dynamic Island restoration is usable; a failed Wake notify never removes an already queued command.
+BLE Wake provides an on-demand iOS background route for a narrower command set: calendar create/query/delete, contacts query/create, local notification send, location read, and health query. Clipboard read/write is not reliable in the iOS background, and contacts update is not exposed through BLE Wake; those calls return an explicit `app_backgrounded` error unless foreground Phone Bridge, PiP, or Dynamic Island restoration provides another executable route. Before each Agent run, runtime capability filtering checks whether `ble_service` reports a connected Wake subscriber and exposes only executable tools and actions. The command is then placed in the existing HTTP queue and the board makes a best-effort `wake` call. BLE carries only the wake hint: the app polls with its `phone_id`, executes the native module, and posts the structured result over HTTP. The phone must therefore remain connected to the board's USB ECM network; BLE is not a replacement command transport. If BLE is unavailable, those App-only tools are omitted unless another route such as foreground Phone Bridge, PiP/FGS polling, or Dynamic Island restoration is usable; a failed Wake notify never removes an already queued command.
 
 Android FGS Bridge follows the same HTTP queue contract without using WebSocket as a background transport. When the Android foreground service polls `/api/phone-bridge/commands` with `app_state=background` and `fgs_bridge_enabled=true`, the Agent keeps the Phone Bridge `open_app` launch command unavailable and routes only background-safe data tools through the HTTP queue; the public `open_app` tool stays exposed and falls back to system search. In both PiP and FGS mode, `open_app` system search writes its query to the clipboard through that queue and pastes it into the focused search field instead of typing it through the local IME; if the write or paste fails, it clears the field and falls back to local keyboard entry. When a paste is sent but no app result appears, the Agent checks whether the search field is still empty; if it is, it pastes once through the long-press menu and, if the field stays empty, types the query locally before moving on to fallback terms.
 
@@ -261,7 +261,7 @@ Board sends `BridgeCommand` to app via WebSocket, app executes and replies with 
 ```json
 {
   "id": "cmd_001",
-  "type": "open_app | clipboard_read | clipboard_write | calendar_* | contacts_* | notification_send",
+  "type": "open_app | clipboard_read | clipboard_write | calendar_* | contacts_* | notification_send | location_get | health_query",
   "timeout_ms": 5000,
   "payload": { }  // Optional, command-related JSON (clipboard text, calendar event, etc.)
 }
@@ -599,6 +599,22 @@ Reply:
 }
 ```
 
+##### 11. `location_get` and 12. `health_query` — Location and Health
+
+Both are read-only. The Agent reaches them through Device CLI, like the other
+app data commands. `device-cli app location get` calls the `bridge_location`
+tool, which sends `location_get`
+(`{"accuracy":"precise|coarse","include_address":true}`) and returns one fix
+with an address resolved on the phone. `device-cli app health query` calls the
+`bridge_health` tool, which sends `health_query`
+(`{"metrics":[...],"from":"...","to":"...","granularity":"day"}`) and returns
+aggregates for steps, distance, active energy, heart rate, resting
+heart rate, sleep, body mass, and workouts. Both use a 20-second command
+timeout. Payloads, responses, permissions, and background limits are in
+[Phone Bridge Protocol](phone-bridge-protocol.md#11-location_get). Their results
+are treated as sensitive, like the other bridge data tools: they are kept out of
+episode memory and the Live Activity result preview.
+
 ### Time Format
 
 All time fields must be **RFC3339 format with timezone offset**, e.g.:
@@ -620,6 +636,15 @@ Use the phone environment timezone when it is available. The Agent can use `shel
 - **Notification reading**: Android system-notification ingestion separately
   requires the user to enable the companion app (currently listed as `Aiden`) under Settings > Notification access.
   `POST_NOTIFICATIONS` alone does not grant access to other apps' notifications.
+- **Location**: iOS needs the location usage descriptions and Always access
+  for background reads; Android needs `ACCESS_FINE_LOCATION` or
+  `ACCESS_COARSE_LOCATION`, and the FGS Bridge adds the `location`
+  foreground-service type once one is granted.
+- **Health**: iOS needs the HealthKit entitlement and
+  `NSHealthShareUsageDescription`, and cannot read while the phone is locked;
+  Android needs Health Connect read permissions per metric and
+  `READ_HEALTH_DATA_IN_BACKGROUND` for background reads. Both are read-only, and
+  the user chooses each data type in the system permission sheet.
 
 ### Runtime Routing
 

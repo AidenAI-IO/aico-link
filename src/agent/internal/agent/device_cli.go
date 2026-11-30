@@ -384,10 +384,11 @@ func deviceCLIActivityInput(call devicecli.Call) string {
 
 func deviceCLIOperationInput(tool string, input map[string]any) map[string]any {
 	switch tool {
-	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification:
+	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
+		toolBridgeLocation, toolBridgeHealth:
 		action, _ := input["action"].(string)
 		switch action {
-		case "read", "write", "query", "create", "update", "delete", "send":
+		case "read", "write", "query", "create", "update", "delete", "send", "get":
 			return map[string]any{"action": action}
 		}
 	}

@@ -479,4 +479,6 @@ func (s *ToolSet) RegisterPhoneBridge(bridge *PhoneBridge) {
 	s.tools[toolBridgeCalendar] = NewCalendarTool(bridge, s.phoneBridgeRestorer)
 	s.tools[toolBridgeContacts] = NewContactsTool(bridge, s.phoneBridgeRestorer)
 	s.tools[toolBridgeNotification] = NewNotificationTool(bridge, s.phoneBridgeRestorer)
+	s.tools[toolBridgeLocation] = NewLocationTool(bridge, s.phoneBridgeRestorer)
+	s.tools[toolBridgeHealth] = NewHealthTool(bridge, s.phoneBridgeRestorer)
 }

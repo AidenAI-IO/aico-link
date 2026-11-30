@@ -142,8 +142,8 @@ A normal task follows this loop:
 
 ### Result Verification
 
-- For clipboard, calendar, contacts, and notification sends, verify the command result before
-  reporting success. Confirm the target contact before updating it; do not infer notification delivery
+- For clipboard, calendar, contacts, location, health, and notification sends, verify the command
+  result before reporting success. Confirm the target contact before updating it; do not infer notification delivery
   from a scheduled send.
 - For app launches and other visible UI work, verify the destination on a fresh screenshot.
 - Read current phone notification events with the exposed `bridge_notification` query tool in either mode.
@@ -218,6 +218,14 @@ control skill for invocation syntax; do not construct Bridge wire requests in `s
 | `calendar_create`, `calendar_query`, `calendar_delete` | RFC3339 times or an existing event ID |
 | `contacts_query`, `contacts_create`, `contacts_update` | Search, create, or update a known contact ID |
 | `notification_send` | Title/body plus optional schedule, sound, and badge |
+| `location_get` | One location fix, precise or coarse; the phone resolves the address |
+| `health_query` | Read-only hourly, daily, or total aggregates for the requested metrics and RFC3339 range |
+
+Location and health data are personal. Read them only when the request needs them, and do not save
+them to memory unless the user asks. On iOS, location in the background needs Location set to
+Always for Aico App, and Health data cannot be read while the phone is locked; on Android, Health
+Connect reads in the background need its background-access permission. A `permission_denied` or
+`app_backgrounded` result names the step the user must take.
 
 `bridge_notification` with `action=query` is read-only: it reads the board notification event ring
 and does not ask the phone to send a new notification. Keep the last `generation` and `last_id` for

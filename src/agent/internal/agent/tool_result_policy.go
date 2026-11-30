@@ -207,7 +207,8 @@ func (r ToolResult) containsPrivateDeviceData() bool {
 
 func toolResultIsSensitive(toolName string) bool {
 	switch strings.TrimSpace(toolName) {
-	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification:
+	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
+		toolBridgeLocation, toolBridgeHealth:
 		return true
 	default:
 		return false
@@ -661,6 +662,10 @@ func projectToolSpecificJSONResult(call ToolCall, output string, maxTokens int) 
 		requestFields = []string{"action", "contact_id", "query", "limit", "name", "organization"}
 	case toolBridgeNotification:
 		requestFields = []string{"action", "title", "schedule_at", "sound", "badge", "since", "generation", "limit"}
+	case toolBridgeLocation:
+		requestFields = []string{"accuracy", "include_address"}
+	case toolBridgeHealth:
+		requestFields = []string{"metrics", "from", "to", "granularity"}
 	default:
 		return "", false
 	}

@@ -24,8 +24,8 @@ BLE Wake according to live capabilities. Lock-screen Live Activity entries
 require visual confirmation instead of blind tapping.
 
 iOS BLE Wake is an on-demand route for `calendar_create`, `calendar_query`,
-`calendar_delete`, `contacts_query`, `contacts_create`, and
-`notification_send`. The board first durably enqueues the command, then sends a
+`calendar_delete`, `contacts_query`, `contacts_create`, `notification_send`,
+`location_get`, and `health_query`. The board first durably enqueues the command, then sends a
 non-sensitive 12-byte GATT Wake hint. The app opens a short background window,
 polls the HTTP queue with its stable `phone_id`, executes the native command,
 and posts the result over HTTP. BLE never carries command or result payloads,
@@ -602,6 +602,154 @@ current Phone Bridge command set does not expose notification cancellation.
 
 ---
 
+### 11. `location_get`
+
+Read the phone's current location once. Read-only.
+
+**Request**:
+```json
+{
+  "id": "location_get_001",
+  "type": "location_get",
+  "payload": {
+    "accuracy": "precise",
+    "include_address": true
+  },
+  "timeout_ms": 20000
+}
+```
+
+**Field descriptions**:
+- `accuracy` (optional): `precise` (default) or `coarse`. A coarse read returns
+  coordinates rounded to about 1 km. The phone may grant only approximate
+  location, in which case `precise` is `false` in the response.
+- `include_address` (optional): Resolve the fix to an address on the phone,
+  default true.
+- `max_age_seconds` (optional): Reuse a cached fix up to this old, default 120.
+
+**iOS implementation**: One-shot `CLLocationManager.requestLocation()` and
+`CLGeocoder` reverse geocoding. iOS starts location services in the
+background (PiP Bridge, BLE Wake) only with Always; with While Using, a
+background read returns `app_backgrounded`. The app asks in two steps: While
+Using when the user connects Location, then Always when the user taps Change to
+Always. Asking for Always first would turn a While Using answer into a
+provisional Always that the app cannot tell apart from a real one.
+**Android implementation**: `LocationManagerCompat.getCurrentLocation()` and
+`Geocoder`. Background reads go through the FGS Bridge, which declares the
+`location` foreground-service type once location permission is granted.
+
+**Response**:
+```json
+{
+  "id": "location_get_001",
+  "data": {
+    "latitude": 31.230416,
+    "longitude": 121.473701,
+    "accuracy_m": 15,
+    "captured_at": "2026-06-02T15:00:00+08:00",
+    "age_seconds": 3,
+    "precise": true,
+    "address": {
+      "name": "People's Square",
+      "district": "Huangpu",
+      "city": "Shanghai",
+      "country": "China",
+      "country_code": "CN",
+      "formatted": "People's Square, Huangpu, Shanghai, China"
+    }
+  }
+}
+```
+
+When reverse geocoding fails, `address` is omitted and `address_error`
+explains why; the coordinates are still returned.
+
+---
+
+### 12. `health_query`
+
+Read aggregated health data. Read-only; the app never writes health data.
+
+**Request**:
+```json
+{
+  "id": "health_query_001",
+  "type": "health_query",
+  "payload": {
+    "metrics": ["steps", "sleep", "heart_rate"],
+    "from": "2026-06-01T00:00:00+08:00",
+    "to": "2026-06-08T00:00:00+08:00",
+    "granularity": "day"
+  },
+  "timeout_ms": 20000
+}
+```
+
+**Field descriptions**:
+- `metrics` (required): Any of `steps` (count), `distance` (m),
+  `active_energy` (kcal), `heart_rate` (bpm min/avg/max), `resting_heart_rate`
+  (bpm avg), `sleep` (minutes per night), `body_mass` (kg samples), and
+  `workouts`.
+- `from`, `to` (required): RFC3339 range.
+- `granularity` (optional): `day` (default, at most 92 days), `hour` (at most 7
+  days), or `total` (at most 366 days). It applies to the cumulative and heart
+  rate metrics, which return a `total` (or `avg`/`min`/`max`) plus `buckets`.
+
+Sleep is grouped per night and keyed by the wake-up date: sleep that ends
+before 18:00 local time belongs to that day. Overlapping samples from several
+sources are merged before they are measured. `body_mass` returns the samples in
+the range, newest first, or `latest_before_range` when the range has none.
+
+**iOS implementation**: HealthKit statistics and sample queries. The app needs
+the HealthKit entitlement and `NSHealthShareUsageDescription`. HealthKit never
+tells an app that read access was denied, so a denied metric reads as no data;
+the response carries a `note` saying so. The Health database is unreadable
+while the phone is locked, which returns `native_module_failed` with
+`details.native_code = "DEVICE_LOCKED"`.
+**Android implementation**: Health Connect (`androidx.health.connect:connect-client`)
+on Android 9 and later. Health Connect reports which types are allowed, so a
+metric the user did not allow is listed under `unavailable`. Reads while the app
+is not visible need `READ_HEALTH_DATA_IN_BACKGROUND`.
+
+**Response**:
+```json
+{
+  "id": "health_query_001",
+  "data": {
+    "from": "2026-06-01T00:00:00+08:00",
+    "to": "2026-06-08T00:00:00+08:00",
+    "granularity": "day",
+    "metrics": {
+      "steps": {
+        "unit": "count",
+        "total": 52340,
+        "buckets": [
+          {"start": "2026-06-01T00:00:00+08:00", "end": "2026-06-02T00:00:00+08:00", "value": 8123}
+        ]
+      },
+      "sleep": {
+        "unit": "minutes",
+        "nights": [
+          {
+            "date": "2026-06-02",
+            "start": "2026-06-01T23:40:00+08:00",
+            "end": "2026-06-02T07:10:00+08:00",
+            "asleep_minutes": 412,
+            "in_bed_minutes": 450,
+            "stages_minutes": {"light": 230, "deep": 70, "rem": 112, "awake": 18}
+          }
+        ]
+      }
+    },
+    "unavailable": [
+      {"metric": "heart_rate", "reason": "not allowed for Aico in Health Connect"}
+    ]
+  }
+}
+```
+
+---
+
 ## Error Handling
 
 When the app cannot execute a command, it returns a structured `error` field:
@@ -657,6 +805,12 @@ Use standard libraries for parsing (iOS `ISO8601DateFormatter`, Android `Instant
   <string>Used to query and manage contacts</string>
   ```
 - **Notification**: Request user authorization through `UNUserNotificationCenter.current().requestAuthorization(...)` before scheduling notifications.
+- **Location**: `NSLocationWhenInUseUsageDescription` and
+  `NSLocationAlwaysAndWhenInUseUsageDescription`. The app requests While
+  Using first and Always on a separate tap, which iOS prompts for only once.
+- **Health**: The `com.apple.developer.healthkit` entitlement and
+  `NSHealthShareUsageDescription`. The app requests read access only; the
+  system sheet lets the user choose each type.
 
 ### Android
 
@@ -677,6 +831,13 @@ Use standard libraries for parsing (iOS `ISO8601DateFormatter`, Android `Instant
   ```xml
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   ```
+- **Location**: `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` at runtime,
+  plus `FOREGROUND_SERVICE_LOCATION` so the FGS Bridge can read in the
+  background.
+- **Health**: Health Connect read permissions (`android.permission.health.READ_*`
+  for each metric) and `READ_HEALTH_DATA_IN_BACKGROUND`, requested through the
+  Health Connect permission sheet. The app declares a permissions-rationale
+  activity, without which Health Connect does not show the sheet.
 
 ## Testing Recommendations
 
