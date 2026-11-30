@@ -1338,24 +1338,28 @@ func TestRealtimeSpeechBeforeTaskResultPlaysRetellsIt(t *testing.T) {
 	}
 }
 
-// Each interruption steps a result down, from telling to asking to dropping:
-// unclear words start at asking, so it comes back once as a question; wanted
-// words start at telling, so it comes back as a retelling, then a question.
-// It never comes back for the whole session.
+// Each interruption steps a result down, from telling to asking to dropping,
+// and unclear words step it down once more: it never comes back for the whole
+// session.
 func TestRealtimeRepeatedInterruptionStepsResultDown(t *testing.T) {
 	const asks, retells = "only ask briefly whether they want to hear it", "tell it again briefly"
+	unsure, wanted := agent.InterruptedReportUnsure, agent.InterruptedReportWanted
 	for _, tc := range []struct {
-		verdict agent.InterruptedReportVerdict
+		name string
+		// verdicts answers the interruptions in turn.
+		verdicts []agent.InterruptedReportVerdict
 		// tellings is what each telling after the first asks the model to do.
 		tellings []string
 	}{
-		{verdict: agent.InterruptedReportUnsure, tellings: []string{asks}},
-		{verdict: agent.InterruptedReportWanted, tellings: []string{retells, asks}},
+		{name: "unsure", verdicts: []agent.InterruptedReportVerdict{unsure, unsure}, tellings: []string{asks}},
+		{name: "wanted", verdicts: []agent.InterruptedReportVerdict{wanted, wanted, wanted}, tellings: []string{retells, asks}},
+		{name: "unsure then wanted", verdicts: []agent.InterruptedReportVerdict{unsure, wanted}, tellings: []string{asks}},
 	} {
-		t.Run(string(tc.verdict), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked atomic.Int32
 			previous := decideRealtimeInterruptedResult
 			decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
-				return tc.verdict
+				return tc.verdicts[asked.Add(1)-1]
 			}
 			defer func() { decideRealtimeInterruptedResult = previous }()
 			manager := agenttask.NewManager(staticTaskRunner{result: "the report is ready"})
@@ -1415,8 +1419,9 @@ func TestRealtimeRepeatedInterruptionStepsResultDown(t *testing.T) {
 }
 
 // Speech the provider rejects as turn_invalid while a result is still being
-// generated is not an interruption: the response plays on, and the result is
-// heard once it finishes playing.
+// generated is not an interruption: the response plays on. The speech already
+// sent was dropped for it, though, so the result is told again, without a
+// note or a decision on words the user never said.
 func TestRealtimeInvalidTurnOverTaskResultIsNotAnInterruption(t *testing.T) {
 	previous := decideRealtimeInterruptedResult
 	decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
@@ -1446,24 +1451,62 @@ func TestRealtimeInvalidTurnOverTaskResultIsNotAnInterruption(t *testing.T) {
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech-1", Status: "turn_invalid"}
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r1", ItemID: "r1-item", PCM: make([]byte, 6400)}
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		pending, _ := manager.TerminalState()
-		if len(pending) == 0 && len(manager.Outstanding()) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("result not counted as heard after the invalid turn: %+v", manager.Outstanding())
-		}
-		time.Sleep(20 * time.Millisecond)
+	select {
+	case <-s.created:
+	case <-time.After(3 * time.Second):
+		t.Fatal("result whose speech was dropped was not told again")
+	}
+	if last := s.lastText(); !strings.Contains(last, "tell it again briefly") || !strings.Contains(last, "the report is ready") {
+		t.Fatalf("result not told again: %q", last)
 	}
 	if s.countTexts("Private note for the assistant") != 0 {
 		t.Fatal("an invalid turn was noted as speech over the result")
 	}
+}
+
+// Gemini reports a barge-in as an interruption and sends the user's words
+// before the cancelled response ends. The words are judged, not lost to a wait
+// that only starts at the terminal event.
+func TestRealtimeWordsBeforeCancelledTaskResultAreJudged(t *testing.T) {
+	var judged atomic.Value
+	previous := decideRealtimeInterruptedResult
+	decideRealtimeInterruptedResult = func(_ context.Context, _ *agent.Runtime, words, _ string) agent.InterruptedReportVerdict {
+		judged.Store(words)
+		return agent.InterruptedReportWanted
+	}
+	defer func() { decideRealtimeInterruptedResult = previous }()
+	manager := agenttask.NewManager(staticTaskRunner{result: "the report is ready"})
+	defer manager.Close()
+	busyTestTasks = manager
+	defer func() { busyTestTasks = nil }()
+	s, _, done := startBusyTestSession(t, 60*time.Second)
+	if _, err := manager.Create("prepare the report"); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-s.created:
-		t.Fatal("result told again after it was heard")
-	case <-time.After(900 * time.Millisecond):
+	case err := <-done:
+		t.Fatalf("session ended: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("task result was not delivered")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r1", ItemID: "r1-item", PCM: make([]byte, 6400)}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventInterruption, At: "assistant"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "what time is it"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "r1", Status: "cancelled"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reply"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reply", Status: "completed"}
+	select {
+	case <-s.created:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the interrupted result was not told again")
+	}
+	if got, _ := judged.Load().(string); got != "what time is it" {
+		t.Fatalf("decision asked with %q", got)
+	}
+	if last := s.lastText(); !strings.Contains(last, "tell it again briefly") {
+		t.Fatalf("result not told again in full: %q", last)
 	}
 }
 

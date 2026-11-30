@@ -2036,7 +2036,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// nothing the user heard.
 	spokenTaskUpdatesAudible := false
 	// spokenTaskUpdatesSilenced is set when any speech of that response was
-	// muted, even if the speaker is unmuted before playback ends.
+	// muted, even if the speaker is unmuted before playback ends, or dropped
+	// by an interruption the provider then rejected as a turn.
 	spokenTaskUpdatesSilenced := false
 	// spokenTaskUpdatesAudioBytes is the speech of that response, so the wait
 	// for playback covers all of it, however long it is.
@@ -2044,9 +2045,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// failedTellings counts tellings of each update that failed for a reason
 	// other than the user speaking or a mute.
 	failedTellings := make(map[string]int)
-	// interruptions counts how often each result was spoken over. Unclear
-	// words bring a result back once, as a question; spoken over again with
-	// unclear words, it is dropped.
+	// interruptions counts how far each result has stepped down: one step for
+	// each time it was spoken over, and one more when the words did not
+	// clearly want it. Step 0 tells it again, step 1 only asks, and further
+	// steps drop it.
 	interruptions := make(map[string]int)
 	// taskDrainDone reports when the speech of a task-update response has
 	// finished playing. The provider ends a response once it has generated the
@@ -2236,13 +2238,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		var settled, dropped []agenttask.Task
 		for _, task := range batch {
 			// Clear words bring a result back in full; unclear ones only ask.
-			// Each earlier interruption steps it down once more, from telling
-			// to asking to dropping, so a result the user keeps speaking over
+			// Each interruption steps it down once more, from telling to
+			// asking to dropping, so a result the user keeps speaking over
 			// does not come back for the whole session.
-			step := interruptions[task.ID] - 1
 			if verdict != agent.InterruptedReportWanted {
-				step++
+				interruptions[task.ID]++
 			}
+			step := interruptions[task.ID] - 1
 			switch {
 			case realtimeTaskAwaitsUserAction(task):
 				// The task cannot go on until the user acts, so the request
@@ -2590,7 +2592,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		case err := <-taskDrainDone:
 			stopTaskDrain()
 			if err == nil && !textOnly && (voice.SpeakerMuted() || spokenTaskUpdatesSilenced) {
-				requeueSpokenTaskUpdates(errors.New("speaker muted before the task update finished playing"), realtimeRequeueMuted)
+				requeueSpokenTaskUpdates(errors.New("some of the task update speech was muted or dropped"), realtimeRequeueMuted)
 			} else if err != nil {
 				requeueSpokenTaskUpdates(err, realtimeRequeueFailed)
 			} else if len(spokenTaskUpdates) > 0 {
@@ -2872,6 +2874,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					if err := noteInterruptedTaskUpdates(); err != nil {
 						return err
 					}
+				} else if len(spokenTaskUpdates) > 0 && spokenTaskUpdatesAudioBytes > 0 {
+					// The speech already sent is dropped below and not played
+					// again if the response goes on, so it was not heard in full.
+					spokenTaskUpdatesSilenced = true
 				}
 				if activeNotificationToken != "" {
 					if notificationDrainDone == nil {
@@ -3456,6 +3462,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				consumeRealtimeReengagement(realtimeReengagement)
 				sleep.abandon()
 				turnState.responseInterrupted()
+				// The provider cut the response off for the user's speech.
+				// Noted now, not at its terminal event: Gemini sends the
+				// user's words before that event, and they must find the
+				// interruption waiting for them.
+				if err := noteInterruptedTaskUpdates(); err != nil {
+					return err
+				}
 				if semanticEmitter != nil {
 					semanticEmitter.invalidateOutput()
 				}
@@ -4048,8 +4061,9 @@ type realtimeRequeue uint8
 const (
 	// realtimeRequeueUnplayed: the user spoke before any of it played.
 	realtimeRequeueUnplayed realtimeRequeue = iota
-	// realtimeRequeueMuted: the speaker was muted while it played; it waits
-	// for the speaker to be unmuted.
+	// realtimeRequeueMuted: some of its speech was muted, or dropped by speech
+	// the provider then rejected as a turn; it is told again once the speaker
+	// is unmuted.
 	realtimeRequeueMuted
 	// realtimeRequeueFailed: the response failed or did not finish playing.
 	realtimeRequeueFailed
