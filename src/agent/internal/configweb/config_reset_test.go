@@ -160,6 +160,16 @@ model = "gpt-test"
 	}
 }
 
+func TestQuoteSystemEnvValueQuotesShellOperators(t *testing.T) {
+	quoted := quoteSystemEnvValue(`http://user:p&ss@proxy.example:8080`)
+	if !strings.HasPrefix(quoted, `"`) || !strings.HasSuffix(quoted, `"`) {
+		t.Fatalf("proxy with & stayed unquoted: %s", quoted)
+	}
+	if got := quoteSystemEnvValue("plain"); got != "plain" {
+		t.Fatalf("plain value = %q", got)
+	}
+}
+
 func TestConfigResetRequiresConfirmToken(t *testing.T) {
 	server, err := NewServer(testOptions(t))
 	if err != nil {

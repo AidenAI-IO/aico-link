@@ -91,10 +91,14 @@ empty routine list while keeping the event cursor.
 
 If loading or recovering the routine state fails, the daemon logs the error and
 continues serving HTTP and voice requests without the `schedule` tool. It keeps
-the state file intact for inspection and recovery. Fix the reported state or
-storage problem and restart the Agent to re-enable scheduling. Loading unchanged
-state does not rewrite it; persisting recovered interrupted work still requires
-writable storage.
+the state file intact for inspection and recovery during normal operation. Fix
+the reported state or storage problem and restart the Agent to re-enable
+scheduling. Loading unchanged state does not rewrite it; persisting recovered
+interrupted work still requires writable storage. A Config Web handoff reset is
+different: when the routines manager never started but `state.json` still
+exists, reset clears the previous user's schedules on disk (preserving the event
+cursor when the file is still parseable, otherwise removing the file) so a
+successful reset cannot leave their tasks visible after restart.
 
 The normal lifecycle is:
 

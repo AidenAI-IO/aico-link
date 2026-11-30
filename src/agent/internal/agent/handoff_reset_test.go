@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -65,5 +66,54 @@ func TestClearRoutinesWithoutManagerIsNoop(t *testing.T) {
 	runtime := &Runtime{}
 	if err := runtime.ClearRoutines(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClearRoutinesWithoutManagerClearsPersistedState(t *testing.T) {
+	configDir := t.TempDir()
+	path := filepath.Join(configDir, "routines", "state.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{
+  "version": 1,
+  "cursor": "evt-9",
+  "generation": "g1",
+  "owns_timer": true,
+  "routines": [{"id":"r1","task":"old user","session_id":"s1","status":"scheduled"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{config: Config{ConfigDir: configDir}}
+	if err := runtime.ClearRoutines(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "old user") || strings.Contains(string(data), `"owns_timer": true`) {
+		t.Fatalf("previous routines remained: %s", data)
+	}
+	if !strings.Contains(string(data), `"cursor": "evt-9"`) {
+		t.Fatalf("cursor was dropped: %s", data)
+	}
+}
+
+func TestClearRoutinesWithoutManagerRemovesUnreadableState(t *testing.T) {
+	configDir := t.TempDir()
+	path := filepath.Join(configDir, "routines", "state.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{config: Config{ConfigDir: configDir}}
+	if err := runtime.ClearRoutines(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unreadable state remained: %v", err)
 	}
 }

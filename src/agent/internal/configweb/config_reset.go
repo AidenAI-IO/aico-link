@@ -88,11 +88,10 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 		_ = directory.Close()
 	}
 
-	credentialEnvCleared, err := s.stripCredentialSystemEnv()
-	if err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "configuration was reset, but credential environment could not be cleared: "+err.Error())
-		return
-	}
+	// After agent.toml is on disk, always finish with clear + restart so an
+	// in-memory credential cannot outlive a successful config write — even when
+	// stripping the system env file fails.
+	credentialEnvCleared, stripErr := s.stripCredentialSystemEnv()
 
 	revision := agent.ConfigRevision(resetData)
 	s.configMu.Lock()
@@ -107,12 +106,22 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	defer s.finishConfigSave()
 
 	applyErr := s.applyConfigServices()
-	// Clear user data only after credentials are gone from disk, then restart
-	// regardless of clear/apply outcome so the running Agent drops old secrets.
 	clearedOK := s.proxyAgentReset(w, r, "/api/handoff-reset", "config reset")
 	restartErr := s.scheduleAgentRestart()
 	if !clearedOK {
 		// proxyAgentReset already wrote the failure response.
+		return
+	}
+	if stripErr != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":                      false,
+			"persisted":               true,
+			"applied":                 applyErr == nil,
+			"agent_restart_scheduled": restartErr == nil,
+			"error":                   "configuration was reset, but credential environment could not be cleared: " + stripErr.Error(),
+			"credential_env_cleared":  false,
+			"revision":                revision,
+		})
 		return
 	}
 	if applyErr != nil {
@@ -242,6 +251,11 @@ func (s *Server) stripCredentialSystemEnv() (bool, error) {
 	if path == "" {
 		return false, nil
 	}
+	// Match handleSystemEnv: configSaveMu is already held by the caller; take
+	// systemEnvMu second so a concurrent env save cannot be overwritten by a
+	// stale reset snapshot.
+	s.systemEnvMu.Lock()
+	defer s.systemEnvMu.Unlock()
 	data, err := readFileLimited(path, maxSystemEnvSize)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -296,7 +310,13 @@ func quoteSystemEnvValue(value string) string {
 		return `""`
 	}
 	if strings.IndexFunc(value, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '"' || r == '\'' || r == '#' || r == '$' || r == '`' || r == '\\'
+		switch r {
+		case ' ', '\t', '"', '\'', '#', '$', '`', '\\',
+			'&', ';', '|', '<', '>', '(', ')':
+			return true
+		default:
+			return false
+		}
 	}) < 0 {
 		return value
 	}

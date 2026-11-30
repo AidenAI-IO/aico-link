@@ -63,13 +63,16 @@ func TestManagerClearDuringRunningRoutineDoesNotPanic(t *testing.T) {
 	}
 	deadline := time.After(3 * time.Second)
 	for {
-		items, _ := m.List()
-		if len(items) == 0 && m.activeID == "" {
+		m.mu.Lock()
+		items := append([]Routine(nil), m.state.Routines...)
+		activeID := m.activeID
+		m.mu.Unlock()
+		if len(items) == 0 && activeID == "" {
 			return
 		}
 		select {
 		case <-deadline:
-			t.Fatalf("routines remained after clear: %+v active=%q", items, m.activeID)
+			t.Fatalf("routines remained after clear: %+v active=%q", items, activeID)
 		case <-time.After(20 * time.Millisecond):
 		}
 	}

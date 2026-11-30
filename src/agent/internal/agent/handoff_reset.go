@@ -2,37 +2,95 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"aico-agent/internal/routines"
 )
 
 // ClearHandoffData clears conversation/memory, schedules/routines, and the
 // Agent-owned sidecar files that should not survive a Config Web configuration
 // reset between users. Device identity, Wi-Fi, admin password, TLS, and
 // extraction.yaml are intentionally left alone.
+//
+// Routines are cleared before memory so a schedule that becomes due during the
+// reset cannot acquire the run gate and write a fresh episode after memory has
+// already been removed.
 func (r *Runtime) ClearHandoffData(ctx context.Context) error {
 	if r == nil {
 		return fmt.Errorf("runtime is not configured")
 	}
-	if err := r.ClearAllMemory(ctx); err != nil {
+	if err := r.ClearRoutines(ctx); err != nil {
 		return err
 	}
-	if err := r.ClearRoutines(ctx); err != nil {
+	if err := r.ClearAllMemory(ctx); err != nil {
 		return err
 	}
 	return r.clearHandoffSidecars()
 }
 
 // ClearRoutines cancels every schedule/routine and releases the MCU timer.
-// A runtime without a routines manager is a no-op (tests and hosts that never
-// started hardware consumers).
+// A runtime without a routines manager and without a persisted state file is a
+// no-op (tests and hosts that never started hardware consumers). When the
+// manager failed to start but state.json still exists, the previous user's
+// schedules are cleared on disk so a successful handoff reset cannot leave them
+// visible after restart.
 func (r *Runtime) ClearRoutines(ctx context.Context) error {
-	if r == nil || r.routines == nil {
+	if r == nil {
 		return nil
 	}
-	return r.routines.Clear(ctx)
+	if r.routines != nil {
+		return r.routines.Clear(ctx)
+	}
+	return r.clearPersistedRoutinesState()
+}
+
+func (r *Runtime) clearPersistedRoutinesState() error {
+	cfg := r.ConfigSnapshot()
+	if strings.TrimSpace(cfg.ConfigDir) == "" {
+		return nil
+	}
+	path := filepath.Join(cfg.ConfigDir, "routines", "state.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read routines state for handoff clear: %w", err)
+	}
+	var state routines.State
+	if err := json.Unmarshal(data, &state); err != nil {
+		// Unreadable state still carries the previous user's schedules; remove
+		// it so reset cannot report success while they remain on disk.
+		if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
+			return fmt.Errorf("remove unreadable routines state: %w", removeErr)
+		}
+		return nil
+	}
+	version := state.Version
+	if version == 0 {
+		version = 1
+	}
+	// Empty the schedule list and timer ownership; keep the event cursor when
+	// the file was still parseable.
+	cleared := routines.State{
+		Version:    version,
+		Routines:   nil,
+		Generation: state.Generation,
+		Cursor:     state.Cursor,
+	}
+	encoded, err := json.MarshalIndent(cleared, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+		return fmt.Errorf("persist cleared routines state: %w", err)
+	}
+	return nil
 }
 
 func (r *Runtime) clearHandoffSidecars() error {
