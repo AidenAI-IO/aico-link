@@ -203,6 +203,48 @@ def test_developer_image_download_timeout_reaps_child(monkeypatch, force_kill):
     assert events == ["downloading", "terminate", *(["kill"] if force_kill else []), "reaped"]
 
 
+def test_developer_image_download_reaps_child_even_when_cleanup_is_cancelled(monkeypatch):
+    started, terminating = asyncio.Event(), asyncio.Event()
+    events = []
+
+    class Download:
+        returncode = None
+
+        async def communicate(self):
+            started.set()
+            while self.returncode is None:
+                await asyncio.sleep(0.01)
+            events.append("reaped")
+            return b"", b""
+
+        def terminate(self):
+            events.append("terminate")
+            terminating.set()  # Model a child that needs the forced-stop fallback.
+
+        def kill(self):
+            events.append("kill")
+            self.returncode = -9
+
+    child = Download()
+
+    async def spawn(*args, **kwargs): return child
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(provision, "DDI_DOWNLOAD_STOP_TIMEOUT_SEC", 0.05)
+
+    async def check():
+        task = asyncio.create_task(provision._download_developer_image("personalized"))
+        await started.wait()
+        task.cancel()
+        await terminating.wait()
+        task.cancel()  # The bridge shutdown may cancel an already-expiring setup.
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert child.returncode is not None
+
+    asyncio.run(check())
+    assert events == ["terminate", "kill", "reaped"]
+
+
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_developer_image_download_reports_paths_or_failure(monkeypatch, returncode):
     class Download:

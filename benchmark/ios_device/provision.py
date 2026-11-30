@@ -182,17 +182,29 @@ async def _download_developer_image(kind):
                 process.terminate()
             except ProcessLookupError:
                 pass
-            # Keep draining pipes: waiting alone can hang if a verbose child
-            # filled a pipe before cancellation.
-            drain = asyncio.create_task(process.communicate())
-            try:
-                await asyncio.wait_for(asyncio.shield(drain), DDI_DOWNLOAD_STOP_TIMEOUT_SEC)
-            except asyncio.TimeoutError:
+            # Shutdown can cancel setup again while it is already expiring.
+            # Keep cleanup in this task and preserve the original stop deadline.
+            deadline = asyncio.get_running_loop().time() + DDI_DOWNLOAD_STOP_TIMEOUT_SEC
+            while True:
                 try:
-                    process.kill()
-                except ProcessLookupError:
-                    pass
-                await drain
+                    await asyncio.wait_for(process.communicate(), max(0, deadline - asyncio.get_running_loop().time()))
+                    break
+                except asyncio.CancelledError:
+                    continue
+                except asyncio.TimeoutError:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+                    # Drain pipes as well as reaping the child; waiting alone
+                    # can hang if a verbose child filled a pipe before stopping.
+                    while True:
+                        try:
+                            await process.communicate()
+                            break
+                        except asyncio.CancelledError:
+                            continue
+                    break
     if process.returncode:
         detail = stderr.decode("utf-8", errors="replace").strip()[-2000:]
         raise RuntimeError(f"Developer image download failed: {detail}")
