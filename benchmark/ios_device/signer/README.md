@@ -24,6 +24,10 @@ under `io.aiden.aico.wda-sign` (Windows Credential Manager or macOS Keychain).
 The Apple password is not persisted. Renewal requires the original Apple team;
 the helper fails when Apple's certificate quota is exhausted instead of
 revoking other applications' certificates.
+Identity retrieval and profile creation hold a cross-process lock for the Apple
+ID, so simultaneous setups for different phones cannot overwrite the same
+keyring key. A second setup asks you to finish the first and retry. Lock files
+contain no credentials and use a hash of the normalized Apple ID as their name.
 
 The anisette client description follows the [iloader 2.4.3](https://github.com/nab138/iloader) implementation
 because older descriptions are refused by Apple's sign-in endpoint. Authentication

@@ -84,7 +84,8 @@ async def prepare(args, stack):
                 "The legacy WDA runner has no signing-team suffix and cannot be renewed by this helper. "
                 "Your installed app is preserved. Select its explicit bundle ID in Launcher to keep using it, "
                 "and renew with its original signing tool. To migrate, remove only that runner on the iPhone "
-                "yourself, then run Prepare / renew iPhone to install a team-specific runner."
+                "yourself, then run Prepare / renew iPhone to install a team-specific runner. "
+                "After migration, set WebDriverAgent runner to auto in Launcher before clicking Check."
             )
         device_name = lockdown.all_values.get("DeviceName", "iPhone")
     signer = signer_binary()

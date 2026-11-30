@@ -767,10 +767,14 @@ class IOSDeviceBridge(HostProcessBridge):
 
     def normalize(self, config: Any) -> dict[str, Any]:
         config = config_dict(config)
+        runner = config.get("xctrunner")
+        if runner is not None and not isinstance(runner, str):
+            raise validation.ValidationError("WebDriverAgent runner must be a string.")
+        runner = (runner or "").strip()
         return {
             "udid": validation.ios_udid(config.get("udid")),
-            "xctrunner": ("auto" if not config.get("xctrunner") or config.get("xctrunner") == "auto" else
-                          validation.bundle_id(config.get("xctrunner"), field="WebDriverAgent runner", default=DEFAULT_XCTRUNNER)),
+            "xctrunner": ("auto" if not runner or runner == "auto" else
+                          validation.bundle_id(runner, field="WebDriverAgent runner", default=DEFAULT_XCTRUNNER)),
             "permission_policy": validation.host_path(
                 config.get("permission_policy"), field="Permission policy file", must_exist=True, kind="file"
             ),
@@ -903,6 +907,8 @@ class IOSDeviceBridge(HostProcessBridge):
             if not ctx.system.wait_for_exit(pid, module, self.stop_timeout_sec):
                 # A failed identity query must retain the request and must not
                 # authorize killing an untracked (possibly recycled) PID.
+                if not ctx.system.process_uses_stop_file(pid, module, path):
+                    raise RuntimeError("The original iOS bridge identity cannot be confirmed. Its shutdown request is retained; no process was force-stopped.")
                 if self._alive(ctx.runtime, ctx.system):
                     ctx.system.terminate(pid, wait_sec=1)
                 if not ctx.system.wait_for_exit(pid, module, 1):

@@ -1,4 +1,5 @@
 //! Interactive Apple signing stays in a local console; no credentials cross the Launcher API.
+mod signing_lock;
 use apple_codesign_quick::{
     BundleSigningSettings, ProvisioningProfile, RustCryptoCmsSigner, sign_bundle,
 };
@@ -219,6 +220,7 @@ async fn run() -> Result<(), Report> {
     session
         .ensure_device_registered(team, name, udid, None)
         .await?;
+    let identity_lock = signing_lock::acquire(&email)?;
     let no_revoke: MaxCertsBehavior<MaxCertsCallbackBox> = MaxCertsBehavior::Error;
     let identity = CertificateIdentity::retrieve(
         "Aico WDA",
@@ -247,6 +249,7 @@ async fn run() -> Result<(), Report> {
         .await?;
     let parsed = ProvisioningProfile::parse(profile.encoded_profile.as_ref())?;
     validate_profile(&parsed, &team.team_id, &bundle_id, udid)?;
+    drop(identity_lock);
     let chain = identity.profile_to_certificate_chain(&parsed)?;
     let signer = RustCryptoCmsSigner::new(identity.private_key, identity.certificate, chain);
     let mut info = read_info(&app)?;

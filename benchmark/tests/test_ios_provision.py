@@ -81,16 +81,18 @@ def test_profile_expiry_excludes_other_signing_prefixes(wildcard):
                        team_id="OTHER", now=now)
 
 
-@pytest.mark.parametrize("metadata", ["entitlements", "application_identifier", "team_suffix", "custom"])
-def test_installed_runner_uses_device_signing_identity(monkeypatch, metadata):
+@pytest.mark.parametrize("metadata", ["entitlements", "application_identifier", "team_suffix", "custom", "custom_shaped", "custom_shaped_without_metadata"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_installed_runner_uses_device_signing_identity(monkeypatch, metadata, explicit):
     now = datetime.now(timezone.utc)
     team = "TEAM123456"
-    bundle = provision.RUNNER_PREFIX + (".custom" if metadata == "custom" else "." + team)
+    bundle = provision.RUNNER_PREFIX + (".custom" if metadata == "custom" else
+                                       ".CUSTOM1234" if metadata.startswith("custom_shaped") else "." + team)
     info = {"CFBundleExecutable": "WebDriverAgentRunner-Runner"}
     if metadata == "entitlements":
         info["Entitlements"] = {"application-identifier": "LEGACY." + bundle,
                                 "com.apple.developer.team-identifier": team}
-    elif metadata == "application_identifier":
+    elif metadata in ("application_identifier", "custom_shaped"):
         info["ApplicationIdentifier"] = "LEGACY." + bundle
 
     class Proxy:
@@ -102,10 +104,10 @@ def test_installed_runner_uses_device_signing_identity(monkeypatch, metadata):
     class Profiles(Proxy):
         async def copy_all(self):
             identities = [("LEGACY", team, 1)]
-            if metadata != "custom":
+            if metadata not in ("custom", "custom_shaped_without_metadata"):
                 identities.append(("OTHER", "OTHER", 30))
             return [SimpleNamespace(plist={
-                "Entitlements": {"application-identifier": prefix + ".*", "get-task-allow": True},
+                "Entitlements": {"application-identifier": prefix + "." + (bundle if metadata == "team_suffix" and prefix == "LEGACY" else "*"), "get-task-allow": True},
                 "TeamIdentifier": [team], "ProvisionedDevices": ["phone"],
                 "ExpirationDate": now + timedelta(days=days),
             }) for prefix, team, days in identities]
@@ -113,7 +115,7 @@ def test_installed_runner_uses_device_signing_identity(monkeypatch, metadata):
     monkeypatch.setitem(sys.modules, "pymobiledevice3.services.installation_proxy", SimpleNamespace(InstallationProxyService=Proxy))
     monkeypatch.setitem(sys.modules, "pymobiledevice3.services.misagent", SimpleNamespace(MisagentService=Profiles))
     result = asyncio.run(provision.installed_runner(SimpleNamespace(udid="phone"),
-                                                  bundle if metadata == "custom" else "auto"))
+                                                  bundle if explicit else "auto"))
     assert result == (bundle, now + timedelta(days=1))
 
 
@@ -322,6 +324,8 @@ def test_developer_image_download_reports_paths_or_failure(monkeypatch, returnco
 
 
 def test_blocking_ddi_child_is_cancelled_and_partial_cache_can_be_retried(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     package = tmp_path / "pymobiledevice3"
     (package / "services").mkdir(parents=True)
     (package / "__init__.py").write_text("")

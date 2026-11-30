@@ -12,6 +12,7 @@ rpassword = "7"
 rootcause = "0.12"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde_json = "1"
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 zeroize = "1"
 

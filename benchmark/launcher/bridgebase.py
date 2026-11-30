@@ -431,11 +431,8 @@ class HostProcessBridge(BridgeType):
             ctx.system.terminate(pid, wait_sec=self.stop_timeout_sec)
 
     def problem(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> str:
-        try:
-            if not self._alive(runtime, system):
-                return f"The {self.process_label} process is no longer running."
-        except ProcessQueryError as exc:
-            return str(exc)
+        if not self._alive(runtime, system):
+            return f"The {self.process_label} process is no longer running."
         return ""
 
     def has_leftovers(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> bool:

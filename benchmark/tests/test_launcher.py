@@ -29,7 +29,8 @@ from launcher.system import ProcessQueryError, System
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path, tracked):
+@pytest.mark.parametrize("phase", ["ready", "ddi_download"])
+def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path, tracked, phase):
     """Exercise the real entrypoint and process on both POSIX and Windows, without a phone."""
     from launcher.bridges import IOSDeviceBridge
     from launcher.bridgebase import BridgeContext
@@ -43,7 +44,7 @@ def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path, track
         f"ready, closed = Path({str(ready)!r}), Path({str(closed)!r})\n"
         "class Transport:\n"
         "    runner = None\n"
-        "    def __init__(self, *_): pass\n"
+        "    def __init__(self, *_, **kw): pass\n"
         "    def close(self): closed.touch()\n"
         "class Server:\n"
         "    state = SimpleNamespace(acquire=lambda *_: None)\n"
@@ -53,6 +54,27 @@ def test_ios_stop_releases_transport_before_forcing_process_exit(tmp_path, track
         "entry.USBTransport = Transport\n"
         "entry.IOSDevice = lambda *_: SimpleNamespace(check_device=lambda: {})\n"
         "entry.IOSServer = Server\n"
+        + ("""
+import asyncio, sys
+from ios_device import provision
+from ios_device.transport import USBTransport
+class DownloadTransport(USBTransport):
+    async def _connect(self, *_):
+        children = []
+        original_spawn = asyncio.create_subprocess_exec
+        async def spawn(*args, **kwargs):
+            code = f'from pathlib import Path; import time; Path({str(ready)!r}).touch(); time.sleep(60)'
+            child = await original_spawn(sys.executable, '-c', code, **kwargs)
+            children.append(child)
+            return child
+        asyncio.create_subprocess_exec = spawn
+        try:
+            await provision._download_developer_image('personalized')
+        finally:
+            if children and children[0].returncode is not None:
+                closed.touch()
+entry.USBTransport = DownloadTransport
+""" if phase == "ddi_download" else "") +
         f"entry.main(['--stop-file', {str(stop_file)!r}])\n"
     )
     system = System()
@@ -135,6 +157,42 @@ def test_ios_stop_retains_request_when_windows_identity_is_unknown(tmp_path, mon
     monkeypatch.setattr(system, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0, "null", ""))
     bridge.stop(ctx)
     assert not stop_file.exists()
+
+
+@pytest.mark.parametrize("field,expected", [("  ", "auto"), (" auto ", "auto"), (" example.runner ", "example.runner")])
+def test_ios_runner_normalizes_whitespace_before_selecting_mode(field, expected):
+    from launcher.bridges import IOSDeviceBridge
+    assert IOSDeviceBridge().normalize({"xctrunner": field})["xctrunner"] == expected
+
+
+@pytest.mark.parametrize("field", [5, ["example.runner"], True])
+def test_ios_runner_rejects_non_string_configuration(field):
+    from launcher.bridges import IOSDeviceBridge
+    with pytest.raises(validation.ValidationError, match="must be a string"):
+        IOSDeviceBridge().normalize({"xctrunner": field})
+
+
+@pytest.mark.parametrize("same_start", [False, True])
+def test_ios_forced_stop_verifies_the_per_start_stop_file(tmp_path, same_start):
+    from launcher.bridges import IOSDeviceBridge
+    from launcher.bridgebase import BridgeContext
+    import shlex
+    system = FakeSystem()
+    stop_file = tmp_path / "folder with spaces" / "stop-original"
+    actual_stop = stop_file if same_start else stop_file.with_name("stop-other")
+    command = [sys.executable, "-m", "ios_device", "--stop-file", str(actual_stop)]
+    system.pids[123] = subprocess.list2cmdline(command) if sys.platform == "win32" else shlex.join(command)
+    ctx = BridgeContext("test", {}, {}, system, None, tmp_path, tmp_path / "bridge.log",
+                        runtime={"bridge_pid": 123, "bridge_module": "ios_device", "bridge_stop_file": str(stop_file)})
+    bridge = IOSDeviceBridge()
+    bridge.stop_timeout_sec = 0.2
+    if same_start:
+        bridge.stop(ctx)
+        assert not stop_file.exists() and 123 not in system.pids
+    else:
+        with pytest.raises(RuntimeError, match="identity cannot be confirmed"):
+            bridge.stop(ctx)
+        assert stop_file.exists() and 123 in system.pids
 
 
 class FakeSystem(System):
@@ -603,6 +661,48 @@ def test_reconcile_reattaches_running_and_clears_vanished(tmp_path: Path, fake: 
     second.instances.reconcile()
     assert second.instances.get(alive["id"])["status"] == "running"
     assert second.instances.get(gone["id"])["status"] == "stopped"
+
+
+@pytest.mark.parametrize("observation", ["reconcile", "health"])
+def test_unknown_process_observation_keeps_route_renewal_and_device_claim(app, fake, monkeypatch, observation):
+    created = app.instances.create(body("iPhone", "ios_device", {"udid": "00008110-001A"}))
+    app.instances.start(created["id"])
+    assert wait_settled(app, created["id"])["status"] == "running"
+    saved = app.store.instance(created["id"])["runtime"]
+    original = fake.pid_command
+    monkeypatch.setattr(fake, "pid_command", lambda _: (_ for _ in ()).throw(ProcessQueryError("CIM unavailable")))
+    if observation == "reconcile":
+        app.instances.reconcile()
+    else:
+        app.instances.check_running(force=True)
+    assert app.store.instance(created["id"])["status"] == "running"
+    assert app.store.instance(created["id"])["runtime"] == saved
+    assert app.instances.devices_in_use()
+    monkeypatch.setattr(fake, "pid_command", original)
+    app.instances.check_running(force=True)
+    app.instances.renew_routes()
+    assert fake.posts and app.store.instance(created["id"])["status"] == "running"
+
+
+def test_restart_cleanup_failure_preserves_runtime_and_continues_reconciliation(app, fake, tmp_path, monkeypatch):
+    bad = app.instances.create(body("Stopping phone", "ios_device", {"udid": "00008110-001A"}))
+    good = app.instances.create(body("Other Agent", "none"))
+    for record in (bad, good):
+        app.instances.start(record["id"])
+        assert wait_settled(app, record["id"])["status"] == "running"
+    saved = app.store.instance(bad["id"])["runtime"]
+    app.store.patch_instance(bad["id"], status="stopping")
+    original = fake.pid_command
+    monkeypatch.setattr(fake, "pid_command", lambda _: (_ for _ in ()).throw(ProcessQueryError("CIM unavailable")))
+    app.instances.reconcile()
+    assert app.store.instance(bad["id"])["status"] == "error"
+    assert app.store.instance(bad["id"])["runtime"] == saved
+    assert Path(saved["bridge_stop_file"]).exists()
+    assert app.store.instance(good["id"])["status"] == "running"
+    assert app.instances.devices_in_use()
+    monkeypatch.setattr(fake, "pid_command", original)
+    app.instances.stop(bad["id"])
+    assert wait_settled(app, bad["id"])["status"] == "stopped"
 
 
 def test_edit_and_delete_require_a_stopped_instance(app: Launcher):

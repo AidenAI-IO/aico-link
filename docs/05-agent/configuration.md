@@ -897,19 +897,23 @@ api_key = "sk-or-..."
 # base_url = "https://openrouter.ai/api/alpha"
 ```
 
-Each decision below asks both models at once. For racing decisions, a decision-model answer that
+The decisions below ask both models at once when the decision model is enabled,
+except screen analysis with `req.InsertionBefore` set: that path compares two
+frames on the main model and bypasses the decision model. For racing decisions, a decision-model answer that
 reaches `min_confidence` is used as soon as it arrives and the main-model call
 is canceled; otherwise the main model's answer is used, so an unsure decision
 model adds no latency. When the main-model call fails, the decision model is
-still awaited and its confident answer is used. `screen_analysis` merges the two
-answers instead: when its main-model call fails, it returns that error without
-waiting for or using the decision-model answer.
+still awaited and its confident answer is used. `screen_analysis` merges answers
+instead: after the main model succeeds, it waits at most two seconds for the
+decision model. A timeout, failure, or low confidence leaves the main-model answer
+unchanged. If the main-model call fails, it returns that error without waiting
+for or using the decision-model answer.
 
 | Op in the log           | Decision                                          | What the decision model may decide       |
 | ----------------------- | ------------------------------------------------- | ---------------------------------------- |
 | `ime_probe`             | Input method state after typing the probe letter  | The state                                |
 | `probe_cleanup`         | Whether the probe letter is still in the field    | Whether to delete it                     |
-| `screen_analysis`       | Whether the entered text matched and composition is pending | Only the match and pending flags; both models are awaited and the field text always comes from the main model |
+| `screen_analysis`       | Whether the entered text matched and composition is pending | Only confident match and pending flags merge; wait at most two seconds after the main model succeeds. Field text always comes from the main model; `req.InsertionBefore` bypasses the decision model |
 | `app_search`            | Direct app result on the search page, and its tap point | Only a confident "found" with a confident tap box; "not found" always goes to the main model |
 | `app_open_confirmation` | Whether the app opened                            | Only a confident "opened"; otherwise the main model decides |
 | `android_search_entry`  | Whether Android launcher search opened            | The answer and the search field position |

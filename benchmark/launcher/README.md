@@ -173,7 +173,12 @@ launcher started (a bridge process on this computer or the MobileGym
 container). A bridge process is signalled only while its command line still
 runs the bridge module, so a recycled process id is never stopped. The iOS
 device bridge receives a cooperative stop request on Windows and POSIX and gets 15 seconds to stop WebDriverAgent and close its device
-tunnel before it is killed; the other bridge processes get 5 seconds.
+tunnel before it is killed; the other bridge processes get 5 seconds. iOS stop
+requests also cancel startup downloads and wait for their child processes to be
+reaped. Forced iOS stops verify the unique per-start stop-file argument as well
+as the module. If a recovered process cannot be identified, its shutdown request,
+saved runtime and device claim are kept for retry. Temporary Windows process-query
+failures keep a running instance eligible for health checks and route renewal.
 
 The Host desktop, iPhone Mirroring, and iOS device bridges release a route
 after 30 minutes without requests, and the Agent does not claim it again. The

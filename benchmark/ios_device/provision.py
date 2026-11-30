@@ -180,13 +180,21 @@ async def installed_runner(lockdown, requested="auto"):
         signing_identifier = identifier
     team_id = entitlements.get("com.apple.developer.team-identifier")
     suffix = bundle_id.removeprefix(RUNNER_PREFIX + ".")
-    if not team_id and requested == "auto" and re.fullmatch(r"[A-Z0-9]{10}", suffix):
-        # The setup helper binds this suffix to the selected Apple team. App ID
-        # prefixes may differ from that team, so do not treat it as the prefix.
-        team_id = suffix
     async with MisagentService(lockdown) as profiles:
-        expiry = profile_expiry(await profiles.copy_all(), bundle_id, lockdown.udid,
-                                signing_identifier=signing_identifier, team_id=team_id)
+        installed_profiles = await profiles.copy_all()
+    if not team_id and not signing_identifier and re.fullmatch(r"[A-Z0-9]{10}", suffix):
+        # Helper-created runners have an exact development profile for this
+        # bundle and team. A custom suffix alone is not signing metadata.
+        for profile in installed_profiles:
+            data = profile.plist
+            rights = data.get("Entitlements", {})
+            if (suffix in data.get("TeamIdentifier", []) and rights.get("get-task-allow") is True
+                    and lockdown.udid in data.get("ProvisionedDevices", [])
+                    and rights.get("application-identifier", "").partition(".")[2] == bundle_id):
+                team_id = suffix
+                break
+    expiry = profile_expiry(installed_profiles, bundle_id, lockdown.udid,
+                            signing_identifier=signing_identifier, team_id=team_id)
     return bundle_id, expiry
 
 

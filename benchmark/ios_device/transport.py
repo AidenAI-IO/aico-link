@@ -4,6 +4,7 @@ import asyncio
 import concurrent.futures
 import threading
 import sys
+import time
 from contextlib import AsyncExitStack, suppress
 
 from desktop.bridge.device import DesktopDeviceError
@@ -19,7 +20,7 @@ class IOSDeviceError(DesktopDeviceError):
 class USBTransport:
     """Keep USB, optional XCTest, and all async clients on one owned event loop."""
 
-    def __init__(self, udid=None, xctrunner=None, timeout=25, *, device_lease=True):
+    def __init__(self, udid=None, xctrunner=None, timeout=25, *, device_lease=True, stop_requested=None):
         self.timeout = timeout
         self.device_lease = device_lease
         self.loop = asyncio.new_event_loop()
@@ -29,8 +30,9 @@ class USBTransport:
         self.runner = None
         self.client = None
         self.close_future = None
+        self.startup_task = None
         try:
-            self._run(self._connect(udid, xctrunner), 300)
+            self._run(self._start(udid, xctrunner), 300, stop_requested=stop_requested)
         except Exception:
             self.close()
             raise
@@ -42,13 +44,25 @@ class USBTransport:
         finally:
             self.loop.close()
 
-    def _run(self, coroutine, timeout=None):
+    async def _start(self, udid, xctrunner):
+        self.startup_task = asyncio.current_task()
+        await self._connect(udid, xctrunner)
+
+    def _run(self, coroutine, timeout=None, *, stop_requested=None):
         future = asyncio.run_coroutine_threadsafe(coroutine, self.loop)
-        try:
-            return future.result(timeout=timeout or self.timeout)
-        except concurrent.futures.TimeoutError as exc:
-            future.cancel()
-            raise IOSDeviceError("device_timeout", "iOS request timed out; an input request may have been delivered. Inspect the device before retrying.") from exc
+        deadline = time.monotonic() + (timeout or self.timeout)
+        while True:
+            if stop_requested and stop_requested():
+                future.cancel()
+                raise IOSDeviceError("setup_cancelled", "iOS startup cancelled.")
+            remaining = max(0, deadline - time.monotonic())
+            try:
+                return future.result(timeout=min(0.2, remaining) if stop_requested else remaining)
+            except concurrent.futures.TimeoutError as exc:
+                if stop_requested and time.monotonic() < deadline:
+                    continue
+                future.cancel()
+                raise IOSDeviceError("device_timeout", "iOS request timed out; an input request may have been delivered. Inspect the device before retrying.") from exc
 
     async def _connect(self, udid, xctrunner):
         from pymobiledevice3.lockdown import create_using_usbmux
@@ -138,6 +152,11 @@ class USBTransport:
 
     async def _close(self):
         try:
+            startup = getattr(self, "startup_task", None)
+            if startup is not None and not startup.done():
+                startup.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await startup  # Reap any DDI child before releasing its USB stack.
             if self.runner is not None:
                 self.runner.cancel()
                 with suppress(asyncio.CancelledError, Exception):

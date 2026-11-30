@@ -65,7 +65,9 @@ usable by selecting its explicit bundle ID, including with a valid wildcard
 development profile. This helper cannot establish its original signing team,
 so preparation stops before Apple sign-in. Renew it with the original signing
 tool, or remove only that runner on the phone yourself and run preparation to
-install a team-specific runner. Setup never removes it automatically.
+install a team-specific runner. After migration, set **WebDriverAgent runner**
+to `auto` in Launcher before clicking **Check** so it discovers the new ID.
+Setup never removes the legacy runner automatically.
 Signing expiry is matched to the installed runner's App ID prefix and team
 where available; a legacy App ID prefix may differ from its Team ID. If the
 device does not expose the signed identity and several prefixes match, Check

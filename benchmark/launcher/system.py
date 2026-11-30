@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -292,7 +293,7 @@ class System:
         proc_cmdline = Path(f"/proc/{pid}/cmdline")
         if proc_cmdline.exists():
             try:
-                return proc_cmdline.read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+                return shlex.join(arg.decode(errors="replace") for arg in proc_cmdline.read_bytes().split(b"\0") if arg)
             except OSError:
                 return ""
         result = self.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], timeout=5)
@@ -301,6 +302,19 @@ class System:
     def process_runs_module(self, pid: int, module: str) -> bool:
         """True while pid is still a ``python -m <module>`` process (pids are recycled)."""
         return runs_module(self.pid_command(pid), module)
+
+    def process_uses_stop_file(self, pid: int, module: str, stop_file: Path) -> bool:
+        """Verify the per-start identity before force-stopping a recovered bridge."""
+        command = self.pid_command(pid)
+        if not runs_module(command, module):
+            return False
+        try:
+            tokens = shlex.split(command, posix=sys.platform != "win32")
+        except ValueError:
+            return False
+        tokens = [token.strip('"') for token in tokens]
+        return any(token == "--stop-file" and index + 1 < len(tokens)
+                   and tokens[index + 1] == str(stop_file) for index, token in enumerate(tokens))
 
     def terminate(self, pid: int, wait_sec: float = 5.0) -> None:
         """SIGTERM pid, then SIGKILL it when it has not exited after wait_sec."""
