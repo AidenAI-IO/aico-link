@@ -60,7 +60,8 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 	if c == nil || c.endpoint == "" {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("remote screen provider not configured")
 	}
-	if format == "" {
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "" || format == "jpg" {
 		format = "jpeg"
 	}
 	if quality <= 0 {
@@ -127,6 +128,17 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 		return nil, nil, CaptureInfo{}, fmt.Errorf("decode screenshot provider image: %w", err)
 	}
 	meta := parsed.Data.Meta
+	if format == "jpeg" {
+		// Bridges can ignore quality and return PNG or already-encoded JPEG.
+		// Apply the requested encoding before handing the frame to the agent.
+		imageBytes, err = EncodeImageToJPEG(imageBytes, quality)
+		if err != nil {
+			return nil, nil, CaptureInfo{}, fmt.Errorf("encode screenshot provider image: %w", err)
+		}
+		meta.PixelFormat = "jpeg"
+		meta.Stride = 0
+		meta.Bytes = uint64(len(imageBytes))
+	}
 	if meta.Bytes == 0 {
 		meta.Bytes = uint64(len(imageBytes))
 	}
