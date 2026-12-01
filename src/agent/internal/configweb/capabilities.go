@@ -103,9 +103,14 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		if configErr == nil && status != agent.ModelCatalogOffline {
 			settings := runtimeConfig.Model
 			if recordName != "" {
-				settings = agent.ModelConfig{Provider: provider, BaseURL: connection.BaseURL}
+				settings = agent.ModelConfig{Provider: provider, APIKey: connection.APIKey, BaseURL: connection.BaseURL}
+				// The OpenRouter transport always uses the official endpoint.
+				if provider == "openrouter" {
+					settings.BaseURL = ""
+				}
 			}
 			manager := agent.NewModelManager(settings, agent.ProxyConfigFromEnvironment(),
+				agent.WithProviderMetadataHTTPClient(s.mainModelsClient),
 				agent.WithProviderModelMetadataCachePath(filepath.Join(filepath.Dir(s.options.AgentConfigPath), "cache", "provider_model_metadata.json")))
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			spec = manager.SpecForModel(ctx, provider, modelName)
@@ -134,6 +139,9 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		source = "manual"
 		models = []agent.LocalizedModelInfo{}
 	} else {
+		if defaultModel := agent.GetDefaultModelForProvider(provider); defaultModel != "" {
+			response["default"] = defaultModel
+		}
 		local := agent.GetLocalizedModelsForProvider(provider, locale)
 		recommended := slices.DeleteFunc(local, func(model agent.LocalizedModelInfo) bool {
 			return !model.Recommended

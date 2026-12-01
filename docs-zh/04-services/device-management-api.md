@@ -116,8 +116,12 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 列表不可用时，板端返回 `source: "fallback"` 和仅属于该提供商的推荐项。
 `status` 区分 `missing_key`、`auth_failed`、`access_denied` 和 `unavailable`。
 该提供商没有匹配的推荐项时返回空列表。
+已知模型携带内置的能力信息 `spec`。如果目录配置了 `default`，也会返回该字段，
+其值可能不在返回的模型列表中。
 
-OpenRouter 无 Key 时列出公开模型，有 Key 时应用账号偏好。Ollama 列出配置地址上已安装的模型。
+OpenRouter 无 Key 时列出公开模型，有 Key 时应用账号偏好。其实时目录只列出支持
+文本和图像输入、文本输出、工具调用和 Chat Completions 的模型。
+Ollama 列出配置地址上已安装的模型。
 自定义 OpenAI 和 Anthropic 中转返回 `source: "manual"`。所有情况下都可直接输入模型 ID。
 保存模型和测试推理连接是两项独立操作。
 

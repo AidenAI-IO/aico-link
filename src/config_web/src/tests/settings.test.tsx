@@ -5,7 +5,7 @@ import { Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeviceState } from '../state/device';
 import type { Configuration, PageProps, Transport } from '../types';
-import { DecisionPage, ModelPicker, ProviderForm, recordLabel } from '../pages/Models';
+import { DecisionPage, ModelPicker, ProviderForm, recordLabel, selectModel } from '../pages/Models';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -350,6 +350,42 @@ it('excludes rejected custom models from saved choices', async () => {
   );
   app.model.dispose();
 });
+it.each([
+  { spec: { reasoning: { supported: false } }, updatedEffort: null, expected: '' },
+  { spec: { reasoning: { supported: true, efforts: ['low'] } }, updatedEffort: 'low' },
+  { spec: undefined, updatedEffort: null },
+])(
+  'reconciles reasoning effort with the target model and recent saves (%j)',
+  async ({ spec, updatedEffort, expected }) => {
+    let config: Configuration = {
+      model: { provider: 'demo', model: 'original', reasoning_effort: 'high' },
+      model_providers: { demo: { type: 'openai' } },
+    };
+    let resolveSpec!: (value: unknown) => void;
+    const request = new Promise((resolve) => {
+      resolveSpec = resolve;
+    });
+    const app = setup(
+      async (path) => (path.startsWith('/api/models?') ? request : { config }),
+      config,
+    );
+    await flush();
+    const selection = selectModel(app.props, 'demo', 'openai', 'target');
+    if (updatedEffort) {
+      config = { ...config, model: { ...config.model, reasoning_effort: updatedEffort } };
+      app.model.publishSave({ config });
+    }
+    resolveSpec({ spec });
+    expect(await selection).toEqual({
+      model: {
+        provider: 'demo',
+        model: 'target',
+        ...(expected === '' ? { reasoning_effort: '' } : {}),
+      },
+    });
+    app.model.dispose();
+  },
+);
 it('warns after saving a model when the connection probe fails', async () => {
   let config: Configuration = {
     model: {

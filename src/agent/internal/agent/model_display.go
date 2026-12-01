@@ -46,18 +46,30 @@ type LocalizedModelInfo struct {
 
 // Localized returns the model information localized for the given locale.
 func (m ModelDisplayInfo) Localized(locale string) LocalizedModelInfo {
-	var spec *model.ModelSpec
-	if resolved, ok := LookupModelSpec("", m.ID); ok {
-		resolved.Provider = ""
-		resolved.Name = m.ID
-		spec = &resolved
-	}
+	return m.localized("", locale)
+}
+
+func (m ModelDisplayInfo) localized(provider, locale string) LocalizedModelInfo {
 	return LocalizedModelInfo{
 		ID:          m.ID,
 		Description: m.GetDescription(locale),
 		Recommended: m.Recommended,
-		Spec:        spec,
+		Spec:        catalogModelSpec(provider, m.ID),
 	}
+}
+
+func catalogModelSpec(provider, id string) *model.ModelSpec {
+	spec, ok := LookupModelSpec(provider, id)
+	if !ok {
+		return nil
+	}
+	spec.Provider = normalizedProviderName(provider)
+	spec.Name = id
+	if spec.Provider != "" {
+		spec.API = modelAPIEndpoint(provider, "")
+		spec.APIShape = modelAPIShape(provider, "")
+	}
+	return &spec
 }
 
 type modelCatalogFile struct {
@@ -194,20 +206,7 @@ func GetLocalizedModelsForProvider(providerType, locale string) []LocalizedModel
 	models := GetDisplayModelsForProvider(providerType)
 	result := make([]LocalizedModelInfo, len(models))
 	for i, m := range models {
-		result[i] = m.Localized(locale)
-		// Some registry entries only exist under a provider-qualified key (for
-		// example openai/gpt-4o). Resolve again with the selected provider so the
-		// config UI receives explicit reasoning support, including "unsupported".
-		if resolved, ok := LookupModelSpec(providerType, m.ID); ok {
-			resolved.Provider = normalizedProviderName(providerType)
-			resolved.Name = m.ID
-			result[i].Spec = &resolved
-		}
-		if result[i].Spec != nil {
-			result[i].Spec.Provider = normalizedProviderName(providerType)
-			result[i].Spec.API = modelAPIEndpoint(providerType, "")
-			result[i].Spec.APIShape = modelAPIShape(providerType, "")
-		}
+		result[i] = m.localized(providerType, locale)
 	}
 	return result
 }

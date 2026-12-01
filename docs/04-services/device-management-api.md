@@ -133,10 +133,14 @@ and marks matching recommendations. When the list is unavailable, the board
 returns `source: "fallback"` and only recommendations for that provider.
 `status` distinguishes `missing_key`, `auth_failed`, `access_denied`, and
 `unavailable`. A provider with no matching recommendation returns an empty list.
+Known models include their built-in capability `spec`. The catalog's
+`default` is returned when configured and may be outside the returned list.
 
 OpenRouter lists public models without a Key and applies account preferences
-when a Key is supplied. Ollama lists the models installed at
-its configured address. Custom OpenAI and Anthropic relays return
+when a Key is supplied. Its live catalog includes models that accept text
+and images, produce text, support tool calls, and serve Chat Completions.
+Ollama lists the models installed at its configured address.
+Custom OpenAI and Anthropic relays return
 `source: "manual"`. Users can enter a model ID directly in every case.
 Saving a model and testing its inference connection are separate operations.
 

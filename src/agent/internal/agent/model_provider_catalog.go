@@ -57,14 +57,20 @@ type providerCatalogPage struct {
 }
 
 type providerModelEntry struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	DisplayName  string   `json:"displayName"`
-	Methods      []string `json:"supportedGenerationMethods"`
-	Architecture struct {
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	DisplayName          string   `json:"displayName"`
+	AnthropicDisplayName string   `json:"display_name"`
+	Methods              []string `json:"supportedGenerationMethods"`
+	Endpoints            []string `json:"endpoints"`
+	SupportedParams      []string `json:"supported_parameters"`
+	Architecture         struct {
+		InputModalities  []string `json:"input_modalities"`
 		OutputModalities []string `json:"output_modalities"`
 	} `json:"architecture"`
 }
+
+const openRouterChatEndpoint = "/api/v1/chat/completions"
 
 // ListProviderModels returns inventory from the selected provider. Status
 // values never include upstream bodies, URLs, or credentials.
@@ -105,8 +111,16 @@ func ListProviderModels(ctx context.Context, client *http.Client, provider Model
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	listURL := endpoint.JoinPath("models")
 	switch {
-	case kind == "openrouter" && key != "":
-		listURL = listURL.JoinPath("user")
+	case kind == "openrouter":
+		query := url.Values{"output_modalities": {"text"}}
+		if key == "" {
+			query.Set("input_modalities", "text,image")
+			query.Set("supported_parameters", "tools")
+			query.Set("endpoints", openRouterChatEndpoint)
+		} else {
+			listURL = listURL.JoinPath("user")
+		}
+		listURL.RawQuery = query.Encode()
 	case kind == "ollama":
 		listURL = endpoint.JoinPath("api", "tags")
 	}
@@ -131,11 +145,18 @@ func ListProviderModels(ctx context.Context, client *http.Client, provider Model
 			} else if kind == "ollama" {
 				id = strings.TrimSpace(entry.Name)
 			}
-			if seen[id] || !isMainModelCandidate(id, entry) {
+			if seen[id] || !isMainModelCandidate(id, entry) ||
+				(kind == "openrouter" && !entry.supportsOpenRouterMainModel()) {
 				continue
 			}
 			seen[id] = true
-			models = append(models, LocalizedModelInfo{ID: id, Description: entry.DisplayName})
+			description := entry.DisplayName
+			if kind == "anthropic" {
+				description = entry.AnthropicDisplayName
+			}
+			models = append(models, LocalizedModelInfo{
+				ID: id, Description: description, Spec: catalogModelSpec(kind, id),
+			})
 		}
 		param, cursor := "", ""
 		switch {
@@ -232,4 +253,12 @@ func isMainModelCandidate(id string, entry providerModelEntry) bool {
 		}
 	}
 	return true
+}
+
+func (entry providerModelEntry) supportsOpenRouterMainModel() bool {
+	return slices.Contains(entry.Architecture.InputModalities, "text") &&
+		slices.Contains(entry.Architecture.InputModalities, "image") &&
+		slices.Contains(entry.Architecture.OutputModalities, "text") &&
+		slices.Contains(entry.SupportedParams, "tools") &&
+		slices.Contains(entry.Endpoints, openRouterChatEndpoint)
 }

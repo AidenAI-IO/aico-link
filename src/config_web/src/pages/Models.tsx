@@ -120,7 +120,6 @@ export async function selectModel(
   provider: string,
   type: string,
   model: string,
-  effort: unknown,
 ): Promise<ConfigPatch> {
   const selection: JsonObject = { provider, model };
   const config = props.model.store.get(props.model.config);
@@ -134,7 +133,8 @@ export async function selectModel(
     (previousType !== type || (previousRecord?.base_url || '') !== (targetRecord?.base_url || ''))
   )
     selection.api_mode = null;
-  if (effort) {
+  const previousEffort = config?.model?.reasoning_effort;
+  if (previousEffort) {
     const catalog = await props.model
       .send<ModelCatalogue>(
         `/api/models?${new URLSearchParams({
@@ -144,10 +144,15 @@ export async function selectModel(
         })}`,
       )
       .catch(() => null);
-    // Only clear when the catalogue actually answers; an offline miss must not
-    // invent a generic effort list and wipe a still-valid stored value.
-    const choices = catalog ? effortChoices(catalog.spec) : null;
-    if (choices && !choices.includes(String(effort))) selection.reasoning_effort = '';
+    // A capability lookup can overlap another save. Only clear an unchanged
+    // effort when the target spec confirms it is unsupported.
+    const currentEffort = props.model.store.get(props.model.config)?.model?.reasoning_effort;
+    if (
+      currentEffort === previousEffort &&
+      catalog?.spec?.reasoning &&
+      !effortChoices(catalog.spec)?.includes(String(currentEffort))
+    )
+      selection.reasoning_effort = '';
   }
   return { model: selection };
 }
@@ -719,7 +724,7 @@ function MainModelField({
           if (!next) return 'invalid';
           const outcome = await saver.apply(
             'model.model',
-            await selectModel(props, provider, type, next, model.reasoning_effort),
+            await selectModel(props, provider, type, next),
           );
           if (outcome === 'saved') {
             if (switching) props.navigate('/model/main', { replace: true });
