@@ -2,6 +2,7 @@
 #include "aico_log.h"
 #include "frame_jpeg_encoder.h"
 #include "frame_processing.h"
+#include "frame_service_defaults.h"
 #include "cJSON/cJSON.h"
 #include "uds_message.h"
 #include <chrono>
@@ -424,7 +425,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         uint64_t requested_screen_width = json_u64(root, "screen_width");
         uint64_t requested_screen_height = json_u64(root, "screen_height");
         if (quality <= 0) {
-            quality = 80;
+            quality = kDefaultScreenshotJpegQuality;
         }
         if (format.empty()) {
             format = "raw";

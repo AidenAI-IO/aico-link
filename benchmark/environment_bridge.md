@@ -133,7 +133,7 @@ not a legacy tool invocation: when environment-bridge mode is on, the agent keep
 ```json
 {
   "format": "jpeg",
-  "quality": 80,
+  "quality": 20,
   "crop_black": true,
   "minimal_width": 608
 }
@@ -167,7 +167,13 @@ not a legacy tool invocation: when environment-bridge mode is on, the agent keep
 ```
 
 Bridges may ignore unsupported capture options such as `raw` or `crop_black`
-and return the format they actually produced in `meta.pixel_format`.
+and return the format they actually produced in `meta.pixel_format`. The Agent
+requests JPEG quality `20` for screenshots. The bridge applies the requested
+quality when encoding the capture. The Agent uses JPEG responses as received
+and encodes PNG responses at the requested quality if JPEG was requested.
+The vPhone bridge fits captures within its configured maximum width and a
+1080-pixel height before encoding, and reports the original device dimensions
+in `source_width` and `source_height` for coordinate mapping.
 
 Clients and bridges treat a single capture as a 30 second operation. The agent
 HTTP provider, runner pre/post capture, and `POST /api/providers/screenshot`

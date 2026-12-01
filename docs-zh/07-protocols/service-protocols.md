@@ -23,8 +23,9 @@ sidebar_position: 2
 | `list_frames` | 兼容性操作；由于生产环境没有帧历史，返回空列表 |
 | `restart` | 请求服务重启采集管理器 |
 
-`latest_frame` 接受 `format: "jpeg"` 或 `format: "raw"`、可选的布尔值 `crop_black`、可选的旧版
-`minimal_width`，以及可选且成对出现的 `screen_width` / `screen_height` 字段。当 `crop_black`
+`latest_frame` 接受 `format: "jpeg"` 或 `format: "raw"`、可选的 JPEG `quality`（默认为 `20`）、
+可选的布尔值 `crop_black`、可选的旧版 `minimal_width`，以及可选且成对出现的
+`screen_width` / `screen_height` 字段。当 `crop_black`
 为 true 且提供了当前屏幕尺寸时，服务会按该宽高比计算最大的居中裁剪区域：宽或高之一保持与源帧
 相同。没有屏幕尺寸时，JPEG 和 raw 响应都会检测水平和垂直方向上居中的黑边，并且最多只裁剪一个
 方向。`minimal_width` 保留旧版仅水平方向的居中裁剪。raw 裁剪会保留源像素格式，并将边界对齐到

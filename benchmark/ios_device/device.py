@@ -106,7 +106,7 @@ class IOSDevice:
             except (ValueError, TypeError, OSError) as exc:
                 raise IOSDeviceError("capture_failed", "WDA did not return a valid screenshot.") from exc
             output = io.BytesIO()
-            image.convert("RGB").save(output, format="JPEG", quality=max(1, min(100, quality)))
+            image.convert("RGB").save(output, format="JPEG", quality=max(1, min(100, quality)), subsampling=2)
             return output.getvalue(), image.width, image.height
 
     def _point(self, x, y):

@@ -16,6 +16,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from mnk_provider import execute_mnk_request
+from screenshot_encoding import screenshot_quality
 from runner.matching import dict_contains
 from runner.suite import MockEnvironmentSpec, MockToolResponseSpec
 from runner.phone_data_fixture import PhoneDataFixture
@@ -136,11 +137,11 @@ class MockEnvironmentServer:
             error=f"no mock response configured for {tool_name}",
         )
 
-    def screenshot_payload(self) -> dict[str, Any]:
+    def screenshot_payload(self, quality: int = 88) -> dict[str, Any]:
         image = self._screen_image()
         width, height = image.size
         output = io.BytesIO()
-        image.save(output, format="JPEG", quality=88)
+        image.save(output, format="JPEG", quality=quality, subsampling=2)
         jpeg = output.getvalue()
         with self._lock:
             self._screenshot_seq += 1
@@ -318,7 +319,12 @@ def _handler_for(server: MockEnvironmentServer):
                 payload = self._read_json()
                 if payload is None:
                     return
-                shot = server.screenshot_payload()
+                try:
+                    quality = screenshot_quality(payload) or 88
+                except ValueError as exc:
+                    self._json(400, {"ok": False, "error": str(exc)})
+                    return
+                shot = server.screenshot_payload(quality)
                 self._json(
                     200,
                     {
