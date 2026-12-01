@@ -991,8 +991,8 @@ func TestModelsEndpointReturnsLocalizedCatalog(t *testing.T) {
 	fetch := func(locale string) []agent.LocalizedModelInfo {
 		t.Helper()
 		resp := httptest.NewRecorder()
-		path := "/api/models?provider=openai&locale=" + locale
-		server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
+		path := "/api/models?locale=" + locale
+		server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"provider":"gemini"}`)))
 		if resp.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 		}
@@ -1019,7 +1019,7 @@ func TestModelsEndpointReturnsLocalizedCatalog(t *testing.T) {
 		}
 	}
 	if !localized {
-		t.Fatalf("expected at least one openai model with distinct zh/en descriptions")
+		t.Fatal("expected at least one recommendation with distinct zh/en descriptions")
 	}
 	var withSpec *agent.LocalizedModelInfo
 	for i := range zh {
@@ -1052,15 +1052,6 @@ func TestModelsEndpointReturnsGeminiCatalog(t *testing.T) {
 	}
 	if len(payload.Models) == 0 || payload.Models[0].ID != "gemini-3.8-flash" || !payload.Models[0].Recommended {
 		t.Fatalf("Gemini catalog = %+v", payload.Models)
-	}
-	var full struct {
-		Default string `json:"default"`
-	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &full); err != nil {
-		t.Fatal(err)
-	}
-	if full.Default != "gemini-3.8-flash" {
-		t.Fatalf("Gemini default = %q, want gemini-3.8-flash", full.Default)
 	}
 }
 

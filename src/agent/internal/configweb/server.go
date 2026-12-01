@@ -79,6 +79,7 @@ type Server struct {
 	usbTerminal              *http.Server
 	usbInternetClient        *http.Client
 	decisionModelsClient     *http.Client
+	mainModelsClient         *http.Client
 	usbInternetSetTime       func(context.Context, time.Time) error
 
 	restartMu               sync.Mutex

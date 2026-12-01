@@ -1,7 +1,8 @@
 # Local main-model catalog for Config Web and the companion App.
-# Served by GET /api/models. Later a remote file can override this fallback.
+# The recommended entries are the provider-specific fallback for /api/models.
+# Other entries retain catalog metadata for known model IDs.
 #
-# default: selected when switching to this provider if the current model is not listed.
+# default: orders the embedded catalog.
 # recommended: shown as recommended in the UI (multiple allowed).
 
 providers:
@@ -331,14 +332,9 @@ providers:
           zh-CN: "豆包 Seed Evolving"
 
   deepseek:
-    default: deepseek-v4.1-flash
+    default: deepseek-flash
     models:
       - id: deepseek-flash
-        recommended: false
-        descriptions:
-          en-US: "Fast multimodal DeepSeek Flash"
-          zh-CN: "快速多模态 DeepSeek Flash"
-      - id: deepseek-v4.1-flash
         recommended: true
         descriptions:
           en-US: "DeepSeek V4.1 Flash"

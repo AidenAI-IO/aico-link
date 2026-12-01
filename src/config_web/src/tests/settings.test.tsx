@@ -273,13 +273,59 @@ it('saves a typed main model id through the combobox field', async () => {
   app.props.route.path = '/model/models';
   app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  const field = screen.getByLabelText('Model');
+  const field = screen.getByRole('combobox', { name: 'Model' });
   fireEvent.focus(field);
   fireEvent.change(field, { target: { value: 'custom/saved' } });
   fireEvent.blur(field);
   await act(flush);
   expect(config.model.model).toBe('custom/saved');
   expect(JSON.stringify(app.model.store.get(app.model.modelHistory))).toContain('custom/saved');
+  app.model.dispose();
+});
+it('opens the selected account during a switch and saves a manual ID after catalog authentication fails', async () => {
+  const config = {
+    model: { provider: 'old', model: 'saved-id' },
+    model_providers: { old: { type: 'openai' }, next: { type: 'openai' } },
+  };
+  const writes: unknown[] = [];
+  const reads: string[] = [];
+  const app = setup(async (path, options) => {
+    if (path.startsWith('/api/models')) {
+      reads.push(path);
+      return {
+        source: 'fallback',
+        status: 'auth_failed',
+        models: [{ id: 'recommended-id', recommended: true }],
+      };
+    }
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config/test') return { ok: false };
+    if (options?.method === 'PATCH') {
+      const patch = JSON.parse(String(options.body)).config;
+      writes.push(patch);
+      return { config: { ...config, model: patch.model }, apply: 'live' };
+    }
+    return { config };
+  }, config);
+  app.props.route = { path: '/model/models', query: { provider: 'next' } };
+  app.mount(<ModelPicker {...app.props} />);
+  await act(flush);
+  expect(
+    reads.some((path) => new URL(path, 'http://board').searchParams.get('record') === 'next'),
+  ).toBe(true);
+  const input = screen.getByRole('combobox', { name: 'Model' });
+  const notice = screen.getByRole('status');
+  expect(input.getAttribute('aria-describedby')).toBe(notice.id);
+  expect(notice.textContent).toContain('The provider rejected the API key');
+  expect(input.parentElement).toBe(notice.parentElement);
+  expect(input.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.focus(input);
+  expect(screen.getByRole('option', { name: /recommended-id/i })).toBeTruthy();
+  fireEvent.change(input, { target: { value: 'manual-id' } });
+  fireEvent.blur(input);
+  await act(flush);
+  expect(writes).toEqual([{ model: { provider: 'next', model: 'manual-id' } }]);
+  expect(app.props.navigate).toHaveBeenCalledWith('/model/main', { replace: true });
   app.model.dispose();
 });
 it('excludes rejected custom models from saved choices', async () => {
@@ -295,7 +341,7 @@ it('excludes rejected custom models from saved choices', async () => {
   const app = setup(send, config);
   app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  const field = screen.getByLabelText('Model');
+  const field = screen.getByRole('combobox', { name: 'Model' });
   fireEvent.change(field, { target: { value: 'custom/rejected' } });
   fireEvent.blur(field);
   await act(flush);
@@ -334,7 +380,7 @@ it('warns after saving a model when the connection probe fails', async () => {
   app.props.route.path = '/model/models';
   app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  const field = screen.getByLabelText('Model');
+  const field = screen.getByRole('combobox', { name: 'Model' });
   fireEvent.focus(field);
   fireEvent.click(screen.getByRole('option', { name: /listed/i }));
   await act(flush);

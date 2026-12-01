@@ -103,6 +103,8 @@ export function ValueField({
   placeholder = '',
   action,
   suggestions,
+  status,
+  showAllOnFocus = false,
   inline = false,
   wide = false,
   inputMode,
@@ -117,6 +119,8 @@ export function ValueField({
   placeholder?: string;
   action?: string;
   suggestions?: ModelOption[];
+  status?: TextSpec;
+  showAllOnFocus?: boolean;
   inline?: boolean;
   wide?: boolean;
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
@@ -142,7 +146,7 @@ export function ValueField({
     });
   }, [confirmed]);
   const text = draft ?? confirmed;
-  const query = text.trim().toLowerCase();
+  const query = showAllOnFocus && draft === null ? '' : text.trim().toLowerCase();
   const matches = (suggestions || []).filter((entry) =>
     `${entry.id} ${entry.name || ''} ${entry.description || ''}`.toLowerCase().includes(query),
   );
@@ -212,6 +216,7 @@ export function ValueField({
       void commit();
     },
     placeholder,
+    'aria-describedby': status ? `${id}-status` : undefined,
     autoComplete: 'off',
     spellCheck: false,
     'data-action': action,
@@ -290,6 +295,11 @@ export function ValueField({
       ))}
     </div>
   );
+  const fieldStatus = status && (
+    <p id={`${id}-status`} role="status" className="ds-field__error">
+      <Text value={status} />
+    </p>
+  );
   return inline ? (
     <div
       onClick={(event) => {
@@ -300,6 +310,7 @@ export function ValueField({
         {control}
       </Row>
       {options}
+      {fieldStatus}
       {error && (
         <p role="alert" className="ds-field__error">
           {error}
@@ -314,6 +325,7 @@ export function ValueField({
       {description && <Text value={description} className="ds-form-card__help" />}
       {control}
       {options}
+      {fieldStatus}
       {error && (
         <p role="alert" className="ds-field__error">
           {error}

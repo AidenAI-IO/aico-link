@@ -1309,8 +1309,8 @@ export const messages: Record<string, Record<string, string>> = {
     'model.test_passed': 'Connected',
     'model.test_failed_continue':
       'Saved, but the connection test failed. You can retest later when the network or proxy is available.',
-    'model.switch_needs_model':
-      'Cannot switch: the model catalogue is unavailable and there is no usable model ID.',
+    'model.catalog_auth_failed': 'The provider rejected the API key. Check the key.',
+    'model.catalog_access_denied': 'This credential does not have access to the model list.',
     'model.type_kimi': 'Kimi (Global)',
     'model.type_kimi_cn': 'Kimi (China)',
     'model.type_volcengine': 'Volcengine',
@@ -2586,7 +2586,8 @@ export const messages: Record<string, Record<string, string>> = {
     'model.test_failed_detail': '连接失败：{{detail}}',
     'model.test_passed': '连接成功',
     'model.test_failed_continue': '已保存，但连接测试未通过；可稍后在有网络或代理时再测',
-    'model.switch_needs_model': '无法切换：模型目录不可用，且当前没有可用的模型 ID',
+    'model.catalog_auth_failed': '厂商拒绝了 API Key，请核对密钥',
+    'model.catalog_access_denied': '当前凭证无权访问厂商模型列表',
     'model.type_kimi': 'Kimi（国际）',
     'model.type_kimi_cn': 'Kimi（中国）',
     'model.type_volcengine': '火山引擎',
