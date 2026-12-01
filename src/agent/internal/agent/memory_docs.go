@@ -258,30 +258,6 @@ func (s *MemoryDocStore) PromptSection() (string, error) {
 	return strings.TrimSpace(b.String()), nil
 }
 
-// recallResults returns the documents as recall results so a browse of
-// memory, such as the benchmark's memory state, includes them.
-func (s *MemoryDocStore) recallResults() []MemoryResult {
-	docs, err := s.Read()
-	if err != nil {
-		return nil
-	}
-	var results []MemoryResult
-	for _, doc := range []struct{ id, title, typ, content string }{
-		{"doc_user", "user.md", "profile", docs.User},
-		{"doc_now", "now.md", "fact", docs.Now},
-	} {
-		if strings.TrimSpace(doc.content) == "" {
-			continue
-		}
-		results = append(results, MemoryResult{
-			ID: doc.id, Type: doc.typ, Status: "active", Title: doc.title,
-			Summary: firstSentence(doc.content), Content: doc.content, Priority: 100,
-			Confidence: 1, FilePath: filepath.Join(s.dir, doc.title), MemoryScope: "document",
-		})
-	}
-	return results
-}
-
 // memoryDocsConsolidator rewrites the documents from pending material.
 type memoryDocsConsolidator struct {
 	store     *MemoryDocStore
@@ -338,54 +314,90 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		return err
 	}
 	state := c.store.readStateLocked()
-	next := memoryDocsState{LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary)}
-	recordsChanged := next.LongTerm != state.LongTerm
-	factsChanged := next.Temporary != state.Temporary
+	recordsChanged := storeIndexSignature(c.longTerm) != state.LongTerm
+	factsChanged := storeIndexSignature(c.temporary) != state.Temporary
 	if len(material) == 0 && !recordsChanged && !factsChanged {
 		return nil
 	}
-	current, err := c.store.readLocked()
+	docs, err := c.store.readLocked()
 	if err != nil {
 		return err
 	}
 	now := c.now().In(c.location)
-	input := memoryDocsInput{
-		CurrentTime:      now.Format("2006-01-02 15:04 Monday MST"),
-		CurrentDocuments: current,
-		NewUserMessages:  material,
-	}
-	input.SavedRecords, err = memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit)
+	records, err := memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit)
 	if err != nil {
 		return err
 	}
-	input.NotificationFacts, err = memoryDocsRecords(ctx, c.temporary, memoryDocsFactLimit)
+	facts, err := memoryDocsRecords(ctx, c.temporary, memoryDocsFactLimit)
 	if err != nil {
 		return err
 	}
 	// A search can create or rebuild an index, so the state records the
 	// signatures as they are after reading what the rewrite is based on.
-	next = memoryDocsState{LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary)}
-	started := time.Now()
-	proposed, err := c.propose(ctx, input)
-	if err != nil {
-		return err
-	}
-	notificationOnly := len(material) == 0 && !recordsChanged
-	if reason := validateMemoryDocs(current, proposed, notificationOnly); reason != "" {
-		c.logf("[memory-docs] rejected rewrite: %s", reason)
-	} else if proposed != current {
-		if err := c.store.writeLocked(current, proposed, now); err != nil {
+	next := memoryDocsState{LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary)}
+
+	// The user's own words and saved records are consolidated without any
+	// third-party content, so notification text cannot reach the profile or
+	// start a matter even when both kinds of material are waiting.
+	if len(material) > 0 || recordsChanged || state.ConsolidatedAt == "" {
+		docs, err = c.rewrite(ctx, docs, memoryDocsInput{
+			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
+			NewUserMessages: material, SavedRecords: records,
+		}, false, now)
+		if err != nil {
 			return err
 		}
-		c.logf("[memory-docs] rewrote documents user=%d now=%d runes material=%d records=%d facts=%d in %s",
-			utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
-			len(material), len(input.SavedRecords), len(input.NotificationFacts), time.Since(started).Round(time.Millisecond))
+	}
+	// Notification facts may then only update matters that already exist.
+	if factsChanged && len(facts) > 0 && docs.Now != "" {
+		docs, err = c.rewrite(ctx, docs, memoryDocsInput{
+			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
+			NotificationFacts: facts,
+		}, true, now)
+		if err != nil {
+			return err
+		}
 	}
 	if err := c.store.clearMaterialLocked(); err != nil {
 		return err
 	}
 	next.ConsolidatedAt = now.Format(time.RFC3339)
 	return c.store.writeStateLocked(next)
+}
+
+// rewrite asks the model for new documents and stores them when they pass
+// validation, returning the documents now in effect.
+func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, notificationOnly bool, now time.Time) (memoryDocs, error) {
+	started := time.Now()
+	proposed, err := c.propose(ctx, input)
+	if err != nil {
+		return current, err
+	}
+	if reason := validateMemoryDocs(current, proposed, notificationOnly); reason != "" {
+		c.logf("[memory-docs] rejected rewrite: %s", reason)
+		return current, nil
+	}
+	if proposed == current {
+		return current, nil
+	}
+	if err := c.store.writeLocked(current, proposed, now); err != nil {
+		return current, err
+	}
+	c.logf("[memory-docs] rewrote documents notification_only=%t user=%d now=%d runes material=%d records=%d facts=%d in %s",
+		notificationOnly, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
+		len(input.NewUserMessages), len(input.SavedRecords), len(input.NotificationFacts), time.Since(started).Round(time.Millisecond))
+	return proposed, nil
+}
+
+// consolidated reports whether the documents have been built at least once,
+// after which they replace the saved profile records even when empty.
+func (s *MemoryDocStore) consolidated() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readStateLocked().ConsolidatedAt != ""
 }
 
 func (c *memoryDocsConsolidator) propose(ctx context.Context, input memoryDocsInput) (memoryDocs, error) {
@@ -577,49 +589,60 @@ func (r *Runtime) memoryDocStore() *MemoryDocStore {
 	return memoryDocStoreFor(plane.longTerm)
 }
 
+func (r *Runtime) memoryDocsConsolidator(cfg Config, m model.Model) *memoryDocsConsolidator {
+	store := r.memoryDocStore()
+	if store == nil || m == nil {
+		return nil
+	}
+	plane := r.memoryPlane.(*FilesystemMemoryPlane)
+	location := time.Local
+	if loaded, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil && loaded != nil {
+		location = loaded
+	}
+	return &memoryDocsConsolidator{
+		store: store, longTerm: plane.longTerm, temporary: plane.temporaryStore(),
+		model: m, location: location, now: time.Now, logger: r.logger,
+	}
+}
+
 // runUserProfilePrompt returns the user profile for a run. With memory
-// documents on, it first consolidates pending material with m, so the run's
-// token metrics include the rewrite, and returns the documents when they hold
-// anything; otherwise it returns the saved profile records.
+// documents on, it first consolidates anything that changed since the last
+// run, such as seeded records or notification facts, using m so the run's
+// token metrics include the rewrite.
 func (r *Runtime) runUserProfilePrompt(ctx context.Context, cfg Config, m model.Model) (string, error) {
-	if store := r.memoryDocStore(); store != nil {
-		plane := r.memoryPlane.(*FilesystemMemoryPlane)
-		location := time.Local
-		if loaded, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil && loaded != nil {
-			location = loaded
-		}
-		consolidator := &memoryDocsConsolidator{
-			store: store, longTerm: plane.longTerm, temporary: plane.temporaryStore(),
-			model: m, location: location, now: time.Now, logger: r.logger,
-		}
+	if consolidator := r.memoryDocsConsolidator(cfg, m); consolidator != nil {
 		if err := consolidator.ConsolidateIfStale(ctx); err != nil && r.logger != nil {
 			r.logger.Warn("[memory-docs] consolidation failed; using current documents: %v", err)
 		}
-		if section, err := store.PromptSection(); err == nil && section != "" {
-			return section, nil
-		}
 	}
-	return r.memories.UserProfilePrompt(ctx)
+	return r.storedUserProfilePrompt(ctx)
 }
 
-// storedUserProfilePrompt returns the documents when the layer is on and they
-// hold anything, without consolidating; otherwise the saved profile records.
+// storedUserProfilePrompt returns the documents once they have been built,
+// even when empty, so a memory the documents dropped is not read back from
+// the records. Before the first consolidation it returns the saved profile.
 func (r *Runtime) storedUserProfilePrompt(ctx context.Context) (string, error) {
-	if store := r.memoryDocStore(); store != nil {
-		if section, err := store.PromptSection(); err == nil && section != "" {
-			return section, nil
-		}
+	if store := r.memoryDocStore(); store != nil && store.consolidated() {
+		return store.PromptSection()
 	}
 	return r.memories.UserProfilePrompt(ctx)
 }
 
-// recordMemoryDocsMaterial queues the run's user messages for consolidation.
-func (r *Runtime) recordMemoryDocsMaterial(recorder *EpisodeRecorder) {
-	store := r.memoryDocStore()
-	if store == nil || recorder == nil {
+// consolidateMemoryDocsAfterRun queues the run's user messages and rewrites
+// the documents before the run returns, so the next read of memory already
+// reflects what the user just said.
+func (r *Runtime) consolidateMemoryDocsAfterRun(ctx context.Context, cfg Config, m model.Model, recorder *EpisodeRecorder) {
+	consolidator := r.memoryDocsConsolidator(cfg, m)
+	if consolidator == nil || recorder == nil {
 		return
 	}
-	if err := store.AppendMaterial(recorder.runUserTexts(), time.Now()); err != nil && r.logger != nil {
-		r.logger.Warn("[memory-docs] record material failed: %v", err)
+	if err := consolidator.store.AppendMaterial(recorder.runUserTexts(), time.Now()); err != nil {
+		if r.logger != nil {
+			r.logger.Warn("[memory-docs] record material failed: %v", err)
+		}
+		return
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil && r.logger != nil {
+		r.logger.Warn("[memory-docs] consolidation after run failed: %v", err)
 	}
 }

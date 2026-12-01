@@ -1528,6 +1528,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if streamCallbackHandler != nil {
 		streamCallbackHandler.HandleAssistantOutput(ctx, output)
 	}
+	r.consolidateMemoryDocsAfterRun(ctx, cfg, m, episodeRecorder)
 	r.commitEpisodeBestEffort(episodeRecorder, normalizedInput, output, metrics, nil, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
 	episodeCommitted = true
 
@@ -2284,7 +2285,6 @@ func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, input strin
 	if recorder == nil || r.memoryPlane == nil {
 		return
 	}
-	r.recordMemoryDocsMaterial(recorder)
 	cfg := DefaultMemoryExtractionConfig()
 	if r.memories != nil {
 		cfg = r.memories.extraction
