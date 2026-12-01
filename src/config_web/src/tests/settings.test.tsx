@@ -353,7 +353,12 @@ it('excludes rejected custom models from saved choices', async () => {
 it.each([
   { spec: { reasoning: { supported: false } }, updatedEffort: null, expected: '' },
   { spec: { reasoning: { supported: true, efforts: ['low'] } }, updatedEffort: 'low' },
-  { spec: undefined, updatedEffort: null },
+  {
+    spec: { reasoning: { supported: true, efforts: ['low'] } },
+    updatedEffort: 'medium',
+    expected: '',
+  },
+  { spec: undefined, updatedEffort: 'medium' },
 ])(
   'reconciles reasoning effort with the target model and recent saves (%j)',
   async ({ spec, updatedEffort, expected }) => {

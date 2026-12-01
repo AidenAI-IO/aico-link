@@ -133,8 +133,7 @@ export async function selectModel(
     (previousType !== type || (previousRecord?.base_url || '') !== (targetRecord?.base_url || ''))
   )
     selection.api_mode = null;
-  const previousEffort = config?.model?.reasoning_effort;
-  if (previousEffort) {
+  if (config?.model?.reasoning_effort) {
     const catalog = await props.model
       .send<ModelCatalogue>(
         `/api/models?${new URLSearchParams({
@@ -144,11 +143,10 @@ export async function selectModel(
         })}`,
       )
       .catch(() => null);
-    // A capability lookup can overlap another save. Only clear an unchanged
-    // effort when the target spec confirms it is unsupported.
+    // An effort saved during the lookup must also match the target model.
     const currentEffort = props.model.store.get(props.model.config)?.model?.reasoning_effort;
     if (
-      currentEffort === previousEffort &&
+      currentEffort &&
       catalog?.spec?.reasoning &&
       !effortChoices(catalog.spec)?.includes(String(currentEffort))
     )
