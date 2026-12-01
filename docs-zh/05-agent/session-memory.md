@@ -67,7 +67,7 @@ transcript 只追加不改写。改变上下文形态的操作（例如压缩或
 - 在 `chunks/index.yaml` 中追加一条记录，包含 `id`、`session_id`、`file`、`status`、`summary`、`tags`、`entities`、`event_count`、`checksum` 和 `created_at`。
 - `tags` 和 `entities` 由摘要和被移除的消息通过与 Episode 相同的确定性提取得出，因此遵循 [`memory/extraction.yaml`](configuration.md#memoryextractionyaml) 中的词表。
 
-索引更新通过 chunks 目录上的文件锁串行化；如果某个 chunk 文件的索引记录未能写入，该文件会被删除，因此每个 `.jsonl` 文件都有对应的索引记录。在硬性预算恢复期间，chunk 先暂存在内存中，只有在压缩后的修订版被激活之后才会持久化，因此被拒绝的候选版本永远不会成为可搜索的历史。
+索引更新通过 chunks 目录上的文件锁串行化。索引记录写入失败时，写入器会删除新的 chunk 文件并返回错误。如果进程在写入 chunk 文件之后、更新索引之前停止，仍可能留下没有索引记录的 `.jsonl` 文件，召回无法找到它。在硬性预算恢复期间，chunk 先暂存在内存中，只有在压缩后的修订版被激活之后才会持久化，因此被拒绝的候选版本永远不会成为可搜索的历史。如果之后的写入失败，运行时会记录错误并继续运行，被移除的片段无法通过 `recall_session_chunks` 召回。
 
 所有 chunk 共用 `sessions/backend/` 下的同一个扁平目录，因此在会话修订和模型切换之后依然保留，直到历史被清除。
 

@@ -108,11 +108,15 @@ Before the revision is created, `SessionChunkWriter`
   with the same deterministic extraction used for Episodes, so they follow the
   vocabulary in [`memory/extraction.yaml`](configuration.md#memoryextractionyaml).
 
-The index update is serialized with a file lock on the chunks directory, and a
-chunk file whose index entry could not be written is removed, so every
-`.jsonl` file has a matching index entry. During hard-budget recovery the
-chunk is staged in memory and persisted only after the compacted revision has
-been activated, so a rejected candidate never becomes searchable history.
+The index update is serialized with a file lock on the chunks directory. When
+the index entry cannot be written, the writer removes the new chunk file and
+returns the error. A process stop between writing the chunk file and updating
+the index can still leave a `.jsonl` file without an index entry; recall does
+not find it. During hard-budget recovery the chunk is staged in memory and
+persisted only after the compacted revision has been activated, so a rejected
+candidate never becomes searchable history. If that later write fails, the
+runtime logs the error and continues, and the removed span is not available to
+`recall_session_chunks`.
 
 All chunks share one flat directory under `sessions/backend/`, so they survive
 session revisions and model changes until the history is cleared.

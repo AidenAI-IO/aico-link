@@ -192,7 +192,7 @@ iw dev wlan0 vendor send 0x001a11 0x1018 \
 请单独测量开发板功耗，并确保两次读数的流量、服务和挂起状态相同。此 Wi-Fi 控制不会启用蓝牙单独的厂商低功耗模式。
 
 `aico-wlan-guard.service` 默认禁用：`/etc/aico_boot.conf` 中的 `ENABLE_WLAN_GUARD=0` 会让它的 `ExecCondition` 跳过启动。
-将其设为 `1` 即可启用。启用后，它每 10 秒检查一次 Wi-Fi 网关。ICMP 响应或新的 ARP 应答都会被接受，因此过滤 ping 的 AP
+将其设为 `1` 后，运行 `sudo systemctl start aico-wlan-guard.service` 或重启设备即可启用，因为启动时被跳过的 guard 不会自行启动。启用后，它每 10 秒检查一次 Wi-Fi 网关。ICMP 响应或新的 ARP 应答都会被接受，因此过滤 ping 的 AP
 不会触发反复断开。连续五次检查失败后，它会重新关联，必要时再循环重启接口并重启 supplicant。DHCP 仍由
 systemd-networkd 负责。guard 对 supplicant 使用 `Wants=`，因此重启 supplicant 不会终止它自己的恢复流程。
 

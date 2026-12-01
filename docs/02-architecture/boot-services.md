@@ -238,7 +238,8 @@ Wi-Fi control does not enable Bluetooth's separate vendor low-power mode.
 
 `aico-wlan-guard.service` is disabled by default: `ENABLE_WLAN_GUARD=0` in
 `/etc/aico_boot.conf` makes its `ExecCondition` skip startup. Set it to `1` to
-enable the guard. When enabled, it checks the Wi-Fi gateway every 10 seconds. It accepts
+enable the guard, then run `sudo systemctl start aico-wlan-guard.service` or
+reboot, because a guard skipped at boot does not start on its own. When enabled, it checks the Wi-Fi gateway every 10 seconds. It accepts
 either an ICMP response or a fresh ARP reply, so an AP filtering ping does not
 trigger repeated disconnects. After five failed checks it reassociates, then
 cycles the interface and restarts supplicant if needed. DHCP remains owned by

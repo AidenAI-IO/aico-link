@@ -730,7 +730,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 | 字段 | 默认值 | 说明 |
 | ----- | ------- | ----------- |
 | `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍接受裸值 `qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
-| `enable_speech_emotion` | 未设置 | 启用实时语音情感（发送给 Qwen）。省略时不发送该字段，使用 provider 的默认行为。 |
+| `enable_speech_emotion` | `true` | 启用实时语音情感（发送给 Qwen）。省略时守护进程发送 `true`；设为 `false` 可关闭。 |
 | `input_audio_format` / `output_audio_format` | `pcm` | 实时语音 API 接受的音频格式。 |
 
 本小节下旧版的 Qwen `turn_detection*` 字段会在加载配置或下次保存时迁移到所选的 Qwen 提供商记录中。

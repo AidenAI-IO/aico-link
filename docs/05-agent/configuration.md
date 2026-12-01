@@ -1054,7 +1054,7 @@ base instruction; it does not replace it.
 | Field | Default | Description |
 | ----- | ------- | ----------- |
 | `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss` values remain accepted for compatibility. |
-| `enable_speech_emotion` | unset | Enable realtime speech emotion (sent to Qwen). When omitted, the field is not sent and the provider default applies. |
+| `enable_speech_emotion` | `true` | Enable realtime speech emotion (sent to Qwen). When omitted, the daemon sends `true`; set `false` to disable it. |
 | `input_audio_format` / `output_audio_format` | `pcm` | Audio formats accepted by the realtime API. |
 
 Legacy Qwen `turn_detection*` fields under this section are migrated to the selected Qwen provider record when the configuration is loaded or next saved.
