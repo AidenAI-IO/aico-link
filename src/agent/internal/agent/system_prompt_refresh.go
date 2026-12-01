@@ -16,16 +16,43 @@ const userProfileSectionHeader = "\n\n## User profile\n" +
 	"The user saved these profile entries, preferences, and rules. Apply them whenever relevant without asking again. " +
 	"The user's words in this conversation take precedence. This list is partial: facts and sensitive memories are never listed here, so use recall_memory for anything else the user may have saved.\n"
 
+// userMemoryDocsSectionHeader replaces userProfileSectionHeader when memory
+// documents are on. The documents are the consolidated memory of the user, so
+// the model answers from them instead of trusting an empty recall result.
+const userMemoryDocsSectionHeader = "\n\n## User profile\n" +
+	"These documents are what you remember about the user, kept up to date across conversations. Answer from them directly whenever they cover the question. " +
+	"recall_memory only searches older saved records and notification facts; an empty result there does not mean the user never told you, so rely on these documents first. " +
+	"Sensitive memories are not listed here; use recall_memory for those.\n"
+
+// currentUserProfileSectionHeader returns the header for the active memory mode.
+func currentUserProfileSectionHeader() string {
+	if memoryDocsEnabled() {
+		return userMemoryDocsSectionHeader
+	}
+	return userProfileSectionHeader
+}
+
+// userProfileSectionStart returns where either profile section header begins
+// in systemMessage and its length, or -1.
+func userProfileSectionStart(systemMessage string) (int, int) {
+	for _, header := range []string{userProfileSectionHeader, userMemoryDocsSectionHeader} {
+		if index := strings.Index(systemMessage, header); index >= 0 {
+			return index, len(header)
+		}
+	}
+	return -1, 0
+}
+
 // withUserProfileSection returns the system message with its user profile
 // section replaced by profile, or removed when profile is empty.
 func withUserProfileSection(systemMessage, profile string) string {
-	if index := strings.Index(systemMessage, userProfileSectionHeader); index >= 0 {
+	if index, _ := userProfileSectionStart(systemMessage); index >= 0 {
 		systemMessage = systemMessage[:index]
 	}
 	if profile = strings.TrimSpace(profile); profile == "" {
 		return systemMessage
 	}
-	return systemMessage + userProfileSectionHeader + profile
+	return systemMessage + currentUserProfileSectionHeader() + profile
 }
 
 // WithUserProfileSection appends the user profile section to a prompt that
@@ -45,8 +72,8 @@ func SyncUserProfileSection(manager *contextmanager.ContextManager, prompt strin
 
 // userProfileSection returns the profile entries carried by systemMessage.
 func userProfileSection(systemMessage string) string {
-	if index := strings.Index(systemMessage, userProfileSectionHeader); index >= 0 {
-		return systemMessage[index+len(userProfileSectionHeader):]
+	if index, length := userProfileSectionStart(systemMessage); index >= 0 {
+		return systemMessage[index+length:]
 	}
 	return ""
 }
