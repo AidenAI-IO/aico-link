@@ -48,10 +48,12 @@ This project's firmware is built on `pico-sdk` and includes the following custom
 - Kernel builds the Rockchip RK628 HDMI-to-CSI V4L2 driver and disables the
   unpopulated Toshiba TC358743 path;
 - The Aico Link SCH v1 DTS declares RK628F on 100 kHz I2C4 at `0x50`, with
-  GPIO1_B0 reset, GPIO1_B1 interrupt, and four continuous-clock CSI lanes;
+  GPIO1_A0 power enable, GPIO1_A1 reset, GPIO1_B1 interrupt, and four continuous-clock CSI lanes;
 - RK628F keeps its driver-provided 1080p60 EDID;
-- USB-C port is configured as a composite gadget on boot: keyboard HID,
-  pointer/touch HID, and CDC ECM networking (`usb0`, default `192.168.42.1`);
+- USB-C port is configured as a composite gadget on boot: pointer/touch HID,
+  auxiliary control HID (`hidg2`), and CDC ECM networking (`usb0`, default
+  `192.168.42.1`); in the default touchpad mode the keyboard HID attaches on
+  demand;
 - Builds a Debian 13 rootfs from `overlay-debian/`, BSP modules and libraries,
   and the installed `aico-business` package. No OEM partition or `/oem` directory is created.
 
@@ -151,7 +153,7 @@ Both `s2idle` and `deep` may appear in `mem_sleep`; brackets indicate the
 currently selected mode. Only `s2idle` is enabled by the board command.
 Deep sleep retains RAM and the RV power-hold signal; it does not power off the
 RV1106. The RK628 driver powers down its enable GPIO during system suspend and
-restores it on resume. ASRPRO and Wi-Fi/Bluetooth supply controls are not changed
+restores it on resume. ASR module and Wi-Fi/Bluetooth supply controls are not changed
 by this command. A peripheral driver that refuses suspend causes the request
 to fail; the command does not detach drivers to bypass that error.
 
@@ -209,7 +211,7 @@ establish that the Wi-Fi firmware can answer commands.
 
 ## Flashing the Firmware
 
-> You need to connect the Luckfox Pico Zero's onboard USB-C port to a computer. There are several flashing methods; for the complete instructions, refer to the [Luckfox Pico Zero official flashing guide](https://wiki.luckfox.com/zh/Luckfox-Pico-Zero/Flash-image/).
+> Connect the board's Type-C port to a computer before flashing.
 
 ### 1. Enter Maskrom / Loader Mode
 

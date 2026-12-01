@@ -6,6 +6,10 @@ sidebar_position: 2
 
 `scripts/board/setup_audio_volume.sh` is used to set audio output mixer volumes to maximum on the Aico Link board.
 
+The image's `aico-audio-mixer.service` initializes only the microphone ADC
+controls at boot. It does not set the DAC output controls below, so use this
+script for those.
+
 ## Default Settings
 
 The script sets:
@@ -29,17 +33,7 @@ chmod +x setup_audio_volume.sh
 
 ## Auto-Execute on Boot
 
-### Method 1: `/etc/rc.local`
-
-Add before `exit 0`:
-
-```sh
-/root/setup_audio_volume.sh
-```
-
-### Method 2: systemd service
-
-If the system uses systemd:
+### Method 1: systemd service
 
 ```bash
 cat > /etc/systemd/system/audio-volume.service << 'EOF'
@@ -62,7 +56,7 @@ systemctl start audio-volume.service
 systemctl status audio-volume.service
 ```
 
-### Method 3: Application startup script
+### Method 2: Application startup script
 
 ```sh
 #!/bin/sh

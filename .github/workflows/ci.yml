@@ -11,18 +11,22 @@ permissions:
 
 jobs:
   classify-pr:
-    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     outputs:
       docs-only: ${{ steps.diff.outputs.docs-only }}
+      manifest-matrix: ${{ steps.manifest.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
-          sparse-checkout: /.github/workflows/ci.yml
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          sparse-checkout: |
+            /.github/workflows/ci.yml
+            /tests/run_manifest.py
+            /tests/test-manifest.yaml
           sparse-checkout-cone-mode: false
       - name: Check for changes outside documentation
+        if: ${{ github.event_name == 'pull_request' }}
         id: diff
         shell: bash
         run: |
@@ -35,6 +39,14 @@ jobs:
               ':(top,literal,exclude)AGENTS.md'; then
             echo 'docs-only=true' >> "$GITHUB_OUTPUT"
           fi
+      - uses: astral-sh/setup-uv@v6
+        if: ${{ steps.diff.outputs.docs-only != 'true' }}
+      - name: Plan full manifest shards
+        if: ${{ steps.diff.outputs.docs-only != 'true' }}
+        id: manifest
+        run: |
+          matrix=$(uv run --no-project --with PyYAML==6.0.2 python tests/run_manifest.py --ci-matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   # Keep the workflow visible to required checks. Run tests unless the PR
   # classifier completed successfully and confirmed a documentation-only diff.
@@ -69,9 +81,13 @@ jobs:
       - name: Verify self-hosted runner safety
         run: bash scripts/test_github_actions_self_hosted_safety.sh
 
-  manifest-tests:
+  manifest-shards:
+    name: manifest (${{ matrix.shard }})
     needs: classify-pr
-    if: ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true' }}
+    if: ${{ needs.classify-pr.outputs.docs-only != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.classify-pr.outputs.manifest-matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -84,19 +100,7 @@ jobs:
       - name: Fetch benchmark test fixtures
         run: git submodule update --init --depth=1 benchmark/mobilegym/vendor/mobilegym
       - uses: docker/setup-buildx-action@v3
-      - name: Build Docker test image and update persistent cache
-        if: ${{ github.event_name == 'push' }}
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/test/Dockerfile
-          platforms: linux/amd64
-          load: true
-          tags: aico-link-firmware-test:ci
-          cache-from: type=gha,scope=aico-link-firmware-test
-          cache-to: type=gha,mode=max,scope=aico-link-firmware-test
       - name: Build Docker test image from persistent cache
-        if: ${{ github.event_name == 'pull_request' }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -105,19 +109,46 @@ jobs:
           load: true
           tags: aico-link-firmware-test:ci
           cache-from: type=gha,scope=aico-link-firmware-test
-      - name: Run the full Docker test manifest
+          # One shard refreshes the shared image cache on main.
+          cache-to: ${{ github.event_name == 'push' && matrix.shard == 'host' && 'type=gha,mode=max,scope=aico-link-firmware-test' || '' }}
+      - name: Run the Docker test manifest shard
         env:
           AICO_TEST_JOBS: '2'
           AICO_TEST_IMAGE: aico-link-firmware-test:ci
           AICO_TEST_SKIP_BUILD: '1'
-        run: make check-full
+          SUITES: ${{ toJSON(matrix.suites) }}
+        run: |
+          suite_names=$(jq -er '.[]' <<< "$SUITES")
+          args=()
+          while IFS= read -r suite; do
+            args+=(--suite "$suite")
+          done <<< "$suite_names"
+          bash scripts/run_tests_in_docker.sh --profile full "${args[@]}"
       - name: Upload Docker test summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: docker-test-summary-${{ github.run_id }}
+          name: docker-test-summary-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: output/test-summary.json
           if-no-files-found: ignore
+
+  # Branch protection uses this stable check name for the entire full profile.
+  manifest-tests:
+    needs: [classify-pr, manifest-shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all manifest shards to pass
+        env:
+          PLAN_RESULT: ${{ needs.classify-pr.result }}
+          DOCS_ONLY: ${{ needs.classify-pr.outputs.docs-only }}
+          SHARDS_RESULT: ${{ needs.manifest-shards.result }}
+        run: |
+          if [[ "$PLAN_RESULT" == success && ( "$DOCS_ONLY" == true || "$SHARDS_RESULT" == success ) ]]; then
+            exit 0
+          fi
+          echo "Full manifest did not pass (plan=$PLAN_RESULT, shards=$SHARDS_RESULT)" >&2
+          exit 1
 
   docker-tests:
     needs: classify-pr
