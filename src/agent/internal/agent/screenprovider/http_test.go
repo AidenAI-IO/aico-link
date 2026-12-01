@@ -1,8 +1,13 @@
 package screenprovider
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,52 +42,81 @@ func (s *stubProvider) LatestFrameWithFormat(format string, quality int, cropBla
 }
 
 func TestHTTPProviderFetchesFrame(t *testing.T) {
-	const jpeg = "jpeg-bytes"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != Path {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	frame := image.NewRGBA(image.Rect(0, 0, 32, 16))
+	for y := 0; y < frame.Bounds().Dy(); y++ {
+		for x := 0; x < frame.Bounds().Dx(); x++ {
+			frame.SetRGBA(x, y, color.RGBA{R: uint8(x * 7), G: uint8(y * 11), B: uint8(x * y), A: 255})
 		}
-		if got := r.Header.Get(TaskIDHeader); got != "suite:task-1" {
-			t.Errorf("task header = %q, want suite:task-1", got)
-		}
-		var req httpRequestBody
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Errorf("decode request: %v", err)
-		}
-		if req.Format != "jpeg" || req.Quality != 80 || !req.CropBlack ||
-			req.ScreenWidth != 2608 || req.ScreenHeight != 1200 {
-			t.Errorf("unexpected request body: %+v", req)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok": true,
-			"data": map[string]any{
-				"meta": map[string]any{
-					"seq":          7,
-					"width":        2,
-					"height":       1,
-					"pixel_format": "jpeg",
-					"bytes":        len(jpeg),
-				},
-				"capture_info": map[string]any{"capture_backend": "adb"},
-				"image":        base64.StdEncoding.EncodeToString([]byte(jpeg)),
-			},
-		})
-	}))
-	defer server.Close()
+	}
+	for _, tc := range []struct {
+		format string
+		encode func(io.Writer, image.Image) error
+	}{
+		{format: "png", encode: png.Encode},
+		{format: "jpeg", encode: func(w io.Writer, img image.Image) error {
+			return jpeg.Encode(w, img, &jpeg.Options{Quality: 20})
+		}},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			var source bytes.Buffer
+			if err := tc.encode(&source, frame); err != nil {
+				t.Fatal(err)
+			}
+			want := source.Bytes()
+			if tc.format == "png" {
+				var err error
+				want, err = EncodeImageToJPEG(source.Bytes(), 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != Path {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if got := r.Header.Get(TaskIDHeader); got != "suite:task-1" {
+					t.Errorf("task header = %q, want suite:task-1", got)
+				}
+				var req httpRequestBody
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				if req.Format != "jpeg" || req.Quality != 20 || !req.CropBlack ||
+					req.ScreenWidth != 2608 || req.ScreenHeight != 1200 {
+					t.Errorf("unexpected request body: %+v", req)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": true,
+					"data": map[string]any{
+						"meta": map[string]any{
+							"seq":          7,
+							"width":        frame.Bounds().Dx(),
+							"height":       frame.Bounds().Dy(),
+							"pixel_format": tc.format,
+							"bytes":        source.Len(),
+						},
+						"capture_info": map[string]any{"capture_backend": "adb"},
+						"image":        base64.StdEncoding.EncodeToString(source.Bytes()),
+					},
+				})
+			}))
+			defer server.Close()
 
-	client := NewHTTP(server.URL, "suite:task-1")
-	meta, data, info, err := client.LatestFrameWithFormat("jpeg", 80, true, CropHint{ScreenWidth: 2608, ScreenHeight: 1200})
-	if err != nil {
-		t.Fatalf("LatestFrameWithFormat() error = %v", err)
-	}
-	if meta == nil || meta.Seq != 7 || meta.Width != 2 || meta.PixelFormat != "jpeg" {
-		t.Fatalf("unexpected metadata: %#v", meta)
-	}
-	if string(data) != jpeg {
-		t.Fatalf("image = %q, want %q", string(data), jpeg)
-	}
-	if info.Backend != "adb" {
-		t.Fatalf("capture backend = %q, want adb", info.Backend)
+			client := NewHTTP(server.URL, "suite:task-1")
+			meta, data, info, err := client.LatestFrameWithFormat("jpeg", 0, true, CropHint{ScreenWidth: 2608, ScreenHeight: 1200})
+			if err != nil {
+				t.Fatalf("LatestFrameWithFormat() error = %v", err)
+			}
+			if meta == nil || meta.Seq != 7 || meta.Width != 32 || meta.PixelFormat != "jpeg" || meta.Bytes != uint64(len(data)) {
+				t.Fatalf("unexpected metadata: %#v", meta)
+			}
+			if !bytes.Equal(data, want) {
+				t.Fatal("agent did not receive the expected Q20 JPEG")
+			}
+			if info.Backend != "adb" {
+				t.Fatalf("capture backend = %q, want adb", info.Backend)
+			}
+		})
 	}
 }
 

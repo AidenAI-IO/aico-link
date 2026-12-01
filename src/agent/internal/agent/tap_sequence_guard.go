@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
 	"strings"
 	"time"
 
@@ -238,7 +237,7 @@ func newTapSequenceConfirmer(decider *decisionAdvisor) tapSequenceConfirmer {
 	}
 }
 
-// lumaFrameJPEG encodes the region of a luminance frame as a grayscale JPEG.
+// lumaFrameJPEG encodes a luminance patch using the screenshot JPEG profile.
 // The decision model only needs to recognise controls, and the frames the
 // guard already holds avoid another screenshot round trip.
 func lumaFrameJPEG(frame lumaFrame, region image.Rectangle) ([]byte, error) {
@@ -251,11 +250,7 @@ func lumaFrameJPEG(frame lumaFrame, region image.Rectangle) ([]byte, error) {
 		start := (region.Min.Y+row)*frame.stride + region.Min.X
 		copy(img.Pix[row*img.Stride:row*img.Stride+region.Dx()], frame.y[start:start+region.Dx()])
 	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return screenprovider.EncodeJPEG(img, screenshotJPEGQuality)
 }
 
 // tapSequenceExpectation describes the controls a tap_sequence still relies on.

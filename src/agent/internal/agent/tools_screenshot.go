@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const screenshotJPEGQuality = 80
+const screenshotJPEGQuality = screenprovider.DefaultJPEGQuality
 
 type screenshotResult struct {
 	Width          int                      `json:"width"`
