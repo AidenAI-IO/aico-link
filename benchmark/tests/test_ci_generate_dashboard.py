@@ -596,6 +596,16 @@ if (namesForFilter('all').length !== datasets.length) process.exit(39);
 if (!el('measurement-wrap-cost').hidden || el('measurement-panel-cost').hidden) process.exit(45);
 if (el('measurement-wrap-latency').hidden) process.exit(46);
 const assert = require('node:assert/strict');
+const originalSummary = DATA.weekly;
+DATA.weekly = {
+  capabilities: [{capability: 'Memory', suites: [], passed: 10, eligible_tasks: 20,
+                  pass_at_1: 0.5, previous_pass_at_1: 0, change: 0, coverage: 1}],
+  suites: [], totals: {suite_runs: 1}, previous_totals: {},
+};
+renderSummary('weekly');
+assert(!el('summary-areas').innerHTML.includes('+50.0'), 'New datasets must not appear as capability improvement');
+DATA.weekly = originalSummary;
+renderSummary('weekly');
 for (const value of ['external-daemon', 'mixed', 'unavailable', 'not-a-sha256-digest']) {
   assert.equal(configValue({skills_fingerprint: value}, 'skills_fingerprint'), value);
 }

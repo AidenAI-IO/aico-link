@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -34,6 +35,10 @@ def runs_module(command_line: str, module: str) -> bool:
         token == "-m" and index + 1 < len(tokens) and tokens[index + 1] == module
         for index, token in enumerate(tokens)
     )
+
+
+class ProcessQueryError(RuntimeError):
+    """The process identity could not be checked; its exit is not confirmed."""
 
 
 class System:
@@ -115,6 +120,32 @@ class System:
     def platform(self) -> str:
         """sys.platform of the host: darwin, linux, or win32."""
         return sys.platform
+
+    def open_console(self, args: Sequence[str], *, cwd: Path) -> None:
+        """Open interactive setup without capturing sign-in input or output in logs."""
+        if sys.platform == "win32":
+            subprocess.Popen(list(args), cwd=str(cwd), creationflags=subprocess.CREATE_NEW_CONSOLE)
+        elif sys.platform == "darwin":
+            import shlex
+            command = "cd " + shlex.quote(str(cwd)) + " && " + shlex.join(args)
+            result = self.run(["osascript", "-e", "on run argv", "-e", 'tell application "Terminal" to do script (item 1 of argv)',
+                               "-e", "end run", command], timeout=15)
+            if result.returncode:
+                raise RuntimeError("Cannot open Terminal for iPhone setup. Run python -m ios_device.prepare manually.")
+        else:
+            raise RuntimeError("Interactive iPhone setup requires Windows or macOS.")
+
+    def wait_for_exit(self, pid: int, module: str, timeout: float) -> bool:
+        deadline = self.monotonic() + timeout
+        while True:
+            try:
+                if not self.process_runs_module(pid, module):
+                    return True
+            except ProcessQueryError:
+                pass  # Retry transient query failures without assuming exit.
+            if self.monotonic() >= deadline:
+                return False
+            self.sleep(0.2)
 
     # -- network ------------------------------------------------------------
 
@@ -212,6 +243,8 @@ class System:
         popen_kwargs: dict[str, Any] = {}
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
+        elif sys.platform == "win32":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         with log_path.open("ab") as log:
             proc = subprocess.Popen(
                 args,
@@ -226,19 +259,41 @@ class System:
         return int(proc.pid)
 
     def pid_command(self, pid: int) -> str:
-        """Return the command line of pid, or '' when unknown or gone."""
+        """Return the command line, or '' when gone; failed Windows queries raise."""
         if pid <= 0:
             return ""
         proc = self._bridge_procs.get(pid)
         if proc is not None and proc.poll() is not None:
             self._bridge_procs.pop(pid, None)
             return ""
+        if sys.platform == "win32":
+            if proc is not None:
+                return subprocess.list2cmdline(proc.args)
+            result = self.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "$ErrorActionPreference = 'Stop'; "
+                 f"$process = Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}'; "
+                 "if ($null -eq $process) { 'null' } else { "
+                 "@{command_line = $process.CommandLine} | ConvertTo-Json -Compress }"],
+                timeout=5,
+            )
+            if result.returncode == 0:
+                try:
+                    info = json.loads(result.stdout)
+                    if info is None:
+                        return ""
+                    command = info.get("command_line")
+                    if isinstance(command, str) and command.strip():
+                        return command.strip()
+                except (ValueError, AttributeError):
+                    pass
+            raise ProcessQueryError(f"Cannot confirm whether process {pid} has exited. Retry stopping the instance.")
         if not pid_alive(pid):
             return ""
         proc_cmdline = Path(f"/proc/{pid}/cmdline")
         if proc_cmdline.exists():
             try:
-                return proc_cmdline.read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+                return shlex.join(arg.decode(errors="replace") for arg in proc_cmdline.read_bytes().split(b"\0") if arg)
             except OSError:
                 return ""
         result = self.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], timeout=5)
@@ -247,6 +302,19 @@ class System:
     def process_runs_module(self, pid: int, module: str) -> bool:
         """True while pid is still a ``python -m <module>`` process (pids are recycled)."""
         return runs_module(self.pid_command(pid), module)
+
+    def process_uses_stop_file(self, pid: int, module: str, stop_file: Path) -> bool:
+        """Verify the per-start identity before force-stopping a recovered bridge."""
+        command = self.pid_command(pid)
+        if not runs_module(command, module):
+            return False
+        try:
+            tokens = shlex.split(command, posix=sys.platform != "win32")
+        except ValueError:
+            return False
+        tokens = [token.strip('"') for token in tokens]
+        return any(token == "--stop-file" and index + 1 < len(tokens)
+                   and tokens[index + 1] == str(stop_file) for index, token in enumerate(tokens))
 
     def terminate(self, pid: int, wait_sec: float = 5.0) -> None:
         """SIGTERM pid, then SIGKILL it when it has not exited after wait_sec."""
@@ -259,7 +327,10 @@ class System:
                 proc.kill()
                 proc.wait()
             return
-        terminate_pid(pid, wait_sec=wait_sec)
+        if sys.platform == "win32":
+            self.run(["taskkill.exe", "/PID", str(pid), "/F"], timeout=wait_sec)
+        else:
+            terminate_pid(pid, wait_sec=wait_sec)
 
     # -- MobileGym ----------------------------------------------------------
 

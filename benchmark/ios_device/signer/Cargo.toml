@@ -1,0 +1,20 @@
+[package]
+name = "aico-wda-sign"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+isideload = { git = "https://github.com/nab138/isideload", rev = "326e56229d0727cb6e7b34c8cf03e37e2cd3e17d" }
+apple-codesign-quick = "=0.1.0"
+plist = "1.8"
+rpassword = "7"
+rootcause = "0.12"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+zeroize = "1"
+
+[profile.release]
+strip = true

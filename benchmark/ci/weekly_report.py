@@ -253,7 +253,7 @@ def summarize_latest_run(history: list[dict[str, Any]], *, end: datetime | None 
     A dataset missing from the previous run has no change.
     """
     end = end or datetime.now(timezone.utc)
-    history = label_datasets([r for r in history if parse_timestamp(r["timestamp"]) < end])
+    history = [r for r in label_datasets(history) if parse_timestamp(r["timestamp"]) < end]
     runs: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
     for record in history:
         runs.setdefault(_run_key(record), []).append(record)
