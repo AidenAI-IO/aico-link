@@ -220,7 +220,7 @@ func (c *conactRun) fold(ctx context.Context, m *contextmanager.ContextManager, 
 		return "error: no fresh screenshot; context was not changed", nil
 	}
 	frame = compressCLIFrame(frame)
-	state := visualFollowupMessageFromLLMContent(m, deviceCLIStateMessages(frame)[0])
+	state := visualFollowupMessageFromLLMContent(m, deviceCLIStateMessages(frame, deviceCLIZoom{})[0])
 	if len(state.Attachments) != 1 {
 		return "error: screenshot could not be retained; context was not changed", nil
 	}
@@ -439,10 +439,17 @@ func (c *conactRun) visibleSteps(transcript []messages.Message) map[int]bool {
 	var previous utgFingerprint
 	var hasPrevious bool
 	for _, msg := range transcript {
+		seenFrame := false
 		for _, attachment := range msg.Attachments {
 			if attachment.Source != messages.AttachmentSourceScreenshotObservation {
 				continue
 			}
+			// The first screenshot is the full frame; a look --region detail
+			// crop follows it and must not become the previous frame.
+			if seenFrame {
+				continue
+			}
+			seenFrame = true
 			data, err := os.ReadFile(attachment.FilePath)
 			current, ok := fingerprintUI(data)
 			ok = ok && err == nil

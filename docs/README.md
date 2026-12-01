@@ -12,14 +12,14 @@ AI Agent that runs on it. The official website is [aico.link](https://aico.link)
 ## Start Here
 
 - [Local Agent with a Real Phone](01-getting-started/local-agent-real-phone.md):
-  run the Agent directly on macOS/Linux with Android ADB, or on a Mac with a
-  real iPhone through iPhone Mirroring, with Aico Link simulated in software.
-- [Try Aico on PC](01-getting-started/try-aico-on-pc.md): Aico Link simulated
-  in a Docker sandbox with Config Web, Agent Web, and optional
-  environment-bridge control, for trying Aico before the hardware ships. It is
-  not an official product.
+  run the native Agent on macOS/Linux with a real Android phone over ADB, or on
+  a Mac with a real iPhone over USB/WDA. One command, no Docker sandbox.
+- [Try Aico on PC](01-getting-started/try-aico-on-pc.md): run Aico in a Docker
+  sandbox or the Aico Launcher with Config Web, Agent Web, and an optional
+  simulator, emulator, or desktop environment bridge. It is not an official
+  product.
 - Follow the [Newcomer Quickstart](01-getting-started/quickstart.md) for an Aico Link development board.
-- Review [Hardware & Wiring](01-getting-started/hardware.md) before powering a self-assembled device.
+- Read the [Hardware Overview](01-getting-started/hardware.md) for the board's components and connections.
 - Set up the [Build Environment](01-getting-started/build.md), then [deploy to the device](01-getting-started/deployment.md).
 - Use [Troubleshooting](08-operations/troubleshooting.md) when a service or peripheral is not working as expected.
 

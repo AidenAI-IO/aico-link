@@ -27,7 +27,6 @@ Allowing multiple processes to directly open `/dev/video0` can lead to resource 
 | Warm-up frames | Mode-aware | `6` with persistent STREAMON; `0` when streaming restarts per request |
 | Production ring usage | `0` | Health reports `ring_buffer_size=0`, `ring_buffer_used=0` |
 | Pixel format | `auto` | RK628 uses NV16 capture with NV12 output. TC358743 and unidentified bridges use native NV12. |
-| Screenshot max edge | `960` | Related to Go screenshot tool default compression strategy |
 
 ## Startup
 

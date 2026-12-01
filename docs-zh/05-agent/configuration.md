@@ -393,7 +393,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | 可用模型输入预算的比例，达到时触发对过期状态快照和较早工具交换的确定性清理，包括在一个长时间运行的工具循环仍在执行时。它会清理到触发值的 6/7（因此默认从 50% 清理到约 43%）。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.5`。有效值的上限为 `context_compaction_threshold`，因此这一廉价的确定性清理总能在 LLM 摘要运行之前有机会释放 token。`1` 或更大的值会被拒绝，`nan` 和 `inf` 同样会被拒绝；旧版的绝对 token 数（例如 `12000`）会在加载时被检测出来、记录日志并替换为默认值。 |
 | `context_prune_state_limit` | `6`                       | 当带截图的 `<state>` 消息数量超过此值时运行过期状态清理，保留当前轮次的最新状态；不会压缩工具结果。必须为 `0` 或更大；`0` 表示使用 `6` |
 | `context_compaction_threshold` | `0.8`                    | 可用模型输入预算的比例，达到时将对话总结为一条压缩消息。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.8`。`1` 或更大的值、`nan` 和 `inf` 都会被拒绝。压缩本身没有 token 目标：对话记录通过保留头部和尾部消息、并用一条 LLM 摘要替换中间部分来结构化地缩减，因此压缩后的大小取决于摘要，而不是某个预算。 |
-| `input_mode`                | 未设置 / `stt` / `realtime`   | 语音模式：未设置表示不配置语音（仅 HTTP/Web UI），`stt` 运行 STT/TTS 语音循环，`realtime` 使用实时语音模型。`stt` 需要 `[voice_settings.classic.stt]` 和 `[...tts]`；`realtime` 需要实时语音凭据 |
+| `input_mode`                | 未设置 / `stt` / `realtime`   | 语音模式：`stt` 运行 STT/TTS 语音循环，`realtime` 使用实时语音模型。`stt` 需要 `[voice_settings.classic.stt]` 和 `[...tts]`；`realtime` 需要实时语音凭据。未设置时会自动推断：同时配置了 STT 和 TTS provider 时为 `stt`；否则当所选 `voice_model` provider 设置了 `api_key` 时为 `realtime`（为其他未选中的实时语音 provider 保存的 key 不算）；否则语音不可用，只能通过 HTTP/Web UI 访问 Agent。其他取值（包括已移除的 `text` 和 `audio` 模式）都会被拒绝 |
 
 在每次模型请求之前，Agent 会清理过期状态和较早的已完成工具调用/结果对，通常会保护最近的三次交换。然后应用基于阈值的对话总结，并重新检查任何被改写的上下文。硬性输入预算检查包含工具 schema，必要时可以清理受保护的交换。如果确定性清理不够，即使启用了提供商管理的压缩，它也会尝试进行对话总结。如果请求仍然放不下，本次运行会返回本地预算错误；失败的硬预算准备不会激活其候选会话修订版本。其摘要分块暂存在内存中，只有在修订版本被接受并激活后才会持久化，因此被拒绝的恢复尝试不会产生重复的可搜索历史。分块持久化失败会被记录日志，但不会撤销已接受的修订版本；完整历史仍保留在父对话记录中。成功的修订版本会在磁盘上保留原始对话记录，并重置提供商的响应锚点。
 
@@ -664,13 +664,13 @@ api_key = "sk-or-..."
 # base_url = "https://openrouter.ai/api/alpha"
 ```
 
-下面的每个决策都会同时询问两个模型。达到 `min_confidence` 的决策模型答案一到达就会被采用，并取消主模型调用；否则使用主模型的答案，因此不确定的决策模型不会增加延迟。主模型调用失败时，仍会等待决策模型，并采用它达到置信度的答案。
+开启决策模型后，下列决策会同时询问两个模型，但设置了 `req.InsertionBefore` 的屏幕分析除外：该路径由主模型比较两帧，跳过决策模型。对于竞速决策，达到 `min_confidence` 的决策模型答案一到达就会被采用，并取消主模型调用；否则使用主模型的答案，因此不确定的决策模型不会增加延迟。主模型调用失败时，仍会等待决策模型，并采用它达到置信度的答案。`screen_analysis` 则合并答案：主模型成功后，最多再等待决策模型两秒；超时、调用失败或置信度不足时，保留主模型答案。主模型调用失败时，直接返回该错误，不会等待或采用决策模型的答案。
 
 | 日志中的 Op | 决策 | 决策模型可以决定的内容 |
 | --- | --- | --- |
 | `ime_probe`             | 输入探测字母后的输入法状态  | 该状态 |
 | `probe_cleanup`         | 探测字母是否仍在输入框中    | 是否删除它 |
-| `screen_analysis`       | 输入的文本是否匹配、是否有待上屏的组字 | 仅匹配和待上屏标志；会等待两个模型的结果，输入框文本始终来自主模型 |
+| `screen_analysis`       | 输入的文本是否匹配、是否有待上屏的组字 | 仅合并置信的匹配和待上屏标志；主模型成功后最多等待两秒。输入框文本始终来自主模型；`req.InsertionBefore` 跳过决策模型 |
 | `app_search`            | 搜索页面上的直接应用结果及其点按位置 | 仅限置信的“找到”且带有置信的点按框；“未找到”始终交给主模型 |
 | `app_open_confirmation` | 应用是否已打开 | 仅限置信的“已打开”；否则由主模型决定 |
 | `android_search_entry`  | Android 启动器搜索是否已打开 | 答案和搜索框位置 |
@@ -730,7 +730,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 | 字段 | 默认值 | 说明 |
 | ----- | ------- | ----------- |
 | `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍接受裸值 `qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
-| `enable_speech_emotion` | `true` | 启用实时语音情感。 |
+| `enable_speech_emotion` | `true` | 启用实时语音情感（发送给 Qwen）。省略时守护进程发送 `true`；设为 `false` 可关闭。 |
 | `input_audio_format` / `output_audio_format` | `pcm` | 实时语音 API 接受的音频格式。 |
 
 本小节下旧版的 Qwen `turn_detection*` 字段会在加载配置或下次保存时迁移到所选的 Qwen 提供商记录中。
@@ -1137,23 +1137,14 @@ Agent 的 HTTP 客户端（包括 Google Cloud 和 OpenRouter TTS 适配器）�
 
 ## `memory/extraction.yaml`
 
-可选。在配置目录下放置 `memory/extraction.yaml`，可以控制会话记忆压缩和分块提取。文件缺失或字段无效时回退到默认值。完整流程参见 [session-memory.md](./session-memory.md)。
+可选。在配置目录下放置 `memory/extraction.yaml`，可以调整位于对话 transcript 之外的记忆平面。文件缺失或 YAML 无效时回退到默认值，未知字段（例如旧版本写入的会话压缩字段）会被忽略。对话压缩不在这里配置；参见 [分组的运行时字段](#分组的运行时字段) 中的 `context_compaction_threshold` 和 `context_prune_threshold`，以及 [上下文生命周期](./context-lifecycle.md)。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `reserve_tokens`                     | `8192`                  | 在当前模型上下文窗口之下预留的 token 余量。当 `prompt_tokens >= context_window - reserve_tokens` 时触发压缩。该值最多被限制为窗口的一半，以保证小窗口模型仍然可用。 |
-| `keep_recent_tokens`                 | `20000`                 | 基于 token 的切分点选择所保留的热窗口的大致 token 预算。它会与 `reserve_tokens` 一起被限制，以适应当前窗口。 |
-| `hot_window_events`                  | `30`                    | 按数量回退时保留的最近事件目标数量。仅在没有 prompt token 数据时使用。 |
-| `count_compress_after_events`        | `hot_window_events * 2` | 仅在没有 prompt token 数据时使用的事件数量触发条件。省略时根据规范化后的 `hot_window_events` 推导；显式设置的值必须大于 `hot_window_events`。 |
-| `context_window`                     | `32000`                 | 当前模型不在 `model_specs` 中时用于压缩的回退上下文窗口。运行时通常从 `ModelResolver.Spec()` 推导该值；此值只用于未知模型。 |
-| `compress_at_percent`                | `50`                    | 百分比触发条件：当 `prompt_tokens / context_window >= compress_at_percent%` 时开始压缩。 |
-| `summary_max_chunks`                 | `10`                    | `summary.md` 的 Recent Chunks 部分保留的分块摘要数量。较旧的条目会移入归档，并合并到 Rolling Summary 中。 |
-| `session_boundary_enabled`           | `true`                  | 将每个新的用户轮次分类为延续当前会话或开启新会话。`new` 边界会归档当前的 `memory/session/` 目录，并重新创建一个空的活动会话。 |
-| `session_boundary_short_gap_seconds` | `300`                   | 间隔低于此值时，无论词汇信号如何，该轮次都被视为延续。 |
-| `session_boundary_long_gap_seconds`  | `1800`                  | 间隔高于此值时，无论词汇信号如何，该轮次都被视为新会话。 |
-| `episode_memory_idle_delay_seconds`  | `300`                   | 符合条件的已完成 Episode 在后台被整合进设备记忆之前的空闲时间。前台任务会取消或推迟整合。 |
-| `tag_candidates`                     | 见默认值            | 为分块摘要打标签时匹配的候选关键词。 |
-| `entity_suffixes`                    | `["App","app","APP"]`   | 实体提取时识别的后缀。 |
+| `context_window`                    | `32000`                 | 回退上下文窗口（token），只在当前模型不在 `model_specs` 中时使用。运行时通常从 `ModelResolver.Spec()` 推导窗口。 |
+| `episode_memory_idle_delay_seconds` | `300`                   | 符合条件的已完成 Episode 在后台被整合进设备记忆之前的空闲时间。前台任务会取消或推迟整合。 |
+| `tag_candidates`                    | 见默认值            | 为已记录的 Episode 和被压缩的对话分块打标签（用于召回）时匹配的候选关键词。 |
+| `entity_suffixes`                   | `["App","app","APP"]`   | 为 Episode 和对话分块提取实体时识别的后缀。 |
 
 ## 已知限制
 

@@ -50,6 +50,7 @@ struct CameraConfig {
     int capture_retries = 2;
     bool enable_hdmi_sync = true;
     bool force_trigger = false;
+    bool allow_edid_fallback = true;
     bool require_exact_resolution = false;
     bool reject_uniform_frames = true;
 };
@@ -74,7 +75,7 @@ listener.start(33, on_wakeup);
 listener.stop();
 ```
 
-GPIO 33/GPIO 32 通常用于按键或唤醒信号，下降沿触发。需要同时监听两个引脚时，创建两个 `WakeupListener` 实例并绑定到同一个回调。
+`WakeupListener` 是通用的 sysfs GPIO 监听器，在指定引脚的下降沿触发。需要监听多个引脚时，为每个引脚创建一个 `WakeupListener` 实例并绑定到同一个回调。在 Aico Link SCH v1 上，GPIO 33/GPIO 32 用于驱动 RK628 的电源与复位，而不是按键输入，语音唤醒以 MCU 事件的形式送达；只应在确实接为输入的引脚上使用该监听器。
 
 ## AudioCapture
 

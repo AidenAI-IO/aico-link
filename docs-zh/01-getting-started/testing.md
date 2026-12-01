@@ -50,7 +50,7 @@ Docker 冒烟运行器会在尚未缓存时下载固定版本的 OpenCV-Mobile �
 make check-production
 ```
 
-测试覆盖 UDS 消息、Frame Service 协议、Audio Service 协议、Ring Buffer、Wi-Fi / Agent TOML 配置解析、图像处理等模块。
+测试覆盖 UDS 消息、Frame Service 协议、Audio Service 协议、Ring Buffer、系统环境变量解析与生成、RK628 HDMI 模式、图像处理等模块。
 
 ## Frame 服务验证
 

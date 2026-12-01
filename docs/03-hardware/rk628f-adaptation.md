@@ -162,7 +162,7 @@ Check all of the following with the connected host awake:
 4. `/sys/kernel/debug/rk628/4-0050/hdmirx/status` shows clock and all three
    HDMI data channels locked.
 5. `frame_service_cli --socket /run/frame_service/frame_service.sock
-   screenshot --out /tmp/capture.jpg` returns an actual image, and
+   screenshot --out /tmp/capture.bmp` returns an actual image, and
    successive captures change when the host image changes.
 6. Repeat after software reboot and verify Wi-Fi recovery and
    `systemctl --failed`.

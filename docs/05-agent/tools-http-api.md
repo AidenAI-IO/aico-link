@@ -4,7 +4,7 @@ sidebar_position: 3
 
 # Tools HTTP API
 
-In every input mode, the Agent exposes Agent-owned tools that can be safely invoked via HTTP for external agents or manual calls. Internal maintenance tools (such as `skill_manage`) are not exposed via HTTP.
+In every input mode, the Agent exposes Agent-owned tools that can be safely invoked via HTTP for external agents or manual calls. Tools reserved for the Agent's own use (such as `skill_manage`, `config_update`, and `read_image`) are not exposed via HTTP.
 
 For MCP Streamable HTTP on the same Agent (`POST /mcp`), see [mcp.md](./mcp.md).
 
@@ -15,6 +15,7 @@ For MCP Streamable HTTP on the same Agent (`POST /mcp`), see [mcp.md](./mcp.md).
 | `GET` | `/api/tools` | List HTTP-visible tools with descriptions, input modes, examples, and HTTP bindings |
 | `POST` | `/api/tools/{tool_name}` | Invoke the specified tool |
 | `POST` | `/api/device-cli/drag` | Run a composite or split drag start on the controller. The standalone CLI sends a JSON array such as `["drag","100","250","800","900"]` or `["drag-start","100","250"]`. |
+| `POST` | `/api/device-cli/type` | Run `type --at` from a JSON argument array such as `["type","--at","500","650","Hello"]`: tap the field, wait for it to settle (at most 1 second), then enter the text through the same route as `enter_text` without `route`. |
 | `POST` | `/api/device-cli/app` | Run an app command from a JSON argument array, such as `["app","clipboard","read"]`. App typing requires `app_connected`, `app_fgs_enabled`, or `app_pip_enabled`. Supported app-data operations can also use BLE Wake on backgrounded iOS or a usable return-entry route. |
 | `GET` | `/api/tool-skills` | Generate a `SKILL.md` bundle suitable for external agents |
 
@@ -117,7 +118,14 @@ attaches the keyboard and later ones reuse it; touch input does not detach it.
 Separate HTTP invocations each manage their own keyboard scope. Other HTTP
 tools retain normal client-cancellation behavior.
 
-The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but internal maintenance tools such as `skill_manage` and `skill_mark_used` are never listed or callable through the default HTTP Tool API.
+The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but the following tools are never listed or callable through the default HTTP Tool API:
+
+- skill maintenance: `skill_manage`, `skill_mark_used`;
+- the Agent's own settings edits: `config_get`, `config_update` (Config Web is the HTTP surface for settings);
+- `read_image`;
+- context navigation: `fold_subtask`, `utg_search`, `utg_goto`;
+- internal launch helpers: `search_launch_app`, `bridge_open_app`;
+- tools proxied from external MCP servers.
 
 Each descriptor also reports how the conversational model sees the tool:
 `agent_exposed` tells whether the model can call it, `agent_platforms` lists the

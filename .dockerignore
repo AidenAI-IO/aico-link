@@ -13,6 +13,7 @@ output/
 # pico-sdk/output/ was still being shipped to the daemon.
 **/output/
 bin/
+benchmark/ios_device/signer/target/
 .mobilegym_run/
 
 # Large trees no Dockerfile copies from. Every docker build here passes the
@@ -28,6 +29,7 @@ aico-backup/
 
 # Python
 .venv/
+.venv-ios/
 __pycache__/
 *.pyc
 .pytest_cache/

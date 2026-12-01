@@ -891,7 +891,6 @@ credentials.
 - `AIDEN_BENCHMARK_OPENCLAW_NODE` - Node runtime used to run OpenClaw.
 - `AIDEN_BENCHMARK_CLAUDE_CODE_EXECUTABLE` - Claude Code CLI for agent experiments.
 - `AIDEN_BENCHMARK_CODEX_EXECUTABLE` - Codex CLI for agent experiments.
-- `LANGFUSE_PUBLISH_VERIFY_TIMEOUT_SECONDS` - Maximum publication read-back wait; defaults to 660 seconds to cover Langfuse asynchronous ingestion lag.
 
 ## Execution Modes
 

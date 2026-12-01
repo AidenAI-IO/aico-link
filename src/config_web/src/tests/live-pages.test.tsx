@@ -590,36 +590,39 @@ describe('live React views', () => {
     expect(screen.getByText('还没有声纹')).toBeTruthy();
     expect(panel.querySelector('.ds-loading')).toBe(null);
   });
-  it('routes container voice, memory and logs with the PC capabilities passed to editors', async () => {
-    window.history.replaceState({}, '', '/voice');
-    const value = model(
-      async (path) =>
-        path === '/api/config'
-          ? { config: { agent: { input_mode: 'stt' } } }
-          : path === '/api/device/status'
-            ? { agent_status: { classic_voice_enabled: false } }
-            : { state: 'applied' },
-      false,
-      true,
-    );
-    const view = mount(value, <App model={value} />);
-    await act(flush);
-    expect(view.container.querySelector('[data-action="voice-mode-realtime"]')).toBeTruthy();
-    expect(screen.getByText(/当前容器未启用 Classic 语音/)).toBeTruthy();
-    expect(view.container.querySelector('[data-action="speaker-panel"]')).toBe(null);
-    fireEvent.click(view.container.querySelector('[data-action="open-memory"]')!);
-    await act(flush);
-    fireEvent.click(screen.getByRole('button', { name: /屏幕记忆保留期/ }));
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '永久' })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).toBe(null);
-    expect(view.container.querySelector('[data-action="reset-memory"]')).toBeTruthy();
-    expect(screen.queryByRole('switch')).toBe(null);
-    fireEvent.click(view.container.querySelector('[data-action="open-logs"]')!);
-    await act(flush);
-    expect(view.container.querySelector('[data-action="export-logs"]')).toBeTruthy();
-  });
+  it.each([false, true])(
+    'shares PC voice, memory and logs with the editors (container: %s)',
+    async (container) => {
+      window.history.replaceState({}, '', '/voice');
+      const value = model(
+        async (path) =>
+          path === '/api/config'
+            ? { config: { agent: { input_mode: 'stt' } } }
+            : path === '/api/device/status'
+              ? { agent_status: { classic_voice_enabled: false } }
+              : { state: 'applied' },
+        !container,
+        container,
+      );
+      const view = mount(value, <App model={value} />);
+      await act(flush);
+      expect(view.container.querySelector('[data-action="voice-mode-realtime"]')).toBeTruthy();
+      expect(screen.getByText(/当前容器未启用 Classic 语音/)).toBeTruthy();
+      expect(view.container.querySelector('[data-action="speaker-panel"]')).toBe(null);
+      fireEvent.click(view.container.querySelector('[data-action="open-memory"]')!);
+      await act(flush);
+      fireEvent.click(screen.getByRole('button', { name: /屏幕记忆保留期/ }));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '永久' })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBe(null);
+      expect(view.container.querySelector('[data-action="reset-memory"]')).toBeTruthy();
+      expect(screen.queryByRole('switch')).toBe(null);
+      fireEvent.click(view.container.querySelector('[data-action="open-logs"]')!);
+      await act(flush);
+      expect(view.container.querySelector('[data-action="export-logs"]')).toBeTruthy();
+    },
+  );
   it('updates published Agent and optional container terminal links from shared observations', () => {
     const value = model(undefined, false, true);
     value.resources.device.publish({ agent_status: { url: 'http://127.0.0.1:51278' } });

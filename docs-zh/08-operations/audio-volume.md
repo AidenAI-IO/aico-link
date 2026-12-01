@@ -6,6 +6,8 @@ sidebar_position: 2
 
 `scripts/board/setup_audio_volume.sh` 用于在 Aico Link 开发板上把音频输出混音器音量设为最大。
 
+镜像中的 `aico-audio-mixer.service` 在开机时只初始化麦克风 ADC 控件，不会设置下面的 DAC 输出控件，因此这些控件仍需使用此脚本设置。
+
 ## 默认设置
 
 该脚本设置：
@@ -29,17 +31,7 @@ chmod +x setup_audio_volume.sh
 
 ## 开机自动执行
 
-### 方法 1：`/etc/rc.local`
-
-在 `exit 0` 之前添加：
-
-```sh
-/root/setup_audio_volume.sh
-```
-
-### 方法 2：systemd 服务
-
-如果系统使用 systemd：
+### 方法 1：systemd 服务
 
 ```bash
 cat > /etc/systemd/system/audio-volume.service << 'EOF'
@@ -62,7 +54,7 @@ systemctl start audio-volume.service
 systemctl status audio-volume.service
 ```
 
-### 方法 3：应用启动脚本
+### 方法 2：应用启动脚本
 
 ```sh
 #!/bin/sh

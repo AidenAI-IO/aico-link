@@ -553,7 +553,7 @@ func TestDeviceCLIFinalScreenshotGrounding(t *testing.T) {
 			if client.calls != wantCaptures || grounder.calls != wantDetections {
 				t.Fatalf("captures=%d, detections=%d; want %d, %d", client.calls, grounder.calls, wantCaptures, wantDetections)
 			}
-			state := deviceCLIStateMessages(capture.frame)
+			state := deviceCLIStateMessages(capture.frame, deviceCLIZoom{})
 			if len(state) != 1 || len(state[0].Parts) != 2 {
 				t.Fatal("expected one final image and its caption")
 			}

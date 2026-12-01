@@ -4,7 +4,7 @@ sidebar_position: 3
 
 # 工具 HTTP API
 
-在所有输入模式下，Agent 都会通过 HTTP 暴露可安全调用的 Agent 自有工具，供外部 Agent 或手动调用使用。内部维护工具（例如 `skill_manage`）不会通过 HTTP 暴露。
+在所有输入模式下，Agent 都会通过 HTTP 暴露可安全调用的 Agent 自有工具，供外部 Agent 或手动调用使用。仅供 Agent 自身使用的工具（例如 `skill_manage`、`config_update` 和 `read_image`）不会通过 HTTP 暴露。
 
 关于同一个 Agent 上的 MCP Streamable HTTP（`POST /mcp`），参见 [mcp.md](./mcp.md)。
 
@@ -15,6 +15,7 @@ sidebar_position: 3
 | `GET` | `/api/tools` | 列出 HTTP 可见的工具，包括说明、输入模式、示例和 HTTP 绑定 |
 | `POST` | `/api/tools/{tool_name}` | 调用指定的工具 |
 | `POST` | `/api/device-cli/drag` | 在控制器上执行完整拖动或分步拖动的起始动作。独立 CLI 发送 JSON 数组，如 `["drag","100","250","800","900"]` 或 `["drag-start","100","250"]`。 |
+| `POST` | `/api/device-cli/type` | 通过 JSON 参数数组执行 `type --at`，如 `["type","--at","500","650","Hello"]`：点按编辑框，等待其稳定（最多 1 秒），再按不带 `route` 的 `enter_text` 路径输入文本。 |
 | `POST` | `/api/device-cli/app` | 通过 JSON 参数数组执行 App 命令，如 `["app","clipboard","read"]`。App 输入要求 `app_connected`、`app_fgs_enabled` 或 `app_pip_enabled` 至少有一项为真。支持的 App 数据操作还可在 iOS 后台使用 BLE Wake，或使用可用的返回入口。 |
 | `GET` | `/api/tool-skills` | 生成适合外部 Agent 使用的 `SKILL.md` 包 |
 
@@ -106,7 +107,14 @@ HTTP 目录在运行时根据已注册的 Agent 自有工具生成。它可能�
 
 影响 HID 的工具调用一旦被接受，其执行就独立于客户端套接字，并有五分钟的服务端超时。当客户端通过 USB ECM 连接开发板时，这一点很重要：挂载或卸载 iOS 键盘会让 USB 复合设备短暂重新枚举，并可能断开 HTTP 连接，但工具会继续运行，并在结束时仍然卸载键盘。如果响应套接字已丢失，调用方可能需要重新连接并观察结果屏幕。这适用于键盘、指针/触摸、复合文本/搜索，以及可能参与串行化 HID 流程的快捷操作工具。在一次 HTTP 调用内，第一个键盘操作会挂载键盘，后续操作复用它；触摸输入不会卸载键盘。各次独立的 HTTP 调用各自管理自己的键盘作用域。其他 HTTP 工具保留正常的客户端取消行为。
 
-HTTP 目录采用单独的策略。它会连同 `args_schema` 一起暴露已注册的操作类工具和专用工具，但 `skill_manage` 和 `skill_mark_used` 等内部维护工具永远不会通过默认的 HTTP 工具 API 列出或调用。
+HTTP 目录采用单独的策略。它会连同 `args_schema` 一起暴露已注册的操作类工具和专用工具，但以下工具永远不会通过默认的 HTTP 工具 API 列出或调用：
+
+- 技能维护：`skill_manage`、`skill_mark_used`；
+- Agent 自身的设置修改：`config_get`、`config_update`（设置的 HTTP 入口是 Config Web）；
+- `read_image`；
+- 上下文导航：`fold_subtask`、`utg_search`、`utg_goto`；
+- 内部启动辅助工具：`search_launch_app`、`bridge_open_app`；
+- 从外部 MCP 服务器代理的工具。
 
 每个描述符还会报告对话模型如何看到该工具：`agent_exposed` 表示模型能否调用它，`agent_platforms` 列出显示该工具的设备平台（在所有平台上都显示时省略），`ui_operation` 标记用于观察或操作可见设备 UI 的工具，例如 `screenshot`、`touch_gesture` 和 `quick_action`。需要获取某个平台下模型 UI 操作面的客户端（例如基准测试框架的对比）应使用这三个字段筛选工具，而不是自行维护列表。
 

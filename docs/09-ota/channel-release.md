@@ -167,7 +167,8 @@ steps pin that SHA; the commit must contain this release tooling.
 The canonical runner inputs resolve through repository variables
 `AICO_RUNNER_PRIMARY` and `AICO_RUNNER_BACKUP`. Their defaults remain the existing
 GitHub registrations `aiden-hosted-01` and `aiden-hosted-02`; set the variables when
-those external registrations change. Benchmark jobs use the same primary variable.
+those external registrations change. Benchmark jobs use the same primary variable but fall back to `aiden-hosted-02`
+when it is unset.
 
 All channels share one workflow concurrency group, and release history is rechecked
 before publication. GitHub concurrency is not an unlimited queue: one running and one

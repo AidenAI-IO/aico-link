@@ -305,11 +305,15 @@ fully decides it. Such a task is scored without the judge. The perception suite
 uses this to check the first tap's normalized coordinates against the target's
 bounds; later calls on the static frame do not affect the score.
 
-`device-cli type` uses device input only. `device-cli app type` uses only the companion
-app clipboard route and can be attempted when `app_connected`,
-`app_fgs_enabled`, or `app_pip_enabled` is true. Legacy `enter_text`
-without an explicit route still selects automatically. The clipboard route in
-the real Go tool works as follows:
+`device-cli type` and `type --at` select the route like `enter_text` without
+`route`: native insertion when the environment provides it (for example
+ADBKeyBoard on the ADB bridge), otherwise the companion app clipboard when it
+is usable, otherwise HID/IME. Expect clipboard writes from `type` when a
+companion route is available and the environment has no native insertion.
+`device-cli app type` uses only the companion app clipboard route and can be
+attempted when `app_connected`, `app_fgs_enabled`, or `app_pip_enabled` is
+true. Both clipboard routes verify the field. The clipboard route in the real
+Go tool works as follows:
 
 1. Prepare or reuse the clipboard through the connected/background Phone Bridge
    route.
@@ -318,7 +322,7 @@ the real Go tool works as follows:
    keyboard paste only if the first shortcut was rejected before dispatch.
 4. Verify the insertion. If a paste may have reached the field but cannot be
    verified, report uncertainty without pasting again or typing via HID/IME.
-   With legacy automatic selection, local HID/IME fallback remains available
+   With automatic selection (`type`), local HID/IME fallback remains available
    if Bridge failed before dispatch.
 
 Because mock suites route

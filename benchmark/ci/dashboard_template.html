@@ -413,11 +413,10 @@ function renderSummary(mode) {
   el("summary-areas").innerHTML = (summary.capabilities || []).map(area => {
     const names = new Set(area.suites);
     const rows = (summary.suites || []).filter(suite => names.has(suite.suite));
-    const change = known(area.pass_at_1) && known(area.previous_pass_at_1) ? area.pass_at_1 - area.previous_pass_at_1 : null;
     return `<details class="area" data-area="${esc(area.capability)}"${open.has(area.capability) ? " open" : ""}><summary>
       <span class="area-name"><b>${esc(area.capability)}</b><span class="area-sub">${rows.length} dataset${rows.length === 1 ? "" : "s"} · ${num(area.passed)} / ${num(area.eligible_tasks)} passed</span></span>
       <span class="area-cell rate-cell">${rateBar(area.pass_at_1, area.previous_pass_at_1, config.previous)}</span>
-      <span class="area-cell n" data-label="${esc(config.change)}">${changeCell(change, area.previous_pass_at_1, config.marker)}</span>
+      <span class="area-cell n" data-label="${esc(config.change)}">${changeCell(area.change, area.previous_pass_at_1, config.marker)}</span>
       <span class="area-cell n" data-label="Coverage">${pct(area.coverage)}</span>
     </summary><div class="area-suites">${rows.map(suiteRow).join("")}</div></details>`;
   }).join("");

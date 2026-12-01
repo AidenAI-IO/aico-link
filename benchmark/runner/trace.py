@@ -313,8 +313,14 @@ def _restore_app_data_args(tc: ToolCall) -> None:
     for args in _literal_cli_commands(command):
         if not args:
             return
+        if args[:2] == ["type", "--at"] and len(args) == 6 and args[4] == "--":
+            # The CLI drops the separator before literal text, e.g. "--help".
+            args = args[:4] + args[5:]
         if args[0] == "drag":
             parsed.extend([("touch_gesture", {}), ("touch_gesture", {})])
+        elif args[:2] == ["type", "--at"] and len(args) == 5:
+            # The Agent shell records the focusing tap before the text entry.
+            parsed.extend([("touch_gesture", {}), ("enter_text", {})])
         elif args[:2] == ["app", "type"] and len(args) == 3:
             parsed.append(("enter_text", {"route": "app", "text": args[2]}))
         elif args[0] in _CLI_TOOL_NAMES:

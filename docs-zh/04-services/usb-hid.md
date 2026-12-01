@@ -4,7 +4,7 @@ sidebar_position: 7
 
 # USB HID 与设备控制
 
-本项目通过 Linux USB gadget 框架配置 Luckfox Pico Zero 的 USB-C 端口。
+本项目通过 Linux USB gadget 框架配置开发板的 Type-C USB 设备端口。
 `aico-usb-gadget.service` 会创建一个复合 gadget，包含键盘 HID、指针/触控 HID、Consumer Control
 以及 CDC ECM 网络；这些 HID 节点用于模拟键盘、鼠标和触控输入。
 
@@ -71,7 +71,7 @@ example_usb_hid [global options] server [PORT]
 sudo example_usb_hid server 8090
 ```
 
-服务器监听指定端口（未指定时默认为 8080），并接收包含命令描述的 JSON 负载。
+服务器监听指定端口（未指定时默认为 8000），并接收包含命令描述的 JSON 负载。
 
 常用示例：
 
@@ -99,6 +99,7 @@ sudo example_usb_hid cleanup
 | `--udc NAME`                        | 指定 UDC                 |
 | `--width INT` / `--height INT`      | 坐标空间尺寸 |
 | `--duration-ms INT`                 | 输入动作持续时间       |
+| `--pointer-mode absolute\|touchscreen` | 指针 HID 描述符：绝对坐标指针（默认）或触摸屏数字化仪 |
 | `--force`                           | 强制执行某些操作    |
 
 ## Agent HID 配置
@@ -209,6 +210,8 @@ Settings > Accessibility > Zoom                      On
 Settings > Accessibility > Touch > AssistiveTouch    Off
 ```
 
+中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。
+
 开启缩放（Zoom）后，iOS 会将开发板的 digitizer 触控板（`05 0d 09 05`，report id 5，两个触点，
 1920x1080 逻辑范围）作为直接触控接受：触点落在发送的位置，不绘制指针，也没有悬停。
 关闭缩放或开启辅助触控（AssistiveTouch）时，iOS 会忽略所有触控，而键盘输入仍然正常。
@@ -245,7 +248,7 @@ digitizer 触摸屏描述符和绝对坐标鼠标不会以这种方式被接受�
 当 `search_launch_app` 省略 `platform` 时，处于活动状态的 iOS 键盘控制器也会被视为 iOS 平台信号。
 这样，即使手机桥接不可用或处于后台，文档中的 `{"app":"WeChat"}` 输入仍会走 `Cmd+Space` Spotlight 路径。
 
-Luckfox 开发板只有一个 UDC，因此连接和断开键盘时会短暂断开整个复合设备，包括 ECM。
+开发板只有一个 UDC，因此连接和断开键盘时会短暂断开整个复合设备，包括 ECM。
 动态控制器和 ECM 看门狗共用 `/run/aico_dynamic_keyboard.lock`，以防止 UDC 重置相互重叠。
 控制器还会发布一个切换后的短暂宽限截止时间，使看门狗不会把计划内的 ECM 中断计入其停滞阈值。
 HID 节点打开恢复也遵循这一截止时间：暂时性的 `/dev/hidg*` `ENXIO` 会等待并重试，而不是强制再次刷新复合设备。

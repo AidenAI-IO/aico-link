@@ -77,26 +77,26 @@ func (t *textInputBridge) platform() string {
 	return textInputHardwarePlatform(t.hw)
 }
 
-func (t *textInputBridge) runClipboardFirstResult(ctx context.Context, args textInputArgs, verify bool) (textInputResult, bool) {
+// runClipboardFirstResult pastes through the companion clipboard and verifies
+// the field. explicit selects the route of an explicit app text entry: it
+// refreshes or confirms the clipboard instead of trusting a recorded write.
+func (t *textInputBridge) runClipboardFirstResult(ctx context.Context, args textInputArgs, explicit bool) (textInputResult, bool) {
 	platform := t.platform()
 	if strings.TrimSpace(args.Text) == "" {
 		return textInputResult{Reason: "text is required"}, false
 	}
-	bridgeResult := t.runClipboardFirstFlow(ctx, platform, args, verify)
+	bridgeResult := t.runClipboardFirstFlow(ctx, platform, args, explicit)
 	if !bridgeResult.Attempted {
 		if bridgeResult.Err != nil {
 			return textViaBridgeResultToTextInputResult(bridgeResult), true
 		}
 		return textInputResult{Reason: "reliable bridge clipboard path unavailable"}, false
 	}
-	// For explicit app typing, success means dispatch, not a verified field.
-	if !verify && bridgeResult.TextMayBeInserted && bridgeResult.Err == nil {
-		return textInputResult{OK: true, TextMayBeInserted: true}, true
-	}
 	return textViaBridgeResultToTextInputResult(bridgeResult), true
 }
 
-func (t *textInputBridge) runClipboardFirstFlow(ctx context.Context, platform string, args textInputArgs, verify bool) textViaBridgeResult {
+func (t *textInputBridge) runClipboardFirstFlow(ctx context.Context, platform string, args textInputArgs, explicit bool) textViaBridgeResult {
+	const verify = true // every paste is checked in the field
 	bridge := t.currentBridge()
 	if bridge == nil {
 		return textViaBridgeResult{Err: fmt.Errorf("phone bridge is not configured")}
@@ -104,22 +104,23 @@ func (t *textInputBridge) runClipboardFirstFlow(ctx context.Context, platform st
 	status := bridge.getStatus()
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "ios":
-		if verify && bridge.ClipboardRecentlyEquals(args.Text, preparedClipboardMaxAge) {
+		if !explicit && bridge.ClipboardRecentlyEquals(args.Text, preparedClipboardMaxAge) {
 			return t.finishClipboardPaste(ctx, platform, args, verify)
 		}
 		if phoneBridgeCanUsePiPBackground(status, "clipboard_write") {
 			return t.runClipboardWritePasteFlow(ctx, platform, args, verify)
 		}
-		if !verify && bridge.ClipboardRecentlyEquals(args.Text, preparedClipboardMaxAge) &&
+		if explicit && bridge.ClipboardRecentlyEquals(args.Text, preparedClipboardMaxAge) &&
 			phoneBridgeReadyForCommand(status, "clipboard_read") && t.clipboardMatches(ctx, bridge, args.Text) {
 			return t.finishClipboardPaste(ctx, platform, args, verify)
 		}
-		if args.Focus != nil && (phoneBridgeCanRestoreFromReturnEntry(status) || phoneBridgeReadyForCommand(status)) {
+		// The legacy flow leaves the app and must tap the field again on return.
+		if focusCanBeTapped(args.Focus) && (phoneBridgeCanRestoreFromReturnEntry(status) || phoneBridgeReadyForCommand(status)) {
 			return t.runLegacyBridgeFlow(ctx, platform, args, verify)
 		}
 		return textViaBridgeResult{}
 	case "android":
-		if verify && bridge.ClipboardRecentlyEquals(args.Text, preparedClipboardMaxAge) {
+		if !explicit && bridge.ClipboardRecentlyEquals(args.Text, preparedClipboardMaxAge) {
 			return t.finishClipboardPaste(ctx, platform, args, verify)
 		}
 		return t.runClipboardWritePasteFlow(ctx, platform, args, verify)
@@ -183,7 +184,21 @@ func (t *textInputBridge) runLegacyBridgeFlow(ctx context.Context, platform stri
 	if _, err := t.callQuickAction(ctx, "app_switch_back"); err != nil {
 		return textViaBridgeResult{Attempted: true, Err: err}
 	}
+	if args.Focus != nil && args.Focus.alreadyFocused {
+		// Switching apps drops the focus that this text entry's own tap set
+		// (focusCanBeTapped gates this flow), so tap the field again.
+		refocus := *args.Focus
+		refocus.alreadyFocused = false
+		args.Focus = &refocus
+	}
 	return t.finishClipboardPaste(ctx, platform, args, verify)
+}
+
+// focusCanBeTapped reports whether text entry may tap focus itself: a caller
+// focus input, or the tap of this Device CLI type --at. A remembered earlier tap
+// only locates the field for verification.
+func focusCanBeTapped(focus *focusPointArgs) bool {
+	return focus != nil && (!focus.alreadyFocused || focus.refocusable)
 }
 
 func (t *textInputBridge) canUseClipboardFirst(platform string, text string) bool {

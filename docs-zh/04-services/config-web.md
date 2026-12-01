@@ -23,7 +23,7 @@ Config Web 是内置的浏览器客户端，由 Go Agent 二进制文件（`/usr
 
 外壳、导航和实时视图共用同一个共享 store。可见的设备标签页每三秒观测一次存储，
 每两秒观测一次配置应用和 OTA，每十秒观测一次固件。Agent 进程状态只在需要它的概览、
-Agent 日志和容器语音路由中读取。USB Internet、LAN/密码和已安装 MCP 的状态在各自路由上每五秒刷新一次。
+Agent 日志和 PC 语音路由中读取。USB Internet、LAN/密码和已安装 MCP 的状态在各自路由上每五秒刷新一次。
 OTA 空闲时仍会进行轻量轮询，因此能检测到外部发起的更新。完整日志只在固件和 OTA 日志路由上轮询。
 标签页隐藏时所有轮询都会暂停，并在返回页面或浏览器网络恢复时刷新。保存操作会使更早的读取失效；
 即使 Agent 离线或尚未应用外部编辑，持久化文件的版本变化也会刷新配置摘要。保存还会刷新规范的校验错误。
@@ -62,9 +62,9 @@ Config Web 将 Agent 配置视为一种恢复资源。一个可读取、可解�
 
 ### PC 配置档
 
-原生主机上的 Agent 使用 `config-web --local-agent`，它绑定到回环地址，提供模型提供商、对话、搜索、
-MCP 服务器、语言、时区和日志设置，而不初始化开发板服务。Launcher 容器使用 `--container-agent`，
-额外提供 Realtime 和 Classic 两种语音提供商设置、屏幕/通知记忆保留、记忆重置以及 Agent 支持日志导出。
+原生主机上的 Agent 使用 `config-web --local-agent`，绑定到回环地址。Launcher 容器使用 `--container-agent`。
+两者提供同一套 PC 设置，包括 Realtime 和 Classic 语音提供商、屏幕和通知记忆保留、记忆重置及 Agent 支持日志导出。
+重置记忆会清除运行中 Agent 的记忆和对话。原生主机上的 Agent 会继续运行，Launcher 则会额外重启 Agent 服务。
 共享的语音页面保留 STT/TTS 凭据、模型和 Extra 设置。语音标签页只是在前端内存中选择一个配置视图，
 不会规划、保存或应用模式变更。该选择在子页面导航和后台观测中保持不变；重新加载页面会恢复已保存的设备模式。
 显式选择提供商，或保存所选提供商的凭据，可以通过后端的计划和保存校验来应用预览中的模式。
@@ -94,7 +94,7 @@ http://192.168.42.1
 - 打开由 ttyd 提供的浏览器终端：`http://192.168.42.1:3000/webtty/`
 - 在 Advanced → LAN access 下开启或关闭 LAN 访问，并在 Advanced → Device password 下设置、修改或清除设备密码；两者相互独立（参见 [LAN 访问](./device-management-api.md#lan-访问)）
 - 在简体中文（`zh-CN`）和英文（`en-US`）之间切换设备语言；这也决定面向用户的 Agent 回复和 `<tts>` 内容的语言
-- 在已注册的模型提供商类型之间切换，例如 OpenAI、Anthropic、OpenRouter、Kimi、Volcengine 和 Ollama；Google Gemini 模型可通过 OpenRouter 等兼容提供商使用
+- 在已注册的模型提供商类型之间切换，例如 OpenAI、Anthropic、Google Gemini、OpenRouter、Kimi、Volcengine、DeepSeek 和 Ollama
 - 配置 API key 和模型名称
 - 选择 STT/TTS 提供商
 - 测试语音识别和语音合成

@@ -14,7 +14,7 @@ CMake 会构建多个 `example_*` 可执行程序，用于验证 SDK 和设备�
 example_wakeup
 ```
 
-监听 GPIO 33/GPIO 32 下降沿。典型硬件连接：按键将 GPIO 接到 GND，使用内部上拉。
+使用 `WakeupListener` 监听 GPIO 33 和 GPIO 32 的下降沿，例如按键将使用内部上拉的 GPIO 接到 GND。在 Aico Link SCH v1 上，这两个引脚用于驱动 RK628 的电源与复位，语音唤醒以 MCU 事件的形式送达，因此除非已将这些引脚改接为输入，否则不要在该开发板上运行此示例。
 
 ## 音频采集
 
@@ -78,6 +78,7 @@ sudo example_usb_hid cleanup
 | `hello` | 基础 C 程序验证 |
 | `trigger` | GPIO / 触发相关工具 |
 | `audio_stream` | 音频流示例工具 |
-| `agent config-web` | 配置 Web 服务 |
 | `frame_service_cli` | Frame Service 调试 CLI |
 | `audio_service_cli` | Audio Service 调试 CLI |
+
+配置 Web 服务不是 CMake 示例，而是 Go Agent 的子命令 `agent config-web`。

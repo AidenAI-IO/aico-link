@@ -19,8 +19,7 @@ aico-link-firmware/
 ├── pico-sdk/                      # Vendored Luckfox BSP SDK
 ├── scripts/
 │   ├── debian-apps/               # Debian armhf application build and audit
-│   ├── debian-system/             # Rootfs, BSP, image assembly, and image audit
-│   └── debian/                    # Migration inventories and service maps
+│   └── debian-system/             # Rootfs, BSP, image assembly, and image audit
 ├── src/                           # C/C++ SDK, services, tools, and protocols
 ├── src/agent/                     # Go device Agent
 ├── tests/                         # Host-native C++ tests
@@ -40,7 +39,6 @@ aico-link-firmware/
 | `image_process.*` | 图像裁剪、黑边去除、缩放、旋转 |
 | `hid_server.*`、`example_usb_hid.cpp` | USB HID gadget 和 HTTP 示例服务器 |
 | `agent/internal/configweb/` | Go Config Web HTTP 服务，维护 Agent TOML 和 Wi-Fi 配置 |
-| `agent_toml.*` | C++ 端的 Agent TOML 解析/写入 |
 | `system_env_*` | 严格的持久化环境到运行时环境的生成 |
 
 ## `src/agent/` 中的关键目录
@@ -53,6 +51,10 @@ aico-link-firmware/
 | `cmd/benchmark-http` | 独立的 LLM 端点延迟探测工具 |
 | `cmd/benchmark-mcu` | 用于隔离的基准测试守护进程容器的 MCU 固件模拟器；不会随设备发布 |
 | `cmd/test-warmup` | 连接预热测量工具 |
+| `cmd/device-cli` | Agent 使用的设备 CLI，用于手机操作和数据读取 |
+| `cmd/aico-backup` | Config Web 备份与恢复 API 的主机端客户端 |
+| `cmd/mcu_service` | 协处理 MCU 串口服务 |
+| `cmd/ble_service` | BLE GATT 服务 |
 | `internal/agent/runtime.go` | 模型调用、工具循环和运行时生命周期 |
 | `internal/agent/realtimevoice` | 与提供商无关的实时语音会话接口，以及原生的 Qwen、OpenAI、xAI、Gemini、Speko 和 Moss 适配器 |
 | `internal/agent/server.go` | HTTP 服务器、Web UI 和工具 API |

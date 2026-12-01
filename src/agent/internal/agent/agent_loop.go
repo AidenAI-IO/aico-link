@@ -624,7 +624,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		l.conact.free++
 	}
 	if !memoryTurn || name != conactFold {
-		followup := deviceCLIStateMessages(toolExecution.Result.deviceFrame)
+		followup := deviceCLIStateMessages(toolExecution.Result.deviceFrame, toolExecution.Result.deviceZoom)
 		if l.conact != nil && name == "shell" {
 			if l.conact.revision != llmExecutor.ContextManager().GetSessionID() {
 				l.conact.rebase(llmExecutor.ContextManager())

@@ -51,6 +51,7 @@ struct CameraConfig {
     int capture_retries = 2;
     bool enable_hdmi_sync = true;
     bool force_trigger = false;
+    bool allow_edid_fallback = true;
     bool require_exact_resolution = false;
     bool reject_uniform_frames = true;
 };
@@ -76,7 +77,7 @@ listener.start(33, on_wakeup);
 listener.stop();
 ```
 
-GPIO 33/GPIO 32 are typically used for button or wakeup signals, triggered on falling edge. When you need to listen on both pins simultaneously, create two `WakeupListener` instances and bind them to the same callback.
+`WakeupListener` is a generic sysfs GPIO listener that triggers on the falling edge of the given pin. To listen on several pins, create one `WakeupListener` instance per pin and bind them to the same callback. On Aico Link SCH v1, GPIO 33/GPIO 32 drive RK628 power and reset rather than button inputs, and voice wakeup arrives as MCU events; use the listener only on pins that are actually wired as inputs.
 
 ## AudioCapture
 
