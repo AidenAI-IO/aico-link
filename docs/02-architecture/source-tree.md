@@ -19,8 +19,7 @@ aico-link-firmware/
 ├── pico-sdk/                      # Vendored Luckfox BSP SDK
 ├── scripts/
 │   ├── debian-apps/               # Debian armhf application build and audit
-│   ├── debian-system/             # Rootfs, BSP, image assembly, and image audit
-│   └── debian/                    # Migration inventories and service maps
+│   └── debian-system/             # Rootfs, BSP, image assembly, and image audit
 ├── src/                           # C/C++ SDK, services, tools, and protocols
 ├── src/agent/                     # Go device Agent
 ├── tests/                         # Host-native C++ tests
@@ -40,7 +39,6 @@ aico-link-firmware/
 | `image_process.*` | Image cropping, black border removal, scaling, rotation |
 | `hid_server.*`, `example_usb_hid.cpp` | USB HID gadget and HTTP example server |
 | `agent/internal/configweb/` | Go Config Web HTTP service, maintaining Agent TOML and Wi-Fi configuration |
-| `agent_toml.*` | C++ side Agent TOML parsing/writing |
 | `system_env_*` | Strict persistent-to-runtime environment generation |
 
 ## Key Directories in `src/agent/`
@@ -53,6 +51,10 @@ aico-link-firmware/
 | `cmd/benchmark-http` | Standalone LLM endpoint latency probe |
 | `cmd/benchmark-mcu` | MCU firmware emulator for isolated benchmark daemon containers; not shipped to devices |
 | `cmd/test-warmup` | Connection warmup measurement harness |
+| `cmd/device-cli` | Device CLI for phone actions and data used by the Agent |
+| `cmd/aico-backup` | Host-side client for the Config Web backup and restore API |
+| `cmd/mcu_service` | Companion MCU UART service |
+| `cmd/ble_service` | BLE GATT service |
 | `internal/agent/runtime.go` | Model invocation, tool loop, and runtime lifecycle |
 | `internal/agent/realtimevoice` | Provider-neutral realtime voice session seam and native Qwen, OpenAI, xAI, Gemini, Speko, and Moss adapters |
 | `internal/agent/server.go` | HTTP server, Web UI, and tool API |

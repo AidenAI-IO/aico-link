@@ -26,7 +26,7 @@ Aico Link 是硬件平台。它将 HDMI 视频采集、音频录制/播放和 US
            /dev/video0 + subdev        │ ALSA / RK MPI
                      │                 │
              ┌───────▼──────┐          │
-             │ RK628D /     │          │
+             │ RK628F /     │          │
              │ TC358743 HDMI│          │
              │ capture path │          │
              └──────────────┘          │
@@ -74,7 +74,7 @@ LLM tool call → Go HID tool → /dev/hidg0, /dev/hidg1, or /dev/hidg2 → targ
 ### 语音交互
 
 ```text
-audio_service recording → RKNN Silero VAD → STT or audio attachment → LLM → TTS → audio_service playback
+audio_service recording → RKNN Silero VAD → STT → LLM → TTS → audio_service playback
 ```
 
 ### 蓝牙通知与唤醒

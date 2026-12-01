@@ -91,7 +91,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 
 等待硬件触摸按钮来打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`tap_wakeup_enabled` 默认为 `true`；设为 `false` 只会忽略触摸按钮，不会禁用 ASR 或其他激活路径。在 Realtime 模式下，关闭触摸唤醒后 `/api/chat` 仍可激活会话。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
 
-另外，如果 MCU 服务 socket 不可用，守护进程只会在这些引脚仍是语音按键的开发板上（例如 Luckfox Pico Zero），或设置了 `AICO_LEGACY_GPIO_VOICE_WAKEUP=1` 时，使用受限的 GPIO 33/32 回退。在 Aico Link SCH v1 上，这两个 GPIO 用于驱动 HDMI 电源/复位，因此即使 MCU socket 缺失，该回退在这里也保持禁用。
+唤醒依赖 MCU 服务。在 Aico Link SCH v1 上，GPIO 33/32 用于驱动 RK628 电源/复位，因此 MCU socket 缺失时，守护进程也不会回退到 GPIO 唤醒。
 
 Classic STT 的 Agent 轮次与主模型共用 `max_response_tokens` 输出上限，包括提供商计入该上限的推理 token。默认值 `0` 表示不发送上限，因此使用提供商的模型默认值；原生 Anthropic 要求必须提供上限，因此使用模型公布的输出上限（未知时为 `8192`）。它们不会额外应用语音专用的 token 上限。
 

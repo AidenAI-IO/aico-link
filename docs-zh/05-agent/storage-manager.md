@@ -35,7 +35,7 @@ sidebar_position: 10
 4. 通过一个唯一的探测文件、`fsync` 和回读来验证挂载。已有的挂载必须属于所请求的设备。只读挂载视为不健康。
 5. 尝试通过卸载来拒绝剩余空间低于配置最小值的卡。如果文件系统忙而无法卸载，管理器会保持该卡挂载，并将其报告为可用，而不是记录一个错误的未挂载状态。
 
-默认挂载点为 `/mnt/sdcard`，默认设备设置为 `auto`，默认最小剩余空间为 64 MiB。设备发现会选择唯一一个值为 `SD` 的 `/sys/block/mmcblk*/device/type`；它会排除 eMMC（`MMC`）和 Wi-Fi（`SDIO`）。它不依赖内核的 `removable` 标志。Aico Link SCH v1 使用 `mmcblk1`；较旧的 Pico Zero 配置可能使用 `mmcblk2`。显式的设备覆盖设置会被保留；发现结果不唯一时必须提供覆盖设置。卡通常只有在通过挂载和写入检查后才会变为可用；上面所说的卸载失败（文件系统忙）情形是最小剩余空间拒绝规则的例外。
+默认挂载点为 `/mnt/sdcard`，默认设备设置为 `auto`，默认最小剩余空间为 64 MiB。设备发现会选择唯一一个值为 `SD` 的 `/sys/block/mmcblk*/device/type`；它会排除 eMMC（`MMC`）和 Wi-Fi（`SDIO`）。它不依赖内核的 `removable` 标志。Aico Link SCH v1 使用 `mmcblk1`。显式的设备覆盖设置会被保留；发现结果不唯一时必须提供覆盖设置。卡通常只有在通过挂载和写入检查后才会变为可用；上面所说的卸载失败（文件系统忙）情形是最小剩余空间拒绝规则的例外。
 
 | 有效模式 | JSON 值 | 条件 |
 | --- | --- | --- |
@@ -168,7 +168,7 @@ migrate_stop_free_pct = 50
 | 周期性监控 | 可用 | 默认间隔为 300 秒 |
 | 分级划分 | 可用 | Normal、Warning、Critical、Emergency |
 | 恢复滞回 | 可用 | 防止在阈值附近等级来回跳变 |
-| 自动清理 | 可用 | LLM HTTP 日志、音频归档、会话归档 |
+| 自动清理 | 可用 | Python 临时文件、工具结果 artifact、LLM HTTP 日志、音频归档、临时记忆、任务 episode、通知上下文、旧版会话归档 |
 | 清理后重新采样 | 可用 | 最终状态始终来自 statfs |
 | 降级写入控制 | 可用 | 暂停非必要的持久化 |
 | 写入错误补救 | 可用 | 处理 ENOSPC 和 EROFS |
@@ -195,8 +195,9 @@ StorageMonitor 管理一个配置的持久存储根目录。默认值为：
 | --- | --- |
 | Agent 主日志 | /userdata/agent/log/agent.log |
 | LLM HTTP 日志 | /userdata/agent/log/llm-http-*.log |
-| 会话数据 | /userdata/agent/memory |
-| 会话归档 | /userdata/agent/memory/session_archive |
+| 会话数据 | /userdata/agent/sessions |
+| 长期记忆、设备记忆和 episode 记忆 | /userdata/agent/memory |
+| 旧版会话归档 | /userdata/agent/memory/session_archive |
 | 长期记忆 | /userdata/agent/memory/long_term |
 | 音频归档 | /userdata/audio |
 | Agent 配置 | /userdata/agent/agent.toml |
@@ -338,9 +339,22 @@ type StorageCleaner interface {
 | 音频归档 | 30 天，最多保留 10 个 | Warning | 只涉及音频归档目录 |
 | 音频归档 | 7 天，最多保留 3 个 | Critical | 只涉及音频归档目录 |
 | 音频归档 | 0 天，不保留 | Emergency | 只涉及音频归档目录 |
-| 会话归档 | 30 天 | Warning | 不涉及当前会话或长期记忆 |
+| 旧版会话归档 | 30 天 | Warning | 只涉及 `memory/session_archive/`；不涉及 `sessions/` 或长期记忆 |
 
 保留期值为 0 会创建一个紧急清理阶段。session_archive_retention_days 的默认值为 [30]，因此除非显式加入 0，否则不会启用清理所有会话归档的紧急阶段。
+
+当前版本不再写入 `memory/session_archive/`：对话历史保存在 `sessions/` 下的 ContextManager transcript 和压缩 chunk 中（参见[会话记忆压缩](session-memory.md)）。会话归档清理器仍然保持注册，用于回收旧版本留下的归档。
+
+运行时还会以最低级别 Normal 注册以下清理器：
+
+| 清理器 | 数据 | 保护 |
+| --- | --- | --- |
+| `python_userbase` | Python 临时文件；参见 [Python 软件包清理](#python-软件包清理) | 低于 Emergency 时保留 Python user base |
+| `tool_result_artifacts` | `sessions/backend/` 下过期的工具结果 artifact 和未被引用的单会话 artifact 目录 | 保留仍被已持久化会话引用的 artifact |
+| `temporary_memory_expired` | 超过 `expires_at` 的临时记忆记录 | 重建索引；保留未过期的记录 |
+| `episode_retention` | `memory/episodes/` 下结束超过 30 天的任务 episode，以及超出 1000 条的最旧 episode | 保留运行中的 episode 和被有效记忆引用的 episode |
+
+通知上下文的各阶段见[通知记忆阶段](#通知记忆阶段)。
 
 #### 通知记忆阶段
 
@@ -356,7 +370,7 @@ type StorageCleaner interface {
 
 通知清理会感知游标。StorageMonitor 调用已注册的清理器，而文件选择由 `NotificationContext.CleanupProcessedBefore(...)` 负责；StorageMonitor 从不直接删除通知 JSONL。在 Critical 和 Emergency 等级下，监控器还会把 `notification_context` 标记为不可用，因此 Agent 会暂停新的 BLE 消费，直到存储等级恢复。已有的未处理 JSONL 仍受保护。
 
-这并不是复用现有的 Episode 清理器。当前的 Episode 流水线没有针对 `memory/episodes/` 的保留期清理器；其有界的处理台账只会删除旧的终态状态。设备记忆的 TTL 同样只是召回过滤器，而不是物理存储回收。
+任务 episode 有自己的 `episode_retention` 清理器，以 Normal 级别注册。它会删除结束超过 30 天的 episode 目录及其索引条目，以及超出 1000 条的最旧 episode。运行中的 episode，以及被有效的长期记忆或设备记忆引用为证据的 episode，始终保留。设备记忆的 TTL 是召回过滤器，而不是物理存储回收。
 
 #### Python 软件包清理
 
@@ -397,7 +411,7 @@ Warning 会触发清理，但不会禁用能力。Critical 和 Emergency 会根�
 | --- | --- |
 | llm_http_log | 停止新的原始 LLM HTTP 日志 |
 | audio_archive | 停止新的音频归档 |
-| session_archive | 停止新的会话归档 |
+| session_archive | 旧版类别；当前版本不写入会话归档 |
 | session_persistence | 保留内存中的会话，并把持久化标记为待处理 |
 
 能力会在每次成功检查后重新计算，并在存储回到安全等级时自动恢复。
@@ -494,6 +508,7 @@ targets 可以为空，也可以包含以下清理类别：
 - llm_http_log
 - audio_archive
 - session_archive
+- notification_context
 
 也接受完整的清理器名称。未知类别、缩写、未知 JSON 字段、尾随的 JSON 文档以及大于 64 KB 的请求体都会返回 HTTP 400。
 

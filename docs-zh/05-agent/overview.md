@@ -53,7 +53,7 @@ HTTP 服务器和 Web UI 在所有输入模式下都会启动。`input_mode` 控
 
 | 模式   | 行为                                                                    |
 | ------ | --------------------------------------------------------------------------- |
-| `text` | 仅 HTTP 服务器和 Web UI                                                  |
+| 未设置 | 根据已配置的 provider 推断（先 `stt`，再 `realtime`）；没有语音 provider 时仅 HTTP 服务器和 Web UI |
 | `stt`  | HTTP 服务器和 Web UI，外加设备录音 → VAD → STT → LLM → TTS 循环    |
 | `realtime` | HTTP 服务器和 Web UI，外加所配置的实时语音模型会话 |
 
@@ -61,11 +61,6 @@ HTTP 服务器和 Web UI 在所有输入模式下都会启动。`input_mode` 控
 
 Web UI 会逐字显示流式输出的回答和推理文本，遇到大段突发内容时会加快播放。它在内存中保留完整的已接收文本，并等待播放结束后再与已完成的历史记录对齐。伴随工具调用的文本仍作为普通的助手消息显示在工具详情之前，历史记录重新加载后也是如此。在工具边界处它保留待处理动画；显式的流重置会丢弃当前草稿。
 加载历史记录、后台标签页以及开启了减少动态效果偏好时，文本会直接显示而不带动画。
-
-## 拟议的架构工作
-
-[流式优先 Agent 重构计划](streaming-first-refactor-plan.md)对比了当前的语音 Agent 框架与 Aico 的现有实现，并提出在现有 Go/C++ 运行时内，分阶段迁移 LLM、STT、TTS、实时、播放和客户端流式处理。拟议的语音输入源仅限开发板麦克风；不包括浏览器和手机的实时语音。
-这是一份研究/设计提案，并非对已发布行为的描述。
 
 ## 启动
 
@@ -79,7 +74,7 @@ go run ./cmd/daemon -dir ./config -addr :8080
 设备服务：
 
 ```bash
-/usr/lib/aico/aico-managed-env-run /usr/lib/aico/agent -dir /userdata/agent -addr :8080
+/usr/lib/aico/aico-managed-env-run /usr/lib/aico/agent -dir /userdata/agent -addr 0.0.0.0:8080 -https-addr 0.0.0.0:8443 -lan-guard
 ```
 
 ## 内置工具

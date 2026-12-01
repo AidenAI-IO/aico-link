@@ -10,7 +10,7 @@ sidebar_position: 9
 
 记忆平面将持久化状态分为四类：
 
-- 会话记忆保存当前对话和压缩后的历史；
+- 会话记忆在 `<config_dir>/sessions/backend/` 下保存对话记录和压缩分块（参见 [上下文生命周期](context-lifecycle.md#会话对话记录)）；
 - 长期记忆保存用户明确要求保存的信息，以及用户陈述的关于自身的持久事实；
 - 设备记忆保存可复用的设备、应用、导航、操作流程、校准、失败和事实知识；
 - 任务 Episode 保存不可变的执行证据，用于审计和后台整合。
@@ -94,12 +94,10 @@ persist the completed Episode
 
 ## 存储布局
 
-记忆存储在 `<config_dir>/memory/` 下。
+记忆存储在 `<config_dir>/memory/` 下。对话记录单独存储在 `<config_dir>/sessions/` 下。
 
 ```text
 memory/
-├── session/                     # active conversation memory
-├── session_archive/             # closed session logs
 ├── long_term/                   # explicit user memory
 ├── episodes/                    # immutable task Episodes
 ├── device/

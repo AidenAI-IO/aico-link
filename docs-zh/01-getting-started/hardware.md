@@ -2,125 +2,44 @@
 sidebar_position: 3
 ---
 
-# 硬件、接线与自行组装
+# 硬件概览
 
-## 目标硬件
+## Aico Link 开发板
 
-本页介绍旧版的自行组装 Aico Link 开发板方案。该方案已不再维护；最后一个支持它的固件提交是 [`ad07c4d363f2948048415ed3af0b5e4da86bcac0`](https://github.com/AidenAI-IO/aico-link/tree/ad07c4d363f2948048415ed3af0b5e4da86bcac0)。请在断电状态下完成所有 FPC 和杜邦线连接，并在首次上电前重新检查电源和信号接线。
+Aico Link 运行在一体化的 Aico Link SCH v1 开发板上，无需外部接线或组装：屏幕采集、USB 输入、音频、无线和电源管理都集成在一块板上。
 
-开发板丝印、排针方向和连接器位置可能因模块版本而异，因此请始终以实物模块上的丝印为准。
+| 组件 | 作用 |
+| --- | --- |
+| Rockchip RV1106 + eMMC | 主 SoC，运行 Debian、硬件服务和 Agent。 |
+| RK628F HDMI 接收芯片 | 将目标设备的视频转换为四路 MIPI CSI，输出到 `/dev/video0`。参见 [RK628F 硬件适配](../03-hardware/rk628f-adaptation.md)。 |
+| 协处理 MCU | 负责电源、充电、电量计、触摸按键和唤醒事件。参见 [MCU 服务](../04-services/mcu-service.md)。 |
+| AIC8800D80 模组 | Wi-Fi 和蓝牙（BLE）。 |
+| 音频编解码器、麦克风和扬声器 | 通过 [音频服务](../04-services/audio-service.md) 进行语音输入和播放。 |
 
-| 硬件 | 用途 | 数量 |
-| --- | --- | --- |
-| [Luckfox Pico Zero](https://wiki.luckfox.com/Luckfox-Pico-Zero)（RV1106） | 主板。运行 Aico Link 固件，提供 CSI、USB HID 和网络。 | 1 |
-| [Firefly HDMI TO MIPI CSI](https://wiki.t-firefly.com/HDMI-TO-MIPI-CSI-RK628D/rk628d.html)（RK628D） | 四通道 HDMI 转 CSI 视频采集板，由 5 V 供电。 | 1 |
-| HDMI ESD 保护器 | 保护 HDMI 视频输入通路。 | 1 |
-| USB 转 TTL 模块 | 当 Pico Zero 的 USB 端口被占用时，用于串口控制台调试。 | 1（可选） |
-| ASRPro 2.0 开发板 | 语音识别模块。 | 1 |
-| Type-C 扩展坞（带 HDMI 和 USB） | 将目标设备的 Type-C 连接拆分为 HDMI 视频和 USB 数据/供电。 | 1 |
-| USB-C 转 USB-A 数据线 | 将扩展坞的 USB-A 端口连接到 Pico Zero。 | 1 |
-| HDMI 线 | 连接扩展坞、ESD 保护器和 RK628D 板。 | 1 |
-| 定制 30P 转 22P FPC 转接板 | 将 Firefly RK628D 的 CSI 输出和控制信号连接到 Pico Zero 的 CSI 输入。 | 1 |
-| 1 W / 8 Ω 扬声器 | 通过 Pico Zero 的扬声器输出播放语音。 | 1 |
-| 杜邦线 | 连接 ASRPro、Pico Zero 和 USB 转 TTL 模块。准备公对公、公对母和母对母三种。 | 按需 |
+## 与目标设备的连接
 
-## 核心连接拓扑
-
-目标设备（iPhone / PC）通过 USB-C 扩展坞连接到 Aico Link。扩展坞将连接拆分为 HDMI 输出（用于屏幕采集）和 USB-C 输出（用于向 Pico Zero 提供数据/供电）：
+开发板通过一个 Type-C 接口（J3）连接手机或电脑。该接口同时承载 USB 2.0 设备连接和 Type-C 视频输出：
 
 ```text
-Target Device (iPhone / PC)
-          │ USB-C
+Target device (iPhone / Android / PC)
+          │ Type-C
           ▼
-      USB-C Hub
-          ├─ HDMI out ──→ Firefly RK628D (HDMI to CSI bridge)
-          │                      │ four-lane CSI + I2C + reset
-          │                      ▼
-          └─ USB-A out ──→ Luckfox Pico Zero (CSI input + USB)
-                                   │
-                                   ├─ Video capture: /dev/video0 (from RK628D CSI)
-                                   ├─ HID keyboard/pointer/control: /dev/hidg0, /dev/hidg1, /dev/hidg2
-                                   ├─ Audio codec / ALSA
-                                   └─ Network: Wi-Fi or USB gadget network
+   Aico Link J3 ──┬─ Type-C video ──→ RK628F ──→ four-lane CSI ──→ RV1106 /dev/video0
+                  └─ USB 2.0 device ──→ HID keyboard/pointer/control: /dev/hidg0, /dev/hidg1, /dev/hidg2
+                                       └─ USB ECM network: board at 192.168.42.1
 ```
 
-物理接线概要：
-
-1. 目标设备 USB-C → USB-C 扩展坞输入
-2. 扩展坞 HDMI 输出 → Firefly RK628D HDMI 输入
-3. Firefly RK628D 30 针输出 → 定制转接板 → Pico Zero 22 针 CSI 输入
-4. 扩展坞 USB-A 输出 → Pico Zero USB-C 端口（数据 + 供电）
-
-## RK628D 30 针转 Pico Zero 22 针转接板
-
-请按照各开发板上连接器的丝印编号引脚，而不要根据翻转后 FPC 排线上可见铜箔的方向编号。
-
-| Firefly 30 针 | 信号 | Pico Zero 22 针 | 信号 |
-| ---: | --- | ---: | --- |
-| 1 | SDA，1.8 V | 21 | SDA |
-| 2 | SCL，1.8 V | 20 | SCL |
-| 4 | HDMIIN_RESET | 17 | RST |
-| 11 | D0P | 3 | D0P |
-| 12 | D0N | 2 | D0N |
-| 14 | D1P | 6 | D1P |
-| 15 | D1N | 5 | D1N |
-| 17 | CLK_P | 9 | CLK_P |
-| 18 | CLK_N | 8 | CLK_N |
-| 20 | D2P | 12 | D2P |
-| 21 | D2N | 11 | D2N |
-| 23 | D3P | 15 | D3P |
-| 24 | D3N | 14 | D3N |
-| 30 | 5 V 输入 | 5 V | 5 V |
-| GND 引脚 | GND | GND 引脚 | GND |
-
-保留差分对之间所有可用的地回路；不要把转接板简化成一根共用地线。Firefly 开发板规格书将引脚 29 和 30
-都列为同一个 5 V 输入电源轨；当前转接板从引脚 30 供电。Pico 22 针的 MCLK（引脚 18）和 3.3 V（引脚 22）保持不连接。
-
-在当前转接板中，Firefly 的引脚 7（`HDMIIN_INT`）和 8（`HDMIRX_DET`）也未连接。因此内核使用 RK628 驱动的
-I2C 轮询路径。该开发板有自己的晶振，因此不需要 Pico 的 MCLK。
-
-Pico 从 GPIO3_C5 驱动 `HDMIIN_RESET`，作为低电平有效的推挽输出，不带内部上拉或下拉。
-I2C4 以 100 kHz 运行，以保证 RK628D 32 位寄存器传输的可靠性；同一总线也保留了对 TC358743 的支持。
-
-## 组装步骤
-
-1. 将目标手机或电脑连接到 Type-C 扩展坞的上行 Type-C 端口。
-2. 依次将扩展坞的 HDMI 输出连接到 HDMI ESD 保护器、HDMI 线和 Firefly RK628D 的 HDMI 输入。
-3. 使用定制的 30P 转 22P 转接板，将 RK628D 输出连接到 Pico Zero 的 CSI 连接器。确保两端连接器的卡扣都已扣紧，并在接通 5 V 之前核对引脚编号。
-4. 使用 USB-C 转 USB-A 数据线，将扩展坞的 USB-A 端口连接到 Pico Zero 的 USB-C 端口。此连接在目标设备和 Pico Zero 之间提供 USB 数据通路和供电。
-5. 将 ASRPro 的电源、地和控制信号连接到 Pico Zero。将 1 W / 8 Ω 扬声器直接连接到 Pico Zero 的扬声器输出，而不是 ASRPro。对照开发板丝印检查每一处连接。
-6. 如需串口调试，将 Pico Zero 的调试排针连接到 USB 转 TTL 模块。除非已明确验证过供电设计，否则不要把 TTL 模块的电源线连接到 Pico Zero。
-
-## 上电前检查清单
-
-- HDMI、FPC 和 USB 线缆均已插紧；FPC 排线没有接反或损坏。
-- 已对照开发板丝印核对 ASRPro 和 Pico Zero 的电源线和地线；没有杜邦线短接相邻引脚。
-- 扬声器直接连接到 Pico Zero 的扬声器输出，而不是 ASRPro。
-- HDMI ESD 保护器安装在扩展坞和 RK628D 板之间。
-- RK628D 转接板只提供 5 V；Pico 的 MCLK 和 3.3 V 未连接。
-- 全部四条 MIPI 通道、时钟对、I2C、复位以及可用的地回路端到端连通。
-- USB 转 TTL 模块只使用信号线和地线，并且 `TX` 和 `RX` 交叉连接。
-- 首次测试时，先确认系统检测到视频采集设备，再测试 USB HID 和语音功能。
+Wi-Fi 为模型调用提供互联网访问。USB ECM 网络用于在本地访问 Config Web、Agent Web 和 SSH；参见 [USB 共享上网](../08-operations/usb-internet.md)。
 
 ## iOS HID 前提条件
 
-在本页适用的旧版固件上（截至
-[`ad07c4d363f2948048415ed3af0b5e4da86bcac0`](https://github.com/AidenAI-IO/aico-link/tree/ad07c4d363f2948048415ed3af0b5e4da86bcac0)），
-iOS 通过绝对坐标鼠标进行控制，因此需要在目标 iOS 设备上开启：
-
-```text
-Settings > Accessibility > Touch > AssistiveTouch
-```
-
-还建议在 AssistiveTouch 页面中开启 **Show Onscreen Keyboard**，以获得更稳定的键盘输入体验。
-
-当前固件改用 HID 触控板驱动 iOS，需要打开 Zoom 并关闭 AssistiveTouch；参见 [USB HID](../04-services/usb-hid.md)。
+当前固件使用 HID 触控板驱动 iOS。请在目标 iPhone 上开启 `Settings > Accessibility > Zoom`，并关闭 `Settings > Accessibility > Touch > AssistiveTouch`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。详情参见 [USB HID](../04-services/usb-hid.md)。
 
 ## 默认设备节点
 
 | 能力 | 默认节点 / 路径 | 说明 |
 | --- | --- | --- |
-| 视频采集 | `/dev/video0` | RK628D 或 TC358743 桥接芯片输出到 V4L2 采集设备 |
+| 视频采集 | `/dev/video0` | RK628F 桥接芯片输出到 V4L2 采集设备；驱动同时支持 TC358743 |
 | HDMI 子设备 | 自动检测到的 `rk628-csi` 或 `tc358743` 节点 | EDID / DV timings / HDMI 同步；具体的 `/dev/v4l-subdevX` 编号可能不同 |
 | 键盘 HID | `/dev/hidg0` | Go Agent 和示例工具使用的默认键盘设备 |
 | 鼠标/触控 HID | `/dev/hidg1` | Go Agent 使用同一个 HID 设备进行鼠标/触控输入 |

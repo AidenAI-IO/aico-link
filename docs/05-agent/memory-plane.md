@@ -10,7 +10,7 @@ This document describes the current filesystem-backed memory architecture used b
 
 The memory plane separates four kinds of persisted state:
 
-- session memory keeps the active conversation and compressed history;
+- session memory keeps the conversation transcripts and compacted chunks under `<config_dir>/sessions/backend/` (see [Context Lifecycle](context-lifecycle.md#session-transcript));
 - long-term memory keeps explicitly saved information and lasting facts the user states about themselves;
 - device memory keeps reusable device, application, navigation, procedure, calibration, failure, and fact knowledge;
 - task episodes keep immutable execution evidence for audit and background consolidation.
@@ -185,12 +185,10 @@ Recall tools record the IDs actually shown to the Agent. The background worker c
 
 ## Storage Layout
 
-Memory is stored under `<config_dir>/memory/`.
+Memory is stored under `<config_dir>/memory/`. Conversation transcripts are stored separately under `<config_dir>/sessions/`.
 
 ```text
 memory/
-├── session/                     # active conversation memory
-├── session_archive/             # closed session logs
 ├── long_term/                   # explicit user memory
 ├── episodes/                    # immutable task Episodes
 ├── device/

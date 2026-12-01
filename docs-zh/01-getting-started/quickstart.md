@@ -4,7 +4,7 @@ sidebar_position: 2
 
 # 新手快速上手
 
-本页是首次接触 Aico Link 硬件的主线路径。它按照 **接线 → 烧录 → 连接 Wi-Fi → 配置 → 运行 → 开发 → 升级 → 故障排查** 的顺序，把整个上手流程串在一页中。每一步只介绍关键操作；细节链接到对应的专题文档。
+本页是首次接触 Aico Link 硬件的主线路径。它按照 **连接 → 烧录 → 连接 Wi-Fi → 配置 → 运行 → 开发 → 升级 → 故障排查** 的顺序，把整个上手流程串在一页中。每一步只介绍关键操作；细节链接到对应的专题文档。
 
 > 还没有开发板？先从 [在 PC 上试用 Aico](try-aico-on-pc.md) 开始，在本地打开 Config Web 和 Agent Web，
 > 然后可以选择将 Agent 连接到 MobileGym、ADB 目标或其他兼容的环境桥接。
@@ -15,8 +15,8 @@ sidebar_position: 2
 
 | 步骤 | 目标 | 详细文档 |
 | --- | --- | --- |
-| 1 | 按照硬件设计接线（仅限旧版自行组装开发板） | [硬件与接线（旧版）](hardware.md) |
-| 2 | 将 `update.img` 固件烧录到 Pico Zero | [固件构建与烧录](firmware.md) |
+| 1 | 将开发板连接到目标设备 | [硬件概览](hardware.md) |
+| 2 | 将 `update.img` 固件烧录到 开发板 | [固件构建与烧录](firmware.md) |
 | 3 | 打开配置页面并连接 Wi-Fi | [Config Web](../05-agent/configuration.md#config-web设备配置页面) |
 | 4 | 配置 model / tts / stt 等密钥 | [Agent 配置](../05-agent/configuration.md) |
 | 5 | 启动开发板并验证 | [测试与验证](testing.md) |
@@ -24,25 +24,19 @@ sidebar_position: 2
 | 7 | 固件构建与 OTA 升级 | [固件](firmware.md) / [OTA](../09-ota/README.md) |
 | 8 | 出现问题时进行故障排查 | [故障排查](../08-operations/troubleshooting.md) |
 
-## 1. 硬件与接线
+## 1. 连接硬件
 
-本步骤涉及的自行组装开发板属于旧版，已不再维护；最后一个支持它的固件提交参见 [硬件与接线（旧版）](hardware.md)。按照该页面完成接线。关键连接流程：
+Aico Link 是一块一体化开发板；参见 [硬件概览](hardware.md)。将目标手机或电脑连接到开发板的 Type-C 接口：
 
-- 目标设备（iPhone / PC）连接到 **USB-C 扩展坞**；
-- 扩展坞的 **HDMI 输出** 接到 Firefly RK628D HDMI 转 CSI 桥接板，后者通过四条 CSI 通道为 Pico Zero 的 `/dev/video0` 提供画面；
-- 扩展坞的 **USB-C 输出** 连接到 Pico Zero，提供数据和供电；
-- Pico Zero 通过 USB 向目标设备暴露 `/dev/hidg0`（键盘输入）、`/dev/hidg1`（指针/触控输入）以及 `/dev/hidg2`（Android 扩展按键或 Consumer Control 媒体按键）；
-- 音频通过 Pico Zero 板载的 codec / ALSA；网络通过 Wi-Fi 或 USB gadget 网络。
+- 该接口的 **Type-C 视频** 经板载 RK628F 接收芯片，通过四条 CSI 通道输入 `/dev/video0`；
+- 该接口的 **USB 2.0 设备** 连接向目标设备暴露 `/dev/hidg0`（键盘输入）、`/dev/hidg1`（指针/触控输入）和 `/dev/hidg2`（Android 扩展按键或 Consumer Control 媒体按键），并提供 USB ECM 网络；
+- 音频通过板载 codec / ALSA；网络通过 Wi-Fi 或 USB gadget 网络。
 
-在当前固件上通过 USB HID 控制 iOS 设备时，请在目标设备上开启 `Settings > Accessibility > Zoom`，并关闭 `Settings > Accessibility > Touch > AssistiveTouch`。该组装方案对应的旧版固件则需要开启 AssistiveTouch；参见 [iOS HID 前提条件](hardware.md#ios-hid-前提条件)。
+通过 USB HID 控制 iOS 设备时，请在目标设备上开启 `Settings > Accessibility > Zoom`，并关闭 `Settings > Accessibility > Touch > AssistiveTouch`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。
 
 ## 2. 烧录固件
 
-将 Pico Zero 的 USB-C 端口连接到电脑，并烧录预构建的 `update.img`。烧录方法有多种；主要参考 Pico Zero 官方文档：
-
-- [Luckfox Pico Zero 烧录指南](https://wiki.luckfox.com/zh/Luckfox-Pico-Zero/Flash-image/)
-
-核心流程是先让开发板进入烧录（Maskrom / Loader）模式，再用烧录工具写入 `update.img`：
+将开发板的 Type-C 接口连接到电脑，并烧录预构建的 `update.img`。核心流程是先让开发板进入烧录（Maskrom / Loader）模式，再用烧录工具写入 `update.img`：
 
 在 Linux 主机上，使用带保护机制的烧录辅助脚本，以便在出厂覆盖之前校验镜像摘要：
 
@@ -77,7 +71,7 @@ http://192.168.42.1
 
 在页面上先配置 Wi-Fi：
 
-- **只支持 2.4GHz 网络**；5GHz 无法使用；
+- 同时支持 2.4 GHz 和 5 GHz 网络；
 - 输入 SSID 和密码；保存时会写入
   `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`。
 
@@ -119,7 +113,7 @@ Agent 的 HTTP 服务器和 Web UI 始终会启动。`input_mode` 决定是否�
 1. **Settings > Accessibility > Zoom** - 开启。HID 触控输入需要它
 2. **Settings > Accessibility > Touch > AssistiveTouch** - 关闭。开启时 iOS 会忽略开发板的触控输入
 
-旧版固件使用绝对坐标鼠标，需要改为开启 AssistiveTouch。详情参见 [硬件与接线](hardware.md#ios-hid-前提条件)。
+详情参见 [USB HID](../04-services/usb-hid.md)。
 
 ### 验证
 

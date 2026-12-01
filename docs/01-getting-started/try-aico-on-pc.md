@@ -1,10 +1,10 @@
 ---
 sidebar_position: 1
-title: Try Aico on PC
-description: Try an Aico simulator on your computer before Aico Link hardware ships.
+title: Try Aico on PC (Docker)
+description: Run the Agent in a Docker container with a simulator, emulator, or desktop bridge, without a real phone or board.
 ---
 
-# Try Aico on PC
+# Try Aico on PC (Docker)
 
 > **Simulator, not a product.** Running Aico on a PC simulates Aico Link in
 > software so you can try Aico before the hardware ships. It is not an officially
@@ -13,11 +13,25 @@ description: Try an Aico simulator on your computer before Aico Link hardware sh
 > no board microphone or speaker. Voice runs through the browser microphone in
 > Realtime mode.
 
-For a native Agent running directly on your computer with a real Android phone
-or iPhone, start with [Local Agent with a Real Phone](local-agent-real-phone.md).
-That guide provides the complete Config Web and phone-bridge startup sequence.
+## Which Guide Do I Need?
 
-The Docker sandbox is the fastest way to run Aico without a Luckfox
+Two guides run Aico on a computer. They differ in where the Agent runs and what
+it controls:
+
+| | This page: Try Aico on PC (Docker) | [Local Agent with a Real Phone](local-agent-real-phone.md) |
+| --- | --- | --- |
+| Agent runs | In a Docker container | Natively on macOS/Linux |
+| Typical target | No device, MobileGym simulator, emulator, host desktop, virtual iPhone, a custom bridge, or a real iPhone from Windows | Your own Android phone (ADB) or iPhone (USB/WDA) |
+| Start command | `make launcher` or `make sandbox-start`; on Windows, `uv run --locked python -m launcher` from `benchmark/` | `python3 scripts/local_agent.py android` or `ios` |
+| Needs | Docker | Go, Python, `uv`; Docker only for the first Config Web build |
+
+To drive your own phone from macOS or Linux, use
+[Local Agent with a Real Phone](local-agent-real-phone.md). On Windows, use the
+Launcher's **iOS device** bridge on this page.
+Use this page to try Aico without a phone, against a simulator, or in a
+container.
+
+The Docker sandbox is the fastest way to run Aico without an Aico Link
 board. It starts the same configuration and Agent web experiences used during
 device development, while keeping configuration and Agent state in a Docker
 named volume.
@@ -37,7 +51,6 @@ runs the image with one click. The bridge types are:
 - **Android (ADB)**: a phone, emulator, or VM through `adb`;
 - **Host desktop**: this computer's screen, mouse, and keyboard (macOS and
   Linux);
-- **iPhone Mirroring**: a real iPhone through macOS iPhone Mirroring;
 - **iOS device**: a real iPhone over USB through WebDriverAgent (macOS or Windows);
 - **Virtual iPhone**: a vphone-cli virtual iPhone (macOS);
 - **Custom bridge**: any Environment Bridge you already run.
@@ -55,7 +68,7 @@ Open the URL the launcher prints. It needs Docker and
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/). See the
 [Aico Launcher guide](../../benchmark/launcher/README.md) for bridge
 prerequisites, state, security, and troubleshooting. Keep the launcher running
-while a Host desktop, iPhone Mirroring, or iOS device instance runs: it renews
+while a Host desktop or iOS device instance runs: it renews
 their bridge routes, which those bridges otherwise release after 30 idle
 minutes. Launcher instances use a PC settings profile, including models, search,
 language, logs and export, Realtime/Classic voice providers, and memory retention
@@ -183,7 +196,7 @@ the image reads:
 | `AICO_ENABLE_TERMINAL` | `0` | `1` starts `ttyd` behind `/webtty/` on the Agent Web UI. The Compose sandbox sets it to `1`. |
 | `AICO_CLASSIC_VOICE` | `0` | Classic voice needs a VAD helper and matching models that the image lacks, so Classic mode is text-only by default. Config Web still exposes its STT/TTS settings and reports the startup gate; saving providers does not enable the missing runtime. Supply the runtime dependencies before enabling Classic voice. Realtime mode keeps text and browser voice: `localhost` is a secure context, so the browser microphone works without TLS. |
 | `AICO_LOCAL_PHONE_BRIDGE` | `0` | `1` keeps companion App connections, status, and command queues on this Agent while an environment bridge handles screen and input. Set this for the ADB Android bridge, which has no Phone Bridge API. The Aico Launcher sets it automatically for Android (ADB) instances. |
-| `AICO_QUICK_ACTIONS_PRESET` | empty | `ios_device` or `iphone_mirroring` installs that bundled iOS quick-actions preset as `/userdata/agent/quick_actions.json` before the Agent starts. The Aico Launcher sets it for the matching bridge types. An unmodified preset copy is replaced when the preset changes and removed when it is cleared; a `quick_actions.json` you edited is never overwritten. |
+| `AICO_QUICK_ACTIONS_PRESET` | empty | `ios_device` installs the bundled iOS quick-actions preset as `/userdata/agent/quick_actions.json` before the Agent starts. The Aico Launcher sets it for iOS device instances. An unmodified preset copy is replaced when the preset changes and removed when it is cleared; a `quick_actions.json` you edited is never overwritten. |
 
 Build arguments let you build through mirrors and stamp the build:
 
@@ -223,43 +236,6 @@ created before the marker existed) has an unknown architecture, so it is moved
 aside as `/userdata/agent/python.unknown.<timestamp>`. Reinstall the Python
 packages your Agent skills need after the switch, then delete the old
 directory once you no longer need it.
-
-## Configure a Native Local Agent
-
-For an Agent running directly on macOS or Linux, use Config Web's host profile.
-Build the native binary and the static frontend, then start the portal from the repository root:
-
-```bash
-(cd src/agent && go build -o /absolute/path/to/agent ./cmd/daemon)
-bash scripts/build-config-web.sh
-```
-
-```bash
-/absolute/path/to/agent config-web --local-agent \
-  --config /absolute/path/to/agent-data/agent.toml \
-  --web-root "$PWD/src/config_web/dist" \
-  --agent-url http://127.0.0.1:8080
-```
-
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Use the same `agent.toml`
-as the running daemon's `-dir`. `--local-agent` defaults to port 8000 and only
-accepts a loopback bind. `--port` and `--agent-url` support other local ports.
-The command inherits the host process environment, including explicit proxy
-settings; it does not load the board's system environment or Wi-Fi proxy.
-
-The native host serves the same PC settings as Launcher, including model
-providers, conversation, search, language, time zone, Realtime and Classic voice,
-memory retention and reset, and Agent logs and support-log export. API keys
-remain write-only. Both the API and navigation
-exclude board Wi-Fi, GPIO, voice hardware, storage maintenance, firmware, and
-system-service controls. Device type and environment bridge connections remain
-launch arguments; the overview reports the running Agent's actual target type.
-
-Saves preserve other configuration sections and request a live reload. The
-status bar distinguishes saved, pending, applied, and failed configuration.
-When the Agent is offline, configuration can still be saved; start it with the
-same data directory to load the saved values. The portal does not start or
-restart the daemon. Existing board and Docker sandbox profiles are unchanged.
 
 ## Connect an Environment Bridge
 
@@ -398,16 +374,6 @@ access to an arbitrary virtual machine merely because the VM is running. For the
 project's virtual iPhone workflow, use `AICO_DEVICE_TYPE=iOS` and see the
 [vphone CLI setup guide](../10-benchmark/vphone-cli-setup-guide-en.md).
 
-### Real iPhone Through macOS iPhone Mirroring
-
-The experimental [iPhone Mirroring bridge](../../benchmark/iphone_mirroring/README.md)
-lets a native Mac Agent use the real iPhone already connected to Apple's
-iPhone Mirroring app. It captures the phone window and maps Agent coordinates
-to that window. Start it from `benchmark/` with
-`python3 -m iphone_mirroring`, then use the native Agent flags and dedicated
-quick-action mapping in its README. This bridge binds to Mac loopback; the
-documented workflow runs the Agent on the Mac, not in the Docker sandbox.
-
 ### Host Desktop
 
 To let the Agent operate the desktop session running the benchmark on macOS,
@@ -524,4 +490,4 @@ URL. The sandbox does not provide model credentials automatically.
 - [Benchmark Overview](../10-benchmark/README.md) for repeatable suites, parallel
   environments, scoring, and reports;
 - [Agent Configuration](../05-agent/configuration.md) for configuration fields;
-- [Hardware & Wiring](hardware.md) when moving to a physical board.
+- [Hardware Overview](hardware.md) when moving to a physical board.

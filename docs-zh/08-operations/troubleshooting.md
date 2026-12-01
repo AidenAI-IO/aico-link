@@ -268,7 +268,8 @@ id aico
 ```bash
 ls -l /dev/hidg*
 mount | grep configfs
-lsmod | grep -E 'dwc2|libcomposite'
+ls /sys/class/udc
+cat /sys/kernel/config/usb_gadget/aico_hid/UDC
 ```
 
 尝试重新初始化：
