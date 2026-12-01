@@ -34,6 +34,23 @@ because older descriptions are refused by Apple's sign-in endpoint. Authenticati
 is a private Apple protocol and can require future compatibility updates. Use
 `--anisette-url` on the Python setup command to select another HTTPS v3 provider.
 
+## Local validation
+
+Before committing signing or Windows setup changes, run these checks from the
+repository root on Windows with Rust/MSVC installed:
+
+```powershell
+cargo fmt --check --manifest-path benchmark/ios_device/signer/Cargo.toml
+cargo test --locked --manifest-path benchmark/ios_device/signer/Cargo.toml
+cargo build --release --locked --manifest-path benchmark/ios_device/signer/Cargo.toml
+cd benchmark
+uv run --locked pytest -q tests/test_ios_provision.py tests/test_launcher.py
+```
+
+These checks cover compilation, profile validation, locking and process cleanup.
+Verify installation, renewal and device control separately with a physical iPhone;
+the automated tests do not establish device acceptance.
+
 ## Dependencies and attribution
 
 This helper is original integration code using these external dependencies:
