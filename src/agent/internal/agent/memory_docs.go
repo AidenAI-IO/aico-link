@@ -38,6 +38,8 @@ const (
 	memoryDocsFactLimit         = 50
 	memoryDocsMinRemovableLines = 3
 	memoryDocsTimeout           = 60 * time.Second
+	memoryDocsRecordBatchChars  = 12000
+	memoryDocsMaxFailures       = 3
 	memoryDocsMaxTokens         = 3000
 )
 
@@ -70,6 +72,11 @@ type memoryDocsState struct {
 	// so a rewrite integrates only records that are new or changed and never
 	// re-adds content the documents dropped from an unchanged record.
 	Records map[string]int `json:"records,omitempty"`
+	// RecordsPending reports that changed records did not fit one batch and
+	// wait for the next run.
+	RecordsPending bool `json:"records_pending,omitempty"`
+	// Failures counts consecutive rejected rewrites of the same material.
+	Failures int `json:"failures,omitempty"`
 }
 
 var memoryDocStoreMutexes sync.Map
@@ -334,7 +341,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	state := c.store.readStateLocked()
 	recordsChanged := storeIndexSignature(c.longTerm) != state.LongTerm
 	factsChanged := storeIndexSignature(c.temporary) != state.Temporary
-	if len(material) == 0 && !recordsChanged && !factsChanged {
+	if len(material) == 0 && !recordsChanged && !factsChanged && !state.RecordsPending {
 		return nil
 	}
 	docs, err := c.store.readLocked()
@@ -363,21 +370,35 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			changed = append(changed, record)
 		}
 	}
+	// Changed records are integrated in batches that fit the input budget.
+	// Records outside this batch stay unprocessed and wait for the next run.
+	batch, pending := memoryDocsRecordBatch(changed, memoryDocsRecordBatchChars)
 
-	accepted := false
+	accepted, processed := false, false
 	// The user's own words and saved records are consolidated without any
 	// third-party content, so notification text cannot reach the profile or
 	// start a matter even when both kinds of material are waiting.
-	if len(material) > 0 || len(changed) > 0 || state.ConsolidatedAt == "" {
+	if len(material) > 0 || len(batch) > 0 || state.ConsolidatedAt == "" {
 		var ok bool
-		docs, ok, err = c.rewrite(ctx, docs, memoryDocsInput{
+		input := memoryDocsInput{
 			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
-			NewUserMessages: material, SavedRecords: changed, ExistingRecords: existing,
-		}, false, now, known)
+			NewUserMessages: material, SavedRecords: batch, ExistingRecords: existing,
+		}
+		docs, ok, err = c.consolidateUserMaterial(ctx, docs, input, records, now, known)
 		if err != nil {
 			return err
 		}
-		accepted = accepted || ok
+		if !ok {
+			// A rejected rewrite keeps its material and records for a retry,
+			// and drops them only after repeated rejections.
+			state.Failures++
+			if state.Failures < memoryDocsMaxFailures {
+				c.logf("[memory-docs] kept material after rejected rewrite %d/%d", state.Failures, memoryDocsMaxFailures)
+				return c.store.writeStateLocked(state)
+			}
+			c.logf("[memory-docs] dropped material after %d rejected rewrites", state.Failures)
+		}
+		accepted, processed = ok, true
 	}
 	// Notification facts may then only update matters that already exist.
 	if factsChanged && len(facts) > 0 && docs.Now != "" {
@@ -395,12 +416,27 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		return err
 	}
 	// A search can create or rebuild an index, and a deletion changes it, so
-	// the state records the signatures and revisions after this rewrite.
-	next := memoryDocsState{LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary), ConsolidatedAt: state.ConsolidatedAt}
+	// the state records the signatures after this rewrite. Records in this
+	// batch take their current revision; others keep what was recorded
+	// before, so changed records outside the batch stay pending.
+	next := memoryDocsState{
+		LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary),
+		ConsolidatedAt: state.ConsolidatedAt, RecordsPending: len(pending) > 0,
+	}
+	inBatch := make(map[string]bool, len(batch))
+	if processed {
+		for _, record := range batch {
+			inBatch[record.ID] = true
+		}
+	}
 	if after, err := memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit); err == nil {
 		next.Records = make(map[string]int, len(after))
 		for _, record := range after {
-			next.Records[record.ID] = record.revision
+			if inBatch[record.ID] {
+				next.Records[record.ID] = record.revision
+			} else if revision, ok := state.Records[record.ID]; ok {
+				next.Records[record.ID] = revision
+			}
 		}
 	}
 	// Until a rewrite has been accepted, the profile records stay in use: a
@@ -409,6 +445,26 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		next.ConsolidatedAt = now.Format(time.RFC3339)
 	}
 	return c.store.writeStateLocked(next)
+}
+
+// consolidateUserMaterial rewrites the documents from the user's words and a
+// batch of saved records.
+func (c *memoryDocsConsolidator) consolidateUserMaterial(ctx context.Context, docs memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, known map[string]int) (memoryDocs, bool, error) {
+	return c.rewrite(ctx, docs, input, false, now, known)
+}
+
+// memoryDocsRecordBatch splits records into a first batch that fits budget
+// characters, always holding at least one record, and the rest.
+func memoryDocsRecordBatch(records []memoryDocsRecord, budget int) ([]memoryDocsRecord, []memoryDocsRecord) {
+	used := 0
+	for i, record := range records {
+		size := utf8.RuneCountInString(record.Content) + len(record.ID) + len(record.Type) + 32
+		if i > 0 && used+size > budget {
+			return records[:i], records[i:]
+		}
+		used += size
+	}
+	return records, nil
 }
 
 // rewrite asks the model for new documents and stores them when they pass
@@ -493,8 +549,10 @@ func validateMemoryDocs(current, proposed memoryDocs, notificationOnly bool) str
 		{"user.md", current.User, proposed.User},
 		{"now.md", current.Now, proposed.Now},
 	} {
-		before := memoryDocLines(doc.before)
-		removed := countRemovedLines(before, memoryDocLines(doc.after))
+		before, after := memoryDocLines(doc.before), memoryDocLines(doc.after)
+		// A replaced entry removes one line and adds another; only entries
+		// removed without a replacement count toward the limit.
+		removed := countRemovedLines(before, after) - countRemovedLines(after, before)
 		limit := len(before) / 4
 		if limit < memoryDocsMinRemovableLines {
 			limit = memoryDocsMinRemovableLines
@@ -712,15 +770,25 @@ const memoryDocsCacheLifetime = 5 * time.Minute
 var (
 	memoryDocsPendingMu sync.Mutex
 	memoryDocsPending   = map[*Runtime]string{}
+	memoryDocsSeen      = map[*Runtime]memoryDocsView{}
 )
+
+// memoryDocsView records what the model has been shown in the current
+// conversation: base is the profile section in the system message and seen
+// adds every update sent since in state messages.
+type memoryDocsView struct {
+	base string
+	seen string
+}
 
 // applyMemoryDocsProfile brings the run's profile into the conversation. With
 // memory documents on, the system message is rewritten only at a boundary
 // where the provider cache is already lost: the conversation is new or has
 // been idle longer than the cache lifetime. Otherwise the system message keeps
-// its documents, and entries added since then reach the model once, as part
-// of this turn's state message, so no copy of a whole document is left in the
-// history.
+// its documents, and the difference from what the model has already been
+// shown, additions and removals, reaches it once in this turn's state message,
+// so no copy of a whole document is left in the history and no change is
+// repeated.
 func (r *Runtime) applyMemoryDocsProfile(profile string) error {
 	if r.memoryDocStore() == nil {
 		return refreshUserProfileSection(r.contextManager, profile)
@@ -733,22 +801,45 @@ func (r *Runtime) applyMemoryDocsProfile(profile string) error {
 		return nil
 	}
 	current := strings.TrimSpace(userProfileSection(list[0].Content))
-	if current == strings.TrimSpace(profile) {
+	profile = strings.TrimSpace(profile)
+	memoryDocsPendingMu.Lock()
+	defer memoryDocsPendingMu.Unlock()
+	view, ok := memoryDocsSeen[r]
+	if !ok || view.base != current {
+		// A new conversation, or a system message refreshed elsewhere.
+		view = memoryDocsView{base: current, seen: current}
+	}
+	if view.seen == profile {
+		memoryDocsSeen[r] = view
 		return nil
 	}
 	if memoryDocsAtBoundary(list, time.Now()) {
-		return refreshUserProfileSection(r.contextManager, profile)
+		if err := refreshUserProfileSection(r.contextManager, profile); err != nil {
+			return err
+		}
+		delete(memoryDocsPending, r)
+		memoryDocsSeen[r] = memoryDocsView{base: profile, seen: profile}
+		return nil
 	}
-	if added := addedMemoryDocLines(current, profile); added != "" {
-		memoryDocsPendingMu.Lock()
-		memoryDocsPending[r] = added
-		memoryDocsPendingMu.Unlock()
+	added := addedMemoryDocLines(view.seen, profile)
+	removed := addedMemoryDocLines(profile, view.seen)
+	var update strings.Builder
+	if added != "" {
+		update.WriteString("Added:\n" + added + "\n")
 	}
+	if removed != "" {
+		update.WriteString("No longer valid:\n" + removed + "\n")
+	}
+	if update.Len() > 0 {
+		memoryDocsPending[r] = update.String()
+	}
+	view.seen = profile
+	memoryDocsSeen[r] = view
 	return nil
 }
 
-// takeMemoryDocsUpdate returns, once, the entries added to the documents since
-// the system message was last refreshed.
+// takeMemoryDocsUpdate returns, once, the changes to the documents that the
+// model has not been shown yet.
 func (r *Runtime) takeMemoryDocsUpdate() string {
 	memoryDocsPendingMu.Lock()
 	defer memoryDocsPendingMu.Unlock()
@@ -757,7 +848,7 @@ func (r *Runtime) takeMemoryDocsUpdate() string {
 	if update == "" {
 		return ""
 	}
-	return "Memory updated since this conversation began; this replaces older entries on the same subject:\n" + update + "\n"
+	return "Memory updated since this conversation began; it overrides the profile section where they differ.\n" + update
 }
 
 // memoryDocsAtBoundary reports whether the conversation has no messages yet or

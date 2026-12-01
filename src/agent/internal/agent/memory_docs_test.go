@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"aico-agent/internal/agent/contextmanager"
+	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 
 	"github.com/tmc/langchaingo/chains"
@@ -150,5 +152,88 @@ func TestMemoryDocsForgetDoesNotReturnFromAnUnchangedRecord(t *testing.T) {
 	}
 	if results, err := longTerm.Search(ctx, MemoryQuery{Limit: 10}); err != nil || len(results) != 2 {
 		t.Fatalf("active records after deletion = %#v, err = %v", results, err)
+	}
+}
+
+func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+	store := newMemoryDocStore(memoryDir)
+	long := strings.Repeat("长", memoryDocsRecordBatchChars/2)
+	for _, id := range []string{"a", "b", "c"} {
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: id, Type: "fact", Content: id + long, EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each record takes about half the batch budget, so batches go a, b, c.
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"user_md": "- a", "now_md": ""}`,
+		// Too long for user.md: rejected, so the material is kept.
+		`{"user_md": "- ` + strings.Repeat("x", memoryDocsUserMaxRunes) + `", "now_md": ""}`,
+		`{"user_md": "- a\n- b\n- 用户喝茶", "now_md": ""}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+
+	// The first batch fits only part of the records.
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(scripted.inputs[0], `"id":"`); n >= 3 {
+		t.Fatalf("first batch held %d records, want fewer than 3", n)
+	}
+	// Pending records and new material: the rewrite is rejected and kept.
+	if err := store.AppendMaterial([]string{"我改喝茶了"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if scripted.calls != 3 || !strings.Contains(scripted.inputs[2], "我改喝茶了") || !strings.Contains(scripted.inputs[2], `"id":"b"`) {
+		t.Fatalf("retry input lacks the kept material or record b: %.300s", scripted.inputs[2])
+	}
+	if docs, err := store.Read(); err != nil || !strings.Contains(docs.User, "用户喝茶") {
+		t.Fatalf("docs after retry = %#v, err = %v", docs, err)
+	}
+}
+
+func TestMemoryDocsMidConversationChangesAreSentOnce(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "docs")
+	memoryDir := t.TempDir()
+	manager, err := contextmanager.NewContextManager(filepath.Join(t.TempDir(), "session"), "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &Runtime{contextManager: manager, memoryPlane: &FilesystemMemoryPlane{longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))}}
+	// A new conversation is a boundary: the system message takes the profile.
+	if err := runtime.applyMemoryDocsProfile("- A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.AppendMessagesWithResult([]messages.Message{{Role: messages.MessageRoleUser, Content: "hi", Timestamp: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.applyMemoryDocsProfile("- A\n- B"); err != nil {
+		t.Fatal(err)
+	}
+	if update := runtime.takeMemoryDocsUpdate(); !strings.Contains(update, "- B") || strings.Contains(update, "- A") {
+		t.Fatalf("first update = %q", update)
+	}
+	// The same documents again: nothing new to send.
+	if err := runtime.applyMemoryDocsProfile("- A\n- B"); err != nil || runtime.takeMemoryDocsUpdate() != "" {
+		t.Fatalf("repeated update sent, err = %v", err)
+	}
+	// A removal is sent as no longer valid.
+	if err := runtime.applyMemoryDocsProfile("- B"); err != nil {
+		t.Fatal(err)
+	}
+	if update := runtime.takeMemoryDocsUpdate(); !strings.Contains(update, "No longer valid:\n- A") {
+		t.Fatalf("removal update = %q", update)
+	}
+	if list, _ := manager.MessageSnapshot(); !strings.HasSuffix(strings.TrimSpace(list[0].Content), "- A") {
+		t.Fatalf("system message changed mid-conversation: %q", list[0].Content)
 	}
 }
