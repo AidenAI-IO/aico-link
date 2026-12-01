@@ -2,6 +2,8 @@ package configweb
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -249,6 +251,13 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	if match.endpoint == apiUnknown {
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
+	}
+	// Survives a portal restart between accepting reset and rebooting.
+	if !s.options.LocalAgent && !s.options.ContainerAgent && endpointConflictsWithMaintenance(match.endpoint) {
+		if _, err := os.Lstat(filepath.Join(s.options.BackupUserdataRoot, "system", "factory-reset.pending")); err == nil {
+			writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset pending; restart the board"})
+			return
+		}
 	}
 	if s.maintenance != nil && s.maintenance.active() && endpointConflictsWithMaintenance(match.endpoint) {
 		s.writeMaintenanceLocked(w)

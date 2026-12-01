@@ -50,6 +50,10 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if request.Confirm == "factory-reset" {
+		s.handleFactoryReset(w, r)
+		return
+	}
 	if request.Confirm != configResetConfirmToken {
 		writeJSONError(w, http.StatusBadRequest, `confirm must be "`+configResetConfirmToken+`"`)
 		return

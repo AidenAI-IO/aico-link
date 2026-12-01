@@ -1133,13 +1133,14 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.days': '{{n}} days',
     'memory.forever': 'Forever',
     'memory.notification_days': 'Notification memory retention',
-    'config.reset': 'Reset configuration',
+    'config.reset': 'Factory reset',
     'config.reset_help':
-      'Restore Agent settings to an unset state and clear conversation, memory, task history, and schedules. Wi-Fi, the device password, and device identity are kept. Afterward, use the companion app to run setup again.',
-    'config.reset_confirm_title': 'Reset configuration?',
+      'Erase user settings, data, Wi-Fi, proxy, password, and authorizations. Keep device identity and current firmware. Only Aico data on the inserted SD card is erased. Reconnect and set up again after reboot.',
+    'config.reset_confirm_title': 'Factory reset?',
     'config.reset_confirm_body':
-      'This clears model credentials and other setup settings, conversation and memory, task history, and schedules, then restarts the Agent. Wi-Fi and the device password are kept. This cannot be undone.',
-    'config.reset_done': 'Configuration reset. The Agent is restarting.',
+      'This erases board user data, Wi-Fi, proxy, password, authorizations, and Aico data on the inserted SD card. Other SD files are kept. The board will reboot and disconnect. This cannot be undone.',
+    'config.reset_done':
+      'Factory reset accepted. The board will reboot; reconnect and set up again.',
     'memory.reset': 'Reset conversation & memory',
     'memory.reset_confirm_body':
       'This deletes all conversation history and persisted memory, then restarts Agent. This cannot be undone.',
@@ -2423,13 +2424,13 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.days': '{{n}} 天',
     'memory.forever': '永久',
     'memory.notification_days': '通知记忆保留天数',
-    'config.reset': '重置配置',
+    'config.reset': '恢复出厂设置',
     'config.reset_help':
-      '将 Agent 配置恢复为未设置状态，并清除对话、记忆、任务历史与定时任务。Wi-Fi、设备密码与设备身份会保留。完成后可用 Companion App 重新完成设置。',
-    'config.reset_confirm_title': '确认重置配置？',
+      '清除用户配置、数据、Wi-Fi、代理、密码和授权，保留设备身份和当前固件。SD 卡仅清除 Aico 数据。重启后重新连接并设置。',
+    'config.reset_confirm_title': '确认恢复出厂设置？',
     'config.reset_confirm_body':
-      '将清除模型密钥等配置、对话与记忆、任务历史和定时任务，并重启 Agent。Wi-Fi 与设备密码会保留。此操作不可撤销。',
-    'config.reset_done': '配置已重置，Agent 正在重启',
+      '将清除板内用户数据、Wi-Fi、代理、密码和授权，以及已插入 SD 卡的 Aico 数据。其他 SD 文件保留。板子将重启并断开连接，此操作不可撤销。',
+    'config.reset_done': '恢复出厂请求已接受，板子将重启，请稍后重新连接并设置',
     'memory.reset': '重置对话与记忆',
     'memory.reset_confirm_body':
       '此操作将删除所有对话历史和持久化记忆，并重启 Agent。此操作不可撤销。',

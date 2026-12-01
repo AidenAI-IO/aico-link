@@ -5,6 +5,7 @@ export class APIError extends Error {
   error = '';
   code = '';
   persisted = false;
+  reset_pending = false;
   config?: ApplicationData['config'];
   apply?: string;
 }

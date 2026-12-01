@@ -87,9 +87,25 @@ including Realtime and Classic voice providers, screen and notification memory
 retention, memory reset, and Agent support-log export. A memory reset clears the
 running Agent's memory and conversations. On a native host the Agent keeps
 running, while the Launcher also restarts the Agent service.
-Board profiles also expose Advanced → Reset configuration (`POST /api/config/reset`)
-to return setup settings to an unset state and clear memory, task history, and
-schedules while keeping Wi-Fi and the device password.
+Board profiles expose Advanced → Factory reset (`POST /api/config/reset`,
+`{"confirm":"factory-reset"}`). HTTP 202 means the request is durably accepted,
+not that cleanup has finished. The board reboots and clears user configuration,
+Agent data, recordings, Bluetooth bonds, Wi-Fi/proxy settings, administrator
+password, access tokens, and old configuration snapshots before services start.
+Device machine identity, SSH host identity, factory OTA metadata, and installed
+firmware remain. Bundled skills come from the installed firmware again.
+On an inserted SD card only the managed `aico/` subtree is erased; other files
+are preserved. Removed cards cannot be erased. A custom SD mount must be reset
+to `/mnt/sdcard` first. An unreadable inserted card or a failed cleanup leaves
+the reset pending and prevents user-data services from starting; fix the cause
+and reboot to retry. Do not remove or exchange the card during reset.
+
+The companion app clears its setup flag, cached conversation, and stored board
+session token, then reopens first-run setup. Wait for the board to reboot before
+connecting and configuring Wi-Fi again. The phone OS may require manually
+forgetting its old Bluetooth pairing; app permissions are not reset.
+The legacy `reset-config` confirmation remains compatible with older clients
+and performs the previous limited configuration reset, not a factory reset.
 The shared voice pages retain STT/TTS credentials, models, and Extra settings.
 Voice tabs select a configuration view in frontend memory without planning,
 saving, or applying a mode change. The selection survives subpage navigation and

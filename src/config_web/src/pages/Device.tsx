@@ -146,11 +146,11 @@ export function AdvancedPage({ model, navigate }: PageProps) {
           <Row
             labelTone="danger"
             leading={<Icon name="alertBadge" className="ds-row__badge" />}
-            label={msg('config.reset', '重置配置')}
+            label={msg('config.reset', '恢复出厂设置')}
             descriptionFlush
             description={msg(
               'config.reset_help',
-              '将 Agent 配置恢复为未设置状态，并清除对话、记忆、任务历史与定时任务。Wi-Fi、设备密码与设备身份会保留。完成后可用 Companion App 重新完成设置。',
+              '清除用户配置、数据、Wi-Fi、代理、密码和授权，保留设备身份和当前固件。SD 卡仅清除 Aico 数据。重启后重新连接并设置。',
             )}
             action="reset-config"
             loading={resetting}
@@ -161,10 +161,10 @@ export function AdvancedPage({ model, navigate }: PageProps) {
                     if (resetInFlight.current) return;
                     if (
                       !(await confirmSheet({
-                        title: msg('config.reset_confirm_title', '确认重置配置？'),
+                        title: msg('config.reset_confirm_title', '确认恢复出厂设置？'),
                         body: msg(
                           'config.reset_confirm_body',
-                          '将清除模型密钥等配置、对话与记忆、任务历史和定时任务，并重启 Agent。Wi-Fi 与设备密码会保留。此操作不可撤销。',
+                          '将清除板内用户数据、Wi-Fi、代理、密码和授权，以及已插入 SD 卡的 Aico 数据。其他 SD 文件保留。板子将重启并断开连接，此操作不可撤销。',
                         ),
                         danger: true,
                       }))
@@ -177,20 +177,23 @@ export function AdvancedPage({ model, navigate }: PageProps) {
                       await model.send('/api/config/reset', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ confirm: 'reset-config' }),
+                        body: JSON.stringify({ confirm: 'factory-reset' }),
                       });
                       // Tell the companion App to clear its local onboarding flag
                       // and reopen setup; a standalone browser ignores this.
                       postToHost({ type: 'aico_config_reset' });
-                      await model.resources.snapshot.refresh();
-                      toast(msg('config.reset_done', '配置已重置，Agent 正在重启'));
+                      toast(
+                        msg(
+                          'config.reset_done',
+                          '恢复出厂请求已接受，板子将重启，请稍后重新连接并设置',
+                        ),
+                      );
                     } catch (error) {
                       const failure = apiError(error);
-                      // Partial success already rewrote agent.toml; still hand
-                      // the companion App into setup and refresh the snapshot.
-                      if (failure.persisted) {
+                      // A durable reset may need a manual reboot; still forget
+                      // the previous setup on the companion app.
+                      if (failure.reset_pending) {
                         postToHost({ type: 'aico_config_reset' });
-                        void model.resources.snapshot.refresh();
                       }
                       toast(failure.message);
                     } finally {

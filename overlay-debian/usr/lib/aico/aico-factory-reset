@@ -1,0 +1,169 @@
+#!/usr/bin/python3
+"""Early-boot factory reset. Never invoke against a running device manually."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tomllib
+import tempfile
+
+
+def atomic_write(path, content):
+    # Never open a predictable temporary path left by the previous user.
+    fd, name = tempfile.mkstemp(prefix='.factory-reset-', dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, 'w') as output:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def remove(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def clean(userdata, sd=None):
+    """Explicit user-data roots; device provisioning and OTA state survive."""
+    # Reject symlink ancestors before deleting anything. Cleanup must not follow
+    # a previous user's paths outside the managed data roots.
+    paths = [
+        'agent', 'aico/speaker_profiles', 'audio', 'audio_service', 'ble_service', 'frame_service',
+        'userhome', 'home', '.home-seed', 'share', 'log', 'diagnostics', 'tmp',
+        'system/env', 'system/usb-internet.json', 'system/wifi-proxies.json', 'system/wifi-region.json',
+        'system/device-password', 'system/lan-access-enabled',
+        'system/lan-session-secret', 'system/mcp-tokens.json', 'system/hdmi-mode',
+        'system/migration/backups', 'wpa_supplicant.conf',
+        '.aico-restore', 'ota/gh_token', 'debian/ota/gh_token', 'ota/transactions',
+        'debian/wifi/wpa_supplicant-wlan0.conf',
+    ]
+    targets = [userdata / rel for rel in paths]
+    if userdata.is_symlink() or (sd is not None and sd.is_symlink()):
+        raise RuntimeError('refusing a symlink data root')
+    if sd is not None:
+        targets.append(sd / 'aico')
+    for target in targets:
+        root = sd if sd is not None and target == sd / 'aico' else userdata
+        for parent in target.relative_to(root).parents:
+            if (root / parent).is_symlink():
+                raise RuntimeError(f'refusing symlink ancestor: {root / parent}')
+    # User OTA endpoints and credentials are settings; factory slot metadata
+    # stays intact. Clear snapshot references before deleting old snapshots.
+    for relative, keys in [
+        ('debian/ota/config.json', ('manifest_url', 'github_proxy_url', 'github_token', 'github_token_path', 'repo', 'channel', 'public_key_path')),
+        ('ota/state.json', ('data_snapshot_path',)),
+    ]:
+        path = userdata / relative
+        if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != userdata.parent):
+            raise RuntimeError(f'refusing OTA symlink: {path}')
+        if path.exists():
+            data = json.loads(path.read_text())
+            for key in keys:
+                data.pop(key, None)
+            atomic_write(path, json.dumps(data))
+    os.sync()
+    for target in targets:
+        remove(target)
+    (userdata / 'agent/log').mkdir(parents=True, exist_ok=True)
+    (userdata / 'agent/agent.toml').write_text('[basic_settings.device]\n')
+    os.chmod(userdata / 'agent/agent.toml', 0o600)
+    wifi = userdata / 'debian/wifi/wpa_supplicant-wlan0.conf'
+    wifi.parent.mkdir(parents=True, exist_ok=True)
+    wifi.write_text('ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\nupdate_config=1\ncountry=CN\n')
+    os.chmod(wifi, 0o600)
+    (userdata / 'system/wifi-region.json').write_text('{"version":1,"country":"CN","source":"factory"}\n')
+    os.chmod(userdata / 'system/wifi-region.json', 0o600)
+
+
+def main():
+    userdata = Path('/userdata')
+    marker = userdata / 'system/factory-reset.pending'
+    if not marker.exists():
+        return
+    if userdata.is_symlink() or (userdata / 'system').is_symlink():
+        raise RuntimeError('invalid userdata root')
+    cards = [p.parent.parent for p in Path('/sys/block').glob('mmcblk*/device/type')
+             if p.read_text().strip() == 'SD']
+    if len(cards) > 1:
+        raise RuntimeError('ambiguous SD devices')
+    card_id = (cards[0] / 'device/cid').read_text().strip() if cards else None
+    # Remember SD selection before deleting configuration, so a power loss can
+    # retry cleanup against the same card mount location.
+    plan = userdata / 'system/factory-reset-sd'
+    if plan.is_symlink() or marker.is_symlink():
+        raise RuntimeError('invalid reset state file')
+    if not plan.exists():
+        cfg_path = userdata / 'agent/agent.toml'
+        if cfg_path.is_symlink() or cfg_path.parent.is_symlink():
+            raise RuntimeError('invalid Agent configuration path')
+        cfg = tomllib.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+        storage = cfg.get('storage_settings', {}).get('storage', {})
+        mount = storage.get('mount_point') or '/mnt/sdcard'
+        if mount != '/mnt/sdcard':
+            raise RuntimeError('custom SD mount requires explicit reset support')
+        routines = userdata / 'agent/routines/state.json'
+        try:
+            state = json.loads(routines.read_text()) if routines.exists() else {}
+        except (ValueError, OSError):
+            state = {}
+        timer = {key: state[key] for key in ('version', 'owns_timer', 'timer_due', 'generation') if key in state}
+        timer['routines'] = []
+        timer['version'] = 1
+        atomic_write(plan, json.dumps({'mount': mount, 'timer': timer, 'card_id': card_id}))
+    saved = json.loads(plan.read_text())
+    sd = Path(saved['mount'])
+    if sd != Path('/mnt/sdcard') or sd.is_symlink():
+        raise RuntimeError('invalid reset SD mount')
+    mounted_here = False
+    # Only actual SD devices, never eMMC. A present unreadable card blocks reset
+    # rather than silently retaining the previous user's managed data.
+    if saved.get('card_id') != card_id:
+        raise RuntimeError('reinsert the SD card present when reset started')
+    if cards:
+        device = '/dev/' + cards[0].name
+        if Path(device + 'p1').exists():
+            device += 'p1'
+        sd.mkdir(parents=True, exist_ok=True)
+        if sd.is_mount():
+            actual = subprocess.check_output(['findmnt', '-nro', 'SOURCE', '--mountpoint', str(sd)], text=True).strip()
+            if os.path.realpath(actual) != os.path.realpath(device):
+                raise RuntimeError('SD mount belongs to another device')
+        else:
+            subprocess.run(['mount', '-o', 'rw,nosuid,nodev,noexec', device, str(sd)], check=True)
+            mounted_here = True
+    try:
+        clean(userdata, sd if cards else None)
+        routines = userdata / 'agent/routines/state.json'
+        routines.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(routines, json.dumps(saved['timer']))
+        # Apply the unset-password state to the OS account as well as HTTP auth.
+        subprocess.run(['/usr/lib/aico/aico-lan-access-sync'], check=True,
+                       env={**os.environ, 'AICO_SSHD_RELOAD': 'no-block'})
+        os.sync()
+        if cards and (not sd.is_mount() or (cards[0] / 'device/cid').read_text().strip() != saved['card_id']):
+            raise RuntimeError('SD card changed during reset')
+        if mounted_here:
+            subprocess.run(['umount', str(sd)], check=True)
+        marker.unlink()
+        os.sync()
+        plan.unlink(missing_ok=True)
+    except Exception:
+        # Keep the durable marker. Required boot dependencies keep business
+        # services stopped until cleanup can finish on a later boot.
+        raise
+
+
+if __name__ == '__main__':
+    main()
