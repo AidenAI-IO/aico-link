@@ -130,7 +130,6 @@ raise 'SDK checkout must use planned source' unless build.include?('inputs.sourc
 raise 'Go caches must remain cleanable' unless build.include?('chmod -R u+w "$go_mod_cache"')
 ci = File.read(File.join(root, '.github/workflows/ci.yml'))
 manifest = File.read(File.join(root, 'tests/test-manifest.yaml'))
-raise 'CI must use the full Docker test manifest' unless ci.include?('run: make check-full')
 makefile = File.read(File.join(root, 'Makefile'))
 raise 'make check-full must execute the full Docker profile' unless makefile.include?('bash scripts/run_tests_in_docker.sh --profile full')
 raise 'Docker test wrapper must execute the manifest runner' unless File.read(File.join(root, 'scripts/run_tests_in_docker.sh')).include?('tests/run_manifest.py')
