@@ -24,7 +24,8 @@ make check-full
 ```
 
 如果 PR 只改动 `docs/`、`docs-zh/` 或根目录的 `README.md`、`AGENTS.md`，CI 会跳过测试任务。
-其他 PR 和推送到 `main` 的提交会运行 `make check-full`，包括 quick 配置中省略的测试套件。
+其他 PR 和推送到 `main` 的提交会在 host、agent 和 benchmark 三个任务中并行运行与
+`make check-full` 相同的完整测试清单。所有分片都必须通过，`manifest-tests` 检查才会通过。
 `make test` 也是完整检查的别名。迭代时如果只想运行一个测试套件，使用
 `bash scripts/run_tests_in_docker.sh --suite go-unit`（或 `bash scripts/run_tests_in_docker.sh --list` 中的其他名称）。
 所有命令仍在同一个 Docker 测试镜像中运行。
@@ -41,7 +42,8 @@ Linux CI runner 还会使用 `--docker-socket --host-network` 在测试镜像中
 
 测试套件列表和快速命令位于 [`tests/test-manifest.yaml`](../../tests/test-manifest.yaml)。
 被选中的必需测试套件如果缺少依赖或出现意外跳过，运行器就会失败。`output/test-summary.json`
-中的 JSON 结果会记录所用配置以及实际执行的测试套件。
+中的 JSON 结果会记录所用配置以及实际执行的测试套件。CI 会为每个分片上传一份摘要，
+产物名称以分片名称结尾。
 
 生产交叉构建冒烟测试使用内置的 `pico-sdk/` 源码，并需要固定版本的 RKNN 归档。
 Docker 冒烟运行器会在尚未缓存时下载固定版本的 OpenCV-Mobile 源码并校验其校验和：
@@ -50,7 +52,7 @@ Docker 冒烟运行器会在尚未缓存时下载固定版本的 OpenCV-Mobile �
 make check-production
 ```
 
-测试覆盖 UDS 消息、Frame Service 协议、Audio Service 协议、Ring Buffer、Wi-Fi / Agent TOML 配置解析、图像处理等模块。
+测试覆盖 UDS 消息、Frame Service 协议、Audio Service 协议、Ring Buffer、系统环境变量解析与生成、RK628 HDMI 模式、图像处理等模块。
 
 ## Frame 服务验证
 

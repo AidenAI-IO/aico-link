@@ -97,7 +97,7 @@ Explicit Processor actions are not reinterpreted by the Store. `add` creates the
 EpisodeProcessor retains existing Episode semantics:
 
 - Only accepts completed Episodes with device evidence;
-- Processes at most 5 Episodes per batch and merges the entire batch of Episodes and related Device Memory into one LLM call;
+- Processes at most 3 Episodes per batch and merges the entire batch of Episodes and related Device Memory into one LLM call;
 - The LLM returns results with `episode_id`, then the Processor validates and persists item-by-item per Episode;
 - Validates `goal_result`, candidate types, evidence references, and revisions itself;
 - Executes Device Memory add, update, and conflict resolution itself;

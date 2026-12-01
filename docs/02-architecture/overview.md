@@ -27,7 +27,7 @@ board. The official website is [aico.link](https://aico.link).
            /dev/video0 + subdev        │ ALSA / RK MPI
                      │                 │
              ┌───────▼──────┐          │
-             │ RK628D /     │          │
+             │ RK628F /     │          │
              │ TC358743 HDMI│          │
              │ capture path │          │
              └──────────────┘          │
@@ -75,7 +75,7 @@ LLM tool call → Go HID tool → /dev/hidg0, /dev/hidg1, or /dev/hidg2 → targ
 ### Voice Interaction
 
 ```text
-audio_service recording → RKNN Silero VAD → STT or audio attachment → LLM → TTS → audio_service playback
+audio_service recording → RKNN Silero VAD → STT → LLM → TTS → audio_service playback
 ```
 
 ### Bluetooth Notifications and Wake

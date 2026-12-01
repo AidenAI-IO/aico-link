@@ -94,7 +94,7 @@ http://192.168.42.1
 - 打开由 ttyd 提供的浏览器终端：`http://192.168.42.1:3000/webtty/`
 - 在 Advanced → LAN access 下开启或关闭 LAN 访问，并在 Advanced → Device password 下设置、修改或清除设备密码；两者相互独立（参见 [LAN 访问](./device-management-api.md#lan-访问)）
 - 在简体中文（`zh-CN`）和英文（`en-US`）之间切换设备语言；这也决定面向用户的 Agent 回复和 `<tts>` 内容的语言
-- 在已注册的模型提供商类型之间切换，例如 OpenAI、Anthropic、OpenRouter、Kimi、Volcengine 和 Ollama；Google Gemini 模型可通过 OpenRouter 等兼容提供商使用
+- 在已注册的模型提供商类型之间切换，例如 OpenAI、Anthropic、Google Gemini、OpenRouter、Kimi、Volcengine、DeepSeek 和 Ollama
 - 配置 API key 和模型名称
 - 选择 STT/TTS 提供商
 - 测试语音识别和语音合成

@@ -33,7 +33,7 @@ so the phone must remain connected to the board's USB ECM network while using
 BLE Wake. Clipboard read/write and contacts update are not supported by this
 route.
 
-PiP Bridge is a narrow background queue mode. When the app reports `pip_bridge_enabled=true` while backgrounded, the PiP session runs silently and the Dynamic Island return entry stays visible. In that state, the public `open_app` tool selects visible system search instead of its internal Phone Bridge route, foreground-only commands such as `open_url` restore the companion app through a reported Dynamic Island entry, and only background-safe data tools (`bridge_clipboard`, `bridge_calendar`, `bridge_contacts`, `bridge_notification`, `bridge_location`, `bridge_health`) backed by command types (`clipboard_*`, `calendar_*`, `contacts_*`, `notification_send`, `location_get`, `health_query`) may use the HTTP queue.
+PiP Bridge is a narrow background queue mode. When the app reports `pip_bridge_enabled=true` while backgrounded, the PiP session runs silently and the Dynamic Island return entry stays visible. In that state, the public `open_app` tool selects visible system search instead of its internal Phone Bridge route, foreground-only commands such as `open_url` restore the companion app through a reported Dynamic Island entry, and only background-safe data tools (`bridge_clipboard`, `bridge_calendar`, `bridge_contacts`, `bridge_notification`, `bridge_location`, `bridge_health`) backed by command types (`clipboard_*`, `calendar_*`, `contacts_*`, `notification_send`, `location_get`, `health_query`) may use the HTTP queue. Only `bridge_notification` is a direct model tool; the model reaches the clipboard, calendar, contacts, location, and health tools through `device-cli app ...` commands, which dispatch to the same handlers.
 
 Android FGS Bridge is also an HTTP queue mode. The foreground service polls `/api/phone-bridge/commands?platform=android&phone_id=<stable>&app_state=background&fgs_bridge_enabled=true&limit=10`; the board treats that as a background queue consumer for background-safe data commands only. It does not treat WebSocket as a reliable Android background transport, and it does not expose `open_app` through the FGS queue.
 
@@ -58,7 +58,7 @@ The board records `last_heartbeat_at` timestamp; no heartbeat for more than 60 s
 {
   id: string;              // Unique command ID
   type: string;            // Command type (see below)
-  timeout_ms?: number;     // Timeout milliseconds (optional, default 5000)
+  timeout_ms?: number;     // Timeout milliseconds (optional; caller's value as sent; WebSocket default 5000)
 
   // Following fields used based on type
   app?: string;                  // open_app semantic app name or alias
@@ -582,7 +582,7 @@ Send local notification.
 - `title` (required): Notification title
 - `body` (optional): Notification body
 - `schedule_at` (optional): Scheduled send time (RFC3339), send immediately if not filled
-- `sound` (optional): Whether to play sound, default true
+- `sound` (optional): Whether to play sound. The board always sends this field; `bridge_notification` sends `false` unless the call sets `sound: true`
 - `badge` (optional): App badge number (iOS)
 
 **iOS implementation**: Uses `UNUserNotificationCenter` to send local notification, requires user authorization.
@@ -790,7 +790,7 @@ Common error scenarios:
 
 ## Timeout and Reconnection
 
-- **Timeout**: Each command on the board side has `timeout_ms`; stops waiting for response after timeout. App should respond before timeout as much as possible.
+- **Timeout**: Each command on the board side has `timeout_ms`; stops waiting for response after timeout. WebSocket commands default to 5000 ms. For commands sent through the HTTP queue (PiP, Android FGS, BLE Wake), the board waits locally at least 10000 ms (10000 ms when unset) to leave time for polling, but the queued command keeps the caller's `timeout_ms` value. App should respond before timeout as much as possible.
 - **Reconnection**: After WebSocket disconnects, app should auto-reconnect, retrying at 3-5 second intervals. Board side has no active reconnection mechanism.
 - **Idempotence**: WebSocket/HTTP deduplication caches command IDs, and the HTTP
   queue retries timed-out in-flight commands. Reuse the same unique ID only for

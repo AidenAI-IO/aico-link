@@ -27,8 +27,9 @@ make check-full
 ```
 
 CI skips its test jobs on PRs limited to `docs/`, `docs-zh/`, and the root
-`README.md` and `AGENTS.md` files. Other PRs and pushes to `main` run
-`make check-full`, including the suites omitted by the quick profile.
+`README.md` and `AGENTS.md` files. Other PRs and pushes to `main` run the same
+full manifest as `make check-full` in parallel across the host, agent, and
+benchmark jobs. The `manifest-tests` check requires every shard to pass.
 `make test` is also an alias for the full check. To run one suite while
 iterating, use `bash scripts/run_tests_in_docker.sh --suite go-unit` (or another
 name from `bash scripts/run_tests_in_docker.sh --list`). All commands still run
@@ -49,7 +50,8 @@ not part of local `make check` or `make check-full`.
 The suite list and quick commands live in [`tests/test-manifest.yaml`](../../tests/test-manifest.yaml).
 A selected required suite with a missing dependency or an unexpected skip fails
 the runner. The JSON result at `output/test-summary.json` records the profile
-and the suites actually executed.
+and the suites actually executed. CI uploads one summary per shard, with the
+shard name appended to the artifact name.
 
 The production cross-build smoke test uses the vendored `pico-sdk/` sources
 and requires the pinned RKNN archive. The Docker smoke runner downloads and
@@ -59,7 +61,7 @@ checksums the pinned OpenCV-Mobile source when it is not already cached:
 make check-production
 ```
 
-Tests cover UDS messaging, Frame Service protocol, Audio Service protocol, Ring Buffer, Wi-Fi / Agent TOML configuration parsing, image processing, and other modules.
+Tests cover UDS messaging, Frame Service protocol, Audio Service protocol, Ring Buffer, system environment parsing and generation, RK628 HDMI modes, image processing, and other modules.
 
 ## Frame Service Validation
 

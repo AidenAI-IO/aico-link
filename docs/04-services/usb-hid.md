@@ -4,7 +4,7 @@ sidebar_position: 7
 
 # USB HID and Device Control
 
-The project configures the Luckfox Pico Zero's USB-C port through the Linux USB
+The project configures the board's Type-C USB device port through the Linux USB
 gadget framework. `aico-usb-gadget.service` creates a composite gadget with
 keyboard HID, pointer/touch HID, Consumer Control, and CDC ECM networking; the
 HID nodes are used to simulate keyboard, mouse, and touch input.
@@ -78,7 +78,7 @@ The `server` command starts a simple HTTP server that accepts HID commands via P
 sudo example_usb_hid server 8090
 ```
 
-The server listens on the specified port (default 8080 if not specified) and accepts JSON payloads with command specifications.
+The server listens on the specified port (default 8000 if not specified) and accepts JSON payloads with command specifications.
 
 Common examples:
 
@@ -106,6 +106,7 @@ sudo example_usb_hid cleanup
 | `--udc NAME`                        | specify UDC                 |
 | `--width INT` / `--height INT`      | coordinate space dimensions |
 | `--duration-ms INT`                 | input action duration       |
+| `--pointer-mode absolute\|touchscreen` | pointer HID descriptor: absolute pointer (default) or touchscreen digitizer |
 | `--force`                           | force certain operations    |
 
 ## Agent HID Configuration
@@ -293,7 +294,7 @@ also treated as an iOS platform signal. This keeps the documented
 `{"app":"WeChat"}` input on the `Cmd+Space` Spotlight path even while Phone
 Bridge is unavailable or backgrounded.
 
-The Luckfox board has one UDC, so attach and detach briefly disconnect the
+The board has one UDC, so attach and detach briefly disconnect the
 complete composite, including ECM. The dynamic controller and ECM watchdog
 share `/run/aico_dynamic_keyboard.lock` to prevent overlapping UDC resets. The
 controller also publishes a short post-switch grace deadline so the watchdog

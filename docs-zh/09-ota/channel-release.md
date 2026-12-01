@@ -124,7 +124,7 @@ Ubuntu。固件复用 `build.yml` 中的 SDK 清理、工具链、缓存、签�
 
 规范的 runner 输入通过仓库变量 `AICO_RUNNER_PRIMARY` 和 `AICO_RUNNER_BACKUP` 解析。它们的默认值
 仍是现有的 GitHub 注册名 `aiden-hosted-01` 和 `aiden-hosted-02`；当这些外部注册变化时请设置这两个
-变量。Benchmark 任务使用同一个主 runner 变量。
+变量。Benchmark 任务使用同一个主 runner 变量，但未设置时回退到 `aiden-hosted-02`。
 
 所有通道共享一个工作流并发组，并且在发布之前会重新检查发布历史。GitHub 并发并不是无限队列：
 每个组只保留一个运行中和一个等待中的任务，后来的等待任务可能替换之前的那个。不要并行启动多个

@@ -18,10 +18,10 @@ BLE 的职责被刻意限定得很窄。它不承载手机桥接（Phone Bridge�
 
 ## 启动与持久化
 
-Pico Zero 内核必须合并以下两个配置片段：
+开发板内核的配置片段中必须包含 `rv1106-bt.config`。开发板配置合并以下片段：
 
 ```text
-aico-zram.config rv1106-bt.config
+aico-zram.config rv1106-bt.config rv1106-sdiowifi.config aico-rk628.config debian-system.config rv1106-pm.config
 ```
 
 运行时的启动顺序为：
@@ -32,7 +32,8 @@ aico-wifi-driver.service -> aico-bluetooth-attach.service -> bluetooth.service -
 
 `aico-bluetooth-attach.service` 先加载 LE SMP 所需的 AES/CMAC 加密模块，然后以 1.5 Mbaud
 在 `/dev/ttyS0` 上挂接 AIC8800D80 控制器，而不通过旧的 `HCIDEVUP` ioctl 为其上电。
-Debian 的 `bluetooth.service` 会 bind-mount BlueZ 状态目录，启动守护进程，并由 BlueZ
+Debian 的 `bluetooth.service` 依赖 `aico-bluetooth-state.service`，后者会在守护进程启动之前
+bind-mount 持久化的 BlueZ 状态目录。随后 `bluetooth.service` 启动守护进程，并由 BlueZ
 通过管理 API 为 `hci0` 上电。只有按这个顺序，内核才会注册加密 GATT 读取所用的 LE SMP 固定信道。
 如果控制器消失，看门狗会在重启 BlueZ 之前重复同样的初始化流程：
 

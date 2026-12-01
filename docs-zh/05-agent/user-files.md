@@ -45,6 +45,7 @@ Agent Web 服务还提供：
 
 - `GET /user_files`：查看当前报告；
 - `GET /user_files?refresh=1`：重新生成报告并重定向到查看页面；
+- `GET /user_files/preview?type=<memory|skills>&path=<relative-path>`：为报告中的图片预览提供 memory 或 skills 目录中的单个图片文件。路径必须是相对路径，并且必须（包括解析符号链接之后）位于该目录内；只提供图片类型（拒绝 SVG），并带有 `Cache-Control: no-store` 和沙箱化的 Content-Security-Policy；
 - `POST /user_files/regenerate`：启动异步重新生成。成功响应仅表示重新生成已开始，并不表示新报告已就绪。请在生成器完成后轮询或重新加载 `GET /user_files`。
 
 这些路由由端口 8080 上的 Agent Web 端点提供。

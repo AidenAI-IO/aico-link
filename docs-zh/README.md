@@ -12,12 +12,12 @@ title: Aico Link 硬件文档
 ## 从这里开始
 
 - [使用真实手机运行本地 Agent](01-getting-started/local-agent-real-phone.md)：
-  在 macOS/Linux 上通过 Android ADB 直接运行 Agent，或在 Mac 上通过 iPhone 镜像连接真实 iPhone，
-  Aico Link 由软件模拟。
-- [在 PC 上试用 Aico](01-getting-started/try-aico-on-pc.md)：在 Docker 沙箱中模拟 Aico Link，
-  提供 Config Web、Agent Web 和可选的环境桥接控制，让你在硬件发货前试用 Aico。它不是官方产品。
+  在 macOS/Linux 上原生运行 Agent，通过 ADB 连接真实 Android 手机，或在 Mac 上通过 USB/WDA
+  连接真实 iPhone。一条命令启动，无需 Docker 沙箱。
+- [在 PC 上试用 Aico](01-getting-started/try-aico-on-pc.md)：在 Docker 沙箱或 Aico Launcher 中运行 Aico，
+  提供 Config Web、Agent Web，以及可选的模拟器、仿真器或桌面环境桥接。它不是官方产品。
 - 按照 [新手快速上手](01-getting-started/quickstart.md) 使用 Aico Link 开发板。
-- 在给自行组装的设备上电之前，先阅读 [硬件与接线](01-getting-started/hardware.md)。
+- 阅读 [硬件概览](01-getting-started/hardware.md)，了解开发板的组件和连接方式。
 - 搭建 [构建环境](01-getting-started/build.md)，然后 [部署到设备](01-getting-started/deployment.md)。
 - 当服务或外设未按预期工作时，参阅 [故障排查](08-operations/troubleshooting.md)。
 

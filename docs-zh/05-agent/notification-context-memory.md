@@ -97,7 +97,7 @@ Store 不会重新解释 Processor 的显式动作。`add` 直接使用 Processo
 EpisodeProcessor 保留现有的 Episode 语义：
 
 - 只接受已完成且带有设备证据的 Episode；
-- 每批最多处理 5 个 Episode，并将整批 Episode 与相关 Device Memory 合并为一次 LLM 调用；
+- 每批最多处理 3 个 Episode，并将整批 Episode 与相关 Device Memory 合并为一次 LLM 调用；
 - LLM 返回带有 `episode_id` 的结果，Processor 随后按 Episode 逐条校验并持久化；
 - 自行校验 `goal_result`、候选类型、证据引用和 revision；
 - 自行执行 Device Memory 的新增、更新和冲突解决；
