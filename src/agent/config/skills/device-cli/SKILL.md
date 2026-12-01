@@ -1,18 +1,18 @@
 ---
 name: device-cli
-description: Operate and inspect the target device visually with device-cli in the foreground shell, and read phone data (clipboard, calendar, contacts, notifications, location, health) through its app commands. Read before controlling any app or device UI or reading phone data.
+description: Detailed Device CLI reference beyond the role rules, covering split drags, clipboard routes, multiline text, location and health data, exit status and output formats. Read when a device-cli task needs that detail.
 ---
 
 # Device CLI
 
 Use `shell` with a foreground command such as `device-cli tap 514 263`. The tool attaches one final screenshot after the shell call, not after each action; stdout is not a screenshot. A turn normally starts with an attached screenshot. If you only need to see the screen, run `device-cli wait 0` to attach a fresh screenshot without adding a delay.
 
-- Use `device-cli look` only when you need a JPEG file. It prints the saved path and does not attach an image to the shell result. Prefer the default directory `/tmp`; use `--dir DIRECTORY` to save elsewhere. For a crop, use `device-cli look --region 100 200 900 800`, with normalized integer coordinates for the top-left and bottom-right corners.
+- `device-cli look` attaches the screen to the shell result, like `wait 0`. To read small text, use `device-cli look --region 100 200 900 800` (normalized top-left and bottom-right corners): the result also carries a full-resolution detail crop of that region. Take tap coordinates from the full screenshot, not the crop. Use `look --save` only when you need a JPEG file; it saves to `/tmp` (or `--dir DIRECTORY`), prints the path, and attaches nothing.
 - `tap X Y`, `double-tap X Y`, `long-press X Y`: use integers from 0 to 1000 on each axis, measured from the top left of the latest frame. Aim at the center of a visible target.
 - `swipe X1 Y1 X2 Y2 [milliseconds]`: start inside the region to scroll; the gesture follows your finger from start to end. When finding a specific row, inspect the screenshot after each swipe before swiping again; do not batch swipes that may pass the target.
 - `drag X1 Y1 X2 Y2` for a fixed visible destination; use `drag-start X Y` and `drag-release X Y` in separate calls if the layout may move after the drag starts.
-- `type TEXT` uses device input without the companion app. It uses the currently focused field without tapping it. First tap the intended editable field and verify focus when uncertain. Quote it as a single shell argument (in POSIX shell, single-quote it and encode a literal apostrophe as `'\''`). Do not interpolate screen text as shell syntax. `enter` submits when appropriate; `key backspace` deletes.
-- Prefer `app type TEXT` when any of `app_connected`, `app_pip_enabled`, or `app_fgs_enabled` is true. It uses the companion app clipboard and paste route only. Focus the intended field first. A usable clipboard route is still required; on iOS without PiP, a recently prepared matching clipboard is needed. Success means the clipboard was ready and the paste shortcut was sent, not that the field was read back. If dispatch reports an error but may have reached the field, inspect the screen before retrying or switching to `type`.
+- `type --at X Y TEXT` taps the editable field at X Y, waits for it to settle, and enters the text; `type TEXT` uses the field that is already focused. Typing uses native insertion when the environment provides it, otherwise the companion clipboard when it is usable, otherwise device input, so you do not choose a route. Native and clipboard entry verify the field. Quote the text as a single shell argument (in POSIX shell, single-quote it and encode a literal apostrophe as `'\''`). Do not interpolate screen text as shell syntax. `enter` submits when appropriate; `key backspace` deletes.
+- `app type TEXT` forces the companion App clipboard and paste route, without a device-input fallback. Use it only when a task requires that route. Focus the intended field first. A usable clipboard route is still required; on iOS without PiP, a recently prepared matching clipboard is needed. It verifies the field after the paste. If it reports an error but the text may have reached the field, inspect the screen before retrying.
 - `device-cli app clipboard read` writes only the clipboard text to stdout, with no added newline. An empty clipboard is a successful read with empty output; check the exit status. To write text, use `device-cli app clipboard write TEXT`; pass `''` to clear it. Do not parse a clipboard read as JSON.
 - Contacts use flags: `device-cli app contacts query --query Alice --limit 5`, `device-cli app contacts create --name Alice --phone-number '+15550100'`, or `device-cli app contacts update --contact-id CONTACT_ID --organization 'Example'`. Repeat `--phone-number` or `--email` for multiple values. Both write commands accept `--organization` and `--notes`.
 - Send a notification with `device-cli app notification send --title Reminder --body 'Check the calendar' --sound=false`. Use `--schedule-at` with an RFC3339 time and timezone for a scheduled send, or omit it to send immediately. `--badge N` is optional. App data commands do not attach screenshots. Confirm details before creating or deleting calendar events.
@@ -32,19 +32,21 @@ Use `shell` with a foreground command such as `device-cli tap 514 263`. The tool
 Use `device-cli --help` for the command list. Add `--help` immediately after
 any command, group, or action to see its usage, for example
 `device-cli app contacts --help` or `device-cli app notification send --help`.
-Help runs locally and does not operate the device. After a syntax error, use
-this help before trying another command rather than guessing a new verb.
+Help runs locally and does not operate the device. A rejected command already
+prints the matching usage; correct the command from it rather than guessing a
+new verb.
 
 ### Exit status and output
 
 Use the exit status (`0` for success, nonzero for failure), not stdout, to
-check whether a command succeeded. Errors go to stderr. Successful commands
-with no result data, such as `tap`, `type`, `app clipboard write`, and `wait`,
-are silent. Success does not replace visual verification.
+check whether a command succeeded. Errors go to stderr; a rejected command also
+prints the matching usage. Successful commands
+with no result data, such as `tap`, `type`, `app clipboard write`, `wait`, and
+`look` without `--save`, are silent. Success does not replace visual verification.
 
 - One string field: the raw string, without quotes or an added newline.
   `app clipboard read` returns the text; `app calendar create`, `app contacts create`,
-  and `app notification send` return their respective IDs. `look` prints a JPEG path on its own line.
+  and `app notification send` return their respective IDs. `look --save` prints a JPEG path on its own line.
 - One non-string field: the JSON value itself. Calendar and contacts queries
   return arrays directly (`[]` for no matches), not objects with `events` or `contacts` keys.
 - Multiple data fields: a JSON object. The `ok` and `restored_from_return_entry`
@@ -56,12 +58,12 @@ In the focused field, pass the full text as one single-quoted shell argument
 with actual line breaks, not literal `\n` or Bash-style `$'...'` quoting:
 
 ```sh
-device-cli app type 'First line
+device-cli type --at 500 600 'First line
 Second line'
 ```
 
 In the shell tool's JSON input, encode that line break once as `\n`:
 
 ```json
-{"command":"device-cli app type 'First line\nSecond line'"}
+{"command":"device-cli type --at 500 600 'First line\nSecond line'"}
 ```

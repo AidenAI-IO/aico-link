@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
+	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -322,5 +326,46 @@ func TestSkillUTGReflectionForkDoesNotAppendOrLearnHiddenFrames(t *testing.T) {
 	g := newConactRun(rt).graph
 	if g.Nodes["clock_screen"] != nil || len(g.route("phone_home", "phone_settings", "nav")) != 1 {
 		t.Fatalf("expected the next bridge run to load only the visible transition: %+v", g)
+	}
+}
+
+// A look --region detail crop follows the full frame in one state message. Only
+// the full frame may become the previous frame of the next ledger step.
+func TestConactVisibleStepsIgnoresDetailCrops(t *testing.T) {
+	dir := t.TempDir()
+	frame := func(name string, gray uint8) (string, utgFingerprint) {
+		im := image.NewGray(image.Rect(0, 0, 8, 16))
+		for i := range im.Pix {
+			im.Pix[i] = gray
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, im); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fp, ok := fingerprintUI(buf.Bytes())
+		if !ok {
+			t.Fatal("fixture frame has no fingerprint")
+		}
+		return path, fp
+	}
+	a, fa := frame("a.png", 20)
+	b, fb := frame("b.png", 230)
+	crop, _ := frame("crop.png", 120)
+	shot := func(path string) messages.Attachment {
+		return messages.Attachment{FilePath: path, MIMEType: "image/png", Source: messages.AttachmentSourceScreenshotObservation}
+	}
+	run := &conactRun{stepID: 2, evidenceTag: "tag", steps: []utgStep{{Before: fa, After: fb}, {Before: fb, After: fa}}}
+	evidence := func(id int) string { return fmt.Sprintf("screen %s%d (after) [tag]", conactEvidencePrefix, id) }
+	visible := run.visibleSteps([]messages.Message{
+		{Role: messages.MessageRoleState, Content: "start", Attachments: []messages.Attachment{shot(a)}},
+		{Role: messages.MessageRoleState, Content: evidence(1), Attachments: []messages.Attachment{shot(b), shot(crop)}},
+		{Role: messages.MessageRoleState, Content: evidence(2), Attachments: []messages.Attachment{shot(a)}},
+	})
+	if !visible[1] || !visible[2] {
+		t.Fatalf("visible steps = %v, want both: the crop must not replace the full frame", visible)
 	}
 }
