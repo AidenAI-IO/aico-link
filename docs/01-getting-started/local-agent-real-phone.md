@@ -1,7 +1,7 @@
 ---
 sidebar_position: 1.5
 title: Local Agent with a Real Phone
-description: Start the native Agent, settings page, and Android or iPhone connection with one command.
+description: Run the native Agent on your computer and control your own Android phone or iPhone with one command.
 ---
 
 # Local Agent with a Real Phone
@@ -9,6 +9,11 @@ description: Start the native Agent, settings page, and Android or iPhone connec
 Run Aico directly on your computer with a real phone, without an Aico Link
 board or a Docker sandbox. One launcher starts Config Web, the phone bridge,
 and Agent Web, and stops its own processes together on `Ctrl-C`.
+
+This page is for controlling **your own phone** with a **native** Agent. To run
+the Agent in a Docker container, or to try Aico without a phone (no device,
+MobileGym simulator, emulator, host desktop, or virtual iPhone), use
+[Try Aico on PC (Docker)](try-aico-on-pc.md) instead.
 
 > **Simulator, not a product.** Running Aico on a PC simulates Aico Link in
 > software so you can try Aico before the hardware ships. It is not an officially
@@ -38,18 +43,9 @@ Prepare the connection for the selected mode:
 | Mode | Computer and phone prerequisites | Reference |
 | --- | --- | --- |
 | `android` | macOS/Linux, Android SDK Platform Tools (`adb`), USB debugging authorized or wireless ADB paired; `adb devices` shows `device` | [ADB Android](../../benchmark/adbandroid/README.md) |
-| `iphone-mirroring` | Compatible Mac, Xcode Command Line Tools (`xcrun swiftc`), phone connected in Apple's iPhone Mirroring app and kept locked | [iPhone Mirroring](../../benchmark/iphone_mirroring/README.md) |
 | `ios` | macOS, compatible full Xcode, USB pairing, Developer Mode, an installed signed WDA runner, phone kept unlocked | [pymobiledevice3 / WDA setup](../../benchmark/ios_device/README.md#prerequisites-and-installation) |
 
-For iPhone Mirroring, explicitly request macOS Accessibility and Screen
-Recording access once and approve the application identified by macOS:
-
-```bash
-python3 scripts/local_agent.py iphone-mirroring --request-permissions
-```
-
-Repeat normal startup after approving access. The generated helper path stays
-stable so macOS can retain its permission grants. For direct USB iOS, initial
+For USB iOS, initial
 Trust This Computer and developer/signing authorization still require you;
 the launcher does not bypass them.
 
@@ -59,10 +55,6 @@ Run the command for your connection from the repository root:
 
 ```bash
 python3 scripts/local_agent.py android
-```
-
-```bash
-python3 scripts/local_agent.py iphone-mirroring
 ```
 
 ```bash
@@ -79,21 +71,18 @@ to the running Agent.
 Before reporting ready, the launcher checks the bridge type, claims the task
 session, starts the Agent with matching device/endpoint/task arguments, and
 verifies a fresh screenshot through the Agent. Android setup returns to Home
-and dismisses its keyboard; it does not erase app data. An iPhone Mirroring
-connection screen can itself be captured, so also inspect Apple's connection
-and the Agent's first observation before interacting.
+and dismisses its keyboard; it does not erase app data.
 
 | Mode | Agent Web | Config Web | Bridge | Data directory |
 | --- | --- | --- | --- | --- |
 | `android` | `http://127.0.0.1:8080` | `http://127.0.0.1:8000` | `8899` | `.cache/native-phone-lab/android` |
-| `iphone-mirroring` | `http://127.0.0.1:8081` | `http://127.0.0.1:8001` | `8897` | `.cache/native-phone-lab/iphone-mirroring` |
 | `ios` | `http://127.0.0.1:8082` | `http://127.0.0.1:8002` | `8896` | `.cache/native-phone-lab/ios` |
 
 Each mode keeps its configuration, conversations, quick actions, and logs in a
 separate directory. The launcher preserves existing configuration and customized
 quick actions. It refuses a data directory already marked for another mode and
-does not stop a process occupying one of its ports. Run only one iPhone control
-mode at a time: Mirroring needs the phone locked, while USB/WDA needs it unlocked.
+does not stop a process occupying one of its ports. USB/WDA needs the iPhone
+unlocked while the Agent controls it.
 
 ## Existing Configurations and Device Selection
 
@@ -139,7 +128,6 @@ input when the selected IME cannot be installed. The Appium path sends modified
 UTF-7 through `adb input text`; it cannot send literal `%s`. The two paths are selected when
 the bridge starts and do not fall back to each other. See the
 [Appium UnicodeIME setup](../../benchmark/adbandroid/README.md#appium-unicodeime-alternative).
-Mirroring supports committed Unicode through the Mac.
 
 In USB/WDA mode, the Agent sends the original Unicode through native
 `insert_text` and verifies the result from screenshots. Direct bridge
@@ -162,6 +150,43 @@ In Device CLI mode, a supplied Agent needs an executable `device-cli` beside it
 or on `PATH`.
 Run `python3 scripts/local_agent.py --help` for all options.
 
+## Run Config Web Manually
+
+`scripts/local_agent.py` starts Config Web for you. To run it by hand against a
+native Agent you started yourself, use Config Web's host profile. Build the native binary and the static frontend, then start the portal from the repository root:
+
+```bash
+(cd src/agent && go build -o /absolute/path/to/agent ./cmd/daemon)
+bash scripts/build-config-web.sh
+```
+
+```bash
+/absolute/path/to/agent config-web --local-agent \
+  --config /absolute/path/to/agent-data/agent.toml \
+  --web-root "$PWD/src/config_web/dist" \
+  --agent-url http://127.0.0.1:8080
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Use the same `agent.toml`
+as the running daemon's `-dir`. `--local-agent` defaults to port 8000 and only
+accepts a loopback bind. `--port` and `--agent-url` support other local ports.
+The command inherits the host process environment, including explicit proxy
+settings; it does not load the board's system environment or Wi-Fi proxy.
+
+The native host serves the same PC settings as Launcher, including model
+providers, conversation, search, language, time zone, Realtime and Classic voice,
+memory retention and reset, and Agent logs and support-log export. API keys
+remain write-only. Both the API and navigation
+exclude board Wi-Fi, GPIO, voice hardware, storage maintenance, firmware, and
+system-service controls. Device type and environment bridge connections remain
+launch arguments; the overview reports the running Agent's actual target type.
+
+Saves preserve other configuration sections and request a live reload. The
+status bar distinguishes saved, pending, applied, and failed configuration.
+When the Agent is offline, configuration can still be saved; start it with the
+same data directory to load the saved values. The portal does not start or
+restart the daemon. Existing board and Docker sandbox profiles are unchanged.
+
 ## Stop, Recover, or Switch Modes
 
 Press `Ctrl-C` in the launch terminal. The Agent, Config Web, and bridge started
@@ -171,8 +196,6 @@ one. A child-process failure also stops the other owned processes and reports
 its log path. Logs are `agent.log`, `config-web.log`, and `bridge.log` under the
 target's data directory; credential values are never printed by the launcher.
 
-For an idle Mirroring session, first restore the connection in Apple's app,
-then use **Restore iPhone Mirroring connection** on the Config Web overview.
 For USB/WDA disconnection, unlock/reconnect the phone and rerun the launcher.
 For ADB, restore the device to state `device`, selecting its new serial if
 wireless debugging changed it. Inspect the screen after any input timeout;
@@ -180,7 +203,7 @@ startup and recovery never replay a potentially delivered text/touch request.
 
 Phone Bridge contacts/calendar APIs and board audio, GPIO, USB HID, and firmware
 services are separate capabilities. A screenshot/input connection alone does
-not provide them. For a container-based Agent, see [Try Aico on PC](try-aico-on-pc.md).
+not provide them. For a container-based Agent, see [Try Aico on PC (Docker)](try-aico-on-pc.md).
 After verifying your phone, continue with [Benchmark](../10-benchmark/README.md)
 for suites, scoring, and reports. The bridge-specific references retain manual
 startup commands for debugging individual components.

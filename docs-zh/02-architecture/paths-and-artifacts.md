@@ -8,7 +8,7 @@ sidebar_position: 4
 
 | 路径 | 说明 |
 | --- | --- |
-| `build-host/bin/aico_tests` | 主机原生 C++ 测试二进制文件 |
+| `build-docker-host/bin/aico_tests` | 主机原生 C++ 测试二进制文件 |
 | `output/debian-apps/apps/bin/` | 交叉编译的应用程序和诊断二进制文件 |
 | `output/debian-apps/apps/lib/` | 暂存到 rootfs platform/lib 的运行时库 |
 | `output/debian-apps/apps-audit/` | ELF、依赖和白名单审计结果 |

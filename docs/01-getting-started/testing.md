@@ -59,7 +59,7 @@ checksums the pinned OpenCV-Mobile source when it is not already cached:
 make check-production
 ```
 
-Tests cover UDS messaging, Frame Service protocol, Audio Service protocol, Ring Buffer, Wi-Fi / Agent TOML configuration parsing, image processing, and other modules.
+Tests cover UDS messaging, Frame Service protocol, Audio Service protocol, Ring Buffer, system environment parsing and generation, RK628 HDMI modes, image processing, and other modules.
 
 ## Frame Service Validation
 

@@ -54,6 +54,11 @@ The Agent Web service also exposes:
 
 - `GET /user_files` to view the current report;
 - `GET /user_files?refresh=1` to regenerate the report and redirect to its view;
+- `GET /user_files/preview?type=<memory|skills>&path=<relative-path>` to serve
+  one image file from the memory or skills directory for the report's image
+  previews. The path must be relative and must resolve inside that directory,
+  including after symlinks; only image types are served (SVG is rejected), with
+  `Cache-Control: no-store` and a sandboxing Content-Security-Policy;
 - `POST /user_files/regenerate` to start asynchronous regeneration. A successful
   response means regeneration has started; it does not mean that the new
   report is ready. Poll or reload `GET /user_files` after the generator

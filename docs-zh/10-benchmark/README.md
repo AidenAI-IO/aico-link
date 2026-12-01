@@ -603,7 +603,6 @@ setup/用例日志和 worker 日志、在需要构建镜像时的镜像构建日
 - `AIDEN_BENCHMARK_OPENCLAW_NODE` - 用于运行 OpenClaw 的 Node 运行时。
 - `AIDEN_BENCHMARK_CLAUDE_CODE_EXECUTABLE` - Agent 实验使用的 Claude Code CLI。
 - `AIDEN_BENCHMARK_CODEX_EXECUTABLE` - Agent 实验使用的 Codex CLI。
-- `LANGFUSE_PUBLISH_VERIFY_TIMEOUT_SECONDS` - 发布后回读校验的最长等待时间；默认 660 秒，以覆盖 Langfuse 异步摄取的延迟。
 
 ## 执行模式
 

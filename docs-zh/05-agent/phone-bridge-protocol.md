@@ -28,7 +28,7 @@ GATT Wake 提示。App 打开一个短暂的后台窗口，用其稳定的 `phon
 执行原生命令，并通过 HTTP 提交结果。BLE 从不承载命令或结果载荷，因此使用 BLE Wake
 时手机必须保持连接在开发板的 USB ECM 网络上。该路由不支持剪贴板读写和联系人更新。
 
-PiP Bridge 是一种范围很窄的后台队列模式。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见。在该状态下，公开的 `open_app` 工具会选择可见的系统搜索，而不是其内部的 Phone Bridge 路由；`open_url` 等仅限前台的命令会通过已上报的灵动岛入口恢复配套 App；只有由命令类型（`clipboard_*`、`calendar_*`、`contacts_*`、`notification_send`、`location_get`、`health_query`）支撑的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`、`bridge_location`、`bridge_health`）可以使用 HTTP 队列。
+PiP Bridge 是一种范围很窄的后台队列模式。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见。在该状态下，公开的 `open_app` 工具会选择可见的系统搜索，而不是其内部的 Phone Bridge 路由；`open_url` 等仅限前台的命令会通过已上报的灵动岛入口恢复配套 App；只有由命令类型（`clipboard_*`、`calendar_*`、`contacts_*`、`notification_send`、`location_get`、`health_query`）支撑的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`、`bridge_location`、`bridge_health`）可以使用 HTTP 队列。只有 `bridge_notification` 是模型可直接调用的工具；模型通过 `device-cli app ...` 命令使用剪贴板、日历、联系人、位置和健康工具，这些命令会分发到相同的处理程序。
 
 Android FGS Bridge 也是一种 HTTP 队列模式。前台服务轮询 `/api/phone-bridge/commands?platform=android&phone_id=<stable>&app_state=background&fgs_bridge_enabled=true&limit=10`；开发板将其视为仅用于后台安全数据命令的后台队列消费者。它不把 WebSocket 当作可靠的 Android 后台传输，也不通过 FGS 队列暴露 `open_app`。
 
@@ -52,7 +52,7 @@ Android FGS Bridge 也是一种 HTTP 队列模式。前台服务轮询 `/api/pho
 {
   id: string;              // Unique command ID
   type: string;            // Command type (see below)
-  timeout_ms?: number;     // Timeout milliseconds (optional, default 5000)
+  timeout_ms?: number;     // Timeout milliseconds (optional; caller's value as sent; WebSocket default 5000)
 
   // Following fields used based on type
   app?: string;                  // open_app semantic app name or alias
@@ -568,7 +568,7 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
 - `title`（必填）：通知标题
 - `body`（可选）：通知正文
 - `schedule_at`（可选）：计划发送时间（RFC3339），不填则立即发送
-- `sound`（可选）：是否播放声音，默认 true
+- `sound`（可选）：是否播放声音。开发板总会发送该字段；除非调用设置了 `sound: true`，否则 `bridge_notification` 发送 `false`
 - `badge`（可选）：App 角标数字（iOS）
 
 **iOS 实现**：使用 `UNUserNotificationCenter` 发送本地通知，需要用户授权。
@@ -759,7 +759,7 @@ App 不可见时读取需要 `READ_HEALTH_DATA_IN_BACKGROUND`。
 
 ## 超时与重连
 
-- **超时**：开发板端的每条命令都有 `timeout_ms`；超时后停止等待响应。App 应尽可能在超时之前响应。
+- **超时**：开发板端的每条命令都有 `timeout_ms`；超时后停止等待响应。WebSocket 命令默认 5000 毫秒。对于经由 HTTP 队列发送的命令（PiP、Android FGS、BLE Wake），开发板本地至少等待 10000 毫秒（未设置时为 10000 毫秒），以留出轮询时间；但队列中的命令保留调用方的 `timeout_ms` 值。App 应尽可能在超时之前响应。
 - **重连**：WebSocket 断开后，App 应自动重连，以 3-5 秒的间隔重试。开发板端没有主动重连机制。
 - **幂等**：WebSocket/HTTP 去重会缓存命令 ID，HTTP 队列会重试超时的执行中命令。
   只有对同一条逻辑命令才复用同一个唯一 ID。

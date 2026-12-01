@@ -165,7 +165,7 @@ make check-full     # All required suites, also run by CI
 make test           # Alias for make check-full
 make check-docker   # Docker-backed package contract tests
 make check-production  # Dockerized ARM production smoke test
-make test-clean     # Remove generated build-host/
+make test-clean     # Remove generated build-host/ and build-docker-host/
 ```
 
 `make check` and `make check-full` both build `docker/test/Dockerfile` and

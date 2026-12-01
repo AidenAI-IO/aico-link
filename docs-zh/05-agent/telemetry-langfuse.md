@@ -200,9 +200,6 @@ Langfuse 支持导出数据集条目（通过 UI 或 [Public API](https://langfu
 | `agent_commit` | 构建 Agent 可执行文件时的 Git commit（由应用构建任务通过 ldflags 注入） |
 | `agent_build` | Agent 构建版本号（`YYYYMMDD-HHMMSS-<commit>`） |
 | `firmware_version` | 设备 OTA 状态文件 `/userdata/ota/state.json` 中的 `current_version` |
-| `session_boundary_decision` / `session_boundary_reason` | 本次运行的会话边界分类器输出。 |
-| `session_rotated` | 本次运行在处理用户轮次之前是否归档了之前的活动会话。 |
-| `pending_chunks_recalled` | 显式结果 `source` 为 `pending` 的 `recall_session_chunks` 结果数量；忽略 `chunk_id` 前缀。 |
 
 **Langfuse trace 字段映射：**
 
@@ -243,7 +240,7 @@ uv run python -m runner run --suite suites/phone_control_v1.json --agent-url htt
 
 | 现象 | 可能原因 |
 | --- | --- |
-| 日志 `[telemetry] export episode failed` | `base_url` 不可达、凭据错误、超时，或 Langfuse 版本不支持 OTLP 接入（`< 3.22.0`） |
+| 日志 `[telemetry] export episode <id> failed: <error>` | `base_url` 不可达、凭据错误、超时，或 Langfuse 版本不支持 OTLP 接入（`< 3.22.0`） |
 | 日志 `langfuse rejected N span(s)` | Langfuse 接受了请求但丢弃了部分 span；由于其余部分已被接入，该批次不会重试 |
 | Trace 中没有截图 / 显示 media not yet uploaded | Agent 没有 PATCH 上传状态（已修复）；或者 MinIO 预签名 URL 使用了 `localhost:9090`，设备无法访问；检查 Agent 日志 `[telemetry] screenshot upload failed` |
 
