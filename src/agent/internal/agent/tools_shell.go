@@ -43,7 +43,7 @@ func (t *ShellTool) Name() string { return "shell" }
 func (t *ShellTool) Description() string {
 	device := ""
 	if t.deviceCLI {
-		device = ` To operate the target UI, call THIS shell tool in the foreground with a command such as {"command":"device-cli swipe 500 800 500 300"}; inspect the attached screenshot state. device-cli is not a tool name. `
+		device = ` To operate the target UI, call THIS shell tool in the foreground with a command such as {"command":"device-cli swipe 500 800 500 300"}; inspect the attached screenshot state. device-cli is not a tool name. Read phone data with these commands instead of opening an app: the user's current location is "device-cli app location get" (add --accuracy coarse for city or district); health data is "device-cli app health query --metric steps --metric sleep --from TIME --to TIME" (RFC3339, in the phone time zone from state app_time_zone); clipboard, calendar, contacts and notification commands are listed by "device-cli app --help". State app_connected_apps lists the phone data the user connected; if the app is not listed, ask the user to connect it in Aico App under Connected Apps instead of trying. `
 	}
 	return `Execute a shell command or manage a running shell session on the Aico Link hardware controller. ` +
 		device +

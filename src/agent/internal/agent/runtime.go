@@ -2119,7 +2119,7 @@ func (r *Runtime) availableTools() []langtools.Tool {
 		// Keep the underlying Bridge handlers registered for CLI dispatch,
 		// but give the model only one entry point for these operations.
 		switch tool.Name() {
-		case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts:
+		case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeLocation, toolBridgeHealth:
 			continue
 		}
 		if !builtInToolSpecMetadata[tool.Name()].UIOperation {

@@ -2616,6 +2616,10 @@ func TestRuntimeRunPrunesContextDuringSingleLongToolRun(t *testing.T) {
 		description: "Echo input.",
 		output:      strings.Repeat("bounded tool result ", 20),
 	}
+	resolver := &testModelResolver{
+		model: llmModel,
+		spec:  model.ModelSpec{Provider: "fake", Name: "long-tool-run", MaxOutput: 256},
+	}
 	runtime := NewRuntimeWithDeps(
 		Config{
 			Benchmark:             BenchmarkConfig{Headless: true},
@@ -2625,20 +2629,17 @@ func TestRuntimeRunPrunesContextDuringSingleLongToolRun(t *testing.T) {
 			Instruction:           "Complete every requested step.",
 			MaxIterations:         7,
 		},
-		&testModelResolver{
-			model: llmModel,
-			spec: model.ModelSpec{
-				Provider:      "fake",
-				Name:          "long-tool-run",
-				ContextWindow: 12_000,
-				MaxOutput:     256,
-			},
-		},
+		resolver,
 		NewMemoryManager(""),
 		&ToolSet{tools: map[string]langtools.Tool{"echo": tool}},
 		NewSkillIndex(),
 	)
 	runtime.logger = nil
+	// Size the window from the system prompt so the six tool exchanges, not
+	// prompt growth, decide whether threshold pruning (rather than the hard
+	// input-budget pass) runs.
+	systemPrompt := runtime.buildAgentProfile(runtime.skills, nil, "").SystemPrompt
+	resolver.spec.ContextWindow = tokencounter.EstimateTextTokens(systemPrompt) + 7_600
 
 	result, err := runtime.Run(context.Background(), RunRequest{Input: "run all six steps"})
 	if err != nil {

@@ -21,6 +21,8 @@ var commandUsage = []string{
 	"app contacts create --name NAME [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT]",
 	"app contacts update --contact-id ID [--name NAME] [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT]",
 	"app notification send --title TITLE [--body TEXT] [--schedule-at TIME] [--sound[=true|false]] [--badge N]",
+	"app location get [--accuracy precise|coarse] [--address[=true|false]]",
+	"app health query --metric NAME [--metric NAME ...] --from TIME --to TIME [--granularity hour|day|total]",
 	"open APP", "url URL", "quick ACTION", "scroll DY", "move X Y",
 }
 
@@ -44,6 +46,8 @@ var helpNotes = map[string]string{
 	"app calendar":       "Use RFC3339 times with a timezone. For query, --start aliases --from and --end aliases --to.",
 	"app contacts":       "Repeat --phone-number or --email to supply multiple values.",
 	"app notification":   "Use an RFC3339 time with a timezone for --schedule-at. Omit it to send immediately; sound defaults to false.",
+	"app location":       "Reads one fix. Accuracy defaults to precise; use coarse when the city or district is enough. The address is resolved on the phone unless --address=false.",
+	"app health":         "Read-only. Metrics: steps, distance, active_energy, heart_rate, resting_heart_rate, sleep, body_mass, workouts. Granularity defaults to day (at most 92 days); hour covers at most 7 days, total at most 366. --start aliases --from and --end aliases --to.",
 	"look":               "Attach the screen to the shell result at shell exit; --region also attaches a detail crop. --save (or --dir) saves a JPEG (default directory /tmp) and prints its path instead. Region coordinates are normalized to 0–1000.",
 	"type":               "Enter text in the focused field through native insertion when available, otherwise the companion clipboard when usable, otherwise device input; native and clipboard entry verify the field. --at X Y taps the field first and waits for it to settle (at most 1 second).",
 	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. In an Agent shell, request a screenshot at shell exit.",

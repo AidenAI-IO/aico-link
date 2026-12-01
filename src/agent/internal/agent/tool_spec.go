@@ -311,6 +311,18 @@ var builtInToolSpecMetadata = map[string]toolSpecMetadata{
 		ExampleInput:   `{"action":"query","limit":20}`,
 		AgentPlatforms: []string{"ios", "android"},
 	},
+	toolBridgeLocation: {
+		Category:       "bridge",
+		InputMode:      toolInputModeJSON,
+		ExampleInput:   `{"accuracy":"precise"}`,
+		AgentPlatforms: []string{"ios", "android"},
+	},
+	toolBridgeHealth: {
+		Category:       "bridge",
+		InputMode:      toolInputModeJSON,
+		ExampleInput:   `{"metrics":["steps","sleep"],"from":"2026-07-10T00:00:00+08:00","to":"2026-07-11T00:00:00+08:00"}`,
+		AgentPlatforms: []string{"ios", "android"},
+	},
 }
 
 func toolSpecBoolPtr(value bool) *bool {

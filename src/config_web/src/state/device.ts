@@ -249,7 +249,7 @@ export function createDeviceState(
     }
     if (!local && route.startsWith('/advanced')) names.push('lan');
     if (!local && route === '/advanced') names.push('usb');
-    if (route === '/advanced/logs/agent' || (container && route.startsWith('/voice')))
+    if (route === '/advanced/logs/agent' || (local && route.startsWith('/voice')))
       names.push('device');
     if (route === '/advanced/mcp') names.push('mcp');
     if (!local && route.startsWith('/firmware')) names.push('otaLogs');

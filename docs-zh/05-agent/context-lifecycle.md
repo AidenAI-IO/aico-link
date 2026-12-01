@@ -115,7 +115,7 @@ commit task Episode and notify background consolidation
 
 ### 运行时上下文
 
-运行时上下文按请求提供，不会写回记忆。目前它的主要来源是手机桥接（Phone Bridge）。手机桥接维护连接状态、平台、心跳时间、App 前台/后台状态、返回入口状态、PiP Bridge 状态以及最新的手机环境。每次运行只接收紧凑的状态事实：连接状态、系统类型和版本、区域设置/时区、屏幕尺寸、返回入口是否可见、PiP Bridge 状态，以及已确认可启动的第三方 App 候选项。桥接断开时，过期的环境数据会被清除。
+运行时上下文按请求提供，不会写回记忆。目前它的主要来源是手机桥接（Phone Bridge）。手机桥接维护连接状态、平台、心跳时间、App 前台/后台状态、返回入口状态、PiP Bridge 状态以及最新的手机环境。每次运行在 `<state>` 块中接收紧凑的状态事实：`app_connected`、`app_state`、`app_platform`、`app_pip_enabled`、`app_fgs_enabled`、`app_connected_apps`（用户在配套 App 中连接的手机数据）以及 `app_time_zone`（手机时区）。桥接断开时，过期的环境数据会被清除，但会保留最后一次的已连接应用和手机时区，因为处于后台的 iOS App 仍会执行数据命令。实时语音模型不接收 `<state>`；它的会话指令中包含同样的已连接应用和手机时区，会话时间也按手机时区计算。
 
 工具可用性与面向模型的运行时上下文文本分开评估。在每次对话运行之前，Agent 会根据同一份实时的 Phone Bridge 和 BLE 能力，过滤仅限 App 的工具及其支持的操作。`open_app` 始终保留，因为它可以选择 BridgeOpenApp，或回退到 SearchLaunchApp。当为 HTTP(S) URL 配置了可见浏览器回退时，`open_url` 也会保留。只有当前台 Phone Bridge、灵动岛恢复、PiP/FGS 轮询、iOS BLE Wake 或直接 BLE 通知查询路径能够执行相应操作时，才会暴露 `bridge_clipboard`、`bridge_calendar`、`bridge_contacts` 和 `bridge_notification`。在仅有 iOS BLE Wake 的状态下，剪贴板操作和联系人更新会被省略；联系人查询/创建以及通知发送/查询则各自独立过滤。
 
