@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from mnk_provider import execute_mnk_request
+from screenshot_encoding import screenshot_quality
 from setup_token_registry import SetupTokenRegistry, setup_token_from_payload
 
 from .actions import action_to_dict, build_action
@@ -429,23 +430,26 @@ def _handler_for(bridge: BridgeServer):
             if state is None:
                 raise NoBridgeEnvAvailableError("no MobileGym env is available")
 
+            requested_format = str(payload.get("format") or "jpeg")
+            quality = screenshot_quality(payload) or 80
+
             async def get_frame(env: Any) -> dict[str, Any]:
-                observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
+                page = getattr(env, "page", None)
+                if requested_format.strip().lower() in {"jpeg", "jpg"} and callable(getattr(page, "screenshot", None)):
+                    # The environment's observation API already encodes a quality-80 JPEG.
+                    image = await page.screenshot(type="png")
+                    screenshot = encode_screenshot(image, mime_type="image/png")
+                else:
+                    observation = await _maybe_await(env.get_observation())
+                    screenshot = _encode_observation_screenshot(observation)
+                    image = base64.b64decode(screenshot["data"])
                 seq = int(getattr(state, "_screenshot_seq", 0)) + 1
                 state._screenshot_seq = seq
-                image = base64.b64decode(screenshot["data"])
-                requested_format = str(payload.get("format") or "jpeg")
-                quality = payload.get("quality")
-                try:
-                    quality_value = int(quality) if quality is not None else 80
-                except (TypeError, ValueError):
-                    quality_value = 80
                 image, pixel_format = encode_image_as_format(
                     image,
                     str(screenshot.get("format") or ""),
                     requested_format,
-                    quality_value,
+                    quality,
                 )
                 return encode_provider_frame(
                     image,

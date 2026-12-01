@@ -25,7 +25,7 @@ Debian 使用 systemd 作为 PID 1。产品服务由 `aico.target` 归组；启�
 | `aico-usb-gadget.service` | 创建键盘、指针、Consumer Control 和 ECM 功能 |
 | `aico-usb-dnsmasq.service` | 仅在 `usb0` 上提供 DHCP |
 | `aico-usb-ecm-watchdog.service` | 恢复已确认停滞的 ECM 会话 |
-| `aico-wlan-guard.service` | 执行有次数上限的 Wi-Fi 恢复 |
+| `aico-wlan-guard.service` | 执行有次数上限的 Wi-Fi 恢复（默认禁用） |
 | `aico-frame.service` | 运行 HDMI frame 服务 |
 | `aico-audio.service` | 运行音频采集和播放 |
 | `aico-ble.service` | 运行 BLE 唤醒和 ANCS 集成 |
@@ -191,7 +191,8 @@ iw dev wlan0 vendor send 0x001a11 0x1018 \
 `/sys/module/aic8800_fdrv/parameters/lp_on` 报告的是启动策略，而不是实际的睡眠驻留情况或之后的运行时覆盖。
 请单独测量开发板功耗，并确保两次读数的流量、服务和挂起状态相同。此 Wi-Fi 控制不会启用蓝牙单独的厂商低功耗模式。
 
-`aico-wlan-guard.service` 每 10 秒检查一次 Wi-Fi 网关。ICMP 响应或新的 ARP 应答都会被接受，因此过滤 ping 的 AP
+`aico-wlan-guard.service` 默认禁用：`/etc/aico_boot.conf` 中的 `ENABLE_WLAN_GUARD=0` 会让它的 `ExecCondition` 跳过启动。
+将其设为 `1` 后，运行 `sudo systemctl start aico-wlan-guard.service` 或重启设备即可启用，因为启动时被跳过的 guard 不会自行启动。启用后，它每 10 秒检查一次 Wi-Fi 网关。ICMP 响应或新的 ARP 应答都会被接受，因此过滤 ping 的 AP
 不会触发反复断开。连续五次检查失败后，它会重新关联，必要时再循环重启接口并重启 supplicant。DHCP 仍由
 systemd-networkd 负责。guard 对 supplicant 使用 `Wants=`，因此重启 supplicant 不会终止它自己的恢复流程。
 

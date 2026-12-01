@@ -13,6 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from screenshot_encoding import screenshot_quality
 from mnk_provider import execute_mnk_request, validate_insert_text
 from setup_token_registry import SetupTokenRegistry, setup_token_from_payload
 
@@ -213,8 +214,9 @@ def _handler_for(bridge: ADBBridgeServer):
             task_id = benchmark_task_id_from_headers(self.headers)
             bridge.state.check_task_access(task_id)
             bridge.state.renew_task_if_owner(task_id)
+            quality = screenshot_quality(payload)
             with bridge.state.lock:
-                jpeg, width, height = bridge.state.device.screenshot_jpeg()
+                jpeg, width, height = bridge.state.device.screenshot_jpeg(quality)
                 seq = int(getattr(bridge.state, "_screenshot_seq", 0)) + 1
                 bridge.state._screenshot_seq = seq
                 device = bridge.state.device

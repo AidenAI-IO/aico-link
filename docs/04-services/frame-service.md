@@ -27,7 +27,6 @@ Allowing multiple processes to directly open `/dev/video0` can lead to resource 
 | Warm-up frames | Mode-aware | `6` with persistent STREAMON; `0` when streaming restarts per request |
 | Production ring usage | `0` | Health reports `ring_buffer_size=0`, `ring_buffer_used=0` |
 | Pixel format | `auto` | RK628 uses NV16 capture with NV12 output. TC358743 and unidentified bridges use native NV12. |
-| Screenshot max edge | `960` | Related to Go screenshot tool default compression strategy |
 
 ## Startup
 
@@ -111,10 +110,11 @@ row padding and samples every other interleaved UV row directly from the
 mapped NV16 frame. The payload has `width * height * 3 / 2` bytes. An explicit
 `nv16` requests native NV16 output, and `nv12` requests native NV12 capture.
 
-JPEG requests use the RV1106 Rockit MPI VENC hardware encoder by default for
-compact NV12. The service copies the frame into an MMZ buffer using the
-vendor-calculated horizontal and vertical alignment, synchronizes caches,
-and retains the channel between requests. JPEG requests share the encoder
+Screenshots default to JPEG quality `20`. The RV1106 Rockit MPI VENC
+hardware encoder uses 4:2:0 chroma subsampling and is the default for compact
+NV12. The service copies the frame into an MMZ buffer using the vendor-calculated
+horizontal and vertical alignment, synchronizes caches, and retains the channel
+between requests. JPEG requests share the encoder
 lock, including during background warm-up, so concurrent clients continue to
 use hardware. A size change recreates the channel. Set
 `FRAME_SERVICE_JPEG_ENCODER=software` in `/etc/aico_frame_service.conf` to

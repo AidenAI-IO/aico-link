@@ -4,7 +4,7 @@ sidebar_position: 3
 
 # Tools HTTP API
 
-In every input mode, the Agent exposes Agent-owned tools that can be safely invoked via HTTP for external agents or manual calls. Internal maintenance tools (such as `skill_manage`) are not exposed via HTTP.
+In every input mode, the Agent exposes Agent-owned tools that can be safely invoked via HTTP for external agents or manual calls. Tools reserved for the Agent's own use (such as `skill_manage`, `config_update`, and `read_image`) are not exposed via HTTP.
 
 For MCP Streamable HTTP on the same Agent (`POST /mcp`), see [mcp.md](./mcp.md).
 
@@ -118,7 +118,14 @@ attaches the keyboard and later ones reuse it; touch input does not detach it.
 Separate HTTP invocations each manage their own keyboard scope. Other HTTP
 tools retain normal client-cancellation behavior.
 
-The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but internal maintenance tools such as `skill_manage` and `skill_mark_used` are never listed or callable through the default HTTP Tool API.
+The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but the following tools are never listed or callable through the default HTTP Tool API:
+
+- skill maintenance: `skill_manage`, `skill_mark_used`;
+- the Agent's own settings edits: `config_get`, `config_update` (Config Web is the HTTP surface for settings);
+- `read_image`;
+- context navigation: `fold_subtask`, `utg_search`, `utg_goto`;
+- internal launch helpers: `search_launch_app`, `bridge_open_app`;
+- tools proxied from external MCP servers.
 
 Each descriptor also reports how the conversational model sees the tool:
 `agent_exposed` tells whether the model can call it, `agent_platforms` lists the

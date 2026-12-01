@@ -26,6 +26,7 @@ except ImportError as exc:  # pragma: no cover - exercised by the image prefligh
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPO_ROOT / "tests" / "test-manifest.yaml"
+CI_SHARDS = ("host", "agent", "benchmark")
 
 
 class ManifestError(RuntimeError):
@@ -90,6 +91,8 @@ def load_manifest() -> list[dict[str, Any]]:
             raise ManifestError(f"suite {name} has invalid timeout_seconds")
         suite = dict(suite)
         suite["required"] = bool(suite.get("required", True))
+        if suite.get("ci_shard", "host") not in CI_SHARDS:
+            raise ManifestError(f"suite {name} has an invalid ci_shard")
         suite["workdir"] = suite.get("workdir", ".")
         if not isinstance(suite["workdir"], str) or Path(suite["workdir"]).is_absolute():
             raise ManifestError(f"suite {name} has an invalid workdir")
@@ -153,6 +156,13 @@ def select_suites(
     if not selected:
         raise ManifestError("no suites selected")
     return selected
+
+
+def ci_matrix(suites: list[dict[str, Any]]) -> dict[str, Any]:
+    groups: dict[str, list[str]] = {}
+    for suite in select_suites(suites, profile="full"):
+        groups.setdefault(suite.get("ci_shard", "host"), []).append(suite["name"])
+    return {"include": [{"shard": shard, "suites": names} for shard, names in groups.items()]}
 
 
 def unavailable_result(suite: dict[str, Any], reason: str, *, always_fail: bool = False) -> dict[str, Any]:
@@ -249,7 +259,10 @@ def main() -> int:
         default=[],
         help="promote an optional suite to required; repeatable",
     )
-    parser.add_argument("--list", action="store_true", help="list suites and exit")
+    output_mode = parser.add_mutually_exclusive_group()
+    output_mode.add_argument("--list", action="store_true", help="list suites and exit")
+    output_mode.add_argument("--ci-matrix", action="store_true",
+                             help="print the full profile split into CI shards as JSON and exit")
     parser.add_argument("--summary", type=Path, help="write a JSON summary")
     args = parser.parse_args()
 
@@ -266,6 +279,9 @@ def main() -> int:
         return 0
 
     try:
+        if args.ci_matrix:
+            print(json.dumps(ci_matrix(suites)))
+            return 0
         selected = select_suites(
             suites,
             profile=args.profile,

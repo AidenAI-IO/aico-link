@@ -611,7 +611,7 @@ func drawTouchGesturePostMarkers(jpegData []byte, markers []touchGesturePostMark
 	}
 
 	var output bytes.Buffer
-	if err := jpeg.Encode(&output, marked, &jpeg.Options{Quality: 90}); err != nil {
+	if err := jpeg.Encode(&output, marked, &jpeg.Options{Quality: screenshotJPEGQuality}); err != nil {
 		return nil, fmt.Errorf("encode marked screenshot image: %w", err)
 	}
 	return output.Bytes(), nil

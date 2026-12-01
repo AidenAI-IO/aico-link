@@ -16,7 +16,7 @@ copied to the board and placed on `PATH`.
 example_wakeup
 ```
 
-Listens for GPIO 33/GPIO 32 falling edge. Typical hardware connection: button connects GPIO to GND with internal pull-up.
+Uses `WakeupListener` to listen for falling edges on GPIO 33 and GPIO 32, for example a button that connects a GPIO with internal pull-up to GND. On Aico Link SCH v1 these pins drive RK628 power and reset, and voice wakeup arrives as MCU events, so do not run this example there unless you have rewired the pins as inputs.
 
 ## Audio Capture
 
@@ -80,6 +80,8 @@ For more information, see [USB HID and Device Control](../04-services/usb-hid.md
 | `hello` | Basic C program verification |
 | `trigger` | GPIO / trigger-related utility |
 | `audio_stream` | Audio stream example tool |
-| `agent config-web` | Configuration web service |
 | `frame_service_cli` | Frame Service debugging CLI |
 | `audio_service_cli` | Audio Service debugging CLI |
+
+The configuration web service is not a CMake example; it is the Go Agent
+subcommand `agent config-web`.

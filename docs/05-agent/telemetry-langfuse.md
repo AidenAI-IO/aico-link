@@ -200,9 +200,6 @@ Field mapping:
 | `agent_commit` | Git commit when Agent binary was built (application build task ldflags injection) |
 | `agent_build` | Agent build version number (`YYYYMMDD-HHMMSS-<commit>`) |
 | `firmware_version` | `current_version` from device OTA state `/userdata/ota/state.json` |
-| `session_boundary_decision` / `session_boundary_reason` | Session-boundary classifier output for the run. |
-| `session_rotated` | Whether the run archived the previous active session before handling the user turn. |
-| `pending_chunks_recalled` | Number of `recall_session_chunks` results whose explicit result `source` is `pending`; `chunk_id` prefixes are ignored. |
 
 **Langfuse trace field mapping:**
 
@@ -243,7 +240,7 @@ After new tasks are added to the suite, use the benchmark runner for automated r
 
 | Symptom | Possible Cause |
 | --- | --- |
-| Log `[telemetry] export episode failed` | `base_url` unreachable, incorrect credentials, timeout, or a Langfuse version without OTLP ingestion (`< 3.22.0`) |
+| Log `[telemetry] export episode <id> failed: <error>` | `base_url` unreachable, incorrect credentials, timeout, or a Langfuse version without OTLP ingestion (`< 3.22.0`) |
 | Log `langfuse rejected N span(s)` | Langfuse accepted the request but dropped spans; the batch is not retried because the rest was ingested |
 | Trace has no screenshots / media not yet uploaded | Agent did not PATCH upload status (fixed); or MinIO presigned URL uses `localhost:9090`, device cannot access; check agent log `[telemetry] screenshot upload failed` |
 

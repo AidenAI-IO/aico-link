@@ -573,16 +573,18 @@ def test_api_screen_is_removed():
         assert body["ok"] is False
 
 
-def test_provider_screenshot_converts_png_observation_to_jpeg():
+def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
     png_buf = io.BytesIO()
     Image.new("RGB", (2, 1), "red").save(png_buf, format="PNG")
     png_bytes = png_buf.getvalue()
 
+    async def capture(*, type):
+        assert type == "png"
+        return png_bytes
+
     with OwnerLoop() as owner:
         env = FakeEnv(owner.loop)
-        env.observation = types.SimpleNamespace(
-            screenshot=png_bytes, width=2, height=1, mime_type="image/png"
-        )
+        env.page = types.SimpleNamespace(screenshot=capture)
         state = BridgeEpisodeState(env, owner_loop=owner.loop)
         server = BridgeServer(state, host="127.0.0.1", port=0)
         try:
@@ -591,7 +593,7 @@ def test_provider_screenshot_converts_png_observation_to_jpeg():
                 server.base_url,
                 "POST",
                 "/api/providers/screenshot",
-                {"format": "jpeg", "quality": 80},
+                {"format": "jpeg", "quality": 20},
             )
         finally:
             server.stop()
@@ -600,7 +602,10 @@ def test_provider_screenshot_converts_png_observation_to_jpeg():
     meta = body["data"]["meta"]
     image = base64.b64decode(body["data"]["image"])
     assert meta["pixel_format"] == "jpeg"
-    assert image.startswith(b"\xff\xd8")
+    expected = io.BytesIO()
+    Image.new("RGB", (2, 1), "red").save(expected, format="JPEG", quality=20, subsampling=2)
+    assert image == expected.getvalue()
+    assert "get_observation" not in env.calls
     assert meta["bytes"] == len(image)
 
 
