@@ -122,7 +122,7 @@ class VPhoneDevice:
         self._screen_size = (width, height)
         return self._screen_size
 
-    def screenshot_jpeg(self) -> tuple[bytes, int, int, int, int]:
+    def screenshot_jpeg(self, quality: int | None = None) -> tuple[bytes, int, int, int, int]:
         """Capture full-color PNG, scale it, and return JPEG plus both dimensions."""
         with self._capture_lock:
             png = self._capture_png()
@@ -136,7 +136,7 @@ class VPhoneDevice:
             new_height = max(1, round(image.height * self.screenshot_max_width / image.width))
             image = image.resize((self.screenshot_max_width, new_height), Image.Resampling.LANCZOS)
         output = io.BytesIO()
-        image.save(output, format="JPEG", quality=self.jpeg_quality)
+        image.save(output, format="JPEG", quality=quality or self.jpeg_quality, subsampling=2)
         return output.getvalue(), image.width, image.height, source_width, source_height
 
     def _capture_png(self) -> bytes:

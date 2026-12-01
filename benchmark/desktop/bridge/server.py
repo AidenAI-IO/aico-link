@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from mnk_provider import execute_mnk_request
+from screenshot_encoding import screenshot_quality
 from setup_token_registry import SetupTokenRegistry, setup_token_from_payload
 
 from .device import DesktopDevice, DesktopDeviceError
@@ -103,11 +104,8 @@ def _handler_for(bridge: DesktopBridgeServer):
 
         def _screenshot(self, payload: dict[str, Any]) -> None:
             task_id = benchmark_task_id_from_headers(self.headers); bridge.state.check_task_access(task_id)
-            quality = int(payload.get("quality", 85) or 85)
-            try:
-                image, width, height = bridge.state.device.screenshot_jpeg(quality)
-            except TypeError:
-                image, width, height = bridge.state.device.screenshot_jpeg()
+            quality = screenshot_quality(payload) or 85
+            image, width, height = bridge.state.device.screenshot_jpeg(quality)
             bridge.state.screenshot_seq += 1
             self._send(200, bridge_ok(encode_provider_frame(image, width=width, height=height, seq=bridge.state.screenshot_seq, backend=getattr(bridge.state.device, "backend", "desktop"))))
 

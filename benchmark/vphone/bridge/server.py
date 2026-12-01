@@ -7,6 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from screenshot_encoding import screenshot_quality
 from mnk_provider import execute_mnk_request
 
 from .client import VPhoneSocketError
@@ -93,7 +94,7 @@ def _handler_for(bridge: VPhoneBridgeServer):
                 if path == "/api/setup":
                     self._handle_setup()
                 elif path == "/api/providers/screenshot":
-                    self._handle_provider_screenshot()
+                    self._handle_provider_screenshot(payload)
                 elif path == "/api/providers/mnk":
                     self._handle_provider_mnk(payload)
                 elif path in {"/api/release", "/release"}:
@@ -139,11 +140,12 @@ def _handler_for(bridge: VPhoneBridgeServer):
             task_id = benchmark_task_id_from_headers(self.headers)
             self._send_json(200, bridge_ok({"released": bridge.state.release(task_id)}))
 
-        def _handle_provider_screenshot(self) -> None:
+        def _handle_provider_screenshot(self, payload: dict[str, Any]) -> None:
             task_id = benchmark_task_id_from_headers(self.headers)
             bridge.state.check_task_access(task_id)
+            quality = screenshot_quality(payload)
             with bridge.state.lock:
-                payload, width, height, source_width, source_height = bridge.state.device.screenshot_jpeg()
+                payload, width, height, source_width, source_height = bridge.state.device.screenshot_jpeg(quality)
                 seq = int(getattr(bridge.state, "_screenshot_seq", 0)) + 1
                 bridge.state._screenshot_seq = seq
             self._send_json(

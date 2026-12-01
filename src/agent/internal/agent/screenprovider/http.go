@@ -128,9 +128,8 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 		return nil, nil, CaptureInfo{}, fmt.Errorf("decode screenshot provider image: %w", err)
 	}
 	meta := parsed.Data.Meta
-	if format == "jpeg" {
-		// Bridges can ignore quality and return PNG or already-encoded JPEG.
-		// Apply the requested encoding before handing the frame to the agent.
+	if format == "jpeg" && meta.PixelFormat == "png" {
+		// Some bridges return lossless PNG for JPEG requests.
 		imageBytes, err = EncodeImageToJPEG(imageBytes, quality)
 		if err != nil {
 			return nil, nil, CaptureInfo{}, fmt.Errorf("encode screenshot provider image: %w", err)

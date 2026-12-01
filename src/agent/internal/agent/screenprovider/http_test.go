@@ -54,7 +54,7 @@ func TestHTTPProviderFetchesFrame(t *testing.T) {
 	}{
 		{format: "png", encode: png.Encode},
 		{format: "jpeg", encode: func(w io.Writer, img image.Image) error {
-			return jpeg.Encode(w, img, &jpeg.Options{Quality: 90})
+			return jpeg.Encode(w, img, &jpeg.Options{Quality: 20})
 		}},
 	} {
 		t.Run(tc.format, func(t *testing.T) {
@@ -62,13 +62,13 @@ func TestHTTPProviderFetchesFrame(t *testing.T) {
 			if err := tc.encode(&source, frame); err != nil {
 				t.Fatal(err)
 			}
-			decoded, _, err := image.Decode(bytes.NewReader(source.Bytes()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var want bytes.Buffer
-			if err := jpeg.Encode(&want, decoded, &jpeg.Options{Quality: 20}); err != nil {
-				t.Fatal(err)
+			want := source.Bytes()
+			if tc.format == "png" {
+				var err error
+				want, err = EncodeImageToJPEG(source.Bytes(), 20)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost || r.URL.Path != Path {
@@ -110,7 +110,7 @@ func TestHTTPProviderFetchesFrame(t *testing.T) {
 			if meta == nil || meta.Seq != 7 || meta.Width != 32 || meta.PixelFormat != "jpeg" || meta.Bytes != uint64(len(data)) {
 				t.Fatalf("unexpected metadata: %#v", meta)
 			}
-			if !bytes.Equal(data, want.Bytes()) {
+			if !bytes.Equal(data, want) {
 				t.Fatal("agent did not receive the expected Q20 JPEG")
 			}
 			if info.Backend != "adb" {

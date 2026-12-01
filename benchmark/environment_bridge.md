@@ -168,9 +168,9 @@ not a legacy tool invocation: when environment-bridge mode is on, the agent keep
 
 Bridges may ignore unsupported capture options such as `raw` or `crop_black`
 and return the format they actually produced in `meta.pixel_format`. The Agent
-requests JPEG quality `20` for screenshots and re-encodes bridge responses as
-4:2:0 JPEG at the requested quality. This also handles bridges that ignore
-`quality` or return PNG for a JPEG request.
+requests JPEG quality `20` for screenshots. The bridge applies the requested
+quality when encoding the capture. The Agent uses JPEG responses as received
+and encodes PNG responses at the requested quality if JPEG was requested.
 
 Clients and bridges treat a single capture as a 30 second operation. The agent
 HTTP provider, runner pre/post capture, and `POST /api/providers/screenshot`

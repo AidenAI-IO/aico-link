@@ -128,7 +128,7 @@ def encode_image_as_format(
     try:
         image = Image.open(io.BytesIO(payload)).convert("RGB")
         encoded = io.BytesIO()
-        image.save(encoded, format="JPEG", quality=min(100, quality))
+        image.save(encoded, format="JPEG", quality=min(100, quality), subsampling=2)
         return encoded.getvalue(), "jpeg"
     except Exception:
         return payload, current or "png"
