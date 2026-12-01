@@ -4,7 +4,7 @@ import "time"
 
 const (
 	DefaultFrameSocket = "/run/frame_service/frame_service.sock"
-	DefaultJPEGQuality = 80
+	DefaultJPEGQuality = 20
 	DefaultTimeout     = 30 * time.Second
 	Path               = "/api/providers/screenshot"
 	TaskIDHeader       = "benchmark-task-id"

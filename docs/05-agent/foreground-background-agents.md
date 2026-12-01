@@ -236,7 +236,7 @@ The timeline is an observer view, not the backend context. It keeps the 40 most
 recent steps per task: status changes, tool calls (updated in place by their
 result), and assistant messages, each detail cut to 400 characters. Output of
 tools that read private phone data (clipboard, calendar, contacts,
-notifications) is left out. Timelines are kept in memory for unfinished tasks
+notifications, location, health) is left out. Timelines are kept in memory for unfinished tasks
 and the 16 most recently finished ones, and are lost when the daemon restarts.
 
 ## Backend interruption context
@@ -301,9 +301,16 @@ user messages. Delivery follows three rules:
 Terminal result delivery has three manager-owned phases: queued, claimed by a
 foreground session, and delivering. Draining claims an update but does not mark
 it delivered. Immediately before text injection, the foreground resolves every
-claimed snapshot against current manager state; after the realtime provider
-accepts the response request, it acknowledges the update. If the session ends
-first, the claim is released to the pending queue for a later session.
+claimed snapshot against current manager state. The update is acknowledged
+only after the user has heard it: the response that tells it completes and its
+playback drains. A response that fails, is muted, or does not finish playing
+returns the update to the queue to be told again, and after three tellings that
+fail or do not finish playing it counts as delivered. When the user speaks over
+a result, the user's words decide whether it is told again, asked about, or
+dropped (decision op `interrupted_report`). If the session ends first, the
+claim is released to the pending queue for a later session. See
+[Event and history lifecycle](realtime-voice.md#event-and-history-lifecycle)
+for the full rules.
 
 Calling `cancel_agent_task` for a completed, failed, or cancelled task preserves
 that historical task status but suppresses its result while the delivery is

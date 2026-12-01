@@ -42,9 +42,9 @@ class FakeVPhoneDevice:
     def screen_size(self):
         return self.width, self.height
 
-    def screenshot_jpeg(self):
-        self.calls.append(("screenshot_jpeg",))
-        return b"vphone-jpeg", 720, 1561, self.width, self.height
+    def screenshot_jpeg(self, quality=None):
+        self.calls.append(("screenshot_jpeg", quality))
+        return b"vphone-jpeg", 498, 1080, self.width, self.height
 
     def tap(self, x, y):
         self.calls.append(("tap", x, y))
@@ -182,7 +182,7 @@ def test_provider_screenshot_contains_scaled_and_source_dimensions(bridge):
     )
     assert status == 200
     meta = body["data"]["meta"]
-    assert (meta["width"], meta["height"]) == (720, 1561)
+    assert (meta["width"], meta["height"]) == (498, 1080)
     assert (meta["source_width"], meta["source_height"]) == (1290, 2796)
     assert base64.b64decode(body["data"]["image"]) == b"vphone-jpeg"
 
@@ -193,17 +193,17 @@ def test_provider_screenshot_returns_frame_metadata(bridge):
         base_url,
         "/api/providers/screenshot",
         method="POST",
-        payload={"format": "jpeg", "quality": 80},
+        payload={"format": "jpeg", "quality": 20},
     )
     assert status == 200
     assert body["ok"] is True
     data = body["data"]
-    assert (data["meta"]["width"], data["meta"]["height"]) == (720, 1561)
+    assert (data["meta"]["width"], data["meta"]["height"]) == (498, 1080)
     assert (data["meta"]["source_width"], data["meta"]["source_height"]) == (1290, 2796)
     assert data["meta"]["pixel_format"] == "jpeg"
     assert data["capture_info"]["capture_backend"] == "vphone"
     assert base64.b64decode(data["image"]) == b"vphone-jpeg"
-    assert ("screenshot_jpeg",) in device.calls
+    assert ("screenshot_jpeg", 20) in device.calls
 
 
 def test_mnk_provider_executes_click_and_drag(bridge):
@@ -444,13 +444,13 @@ def test_parallel_tool_requests_are_serialized_by_device_lock():
             self.max_active = 0
             self.counter_lock = threading.Lock()
 
-        def screenshot_jpeg(self):
+        def screenshot_jpeg(self, quality=None):
             with self.counter_lock:
                 self.active += 1
                 self.max_active = max(self.max_active, self.active)
             try:
                 time.sleep(0.05)
-                return super().screenshot_jpeg()
+                return super().screenshot_jpeg(quality)
             finally:
                 with self.counter_lock:
                     self.active -= 1

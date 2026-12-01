@@ -721,7 +721,7 @@ func compressCLIFrame(v visualScreenshotObservation) visualScreenshotObservation
 		}
 	}
 	var out bytes.Buffer
-	if jpeg.Encode(&out, dst, &jpeg.Options{Quality: 78}) != nil {
+	if jpeg.Encode(&out, dst, &jpeg.Options{Quality: screenshotJPEGQuality}) != nil {
 		return v
 	}
 	v.ImageBytes = out.Bytes()

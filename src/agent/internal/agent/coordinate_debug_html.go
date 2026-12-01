@@ -363,7 +363,6 @@ async function captureFromDevice() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 format: 'jpeg',
-                quality: 80,
                 crop_black: currentCropBlackBars(),
                 minimal_width: 0
             })

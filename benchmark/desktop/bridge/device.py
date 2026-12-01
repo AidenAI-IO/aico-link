@@ -130,7 +130,7 @@ class DesktopDevice:
                     f"desktop screenshot is unavailable: {exc}. {self.permission_hint}"
                 ) from exc
             output = io.BytesIO()
-            image.convert("RGB").save(output, format="JPEG", quality=quality, optimize=True)
+            image.convert("RGB").save(output, format="JPEG", quality=quality, subsampling=2, optimize=True)
             return output.getvalue(), int(image.width), int(image.height)
 
         command = self._screenshot_command()
@@ -138,7 +138,7 @@ class DesktopDevice:
             return self._screenshot_windows(quality)
         if not command:
             raise DesktopDeviceError("no screenshot backend available; install pyautogui or screencapture/scrot")
-        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
             path = handle.name
         try:
             result = subprocess.run(command + [path], capture_output=True, timeout=30)
@@ -149,8 +149,7 @@ class DesktopDevice:
                 )
             with open(path, "rb") as image_file:
                 payload = image_file.read()
-            width, height = self._image_size(payload)
-            return payload, width, height
+            return self._encode_capture(payload, quality)
         finally:
             try:
                 os.unlink(path)
@@ -166,10 +165,10 @@ class DesktopDevice:
             "$b=New-Object Drawing.Bitmap($s.Width,$s.Height); "
             "$g=[Drawing.Graphics]::FromImage($b); "
             "$g.CopyFromScreen($s.Location,[Drawing.Point]::Empty,$s.Size); "
-            "$b.Save($args[0],[Drawing.Imaging.ImageFormat]::Jpeg); "
+            "$b.Save($args[0],[Drawing.Imaging.ImageFormat]::Png); "
             "$g.Dispose();$b.Dispose()"
         )
-        with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
             path = handle.name
         try:
             result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script, path], capture_output=True, timeout=30)
@@ -178,8 +177,7 @@ class DesktopDevice:
                 raise DesktopDeviceError(f"PowerShell screenshot failed: {detail or result.returncode}")
             with open(path, "rb") as image_file:
                 payload = image_file.read()
-            width, height = self._image_size(payload)
-            return payload, width, height
+            return self._encode_capture(payload, quality)
         finally:
             try:
                 os.unlink(path)
@@ -281,62 +279,26 @@ class DesktopDevice:
         if self.screenshot_command:
             return shlex.split(self.screenshot_command)
         if self.system == "darwin" and shutil.which("screencapture"):
-            return ["screencapture", "-x", "-t", "jpg"]
+            return ["screencapture", "-x", "-t", "png"]
         for command in (("gnome-screenshot", "-f"), ("scrot",), ("import", "-window", "root")):
             if shutil.which(command[0]):
                 return list(command)
         return []
 
     @staticmethod
-    def _image_size(payload: bytes) -> tuple[int, int]:
+    def _encode_capture(payload: bytes, quality: int) -> tuple[bytes, int, int]:
         try:
             from PIL import Image
-            image = Image.open(io.BytesIO(payload))
-            return int(image.width), int(image.height)
-        except Exception as exc:
-            dimensions = _encoded_image_size(payload)
-            if dimensions is not None:
-                return dimensions
-            raise DesktopDeviceError(
-                f"cannot decode screenshot: {exc}; install Pillow if it is missing. "
-                "If the capture itself is unavailable, check desktop permissions. "
-                "授权后请重启终端或 Python bridge 进程。"
-            ) from exc
+
+            with Image.open(io.BytesIO(payload)) as image:
+                output = io.BytesIO()
+                image.convert("RGB").save(output, format="JPEG", quality=quality, subsampling=2)
+                return output.getvalue(), image.width, image.height
+        except (ImportError, OSError) as exc:
+            raise DesktopDeviceError(f"cannot encode screenshot as JPEG: {exc}") from exc
 
     @staticmethod
     def _key_name(key: str) -> str:
         key = str(key or "").strip().lower().replace(" ", "_")
         aliases = {"cmd": "command", "meta": "command", "ctrl": "ctrl", "control": "ctrl", "esc": "escape", "return": "enter", "del": "delete", "pgup": "pageup", "pgdn": "pagedown"}
         return aliases.get(key, key)
-
-
-def _encoded_image_size(payload: bytes) -> tuple[int, int] | None:
-    """Read dimensions from common screenshot formats without Pillow."""
-    if payload.startswith(b"\x89PNG\r\n\x1a\n") and len(payload) >= 24:
-        return int.from_bytes(payload[16:20], "big"), int.from_bytes(payload[20:24], "big")
-    if not payload.startswith(b"\xff\xd8"):
-        return None
-    offset = 2
-    frame_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
-    while offset + 9 < len(payload):
-        if payload[offset] != 0xFF:
-            offset += 1
-            continue
-        marker = payload[offset + 1]
-        offset += 2
-        while marker == 0xFF and offset < len(payload):
-            marker = payload[offset]
-            offset += 1
-        if marker in {0x01, *range(0xD0, 0xD9)}:
-            continue
-        if offset + 2 > len(payload):
-            return None
-        length = int.from_bytes(payload[offset:offset + 2], "big")
-        if length < 2 or offset + length > len(payload):
-            return None
-        if marker in frame_markers and offset + 7 <= len(payload):
-            height = int.from_bytes(payload[offset + 3:offset + 5], "big")
-            width = int.from_bytes(payload[offset + 5:offset + 7], "big")
-            return width, height
-        offset += length
-    return None

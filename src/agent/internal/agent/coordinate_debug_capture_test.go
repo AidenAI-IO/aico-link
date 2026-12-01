@@ -107,7 +107,7 @@ func TestProviderScreenshotUsesReportedPhoneWidthWhenRequestOmitsHint(t *testing
 		screenCaptureClient: provider,
 	}
 
-	rec := postProviderScreenshot(t, server, `{"format":"jpeg","quality":80,"crop_black":true,"minimal_width":0}`)
+	rec := postProviderScreenshot(t, server, `{"format":"jpeg","crop_black":true,"minimal_width":0}`)
 	if rec.Code != 200 {
 		t.Fatalf("unexpected status: %d body=%s", rec.Code, rec.Body.String())
 	}

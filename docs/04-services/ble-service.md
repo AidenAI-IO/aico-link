@@ -22,10 +22,11 @@ native layer to read the newest task snapshot over USB ECM.
 
 ## Boot and Persistence
 
-The Pico Zero kernel must merge both fragments:
+The board kernel's config fragments must include `rv1106-bt.config`. The
+board configuration merges these fragments:
 
 ```text
-aico-zram.config rv1106-bt.config
+aico-zram.config rv1106-bt.config rv1106-sdiowifi.config aico-rk628.config debian-system.config rv1106-pm.config
 ```
 
 Runtime startup order is:
@@ -36,11 +37,13 @@ aico-wifi-driver.service -> aico-bluetooth-attach.service -> bluetooth.service -
 
 `aico-bluetooth-attach.service` loads the AES/CMAC crypto required by LE SMP, then attaches the
 AIC8800D80 controller on `/dev/ttyS0` at 1.5 Mbaud without powering it through the
-legacy `HCIDEVUP` ioctl. Debian `bluetooth.service` bind-mounts the BlueZ state directory,
-starts the daemon, and lets BlueZ power `hci0` through the management API. This
-ordering is required for the kernel to register the LE SMP fixed channel used
-by encrypted GATT reads. If the controller disappears, the watchdog repeats
-the same initialization sequence before restarting BlueZ:
+legacy `HCIDEVUP` ioctl. Debian `bluetooth.service` requires
+`aico-bluetooth-state.service`, which bind-mounts the persistent BlueZ state
+directory before the daemon starts. `bluetooth.service` then starts the
+daemon and lets BlueZ power `hci0` through the management API. This ordering
+is required for the kernel to register the LE SMP fixed channel used by
+encrypted GATT reads. If the controller disappears, the watchdog repeats the
+same initialization sequence before restarting BlueZ:
 
 ```text
 /userdata/ble_service/bluetooth -> /var/lib/bluetooth

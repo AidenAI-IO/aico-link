@@ -26,8 +26,8 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Configuration | `POST /api/config/test` | Validate configuration and the device environment without saving |
 | Configuration | `GET /api/config/backup` | Download the persisted grouped `agent.toml` backup |
 | Configuration | `PUT /api/config/backup` | Validate, atomically restore, and apply a grouped TOML backup |
-| Configuration | `POST /api/config/reset` | Reset Agent setup configuration for companion-app onboarding, clear memory/task history and schedules, keep Wi-Fi and the device password, then restart the Agent |
-| Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent |
+| Configuration | `POST /api/config/reset` | Queue a durable board factory reset and reboot; the legacy confirmation retains the limited Agent configuration reset |
+| Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent; a host-launched local Agent is not restarted and starts a new session instead (`agent_restart_scheduled: false`) |
 | Conversation | `POST /api/conversation/reset` | Clear the current conversation history only; memory is kept and the Agent keeps running |
 | Models | `GET /api/models?provider=...&locale=...` | Return the localized model catalog; `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
 | STT test | `POST /api/config-test/stt/start` | Start a microphone recording test using the submitted unsaved settings |
@@ -76,8 +76,16 @@ refuse cross-site requests with `403`: a browser request whose
 Requests without an `Origin` (curl, the companion app's native code) are
 accepted.
 
-`POST /api/config/reset` requires the JSON body
-`{"confirm":"reset-config"}`. It restores `agent.toml` to an unset setup state
+`POST /api/config/reset` with `{"confirm":"factory-reset"}` queues a board-only
+factory reset. HTTP 202 means the request is durably accepted; cleanup runs
+after reboot, before user-data services start. It erases user configuration and
+Agent data, Wi-Fi/proxy settings, the device password, authorizations, and the
+managed `aico/` subtree on the inserted SD card. Device identity, installed
+firmware, and other SD files remain. See [Config Web](config-web.md#pc-profiles)
+for reset scope and recovery behavior.
+
+The legacy body `{"confirm":"reset-config"}` performs the limited configuration
+reset. It restores `agent.toml` to an unset setup state
 while preserving device identity, storage, and frame-service tables; clears
 conversation/memory, task episodes, schedules/routines, and Agent sidecar files
 such as `mcp-servers.json`; strips credential variables from

@@ -47,6 +47,20 @@ class ManifestRunnerTest(unittest.TestCase):
         self.assertIn("-run '^TestShared'", by_name["go-unit"]["quick_command"])
         self.assertIn("tests/test_suite.py", by_name["benchmark-python"]["quick_command"])
 
+    def test_ci_matrix_partitions_full_profile(self):
+        suites = [
+            {"name": "host-default", "required": True},
+            {"name": "agent-a", "required": True, "ci_shard": "agent"},
+            {"name": "agent-b", "required": True, "ci_shard": "agent", "quick": True},
+            {"name": "host-explicit", "required": True, "ci_shard": "host"},
+            {"name": "optional", "required": False, "ci_shard": "benchmark"},
+        ]
+        matrix = run_manifest.ci_matrix(suites)
+        self.assertEqual(matrix["include"], [
+            {"shard": "host", "suites": ["host-default", "host-explicit"]},
+            {"shard": "agent", "suites": ["agent-a", "agent-b"]},
+        ])
+
     def test_quick_profile_uses_short_command_without_changing_full(self):
         suite = {
             "name": "smoke", "class": "deterministic", "required": True,

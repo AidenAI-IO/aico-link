@@ -23,8 +23,8 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `POST /api/config/test` | 校验配置和设备环境，但不保存 |
 | 配置 | `GET /api/config/backup` | 下载已持久化的分组 `agent.toml` 备份 |
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
-| 配置 | `POST /api/config/reset` | 将 Agent 设置恢复为未完成引导的状态，清除记忆/任务历史与定时任务，保留 Wi-Fi 与设备密码，然后重启 Agent |
-| 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent |
+| 配置 | `POST /api/config/reset` | 持久化板端恢复出厂请求并重启；旧版确认值仍执行有限的 Agent 配置重置 |
+| 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent；在主机上独立启动的本地 Agent 不会重启，而是开始新会话（`agent_restart_scheduled: false`） |
 | 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
 | 模型 | `GET /api/models?provider=...&locale=...` | 返回本地化的模型目录；`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
 | STT 测试 | `POST /api/config-test/stt/start` | 使用提交的未保存设置开始一次麦克风录音测试 |
@@ -70,7 +70,13 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）
 会被接受。
 
-`POST /api/config/reset` 需要 JSON 请求体 `{"confirm":"reset-config"}`。它会把
+`POST /api/config/reset` 使用 `{"confirm":"factory-reset"}` 时，会排队执行仅限板端的
+恢复出厂操作。HTTP 202 表示请求已持久化接受；清理在重启后、用户数据服务启动前执行。
+它会清除用户配置与 Agent 数据、Wi-Fi/代理设置、设备密码、授权，以及已插入 SD 卡中
+受管理的 `aico/` 子目录。设备身份、已安装固件和其他 SD 文件会保留。重置范围与恢复行为
+见 [Config Web](config-web.md#pc-配置档)。
+
+旧版请求体 `{"confirm":"reset-config"}` 仍执行有限配置重置。它会把
 `agent.toml` 恢复为未设置状态，同时保留设备身份、存储和 frame-service 表；清除
 对话/记忆、任务 episodes、schedules/routines，以及 `mcp-servers.json` 等 Agent
 旁路文件；从 `/userdata/system/env` 去掉凭证类变量并保留代理设置；然后重启

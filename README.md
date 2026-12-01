@@ -13,9 +13,8 @@ Agent, OTA tooling, tests, and benchmark support.
 
 ![Aico Link](./aico-dev-board.png)
 
-A legacy [self-assembled hardware setup](docs/01-getting-started/hardware.md) is
-no longer maintained; the last firmware commit that supports it is
-[`ad07c4d363f2948048415ed3af0b5e4da86bcac0`](https://github.com/AidenAI-IO/aico-link/tree/ad07c4d363f2948048415ed3af0b5e4da86bcac0).
+See the [Hardware Overview](docs/01-getting-started/hardware.md) for the board's
+components and connections.
 
 ## What Aico Does
 
@@ -98,10 +97,9 @@ At runtime, the Agent is intentionally decoupled from C++ service internals: Fra
 To try Aico before Aico Link hardware ships, you can run it on your computer.
 This PC version simulates Aico Link in software and is not an official product.
 To run the Agent directly on your computer with a real Android phone or an
-iPhone through USB/WDA or macOS iPhone Mirroring, start with
+iPhone through USB/WDA, start with
 [Local Agent with a Real Phone](docs/01-getting-started/local-agent-real-phone.md).
-From the repository root, use `python3 scripts/local_agent.py android`,
-`python3 scripts/local_agent.py iphone-mirroring`, or
+From the repository root, use `python3 scripts/local_agent.py android` or
 `python3 scripts/local_agent.py ios` to start the selected native workflow.
 It covers native startup, Config Web, phone connection, verification, and switching targets.
 
@@ -173,7 +171,7 @@ The full documentation is organized under [docs/](docs/README.md):
 - [Try Aico on PC](docs/01-getting-started/try-aico-on-pc.md)
 - [Local Agent with a Real Phone](docs/01-getting-started/local-agent-real-phone.md)
 - [Newcomer Quickstart](docs/01-getting-started/quickstart.md)
-- [Hardware & Wiring (legacy self-assembled board)](docs/01-getting-started/hardware.md)
+- [Hardware Overview](docs/01-getting-started/hardware.md)
 - [Firmware Build & Flashing](docs/01-getting-started/firmware.md)
 - [Build & Development Environment](docs/01-getting-started/build.md)
 - [Deployment to Device](docs/01-getting-started/deployment.md)
