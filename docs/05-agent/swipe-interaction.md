@@ -138,16 +138,19 @@ switcher snaps back. A quick-action binding marks such a gesture with
 `"release": "flick"` in `quick_actions.json`; the quick-action tool then sends it
 with linear moves and no release tail. This is not a `touch_gesture` input field,
 so gestures written by the Agent always brake. iOS `back`,
-`close_app_from_recents` and the second step of `close_current_app` use it.
+`close_app_from_recents`, `recents_browse_left` and `recents_browse_right` use it.
 
 When the app switcher is opened from an app, that app is the right-most card and
 the previous app is centered. `close_app_from_recents` flicks the centered card
-from `(500,600)` to `(500,50)` over 180ms; center another card first with
-`recents_browse_left` (finger `750`→`350`, centers the more recent neighbor) or
-`recents_browse_right` (finger `250`→`750`, centers the older neighbor). Both
-browse swipes keep the braked release so they stop on one card. A 500-unit left
-swipe sometimes passed two cards. `close_current_app` opens the switcher from
-the current app and flicks the right-most card from `(880,600)`. Verify the card
+from `(500,600)` to `(500,50)` over 180ms. To close another card, center it first:
+`recents_browse_left` is a 200-unit flick from `750` to `550` at 1000 units per
+second that centers the more recent neighbor, and `recents_browse_right` flicks
+from `250` to `450` to center the older neighbor. Each moves one card, the way a
+light finger flick glides a card into place. Braked browse swipes could not land
+on a card: a held drag stops short of the snap point, so iOS visibly corrected
+every release, and the start position that worked mid-list missed the first
+swipe after the switcher opened. To close the app that was in front, open the
+switcher, browse left once and close the centered card. Verify the card
 disappeared in the returned screenshot rather than relying on tool `ok`.
 
 ## Ordinary Scrolling

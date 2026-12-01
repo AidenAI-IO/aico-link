@@ -716,46 +716,6 @@
         }
       }
     },
-    "close_current_app": {
-      "label": "Close Current App",
-      "aliases": ["关闭当前应用", "close_current_app", "kill_current_app"],
-      "category": "app_management",
-      "platforms": {
-        "ios": {
-          "status": "active",
-          "steps": [
-            {
-              "tool": "touch_gesture",
-              "input": {
-                "actions": [
-                  { "action": "touch_down", "point": { "x": 500, "y": 1000 } },
-                  { "action": "wait", "ms": 80 },
-                  { "action": "move_to", "point": { "x": 500, "y": 500 }, "duration_ms": 350 },
-                  { "action": "wait", "ms": 200 },
-                  { "action": "touch_up" }
-                ]
-              },
-              "delay_ms_after": 900
-            },
-            {
-              "tool": "touch_gesture",
-              "input": {
-                "actions": [
-                  { "action": "touch_down", "point": { "x": 880, "y": 600 } },
-                  { "action": "wait", "ms": 80 },
-                  { "action": "move_to", "point": { "x": 880, "y": 50 }, "duration_ms": 180 },
-                  { "action": "touch_up" }
-                ]
-              },
-              "release": "flick"
-            }
-          ],
-          "note": "run from inside the app to close: opening recents from an app puts that app on the right-most card and the previous app in the center; this flicks the right-most card away. Verify it disappeared"
-        },
-        "android": { "status": "reserved", "note": "pending verification" },
-        "mac": { "status": "reserved", "note": "use quit_app" }
-      }
-    },
     "recents_browse_left": {
       "label": "Recents Browse Left",
       "aliases": ["切换上一个应用", "recents_left"],
@@ -764,8 +724,9 @@
         "ios": {
           "status": "active",
           "tool": "touch_gesture",
-          "input": { "type": "swipe", "start": { "x": 750, "y": 500 }, "end": { "x": 350, "y": 500 }, "speed": 2500 },
-          "note": "when recents is already open: moves the finger left and centers the next card on the right (a more recent app), one card per call"
+          "input": { "type": "swipe", "start": { "x": 750, "y": 500 }, "end": { "x": 550, "y": 500 }, "speed": 1000 },
+          "release": "flick",
+          "note": "when recents is already open: a short flick to the left that centers the next card on the right (a more recent app), one card per call. Right after recents opens from an app, that app is the right-most card, so one call centers it"
         },
         "android": {
           "status": "reserved",
@@ -785,8 +746,9 @@
         "ios": {
           "status": "active",
           "tool": "touch_gesture",
-          "input": { "type": "swipe", "start": { "x": 250, "y": 500 }, "end": { "x": 750, "y": 500 }, "speed": 2500 },
-          "note": "when recents is already open: moves the finger right and centers the next card on the left (an older app), one card per call"
+          "input": { "type": "swipe", "start": { "x": 250, "y": 500 }, "end": { "x": 450, "y": 500 }, "speed": 1000 },
+          "release": "flick",
+          "note": "when recents is already open: a short flick to the right that centers the next card on the left (an older app), one card per call"
         },
         "android": {
           "status": "reserved",
