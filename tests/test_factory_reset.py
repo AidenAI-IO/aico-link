@@ -1,3 +1,4 @@
+import fcntl
 import importlib.machinery
 import importlib.util
 from pathlib import Path
@@ -104,6 +105,59 @@ class FactoryResetTest(unittest.TestCase):
         self.assertEqual((self.data / 'system/machine-id').read_text(), 'factory-identity')
         self.assertEqual((self.sd / 'photos/picture').read_text(), 'keep')
         self.assertFalse((self.data / 'system/env').exists())
+
+    def test_pending_or_invalid_ota_state_preserves_all_data_for_recovery(self):
+        self.write('system/factory-reset.pending', '1\n')
+        for phase in ('writing', 'pending-reboot', 'rollback-requested', 'unknown', None):
+            with self.subTest(phase=phase):
+                original = json.dumps({'phase': phase, 'data_snapshot_path': 'old'})
+                self.write('ota/state.json', original)
+                with self.assertRaises(RuntimeError):
+                    reset.clean(self.data, self.sd)
+                self.assertEqual((self.data / 'ota/state.json').read_text(), original)
+                self.assertEqual((self.data / 'ota/transactions/old/userdata/system/env').read_text(), 'backup-secret')
+                self.assertEqual((self.data / 'agent/memory/private').read_text(), 'conversation')
+                self.assertEqual((self.sd / 'aico/audio/recording').read_text(), 'private')
+                self.assertTrue((self.data / 'system/factory-reset.pending').exists())
+        self.write('ota/state.json', '{invalid')
+        with self.assertRaises(ValueError):
+            reset.clean(self.data, self.sd)
+        self.assertEqual((self.data / 'agent/memory/private').read_text(), 'conversation')
+        self.assertIn('github_token', json.loads((self.data / 'debian/ota/config.json').read_text()))
+
+    def test_cleanup_uses_configured_updater_lock_and_holds_it_through_deletion(self):
+        for customized in (False, True):
+            with self.subTest(customized=customized):
+                lock_path = self.data / ('ota/custom/update.lock' if customized else 'ota/update.lock')
+                state_dir = self.data / ('ota/custom' if customized else 'ota')
+                config = {'state_dir': str(state_dir), 'update_lock_path': str(lock_path)} if customized else {}
+                self.write('debian/ota/config.json', json.dumps(config))
+                state_path = state_dir / 'state.json'
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.write_text(json.dumps({'phase': 'committed', 'data_snapshot_path': 'old'}))
+                snapshot = state_dir / 'transactions/old/data'
+                snapshot.parent.mkdir(parents=True, exist_ok=True)
+                snapshot.write_text('rollback data')
+                with lock_path.open('a') as updater:
+                    fcntl.flock(updater, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(RuntimeError, 'OTA update is running'):
+                        reset.clean(self.data, self.sd)
+                    self.assertEqual(json.loads(state_path.read_text())['data_snapshot_path'], 'old')
+                    self.assertTrue(snapshot.exists())
+                    self.assertTrue((self.data / 'agent/memory/private').exists())
+                original = reset.remove
+                def check_locked(path):
+                    with lock_path.open('a') as contender:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    original(path)
+                with patch.object(reset, 'remove', side_effect=check_locked):
+                    reset.clean(self.data, self.sd)
+                self.assertNotIn('data_snapshot_path', json.loads(state_path.read_text()))
+                self.assertFalse(snapshot.exists())
+                with lock_path.open('a') as updater:
+                    fcntl.flock(updater, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.write('agent/memory/private', 'conversation')
 
 
 if __name__ == '__main__':

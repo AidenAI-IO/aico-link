@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Early-boot factory reset. Never invoke against a running device manually."""
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -35,7 +37,51 @@ def remove(path):
         shutil.rmtree(path)
 
 
+def reject_symlinks(path):
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise RuntimeError(f'refusing OTA symlink: {path}')
+
+
+@contextmanager
+def ota_cleanup_guard(userdata):
+    # Match ota.Updater's state_dir and update_lock_path, not Config Web's
+    # separate /tmp/config_web_ota_update.lock. Direct OTA CLI calls use this
+    # flock too, even while downloading with a still-terminal state file.
+    config_path = userdata / 'debian/ota/config.json'
+    reject_symlinks(config_path)
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    ota_root = userdata / 'ota'
+    state_dir = Path(config.get('state_dir') or ota_root)
+    lock_path = Path(config.get('update_lock_path') or state_dir / 'update.lock')
+    state_path = state_dir / 'state.json'
+    snapshots = (ota_root / 'transactions', state_dir / 'transactions')
+    for path in (state_path, lock_path):
+        if not path.is_absolute() or '..' in path.parts or not path.is_relative_to(ota_root):
+            raise RuntimeError('OTA state and update lock must stay inside the OTA data root')
+        if any(path.is_relative_to(root) for root in snapshots) or lock_path == state_path:
+            raise RuntimeError('OTA state and update lock must survive snapshot cleanup')
+        reject_symlinks(path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'r+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('OTA update is running; finish OTA recovery before factory reset') from error
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        if not isinstance(state, dict) or state.get('phase', '') not in ('', 'idle', 'factory', 'committed', 'rolled-back'):
+            raise RuntimeError('finish OTA recovery before factory reset')
+        # Hold through the reference rewrite AND snapshot deletion, so no
+        # updater can install a new reference between these operations.
+        yield state_path
+
+
 def clean(userdata, sd=None):
+    with ota_cleanup_guard(userdata) as state_path:
+        clean_locked(userdata, sd, state_path)
+
+
+def clean_locked(userdata, sd, state_path):
     """Explicit user-data roots; device provisioning and OTA state survive."""
     # Reject symlink ancestors before deleting anything. Cleanup must not follow
     # a previous user's paths outside the managed data roots.
@@ -50,6 +96,8 @@ def clean(userdata, sd=None):
         'debian/wifi/wpa_supplicant-wlan0.conf',
     ]
     targets = [userdata / rel for rel in paths]
+    if state_path.parent != userdata / 'ota':
+        targets.append(state_path.parent / 'transactions')
     if userdata.is_symlink() or (sd is not None and sd.is_symlink()):
         raise RuntimeError('refusing a symlink data root')
     if sd is not None:
@@ -61,11 +109,10 @@ def clean(userdata, sd=None):
                 raise RuntimeError(f'refusing symlink ancestor: {root / parent}')
     # User OTA endpoints and credentials are settings; factory slot metadata
     # stays intact. Clear snapshot references before deleting old snapshots.
-    for relative, keys in [
-        ('debian/ota/config.json', ('manifest_url', 'github_proxy_url', 'github_token', 'github_token_path', 'repo', 'channel', 'public_key_path')),
-        ('ota/state.json', ('data_snapshot_path',)),
+    for path, keys in [
+        (userdata / 'debian/ota/config.json', ('manifest_url', 'github_proxy_url', 'github_token', 'github_token_path', 'repo', 'channel', 'public_key_path')),
+        (state_path, ('data_snapshot_path',)),
     ]:
-        path = userdata / relative
         if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != userdata.parent):
             raise RuntimeError(f'refusing OTA symlink: {path}')
         if path.exists():

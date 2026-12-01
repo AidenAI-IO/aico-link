@@ -253,15 +253,25 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Survives a portal restart between accepting reset and rebooting.
+	resetPending := false
 	if !s.options.LocalAgent && !s.options.ContainerAgent && endpointConflictsWithMaintenance(match.endpoint) {
 		if _, err := os.Lstat(filepath.Join(s.options.BackupUserdataRoot, "system", "factory-reset.pending")); err == nil {
-			writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset pending; restart the board"})
-			return
+			resetPending = true
+			if match.endpoint != apiDeviceReboot {
+				writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset pending; restart the board"})
+				return
+			}
 		}
 	}
-	if s.maintenance != nil && s.maintenance.active() && endpointConflictsWithMaintenance(match.endpoint) {
-		s.writeMaintenanceLocked(w)
-		return
+	if maintenance, active := s.maintenance.snapshot(); active && endpointConflictsWithMaintenance(match.endpoint) {
+		// A queued reset keeps its lease even if scheduling the reboot fails.
+		// Permit recovery without opening reboot during OTA or restore.
+		recoveryReboot := resetPending && match.endpoint == apiDeviceReboot &&
+			maintenance.Operation == "factory-reset" && maintenance.Phase == "reboot-pending"
+		if !recoveryReboot {
+			s.writeMaintenanceLocked(w)
+			return
+		}
 	}
 	s.startDeferredRestartIfIdle()
 	w.Header().Set("X-Aico-API-Version", "1")

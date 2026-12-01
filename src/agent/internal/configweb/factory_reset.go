@@ -49,7 +49,8 @@ func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "restore the default SD mount before factory reset")
 		return
 	}
-	// Reset must not invalidate an OTA rollback snapshot still in use.
+	// Reject already-pending OTA here. The boot worker checks again under the
+	// updater's lock before cleanup, covering updates started after this read.
 	if data, err := os.ReadFile(s.options.OTAStatePath); err == nil {
 		var state struct {
 			Phase string `json:"phase"`

@@ -99,6 +99,12 @@ are preserved. Removed cards cannot be erased. A custom SD mount must be reset
 to `/mnt/sdcard` first. An unreadable inserted card or a failed cleanup leaves
 the reset pending and prevents user-data services from starting; fix the cause
 and reboot to retry. Do not remove or exchange the card during reset.
+If automatic reboot scheduling fails after acceptance, `POST /api/device/reboot`
+remains available while configuration mutations stay blocked. Before deleting
+data, the boot worker holds the OTA updater's configured lock and rechecks the
+OTA phase. A running update, unfinished OTA recovery, or unreadable OTA state
+stops cleanup and preserves the pending reset, user data, and rollback snapshots.
+Finish OTA recovery before retrying the reset.
 
 The companion app clears its setup flag, cached conversation, and stored board
 session token, then reopens first-run setup. Wait for the board to reboot before
