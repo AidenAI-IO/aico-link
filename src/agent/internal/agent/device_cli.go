@@ -38,6 +38,69 @@ type deviceCLIToolEvidence struct {
 
 const maxDeviceCLIActions = 64
 
+type deviceCLIFocusHintKey struct{}
+
+// deviceCLIFocusHintValue is the field location handed to enter_text.
+type deviceCLIFocusHintValue struct {
+	point *focusPointArgs
+	// tappedNow marks the tap of this type --at command. Only that point may be
+	// tapped again, after a Bridge app switch drops focus; an earlier point only
+	// locates the field for verification.
+	tappedNow bool
+}
+
+const (
+	// A tapped field stays the presumed typing target across shell calls for
+	// this long; any other UI action, App data command, or new tap clears it
+	// sooner. It is a verification hint, never a tap target.
+	deviceCLIFocusTTL = 30 * time.Second
+	// Typing right after a tap waits for the field to settle. A visible change
+	// such as a keyboard animation ends the wait once the screen is stable; if
+	// nothing changed yet, wait at least the quiet minimum after the tap, for a
+	// keyboard that appears late. Neither exceeds the cap after the tap.
+	deviceCLITypeSettleCap   = time.Second
+	deviceCLITypeSettleQuiet = 500 * time.Millisecond
+)
+
+// deviceCLIFocusMemory carries the last tapped point between shell calls.
+type deviceCLIFocusMemory struct {
+	mu    sync.Mutex
+	point *focusPointArgs
+	at    time.Time
+}
+
+// load returns the remembered point with the time of its tap.
+func (m *deviceCLIFocusMemory) load() (*focusPointArgs, time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.point == nil || time.Since(m.at) > deviceCLIFocusTTL {
+		return nil, time.Time{}
+	}
+	point := *m.point
+	return &point, m.at
+}
+
+// store keeps point with the time of its tap, so a long shell does not extend
+// its lifetime.
+func (m *deviceCLIFocusMemory) store(point *focusPointArgs, tappedAt time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.point, m.at = point, tappedAt
+}
+
+// deviceCLIFocusHint returns the field a Device CLI shell tapped before typing.
+// enter_text uses it to verify the field without tapping it again.
+func deviceCLIFocusHint(ctx context.Context) *focusPointArgs {
+	value, _ := ctx.Value(deviceCLIFocusHintKey{}).(deviceCLIFocusHintValue)
+	if value.point == nil {
+		return nil
+	}
+	hint := *value.point
+	hint.alreadyFocused = true
+	hint.refocusable = value.tappedNow
+	return &hint
+}
+
 type deviceCLICapture struct {
 	calls             []deviceCLIToolEvidence
 	deferObservation  bool // foreground shell, not standalone HTTP
@@ -48,6 +111,76 @@ type deviceCLICapture struct {
 	drag              compositeDrag
 	activityReported  bool
 	activitySucceeded bool
+	focus             *focusPointArgs // last tapped field, if no UI action followed
+	focusAt           time.Time       // when focus was tapped; it expires after deviceCLIFocusTTL
+	focusTappedAt     time.Time       // set while the previous action in this shell was that tap
+	focusChanged      bool
+	lookEvidence      []int            // indexes of look screenshot evidence, settled by the final capture
+	zoom              *image.Rectangle // look --region: attach a detail crop of the final frame
+	zoomFrame         deviceCLIZoom
+}
+
+func (c *deviceCLICapture) setFocus(point *focusPointArgs) {
+	c.focus, c.focusAt, c.focusChanged = point, time.Now(), true
+}
+
+// currentFocus returns the tapped field while it is within its lifetime.
+func (c *deviceCLICapture) currentFocus() *focusPointArgs {
+	if c.focus == nil || time.Since(c.focusAt) > deviceCLIFocusTTL {
+		return nil
+	}
+	return c.focus
+}
+
+// trackFocus keeps the tapped field only until another action may move focus.
+func (c *deviceCLICapture) trackFocus(call devicecli.Call, result ToolInvokeResponse, err error) {
+	succeeded := err == nil && !result.IsError
+	switch {
+	case call.Tool == "touch_gesture" && call.Input["type"] == "tap":
+		point, ok := call.Input["point"].(map[string]int)
+		if !succeeded || !ok {
+			c.setFocus(nil)
+			c.focusTappedAt = time.Time{}
+			return
+		}
+		c.setFocus(&focusPointArgs{X: float64(point["x"]), Y: float64(point["y"])})
+		c.focusTappedAt = time.Now()
+	case call.Tool == "enter_text":
+		c.focusTappedAt = time.Time{}
+	case call.Tool == "screenshot":
+	default:
+		// Includes App data commands, which may switch to the companion app.
+		c.setFocus(nil)
+		c.focusTappedAt = time.Time{}
+	}
+}
+
+// settleForTyping waits for focus effects such as a keyboard animation after
+// the tap at tappedAt, within deviceCLITypeSettleCap of that tap.
+func (c *deviceCLICapture) settleForTyping(ctx context.Context, s *Server) {
+	tappedAt := c.focusTappedAt
+	c.focusTappedAt = time.Time{}
+	waitCtx, cancel := context.WithDeadline(ctx, tappedAt.Add(deviceCLITypeSettleCap))
+	defer cancel()
+	changed := false
+	if remaining := time.Until(tappedAt.Add(deviceCLITypeSettleCap)); remaining > 0 {
+		result, err := invokeDeviceHTTP(waitCtx, s, devicecli.Call{
+			Tool: "wait_for_stable_screen", Input: map[string]any{"timeout_ms": remaining.Milliseconds()},
+		})
+		var observed struct {
+			Stable         bool  `json:"stable"`
+			FramesDiffered *bool `json:"frames_differed"`
+		}
+		if err == nil && !result.IsError && json.Unmarshal([]byte(result.Output), &observed) == nil {
+			changed = observed.Stable && observed.FramesDiffered != nil && *observed.FramesDiffered
+		}
+	}
+	if changed {
+		return
+	}
+	if wait := time.Until(tappedAt.Add(deviceCLITypeSettleQuiet)); wait > 0 {
+		_ = sleepWithContext(waitCtx, wait)
+	}
 }
 
 // Prefer the installed sibling on native launches; otherwise use the image PATH.
@@ -78,6 +211,7 @@ func openDeviceCLIScope(ctx context.Context, r *Runtime, capture *deviceCLICaptu
 	if width, height, ok := r.screenState.ScreenshotDimensions(); ok {
 		capture.guardDimensions = [2]int{width, height}
 	}
+	capture.focus, capture.focusAt = r.deviceCLIFocus.load()
 	token = uuid.NewString()
 	toolServer := &Server{runtime: r, logger: r.logger}
 	scopeCtx, cancel := context.WithCancel(ctx)
@@ -127,6 +261,14 @@ func (s *Server) handleDeviceCLIDrag(w http.ResponseWriter, req *http.Request) {
 	s.handleStandaloneDeviceCLI(w, req, func(args []string) bool {
 		return len(args) == 5 && args[0] == "drag" || len(args) == 3 && args[0] == "drag-start"
 	}, "Expected drag X1 Y1 X2 Y2 or drag-start X Y")
+}
+
+// handleDeviceCLIType runs type --at with the same tap, settle, and field hint
+// as a foreground shell, instead of enter_text's fixed focus delay.
+func (s *Server) handleDeviceCLIType(w http.ResponseWriter, req *http.Request) {
+	s.handleStandaloneDeviceCLI(w, req, func(args []string) bool {
+		return len(args) == 5 && args[0] == "type" && args[1] == "--at"
+	}, "Expected type --at X Y TEXT")
 }
 
 func (s *Server) handleDeviceCLIApp(w http.ResponseWriter, req *http.Request) {
@@ -179,6 +321,7 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 	if len(args) > 0 && args[0] == "wait" {
 		delay, err := devicecli.ParseWaitDuration(args[1:])
 		if err != nil {
+			err = devicecli.WithUsage(args, err)
 			return ToolInvokeResponse{IsError: true, Error: err.Error(), ToolError: NewToolError(CodeInvalidArguments, err.Error())}, nil
 		}
 		if len(capture.calls) >= maxDeviceCLIActions {
@@ -200,21 +343,42 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 	}
 	calls, err := devicecli.Calls(args)
 	if err != nil {
+		err = devicecli.WithUsage(args, err)
 		return ToolInvokeResponse{IsError: true, Error: err.Error(), ToolError: NewToolError(CodeInvalidArguments, err.Error())}, nil
 	}
 	scoped := context.WithValue(ctx, deviceCLICaptureKey{}, capture)
-	if len(capture.calls)+len(calls) > maxDeviceCLIActions {
+	if len(capture.calls)+deviceCLIActionCount(calls) > maxDeviceCLIActions {
 		return ToolInvokeResponse{}, fmt.Errorf("device-cli action limit per shell reached; continue in a new shell call")
 	}
 	if args[0] == "look" {
+		options, _ := devicecli.ParseLookOptions(args[1:]) // validated by Calls
+		if capture.deferObservation && !options.Save {
+			// Attach the screen to this shell result. A region adds a detail crop.
+			capture.needsScreenshot = true
+			input := map[string]any{}
+			if options.Region != nil {
+				region := *options.Region
+				capture.zoom = &region
+				input["region"] = []int{region.Min.X, region.Min.Y, region.Max.X, region.Max.Y}
+			}
+			// The frame is captured at shell exit; the evidence stays failed
+			// unless finishShell captures it.
+			capture.lookEvidence = append(capture.lookEvidence, len(capture.calls))
+			capture.calls = append(capture.calls, deviceCLIToolEvidence{Tool: "screenshot", Input: input, IsError: true})
+			return ToolInvokeResponse{}, nil
+		}
 		// Return the raw screenshot only to the CLI process, which saves the file.
 		return capture.invoke(scoped, s, calls[0])
 	}
 	if calls[0].AppData {
-		// Data-only operations do not trigger a final capture.
+		// Data-only operations do not trigger a final capture. They may switch
+		// to the companion app, so a remembered field no longer locates focus.
+		capture.setFocus(nil)
+		capture.focusTappedAt = time.Time{}
 		return capture.invoke(scoped, s, calls[0])
 	}
-	if capture.deferObservation {
+	if capture.deferObservation || typeAtFocus(calls[0]) != nil {
+		// Standalone type --at shares the foreground tap, settle, and hint path.
 		return capture.executeInShell(scoped, s, calls)
 	}
 	// Standalone HTTP drag retains its existing per-phase verification.
@@ -247,6 +411,26 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 	return result, nil
 }
 
+// typeAtFocus returns the field point of a type --at command.
+func typeAtFocus(call devicecli.Call) map[string]int {
+	if call.Tool != "enter_text" {
+		return nil
+	}
+	at, _ := call.Input["focus"].(map[string]int)
+	return at
+}
+
+// deviceCLIActionCount counts dispatched actions, including the tap of type --at.
+func deviceCLIActionCount(calls []devicecli.Call) int {
+	n := len(calls)
+	for _, call := range calls {
+		if typeAtFocus(call) != nil {
+			n++
+		}
+	}
+	return n
+}
+
 func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls []devicecli.Call) (ToolInvokeResponse, error) {
 	ctx = context.WithValue(ctx, compositeDragKey{}, &c.drag)
 	var result ToolInvokeResponse
@@ -255,8 +439,37 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 			return result, err
 		}
 		c.needsScreenshot = true
+		callCtx := ctx
+		if call.Tool == "enter_text" {
+			tappedNow := false
+			if at := typeAtFocus(call); at != nil {
+				// type --at: tap through the recorded CLI path, then type without
+				// a second tap or the fixed focus delay of enter_text's focus input.
+				tap := devicecli.Call{Tool: "touch_gesture", Input: map[string]any{"type": "tap", "point": at}}
+				result, err := c.invoke(ctx, s, tap)
+				c.trackFocus(tap, result, err)
+				if err != nil || result.IsError {
+					return result, err
+				}
+				input := make(map[string]any, len(call.Input))
+				for key, value := range call.Input {
+					if key != "focus" {
+						input[key] = value
+					}
+				}
+				call.Input = input
+				tappedNow = true
+			}
+			if !c.focusTappedAt.IsZero() {
+				c.settleForTyping(ctx, s)
+			}
+			if focus := c.currentFocus(); focus != nil {
+				callCtx = context.WithValue(ctx, deviceCLIFocusHintKey{}, deviceCLIFocusHintValue{point: focus, tappedNow: tappedNow})
+			}
+		}
 		var err error
-		result, err = c.invoke(ctx, s, call)
+		result, err = c.invoke(callCtx, s, call)
+		c.trackFocus(call, result, err)
 		if err != nil || result.IsError {
 			return result, err
 		}
@@ -277,6 +490,9 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 // Finalize only after the shell and all in-flight CLI requests have stopped.
 // Use the parent tool context so a shell deadline can still show partial effects.
 func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeeded bool) error {
+	if c.focusChanged {
+		r.deviceCLIFocus.store(c.focus, c.focusAt)
+	}
 	defer c.drag.cleanup(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -309,6 +525,13 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	}
 	if len(c.frame.ImageBytes) == 0 {
 		return fmt.Errorf("final screenshot unavailable; inspect the screen before retrying any action")
+	}
+	for _, i := range c.lookEvidence {
+		c.calls[i].IsError = false
+	}
+	if c.zoom != nil {
+		// Crop the full-resolution capture before the model frame is downscaled.
+		c.zoomFrame = cropCLIZoom(c.frame, *c.zoom)
 	}
 	// Ground only the final model-facing frame.
 	// Keep the original capture if the detector is absent or fails.
@@ -384,10 +607,11 @@ func deviceCLIActivityInput(call devicecli.Call) string {
 
 func deviceCLIOperationInput(tool string, input map[string]any) map[string]any {
 	switch tool {
-	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification:
+	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
+		toolBridgeLocation, toolBridgeHealth:
 		action, _ := input["action"].(string)
 		switch action {
-		case "read", "write", "query", "create", "update", "delete", "send":
+		case "read", "write", "query", "create", "update", "delete", "send", "get":
 			return map[string]any{"action": action}
 		}
 	}
@@ -436,6 +660,45 @@ func invokeDeviceHTTP(ctx context.Context, s *Server, call devicecli.Call) (Tool
 	return result, err
 }
 
+// deviceCLIZoom is a detail crop requested with look --region.
+type deviceCLIZoom struct {
+	Region     image.Rectangle // normalized 0–1000 within the final frame
+	ImageBytes []byte
+	MIMEType   string
+}
+
+const maxCLIZoomHeight = 1080
+
+func cropCLIZoom(v visualScreenshotObservation, region image.Rectangle) deviceCLIZoom {
+	src, _, err := image.Decode(bytes.NewReader(v.ImageBytes))
+	if err != nil {
+		return deviceCLIZoom{}
+	}
+	b := src.Bounds()
+	rect := image.Rect(
+		b.Min.X+region.Min.X*b.Dx()/1000, b.Min.Y+region.Min.Y*b.Dy()/1000,
+		b.Min.X+region.Max.X*b.Dx()/1000, b.Min.Y+region.Max.Y*b.Dy()/1000,
+	).Intersect(b)
+	if rect.Empty() {
+		return deviceCLIZoom{}
+	}
+	w, h := rect.Dx(), rect.Dy()
+	if h > maxCLIZoomHeight {
+		w, h = max(1, w*maxCLIZoomHeight/h), maxCLIZoomHeight
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dst.Set(x, y, src.At(rect.Min.X+x*rect.Dx()/w, rect.Min.Y+y*rect.Dy()/h))
+		}
+	}
+	var out bytes.Buffer
+	if jpeg.Encode(&out, dst, &jpeg.Options{Quality: 85}) != nil {
+		return deviceCLIZoom{}
+	}
+	return deviceCLIZoom{Region: region, ImageBytes: out.Bytes(), MIMEType: "image/jpeg"}
+}
+
 func compressCLIFrame(v visualScreenshotObservation) visualScreenshotObservation {
 	// Strip the duplicate base64 copy before retaining the frame.
 	v.Result.Data = ""
@@ -469,7 +732,7 @@ func compressCLIFrame(v visualScreenshotObservation) visualScreenshotObservation
 	return v
 }
 
-func deviceCLIStateMessages(frame visualScreenshotObservation) []llms.MessageContent {
+func deviceCLIStateMessages(frame visualScreenshotObservation, zoom deviceCLIZoom) []llms.MessageContent {
 	if len(frame.ImageBytes) == 0 {
 		return nil
 	}
@@ -477,8 +740,12 @@ func deviceCLIStateMessages(frame visualScreenshotObservation) []llms.MessageCon
 	if grounding := screenshotGroundingCaption(frame.Result.Grounding, "normalized device-cli coordinates (0–1000)"); grounding != "" {
 		caption += "\n" + grounding
 	}
-	return []llms.MessageContent{{Role: llms.ChatMessageTypeHuman, Parts: []llms.ContentPart{
-		llms.TextPart(caption),
-		buildImagePart(frame.MIMEType, frame.ImageBytes),
-	}}}
+	parts := []llms.ContentPart{llms.TextPart(caption), buildImagePart(frame.MIMEType, frame.ImageBytes)}
+	if len(zoom.ImageBytes) > 0 {
+		r := zoom.Region
+		parts = append(parts,
+			llms.TextPart(fmt.Sprintf("Detail crop of region (%d,%d)-(%d,%d) of the screenshot above, for reading only. Take tap coordinates from the full screenshot.", r.Min.X, r.Min.Y, r.Max.X, r.Max.Y)),
+			buildImagePart(zoom.MIMEType, zoom.ImageBytes))
+	}
+	return []llms.MessageContent{{Role: llms.ChatMessageTypeHuman, Parts: parts}}
 }

@@ -70,7 +70,15 @@ func readLogSnapshot(path string, readSize, displaySize int64) logSnapshot {
 }
 
 func (s *Server) agentLogPath() string {
-	return filepath.Join(s.options.ConfigDir(), "log", "agent.log")
+	dir := s.options.ConfigDir()
+	if s.options.LocalAgent && !s.options.ContainerAgent {
+		// The native launcher captures the daemon's output in the data directory.
+		hostLog := filepath.Join(dir, "agent.log")
+		if info, err := os.Stat(hostLog); err == nil && info.Mode().IsRegular() {
+			return hostLog
+		}
+	}
+	return filepath.Join(dir, "log", "agent.log")
 }
 
 func (s *Server) handleAgentLogs(w http.ResponseWriter, _ *http.Request) {

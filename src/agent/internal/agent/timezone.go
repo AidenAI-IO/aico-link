@@ -96,7 +96,29 @@ func ApplyTimezone(cfg Config) error {
 func configuredTime(value time.Time, timezone string) time.Time {
 	location, _, err := loadConfiguredTimezone(timezone)
 	if err != nil {
-		location = time.UTC
+		// A phone can report any IANA zone, not only the configurable ones;
+		// the embedded tzdata resolves those for display.
+		location, err = loadIANATimezone(timezone)
+		if err != nil {
+			location = time.UTC
+		}
 	}
 	return value.In(location)
+}
+
+// KnownTimezone reports whether timezone names an IANA zone that the
+// controller can render, such as one reported by the phone.
+func KnownTimezone(timezone string) bool {
+	_, err := loadIANATimezone(timezone)
+	return err == nil
+}
+
+func loadIANATimezone(timezone string) (*time.Location, error) {
+	timezone = strings.TrimSpace(timezone)
+	// LoadLocation maps "" to UTC and "Local" to the process zone; neither is
+	// a zone a phone reports.
+	if timezone == "" || timezone == "Local" {
+		return nil, fmt.Errorf("unsupported timezone: %q", timezone)
+	}
+	return time.LoadLocation(timezone)
 }
