@@ -2,7 +2,7 @@ import type { DeviceState } from '../state/device';
 import type { HeaderSpec, Navigate, PageProps, Route, TextSpec } from '../types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { routes, localRoutes, containerRoutes } from './routes';
+import { routes, localRoutes } from './routes';
 import { createRouter } from './router';
 import { ALL_ITEMS } from './navItems';
 import { applyEnvironmentClass, isEmbedded } from '../lib/environment';
@@ -126,7 +126,7 @@ export function App({ model }: { model: DeviceState }) {
     window.addEventListener('aico:wifi-changed', onWiFi);
     window.addEventListener('online', onOnline);
     router.current = createRouter({
-      routes: model.container ? containerRoutes : model.local ? localRoutes : routes,
+      routes: model.local ? localRoutes : routes,
       render: (value) => {
         const next = { ...value, path: (value as Route).path.replace(/\/+$/, '') || '/' } as Route;
         setRoute(next);

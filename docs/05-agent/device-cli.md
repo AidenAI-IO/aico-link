@@ -12,7 +12,7 @@ receive the final screenshot with the shell result.
 ```sh
 device-cli tap 500 650
 device-cli swipe 500 800 500 300
-device-cli tap 500 650 && device-cli app type 'Hello'  # when a companion route is available
+device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, then type
 ```
 
 Coordinates are normalized to 0–1000 on both axes. A foreground shell can
@@ -21,28 +21,35 @@ collage or action markers. When UI Grounding is enabled and the detector is
 available, that screenshot carries numbered UI boxes and normalized coordinates.
 A successful `tap` waits 50 ms before the next command. This is a fixed delay,
 not a stability check. Actions do not attach screenshots individually.
+A shell command that runs `device-cli` defaults to a 120-second timeout instead
+of 30 seconds, so app launch and URL fallbacks can finish.
 Split calls when the next step depends on the current layout. If a chain fails
 or times out, inspect the final screen before retrying:
 earlier operations may already have run. The orientation check can still reject
 an input before dispatch if the display has turned since the Agent saw it.
 
-Focus the intended editable field before either text command. Neither accepts
-focus coordinates or chooses a field for you.
-
-- `device-cli type TEXT` uses device input (native insertion where available,
-  otherwise HID/IME). It does not use the companion app.
-- `device-cli app type TEXT` requires a usable Phone Bridge clipboard route. It
+- `device-cli type --at X Y TEXT` taps the editable field at X Y, waits until
+  the screen is stable (at most 1 second), and enters the text. `device-cli type
+  TEXT` uses the field that is already focused. Both choose the route like
+  `enter_text` without `route`: native insertion when the environment provides
+  it, otherwise the Phone Bridge clipboard when it is usable, otherwise HID/IME.
+  Native insertion and the clipboard route verify the field. When the previous
+  action was a tap, verification uses that point as the field location without
+  tapping it again. Another UI action, an App data command, or 30 seconds
+  clears that point. Only the tap of the same `type --at` is repeated, after an
+  iOS Bridge flow switches apps and back.
+- `device-cli app type TEXT` forces the Phone Bridge clipboard route. It
   writes the requested text or confirms the prepared clipboard before sending the paste shortcut to the focused
-  field. A successful clipboard operation and paste dispatch are sufficient;
-  it does not read the field back or fall back to device typing. The foreground
-  shell still attaches its normal final screenshot. If dispatch fails and the
-  text may already be present, inspect the screen before retrying. On iOS
+  field, then verifies the field. It does not fall back to device typing. The foreground
+  shell still attaches its normal final screenshot. If the paste fails or cannot
+  be verified and the text may already be present, inspect the screen before
+  retrying. On iOS
   without PiP, this command needs a recently prepared matching clipboard and a usable direct clipboard read route.
 
-Prefer `device-cli app type` for text entry when `app_connected`,
-`app_pip_enabled`, or `app_fgs_enabled` is true. For multiline text, use one
+Use `device-cli type` for text entry. Use `device-cli app type` only when a
+task requires the companion App paste route. For multiline text, use one
 single-quoted shell argument with literal line breaks. In the shell tool's JSON,
-for example: `{"command":"device-cli app type 'First line\nSecond line'"}`.
+for example: `{"command":"device-cli type --at 500 600 'First line\nSecond line'"}`.
 Do not use Bash-style `$'...'` quoting or send literal `\n` as part of the text.
 
 App data commands also support BLE Wake or the return entry where the
@@ -60,9 +67,11 @@ A successful `drag-start` intentionally leaves it held for a later
 Run `device-cli --help` to list commands. Add `--help` immediately after a
 command, group, or action for focused usage, for example
 `device-cli app contacts --help` or `device-cli app calendar create --help`.
-Help prints to stdout and does not contact the daemon. To pass `--help` as
-literal text, use `device-cli type -- --help`, `device-cli app type -- --help`,
-or `device-cli app clipboard write -- --help`.
+Help prints to stdout and does not contact the daemon. A rejected command
+also prints the closest matching usage on stderr, so the Agent can correct it
+without a separate `--help` call. To pass `--help` as literal text, use
+`device-cli type -- --help`, `device-cli type --at X Y -- --help`,
+`device-cli app type -- --help`, or `device-cli app clipboard write -- --help`.
 
 ## Exit status and stdout
 
@@ -78,7 +87,7 @@ Stdout carries the result, not the success status:
 | Multiple data fields | A JSON object (for example the route and action details from `quick`). |
 
 The CLI omits `ok` and the internal `restored_from_return_entry` flag from
-structured results. `look` prints the saved JPEG path on its own line. The
+structured results. `look --save` prints the saved JPEG path on its own line. The
 Tools HTTP API retains its existing response format.
 
 ## Companion app data
@@ -96,6 +105,8 @@ device-cli app contacts query --query Alice --limit 5
 device-cli app contacts create --name Alice --phone-number '+15550100'
 device-cli app contacts update --contact-id CONTACT_ID --organization 'Example'
 device-cli app notification send --title Reminder --body 'Check the calendar' --sound=false
+device-cli app location get --accuracy coarse
+device-cli app health query --metric steps --metric sleep --from 2026-11-17T00:00:00+08:00 --to 2026-11-24T00:00:00+08:00
 ```
 
 Clipboard reads write only the clipboard text to stdout, without adding a
@@ -122,7 +133,8 @@ keep their existing routing and UI fallbacks.
 ## Keyboard shortcuts
 
 `device-cli key meta+a` and `device-cli key meta a` both press Meta and A
-simultaneously. Multiple modifiers are supported, for example `key ctrl+shift+tab`.
+simultaneously: all keys of one `key` command form a single chord. Use separate
+`key` commands for a sequence. Multiple modifiers are supported, for example `key ctrl+shift+tab`.
 For platform-specific actions such as Select All, prefer `device-cli quick select_all`.
 An unknown key or malformed chord makes the CLI exit nonzero. In an Agent shell,
 a failed `key` request also marks the tool result as failed, even if a pipe or a
@@ -133,15 +145,20 @@ pipe when the next action must not run after a failure.
 
 ```sh
 device-cli wait 0                                      # Attach the final shell screenshot without a delay
-device-cli look                                        # Save a JPEG in /tmp
+device-cli look --region 100 200 900 800               # Also attach a detail crop of that region
+device-cli look --save                                 # Save a JPEG in /tmp instead
 device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
 ```
 
-`look` prints the absolute path to a new JPEG. The destination directory must
-already exist and be writable; `/tmp` is the default and recommended choice.
-The Agent can inspect the saved JPEG with `read_image` using the printed path.
-`--region X1 Y1 X2 Y2` sets the top-left and bottom-right corners in normalized
-integer coordinates (0–1000). `look` only writes a file; it does not replace the shell's final screenshot.
+In a foreground Agent shell, `look` attaches the final shell screenshot, like
+`wait 0`. With `--region X1 Y1 X2 Y2`, the result also carries a crop of that
+region from the full-resolution capture, so the Agent can read small text
+without a second tool call. The corners use normalized integer coordinates
+(0–1000), and tap coordinates still come from the full screenshot.
+`--save` (or `--dir DIRECTORY`) saves a JPEG instead and prints its absolute
+path; the directory must already exist and be writable, and `/tmp` is the
+default. The Agent can inspect a saved JPEG with `read_image`. Outside an Agent
+shell, `look` always saves a file.
 `wait N` pauses for a fixed duration in milliseconds (0–30000; default 2000).
 It does not poll for screen stability or capture intermediate frames. In a
 foreground Agent shell, the usual final screenshot is captured at shell exit.

@@ -15,3 +15,21 @@ func TestLookOptionsRejectInvalidRegions(t *testing.T) {
 		}
 	}
 }
+
+func TestLookOptionsSaveOnlyWhenRequested(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		save bool
+		dir  string
+	}{
+		{nil, false, "/tmp"},
+		{[]string{"--region", "0", "0", "500", "500"}, false, "/tmp"},
+		{[]string{"--save"}, true, "/tmp"},
+		{[]string{"--dir", "/data"}, true, "/data"},
+	} {
+		opts, err := ParseLookOptions(tc.args)
+		if err != nil || opts.Save != tc.save || opts.Dir != tc.dir {
+			t.Errorf("%v parsed to %+v, err=%v", tc.args, opts, err)
+		}
+	}
+}

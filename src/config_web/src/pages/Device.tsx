@@ -7,7 +7,7 @@ import { Modal, confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
 import { isEmbedded } from '../lib/environment';
-import { CONTAINER_ITEMS, LOCAL_ITEMS } from '../app/navItems';
+import { LOCAL_ITEMS } from '../app/navItems';
 import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
@@ -620,7 +620,7 @@ export function LocalOverview({ model, navigate }: PageProps) {
           <Text value={msg('local.open_agent', '打开 Agent 界面')} />
         </a>
       )}
-      {model.container && status.terminal_url && (
+      {status.terminal_url && (
         <a
           className="local-agent-link"
           data-action="open-terminal"
@@ -633,11 +633,9 @@ export function LocalOverview({ model, navigate }: PageProps) {
       )}
       <div className="local-shortcuts">
         <Group>
-          {(model.container ? CONTAINER_ITEMS : LOCAL_ITEMS)
-            .filter((item) => item.route !== '/')
-            .map((item) => (
-              <Row key={item.id} label={item.label} chevron onPress={() => navigate(item.route)} />
-            ))}
+          {LOCAL_ITEMS.filter((item) => item.route !== '/').map((item) => (
+            <Row key={item.id} label={item.label} chevron onPress={() => navigate(item.route)} />
+          ))}
         </Group>
       </div>
     </div>

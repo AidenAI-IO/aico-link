@@ -9,17 +9,15 @@ sidebar_position: 4
 ```sh
 device-cli tap 500 650
 device-cli swipe 500 800 500 300
-device-cli tap 500 650 && device-cli app type 'Hello'  # when a companion route is available
+device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, then type
 ```
 
-横纵坐标均归一化为 0–1000。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。每次成功点按后固定等待 50 毫秒。下一步依赖新界面时，请拆成单独调用。命令链失败或超时后，先检查最终画面，因为前面的操作可能已经执行。若画面已旋转，方向检查可在派发前拒绝坐标输入。
+横纵坐标均归一化为 0–1000。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。每次成功点按后固定等待 50 毫秒。运行 `device-cli` 的 shell 命令默认超时为 120 秒而不是 30 秒，以便打开 App 和 URL 的回退流程能够完成。下一步依赖新界面时，请拆成单独调用。命令链失败或超时后，先检查最终画面，因为前面的操作可能已经执行。若画面已旋转，方向检查可在派发前拒绝坐标输入。
 
-使用任一文本命令前，先聚焦目标编辑框。两种命令都不接受焦点坐标。
+- `device-cli type --at X Y TEXT` 点按 X Y 处的编辑框，等待画面稳定（最多 1 秒）后输入文本。`device-cli type TEXT` 使用当前已聚焦的编辑框。两者都像不带 `route` 的 `enter_text` 一样选择路径：环境提供原生输入时使用原生输入，否则在 Phone Bridge 剪贴板可用时使用剪贴板，其他情况下使用 HID/IME。原生输入和剪贴板路径会校验编辑框。上一个操作是点按时，校验会把该点作为编辑框位置，不会再次点按。其他界面操作、App 数据命令或超过 30 秒都会清除该位置。只有同一条 `type --at` 的点按会在 iOS Bridge 流程切换 App 并返回后重新点按。
+- `device-cli app type TEXT` 强制使用 Phone Bridge 剪贴板路径，写入请求文本或确认已准备的剪贴板，再向当前焦点发送粘贴快捷键，然后校验编辑框，不会回退到设备输入。前台 shell 会附加最终截图。若粘贴失败或无法校验且文本可能已插入，先检查画面再重试。iOS 未启用 PiP 时，需要最近准备的匹配剪贴板和可用的直接读取路径。
 
-- `device-cli type TEXT` 使用设备输入，优先使用原生输入，其他情况下使用 HID/IME。
-- `device-cli app type TEXT` 使用 Phone Bridge 剪贴板路径，写入请求文本或确认已准备的剪贴板，再向当前焦点发送粘贴快捷键。命令报告剪贴板操作和粘贴派发结果，前台 shell 会附加最终截图。若派发失败且文本可能已插入，先检查画面再重试。iOS 未启用 PiP 时，需要最近准备的匹配剪贴板和可用的直接读取路径。
-
-当 `app_connected`、`app_pip_enabled` 或 `app_fgs_enabled` 为真时，优先考虑 `device-cli app type`。多行文本使用一个包含实际换行的单引号参数。shell 工具的 JSON 示例为 `{"command":"device-cli app type 'First line\nSecond line'"}`。避免 Bash 风格的 `$'...'` 和作为文本传入的字面量 `\n`。
+文本输入使用 `device-cli type`。只有任务要求使用伴侣 App 粘贴路径时才使用 `device-cli app type`。多行文本使用一个包含实际换行的单引号参数。shell 工具的 JSON 示例为 `{"command":"device-cli type --at 500 600 'First line\nSecond line'"}`。避免 Bash 风格的 `$'...'` 和作为文本传入的字面量 `\n`。
 
 支持的 App 数据操作还可以使用 BLE Wake 或返回入口。没有活动 shell 作用域时，使用 `--url` 直接指定 daemon，默认地址为 `http://127.0.0.1:8080`。
 
@@ -27,7 +25,7 @@ device-cli tap 500 650 && device-cli app type 'Hello'  # when a companion route 
 
 ## 命令帮助
 
-运行 `device-cli --help` 查看命令。将 `--help` 紧跟在命令、命令组或操作之后可查看对应语法，例如 `device-cli app contacts --help` 或 `device-cli app calendar create --help`。帮助写入标准输出，无需访问 daemon。要传入字面量 `--help`，使用 `device-cli type -- --help`、`device-cli app type -- --help` 或 `device-cli app clipboard write -- --help`。
+运行 `device-cli --help` 查看命令。将 `--help` 紧跟在命令、命令组或操作之后可查看对应语法，例如 `device-cli app contacts --help` 或 `device-cli app calendar create --help`。帮助写入标准输出，无需访问 daemon。命令被拒绝时，stderr 中也会附带最接近的用法，Agent 无需另外调用 `--help` 即可更正。要传入字面量 `--help`，使用 `device-cli type -- --help`、`device-cli type --at X Y -- --help`、`device-cli app type -- --help` 或 `device-cli app clipboard write -- --help`。
 
 ## 退出状态与标准输出
 
@@ -40,7 +38,7 @@ device-cli tap 500 650 && device-cli app type 'Hello'  # when a companion route 
 | 单个非字符串字段 | 单独的 JSON 值，例如 `app calendar query` 或 `app contacts query` 返回的数组，无匹配时为 `[]`。 |
 | 多个数据字段 | JSON 对象，例如 `quick` 的路径和操作详情。 |
 
-CLI 从结构化结果中省略 `ok` 和内部字段 `restored_from_return_entry`。`look` 单独输出保存的 JPEG 路径。Tools HTTP API 保留现有响应格式。
+CLI 从结构化结果中省略 `ok` 和内部字段 `restored_from_return_entry`。`look --save` 单独输出保存的 JPEG 路径。Tools HTTP API 保留现有响应格式。
 
 ## 配套 App 数据
 
@@ -56,6 +54,8 @@ device-cli app contacts query --query Alice --limit 5
 device-cli app contacts create --name Alice --phone-number '+15550100'
 device-cli app contacts update --contact-id CONTACT_ID --organization 'Example'
 device-cli app notification send --title Reminder --body 'Check the calendar' --sound=false
+device-cli app location get --accuracy coarse
+device-cli app health query --metric steps --metric sleep --from 2026-11-17T00:00:00+08:00 --to 2026-11-24T00:00:00+08:00
 ```
 
 读取剪贴板时，标准输出只包含文本，不额外添加换行。空剪贴板无输出且成功退出。读取失败以非零状态退出。将结果存入 shell 变量时，先检查赋值的退出状态，再用引号包裹变量作为参数。shell 的命令替换会移除末尾换行。
@@ -66,7 +66,7 @@ device-cli app notification send --title Reminder --body 'Check the calendar' --
 
 ## 键盘快捷键
 
-`device-cli key meta+a` 和 `device-cli key meta a` 都会同时按下 Meta 和 A。支持多个修饰键，例如 `key ctrl+shift+tab`。全选等平台语义操作优先使用 `device-cli quick select_all`。
+`device-cli key meta+a` 和 `device-cli key meta a` 都会同时按下 Meta 和 A：一条 `key` 命令中的所有按键组成一个组合键。按顺序按键时，请使用多条 `key` 命令。支持多个修饰键，例如 `key ctrl+shift+tab`。全选等平台语义操作优先使用 `device-cli quick select_all`。
 
 未知按键或格式错误的组合键会返回非零状态。在 Agent shell 中，即使管道或后续成功命令掩盖了 CLI 的退出状态，失败的 `key` 请求也会将工具结果标记为失败。需要在失败后停止时，使用 `&&` 并避免掩盖退出状态的管道。
 
@@ -74,11 +74,12 @@ device-cli app notification send --title Reminder --body 'Check the calendar' --
 
 ```sh
 device-cli wait 0                                      # Attach the final shell screenshot without a delay
-device-cli look                                        # Save a JPEG in /tmp
+device-cli look --region 100 200 900 800               # Also attach a detail crop of that region
+device-cli look --save                                 # Save a JPEG in /tmp instead
 device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
 ```
 
-`look` 输出新 JPEG 文件的绝对路径。目标目录必须已经存在且可写，默认且推荐使用 `/tmp`。Agent 可使用 `read_image` 和输出的路径查看图片。`--region X1 Y1 X2 Y2` 使用归一化整数坐标（0–1000）设置左上角和右下角。`look` 只保存文件，shell 最终截图由原有流程提供。
+在前台 Agent shell 中，`look` 与 `wait 0` 一样附加 shell 最终截图。使用 `--region X1 Y1 X2 Y2` 时，结果还会附带该区域的全分辨率裁剪图，Agent 无需再调用一次工具即可读取小字。左上角和右下角使用归一化整数坐标（0–1000），点按坐标仍以完整截图为准。`--save`（或 `--dir DIRECTORY`）改为保存 JPEG 并输出其绝对路径；目标目录必须已经存在且可写，默认使用 `/tmp`。Agent 可使用 `read_image` 查看保存的图片。在 Agent shell 之外，`look` 总是保存文件。
 
 `wait N` 固定等待毫秒数（0–30000，默认 2000），不会轮询画面稳定性或拍摄中间帧。在前台 Agent shell 中，退出时会捕获最终截图。独立 `wait` 只等待，无需访问 Agent。
 

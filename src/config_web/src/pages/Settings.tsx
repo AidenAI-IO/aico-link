@@ -522,9 +522,10 @@ export function MemoryPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_memory', '记忆'));
   const ttl = String(section(saver.config, 'quick_capture').screen_memory_ttl || '90d');
   const retention = section(saver.config, 'voice_notifications').retention_days;
+  const restartsOnReset = !props.model.local || props.model.container;
   return (
     <div className="ds-screen">
-      {!props.model.container && (
+      {!props.model.local && (
         <Group
           footnote={msg(
             'memory.screen_enabled_help',
@@ -591,10 +592,14 @@ export function MemoryPage(props: PageProps) {
         />
       </Group>
       <Group
-        footnote={msg(
-          'memory.reset_help',
-          '删除对话历史和所有持久化记忆，然后重启 Agent 并开始新的对话。',
-        )}
+        footnote={
+          restartsOnReset
+            ? msg(
+                'memory.reset_help',
+                '删除对话历史和所有持久化记忆，然后重启 Agent 并开始新的对话。',
+              )
+            : msg('memory.reset_local_help', '删除对话历史和所有持久化记忆，并开始新的对话。')
+        }
       >
         <Row
           labelTone="danger"
@@ -605,16 +610,28 @@ export function MemoryPage(props: PageProps) {
             if (
               await confirmSheet({
                 title: msg('memory.reset_confirm_title', '确认重置'),
-                body: msg(
-                  'memory.reset_confirm_body',
-                  '此操作将删除所有对话历史和持久化记忆，并重启 Agent。此操作不可撤销。',
-                ),
+                body: restartsOnReset
+                  ? msg(
+                      'memory.reset_confirm_body',
+                      '此操作将删除所有对话历史和持久化记忆，并重启 Agent。此操作不可撤销。',
+                    )
+                  : msg(
+                      'memory.reset_local_confirm_body',
+                      '此操作将删除所有对话历史和持久化记忆。此操作不可撤销。',
+                    ),
                 danger: true,
               })
             ) {
               try {
-                await props.model.send('/api/memory/reset', { method: 'POST' });
-                toast(msg('memory.reset_done', '已重置，Agent 正在重启'));
+                const result = await props.model.send<{ agent_restart_scheduled: boolean }>(
+                  '/api/memory/reset',
+                  { method: 'POST' },
+                );
+                toast(
+                  result.agent_restart_scheduled
+                    ? msg('memory.reset_done', '已重置，Agent 正在重启')
+                    : msg('memory.reset_local_done', '已重置对话与记忆'),
+                );
               } catch (error) {
                 toast(apiError(error).message);
               }

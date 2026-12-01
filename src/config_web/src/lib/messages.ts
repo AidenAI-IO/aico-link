@@ -1138,6 +1138,11 @@ export const messages: Record<string, Record<string, string>> = {
       'This deletes all conversation history and persisted memory, then restarts Agent. This cannot be undone.',
     'memory.reset_confirm_title': 'Confirm reset',
     'memory.reset_done': 'Reset. Agent is restarting.',
+    'memory.reset_local_confirm_body':
+      'This deletes all conversation history and persisted memory. This cannot be undone.',
+    'memory.reset_local_done': 'Conversation and memory reset.',
+    'memory.reset_local_help':
+      'Deletes conversation history and all persisted memory, then starts a new conversation.',
     'memory.reset_failed': 'Reset failed.',
     'memory.reset_help':
       'Deletes conversation history and all persisted memory, then restarts Agent with a new conversation.',
@@ -2425,6 +2430,9 @@ export const messages: Record<string, Record<string, string>> = {
       '此操作将删除所有对话历史和持久化记忆，并重启 Agent。此操作不可撤销。',
     'memory.reset_confirm_title': '确认重置',
     'memory.reset_done': '已重置，Agent 正在重启',
+    'memory.reset_local_confirm_body': '此操作将删除所有对话历史和持久化记忆。此操作不可撤销。',
+    'memory.reset_local_done': '已重置对话与记忆',
+    'memory.reset_local_help': '删除对话历史和所有持久化记忆，并开始新的对话。',
     'memory.reset_failed': '重置失败',
     'memory.reset_help': '删除对话历史和所有持久化记忆，然后重启 Agent 并开始新的对话。',
     'memory.screen_ttl': '屏幕记忆保留期',

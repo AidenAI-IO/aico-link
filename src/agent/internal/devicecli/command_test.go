@@ -1,7 +1,9 @@
 package devicecli
 
 import (
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -35,21 +37,25 @@ func TestTypeRoutes(t *testing.T) {
 	const text = "中文\nhello"
 	for _, tc := range []struct {
 		args  []string
-		route string
+		input map[string]any // nil: rejected
 	}{
-		{[]string{"type", text}, TextRouteDevice},
-		{[]string{"app", "type", text}, TextRouteApp},
-		{[]string{"app"}, ""},
-		{[]string{"app", "tap", "100", "200"}, ""},
+		// type omits route so enter_text picks the companion clipboard or device input.
+		{[]string{"type", text}, map[string]any{"text": text}},
+		{[]string{"type", "--at", "120", "340", text}, map[string]any{"text": text, "focus": map[string]int{"x": 120, "y": 340}}},
+		{[]string{"app", "type", text}, map[string]any{"text": text, "route": TextRouteApp}},
+		{[]string{"type", "--at", "120", text}, nil},
+		{[]string{"type", "--at", "120", "1001", text}, nil},
+		{[]string{"app"}, nil},
+		{[]string{"app", "tap", "100", "200"}, nil},
 	} {
 		calls, err := Calls(tc.args)
-		if tc.route == "" {
+		if tc.input == nil {
 			if err == nil || len(calls) != 0 {
 				t.Errorf("%q should be rejected", tc.args)
 			}
 			continue
 		}
-		if err != nil || len(calls) != 1 || calls[0].Tool != "enter_text" || !reflect.DeepEqual(calls[0].Input, map[string]any{"text": text, "route": tc.route}) {
+		if err != nil || len(calls) != 1 || calls[0].Tool != "enter_text" || !reflect.DeepEqual(calls[0].Input, tc.input) {
 			t.Errorf("%q mapped to %+v, err=%v", tc.args, calls, err)
 		}
 	}
@@ -64,6 +70,8 @@ func TestAppDataCommandRestrictsAction(t *testing.T) {
 		{[]string{"calendar", "delete", "--event-id", "e1"}, "bridge_calendar", "delete"},
 		{[]string{"contacts", "create", "--name", "Alice", "--email", "alice@example.test"}, "bridge_contacts", "create"},
 		{[]string{"notification", "send", "--title", "Reminder", "--sound=false"}, "bridge_notification", "send"},
+		{[]string{"location", "get"}, "bridge_location", "get"},
+		{[]string{"health", "query", "--metric", "steps", "--from", "2030-01-01T00:00:00+08:00", "--to", "2030-01-02T00:00:00+08:00"}, "bridge_health", "query"},
 		{[]string{"notification", "query", `{}`}, "", ""},
 		{[]string{"notification", "send", `{"Action":"query"}`}, "", ""},
 		{[]string{"calendar", "query", `null`}, "", ""},
@@ -158,6 +166,12 @@ func TestAppFlagsPreserveBridgeTypes(t *testing.T) {
 		{[]string{"contacts", "query", "--query", "Alice", "--limit=5"}, map[string]any{"action": "query", "query": "Alice", "limit": 5}},
 		{[]string{"contacts", "update", "--contact-id", "c1", "--phone-number", "+15550100", "--phone-number=+15550101", "--email", "a@example.test", "--email=b@example.test"}, map[string]any{"action": "update", "contact_id": "c1", "phone_numbers": []string{"+15550100", "+15550101"}, "emails": []string{"a@example.test", "b@example.test"}}},
 		{[]string{"notification", "send", "--title", "Reminder", "--body", "Check calendar", "--schedule-at", "2030-01-01T09:00:00+08:00", "--sound=false", "--badge", "0"}, map[string]any{"action": "send", "title": "Reminder", "body": "Check calendar", "schedule_at": "2030-01-01T09:00:00+08:00", "sound": false, "badge": 0}},
+		{[]string{"location", "get", "--accuracy", "coarse", "--address=false"}, map[string]any{"action": "get", "accuracy": "coarse", "include_address": false}},
+		{[]string{"health", "query", "--metric", "steps", "--metric=sleep", "--start", "2030-01-01T00:00:00+08:00", "--end", "2030-01-08T00:00:00+08:00", "--granularity", "total"}, map[string]any{"action": "query", "metrics": []string{"steps", "sleep"}, "from": "2030-01-01T00:00:00+08:00", "to": "2030-01-08T00:00:00+08:00", "granularity": "total"}},
+		{[]string{"location", "get", "--accuracy", "exact"}, nil},
+		{[]string{"location", "get", "--address=false", "--address"}, nil},
+		{[]string{"health", "query", "--from", "2030-01-01T00:00:00+08:00", "--to", "2030-01-02T00:00:00+08:00"}, nil},
+		{[]string{"health", "query", "--metric", "steps", "--from", "2030-01-01T00:00:00+08:00", "--to", "2030-01-02T00:00:00+08:00", "--granularity", "week"}, nil},
 		{[]string{"contacts", "query", "--limit", "0"}, nil},
 		{[]string{"contacts", "update", "--name", "Alice"}, nil},
 		{[]string{"notification", "send", "--title", "Reminder", "--sound=maybe"}, nil},
@@ -172,6 +186,27 @@ func TestAppFlagsPreserveBridgeTypes(t *testing.T) {
 		}
 		if err != nil || len(calls) != 1 || !reflect.DeepEqual(calls[0].Input, tc.want) {
 			t.Errorf("args %q: got %+v, %v; want %v", tc.args, calls, err, tc.want)
+		}
+	}
+}
+
+func TestParseErrorsIncludeClosestUsage(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"app", "calendar", "add", "--title", "x"}, "device-cli app calendar create --title TITLE"},
+		{[]string{"app", "contacts", "query", "Alice"}, "device-cli app contacts query [--query TEXT]"},
+		{[]string{"tap", "1"}, "device-cli tap X Y"},
+		{[]string{"press", "enter"}, "Usage: device-cli [--url URL] COMMAND"},
+	} {
+		_, err := Calls(tc.args)
+		if err == nil {
+			t.Fatalf("%q should be rejected", tc.args)
+		}
+		got := WithUsage(tc.args, err)
+		if !errors.Is(got, err) || !strings.Contains(got.Error(), tc.want) {
+			t.Errorf("%q: %v, want usage containing %q", tc.args, got, tc.want)
 		}
 	}
 }

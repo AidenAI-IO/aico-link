@@ -19,54 +19,27 @@ import (
 	"aico-agent/internal/netproxy"
 )
 
-// Host settings deliberately exclude device services and settings overridden
-// by launch flags. The existing DTO remains authoritative for model fields.
-var localAgentFields = map[string]bool{
-	"locale": true, "timezone": true, "prompt": true,
-	"max_iterations": true, "context_prune_threshold": true,
-	"context_prune_state_limit": true, "context_compaction_threshold": true,
-	"ui_grounding_enabled": true,
-}
-
+// PC settings exclude board services and fields overridden by launch flags.
 var localConfigFields = map[string]map[string]bool{
 	"model":           jsonFields(configupdate.Model{}),
 	"model_providers": jsonFields(configupdate.ModelProvider{}),
 	"decision":        jsonFields(configupdate.DecisionModel{}),
 	"search":          jsonFields(configupdate.Search{}),
 	"log":             jsonFields(configupdate.Log{}),
-	"agent":           localAgentFields,
-}
-
-func (s *Server) localSettingsFields() map[string]map[string]bool {
-	if !s.options.ContainerAgent {
-		return localConfigFields
-	}
-	fields := map[string]map[string]bool{}
-	for section, allowed := range localConfigFields {
-		fields[section] = allowed
-	}
-	fields["agent"] = map[string]bool{}
-	for key, allowed := range localAgentFields {
-		fields["agent"][key] = allowed
-	}
-	fields["agent"]["input_mode"] = true
-	fields["voice_model"] = jsonFields(configupdate.VoiceModel{})
-	fields["voice_model_providers"] = jsonFields(configupdate.VoiceModelProvider{})
-	fields["stt"] = jsonFields(configupdate.STT{})
-	fields["stt_providers"] = jsonFields(configupdate.STTProvider{})
-	fields["tts"] = jsonFields(configupdate.TTS{})
-	fields["tts_providers"] = jsonFields(configupdate.TTSProvider{})
-	fields["quick_capture"] = map[string]bool{"screen_memory_ttl": true}
-	fields["voice_notifications"] = map[string]bool{"retention_days": true}
-	return fields
-}
-
-func isContainerSettingsRoute(path string) bool {
-	switch strings.TrimRight(path, "/") {
-	case "/voice", "/voice/providers", "/voice/providers/edit", "/voice/model", "/voice/extra", "/memory":
-		return true
-	}
-	return false
+	"agent": {
+		"locale": true, "timezone": true, "prompt": true, "input_mode": true,
+		"max_iterations": true, "context_prune_threshold": true,
+		"context_prune_state_limit": true, "context_compaction_threshold": true,
+		"ui_grounding_enabled": true,
+	},
+	"voice_model":           jsonFields(configupdate.VoiceModel{}),
+	"voice_model_providers": jsonFields(configupdate.VoiceModelProvider{}),
+	"stt":                   jsonFields(configupdate.STT{}),
+	"stt_providers":         jsonFields(configupdate.STTProvider{}),
+	"tts":                   jsonFields(configupdate.TTS{}),
+	"tts_providers":         jsonFields(configupdate.TTSProvider{}),
+	"quick_capture":         {"screen_memory_ttl": true},
+	"voice_notifications":   {"retention_days": true},
 }
 
 func jsonFields(value any) map[string]bool {
@@ -119,17 +92,17 @@ func (s *Server) localAgentEndpoint(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiMCPServers, apiMCPServersChange, apiIPhoneMirroring, apiIPhoneMirroringReconnect, apiDeviceSnapshot, apiDeviceStatus, apiConfigGet, apiConfigSchema, apiConfigUpdate,
 		apiConfigPlan, apiConfigLocale, apiConfigApplication, apiConfigTest, apiModels,
-		apiConversationReset, apiAgentLogs, apiLLMLogs, apiLLMLogExport, apiLLMLogImport:
+		apiConversationReset, apiAgentLogs, apiLLMLogs, apiLLMLogExport, apiLLMLogImport,
+		apiMemoryReset, apiSupportArchive:
 		return true
-	case apiMemoryReset, apiSupportArchive:
-		return s.options.ContainerAgent
 	}
 	return false
 }
 
 func isLocalSettingsRoute(path string) bool {
 	switch strings.TrimRight(path, "/") {
-	case "", "/basic/language", "/conversation", "/conversation/prompt", "/conversation/tools",
+	case "/voice", "/voice/providers", "/voice/providers/edit", "/voice/model", "/voice/extra", "/memory",
+		"", "/basic/language", "/conversation", "/conversation/prompt", "/conversation/tools",
 		"/conversation/tools/provider", "/model", "/model/main", "/model/decision", "/model/providers",
 		"/model/providers/edit", "/model/models", "/advanced/logs", "/advanced/logs/agent", "/advanced/logs/level", "/advanced/mcp":
 		return true
@@ -142,7 +115,7 @@ func (s *Server) validateLocalConfigPatch(raw json.RawMessage) error {
 	if json.Unmarshal(raw, &patch) != nil || patch == nil {
 		return fmt.Errorf("config must be an object")
 	}
-	fieldsForSection := s.localSettingsFields()
+	fieldsForSection := localConfigFields
 	for section, data := range patch {
 		allowed, ok := fieldsForSection[section]
 		if !ok {
@@ -188,7 +161,7 @@ func (s *Server) projectConfig(config map[string]any) map[string]any {
 		return config
 	}
 	result := map[string]any{}
-	for section, fields := range s.localSettingsFields() {
+	for section, fields := range localConfigFields {
 		value, ok := config[section]
 		if !ok {
 			continue
@@ -214,7 +187,7 @@ func (s *Server) localAgentMetadata(value any) any {
 	metadata, _ := value.(map[string]any)
 	sections, _ := metadata["sections"].([]any)
 	filtered := []any{}
-	fieldsForSection := s.localSettingsFields()
+	fieldsForSection := localConfigFields
 	for _, entry := range sections {
 		section, _ := entry.(map[string]any)
 		name, _ := section["name"].(string)

@@ -28,6 +28,7 @@ type ToolResult struct {
 	Terminate        bool
 	Duration         time.Duration
 	deviceFrame      visualScreenshotObservation
+	deviceZoom       deviceCLIZoom
 	deviceCalls      []deviceCLIToolEvidence
 
 	liveActivityHandled bool
@@ -178,6 +179,7 @@ func executeToolCall(ctx context.Context, execution ToolCallExecution) ToolCallE
 	result := ToolResult{
 		Output:      output,
 		deviceFrame: capture.frame,
+		deviceZoom:  capture.zoomFrame,
 		deviceCalls: capture.calls,
 
 		Error:    toolErr,
