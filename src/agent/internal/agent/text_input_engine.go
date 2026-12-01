@@ -695,7 +695,7 @@ func (e *textInputEngine) decideCandidateAction(ctx context.Context, platform st
 }
 
 func (e *textInputEngine) applyFocus(ctx context.Context, focus *focusPointArgs) error {
-	if focus == nil {
+	if focus == nil || focus.alreadyFocused {
 		return nil
 	}
 	_, err := callTextInputTool(ctx, e.hw.touchGesture, jsonString(map[string]any{

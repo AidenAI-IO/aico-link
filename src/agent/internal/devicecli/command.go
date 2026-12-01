@@ -117,8 +117,17 @@ func Calls(args []string) ([]Call, error) {
 			return one("keyboard_tap", map[string]any{"keys": keys})
 		}
 	case "type":
+		// Omit route: enter_text picks the companion clipboard when it is usable
+		// and verifies the field, otherwise it types on the device.
 		if len(a) == 1 {
-			return one("enter_text", map[string]any{"text": a[0], "route": TextRouteDevice})
+			return one("enter_text", map[string]any{"text": a[0]})
+		}
+		if len(a) == 4 && a[0] == "--at" {
+			p, e := point(1)
+			if e != nil {
+				return nil, e
+			}
+			return one("enter_text", map[string]any{"text": a[3], "focus": p})
 		}
 	case "app":
 		if len(a) == 2 && a[0] == "type" {

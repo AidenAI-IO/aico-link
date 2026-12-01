@@ -45,8 +45,9 @@ func run(base string, args []string, stdout io.Writer) error {
 		return err
 	}
 	// Separate literal text from help options when the text itself is --help.
-	switch strings.Join(args[:max(0, len(args)-2)], " ") {
-	case "type", "app type", "app clipboard write":
+	prefix := strings.Join(args[:max(0, len(args)-2)], " ")
+	if prefix == "type" || prefix == "app type" || prefix == "app clipboard write" ||
+		(len(args) == 6 && args[0] == "type" && args[1] == "--at") {
 		if args[len(args)-2] == "--" {
 			args = append(append([]string(nil), args[:len(args)-2]...), args[len(args)-1])
 		}
@@ -57,14 +58,16 @@ func run(base string, args []string, stdout io.Writer) error {
 	if len(args) > 0 && args[0] == "look" {
 		options, err := devicecli.ParseLookOptions(args[1:])
 		if err != nil {
-			return err
+			return devicecli.WithUsage(args, err)
 		}
+		// Without an Agent shell to attach the screen to, look always saves a file.
+		options.Save = options.Save || !scoped
 		look = &options
 	}
 	if !scoped && len(args) > 0 && args[0] == "wait" {
 		delay, err := devicecli.ParseWaitDuration(args[1:])
 		if err != nil {
-			return err
+			return devicecli.WithUsage(args, err)
 		}
 		time.Sleep(delay)
 		return nil
@@ -77,16 +80,22 @@ func run(base string, args []string, stdout io.Writer) error {
 		return readClipboard(client, base+path, args, token, stdout)
 	}
 	if scoped {
+		if look != nil && !look.Save {
+			look = nil // the shell result carries the screen
+		}
 		return runCall(client, base+"/command", args, os.Getenv("AICO_DEVICE_CLI_TOKEN"), look, stdout)
 	}
 	calls, err := devicecli.Calls(args)
 	if err != nil {
-		return err
+		return devicecli.WithUsage(args, err)
 	}
 	if calls[0].AppData {
 		return runCall(client, base+"/api/device-cli/app", args, "", nil, stdout)
 	}
-	if len(calls) > 1 || args[0] == "drag-start" {
+	if len(args) == 5 && args[0] == "type" && args[1] == "--at" {
+		return runCall(client, base+"/api/device-cli/type", args, "", nil, stdout)
+	}
+	if args[0] == "drag" || args[0] == "drag-start" {
 		return runCall(client, base+"/api/device-cli/drag", args, "", nil, stdout)
 	}
 	for _, call := range calls {

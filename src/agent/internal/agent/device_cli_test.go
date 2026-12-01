@@ -46,12 +46,16 @@ func TestDeviceCLIShellCapturesRealRequestsNotText(t *testing.T) {
 	if got := call(`printf 'device-cli look'`); len(got.Result.deviceFrame.ImageBytes) != 0 {
 		t.Fatal("stdout triggered screenshot")
 	}
+	save := call(`curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["look","--save","--region","0","0","500","500"]' "$AICO_DEVICE_CLI_URL/command"`)
+	if save.Result.IsError() || len(save.Result.deviceFrame.ImageBytes) != 0 || !strings.Contains(save.Result.Output, base64.StdEncoding.EncodeToString(frame.Bytes())) {
+		t.Fatal("look --save must return the image to the CLI without adding a shell screenshot")
+	}
 	look := call(`curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["look","--region","0","0","500","500"]' "$AICO_DEVICE_CLI_URL/command"`)
-	if look.Result.IsError() || len(look.Result.deviceFrame.ImageBytes) != 0 || !strings.Contains(look.Result.Output, base64.StdEncoding.EncodeToString(frame.Bytes())) {
-		t.Fatal("look must return the image to the CLI without adding a shell screenshot")
+	if state := deviceCLIStateMessages(look.Result.deviceFrame, look.Result.deviceZoom); look.Result.IsError() || len(state) != 1 || len(state[0].Parts) != 4 {
+		t.Fatalf("look --region must attach the shell screenshot and a detail crop: %+v", look.Result)
 	}
 	got := call(`curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["wait","0"]' "$AICO_DEVICE_CLI_URL/command" && exit 7`)
-	if !got.Result.IsError() || len(got.Result.deviceFrame.ImageBytes) == 0 || len(deviceCLIStateMessages(got.Result.deviceFrame)) != 1 {
+	if !got.Result.IsError() || len(got.Result.deviceFrame.ImageBytes) == 0 || len(deviceCLIStateMessages(got.Result.deviceFrame, deviceCLIZoom{})) != 1 {
 		t.Fatalf("failed shell discarded accepted observation: %+v", got.Result)
 	}
 	if got := call(`curl -fsS -d '["look"]' "$AICO_DEVICE_CLI_URL/command"`); !got.Result.IsError() || len(got.Result.deviceFrame.ImageBytes) != 0 {
@@ -116,7 +120,7 @@ func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 	if state := manager.Snapshot("request"); state.ToolStatus != "failed" || state.LastError != "" {
 		t.Fatalf("expected a display-safe shell failure after successful actions: %+v", state)
 	}
-	states := deviceCLIStateMessages(got.deviceFrame)
+	states := deviceCLIStateMessages(got.deviceFrame, deviceCLIZoom{})
 	if len(shot.inputs) != 1 || len(states) != 1 || len(states[0].Parts) != 2 {
 		t.Fatalf("expected one final capture and attachment: captures=%d, states=%d", len(shot.inputs), len(states))
 	}
@@ -555,5 +559,96 @@ func TestDeviceCLIAppDataRequiresTransportWithoutCapturingScreen(t *testing.T) {
 				t.Fatalf("unexpected dispatch: captures=%d, contacts=%v", len(shot.inputs), contacts.inputs)
 			}
 		})
+	}
+}
+
+func TestDeviceCLITypeVerifiesAtTappedFieldWithoutRetapping(t *testing.T) {
+	var hints []*focusPointArgs
+	gesture := &stubTool{name: "touch_gesture", output: "ok"}
+	settle := &stubTool{name: "wait_for_stable_screen", output: `{"ok":true,"stable":true,"frames_differed":true}`}
+	typing := &stubTool{name: "enter_text", callFn: func(ctx context.Context, _ string) (string, error) {
+		hints = append(hints, deviceCLIFocusHint(ctx))
+		return `{"ok":true}`, nil
+	}}
+	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
+		"touch_gesture": gesture, "wait_for_stable_screen": settle, "enter_text": typing,
+	}}}}
+	capture := &deviceCLICapture{deferObservation: true}
+	for _, args := range [][]string{
+		{"type", "--at", "120", "340", "hi"},
+		{"type", "more"},                      // same field, already settled
+		{"swipe", "500", "800", "500", "300"}, // may move focus
+		{"type", "again"},
+	} {
+		if result, err := executeDeviceCLI(context.Background(), s, args, capture); err != nil || result.IsError {
+			t.Fatalf("%q: %+v, err=%v", args, result, err)
+		}
+	}
+	// Only the tap of the same type --at may be repeated after an app switch.
+	tapped := &focusPointArgs{X: 120, Y: 340, alreadyFocused: true, refocusable: true}
+	earlier := &focusPointArgs{X: 120, Y: 340, alreadyFocused: true}
+	if len(hints) != 3 || !reflect.DeepEqual(hints[0], tapped) || !reflect.DeepEqual(hints[1], earlier) || hints[2] != nil {
+		t.Fatalf("focus hints = %+v, want the tapped field until another UI action", hints)
+	}
+	if len(gesture.inputs) != 2 || !strings.Contains(gesture.inputs[0], `"x":120`) || strings.Contains(typing.inputs[0], "focus") {
+		t.Fatalf("type --at must tap once through the CLI and type without a second tap: gestures=%v typing=%v", gesture.inputs, typing.inputs)
+	}
+	if len(settle.inputs) != 1 {
+		t.Fatalf("only typing right after a tap waits for the field to settle, got %d waits", len(settle.inputs))
+	}
+}
+
+func TestDeviceCLIFocusAndActionBookkeeping(t *testing.T) {
+	gesture := &stubTool{name: "touch_gesture", output: "ok"}
+	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"touch_gesture": gesture}}}}
+
+	// An App data command may switch to the companion app, so it clears the field.
+	capture := &deviceCLICapture{deferObservation: true, focus: &focusPointArgs{X: 1, Y: 2}}
+	_, _ = executeDeviceCLI(context.Background(), s, []string{"app", "clipboard", "read"}, capture)
+	if capture.focus != nil || !capture.focusChanged {
+		t.Fatalf("App data command kept the remembered field: %+v", capture.focus)
+	}
+
+	// A remembered tap expires by the time of its tap, not of loading or saving.
+	var memory deviceCLIFocusMemory
+	memory.store(&focusPointArgs{X: 1, Y: 2}, time.Now().Add(-deviceCLIFocusTTL-time.Second))
+	if point, _ := memory.load(); point != nil {
+		t.Fatalf("expired tap was loaded: %+v", point)
+	}
+	stale := &deviceCLICapture{focus: &focusPointArgs{X: 1, Y: 2}, focusAt: time.Now().Add(-deviceCLIFocusTTL - time.Second)}
+	if stale.currentFocus() != nil {
+		t.Fatal("a point that expired during the shell still locates the field")
+	}
+
+	// type --at dispatches a tap and the text entry: reserve both before the first.
+	full := &deviceCLICapture{deferObservation: true, calls: make([]deviceCLIToolEvidence, maxDeviceCLIActions-1)}
+	if _, err := executeDeviceCLI(context.Background(), s, []string{"type", "--at", "1", "2", "x"}, full); err == nil || len(gesture.inputs) != 0 {
+		t.Fatalf("type --at exceeded the action limit: err=%v gestures=%v", err, gesture.inputs)
+	}
+
+	// look evidence reports the final capture, not the request.
+	look := &deviceCLICapture{deferObservation: true}
+	if result, err := executeDeviceCLI(context.Background(), s, []string{"look"}, look); err != nil || result.IsError {
+		t.Fatalf("look request failed: %+v, err=%v", result, err)
+	}
+	if err := look.finishShell(context.Background(), s.runtime, true); err == nil || len(look.calls) != 1 || !look.calls[0].IsError {
+		t.Fatalf("failed final capture must leave look evidence failed: err=%v calls=%+v", err, look.calls)
+	}
+}
+
+func TestDeviceCLIDetailCropKeepsItsOwnCaption(t *testing.T) {
+	var full, crop bytes.Buffer
+	if jpeg.Encode(&full, image.NewRGBA(image.Rect(0, 0, 4, 8)), nil) != nil || jpeg.Encode(&crop, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil) != nil {
+		t.Fatal("encode fixture")
+	}
+	observation := VisualToolObservation{followups: deviceCLIStateMessages(
+		visualScreenshotObservation{ImageBytes: full.Bytes(), MIMEType: "image/jpeg"},
+		deviceCLIZoom{Region: image.Rect(0, 0, 500, 500), ImageBytes: crop.Bytes(), MIMEType: "image/jpeg"},
+	)}
+	images := observation.Images()
+	if len(images) != 2 ||
+		!strings.Contains(images[0].Caption, "Normalize coordinates") || strings.Contains(images[0].Caption, "Detail crop") ||
+		!strings.Contains(images[1].Caption, "Detail crop") || strings.Contains(images[1].Caption, "Normalize coordinates") {
+		t.Fatalf("each image must carry only its own caption: %+v", images)
 	}
 }
