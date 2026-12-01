@@ -85,7 +85,9 @@ func (o VisualToolObservation) ToolContent() string {
 }
 
 // Images returns the images with their captions, as the state message after
-// the tool result carries them.
+// the tool result carries them. Each image gets the text that precedes it
+// since the previous image; text after the last image belongs to the first
+// image, which is the primary frame (a single image keeps all the text).
 func (o VisualToolObservation) Images() []VisualImage {
 	var images []VisualImage
 	for _, followup := range o.followups {
@@ -97,14 +99,15 @@ func (o VisualToolObservation) Images() []VisualImage {
 				caption = append(caption, typed.Text)
 			case llms.ImageURLContent:
 				if mimeType, bytes, ok := telemetryDataURL(typed.URL); ok && len(bytes) > 0 {
-					data = append(data, VisualImage{MIMEType: mimeType, Data: bytes})
+					data = append(data, VisualImage{MIMEType: mimeType, Data: bytes, Caption: strings.TrimSpace(strings.Join(caption, "\n"))})
+					caption = nil
 				}
 			}
 		}
-		for _, image := range data {
-			image.Caption = strings.TrimSpace(strings.Join(caption, "\n"))
-			images = append(images, image)
+		if len(data) > 0 && len(caption) > 0 {
+			data[0].Caption = strings.TrimSpace(strings.Join(append([]string{data[0].Caption}, caption...), "\n"))
 		}
+		images = append(images, data...)
 	}
 	return images
 }

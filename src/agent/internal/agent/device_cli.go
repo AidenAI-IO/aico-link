@@ -69,20 +69,23 @@ type deviceCLIFocusMemory struct {
 	at    time.Time
 }
 
-func (m *deviceCLIFocusMemory) load() *focusPointArgs {
+// load returns the remembered point with the time of its tap.
+func (m *deviceCLIFocusMemory) load() (*focusPointArgs, time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.point == nil || time.Since(m.at) > deviceCLIFocusTTL {
-		return nil
+		return nil, time.Time{}
 	}
 	point := *m.point
-	return &point
+	return &point, m.at
 }
 
-func (m *deviceCLIFocusMemory) store(point *focusPointArgs) {
+// store keeps point with the time of its tap, so a long shell does not extend
+// its lifetime.
+func (m *deviceCLIFocusMemory) store(point *focusPointArgs, tappedAt time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.point, m.at = point, time.Now()
+	m.point, m.at = point, tappedAt
 }
 
 // deviceCLIFocusHint returns the field a Device CLI shell tapped before typing.
@@ -109,6 +112,7 @@ type deviceCLICapture struct {
 	activityReported  bool
 	activitySucceeded bool
 	focus             *focusPointArgs // last tapped field, if no UI action followed
+	focusAt           time.Time       // when focus was tapped; it expires after deviceCLIFocusTTL
 	focusTappedAt     time.Time       // set while the previous action in this shell was that tap
 	focusChanged      bool
 	lookEvidence      []int            // indexes of look screenshot evidence, settled by the final capture
@@ -117,7 +121,15 @@ type deviceCLICapture struct {
 }
 
 func (c *deviceCLICapture) setFocus(point *focusPointArgs) {
-	c.focus, c.focusChanged = point, true
+	c.focus, c.focusAt, c.focusChanged = point, time.Now(), true
+}
+
+// currentFocus returns the tapped field while it is within its lifetime.
+func (c *deviceCLICapture) currentFocus() *focusPointArgs {
+	if c.focus == nil || time.Since(c.focusAt) > deviceCLIFocusTTL {
+		return nil
+	}
+	return c.focus
 }
 
 // trackFocus keeps the tapped field only until another action may move focus.
@@ -199,7 +211,7 @@ func openDeviceCLIScope(ctx context.Context, r *Runtime, capture *deviceCLICaptu
 	if width, height, ok := r.screenState.ScreenshotDimensions(); ok {
 		capture.guardDimensions = [2]int{width, height}
 	}
-	capture.focus = r.deviceCLIFocus.load()
+	capture.focus, capture.focusAt = r.deviceCLIFocus.load()
 	token = uuid.NewString()
 	toolServer := &Server{runtime: r, logger: r.logger}
 	scopeCtx, cancel := context.WithCancel(ctx)
@@ -309,6 +321,7 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 	if len(args) > 0 && args[0] == "wait" {
 		delay, err := devicecli.ParseWaitDuration(args[1:])
 		if err != nil {
+			err = devicecli.WithUsage(args, err)
 			return ToolInvokeResponse{IsError: true, Error: err.Error(), ToolError: NewToolError(CodeInvalidArguments, err.Error())}, nil
 		}
 		if len(capture.calls) >= maxDeviceCLIActions {
@@ -450,8 +463,8 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 			if !c.focusTappedAt.IsZero() {
 				c.settleForTyping(ctx, s)
 			}
-			if c.focus != nil {
-				callCtx = context.WithValue(ctx, deviceCLIFocusHintKey{}, deviceCLIFocusHintValue{point: c.focus, tappedNow: tappedNow})
+			if focus := c.currentFocus(); focus != nil {
+				callCtx = context.WithValue(ctx, deviceCLIFocusHintKey{}, deviceCLIFocusHintValue{point: focus, tappedNow: tappedNow})
 			}
 		}
 		var err error
@@ -478,7 +491,7 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 // Use the parent tool context so a shell deadline can still show partial effects.
 func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeeded bool) error {
 	if c.focusChanged {
-		r.deviceCLIFocus.store(c.focus)
+		r.deviceCLIFocus.store(c.focus, c.focusAt)
 	}
 	defer c.drag.cleanup(ctx)
 	if err := ctx.Err(); err != nil {

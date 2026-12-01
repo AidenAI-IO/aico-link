@@ -609,6 +609,17 @@ func TestDeviceCLIFocusAndActionBookkeeping(t *testing.T) {
 		t.Fatalf("App data command kept the remembered field: %+v", capture.focus)
 	}
 
+	// A remembered tap expires by the time of its tap, not of loading or saving.
+	var memory deviceCLIFocusMemory
+	memory.store(&focusPointArgs{X: 1, Y: 2}, time.Now().Add(-deviceCLIFocusTTL-time.Second))
+	if point, _ := memory.load(); point != nil {
+		t.Fatalf("expired tap was loaded: %+v", point)
+	}
+	stale := &deviceCLICapture{focus: &focusPointArgs{X: 1, Y: 2}, focusAt: time.Now().Add(-deviceCLIFocusTTL - time.Second)}
+	if stale.currentFocus() != nil {
+		t.Fatal("a point that expired during the shell still locates the field")
+	}
+
 	// type --at dispatches a tap and the text entry: reserve both before the first.
 	full := &deviceCLICapture{deferObservation: true, calls: make([]deviceCLIToolEvidence, maxDeviceCLIActions-1)}
 	if _, err := executeDeviceCLI(context.Background(), s, []string{"type", "--at", "1", "2", "x"}, full); err == nil || len(gesture.inputs) != 0 {
@@ -622,5 +633,22 @@ func TestDeviceCLIFocusAndActionBookkeeping(t *testing.T) {
 	}
 	if err := look.finishShell(context.Background(), s.runtime, true); err == nil || len(look.calls) != 1 || !look.calls[0].IsError {
 		t.Fatalf("failed final capture must leave look evidence failed: err=%v calls=%+v", err, look.calls)
+	}
+}
+
+func TestDeviceCLIDetailCropKeepsItsOwnCaption(t *testing.T) {
+	var full, crop bytes.Buffer
+	if jpeg.Encode(&full, image.NewRGBA(image.Rect(0, 0, 4, 8)), nil) != nil || jpeg.Encode(&crop, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil) != nil {
+		t.Fatal("encode fixture")
+	}
+	observation := VisualToolObservation{followups: deviceCLIStateMessages(
+		visualScreenshotObservation{ImageBytes: full.Bytes(), MIMEType: "image/jpeg"},
+		deviceCLIZoom{Region: image.Rect(0, 0, 500, 500), ImageBytes: crop.Bytes(), MIMEType: "image/jpeg"},
+	)}
+	images := observation.Images()
+	if len(images) != 2 ||
+		!strings.Contains(images[0].Caption, "Normalize coordinates") || strings.Contains(images[0].Caption, "Detail crop") ||
+		!strings.Contains(images[1].Caption, "Detail crop") || strings.Contains(images[1].Caption, "Normalize coordinates") {
+		t.Fatalf("each image must carry only its own caption: %+v", images)
 	}
 }

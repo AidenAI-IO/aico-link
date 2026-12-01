@@ -313,6 +313,9 @@ def _restore_app_data_args(tc: ToolCall) -> None:
     for args in _literal_cli_commands(command):
         if not args:
             return
+        if args[:2] == ["type", "--at"] and len(args) == 6 and args[4] == "--":
+            # The CLI drops the separator before literal text, e.g. "--help".
+            args = args[:4] + args[5:]
         if args[0] == "drag":
             parsed.extend([("touch_gesture", {}), ("touch_gesture", {})])
         elif args[:2] == ["type", "--at"] and len(args) == 5:

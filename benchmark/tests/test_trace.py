@@ -368,6 +368,10 @@ def test_episode_evidence_recovers_redacted_app_data_args_from_literal_shell(suf
     ("device-cli app clipboard write 'marker' && echo extra && device-cli app clipboard read",
      ["bridge_clipboard"], [{}]),
     ('device-cli app contacts query --query "$NAME"; echo extra', ["bridge_contacts"], [{}]),
+    # type --at records its focusing tap, with or without the "--" separator.
+    *[(f"device-cli type --at 120 340 {text} && device-cli app contacts query --query Biden; echo extra",
+       ["touch_gesture", "enter_text", "bridge_contacts"], [{}, {}, {"action": "query", "query": "Biden"}])
+      for text in ("hello", "-- --help")],
 ])
 def test_episode_recovers_literal_cli_arguments_with_shell_diagnostics(command, recorded, expected):
     from runner.trace import apply_episode_tool_evidence, is_device_cli_shell

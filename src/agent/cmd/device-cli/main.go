@@ -58,7 +58,7 @@ func run(base string, args []string, stdout io.Writer) error {
 	if len(args) > 0 && args[0] == "look" {
 		options, err := devicecli.ParseLookOptions(args[1:])
 		if err != nil {
-			return err
+			return devicecli.WithUsage(args, err)
 		}
 		// Without an Agent shell to attach the screen to, look always saves a file.
 		options.Save = options.Save || !scoped
@@ -67,7 +67,7 @@ func run(base string, args []string, stdout io.Writer) error {
 	if !scoped && len(args) > 0 && args[0] == "wait" {
 		delay, err := devicecli.ParseWaitDuration(args[1:])
 		if err != nil {
-			return err
+			return devicecli.WithUsage(args, err)
 		}
 		time.Sleep(delay)
 		return nil

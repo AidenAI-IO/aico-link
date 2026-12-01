@@ -439,10 +439,17 @@ func (c *conactRun) visibleSteps(transcript []messages.Message) map[int]bool {
 	var previous utgFingerprint
 	var hasPrevious bool
 	for _, msg := range transcript {
+		seenFrame := false
 		for _, attachment := range msg.Attachments {
 			if attachment.Source != messages.AttachmentSourceScreenshotObservation {
 				continue
 			}
+			// The first screenshot is the full frame; a look --region detail
+			// crop follows it and must not become the previous frame.
+			if seenFrame {
+				continue
+			}
+			seenFrame = true
 			data, err := os.ReadFile(attachment.FilePath)
 			current, ok := fingerprintUI(data)
 			ok = ok && err == nil
