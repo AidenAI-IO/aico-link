@@ -28,7 +28,7 @@ Target device (iPhone / Android / PC)
           │ Type-C
           ▼
    Aico Link J3 ──┬─ Type-C video ──→ RK628F ──→ four-lane CSI ──→ RV1106 /dev/video0
-                  └─ USB 2.0 device ──→ HID keyboard/pointer/control: /dev/hidg0, /dev/hidg1, /dev/hidg2
+                  └─ USB 2.0 device ──→ HID keyboard/pointer/control (board nodes /dev/hidgN)
                                        └─ USB ECM network: board at 192.168.42.1
 ```
 
@@ -54,5 +54,10 @@ Current firmware drives iOS with a HID touchpad. On the target iPhone, turn on
 | Auxiliary control HID | `/dev/hidg2` | Android extension keys in touchscreen mode; Consumer Control media, volume, brightness, and screenshot keys in absolute mode |
 | Frame socket | `/run/frame_service/frame_service.sock` | Default path for system service deployment |
 | Audio socket | `/run/audio_service/audio_service.sock` | Default path for system service deployment |
+
+The HID numbers above are the defaults when all three HID functions are linked.
+The iOS profile starts without the keyboard and attaches it on demand, and
+`/dev/hidgN` numbers follow the linked functions, so look them up in configfs
+(`functions/hid.usbN/dev`); see [USB HID](../04-services/usb-hid.md).
 
 When running the binary directly during development, the default frame socket is `/tmp/frame_service.sock`; after deployment with the firmware startup script, it defaults to `/run/frame_service/frame_service.sock`.

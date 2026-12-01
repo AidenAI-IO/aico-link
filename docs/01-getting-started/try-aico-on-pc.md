@@ -21,13 +21,14 @@ it controls:
 | | This page: Try Aico on PC (Docker) | [Local Agent with a Real Phone](local-agent-real-phone.md) |
 | --- | --- | --- |
 | Agent runs | In a Docker container | Natively on macOS/Linux |
-| Typical target | No device, MobileGym simulator, emulator, host desktop, virtual iPhone, a custom bridge, or a real iPhone from Windows | Your own Android phone (ADB) or iPhone (USB/WDA) |
+| Typical target | No device, MobileGym simulator, emulator, host desktop, virtual iPhone, a custom bridge, or a real iPhone from Windows | Your own Android phone (ADB), or an iPhone over USB/WDA (macOS only) |
 | Start command | `make launcher` or `make sandbox-start`; on Windows, `uv run --locked python -m launcher` from `benchmark/` | `python3 scripts/local_agent.py android` or `ios` |
 | Needs | Docker | Go, Python, `uv`; Docker only for the first Config Web build |
 
-To drive your own phone from macOS or Linux, use
-[Local Agent with a Real Phone](local-agent-real-phone.md). On Windows, use the
-Launcher's **iOS device** bridge on this page.
+To drive your own phone, use [Local Agent with a Real Phone](local-agent-real-phone.md)
+for an Android phone on macOS or Linux, or an iPhone on macOS. On Windows, use
+the Launcher on this page: **iOS device** for an iPhone, **Android (ADB)** for an
+Android phone. iPhone control is not available on Linux.
 Use this page to try Aico without a phone, against a simulator, or in a
 container.
 

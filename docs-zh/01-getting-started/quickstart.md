@@ -29,7 +29,7 @@ sidebar_position: 2
 Aico Link 是一块一体化开发板；参见 [硬件概览](hardware.md)。将目标手机或电脑连接到开发板的 Type-C 接口：
 
 - 该接口的 **Type-C 视频** 经板载 RK628F 接收芯片，通过四条 CSI 通道输入 `/dev/video0`；
-- 该接口的 **USB 2.0 设备** 连接向目标设备暴露 `/dev/hidg0`（键盘输入）、`/dev/hidg1`（指针/触控输入）和 `/dev/hidg2`（Android 扩展按键或 Consumer Control 媒体按键），并提供 USB ECM 网络；
+- 该接口的 **USB 2.0 设备** 连接向目标设备提供指针/触控输入、Android 扩展按键或 Consumer Control 媒体按键，以及键盘输入（iOS 下按需挂载）的 HID 接口，并提供 USB ECM 网络。这些接口在开发板上对应 [硬件概览](hardware.md#默认设备节点) 中列出的 `/dev/hidgN` 节点；
 - 音频通过板载 codec / ALSA；网络通过 Wi-Fi 或 USB gadget 网络。
 
 通过 USB HID 控制 iOS 设备时，请在目标设备上开启 `Settings > Accessibility > Zoom`，并关闭 `Settings > Accessibility > Touch > AssistiveTouch`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。

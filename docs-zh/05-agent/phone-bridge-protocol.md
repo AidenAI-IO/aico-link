@@ -52,7 +52,7 @@ Android FGS Bridge 也是一种 HTTP 队列模式。前台服务轮询 `/api/pho
 {
   id: string;              // Unique command ID
   type: string;            // Command type (see below)
-  timeout_ms?: number;     // Timeout milliseconds (optional; WebSocket default 5000, HTTP queue at least 10000)
+  timeout_ms?: number;     // Timeout milliseconds (optional; caller's value as sent; WebSocket default 5000)
 
   // Following fields used based on type
   app?: string;                  // open_app semantic app name or alias
@@ -759,7 +759,7 @@ App 不可见时读取需要 `READ_HEALTH_DATA_IN_BACKGROUND`。
 
 ## 超时与重连
 
-- **超时**：开发板端的每条命令都有 `timeout_ms`；超时后停止等待响应。WebSocket 命令默认 5000 毫秒。经由 HTTP 队列发送的命令（PiP、Android FGS、BLE Wake）默认 10000 毫秒，较短的 `timeout_ms` 会被提高到 10000 毫秒，以留出轮询时间。App 应尽可能在超时之前响应。
+- **超时**：开发板端的每条命令都有 `timeout_ms`；超时后停止等待响应。WebSocket 命令默认 5000 毫秒。对于经由 HTTP 队列发送的命令（PiP、Android FGS、BLE Wake），开发板本地至少等待 10000 毫秒（未设置时为 10000 毫秒），以留出轮询时间；但队列中的命令保留调用方的 `timeout_ms` 值。App 应尽可能在超时之前响应。
 - **重连**：WebSocket 断开后，App 应自动重连，以 3-5 秒的间隔重试。开发板端没有主动重连机制。
 - **幂等**：WebSocket/HTTP 去重会缓存命令 ID，HTTP 队列会重试超时的执行中命令。
   只有对同一条逻辑命令才复用同一个唯一 ID。

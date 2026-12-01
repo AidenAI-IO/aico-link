@@ -30,7 +30,7 @@ This page is the main path for anyone touching Aico Link hardware for the first 
 Aico Link is a single integrated board; see [Hardware Overview](hardware.md). Connect the target phone or computer to the board's Type-C port:
 
 - the port's **Type-C video** goes through the onboard RK628F receiver into `/dev/video0` over four CSI lanes;
-- the port's **USB 2.0 device** connection exposes `/dev/hidg0` for keyboard input, `/dev/hidg1` for pointer/touch input, and `/dev/hidg2` for Android extension keys or Consumer Control media keys, plus the USB ECM network;
+- the port's **USB 2.0 device** connection presents HID interfaces for pointer/touch input, Android extension keys or Consumer Control media keys, and keyboard input (attached on demand for iOS), plus the USB ECM network. On the board these are the `/dev/hidgN` nodes listed in [Hardware Overview](hardware.md#default-device-nodes);
 - audio goes through the onboard codec / ALSA; networking goes through Wi-Fi or the USB gadget network.
 
 To control an iOS device over USB HID, turn on `Settings > Accessibility > Zoom` and turn off `Settings > Accessibility > Touch > AssistiveTouch` on the target device.

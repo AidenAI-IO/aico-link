@@ -8,9 +8,10 @@ This document describes how Aico stores conversation sessions, compacts a long
 conversation into a summary, and keeps the compacted spans recallable through
 `recall_session_chunks`.
 
-This is separate from the [Memory Plane design](memory-plane.md). Memory Plane
-handles long-term, device, and task-episode memory; session memory handles the
-conversation transcript that the Agent sends to the model. The prompt-level
+Session memory is one of the memory kinds in the [Memory Plane](memory-plane.md),
+alongside long-term, device, and task-episode memory. It handles the
+conversation transcript that the Agent sends to the model; this page covers it
+in detail. The prompt-level
 view of the same mechanism is in [Context Lifecycle](context-lifecycle.md).
 
 ## Session Storage
@@ -152,7 +153,7 @@ messages are later dropped by the deterministic prune.
 
 | Setting | Where | Effect |
 | --- | --- | --- |
-| `context_prune_threshold` | Agent configuration | Budget fraction that triggers the deterministic prune. |
+| `context_prune_threshold` | Agent configuration | Budget fraction that triggers the deterministic prune, capped at `context_compaction_threshold`. |
 | `context_prune_state_limit` | Agent configuration | Maximum retained screenshot states before a prune. |
 | `context_compaction_threshold` | Agent configuration | Budget fraction that triggers conversation compaction. |
 | `tag_candidates`, `entity_suffixes` | `memory/extraction.yaml` | Vocabulary used to tag chunks for recall. |

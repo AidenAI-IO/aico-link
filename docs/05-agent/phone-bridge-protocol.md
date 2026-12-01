@@ -58,7 +58,7 @@ The board records `last_heartbeat_at` timestamp; no heartbeat for more than 60 s
 {
   id: string;              // Unique command ID
   type: string;            // Command type (see below)
-  timeout_ms?: number;     // Timeout milliseconds (optional; WebSocket default 5000, HTTP queue at least 10000)
+  timeout_ms?: number;     // Timeout milliseconds (optional; caller's value as sent; WebSocket default 5000)
 
   // Following fields used based on type
   app?: string;                  // open_app semantic app name or alias
@@ -790,7 +790,7 @@ Common error scenarios:
 
 ## Timeout and Reconnection
 
-- **Timeout**: Each command on the board side has `timeout_ms`; stops waiting for response after timeout. WebSocket commands default to 5000 ms. Commands sent through the HTTP queue (PiP, Android FGS, BLE Wake) default to 10000 ms, and a shorter `timeout_ms` is raised to 10000 ms to leave time for polling. App should respond before timeout as much as possible.
+- **Timeout**: Each command on the board side has `timeout_ms`; stops waiting for response after timeout. WebSocket commands default to 5000 ms. For commands sent through the HTTP queue (PiP, Android FGS, BLE Wake), the board waits locally at least 10000 ms (10000 ms when unset) to leave time for polling, but the queued command keeps the caller's `timeout_ms` value. App should respond before timeout as much as possible.
 - **Reconnection**: After WebSocket disconnects, app should auto-reconnect, retrying at 3-5 second intervals. Board side has no active reconnection mechanism.
 - **Idempotence**: WebSocket/HTTP deduplication caches command IDs, and the HTTP
   queue retries timed-out in-flight commands. Reuse the same unique ID only for

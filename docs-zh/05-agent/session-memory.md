@@ -6,7 +6,7 @@ sidebar_position: 8
 
 本文介绍 Aico 如何存储对话会话、把较长的对话压缩为摘要，并让被压缩的片段能通过 `recall_session_chunks` 召回。
 
-这与[记忆平面设计](memory-plane.md)是两回事。记忆平面处理长期记忆、设备记忆和任务 episode 记忆；会话记忆处理 Agent 发送给模型的对话 transcript。同一机制在提示词层面的视角见[上下文生命周期](context-lifecycle.md)。
+会话记忆是[记忆平面](memory-plane.md)中的一种记忆，与长期记忆、设备记忆和任务 episode 记忆并列。它处理 Agent 发送给模型的对话 transcript，本页详细介绍它。同一机制在提示词层面的视角见[上下文生命周期](context-lifecycle.md)。
 
 ## 会话存储
 
@@ -92,7 +92,7 @@ transcript 只追加不改写。改变上下文形态的操作（例如压缩或
 
 | 设置 | 位置 | 作用 |
 | --- | --- | --- |
-| `context_prune_threshold` | Agent 配置 | 触发确定性裁剪的预算比例。 |
+| `context_prune_threshold` | Agent 配置 | 触发确定性裁剪的预算比例，上限为 `context_compaction_threshold`。 |
 | `context_prune_state_limit` | Agent 配置 | 触发裁剪前最多保留的截图状态数。 |
 | `context_compaction_threshold` | Agent 配置 | 触发对话压缩的预算比例。 |
 | `tag_candidates`、`entity_suffixes` | `memory/extraction.yaml` | 为 chunk 打标签以便召回的词表。 |

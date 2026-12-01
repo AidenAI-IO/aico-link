@@ -17,11 +17,11 @@ description: 在 Docker 容器中运行 Agent，配合模拟器、仿真器或�
 | | 本页：在 PC 上试用 Aico（Docker） | [使用真实手机运行本地 Agent](local-agent-real-phone.md) |
 | --- | --- | --- |
 | Agent 运行位置 | Docker 容器中 | 在 macOS/Linux 上原生运行 |
-| 典型目标 | 无设备、MobileGym 模拟器、仿真器、主机桌面、虚拟 iPhone、自定义桥接，或在 Windows 上连接的真实 iPhone | 你自己的 Android 手机（ADB）或 iPhone（USB/WDA） |
+| 典型目标 | 无设备、MobileGym 模拟器、仿真器、主机桌面、虚拟 iPhone、自定义桥接，或在 Windows 上连接的真实 iPhone | 你自己的 Android 手机（ADB），或通过 USB/WDA 连接的 iPhone（仅 macOS） |
 | 启动命令 | `make launcher` 或 `make sandbox-start`；Windows 上在 `benchmark/` 下运行 `uv run --locked python -m launcher` | `python3 scripts/local_agent.py android` 或 `ios` |
 | 依赖 | Docker | Go、Python、`uv`；仅首次构建 Config Web 时需要 Docker |
 
-在 macOS 或 Linux 上控制你自己的手机，请使用 [使用真实手机运行本地 Agent](local-agent-real-phone.md)。在 Windows 上，请使用本页 Launcher 的 **iOS device** 桥接。
+要控制你自己的手机：在 macOS 或 Linux 上控制 Android 手机，或在 macOS 上控制 iPhone，请使用 [使用真实手机运行本地 Agent](local-agent-real-phone.md)。在 Windows 上，请使用本页的 Launcher：iPhone 选 **iOS device**，Android 手机选 **Android (ADB)**。Linux 上不支持控制 iPhone。
 如果想在没有手机的情况下、针对模拟器或在容器中试用 Aico，请使用本页。
 
 Docker 沙箱是在没有 Aico Link 开发板的情况下运行 Aico 的最快方式。它启动的配置和 Agent 网页体验与设备开发时所用的相同，

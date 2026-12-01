@@ -25,7 +25,7 @@ Target device (iPhone / Android / PC)
           │ Type-C
           ▼
    Aico Link J3 ──┬─ Type-C video ──→ RK628F ──→ four-lane CSI ──→ RV1106 /dev/video0
-                  └─ USB 2.0 device ──→ HID keyboard/pointer/control: /dev/hidg0, /dev/hidg1, /dev/hidg2
+                  └─ USB 2.0 device ──→ HID keyboard/pointer/control (board nodes /dev/hidgN)
                                        └─ USB ECM network: board at 192.168.42.1
 ```
 
@@ -46,5 +46,7 @@ Wi-Fi 为模型调用提供互联网访问。USB ECM 网络用于在本地访问
 | 辅助控制 HID | `/dev/hidg2` | 触屏模式下的 Android 扩展按键；绝对坐标模式下的 Consumer Control 媒体、音量、亮度和截图按键 |
 | Frame 套接字 | `/run/frame_service/frame_service.sock` | 系统服务部署时的默认路径 |
 | 音频套接字 | `/run/audio_service/audio_service.sock` | 系统服务部署时的默认路径 |
+
+上表中的 HID 编号是三个 HID 功能都已链接时的默认值。iOS 配置启动时不包含键盘，按需挂载；`/dev/hidgN` 编号随已链接的功能变化，请在 configfs 中查找（`functions/hid.usbN/dev`），参见 [USB HID](../04-services/usb-hid.md)。
 
 在开发期间直接运行二进制文件时，默认的 frame 套接字为 `/tmp/frame_service.sock`；使用固件启动脚本部署后，默认路径为 `/run/frame_service/frame_service.sock`。

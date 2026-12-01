@@ -186,7 +186,9 @@ sessions/backend/chunks/<chunk_id>.jsonl
 ```
 
 The index records each chunk's session, summary, tags, and entities, which
-`recall_session_chunks` searches across all sessions.
+`recall_session_chunks` searches across all sessions. A chunk that fails to
+persist is not recallable; see
+[Session Memory](session-memory.md#session-chunks) for the failure cases.
 
 ### Long-Term Memory And Profile
 

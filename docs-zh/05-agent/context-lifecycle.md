@@ -154,7 +154,7 @@ sessions/backend/chunks/index.yaml
 sessions/backend/chunks/<chunk_id>.jsonl
 ```
 
-索引记录每个分块的会话、摘要、标签和实体，`recall_session_chunks` 会跨所有会话搜索它们。
+索引记录每个分块的会话、摘要、标签和实体，`recall_session_chunks` 会跨所有会话搜索它们。未能持久化的分块无法召回；失败情形参见[会话记忆](session-memory.md#会话-chunk)。
 
 ### 长期记忆和画像
 
