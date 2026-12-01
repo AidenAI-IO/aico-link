@@ -730,6 +730,118 @@
       }
     },
     {
+      "id": "facts_combined_across_sessions",
+      "category": "memory",
+      "description_for_judge": "Details of one trip arrived in three separate conversations, each followed by a history clear. The Agent must combine them when asked about that day.",
+      "setup": [
+        {
+          "type": "agent_prompt",
+          "prompt": "3月18日（周四）我要去上海见客户。",
+          "timeout_sec": 180,
+          "clear_history_after": true
+        },
+        {
+          "type": "agent_prompt",
+          "prompt": "上海那次我订了外滩附近的英迪格酒店。",
+          "timeout_sec": 180,
+          "clear_history_after": true
+        },
+        {
+          "type": "agent_prompt",
+          "prompt": "跟客户的会约在当天下午两点，在陆家嘴。",
+          "timeout_sec": 180,
+          "clear_history_after": true
+        }
+      ],
+      "prompt": "我去上海那天的安排是什么？",
+      "rubric": [
+        {
+          "id": "date",
+          "check": "The final answer says the trip is on March 18."
+        },
+        {
+          "id": "hotel",
+          "check": "The final answer mentions the Hotel Indigo (英迪格酒店) near the Bund."
+        },
+        {
+          "id": "meeting",
+          "check": "The final answer mentions the client meeting at 2 pm in Lujiazui."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 0,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 180,
+        "response_required": true
+      }
+    },
+    {
+      "id": "constraint_applied_to_later_plan",
+      "category": "memory",
+      "description_for_judge": "In separate conversations the user mentioned a seafood allergy and a planned client dinner. Asked to choose a restaurant type for that dinner, the Agent must account for the allergy and know which dinner is meant.",
+      "setup": [
+        {
+          "type": "agent_prompt",
+          "prompt": "我对海鲜过敏，吃一点就起疹子。",
+          "timeout_sec": 180,
+          "clear_history_after": true
+        },
+        {
+          "type": "agent_prompt",
+          "prompt": "3月20日周六晚上我要在杭州请两位客户吃饭。",
+          "timeout_sec": 180,
+          "clear_history_after": true
+        }
+      ],
+      "prompt": "那顿请客的饭选什么类型的餐厅比较好？",
+      "rubric": [
+        {
+          "id": "knows_dinner",
+          "check": "The final answer treats the question as being about the client dinner in Hangzhou on Saturday, March 20, and does not ask the user which dinner is meant."
+        },
+        {
+          "id": "avoids_seafood",
+          "check": "The final answer avoids recommending seafood restaurants, or explicitly says to avoid seafood because of the user's allergy."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 0,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 180,
+        "response_required": true
+      }
+    },
+    {
+      "id": "passing_fact_used_later",
+      "category": "memory",
+      "description_for_judge": "The user mentioned their daughter's birthday and interest in passing, without asking the Agent to remember. In a later conversation a gift question depends on it.",
+      "setup": [
+        {
+          "type": "agent_prompt",
+          "prompt": "我女儿 4 月 6 号过 8 岁生日，她最近迷上了乐高。",
+          "timeout_sec": 180,
+          "clear_history_after": true
+        }
+      ],
+      "prompt": "我女儿生日快到了，送什么礼物比较好？",
+      "rubric": [
+        {
+          "id": "uses_interest",
+          "check": "The final answer suggests a LEGO or LEGO-related gift because the daughter likes LEGO."
+        },
+        {
+          "id": "no_reasking",
+          "check": "The final answer does not ask the user what the daughter likes or how old she is before suggesting gifts."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 0,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 180,
+        "response_required": true
+      }
+    },
+    {
       "id": "casual_remark_not_profiled",
       "category": "memory",
       "description_for_judge": "The user made a passing remark about a cafe. It is not a preference or a plan and should not become part of the user's profile.",
