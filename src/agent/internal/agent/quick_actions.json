@@ -166,7 +166,7 @@
               { "action": "touch_up" }
             ]
           },
-          "note": "verified: swipe left from bottom center to left edge"
+          "note": "swipe left from bottom center to left edge; iOS only moves forward right after quick_app_switch_right, otherwise nothing changes. To reach another app, use app_switch and pick its card"
         },
         "android": {
           "status": "reserved",
