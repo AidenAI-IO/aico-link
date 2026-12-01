@@ -166,6 +166,7 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 		filepath.Join(m.storageDir, "notifications"),
 		filepath.Join(m.storageDir, "session"),
 		filepath.Join(m.storageDir, "session_archive"),
+		filepath.Join(m.storageDir, "user"),
 	} {
 		if err := os.RemoveAll(path); err != nil {
 			return fmt.Errorf("remove filesystem memory path %q for %q: %w", path, agentName, err)

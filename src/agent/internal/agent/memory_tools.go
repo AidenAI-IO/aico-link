@@ -211,6 +211,16 @@ func (t *RecallMemoryTool) Call(ctx context.Context, input string) (string, erro
 			results = results[:userLimit]
 		}
 	}
+	if !topical && memoryDocsEnabled() {
+		// A browse also returns the memory documents, ahead of the records
+		// they were consolidated from.
+		if docs := memoryDocStoreFor(t.store).recallResults(); len(docs) > 0 {
+			results = append(docs, results...)
+			if len(results) > userLimit {
+				results = results[:userLimit]
+			}
+		}
+	}
 	recordRecalledMemoryIDs(ctx, results, func(r MemoryResult) string { return r.ID })
 	return encodeToolJSON(map[string]any{"results": results})
 }

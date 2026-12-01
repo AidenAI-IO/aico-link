@@ -1293,7 +1293,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// Read the user profile once per run: new sessions start with it and the
 	// refresh below brings an existing session up to date.
-	userProfile, profileErr := r.memories.UserProfilePrompt(ctx)
+	userProfile, profileErr := r.runUserProfilePrompt(ctx, cfg, m)
 	if profileErr != nil {
 		r.memories.warnProfileReadFailure(profileErr)
 	}
@@ -1554,7 +1554,7 @@ func (r *Runtime) UserProfilePrompt(ctx context.Context) (string, error) {
 	if r == nil {
 		return "", nil
 	}
-	userProfile, err := r.memories.UserProfilePrompt(ctx)
+	userProfile, err := r.storedUserProfilePrompt(ctx)
 	if err != nil {
 		r.memories.warnProfileReadFailure(err)
 	}
@@ -1572,7 +1572,7 @@ func (r *Runtime) StoredUserContextProfile() string {
 }
 
 func (r *Runtime) getSystemPrompt() string {
-	userProfile, err := r.memories.UserProfilePrompt(context.Background())
+	userProfile, err := r.storedUserProfilePrompt(context.Background())
 	if err != nil {
 		r.memories.warnProfileReadFailure(err)
 	}
@@ -2284,6 +2284,7 @@ func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, input strin
 	if recorder == nil || r.memoryPlane == nil {
 		return
 	}
+	r.recordMemoryDocsMaterial(recorder)
 	cfg := DefaultMemoryExtractionConfig()
 	if r.memories != nil {
 		cfg = r.memories.extraction
