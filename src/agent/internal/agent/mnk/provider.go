@@ -21,6 +21,8 @@ type SwipeOptions struct {
 	HoldBeforeMs int
 	HoldAfterMs  int
 	Steps        int
+	// flick is set from WithFlickRelease; it is not part of any tool input.
+	flick bool
 }
 
 // Provider defines a minimal set of mouse/keyboard primitives for device input.

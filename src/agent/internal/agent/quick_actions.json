@@ -15,6 +15,7 @@
             "end": { "x": 750, "y": 500 },
             "speed": 2500
           },
+          "release": "flick",
           "note": "left-edge swipe expressed through the unified swipe form"
         },
         "android": {
@@ -696,13 +697,14 @@
           "tool": "touch_gesture",
           "input": {
             "actions": [
-              { "action": "touch_down", "point": { "x": 500, "y": 780 } },
+              { "action": "touch_down", "point": { "x": 880, "y": 600 } },
               { "action": "wait", "ms": 80 },
-              { "action": "move_to", "point": { "x": 500, "y": 50 }, "duration_ms": 180 },
+              { "action": "move_to", "point": { "x": 880, "y": 50 }, "duration_ms": 180 },
               { "action": "touch_up" }
             ]
           },
-          "note": "open recents first; drag the centered card from its lower area toward the top of the screen, then verify it disappeared"
+          "release": "flick",
+          "note": "open recents first; flicks away the right-most card, which is the app that was in front when recents opened, then verify it disappeared"
         },
         "android": {
           "status": "reserved",

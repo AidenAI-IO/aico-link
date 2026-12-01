@@ -1,6 +1,7 @@
 package mnk
 
 import (
+	"context"
 	"math"
 	"strings"
 )
@@ -25,6 +26,42 @@ func quinticSmoothStep(progress float64) float64 {
 		return 1
 	}
 	return progress * progress * progress * (10 + progress*(-15+6*progress))
+}
+
+type flickReleaseKey struct{}
+
+// WithFlickRelease marks touch input sent with ctx as a velocity-triggered
+// system gesture, such as swiping back or flicking an app card away: moves stay
+// linear and the contact lifts at speed. Every other move brakes to a stop so
+// content lands where it was aimed. Only curated quick-action bindings set
+// this; no tool input field reaches it.
+func WithFlickRelease(ctx context.Context) context.Context {
+	return context.WithValue(ctx, flickReleaseKey{}, true)
+}
+
+func flickRelease(ctx context.Context) bool {
+	flick, _ := ctx.Value(flickReleaseKey{}).(bool)
+	return flick
+}
+
+// profileTouchActions applies the release profile to an atomic program: the
+// default braking tail, or linear moves for a flick.
+func profileTouchActions(ctx context.Context, actions []TouchAction) []TouchAction {
+	if !flickRelease(ctx) {
+		return withTouchReleaseTails(actions)
+	}
+	out := append([]TouchAction(nil), actions...)
+	for i := range out {
+		if strings.EqualFold(strings.TrimSpace(out[i].Type), "move_to") {
+			out[i].linear = true
+		}
+	}
+	return out
+}
+
+// controlledRelease reports whether a swipe brakes before release.
+func (o SwipeOptions) controlledRelease(origin Point) bool {
+	return !o.flick && controlledReleaseAllowed(origin, o.HoldAfterMs)
 }
 
 // controlledReleaseAllowed excludes physical-edge system gestures and explicit
