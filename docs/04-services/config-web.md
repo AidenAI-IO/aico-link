@@ -30,7 +30,7 @@ formatting, validation and the retained editor compatibility boundary.
 The shell, navigation and live views consume one shared store. Visible device
 tabs observe storage every three seconds, configuration application and OTA
 every two seconds, and firmware every ten seconds. Agent process status is read
-on the overview, Agent log and container voice routes that need it. USB Internet,
+on the overview, Agent log and PC voice routes that need it. USB Internet,
 LAN/password and installed MCP status refresh every five seconds on their
 routes. Lightweight polling continues while OTA is idle, so externally started
 updates are detected. Full logs are polled only on firmware and OTA log routes.
@@ -81,11 +81,12 @@ TOML document, or an invalid file target.
 
 ### PC profiles
 
-Native host Agents use `config-web --local-agent`, which binds to loopback and
-serves model providers, conversation, search, MCP servers, language, time zone,
-and logs without initializing board services. Launcher containers use
-`--container-agent`, adding both Realtime and Classic voice provider settings,
-screen/notification memory retention, memory reset, and Agent support-log export.
+Native host Agents use `config-web --local-agent`, which binds to loopback.
+Launcher containers use `--container-agent`. Both serve the same PC settings,
+including Realtime and Classic voice providers, screen and notification memory
+retention, memory reset, and Agent support-log export. A memory reset clears the
+running Agent's memory and conversations. On a native host the Agent keeps
+running, while the Launcher also restarts the Agent service.
 Board profiles also expose Advanced → Reset configuration (`POST /api/config/reset`)
 to return setup settings to an unset state and clear memory, task history, and
 schedules while keeping Wi-Fi and the device password.

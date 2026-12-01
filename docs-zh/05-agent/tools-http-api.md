@@ -15,6 +15,7 @@ sidebar_position: 3
 | `GET` | `/api/tools` | 列出 HTTP 可见的工具，包括说明、输入模式、示例和 HTTP 绑定 |
 | `POST` | `/api/tools/{tool_name}` | 调用指定的工具 |
 | `POST` | `/api/device-cli/drag` | 在控制器上执行完整拖动或分步拖动的起始动作。独立 CLI 发送 JSON 数组，如 `["drag","100","250","800","900"]` 或 `["drag-start","100","250"]`。 |
+| `POST` | `/api/device-cli/type` | 通过 JSON 参数数组执行 `type --at`，如 `["type","--at","500","650","Hello"]`：点按编辑框，等待其稳定（最多 1 秒），再按不带 `route` 的 `enter_text` 路径输入文本。 |
 | `POST` | `/api/device-cli/app` | 通过 JSON 参数数组执行 App 命令，如 `["app","clipboard","read"]`。App 输入要求 `app_connected`、`app_fgs_enabled` 或 `app_pip_enabled` 至少有一项为真。支持的 App 数据操作还可在 iOS 后台使用 BLE Wake，或使用可用的返回入口。 |
 | `GET` | `/api/tool-skills` | 生成适合外部 Agent 使用的 `SKILL.md` 包 |
 

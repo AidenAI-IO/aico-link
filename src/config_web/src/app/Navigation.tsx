@@ -1,7 +1,7 @@
 import type { DeviceState } from '../state/device';
 import type { Navigate, Snapshot, TextSpec } from '../types';
 import { useAtomValue } from 'jotai';
-import { PRIMARY_ITEMS, SECONDARY_ITEMS, LOCAL_ITEMS, CONTAINER_ITEMS } from './navItems';
+import { PRIMARY_ITEMS, SECONDARY_ITEMS, LOCAL_ITEMS } from './navItems';
 import { voiceMode, storageStatus } from '../lib/data';
 import { shortVersion } from '../lib/ota';
 import { msg } from '../lib/i18n';
@@ -80,7 +80,7 @@ export function Navigation({
   return (
     <div className="ds-screen">
       {model.local ? (
-        <Group>{(model.container ? CONTAINER_ITEMS : LOCAL_ITEMS).map(build)}</Group>
+        <Group>{LOCAL_ITEMS.map(build)}</Group>
       ) : (
         <>
           <Group>{PRIMARY_ITEMS.map(build)}</Group>

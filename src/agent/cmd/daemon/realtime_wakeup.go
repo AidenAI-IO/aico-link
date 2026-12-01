@@ -1127,7 +1127,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		tools = append(tools,
 			realtimeVoiceToolDefinition(
 				realtimeCreateTaskTool,
-				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it.",
+				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it.",
 				map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1207,7 +1207,7 @@ type realtimeVoiceToolExecutor struct {
 	delegated map[string]langtools.Tool
 	now       func() time.Time
 	tasks     *agenttask.Manager
-	// timezone returns the configured time zone; nil reports now as is.
+	// timezone returns the session time zone; nil reports now as is.
 	timezone func() string
 }
 
@@ -1216,7 +1216,7 @@ func newRealtimeVoiceToolExecutor(runtime *agent.Runtime, tasks *agenttask.Manag
 	if runtime == nil {
 		return executor
 	}
-	executor.timezone = func() string { return runtime.ConfigSnapshot().TimezoneOrDefault() }
+	executor.timezone = func() string { return realtimeSessionTimezone(runtime.ConfigSnapshot(), runtime.PhoneBridge()) }
 	var available []langtools.Tool
 	if len(availableTools) > 0 && availableTools[0] != nil {
 		available = availableTools[0]
@@ -1671,7 +1671,18 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// The opening time goes only to the provider. The stored user context
 	// keeps the stable instructions: a time in them would differ every
 	// session and rewrite the stored system message each time.
-	sessionConfig.Instructions = realtimeInstructionsWithSessionTime(sessionConfig.Instructions, time.Now(), cfg.TimezoneOrDefault())
+	// The realtime model gets no <state> block, so it learns the phone's
+	// connected apps and time zone here; dates follow the phone's zone.
+	var bridge *agent.PhoneBridge
+	if runtime != nil {
+		bridge = runtime.PhoneBridge()
+	}
+	sessionTimezone := realtimeSessionTimezone(cfg, bridge)
+	phoneSummary := bridge.CompanionAppSummary()
+	sessionConfig.Instructions = realtimeInstructionsWithSessionTime(sessionConfig.Instructions, time.Now(), sessionTimezone)
+	if phoneSummary != "" {
+		sessionConfig.Instructions += "\n\n" + phoneSummary
+	}
 
 	providerName := realtimeProviderType(cfg)
 	logging.Infof("agent", "realtime", "Connecting: provider=%s model=%s region=%s workspace_configured=%t endpoint_override=%t",
@@ -1722,7 +1733,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	contextReplayer := session.ContextReplayer
 	canReplayContext := contextReplayer != nil
 	if supportsText && canReplayContext {
-		if err := replayRealtimeContext(ctx, contextReplayer, userContext, tasks, imageInput, time.Now(), cfg.TimezoneOrDefault()); err != nil {
+		if err := replayRealtimeContext(ctx, contextReplayer, userContext, tasks, imageInput, time.Now(), sessionTimezone); err != nil {
 			return markRealtimeProviderFailure(fmt.Errorf("restore realtime user context: %w", err))
 		}
 	}
@@ -4246,6 +4257,17 @@ func appendRealtimeToolExecution(manager *contextmanager.ContextManager, call re
 		pair = append(pair, visual.StateMessages(manager)...)
 	}
 	return manager.AppendMessages(pair)
+}
+
+// realtimeSessionTimezone is the zone for every clock a realtime session
+// shows: the opening time, the replayed time state, and the time tool. It is
+// the phone's zone when the companion app reported one, else the configured
+// zone.
+func realtimeSessionTimezone(cfg agent.Config, bridge *agent.PhoneBridge) string {
+	if tz := bridge.CompanionAppFacts().TimeZone; tz != "" {
+		return tz
+	}
+	return cfg.TimezoneOrDefault()
 }
 
 // realtimeInstructionsWithSessionTime tells the provider when the session

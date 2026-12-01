@@ -648,6 +648,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/tools/", s.handleTools)
 	mux.HandleFunc("/api/device-cli/drag", s.handleDeviceCLIDrag)
 	mux.HandleFunc("/api/device-cli/app", s.handleDeviceCLIApp)
+	mux.HandleFunc("/api/device-cli/type", s.handleDeviceCLIType)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/api/providers/screenshot", s.handleProviderScreenshot)
 	mux.HandleFunc("/api/providers/mnk", s.handleProviderMNK)

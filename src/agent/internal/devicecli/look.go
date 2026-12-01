@@ -7,10 +7,13 @@ import (
 	"strings"
 )
 
-// LookOptions controls local screenshot storage without changing the tool HTTP input.
+// LookOptions controls the screenshot that look attaches or saves.
 type LookOptions struct {
 	Dir    string
 	Region *image.Rectangle
+	// Save writes a JPEG and prints its path instead of attaching the screen
+	// to the Agent shell result. --dir implies it.
+	Save bool
 }
 
 func ParseLookOptions(args []string) (LookOptions, error) {
@@ -18,11 +21,14 @@ func ParseLookOptions(args []string) (LookOptions, error) {
 	hasDir := false
 	for len(args) > 0 {
 		switch args[0] {
+		case "--save":
+			opts.Save = true
+			args = args[1:]
 		case "--dir":
 			if hasDir || len(args) < 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "--") {
 				return opts, fmt.Errorf("look expects one directory after --dir")
 			}
-			opts.Dir, hasDir = args[1], true
+			opts.Dir, hasDir, opts.Save = args[1], true, true
 			args = args[2:]
 		case "--region":
 			if opts.Region != nil || len(args) < 5 {

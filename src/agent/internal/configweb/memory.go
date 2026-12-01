@@ -18,6 +18,12 @@ func (s *Server) handleMemoryReset(w http.ResponseWriter, r *http.Request) {
 	if !s.proxyAgentReset(w, r, "/api/clear-all", "memory reset") {
 		return
 	}
+	if s.options.LocalAgent && !s.options.ContainerAgent {
+		// The independently launched host daemon has no service restart hook.
+		// Its clear-all endpoint clears persistent state and rotates the session.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "agent_restart_scheduled": false})
+		return
+	}
 	if err := s.scheduleAgentRestart(); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "memory was reset, but Agent restart failed: "+err.Error())
 		return

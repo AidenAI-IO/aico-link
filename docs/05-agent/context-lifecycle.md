@@ -115,7 +115,7 @@ commit task Episode and notify background consolidation
 
 ### Runtime Context
 
-Runtime context is supplied per request and is not written back into memory. The phone bridge is the main producer today. It keeps connection status, platform, heartbeat time, app foreground/background state, return-entry state, PiP Bridge state, and the latest phone environment. Each run receives only compact state facts: connection state, system type and version, locale/timezone, screen size, return-entry visibility, PiP Bridge state, and confirmed launchable third-party app candidates. When the bridge disconnects, stale environment data is cleared.
+Runtime context is supplied per request and is not written back into memory. The phone bridge is the main producer today. It keeps connection status, platform, heartbeat time, app foreground/background state, return-entry state, PiP Bridge state, and the latest phone environment. Each run receives compact state facts in the `<state>` block: `app_connected`, `app_state`, `app_platform`, `app_pip_enabled`, `app_fgs_enabled`, `app_connected_apps` (the phone data the user connected in the companion app), and `app_time_zone` (the phone's time zone). When the bridge disconnects, stale environment data is cleared, but the last connected apps and phone time zone are kept, because a backgrounded iOS app still serves data commands. The realtime voice model does not receive `<state>`; its session instructions carry the same connected apps and phone time zone, and its session time uses the phone time zone.
 
 Tool availability is evaluated separately from the model-facing runtime-context
 text. Before each conversational run, the Agent filters App-only tools and
