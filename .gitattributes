@@ -1,2 +1,5 @@
 image/*.img filter=lfs diff=lfs merge=lfs -text
 image/*.bin filter=lfs diff=lfs merge=lfs -text
+
+# These files run inside Linux containers, including after a Windows checkout.
+/docker/dev/** text eol=lf

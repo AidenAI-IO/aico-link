@@ -48,6 +48,16 @@ def test_window_is_the_seven_days_before_end_with_end_exclusive():
     assert report["totals"]["suite_runs"] == 1
 
 
+def test_latest_run_labels_match_full_history_when_an_environment_appears_after_cutoff():
+    data = [
+        _record(suite="adb_android_basic", execution_environment="adb"),
+        _record("2026-10-13T00:00:00+00:00", suite="adb_android_basic", execution_environment="adb_aidenbridge"),
+    ]
+    report = summarize_latest_run(data, end=END)
+    assert [suite["suite"] for suite in report["suites"]] == ["adb_android_basic [adb]"]
+    assert report["totals"]["suite_runs"] == 1
+
+
 def test_rates_weight_eligible_counts_overall_and_per_suite():
     report = summarize_weekly([_record(passed=8), _record(tasks=4, eligible_tasks=2, passed=0),
                                _record(suite="perception", passed=2)], end=END)
