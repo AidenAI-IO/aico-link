@@ -22,6 +22,7 @@ const userProfileSectionHeader = "\n\n## User profile\n" +
 const userMemoryDocsSectionHeader = "\n\n## User profile\n" +
 	"These documents are what you remember about the user, kept up to date across conversations. Answer from them directly whenever they cover the question. " +
 	"recall_memory only searches older saved records and notification facts; an empty result there does not mean the user never told you, so rely on these documents first. " +
+	"For what was said in earlier conversations, such as codes, names, or details from an earlier session, use recall_session_chunks. " +
 	"Sensitive memories are not listed here; use recall_memory for those.\n"
 
 // currentUserProfileSectionHeader returns the header for the active memory mode.

@@ -104,3 +104,51 @@ func TestMemoryDocsConsolidationKeepsNotificationsOutOfTheProfile(t *testing.T) 
 		t.Fatalf("docs after mixed material = %#v, err = %v", docs, err)
 	}
 }
+
+func TestMemoryDocsForgetDoesNotReturnFromAnUnchangedRecord(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+	store := newMemoryDocStore(memoryDir)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "coffee", Type: "preference", Content: "用户喝咖啡不加糖。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"user_md": "- 用户在星河科技上班\n- 用户喝咖啡不加糖", "now_md": ""}`,
+		// The user asks to forget the employer; the model drops the line but
+		// does not name the record.
+		`{"user_md": "- 用户喝咖啡不加糖", "now_md": "", "delete_record_ids": []}`,
+		// A later rewrite for an unrelated change.
+		`{"user_md": "- 用户喝咖啡不加糖\n- 用户住在杭州", "now_md": "", "delete_record_ids": ["employer"]}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendMaterial([]string{"把我公司的信息忘掉吧"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The record index changes for an unrelated reason.
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "home", Type: "fact", Content: "用户住在杭州。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || scripted.calls != 3 {
+		t.Fatalf("calls = %d, err = %v", scripted.calls, err)
+	}
+	// Only the new record is offered for integration; the unchanged employer
+	// record is listed as existing, for deletion only.
+	if !strings.Contains(scripted.inputs[2], `"saved_records":[{"id":"home"`) || !strings.Contains(scripted.inputs[2], `"existing_records":[`) {
+		t.Fatalf("third rewrite input = %s", scripted.inputs[2])
+	}
+	if results, err := longTerm.Search(ctx, MemoryQuery{Limit: 10}); err != nil || len(results) != 2 {
+		t.Fatalf("active records after deletion = %#v, err = %v", results, err)
+	}
+}

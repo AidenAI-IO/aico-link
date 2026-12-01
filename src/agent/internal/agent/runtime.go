@@ -1366,7 +1366,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// The profile only enriches the prompt, so a read or refresh failure keeps
 	// the section the session already carries instead of failing the run.
 	if profileErr == nil {
-		if err := refreshUserProfileSection(r.contextManager, userProfile); err != nil {
+		if err := r.applyMemoryDocsProfile(userProfile); err != nil {
 			r.logger.Warn("[memory] refresh user profile section failed: %v", err)
 		}
 	}
@@ -1651,6 +1651,7 @@ func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
 			formated.WriteString(caption + "\n")
 		}
 		formated.WriteString(recalled)
+		formated.WriteString(r.takeMemoryDocsUpdate())
 		if !r.hasPriorUserMessage() {
 			if hint := r.conactLandmarkHint(); hint != "" {
 				if formated.Len() != 0 {
