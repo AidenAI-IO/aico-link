@@ -93,6 +93,7 @@ func (p *HTTPProvider) SwipeWithOptions(ctx context.Context, path [][2]float64, 
 			HoldAfterMs:  options.HoldAfterMs,
 			Steps:        options.Steps,
 		},
+		Flick: options.flick || flickRelease(ctx),
 	}
 	return p.sendRequest(ctx, req)
 }
@@ -170,6 +171,7 @@ func (p *HTTPProvider) TouchActions(ctx context.Context, actions []TouchAction) 
 	return p.sendRequest(ctx, MNKRequest{
 		Operation:    "touch_actions",
 		TouchActions: actions,
+		Flick:        flickRelease(ctx),
 	})
 }
 
@@ -248,6 +250,9 @@ type MNKRequest struct {
 	Move         *MoveParams          `json:"move,omitempty"`
 	Scroll       *ScrollParams        `json:"scroll,omitempty"`
 	TouchActions []TouchAction        `json:"touch_actions,omitempty"`
+	// Flick carries WithFlickRelease to the receiving provider for swipe and
+	// touch_actions requests.
+	Flick bool `json:"flick,omitempty"`
 }
 
 // ClickParams parameters for click operation

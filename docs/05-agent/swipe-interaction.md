@@ -136,8 +136,10 @@ iOS recognizes some system gestures by release speed rather than by position,
 so a braked release leaves them undone: an app card flicked up in the app
 switcher snaps back. A quick-action binding marks such a gesture with
 `"release": "flick"` in `quick_actions.json`; the quick-action tool then sends it
-with linear moves and no release tail. This is not a `touch_gesture` input field,
-so gestures written by the Agent always brake. iOS `back`,
+with linear moves and no release tail; the HTTP bridge forwards the marker to
+the remote provider. This is not a `touch_gesture` input field, so gestures
+written by the Agent never carry it: their timed final moves brake, and
+immediate moves without a duration keep their existing behavior. iOS `back`,
 `close_app_from_recents`, `recents_browse_left` and `recents_browse_right` use it.
 
 When the app switcher is opened from an app, that app is the right-most card and

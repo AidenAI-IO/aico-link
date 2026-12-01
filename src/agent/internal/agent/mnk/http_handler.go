@@ -84,6 +84,9 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Execute operation
 	var execErr error
 	reqCtx := r.Context()
+	if req.Flick {
+		reqCtx = WithFlickRelease(reqCtx)
+	}
 	switch req.Operation {
 	case "click":
 		execErr = h.handleClick(reqCtx, req.Click)
