@@ -1,0 +1,310 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/tmc/langchaingo/llms"
+)
+
+// The memory agent maintains the user documents in several steps instead of
+// one rewrite. Each step it returns JSON actions; code runs them against a
+// working copy and returns the results. Edits change single entries, so the
+// documents are never regenerated wholesale, and every edit is checked when
+// it is made. The working copy is committed only after the whole run passes
+// the same validation as a single rewrite. The protocol is plain JSON rather
+// than provider tool calling so every model behaves the same.
+const (
+	memoryAgentMaxSteps      = 6
+	memoryAgentMaxActions    = 24
+	memoryAgentStepMaxTokens = 1500
+	memoryAgentTimeout       = 90 * time.Second
+	memoryAgentSearchResults = 8
+)
+
+const memoryAgentInstructions = `You maintain two short memory documents about the user of a personal assistant, using tools. You see the documents, the user's new messages and new saved records. Work in steps. In each step return JSON {"actions": [...], "done": false}; you receive the results, then continue. When finished return {"actions": [], "done": true}.
+
+Documents:
+- user.md: stable facts about the user: identity, how to address them, preferences, rules, addresses, people in their life, work, health constraints such as allergies.
+- now.md: what the user is dealing with now: trips, plans, appointments, deadlines, things they wait for. Use absolute dates from current_time.
+Each entry is one line starting with "- ", written as a statement about the user in the user's language, such as "- 用户希望回复尽量简短".
+
+Tools (each action is an object with "tool" and its fields):
+- {"tool": "view", "file": "user.md" | "now.md"}: show a document.
+- {"tool": "search", "query": "words"}: search the documents and saved records for related entries; returns record ids.
+- {"tool": "edit", "file": "user.md" | "now.md", "op": "add", "line": "- ..."}: add an entry.
+- {"tool": "edit", "file": ..., "op": "replace", "old": "- exact existing line", "line": "- new line"}: change an entry.
+- {"tool": "edit", "file": ..., "op": "delete", "old": "- exact existing line"}: remove an entry.
+- {"tool": "forget_record", "id": "record id"}: delete a saved record that states something the user asked to forget or corrected. Use only ids returned by search or listed in the input.
+
+Rules:
+- Only the user's own words in new_user_messages and new_records may add or change entries. Assistant replies are not evidence.
+- Before adding, search for an existing entry on the same subject; replace it instead of adding a duplicate. Keep different facts separate even on one subject, such as the user's own address and a relative's address.
+- When the user corrects something, replace the old entry. When the user asks to forget something, delete the entry and forget the records that state it.
+- Remove now.md entries whose date has passed.
+- Do not record small talk, passing remarks without lasting value, one-off requests, questions to the assistant, or secrets such as passwords and codes.
+- Change nothing the input does not support. If nothing needs to change, return done immediately.
+- user.md must stay under 2000 characters and now.md under 1500; keep the most useful entries when space is short.`
+
+type memoryAgentAction struct {
+	Tool  string `json:"tool"`
+	File  string `json:"file"`
+	Op    string `json:"op"`
+	Line  string `json:"line"`
+	Old   string `json:"old"`
+	Query string `json:"query"`
+	ID    string `json:"id"`
+}
+
+type memoryAgentStep struct {
+	Actions []memoryAgentAction `json:"actions"`
+	Done    bool                `json:"done"`
+}
+
+// memoryAgentRun holds the working copy and what the run may touch.
+type memoryAgentRun struct {
+	docs      memoryDocs
+	records   []memoryDocsRecord
+	deletable map[string]int
+	seenIDs   map[string]bool
+	forget    []string
+	edits     int
+}
+
+func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, deletable map[string]int) (memoryDocs, bool, error) {
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, memoryAgentTimeout)
+	defer cancel()
+	run := &memoryAgentRun{docs: current, records: records, deletable: deletable, seenIDs: map[string]bool{}}
+	// The consolidator already limits new records to one batch that fits the
+	// input budget; later batches arrive in later runs.
+	newRecords := input.SavedRecords
+	for _, record := range newRecords {
+		run.seenIDs[record.ID] = true
+	}
+	opening, _ := json.Marshal(map[string]any{
+		"current_time":       input.CurrentTime,
+		"user_md":            current.User,
+		"now_md":             current.Now,
+		"new_user_messages":  input.NewUserMessages,
+		"new_records":        newRecords,
+		"saved_record_count": len(records),
+	})
+	messages := []llms.MessageContent{
+		llms.TextParts(llms.ChatMessageTypeSystem, memoryAgentInstructions),
+		llms.TextParts(llms.ChatMessageTypeHuman, string(opening)),
+	}
+	actions, steps := 0, 0
+	for steps < memoryAgentMaxSteps && actions < memoryAgentMaxActions {
+		steps++
+		response, err := c.model.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(memoryAgentStepMaxTokens))
+		if err != nil {
+			return current, false, fmt.Errorf("memory agent step %d: %w", steps, err)
+		}
+		content, err := memoryMergeResponseContent(response, memoryAgentStepMaxTokens)
+		if err != nil {
+			return current, false, err
+		}
+		var step memoryAgentStep
+		if err := json.Unmarshal([]byte(extractJSONObject(content)), &step); err != nil {
+			messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
+				llms.TextParts(llms.ChatMessageTypeHuman, "Invalid JSON. Return {\"actions\": [...], \"done\": false} or {\"actions\": [], \"done\": true}."))
+			continue
+		}
+		if len(step.Actions) == 0 {
+			break
+		}
+		results := make([]string, 0, len(step.Actions))
+		for _, action := range step.Actions {
+			if actions >= memoryAgentMaxActions {
+				results = append(results, "action budget exhausted")
+				break
+			}
+			actions++
+			results = append(results, run.do(action))
+		}
+		if step.Done {
+			break
+		}
+		payload, _ := json.Marshal(map[string]any{"results": results})
+		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
+			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
+	}
+	proposed := run.docs
+	if reason := validateMemoryDocs(current, proposed, false); reason != "" {
+		c.logf("[memory-docs] rejected agent run after %d steps: %s", steps, reason)
+		return current, false, nil
+	}
+	deleted := 0
+	for _, id := range run.forget {
+		if c.longTerm != nil && c.longTerm.Forget(ctx, id, "removed by memory agent") == nil {
+			deleted++
+		}
+	}
+	if proposed != current {
+		if err := c.store.writeLocked(current, proposed, now); err != nil {
+			return current, false, err
+		}
+	}
+	c.logf("[memory-docs] agent run steps=%d actions=%d edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
+		steps, actions, run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
+		len(input.NewUserMessages), len(input.SavedRecords), time.Since(started).Round(time.Millisecond))
+	return proposed, true, nil
+}
+
+// do runs one action against the working copy and describes the result.
+func (r *memoryAgentRun) do(action memoryAgentAction) string {
+	switch action.Tool {
+	case "view":
+		text, ok := r.file(action.File)
+		if !ok {
+			return "view: unknown file " + action.File
+		}
+		if text == "" {
+			return action.File + " is empty"
+		}
+		return action.File + ":\n" + text
+	case "search":
+		return r.search(action.Query)
+	case "edit":
+		return r.edit(action)
+	case "forget_record":
+		id := strings.TrimSpace(action.ID)
+		if _, ok := r.deletable[id]; !ok || !r.seenIDs[id] {
+			return "forget_record: " + id + " is not a record returned by search or listed in the input"
+		}
+		r.forget = append(r.forget, id)
+		return "forget_record: " + id + " will be deleted"
+	default:
+		return "unknown tool " + action.Tool
+	}
+}
+
+func (r *memoryAgentRun) file(name string) (string, bool) {
+	switch strings.TrimSpace(name) {
+	case "user.md":
+		return r.docs.User, true
+	case "now.md":
+		return r.docs.Now, true
+	}
+	return "", false
+}
+
+func (r *memoryAgentRun) setFile(name, text string) {
+	if strings.TrimSpace(name) == "user.md" {
+		r.docs.User = text
+	} else {
+		r.docs.Now = text
+	}
+}
+
+func (r *memoryAgentRun) edit(action memoryAgentAction) string {
+	text, ok := r.file(action.File)
+	if !ok {
+		return "edit: unknown file " + action.File
+	}
+	lines := memoryDocLines(text)
+	line := normalizeMemoryDocList(action.Line)
+	old := normalizeMemoryDocList(action.Old)
+	index := -1
+	if old != "" {
+		for i, existing := range lines {
+			if existing == old {
+				index = i
+				break
+			}
+		}
+	}
+	switch action.Op {
+	case "add":
+		if line == "" {
+			return "edit add: line must start with \"- \""
+		}
+		for _, existing := range lines {
+			if existing == line {
+				return "edit add: entry already exists"
+			}
+		}
+		lines = append(lines, line)
+	case "replace":
+		if index < 0 {
+			return "edit replace: old line not found in " + action.File
+		}
+		if line == "" {
+			return "edit replace: line must start with \"- \""
+		}
+		lines[index] = line
+	case "delete":
+		if index < 0 {
+			return "edit delete: old line not found in " + action.File
+		}
+		lines = append(lines[:index], lines[index+1:]...)
+	default:
+		return "edit: op must be add, replace or delete"
+	}
+	next := strings.Join(lines, "\n")
+	limit := memoryDocsUserMaxRunes
+	if strings.TrimSpace(action.File) == "now.md" {
+		limit = memoryDocsNowMaxRunes
+	}
+	if n := utf8.RuneCountInString(next); n > limit {
+		return fmt.Sprintf("edit rejected: %s would have %d characters, limit %d", action.File, n, limit)
+	}
+	r.setFile(action.File, next)
+	r.edits++
+	return "edit " + action.Op + ": ok"
+}
+
+// search scores document lines and saved records by shared terms.
+func (r *memoryAgentRun) search(query string) string {
+	terms := splitSearchTerms(query)
+	if len(terms) == 0 {
+		return "search: empty query"
+	}
+	score := func(text string) int {
+		lower := strings.ToLower(text)
+		n := 0
+		for _, term := range terms {
+			if strings.Contains(lower, strings.ToLower(term)) {
+				n++
+			}
+		}
+		return n
+	}
+	type hit struct {
+		text  string
+		score int
+	}
+	var hits []hit
+	for _, file := range []string{"user.md", "now.md"} {
+		text, _ := r.file(file)
+		for _, line := range memoryDocLines(text) {
+			if s := score(line); s > 0 {
+				hits = append(hits, hit{file + ": " + line, s})
+			}
+		}
+	}
+	for _, record := range r.records {
+		if s := score(record.Content); s > 0 {
+			hits = append(hits, hit{fmt.Sprintf("record %s (%s): %s", record.ID, record.Type, record.Content), s})
+			r.seenIDs[record.ID] = true
+		}
+	}
+	if len(hits) == 0 {
+		return "search: no matches for " + query
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	if len(hits) > memoryAgentSearchResults {
+		hits = hits[:memoryAgentSearchResults]
+	}
+	lines := make([]string, len(hits))
+	for i, h := range hits {
+		lines[i] = h.text
+	}
+	return "search results:\n" + strings.Join(lines, "\n")
+}

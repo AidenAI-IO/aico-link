@@ -45,7 +45,14 @@ const (
 
 // memoryDocsEnabled reports whether the consolidation layer is switched on.
 func memoryDocsEnabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv(memoryDocsEnvVar)), "docs")
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv(memoryDocsEnvVar)))
+	return mode == "docs" || mode == "agent"
+}
+
+// memoryDocsAgentEnabled reports whether the documents are maintained by the
+// multi-step memory agent instead of a single rewrite call.
+func memoryDocsAgentEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(memoryDocsEnvVar)), "agent")
 }
 
 type memoryDocs struct {
@@ -450,6 +457,9 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 // consolidateUserMaterial rewrites the documents from the user's words and a
 // batch of saved records.
 func (c *memoryDocsConsolidator) consolidateUserMaterial(ctx context.Context, docs memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, known map[string]int) (memoryDocs, bool, error) {
+	if memoryDocsAgentEnabled() {
+		return c.agentRewrite(ctx, docs, input, records, now, known)
+	}
 	return c.rewrite(ctx, docs, input, false, now, known)
 }
 

@@ -22,7 +22,7 @@ services:
       AICO_BENCHMARK_TOKEN_FILE: ${AICO_BENCHMARK_TOKEN_FILE:-}
       AICO_RUNTIME_CONFIG_DIR: /tmp/aico-config
       # Research branch only: run the memory document consolidation demo.
-      AICO_MEMORY_CONSOLIDATION: ${AICO_MEMORY_CONSOLIDATION:-docs}
+      AICO_MEMORY_CONSOLIDATION: ${AICO_MEMORY_CONSOLIDATION:-agent}
       # Explicit runtime-only proxy, populated only for realtime-text benchmarks.
       HTTPS_PROXY: ${AICO_BENCHMARK_REALTIME_HTTPS_PROXY:-}
       # Dedicated to telemetry; model/device traffic keeps its existing routing.
