@@ -1,6 +1,18 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionGuard } from '../app/ConnectionGuard';
+import { startConnectionHeartbeat } from '../app/connectionHeartbeat';
+
+vi.mock('../app/connectionHeartbeat', () => ({ startConnectionHeartbeat: vi.fn() }));
+
+let publishHeartbeat: (connected: boolean) => void;
+
+beforeEach(() => {
+  vi.mocked(startConnectionHeartbeat).mockImplementation((publish) => {
+    publishHeartbeat = publish;
+    return vi.fn();
+  });
+});
 
 afterEach(() => {
   cleanup();
@@ -25,6 +37,35 @@ it('blocks interaction when the native host reports a disconnect and clears afte
   expect(screen.queryByRole('alertdialog')).toBe(null);
 });
 
+it('names the alert, isolates background focus, and restores focus after reconnect', () => {
+  render(
+    <div>
+      <button>Background action</button>
+      <ConnectionGuard />
+    </div>,
+  );
+  const button = screen.getByRole('button', { name: 'Background action' });
+  button.focus();
+
+  act(() =>
+    window.dispatchEvent(
+      new CustomEvent('aico:host-connection-changed', { detail: 'disconnected' }),
+    ),
+  );
+  const alert = screen.getByRole('alertdialog', { name: 'Aico Link disconnected' });
+  expect(document.activeElement).toBe(alert);
+  expect(button.inert).toBe(true);
+
+  act(() => alert.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })));
+  expect(document.activeElement).toBe(alert);
+
+  act(() =>
+    window.dispatchEvent(new CustomEvent('aico:host-connection-changed', { detail: 'connected' })),
+  );
+  expect(button.inert).toBe(false);
+  expect(document.activeElement).toBe(button);
+});
+
 it('renders the guard from connection state injected before React starts', () => {
   window.__aicoHostConnectionState = 'disconnected';
   render(<ConnectionGuard />);
@@ -47,4 +88,18 @@ it('blocks on API transport failure and recovers after the transport reconnects'
     ),
   );
   expect(screen.queryByRole('alertdialog')).toBe(null);
+});
+
+it('reloads only when a heartbeat recovers after reporting a disconnect', () => {
+  const reloadPage = vi.fn();
+  render(<ConnectionGuard reloadPage={reloadPage} />);
+
+  act(() => publishHeartbeat(true));
+  expect(reloadPage).not.toHaveBeenCalled();
+
+  act(() => publishHeartbeat(false));
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+
+  act(() => publishHeartbeat(true));
+  expect(reloadPage).toHaveBeenCalledTimes(1);
 });

@@ -22,6 +22,7 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
   const [transportState, setTransportState] = useState<HostConnectionState>('connected');
   const [heartbeatState, setHeartbeatState] = useState<HostConnectionState>('connected');
   const heartbeatDisconnected = useRef(false);
+  const guardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const readState = (event: Event) => (event as CustomEvent<HostConnectionState>).detail;
@@ -51,19 +52,55 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     [reloadPage],
   );
 
-  if (
-    hostState !== 'disconnected' &&
-    transportState !== 'disconnected' &&
-    heartbeatState !== 'disconnected'
-  )
-    return null;
+  const disconnected =
+    hostState === 'disconnected' ||
+    transportState === 'disconnected' ||
+    heartbeatState === 'disconnected';
+
+  useEffect(() => {
+    if (!disconnected || !guardRef.current) return;
+    const guard = guardRef.current;
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const background = Array.from(guard.parentElement?.children || []).filter(
+      (element): element is HTMLElement => element instanceof HTMLElement && element !== guard,
+    );
+    background.forEach((element) => {
+      element.inert = true;
+    });
+    guard.focus();
+    const keepFocusInGuard = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      event.preventDefault();
+      guard.focus();
+    };
+    guard.addEventListener('keydown', keepFocusInGuard);
+    return () => {
+      guard.removeEventListener('keydown', keepFocusInGuard);
+      background.forEach((element) => {
+        element.inert = false;
+      });
+      previousFocus?.focus();
+    };
+  }, [disconnected]);
+
+  if (!disconnected) return null;
   return (
-    <div className="connection-guard" role="alertdialog" aria-modal="true">
+    <div
+      ref={guardRef}
+      className="connection-guard"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="connection-guard-title"
+      tabIndex={-1}
+    >
       <div className="connection-guard__panel">
-        <Text
-          value={msg('connection.disconnected_title', 'Aico Link 已断开连接')}
-          className="connection-guard__title"
-        />
+        <span id="connection-guard-title">
+          <Text
+            value={msg('connection.disconnected_title', 'Aico Link 已断开连接')}
+            className="connection-guard__title"
+          />
+        </span>
         <Text
           value={msg(
             'connection.disconnected_help',

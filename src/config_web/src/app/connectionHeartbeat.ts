@@ -11,6 +11,7 @@ export function startConnectionHeartbeat(
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let controller: AbortController | undefined;
+  let cancellation: 'visibility' | 'teardown' | undefined;
 
   const schedule = () => {
     if (!stopped && !document.hidden) timer = setTimeout(run, CONNECTION_HEARTBEAT_INTERVAL_MS);
@@ -18,14 +19,17 @@ export function startConnectionHeartbeat(
   const run = async () => {
     if (stopped || document.hidden || controller) return;
     controller = new AbortController();
+    cancellation = undefined;
     const deadline = setTimeout(() => controller?.abort(), CONNECTION_HEARTBEAT_TIMEOUT_MS);
     try {
       await probe(controller.signal);
       failures = 0;
       publish(true);
     } catch {
-      failures += 1;
-      if (failures >= CONNECTION_HEARTBEAT_FAILURES) publish(false);
+      if (!cancellation) {
+        failures += 1;
+        if (failures >= CONNECTION_HEARTBEAT_FAILURES) publish(false);
+      }
     } finally {
       clearTimeout(deadline);
       controller = undefined;
@@ -34,8 +38,10 @@ export function startConnectionHeartbeat(
   };
   const onVisibility = () => {
     clearTimeout(timer);
-    if (document.hidden) controller?.abort();
-    else void run();
+    if (document.hidden) {
+      cancellation = 'visibility';
+      controller?.abort();
+    } else void run();
   };
 
   void run();
@@ -43,6 +49,7 @@ export function startConnectionHeartbeat(
   return () => {
     stopped = true;
     clearTimeout(timer);
+    cancellation = 'teardown';
     controller?.abort();
     document.removeEventListener('visibilitychange', onVisibility);
   };

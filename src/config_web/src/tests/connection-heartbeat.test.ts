@@ -48,6 +48,30 @@ it('never overlaps heartbeat requests', async () => {
   stop();
 });
 
+it('does not count visibility or teardown cancellation as a failure', async () => {
+  vi.useFakeTimers();
+  const states: boolean[] = [];
+  const probe = vi.fn(
+    (signal: AbortSignal) =>
+      new Promise<void>((_resolve, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+      ),
+  );
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const stop = startConnectionHeartbeat((connected) => states.push(connected), probe);
+
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await Promise.resolve();
+  expect(states).toEqual([]);
+
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  stop();
+  await Promise.resolve();
+  expect(states).toEqual([]);
+});
+
 it('reloads only on the first successful heartbeat after a disconnect', () => {
   expect(heartbeatRecoveryAction(false, true)).toEqual({ disconnected: false, reload: false });
   expect(heartbeatRecoveryAction(false, false)).toEqual({ disconnected: true, reload: false });
