@@ -96,6 +96,8 @@ device-cli app contacts query --query Alice --limit 5
 device-cli app contacts create --name Alice --phone-number '+15550100'
 device-cli app contacts update --contact-id CONTACT_ID --organization 'Example'
 device-cli app notification send --title Reminder --body 'Check the calendar' --sound=false
+device-cli app location get --accuracy coarse
+device-cli app health query --metric steps --metric sleep --from 2026-11-17T00:00:00+08:00 --to 2026-11-24T00:00:00+08:00
 ```
 
 Clipboard reads write only the clipboard text to stdout, without adding a

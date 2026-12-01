@@ -167,7 +167,7 @@ func ParseWaitDuration(args []string) (time.Duration, error) {
 // App data commands reuse the existing Bridge schemas.
 func appDataCalls(args []string) ([]Call, error) {
 	if len(args) < 2 {
-		return nil, fmt.Errorf("expected app type, clipboard, calendar, contacts, or notification command")
+		return nil, fmt.Errorf("expected app type, clipboard, calendar, contacts, notification, location, or health command")
 	}
 	domain, action := args[0], args[1]
 	fields := map[string]any{}
@@ -180,7 +180,7 @@ func appDataCalls(args []string) ([]Call, error) {
 		default:
 			return nil, fmt.Errorf("usage: device-cli app clipboard read|write [TEXT]")
 		}
-	case "calendar", "contacts", "notification":
+	case "calendar", "contacts", "notification", "location", "health":
 		var err error
 		fields, err = appFlagFields(domain+" "+action, args[2:])
 		if err != nil {
@@ -213,6 +213,10 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 		required, optional = "contact-id", "name "+contactFields
 	case "notification send":
 		required, optional = "title", "body schedule-at sound badge"
+	case "location get":
+		optional = "accuracy address"
+	case "health query":
+		required, optional = "from to", "metric granularity"
 	default:
 		return nil, fmt.Errorf("unknown app command %q", command)
 	}
@@ -221,7 +225,7 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 	for len(args) > 0 {
 		flag, value, inline := strings.Cut(args[0], "=")
 		name := strings.TrimPrefix(flag, "--")
-		if command == "calendar query" {
+		if command == "calendar query" || command == "health query" {
 			switch flag {
 			case "--start":
 				name = "from"
@@ -233,11 +237,14 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 			return nil, fmt.Errorf("invalid app %s option %q; use --%s", command, flag, strings.Join(allowed, ", --"))
 		}
 		key := strings.ReplaceAll(name, "-", "_")
+		if name == "address" {
+			key = "include_address"
+		}
 		if _, exists := fields[key]; exists {
 			return nil, fmt.Errorf("duplicate app option %s", flag)
 		}
 		args = args[1:]
-		boolean := name == "all-day" || name == "sound"
+		boolean := name == "all-day" || name == "sound" || name == "address"
 		if !inline && !boolean {
 			if len(args) == 0 || strings.HasPrefix(args[0], "--") {
 				return nil, fmt.Errorf("%s requires a value", flag)
@@ -245,7 +252,7 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 			value, args = args[0], args[1:]
 		}
 		switch name {
-		case "all-day", "sound":
+		case "all-day", "sound", "address":
 			if inline && value != "true" && value != "false" {
 				return nil, fmt.Errorf("%s expects true or false", flag)
 			}
@@ -269,6 +276,18 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 			}
 			values, _ := fields[key].([]string)
 			fields[key] = append(values, value)
+		case "metric":
+			if strings.TrimSpace(value) == "" {
+				return nil, fmt.Errorf("%s requires a nonempty value", flag)
+			}
+			values, _ := fields["metrics"].([]string)
+			fields["metrics"] = append(values, value)
+		case "accuracy", "granularity":
+			choices := map[string]string{"accuracy": "precise coarse", "granularity": "hour day total"}[name]
+			if !slices.Contains(strings.Fields(choices), value) {
+				return nil, fmt.Errorf("%s expects one of: %s", flag, strings.ReplaceAll(choices, " ", ", "))
+			}
+			fields[key] = value
 		case "from", "to", "start-at", "end-at", "schedule-at":
 			if _, err := time.Parse(time.RFC3339, value); err != nil {
 				return nil, fmt.Errorf("%s expects an RFC3339 time with a timezone", flag)
@@ -276,6 +295,11 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 			fields[key] = value
 		default:
 			fields[key] = value
+		}
+	}
+	if command == "health query" {
+		if _, ok := fields["metrics"]; !ok {
+			return nil, fmt.Errorf("app health query requires --metric (repeat it for more metrics)")
 		}
 	}
 	for _, name := range strings.Fields(required) {
