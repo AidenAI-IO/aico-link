@@ -28,6 +28,41 @@
   min-height: 100dvh;
 }
 
+.connection-guard {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: var(--layout-page-margin);
+  background: var(--color-overlay);
+}
+
+.connection-guard__panel {
+  width: min(100%, 360px);
+  box-sizing: border-box;
+  padding: var(--space-xl);
+  color: var(--color-ink);
+  text-align: center;
+  background: var(--color-canvas);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-dropdown);
+}
+
+.connection-guard__title {
+  display: block;
+  font-size: var(--font-title);
+  font-weight: var(--font-weight-semibold);
+}
+
+.connection-guard__help {
+  display: block;
+  margin-top: var(--space-sm);
+  color: var(--color-ink-secondary);
+  line-height: var(--font-line-body);
+}
+
 /*
  * Rendered only in a standalone browser (see header.js), so no environment flag
  * is needed here: when the document is embedded the element does not exist.

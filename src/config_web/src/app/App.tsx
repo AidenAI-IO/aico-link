@@ -35,6 +35,7 @@ import { OTAPage } from '../pages/OTA';
 import { WiFiDetail, WiFiPage } from '../pages/WiFi';
 import { SecurityPage } from '../pages/Security';
 import { Icon, Text } from '../components/ui';
+import { ConnectionGuard } from './ConnectionGuard';
 
 const titles: Record<string, TextSpec> = {
   '/advanced/lan': msg('lan.title', '局域网访问'),
@@ -159,6 +160,7 @@ export function App({ model }: { model: DeviceState }) {
   return (
     <div className="app">
       <OverlayHost />
+      <ConnectionGuard />
       {!isEmbedded() && (
         <div className={`app__topbar ${header.onBack ? 'app__topbar--sub' : ''}`}>
           <div className="app__brand">
