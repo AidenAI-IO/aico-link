@@ -28,6 +28,9 @@ func TestModelCatalogLoadsAndHasInvariants(t *testing.T) {
 				t.Fatalf("provider %q duplicate model %q", provider, model.ID)
 			}
 			ids[model.ID] = true
+			if !model.Recommended && model.ID != entry.Default {
+				t.Fatalf("provider %q model %q is neither recommended nor the default", provider, model.ID)
+			}
 			if model.GetDescription(localeEnglishUS) == "" {
 				t.Fatalf("provider %q model %q missing English description", provider, model.ID)
 			}
@@ -129,28 +132,10 @@ func TestGetLocalizedModelsForProvider(t *testing.T) {
 	}
 }
 
-func TestLocalizedProviderModelsIncludeProviderScopedReasoningCapability(t *testing.T) {
-	models := GetLocalizedModelsForProvider("openai", localeEnglishUS)
-	if len(models) == 0 {
-		t.Fatal("expected openai models")
-	}
-	foundKnownSpec := false
-	for _, item := range models {
-		if _, ok := LookupModelSpec("openai", item.ID); !ok {
-			continue
-		}
-		foundKnownSpec = true
-		if item.Spec == nil || item.Spec.Reasoning == nil {
-			t.Fatalf("%s spec = %#v, want reasoning capability from provider-scoped lookup", item.ID, item.Spec)
-		}
-	}
-	if !foundKnownSpec {
-		t.Fatal("openai catalogue has no models with registry specs")
-	}
-	// Registry still carries gpt-4o as unsupported even when it is not displayed.
-	spec, ok := LookupModelSpec("openai", "gpt-4o")
-	if !ok || spec.Reasoning == nil || spec.Reasoning.Supported {
-		t.Fatalf("gpt-4o reasoning = ok=%v %+v, want unsupported", ok, spec.Reasoning)
+func TestLocalizedModelIncludesProviderScopedReasoningCapability(t *testing.T) {
+	item := ModelDisplayInfo{ID: "gpt-4o"}.localized("openai", localeEnglishUS)
+	if item.Spec == nil || item.Spec.Provider != "openai" || item.Spec.Reasoning == nil || item.Spec.Reasoning.Supported {
+		t.Fatalf("gpt-4o spec = %+v, want provider-scoped spec with reasoning unsupported", item.Spec)
 	}
 }
 
