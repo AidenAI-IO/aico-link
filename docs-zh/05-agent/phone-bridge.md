@@ -35,9 +35,9 @@ Phone relay app -> ws://192.168.42.1:8080/api/phone-bridge
 
 开发板还提供 `/api/phone-bridge/commands` 和 `/api/phone-bridge/results` 两个 HTTP 队列端点，但不能把 iOS 后台中的 React Native JS、WebSocket 和轮询定时器当作通用的工具执行路径。在 iOS 上，Phone Bridge 通常是一条前台快速路径：如果 Aico 配套 App 处于后台，且 App 已上报 `return_entry=dynamic_island`，Agent 会通过灵动岛恢复 Aico 配套 App，等待前台 WebSocket 桥接重连，然后执行所请求的工具命令。锁屏实时活动入口需要视觉确认，而不是按固定坐标点按。
 
-PiP Bridge 是一个范围很窄的例外。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见，因此 `open_url` 等仅限前台的命令仍会通过灵动岛恢复配套 App。对于后台安全的数据命令，`pip_bridge_enabled` 是权威的 PiP 传输信号；普通的前台 App 状态时间戳不会额外构成 PiP 过期条件。HTTP 目录保持完整以便直接诊断，而对话 Agent 的目录会在每次运行前根据实时运行时能力进行过滤。`open_app` 仍然暴露，因为它可以回退到 SearchLaunchApp；只有可执行的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`）会通过 HTTP 队列暴露，不可用的 App 操作会被省略。
+PiP Bridge 是一个范围很窄的例外。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见，因此 `open_url` 等仅限前台的命令仍会通过灵动岛恢复配套 App。对于后台安全的数据命令，`pip_bridge_enabled` 是权威的 PiP 传输信号；普通的前台 App 状态时间戳不会额外构成 PiP 过期条件。HTTP 目录保持完整以便直接诊断，而对话 Agent 的目录会在每次运行前根据实时运行时能力进行过滤。`open_app` 仍然暴露，因为它可以回退到 SearchLaunchApp；只有可执行的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`、`bridge_location`、`bridge_health`）会通过 HTTP 队列暴露，不可用的 App 操作会被省略。
 
-BLE Wake 为一组更小的命令提供按需的 iOS 后台路由：日历创建/查询/删除、联系人查询/创建，以及本地通知发送。剪贴板读写在 iOS 后台不可靠，联系人更新也不通过 BLE Wake 暴露；除非前台 Phone Bridge、PiP 或灵动岛恢复提供了其他可执行路由，这些调用会返回明确的 `app_backgrounded` 错误。每次 Agent 运行前，运行时能力过滤会检查 `ble_service` 是否报告有已连接的 Wake 订阅者，并只暴露可执行的工具和操作。随后命令被放入现有的 HTTP 队列，开发板尽力发起一次 `wake` 调用。BLE 只携带唤醒提示：App 使用其 `phone_id` 轮询，执行原生模块，并通过 HTTP 提交结构化结果。因此手机必须保持连接在开发板的 USB ECM 网络上；BLE 不是命令传输的替代品。如果 BLE 不可用，除非前台 Phone Bridge、PiP/FGS 轮询或灵动岛恢复等其他路由可用，否则这些仅限 App 的工具会被省略；Wake 通知失败永远不会移除已入队的命令。
+BLE Wake 为一组更小的命令提供按需的 iOS 后台路由：日历创建/查询/删除、联系人查询/创建、本地通知发送，以及位置读取和健康数据查询。剪贴板读写在 iOS 后台不可靠，联系人更新也不通过 BLE Wake 暴露；除非前台 Phone Bridge、PiP 或灵动岛恢复提供了其他可执行路由，这些调用会返回明确的 `app_backgrounded` 错误。每次 Agent 运行前，运行时能力过滤会检查 `ble_service` 是否报告有已连接的 Wake 订阅者，并只暴露可执行的工具和操作。随后命令被放入现有的 HTTP 队列，开发板尽力发起一次 `wake` 调用。BLE 只携带唤醒提示：App 使用其 `phone_id` 轮询，执行原生模块，并通过 HTTP 提交结构化结果。因此手机必须保持连接在开发板的 USB ECM 网络上；BLE 不是命令传输的替代品。如果 BLE 不可用，除非前台 Phone Bridge、PiP/FGS 轮询或灵动岛恢复等其他路由可用，否则这些仅限 App 的工具会被省略；Wake 通知失败永远不会移除已入队的命令。
 
 Android FGS Bridge 遵循相同的 HTTP 队列约定，不使用 WebSocket 作为后台传输。当 Android 前台服务以 `app_state=background` 和 `fgs_bridge_enabled=true` 轮询 `/api/phone-bridge/commands` 时，Agent 会保持 Phone Bridge 的 `open_app` 启动命令不可用，只将后台安全的数据工具路由到 HTTP 队列；公开的 `open_app` 工具仍然暴露，并回退到系统搜索。在 PiP 和 FGS 两种模式下，`open_app` 的系统搜索都会通过该队列把查询词写入剪贴板，并粘贴到已获得焦点的搜索框中，而不是通过本地输入法键入；如果写入或粘贴失败，它会清空搜索框并回退到本地键盘输入。如果粘贴已发送但没有出现 App 结果，Agent 会检查搜索框是否仍为空；若为空，它会通过长按菜单再粘贴一次，如果搜索框仍为空，则在本地键入查询词，然后再尝试备用搜索词。
 
@@ -240,7 +240,7 @@ iOS Wake 订阅者时，范围更窄的 BLE Wake 允许列表会在一个非敏�
 ```json
 {
   "id": "cmd_001",
-  "type": "open_app | clipboard_read | clipboard_write | calendar_* | contacts_* | notification_send",
+  "type": "open_app | clipboard_read | clipboard_write | calendar_* | contacts_* | notification_send | location_get | health_query",
   "timeout_ms": 5000,
   "payload": { }  // Optional, command-related JSON (clipboard text, calendar event, etc.)
 }
@@ -289,7 +289,8 @@ iOS Wake 订阅者时，范围更窄的 BLE Wake 允许列表会在一个非敏�
     "battery": {"level": 0.87, "charging": true},
     "system_apps": [{"name": "Camera", "available": true, "category": "system", "availability_source": "builtin"}],
     "third_party_apps": [{"name": "WeChat", "available": true, "category": "third_party", "availability_source": "can_open_url"}],
-    "available_apps": [{"name": "WeChat", "available": true, "category": "third_party"}]
+    "available_apps": [{"name": "WeChat", "available": true, "category": "third_party"}],
+    "connected_apps": ["health", "location", "calendar"]
   }
 }
 ```
@@ -575,6 +576,17 @@ App 启动和 URL 的语义是分开的：要启动浏览器本身，请用 `{"a
 }
 ```
 
+##### 11. `location_get` 和 12. `health_query`：位置与健康
+
+两者都是只读的。与其他 App 数据命令一样，Agent 通过 Device CLI 使用它们。
+`device-cli app location get` 调用 `bridge_location` 工具，后者发送 `location_get`
+（`{"accuracy":"precise|coarse","include_address":true}`），返回一次定位以及在手机上解析的地址。
+`device-cli app health query` 调用 `bridge_health` 工具，后者发送 `health_query`
+（`{"metrics":[...],"from":"...","to":"...","granularity":"day"}`），返回步数、距离、活动能量、
+心率、静息心率、睡眠、体重和体能训练的聚合值。两者的命令超时都是 20 秒。载荷、响应、权限和
+后台限制见 [Phone Bridge 协议](phone-bridge-protocol.md#11-location_get)。与其他桥接数据工具一样，
+它们的结果被视为敏感数据：不会进入情景记忆，也不会出现在实时活动的结果预览中。
+
 ### 时间格式
 
 所有时间字段都必须是**带时区偏移的 RFC3339 格式**，例如：
@@ -595,6 +607,12 @@ App 启动和 URL 的语义是分开的：要启动浏览器本身，请用 `{"a
 - **通知读取**：Android 系统通知采集还需要用户在“设置 > 通知使用权”中
   单独启用配套 App（目前显示为 `Aiden`）。
   仅有 `POST_NOTIFICATIONS` 并不能访问其他 App 的通知。
+- **位置**：iOS 只申请“使用期间”权限，因此后台读取返回 App 上次打开时记录的区县；Android 需要
+  `ACCESS_FINE_LOCATION` 或 `ACCESS_COARSE_LOCATION`，授予其一后 FGS Bridge 会加上
+  `location` 前台服务类型。
+- **健康**：iOS 需要 HealthKit entitlement 和 `NSHealthShareUsageDescription`，锁屏时无法读取；
+  Android 需要各指标的 Health Connect 读取权限，后台读取还需要
+  `READ_HEALTH_DATA_IN_BACKGROUND`。两者都只读，用户在系统授权页中逐项选择数据类型。
 
 ### 运行时路由
 
@@ -602,8 +620,8 @@ App 启动和 URL 的语义是分开的：要启动浏览器本身，请用 `{"a
    BridgeOpenApp；否则通过可见的系统 UI 使用 SearchLaunchApp。
 2. `open_url` 和桥接数据工具可以在发送命令之前，通过已确认的灵动岛入口恢复处于后台的
    iOS Aico 配套 App。
-3. PiP/FGS 后台路由允许通过 HTTP 队列执行剪贴板、日历、联系人和本地通知命令。
-   BLE Wake 只用于日历创建/查询/删除、联系人查询/创建以及通知发送。
+3. PiP/FGS 后台路由允许通过 HTTP 队列执行剪贴板、日历、联系人、本地通知、位置和健康命令。
+   BLE Wake 只用于日历创建/查询/删除、联系人查询/创建、通知发送、位置读取以及健康数据查询。
 4. 每次对话运行前，不可用的 App 工具和操作会从 Agent 目录中过滤掉。HTTP 目录保持
    完整以便直接诊断。
 5. 当不存在可执行的前台、恢复、后台队列或 BLE 路由时，桥接数据工具会返回明确的

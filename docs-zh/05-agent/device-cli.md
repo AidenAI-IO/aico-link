@@ -56,6 +56,8 @@ device-cli app contacts query --query Alice --limit 5
 device-cli app contacts create --name Alice --phone-number '+15550100'
 device-cli app contacts update --contact-id CONTACT_ID --organization 'Example'
 device-cli app notification send --title Reminder --body 'Check the calendar' --sound=false
+device-cli app location get --accuracy coarse
+device-cli app health query --metric steps --metric sleep --from 2026-11-17T00:00:00+08:00 --to 2026-11-24T00:00:00+08:00
 ```
 
 读取剪贴板时，标准输出只包含文本，不额外添加换行。空剪贴板无输出且成功退出。读取失败以非零状态退出。将结果存入 shell 变量时，先检查赋值的退出状态，再用引号包裹变量作为参数。shell 的命令替换会移除末尾换行。

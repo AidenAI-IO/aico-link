@@ -22,13 +22,13 @@ WebSocket 是前台快速路径。开发板还提供 `/api/phone-bridge/commands
 锁屏实时活动入口需要视觉确认，而不是盲点。
 
 iOS BLE Wake 是一条按需路由，用于 `calendar_create`、`calendar_query`、
-`calendar_delete`、`contacts_query`、`contacts_create` 和
-`notification_send`。开发板先将命令持久化入队，然后发送一个非敏感的 12 字节
+`calendar_delete`、`contacts_query`、`contacts_create`、`notification_send`、
+`location_get` 和 `health_query`。开发板先将命令持久化入队，然后发送一个非敏感的 12 字节
 GATT Wake 提示。App 打开一个短暂的后台窗口，用其稳定的 `phone_id` 轮询 HTTP 队列，
 执行原生命令，并通过 HTTP 提交结果。BLE 从不承载命令或结果载荷，因此使用 BLE Wake
 时手机必须保持连接在开发板的 USB ECM 网络上。该路由不支持剪贴板读写和联系人更新。
 
-PiP Bridge 是一种范围很窄的后台队列模式。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见。在该状态下，公开的 `open_app` 工具会选择可见的系统搜索，而不是其内部的 Phone Bridge 路由；`open_url` 等仅限前台的命令会通过已上报的灵动岛入口恢复配套 App；只有由命令类型（`clipboard_*`、`calendar_*`、`contacts_*`、`notification_send`）支撑的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`）可以使用 HTTP 队列。
+PiP Bridge 是一种范围很窄的后台队列模式。当 App 在后台上报 `pip_bridge_enabled=true` 时，PiP 会话静默运行，灵动岛返回入口保持可见。在该状态下，公开的 `open_app` 工具会选择可见的系统搜索，而不是其内部的 Phone Bridge 路由；`open_url` 等仅限前台的命令会通过已上报的灵动岛入口恢复配套 App；只有由命令类型（`clipboard_*`、`calendar_*`、`contacts_*`、`notification_send`、`location_get`、`health_query`）支撑的后台安全数据工具（`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_notification`、`bridge_location`、`bridge_health`）可以使用 HTTP 队列。
 
 Android FGS Bridge 也是一种 HTTP 队列模式。前台服务轮询 `/api/phone-bridge/commands?platform=android&phone_id=<stable>&app_state=background&fgs_bridge_enabled=true&limit=10`；开发板将其视为仅用于后台安全数据命令的后台队列消费者。它不把 WebSocket 当作可靠的 Android 后台传输，也不通过 FGS 队列暴露 `open_app`。
 
@@ -135,7 +135,8 @@ App 也可以主动发送事件消息。事件复用 `BridgeCommandResponse` 的
     "available_apps": [
       {"name": "WeChat", "available": true, "category": "third_party", "ios_url": "weixin://"},
       {"name": "Douyin", "available": false, "category": "third_party", "ios_url": "snssdk1128://"}
-    ]
+    ],
+    "connected_apps": ["health", "location", "calendar"]
   }
 }
 ```
@@ -182,7 +183,7 @@ iOS BLE Wake 不包含剪贴板读写和联系人更新。WebSocket 断开时，
 }
 ```
 
-`system_apps` 表示系统内置 App/能力；在 iOS 上不依赖 `canOpenURL` 判断是否存在。`third_party_apps` 表示第三方候选 App，在 iOS 上通过 `canOpenURL` 探测，在 Android 上通过包是否可启动探测。`available_apps` 是为兼容旧开发板保留的遗留第三方候选摘要；新实现应优先读取拆分后的字段。
+`system_apps` 表示系统内置 App/能力；在 iOS 上不依赖 `canOpenURL` 判断是否存在。`third_party_apps` 表示第三方候选 App，在 iOS 上通过 `canOpenURL` 探测，在 Android 上通过包是否可启动探测。`available_apps` 是为兼容旧开发板保留的遗留第三方候选摘要；新实现应优先读取拆分后的字段。`connected_apps` 列出用户在“连接应用”中允许 Aico 读取数据的 App（`health`、`location`、`calendar`、`contacts`、`notifications`）；列表为空或缺失都表示一个都没有。开发板在断开后保留最后一次的列表和 `time_zone`，并在 Agent 状态中以 `app_connected_apps` 和 `app_time_zone` 提供。
 
 ## 命令类型
 
@@ -588,6 +589,152 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
 
 ---
 
+### 11. `location_get`
+
+读取一次手机当前位置。只读。
+
+**请求**：
+```json
+{
+  "id": "location_get_001",
+  "type": "location_get",
+  "payload": {
+    "accuracy": "precise",
+    "include_address": true
+  },
+  "timeout_ms": 20000
+}
+```
+
+**字段说明**：
+- `accuracy`（可选）：`precise`（默认）或 `coarse`。粗略读取返回约 1 公里精度的坐标。
+  如果用户只授予了大致位置，响应中的 `precise` 为 `false`。
+- `include_address`（可选）：在手机上把坐标解析为地址，默认 true。
+- `max_age_seconds`（可选）：可复用的缓存定位的最大时长，默认 120。
+
+**iOS 实现**：一次性的 `CLLocationManager.requestLocation()`，并用 `CLGeocoder`
+反向地理编码。App 只申请“使用期间”权限。iOS 不会在后台（PiP Bridge、BLE Wake）为这样的
+App 提供定位，因此后台读取会返回下文所述的缓存区县，没有缓存时返回 `app_backgrounded`。
+App 没有声明 `NSLocationAlwaysAndWhenInUseUsageDescription`，系统设置中不会出现“始终”选项，
+后台也无法获得实时定位。
+**Android 实现**：`LocationManagerCompat.getCurrentLocation()` 和 `Geocoder`。后台读取走
+FGS Bridge，授予定位权限后该前台服务会声明 `location` 类型。
+
+**响应**：
+```json
+{
+  "id": "location_get_001",
+  "data": {
+    "latitude": 31.230416,
+    "longitude": 121.473701,
+    "accuracy_m": 15,
+    "captured_at": "2026-06-02T15:00:00+08:00",
+    "age_seconds": 3,
+    "precise": true,
+    "address": {
+      "name": "人民广场",
+      "district": "黄浦区",
+      "city": "上海市",
+      "country": "中国",
+      "country_code": "CN",
+      "formatted": "中国上海市黄浦区人民广场"
+    }
+  }
+}
+```
+
+反向地理编码失败时省略 `address`，并用 `address_error` 说明原因；坐标仍会返回。
+
+iOS App 每次在有定位权限的情况下进入前台时，会记录一次粗略定位及其区县级地址（不含街道或地点名）。
+当无法获取实时定位（“使用期间”权限且 App 在后台）或定位失败，且该记录不超过 24 小时时，
+响应会返回这条记录，并带上 `"cached": true`、`"precise": false`、`age_seconds`，以及提示 Agent
+只说出区县或城市的 `note`。没有近期记录时，读取按上文所述失败。
+
+---
+
+### 12. `health_query`
+
+读取聚合后的健康数据。只读，App 从不写入健康数据。
+
+**请求**：
+```json
+{
+  "id": "health_query_001",
+  "type": "health_query",
+  "payload": {
+    "metrics": ["steps", "sleep", "heart_rate"],
+    "from": "2026-06-01T00:00:00+08:00",
+    "to": "2026-06-08T00:00:00+08:00",
+    "granularity": "day"
+  },
+  "timeout_ms": 20000
+}
+```
+
+**字段说明**：
+- `metrics`（必填）：`steps`（步数）、`distance`（米）、`active_energy`（千卡）、
+  `heart_rate`（bpm 最小/平均/最大）、`resting_heart_rate`（bpm 平均）、
+  `sleep`（每晚分钟数）、`body_mass`（千克样本）和 `workouts` 中的任意项。
+- `from`、`to`（必填）：RFC3339 时间范围。
+- `granularity`（可选）：`day`（默认，最多 92 天）、`hour`（最多 7 天）或
+  `total`（最多 366 天）。它作用于累计类指标和心率类指标，这些指标返回 `total`
+  （或 `avg`/`min`/`max`）以及 `buckets`。
+
+睡眠按夜分组，以醒来的日期为键：在当地时间 18:00 之前结束的睡眠归到当天。每段睡眠样本
+只计入其结束时间所在的请求范围，范围按左开右闭 `(from, to]` 计算：结束时间恰好落在相邻范围
+共同边界上的样本归前一个请求，因此相邻范围既不会重复计算，也不会遗漏。一晚的样本若都在范围边界的同一侧结束，只会出现在一个请求中；
+若样本在边界两侧都有结束（例如一段清醒样本在 23:30 结束，其余在午夜之后），这一晚会被拆分到
+两个请求中。要在一次响应中拿到完整的一晚，请查询覆盖整晚的范围，例如中午到次日中午。来自多个来源的
+重叠样本会先合并再计算。`body_mass` 返回范围内的样本（最新在前）；范围内没有时返回
+`latest_before_range`。
+
+**iOS 实现**：HealthKit 统计查询和样本查询。App 需要 HealthKit entitlement 和
+`NSHealthShareUsageDescription`。HealthKit 从不告诉 App 读取权限是否被拒，被拒的指标读起来就是
+没有数据；响应中的 `note` 会说明这一点。手机锁屏时健康数据库不可读，此时返回
+`native_module_failed`，且 `details.native_code = "DEVICE_LOCKED"`。
+**Android 实现**：Android 9 及以上使用 Health Connect（`androidx.health.connect:connect-client`）。
+Health Connect 会报告哪些类型已授权，因此用户未授权的指标会列在 `unavailable` 中。
+App 不可见时读取需要 `READ_HEALTH_DATA_IN_BACKGROUND`。
+
+**响应**：
+```json
+{
+  "id": "health_query_001",
+  "data": {
+    "from": "2026-06-01T00:00:00+08:00",
+    "to": "2026-06-08T00:00:00+08:00",
+    "granularity": "day",
+    "metrics": {
+      "steps": {
+        "unit": "count",
+        "total": 52340,
+        "buckets": [
+          {"start": "2026-06-01T00:00:00+08:00", "end": "2026-06-02T00:00:00+08:00", "value": 8123}
+        ]
+      },
+      "sleep": {
+        "unit": "minutes",
+        "nights": [
+          {
+            "date": "2026-06-02",
+            "start": "2026-06-01T23:40:00+08:00",
+            "end": "2026-06-02T07:10:00+08:00",
+            "asleep_minutes": 412,
+            "in_bed_minutes": 450,
+            "stages_minutes": {"light": 230, "deep": 70, "rem": 112, "awake": 18}
+          }
+        ]
+      }
+    },
+    "unavailable": [
+      {"metric": "heart_rate", "reason": "not allowed for Aico in Health Connect"}
+    ]
+  }
+}
+```
+
+---
+
 ## 错误处理
 
 当 App 无法执行某条命令时，会返回结构化的 `error` 字段：
@@ -642,6 +789,9 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
   <string>Used to query and manage contacts</string>
   ```
 - **通知**：在安排通知之前，通过 `UNUserNotificationCenter.current().requestAuthorization(...)` 请求用户授权。
+- **位置**：`NSLocationWhenInUseUsageDescription`。App 只申请“使用期间”权限。
+- **健康**：`com.apple.developer.healthkit` entitlement 和
+  `NSHealthShareUsageDescription`。App 只申请读取权限；系统授权页让用户逐项选择数据类型。
 
 ### Android
 
@@ -662,6 +812,11 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
   ```xml
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   ```
+- **位置**：运行时申请 `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`，并声明
+  `FOREGROUND_SERVICE_LOCATION`，使 FGS Bridge 能在后台读取。
+- **健康**：通过 Health Connect 授权页申请各指标的读取权限
+  （`android.permission.health.READ_*`）和 `READ_HEALTH_DATA_IN_BACKGROUND`。App 声明了
+  权限说明 Activity，否则 Health Connect 不会显示授权页。
 
 ## 测试建议
 
