@@ -171,6 +171,9 @@ and return the format they actually produced in `meta.pixel_format`. The Agent
 requests JPEG quality `20` for screenshots. The bridge applies the requested
 quality when encoding the capture. The Agent uses JPEG responses as received
 and encodes PNG responses at the requested quality if JPEG was requested.
+The vPhone bridge fits captures within its configured maximum width and a
+1080-pixel height before encoding, and reports the original device dimensions
+in `source_width` and `source_height` for coordinate mapping.
 
 Clients and bridges treat a single capture as a 30 second operation. The agent
 HTTP provider, runner pre/post capture, and `POST /api/providers/screenshot`

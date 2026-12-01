@@ -44,7 +44,7 @@ class FakeVPhoneDevice:
 
     def screenshot_jpeg(self, quality=None):
         self.calls.append(("screenshot_jpeg", quality))
-        return b"vphone-jpeg", 720, 1561, self.width, self.height
+        return b"vphone-jpeg", 498, 1080, self.width, self.height
 
     def tap(self, x, y):
         self.calls.append(("tap", x, y))
@@ -182,7 +182,7 @@ def test_provider_screenshot_contains_scaled_and_source_dimensions(bridge):
     )
     assert status == 200
     meta = body["data"]["meta"]
-    assert (meta["width"], meta["height"]) == (720, 1561)
+    assert (meta["width"], meta["height"]) == (498, 1080)
     assert (meta["source_width"], meta["source_height"]) == (1290, 2796)
     assert base64.b64decode(body["data"]["image"]) == b"vphone-jpeg"
 
@@ -198,7 +198,7 @@ def test_provider_screenshot_returns_frame_metadata(bridge):
     assert status == 200
     assert body["ok"] is True
     data = body["data"]
-    assert (data["meta"]["width"], data["meta"]["height"]) == (720, 1561)
+    assert (data["meta"]["width"], data["meta"]["height"]) == (498, 1080)
     assert (data["meta"]["source_width"], data["meta"]["source_height"]) == (1290, 2796)
     assert data["meta"]["pixel_format"] == "jpeg"
     assert data["capture_info"]["capture_backend"] == "vphone"
