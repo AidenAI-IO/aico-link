@@ -106,9 +106,9 @@ Field meanings, minimal working config examples, and TTS/STT provider values are
 ## 5. Bring the Board Up
 
 After the four steps above, the board is ready to run. The Agent is supervised
-by `aico-agent.service` and starts with the firmware. If you used a computer
-for flashing or configuration, disconnect it and reconnect the target phone to
-the board's Type-C port before verification.
+by `aico-agent.service` and starts with the firmware. If the board was
+connected to a different computer for flashing or configuration, reconnect the
+target device to the board's Type-C port before verification.
 
 **Configuration changes**: Config Web applies supported settings online as you save them. Locale and prompt changes take effect for the next task or session boundary; only documented restart exceptions require an explicit Agent restart or device reboot, which the page indicates.
 
