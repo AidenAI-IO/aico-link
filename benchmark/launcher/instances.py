@@ -31,7 +31,7 @@ from .bridges import (
 from .docker import Docker, DockerError
 from .net import host_proxy_args, no_proxy_value
 from .store import Store, now_iso
-from .system import System
+from .system import ProcessQueryError, System
 
 DEFAULT_CONFIG_WEB_PORT = 8000
 DEFAULT_AGENT_WEB_PORT = 8080
@@ -668,7 +668,7 @@ class InstanceManager:
             nonlocal complete
             try:
                 action()
-            except DockerError as exc:
+            except Exception as exc:  # A failed bridge stop must not abort restart reconciliation.
                 if not quiet:
                     raise
                 complete = False
@@ -707,7 +707,11 @@ class InstanceManager:
         except DockerError:
             return
         for record in running:
-            problem = self._problem(record, containers)
+            try:
+                problem = self._problem(record, containers)
+            except ProcessQueryError as exc:
+                self.log(record["id"], f"WARNING: {exc}")
+                continue  # Unknown observations keep the instance eligible for renewal.
             if problem:
                 with self._lock:
                     current = self.store.instance(record["id"]) or {}
@@ -781,7 +785,11 @@ class InstanceManager:
                     )
                 continue
             if status == "running":
-                problem = self._problem(record, containers)
+                try:
+                    problem = self._problem(record, containers)
+                except ProcessQueryError as exc:
+                    self.log(instance_id, f"Reconcile: observation unavailable: {exc}")
+                    continue
                 if problem:
                     self.log(instance_id, f"Reconcile: {problem}")
                     agent_state = (containers.get(agent_container(instance_id)) or {}).get("state", "")
