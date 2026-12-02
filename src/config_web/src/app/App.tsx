@@ -118,6 +118,7 @@ export function App({ model }: { model: DeviceState }) {
   const [header, setHeader] = useState<HeaderSpec>({});
   const router = useRef<ReturnType<typeof createRouter> | null>(null);
   const activeRoute = useRef<Route | null>(null);
+  const routeTransitionOwner = useRef(0);
   const locale = useAtomValue(model.configLocale);
   const localeRevision = useAtomValue(model.locale);
   const navigate = useCallback(
@@ -154,13 +155,15 @@ export function App({ model }: { model: DeviceState }) {
             ? window.matchMedia('(max-width: 899px)').matches
             : window.innerWidth <= 899;
         if (previous && singleColumn && transition) {
+          const owner = ++routeTransitionOwner.current;
           document.documentElement.dataset.routeTransition = routeTransitionDirection(
             previous,
             next,
           );
           const animation = transition.call(document, () => flushSync(update));
           void animation.finished.finally(() => {
-            delete document.documentElement.dataset.routeTransition;
+            if (routeTransitionOwner.current === owner)
+              delete document.documentElement.dataset.routeTransition;
           });
         } else {
           update();

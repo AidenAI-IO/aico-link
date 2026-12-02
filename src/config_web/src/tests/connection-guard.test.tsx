@@ -54,7 +54,7 @@ it('names the alert, isolates background focus, and restores focus after reconne
   );
   const alert = screen.getByRole('alertdialog', { name: 'Aico Link disconnected' });
   expect(document.activeElement).toBe(alert);
-  expect(button.inert).toBe(true);
+  expect(button.parentElement?.parentElement?.inert).toBe(true);
 
   act(() => alert.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })));
   expect(document.activeElement).toBe(alert);
@@ -62,8 +62,29 @@ it('names the alert, isolates background focus, and restores focus after reconne
   act(() =>
     window.dispatchEvent(new CustomEvent('aico:host-connection-changed', { detail: 'connected' })),
   );
-  expect(button.inert).toBe(false);
+  expect(button.parentElement?.parentElement?.inert).toBe(false);
   expect(document.activeElement).toBe(button);
+});
+
+it('preserves existing modal inertness when the guard clears', () => {
+  const app = document.createElement('div');
+  app.id = 'modal-app';
+  app.inert = true;
+  document.body.append(app);
+  render(<ConnectionGuard />);
+
+  act(() =>
+    window.dispatchEvent(
+      new CustomEvent('aico:host-connection-changed', { detail: 'disconnected' }),
+    ),
+  );
+  expect(app.inert).toBe(true);
+
+  act(() =>
+    window.dispatchEvent(new CustomEvent('aico:host-connection-changed', { detail: 'connected' })),
+  );
+  expect(app.inert).toBe(true);
+  app.remove();
 });
 
 it('renders the guard from connection state injected before React starts', () => {

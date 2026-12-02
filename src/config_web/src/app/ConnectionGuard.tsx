@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { msg } from '../lib/i18n';
 import { Text } from '../components/ui';
 import { startConnectionHeartbeat } from './connectionHeartbeat';
+import { createPortal } from 'react-dom';
 
 export type HostConnectionState = 'connected' | 'disconnected';
 
@@ -62,9 +63,10 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     const guard = guardRef.current;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const background = Array.from(guard.parentElement?.children || []).filter(
+    const background = Array.from(document.body.children).filter(
       (element): element is HTMLElement => element instanceof HTMLElement && element !== guard,
     );
+    const previousInert = new Map(background.map((element) => [element, element.inert]));
     background.forEach((element) => {
       element.inert = true;
     });
@@ -78,14 +80,14 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     return () => {
       guard.removeEventListener('keydown', keepFocusInGuard);
       background.forEach((element) => {
-        element.inert = false;
+        element.inert = previousInert.get(element) || false;
       });
-      previousFocus?.focus();
+      if (previousFocus?.isConnected) previousFocus.focus();
     };
   }, [disconnected]);
 
   if (!disconnected) return null;
-  return (
+  return createPortal(
     <div
       ref={guardRef}
       className="connection-guard"
@@ -109,6 +111,7 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
           className="connection-guard__help"
         />
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
