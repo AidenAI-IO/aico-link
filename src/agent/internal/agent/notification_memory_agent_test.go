@@ -226,3 +226,57 @@ func TestNotificationAgentEnforcesGuardrailsAgainstInjectionAndSecrets(t *testin
 		t.Fatalf("temporary facts created despite rejections: %#v, err = %v", tempFacts, err)
 	}
 }
+
+func TestNotificationAgentClampsPastExpiryAndDefersReconcileWhenNowIsEmpty(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	docStore := newMemoryDocStore(memoryDir)
+	nowTime := time.Date(2027, 3, 9, 10, 0, 0, 0, time.UTC)
+
+	// Notification arrives before now.md exists, and the model supplies a past date.
+	notifModel := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "save_fact", "content": "CA1234 航班延误至 10:30", "expires_at": "2026-08-22", "source_ids": ["ctx_delay"]}], "done": true}`,
+	}}
+	processor := NewNotificationMemoryProcessor(nil, memoryDir, nil, notifModel)
+	processor.now = func() time.Time { return nowTime }
+	if err := processor.resolveRecords(ctx, []NotificationRecord{{
+		ContextID: "ctx_delay",
+		NotificationEvent: ble.NotificationEvent{
+			ID: "ev_delay", SourceEventID: "ev_delay",
+			AppIdentifier: "com.rytong.airchina", Title: "航班延误", Message: "CA1234 延误至 10:30",
+		},
+	}}); err != nil {
+		t.Fatalf("resolveRecords error = %v", err)
+	}
+
+	// Past expires_at must be clamped to +7d so the temporary fact stays active.
+	facts, err := processor.temporary.Search(ctx, MemoryQuery{Limit: 10})
+	if err != nil || len(facts) != 1 {
+		t.Fatalf("temporary facts = %#v, err = %v (want 1 active fact)", facts, err)
+	}
+	if exp, err := time.Parse(time.RFC3339Nano, facts[0].ExpiresAt); err != nil || !exp.After(nowTime) {
+		t.Fatalf("expires_at = %q, want after %s", facts[0].ExpiresAt, nowTime)
+	}
+
+	// Now user material arrives and creates now.md: ConsolidateIfStale must still
+	// reconcile the earlier temporary fact onto now.md.
+	if err := docStore.AppendMaterial([]string{"3月10日我坐 CA1234 飞北京，08:30 起飞"}, nowTime); err != nil {
+		t.Fatal(err)
+	}
+	docsModel := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 2027-03-10 CA1234 08:30 飞北京"}], "done": true}`,
+		`{"user_md": "", "now_md": "- 2027-03-10 CA1234 08:30 飞北京 (per notification: 延误至 10:30)"}`,
+	}}
+	consolidator := &memoryDocsConsolidator{
+		store: docStore, longTerm: processor.longTerm, temporary: processor.temporary,
+		model: docsModel, location: time.UTC, now: func() time.Time { return nowTime },
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatalf("ConsolidateIfStale error = %v", err)
+	}
+	docs, err := docStore.Read()
+	if err != nil || !strings.Contains(docs.Now, "10:30") {
+		t.Fatalf("now.md after deferred reconciliation = %q, err = %v", docs.Now, err)
+	}
+}
