@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +33,6 @@ const memoryDocsEnvVar = "AICO_MEMORY_CONSOLIDATION"
 const (
 	memoryDocsUserMaxRunes      = 2000
 	memoryDocsNowMaxRunes       = 1500
-	memoryDocsHistoryLimit      = 20
 	memoryDocsMaterialLimit     = 40
 	memoryDocsRecordLimit       = 200
 	memoryDocsFactLimit         = 50
@@ -150,18 +148,17 @@ func (s *MemoryDocStore) readLocked() (memoryDocs, error) {
 }
 
 // writeLocked snapshots the current documents and replaces them.
-func (s *MemoryDocStore) writeLocked(previous, next memoryDocs, now time.Time) error {
-	historyDir := filepath.Join(s.dir, "history")
-	if err := os.MkdirAll(historyDir, 0o755); err != nil {
-		return fmt.Errorf("create memory document history: %w", err)
+func (s *MemoryDocStore) writeLocked(previous, next memoryDocs, now time.Time, writer string, sources []string) error {
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("create memory document directory: %w", err)
 	}
-	if !previous.empty() {
-		snapshot, _ := json.Marshal(previous)
-		name := now.UTC().Format("20060102T150405.000000000Z") + ".json"
-		if err := writeFileAtomic(filepath.Join(historyDir, name), snapshot, 0o644); err != nil {
-			return fmt.Errorf("snapshot memory documents: %w", err)
-		}
-		pruneMemoryDocsHistory(historyDir)
+	// The ledger is written first, so a change is never applied without a
+	// record of it.
+	if err := s.appendLedgerLocked(map[string][2]string{
+		"user.md": {previous.User, next.User},
+		"now.md":  {previous.Now, next.Now},
+	}, writer, sources, now); err != nil {
+		return err
 	}
 	if err := writeFileAtomic(filepath.Join(s.dir, "user.md"), []byte(next.User+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write user.md: %w", err)
@@ -170,21 +167,6 @@ func (s *MemoryDocStore) writeLocked(previous, next memoryDocs, now time.Time) e
 		return fmt.Errorf("write now.md: %w", err)
 	}
 	return nil
-}
-
-func pruneMemoryDocsHistory(dir string) {
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) <= memoryDocsHistoryLimit {
-		return
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	sort.Strings(names)
-	for _, name := range names[:len(names)-memoryDocsHistoryLimit] {
-		_ = os.Remove(filepath.Join(dir, name))
-	}
 }
 
 // AppendMaterial records the user's messages from a run for the next
@@ -514,12 +496,16 @@ func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs
 		if _, ok := deletable[id]; !ok || c.longTerm == nil {
 			continue
 		}
-		if err := c.longTerm.Forget(ctx, id, "removed from memory documents"); err == nil {
+		if err := c.longTerm.Purge(ctx, id); err == nil {
 			deleted++
 		}
 	}
 	if proposed != current {
-		if err := c.store.writeLocked(current, proposed, now); err != nil {
+		writer := "consolidator"
+		if notificationOnly {
+			writer = "notification_pass"
+		}
+		if err := c.store.writeLocked(current, proposed, now, writer, memoryDocsSources(input)); err != nil {
 			return current, false, err
 		}
 	}
@@ -566,6 +552,21 @@ func (c *memoryDocsConsolidator) sessionMaterial(previous map[string]string) ([]
 		}
 	}
 	return material, cursors, pending, nil
+}
+
+// memoryDocsSources names the material a rewrite relied on, for the ledger.
+func memoryDocsSources(input memoryDocsInput) []string {
+	var sources []string
+	for _, item := range input.NewUserMessages {
+		sources = append(sources, "message:"+item.At)
+	}
+	for _, record := range input.SavedRecords {
+		sources = append(sources, "record:"+record.ID)
+	}
+	for _, record := range input.NotificationFacts {
+		sources = append(sources, "fact:"+record.ID)
+	}
+	return sources
 }
 
 // consolidated reports whether the documents have been built at least once,

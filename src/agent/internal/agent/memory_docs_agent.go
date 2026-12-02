@@ -40,25 +40,26 @@ Tools (each action is an object with "tool" and its fields):
 - {"tool": "edit", "file": "user.md" | "now.md", "op": "add", "line": "- ..."}: add an entry.
 - {"tool": "edit", "file": ..., "op": "replace", "old": "- exact existing line", "line": "- new line"}: change an entry.
 - {"tool": "edit", "file": ..., "op": "delete", "old": "- exact existing line"}: remove an entry.
-- {"tool": "forget_record", "id": "record id"}: delete a saved record that states something the user asked to forget or corrected. Use only ids returned by search or listed in the input.
+- {"tool": "forget", "file": "user.md" | "now.md", "lines": ["- exact existing line"], "record_ids": ["id"]}: when the user asks to forget something, delete it everywhere: the entries and the saved records that state it. Use only record ids returned by search or listed in the input. Also use record_ids alone for records that state something the user corrected.
 
 Rules:
 - Only the user's own words in new_user_messages and new_records may add or change entries. Assistant replies are not evidence.
 - Before adding, search for an existing entry on the same subject; replace it instead of adding a duplicate. Keep different facts separate even on one subject, such as the user's own address and a relative's address.
-- When the user corrects something, replace the old entry. When the user asks to forget something, delete the entry and forget the records that state it.
+- When the user corrects something, replace the old entry and forget the records that state the old version. When the user asks to forget something, use forget.
 - Remove now.md entries whose date has passed.
 - Do not record small talk, passing remarks without lasting value, one-off requests, questions to the assistant, or secrets such as passwords and codes.
 - Change nothing the input does not support. If nothing needs to change, return done immediately.
 - user.md must stay under 2000 characters and now.md under 1500; keep the most useful entries when space is short.`
 
 type memoryAgentAction struct {
-	Tool  string `json:"tool"`
-	File  string `json:"file"`
-	Op    string `json:"op"`
-	Line  string `json:"line"`
-	Old   string `json:"old"`
-	Query string `json:"query"`
-	ID    string `json:"id"`
+	Tool      string   `json:"tool"`
+	File      string   `json:"file"`
+	Op        string   `json:"op"`
+	Line      string   `json:"line"`
+	Old       string   `json:"old"`
+	Query     string   `json:"query"`
+	Lines     []string `json:"lines"`
+	RecordIDs []string `json:"record_ids"`
 }
 
 type memoryAgentStep struct {
@@ -73,6 +74,7 @@ type memoryAgentRun struct {
 	deletable map[string]int
 	seenIDs   map[string]bool
 	forget    []string
+	forgotten []string
 	edits     int
 }
 
@@ -142,14 +144,17 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	}
 	deleted := 0
 	for _, id := range run.forget {
-		if c.longTerm != nil && c.longTerm.Forget(ctx, id, "removed by memory agent") == nil {
+		if c.longTerm != nil && c.longTerm.Purge(ctx, id) == nil {
 			deleted++
 		}
 	}
 	if proposed != current {
-		if err := c.store.writeLocked(current, proposed, now); err != nil {
+		if err := c.store.writeLocked(current, proposed, now, "memory_agent", memoryDocsSources(input)); err != nil {
 			return current, false, err
 		}
+	}
+	if err := c.store.redactLedgerLocked(run.forgotten); err != nil {
+		return proposed, true, err
 	}
 	c.logf("[memory-docs] agent run steps=%d actions=%d edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
 		steps, actions, run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
@@ -173,13 +178,8 @@ func (r *memoryAgentRun) do(action memoryAgentAction) string {
 		return r.search(action.Query)
 	case "edit":
 		return r.edit(action)
-	case "forget_record":
-		id := strings.TrimSpace(action.ID)
-		if _, ok := r.deletable[id]; !ok || !r.seenIDs[id] {
-			return "forget_record: " + id + " is not a record returned by search or listed in the input"
-		}
-		r.forget = append(r.forget, id)
-		return "forget_record: " + id + " will be deleted"
+	case "forget":
+		return r.forgetContent(action)
 	default:
 		return "unknown tool " + action.Tool
 	}
@@ -307,4 +307,35 @@ func (r *memoryAgentRun) search(query string) string {
 		lines[i] = h.text
 	}
 	return "search results:\n" + strings.Join(lines, "\n")
+}
+
+// forgetContent deletes entries and marks records for deletion. The texts of
+// both are redacted from the ledger when the run is committed.
+func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
+	var results []string
+	for _, line := range action.Lines {
+		result := r.edit(memoryAgentAction{File: action.File, Op: "delete", Old: line})
+		if strings.HasSuffix(result, ": ok") {
+			r.forgotten = append(r.forgotten, line)
+		}
+		results = append(results, result)
+	}
+	for _, id := range action.RecordIDs {
+		id = strings.TrimSpace(id)
+		if _, ok := r.deletable[id]; !ok || !r.seenIDs[id] {
+			results = append(results, "forget: "+id+" is not a record returned by search or listed in the input")
+			continue
+		}
+		r.forget = append(r.forget, id)
+		for _, record := range r.records {
+			if record.ID == id {
+				r.forgotten = append(r.forgotten, record.Content)
+			}
+		}
+		results = append(results, "forget: record "+id+" will be deleted")
+	}
+	if len(results) == 0 {
+		return "forget: give lines or record_ids"
+	}
+	return strings.Join(results, "\n")
 }
