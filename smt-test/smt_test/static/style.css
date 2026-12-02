@@ -82,7 +82,16 @@ code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; }
 .tab { border-radius: 999px; padding: 6px 18px; }
 .tab.active { background: #111827; border-color: #111827; color: #fff; }
 .tabs.locked .tab:not(.active) { opacity: .4; cursor: default; }
-label.wide { margin-bottom: 12px; }
+label.wide, .wide { margin-bottom: 12px; }
+.folder { display: flex; flex-direction: column; gap: 6px; }
+.field-title { font-weight: 500; }
+.folder-row { display: flex; gap: 8px; align-items: stretch; }
+.folder-path { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #cbd2dc; border-radius: 6px; background: #f8fafc;
+               font-family: ui-monospace, Menlo, monospace; font-size: 13px; direction: rtl; text-align: left;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-path.empty { color: var(--muted); font-family: inherit; direction: ltr; }
+#bundle-status .ok { color: var(--pass); }
+#bundle-status .missing { color: var(--fail); }
 .targets { margin-top: 4px; }
 .confirm { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; font-weight: 400; }
 #log .gx { color: #86efac; }

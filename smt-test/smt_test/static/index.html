@@ -40,10 +40,14 @@
     </div>
 
     <h2>固件</h2>
-    <label class="wide">固件目录
-      <input id="bundle" type="text" autocomplete="off">
-      <small>包含 mcu/aico-power-hub.bin、gx8002/mcu_nor.bin、rv1106/update.img 和 SHA256SUMS</small>
-    </label>
+    <div class="wide folder">
+      <span class="field-title">固件目录</span>
+      <div class="folder-row">
+        <span id="bundle" class="folder-path" title=""></span>
+        <button id="choose-bundle" type="button">选择文件夹…</button>
+      </div>
+      <small id="bundle-status" class="muted">包含 mcu/aico-power-hub.bin、gx8002/mcu_nor.bin、rv1106/update.img 和 SHA256SUMS</small>
+    </div>
     <div class="suites targets">
       <label class="suite"><input type="checkbox" value="mcu" checked>
         <span><b>MCU（GD32L235）</b><small class="muted">SWD 写入 aico-power-hub.bin，烧录前备份、烧录后整片回读校验</small></span></label>

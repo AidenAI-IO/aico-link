@@ -87,6 +87,18 @@ def find_file(bundle, name, folders):
     return path if os.path.isfile(path) else None
 
 
+def bundle_overview(bundle):
+    """Which images of the three targets a bundle folder holds, for the page."""
+    exists = os.path.isdir(bundle)
+    return {
+        "path": bundle,
+        "exists": exists,
+        "images": {target: exists and os.path.isfile(os.path.join(bundle, relative))
+                   for target, relative in IMAGES.items()},
+        "sums": exists and os.path.isfile(os.path.join(bundle, "SHA256SUMS")),
+    }
+
+
 def upgrade_tool_path():
     system, machine = platform.system(), platform.machine()
     if system == "Darwin":

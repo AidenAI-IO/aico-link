@@ -3,6 +3,10 @@ import datetime
 import json
 import mimetypes
 import os
+import platform
+import shutil
+import subprocess
+import sys
 import threading
 import time
 from http import HTTPStatus
@@ -60,6 +64,80 @@ def save_settings(settings):
             json.dump(keep, handle, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
+
+MAC_PICKER = """on run argv
+  activate
+  try
+    set chosen to choose folder with prompt (item 2 of argv) default location (POSIX file (item 1 of argv))
+  on error number -128
+    return ""
+  end try
+  return POSIX path of chosen
+end run"""
+
+TK_PICKER = """import sys, tkinter
+from tkinter import filedialog
+root = tkinter.Tk()
+root.withdraw()
+root.attributes("-topmost", True)
+print(filedialog.askdirectory(initialdir=sys.argv[1], title=sys.argv[2], mustexist=True) or "")"""
+
+
+class FolderPicker:
+    """The system's folder dialog, opened on this computer for the page.
+
+    A page cannot learn the full path of a folder the user picks in the
+    browser, so the station asks the operating system instead. One dialog at
+    a time; close() ends an open one when the station stops.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.process = None
+
+    @staticmethod
+    def command(start, title):
+        if platform.system() == "Darwin":
+            return ["osascript", "-e", MAC_PICKER, start, title]
+        if platform.system() == "Linux" and shutil.which("zenity"):
+            return ["zenity", "--file-selection", "--directory", "--title", title,
+                    "--filename", os.path.join(start, "")]
+        return [sys.executable, "-c", TK_PICKER, start, title]
+
+    def choose(self, start, title="选择固件目录"):
+        """The chosen folder, or None when the dialog was cancelled."""
+        start = os.path.abspath(os.path.expanduser(start or "~"))
+        while not os.path.isdir(start) and os.path.dirname(start) != start:
+            start = os.path.dirname(start)
+        if not self.lock.acquire(blocking=False):
+            raise RuntimeError("文件夹选择窗口已经打开，请先在该窗口中选择或取消")
+        try:
+            env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            try:
+                self.process = subprocess.Popen(self.command(start, title), stdout=subprocess.PIPE,
+                                                stderr=subprocess.PIPE, env=env)
+            except OSError as exc:
+                raise RuntimeError(f"无法打开文件夹选择窗口：{exc}") from exc
+            out, err = self.process.communicate()
+            code = self.process.returncode
+        finally:
+            self.process = None
+            self.lock.release()
+        path = out.decode("utf-8", "replace").strip()
+        if code < 0:  # ended by close()
+            return None
+        if code != 0 and not path:
+            message = err.decode("utf-8", "replace").strip().splitlines()
+            if code == 1 and not message:  # zenity: cancelled
+                return None
+            raise RuntimeError("无法打开文件夹选择窗口" + (f"：{message[-1]}" if message else ""))
+        return os.path.normpath(path) if path else None
+
+    def close(self):
+        process = self.process
+        if process is not None and process.poll() is None:
+            process.terminate()
 
 
 class Station:
@@ -142,7 +220,9 @@ class Station:
             self.run.log("host", "operator requested stop")
 
 
-def make_handler(station, shutdown):
+def make_handler(station, shutdown, picker=None):
+    picker = picker or FolderPicker()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "AicoSMT/1"
 
@@ -186,6 +266,7 @@ def make_handler(station, shutdown):
                                  "boot_timeout": 150, "bundle": plan.DEFAULT_BUNDLE},
                     "suites": [{"id": s, "title": rv.SUITES[s][0], "description": rv.SUITES[s][1]}
                                for s in rv.SUITE_ORDER],
+                    "bundle": flash.bundle_overview(load_settings().get("bundle") or plan.DEFAULT_BUNDLE),
                     "running": station.busy(),
                 })
             if path == "/api/events":
@@ -200,11 +281,18 @@ def make_handler(station, shutdown):
                 if path == "/api/run":
                     report_dir = station.start(self._body())
                     return self._json({"ok": True, "report_dir": report_dir})
+                if path == "/api/choose-folder":
+                    chosen = picker.choose(self._body().get("start") or plan.DEFAULT_BUNDLE)
+                    if chosen is None:
+                        return self._json({"ok": True, "bundle": None})
+                    save_settings({"bundle": chosen})
+                    return self._json({"ok": True, "bundle": flash.bundle_overview(chosen)})
                 if path == "/api/stop":
                     station.stop()
                     return self._json({"ok": True})
                 if path == "/api/shutdown":
                     station.stop()
+                    picker.close()
                     self._json({"ok": True})
                     threading.Thread(target=shutdown, daemon=True).start()
                     return None

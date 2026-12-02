@@ -59,7 +59,7 @@ async function loadState() {
   const chosen = settings.suites || state.suites.map((s) => s.id);
   fillPorts($("flash-mcu-port"), state.ports, settings.flash_mcu_port || settings.mcu_port, swd && swd.device);
   fillPorts($("gx-port"), state.ports, settings.gx_port, null);
-  $("bundle").value = settings.bundle || defaults.bundle || "";
+  showBundle(state.bundle || { path: settings.bundle || defaults.bundle || "" });
   if (settings.targets) {
     document.querySelectorAll(".targets input").forEach((i) => { i.checked = settings.targets.includes(i.value); });
   }
@@ -69,6 +69,45 @@ async function loadState() {
     <label class="suite"><input type="checkbox" value="${s.id}" ${chosen.includes(s.id) ? "checked" : ""}>
       <span><b>${escapeHtml(s.title)}</b><small class="muted">${escapeHtml(s.description)}</small></span></label>`).join("");
   return state;
+}
+
+const TARGET_NAMES = { mcu: "MCU", gx8002: "GX8002", rv1106: "RV1106" };
+
+function showBundle(bundle) {
+  const path = bundle.path || "";
+  const box = $("bundle");
+  box.dataset.path = path;
+  box.title = path;
+  box.classList.toggle("empty", !path);
+  // The box is right-to-left so a long path is cut at its start; the bidi marks keep the
+  // leading "/" where it belongs.
+  box.textContent = path ? `\u200e${path}\u200e` : "未选择";
+  const status = $("bundle-status");
+  if (!bundle.images) return;
+  if (!bundle.exists) {
+    status.innerHTML = '<span class="missing">目录不存在，请重新选择</span>';
+    return;
+  }
+  const parts = Object.entries(bundle.images).map(([target, found]) =>
+    `<span class="${found ? "ok" : "missing"}">${found ? "✓" : "✕"} ${TARGET_NAMES[target] || target}</span>`);
+  parts.push(`<span class="${bundle.sums ? "ok" : "missing"}">${bundle.sums ? "✓" : "✕"} SHA256SUMS</span>`);
+  status.innerHTML = parts.join("　");
+}
+
+async function chooseBundle() {
+  const button = $("choose-bundle");
+  $("flash-start-error").textContent = "";
+  button.disabled = true;
+  button.textContent = "请在弹出的窗口中选择…";
+  try {
+    const result = await api("/api/choose-folder", { start: $("bundle").dataset.path || "" });
+    if (result.bundle) showBundle(result.bundle);
+  } catch (error) {
+    $("flash-start-error").textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = "选择文件夹…";
+  }
 }
 
 async function start() {
@@ -108,7 +147,7 @@ async function startFlash() {
     mcu_port: $("flash-mcu-port").value,
     gx_port: $("gx-port").value,
     label: $("flash-label").value,
-    bundle: $("bundle").value,
+    bundle: $("bundle").dataset.path || "",
     targets,
     confirm_erase: $("confirm-erase").checked,
   };
@@ -295,6 +334,7 @@ function connectEvents() {
 
 $("start").addEventListener("click", start);
 $("flash-start").addEventListener("click", startFlash);
+$("choose-bundle").addEventListener("click", chooseBundle);
 document.querySelectorAll(".refresh").forEach((button) => button.addEventListener("click",
   () => loadState().catch((e) => { $("start-error").textContent = e.message; })));
 document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => {

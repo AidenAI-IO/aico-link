@@ -67,7 +67,9 @@ board's RV1106 USB-C port, all with MODE (J2-12) held high:
 | GX8002 UART0 | J2-13 GX8002 RX (adapter TX), J2-14 GX8002 TX (adapter RX) |
 | RV1106 | USB-C, in Maskrom or Loader mode |
 
-The bundle folder holds:
+The operator picks the bundle folder with 选择文件夹…, which opens the system
+folder dialog on the station computer; the page then marks which images the
+folder holds, and the station remembers the choice. The bundle folder holds:
 
 | File | Used for |
 | --- | --- |
