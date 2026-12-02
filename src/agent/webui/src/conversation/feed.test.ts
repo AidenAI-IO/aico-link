@@ -207,7 +207,9 @@ describe("raw conversation feed", () => {
         response(page([raw("answer", 1, "old")], 1, { start: 50 })),
       );
     vi.stubGlobal("fetch", fetch);
+    const beforeRender = vi.fn();
     const feed = createConversationFeed({
+      beforeRender,
       current: () => messages,
       render: (value) => {
         messages = value;
@@ -233,6 +235,12 @@ describe("raw conversation feed", () => {
     expect(String(fetch.mock.calls[2][0])).toContain("before_id=answer");
     expect(messages.map((item) => item.content)).toEqual(["oldest", "latest"]);
     expect(feed.hasOlder()).toBe(false);
+    expect(beforeRender).toHaveBeenLastCalledWith(true);
+    MockSource.current.send({
+      session_id: "session",
+      message: raw("appended", 5, "new message"),
+    });
+    expect(beforeRender).toHaveBeenLastCalledWith(false);
     feed.stop();
     await vi.advanceTimersByTimeAsync(5000);
     expect(fetch).toHaveBeenCalledTimes(3);

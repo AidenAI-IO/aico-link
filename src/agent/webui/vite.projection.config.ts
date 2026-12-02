@@ -10,7 +10,7 @@ export default defineConfig({
     minify: false,
     outDir: resolve(import.meta.dirname, "../internal/agent/web_ui/scripts"),
     lib: {
-      entry: resolve(import.meta.dirname, "src/conversation/projection.ts"),
+      entry: resolve(import.meta.dirname, "src/conversation/compat.ts"),
       formats: ["iife"],
       name: "AicoConversation",
       fileName: () => "conversation_projection.js",
@@ -18,9 +18,9 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         banner:
-          "// Generated from src/agent/webui/src/conversation/projection.ts. Run npm run build in src/agent/webui.",
+          "// Generated from src/agent/webui/src/conversation/compat.ts. Run npm run build in src/agent/webui.",
         footer:
-          "var { messageIdentity, isControlMessage, assistantMessageForToolCall, isContextMarkerMessage, isToolMessage, startsUserTurnContext, groupConversationItems, toolGroupEntries, contextMarkerAnchorIndex, projectConversationMessages } = AicoConversation;",
+          "var { messageIdentity, isControlMessage, assistantMessageForToolCall, isContextMarkerMessage, isToolMessage, startsUserTurnContext, groupConversationItems, toolGroupEntries, contextMarkerAnchorIndex, projectConversationMessages, parseMarkdown, parseMarkdownInline, safeMarkdownUrl, splitSpeechText, createStreamingTextReveal } = AicoConversation;",
       },
     },
   },

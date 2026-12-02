@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 const context = {};
 const scripts = path.join(__dirname, '..', 'web_ui', 'scripts');
+vm.runInNewContext(fs.readFileSync(path.join(scripts, 'conversation_projection.js'), 'utf8'), context);
 vm.runInNewContext(fs.readFileSync(path.join(scripts, 'markdown.js'), 'utf8'), context);
 vm.runInNewContext(fs.readFileSync(path.join(scripts, 'messages.js'), 'utf8'), context);
 const {parseMarkdown, parseMarkdownInline, splitSpeechText} = context;

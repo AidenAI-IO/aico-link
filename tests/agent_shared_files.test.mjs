@@ -43,6 +43,7 @@ test('shared-file links accept encoded board paths and reject external or execut
 test('markdown turns shared paths into preview links and leaves other links alone', () => {
   const context = vm.createContext({window: {location: {origin: 'http://192.168.42.1:8080', hostname: '192.168.42.1'}}});
   vm.runInContext(readFileSync('src/agent/internal/agent/web_ui/scripts/attachments.js', 'utf8'), context);
+  vm.runInContext(readFileSync('src/agent/internal/agent/web_ui/scripts/conversation_projection.js', 'utf8'), context);
   vm.runInContext(readFileSync('src/agent/internal/agent/web_ui/scripts/markdown.js', 'utf8'), context);
   const links = text => JSON.parse(JSON.stringify(context.parseMarkdownInline(text).filter(node => node.type === 'link').map(node => node.href)));
   assert.deepEqual(links('[photo.png](/share/photo.png) and /share/a%20b.txt。 not x/share/c.txt or /share/dir/'), ['/share/photo.png', '/share/a%20b.txt']);

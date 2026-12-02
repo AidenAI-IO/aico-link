@@ -190,7 +190,6 @@ const sourceDir = path.join(__dirname, '..', 'web_ui');
 const source = [
     fs.readFileSync(path.join(sourceDir, 'scripts', 'conversation_projection.js'), 'utf8'),
     fs.readFileSync(path.join(sourceDir, 'scripts', 'state.js'), 'utf8'),
-    fs.readFileSync(path.join(sourceDir, 'scripts', 'streaming_text.js'), 'utf8'),
     fs.readFileSync(path.join(sourceDir, 'scripts', 'chat.js'), 'utf8'),
     fs.readFileSync(path.join(sourceDir, 'scripts', 'events.js'), 'utf8'),
     `

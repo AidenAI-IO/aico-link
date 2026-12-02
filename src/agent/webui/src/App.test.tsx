@@ -17,12 +17,16 @@ describe("App", () => {
       <div id="activity-target"></div>
       <div id="composer-target"></div>
       <div id="resources-target"></div>
+      <div id="conversation"></div>
+      <div id="state-target"></div>
     `;
     targets = {
       topbar: document.getElementById("topbar-target")!,
       activity: document.getElementById("activity-target")!,
       composer: document.getElementById("composer-target")!,
       resources: document.getElementById("resources-target")!,
+      conversation: document.getElementById("conversation")!,
+      state: document.getElementById("state-target")!,
     };
     window.clearSession = vi.fn();
     window.clearSessionAndMemory = vi.fn();

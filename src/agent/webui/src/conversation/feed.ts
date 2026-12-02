@@ -99,12 +99,13 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
       if (session && session !== update.session_id) reset(update.session_id);
       if (!session) session = update.session_id;
       if (update.message) {
-        if (initialized)
+        if (initialized) {
+          callbacks.beforeRender?.(false);
           callbacks.render(
             mergeRawMessages(callbacks.current(), [update.message]),
             true,
           );
-        else pending.set(update.message.id, update.message);
+        } else pending.set(update.message.id, update.message);
       } else {
         if (update.reset) reset(update.session_id);
         recoveryRevision = Math.max(recoveryRevision, update.revision ?? 0);

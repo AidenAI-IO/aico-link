@@ -103,6 +103,7 @@ describe("embedded Web UI startup", () => {
         window.document.querySelector("#resourcesRoot .resource-panel"),
       ).not.toBeNull();
       const first = window.document.querySelector(".message.user");
+      const reply = window.document.querySelector(".message.assistant");
       const timestamp = window.document.querySelector(
         ".message.assistant .message-time",
       )?.textContent;
@@ -132,6 +133,7 @@ describe("embedded Web UI startup", () => {
       );
       expect(window.document.querySelectorAll(".message")).toHaveLength(2);
       expect(window.document.querySelector(".message.user")).toBe(first);
+      expect(window.document.querySelector(".message.assistant")).toBe(reply);
       expect(
         window.document.querySelector(".message.assistant .message-time")
           ?.textContent,

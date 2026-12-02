@@ -19,6 +19,8 @@ const targets = {
   composer: requireTarget("composerRoot"),
   resources: requireTarget("resourcesRoot"),
   topbar: requireTarget("topbarRoot"),
+  conversation: requireTarget("conversation"),
+  state: requireTarget("conversationStateRoot"),
 };
 
 initializeTheme(agentWebStore);

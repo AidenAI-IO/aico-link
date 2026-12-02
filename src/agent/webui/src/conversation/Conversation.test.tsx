@@ -1,0 +1,245 @@
+import { Provider, createStore } from "jotai";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Conversation, ConversationStateModal } from "./Conversation";
+import {
+  conversationAtom,
+  conversationLiveAtom,
+  conversationPrependAtom,
+} from "./store";
+import type { ConversationMessage } from "./types";
+
+const message = (
+  id: string,
+  type: string,
+  content: string,
+): ConversationMessage => ({
+  id,
+  type,
+  content,
+  timestamp: "2026-12-02T08:00:00Z",
+});
+
+function mount(messages: ConversationMessage[]) {
+  const store = createStore();
+  store.set(conversationAtom, messages);
+  const view = render(
+    <Provider store={store}>
+      <section id="conversation">
+        <Conversation />
+      </section>
+      <ConversationStateModal />
+    </Provider>,
+  );
+  const update = (messages: ConversationMessage[], live = true) =>
+    act(() => {
+      store.set(conversationLiveAtom, live);
+      store.set(conversationPrependAtom, false);
+      store.set(conversationAtom, messages);
+    });
+  return { ...view, store, update };
+}
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("React conversation", () => {
+  it("updates streamed text in the same node and retains expanded reasoning, spoken text, and tool details after completion", () => {
+    const draft = {
+      ...message(
+        "reply",
+        "assistant",
+        "<tts>Spoken text</tts>Visible **text**",
+      ),
+      status: "streaming",
+      reasoning_content: "Reasoning",
+    };
+    const call = {
+      ...message("call", "tool_call", ""),
+      tool_name: "weather",
+      tool_input: '{"city":"Singapore"}',
+    };
+    const view = mount([message("input", "user", "question"), draft, call]);
+    const reply = view.container.querySelector(".message.assistant");
+    fireEvent.click(screen.getByRole("button", { name: "Reasoning" }));
+    fireEvent.click(screen.getByRole("button", { name: "Spoken aloud" }));
+    fireEvent.click(screen.getByRole("button", { name: /Running weather/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Calling weather/ }));
+    const entry = screen.getByRole("button", { name: /Calling weather/ });
+    entry.focus();
+    const final = {
+      ...draft,
+      status: "",
+      content: "<tts>Spoken text continues</tts>Visible **final** text",
+      usage: { total_tokens: 8 },
+    };
+    view.update([
+      message("input", "user", "question"),
+      final,
+      call,
+      {
+        ...message("result", "tool_result", '{"condition":"Sunny"}'),
+        tool_name: "weather",
+      },
+    ]);
+    expect(view.container.querySelector(".message.assistant")).toBe(reply);
+    expect(
+      screen
+        .getByRole("button", { name: "Reasoning" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Spoken aloud" }).textContent,
+    ).toContain("Spoken text continues");
+    expect(
+      screen
+        .getByRole("button", { name: "Spoken aloud" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(screen.getByText("final").tagName).toBe("STRONG");
+    expect(screen.getByText("Total 8")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Called weather/ })).toBe(entry);
+    expect(document.activeElement).toBe(entry);
+    expect(entry.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText('"Sunny"')).toBeTruthy();
+    // Loading an earlier call changes the group's first key. Shared expansion
+    // state keeps the already-open tool and its details visible after remount.
+    view.update([
+      message("input", "user", "question"),
+      final,
+      { ...call, id: "earlier", tool_name: "earlier" },
+      call,
+      {
+        ...message("result", "tool_result", '{"condition":"Sunny"}'),
+        tool_name: "weather",
+      },
+    ]);
+    expect(
+      screen
+        .getByRole("button", { name: /Called weather/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(screen.getByText('"Sunny"')).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: /Called weather/ }),
+    );
+  });
+
+  it("renders safe Markdown links and literal HTML, then clears all conversation rows", () => {
+    const view = mount([
+      message(
+        "reply",
+        "assistant",
+        "# Title\n<script>alert(1)</script>\n\n[file](/share/a%20b.txt) [unsafe](javascript:alert(1))\n\n```html\n<tts>code</tts>\n```",
+      ),
+    ]);
+    expect(view.container.querySelector("script")).toBeNull();
+    expect(screen.getByText(/<script>/)).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "file" }).getAttribute("href"),
+    ).toBe("/share/a%20b.txt");
+    expect(screen.queryByRole("link", { name: "unsafe" })).toBeNull();
+    expect(view.container.querySelector("pre code")?.textContent).toBe(
+      "<tts>code</tts>",
+    );
+    expect(screen.queryByRole("button", { name: "Spoken aloud" })).toBeNull();
+    view.update([], false);
+    expect(view.container.querySelectorAll(".message")).toHaveLength(0);
+    expect(
+      screen
+        .getByText("Ask a question or run a task.")
+        .closest(".empty-state")
+        ?.classList.contains("hidden"),
+    ).toBe(false);
+  });
+
+  it("keeps state details current and restores focus after nested image navigation", () => {
+    const state = {
+      ...message("state", "state", "<state>device: phone\nmode: ready</state>"),
+      attachments: [
+        {
+          kind: "image",
+          name: "Screen",
+          mime_type: "image/png",
+          data: "aGVsbG8=",
+        },
+      ],
+    };
+    const view = mount([state]);
+    const trigger = screen.getByRole("button", { name: /State device/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "State" });
+    expect(within(dialog).getByText("ready")).toBeTruthy();
+    const image = within(dialog).getByRole("button", {
+      name: /View Screen full size/,
+    });
+    image.focus();
+    fireEvent.keyDown(image, { key: "Enter" });
+    const gallery = screen.getByRole("dialog", { name: "Image viewer" });
+    expect(document.activeElement).toBe(
+      within(gallery).getByRole("button", { name: "Close image" }),
+    );
+    fireEvent.keyDown(gallery, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Image viewer" })).toBeNull();
+    expect(document.activeElement).toBe(image);
+    expect(document.body.classList.contains("state-modal-open")).toBe(true);
+    view.update([{ ...state, content: "device: phone\nmode: updated" }]);
+    expect(within(dialog).getByText("updated")).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(document.body.classList.contains("state-modal-open")).toBe(false);
+  });
+
+  it("preserves scrolling performed during an older-page request and follows new text only near the bottom", () => {
+    const current = message("current", "assistant", "answer");
+    const view = mount([current]);
+    const conversation =
+      view.container.querySelector<HTMLElement>("#conversation")!;
+    Object.defineProperties(conversation, {
+      clientHeight: { get: () => 200 },
+      scrollHeight: {
+        get: () => view.container.querySelectorAll(".message").length * 1000,
+      },
+    });
+    conversation.scrollTop = 500;
+    fireEvent.scroll(conversation);
+    act(() => {
+      view.store.set(conversationPrependAtom, true);
+      view.store.set(conversationAtom, [
+        message("older", "user", "older"),
+        current,
+      ]);
+    });
+    expect(conversation.scrollTop).toBe(1500);
+    view.update([
+      message("older", "user", "older"),
+      { ...current, content: "updated answer" },
+    ]);
+    expect(conversation.scrollTop).toBe(1500);
+    conversation.scrollTop = 1800;
+    fireEvent.scroll(conversation);
+    view.update([
+      message("older", "user", "older"),
+      { ...current, content: "newest answer" },
+    ]);
+    expect(conversation.scrollTop).toBe(2000);
+  });
+});

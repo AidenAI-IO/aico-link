@@ -1,3 +1,19 @@
+export interface MessageAttachment {
+  kind: string;
+  name?: string;
+  mime_type?: string;
+  data?: string;
+  preview_url?: string;
+  download_url?: string;
+  transcript?: string;
+}
+
+export interface MessageUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+}
+
 export interface ConversationMessage {
   id?: string;
   revision?: number;
@@ -13,6 +29,13 @@ export interface ConversationMessage {
   reasoning_content?: string;
   timestamp?: string;
   source?: string;
+  status?: string;
+  attachments?: MessageAttachment[];
+  usage?: MessageUsage;
+  audio_file?: string;
+  audio_duration_ms?: number;
+  is_error?: boolean;
+  tool_error?: unknown;
   [key: string]: unknown;
 }
 

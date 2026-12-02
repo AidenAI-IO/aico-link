@@ -6,17 +6,32 @@ port 8080. Vite writes the checked-in browser bundle to
 its binary.
 
 The migration is intentionally incremental. One React root and Jotai provider
-now own the application chrome, activity layer, composer, and shared UI state;
+now own the application chrome, activity layer, composer, conversation, and shared UI state;
 portals preserve the existing layout slots while avoiding independent React
 trees. The existing protocol services under
-`../internal/agent/web_ui/scripts/` continue to own streaming chat, voice, and
+`../internal/agent/web_ui/scripts/` continue to own chat requests, voice, and
 device communication while those modules are moved behind typed React hooks.
 The bridge in `src/legacy.ts` connects protocol updates to Jotai without watching
 the document for mutations. The remaining `projectedMessages` global is an
 accessor for `conversationAtom`, so history, live transport updates, and React
-share one array. Pure identity, deduplication, grouping, and reconciliation live
-in `src/conversation/`; the build also generates the dependency-free classic
-`scripts/conversation_projection.js` entry used by the protocol regression tests.
+share one array. `Conversation` renders that array with stable React keys for
+messages, tool groups, and entries. Reasoning, spoken segments, tool details,
+attachments, state details, and the image viewer are React components. Stream
+completion updates the same elements, preserving expanded rows, focus, and audio
+controls. A scroll boundary captures the current position just before React
+prepends older messages, including scrolling performed while the fetch was pending.
+
+Pure identity, grouping, Markdown/speech parsing, and text reveal live in
+`src/conversation/`. React text nodes render model output without interpreting
+raw HTML. The build also generates the dependency-free classic
+`scripts/conversation_projection.js` entry from those same modules for the
+remaining protocol services and regression tests. The original DOM renderers
+remain only as a compatibility path; they do not render the React chat view.
+
+Remaining migration areas include the device inspector, core service panel,
+background task history, shared-file browser, composer attachment uploads, and
+voice/request transport ownership. Their APIs and existing behavior are retained
+while the conversation UI is migrated.
 
 Hardware resources are fully rendered by React from `resourcesAtom`. Its first
 subscriber starts one polling loop and its last subscriber stops it. Visibility

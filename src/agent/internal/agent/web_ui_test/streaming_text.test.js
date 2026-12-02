@@ -3,11 +3,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'web_ui', 'scripts', 'streaming_text.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'web_ui', 'scripts', 'conversation_projection.js'), 'utf8');
 
 function createHarness(settings) {
     settings = settings || {};
-    const context = {Intl: settings.fallback ? {} : Intl};
+    const context = {Intl: settings.intl || (settings.fallback ? {} : Intl)};
     vm.runInNewContext(source, context);
     let timestamp = 0;
     let nextId = 0;
@@ -97,10 +97,35 @@ const node = () => ({textContent: ''});
     h.drain();
     assert.equal(surrogate.textContent, '😀');
 
+    const boundary = node();
+    for (const text of ['A👨', 'A👨‍👩', 'A👨‍👩‍👧‍👦e', 'A👨‍👩‍👧‍👦e\u0301']) {
+        h.reveal.bind('boundary', {content: boundary}, {content: text});
+        h.drain();
+        assert.equal(boundary.textContent, text, 'appends recheck graphemes at the chunk boundary');
+    }
+
     const fallback = createHarness({fallback: true});
     fallback.reveal.bind('fallback', {content}, {content: '😀中'});
     fallback.advance(20);
     assert.equal(content.textContent, '😀', 'fallback must still preserve complete code points');
+}
+
+{
+    const sizes = [];
+    const h = createHarness({intl: {Segmenter: class extends Intl.Segmenter {
+        segment(text) { sizes.push(text.length); return super.segment(text); }
+    }}});
+    const content = node();
+    let text = '字'.repeat(10000);
+    h.reveal.bind('long', {content}, {content: text});
+    h.reveal.flush();
+    for (let i = 0; i < 100; i++) {
+        text += '字';
+        h.reveal.bind('long', {content}, {content: text});
+    }
+    h.drain();
+    assert.equal(content.textContent, text);
+    assert.ok(sizes.slice(1).every(size => size <= 2), 'small deltas must not re-segment the full long response');
 }
 
 {

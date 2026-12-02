@@ -13,15 +13,7 @@
         <main class="main-panel">
 
             <div class="workspace-content">
-              <section class="conversation" id="conversation">
-                <div class="conversation-inner">
-                    <div class="empty-state" id="emptyState">
-                        <h3>Aico</h3>
-                        <p>Ask a question or run a task.</p>
-                    </div>
-                    <div class="message-list" id="messages"></div>
-                </div>
-              </section>
+              <section class="conversation" id="conversation"></section>
               <div id="activityRoot"></div>
               <div id="composerRoot"></div>
             </div>
@@ -85,18 +77,7 @@
 
     </div>
 
-    <div class="state-modal hidden" id="stateModal" role="dialog" aria-modal="true" aria-labelledby="stateModalTitle">
-        <section class="state-modal-card">
-            <div class="state-detail-header">
-                <div>
-                    <div class="message-role" id="stateModalKicker">State details</div>
-                    <strong id="stateModalTitle">State</strong>
-                </div>
-                <button type="button" class="state-detail-close" id="stateModalClose" aria-label="Close state details">×</button>
-            </div>
-            <div class="state-detail-body" id="stateModalBody"></div>
-        </section>
-    </div>
+    <div id="conversationStateRoot"></div>
 
     <div class="state-modal hidden" id="fileModal" role="dialog" aria-modal="true" aria-labelledby="fileModalTitle">
         <section class="state-modal-card file-modal-card">
@@ -168,7 +149,6 @@
     <script defer src="/web-ui/scripts/toast.js"></script>
     <script defer src="/web-ui/scripts/conversation_projection.js"></script>
     <script defer src="/web-ui/scripts/state.js"></script>
-    <script defer src="/web-ui/scripts/streaming_text.js"></script>
     <script defer src="/web-ui/scripts/events.js"></script>
     <script defer src="/web-ui/scripts/chat.js"></script>
     <script defer src="/web-ui/scripts/markdown.js"></script>

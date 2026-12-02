@@ -112,7 +112,6 @@ function createMessageNode(msg) {
     return card;
 }
 
-const speechTagPairs = [['<tts>', '</tts>'], ['[tts]', '[/tts]']];
 
 // Spoken and reasoning rows the user expanded: one entry per row, keyed by
 // message identity, holding the row's latest text and element. Streaming
@@ -179,81 +178,6 @@ function createSpeechTextTarget(element, key) {
 
 // Split assistant text into spoken (<tts>/[tts]) and visible segments. An
 // unterminated block is still being streamed; a trailing partial tag is hidden.
-function splitSpeechText(text) {
-    const segments = [];
-    let rest = String(text || '');
-    while (rest) {
-        const code = markdownCodeRanges(rest);
-        let start = -1;
-        let pair = null;
-        speechTagPairs.forEach(function(candidate) {
-            const index = indexOutsideCode(rest, candidate[0], 0, code);
-            if (index >= 0 && (start < 0 || index < start)) {
-                start = index;
-                pair = candidate;
-            }
-        });
-        if (start < 0) {
-            segments.push({speech: false, text: trimPartialTag(rest, speechTagPairs.map(p => p[0]))});
-            break;
-        }
-        if (start > 0) segments.push({speech: false, text: rest.slice(0, start)});
-        rest = rest.slice(start + pair[0].length);
-        const end = rest.toLowerCase().indexOf(pair[1]);
-        if (end < 0) {
-            segments.push({speech: true, open: true, text: trimPartialTag(rest, [pair[1]])});
-            break;
-        }
-        segments.push({speech: true, text: rest.slice(0, end)});
-        rest = rest.slice(end + pair[1].length);
-    }
-    return segments.filter(segment => segment.speech || segment.text);
-}
-
-// [start, end) ranges of fenced code blocks and inline code spans, so a
-// documented <tts> or a TOML [tts] section is not taken as speech markup.
-// An unclosed fence runs to the end (it may still be streaming).
-function markdownCodeRanges(text) {
-    const ranges = [];
-    const fence = /^ {0,3}(`{3,}|~{3,})[^\n]*$/gm;
-    let match;
-    while ((match = fence.exec(text))) {
-        const closing = new RegExp('^ {0,3}' + match[1][0] + '{' + match[1].length + ',}[ \\t]*$', 'gm');
-        closing.lastIndex = match.index + match[0].length;
-        const close = closing.exec(text);
-        const end = close ? close.index + close[0].length : text.length;
-        ranges.push([match.index, end]);
-        fence.lastIndex = end;
-    }
-    const inline = /(`+)[^`\n]*?\1/g;
-    while ((match = inline.exec(text))) {
-        const start = match.index;
-        if (!ranges.some(range => start >= range[0] && start < range[1])) {
-            ranges.push([start, start + match[0].length]);
-        }
-    }
-    return ranges;
-}
-
-function indexOutsideCode(text, tag, from, ranges) {
-    const lower = text.toLowerCase();
-    for (let index = lower.indexOf(tag, from); index >= 0; index = lower.indexOf(tag, index + 1)) {
-        if (!ranges.some(range => index >= range[0] && index < range[1])) return index;
-    }
-    return -1;
-}
-
-function trimPartialTag(text, tags) {
-    const lower = text.toLowerCase();
-    for (let length = Math.min(text.length, 6); length > 0; length--) {
-        const suffix = lower.slice(-length);
-        if (tags.some(tag => tag.length > length && tag.indexOf(suffix) === 0)) {
-            return text.slice(0, -length);
-        }
-    }
-    return text;
-}
-
 function renderSpeechText(element, text, key) {
     element.innerHTML = '';
     let speechIndex = 0;

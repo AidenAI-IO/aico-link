@@ -245,6 +245,10 @@ function hideThumbPreview() {
 let imageViewer = null;
 
 function openImageViewer(images, index) {
+    if (window.AicoWebUIState?.reactConversation) {
+        window.AicoWebUIState.openImages(images, index);
+        return;
+    }
     if (!images.length) return;
     if (!imageViewer) imageViewer = createImageViewer();
     imageViewer.images = images;

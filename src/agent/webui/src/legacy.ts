@@ -1,8 +1,14 @@
 import type { Store } from "jotai/vanilla/store";
 import { bytes } from "./resources/model";
 import { createConversationFeed } from "./conversation/feed";
+import { galleryAtom } from "./conversation/overlays";
+import { mediaURL, type ConversationImage } from "./conversation/presentation";
 import {
   conversationAtom,
+  conversationLiveAtom,
+  conversationPrependAtom,
+  openToolMessagesAtom,
+  expandedToolEntriesAtom,
   dispatchConversationAtom,
 } from "./conversation/store";
 import type {
@@ -29,6 +35,9 @@ declare global {
       syncUI(): void;
       formatBytes(value: number): string;
       rawConversation: true;
+      reactConversation: true;
+      replaceConversation(messages: ConversationMessage[], live: boolean): void;
+      openImages(images: ConversationImage[], index: number): void;
       loadConversation(): Promise<void>;
       loadOlderConversation(): Promise<void>;
       hasOlderConversation(): boolean;
@@ -47,13 +56,8 @@ export function installLegacyBridge(store: Store): () => void {
     status: (connected) =>
       store.set(runtimeAtom, { ...store.get(runtimeAtom), connected }),
     beforeRender: (older) => {
-      const conversation = document.getElementById("conversation");
-      if (!older || !conversation) return;
-      const height = conversation.scrollHeight;
-      const top = conversation.scrollTop;
-      return () => {
-        conversation.scrollTop = top + conversation.scrollHeight - height;
-      };
+      store.set(conversationPrependAtom, older);
+      return undefined;
     },
   });
   const bridge: Window["AicoWebUIState"] = {
@@ -68,6 +72,25 @@ export function installLegacyBridge(store: Store): () => void {
     syncUI: () => syncDOMState(),
     formatBytes: bytes,
     rawConversation: true,
+    reactConversation: true,
+    replaceConversation: (messages, live) => {
+      if (!messages.length) {
+        store.set(openToolMessagesAtom, new Set());
+        store.set(expandedToolEntriesAtom, new Set());
+        store.set(galleryAtom, null);
+      }
+      store.set(conversationLiveAtom, live);
+      store.set(conversationAtom, messages);
+    },
+    openImages: (images, index) => {
+      const selected = images[index];
+      const safe = images.filter((image) => mediaURL(image.src));
+      if (safe.length)
+        store.set(galleryAtom, {
+          images: safe,
+          index: Math.max(0, safe.indexOf(selected)),
+        });
+    },
     loadConversation: feed.load,
     loadOlderConversation: feed.loadOlder,
     hasOlderConversation: feed.hasOlder,
@@ -85,6 +108,8 @@ export function installLegacyBridge(store: Store): () => void {
     configurable: true,
     get: () => store.get(conversationAtom),
     set: (messages: ConversationMessage[]) => {
+      store.set(conversationPrependAtom, false);
+      store.set(conversationLiveAtom, true);
       store.set(conversationAtom, messages);
     },
   });

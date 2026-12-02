@@ -778,7 +778,8 @@ async function clearConversation(path, prompt) {
 function renderRawConversation(messages, live) {
     const fingerprint = JSON.stringify(messages);
     if (fingerprint === renderedHistoryFingerprint) return;
-    projectedMessages = messages;
+    if (window.AicoWebUIState?.reactConversation) window.AicoWebUIState.replaceConversation(messages, live);
+    else projectedMessages = messages;
     if (messages.length === 0) {
         assistantTextReveal.clear();
         assistantDraftBlockedByTool.clear();
@@ -790,12 +791,17 @@ function renderRawConversation(messages, live) {
         }
         if (message.type === 'user') settlePendingSteer(message);
     });
-    reconcileConversation(messages, live);
+    if (!window.AicoWebUIState?.reactConversation) reconcileConversation(messages, live);
     renderedHistoryFingerprint = fingerprint;
     queueMicrotask(fillConversationWithOlderHistory);
 }
 
 function renderHistory(history) {
+    if (window.AicoWebUIState?.reactConversation) {
+        window.AicoWebUIState.replaceConversation(history, false);
+        streamingAssistantDrafts = {};
+        return;
+    }
     projectedMessages = projectConversationMessages(projectedMessages, {type: 'history', messages: history});
     history = projectedMessages;
     const fingerprint = JSON.stringify(history);
@@ -814,6 +820,7 @@ function renderHistory(history) {
 // Reconcile rendered nodes with the projected messages, reusing unchanged
 // nodes. Tool calls, results, and the state they produce render as groups.
 function reconcileConversation(messages, live) {
+    if (window.AicoWebUIState?.reactConversation) return;
     const shouldStickToBottom = messagesDiv.children.length === 0 || isConversationNearBottom();
     const previousScrollTop = conversationEl.scrollTop;
     const previousMessageNodes = renderedMessageNodes;
@@ -944,6 +951,7 @@ function addLiveUserTranscript(msg) {
 }
 
 function renderLiveMessage(msg, beforeRequestId) {
+    if (window.AicoWebUIState?.reactConversation) return;
     if (isContextMarkerMessage(msg) || isToolMessage(msg)) {
         // Markers and tool messages may join or split an activity group.
         renderedHistoryFingerprint = null;
