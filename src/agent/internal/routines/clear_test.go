@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"aico-agent/internal/mcu"
 )
 
 func TestManagerClearReleasesMCUTimerAndEmptiesState(t *testing.T) {
@@ -75,5 +77,34 @@ func TestManagerClearDuringRunningRoutineDoesNotPanic(t *testing.T) {
 			t.Fatalf("routines remained after clear: %+v active=%q", items, activeID)
 		case <-time.After(20 * time.Millisecond):
 		}
+	}
+}
+
+type unconfirmedCancelMCU struct {
+	*fakeMCU
+}
+
+func (f unconfirmedCancelMCU) CancelWakeupTimer(context.Context, string, string) (*mcu.Timer, error) {
+	return &mcu.Timer{Active: true}, nil
+}
+
+func TestPendingResetCancelsOldTimerBeforeSavingRoutine(t *testing.T) {
+	m, fake, _ := newTestManager(t, nil)
+	if err := m.commit(State{Version: 1, OwnsTimer: true}); err != nil {
+		t.Fatal(err)
+	}
+	fake.until = m.now().Add(time.Hour)
+	m.mcu = unconfirmedCancelMCU{fake}
+	ctx := context.Background()
+	routine := Routine{Task: "after reset", SessionID: "new", RunAt: m.now().Add(time.Minute)}
+	if _, err := m.Save(ctx, routine); err == nil || !m.OwnsTimer() || len(fake.sets) != 0 {
+		t.Fatalf("new schedule accepted before old timer was confirmed inactive: %v", err)
+	}
+	m.mcu = fake
+	if _, err := m.Save(ctx, routine); err != nil {
+		t.Fatal(err)
+	}
+	if fake.cancels != 1 || len(fake.sets) != 1 {
+		t.Fatalf("expected old timer cancellation and a new timer, got %d cancels and %v sets", fake.cancels, fake.sets)
 	}
 }

@@ -16,6 +16,7 @@ const (
 	apiIPhoneMirroring
 	apiIPhoneMirroringReconnect
 	apiDeviceSnapshot
+	apiFactoryResetStatus
 	apiConfigGet
 	apiConfigSchema
 	apiConfigUpdate
@@ -100,6 +101,7 @@ var apiRoutes = []apiRoute{
 	{apiUSBInternetPut, routeVariant{http.MethodPut, apiPrefix + "/network/usb-internet"}},
 	{apiUSBInternetSessionPut, routeVariant{http.MethodPut, apiPrefix + "/network/usb-internet/session"}},
 	{apiUSBInternetSessionDelete, routeVariant{http.MethodDelete, apiPrefix + "/network/usb-internet/session"}},
+	{apiFactoryResetStatus, routeVariant{http.MethodGet, apiPrefix + "/device/factory-reset"}},
 	{apiDeviceSnapshot, routeVariant{http.MethodGet, apiPrefix + "/device/snapshot"}},
 	{apiConfigApplication, routeVariant{http.MethodGet, apiPrefix + "/config/application"}},
 	{apiConfigGet, routeVariant{http.MethodGet, apiPrefix + "/config"}},
@@ -276,6 +278,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleLocalIPhoneMirroring(w, r)
 	case apiUSBInternetGet, apiUSBInternetPut, apiUSBInternetSessionPut, apiUSBInternetSessionDelete:
 		s.handleUSBInternet(w, r)
+	case apiFactoryResetStatus:
+		s.handleFactoryResetStatus(w, r)
 	case apiDeviceSnapshot:
 		s.handleGetDeviceSnapshot(w, r)
 	case apiConfigApplication:

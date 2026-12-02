@@ -142,7 +142,16 @@ export function AdvancedPage({ model, navigate }: PageProps) {
       </Group>
       <USBInternet model={model} />
       {!model.local && (
-        <Group>
+        <Group
+          note={
+            snapshot.factory_reset_warnings?.length
+              ? msg(
+                  'config.reset_custom_warning',
+                  '恢复出厂已完成。部分自定义文件未能确认归属，请检查原先配置的存储位置。',
+                )
+              : undefined
+          }
+        >
           <Row
             labelTone="danger"
             leading={<Icon name="alertBadge" className="ds-row__badge" />}

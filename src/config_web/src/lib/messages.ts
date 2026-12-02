@@ -1134,6 +1134,8 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.forever': 'Forever',
     'memory.notification_days': 'Notification memory retention',
     'config.reset': 'Factory reset',
+    'config.reset_custom_warning':
+      'Factory reset finished. Some custom files may remain. Check the storage locations you previously configured.',
     'config.reset_help':
       'Erase user settings, data, Wi-Fi, proxy, password, and authorizations. Keep device identity and current firmware. Only Aico data on the inserted SD card is erased. Reconnect and set up again after reboot.',
     'config.reset_confirm_title': 'Factory reset?',
@@ -2434,6 +2436,8 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.forever': '永久',
     'memory.notification_days': '通知记忆保留天数',
     'config.reset': '恢复出厂设置',
+    'config.reset_custom_warning':
+      '恢复出厂已完成。部分自定义文件可能仍然存在，请检查原先配置的存储位置。',
     'config.reset_help':
       '清除用户配置、数据、Wi-Fi、代理、密码和授权，保留设备身份和当前固件。SD 卡仅清除 Aico 数据。重启后重新连接并设置。',
     'config.reset_confirm_title': '确认恢复出厂设置？',

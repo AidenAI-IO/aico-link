@@ -95,8 +95,8 @@ password, access tokens, and old configuration snapshots before services start.
 Device machine identity, SSH host identity, factory OTA metadata, and installed
 firmware remain. Bundled skills come from the installed firmware again.
 On an inserted SD card only the managed `aico/` subtree is erased; other files
-are preserved. Removed cards cannot be erased. A custom SD mount must be reset
-to `/mnt/sdcard` first. An unreadable inserted card or a failed cleanup leaves
+are preserved. Removed cards cannot be erased. An unreadable inserted card or a
+failed cleanup leaves
 the reset pending and prevents user-data services from starting; fix the cause
 and reboot to retry. Do not remove or exchange the card during reset.
 If automatic reboot scheduling fails after acceptance, `POST /api/device/reboot`
@@ -106,9 +106,16 @@ OTA phase. A running update, unfinished OTA recovery, or unreadable OTA state
 stops cleanup and preserves the pending reset, user data, and rollback snapshots.
 Finish OTA recovery before retrying the reset.
 
-The companion app clears its setup flag, cached conversation, and stored board
-session token, then reopens first-run setup. Wait for the board to reboot before
-connecting and configuring Wi-Fi again. The phone OS may require manually
+The reset also clears old OTA logs and rebuilds the swap file. If original Agent
+configuration is unreadable, reset still clears the managed storage. For custom
+locations, it removes identifiable recordings and speaker profiles on internal
+userdata. The Advanced page reports when custom files may remain. The Agent
+retries clearing the MCU wake timer until it confirms the timer is inactive.
+
+The companion app closes the current connection and clears its setup flag,
+cached conversation, board session token, and settings sync record. It reopens
+first-run setup after a reset from the app or after recognizing a completed
+reset on USB reconnection. Wait for the board to reboot before configuring Wi-Fi again. The phone OS may require manually
 forgetting its old Bluetooth pairing; app permissions are not reset.
 The legacy `reset-config` confirmation remains compatible with older clients
 and performs the previous limited configuration reset, not a factory reset.

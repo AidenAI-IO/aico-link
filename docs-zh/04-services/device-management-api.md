@@ -77,6 +77,11 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 受管理的 `aico/` 子目录。设备身份、已安装固件和其他 SD 文件会保留。重置范围与恢复行为
 见 [Config Web](config-web.md#pc-配置档)。
 
+`GET /api/device/factory-reset` 可通过板端 USB 连接访问。它返回不透明设备标识
+`board_id`、重置编号 `generation`（首次完成重置前为空）、`setup_required`
+（仍处于刚重置的配置状态），以及可选的自定义数据残留提示 `warnings`。
+只有完成恢复出厂时才会更新编号。HTTP 423 表示重置仍在等待执行。
+
 旧版请求体 `{"confirm":"reset-config"}` 仍执行有限配置重置。它会把
 `agent.toml` 恢复为未设置状态，同时保留设备身份、存储和 frame-service 表；清除
 对话/记忆、任务 episodes、schedules/routines，以及 `mcp-servers.json` 等 Agent

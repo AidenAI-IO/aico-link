@@ -4,11 +4,14 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import shutil
 import subprocess
 import tomllib
 import tempfile
+import uuid
 
 
 def atomic_write(path, content):
@@ -31,10 +34,14 @@ def atomic_write(path, content):
 
 
 def remove(path):
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.exists():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(mode):
         shutil.rmtree(path)
+    else:
+        path.unlink()
 
 
 def reject_symlinks(path):
@@ -73,15 +80,86 @@ def ota_cleanup_guard(userdata):
             raise RuntimeError('finish OTA recovery before factory reset')
         # Hold through the reference rewrite AND snapshot deletion, so no
         # updater can install a new reference between these operations.
-        yield state_path
+        yield state_path, lock_path
 
 
-def clean(userdata, sd=None):
-    with ota_cleanup_guard(userdata) as state_path:
-        clean_locked(userdata, sd, state_path)
+def regular_file(path):
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
 
 
-def clean_locked(userdata, sd, state_path):
+def custom_data_paths(userdata, configured, warnings):
+    # Only inspect regular files on the internal userdata filesystem.
+    # SD cleanup is always limited to the card's aico/ subtree.
+    files = []
+    for kind, raw in configured.items():
+        if not raw:
+            continue
+        directory = Path(raw)
+        if (directory == userdata or not directory.is_relative_to(userdata)
+                or '..' in directory.parts
+                or directory.relative_to(userdata).parts[0] in ('ota', 'debian', 'system')):
+            warnings.add('custom_data')
+            continue
+        lineage = (directory, *(userdata / parent for parent in directory.relative_to(userdata).parents))
+        if any(path.is_symlink() for path in lineage):
+            warnings.add('custom_data')
+            continue
+        if any(path.is_mount() for path in lineage if path != userdata):
+            warnings.add('custom_data')
+            continue
+        if not directory.exists():
+            continue
+        if not directory.is_dir():
+            warnings.add('custom_data')
+            continue
+        for entry in directory.iterdir():
+            if kind == 'audio':
+                if not re.fullmatch(r'msg_-?[0-9]+_[a-f0-9]{8}\.wav', entry.name):
+                    continue
+                if regular_file(entry):
+                    with entry.open('rb') as stream:
+                        header = stream.read(12)
+                    if header[:4] == b'RIFF' and header[8:12] == b'WAVE':
+                        files.append(entry)
+                        continue
+            else:
+                match = re.fullmatch(r'([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})\.json', entry.name)
+                if not match:
+                    if entry.name.endswith(('.f32', '.f32.bak')):
+                        # An embedding without matching metadata cannot be attributed.
+                        profile = entry.name.split('.', 1)[0]
+                        if not regular_file(directory / (profile + '.json')):
+                            warnings.add('custom_data')
+                    continue
+                profile = match[1]
+                embeds = [directory / (profile + suffix) for suffix in ('.f32', '.f32.bak')]
+                embeds = [path for path in embeds if path.exists() or path.is_symlink()]
+                if regular_file(entry) and entry.stat().st_size <= 4096:
+                    try:
+                        metadata = json.loads(entry.read_text())
+                    except (ValueError, UnicodeError):
+                        metadata = None
+                    if (isinstance(metadata, dict) and metadata.get('id') == profile
+                            and isinstance(metadata.get('created_at'), str)
+                            and embeds):
+                        verified = [path for path in embeds if regular_file(path) and path.stat().st_size == 2048]
+                        files.extend(verified)
+                        if verified and len(verified) == len(embeds):
+                            files.append(entry)
+                            continue
+            warnings.add('custom_data')
+    return files
+
+
+def clean(userdata, sd=None, configured=None, record_warnings=None, home_owner=None):
+    with ota_cleanup_guard(userdata) as (state_path, lock_path):
+        clean_locked(userdata, sd, state_path, lock_path, configured or {}, record_warnings, home_owner)
+
+
+def clean_locked(userdata, sd, state_path, lock_path, configured, record_warnings, home_owner):
     """Explicit user-data roots; device provisioning and OTA state survive."""
     # Reject symlink ancestors before deleting anything. Cleanup must not follow
     # a previous user's paths outside the managed data roots.
@@ -92,12 +170,15 @@ def clean_locked(userdata, sd, state_path):
         'system/device-password', 'system/lan-access-enabled',
         'system/lan-session-secret', 'system/mcp-tokens.json', 'system/hdmi-mode',
         'system/migration/backups', 'wpa_supplicant.conf',
-        '.aico-restore', 'ota/gh_token', 'debian/ota/gh_token', 'ota/transactions',
+        '.aico-restore', 'swapfile', 'ota/config.json', 'ota/config_web_ota_update.log',
+        'ota/gh_token', 'debian/ota/gh_token', 'ota/transactions',
         'debian/wifi/wpa_supplicant-wlan0.conf',
     ]
     targets = [userdata / rel for rel in paths]
     if state_path.parent != userdata / 'ota':
-        targets.append(state_path.parent / 'transactions')
+        targets.extend(state_path.parent / name for name in ('transactions', 'gh_token'))
+    if any(path.is_relative_to(target) for target in targets for path in (state_path, lock_path)):
+        raise RuntimeError('OTA state and lock must survive reset cleanup')
     if userdata.is_symlink() or (sd is not None and sd.is_symlink()):
         raise RuntimeError('refusing a symlink data root')
     if sd is not None:
@@ -107,11 +188,26 @@ def clean_locked(userdata, sd, state_path):
         for parent in target.relative_to(root).parents:
             if (root / parent).is_symlink():
                 raise RuntimeError(f'refusing symlink ancestor: {root / parent}')
+    warnings = set()
+    # Managed trees are removed as a unit. Scan only independent locations.
+    custom = {kind: raw for kind, raw in configured.items()
+              if '..' in Path(raw).parts or not any(Path(raw).is_relative_to(target) for target in targets)}
+    custom_files = custom_data_paths(userdata, custom, warnings)
+    ota_config = userdata / 'debian/ota/config.json'
+    if ota_config.exists():
+        token = json.loads(ota_config.read_text()).get('github_token_path')
+        if isinstance(token, str) and token.strip():
+            token_path = Path(token.strip())
+            if '..' in token_path.parts or not any(token_path.is_relative_to(target) for target in targets):
+                warnings.add('custom_ota_token')
+    if record_warnings is not None:
+        record_warnings(warnings)
+
     # User OTA endpoints and credentials are settings; factory slot metadata
     # stays intact. Clear snapshot references before deleting old snapshots.
     for path, keys in [
         (userdata / 'debian/ota/config.json', ('manifest_url', 'github_proxy_url', 'github_token', 'github_token_path', 'repo', 'channel', 'public_key_path')),
-        (state_path, ('data_snapshot_path',)),
+        (state_path, ('data_snapshot_path', 'last_error', 'retry', 'self_check')),
     ]:
         if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != userdata.parent):
             raise RuntimeError(f'refusing OTA symlink: {path}')
@@ -121,8 +217,16 @@ def clean_locked(userdata, sd, state_path):
                 data.pop(key, None)
             atomic_write(path, json.dumps(data))
     os.sync()
+    for path in dict.fromkeys(custom_files):
+        path.unlink(missing_ok=True)
     for target in targets:
         remove(target)
+    # The regular home service seeds empty directories from rootfs /home.
+    # Supply a clean account directory so an upgraded rootfs cannot reseed old files.
+    home = userdata / 'home/aico'
+    home.mkdir(parents=True, mode=0o700)
+    if home_owner is not None:
+        shutil.chown(home, user=home_owner, group=home_owner)
     (userdata / 'agent/log').mkdir(parents=True, exist_ok=True)
     (userdata / 'agent/agent.toml').write_text('[basic_settings.device]\n')
     os.chmod(userdata / 'agent/agent.toml', 0o600)
@@ -134,42 +238,48 @@ def clean_locked(userdata, sd, state_path):
     os.chmod(userdata / 'system/wifi-region.json', 0o600)
 
 
-def main():
-    userdata = Path('/userdata')
+def reset_at_boot(userdata, sys_block, home_owner):
     marker = userdata / 'system/factory-reset.pending'
     if not marker.exists():
         return
     if userdata.is_symlink() or (userdata / 'system').is_symlink():
         raise RuntimeError('invalid userdata root')
-    cards = [p.parent.parent for p in Path('/sys/block').glob('mmcblk*/device/type')
+    cards = [p.parent.parent for p in sys_block.glob('mmcblk*/device/type')
              if p.read_text().strip() == 'SD']
     if len(cards) > 1:
         raise RuntimeError('ambiguous SD devices')
     card_id = (cards[0] / 'device/cid').read_text().strip() if cards else None
-    # Remember SD selection before deleting configuration, so a power loss can
-    # retry cleanup against the same card mount location.
+    # Persist the selected card and cleanup inputs before touching user data.
     plan = userdata / 'system/factory-reset-sd'
     if plan.is_symlink() or marker.is_symlink():
         raise RuntimeError('invalid reset state file')
-    if not plan.exists():
+    if plan.exists():
+        saved = json.loads(plan.read_text())
+    else:
+        saved = {'mount': '/mnt/sdcard', 'card_id': card_id}
         cfg_path = userdata / 'agent/agent.toml'
-        if cfg_path.is_symlink() or cfg_path.parent.is_symlink():
-            raise RuntimeError('invalid Agent configuration path')
-        cfg = tomllib.loads(cfg_path.read_text()) if cfg_path.exists() else {}
-        storage = cfg.get('storage_settings', {}).get('storage', {})
-        mount = storage.get('mount_point') or '/mnt/sdcard'
-        if mount != '/mnt/sdcard':
-            raise RuntimeError('custom SD mount requires explicit reset support')
-        routines = userdata / 'agent/routines/state.json'
         try:
-            state = json.loads(routines.read_text()) if routines.exists() else {}
-        except (ValueError, OSError):
-            state = {}
-        timer = {key: state[key] for key in ('version', 'owns_timer', 'timer_due', 'generation') if key in state}
-        timer['routines'] = []
-        timer['version'] = 1
-        atomic_write(plan, json.dumps({'mount': mount, 'timer': timer, 'card_id': card_id}))
-    saved = json.loads(plan.read_text())
+            if cfg_path.parent.is_symlink() or (cfg_path.exists() and not regular_file(cfg_path)) or cfg_path.is_symlink():
+                raise ValueError('invalid Agent configuration path')
+            cfg = tomllib.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+            audio = cfg.get('voice_settings', {}).get('classic', {}).get('audio_archive', {})
+            speaker = cfg.get('conversation_settings', {}).get('agent', {})
+            saved['custom'] = {
+                'audio': audio.get('storage_path', cfg.get('audio_archive', {}).get('storage_path', '')).strip(),
+                'speaker': speaker.get('voice_speaker_store_dir', cfg.get('voice_speaker_store_dir', '')).strip(),
+            }
+        except (ValueError, OSError, AttributeError):
+            saved['warnings'] = ['agent_config_unreadable']
+    if 'generation' not in saved:
+        saved['generation'] = uuid.uuid4().hex
+        atomic_write(plan, json.dumps(saved))
+
+    def record_warnings(warnings):
+        warnings = sorted(warnings.union(saved.get('warnings', [])))
+        if warnings != saved.get('warnings', []):
+            saved['warnings'] = warnings
+            atomic_write(plan, json.dumps(saved))
+
     sd = Path(saved['mount'])
     if sd != Path('/mnt/sdcard') or sd.is_symlink():
         raise RuntimeError('invalid reset SD mount')
@@ -191,10 +301,12 @@ def main():
             subprocess.run(['mount', '-o', 'rw,nosuid,nodev,noexec', device, str(sd)], check=True)
             mounted_here = True
     try:
-        clean(userdata, sd if cards else None)
+        clean(userdata, sd if cards else None, saved.get('custom'), record_warnings, home_owner)
         routines = userdata / 'agent/routines/state.json'
         routines.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(routines, json.dumps(saved['timer']))
+        # Claim the shared MCU timer solely to cancel it, regardless of what
+        # the previous owner recorded. The Agent keeps ownership until clear.
+        atomic_write(routines, json.dumps({'version': 1, 'routines': [], 'owns_timer': True}))
         # Apply the unset-password state to the OS account as well as HTTP auth.
         subprocess.run(['/usr/lib/aico/aico-lan-access-sync'], check=True,
                        env={**os.environ, 'AICO_SSHD_RELOAD': 'no-block'})
@@ -203,14 +315,19 @@ def main():
             raise RuntimeError('SD card changed during reset')
         if mounted_here:
             subprocess.run(['umount', str(sd)], check=True)
+            mounted_here = False
+        atomic_write(userdata / 'system/factory-reset-completed', json.dumps({
+            'generation': saved['generation'], 'warnings': saved.get('warnings', []),
+        }))
         marker.unlink()
         os.sync()
         plan.unlink(missing_ok=True)
-    except Exception:
-        # Keep the durable marker. Required boot dependencies keep business
-        # services stopped until cleanup can finish on a later boot.
-        raise
+    finally:
+        # Leave the durable marker on failure. Unmount our temporary mount so
+        # the same cleanup can be retried directly or on the next boot.
+        if mounted_here and sd.is_mount():
+            subprocess.run(['umount', str(sd)], check=False)
 
 
 if __name__ == '__main__':
-    main()
+    reset_at_boot(Path('/userdata'), Path('/sys/block'), 'aico')

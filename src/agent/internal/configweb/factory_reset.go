@@ -1,7 +1,10 @@
 package configweb
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,7 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"aico-agent/internal/agent"
+	"aico-agent/internal/lanaccess"
 )
 
 func (s *Server) factoryResetMarkerPath() string {
@@ -72,11 +75,6 @@ func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "factory reset worker is not installed")
 		return
 	}
-	cfg, err := agent.LoadResolvedConfig(s.options.AgentConfigPath)
-	if err != nil || cfg.Storage.MountPointOrDefault() != "/mnt/sdcard" {
-		writeJSONError(w, http.StatusServiceUnavailable, "restore the default SD mount before factory reset")
-		return
-	}
 	// Reject already-pending OTA here. The boot worker checks again under the
 	// updater's lock before cleanup, covering updates started after this read.
 	if data, err := os.ReadFile(s.options.OTAStatePath); err == nil {
@@ -134,4 +132,73 @@ func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok": true, "reset_pending": true, "status": "accepted",
 	})
+}
+
+type factoryResetCompletion struct {
+	Generation string   `json:"generation"`
+	Warnings   []string `json:"warnings,omitempty"`
+}
+
+type factoryResetStatus struct {
+	BoardID       string `json:"board_id"`
+	SetupRequired bool   `json:"setup_required"`
+	factoryResetCompletion
+}
+
+// The identifier is scoped to this API and contains no raw serial number.
+// Generation is empty on boards that have not completed a reset.
+func (s *Server) handleFactoryResetStatus(w http.ResponseWriter, r *http.Request) {
+	if s.options.LocalAgent || s.options.ContainerAgent {
+		writeJSONError(w, http.StatusNotFound, "factory reset is available on boards only")
+		return
+	}
+	if !lanaccess.IsUSB(r) && !s.lanAccessRequestFromUSB(r) {
+		writeJSONError(w, http.StatusForbidden, "USB connection required")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if s.blockWorkDuringFactoryReset(w) {
+		return
+	}
+	id := "hardware:" + s.readHardwareID()
+	if id == "hardware:" {
+		id = "machine:" + s.readMachineID()
+		if id == "machine:" {
+			writeJSONError(w, http.StatusServiceUnavailable, "board identity unavailable")
+			return
+		}
+	}
+	sum := sha256.Sum256([]byte("aico-factory-reset:" + id))
+	completion, err := s.readFactoryResetCompletion()
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "factory reset status unavailable")
+		return
+	}
+	status := factoryResetStatus{
+		BoardID: hex.EncodeToString(sum[:]), factoryResetCompletion: completion,
+	}
+	if completion.Generation != "" {
+		cfg, err := readFileLimited(s.options.AgentConfigPath, maxAgentConfigSize)
+		status.SetupRequired = err == nil && bytes.Equal(bytes.TrimSpace(cfg), []byte("[basic_settings.device]"))
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) readFactoryResetCompletion() (factoryResetCompletion, error) {
+	var completion factoryResetCompletion
+	data, err := readFileLimited(filepath.Join(s.options.BackupUserdataRoot, "system", "factory-reset-completed"), 4096)
+	if os.IsNotExist(err) {
+		return completion, nil
+	}
+	if err != nil {
+		return completion, err
+	}
+	if err := json.Unmarshal(data, &completion); err != nil {
+		return completion, err
+	}
+	generation, err := hex.DecodeString(completion.Generation)
+	if err != nil || len(generation) != 16 {
+		return completion, errors.New("invalid factory reset generation")
+	}
+	return completion, nil
 }

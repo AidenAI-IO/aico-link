@@ -85,6 +85,12 @@ managed `aico/` subtree on the inserted SD card. Device identity, installed
 firmware, and other SD files remain. See [Config Web](config-web.md#pc-profiles)
 for reset scope and recovery behavior.
 
+`GET /api/device/factory-reset` is available on the board's USB link. It returns
+`board_id` (an opaque board identifier), `generation` (empty before the first
+completed reset), `setup_required` (the fresh reset configuration is still in
+place), and optional `warnings` for custom data that may remain. The generation
+changes only on factory reset completion. HTTP 423 means a reset is pending.
+
 The legacy body `{"confirm":"reset-config"}` performs the limited configuration
 reset. It restores `agent.toml` to an unset setup state
 while preserving device identity, storage, and frame-service tables; clears

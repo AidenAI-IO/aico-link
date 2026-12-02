@@ -59,6 +59,56 @@ class FactoryResetTest(unittest.TestCase):
         reset.clean(self.data, self.sd)  # Repeat after an interrupted attempt.
         self.assertEqual((self.sd / 'photos/picture').read_text(), 'keep')
 
+    def test_cleans_legacy_artifacts_and_custom_files_without_removing_shared_files(self):
+        for path in ('ota/config.json', 'ota/config_web_ota_update.log', 'swapfile', 'home/aico/.old'):
+            self.write(path, 'previous user data')
+        self.write('custom/audio/keep.wav', 'unrelated recording')
+        self.write('custom/audio/msg_100_deadbeef.wav', 'RIFF1234WAVE')
+        self.write('custom/audio/msg_100_cafebabe.wav', 'unverified recording')
+        self.write('custom/speaker/owner.json', '{"id":"owner","created_at":"2026-01-01T00:00:00Z"}')
+        (self.data / 'custom/speaker/owner.f32').write_bytes(bytes(2048))
+        self.write('custom/speaker/other.json', '{"id":"other"}')
+        self.write('debian/ota/config.json', json.dumps({
+            'factory_version': 'v1', 'github_token_path': str(self.data / 'custom/keep.txt'),
+        }))
+        self.write('custom/keep.txt', 'unknown ownership')
+        warnings = []
+        reset.clean(self.data, configured={
+            'audio': str(self.data / 'custom/audio'), 'speaker': str(self.data / 'custom/speaker'),
+        }, record_warnings=warnings.append)
+
+        for path in ('ota/config.json', 'ota/config_web_ota_update.log', 'swapfile', 'home/aico/.old',
+                     'custom/audio/msg_100_deadbeef.wav', 'custom/speaker/owner.json', 'custom/speaker/owner.f32'):
+            self.assertFalse((self.data / path).exists(), path)
+        for path in ('custom/audio/keep.wav', 'custom/audio/msg_100_cafebabe.wav',
+                     'custom/speaker/other.json', 'custom/keep.txt'):
+            self.assertTrue((self.data / path).exists(), path)
+        self.assertTrue((self.data / 'home/aico').is_dir())
+        self.assertEqual(warnings, [{'custom_data', 'custom_ota_token'}])
+
+    def test_boot_reset_with_corrupt_config_reuses_generation_after_failure(self):
+        self.write('system/factory-reset.pending', '1\n')
+        self.write('agent/agent.toml', '[unclosed')
+        self.write('agent/routines/state.json', '{"owns_timer": false}')
+        sys_block = self.root / 'sys-block'
+        sys_block.mkdir()
+        with patch.object(reset.subprocess, 'run', side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                reset.reset_at_boot(self.data, sys_block, None)
+        plan = json.loads((self.data / 'system/factory-reset-sd').read_text())
+        self.assertTrue((self.data / 'system/factory-reset.pending').exists())
+        self.assertFalse((self.data / 'system/factory-reset-completed').exists())
+
+        with patch.object(reset.subprocess, 'run'):
+            reset.reset_at_boot(self.data, sys_block, None)
+        completion = json.loads((self.data / 'system/factory-reset-completed').read_text())
+        self.assertEqual(completion['generation'], plan['generation'])
+        self.assertIn('agent_config_unreadable', completion['warnings'])
+        routines = json.loads((self.data / 'agent/routines/state.json').read_text())
+        self.assertTrue(routines['owns_timer'])
+        self.assertEqual(routines['routines'], [])
+        self.assertFalse((self.data / 'system/factory-reset.pending').exists())
+
     def test_managed_symlink_does_not_delete_external_content(self):
         import shutil
         shutil.rmtree(self.sd / 'aico')

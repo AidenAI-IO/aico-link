@@ -1,6 +1,7 @@
 package configweb
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"aico-agent/internal/backup"
+	"aico-agent/internal/lanaccess"
 )
 
 func TestFactoryResetRejectsNonBoardLayoutWithoutChangingData(t *testing.T) {
@@ -216,5 +218,61 @@ func TestFactoryResetRecoveryReboot(t *testing.T) {
 				t.Fatalf("configuration mutation was not blocked: %d %s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestFactoryResetStatusReportsOnlyCompletedResetOverUSB(t *testing.T) {
+	options := testOptions(t)
+	system := filepath.Join(options.BackupUserdataRoot, "system")
+	if err := os.MkdirAll(system, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(system, "machine-id"), []byte("test-board"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(usb bool, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/api/device/factory-reset", nil)
+		request = request.WithContext(lanaccess.WithUSB(request.Context(), usb))
+		response := httptest.NewRecorder()
+		server.APIHandler().ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("status %d, want %d: %s", response.Code, want, response.Body.String())
+		}
+		return response
+	}
+	var initial factoryResetStatus
+	if err := json.Unmarshal(get(true, 200).Body.Bytes(), &initial); err != nil {
+		t.Fatal(err)
+	}
+	if initial.BoardID == "" || initial.Generation != "" || initial.SetupRequired {
+		t.Fatalf("unexpected status before any reset: %+v", initial)
+	}
+	generation := strings.Repeat("a", 32)
+	if err := os.WriteFile(filepath.Join(system, "factory-reset-completed"), []byte(`{"generation":"`+generation+`","warnings":["custom_data"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(options.AgentConfigPath, []byte("[basic_settings.device]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(system, "factory-reset.pending")
+	if err := os.WriteFile(marker, []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	get(true, http.StatusLocked)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	get(false, http.StatusForbidden)
+	var reset factoryResetStatus
+	if err := json.Unmarshal(get(true, 200).Body.Bytes(), &reset); err != nil {
+		t.Fatal(err)
+	}
+	if reset.BoardID != initial.BoardID || reset.Generation != generation || !reset.SetupRequired || len(reset.Warnings) != 1 {
+		t.Fatalf("unexpected completed reset status: %+v", reset)
 	}
 }

@@ -152,6 +152,13 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	if r.Task == "" || len(r.Task) > 16000 || r.SessionID == "" || !r.RunAt.After(m.now()) || r.IntervalS < 0 || r.IntervalS > maxDelay {
 		return Routine{}, errors.New("task, originating session and future run_at are required; interval_s must be 0..604800")
 	}
+	// An empty state that still owns the timer was persisted by reset or
+	// Clear. Confirm the previous timer is inactive before scheduling again.
+	if m.state.OwnsTimer && len(m.state.Routines) == 0 {
+		if err := m.reconcile(ctx); err != nil {
+			return Routine{}, fmt.Errorf("clear previous MCU timer: %w", err)
+		}
+	}
 	next := m.snapshot()
 	index := -1
 	if r.ID != "" {
@@ -340,8 +347,12 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	}
 	if earliest.IsZero() {
 		if timer.Active {
-			if _, err := m.mcu.CancelWakeupTimer(ctx, state.Generation, uuid.NewString()); err != nil {
+			confirmed, err := m.mcu.CancelWakeupTimer(ctx, state.Generation, uuid.NewString())
+			if err != nil {
 				return err
+			}
+			if confirmed == nil || confirmed.Active {
+				return errors.New("MCU did not confirm an inactive timer")
 			}
 		}
 		next := m.snapshot()
