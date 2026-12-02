@@ -11,7 +11,6 @@ refreshCurrentLiveActivity();
 setInterval(refreshCurrentLiveActivity, 2000);
 autoResizeInput();
 connectSSE();
-startCoreServicesPolling();
 startInspector();
 startTaskHistory();
 startSharedFileLinks();

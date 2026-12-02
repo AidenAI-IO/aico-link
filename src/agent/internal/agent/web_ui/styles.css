@@ -87,13 +87,17 @@ textarea:focus-visible {
 
 #activityRoot,
 #composerRoot,
-#resourcesRoot {
+#resourcesRoot,
+#deviceRoot,
+#coreServicesRoot {
     display: contents;
 }
 
-.device-card + #resourcesRoot .resource-panel { border-top: 0; padding-top: 6px; }
-#resourcesRoot + .inspector-section { border-top: 1px solid var(--line); }
-.inspector.screen-expanded > #resourcesRoot { display: none; }
+#deviceRoot + #resourcesRoot .resource-panel { border-top: 0; padding-top: 6px; }
+#coreServicesRoot .inspector-section,
+#coreServicesRoot + .inspector-section { border-top: 1px solid var(--line); }
+.inspector.screen-expanded > #resourcesRoot,
+.inspector.screen-expanded > #coreServicesRoot { display: none; }
 
 .topbar { grid-column: 1 / -1; }
 
@@ -210,7 +214,6 @@ textarea:focus-visible {
 .inspector-hint { margin-top: 6px; }
 
 .device-card { padding-top: 12px; }
-.device-card + .inspector-section { border-top: 0; padding-top: 6px; }
 
 /* The latest screen is letterboxed into a fixed 16:9 black frame, so landscape
    and portrait phones keep the same footprint. Device details sit on a

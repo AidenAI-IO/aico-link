@@ -20,36 +20,11 @@
         </main>
 
         <aside class="inspector" id="inspector" aria-label="Device inspector">
-            <section class="inspector-section device-card" aria-label="Connected device">
-                <figure class="device-screen" id="deviceScreen" data-state="empty" role="button" tabindex="0" aria-pressed="false" title="Enlarge screen">
-                    <img id="deviceScreenImage" alt="Latest screen of the connected device" hidden>
-                    <figcaption class="device-overlay">
-                        <div class="device-info">
-                            <h2 class="device-name" id="deviceName"></h2>
-                            <div class="device-subtitle" id="deviceSubtitle"></div>
-                            <dl class="device-facts" id="deviceFacts"></dl>
-                        </div>
-                        <span class="device-screen-caption" id="deviceScreenCaption">No screen</span>
-                    </figcaption>
-                </figure>
-            </section>
+            <div id="deviceRoot"></div>
 
             <div id="resourcesRoot"></div>
 
-            <details class="inspector-section resource-panel" id="coreServicesPanel">
-                <summary class="resource-panel-head">
-                    <span class="inspector-section-title">Core services</span>
-                    <span class="resource-summary" id="coreServicesSummary"></span>
-                </summary>
-                <div class="resource-panel-body">
-                    <div id="coreServicesList" class="core-services-list" aria-live="polite"></div>
-                    <details class="resource-details" id="coreIncidentsDetails">
-                        <summary>Recent failures</summary>
-                        <div class="core-incidents-list" id="coreIncidentsList"></div>
-                        <p class="inspector-empty" id="coreIncidentsEmpty">No recorded failures.</p>
-                    </details>
-                </div>
-            </details>
+            <div id="coreServicesRoot"></div>
 
             <section class="inspector-section" aria-labelledby="tasksTitle">
                 <h2 class="inspector-section-title" id="tasksTitle">Background tasks <span class="inspector-summary" id="inspectorSummary"></span></h2>
@@ -155,7 +130,6 @@
     <script defer src="/web-ui/scripts/messages.js"></script>
     <script defer src="/web-ui/scripts/attachments.js"></script>
     <script defer src="/web-ui/scripts/tool_messages.js"></script>
-    <script defer src="/web-ui/scripts/core_services.js"></script>
     <script defer src="/web-ui/scripts/inspector.js"></script>
     <script defer src="/web-ui/scripts/task_history.js"></script>
     <script defer src="/web-ui/scripts/shared_links.js"></script>

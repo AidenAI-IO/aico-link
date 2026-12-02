@@ -102,6 +102,15 @@ describe("embedded Web UI startup", () => {
       expect(
         window.document.querySelector("#resourcesRoot .resource-panel"),
       ).not.toBeNull();
+      expect(
+        window.document.querySelector("#deviceRoot #deviceScreen"),
+      ).not.toBeNull();
+      expect(
+        window.document.querySelector("#coreServicesRoot #coreServicesPanel"),
+      ).not.toBeNull();
+      expect(
+        fetch.mock.calls.some(([path]) => path.startsWith("/api/diagnostics/")),
+      ).toBe(false);
       const first = window.document.querySelector(".message.user");
       const reply = window.document.querySelector(".message.assistant");
       const timestamp = window.document.querySelector(

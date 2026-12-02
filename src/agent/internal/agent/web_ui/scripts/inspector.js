@@ -1,6 +1,5 @@
 // Inspector sidebar: connected device, background tasks and shared files.
 // Hardware resources are rendered by the React resources module.
-const screenRefreshMs = 5000;
 const taskRefreshMs = 2000;
 const fileRefreshMs = 5000;
 
@@ -8,8 +7,6 @@ let inspectorTasks = [];
 let inspectorTasksEnabled = false;
 let inspectorDraggingTaskId = '';
 let inspectorReorderInFlight = false;
-let inspectorScreenInFlight = false;
-let inspectorScreenUrl = '';
 let activeTaskModalId = '';
 
 // Lists are rebuilt on every poll. A rebuilt list would drop keyboard focus,
@@ -85,102 +82,8 @@ async function inspectorFetchJSON(url, options) {
 }
 
 function refreshInspector() {
-    refreshConnectedDevice();
-    refreshDeviceScreen();
     refreshAgentTasks();
     refreshSharedFiles();
-}
-
-// ---- Connected device ----------------------------------------------------
-
-function deviceDisplayName(status) {
-    const env = status.environment || {};
-    return env.device_name || [env.brand || env.manufacturer, env.model].filter(Boolean).join(' ') ||
-        (status.device_type ? status.device_type + ' device' : 'Phone');
-}
-
-function renderConnectedDevice(status) {
-    const name = document.getElementById('deviceName');
-    const subtitle = document.getElementById('deviceSubtitle');
-    const facts = document.getElementById('deviceFacts');
-    facts.replaceChildren();
-    if (!status || !status.connected) {
-        name.textContent = '';
-        subtitle.textContent = '';
-        return;
-    }
-    name.textContent = deviceDisplayName(status);
-    const env = status.environment || {};
-    const battery = env.battery || {};
-    subtitle.textContent = 'Connected · ' + ([env.system_name || status.platform, env.system_version].filter(Boolean).join(' ') || 'phone');
-    const rows = [
-        ['Battery', Number.isFinite(battery.level)
-            ? Math.round(battery.level <= 1 ? battery.level * 100 : battery.level) + '%' + (battery.charging ? ' · charging' : '')
-            : ''],
-        ['App', status.app_state || ''],
-        ['Control', status.pointer_mode || ''],
-    ];
-    for (const [label, value] of rows) {
-        if (!value) continue;
-        const pair = inspectorElement('div', 'device-fact');
-        pair.append(inspectorElement('dt', '', label), inspectorElement('dd', '', value));
-        facts.append(pair);
-    }
-}
-
-async function refreshConnectedDevice() {
-    if (document.hidden) return;
-    try {
-        renderConnectedDevice(await inspectorFetchJSON('/api/phone-bridge/status'));
-    } catch (_) {
-        renderConnectedDevice(null);
-    }
-}
-
-function setDeviceScreen(state, caption) {
-    const figure = document.getElementById('deviceScreen');
-    figure.dataset.state = state;
-    document.getElementById('deviceScreenCaption').textContent = caption;
-    document.getElementById('deviceScreenImage').hidden = state !== 'live';
-}
-
-async function refreshDeviceScreen() {
-    if (document.hidden || inspectorScreenInFlight) return;
-    inspectorScreenInFlight = true;
-    try {
-        const result = await inspectorFetchJSON('/api/providers/screenshot', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({format: 'jpeg', quality: 55, crop_black: true}),
-        });
-        const data = result && result.data;
-        if (!data || !data.image) throw new Error('No frame');
-        const bytes = Uint8Array.from(atob(data.image), c => c.charCodeAt(0));
-        const url = URL.createObjectURL(new Blob([bytes], {type: 'image/jpeg'}));
-        const image = document.getElementById('deviceScreenImage');
-        image.src = url;
-        if (inspectorScreenUrl) URL.revokeObjectURL(inspectorScreenUrl);
-        inspectorScreenUrl = url;
-        setDeviceScreen('live', data.meta && data.meta.stale ? 'Stale frame' : 'Updated ' + formatTime(new Date().toISOString()));
-    } catch (_) {
-        setDeviceScreen('empty', 'No screen');
-    } finally {
-        inspectorScreenInFlight = false;
-    }
-}
-
-// Clicking the screen gives it the whole inspector column; clicking again
-// brings the other sections back.
-function setDeviceScreenExpanded(expanded) {
-    const inspector = document.getElementById('inspector');
-    const figure = document.getElementById('deviceScreen');
-    inspector.classList.toggle('screen-expanded', expanded);
-    figure.setAttribute('aria-pressed', String(expanded));
-    figure.title = expanded ? 'Shrink screen' : 'Enlarge screen';
-}
-
-function toggleDeviceScreenExpanded() {
-    setDeviceScreenExpanded(!document.getElementById('inspector').classList.contains('screen-expanded'));
 }
 
 // ---- Background tasks ----------------------------------------------------
@@ -849,13 +752,6 @@ function trapDialogFocus(event) {
 // ---- Startup -------------------------------------------------------------
 
 function startInspector() {
-    const screen = document.getElementById('deviceScreen');
-    screen.addEventListener('click', toggleDeviceScreenExpanded);
-    screen.addEventListener('keydown', event => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        toggleDeviceScreenExpanded();
-    });
     document.getElementById('taskList').addEventListener('dragover', handleTaskDragOver);
     document.getElementById('taskModalClose').addEventListener('click', closeTaskModal);
     taskModalEl().addEventListener('click', event => {
@@ -872,15 +768,11 @@ function startInspector() {
         if (!taskModalEl().classList.contains('hidden') || !fileModalEl().classList.contains('hidden')) {
             closeTaskModal();
             closeFileModal();
-        } else {
-            setDeviceScreenExpanded(false);
         }
     });
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) refreshInspector();
     });
-    setInterval(refreshDeviceScreen, screenRefreshMs);
-    setInterval(refreshConnectedDevice, screenRefreshMs);
     setInterval(() => { refreshAgentTasks(); refreshTaskModal(); }, taskRefreshMs);
     setInterval(refreshSharedFiles, fileRefreshMs);
     refreshInspector();

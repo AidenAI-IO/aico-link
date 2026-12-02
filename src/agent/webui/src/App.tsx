@@ -3,6 +3,8 @@ import { ActivityLayer } from "./ActivityLayer";
 import { Composer } from "./Composer";
 import { TopBar } from "./TopBar";
 import { ResourcesPanel } from "./resources/ResourcesPanel";
+import { DevicePanel } from "./inspector/DevicePanel";
+import { CoreServicesPanel } from "./inspector/CoreServicesPanel";
 import {
   Conversation,
   ConversationStateModal,
@@ -15,6 +17,8 @@ export interface AppTargets {
   topbar: HTMLElement;
   conversation: HTMLElement;
   state: HTMLElement;
+  device: HTMLElement;
+  services: HTMLElement;
 }
 
 export function App({ targets }: { targets: AppTargets }) {
@@ -26,6 +30,8 @@ export function App({ targets }: { targets: AppTargets }) {
       {createPortal(<ResourcesPanel />, targets.resources)}
       {createPortal(<Conversation />, targets.conversation)}
       {createPortal(<ConversationStateModal />, targets.state)}
+      {createPortal(<DevicePanel />, targets.device)}
+      {createPortal(<CoreServicesPanel />, targets.services)}
     </>
   );
 }

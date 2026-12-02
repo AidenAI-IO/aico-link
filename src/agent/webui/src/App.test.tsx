@@ -19,6 +19,8 @@ describe("App", () => {
       <div id="resources-target"></div>
       <div id="conversation"></div>
       <div id="state-target"></div>
+      <div id="device-target"></div>
+      <div id="services-target"></div>
     `;
     targets = {
       topbar: document.getElementById("topbar-target")!,
@@ -27,6 +29,8 @@ describe("App", () => {
       resources: document.getElementById("resources-target")!,
       conversation: document.getElementById("conversation")!,
       state: document.getElementById("state-target")!,
+      device: document.getElementById("device-target")!,
+      services: document.getElementById("services-target")!,
     };
     window.clearSession = vi.fn();
     window.clearSessionAndMemory = vi.fn();

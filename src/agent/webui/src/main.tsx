@@ -21,6 +21,8 @@ const targets = {
   topbar: requireTarget("topbarRoot"),
   conversation: requireTarget("conversation"),
   state: requireTarget("conversationStateRoot"),
+  device: requireTarget("deviceRoot"),
+  services: requireTarget("coreServicesRoot"),
 };
 
 initializeTheme(agentWebStore);

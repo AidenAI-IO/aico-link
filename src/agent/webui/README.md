@@ -28,8 +28,8 @@ raw HTML. The build also generates the dependency-free classic
 remaining protocol services and regression tests. The original DOM renderers
 remain only as a compatibility path; they do not render the React chat view.
 
-Remaining migration areas include the device inspector, core service panel,
-background task history, shared-file browser, composer attachment uploads, and
+Remaining migration areas include background tasks and task history,
+the shared-file browser, composer attachment uploads, and
 voice/request transport ownership. Their APIs and existing behavior are retained
 while the conversation UI is migrated.
 
@@ -37,6 +37,26 @@ Hardware resources are fully rendered by React from `resourcesAtom`. Its first
 subscriber starts one polling loop and its last subscriber stops it. Visibility
 changes abort pending requests and reset CPU/network sampling. The resource
 model and polling tests replace the previous fake-DOM script tests.
+
+The connected-device preview and Core services panel also render from Jotai
+atoms. Shared polling owners abort requests on unmount or a hidden tab, reject
+late responses, and apply request timeouts without overlapping polls. React owns
+the device screen's object URL and releases it when the frame changes or the
+view unmounts. A transient failed screen poll retains the last frame with a
+stale label; three consecutive failures clear it. Status failures similarly
+retain device facts briefly with an unavailable label. An explicit disconnect
+clears the screen immediately and rejects concurrent screen responses.
+Device enlargement is shared state and still supports Escape.
+
+Core services poll only while their panel is expanded. The collapsed summary
+retains its last snapshot and update timestamp without keeping the polling owner
+mounted; its tooltip explains that updates pause while collapsed. CPU samples
+reset across visibility changes, reopening, and process-ID changes. Service rows
+and incident controls use stable keys, preserving focus and the selected incident
+as new snapshots arrive. Incident logs are unit-scoped, share in-flight requests,
+and reload the latest tail when reopened; the UI does not present them as an
+archived log for a particular incident. The old `core_services.js` and imperative
+device renderer have been removed.
 
 ## Raw conversation history
 
