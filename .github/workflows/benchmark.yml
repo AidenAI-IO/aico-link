@@ -904,7 +904,7 @@ jobs:
           BENCHMARK_REPORT_BASE_URL: ${{ vars.BENCHMARK_REPORT_BASE_URL }}
         run: uv run --no-project --python 3.12 --with oss2==2.19.1 python -m ci.publish_dashboard_oss
 
-  report-full:
+  report-dispatch:
     needs: [plan, run]
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.report_pr != '' }}
     runs-on: ubuntu-latest
@@ -916,15 +916,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.report_pr }}
           HEAD_SHA: ${{ github.sha }}
+          PROFILE: ${{ needs.plan.outputs.profile || inputs.profile }}
           PLAN_RESULT: ${{ needs.plan.result }}
           RUN_RESULT: ${{ needs.run.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
           ARTIFACT_URL: ${{ needs.run.outputs.artifact_url }}
         run: |
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          body="$RUNNER_TEMP/full-benchmark-comment.md"
+          case "$PROFILE" in
+            baseline-gate) title='Baseline gate' ;;
+            runnable) title='Full benchmark' ;;
+            *) title="Benchmark ($PROFILE)" ;;
+          esac
+          body="$RUNNER_TEMP/benchmark-comment.md"
           {
-            printf '## Full benchmark\n\n'
+            printf '## %s\n\n' "$title"
             if [[ "$RUN_RESULT" == 'skipped' ]]; then
               printf 'Benchmark planning ended with **%s**. The benchmark job was skipped.\n' "$PLAN_RESULT"
             else
