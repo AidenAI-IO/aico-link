@@ -15,6 +15,7 @@
             "end": { "x": 750, "y": 500 },
             "speed": 2500
           },
+          "release": "flick",
           "note": "left-edge swipe expressed through the unified swipe form"
         },
         "android": {
@@ -165,7 +166,7 @@
               { "action": "touch_up" }
             ]
           },
-          "note": "verified: swipe left from bottom center to left edge"
+          "note": "swipe left from bottom center to left edge; iOS only moves forward right after quick_app_switch_right, otherwise nothing changes. To reach another app, use app_switch and pick its card"
         },
         "android": {
           "status": "reserved",
@@ -696,13 +697,14 @@
           "tool": "touch_gesture",
           "input": {
             "actions": [
-              { "action": "touch_down", "point": { "x": 500, "y": 780 } },
+              { "action": "touch_down", "point": { "x": 500, "y": 600 } },
               { "action": "wait", "ms": 80 },
               { "action": "move_to", "point": { "x": 500, "y": 50 }, "duration_ms": 180 },
               { "action": "touch_up" }
             ]
           },
-          "note": "open recents first; drag the centered card from its lower area toward the top of the screen, then verify it disappeared"
+          "release": "flick",
+          "note": "open recents first; flicks away the centered card only. Use recents_browse_left or recents_browse_right to center another card first, then verify it disappeared"
         },
         "android": {
           "status": "reserved",
@@ -722,8 +724,9 @@
         "ios": {
           "status": "active",
           "tool": "touch_gesture",
-          "input": { "type": "swipe", "start": { "x": 750, "y": 500 }, "end": { "x": 250, "y": 500 }, "speed": 2500 },
-          "note": "when recents is already open"
+          "input": { "type": "swipe", "start": { "x": 750, "y": 500 }, "end": { "x": 550, "y": 500 }, "speed": 1000 },
+          "release": "flick",
+          "note": "when recents is already open: a short flick to the left that centers the next card on the right (a more recent app), one card per call. Right after recents opens from an app, that app is the right-most card, so one call centers it"
         },
         "android": {
           "status": "reserved",
@@ -743,8 +746,9 @@
         "ios": {
           "status": "active",
           "tool": "touch_gesture",
-          "input": { "type": "swipe", "start": { "x": 250, "y": 500 }, "end": { "x": 750, "y": 500 }, "speed": 2500 },
-          "note": "when recents is already open"
+          "input": { "type": "swipe", "start": { "x": 250, "y": 500 }, "end": { "x": 450, "y": 500 }, "speed": 1000 },
+          "release": "flick",
+          "note": "when recents is already open: a short flick to the right that centers the next card on the left (an older app), one card per call"
         },
         "android": {
           "status": "reserved",
