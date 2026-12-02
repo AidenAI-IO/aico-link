@@ -16,6 +16,7 @@ function contextMarkerType(message: ConversationMessage) {
 }
 
 export function messageIdentity(message: ConversationMessage = {}): string {
+  if (message.id) return message.id;
   const type = isContextMarkerMessage(message)
     ? contextMarkerType(message)
     : normalizeType(message.type);
@@ -68,6 +69,7 @@ export function assistantMessageForToolCall(
   message: ConversationMessage,
 ): ConversationMessage | null {
   if (
+    message.id ||
     message.type !== "tool_call" ||
     (!message.content && !message.reasoning_content)
   )

@@ -87,8 +87,9 @@ type realtimeChatCommand struct {
 }
 
 type realtimeToolResult struct {
-	call   realtimevoice.Event
-	output string
+	call    realtimevoice.Event
+	output  string
+	isError bool
 	// visual holds the image a visual tool returned. output then carries the
 	// tool result with a placeholder for the image, for a model that cannot
 	// receive images; a model that can gets the image with the result.
@@ -205,6 +206,26 @@ func (e *realtimeSemanticEmitter) emitError(err error) {
 		return
 	}
 	e.emit(realtimevoice.Event{Kind: realtimevoice.EventError, Error: err})
+}
+
+// Tool results must be observable independently of model context. Providers
+// emit calls, but the local executor owns the corresponding result.
+func (e *realtimeSemanticEmitter) emitToolResult(call realtimevoice.Event, output string, isError bool) {
+	if e == nil || e.sink == nil {
+		return
+	}
+	e.sequence++
+	kind := streamcontract.EventToolCompleted
+	if isError {
+		kind = streamcontract.EventToolFailed
+	}
+	event := streamcontract.NewEvent(streamcontract.EventIdentity{
+		EventID: uuid.NewString(), Sequence: e.sequence, ConversationID: e.conversationID,
+		SessionEpoch: e.sessionEpoch, TurnID: e.turnID, ResponseID: call.ResponseID, CallID: call.CallID,
+	}, kind, map[string]string{"tool": call.Name, "arguments": call.Arguments, "output": output})
+	event.Origin = "realtimevoice"
+	event.Visibility = streamcontract.VisibilityUser
+	_ = e.sink.Emit(context.Background(), event)
 }
 
 type realtimeToolTracker struct {
@@ -1259,6 +1280,15 @@ func (e realtimeVoiceToolExecutor) result(ctx context.Context, call realtimevoic
 			result.visual = &observation
 		}
 	}
+	// Local tools encode execution errors in the top-level error envelope.
+	// Carry that outcome separately from the display text to semantic clients.
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal([]byte(result.output), &envelope) == nil {
+		value := strings.TrimSpace(string(envelope.Error))
+		result.isError = value != "" && value != "null" && value != `""` && value != "false"
+	}
 	return result
 }
 
@@ -1441,8 +1471,9 @@ var realtimeToolCallStarter = startRealtimeToolCall
 func startRealtimeSuppressedToolCall(ctx context.Context, call realtimevoice.Event, results chan<- realtimeToolResult) {
 	go func() {
 		result := realtimeToolResult{
-			call:   call,
-			output: `{"error":"tools are disabled while delivering a voice notification"}`,
+			call:    call,
+			output:  `{"error":"tools are disabled while delivering a voice notification"}`,
+			isError: true,
 		}
 		select {
 		case results <- result:
@@ -2680,6 +2711,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			if !canSendToolResult {
 				return fmt.Errorf("realtime provider %s cannot send tool results", providerName)
 			}
+			semanticEmitter.emitToolResult(call, result.output, result.isError)
 			if err := sendRealtimeToolResult(ctx, toolResultSender, imageToolResultSender, result); err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("send realtime tool result: %w", err))
 			}

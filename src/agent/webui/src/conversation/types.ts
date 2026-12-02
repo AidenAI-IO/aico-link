@@ -1,4 +1,7 @@
 export interface ConversationMessage {
+  id?: string;
+  revision?: number;
+  before_id?: string;
   type?: string;
   role?: string;
   request_id?: string;

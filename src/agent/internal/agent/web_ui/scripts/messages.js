@@ -76,6 +76,13 @@ function createMessageNode(msg) {
     const footer = document.createElement('div');
     footer.className = 'message-footer';
 
+    if (msg.status === 'interrupted') {
+        const status = document.createElement('span');
+        status.className = 'message-status';
+        status.textContent = 'Interrupted';
+        footer.appendChild(status);
+    }
+
     if (msg.source === 'voice') {
         const voice = document.createElement('span');
         voice.className = 'message-voice';

@@ -23,6 +23,47 @@ subscriber starts one polling loop and its last subscriber stops it. Visibility
 changes abort pending requests and reset CPU/network sampling. The resource
 model and polling tests replace the previous fake-DOM script tests.
 
+## Raw conversation history
+
+The chat view reads `GET /api/conversation` and `/api/conversation/events`.
+Both expose the same raw presentation records. The view does not reload model
+context to replace a streamed answer. Each record has a stable `id`, timestamp,
+and `revision`; completion updates that record in place. Tool prose is recorded
+as its own assistant segment before the tool call, and a delivered steer closes
+the preceding segment. Late voice transcripts carry `before_id` to place them
+above the corresponding reply.
+An aborted model response keeps its received text as an interrupted segment;
+retry output starts a new segment instead of overwriting the previous text.
+
+The HTTP response contains `session_id`, `revision`, `start`, `end`, `total`,
+`has_more`, and `messages`. `limit` and `before_id` (the first loaded record ID)
+select older pages without skipping late transcripts that insert earlier rows.
+A request
+with `since=REVISION&session_id=SESSION` returns `changes: true` and the newest
+version of each changed record. A changed session or an invalid cursor returns
+a fresh page with `reset: true`. The SSE endpoint sends the same records as
+`{session_id, revision, message}` updates. Fetch changes on every reconnect;
+SSE delivery alone must not advance the HTTP recovery watermark.
+
+The Agent records messages under `CONFIG_DIR/conversation/messages.jsonl`,
+independently of the ContextManager. Complete records persist immediately;
+in-progress text uses atomic checkpoints at most once per second. A process
+restart restores the latest checkpoint under its original ID and marks the
+unfinished message interrupted. A crash can lose text since that checkpoint.
+Each daemon restart rotates `session_id` so clients cannot reuse a cursor from
+an in-memory revision that was newer than the recovered checkpoint.
+Clear session and clear-all reset this journal as well as model context.
+Compaction and model changes do not rewrite the displayed conversation.
+The journal currently loads the retained conversation into memory; HTTP paging
+limits client transfers, but does not limit the Agent's retained history.
+
+Recording starts with this version; existing ContextManager history is not
+converted into raw records because it cannot recover the original streamed
+identities or intermediate content. `/api/history` retains its previous contract
+for existing companion App versions. App clients can adopt the new raw API
+without coupling their display state to model context. The context and memory
+debug pages continue to inspect model context explicitly.
+
 ## Development
 
 Use the pinned Node.js toolchain from the repository test image:

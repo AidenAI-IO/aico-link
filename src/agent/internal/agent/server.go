@@ -124,6 +124,8 @@ type Server struct {
 	steersMu            sync.Mutex
 	eventBroadcaster    *EventBroadcaster
 	semanticEvents      *semanticEventBroadcaster
+	conversationOnce    sync.Once
+	conversation        *conversationStore
 	collaboration       *CollaborationRecorder
 	storageMonitor      *StorageMonitor
 	realtimeChatMu      sync.RWMutex
@@ -219,6 +221,7 @@ func messageFromRunEvent(event RunEvent, fallbackEpisodeID string, requestID str
 		RequestID:        requestID,
 		Content:          event.Content,
 		ReasoningContent: event.ReasoningContent,
+		Usage:            event.Usage,
 		SpeechEligible:   event.SpeechEligible,
 		ToolName:         event.ToolName,
 		ToolInput:        event.ToolInput,
@@ -525,6 +528,7 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
+	s.semanticEvents.observe = s.rawConversation().observe
 	if s.bridge != nil {
 		s.bridge.SetConfiguredPlatform(runtime.devicePlatformFromState())
 	}
@@ -618,6 +622,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/live-activity/current", s.handleLiveActivityCurrent)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/history", s.handleHistory)
+	mux.HandleFunc("/api/conversation", s.handleConversation)
+	mux.HandleFunc("/api/conversation/events", s.handleConversationEvents)
 	mux.HandleFunc("/api/proactive", s.handleProactive)
 	mux.HandleFunc("/api/context", s.handleContext)
 	mux.HandleFunc("/api/context/attachment", s.handleContextAttachment)
@@ -3919,6 +3925,10 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Clear memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	if err := s.rawConversation().reset(); err != nil {
+		http.Error(w, fmt.Sprintf("Clear conversation failed: %v", err), http.StatusInternalServerError)
+		return
+	}
 
 	if s.logger != nil {
 		s.logger.Info("Conversation history cleared")
@@ -3939,6 +3949,10 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 			s.logger.Error("Clear all memory failed: %v", err)
 		}
 		http.Error(w, fmt.Sprintf("Clear all memory failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if err := s.rawConversation().reset(); err != nil {
+		http.Error(w, fmt.Sprintf("Clear conversation failed: %v", err), http.StatusInternalServerError)
 		return
 	}
 
@@ -4262,10 +4276,14 @@ func legacyToolOutputLooksLikeError(output string) bool {
 }
 
 func (s *Server) publishMessage(message Message) (Message, bool) {
+	if message.Type == "episode_status" {
+		s.rawConversation().appendMessage(message)
+	}
 	message, ok := normalizePublicMessage(message)
 	if !ok {
 		return Message{}, false
 	}
+	s.rawConversation().appendMessage(message)
 	// Streaming reasoning is delivered through the request's NDJSON/polling
 	// channel. It is not persisted and should not cause every SSE subscriber to
 	// reload the full history for each token.
@@ -4281,6 +4299,11 @@ func (s *Server) BroadcastMessage(msg Message) {
 	msg, ok = normalizePublicMessage(msg)
 	if !ok {
 		return
+	}
+	// Streaming voice text/reasoning is already recorded by the semantic
+	// sink. The public callback supplies only completed metadata here.
+	if msg.Status != "streaming" {
+		s.rawConversation().appendMessage(msg)
 	}
 	// Voice/STT runs have no request-scoped NDJSON connection, so their
 	// transient reasoning updates must use the shared SSE channel.

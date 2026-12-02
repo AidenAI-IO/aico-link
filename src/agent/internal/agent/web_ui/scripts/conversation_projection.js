@@ -9,6 +9,7 @@ var AicoConversation = (function(exports) {
 		return message.type === "notice" || message.role === "notice" ? "notice" : "state";
 	}
 	function messageIdentity(message = {}) {
+		if (message.id) return message.id;
 		const type = isContextMarkerMessage(message) ? contextMarkerType(message) : normalizeType(message.type);
 		if (type === "assistant" && message.tool_text_key) return ["tool-text", message.tool_text_key].join("");
 		const content = message.content || "";
@@ -60,7 +61,7 @@ var AicoConversation = (function(exports) {
 		return message.type === "todo_closed";
 	}
 	function assistantMessageForToolCall(message) {
-		if (message.type !== "tool_call" || !message.content && !message.reasoning_content) return null;
+		if (message.id || message.type !== "tool_call" || !message.content && !message.reasoning_content) return null;
 		return {
 			type: "assistant",
 			request_id: message.request_id || "",

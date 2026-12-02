@@ -1,5 +1,6 @@
 import type { Store } from "jotai/vanilla/store";
 import { bytes } from "./resources/model";
+import { createConversationFeed } from "./conversation/feed";
 import {
   conversationAtom,
   dispatchConversationAtom,
@@ -27,14 +28,34 @@ declare global {
       closeMenu(): void;
       syncUI(): void;
       formatBytes(value: number): string;
+      rawConversation: true;
+      loadConversation(): Promise<void>;
+      loadOlderConversation(): Promise<void>;
+      hasOlderConversation(): boolean;
     };
     clearSession(): void;
     clearSessionAndMemory(): void;
     closeTopbarMenu(): void;
+    renderRawConversation(messages: ConversationMessage[], live: boolean): void;
   }
 }
 
 export function installLegacyBridge(store: Store): () => void {
+  const feed = createConversationFeed({
+    current: () => store.get(conversationAtom),
+    render: (messages, live) => window.renderRawConversation(messages, live),
+    status: (connected) =>
+      store.set(runtimeAtom, { ...store.get(runtimeAtom), connected }),
+    beforeRender: (older) => {
+      const conversation = document.getElementById("conversation");
+      if (!older || !conversation) return;
+      const height = conversation.scrollHeight;
+      const top = conversation.scrollTop;
+      return () => {
+        conversation.scrollTop = top + conversation.scrollHeight - height;
+      };
+    },
+  });
   const bridge: Window["AicoWebUIState"] = {
     getRuntime: () => store.get(runtimeAtom),
     getComposer: () => store.get(composerAtom),
@@ -46,6 +67,10 @@ export function installLegacyBridge(store: Store): () => void {
     closeMenu: () => store.set(menuOpenAtom, false),
     syncUI: () => syncDOMState(),
     formatBytes: bytes,
+    rawConversation: true,
+    loadConversation: feed.load,
+    loadOlderConversation: feed.loadOlder,
+    hasOlderConversation: feed.hasOlder,
   };
   Object.defineProperty(window, "AicoWebUIState", {
     configurable: true,
@@ -105,6 +130,7 @@ export function installLegacyBridge(store: Store): () => void {
   input?.addEventListener("input", syncDOMState);
   syncDOMState();
   return () => {
+    feed.stop();
     input?.removeEventListener("input", syncDOMState);
   };
 }

@@ -69,3 +69,4 @@ skillopt/runs/
 # VPhone local environment (machine-specific paths/hosts; use vphone.env.example)
 benchmark/vphone/vphone.env
 node_modules
+src/agent/config/conversation/

@@ -72,6 +72,8 @@ func TestRuntimeCallbackEmitsTypedTextAlongsideLegacyWriter(t *testing.T) {
 		streamEmitter: newStreamEventEmitter(sink, stream.EventScope{}, "request-1", "run-1", "episode-1"),
 	}
 	h.HandleStreamingFunc(context.Background(), []byte("delta"))
+	h.HandleLLMGenerateContentStart(context.Background(), nil)
+	h.HandleLLMGenerateContentEnd(context.Background(), usageResponse(10, 5, 15))
 	h.HandleAssistantOutput(context.Background(), "final")
 
 	if got := string(legacy.buf); got != "delta" {
@@ -79,6 +81,15 @@ func TestRuntimeCallbackEmitsTypedTextAlongsideLegacyWriter(t *testing.T) {
 	}
 	if len(sink.events) != 2 || sink.events[0].Kind != stream.EventTextDelta || sink.events[1].Kind != stream.EventTextFinal {
 		t.Fatalf("events=%+v", sink.events)
+	}
+	final := messageFromRunEvent(sink.events[1].Payload.(RunEvent), "episode-1", "request-1")
+	if final.Usage == nil || final.Usage.TotalTokens != 15 {
+		t.Fatalf("public final lost model usage: %+v", final)
+	}
+	h.HandleLLMGenerateContentStart(context.Background(), nil)
+	h.HandleAssistantOutput(context.Background(), "next response without usage")
+	if next := sink.events[2].Payload.(RunEvent); next.Usage != nil || final.Usage.TotalTokens != 15 {
+		t.Fatal("usage leaked into another response or mutated a previous one")
 	}
 }
 

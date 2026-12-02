@@ -50,6 +50,7 @@ async function sendMessage(options) {
 
     addMessage({
         type: 'user',
+        ...(window.AicoWebUIState?.rawConversation ? {id: 'user:' + currentChatRequestId, revision: 0} : {}),
         request_id: currentChatRequestId,
         content: message,
         attachments: pendingAttachments,
@@ -85,7 +86,7 @@ async function sendMessage(options) {
     } catch (err) {
         if (clearingSession || generation !== historyGeneration) return;
         if (currentChatCancelRequested || err.name === 'AbortError') {
-            addMessage({
+            if (!window.AicoWebUIState?.rawConversation) addMessage({
                 type: 'assistant',
                 content: 'Interrupted.',
                 timestamp: new Date().toISOString()
@@ -208,8 +209,9 @@ function restoreSteerDraft(requestId, message, localSteer) {
 // starts below the steer instead of extending the earlier text.
 function settlePendingSteer(message) {
     if (message.type !== 'user') return;
-    sealAssistantDraft(message);
+    if (!window.AicoWebUIState?.rawConversation) sealAssistantDraft(message);
     if (!pendingSteer) return;
+    if (window.AicoWebUIState?.rawConversation && (message.id === 'user:' + message.request_id || Date.parse(message.timestamp) < Date.parse(pendingSteer.timestamp))) return;
     if (message.request_id && message.request_id !== pendingSteer.request_id) return;
     if ((message.content || '').trim() !== (pendingSteer.content || '').trim()) return;
     pendingSteer = null;
@@ -539,6 +541,13 @@ function consumeChatStreamLines(buffer, flush) {
 }
 
 function handleChatStreamEvent(event) {
+    if (window.AicoWebUIState?.rawConversation) {
+        // The request connection owns completion/error handling; the shared
+        // raw feed owns all displayed messages, including this tab's request.
+        if (event.type === 'message' && event.message) settlePendingSteer(event.message);
+        if (event.type === 'error') throw new Error(event.error || 'Agent error');
+        return event.type === 'done';
+    }
     rememberNDJSONOwnedRequest(event.request_id || (event.message && event.message.request_id));
     if (event.type === 'assistant_delta') {
         appendAssistantDelta(event);
@@ -727,7 +736,7 @@ function finalizeStreamDraft(event) {
 
 function assistantStreamKey(value) {
     value = value || {};
-    return value.request_id || value.episode_id || currentChatRequestId || '';
+    return value.id || value.request_id || value.episode_id || currentChatRequestId || '';
 }
 
 function closeTopbarMenu() {
@@ -764,6 +773,26 @@ async function clearConversation(path, prompt) {
     } finally {
         clearingSession = false;
     }
+}
+
+function renderRawConversation(messages, live) {
+    const fingerprint = JSON.stringify(messages);
+    if (fingerprint === renderedHistoryFingerprint) return;
+    projectedMessages = messages;
+    if (messages.length === 0) {
+        assistantTextReveal.clear();
+        assistantDraftBlockedByTool.clear();
+    }
+    streamingAssistantDrafts = {};
+    messages.forEach(function(message) {
+        if (message.type === 'assistant' && message.status === 'streaming') {
+            streamingAssistantDrafts[assistantStreamKey(message)] = message;
+        }
+        if (message.type === 'user') settlePendingSteer(message);
+    });
+    reconcileConversation(messages, live);
+    renderedHistoryFingerprint = fingerprint;
+    queueMicrotask(fillConversationWithOlderHistory);
 }
 
 function renderHistory(history) {

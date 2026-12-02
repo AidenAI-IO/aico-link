@@ -54,6 +54,7 @@ function resumeHistoryAfterTextReveal() {
 }
 
 async function loadHistory() {
+    if (window.AicoWebUIState?.rawConversation) return window.AicoWebUIState.loadConversation();
     if (chatRunActive() || liveAssistantDraftActive() || deferHistoryForTextReveal()) return;
     if (historyLoadInFlight) {
         historyLoadPending = true;
@@ -97,6 +98,10 @@ async function loadHistory() {
 }
 
 async function loadOlderHistory() {
+    if (window.AicoWebUIState?.rawConversation) {
+        await window.AicoWebUIState.loadOlderConversation();
+        return;
+    }
     if (olderHistoryLoading || chatRunActive() || liveAssistantDraftActive() || deferHistoryForTextReveal()) return;
     olderHistoryLoading = true;
     let loaded = false;
@@ -142,7 +147,10 @@ async function loadOlderHistory() {
 // scroll cannot get there, so keep loading until it fills the view or the
 // start of the conversation is reached.
 function fillConversationWithOlderHistory() {
-    if (!historyWindow || historyWindow.start <= 0) return;
+    const hasOlder = window.AicoWebUIState?.rawConversation
+        ? window.AicoWebUIState.hasOlderConversation()
+        : historyWindow && historyWindow.start > 0;
+    if (!hasOlder) return;
     // A hidden pane measures 0 and would pull in the whole history.
     if (conversationEl.clientHeight > 0 && conversationEl.scrollHeight <= conversationEl.clientHeight) loadOlderHistory();
 }
@@ -244,6 +252,12 @@ function semanticText(payload) {
 // the existing live-message helpers. Other semantic events still trigger a
 // history refresh, preserving the legacy public projection and ordering.
 function handleSemanticEvent(event) {
+    if (window.AicoWebUIState?.rawConversation) {
+        if (typeof handleRealtimeVoiceEvent === 'function') handleRealtimeVoiceEvent(event);
+        // Presentation messages come exclusively from the raw conversation
+        // feed. Semantic events still drive voice playback and device state.
+        return;
+    }
     if (!event || event.type === 'connected') return;
     if (event.type === 'resync_required') {
         Object.keys(streamingAssistantDrafts).forEach(function(key) {
@@ -392,6 +406,7 @@ function semanticEventNeedsHistoryRefresh(kind) {
 }
 
 function handleServerEvent(data) {
+    if (window.AicoWebUIState?.rawConversation) return;
     if (!data || data.type === 'connected') return;
     // Context markers are durable messages, but they are also produced before
     // the model starts generating a response. Render them from the live event
