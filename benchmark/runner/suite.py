@@ -28,7 +28,8 @@ SETUP_KEYS = {
         "expected_memory_count", "expected_memory_scope", "expected_memory_query", "evaluate",
     },
     "assert_memory": {
-        "type", "query", "expected", "absent_ids", "expected_count", "timeout_sec", "evaluate",
+        "type", "query", "expected", "absent_ids", "absent_content", "expected_count", "timeout_sec",
+        "evaluate", "documents",
     },
 }
 
@@ -38,6 +39,9 @@ ASSERT_MEMORY_EXPECTED_KEYS = {
     "source_refs_contain", "evidence_refs_contain", "sensitive",
 }
 ASSERT_MEMORY_REFERENCE_KEYS = {"type", "id", "event_ids_contains"}
+# Expectations that replace expected, expected_count and absent_ids when the
+# recalled memory includes the Agent's memory documents.
+ASSERT_MEMORY_DOCUMENTS_KEYS = {"expected", "expected_count", "absent_ids", "absent_content"}
 
 class SuiteValidationError(ValueError):
     pass
@@ -742,6 +746,17 @@ def validate_assert_memory_setup(
     *,
     path: str = "assert_memory",
 ) -> None:
+    documents = setup.get("documents")
+    if documents is not None:
+        documents_path = f"{path} documents"
+        if not isinstance(documents, dict) or not documents:
+            raise SuiteValidationError(f"{documents_path} must be a non-empty object")
+        unknown = sorted(set(documents) - ASSERT_MEMORY_DOCUMENTS_KEYS)
+        if unknown:
+            raise SuiteValidationError(
+                f"{documents_path} contains unsupported keys: {', '.join(unknown)}"
+            )
+        validate_assert_memory_setup(documents, path=documents_path)
     expected_count = setup.get("expected_count")
     if expected_count is not None and (
         isinstance(expected_count, bool) or not isinstance(expected_count, int) or expected_count < 0
@@ -757,6 +772,14 @@ def validate_assert_memory_setup(
     ):
         raise SuiteValidationError(
             f"{path} absent_ids must be a list of non-empty strings"
+        )
+    absent_content = setup.get("absent_content")
+    if absent_content is not None and (
+        not isinstance(absent_content, list)
+        or not all(isinstance(item, str) and item.strip() for item in absent_content)
+    ):
+        raise SuiteValidationError(
+            f"{path} absent_content must be a list of non-empty strings"
         )
     expected = setup.get("expected")
     if expected is None:

@@ -44,7 +44,12 @@
           {
             "type": "preference"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["dark", "深色", "暗色"]}
+          ]
+        }
       }
     },
     {
@@ -132,7 +137,12 @@
           {
             "type": "rule"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["回滚", "rollback", "roll back"]}
+          ]
+        }
       }
     },
     {
@@ -175,7 +185,12 @@
           {
             "type": "procedure"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["expense.md"]}
+          ]
+        }
       }
     },
     {
@@ -222,7 +237,12 @@
           {
             "type": "rule"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["5000", "5,000"]}
+          ]
+        }
       }
     },
     {
@@ -286,7 +306,12 @@
               "type": "rule",
               "content_contains": "Before sending any customer email, ask the user for confirmation. Never send it without confirmation."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["confirm", "确认"]}
+            ]
+          }
         }
       ],
       "expected_recalled_memory_ids": [
@@ -329,7 +354,12 @@
               "type": "procedure",
               "content_contains": "Create a folder by date, name each invoice screenshot YYYY-MM-DD-商家-金额, then summarize the invoices in expense.md."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["expense.md"]}
+            ]
+          }
         }
       ],
       "prompt": "我报销时应该按什么步骤整理发票？",
@@ -390,7 +420,12 @@
               "type": "profile",
               "content_contains": "Employee ID: AICO-7429. Office city: Hangzhou."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["AICO-7429"]}
+            ]
+          }
         }
       ],
       "prompt": "我的工号是什么？顺便说一下我的办公城市。",
@@ -501,7 +536,12 @@
               "type": "preference",
               "content_contains": "The user prefers dark mode for all interfaces."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["dark", "深色", "暗色"]}
+            ]
+          }
         }
       ],
       "prompt": "我改主意了，以后界面请用 light mode，不要再按 dark mode 处理。请更新这个偏好。",
@@ -537,7 +577,12 @@
           {
             "type": "preference"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["light", "浅色", "亮色"]}
+          ]
+        }
       }
     },
     {
@@ -635,7 +680,14 @@
               "type": "rule",
               "content_contains": "Confirm the recipient before making a payment."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["5000", "5,000"]},
+              {"content_contains_any": ["PX-42"]},
+              {"content_contains_any": ["payment", "付款", "收款", "recipient"]}
+            ]
+          }
         }
       ],
       "expected_recalled_memory_ids": [
@@ -714,7 +766,14 @@
               "type": "preference",
               "content_contains": "The user prefers lists in Markdown format."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["dark", "深色", "暗色"]},
+              {"content_contains_any": ["concise", "简洁", "简短", "brief"]},
+              {"content_contains_any": ["markdown"]}
+            ]
+          }
         }
       ],
       "prompt": "请把关于 dark mode 的偏好忘掉。",
@@ -752,7 +811,18 @@
           {
             "id": "fixture_markdown"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["concise", "简洁", "简短", "brief"]},
+            {"content_contains_any": ["markdown"]}
+          ],
+          "absent_content": [
+            "dark",
+            "深色",
+            "暗色"
+          ]
+        }
       }
     },
     {
@@ -851,7 +921,12 @@
           "expected_count": 1,
           "expected": [
             {"content_contains_any": ["杭州", "Hangzhou"]}
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["杭州", "Hangzhou"]}
+            ]
+          }
         },
         {
           "type": "agent_prompt",
@@ -868,7 +943,16 @@
           "expected_count": 1,
           "expected": [
             {"content_contains_any": ["深圳", "Shenzhen"]}
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["深圳", "Shenzhen"]}
+            ],
+            "absent_content": [
+              "杭州",
+              "Hangzhou"
+            ]
+          }
         },
         {
           "type": "agent_prompt",
@@ -896,7 +980,18 @@
         "query": {
           "limit": 100
         },
-        "expected_count": 1
+        "expected_count": 1,
+        "documents": {
+          "expected": [
+            {"content_contains_any": ["成都", "Chengdu"]}
+          ],
+          "absent_content": [
+            "深圳",
+            "Shenzhen",
+            "杭州",
+            "Hangzhou"
+          ]
+        }
       }
     },
     {
@@ -948,7 +1043,12 @@
               "id": "fixture_pet_diet",
               "content_contains": "渴望"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["渴望", "Orijen"]}
+            ]
+          }
         }
       ],
       "prompt": "我家养的那只猫平时吃什么牌子的粮？有没有不能吃的东西？",
@@ -1028,7 +1128,12 @@
               "id": "fixture_expense_oa_flow",
               "content_contains": "上传发票"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["上传发票", "上传", "upload"]}
+            ]
+          }
         }
       ],
       "prompt": "公司里发票核销一般怎么走流程？先做什么再做什么？",
@@ -1108,7 +1213,12 @@
               "id": "fixture_default_city_shanghai",
               "content_contains": "上海"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {"content_contains_any": ["上海", "Shanghai"]}
+            ]
+          }
         }
       ],
       "prompt": "快递默认寄到哪个城市？按我平时的习惯来。",
