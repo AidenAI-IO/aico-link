@@ -25,11 +25,11 @@
     <div class="grid">
       <label>MCU SWD 串口
         <select id="flash-mcu-port"></select>
-        <small>CMSIS-DAP 调试器，接 J2 SWD（MODE 拉高）；烧录 GX8002 时也用它控制 GX8002 供电</small>
+        <small>CMSIS-DAP 调试器，接 FPC J17-12 SWCLK / 13 SWDIO / 16 GND，J17-8 MODE 接 15（3.3 V）；烧录 GX8002 时也用它控制 GX8002 供电</small>
       </label>
       <label>GX8002 串口
         <select id="gx-port"></select>
-        <small>接 J2-13（GX8002 RX）/ J2-14（GX8002 TX），MODE 拉高</small>
+        <small>转接板 TX 接 FPC J17-9（GX8002 RX），RX 接 J17-10（GX8002 TX），MODE 拉高</small>
       </label>
       <label>板号 / 条码（可选）
         <input id="flash-label" type="text" autocomplete="off" placeholder="用于报告文件名">
@@ -70,11 +70,11 @@
     <div class="grid">
       <label>MCU SWD 串口
         <select id="mcu-port"></select>
-        <small>CMSIS-DAP 调试器的串口，用来通过 SWD 读取 MCU</small>
+        <small>CMSIS-DAP 调试器的串口，用来通过 SWD 读取 MCU；接 FPC J17-12 SWCLK / 13 SWDIO / 16 GND，J17-8 MODE 接 15（3.3 V）</small>
       </label>
       <label>RV1106 调试串口
         <select id="rv-port"></select>
-        <small>RV1106 DEBUG UART（115200 8N1）</small>
+        <small>RV1106 DEBUG UART（115200 8N1）：转接板 RX 接 FPC J17-2，TX 接 J17-3</small>
       </label>
       <label>板号 / 条码（可选）
         <input id="label" type="text" autocomplete="off" placeholder="扫码或输入，用于报告文件名">

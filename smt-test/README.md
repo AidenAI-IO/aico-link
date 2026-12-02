@@ -19,8 +19,9 @@ the board preparation and the report format.
 - Windows: double-click `start-smt-test.bat` (not yet tried on Windows).
 
 The 固件烧录 tab flashes the MCU, GX8002 and RV1106 images of a firmware
-bundle in one run; see [Flashing](../docs/03-hardware/smt-test.md#flashing)
-for the wiring and the bundle layout. GX8002 flashing needs Docker Desktop.
+bundle in one run; see [Wiring](../docs/03-hardware/smt-test.md#wiring) for
+the connections and [Flashing](../docs/03-hardware/smt-test.md#flashing) for
+the bundle layout. GX8002 flashing needs Docker Desktop.
 
 Or start it by hand from this folder:
 

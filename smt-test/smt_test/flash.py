@@ -4,7 +4,7 @@
   flash algorithm, the same procedure as aico-mcu scripts/flash.py: two
   matching full-flash backups, sector programming of the image only, a full
   readback and an option-byte check, then a reset.
-- GX8002 voice chip: over its UART0 (J2-13/J2-14 with MODE high) with
+- GX8002 voice chip: over its UART0 (FPC J17-9/J17-10, board J2-13/J2-14, MODE high) with
   NationalChip's bootx. bootx exists only for Linux x86-64, so it runs in a
   linux/amd64 container and its serial port is relayed to the host adapter,
   baud-rate changes included. The station power-cycles the GX8002 through
@@ -595,7 +595,7 @@ def run_bootx(ctx, rep, commands, workdir, timeout_s, progress=(0.0, 1.0)):
                 break
         else:
             raise RuntimeError(f"GX8002 没有应答 ROM 握手（所选串口 {ctx['gx_port']['device']}）："
-                               "检查 J2-13（GX8002 RX）/J2-14（GX8002 TX）接线、MODE 是否拉高、GX8002 供电")
+                               "检查 FPC J17-9（GX8002 RX）/J17-10（GX8002 TX）接线、MODE（J17-8）是否接 3.3 V、GX8002 供电")
         rep.detail("bootx 运行中")
         deadline = time.monotonic() + timeout_s
         while not relay.finished.is_set() or relay.error:

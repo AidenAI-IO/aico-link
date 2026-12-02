@@ -12,6 +12,24 @@ every result line while the run is going, and a PASS/FAIL summary with the
 list of failures and warnings at the end. 下一块 resets the page for the
 next board; the port choice is kept.
 
+## Wiring
+
+The probe and the adapters connect through the interface FPC (V2), whose
+16-pin header J17 brings out the board's J2. The SWD and GX8002 pins sit
+behind the board's mode switch, so MODE must be held high for both tabs:
+
+| Connection | FPC J17 | Board J2 |
+| --- | --- | --- |
+| MODE high | 8 to 15 (MCU_3V3) | 12 to 20 (MCU_3V3) |
+| MCU SWD | 12 SWCLK, 13 SWDIO, 16 GND | 16 SWCLK, 17 SWDIO, 21 GND |
+| RV1106 debug UART | 2 RV1106 TX (adapter RX), 3 RV1106 RX (adapter TX) | 3, 4 |
+| GX8002 UART0 (flashing only) | 9 GX8002 RX (adapter TX), 10 GX8002 TX (adapter RX) | 13, 14 |
+
+The pins follow the final V2 schematic (`AIDEN_Sch_v2_FinalNew_20261201`).
+Boards built from SCH V2.19 have SWDIO and SWCLK the other way round: SWDIO
+on J17-12 / J2-16 and SWCLK on J17-13 / J2-17. J17-1 is the charger's system
+rail (VCHG), not 3.3 V; leave it unconnected.
+
 ## Board preparation
 
 - The MCU runs its normal firmware; the station only reads it.
@@ -58,14 +76,9 @@ steps and reports the run as aborted.
 
 The 固件烧录 tab flashes the three images of a firmware bundle in one run:
 MCU, then GX8002, then RV1106. Each target can be deselected. It needs the
-CMSIS-DAP probe on the MCU SWD pins, a USB-UART on the GX8002 UART0 and the
-board's RV1106 USB-C port, all with MODE (J2-12) held high:
-
-| Connection | Pins |
-| --- | --- |
-| MCU SWD | J2-16 SWDIO, J2-17 SWCLK, J2-21 GND |
-| GX8002 UART0 | J2-13 GX8002 RX (adapter TX), J2-14 GX8002 TX (adapter RX) |
-| RV1106 | USB-C, in Maskrom or Loader mode |
+CMSIS-DAP probe on the MCU SWD pins and a USB-UART on the GX8002 UART0, both
+with MODE held high (see [Wiring](#wiring)), and the board's RV1106 USB-C
+port, with the RV1106 in Maskrom or Loader mode.
 
 The operator picks the bundle folder with 选择文件夹…, which opens the system
 folder dialog on the station computer; the page then marks which images the
