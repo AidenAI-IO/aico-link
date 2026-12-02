@@ -42,7 +42,12 @@ it('produces HTTP-safe UUIDs and SHA-256 hashes at padding and chunk boundaries'
   }
 });
 it('bounds archive headers and uploads only one authenticated chunk at a time', async () => {
-  const header = { protection: { algorithm: 'sha256-chunked' }, created_at: '2026-11-24' };
+  const header = {
+    format: 'aico-backup',
+    version: 1,
+    protection: { algorithm: 'sha256-chunked', kdf: 'none', chunk_size: 1024 * 1024 },
+    created_at: '2026-11-24T00:00:00Z',
+  };
   const bytes = new TextEncoder().encode(JSON.stringify(header));
   const prefix = new Uint8Array(14);
   prefix.set(new TextEncoder().encode('AICOBKP1'));
