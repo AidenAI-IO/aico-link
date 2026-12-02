@@ -11,6 +11,22 @@ import (
 	"aico-agent/internal/agent"
 )
 
+func (s *Server) factoryResetMarkerPath() string {
+	return filepath.Join(s.options.BackupUserdataRoot, "system", "factory-reset.pending")
+}
+
+func (s *Server) factoryResetPending() bool {
+	if s.options.LocalAgent || s.options.ContainerAgent {
+		return false
+	}
+	_, err := os.Lstat(s.factoryResetMarkerPath())
+	return err == nil
+}
+
+func writeFactoryResetPending(w http.ResponseWriter) {
+	writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset pending; restart the board"})
+}
+
 // Queue the destructive work for early boot: no live writer or disconnected
 // browser can interrupt cleanup. The durable marker is removed only on success.
 func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +79,7 @@ func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "OTA state is unavailable")
 		return
 	}
-	marker := filepath.Join(s.options.BackupUserdataRoot, "system", "factory-reset.pending")
+	marker := s.factoryResetMarkerPath()
 	if _, err := os.Lstat(marker); err == nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset already queued; restart the board"})
 		return

@@ -51,6 +51,45 @@ func TestFactoryResetPendingBlocksMutationsAfterPortalRestart(t *testing.T) {
 	}
 }
 
+func TestFactoryResetPendingBlocksBackupStarts(t *testing.T) {
+	server := newRestoreTestServer(t, t.TempDir())
+	token, csrf := createRestoreTestSession(t, server)
+	if err := os.WriteFile(server.options.HardwareIDPath, []byte("board-test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const jobs = "/api/backup/jobs"
+	body := []byte(`{}`)
+	created := serveRestoreTestRequest(server, http.MethodPost, jobs, body, token, csrf, true)
+	if created.Code != http.StatusAccepted {
+		t.Fatalf("create before reset: %d %s", created.Code, created.Body.String())
+	}
+	job := decodeJSON(t, created)
+	jobPath := jobs + "/" + job["job_id"].(string)
+	marker := filepath.Join(server.options.BackupUserdataRoot, "system", "factory-reset.pending")
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blocked := serveRestoreTestRequest(server, http.MethodPost, jobs, body, token, csrf, true)
+	if blocked.Code != http.StatusLocked || decodeJSON(t, blocked)["reset_pending"] != true {
+		t.Errorf("create during reset: %d %s", blocked.Code, blocked.Body.String())
+	}
+	archive := serveRestoreTestRequest(server, http.MethodGet, jobPath+"/archive", nil, job["transfer_token"].(string), "", false)
+	if archive.Code != http.StatusLocked || decodeJSON(t, archive)["reset_pending"] != true {
+		t.Errorf("archive during reset: %d %s", archive.Code, archive.Body.String())
+	}
+	status := serveRestoreTestRequest(server, http.MethodGet, jobPath, nil, token, csrf, true)
+	if status.Code != http.StatusOK || decodeJSON(t, status)["state"] != backupJobReady {
+		t.Errorf("status during reset: %d %s", status.Code, status.Body.String())
+	}
+	cancelled := serveRestoreTestRequest(server, http.MethodDelete, jobPath, nil, token, csrf, true)
+	if cancelled.Code != http.StatusAccepted || decodeJSON(t, cancelled)["state"] != backupJobCancelled {
+		t.Errorf("cancel during reset: %d %s", cancelled.Code, cancelled.Body.String())
+	}
+}
+
 func TestFactoryResetRecoveryReboot(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
