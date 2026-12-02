@@ -11,11 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-<<<<<<< HEAD
 	agentmessages "aico-agent/internal/agent/messages"
-=======
 	"aico-agent/internal/agent/model"
->>>>>>> 682b735a6 (feat(agent): add a multi-step notification memory agent with restricted now.md annotations)
 
 	"github.com/tmc/langchaingo/llms"
 )
