@@ -61,6 +61,30 @@ afterEach(() => {
 });
 
 describe("React conversation", () => {
+  it("keeps displaying tool output when screenshot metadata has unexpected JSON values", () => {
+    mount([
+      { ...message("call", "tool_call", ""), tool_name: "screenshot" },
+      {
+        ...message(
+          "result",
+          "tool_result",
+          JSON.stringify({
+            format: "png",
+            data: "aGVsbG8=",
+            width: { unexpected: true },
+            action_output: { status: "done" },
+          }),
+        ),
+        tool_name: "screenshot",
+      },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /Ran 1 tool/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Called screenshot/ }));
+    expect(screen.getByText("Screenshot")).toBeTruthy();
+    expect(
+      screen.getByRole("img", { name: "Screenshot preview" }),
+    ).toBeTruthy();
+  });
   it("updates streamed text in the same node and retains expanded reasoning, spoken text, and tool details after completion", () => {
     const draft = {
       ...message(

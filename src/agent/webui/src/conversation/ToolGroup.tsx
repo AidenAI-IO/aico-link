@@ -48,7 +48,9 @@ function Result({ message }: { message: ConversationMessage }) {
           {metadata.map(([key, value]) => (
             <div className="tool-meta-item" key={key}>
               <div className="tool-meta-key">{key}</div>
-              <div className="tool-meta-value">{value}</div>
+              <div className="tool-meta-value">
+                {value == null ? "" : String(value)}
+              </div>
             </div>
           ))}
         </div>
