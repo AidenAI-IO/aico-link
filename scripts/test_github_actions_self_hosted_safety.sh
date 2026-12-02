@@ -58,6 +58,22 @@ def repo_branch_guarded?(condition, dynamic_runner)
   blocks_pr_events && requires_repo_branch && runner_guard
 end
 
+# issue_comment uses the default branch ref even when the job checks out PR
+# code. Require the caller identity as well as the event for that exception.
+BENCHMARK_COMMAND_GUARD = <<~'GUARD'.gsub(/\s+/, " ").strip
+  ${{ (inputs.pr_head_sha == '' && startsWith(github.ref, 'refs/heads/')
+  && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'issue_comment')
+  || (inputs.pr_head_sha != '' && github.event_name == 'issue_comment'
+  && github.event.action == 'created' && github.event.issue.pull_request
+  && github.workflow_ref == format('{0}/.github/workflows/benchmark-commands.yml@refs/heads/{1}', github.repository, github.event.repository.default_branch)) }}
+GUARD
+
+def workflow_triggers(workflow)
+  # YAML 1.1 reads the bare key `on` as true.
+  triggers = workflow["on"] || workflow[true] || {}
+  triggers.is_a?(Hash) ? triggers : Array(triggers).to_h { |name| [name, nil] }
+end
+
 failures = []
 
 branch_guard = "startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request' && github.event_name != 'pull_request_target'"
@@ -85,10 +101,16 @@ Dir.glob(File.join(workflow_dir, "*.{yml,yaml}")).sort.each do |file|
 
     dynamic_runner = dynamic_self_hosted_capable?(runs_on)
     condition = job["if"].to_s
-    next if repo_branch_guarded?(condition, dynamic_runner)
-
     relative_file = file.delete_prefix("#{repo_root}/")
-    failures << "#{relative_file}:#{job_name} can run on self-hosted without a job-level repo-branch guard"
+    triggers = workflow_triggers(workflow)
+    if triggers.key?("issue_comment")
+      failures << "#{relative_file}:#{job_name} cannot run directly on self-hosted from issue_comment"
+    elsif relative_file == ".github/workflows/benchmark.yml" && job_name == "run"
+      next if condition.gsub(/\s+/, " ").strip == BENCHMARK_COMMAND_GUARD
+      failures << "#{relative_file}:#{job_name} must restrict PR checkout to the default-branch benchmark command workflow"
+    elsif !repo_branch_guarded?(condition, dynamic_runner)
+      failures << "#{relative_file}:#{job_name} can run on self-hosted without a job-level repo-branch guard"
+    end
   end
 end
 
