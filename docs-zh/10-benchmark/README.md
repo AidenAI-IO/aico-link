@@ -421,6 +421,9 @@ Actions 摘要会提供仪表盘链接。
 | 手动分派 | `hardware` | ADB、VPhone、桌面和真实手机桥接用例（16 个） |
 | 手动分派 | `adb` | 在配置的模拟器上进行原生 Android 对比、内置 App 工作流和 Bridge 能力测试 |
 | 手动分派 | `all` | 所有目录用例；需要所有环境均已配置 |
+| pull request 上的 `/benchmark gate` 评论 | `baseline-gate` | 在解析出的 PR head 提交上运行 `benchmark/ci/baseline_gate_v1.json` 中的必过任务 |
+| pull request 上的 `/benchmark full` 评论 | `runnable` | 在 PR 分支上使用默认参数运行 Benchmark 工作流 |
+| 手动分派 | `baseline-gate` | 在任意仓库分支上运行同样的必过任务，例如合入前的 pull request 分支 |
 
 定时全量运行每天 Asia/Shanghai 时间 02:07 执行。它会选择环境为 `isolated`、`mobilegym` 或 `adb`
 且目录中 `runnable` 标志为 true 的所有用例。这包括两组 ADB 对比（四个用例），以及在 runner 所配置的 Android
@@ -452,8 +455,48 @@ VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple 
 当一个套件在多个环境 profile 中都有用例时，显式选择套件只会运行属于所请求 profile 的用例。没有匹配用例的选择仍会报错。
 
 pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但不会获得 Agent/Judge/Langfuse 的 secret，
-因此不会操作设备。真实的基准测试执行来自默认分支上的每日定时运行，或任意仓库分支上的手动 `workflow_dispatch`。
-pull request 和 fork 的 ref 仍然无法手动分派。
+因此不会操作设备。真实的基准测试执行来自默认分支上的每日定时运行、任意仓库分支上的手动 `workflow_dispatch`，
+或下文所述的 pull request 评论指令。
+
+### 基线门禁
+
+`benchmark/ci/baseline_gate_v1.json` 列出基线代码必须保持通过的任务。每个条目指定一个目录用例及其 `task_ids` 的子集，
+因此被门禁的任务沿用该用例的环境、并发数和评分约定。`plan.py validate` 会检查每个条目都指向一个自动目录用例和一个存在的任务，
+所以重命名或删除被门禁的任务会使 `CI` 工作流失败，直到门禁列表同步更新。
+
+这些任务选自 2026-11-12 至 2026-11-25 期间定时运行和手动分派运行的逐任务结果。入选条件是：在 `main` 上每次有评分的尝试都通过
+（至少五次），在所有分支上有评分尝试的通过率不低于 90%，并且在切换到 `google/gemini-3.5-flash-lite` 之后的每次尝试都通过。
+在 66 个符合条件的任务中，门禁为每种能力保留一到三个，并去掉近似重复的任务（例如 `episode_reflection_v1`，其用例在
+`episode_reflection_v2` 中重复；同一设置搜索的 Aico App 文本输入变体；以及十四个相似 PersonaMem 召回中的大部分）。
+门禁还排除了准备时间占主导的用例：内置 Android App 工作流和 Aico App 用例。10 个用例中的 18 个任务使一次门禁运行约为五分钟。
+当 Agent 模型或被门禁的套件发生变化时，请重新校准这份列表。
+
+`baseline-gate` profile 将每个被门禁的任务运行一次，并把 `BENCHMARK_REPEATS` 强制设为 1。随后 `ci.gate_verdict` 只重跑未通过的任务，
+当某个任务在两次运行中都未通过时，作业（检查名 `baseline-gate`）失败。作业摘要把这类任务标记为 `regression`（某次运行将其评为失败），
+或 `unverified`（没有任何运行产生评分：评分模型错误、超时、跳过、runner 标记为不归因于 Agent 的失败，或缺少结果）。如果一次失败的尝试没有调用任何工具，
+却在回复中写出了 `<parcel_call>` 或 `default_api:<tool>` 这类工具调用标记，就记为 `model_format`。这是模型输出缺陷，
+在 `google/gemini-3.5-flash-lite` 的尝试中约占 5%，并不代表 Agent 的决策发生了变化。仅以这种方式失败的任务会作为警告报告，
+不会使门禁失败。门禁运行会禁用 Langfuse 遥测，并跳过发布和看板生成，因此任务子集永远不会显示为套件退化。
+
+#### 检查 pull request
+
+`Benchmark commands` 工作流来自默认分支。对于打开的 pull request，GitHub 将作者标记为 `MEMBER` 或 `OWNER` 时，
+工作流会接受正文恰好为 `/benchmark gate` 或 `/benchmark full` 的新评论。发送指令前请先审查 PR 当前的 head 提交，
+包括 `benchmark/` 下的改动。选中的 PR 代码会在带有基准凭据的自托管 runner 上运行，并生成基准结果。
+
+- `/benchmark gate` 在处理指令时获取 PR 当前的 head SHA，并将本次运行固定到该提交。
+  默认分支提供任务列表和判定代码。规划成功后，工作流将提交状态设为 pending，在自托管 runner 上检出该 SHA，
+  并将未通过的任务重跑一次。GitHub 托管的报告作业会回复结果和被测 SHA，并更新提交状态。此指令支持 fork PR。
+  要测试后续推送，请重新发送评论。
+- `/benchmark full` 在 PR 的 head 分支上分派 `benchmark.yml`，使用默认基准参数，包括 `profile=runnable`。
+  基准作业结束后，工作流会在 PR 下回复结果、被测提交、运行摘要链接，以及可用的报告产物链接。
+  GitHub 只能在本仓库的分支上分派此工作流，fork PR 请使用 `/benchmark gate`。如果分支还不支持 `report_pr`，请先从默认分支更新后再重试。
+
+要把门禁作为合入要求，请在 `main` 的 ruleset 中把 `baseline-gate` 添加为必需的状态检查。仓库内的分支也可以不经 pull request 直接检查：
+
+```bash
+gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
+```
 
 手动分派工作流时，使用 `model` 下拉菜单为该次运行选择 Agent 模型。手动分派默认使用
 `google/gemini-3.5-flash-lite`，这也是定时运行所用的模型。
