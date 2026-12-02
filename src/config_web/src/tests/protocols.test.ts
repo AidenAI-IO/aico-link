@@ -9,6 +9,7 @@ import { request } from '../api/client';
 import { connect } from '../api/wifi';
 import { wifiEndpoint } from '../pages/MCP';
 import { createRouter } from '../app/router';
+import { routeTransitionDirection } from '../app/App';
 import {
   currentNetworks,
   otherNetworks,
@@ -204,6 +205,14 @@ it('decodes route metadata and leaves download, external, and standalone page li
     anchor.remove();
   }
   router.stop();
+});
+it('uses route depth to choose phone page transition direction', () => {
+  const route = (path: string) => ({ path, pattern: path, name: path, params: {}, query: {} });
+  expect(routeTransitionDirection(route('/model'), route('/model/providers'))).toBe('forward');
+  expect(routeTransitionDirection(route('/model/providers/edit'), route('/model/providers'))).toBe(
+    'backward',
+  );
+  expect(routeTransitionDirection(route('/model'), route('/voice'))).toBe('forward');
 });
 describe('Wi-Fi protocol', () => {
   it('requires a proxy URL, parses ordered BSS security and keeps stable network ordering', () => {

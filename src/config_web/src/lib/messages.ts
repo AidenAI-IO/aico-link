@@ -3,6 +3,9 @@ export const messages: Record<string, Record<string, string>> = {
     'lan.password_min_length': 'Use at least {{n}} characters.',
     'config.invalid_value': 'Enter a valid value.',
     'action.confirm': 'Confirm',
+    'connection.disconnected_title': 'Aico Link disconnected',
+    'connection.disconnected_help':
+      'This page is no longer available. Go back and reconnect Aico Link.',
     'storage.full_backup_caption': 'Full data backup',
     'backup.browser_required': 'Open this page in a computer browser to create a full backup.',
     'action.reboot': 'Restart device',
@@ -1391,6 +1394,8 @@ export const messages: Record<string, Record<string, string>> = {
     'lan.password_min_length': '请使用至少 {{n}} 个字符。',
     'config.invalid_value': '请输入有效值。',
     'action.confirm': '确认',
+    'connection.disconnected_title': 'Aico Link 已断开连接',
+    'connection.disconnected_help': '当前页面无法继续操作。请返回并重新连接 Aico Link。',
     'storage.full_backup_caption': '完整数据备份',
     'backup.browser_required': '请在电脑浏览器中打开此页面以创建完整备份。',
     'action.reboot': '重启设备',
