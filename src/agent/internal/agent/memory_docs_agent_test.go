@@ -42,7 +42,9 @@ func TestMemoryAgentEditsEntriesAndForgetsRecords(t *testing.T) {
 		t.Fatalf("model calls = %d, want 3", scripted.calls)
 	}
 	// The second step's results report the search hit and the rejected edit.
-	if !strings.Contains(scripted.inputs[2], "record employer") || !strings.Contains(scripted.inputs[2], "old line not found") {
+	// The record was migrated into user.md and deleted by the first run, so
+	// search finds only the document entry.
+	if !strings.Contains(scripted.inputs[2], "user.md: - 用户在星河科技上班") || strings.Contains(scripted.inputs[2], "record employer") || !strings.Contains(scripted.inputs[2], "old line not found") {
 		t.Fatalf("step results = %s", scripted.inputs[2])
 	}
 	docs, err := store.Read()

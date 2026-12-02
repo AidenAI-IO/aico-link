@@ -145,13 +145,13 @@ func TestMemoryDocsForgetDoesNotReturnFromAnUnchangedRecord(t *testing.T) {
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil || scripted.calls != 3 {
 		t.Fatalf("calls = %d, err = %v", scripted.calls, err)
 	}
-	// Only the new record is offered for integration; the unchanged employer
-	// record is listed as existing, for deletion only.
-	if !strings.Contains(scripted.inputs[2], `"saved_records":[{"id":"home"`) || !strings.Contains(scripted.inputs[2], `"existing_records":[`) {
+	// Records are deleted once integrated, so the forgotten employer has no
+	// record left to come back from: only the new record is offered.
+	if !strings.Contains(scripted.inputs[2], `"saved_records":[{"id":"home"`) || strings.Contains(scripted.inputs[2], "星河科技") {
 		t.Fatalf("third rewrite input = %s", scripted.inputs[2])
 	}
-	if results, err := longTerm.Search(ctx, MemoryQuery{Limit: 10}); err != nil || len(results) != 2 {
-		t.Fatalf("active records after deletion = %#v, err = %v", results, err)
+	if results, err := longTerm.Search(ctx, MemoryQuery{Limit: 10}); err != nil || len(results) != 0 {
+		t.Fatalf("records left after migration = %#v, err = %v", results, err)
 	}
 }
 

@@ -46,6 +46,7 @@ Tools (each action is an object with "tool" and its fields):
 
 Rules:
 - Only the user's own words in new_user_messages and new_records may add or change entries. Assistant replies are not evidence.
+- Every new record must end up in user.md, now.md or a topic unless it is small talk, a secret or no longer true: the record itself is deleted after this run.
 - Before adding, search for an existing entry on the same subject; replace it instead of adding a duplicate. Keep different facts separate even on one subject, such as the user's own address and a relative's address.
 - When the user corrects something, replace the old entry and forget the records that state the old version. When the user asks to forget something, use forget.
 - Remove now.md entries whose date has passed.
