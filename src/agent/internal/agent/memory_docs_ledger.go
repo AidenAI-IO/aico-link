@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -78,11 +79,13 @@ func (s *MemoryDocStore) appendLedgerLocked(changes map[string][2]string, writer
 		revision = entries[len(entries)-1].Revision
 	}
 	added := false
-	for _, file := range []string{"user.md", "now.md"} {
-		pair, ok := changes[file]
-		if !ok {
-			continue
-		}
+	files := make([]string, 0, len(changes))
+	for file := range changes {
+		files = append(files, file)
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		pair := changes[file]
 		before, after := memoryDocLines(pair[0]), memoryDocLines(pair[1])
 		removedLines, addedLines := lineDifference(before, after), lineDifference(after, before)
 		if len(removedLines) == 0 && len(addedLines) == 0 {

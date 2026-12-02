@@ -251,8 +251,14 @@ func (s *MemoryDocStore) writeStateLocked(state memoryDocsState) error {
 // system prompt, or "" when both are empty.
 func (s *MemoryDocStore) PromptSection() (string, error) {
 	docs, err := s.Read()
-	if err != nil || docs.empty() {
+	if err != nil {
 		return "", err
+	}
+	s.mu.Lock()
+	index := s.readIndexLocked()
+	s.mu.Unlock()
+	if docs.empty() && index == "" {
+		return "", nil
 	}
 	var b strings.Builder
 	if docs.User != "" {
@@ -263,6 +269,11 @@ func (s *MemoryDocStore) PromptSection() (string, error) {
 	if docs.Now != "" {
 		b.WriteString("### Current matters (now.md)\n")
 		b.WriteString(docs.Now)
+		b.WriteString("\n")
+	}
+	if index != "" {
+		b.WriteString("### Topics (index.md; open one with recall_memory)\n")
+		b.WriteString(index)
 		b.WriteString("\n")
 	}
 	return strings.TrimSpace(b.String()), nil
@@ -450,6 +461,9 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	if accepted || state.ConsolidatedAt != "" {
 		next.ConsolidatedAt = now.Format(time.RFC3339)
 	}
+	if err := c.store.regenerateIndexLocked(now); err != nil {
+		c.logf("[memory-docs] regenerate topic index failed: %v", err)
+	}
 	return c.store.writeStateLocked(next)
 }
 
@@ -606,6 +620,12 @@ func (c *memoryDocsConsolidator) propose(ctx context.Context, input memoryDocsIn
 
 // validateMemoryDocs returns why a proposed rewrite must be rejected, or "".
 func validateMemoryDocs(current, proposed memoryDocs, notificationOnly bool) string {
+	return validateMemoryDocsMoves(current, proposed, notificationOnly, nil)
+}
+
+// validateMemoryDocsMoves is validateMemoryDocs where entries in moved, added
+// to a topic in the same run, do not count as removals.
+func validateMemoryDocsMoves(current, proposed memoryDocs, notificationOnly bool, moved map[string]bool) string {
 	if n := utf8.RuneCountInString(proposed.User); n > memoryDocsUserMaxRunes {
 		return fmt.Sprintf("user.md has %d characters", n)
 	}
@@ -620,6 +640,11 @@ func validateMemoryDocs(current, proposed memoryDocs, notificationOnly bool) str
 		// A replaced entry removes one line and adds another; only entries
 		// removed without a replacement count toward the limit.
 		removed := countRemovedLines(before, after) - countRemovedLines(after, before)
+		for _, line := range lineDifference(before, after) {
+			if moved[line] {
+				removed--
+			}
+		}
 		limit := len(before) / 4
 		if limit < memoryDocsMinRemovableLines {
 			limit = memoryDocsMinRemovableLines

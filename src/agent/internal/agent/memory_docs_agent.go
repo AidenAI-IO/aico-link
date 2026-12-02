@@ -32,12 +32,14 @@ const memoryAgentInstructions = `You maintain two short memory documents about t
 Documents:
 - user.md: stable facts about the user: identity, how to address them, preferences, rules, addresses, people in their life, work, health constraints such as allergies.
 - now.md: what the user is dealing with now: trips, plans, appointments, deadlines, things they wait for. Use absolute dates from current_time.
+- topics/<slug>.md: details that do not fit those two documents, one subject per file, such as a relative, a project or a trip. Each topic has a one-line summary that appears in the topic index. Keep user.md and now.md short; put supporting details and finished matters into topics.
 Each entry is one line starting with "- ", written as a statement about the user in the user's language, such as "- 用户希望回复尽量简短".
 
 Tools (each action is an object with "tool" and its fields):
-- {"tool": "view", "file": "user.md" | "now.md"}: show a document.
-- {"tool": "search", "query": "words"}: search the documents and saved records for related entries; returns record ids.
-- {"tool": "edit", "file": "user.md" | "now.md", "op": "add", "line": "- ..."}: add an entry.
+- {"tool": "view", "file": "user.md" | "now.md" | "topics/<slug>.md"}: show a document.
+- {"tool": "search", "query": "words"}: search the documents, topics and saved records for related entries; returns record ids.
+- {"tool": "edit", "file": "user.md" | "now.md" | "topics/<slug>.md", "op": "add", "line": "- ..."}: add an entry. Adding to a topic that does not exist creates it.
+- {"tool": "topic", "file": "topics/<slug>.md", "summary": "one line", "until": "YYYY-MM-DD" (optional end date of a time-bound matter), "state": "active" | "archived" (optional)}: set a topic's summary, end date or state. Every new topic needs a summary. Slugs use lowercase letters, digits and hyphens.
 - {"tool": "edit", "file": ..., "op": "replace", "old": "- exact existing line", "line": "- new line"}: change an entry.
 - {"tool": "edit", "file": ..., "op": "delete", "old": "- exact existing line"}: remove an entry.
 - {"tool": "forget", "file": "user.md" | "now.md", "lines": ["- exact existing line"], "record_ids": ["id"]}: when the user asks to forget something, delete it everywhere: the entries and the saved records that state it. Use only record ids returned by search or listed in the input. Also use record_ids alone for records that state something the user corrected.
@@ -49,7 +51,7 @@ Rules:
 - Remove now.md entries whose date has passed.
 - Do not record small talk, passing remarks without lasting value, one-off requests, questions to the assistant, or secrets such as passwords and codes.
 - Change nothing the input does not support. If nothing needs to change, return done immediately.
-- user.md must stay under 2000 characters and now.md under 1500; keep the most useful entries when space is short.`
+- user.md must stay under 2000 characters, now.md under 1500 and each topic under 3000. When space is short, move details into a topic rather than dropping them. Keep the topic index to about 30 topics by merging or archiving topics that no longer matter.`
 
 type memoryAgentAction struct {
 	Tool      string   `json:"tool"`
@@ -60,6 +62,9 @@ type memoryAgentAction struct {
 	Query     string   `json:"query"`
 	Lines     []string `json:"lines"`
 	RecordIDs []string `json:"record_ids"`
+	Summary   string   `json:"summary"`
+	Until     string   `json:"until"`
+	State     string   `json:"state"`
 }
 
 type memoryAgentStep struct {
@@ -76,13 +81,24 @@ type memoryAgentRun struct {
 	forget    []string
 	forgotten []string
 	edits     int
+	topics    map[string]memoryTopic
+	original  map[string]memoryTopic
+	used      map[string]bool
 }
 
 func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, deletable map[string]int) (memoryDocs, bool, error) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, memoryAgentTimeout)
 	defer cancel()
-	run := &memoryAgentRun{docs: current, records: records, deletable: deletable, seenIDs: map[string]bool{}}
+	topics, err := c.store.readTopicsLocked()
+	if err != nil {
+		return current, false, err
+	}
+	original := make(map[string]memoryTopic, len(topics))
+	for slug, topic := range topics {
+		original[slug] = topic
+	}
+	run := &memoryAgentRun{docs: current, records: records, deletable: deletable, seenIDs: map[string]bool{}, topics: topics, original: original, used: map[string]bool{}}
 	// The consolidator already limits new records to one batch that fits the
 	// input budget; later batches arrive in later runs.
 	newRecords := input.SavedRecords
@@ -96,6 +112,7 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		"new_user_messages":  input.NewUserMessages,
 		"new_records":        newRecords,
 		"saved_record_count": len(records),
+		"topic_index":        c.store.readIndexLocked(),
 	})
 	messages := []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, memoryAgentInstructions),
@@ -138,7 +155,18 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
 	}
 	proposed := run.docs
-	if reason := validateMemoryDocs(current, proposed, false); reason != "" {
+	moved := map[string]bool{}
+	for slug, topic := range run.topics {
+		before := memoryDocLines(run.original[slug].Body)
+		for _, line := range lineDifference(memoryDocLines(topic.Body), before) {
+			moved[line] = true
+		}
+	}
+	reason := validateMemoryDocsMoves(current, proposed, false, moved)
+	if reason == "" {
+		reason = run.validateTopics()
+	}
+	if reason != "" {
 		c.logf("[memory-docs] rejected agent run after %d steps: %s", steps, reason)
 		return current, false, nil
 	}
@@ -152,6 +180,20 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		if err := c.store.writeLocked(current, proposed, now, "memory_agent", memoryDocsSources(input)); err != nil {
 			return current, false, err
 		}
+	}
+	var used []string
+	for slug, topic := range run.topics {
+		if before, ok := run.original[slug]; !ok || before != topic {
+			if err := c.store.writeTopicLocked(before, topic, now, "memory_agent", memoryDocsSources(input)); err != nil {
+				return proposed, true, err
+			}
+		}
+	}
+	for slug := range run.used {
+		used = append(used, slug)
+	}
+	if err := c.store.touchTopicsLocked(used, now); err != nil {
+		c.logf("[memory-docs] record topic use failed: %v", err)
 	}
 	if err := c.store.redactLedgerLocked(run.forgotten); err != nil {
 		return proposed, true, err
@@ -170,6 +212,9 @@ func (r *memoryAgentRun) do(action memoryAgentAction) string {
 		if !ok {
 			return "view: unknown file " + action.File
 		}
+		if slug := topicSlugFromFile(action.File); slug != "" {
+			r.used[slug] = true
+		}
 		if text == "" {
 			return action.File + " is empty"
 		}
@@ -180,6 +225,8 @@ func (r *memoryAgentRun) do(action memoryAgentAction) string {
 		return r.edit(action)
 	case "forget":
 		return r.forgetContent(action)
+	case "topic":
+		return r.setTopic(action)
 	default:
 		return "unknown tool " + action.Tool
 	}
@@ -192,15 +239,83 @@ func (r *memoryAgentRun) file(name string) (string, bool) {
 	case "now.md":
 		return r.docs.Now, true
 	}
+	if slug := topicSlugFromFile(name); slug != "" {
+		return r.topics[slug].Body, true
+	}
 	return "", false
 }
 
 func (r *memoryAgentRun) setFile(name, text string) {
-	if strings.TrimSpace(name) == "user.md" {
+	switch strings.TrimSpace(name) {
+	case "user.md":
 		r.docs.User = text
-	} else {
+	case "now.md":
 		r.docs.Now = text
+	default:
+		slug := topicSlugFromFile(name)
+		topic, ok := r.topics[slug]
+		if !ok {
+			topic = memoryTopic{Slug: slug, State: "active"}
+		}
+		topic.Body = text
+		r.topics[slug] = topic
+		r.used[slug] = true
 	}
+}
+
+func memoryAgentFileLimit(name string) int {
+	switch strings.TrimSpace(name) {
+	case "user.md":
+		return memoryDocsUserMaxRunes
+	case "now.md":
+		return memoryDocsNowMaxRunes
+	}
+	return memoryTopicMaxRunes
+}
+
+// setTopic changes a topic's summary, end date or state.
+func (r *memoryAgentRun) setTopic(action memoryAgentAction) string {
+	slug := topicSlugFromFile(action.File)
+	if slug == "" {
+		return "topic: file must be topics/<slug>.md with a lowercase slug"
+	}
+	topic, ok := r.topics[slug]
+	if !ok {
+		topic = memoryTopic{Slug: slug, State: "active"}
+	}
+	if summary := strings.TrimSpace(action.Summary); summary != "" {
+		topic.Summary = strings.Join(strings.Fields(summary), " ")
+	}
+	if until := strings.TrimSpace(action.Until); until != "" {
+		if _, err := time.Parse("2006-01-02", until); err != nil {
+			return "topic: until must be YYYY-MM-DD"
+		}
+		topic.Until = until
+	}
+	switch strings.TrimSpace(action.State) {
+	case "":
+	case "active", "archived":
+		topic.State = strings.TrimSpace(action.State)
+	default:
+		return "topic: state must be active or archived"
+	}
+	r.topics[slug] = topic
+	r.used[slug] = true
+	return "topic " + slug + ": ok"
+}
+
+// validateTopics rejects a run that leaves a changed topic without a
+// summary.
+func (r *memoryAgentRun) validateTopics() string {
+	for slug, topic := range r.topics {
+		if before, ok := r.original[slug]; ok && before == topic {
+			continue
+		}
+		if topic.Summary == "" {
+			return "topics/" + slug + ".md has no summary"
+		}
+	}
+	return ""
 }
 
 func (r *memoryAgentRun) edit(action memoryAgentAction) string {
@@ -248,10 +363,7 @@ func (r *memoryAgentRun) edit(action memoryAgentAction) string {
 		return "edit: op must be add, replace or delete"
 	}
 	next := strings.Join(lines, "\n")
-	limit := memoryDocsUserMaxRunes
-	if strings.TrimSpace(action.File) == "now.md" {
-		limit = memoryDocsNowMaxRunes
-	}
+	limit := memoryAgentFileLimit(action.File)
 	if n := utf8.RuneCountInString(next); n > limit {
 		return fmt.Sprintf("edit rejected: %s would have %d characters, limit %d", action.File, n, limit)
 	}
@@ -281,11 +393,21 @@ func (r *memoryAgentRun) search(query string) string {
 		score int
 	}
 	var hits []hit
-	for _, file := range []string{"user.md", "now.md"} {
+	files := []string{"user.md", "now.md"}
+	for slug := range r.topics {
+		files = append(files, memoryTopicsDir+"/"+slug+".md")
+	}
+	sort.Strings(files[2:])
+	for _, file := range files {
 		text, _ := r.file(file)
 		for _, line := range memoryDocLines(text) {
 			if s := score(line); s > 0 {
 				hits = append(hits, hit{file + ": " + line, s})
+			}
+		}
+		if slug := topicSlugFromFile(file); slug != "" {
+			if s := score(r.topics[slug].Summary); s > 0 {
+				hits = append(hits, hit{file + " (summary): " + r.topics[slug].Summary, s})
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,5 +59,85 @@ func TestMemoryAgentEditsEntriesAndForgetsRecords(t *testing.T) {
 	ledger, err := os.ReadFile(filepath.Join(memoryDir, "user", memoryDocsLedgerFile))
 	if err != nil || strings.Contains(string(ledger), "星河科技") || !strings.Contains(string(ledger), memoryDocsForgottenMarker) || !strings.Contains(string(ledger), "用户喝咖啡不加糖") {
 		t.Fatalf("ledger = %s, err = %v", ledger, err)
+	}
+}
+
+func TestMemoryAgentMovesDetailsIntoTopics(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	store := newMemoryDocStore(memoryDir)
+	// Four entries: removing more than three without a move would be rejected.
+	start := "- 用户女儿叫朵朵\n- 朵朵读二年级\n- 朵朵在西湖小学\n- 朵朵喜欢乐高\n- 用户喝咖啡不加糖"
+	store.mu.Lock()
+	if err := store.writeLocked(memoryDocs{}, memoryDocs{User: start}, time.Now(), "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writeStateLocked(memoryDocsState{ConsolidatedAt: time.Now().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Unlock()
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [
+			{"tool": "edit", "file": "topics/family.md", "op": "add", "line": "- 朵朵读二年级"},
+			{"tool": "edit", "file": "topics/family.md", "op": "add", "line": "- 朵朵在西湖小学"},
+			{"tool": "edit", "file": "topics/family.md", "op": "add", "line": "- 朵朵喜欢乐高"},
+			{"tool": "topic", "file": "topics/family.md", "summary": "家人：女儿朵朵的学校和爱好"},
+			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 朵朵读二年级"},
+			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 朵朵在西湖小学"},
+			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 朵朵喜欢乐高"},
+			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 用户喝咖啡不加糖"}
+		], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")), model: scripted, location: time.UTC, now: time.Now}
+	if err := store.AppendMaterial([]string{"整理一下我女儿的信息"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Three moved entries do not count as removals; the one real removal is
+	// within the limit.
+	docs, _ := store.Read()
+	if docs.User != "- 用户女儿叫朵朵" {
+		t.Fatalf("user.md = %q", docs.User)
+	}
+	section, err := store.PromptSection()
+	if err != nil || !strings.Contains(section, "topics/family.md: 家人：女儿朵朵的学校和爱好") {
+		t.Fatalf("prompt section = %q, err = %v", section, err)
+	}
+}
+
+func TestMemoryTopicLifecycleArchivesEndedAndOverBudgetTopics(t *testing.T) {
+	store := newMemoryDocStore(t.TempDir())
+	now := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	write := func(topic memoryTopic, used time.Time) {
+		t.Helper()
+		if err := store.writeTopicLocked(memoryTopic{}, topic, now, "test", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.touchTopicsLocked([]string{topic.Slug}, used); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(memoryTopic{Slug: "trip", State: "active", Summary: "三月北京出差", Until: "2027-03-12", Body: "- 住王府井"}, now.Add(-time.Hour))
+	for i := 0; i < memoryIndexMaxTopics+2; i++ {
+		write(memoryTopic{Slug: fmt.Sprintf("t%02d", i), State: "active", Summary: "主题", Body: "- x"}, now.Add(-time.Duration(i)*time.Hour))
+	}
+	if err := store.regenerateIndexLocked(now); err != nil {
+		t.Fatal(err)
+	}
+	topics, _ := store.readTopicsLocked()
+	if topics["trip"].State != "archived" {
+		t.Fatalf("ended trip state = %q", topics["trip"].State)
+	}
+	// The least recently used topics leave the index first.
+	if topics["t00"].State != "active" || topics[fmt.Sprintf("t%02d", memoryIndexMaxTopics+1)].State != "archived" {
+		t.Fatalf("budget fallback archived the wrong topics")
+	}
+	if index := store.readIndexLocked(); strings.Count(index, "\n")+1 > memoryIndexMaxTopics || strings.Contains(index, "trip") {
+		t.Fatalf("index = %s", index)
 	}
 }
