@@ -636,11 +636,13 @@ func (t *ForgetMemoryTool) Call(ctx context.Context, input string) (string, erro
 		req.Reason = "user requested"
 	}
 	if memoryDocsEnabled() {
-		if handled, err := memoryDocStoreFor(t.store).DeleteEntry(req.ID); handled {
-			if err != nil {
-				return "", err
+		if docs := memoryDocStoreFor(t.store); docs != nil {
+			if handled, err := docs.DeleteEntry(req.ID); handled {
+				if err != nil {
+					return "", err
+				}
+				return encodeToolJSON(map[string]string{"status": "deleted", "id": req.ID})
 			}
-			return encodeToolJSON(map[string]string{"status": "deleted", "id": req.ID})
 		}
 	}
 	store := t.store

@@ -195,6 +195,7 @@ func (p *NotificationMemoryProcessor) resolveRecordsWithAgent(ctx context.Contex
 	}
 
 	steps, actions := 0, 0
+	completed := false
 	var totalUsage memoryAgentUsage
 	for steps < notificationAgentMaxSteps && actions < notificationAgentMaxActions {
 		steps++
@@ -215,12 +216,15 @@ func (p *NotificationMemoryProcessor) resolveRecordsWithAgent(ctx context.Contex
 		if len(step.Actions) == 0 {
 			p.logf("[notification-agent] step=%d actions=[] done=%t tokens=in:%d/cached:%d/out:%d in %s",
 				steps, step.Done, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
+			completed = true
 			break
 		}
+		budgetExhausted := false
 		results := make([]string, 0, len(step.Actions))
 		summaries := make([]string, 0, len(step.Actions))
 		for _, action := range step.Actions {
 			if actions >= notificationAgentMaxActions {
+				budgetExhausted = true
 				results = append(results, "action budget exhausted")
 				summaries = append(summaries, "budget_exhausted")
 				break
@@ -233,11 +237,17 @@ func (p *NotificationMemoryProcessor) resolveRecordsWithAgent(ctx context.Contex
 		p.logf("[notification-agent] step=%d actions=[%s] done=%t tokens=in:%d/cached:%d/out:%d in %s",
 			steps, strings.Join(summaries, ", "), step.Done, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
 		if step.Done {
+			if !budgetExhausted {
+				completed = true
+			}
 			break
 		}
 		payload, _ := json.Marshal(map[string]any{"results": results})
 		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
 			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
+	}
+	if !completed {
+		return fmt.Errorf("notification agent did not finish within %d steps and %d actions", notificationAgentMaxSteps, notificationAgentMaxActions)
 	}
 
 	if err := p.commitNotificationAgentRun(ctx, run); err != nil {
@@ -421,6 +431,20 @@ func (r *notificationAgentRun) updateFact(action notificationAgentAction) string
 		return "update_fact rejected: " + errMsg
 	}
 	delete(r.removes, id)
+	if prev, ok := r.updates[id]; ok {
+		merged := append([]string{}, prev.sourceIDs...)
+		seen := make(map[string]bool, len(merged))
+		for _, s := range merged {
+			seen[s] = true
+		}
+		for _, s := range sources {
+			if !seen[s] {
+				merged = append(merged, s)
+				seen[s] = true
+			}
+		}
+		sources = merged
+	}
 	r.updates[id] = notificationAgentStagedUpdate{id: id, content: content, expiresAt: expiresAt, sourceIDs: sources}
 	r.actionsDone++
 	return "update_fact " + id + ": ok"
@@ -539,12 +563,11 @@ func (p *NotificationMemoryProcessor) commitNotificationAgentRun(ctx context.Con
 				return err
 			}
 		}
-		// Apply new facts.
-		for i, save := range run.saves {
-			id := "tmp_notification_" + save.sourceIDs[0]
-			if i > 0 {
-				id = fmt.Sprintf("%s_%d", id, i)
-			}
+		// Apply new facts using a content/source-derived ID independent of save order.
+		for _, save := range run.saves {
+			sortedSources := append([]string{}, save.sourceIDs...)
+			sort.Strings(sortedSources)
+			id := "tmp_notification_" + stableMemoryID("tmp_notification", save.content+"|"+strings.Join(sortedSources, ","))
 			item := p.buildNotificationAgentItem(id, save.content, save.expiresAt, save.sourceIDs, run.recordsByContext, MemoryResult{})
 			if _, err := p.temporary.ApplyMemoryIntent(ctx, MemoryIntent{
 				Item:   item,

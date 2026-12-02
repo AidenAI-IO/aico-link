@@ -266,14 +266,22 @@ func (s *MemoryDocStore) ReplaceEntry(file, target, content, writer, source stri
 	}
 	next := current
 	removed := ""
-	for _, doc := range []struct {
+	docRefs := []struct {
 		name string
 		text *string
-	}{{"user.md", &next.User}, {"now.md", &next.Now}} {
-		lines := memoryDocLines(*doc.text)
-		if i := matchMemoryDocLine(doc.name, lines, target); i >= 0 {
-			removed = lines[i]
-			*doc.text = strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
+	}{{"user.md", &next.User}, {"now.md", &next.Now}}
+	// Prefer an exact ID or exact normalized text match across both documents
+	// before falling back to a unique substring match.
+	for _, exactOnly := range []bool{true, false} {
+		for _, doc := range docRefs {
+			lines := memoryDocLines(*doc.text)
+			if i := matchMemoryDocLineMode(doc.name, lines, target, exactOnly); i >= 0 {
+				removed = lines[i]
+				*doc.text = strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
+				break
+			}
+		}
+		if removed != "" {
 			break
 		}
 	}
@@ -303,6 +311,13 @@ func (s *MemoryDocStore) ReplaceEntry(file, target, content, writer, source stri
 // matchMemoryDocLine finds the line target names: its entry id, the same
 // text, or the only line that contains the text or is contained in it.
 func matchMemoryDocLine(file string, lines []string, target string) int {
+	if i := matchMemoryDocLineMode(file, lines, target, true); i >= 0 {
+		return i
+	}
+	return matchMemoryDocLineMode(file, lines, target, false)
+}
+
+func matchMemoryDocLineMode(file string, lines []string, target string, exactOnly bool) int {
 	key := memoryDocMatchKey(target)
 	if key == "" {
 		return -1
@@ -316,12 +331,12 @@ func matchMemoryDocLine(file string, lines []string, target string) int {
 		if lineKey == key {
 			return i
 		}
-		if strings.Contains(lineKey, key) || strings.Contains(key, lineKey) {
+		if !exactOnly && (strings.Contains(lineKey, key) || strings.Contains(key, lineKey)) {
 			candidate = i
 			candidates++
 		}
 	}
-	if candidates == 1 {
+	if !exactOnly && candidates == 1 {
 		return candidate
 	}
 	return -1

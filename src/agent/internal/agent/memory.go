@@ -151,6 +151,14 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Serialize against any in-flight document consolidation so cleared
+	// documents cannot be written back after ClearAll returns.
+	docStore := newMemoryDocStore(m.storageDir)
+	docStore.consolidateMu.Lock()
+	defer docStore.consolidateMu.Unlock()
+	docStore.mu.Lock()
+	defer docStore.mu.Unlock()
+
 	fl := NewFileLock(m.storageDir)
 	if err := fl.Lock(m.lockTimeout); err != nil {
 		return fmt.Errorf("lock for removing memory %q: %w", agentName, err)

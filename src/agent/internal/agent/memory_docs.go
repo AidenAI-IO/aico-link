@@ -571,6 +571,8 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		case res.conflict:
 			c.logf("[memory-docs] skipped notification commit after concurrent document edit")
 			factsDeferred, factsConflict = true, true
+		case !res.accepted:
+			factsDeferred = true
 		default:
 			docs = res.docs
 			accepted = accepted || res.accepted
@@ -1053,21 +1055,21 @@ const memoryDocsInflightWait = 90 * time.Second
 // about to delete: it moves them into the material queue, which takes no
 // model call, then consolidates in the background so the clear itself does
 // not wait for the model.
-func (r *Runtime) prepareMemoryDocsForClear() {
+func (r *Runtime) prepareMemoryDocsForClear() error {
 	consolidator := r.memoryDocsConsolidator(r.ConfigSnapshot(), r.models)
 	if consolidator == nil {
-		return
+		return nil
 	}
 	if err := consolidator.queueSessionMaterial(); err != nil {
 		if r.logger != nil {
 			r.logger.Warn("[memory-docs] keep messages before clearing history failed: %v", err)
 		}
-		return
+		return err
 	}
 	memoryDocsInflightMu.Lock()
 	if _, running := memoryDocsInflight[r]; running {
 		memoryDocsInflightMu.Unlock()
-		return
+		return nil
 	}
 	done := make(chan struct{})
 	memoryDocsInflight[r] = done
@@ -1083,6 +1085,7 @@ func (r *Runtime) prepareMemoryDocsForClear() {
 			r.logger.Warn("[memory-docs] consolidation after clearing history failed: %v", err)
 		}
 	}()
+	return nil
 }
 
 // waitMemoryDocsConsolidation waits for a consolidation started by a history

@@ -500,6 +500,9 @@ func (r *memoryAgentRun) edit(action memoryAgentAction) string {
 		return "edit: unknown file " + action.File
 	}
 	lines := memoryDocLines(text)
+	if strings.ContainsAny(strings.TrimSpace(action.Line), "\r\n") {
+		return "edit rejected: single-entry edit must not contain multiple lines"
+	}
 	line := normalizeMemoryDocList(action.Line)
 	old := normalizeMemoryDocList(action.Old)
 	index := -1
@@ -565,8 +568,9 @@ func (r *memoryAgentRun) search(query string) string {
 		return n
 	}
 	type hit struct {
-		text  string
-		score int
+		text     string
+		recordID string
+		score    int
 	}
 	var hits []hit
 	files := []string{"user.md", "now.md"}
@@ -578,19 +582,22 @@ func (r *memoryAgentRun) search(query string) string {
 		text, _ := r.file(file)
 		for _, line := range memoryDocLines(text) {
 			if s := score(line); s > 0 {
-				hits = append(hits, hit{file + ": " + line, s})
+				hits = append(hits, hit{text: file + ": " + line, score: s})
 			}
 		}
 		if slug := topicSlugFromFile(file); slug != "" {
 			if s := score(r.topics[slug].Summary); s > 0 {
-				hits = append(hits, hit{file + " (summary): " + r.topics[slug].Summary, s})
+				hits = append(hits, hit{text: file + " (summary): " + r.topics[slug].Summary, score: s})
 			}
 		}
 	}
 	for _, record := range r.records {
 		if s := score(record.Content); s > 0 {
-			hits = append(hits, hit{fmt.Sprintf("record %s (%s): %s", record.ID, record.Type, record.Content), s})
-			r.seenIDs[record.ID] = true
+			hits = append(hits, hit{
+				text:     fmt.Sprintf("record %s (%s): %s", record.ID, record.Type, record.Content),
+				recordID: record.ID,
+				score:    s,
+			})
 		}
 	}
 	if len(hits) == 0 {
@@ -603,6 +610,9 @@ func (r *memoryAgentRun) search(query string) string {
 	lines := make([]string, len(hits))
 	for i, h := range hits {
 		lines[i] = h.text
+		if h.recordID != "" {
+			r.seenIDs[h.recordID] = true
+		}
 	}
 	return "search results:\n" + strings.Join(lines, "\n")
 }

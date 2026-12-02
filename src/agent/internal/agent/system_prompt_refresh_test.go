@@ -13,7 +13,7 @@ import (
 func TestWithUserProfileSectionReplacesAndRemoves(t *testing.T) {
 	base := "You are the Aiden agent."
 	withProfile := withUserProfileSection(base, "- (preference) 用户希望回复尽量简短。")
-	if !strings.HasPrefix(withProfile, base+userProfileSectionHeader) || !strings.HasSuffix(withProfile, "用户希望回复尽量简短。") {
+	if !strings.HasPrefix(withProfile, base+currentUserProfileSectionHeader()) || !strings.HasSuffix(withProfile, "用户希望回复尽量简短。") {
 		t.Fatalf("added section = %q", withProfile)
 	}
 	replaced := withUserProfileSection(withProfile, "- (rule) Always use metric units.")

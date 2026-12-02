@@ -1860,7 +1860,9 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	}
 	// Clearing deletes the conversations the memory worker reads, so their
 	// unconsolidated turns are kept for consolidation first.
-	r.prepareMemoryDocsForClear()
+	if err := r.prepareMemoryDocsForClear(); err != nil {
+		return fmt.Errorf("keep unconsolidated memory messages before clear: %w", err)
+	}
 	if err := contextmanager.ClearAllSessions(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear backend context sessions: %w", err)
 	}

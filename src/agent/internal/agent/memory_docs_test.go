@@ -258,8 +258,8 @@ func TestMemoryDocsReadsEachSessionMessageOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	scripted := &memoryDocsScriptedModel{responses: []string{
-		`{"user_md": "", "now_md": "- 下周三飞北京"}`,
-		`{"user_md": "", "now_md": "- 下周三飞北京\\n- 周五回杭州"}`,
+		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 下周三飞北京"}], "done": true}`,
+		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 周五回杭州"}], "done": true}`,
 	}}
 	consolidator := &memoryDocsConsolidator{
 		sessionFolders: []string{folder}, store: newMemoryDocStore(memoryDir),
@@ -292,7 +292,7 @@ func TestMemoryDocsKeepsSessionMessagesBeforeAClear(t *testing.T) {
 	if _, err := manager.AppendMessagesWithResult([]messages.Message{{Role: messages.MessageRoleUser, Content: "我对海鲜过敏", Timestamp: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
-	scripted := &memoryDocsScriptedModel{responses: []string{`{"user_md": "- 用户对海鲜过敏", "now_md": ""}`}}
+	scripted := &memoryDocsScriptedModel{responses: []string{`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户对海鲜过敏"}], "done": true}`}}
 	consolidator := &memoryDocsConsolidator{
 		sessionFolders: []string{folder}, store: newMemoryDocStore(memoryDir),
 		longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
@@ -350,7 +350,7 @@ func TestMemoryDocsConsolidationDoesNotBlockForegroundAndPreservesConcurrentEdit
 	if err := store.AppendMaterial([]string{"旧消息"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	blocking := newMemoryDocsBlockingModel(0, `{"user_md": "- 后台写入", "now_md": ""}`)
+	blocking := newMemoryDocsBlockingModel(0, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 后台写入"}], "done": true}`)
 	consolidator := &memoryDocsConsolidator{
 		store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")),
 		temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
@@ -415,7 +415,7 @@ func TestMemoryDocsHistoryClearDuringConsolidationProcessesMessagesOnce(t *testi
 	if _, err := manager.AppendMessagesWithResult([]messages.Message{{Role: messages.MessageRoleUser, Content: "我对海鲜过敏", Timestamp: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
-	blocking := newMemoryDocsBlockingModel(0, `{"user_md": "- 用户对海鲜过敏", "now_md": ""}`, `{"user_md": "- 用户对海鲜过敏", "now_md": ""}`)
+	blocking := newMemoryDocsBlockingModel(0, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户对海鲜过敏"}], "done": true}`, `{"actions": [], "done": true}`)
 	consolidator := &memoryDocsConsolidator{
 		sessionFolders: []string{folder}, store: newMemoryDocStore(memoryDir),
 		longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
