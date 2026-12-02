@@ -1,4 +1,5 @@
 import type { Store } from "jotai/vanilla/store";
+import { bytes } from "./resources/model";
 import {
   conversationAtom,
   dispatchConversationAtom,
@@ -25,6 +26,7 @@ declare global {
       setRuntime(patch: Partial<RuntimeSnapshot>): void;
       closeMenu(): void;
       syncUI(): void;
+      formatBytes(value: number): string;
     };
     clearSession(): void;
     clearSessionAndMemory(): void;
@@ -43,6 +45,7 @@ export function installLegacyBridge(store: Store): () => void {
       store.set(runtimeAtom, { ...store.get(runtimeAtom), ...patch }),
     closeMenu: () => store.set(menuOpenAtom, false),
     syncUI: () => syncDOMState(),
+    formatBytes: bytes,
   };
   Object.defineProperty(window, "AicoWebUIState", {
     configurable: true,

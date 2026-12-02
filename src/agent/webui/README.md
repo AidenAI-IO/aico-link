@@ -18,6 +18,11 @@ share one array. Pure identity, deduplication, grouping, and reconciliation live
 in `src/conversation/`; the build also generates the dependency-free classic
 `scripts/conversation_projection.js` entry used by the protocol regression tests.
 
+Hardware resources are fully rendered by React from `resourcesAtom`. Its first
+subscriber starts one polling loop and its last subscriber stops it. Visibility
+changes abort pending requests and reset CPU/network sampling. The resource
+model and polling tests replace the previous fake-DOM script tests.
+
 ## Development
 
 Use the pinned Node.js toolchain from the repository test image:
@@ -31,3 +36,7 @@ npm run check
 build. Commit source changes, `package-lock.json`, and the generated
 `assets/app.js` together. The repository-level required check remains
 `make check` from the repository root.
+
+The Docker web suite copies this package to a temporary directory and verifies
+that its regenerated embedded artifacts match the committed files. It does not
+replace the host's platform-specific `node_modules`.

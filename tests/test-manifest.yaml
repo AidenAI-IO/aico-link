@@ -83,10 +83,7 @@ suites:
     paths: [tests, src/config_web, src/agent/webui, src/agent/internal/agent/web_ui, src/agent/internal/agent/web_ui_test]
     command: |
       bash scripts/test_config_web.sh
-      cd src/agent/webui
-      npm ci
-      npm run check
-      cd ../../..
+      bash scripts/test_agent_webui.sh
       node src/agent/internal/agent/web_ui_test/streaming_text.test.js
       node src/agent/internal/agent/web_ui_test/history_reconciliation.test.js
       node src/agent/internal/agent/web_ui_test/markdown.test.js

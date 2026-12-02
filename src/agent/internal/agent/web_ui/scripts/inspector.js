@@ -468,7 +468,7 @@ function closeTaskModal() {
 // ---- Shared files --------------------------------------------------------
 
 function formatFileSize(bytes) {
-    return typeof resourceBytes === 'function' ? resourceBytes(bytes) : bytes + ' B';
+    return window.AicoWebUIState ? window.AicoWebUIState.formatBytes(bytes) : bytes + ' B';
 }
 
 function renderSharedFiles(files) {

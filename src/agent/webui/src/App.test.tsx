@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App, type AppTargets } from "./App";
 import { agentWebStore } from "./state";
 
+vi.mock("./resources/polling", () => ({
+  startResourcePolling: () => () => {},
+}));
+
 describe("App", () => {
   let targets: AppTargets;
 
@@ -12,11 +16,13 @@ describe("App", () => {
       <div id="topbar-target"></div>
       <div id="activity-target"></div>
       <div id="composer-target"></div>
+      <div id="resources-target"></div>
     `;
     targets = {
       topbar: document.getElementById("topbar-target")!,
       activity: document.getElementById("activity-target")!,
       composer: document.getElementById("composer-target")!,
+      resources: document.getElementById("resources-target")!,
     };
     window.clearSession = vi.fn();
     window.clearSessionAndMemory = vi.fn();

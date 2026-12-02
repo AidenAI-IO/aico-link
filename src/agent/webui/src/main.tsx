@@ -17,6 +17,7 @@ const runtimeTarget = requireTarget("reactRuntimeRoot");
 const targets = {
   activity: requireTarget("activityRoot"),
   composer: requireTarget("composerRoot"),
+  resources: requireTarget("resourcesRoot"),
   topbar: requireTarget("topbarRoot"),
 };
 
