@@ -1,0 +1,347 @@
+"""Host tests for the SMT station logic; stdlib only, no probe or serial port."""
+import os
+import queue
+import re
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from smt_test import console, flash, mcu, rv  # noqa: E402
+from smt_test.runner import EventBus, Run, Step  # noqa: E402
+
+
+class ScriptedTransport:
+    """Serial transport fake: plays queued output; a shell answers commands."""
+
+    def __init__(self, chunks=(), shell=None):
+        self.incoming = queue.Queue()
+        for chunk in chunks:
+            self.incoming.put(chunk)
+        self.shell = shell
+        self.typed = b""
+        self.closed = False
+
+    def read(self, size):
+        if self.closed:
+            return b""
+        try:
+            return self.incoming.get(timeout=0.05)
+        except queue.Empty:
+            return b""
+
+    def write(self, data):
+        self.typed += data
+        while b"\r" in self.typed:
+            line, self.typed = self.typed.split(b"\r", 1)
+            self.incoming.put(line + b"\r\n")  # the terminal echoes the command
+            if self.shell:
+                self.incoming.put(self.shell(line.decode()))
+
+    def close(self):
+        self.closed = True
+
+
+def fake_shell(output, status):
+    def answer(command):
+        number = re.search(r"SMTB (\d+);", command).group(1)
+        body = "".join(f"\x1b[1m{line}\x1b[0m\r\n" for line in output)
+        return f"SMTB_{number}\r\n{body}\r\nSMTE_{number}_{status}\r\n$ ".encode()
+    return answer
+
+
+class FakeReporter:
+    def __init__(self):
+        self.items, self.details, self.fractions = [], [], []
+
+    def item(self, result, message, detail=None):
+        self.items.append((result, message))
+
+    def passed(self, message, detail=None):
+        self.item("PASS", message)
+
+    def warn(self, message, detail=None):
+        self.item("WARN", message)
+
+    def fail(self, message, detail=None):
+        self.item("FAIL", message)
+
+    def skip(self, message, detail=None):
+        self.item("SKIP", message)
+
+    def detail(self, text):
+        self.details.append(text)
+
+    def progress(self, fraction):
+        self.fractions.append(fraction)
+
+    def log(self, stream, line):
+        pass
+
+    def cancelled(self):
+        return False
+
+
+class ConsoleTest(unittest.TestCase):
+    def test_escape_sequences_split_across_reads_are_removed(self):
+        lines = []
+        con = console.Console(ScriptedTransport(), on_line=lines.append)
+        try:
+            con.feed(b"\x1b[3")
+            con.feed(b"2mred\x1b[0m\r\nsecond\r")
+            con.feed(b"\n")
+        finally:
+            con.close()
+        self.assertEqual(lines, ["red", "second"])
+
+    def test_command_output_is_framed_by_markers_not_by_the_echo(self):
+        transport = ScriptedTransport(shell=fake_shell(["first", "second"], 3))
+        con = console.Console(transport)
+        try:
+            streamed = []
+            rc, lines = con.run_stream("do-something", streamed.append, 5, 5)
+        finally:
+            con.close()
+        self.assertEqual(rc, 3)
+        self.assertEqual(lines, ["first", "second"])
+        self.assertEqual(streamed, ["first", "second"])
+
+    def test_silent_shell_times_out(self):
+        con = console.Console(ScriptedTransport())
+        try:
+            with self.assertRaises(TimeoutError):
+                con.run_stream("true", None, 0.3, 0.3)
+        finally:
+            con.close()
+
+
+def sram_with_log(text, count=None, offset=0x100, magic=0x4149434F):
+    """A synthetic SRAM image holding the firmware's RAM debug log."""
+    data = text.encode()
+    count = len(data) if count is None else count
+    ring = bytearray(mcu.LOG_CAPACITY)
+    for index, byte in enumerate(data):
+        ring[(count - len(data) + index) % mcu.LOG_CAPACITY] = byte
+    sram = bytearray(mcu.SRAM_KIB * 1024)
+    header = struct.pack("<IIIII", magic, mcu.LOG_VERSION, mcu.LOG_CAPACITY, count, 0)
+    sram[offset:offset + mcu.LOG_HEADER] = header
+    sram[offset + mcu.LOG_HEADER:offset + mcu.LOG_HEADER + mcu.LOG_CAPACITY] = ring
+    return bytes(sram)
+
+
+class MCUTest(unittest.TestCase):
+    def test_vector_table(self):
+        self.assertFalse(mcu.vector_table_ok(b"\xff" * 8)[0])
+        self.assertTrue(mcu.vector_table_ok(struct.pack("<II", 0x20006000, 0x08000165))[0])
+        self.assertFalse(mcu.vector_table_ok(struct.pack("<II", 0x20006000, 0x08000164))[0])  # not Thumb
+        self.assertFalse(mcu.vector_table_ok(struct.pack("<II", 0x30000000, 0x08000165))[0])
+
+    def test_log_is_found_and_unwrapped(self):
+        lines = "".join(f"line {i}\n" for i in range(800))
+        sram = sram_with_log(lines, count=len(lines) + 7, magic=0x4149444E)
+        offset, name, count = mcu.find_log(sram)
+        self.assertEqual((offset, name, count), (0x100, "AIDN", len(lines) + 7))
+        text = mcu.log_text(sram, offset)
+        self.assertTrue(text.endswith("line 799\n"))
+        self.assertTrue(re.match(r"line \d+\n", text))  # the cut-off oldest line is dropped
+        self.assertIsNone(mcu.find_log(bytes(mcu.SRAM_KIB * 1024)))
+
+    def test_battery_results(self):
+        cases = [
+            ("battery: mV=3900 %=80 c=1 f=0\n", [("PASS", "3900 mV")]),
+            ("battery: I2C refresh failed\nbattery mask/attempts/failures a=0 b=3\n",
+             [("FAIL", "充电芯片无 I2C 应答"), ("WARN", "电量计")]),
+            ("battery: I2C refresh failed\nbattery mask/attempts/failures a=3 b=3\n",
+             [("PASS", "充电芯片 I2C 应答正常"), ("WARN", "电量计")]),
+            ("battery: I2C refresh failed\nbattery: mV=4000 %=90 c=0 f=1\n",
+             [("PASS", "4000 mV"), ("WARN", "f=1")]),
+            ("board: no charger\n", [("FAIL", "没有充电芯片"), ("WARN", "没有电池刷新记录")]),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                items = mcu.analyse_log(text)
+                self.assertEqual([result for result, _ in items], [result for result, _ in expected])
+                for (_, message), (_, fragment) in zip(items, expected):
+                    self.assertIn(fragment, message)
+
+
+class RVTest(unittest.TestCase):
+    def test_console_state(self):
+        self.assertEqual(rv.classify_tail("Debian GNU/Linux 13\naico login: "), "login")
+        self.assertEqual(rv.classify_tail("Password: "), "password")
+        self.assertEqual(rv.classify_tail("aico@aico:~$ "), "shell")
+        self.assertEqual(rv.classify_tail("[    1.2] Booting\n"), "other")
+
+    def test_suite_output_becomes_items_and_progress(self):
+        rep = FakeReporter()
+        state = {"sections": 0, "expected": 4}
+        for line in ["== services ==", "[PASS] agent running", "[FAIL] /dev/hidg0 missing",
+                     "== summary ==", "[WARN] 1 warning", "bundle sha256 abc"]:
+            rv.suite_line(rep, line, state)
+        self.assertEqual(rep.items, [("PASS", "services：agent running"),
+                                     ("FAIL", "services：/dev/hidg0 missing"), ("WARN", "1 warning")])
+        self.assertEqual(rep.fractions, [0.25, 0.5])
+        self.assertEqual(state["bundle_sha256"], "abc")
+
+    def test_a_stuck_suite_names_its_section(self):
+        def shell(command):
+            number = re.search(r"SMTB (\d+);", command).group(1)
+            if "board_hw_test.sh --only" in command:  # hangs after the first result
+                return f"SMTB_{number}\r\n== Bluetooth ==\r\n[PASS] hci0 present\r\n".encode()
+            return f"SMTB_{number}\r\nSMTE_{number}_0\r\n$ ".encode()
+
+        con = console.Console(ScriptedTransport(shell=shell))
+        rep = FakeReporter()
+        original = rv.SILENCE_NOTICE_S
+        rv.SILENCE_NOTICE_S = 1
+        try:
+            rv.make_suite_step("peripherals")({"rv_console": con, "run_id": "t", "suite_inactivity_s": 2.5}, rep)
+        finally:
+            rv.SILENCE_NOTICE_S = original
+            con.close()
+        self.assertEqual(rep.items[0], ("PASS", "Bluetooth：hci0 present"))
+        self.assertEqual(rep.items[-1][0], "FAIL")
+        self.assertIn("Bluetooth", rep.items[-1][1])
+        self.assertIn("hci0 present", rep.items[-1][1])
+        self.assertTrue(any("无输出" in detail for detail in rep.details))
+
+    def run_console_step(self, chunks, boot_timeout=30):
+        transport = ScriptedTransport(chunks)
+        original = rv.SerialTransport
+        rv.SerialTransport = lambda port: transport
+        rep = FakeReporter()
+        with tempfile.TemporaryDirectory() as report_dir:
+            ctx = {"rv_port": {"device": "fake"}, "report_dir": report_dir, "log": lambda *a: None,
+                   "boot_timeout": boot_timeout}
+            try:
+                rv.step_console(ctx, rep)
+            finally:
+                rv.SerialTransport = original
+                for cleanup in ctx.get("cleanup", []):
+                    cleanup()
+        return rep.items
+
+    def test_boot_reaching_login_passes(self):
+        items = self.run_console_step([b"[ 0.0] Booting Linux on physical CPU 0x0\r\n", b"aico login: "])
+        self.assertEqual({result for result, _ in items}, {"PASS"})
+
+    def test_reboot_loop_fails_with_the_voltage_hint(self):
+        boot = b"[ 0.0] Booting Linux on physical CPU 0x0\r\n[ 3.1] voltage jitter detected\r\n"
+        items = self.run_console_step([boot, boot])
+        self.assertEqual(items[0][0], "FAIL")
+        self.assertIn("2 次", items[0][1])
+        self.assertIn("电压抖动", items[0][1])
+
+
+class RunTest(unittest.TestCase):
+    def test_dependents_are_skipped_and_cleanup_runs(self):
+        cleaned = []
+
+        def broken(ctx, rep):
+            ctx.setdefault("cleanup", []).append(lambda: cleaned.append(True))
+            rep.fail("no answer")
+
+        steps = [
+            Step("a", "A", "g", 1, broken),
+            Step("b", "B", "g", 1, lambda ctx, rep: rep.passed("unreachable"), ["a"]),
+            Step("c", "C", "g", 1, lambda ctx, rep: rep.warn("loose"), []),
+        ]
+        bus = EventBus()
+        with tempfile.TemporaryDirectory() as report_dir:
+            run = Run(steps, {}, bus, report_dir)
+            run.execute()
+            self.assertTrue(os.path.isfile(os.path.join(report_dir, "report.json")))
+        self.assertEqual([step.status for step in steps], ["fail", "skip", "warn"])
+        self.assertEqual(run.verdict, "FAIL")
+        self.assertEqual(cleaned, [True])
+        _, events = bus.after(bus_generation(bus), 0, 0)
+        self.assertEqual(events[-1]["type"], "done")
+
+    def test_stop_aborts_the_remaining_steps(self):
+        holder = {}
+
+        def stop(ctx, rep):
+            holder["run"].cancel_requested.set()
+            rep.passed("done")
+
+        steps = [Step("a", "A", "g", 1, stop), Step("b", "B", "g", 1, lambda ctx, rep: rep.passed("x"))]
+        with tempfile.TemporaryDirectory() as report_dir:
+            holder["run"] = Run(steps, {}, EventBus(), report_dir)
+            holder["run"].execute()
+        self.assertEqual(steps[1].status, "skip")
+        self.assertEqual(holder["run"].verdict, "ABORTED")
+
+
+FAKE_UPGRADE_TOOL = """#!/bin/sh
+echo "Using $(pwd)/config.ini"
+case "$1" in
+ld) echo "List of rockusb connected(1)"
+    echo "DevNo=1	Vid=0x2207,Pid=0x110c,LocationID=101	Mode=Maskrom	SerialNo=" ;;
+uf) printf 'Loading firmware...\nDownload Image... (10%%)\rDownload Image... (100%%)\nCheck Image... (100%%)\n'
+    [ -n "$FAKE_FAIL" ] && { echo "Download Image Fail!"; exit 1; }
+    echo "Upgrade firmware ok." ;;
+esac
+"""
+
+
+class FlashTest(unittest.TestCase):
+    def test_bundle_helpers(self):
+        sums = flash.parse_sha256sums("%s  rv1106/update.img\n%s *./mcu/a.bin\njunk\n" % ("a" * 64, "B" * 64))
+        self.assertEqual(sums, {"rv1106/update.img": "a" * 64, "mcu/a.bin": "b" * 64})
+        self.assertIsNone(flash.mcu_image_problem(struct.pack("<II", 0x20006000, 0x08000165) + bytes(400)))
+        self.assertIsNotNone(flash.mcu_image_problem(struct.pack("<II", 0x20006004, 0x08000165) + bytes(400)))
+        flash_image = bytearray(b"\xff" * flash.GX_FLASH_SIZE)
+        self.assertIsNone(flash.find_trim(bytes(flash_image)))
+        flash_image[flash.GX_TRIM_OFFSET:flash.GX_TRIM_OFFSET + 4] = b"SURG"
+        self.assertEqual(flash.find_trim(bytes(flash_image)), 0xFF000)
+
+    def test_a_changed_image_fails_the_bundle_check(self):
+        with tempfile.TemporaryDirectory() as bundle:
+            os.makedirs(os.path.join(bundle, "mcu"))
+            with open(os.path.join(bundle, flash.MCU_IMAGE), "wb") as handle:
+                handle.write(struct.pack("<II", 0x20006000, 0x08000165) + bytes(400))
+            with open(os.path.join(bundle, "SHA256SUMS"), "w") as handle:
+                handle.write("0" * 64 + "  mcu/aico-power-hub.bin\n")
+            rep = FakeReporter()
+            flash.step_bundle({"bundle_dir": bundle, "targets": ["mcu"]}, rep)
+        self.assertEqual(rep.items[0][0], "FAIL")
+        self.assertIn("SHA256SUMS", rep.items[0][1])
+
+    def run_rv_step(self, fail=False):
+        with tempfile.TemporaryDirectory() as tools:
+            tool = os.path.join(tools, "upgrade_tool")
+            with open(tool, "w") as handle:
+                handle.write(FAKE_UPGRADE_TOOL)
+            os.chmod(tool, 0o755)
+            rep = FakeReporter()
+            os.environ.pop("FAKE_FAIL", None)
+            if fail:
+                os.environ["FAKE_FAIL"] = "1"
+            try:
+                flash.step_rv_flash({"upgrade_tool": tool, "files": {"rv1106": "/dev/null"}}, rep)
+            finally:
+                os.environ.pop("FAKE_FAIL", None)
+        return rep
+
+    def test_rv_flash_follows_upgrade_tool(self):
+        rep = self.run_rv_step()
+        self.assertEqual([result for result, _ in rep.items], ["PASS", "PASS"])
+        self.assertIn("Maskrom", rep.items[0][1])
+        self.assertTrue(any("100%" in detail for detail in rep.details))
+        self.assertGreater(max(rep.fractions), 0.9)
+        failed = self.run_rv_step(fail=True)
+        self.assertEqual(failed.items[-1][0], "FAIL")
+        self.assertIn("Download Image Fail", failed.items[-1][1])
+
+
+def bus_generation(bus):
+    generation, _ = bus.after(-1, 0, 0)
+    return generation
+
+
+if __name__ == "__main__":
+    unittest.main()

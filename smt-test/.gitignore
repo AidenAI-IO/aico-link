@@ -1,0 +1,6 @@
+# Per-station state and outputs
+/.venv/
+/.deps-installed
+/.settings.json
+/reports/
+/firmware/

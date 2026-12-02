@@ -1,0 +1,110 @@
+# 贴片测试工位
+
+`smt-test/` 是用于新贴片 Aico Link 开发板首次检测的主机程序。它需要与被测板建立两路 USB 连接：
+接在 MCU SWD 接口上的 CMSIS-DAP 调试器，以及接在 RV1106 调试串口上的 USB 转串口。
+检测过程不使用网络、SSH 或 USB gadget 连接。
+
+操作员双击 `smt-test/start-smt-test.command`，在弹出的网页上选择两个串口，可选扫描板号，
+然后按“开始检测”。检测过程中，网页实时显示当前检测项目、整体进度和每一条结果；
+结束时给出 PASS/FAIL 总结以及失败项和警告列表。“下一块”会为下一块板重置页面，并保留串口选择。
+
+## 被测板准备
+
+- MCU 运行正常固件；工位只读取 MCU。
+- RV1106 的 eMMC 上已有镜像并能启动。工位会等待登录提示，所以开始检测前后给板子上电都可以。
+- 工位在调试串口上以 `aico` 登录，密码取自高级设置（默认 `luckfox`），并使用 `sudo`。
+  新烧录的镜像在设置设备密码之前会锁定 `aico` 账户，因此测试镜像需要预先设置已知密码。
+
+## 检测项目
+
+一次检测是固定的步骤序列。前置步骤未通过的步骤会被记为跳过，避免一个故障引起一连串失败。
+
+| 步骤 | 前置条件 | 检测内容 |
+| --- | --- | --- |
+| 串口确认 | – | 选择了两个不同的串口 |
+| MCU 连接（SWD） | 串口 | 该串口属于某个 CMSIS-DAP 调试器（按 USB 序列号匹配）；先以 1 MHz、再以 100 kHz 进行 SWD attach；Cortex-M23 CPUID；从 GD32 存储容量字读出 128 KiB Flash / 24 KiB SRAM；内核处于运行或睡眠状态，而不是 lockup |
+| MCU 固件 | MCU 连接 | Flash 中有有效的向量表；当 `smt-test/firmware/mcu/aico-power-hub.bin`（或高级设置中指定的文件）存在时，Flash 内容与其一致 |
+| MCU 运行状态 | MCU 连接 | RAM 调试日志（通过日志头定位）在 6.5 秒内有增长；板型识别行；最近一次电池刷新：充电芯片与 BQ27220 电量计的 I2C 应答 |
+| RV1106 启动 | 串口 | 在启动等待时间（默认 150 秒）内出现登录或 shell 提示；出现两次 `Booting Linux` 视为反复重启，该步骤失败，并给出内核 `voltage jitter detected` 报告次数 |
+| RV1106 登录 | 启动 | 登录并通过 `sudo` 获取 root；检测期间关闭内核控制台消息（`dmesg -n 1`），结束后恢复 |
+| RV1106 板卡信息 | 登录 | 设备树型号为 Aico Link；系统与内核版本；存在 eMMC；内存；`systemctl is-system-running` |
+| 上传检测脚本 | 登录 | 通过串口把当前检出的 `scripts/board/` 上传到 `/tmp/aico-smt/board`（base64 传输，SHA-256 校验） |
+| 基础冒烟 … 外设 | 上传 | [开发板硬件测试](board-hardware-tests.md)中选中的检测套件，以 `board_hw_test.sh --only <suite>` 无人值守运行 |
+
+SWD 连接以 attach 方式进行，不暂停、不复位 MCU，也从不写目标内存，所以 MCU 全程保持 RV1106 供电。
+检测过程不烧录任何芯片；烧录在单独的“固件烧录”页完成，见[固件烧录](#固件烧录)。
+
+板端检测套件不带 `--interactive` 运行：需要人工参与的步骤（说话、LED 确认、触摸按键、插拔线缆）
+会报告 `[SKIP]`。HDMI 套件需要在输入口接 HDMI 信号源。套件输出的每一条 `[PASS]`、`[WARN]`、
+`[FAIL]` 和 `[SKIP]` 都会成为网页上的一条结果，并带上所属小节名。
+
+只要有任何一条结果失败，结论即为 FAIL，否则为 PASS；警告不会判定板子不合格。
+“停止检测”会中断正在执行的命令，跳过其余步骤，并把本次检测记为已中止。
+
+## 固件烧录
+
+“固件烧录”页一次烧录固件包中的三份固件：依次为 MCU、GX8002、RV1106，每一项都可以取消勾选。
+需要把 CMSIS-DAP 调试器接到 MCU SWD、USB 转串口接到 GX8002 UART0，并连接板子的 RV1106 USB-C 口，
+同时把 MODE（J2-12）拉高：
+
+| 连接 | 引脚 |
+| --- | --- |
+| MCU SWD | J2-16 SWDIO、J2-17 SWCLK、J2-21 GND |
+| GX8002 UART0 | J2-13 GX8002 RX（接转接板 TX）、J2-14 GX8002 TX（接转接板 RX） |
+| RV1106 | USB-C，处于 Maskrom 或 Loader 模式 |
+
+固件目录包含：
+
+| 文件 | 用途 |
+| --- | --- |
+| `mcu/aico-power-hub.bin` | MCU 固件 |
+| `mcu/GigaDevice.GD32L23x_DFP.2.3.0.pack` | GigaDevice Flash 算法（SHA-256 固定；从 aico-mcu 的 `third_party/packs/` 复制） |
+| `gx8002/mcu_nor.bin` | GX8002 固件 |
+| `gx8002/bootx` | NationalChip bootx v1.12.15（SHA-256 固定；来自 gx8002-lvp-tws 的 `tools/bootx/`） |
+| `rv1106/update.img` | RV1106 整机镜像 |
+| `SHA256SUMS` | 三份固件的校验值，烧录前检查 |
+
+步骤：
+
+| 步骤 | 内容 |
+| --- | --- |
+| 固件包检查 | 按 `SHA256SUMS` 校验固件，检查 MCU 固件的向量表、GX8002 固件大小（不超过 512 KiB）、器件包、bootx、Docker 和 `upgrade_tool` |
+| MCU 固件烧录 | 与 aico-mcu `scripts/flash.py` 相同的流程：读取两遍整片 Flash 并比对一致后保存为备份，复位暂停并关闭中断，只按扇区写入固件，整片回读并检查选项字节，复位，确认内核在运行。MCU 中已是该固件时不重复烧录 |
+| GX8002 固件烧录 | bootx 先读出整片 1 MiB Flash 作为备份；没有振荡器校准记录（`0xFF000` 处的 `GRUS`）时立即停止。之后 bootx 从偏移 0 写入固件、回读、再次读取校准记录并重启芯片；最后在 GX8002 启动日志中查找 `osc_trim=1` |
+| RV1106 固件烧录 | 最多等待 300 秒，直到出现 Maskrom 或 Loader 模式的 Rockchip 设备，然后运行 `upgrade_tool uf update.img`。全新板会自动进入 Maskrom；已有系统的板需要按住 BOOT 键再插入 USB-C。这会清空 eMMC 上的全部数据（包括 userdata），页面会要求确认 |
+
+bootx 只有 Linux x86-64 版本，所以工位在 `linux/amd64` 容器（`python:3.12-slim`，首次使用时下载；
+需要 Docker Desktop 在运行）中运行它，并把它的串口转发到所选的转接板，同时跟随 bootx 切换波特率。
+转接板需要支持 bootx 选用的波特率。GX8002 ROM 只在上电后立刻响应 bootx，所以工位通过 SWD 控制 MCU 的
+PA1 和 PB0 给 GX8002 断电再上电（不暂停 MCU），结束后恢复这两个引脚。
+
+备份保存在本次的报告目录中：`mcu-backup/flash.bin` 和 `option-bytes.bin`，以及 `gx8002/backup.bin`
+和 `readback.bin`、`trim-after.bin`、`boot.log`。从备份恢复需要用厂商工具手动完成。
+
+## 报告
+
+每次检测写入 `smt-test/reports/<日期>-<时间>[-<板号>]/`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `summary.txt` | 结论、计数以及按步骤分组的全部结果 |
+| `report.json` | 相同内容的结构化数据，附带本次检测设置（从不包含密码） |
+| `run.log` | 网页“实时输出”中显示的全部内容 |
+| `rv-console.log` | RV1106 调试串口收到的原始字节 |
+| `mcu-log.txt` | 通过 SWD 读出的 MCU RAM 调试日志 |
+
+检测套件自己的证据包保留在板子的 `/tmp/aico-smt/evidence` 下；`run.log` 记录了它们的路径和 SHA-256。
+
+## 运行要求与限制
+
+- Python 3.10 或更新版本。启动脚本首次启动时创建 `smt-test/.venv`，并安装
+  `smt-test/requirements.txt`（pyserial 以及 MCU 项目锁定的 pyOCD 版本）。
+- 网页只在 `127.0.0.1` 上提供，工位会拒绝其他来源页面发送的控制请求。
+- 工位一次只检测一块板。
+- Windows 启动脚本 `start-smt-test.bat` 尚未实际试用。
+
+## 开发
+
+`smt-test/tests/test_smt_test.py` 用替身对象覆盖串口命令分帧、日志解析、结果路由和步骤调度；
+清单中的 `smt-test` 套件会运行它。工位逻辑位于 `smt-test/smt_test/`：`plan.py` 定义步骤序列，
+`mcu.py` 和 `rv.py` 实现检测，`runner.py` 负责执行引擎和报告，`server.py` 与 `static/` 提供网页。
