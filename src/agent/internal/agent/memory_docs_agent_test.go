@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,5 +250,95 @@ func TestMemoryAgentReportsDetailsDroppedByAMerge(t *testing.T) {
 				t.Fatalf("dropped = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestMemoryDocsSkipsEmptyInitialConsolidation(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+	// Simulate a fresh install whose empty index already exists on disk.
+	if _, err := longTerm.Search(ctx, MemoryQuery{Limit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	store := newMemoryDocStore(memoryDir)
+	scripted := &memoryDocsScriptedModel{responses: []string{`{"actions": [], "done": true}`}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(scripted.inputs) != 0 {
+		t.Fatalf("empty initial consolidation called model %d times, want 0", len(scripted.inputs))
+	}
+	if !store.consolidated() {
+		t.Fatal("store.consolidated() = false after empty initial consolidation, want true")
+	}
+}
+
+type memoryAgentUsageModel struct {
+	memoryDocsScriptedModel
+	usageResponses []*llms.ContentResponse
+}
+
+func (m *memoryAgentUsageModel) GenerateContent(_ context.Context, _ []llms.MessageContent, _ ...llms.CallOption) (*llms.ContentResponse, error) {
+	idx := m.calls
+	if idx >= len(m.usageResponses) {
+		idx = len(m.usageResponses) - 1
+	}
+	m.calls++
+	return m.usageResponses[idx], nil
+}
+
+func TestMemoryAgentLogsStepsAndTokenUsage(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "rec_1", Type: "preference", Content: "用户喜欢喝黑咖啡", EvidenceExcerpts: []string{"黑咖啡"}}); err != nil {
+		t.Fatal(err)
+	}
+	store := newMemoryDocStore(memoryDir)
+	usageModel := &memoryAgentUsageModel{
+		usageResponses: []*llms.ContentResponse{
+			{Choices: []*llms.ContentChoice{{
+				Content: `{"actions": [{"tool": "search", "query": "咖啡"}], "done": false}`,
+				GenerationInfo: map[string]any{
+					"prompt_tokens":     1000,
+					"cached_tokens":     400,
+					"completion_tokens": 50,
+				},
+			}}},
+			{Choices: []*llms.ContentChoice{{
+				Content: `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喜欢喝黑咖啡"}], "done": true}`,
+				GenerationInfo: map[string]any{
+					"prompt_tokens":     1200,
+					"cached_tokens":     900,
+					"completion_tokens": 80,
+				},
+			}}},
+		},
+	}
+	var logBuf bytes.Buffer
+	logger := &Logger{logger: log.New(&logBuf, "", 0), minimumLevel: configuredLoggingLevel("info")}
+	consolidator := &memoryDocsConsolidator{
+		store: store, longTerm: longTerm, temporary: temporary, model: usageModel,
+		location: time.UTC, now: time.Now, logger: logger,
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	joined := logBuf.String()
+	for _, want := range []string{
+		"[memory-docs] agent step=1 actions=[search:hits] done=false review=false tokens=in:1000/cached:400/out:50",
+		"[memory-docs] agent step=2 actions=[edit.add(user.md):ok] done=true review=false tokens=in:1200/cached:900/out:80",
+		"tokens=in:2200/cached:1300/out:130",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("logs missing %q:\n%s", want, joined)
+		}
 	}
 }

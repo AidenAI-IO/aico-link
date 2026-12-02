@@ -11,6 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	agentmessages "aico-agent/internal/agent/messages"
+
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -129,6 +131,7 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		llms.TextParts(llms.ChatMessageTypeHuman, string(opening)),
 	}
 	actions, steps := 0, 0
+	var totalUsage memoryAgentUsage
 	completed, reviewed := false, false
 	// review asks the agent once, when it first reports done, about entries
 	// it removed whose details appear nowhere in the documents or topics, so
@@ -154,18 +157,25 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	}
 	for steps < memoryAgentMaxSteps && actions < memoryAgentMaxActions {
 		steps++
-		content, err := c.generateMemoryJSON(ctx, messages, memoryAgentStepMaxTokens)
+		stepStarted := time.Now()
+		content, stepUsage, err := c.generateMemoryJSON(ctx, messages, memoryAgentStepMaxTokens)
+		totalUsage.add(stepUsage)
 		if err != nil {
 			return memoryDocsRewriteResult{docs: current}, fmt.Errorf("memory agent step %d: %w", steps, err)
 		}
 		var step memoryAgentStep
 		if err := json.Unmarshal([]byte(extractJSONObject(content)), &step); err != nil {
+			c.logf("[memory-docs] agent step=%d invalid_json tokens=in:%d/cached:%d/out:%d in %s",
+				steps, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
 			messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
 				llms.TextParts(llms.ChatMessageTypeHuman, "Invalid JSON. Return {\"actions\": [...], \"done\": false} or {\"actions\": [], \"done\": true}."))
 			continue
 		}
 		if len(step.Actions) == 0 {
-			if review(content, nil) {
+			stop := review(content, nil)
+			c.logf("[memory-docs] agent step=%d actions=[] done=%t review=%t tokens=in:%d/cached:%d/out:%d in %s",
+				steps, step.Done, !stop, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
+			if stop {
 				completed = true
 				break
 			}
@@ -173,25 +183,36 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		}
 		budgetExhausted := false
 		results := make([]string, 0, len(step.Actions))
+		summaries := make([]string, 0, len(step.Actions))
 		for _, action := range step.Actions {
 			if actions >= memoryAgentMaxActions {
 				budgetExhausted = true
 				results = append(results, "action budget exhausted")
+				summaries = append(summaries, "budget_exhausted")
 				break
 			}
 			actions++
-			results = append(results, run.do(action))
+			res := run.do(action)
+			results = append(results, res)
+			summaries = append(summaries, memoryAgentActionSummary(action, res))
 		}
 		if step.Done {
 			if budgetExhausted {
+				c.logf("[memory-docs] agent step=%d actions=[%s] done=true review=false budget_exhausted=true tokens=in:%d/cached:%d/out:%d in %s",
+					steps, strings.Join(summaries, ", "), stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
 				break
 			}
-			if review(content, results) {
+			stop := review(content, results)
+			c.logf("[memory-docs] agent step=%d actions=[%s] done=true review=%t tokens=in:%d/cached:%d/out:%d in %s",
+				steps, strings.Join(summaries, ", "), !stop, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
+			if stop {
 				completed = true
 				break
 			}
 			continue
 		}
+		c.logf("[memory-docs] agent step=%d actions=[%s] done=false review=false tokens=in:%d/cached:%d/out:%d in %s",
+			steps, strings.Join(summaries, ", "), stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
 		payload, _ := json.Marshal(map[string]any{"results": results})
 		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
 			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
@@ -277,9 +298,9 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			deleted++
 		}
 	}
-	c.logf("[memory-docs] agent run steps=%d actions=%d edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
+	c.logf("[memory-docs] agent run steps=%d actions=%d edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d tokens=in:%d/cached:%d/out:%d in %s",
 		steps, actions, run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
-		len(input.NewUserMessages), len(input.SavedRecords), time.Since(started).Round(time.Millisecond))
+		len(input.NewUserMessages), len(input.SavedRecords), totalUsage.input, totalUsage.cached, totalUsage.output, time.Since(started).Round(time.Millisecond))
 	return memoryDocsRewriteResult{docs: proposed, accepted: true}, nil
 }
 
@@ -616,24 +637,110 @@ func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 	return strings.Join(results, "\n")
 }
 
+type memoryAgentUsage struct {
+	input  int
+	cached int
+	output int
+}
+
+func (u *memoryAgentUsage) add(other memoryAgentUsage) {
+	u.input += other.input
+	u.cached += other.cached
+	u.output += other.output
+}
+
+func memoryAgentUsageFromResponse(resp *llms.ContentResponse) memoryAgentUsage {
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0] == nil {
+		return memoryAgentUsage{}
+	}
+	info := resp.Choices[0].GenerationInfo
+	if len(info) == 0 {
+		return memoryAgentUsage{}
+	}
+	var u memoryAgentUsage
+	if parsed := agentmessages.UsageFromGenerationInfo(info); parsed != nil {
+		u.input = parsed.InputTokens
+		u.output = parsed.OutputTokens
+	}
+	for _, key := range []string{"cached_tokens", "cache_read_input_tokens", "cached_prompt_tokens"} {
+		if n, ok := memoryAgentUsageInt(info[key]); ok && n > 0 {
+			u.cached = n
+			break
+		}
+	}
+	return u
+}
+
+func memoryAgentUsageInt(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int32:
+		return int(v), true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), true
+	case float32:
+		return int(v), true
+	default:
+		return 0, false
+	}
+}
+
+func memoryAgentActionSummary(action memoryAgentAction, result string) string {
+	name := strings.TrimSpace(action.Tool)
+	if name == "" {
+		name = "unknown"
+	}
+	switch name {
+	case "edit":
+		if op := strings.TrimSpace(action.Op); op != "" {
+			name += "." + op
+		}
+		if f := strings.TrimSpace(action.File); f != "" {
+			name += "(" + f + ")"
+		}
+	case "view", "topic", "forget":
+		if f := strings.TrimSpace(action.File); f != "" {
+			name += "(" + f + ")"
+		}
+	}
+	status := "ok"
+	switch {
+	case strings.HasPrefix(result, "search: no matches"):
+		status = "empty"
+	case strings.HasPrefix(result, "search results:"):
+		status = "hits"
+	case strings.Contains(result, "unknown ") || strings.Contains(result, "is required") ||
+		strings.Contains(result, "not found") || strings.Contains(result, "is not a record") ||
+		strings.Contains(result, "exceeds") || strings.Contains(result, "invalid "):
+		status = "err"
+	}
+	return name + ":" + status
+}
+
 // generateMemoryJSON asks the model for a JSON answer. When reasoning uses up
 // the output budget before the answer, it retries once with twice the
 // budget and a request to answer directly.
-func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, messages []llms.MessageContent, maxTokens int) (string, error) {
+func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, messages []llms.MessageContent, maxTokens int) (string, memoryAgentUsage, error) {
 	response, err := c.model.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
 	if err != nil {
-		return "", err
+		return "", memoryAgentUsage{}, err
 	}
+	usage := memoryAgentUsageFromResponse(response)
 	content, err := memoryMergeResponseContent(response, maxTokens)
 	if !errors.Is(err, errMemoryMergeTruncated) {
-		return content, err
+		return content, usage, err
 	}
 	c.logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
 	retry := append(append([]llms.MessageContent{}, messages...),
 		llms.TextParts(llms.ChatMessageTypeHuman, "Your previous answer ran out of output tokens before the JSON. Answer with the JSON only, without long reasoning."))
 	response, err = c.model.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
 	if err != nil {
-		return "", err
+		return "", usage, err
 	}
-	return memoryMergeResponseContent(response, maxTokens*2)
+	usage.add(memoryAgentUsageFromResponse(response))
+	content, err = memoryMergeResponseContent(response, maxTokens*2)
+	return content, usage, err
 }

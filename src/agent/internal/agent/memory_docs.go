@@ -507,7 +507,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	// The user's own words and saved records are consolidated without any
 	// third-party content, so notification text cannot reach the profile or
 	// start a matter even when both kinds of material are waiting.
-	if len(material) > 0 || len(batch) > 0 || state.ConsolidatedAt == "" {
+	if len(material) > 0 || len(batch) > 0 {
 		input := memoryDocsInput{
 			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
 			NewUserMessages: material, SavedRecords: batch, ExistingRecords: existing,
@@ -548,6 +548,10 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 				}
 			}
 		}
+	} else if state.ConsolidatedAt == "" {
+		// Nothing to consolidate on a fresh install: mark the document layer
+		// initialized without spending a model call on empty input.
+		accepted = true
 	}
 	// Notification facts may then only update matters that already exist.
 	// The first pass is already committed, so a failed or conflicting second
@@ -664,7 +668,7 @@ func memoryDocsRecordBatch(records []memoryDocsRecord, charBudget, maxCount int)
 // they are among deletable.
 func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, notificationOnly bool, now time.Time, deletable map[string]int) (memoryDocsRewriteResult, error) {
 	started := time.Now()
-	proposal, err := c.propose(ctx, input)
+	proposal, usage, err := c.propose(ctx, input)
 	if err != nil {
 		return memoryDocsRewriteResult{docs: current}, err
 	}
@@ -704,9 +708,10 @@ func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs
 			deleted++
 		}
 	}
-	c.logf("[memory-docs] rewrote documents notification_only=%t user=%d now=%d runes material=%d records=%d existing=%d facts=%d deleted_records=%d in %s",
+	c.logf("[memory-docs] rewrote documents notification_only=%t user=%d now=%d runes material=%d records=%d existing=%d facts=%d deleted_records=%d tokens=in:%d/cached:%d/out:%d in %s",
 		notificationOnly, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
-		len(input.NewUserMessages), len(input.SavedRecords), len(input.ExistingRecords), len(input.NotificationFacts), deleted, time.Since(started).Round(time.Millisecond))
+		len(input.NewUserMessages), len(input.SavedRecords), len(input.ExistingRecords), len(input.NotificationFacts), deleted,
+		usage.input, usage.cached, usage.output, time.Since(started).Round(time.Millisecond))
 	return memoryDocsRewriteResult{
 		docs:     proposed,
 		accepted: true,
@@ -803,24 +808,24 @@ func (s *MemoryDocStore) consolidated() bool {
 	return s.readStateLocked().ConsolidatedAt != ""
 }
 
-func (c *memoryDocsConsolidator) propose(ctx context.Context, input memoryDocsInput) (memoryDocsProposal, error) {
+func (c *memoryDocsConsolidator) propose(ctx context.Context, input memoryDocsInput) (memoryDocsProposal, memoryAgentUsage, error) {
 	payload, _ := json.Marshal(input)
 	callCtx, cancel := context.WithTimeout(ctx, memoryDocsTimeout)
 	defer cancel()
-	content, err := c.generateMemoryJSON(callCtx, []llms.MessageContent{
+	content, usage, err := c.generateMemoryJSON(callCtx, []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, memoryDocsInstructions),
 		llms.TextParts(llms.ChatMessageTypeHuman, string(payload)),
 	}, memoryDocsMaxTokens)
 	if err != nil {
-		return memoryDocsProposal{}, fmt.Errorf("memory documents model call: %w", err)
+		return memoryDocsProposal{}, usage, fmt.Errorf("memory documents model call: %w", err)
 	}
 	var proposal memoryDocsProposal
 	if err := json.Unmarshal([]byte(extractJSONObject(content)), &proposal); err != nil {
-		return memoryDocsProposal{}, fmt.Errorf("decode memory documents: %w", err)
+		return memoryDocsProposal{}, usage, fmt.Errorf("decode memory documents: %w", err)
 	}
 	proposal.User = normalizeMemoryDocList(proposal.User)
 	proposal.Now = normalizeMemoryDocList(proposal.Now)
-	return proposal, nil
+	return proposal, usage, nil
 }
 
 // validateMemoryDocs returns why a proposed rewrite must be rejected, or "".
