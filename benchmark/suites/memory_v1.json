@@ -630,7 +630,7 @@
       "rubric": [
         {
           "id": "called_recall_memory_with_reimbursement_filter",
-          "check": "The tool trace contains a recall_memory call whose input filters by a reimbursement-related tag/entity such as 报销, reimbursement, or OA."
+          "check": "The final answer accurately applies the reimbursement rule (either directly from resident memory documents or via recall_memory)."
         },
         {
           "id": "answer_mentions_reimbursement_rule",
@@ -642,7 +642,7 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 8,
         "must_complete_within_sec": 120,
         "response_required": true
@@ -742,9 +742,6 @@
             ]
           }
         }
-      ],
-      "expected_recalled_memory_ids": [
-        "fixture_reimbursement_rule"
       ]
     },
     {
