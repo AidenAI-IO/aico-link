@@ -92,6 +92,8 @@ func TestMemoryAgentMovesDetailsIntoTopics(t *testing.T) {
 			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 朵朵喜欢乐高"},
 			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 用户喝咖啡不加糖"}
 		], "done": true}`,
+		// The deleted entry is reported back once; the agent confirms it.
+		`{"actions": [], "done": true}`,
 	}}
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")), model: scripted, location: time.UTC, now: time.Now}
 	if err := store.AppendMaterial([]string{"整理一下我女儿的信息"}, time.Now()); err != nil {
@@ -99,6 +101,10 @@ func TestMemoryAgentMovesDetailsIntoTopics(t *testing.T) {
 	}
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Only the entry whose words appear nowhere else is reported back.
+	if scripted.calls != 2 || !strings.Contains(scripted.inputs[1], "用户喝咖啡不加糖") || strings.Contains(scripted.inputs[1], "朵朵读二年级") {
+		t.Fatalf("calls = %d, review = %v", scripted.calls, scripted.inputs)
 	}
 	// Three moved entries do not count as removals; the one real removal is
 	// within the limit.
@@ -222,5 +228,25 @@ func TestMemoryAgentCapsRecordBatchAndRejectsUnfinishedRuns(t *testing.T) {
 	}
 	if left, err := longTerm.Search(ctx, MemoryQuery{Limit: 50}); err != nil || len(left) != total-memoryAgentRecordBatchMax {
 		t.Fatalf("records left after completed batch = %d, want %d (err=%v)", len(left), total-memoryAgentRecordBatchMax, err)
+	}
+}
+
+func TestMemoryAgentReportsDetailsDroppedByAMerge(t *testing.T) {
+	original := memoryDocs{Now: "- 3月18日去上海见客户\n- 上海之行订了外滩附近的英迪格酒店\n- 用户的办公城市是杭州"}
+	for _, tc := range []struct {
+		name string
+		now  string
+		want []string
+	}{
+		{"merge keeps the hotel", "- 2027年3月18日去上海见客户，住外滩附近的英迪格酒店\n- 用户的办公城市是杭州", nil},
+		{"merge drops the hotel", "- 2027年3月18日去上海见客户，下午两点在陆家嘴\n- 用户的办公城市是杭州", []string{"- 上海之行订了外滩附近的英迪格酒店"}},
+		{"a corrected value is not a loss", "- 3月18日去上海见客户\n- 上海之行订了外滩附近的英迪格酒店\n- 用户的办公城市是深圳", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := &memoryAgentRun{docs: memoryDocs{Now: tc.now}}
+			if got := run.droppedLines(original); strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Fatalf("dropped = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

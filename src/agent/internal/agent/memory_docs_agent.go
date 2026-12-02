@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/tmc/langchaingo/llms"
@@ -34,7 +35,7 @@ const memoryAgentInstructions = `You maintain two short memory documents about t
 
 Documents:
 - user.md: stable facts about the user: identity, how to address them, preferences, rules, addresses, people in their life, work, health constraints such as allergies.
-- now.md: what the user is dealing with now: trips, plans, appointments, deadlines, things they wait for. Use absolute dates from current_time.
+- now.md: what the user is dealing with now: trips, plans, appointments, deadlines, things they wait for. Use absolute dates from current_time; a date the user gives without a year is its next occurrence on or after current_time.
 - topics/<slug>.md: background that does not need to be in front of the assistant every turn, one subject per file, such as a relative, a project or a finished trip. Each topic has a one-line summary that appears in the topic index. Only user.md and now.md are always read; a topic is read only when the assistant searches for it.
 Keep what the user may ask about next in user.md and now.md: an ongoing or upcoming matter stays in now.md with its date, place, times, bookings and people, even when a topic holds more about it. Move a matter into a topic once it is finished, or move background details when space is short.
 Each entry is one line starting with "- ", written as a statement about the user in the user's language, such as "- 用户希望回复尽量简短".
@@ -51,7 +52,7 @@ Tools (each action is an object with "tool" and its fields):
 Rules:
 - Only the user's own words in new_user_messages and new_records may add or change entries. Assistant replies are not evidence.
 - Every new record must end up in user.md, now.md or a topic unless it is small talk, a secret or no longer true: the record itself is deleted after this run.
-- Before adding, search for an existing entry on the same subject; replace it instead of adding a duplicate. Keep different facts separate even on one subject, such as the user's own address and a relative's address.
+- Before adding, search for an existing entry on the same subject; replace it instead of adding a duplicate. When you merge entries into one line, the merged line must keep every detail of the lines it replaces: dates, times, places, bookings, names and numbers. Keep different facts separate even on one subject, such as the user's own address and a relative's address.
 - When the user corrects something, replace the old entry and forget the records that state the old version. When the user asks to forget something, use forget.
 - Remove now.md entries whose date has passed.
 - Do not record small talk, passing remarks without lasting value, one-off requests, questions to the assistant, or secrets such as passwords and codes.
@@ -128,7 +129,29 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		llms.TextParts(llms.ChatMessageTypeHuman, string(opening)),
 	}
 	actions, steps := 0, 0
-	completed := false
+	completed, reviewed := false, false
+	// review asks the agent once, when it first reports done, about entries
+	// it removed whose details appear nowhere in the documents or topics, so
+	// a merge cannot silently drop a hotel or a time. It reports whether the
+	// run should stop.
+	review := func(content string, results []string) bool {
+		if reviewed || steps >= memoryAgentMaxSteps {
+			return true
+		}
+		reviewed = true
+		dropped := run.droppedLines(current)
+		if len(dropped) == 0 {
+			return true
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"results": results,
+			"check":   "These entries were removed and their details no longer appear in any document or topic. If each is finished, no longer true, forgotten or corrected, return {\"actions\": [], \"done\": true}. Otherwise restore the missing details, for example by replacing the merged line with one that keeps them.",
+			"removed": dropped,
+		})
+		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
+			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
+		return false
+	}
 	for steps < memoryAgentMaxSteps && actions < memoryAgentMaxActions {
 		steps++
 		content, err := c.generateMemoryJSON(ctx, messages, memoryAgentStepMaxTokens)
@@ -142,8 +165,11 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			continue
 		}
 		if len(step.Actions) == 0 {
-			completed = true
-			break
+			if review(content, nil) {
+				completed = true
+				break
+			}
+			continue
 		}
 		budgetExhausted := false
 		results := make([]string, 0, len(step.Actions))
@@ -157,8 +183,14 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			results = append(results, run.do(action))
 		}
 		if step.Done {
-			completed = !budgetExhausted
-			break
+			if budgetExhausted {
+				break
+			}
+			if review(content, results) {
+				completed = true
+				break
+			}
+			continue
 		}
 		payload, _ := json.Marshal(map[string]any{"results": results})
 		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
@@ -353,6 +385,81 @@ func (r *memoryAgentRun) setTopic(action memoryAgentAction) string {
 
 // validateTopics rejects a run that leaves a changed topic without a
 // summary.
+// droppedLines returns entries of the documents and topics at the start of
+// the run that are gone at the end, were not forgotten, and whose wording is
+// mostly absent from everything that remains. A corrected value keeps most
+// of its line and is not reported; a detail lost in a merge is.
+func (r *memoryAgentRun) droppedLines(original memoryDocs) []string {
+	var before, after []string
+	before = append(append(before, memoryDocLines(original.User)...), memoryDocLines(original.Now)...)
+	after = append(append(after, memoryDocLines(r.docs.User)...), memoryDocLines(r.docs.Now)...)
+	for _, topic := range r.original {
+		before = append(before, memoryDocLines(topic.Body)...)
+	}
+	for _, topic := range r.topics {
+		after = append(after, memoryDocLines(topic.Body)...)
+		after = append(after, topic.Summary)
+	}
+	forgotten := make(map[string]bool, len(r.forgotten))
+	for _, line := range r.forgotten {
+		forgotten[memoryDocMatchKey(line)] = true
+	}
+	remaining := memoryTextUnits(strings.Join(after, "\n"))
+	var dropped []string
+	for _, line := range lineDifference(before, after) {
+		if forgotten[memoryDocMatchKey(line)] {
+			continue
+		}
+		units := memoryTextUnits(line)
+		if len(units) == 0 {
+			continue
+		}
+		kept := 0
+		for unit := range units {
+			if remaining[unit] {
+				kept++
+			}
+		}
+		if kept*10 < len(units)*6 {
+			dropped = append(dropped, line)
+		}
+	}
+	return dropped
+}
+
+// memoryTextUnits splits text into lowercased Latin words and numbers and
+// pairs of adjacent Han characters, which compare Chinese and English
+// wording without a tokenizer.
+func memoryTextUnits(text string) map[string]bool {
+	units := map[string]bool{}
+	var word []rune
+	var prevHan rune
+	flush := func() {
+		if len(word) > 0 {
+			units[strings.ToLower(string(word))] = true
+			word = word[:0]
+		}
+	}
+	for _, r := range text {
+		switch {
+		case unicode.Is(unicode.Han, r):
+			flush()
+			if prevHan != 0 {
+				units[string([]rune{prevHan, r})] = true
+			}
+			prevHan = r
+			continue
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			word = append(word, r)
+		default:
+			flush()
+		}
+		prevHan = 0
+	}
+	flush()
+	return units
+}
+
 func (r *memoryAgentRun) validateTopics() string {
 	for slug, topic := range r.topics {
 		if before, ok := r.original[slug]; ok && before == topic {

@@ -503,7 +503,7 @@ func (t *SaveMemoryTool) Call(ctx context.Context, input string) (string, error)
 	// the same rule, so a one-off plan cannot replace a long-term memory. An
 	// omitted durable is accepted, so a model that ignores the schema keeps
 	// saving as before.
-	if result, handled := memoryDocsSave(ctx, t.store, req.Content, req.Durable, parseMemorySensitiveKind(req.Sensitive) != memorySensitiveNone); handled {
+	if result, handled := memoryDocsSave(ctx, t.store, req, parseMemorySensitiveKind(req.Sensitive) != memorySensitiveNone); handled {
 		if result["status"] == "saved" {
 			t.store.RequestProfileRebuild()
 		}

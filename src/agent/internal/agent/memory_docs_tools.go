@@ -204,9 +204,10 @@ func (s *MemoryDocStore) recallResults(query MemoryQuery) ([]MemoryResult, []str
 // memoryDocsSave adds a save_memory request to the documents when the
 // layer is on and has been built. It reports false when the records path
 // should handle it: before the first consolidation, or for a secret.
-func memoryDocsSave(ctx context.Context, store *LongTermMemoryStore, content string, durable *bool, sensitive bool) (map[string]string, bool) {
+func memoryDocsSave(ctx context.Context, store *LongTermMemoryStore, req SaveMemoryRequest, sensitive bool) (map[string]string, bool) {
 	// A declared secret, or content shaped like one, takes the records path,
 	// where the secret checks run.
+	content := req.Content
 	if !memoryDocsEnabled() || sensitive || mayHoldSecret(content) {
 		return nil, false
 	}
@@ -215,12 +216,144 @@ func memoryDocsSave(ctx context.Context, store *LongTermMemoryStore, content str
 		return nil, false
 	}
 	file := "user.md"
-	if durable != nil && !*durable {
+	if req.Durable != nil && !*req.Durable {
 		file = "now.md"
 	}
-	id, err := docs.AddEntry(file, content, "foreground_save", "save_memory")
+	// A correction names what it replaces in replaces_id: the line as shown
+	// in the prompt, a document entry id, or a record id from recall. The old
+	// value is gone at once instead of sitting beside the new one until the
+	// worker next runs. expected_revision does not apply to document entries.
+	target := strings.TrimSpace(req.ReplacesID)
+	if target == "" {
+		id, err := docs.AddEntry(file, content, "foreground_save", "save_memory")
+		if err != nil {
+			return map[string]string{"status": "refused", "reason": err.Error()}, true
+		}
+		return map[string]string{"status": "saved", "id": id, "file": file}, true
+	}
+	id, replaced, err := docs.ReplaceEntry(file, target, content, "foreground_save", "save_memory")
 	if err != nil {
 		return map[string]string{"status": "refused", "reason": err.Error()}, true
 	}
-	return map[string]string{"status": "saved", "id": id, "file": file}, true
+	result := map[string]string{"status": "saved", "id": id, "file": file}
+	if replaced != "" {
+		result["replaced"] = replaced
+		return result, true
+	}
+	// The old value may still be a saved record the documents have not taken
+	// in yet; it is deleted so it cannot return with the next consolidation.
+	if recordID := matchingRecordID(ctx, store, target); recordID != "" && store.Purge(ctx, recordID) == nil {
+		result["replaced"] = recordID
+		return result, true
+	}
+	result["note"] = "no memory line matched replaces_id; the new entry was added and any old line is still there"
+	return result, true
+}
+
+// ReplaceEntry adds content to file and removes the user.md or now.md line
+// that target names, by entry id or by its text, in one write. It returns the
+// new entry id and the removed line, or "" when nothing matched.
+func (s *MemoryDocStore) ReplaceEntry(file, target, content, writer, source string) (string, string, error) {
+	line := normalizeMemoryDocList("- " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "- ")))
+	if line == "" {
+		return "", "", fmt.Errorf("content is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.readLocked()
+	if err != nil {
+		return "", "", err
+	}
+	next := current
+	removed := ""
+	for _, doc := range []struct {
+		name string
+		text *string
+	}{{"user.md", &next.User}, {"now.md", &next.Now}} {
+		lines := memoryDocLines(*doc.text)
+		if i := matchMemoryDocLine(doc.name, lines, target); i >= 0 {
+			removed = lines[i]
+			*doc.text = strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
+			break
+		}
+	}
+	targetText, limit := &next.User, memoryDocsUserMaxRunes
+	if file == "now.md" {
+		targetText, limit = &next.Now, memoryDocsNowMaxRunes
+	}
+	lines := memoryDocLines(*targetText)
+	present := false
+	for _, existing := range lines {
+		present = present || existing == line
+	}
+	if !present {
+		*targetText = strings.TrimSpace(strings.Join(append(lines, line), "\n"))
+	}
+	if n := utf8.RuneCountInString(*targetText); n > limit {
+		return "", "", fmt.Errorf("%s would have %d characters, limit %d; consolidation will make room", file, n, limit)
+	}
+	if next != current {
+		if err := s.writeLocked(current, next, time.Now(), writer, []string{source}); err != nil {
+			return "", "", err
+		}
+	}
+	return memoryDocEntryID(file, line), strings.TrimPrefix(removed, "- "), nil
+}
+
+// matchMemoryDocLine finds the line target names: its entry id, the same
+// text, or the only line that contains the text or is contained in it.
+func matchMemoryDocLine(file string, lines []string, target string) int {
+	key := memoryDocMatchKey(target)
+	if key == "" {
+		return -1
+	}
+	candidate, candidates := -1, 0
+	for i, line := range lines {
+		if memoryDocEntryID(file, line) == strings.TrimSpace(target) {
+			return i
+		}
+		lineKey := memoryDocMatchKey(line)
+		if lineKey == key {
+			return i
+		}
+		if strings.Contains(lineKey, key) || strings.Contains(key, lineKey) {
+			candidate = i
+			candidates++
+		}
+	}
+	if candidates == 1 {
+		return candidate
+	}
+	return -1
+}
+
+func memoryDocMatchKey(text string) string {
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "- "))
+	text = strings.TrimRight(text, "。.!！ ")
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
+// matchingRecordID returns the saved record that target names by id or by
+// its text, among records not marked sensitive.
+func matchingRecordID(ctx context.Context, store *LongTermMemoryStore, target string) string {
+	records, err := memoryDocsRecords(ctx, store, memoryDocsRecordLimit)
+	if err != nil {
+		return ""
+	}
+	key := memoryDocMatchKey(target)
+	match, matches := "", 0
+	for _, record := range records {
+		if record.ID == target {
+			return record.ID
+		}
+		recordKey := memoryDocMatchKey(record.Content)
+		if key != "" && (recordKey == key || strings.Contains(recordKey, key) || strings.Contains(key, recordKey)) {
+			match = record.ID
+			matches++
+		}
+	}
+	if matches == 1 {
+		return match
+	}
+	return ""
 }

@@ -387,7 +387,7 @@ type memoryDocsProposal struct {
 const memoryDocsInstructions = `You maintain two short memory documents for a personal assistant. Rewrite them from the input and return JSON {"user_md": "...", "now_md": "...", "delete_record_ids": []} with the complete new documents.
 
 user.md holds stable facts about the user: identity, how to address them, preferences, rules, addresses, people in their life, work, and health constraints such as allergies.
-now.md holds what the user is dealing with now: trips, plans, appointments, deadlines, and things they are waiting for. Write absolute dates from current_time, never relative words such as "tomorrow".
+now.md holds what the user is dealing with now: trips, plans, appointments, deadlines, and things they are waiting for. Write absolute dates from current_time, never relative words such as "tomorrow"; a date the user gives without a year is its next occurrence on or after current_time.
 
 Rules:
 - Each document is a Markdown list. One fact per line, each line starting with "- ". No headings.
