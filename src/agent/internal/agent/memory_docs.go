@@ -48,16 +48,16 @@ const (
 	memoryDocsMaxTokens             = 6000
 )
 
-// memoryDocsEnabled reports whether the consolidation layer is switched on.
+// memoryDocsEnabled reports whether the document memory layer is active.
+// The agent document consolidation layer is now the sole production mode.
 func memoryDocsEnabled() bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv(memoryDocsEnvVar)))
-	return mode == "docs" || mode == "agent"
+	return true
 }
 
-// memoryDocsAgentEnabled reports whether the documents are maintained by the
-// multi-step memory agent instead of a single rewrite call.
+// memoryDocsAgentEnabled reports whether the documents and notifications are
+// maintained by the multi-step memory agents.
 func memoryDocsAgentEnabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv(memoryDocsEnvVar)), "agent")
+	return true
 }
 
 type memoryDocs struct {

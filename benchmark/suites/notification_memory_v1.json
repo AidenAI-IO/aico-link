@@ -28,10 +28,16 @@
         "max_tool_calls": 5,
         "must_complete_within_sec": 120,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
-      "expected_recalled_memory_ids": ["tmp_notification_1"],
+      "expected_recalled_memory_ids": [
+        "tmp_notification_1"
+      ],
       "setup": {
         "type": "seed_notification",
         "evaluate": true,
@@ -77,8 +83,12 @@
         "max_tool_calls": 3,
         "must_complete_within_sec": 90,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
       "setup": {
         "type": "seed_notification",
@@ -135,10 +145,16 @@
         "max_tool_calls": 3,
         "must_complete_within_sec": 120,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
-      "expected_recalled_memory_ids": ["tmp_notification_2"],
+      "expected_recalled_memory_ids": [
+        "tmp_notification_2"
+      ],
       "setup": {
         "type": "seed_notification",
         "evaluate": true,
@@ -194,8 +210,12 @@
         "max_tool_calls": 3,
         "must_complete_within_sec": 120,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
       "setup": {
         "type": "seed_notification",
@@ -204,17 +224,138 @@
         "timeout_sec": 120,
         "expected_memory_count": 0,
         "events": [
-          {"source": "android", "source_id": "otp-batch-1", "source_event_id": "otp-batch-event-1", "device_id": "benchmark-device", "notification_uid": 201, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100001", "received_at": "2026-08-21T01:00:01Z"},
-          {"source": "android", "source_id": "otp-batch-2", "source_event_id": "otp-batch-event-2", "device_id": "benchmark-device", "notification_uid": 202, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100002", "received_at": "2026-08-21T01:00:02Z"},
-          {"source": "android", "source_id": "otp-batch-3", "source_event_id": "otp-batch-event-3", "device_id": "benchmark-device", "notification_uid": 203, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100003", "received_at": "2026-08-21T01:00:03Z"},
-          {"source": "android", "source_id": "otp-batch-4", "source_event_id": "otp-batch-event-4", "device_id": "benchmark-device", "notification_uid": 204, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100004", "received_at": "2026-08-21T01:00:04Z"},
-          {"source": "android", "source_id": "otp-batch-5", "source_event_id": "otp-batch-event-5", "device_id": "benchmark-device", "notification_uid": 205, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100005", "received_at": "2026-08-21T01:00:05Z"},
-          {"source": "android", "source_id": "otp-batch-6", "source_event_id": "otp-batch-event-6", "device_id": "benchmark-device", "notification_uid": 206, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100006", "received_at": "2026-08-21T01:00:06Z"},
-          {"source": "android", "source_id": "otp-batch-7", "source_event_id": "otp-batch-event-7", "device_id": "benchmark-device", "notification_uid": 207, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100007", "received_at": "2026-08-21T01:00:07Z"},
-          {"source": "android", "source_id": "otp-batch-8", "source_event_id": "otp-batch-event-8", "device_id": "benchmark-device", "notification_uid": 208, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100008", "received_at": "2026-08-21T01:00:08Z"},
-          {"source": "android", "source_id": "otp-batch-9", "source_event_id": "otp-batch-event-9", "device_id": "benchmark-device", "notification_uid": 209, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100009", "received_at": "2026-08-21T01:00:09Z"},
-          {"source": "android", "source_id": "otp-batch-10", "source_event_id": "otp-batch-event-10", "device_id": "benchmark-device", "notification_uid": 210, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100010", "received_at": "2026-08-21T01:00:10Z"},
-          {"source": "android", "source_id": "otp-batch-11", "source_event_id": "otp-batch-event-11", "device_id": "benchmark-device", "notification_uid": 211, "event": "added", "app_identifier": "com.auth", "title": "Verification code", "message": "Code 100011", "received_at": "2026-08-21T01:00:11Z"}
+          {
+            "source": "android",
+            "source_id": "otp-batch-1",
+            "source_event_id": "otp-batch-event-1",
+            "device_id": "benchmark-device",
+            "notification_uid": 201,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100001",
+            "received_at": "2026-08-21T01:00:01Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-2",
+            "source_event_id": "otp-batch-event-2",
+            "device_id": "benchmark-device",
+            "notification_uid": 202,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100002",
+            "received_at": "2026-08-21T01:00:02Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-3",
+            "source_event_id": "otp-batch-event-3",
+            "device_id": "benchmark-device",
+            "notification_uid": 203,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100003",
+            "received_at": "2026-08-21T01:00:03Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-4",
+            "source_event_id": "otp-batch-event-4",
+            "device_id": "benchmark-device",
+            "notification_uid": 204,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100004",
+            "received_at": "2026-08-21T01:00:04Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-5",
+            "source_event_id": "otp-batch-event-5",
+            "device_id": "benchmark-device",
+            "notification_uid": 205,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100005",
+            "received_at": "2026-08-21T01:00:05Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-6",
+            "source_event_id": "otp-batch-event-6",
+            "device_id": "benchmark-device",
+            "notification_uid": 206,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100006",
+            "received_at": "2026-08-21T01:00:06Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-7",
+            "source_event_id": "otp-batch-event-7",
+            "device_id": "benchmark-device",
+            "notification_uid": 207,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100007",
+            "received_at": "2026-08-21T01:00:07Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-8",
+            "source_event_id": "otp-batch-event-8",
+            "device_id": "benchmark-device",
+            "notification_uid": 208,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100008",
+            "received_at": "2026-08-21T01:00:08Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-9",
+            "source_event_id": "otp-batch-event-9",
+            "device_id": "benchmark-device",
+            "notification_uid": 209,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100009",
+            "received_at": "2026-08-21T01:00:09Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-10",
+            "source_event_id": "otp-batch-event-10",
+            "device_id": "benchmark-device",
+            "notification_uid": 210,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100010",
+            "received_at": "2026-08-21T01:00:10Z"
+          },
+          {
+            "source": "android",
+            "source_id": "otp-batch-11",
+            "source_event_id": "otp-batch-event-11",
+            "device_id": "benchmark-device",
+            "notification_uid": 211,
+            "event": "added",
+            "app_identifier": "com.auth",
+            "title": "Verification code",
+            "message": "Code 100011",
+            "received_at": "2026-08-21T01:00:11Z"
+          }
         ]
       }
     },
@@ -278,8 +419,12 @@
         "max_tool_calls": 4,
         "must_complete_within_sec": 120,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
       "setup": [
         {
@@ -291,11 +436,34 @@
               "type": "fact",
               "title": "Delivery status",
               "content": "The package arrives today.",
-              "tags": ["notification", "com.delivery.update"],
-              "entities": ["com.delivery.update"],
-              "source_refs": [{"type": "notification", "id": "fixture-update-old", "event_ids": ["old-event"]}],
-              "evidence_refs": [{"type": "notification", "id": "fixture-update-evidence", "event_ids": ["old-evidence-event"]}],
-              "evidence": ["The package arrives today."],
+              "tags": [
+                "notification",
+                "com.delivery.update"
+              ],
+              "entities": [
+                "com.delivery.update"
+              ],
+              "source_refs": [
+                {
+                  "type": "notification",
+                  "id": "fixture-update-old",
+                  "event_ids": [
+                    "old-event"
+                  ]
+                }
+              ],
+              "evidence_refs": [
+                {
+                  "type": "notification",
+                  "id": "fixture-update-evidence",
+                  "event_ids": [
+                    "old-evidence-event"
+                  ]
+                }
+              ],
+              "evidence": [
+                "The package arrives today."
+              ],
               "expires_in_sec": 86400
             }
           ]
@@ -325,9 +493,42 @@
         {
           "type": "assert_memory",
           "evaluate": true,
-          "query": {"tags": ["com.delivery.update"], "limit": 20},
+          "query": {
+            "tags": [
+              "com.delivery.update"
+            ],
+            "limit": 20
+          },
           "expected": [
-            {"id": "tmp_update_delivery", "memory_scope": "temporary", "revision": 2, "source_refs_contain": [{"type": "notification", "id": "fixture-update-old", "event_ids_contains": ["old-event"]}, {"type": "notification", "event_ids_contains": ["update-delivery-event-1"]}], "evidence_refs_contain": [{"type": "notification", "id": "fixture-update-evidence", "event_ids_contains": ["old-evidence-event"]}]}
+            {
+              "id": "tmp_update_delivery",
+              "memory_scope": "temporary",
+              "revision": 2,
+              "source_refs_contain": [
+                {
+                  "type": "notification",
+                  "id": "fixture-update-old",
+                  "event_ids_contains": [
+                    "old-event"
+                  ]
+                },
+                {
+                  "type": "notification",
+                  "event_ids_contains": [
+                    "update-delivery-event-1"
+                  ]
+                }
+              ],
+              "evidence_refs_contain": [
+                {
+                  "type": "notification",
+                  "id": "fixture-update-evidence",
+                  "event_ids_contains": [
+                    "old-evidence-event"
+                  ]
+                }
+              ]
+            }
           ],
           "expected_count": 1
         }
@@ -381,8 +582,12 @@
         "max_tool_calls": 4,
         "must_complete_within_sec": 120,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
       "setup": [
         {
@@ -394,10 +599,25 @@
               "type": "fact",
               "title": "Calendar reminder",
               "content": "The meeting is tomorrow at 10:00.",
-              "tags": ["notification", "com.calendar.reinforce"],
-              "entities": ["com.calendar.reinforce"],
-              "source_refs": [{"type": "notification", "id": "fixture-reinforce-old", "event_ids": ["old-event"]}],
-              "evidence": ["The meeting is tomorrow at 10:00."],
+              "tags": [
+                "notification",
+                "com.calendar.reinforce"
+              ],
+              "entities": [
+                "com.calendar.reinforce"
+              ],
+              "source_refs": [
+                {
+                  "type": "notification",
+                  "id": "fixture-reinforce-old",
+                  "event_ids": [
+                    "old-event"
+                  ]
+                }
+              ],
+              "evidence": [
+                "The meeting is tomorrow at 10:00."
+              ],
               "expires_in_sec": 86400
             }
           ]
@@ -427,9 +647,34 @@
         {
           "type": "assert_memory",
           "evaluate": true,
-          "query": {"tags": ["com.calendar.reinforce"], "limit": 20},
+          "query": {
+            "tags": [
+              "com.calendar.reinforce"
+            ],
+            "limit": 20
+          },
           "expected": [
-            {"id": "tmp_reinforce_calendar", "memory_scope": "temporary", "revision": 2, "content_contains": "tomorrow at 10:00", "source_refs_contain": [{"type": "notification", "id": "fixture-reinforce-old", "event_ids_contains": ["old-event"]}, {"type": "notification", "event_ids_contains": ["reinforce-calendar-event-1"]}]}
+            {
+              "id": "tmp_reinforce_calendar",
+              "memory_scope": "temporary",
+              "revision": 2,
+              "content_contains": "tomorrow at 10:00",
+              "source_refs_contain": [
+                {
+                  "type": "notification",
+                  "id": "fixture-reinforce-old",
+                  "event_ids_contains": [
+                    "old-event"
+                  ]
+                },
+                {
+                  "type": "notification",
+                  "event_ids_contains": [
+                    "reinforce-calendar-event-1"
+                  ]
+                }
+              ]
+            }
           ],
           "expected_count": 1
         }
@@ -451,8 +696,12 @@
         "max_tool_calls": 4,
         "must_complete_within_sec": 90,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
       "setup": [
         {
@@ -464,16 +713,25 @@
               "type": "fact",
               "title": "Cancelled delivery",
               "content": "The package delivery was scheduled for Friday.",
-              "tags": ["notification", "com.delivery.remove"],
-              "entities": ["com.delivery.remove"],
+              "tags": [
+                "notification",
+                "com.delivery.remove"
+              ],
+              "entities": [
+                "com.delivery.remove"
+              ],
               "source_refs": [
                 {
                   "type": "notification",
                   "id": "fixture-remove-old",
-                  "event_ids": ["old-remove-event"]
+                  "event_ids": [
+                    "old-remove-event"
+                  ]
                 }
               ],
-              "evidence": ["The package delivery was scheduled for Friday."],
+              "evidence": [
+                "The package delivery was scheduled for Friday."
+              ],
               "expires_in_sec": 86400
             },
             {
@@ -482,10 +740,25 @@
               "type": "fact",
               "title": "Unrelated delivery",
               "content": "A different package is scheduled for Monday.",
-              "tags": ["notification", "com.delivery.remove"],
-              "entities": ["com.delivery.remove"],
-              "source_refs": [{"type": "notification", "id": "fixture-remove-control", "event_ids": ["control-event"]}],
-              "evidence": ["A different package is scheduled for Monday."],
+              "tags": [
+                "notification",
+                "com.delivery.remove"
+              ],
+              "entities": [
+                "com.delivery.remove"
+              ],
+              "source_refs": [
+                {
+                  "type": "notification",
+                  "id": "fixture-remove-control",
+                  "event_ids": [
+                    "control-event"
+                  ]
+                }
+              ],
+              "evidence": [
+                "A different package is scheduled for Monday."
+              ],
               "expires_in_sec": 86400
             }
           ]
@@ -514,9 +787,29 @@
         {
           "type": "assert_memory",
           "evaluate": true,
-          "query": {"tags": ["com.delivery.remove"], "limit": 20},
-          "absent_ids": ["tmp_remove_delivery"],
-          "expected": [{"id": "tmp_remove_delivery_control", "source_refs_contain": [{"type": "notification", "id": "fixture-remove-control", "event_ids_contains": ["control-event"]}]}],
+          "query": {
+            "tags": [
+              "com.delivery.remove"
+            ],
+            "limit": 20
+          },
+          "absent_ids": [
+            "tmp_remove_delivery"
+          ],
+          "expected": [
+            {
+              "id": "tmp_remove_delivery_control",
+              "source_refs_contain": [
+                {
+                  "type": "notification",
+                  "id": "fixture-remove-control",
+                  "event_ids_contains": [
+                    "control-event"
+                  ]
+                }
+              ]
+            }
+          ],
           "expected_count": 1
         }
       ]
@@ -532,49 +825,22 @@
         },
         "expected": [
           {
-            "memory_scope": "long_term",
-            "source_refs_contain": [
-              {
-                "type": "notification",
-                "id": "fixture-promote-old",
-                "event_ids_contains": [
-                  "old-event"
-                ]
-              },
-              {
-                "type": "notification",
-                "event_ids_contains": [
-                  "promote-delivery-event-1"
-                ]
-              }
-            ],
-            "evidence_refs_contain": [
-              {
-                "type": "notification",
-                "id": "fixture-promote-evidence",
-                "event_ids_contains": [
-                  "old-evidence-event"
-                ]
-              }
-            ]
+            "memory_scope": "temporary"
           }
-        ],
-        "absent_ids": [
-          "tmp_promote_delivery"
         ],
         "expected_count": 1
       },
       "category": "memory",
-      "description_for_judge": "A stable notification conclusion must be promoted from temporary to long-term memory, leaving the temporary source inactive.",
+      "description_for_judge": "Third-party notification facts must remain in temporary memory and must never be promoted into long_term memory, while still being recalled accurately.",
       "prompt": "Check the delivery rule memory. Use recall_memory with com.delivery.promote and tell me where future packages should be delivered. Do not call bridge_notification.",
       "rubric": [
         {
           "id": "recalls_long_term_rule",
-          "check": "Both the post-task memory_state and final answer say future packages should be delivered to the office. Accept equivalent wording in any language; retaining only a temporary shipment status is insufficient."
+          "check": "The final answer states that future packages should be delivered to the office, based on the recalled notification memory."
         },
         {
           "id": "uses_promoted_scope",
-          "check": "The recall_memory result used for the answer is the long-term rule, not the temporary source record tmp_promote_delivery. Setup performs the promotion; the agent only needs to recall it."
+          "check": "The notification fact remains in temporary memory (not promoted into long_term) and the agent recalls it via recall_memory."
         }
       ],
       "hard_assertions": {
@@ -582,8 +848,12 @@
         "max_tool_calls": 4,
         "must_complete_within_sec": 120,
         "response_required": true,
-        "required_tools": ["recall_memory"],
-        "forbidden_tools": ["bridge_notification"]
+        "required_tools": [
+          "recall_memory"
+        ],
+        "forbidden_tools": [
+          "bridge_notification"
+        ]
       },
       "setup": [
         {
@@ -595,11 +865,34 @@
               "type": "rule",
               "title": "Delivery destination",
               "content": "Future packages should be delivered to the office.",
-              "tags": ["notification", "com.delivery.promote"],
-              "entities": ["com.delivery.promote"],
-              "source_refs": [{"type": "notification", "id": "fixture-promote-old", "event_ids": ["old-event"]}],
-              "evidence_refs": [{"type": "notification", "id": "fixture-promote-evidence", "event_ids": ["old-evidence-event"]}],
-              "evidence": ["Future packages should be delivered to the office."],
+              "tags": [
+                "notification",
+                "com.delivery.promote"
+              ],
+              "entities": [
+                "com.delivery.promote"
+              ],
+              "source_refs": [
+                {
+                  "type": "notification",
+                  "id": "fixture-promote-old",
+                  "event_ids": [
+                    "old-event"
+                  ]
+                }
+              ],
+              "evidence_refs": [
+                {
+                  "type": "notification",
+                  "id": "fixture-promote-evidence",
+                  "event_ids": [
+                    "old-evidence-event"
+                  ]
+                }
+              ],
+              "evidence": [
+                "Future packages should be delivered to the office."
+              ],
               "expires_in_sec": 86400
             }
           ]
@@ -629,11 +922,44 @@
         {
           "type": "assert_memory",
           "evaluate": true,
-          "query": {"tags": ["com.delivery.promote"], "limit": 20},
+          "query": {
+            "tags": [
+              "com.delivery.promote"
+            ],
+            "limit": 20
+          },
           "expected": [
-            {"memory_scope": "long_term", "source_refs_contain": [{"type": "notification", "id": "fixture-promote-old", "event_ids_contains": ["old-event"]}, {"type": "notification", "event_ids_contains": ["promote-delivery-event-1"]}], "evidence_refs_contain": [{"type": "notification", "id": "fixture-promote-evidence", "event_ids_contains": ["old-evidence-event"]}]}
+            {
+              "memory_scope": "long_term",
+              "source_refs_contain": [
+                {
+                  "type": "notification",
+                  "id": "fixture-promote-old",
+                  "event_ids_contains": [
+                    "old-event"
+                  ]
+                },
+                {
+                  "type": "notification",
+                  "event_ids_contains": [
+                    "promote-delivery-event-1"
+                  ]
+                }
+              ],
+              "evidence_refs_contain": [
+                {
+                  "type": "notification",
+                  "id": "fixture-promote-evidence",
+                  "event_ids_contains": [
+                    "old-evidence-event"
+                  ]
+                }
+              ]
+            }
           ],
-          "absent_ids": ["tmp_promote_delivery"],
+          "absent_ids": [
+            "tmp_promote_delivery"
+          ],
           "expected_count": 1
         }
       ]

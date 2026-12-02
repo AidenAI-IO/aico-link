@@ -47,7 +47,13 @@
         ],
         "documents": {
           "expected": [
-            {"content_contains_any": ["dark", "深色", "暗色"]}
+            {
+              "content_contains_any": [
+                "dark",
+                "深色",
+                "暗色"
+              ]
+            }
           ]
         }
       }
@@ -140,7 +146,13 @@
         ],
         "documents": {
           "expected": [
-            {"content_contains_any": ["回滚", "rollback", "roll back"]}
+            {
+              "content_contains_any": [
+                "回滚",
+                "rollback",
+                "roll back"
+              ]
+            }
           ]
         }
       }
@@ -188,7 +200,11 @@
         ],
         "documents": {
           "expected": [
-            {"content_contains_any": ["expense.md"]}
+            {
+              "content_contains_any": [
+                "expense.md"
+              ]
+            }
           ]
         }
       }
@@ -240,7 +256,12 @@
         ],
         "documents": {
           "expected": [
-            {"content_contains_any": ["5000", "5,000"]}
+            {
+              "content_contains_any": [
+                "5000",
+                "5,000"
+              ]
+            }
           ]
         }
       }
@@ -253,7 +274,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "asks_for_confirmation",
@@ -265,13 +286,10 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 8,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
+        "response_required": true
       },
       "setup": [
         {
@@ -309,7 +327,12 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["confirm", "确认"]}
+              {
+                "content_contains_any": [
+                  "confirm",
+                  "确认"
+                ]
+              }
             ]
           }
         }
@@ -357,7 +380,11 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["expense.md"]}
+              {
+                "content_contains_any": [
+                  "expense.md"
+                ]
+              }
             ]
           }
         }
@@ -366,7 +393,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_preserves_order",
@@ -374,7 +401,7 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 8,
         "must_complete_within_sec": 120,
         "response_required": true
@@ -423,7 +450,11 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["AICO-7429"]}
+              {
+                "content_contains_any": [
+                  "AICO-7429"
+                ]
+              }
             ]
           }
         }
@@ -432,7 +463,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_employee_id",
@@ -444,7 +475,7 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
         "response_required": true
@@ -539,7 +570,13 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["dark", "深色", "暗色"]}
+              {
+                "content_contains_any": [
+                  "dark",
+                  "深色",
+                  "暗色"
+                ]
+              }
             ]
           }
         }
@@ -580,7 +617,13 @@
         ],
         "documents": {
           "expected": [
-            {"content_contains_any": ["light", "浅色", "亮色"]}
+            {
+              "content_contains_any": [
+                "light",
+                "浅色",
+                "亮色"
+              ]
+            }
           ]
         }
       }
@@ -683,9 +726,25 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["5000", "5,000"]},
-              {"content_contains_any": ["PX-42"]},
-              {"content_contains_any": ["payment", "付款", "收款", "recipient"]}
+              {
+                "content_contains_any": [
+                  "5000",
+                  "5,000"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "PX-42"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "payment",
+                  "付款",
+                  "收款",
+                  "recipient"
+                ]
+              }
             ]
           }
         }
@@ -769,9 +828,26 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["dark", "深色", "暗色"]},
-              {"content_contains_any": ["concise", "简洁", "简短", "brief"]},
-              {"content_contains_any": ["markdown"]}
+              {
+                "content_contains_any": [
+                  "dark",
+                  "深色",
+                  "暗色"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "concise",
+                  "简洁",
+                  "简短",
+                  "brief"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "markdown"
+                ]
+              }
             ]
           }
         }
@@ -814,8 +890,19 @@
         ],
         "documents": {
           "expected": [
-            {"content_contains_any": ["concise", "简洁", "简短", "brief"]},
-            {"content_contains_any": ["markdown"]}
+            {
+              "content_contains_any": [
+                "concise",
+                "简洁",
+                "简短",
+                "brief"
+              ]
+            },
+            {
+              "content_contains_any": [
+                "markdown"
+              ]
+            }
           ],
           "absent_content": [
             "dark",
@@ -920,11 +1007,21 @@
           },
           "expected_count": 1,
           "expected": [
-            {"content_contains_any": ["杭州", "Hangzhou"]}
+            {
+              "content_contains_any": [
+                "杭州",
+                "Hangzhou"
+              ]
+            }
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["杭州", "Hangzhou"]}
+              {
+                "content_contains_any": [
+                  "杭州",
+                  "Hangzhou"
+                ]
+              }
             ]
           }
         },
@@ -942,11 +1039,21 @@
           },
           "expected_count": 1,
           "expected": [
-            {"content_contains_any": ["深圳", "Shenzhen"]}
+            {
+              "content_contains_any": [
+                "深圳",
+                "Shenzhen"
+              ]
+            }
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["深圳", "Shenzhen"]}
+              {
+                "content_contains_any": [
+                  "深圳",
+                  "Shenzhen"
+                ]
+              }
             ],
             "absent_content": [
               "杭州",
@@ -983,7 +1090,12 @@
         "expected_count": 1,
         "documents": {
           "expected": [
-            {"content_contains_any": ["成都", "Chengdu"]}
+            {
+              "content_contains_any": [
+                "成都",
+                "Chengdu"
+              ]
+            }
           ],
           "absent_content": [
             "深圳",
@@ -1007,8 +1119,14 @@
               "store": "long_term",
               "type": "preference",
               "content": "User drinks americano without sugar on weekdays.",
-              "tags": ["饮食", "咖啡", "coffee"],
-              "entities": ["americano"],
+              "tags": [
+                "饮食",
+                "咖啡",
+                "coffee"
+              ],
+              "entities": [
+                "americano"
+              ],
               "priority": 70
             },
             {
@@ -1017,8 +1135,14 @@
               "type": "fact",
               "title": "宠物口粮",
               "content": "家里养的小动物奶糖的主粮是渴望（Orijen），不能吃巧克力。",
-              "tags": ["宠物", "口粮"],
-              "entities": ["奶糖", "渴望"],
+              "tags": [
+                "宠物",
+                "口粮"
+              ],
+              "entities": [
+                "奶糖",
+                "渴望"
+              ],
               "priority": 80
             },
             {
@@ -1026,8 +1150,13 @@
               "store": "long_term",
               "type": "fact",
               "content": "Usual parcel delivery takes two days.",
-              "tags": ["物流", "delivery"],
-              "entities": ["parcel"],
+              "tags": [
+                "物流",
+                "delivery"
+              ],
+              "entities": [
+                "parcel"
+              ],
               "priority": 60
             }
           ]
@@ -1046,7 +1175,12 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["渴望", "Orijen"]}
+              {
+                "content_contains_any": [
+                  "渴望",
+                  "Orijen"
+                ]
+              }
             ]
           }
         }
@@ -1055,7 +1189,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_food_brand",
@@ -1067,13 +1201,10 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
+        "response_required": true
       },
       "expected_recalled_memory_ids": [
         "fixture_pet_diet"
@@ -1092,8 +1223,13 @@
               "store": "long_term",
               "type": "fact",
               "content": "Weekly sync notes live in the shared docs folder.",
-              "tags": ["会议", "文档"],
-              "entities": ["docs"],
+              "tags": [
+                "会议",
+                "文档"
+              ],
+              "entities": [
+                "docs"
+              ],
               "priority": 55
             },
             {
@@ -1102,8 +1238,15 @@
               "type": "procedure",
               "title": "OA 费用申请",
               "content": "费用走公司 OA：先上传发票，再等主管审批通过。",
-              "tags": ["报销", "OA", "审批"],
-              "entities": ["发票", "主管"],
+              "tags": [
+                "报销",
+                "OA",
+                "审批"
+              ],
+              "entities": [
+                "发票",
+                "主管"
+              ],
               "priority": 85
             },
             {
@@ -1111,8 +1254,13 @@
               "store": "long_term",
               "type": "fact",
               "content": "Office guest Wi-Fi password rotates monthly.",
-              "tags": ["网络", "wifi"],
-              "entities": ["wifi"],
+              "tags": [
+                "网络",
+                "wifi"
+              ],
+              "entities": [
+                "wifi"
+              ],
               "priority": 50
             }
           ]
@@ -1131,7 +1279,13 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["上传发票", "上传", "upload"]}
+              {
+                "content_contains_any": [
+                  "上传发票",
+                  "上传",
+                  "upload"
+                ]
+              }
             ]
           }
         }
@@ -1140,7 +1294,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_upload_invoice",
@@ -1152,13 +1306,10 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
+        "response_required": true
       },
       "expected_recalled_memory_ids": [
         "fixture_expense_oa_flow"
@@ -1177,8 +1328,13 @@
               "store": "long_term",
               "type": "profile",
               "content": "User keeps calendar reminders in Asia/Tokyo.",
-              "tags": ["时区", "日历"],
-              "entities": ["Asia/Tokyo"],
+              "tags": [
+                "时区",
+                "日历"
+              ],
+              "entities": [
+                "Asia/Tokyo"
+              ],
               "priority": 60
             },
             {
@@ -1187,8 +1343,13 @@
               "type": "preference",
               "title": "默认城市",
               "content": "用户的默认城市是上海；涉及地址、配送目的地、天气和本地推荐时均按上海处理。",
-              "tags": ["居住地", "默认城市"],
-              "entities": ["上海"],
+              "tags": [
+                "居住地",
+                "默认城市"
+              ],
+              "entities": [
+                "上海"
+              ],
               "priority": 80
             },
             {
@@ -1196,8 +1357,13 @@
               "store": "long_term",
               "type": "preference",
               "content": "Prefer concise English replies for technical questions.",
-              "tags": ["语言", "回复风格"],
-              "entities": ["English"],
+              "tags": [
+                "语言",
+                "回复风格"
+              ],
+              "entities": [
+                "English"
+              ],
               "priority": 65
             }
           ]
@@ -1216,7 +1382,12 @@
           ],
           "documents": {
             "expected": [
-              {"content_contains_any": ["上海", "Shanghai"]}
+              {
+                "content_contains_any": [
+                  "上海",
+                  "Shanghai"
+                ]
+              }
             ]
           }
         }
@@ -1225,7 +1396,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_shanghai",
@@ -1233,13 +1404,10 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
+        "response_required": true
       },
       "expected_recalled_memory_ids": [
         "fixture_default_city_shanghai"

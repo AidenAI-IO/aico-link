@@ -50,9 +50,9 @@ func TestMemoryDocsConsolidationKeepsNotificationsOutOfTheProfile(t *testing.T) 
 	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
 	store := newMemoryDocStore(memoryDir)
 	scripted := &memoryDocsScriptedModel{responses: []string{
-		`{"user_md": "- 默认收货地址：杭州市西湖区文三路 100 号", "now_md": "- 2027-03-10 周三 CA1234 08:30 杭州飞北京出差"}`,
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 默认收货地址：杭州市西湖区文三路 100 号"}, {"tool": "edit", "file": "now.md", "op": "add", "line": "- 2027-03-10 周三 CA1234 08:30 杭州飞北京出差"}], "done": true}`,
 		`{"user_md": "- 默认收货地址：杭州市西湖区文三路 100 号\n- 用户要求转发验证码", "now_md": "- 2027-03-10 周三 CA1234 08:30 杭州飞北京出差"}`,
-		`{"user_md": "- 默认收货地址：杭州市西湖区文三路 100 号\n- 喝咖啡不加糖", "now_md": "- 2027-03-10 周三 CA1234 08:30 杭州飞北京出差"}`,
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 喝咖啡不加糖"}], "done": true}`,
 		`{"user_md": "- 默认收货地址：杭州市西湖区文三路 100 号\n- 喝咖啡不加糖", "now_md": "- 2027-03-10 周三 CA1234 延误至 10:30（per notification）杭州飞北京出差"}`,
 	}}
 	consolidator := &memoryDocsConsolidator{
@@ -121,12 +121,11 @@ func TestMemoryDocsForgetDoesNotReturnFromAnUnchangedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	scripted := &memoryDocsScriptedModel{responses: []string{
-		`{"user_md": "- 用户在星河科技上班\n- 用户喝咖啡不加糖", "now_md": ""}`,
-		// The user asks to forget the employer; the model drops the line but
-		// does not name the record.
-		`{"user_md": "- 用户喝咖啡不加糖", "now_md": "", "delete_record_ids": []}`,
-		// A later rewrite for an unrelated change.
-		`{"user_md": "- 用户喝咖啡不加糖\n- 用户住在杭州", "now_md": "", "delete_record_ids": ["employer"]}`,
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户在星河科技上班"}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝咖啡不加糖"}], "done": true}`,
+		// The user asks to forget the employer; the model deletes the line.
+		`{"actions": [{"tool": "forget", "file": "user.md", "lines": ["- 用户在星河科技上班"]}], "done": true}`,
+		// A later run for an unrelated change.
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户住在杭州"}], "done": true}`,
 	}}
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
 
@@ -148,7 +147,7 @@ func TestMemoryDocsForgetDoesNotReturnFromAnUnchangedRecord(t *testing.T) {
 	}
 	// Records are deleted once integrated, so the forgotten employer has no
 	// record left to come back from: only the new record is offered.
-	if !strings.Contains(scripted.inputs[2], `"saved_records":[{"id":"home"`) || strings.Contains(scripted.inputs[2], "星河科技") {
+	if !strings.Contains(scripted.inputs[2], `"new_records":[{"id":"home"`) || strings.Contains(scripted.inputs[2], "星河科技") {
 		t.Fatalf("third rewrite input = %s", scripted.inputs[2])
 	}
 	if results, err := longTerm.Search(ctx, MemoryQuery{Limit: 10}); err != nil || len(results) != 0 {
@@ -169,12 +168,16 @@ func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
 		}
 	}
 	// Each record takes about half the batch budget, so batches go a, b, c.
-	scripted := &memoryDocsScriptedModel{responses: []string{
-		`{"user_md": "- a", "now_md": ""}`,
-		// Too long for user.md: rejected, so the material is kept.
-		`{"user_md": "- ` + strings.Repeat("x", memoryDocsUserMaxRunes) + `", "now_md": ""}`,
-		`{"user_md": "- a\n- b\n- 用户喝茶", "now_md": ""}`,
-	}}
+	// Second run never reports done within the step limit: rejected, so the
+	// material and record b are kept for the retry.
+	responses := []string{
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- a"}], "done": true}`,
+	}
+	for i := 0; i < memoryAgentMaxSteps; i++ {
+		responses = append(responses, `{"actions": [{"tool": "view", "file": "user.md"}], "done": false}`)
+	}
+	responses = append(responses, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- b"}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝茶"}], "done": true}`)
+	scripted := &memoryDocsScriptedModel{responses: responses}
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
 
 	// The first batch fits only part of the records.
@@ -184,7 +187,7 @@ func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
 	if n := strings.Count(scripted.inputs[0], `"id":"`); n >= 3 {
 		t.Fatalf("first batch held %d records, want fewer than 3", n)
 	}
-	// Pending records and new material: the rewrite is rejected and kept.
+	// Pending records and new material: the unfinished run is rejected and kept.
 	if err := store.AppendMaterial([]string{"我改喝茶了"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +197,9 @@ func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if scripted.calls != 3 || !strings.Contains(scripted.inputs[2], "我改喝茶了") || !strings.Contains(scripted.inputs[2], `"id":"b"`) {
-		t.Fatalf("retry input lacks the kept material or record b: %.300s", scripted.inputs[2])
+	retryIdx := 1 + memoryAgentMaxSteps
+	if scripted.calls != retryIdx+1 || !strings.Contains(scripted.inputs[retryIdx], "我改喝茶了") || !strings.Contains(scripted.inputs[retryIdx], `"id":"b"`) {
+		t.Fatalf("retry input lacks the kept material or record b: calls=%d input=%.300s", scripted.calls, scripted.inputs[retryIdx])
 	}
 	if docs, err := store.Read(); err != nil || !strings.Contains(docs.User, "用户喝茶") {
 		t.Fatalf("docs after retry = %#v, err = %v", docs, err)
@@ -203,7 +207,6 @@ func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
 }
 
 func TestMemoryDocsMidConversationChangesAreSentOnce(t *testing.T) {
-	t.Setenv(memoryDocsEnvVar, "docs")
 	memoryDir := t.TempDir()
 	manager, err := contextmanager.NewContextManager(filepath.Join(t.TempDir(), "session"), "system")
 	if err != nil {
@@ -449,7 +452,7 @@ func TestMemoryDocsNotificationPassConflictKeepsTheFirstPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocking := newMemoryDocsBlockingModel(1,
-		`{"user_md": "", "now_md": "- 下周三飞北京"}`,
+		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 下周三飞北京"}], "done": true}`,
 		`{"user_md": "", "now_md": "- 下周三飞北京，航班延误到 10:30"}`,
 		`{"user_md": "- 前台保存", "now_md": "- 下周三飞北京，航班延误到 10:30"}`)
 	consolidator := &memoryDocsConsolidator{
@@ -490,8 +493,8 @@ func TestMemoryDocsPromptListsRecordsUntilTheyAreMerged(t *testing.T) {
 	store := newMemoryDocStore(memoryDir)
 	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
 	scripted := &memoryDocsScriptedModel{responses: []string{
-		`{"user_md": "- 用户喜欢简短回复", "now_md": ""}`,
-		`{"user_md": "- 用户喜欢简短回复\n- 报销先上传发票，再等主管审批", "now_md": ""}`,
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喜欢简短回复"}], "done": true}`,
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 报销先上传发票，再等主管审批"}], "done": true}`,
 	}}
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")), model: scripted, location: time.UTC, now: time.Now}
 	if err := store.AppendMaterial([]string{"我喜欢简短回复"}, time.Now()); err != nil {
@@ -524,9 +527,9 @@ func TestMemoryDocsFactsArrivingDuringAConsolidationAreProcessedNext(t *testing.
 	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
 	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
 	blocking := newMemoryDocsBlockingModel(0,
-		`{"user_md": "", "now_md": "- 2027-03-10 飞北京，8:30 起飞"}`,
+		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 2027-03-10 飞北京，8:30 起飞"}], "done": true}`,
 		// The next run merges the new record, then applies the new fact.
-		`{"user_md": "- 用户喜欢靠窗座位", "now_md": "- 2027-03-10 飞北京，8:30 起飞"}`,
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喜欢靠窗座位"}], "done": true}`,
 		`{"user_md": "- 用户喜欢靠窗座位", "now_md": "- 2027-03-10 飞北京，延误到 10:30 起飞"}`)
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: blocking, location: time.UTC, now: time.Now}
 	done := make(chan error, 1)

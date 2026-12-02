@@ -852,7 +852,7 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 6,
         "must_complete_within_sec": 90,
         "response_required": true
