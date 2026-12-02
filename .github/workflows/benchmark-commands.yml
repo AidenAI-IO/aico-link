@@ -1,0 +1,86 @@
+name: Benchmark commands
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  route:
+    if: >-
+      ${{ github.event.issue.pull_request && github.event.issue.state == 'open'
+      && contains(fromJSON('["MEMBER", "OWNER"]'), github.event.comment.author_association)
+      && startsWith(github.event.comment.body, '/benchmark ') }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      command: ${{ steps.resolve.outputs.command }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      head_branch: ${{ steps.resolve.outputs.head_branch }}
+      head_repository: ${{ steps.resolve.outputs.head_repository }}
+    steps:
+      - name: Resolve benchmark command and PR head
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+        run: |
+          case "$COMMENT_BODY" in
+            '/benchmark gate') command=gate ;;
+            '/benchmark full') command=full ;;
+            *) exit 0 ;;
+          esac
+          head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '
+            select(.state == "open" and .head.repo != null) |
+            "head_sha=\(.head.sha)\nhead_branch=\(.head.ref)\nhead_repository=\(.head.repo.full_name)"')"
+          [[ -n "$head" ]] || exit 0
+          printf 'command=%s\n%s\n' "$command" "$head" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: route
+    if: ${{ needs.route.outputs.command == 'gate' && needs.route.outputs.head_sha != '' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      statuses: write
+    uses: ./.github/workflows/benchmark.yml
+    with:
+      pr_head_sha: ${{ needs.route.outputs.head_sha }}
+    secrets: inherit
+
+  full:
+    needs: route
+    if: ${{ needs.route.outputs.command == 'full' && needs.route.outputs.head_branch != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      pull-requests: write
+    steps:
+      - name: Dispatch Benchmark with default inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          HEAD_BRANCH: ${{ needs.route.outputs.head_branch }}
+          HEAD_REPOSITORY: ${{ needs.route.outputs.head_repository }}
+        run: |
+          if [[ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
+              'The `/benchmark full` command requires a branch in this repository. Use `/benchmark gate` for a fork PR.'
+            exit 1
+          fi
+          if ! dispatch="$(gh workflow run benchmark.yml --repo "$GITHUB_REPOSITORY" --ref="$HEAD_BRANCH" \
+            -f report_pr="$PR_NUMBER" 2>&1)"; then
+            printf '%s\n' "$dispatch" >&2
+            if [[ "$dispatch" == *'Unexpected inputs provided'* || "$dispatch" == *'unknown input'* ]]; then
+              message='Update the PR branch from the default branch to get a `benchmark.yml` that supports `report_pr`, then retry `/benchmark full`.'
+            else
+              message='Could not dispatch `/benchmark full`. See the [command run]('"${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"') for details.'
+            fi
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$message"
+            exit 1
+          fi
+          printf '%s\n' "$dispatch"
