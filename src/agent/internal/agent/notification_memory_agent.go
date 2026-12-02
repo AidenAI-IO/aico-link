@@ -51,6 +51,7 @@ Tools (each action is an object with "tool" and its fields):
 Rules:
 - Keep the user's language and use absolute dates from current_time.
 - Merge multiple notifications about the same shipment, order, or trip into one up-to-date temporary fact instead of duplicates.
+- When a notification confirms or repeats an existing temporary fact, call update_fact on its id so the new notification is recorded as corroborating evidence.
 - When a notification changes an existing matter in now.md, both keep/update the temporary fact and call annotate_now on that exact now.md line.
 - Every save_fact, update_fact, and annotate_now must cite real context_id(s) from this batch.
 - Never store secrets, OTPs, passwords, marketing, or public news. If nothing is eligible, return {"actions": [], "done": true} immediately.`
@@ -348,15 +349,23 @@ func (r *notificationAgentRun) validateSources(ids []string) ([]string, string) 
 }
 
 func (r *notificationAgentRun) normalizeExpiry(raw string) (string, string) {
+	defaultExpiry := r.now.Add(notificationMemoryTTL).Format(time.RFC3339Nano)
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return r.now.Add(notificationMemoryTTL).Format(time.RFC3339Nano), ""
+		return defaultExpiry, ""
 	}
 	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		if !t.After(r.now) {
+			return defaultExpiry, ""
+		}
 		return t.UTC().Format(time.RFC3339Nano), ""
 	}
 	if t, err := time.Parse("2006-01-02", raw); err == nil {
-		return t.Add(24*time.Hour - time.Second).UTC().Format(time.RFC3339Nano), ""
+		endOfDay := t.Add(24*time.Hour - time.Second).UTC()
+		if !endOfDay.After(r.now) {
+			return defaultExpiry, ""
+		}
+		return endOfDay.Format(time.RFC3339Nano), ""
 	}
 	return "", "expires_at must be YYYY-MM-DD or RFC3339"
 }
@@ -552,9 +561,10 @@ func (p *NotificationMemoryProcessor) commitNotificationAgentRun(ctx context.Con
 		}
 	}
 
-	// Mark the temporary store signature in document state so the user
-	// consolidator does not re-run a redundant single-shot notification rewrite.
-	if p.docStore != nil && p.temporary != nil {
+	// Mark the temporary store signature in document state only when now.md
+	// already existed during this run, so if now.md is populated shortly after,
+	// ConsolidateIfStale still reconciles these temporary facts against it.
+	if p.docStore != nil && p.temporary != nil && strings.TrimSpace(run.docs.Now) != "" {
 		sig := storeIndexSignature(p.temporary)
 		p.docStore.mu.Lock()
 		state := p.docStore.readStateLocked()

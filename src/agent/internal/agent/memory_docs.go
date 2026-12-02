@@ -503,6 +503,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	}
 	batch, pending := memoryDocsRecordBatch(changed, memoryDocsRecordBatchChars, maxBatchCount)
 
+	nowBeforeUserPass := docs.Now
 	accepted, processed := false, false
 	// The user's own words and saved records are consolidated without any
 	// third-party content, so notification text cannot reach the profile or
@@ -557,7 +558,8 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	// The first pass is already committed, so a failed or conflicting second
 	// pass still records its progress below and leaves the facts pending.
 	factsDeferred, factsConflict := false, false
-	if factsChanged && len(facts) > 0 && docs.Now != "" {
+	nowChanged := docs.Now != nowBeforeUserPass
+	if (factsChanged || nowChanged) && len(facts) > 0 && docs.Now != "" {
 		res, err := c.rewrite(ctx, docs, memoryDocsInput{
 			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
 			NotificationFacts: facts,
