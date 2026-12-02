@@ -7,6 +7,7 @@ Runs on the board under the board_hw_*.sh suites. Subcommands:
   audio-stats     level, DC offset, clipping and noise floor of an s16le capture
   audio-loopback  play a tone plan while capturing; frequency response, SNR,
                   THD and round-trip latency of the speaker-to-microphone path
+  loopback-level  loudest level of one tone in an audio-loopback --json file
   frame-stats     content statistics of a BMP screenshot, or the change
                   between two screenshots
   mcu             request to the MCU service socket, printed as JSON
@@ -489,6 +490,21 @@ def _audio_loopback(args: argparse.Namespace, workdir: str) -> int:
         with open(args.json, "w") as handle:
             json.dump(summary, handle, indent=2)
     return report.exit_code()
+
+
+def cmd_loopback_level(args: argparse.Namespace) -> int:
+    """Print the loudest level of one tone in an audio-loopback summary."""
+    try:
+        with open(args.json) as handle:
+            summary = json.load(handle)
+    except (OSError, ValueError):
+        return 1
+    levels = [tone["level_dbfs"] for channel in summary.get("channels", []) for tone in channel.get("tones", [])
+              if not tone.get("missing") and tone.get("freq") == args.freq]
+    if not levels:
+        return 1
+    print(max(levels))
+    return 0
 
 
 # ---------------------------------------------------------------- frames
@@ -1125,6 +1141,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--save", default="", help="keep the capture at this path")
     p.add_argument("--json", default="", help="write the measurements as JSON")
     p.set_defaults(func=cmd_audio_loopback)
+
+    p = sub.add_parser("loopback-level", help="loudest level of one tone in an audio-loopback --json file")
+    p.add_argument("json")
+    p.add_argument("--freq", type=float, default=1000.0)
+    p.set_defaults(func=cmd_loopback_level)
 
     p = sub.add_parser("frame-stats", help="screenshot content statistics")
     p.add_argument("image")

@@ -249,10 +249,7 @@ if [ -n "$AUDIO_CLI" ] && [ "$SERVICE_STOPPED" = "0" ]; then
                 --capture-device "$CAPTURE_DEVICE" --rate "$RATE" --channels "$CHANNELS" --freqs 1000 \
                 --json "$json" >"$step_log" 2>&1
             step_rc=$?
-            level="$(python3 -c 'import json,sys
-    d=json.load(open(sys.argv[1]))
-    v=[t["level_dbfs"] for c in d["channels"] for t in c["tones"] if not t.get("missing")]
-    print(max(v) if v else "")' "$json" 2>/dev/null)"
+            level="$(python3 "$HW_TOOLS" loopback-level "$json" --freq 1000 2>/dev/null)"
             if [ -z "$level" ]; then
                 fail "volume $volume: 1 kHz not detected (audio-loopback exit $step_rc, see $step_log)"
                 monotonic=0

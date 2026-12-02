@@ -119,6 +119,11 @@ out="$(FAKE_MIC_MODE=ok loopback 2)" || { printf '%s\n' "$out" >&2; fail "health
 expect_line "[PASS] mic ch0: 1000 Hz level" "$out"
 expect_line "[PASS] mic ch1: 4000 Hz level" "$out"
 printf '%s\n' "$out" | grep -qE 'round trip ~1[3-7]0 ms' || fail "loopback latency should be ~150 ms (20 ms alignment steps)"
+# The volume curve reads the 1 kHz level back from the --json summary.
+FAKE_MIC_MODE=ok loopback 1 --json "$WORK/loop.json" >/dev/null || fail "healthy mono loopback should pass"
+level="$(python3 "$TOOLS" loopback-level "$WORK/loop.json" --freq 1000)" || fail "loopback-level found no 1 kHz level"
+python3 -c 'import sys; sys.exit(0 if -60 < float(sys.argv[1]) < 0 else 1)' "$level" || fail "1 kHz level $level dBFS out of range"
+python3 "$TOOLS" loopback-level "$WORK/loop.json" --freq 1234 >/dev/null && fail "loopback-level reported an absent tone"
 out="$(FAKE_MIC_MODE=dead loopback 1)" && fail "dead microphone should fail"
 expect_line "[FAIL] mic: no speaker signal detected" "$out"
 out="$(FAKE_MIC_MODE=onedead loopback 2)" && fail "one dead channel should fail"
