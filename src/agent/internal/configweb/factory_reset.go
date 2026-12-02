@@ -3,6 +3,7 @@ package configweb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,16 +16,27 @@ func (s *Server) factoryResetMarkerPath() string {
 	return filepath.Join(s.options.BackupUserdataRoot, "system", "factory-reset.pending")
 }
 
-func (s *Server) factoryResetPending() bool {
+func (s *Server) factoryResetPending() (bool, error) {
 	if s.options.LocalAgent || s.options.ContainerAgent {
-		return false
+		return false, nil
 	}
 	_, err := os.Lstat(s.factoryResetMarkerPath())
-	return err == nil
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
-func writeFactoryResetPending(w http.ResponseWriter) {
-	writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset pending; restart the board"})
+func (s *Server) blockWorkDuringFactoryReset(w http.ResponseWriter) bool {
+	pending, err := s.factoryResetPending()
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "reset state is unavailable")
+		return true
+	}
+	if pending {
+		writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset pending; restart the board"})
+	}
+	return pending
 }
 
 // Queue the destructive work for early boot: no live writer or disconnected
@@ -79,14 +91,16 @@ func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "OTA state is unavailable")
 		return
 	}
-	marker := s.factoryResetMarkerPath()
-	if _, err := os.Lstat(marker); err == nil {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset already queued; restart the board"})
-		return
-	} else if !os.IsNotExist(err) {
+	pending, err := s.factoryResetPending()
+	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "reset state is unavailable")
 		return
 	}
+	if pending {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "reset_pending": true, "error": "factory reset already queued; restart the board"})
+		return
+	}
+	marker := s.factoryResetMarkerPath()
 	if err := os.Remove(filepath.Join(filepath.Dir(marker), "factory-reset-sd")); err != nil && !os.IsNotExist(err) {
 		writeJSONError(w, http.StatusServiceUnavailable, "could not initialize reset state")
 		return

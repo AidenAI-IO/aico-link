@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"aico-agent/internal/backup"
 )
 
 func TestFactoryResetRejectsNonBoardLayoutWithoutChangingData(t *testing.T) {
@@ -90,30 +93,86 @@ func TestFactoryResetPendingBlocksBackupStarts(t *testing.T) {
 	}
 }
 
+func TestFactoryResetPendingBlocksRestoreWork(t *testing.T) {
+	server := newRestoreTestServer(t, t.TempDir())
+	client := newRestoreClient(t, server)
+	material := backup.NewPlainMaterial(time.Now())
+	defer material.Destroy()
+	archive := []byte("pending archive data")
+	if resp := client.create(archive, material.Header, ""); resp.Code != http.StatusAccepted {
+		t.Fatalf("create before reset: %d %s", resp.Code, resp.Body.String())
+	}
+	marker := server.factoryResetMarkerPath()
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	creation := *client
+	for _, request := range []struct {
+		name string
+		send func() *httptest.ResponseRecorder
+	}{
+		{"create", func() *httptest.ResponseRecorder { return creation.create(archive, material.Header, "") }},
+		{"chunk", func() *httptest.ResponseRecorder { return client.chunk(0, archive) }},
+		{"plan", func() *httptest.ResponseRecorder { return client.post("plan", nil) }},
+		{"validate", func() *httptest.ResponseRecorder { return client.post("validate", nil) }},
+		{"apply", func() *httptest.ResponseRecorder { return client.post("apply", nil) }},
+	} {
+		t.Run(request.name, func(t *testing.T) {
+			resp := request.send()
+			if resp.Code != http.StatusLocked || decodeJSON(t, resp)["reset_pending"] != true {
+				t.Fatalf("status=%d %s", resp.Code, resp.Body.String())
+			}
+		})
+	}
+	if state := client.status()["state"]; state != restoreJobCreated || server.maintenance.active() {
+		t.Errorf("restore progressed during reset: state=%v", state)
+	}
+	path := "/api/restore/jobs/" + client.jobID
+	cancelled := serveRestoreTestRequest(server, http.MethodDelete, path, nil, client.token, client.csrf, true)
+	if cancelled.Code != http.StatusAccepted || decodeJSON(t, cancelled)["state"] != restoreJobCancelled {
+		t.Fatalf("cancel during reset: %d %s", cancelled.Code, cancelled.Body.String())
+	}
+}
+
 func TestFactoryResetRecoveryReboot(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		pending   bool
+		marker    string
 		operation string
 		phase     string
 		allowed   bool
 	}{
-		{"portal-restarted", true, "", "", true},
-		{"reboot-scheduling-failed", true, "factory-reset", "reboot-pending", true},
-		{"reset-still-starting", true, "factory-reset", "starting", false},
-		{"reset-not-persisted", false, "factory-reset", "reboot-pending", false},
-		{"ota", true, "ota", "writing", false},
-		{"restore", true, "restore", "applying", false},
-		{"backup", false, "backup", "archiving", false},
+		{"portal-restarted", "present", "", "", true},
+		{"reboot-scheduling-failed", "present", "factory-reset", "reboot-pending", true},
+		{"reset-still-starting", "present", "factory-reset", "starting", false},
+		{"reset-not-persisted", "absent", "factory-reset", "reboot-pending", false},
+		{"ota", "present", "ota", "writing", false},
+		{"restore", "present", "restore", "applying", false},
+		{"backup", "absent", "backup", "archiving", false},
+		{"unavailable-after-restart", "unavailable", "", "", true},
+		{"unavailable-with-reset-lease", "unavailable", "factory-reset", "reboot-pending", true},
+		{"unavailable-with-restore-lease", "unavailable", "restore", "applying", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := testOptions(t)
-			if tc.pending {
-				marker := filepath.Join(options.BackupUserdataRoot, "system", "factory-reset.pending")
+			marker := filepath.Join(options.BackupUserdataRoot, "system", "factory-reset.pending")
+			switch tc.marker {
+			case "present":
 				if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(marker, []byte("1\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "unavailable":
+				// A regular file in the parent path makes Lstat fail even as root.
+				if err := os.MkdirAll(options.BackupUserdataRoot, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Dir(marker), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -149,7 +208,11 @@ func TestFactoryResetRecoveryReboot(t *testing.T) {
 			}
 			response = httptest.NewRecorder()
 			server.APIHandler().ServeHTTP(response, httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(`{}`)))
-			if response.Code != http.StatusLocked {
+			if tc.marker == "unavailable" {
+				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "reset state is unavailable") {
+					t.Fatalf("configuration mutation during inspection error: %d %s", response.Code, response.Body.String())
+				}
+			} else if response.Code != http.StatusLocked {
 				t.Fatalf("configuration mutation was not blocked: %d %s", response.Code, response.Body.String())
 			}
 		})

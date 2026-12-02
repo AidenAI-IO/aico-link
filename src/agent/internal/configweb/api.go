@@ -252,16 +252,18 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Survives a portal restart between accepting reset and rebooting.
-	resetPending := endpointConflictsWithMaintenance(match.endpoint) && s.factoryResetPending()
-	if resetPending && match.endpoint != apiDeviceReboot {
-		writeFactoryResetPending(w)
+	maintenanceConflict := endpointConflictsWithMaintenance(match.endpoint)
+	if match.endpoint != apiDeviceReboot && (maintenanceConflict || endpointMutatesRestore(match.endpoint)) && s.blockWorkDuringFactoryReset(w) {
 		return
 	}
-	if maintenance, active := s.maintenance.snapshot(); active && endpointConflictsWithMaintenance(match.endpoint) {
-		// A queued reset keeps its lease even if scheduling the reboot fails.
-		// Permit recovery without opening reboot during OTA or restore.
-		recoveryReboot := resetPending && match.endpoint == apiDeviceReboot &&
-			maintenance.Operation == "factory-reset" && maintenance.Phase == "reboot-pending"
+	if maintenance, active := s.maintenance.snapshot(); active && maintenanceConflict {
+		recoveryReboot := false
+		if match.endpoint == apiDeviceReboot && maintenance.Operation == "factory-reset" && maintenance.Phase == "reboot-pending" {
+			// This phase is set after the marker is written. The lease still
+			// permits recovery if the filesystem cannot confirm the marker.
+			pending, err := s.factoryResetPending()
+			recoveryReboot = pending || err != nil
+		}
 		if !recoveryReboot {
 			s.writeMaintenanceLocked(w)
 			return
@@ -398,6 +400,15 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleMCPTokenCreate(w, r)
 	case apiMCPTokenRevoke:
 		s.handleMCPTokenRevoke(w, r, match.suffix)
+	}
+}
+
+func endpointMutatesRestore(endpoint apiEndpoint) bool {
+	switch endpoint {
+	case apiRestoreJobs, apiRestoreChunk, apiRestorePlan, apiRestoreValidate, apiRestoreApply:
+		return true
+	default:
+		return false
 	}
 }
 

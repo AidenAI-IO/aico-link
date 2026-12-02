@@ -312,8 +312,7 @@ func (s *Server) handleCreateBackupJob(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSession(w, r, true) {
 		return
 	}
-	if s.factoryResetPending() {
-		writeFactoryResetPending(w)
+	if s.blockWorkDuringFactoryReset(w) {
 		return
 	}
 	var request backupCreateRequest
@@ -458,8 +457,7 @@ func (s *Server) handleBackupArchive(w http.ResponseWriter, r *http.Request, id 
 		writeJSONError(w, http.StatusUnauthorized, "maintenance_session_required")
 		return
 	}
-	if s.factoryResetPending() {
-		writeFactoryResetPending(w)
+	if s.blockWorkDuringFactoryReset(w) {
 		return
 	}
 	job.mu.Lock()
