@@ -114,6 +114,7 @@ var apiRoutes = []apiRoute{
 	{apiConversationReset, routeVariant{http.MethodPost, apiPrefix + "/conversation/reset"}},
 	{apiConfigReset, routeVariant{http.MethodPost, apiPrefix + "/config/reset"}},
 	{apiModels, routeVariant{http.MethodGet, apiPrefix + "/models"}},
+	{apiModels, routeVariant{http.MethodPost, apiPrefix + "/models"}},
 	{apiSTTTestStart, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/start"}},
 	{apiSTTTestStop, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/stop"}},
 	{apiStorageStatus, routeVariant{http.MethodGet, apiPrefix + "/storage/status"}},

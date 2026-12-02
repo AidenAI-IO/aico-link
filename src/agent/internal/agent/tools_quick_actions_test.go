@@ -768,3 +768,23 @@ func TestQuickActionStepExpectGatesSequence(t *testing.T) {
 		})
 	}
 }
+
+func TestQuickActionReleaseMustBeFlickOnTouch(t *testing.T) {
+	for _, tc := range []struct {
+		name, binding string
+		wantErr       bool
+	}{
+		{"touch flick", `{"tool":"touch_gesture","input":{},"release":"flick"}`, false},
+		{"unknown release", `{"tool":"touch_gesture","input":{},"release":"fast"}`, true},
+		{"keyboard flick", `{"tool":"keyboard_tap","input":{},"release":"flick"}`, true},
+		{"step flick on keyboard", `{"steps":[{"tool":"keyboard_tap","input":{},"release":"flick"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := `{"version":1,"actions":{"a":{"label":"A","category":"navigation","platforms":{"ios":` + tc.binding + `}}}}`
+			err := newQuickActionsTable().loadFromBytes([]byte(doc), "test")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("loadFromBytes error = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}

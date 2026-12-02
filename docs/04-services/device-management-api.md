@@ -29,7 +29,8 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Configuration | `POST /api/config/reset` | Queue a durable board factory reset and reboot; the legacy confirmation retains the limited Agent configuration reset |
 | Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent; a host-launched local Agent is not restarted and starts a new session instead (`agent_restart_scheduled: false`) |
 | Conversation | `POST /api/conversation/reset` | Clear the current conversation history only; memory is kept and the Agent keeps running |
-| Models | `GET /api/models?provider=...&locale=...` | Return the localized model catalog; `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
+| Models | `GET /api/models?provider=...&record=...&locale=...` | List models using the selected saved provider record. `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
+| Models | `POST /api/models?locale=...` | List models using unsaved settings. Send `provider`, optional `api_key`, optional saved `record`, and optional Ollama `base_url` as JSON |
 | STT test | `POST /api/config-test/stt/start` | Start a microphone recording test using the submitted unsaved settings |
 | STT test | `POST /api/config-test/stt/stop` | Stop recording and return the transcription result |
 | Storage | `GET /api/storage/status` | Read SD/eMMC state and formatting tasks |
@@ -140,6 +141,27 @@ built-in defaults, the page renders those defaults, and saving creates the file.
 eMMC to SD and uses the same status values. A card can be present without being
 mounted, so clients must use `card.present` and `card.mounted` independently
 when enabling the format and eject actions.
+
+## Main Model Catalog
+
+Pass the saved provider record name in `record` to use that record's Key and
+Base URL. For a Key entered in onboarding, use POST. The board does not save
+or return draft credentials. A draft can refer to a saved `record` to use its
+endpoint with the new Key. A successful list returns `source: "provider"`
+and marks matching recommendations. When the list is unavailable, the board
+returns `source: "fallback"` and only recommendations for that provider.
+`status` distinguishes `missing_key`, `auth_failed`, `access_denied`, and
+`unavailable`. A provider with no matching recommendation returns an empty list.
+Known models include their built-in capability `spec`. The catalog's
+`default` is returned when configured and may be outside the returned list.
+
+OpenRouter lists public models without a Key and applies account preferences
+when a Key is supplied. Its live catalog includes models that accept text
+and images, produce text, support tool calls, and serve Chat Completions.
+Ollama lists the models installed at its configured address.
+Custom OpenAI and Anthropic relays return
+`source: "manual"`. Users can enter a model ID directly in every case.
+Saving a model and testing its inference connection are separate operations.
 
 ## Configuration Save Response
 

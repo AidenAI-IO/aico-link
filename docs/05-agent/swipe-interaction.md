@@ -132,13 +132,28 @@ The iOS `app_switch` shortcut uses 80ms after pressing, a 350ms upward move,
 and 200ms before release: 630ms of programmed contact time instead of 1750ms.
 Stable-screen observation and HID overhead are additional.
 
-The iOS `close_app_from_recents` shortcut starts near the bottom of the centered
-card at `(500,780)` and moves to `(500,50)` over a 180ms main segment, keeping
-the shared low-speed release profile. Including the initial 80ms wait and 100ms
-moving release tail, programmed contact time is 360ms. The longer path provides
-more travel for dismissal with a slow release. The previous `(500,500)` to
-`(500,120)` path left the card in place in the local iPhone check; verify the
-card disappears in the returned screenshot rather than relying on tool `ok`.
+iOS recognizes some system gestures by release speed rather than by position,
+so a braked release leaves them undone: an app card flicked up in the app
+switcher snaps back. A quick-action binding marks such a gesture with
+`"release": "flick"` in `quick_actions.json`; the quick-action tool then sends it
+with linear moves and no release tail; the HTTP bridge forwards the marker to
+the remote provider. This is not a `touch_gesture` input field, so gestures
+written by the Agent never carry it: their timed final moves brake, and
+immediate moves without a duration keep their existing behavior. iOS `back`,
+`close_app_from_recents`, `recents_browse_left` and `recents_browse_right` use it.
+
+When the app switcher is opened from an app, that app is the right-most card and
+the previous app is centered. `close_app_from_recents` flicks the centered card
+from `(500,600)` to `(500,50)` over 180ms. To close another card, center it first:
+`recents_browse_left` is a 200-unit flick from `750` to `550` at 1000 units per
+second that centers the more recent neighbor, and `recents_browse_right` flicks
+from `250` to `450` to center the older neighbor. Each moves one card, the way a
+light finger flick glides a card into place. Braked browse swipes could not land
+on a card: a held drag stops short of the snap point, so iOS visibly corrected
+every release, and the start position that worked mid-list missed the first
+swipe after the switcher opened. To close the app that was in front, open the
+switcher, browse left once and close the centered card. Verify the card
+disappeared in the returned screenshot rather than relying on tool `ok`.
 
 ## Ordinary Scrolling
 

@@ -35,12 +35,18 @@ const (
 	quickActionStatusReserved = "reserved"
 )
 
+// quickActionReleaseFlick marks a touch binding that the OS recognizes by
+// release velocity, such as an edge swipe back or flicking an app card away.
+// Every other touch move brakes to a stop before release.
+const quickActionReleaseFlick = "flick"
+
 var supportedQuickActionPlatforms = []string{"ios", "android", "mac", "windows", "linux"}
 
 type quickActionBinding struct {
 	Status       string               `json:"status"`
 	Tool         string               `json:"tool"`
 	Input        json.RawMessage      `json:"input"`
+	Release      string               `json:"release,omitempty"`
 	Steps        []quickActionStep    `json:"steps,omitempty"`
 	Note         string               `json:"note,omitempty"`
 	Alternatives []quickActionBinding `json:"alternatives,omitempty"`
@@ -49,6 +55,7 @@ type quickActionBinding struct {
 type quickActionStep struct {
 	Tool         string          `json:"tool"`
 	Input        json.RawMessage `json:"input"`
+	Release      string          `json:"release,omitempty"`
 	DelayMsAfter int             `json:"delay_ms_after,omitempty"`
 	Note         string          `json:"note,omitempty"`
 	// Expect describes the screen state this step should leave behind. When
@@ -102,6 +109,9 @@ func (t *quickActionsTable) loadFromBytes(data []byte, source string) error {
 	aliasMap := make(map[string]string)
 	matchMap := make(map[string]string)
 	for id, action := range doc.Actions {
+		if err := validateQuickActionReleases(id, action); err != nil {
+			return err
+		}
 		addQuickActionAlias(aliasMap, matchMap, id, id)
 		addQuickActionAlias(aliasMap, matchMap, id, action.Label)
 		for _, alias := range action.Aliases {
@@ -114,6 +124,43 @@ func (t *quickActionsTable) loadFromBytes(data []byte, source string) error {
 	t.matchMap = matchMap
 	t.source = source
 	t.mu.Unlock()
+	return nil
+}
+
+func validateQuickActionReleases(id string, action quickActionDefinition) error {
+	check := func(platform, release, tool string) error {
+		switch {
+		case release == "":
+			return nil
+		case release != quickActionReleaseFlick:
+			return fmt.Errorf("quick action %q (%s): unknown release %q", id, platform, release)
+		case strings.TrimSpace(tool) != "touch_gesture":
+			return fmt.Errorf("quick action %q (%s): release %q applies only to touch_gesture", id, platform, release)
+		}
+		return nil
+	}
+	var walk func(platform string, binding quickActionBinding) error
+	walk = func(platform string, binding quickActionBinding) error {
+		if err := check(platform, binding.Release, binding.Tool); err != nil {
+			return err
+		}
+		for _, step := range binding.Steps {
+			if err := check(platform, step.Release, step.Tool); err != nil {
+				return err
+			}
+		}
+		for _, alt := range binding.Alternatives {
+			if err := walk(platform, alt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for platform, binding := range action.Platforms {
+		if err := walk(platform, binding); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -534,7 +581,7 @@ func (t *QuickActionTool) call(ctx context.Context, input string) (string, error
 				SetToolError(ctx, te)
 				return toolErrorString(te), nil
 			}
-			stepOutput, subErr, err := t.delegate(ctx, stepTool, string(stepPayload))
+			stepOutput, subErr, err := t.delegate(ctx, stepTool, step.Release, string(stepPayload))
 			if err != nil {
 				return "", err
 			}
@@ -612,7 +659,7 @@ func (t *QuickActionTool) call(ctx context.Context, input string) (string, error
 		}
 
 		var subErr *ToolError
-		output, subErr, err = t.delegate(ctx, toolName, string(payload))
+		output, subErr, err = t.delegate(ctx, toolName, selected.Release, string(payload))
 		if err != nil {
 			return "", err
 		}
@@ -679,8 +726,11 @@ func quickActionPlatformFromDeviceType(deviceType string) string {
 	return normalizeAgentToolPlatform(deviceTypePlatform(normalized))
 }
 
-func (t *QuickActionTool) delegate(ctx context.Context, toolName, payload string) (string, *ToolError, error) {
+func (t *QuickActionTool) delegate(ctx context.Context, toolName, release, payload string) (string, *ToolError, error) {
 	subCtx, _ := WithToolError(ctx)
+	if release == quickActionReleaseFlick {
+		subCtx = mnk.WithFlickRelease(subCtx)
+	}
 	var output string
 	var err error
 	if touchscreenRCADebugEnabledCached() {

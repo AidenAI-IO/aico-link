@@ -445,3 +445,45 @@ func TestTaskIDHeader(t *testing.T) {
 		t.Errorf("expected MNK provider path, got %q", receivedPath)
 	}
 }
+
+type flickRecordingProvider struct {
+	*MockProvider
+	swipeFlick, touchFlick []bool
+}
+
+func (p *flickRecordingProvider) SwipeWithOptions(ctx context.Context, path [][2]float64, button string, options SwipeOptions) error {
+	p.swipeFlick = append(p.swipeFlick, flickRelease(ctx))
+	return nil
+}
+
+func (p *flickRecordingProvider) TouchActions(ctx context.Context, actions []TouchAction) error {
+	p.touchFlick = append(p.touchFlick, flickRelease(ctx))
+	return nil
+}
+
+// A curated flick must keep its release speed when the gesture is forwarded
+// to another host; every other request still brakes there.
+func TestHTTPProviderForwardsFlickRelease(t *testing.T) {
+	remote := &flickRecordingProvider{MockProvider: NewMockProvider()}
+	server := httptest.NewServer(NewHTTPHandler(remote))
+	defer server.Close()
+	local := NewHTTPProvider(HTTPProviderConfig{BaseURL: server.URL})
+	path := [][2]float64{{750, 500}, {550, 500}}
+	program := []TouchAction{{Type: "touch_down", Point: &Point{500, 600}}, {Type: "move_to", Point: &Point{500, 50}, DurationMs: 180}, {Type: "touch_up"}}
+
+	for _, ctx := range []context.Context{context.Background(), WithFlickRelease(context.Background())} {
+		if err := local.SwipeWithOptions(ctx, path, ButtonLeft, SwipeOptions{DurationMs: 200}); err != nil {
+			t.Fatal(err)
+		}
+		if err := local.TouchActions(ctx, program); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []bool{false, true}
+	if len(remote.swipeFlick) != 2 || remote.swipeFlick[0] != want[0] || remote.swipeFlick[1] != want[1] {
+		t.Fatalf("remote swipe flick = %v, want %v", remote.swipeFlick, want)
+	}
+	if len(remote.touchFlick) != 2 || remote.touchFlick[0] != want[0] || remote.touchFlick[1] != want[1] {
+		t.Fatalf("remote touch flick = %v, want %v", remote.touchFlick, want)
+	}
+}
