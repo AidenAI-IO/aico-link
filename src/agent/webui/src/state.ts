@@ -8,12 +8,25 @@ export interface RuntimeSnapshot {
   voiceActive: boolean;
 }
 
+export interface ComposerSnapshot {
+  attachmentCount: number;
+  draft: string;
+  hint: string;
+  mode: string;
+}
+
 export const themeAtom = atom<Theme>("dark");
 export const menuOpenAtom = atom(false);
 export const runtimeAtom = atom<RuntimeSnapshot>({
   busy: false,
   connected: true,
   voiceActive: false,
+});
+export const composerAtom = atom<ComposerSnapshot>({
+  attachmentCount: 0,
+  draft: "",
+  hint: "",
+  mode: "send",
 });
 
 export const agentWebStore = createStore();

@@ -85,6 +85,10 @@ textarea:focus-visible {
     min-width: 0;
 }
 
+#composerRoot {
+    display: contents;
+}
+
 .topbar { grid-column: 1 / -1; }
 
 /* The inspector sits in its own column as one floating card, so it never
