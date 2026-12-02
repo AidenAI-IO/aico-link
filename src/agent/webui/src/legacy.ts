@@ -44,6 +44,10 @@ export function installLegacyBridge(store: Store): () => void {
     const runtime = {
       ...store.get(runtimeAtom),
       busy: Boolean(loading?.classList.contains("active")),
+      steerPending: Boolean(
+        document.getElementById("pendingSteer") &&
+        !document.getElementById("pendingSteer")?.classList.contains("hidden"),
+      ),
       voiceActive: Boolean(voice && !voice.classList.contains("hidden")),
     };
     const input = document.getElementById(
@@ -60,6 +64,7 @@ export function installLegacyBridge(store: Store): () => void {
     if (
       runtime.busy !== previousRuntime.busy ||
       runtime.connected !== previousRuntime.connected ||
+      runtime.steerPending !== previousRuntime.steerPending ||
       runtime.voiceActive !== previousRuntime.voiceActive
     ) {
       store.set(runtimeAtom, runtime);

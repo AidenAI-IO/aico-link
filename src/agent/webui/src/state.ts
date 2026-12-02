@@ -5,6 +5,7 @@ export type Theme = "dark" | "light";
 export interface RuntimeSnapshot {
   busy: boolean;
   connected: boolean;
+  steerPending: boolean;
   voiceActive: boolean;
 }
 
@@ -20,6 +21,7 @@ export const menuOpenAtom = atom(false);
 export const runtimeAtom = atom<RuntimeSnapshot>({
   busy: false,
   connected: true,
+  steerPending: false,
   voiceActive: false,
 });
 export const composerAtom = atom<ComposerSnapshot>({

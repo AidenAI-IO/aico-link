@@ -10,6 +10,7 @@ describe("shared Agent Web UI state", () => {
     agentWebStore.set(runtimeAtom, {
       busy: false,
       connected: true,
+      steerPending: false,
       voiceActive: false,
     });
   });
@@ -18,11 +19,13 @@ describe("shared Agent Web UI state", () => {
     agentWebStore.set(runtimeAtom, {
       busy: true,
       connected: false,
+      steerPending: true,
       voiceActive: true,
     });
     expect(agentWebStore.get(runtimeAtom)).toEqual({
       busy: true,
       connected: false,
+      steerPending: true,
       voiceActive: true,
     });
   });

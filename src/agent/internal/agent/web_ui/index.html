@@ -22,34 +22,7 @@
                     <div class="message-list" id="messages"></div>
                 </div>
               </section>
-
-            <div class="loading" id="loading">
-                <div class="activity">
-                    <span class="activity-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-                    <span class="activity-label" id="activityLabel" role="status" aria-live="polite">Thinking</span>
-                    <span class="activity-time" id="activityTime" aria-hidden="true"></span>
-                    <button type="button" class="stop-run-btn" id="stopRunBtn" onpointerdown="markStopRunPointer(event)" onclick="cancelCurrentRun(event)" disabled>Stop</button>
-                </div>
-            </div>
-
-            <div class="pending-steer hidden" id="pendingSteer" role="status" aria-live="polite">
-                <svg class="pending-steer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h12M13 7l5 5-5 5"/></svg>
-                <div class="pending-steer-copy">
-                    <span class="pending-steer-label">Steer queued · applies at the next step</span>
-                    <div class="pending-steer-text" id="pendingSteerText"></div>
-                </div>
-                <button type="button" class="pending-steer-cancel" id="cancelSteerBtn" onclick="cancelPendingSteer()" title="Cancel steer" aria-label="Cancel steer">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
-                </button>
-            </div>
-
-              <section class="voice-stage hidden" id="voiceStage" aria-live="polite">
-                <div class="voice-orb" id="voiceOrb" data-activity="connecting" aria-hidden="true">
-                    <span class="voice-orb-cloud"></span>
-                    <span class="voice-orb-cloud voice-orb-cloud-alt"></span>
-                </div>
-                <div class="voice-status" id="voiceStatus">Connecting…</div>
-              </section>
+              <div id="activityRoot"></div>
               <div id="composerRoot"></div>
             </div>
         </main>
