@@ -1,0 +1,12 @@
+[Unit]
+Description=Resume an accepted factory reset before opening user data
+Requires=userdata.mount aico-backup-recover.service aico-ota-recovery.service
+After=userdata.mount aico-backup-recover.service aico-ota-recovery.service
+Before=aico-userdata-migrate.service
+ConditionPathExists=/userdata/system/factory-reset.pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/aico/aico-factory-reset
+RemainAfterExit=yes
+TimeoutStartSec=300s
