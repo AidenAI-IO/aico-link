@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"aico-agent/internal/agent/model"
+
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -513,7 +515,11 @@ func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 // the output budget before the answer, it retries once with twice the
 // budget and a request to answer directly.
 func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, messages []llms.MessageContent, maxTokens int) (string, error) {
-	response, err := c.model.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
+	return generateMemoryJSON(ctx, c.model, messages, maxTokens, c.logf)
+}
+
+func generateMemoryJSON(ctx context.Context, m model.Model, messages []llms.MessageContent, maxTokens int, logf func(string, ...any)) (string, error) {
+	response, err := m.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
 	if err != nil {
 		return "", err
 	}
@@ -521,10 +527,12 @@ func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, message
 	if !errors.Is(err, errMemoryMergeTruncated) {
 		return content, err
 	}
-	c.logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
+	if logf != nil {
+		logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
+	}
 	retry := append(append([]llms.MessageContent{}, messages...),
 		llms.TextParts(llms.ChatMessageTypeHuman, "Your previous answer ran out of output tokens before the JSON. Answer with the JSON only, without long reasoning."))
-	response, err = c.model.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
+	response, err = m.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
 	if err != nil {
 		return "", err
 	}
