@@ -86,6 +86,7 @@ function setComposerHint(text, isError, sticky) {
     }
     composerHintEl.textContent = text || '';
     composerHintEl.classList.toggle('error', !!isError);
+    window.AicoWebUIState?.syncUI();
     if (text && !sticky) {
         composerHintTimer = setTimeout(resetComposerHint, 2800);
     }
@@ -99,6 +100,7 @@ function resetComposerHint() {
     }
     composerHintEl.textContent = '';
     composerHintEl.classList.remove('error');
+    window.AicoWebUIState?.syncUI();
 }
 
 function renderDraftAttachments() {

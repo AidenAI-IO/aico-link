@@ -59,4 +59,6 @@ let renderedStateMessages = new Map();
 let renderedToolGroups = new Map();
 let activeStateMessageKey = '';
 let renderedHistoryFingerprint = null;
-let projectedMessages = [];
+// The React bridge supplies a Jotai-backed accessor on the global object.
+// `var` also lets the standalone protocol regression harness run without React.
+var projectedMessages = [];

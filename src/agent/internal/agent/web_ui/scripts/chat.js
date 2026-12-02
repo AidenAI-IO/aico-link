@@ -731,6 +731,7 @@ function assistantStreamKey(value) {
 }
 
 function closeTopbarMenu() {
+    window.AicoWebUIState?.closeMenu();
     const menu = document.getElementById('topbarMenu');
     if (menu) menu.removeAttribute('open');
 }

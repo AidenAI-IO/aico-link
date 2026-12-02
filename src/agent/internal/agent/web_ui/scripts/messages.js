@@ -614,6 +614,7 @@ function renderComposerPrimary() {
         ? fileUploadPending || !composerHasDraft() || (isLoading && !currentChatRequestId)
         : mode === 'steer' ? fileUploadPending || pendingSteerSubmitting
         : mode === 'voice' ? voiceStopping : false;
+    window.AicoWebUIState?.syncUI();
 }
 
 function setComposerState(isLoading) {
@@ -712,11 +713,13 @@ function renderPendingSteer() {
         pendingSteerEl.classList.add('hidden');
         pendingSteerTextEl.textContent = '';
         cancelSteerBtn.disabled = true;
+        window.AicoWebUIState?.syncUI();
         return;
     }
     pendingSteerEl.classList.remove('hidden');
     pendingSteerTextEl.textContent = pendingSteer.content || '';
     cancelSteerBtn.disabled = pendingSteerSubmitting;
+    window.AicoWebUIState?.syncUI();
 }
 
 function autoResizeInput() {

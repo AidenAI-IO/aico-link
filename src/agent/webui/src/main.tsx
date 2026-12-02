@@ -21,7 +21,6 @@ const targets = {
 };
 
 initializeTheme(agentWebStore);
-installLegacyBridge(agentWebStore);
 
 flushSync(() => {
   createRoot(runtimeTarget).render(
@@ -32,3 +31,7 @@ flushSync(() => {
     </StrictMode>,
   );
 });
+
+// The controls must exist before the bridge attaches its input listener, and
+// before the following deferred protocol scripts capture their DOM references.
+installLegacyBridge(agentWebStore);

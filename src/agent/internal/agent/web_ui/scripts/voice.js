@@ -144,6 +144,7 @@ function renderRealtimeVoice() {
     voiceStatusEl.textContent = voiceStatusLabel(view);
     inputEl.placeholder = view.active ? 'Type a message…' : defaultInputPlaceholder;
     if (!view.active) voiceOrbEl.style.removeProperty('--voice-level');
+    window.AicoWebUIState?.syncUI();
     // Entering voice mode adds room under the last message for the orb; keep
     // the reader at the bottom so the latest message stays above the fade.
     if (view.active && !wasActive) scrollToBottom();

@@ -1,5 +1,13 @@
 import type { Store } from "jotai/vanilla/store";
 import {
+  conversationAtom,
+  dispatchConversationAtom,
+} from "./conversation/store";
+import type {
+  ConversationAction,
+  ConversationMessage,
+} from "./conversation/types";
+import {
   composerAtom,
   menuOpenAtom,
   runtimeAtom,
@@ -12,8 +20,11 @@ declare global {
     AicoWebUIState: {
       getRuntime(): RuntimeSnapshot;
       getComposer(): ComposerSnapshot;
+      getConversation(): ConversationMessage[];
+      dispatchConversation(action: ConversationAction): ConversationMessage[];
       setRuntime(patch: Partial<RuntimeSnapshot>): void;
       closeMenu(): void;
+      syncUI(): void;
     };
     clearSession(): void;
     clearSessionAndMemory(): void;
@@ -25,17 +36,30 @@ export function installLegacyBridge(store: Store): () => void {
   const bridge: Window["AicoWebUIState"] = {
     getRuntime: () => store.get(runtimeAtom),
     getComposer: () => store.get(composerAtom),
+    getConversation: () => store.get(conversationAtom),
+    dispatchConversation: (action) =>
+      store.set(dispatchConversationAtom, action),
     setRuntime: (patch) =>
       store.set(runtimeAtom, { ...store.get(runtimeAtom), ...patch }),
     closeMenu: () => store.set(menuOpenAtom, false),
+    syncUI: () => syncDOMState(),
   };
   Object.defineProperty(window, "AicoWebUIState", {
-    configurable: false,
+    configurable: true,
     enumerable: false,
     value: bridge,
     writable: false,
   });
   document.documentElement.dataset.webUiState = "ready";
+  // The remaining protocol scripts use this legacy global. Its accessor makes
+  // Jotai the source of truth for every history, delta, clear and transcript.
+  Object.defineProperty(window, "projectedMessages", {
+    configurable: true,
+    get: () => store.get(conversationAtom),
+    set: (messages: ConversationMessage[]) => {
+      store.set(conversationAtom, messages);
+    },
+  });
   window.closeTopbarMenu = () => store.set(menuOpenAtom, false);
 
   const syncDOMState = () => {
@@ -74,18 +98,10 @@ export function installLegacyBridge(store: Store): () => void {
       store.set(composerAtom, composer);
     }
   };
-  const observer = new MutationObserver(syncDOMState);
-  observer.observe(document.body, {
-    attributes: true,
-    childList: true,
-    characterData: true,
-    subtree: true,
-  });
   const input = document.getElementById("input");
   input?.addEventListener("input", syncDOMState);
   syncDOMState();
   return () => {
-    observer.disconnect();
     input?.removeEventListener("input", syncDOMState);
   };
 }

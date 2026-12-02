@@ -11,8 +11,12 @@ portals preserve the existing layout slots while avoiding independent React
 trees. The existing protocol services under
 `../internal/agent/web_ui/scripts/` continue to own streaming chat, voice, and
 device communication while those modules are moved behind typed React hooks.
-The bridge in `src/legacy.ts` is the only supported integration point for new
-shared state during this transition.
+The bridge in `src/legacy.ts` connects protocol updates to Jotai without watching
+the document for mutations. The remaining `projectedMessages` global is an
+accessor for `conversationAtom`, so history, live transport updates, and React
+share one array. Pure identity, deduplication, grouping, and reconciliation live
+in `src/conversation/`; the build also generates the dependency-free classic
+`scripts/conversation_projection.js` entry used by the protocol regression tests.
 
 ## Development
 
