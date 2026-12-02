@@ -421,7 +421,7 @@ Actions 摘要会提供仪表盘链接。
 | 手动分派 | `hardware` | ADB、VPhone、桌面和真实手机桥接用例（16 个） |
 | 手动分派 | `adb` | 在配置的模拟器上进行原生 Android 对比、内置 App 工作流和 Bridge 能力测试 |
 | 手动分派 | `all` | 所有目录用例；需要所有环境均已配置 |
-| pull request 上的 `/benchmark gate` 评论 | `baseline-gate` | 在解析出的 PR head 提交上运行 `benchmark/ci/baseline_gate_v1.json` 中的必过任务 |
+| pull request 上的 `/benchmark gate <reviewed-sha>` 评论 | `baseline-gate` | 在解析出的 PR head 提交上运行 `benchmark/ci/baseline_gate_v1.json` 中的必过任务 |
 | pull request 上的 `/benchmark full` 评论 | `runnable` | 在 PR 分支上使用默认参数运行 Benchmark 工作流 |
 | 手动分派 | `baseline-gate` | 在任意仓库分支上运行同样的必过任务，例如合入前的 pull request 分支 |
 
@@ -476,20 +476,21 @@ pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但�
 或 `unverified`（没有任何运行产生评分：评分模型错误、超时、跳过、runner 标记为不归因于 Agent 的失败，或缺少结果）。如果一次失败的尝试没有调用任何工具，
 却在回复中写出了 `<parcel_call>` 或 `default_api:<tool>` 这类工具调用标记，就记为 `model_format`。这是模型输出缺陷，
 在 `google/gemini-3.5-flash-lite` 的尝试中约占 5%，并不代表 Agent 的决策发生了变化。仅以这种方式失败的任务会作为警告报告，
-不会使门禁失败。门禁运行不会发布到 Langfuse，也不会生成看板，因此任务子集永远不会显示为套件退化。
+不会使门禁失败。门禁运行会禁用 Langfuse 遥测，并跳过发布和看板生成，因此任务子集永远不会显示为套件退化。
 
 #### 检查 pull request
 
 `Benchmark commands` 工作流来自默认分支。对于打开的 pull request，GitHub 将作者标记为 `MEMBER` 或 `OWNER` 时，
-工作流会接受正文恰好为 `/benchmark gate` 或 `/benchmark full` 的新评论。发送指令前请先审查 PR 当前的 head 提交，
+工作流会接受正文恰好为 `/benchmark gate <reviewed-sha>` 或 `/benchmark full` 的新评论。发送指令前请先审查 PR 当前的 head 提交，
 包括 `benchmark/` 下的改动。选中的 PR 代码会在带有基准凭据的自托管 runner 上运行，并生成基准结果。
 
-- `/benchmark gate` 在处理指令时解析 PR 当前的 head SHA，把该提交的 `baseline-gate` 状态设为 pending，再从默认分支生成任务列表。
-  自托管作业检出这个确切的 SHA，并将未通过的任务重跑一次。GitHub 托管作业用默认分支的判定代码处理上传的结果，
-  将提交状态设为 success、failure 或 error，并在 PR 下回复结果。此指令支持 fork PR。要测试后续推送，请重新发送评论。
+- `/benchmark gate <reviewed-sha>` 要求提供已审查提交的完整 SHA，并且该 SHA 必须与处理指令时的 PR head 一致。
+  默认分支提供任务列表和判定代码。规划成功后，工作流将提交状态设为 pending，在自托管 runner 上检出指定 SHA，
+  并将未通过的任务重跑一次。GitHub 托管的报告作业会回复结果并更新提交状态。此指令支持 fork PR。
+  要测试后续推送，请审查新提交并重新发送带有其 SHA 的评论。
 - `/benchmark full` 在 PR 的 head 分支上分派 `benchmark.yml`，使用默认基准参数，包括 `profile=runnable`。
   基准作业结束后，工作流会在 PR 下回复结果、被测提交、运行摘要链接，以及可用的报告产物链接。
-  GitHub 只能在本仓库的分支上分派此工作流，fork PR 请使用 `/benchmark gate`。
+  GitHub 只能在本仓库的分支上分派此工作流，fork PR 请使用 `/benchmark gate <reviewed-sha>`。如果分支还不支持 `report_pr`，请先从默认分支更新后再重试。
 
 要把门禁作为合入要求，请在 `main` 的 ruleset 中把 `baseline-gate` 添加为必需的状态检查。仓库内的分支也可以不经 pull request 直接检查：
 

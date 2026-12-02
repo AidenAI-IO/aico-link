@@ -52,10 +52,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Comment runs have individual groups so every accepted command is queued.
-  # Separate groups also keep manually dispatched gate and full runs apart.
+  # Serialize gate status writers for the same SHA, including reruns.
+  # Keep manual full and gate runs in separate groups.
   group: >-
-    ${{ (inputs.pr_head_sha != '' || inputs.report_pr != '') && format('benchmark-command-{0}', github.run_id)
+    ${{ inputs.pr_head_sha != '' && format('benchmark-gate-{0}', inputs.pr_head_sha)
+    || inputs.report_pr != '' && format('benchmark-command-{0}', github.run_id)
     || format('benchmark-{0}-{1}', github.ref, inputs.profile == 'baseline-gate' && 'gate' || 'full') }}
   cancel-in-progress: false
 
@@ -64,22 +65,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       statuses: write
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       profile: ${{ steps.profile.outputs.profile }}
       timeout_minutes: ${{ steps.profile.outputs.timeout_minutes }}
     steps:
-      - name: Mark the gate pending on the PR head
-        if: ${{ inputs.pr_head_sha != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ inputs.pr_head_sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=pending \
-            -f context=baseline-gate -f target_url="$RUN_URL" \
-            -f description="Running the baseline gate" >/dev/null
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -144,6 +136,12 @@ jobs:
           if os.environ["PROFILE"] == "baseline-gate":
               print(f"\n{sum(len(case['task_ids']) for case in cases)} gated task(s)")
           PY
+      - name: Mark the gate pending on the PR head
+        if: ${{ inputs.pr_head_sha != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ inputs.pr_head_sha }}
+        run: bash benchmark/ci/gate_status.sh pending 'Running the baseline gate'
 
   run:
     needs: plan
@@ -166,6 +164,8 @@ jobs:
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.timeout_minutes) }}
     outputs:
       artifact_url: ${{ steps.upload_benchmark_artifacts.outputs.artifact-url || steps.retry_benchmark_artifacts.outputs.artifact-url }}
+      artifact_name: ${{ steps.run_identity.outputs.artifact_name }}
+      result_prefix: ${{ steps.run_identity.outputs.result_prefix }}
     env:
       MATRIX: ${{ needs.plan.outputs.matrix }}
       BENCHMARK_CI_MAX_PARALLEL: '4'
@@ -211,11 +211,11 @@ jobs:
       no_proxy: localhost,127.0.0.1,::1,host.docker.internal
       # A publish that cannot reach Langfuse must not burn the default 11 minutes.
       LANGFUSE_PUBLISH_VERIFY_TIMEOUT_SECONDS: '90'
-      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
-      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
-      LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL }}
-      BENCHMARK_TELEMETRY: '1'
-      LANGFUSE_HTTPS_PROXY: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
+      LANGFUSE_PUBLIC_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_PUBLIC_KEY || '' }}
+      LANGFUSE_SECRET_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_SECRET_KEY || '' }}
+      LANGFUSE_BASE_URL: ${{ needs.plan.outputs.profile != 'baseline-gate' && vars.LANGFUSE_BASE_URL || '' }}
+      BENCHMARK_TELEMETRY: ${{ needs.plan.outputs.profile == 'baseline-gate' && '0' || '1' }}
+      LANGFUSE_HTTPS_PROXY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.BENCHMARK_HTTPS_PROXY || '' }}
       ANDROID_SERIAL: ${{ vars.BENCHMARK_ANDROID_SERIAL }}
       AIDENBRIDGE_APK_URL: https://foxwallet.oss-cn-hongkong.aliyuncs.com/downloads/aidenbridge.apk
       AIDENBRIDGE_PACKAGE: link.aico.app
@@ -226,6 +226,11 @@ jobs:
       BENCHMARK_AICO_APP_IOS_ENVIRONMENT_URL: ${{ vars.BENCHMARK_AICO_APP_IOS_ENVIRONMENT_URL }}
       BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL: ${{ vars.BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL }}
     steps:
+      - name: Identify benchmark artifacts for this attempt
+        id: run_identity
+        run: |
+          echo "artifact_name=benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "result_prefix=ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Reclaim persistent runner workspace
         shell: bash
         run: |
@@ -325,9 +330,7 @@ jobs:
             BENCHMARK_AGENT_BASE_URL
             BENCHMARK_AGENT_API_KEY
             BENCHMARK_JUDGE_API_KEY
-            LANGFUSE_PUBLIC_KEY
-            LANGFUSE_SECRET_KEY
-            LANGFUSE_BASE_URL
+            ${{ env.GATE != '1' && 'LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY LANGFUSE_BASE_URL' || '' }}
         run: |
           set -euo pipefail
           missing=()
@@ -596,7 +599,7 @@ jobs:
         working-directory: benchmark
         env:
           MATRIX: ${{ needs.plan.outputs.matrix }}
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
           # Only the devices that passed validation; unset when no ADB case runs.
           ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials || env.ANDROID_SERIAL }}
           # 0 only when Aico App cases are planned and their device setup failed.
@@ -615,7 +618,7 @@ jobs:
         if: ${{ !cancelled() && env.GATE == '1' }}
         working-directory: benchmark
         env:
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
         run: >-
           uv run python -m ci.gate_verdict
           --run-id-prefix "$RUN_ID_PREFIX"
@@ -628,7 +631,7 @@ jobs:
         working-directory: benchmark
         env:
           MATRIX: ${{ steps.gate_first.outputs.retry_matrix }}
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}-retry
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}-retry
           ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials || env.ANDROID_SERIAL }}
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
         run: >-
@@ -641,7 +644,7 @@ jobs:
         if: ${{ !cancelled() && env.GATE == '1' }}
         working-directory: benchmark
         env:
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
         run: >-
           uv run python -m ci.gate_verdict
           --run-id-prefix "$RUN_ID_PREFIX"
@@ -651,7 +654,7 @@ jobs:
       - name: Clean up benchmark services
         if: ${{ always() }}
         env:
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
         run: |
           set -uo pipefail
           # Every configured device, including any dropped during validation.
@@ -739,7 +742,7 @@ jobs:
         timeout-minutes: 30
         working-directory: benchmark
         env:
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
         run: >-
           uv run python -m ci.publish_langfuse
           --runs-dir runs
@@ -756,7 +759,7 @@ jobs:
         timeout-minutes: 15
         working-directory: benchmark
         env:
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
           REPORT_BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -781,7 +784,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.run_identity.outputs.artifact_name }}
           path: |
             benchmark/dashboard.html
             benchmark/dashboard-data.json
@@ -825,7 +828,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.run_identity.outputs.artifact_name }}
           path: |
             benchmark/dashboard.html
             benchmark/dashboard-data.json
@@ -869,7 +872,7 @@ jobs:
         continue-on-error: true
         working-directory: benchmark
         env:
-          RUN_ID_PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
           BENCHMARK_REPORT_PUBLISH_DIR: ${{ vars.BENCHMARK_REPORT_PUBLISH_DIR }}
           BENCHMARK_REPORT_BASE_URL: ${{ vars.BENCHMARK_REPORT_BASE_URL }}
           PRIMARY_ARTIFACT_URL: ${{ steps.upload_benchmark_artifacts.outputs.artifact-url }}
@@ -958,11 +961,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Download gate results
-        id: download
+        if: ${{ needs.run.outputs.artifact_name != '' }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.run.outputs.artifact_name }}
           path: ${{ runner.temp }}/gate
       - name: Judge and report
         working-directory: benchmark
@@ -971,7 +974,7 @@ jobs:
           PR_NUMBER: ${{ github.event.issue.number }}
           HEAD_SHA: ${{ inputs.pr_head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          PREFIX: ${{ needs.run.outputs.result_prefix }}
           RUNS_DIR: ${{ runner.temp }}/gate/runs
         run: |
           set -uo pipefail
@@ -996,12 +999,13 @@ jobs:
             1) state=failure; description="Failed ${passed:-}" ;;
             *) state=error; description="Did not complete" ;;
           esac
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" \
-            -f context=baseline-gate -f target_url="$RUN_URL" -f description="$description" >/dev/null
+          bash ci/gate_status.sh "$state" "$description"
           {
-            grep -v '^::' "$summary"
+            if ! grep -v '^::' "$summary"; then
+              printf '## Baseline gate\n\nThe gate verdict did not produce a summary. See the run logs for details.\n'
+            fi
             echo
-            echo "Tested commit ${HEAD_SHA:0:9} ([run]($RUN_URL)). Comment \`/benchmark gate\` again to test a later push."
+            echo "Tested commit ${HEAD_SHA:0:9} ([run]($RUN_URL)). Comment \`/benchmark gate <reviewed-sha>\` to test a later push."
           } > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
           exit "$code"

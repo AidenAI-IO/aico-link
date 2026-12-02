@@ -33,15 +33,14 @@ from ci.plan import (
 )
 
 
-# Tool-call markup a model emitted as plain reply text. Seen forms:
-# <parcel_call><default_api:touch_gesture>, <call_default_api:recall_memory{...}/>
-# <recall_memory>...</recall_memory> and recall_memory(tags=[...]). Tool names
-# are snake_case, so a snake_case tag or call catches any tool without listing
-# them. <final_answer> is the benchmark's answer format (runner/assertions.py).
+# The entire reply must look like a tool call. An answer that merely quotes
+# a call is still an answer, including when wrapped in <final_answer>.
 TEXT_TOOL_CALL = re.compile(
-    r"default_api:\w+"
-    r"|<(?!final_answer\b)[a-z]+(?:_[a-z]+)+[\s>/{]"
-    r"|\b[a-z]+(?:_[a-z]+)+\((?:\w+=|\))"
+    r"\s*(?:default_api:\w+"
+    r"|<call_default_api:\w+\{.*\}\s*/>"
+    r"|<(?P<tag>(?!final_answer\b)[a-z]+(?:_[a-z]+)+)>.*</(?P=tag)>"
+    r"|[a-z]+(?:_[a-z]+)+\((?:\w+=.*)?\))\s*",
+    re.DOTALL,
 )
 
 
@@ -89,7 +88,7 @@ def _wrote_tool_call_as_text(run_dir: Path, row: dict) -> bool:
         return False
     if not isinstance(trace, dict) or trace.get("tool_calls"):
         return False
-    return bool(TEXT_TOOL_CALL.search(str(trace.get("final_response") or "")))
+    return bool(TEXT_TOOL_CALL.fullmatch(str(trace.get("final_response") or "")))
 
 
 def _task_statuses(run_dir: Path) -> dict[str, list[str]]:

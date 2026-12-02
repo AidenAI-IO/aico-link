@@ -151,9 +151,7 @@ def load_catalog(
         for task_id in case.task_ids:
             if task_id not in by_id:
                 raise CatalogError(f"unknown task {task_id!r} for {case.id}")
-            platforms = by_id[task_id].get("platforms", [])
-            if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
-                raise CatalogError(f"task {task_id!r} does not support {case.target_platform} for {case.id}")
+            _validate_task_platform(case, task_id, by_id[task_id])
     return Catalog(cases=cases)
 
 
@@ -164,6 +162,12 @@ def _suite_tasks(suites_dir: Path, case: SuiteCase) -> dict[str, Any]:
         return {task["id"]: task for task in tasks}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CatalogError(f"cannot read tasks for {case.id}: {exc}") from exc
+
+
+def _validate_task_platform(case: SuiteCase, task_id: str, task: dict[str, Any]) -> None:
+    platforms = task.get("platforms", [])
+    if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
+        raise CatalogError(f"task {task_id!r} does not support {case.target_platform} for {case.id}")
 
 
 def load_gate(
@@ -191,14 +195,19 @@ def load_gate(
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict) or set(entry) != {"case", "task_ids"}:
             raise CatalogError(f"gate entry {index} must have exactly case and task_ids")
-        case = by_case.get(entry["case"])
+        case_id = entry["case"]
+        if not isinstance(case_id, str) or not case_id:
+            raise CatalogError(f"gate entry {index} case must be a non-empty string")
+        case = by_case.get(case_id)
         if case is None:
-            raise CatalogError(f"gate references unknown case: {entry['case']!r}")
+            raise CatalogError(f"gate references unknown case: {case_id!r}")
         if any(item.id == case.id for item in selected):
             raise CatalogError(f"duplicate gate case: {case.id}")
         if case.environment not in RUNNABLE_ENVIRONMENTS:
             # The gate runs unattended on the benchmark runner.
             raise CatalogError(f"gate case {case.id} needs external hardware")
+        if not case.runnable:
+            raise CatalogError(f"gate case {case.id} opted out of automatic runs")
         task_ids = entry["task_ids"]
         if (
             not isinstance(task_ids, list)
@@ -207,10 +216,13 @@ def load_gate(
             or len(set(task_ids)) != len(task_ids)
         ):
             raise CatalogError(f"gate task_ids for {case.id} must be unique non-empty IDs")
-        available = set(case.task_ids) or set(_suite_tasks(suites_dir, case))
+        by_id = _suite_tasks(suites_dir, case)
+        available = set(by_id).intersection(case.task_ids) if case.task_ids else by_id
         unknown = [task_id for task_id in task_ids if task_id not in available]
         if unknown:
             raise CatalogError(f"gate tasks not in case {case.id}: {', '.join(unknown)}")
+        for task_id in task_ids:
+            _validate_task_platform(case, task_id, by_id[task_id])
         selected.append(dc.replace(case, task_ids=list(task_ids)))
     return tuple(selected)
 

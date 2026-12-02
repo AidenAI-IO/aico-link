@@ -65,7 +65,9 @@ def test_gate_passes_a_task_once_any_pass_succeeds_and_retries_only_the_rest(
     ("<recall_memory><tags>[writing]</tags></recall_memory>", True),
     ("recall_memory(tags=[writing,feedback], types=[preference])", True),
     ("<final_answer>B</final_answer>", False),
+    ("<final_answer>Use the example `get_weather()`.</final_answer>", False),
+    ("Use the example `get_weather()`.", False),
     ("Your preferred city is Hangzhou.", False),
 ])
 def test_text_tool_call_forms(reply: str, text_call: bool) -> None:
-    assert bool(TEXT_TOOL_CALL.search(reply)) is text_call
+    assert bool(TEXT_TOOL_CALL.fullmatch(reply)) is text_call
