@@ -178,3 +178,49 @@ func TestMemoryAgentRetriesATruncatedStep(t *testing.T) {
 		t.Fatalf("now.md = %q", docs.Now)
 	}
 }
+
+func TestMemoryAgentCapsRecordBatchAndRejectsUnfinishedRuns(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+	store := newMemoryDocStore(memoryDir)
+	total := memoryAgentRecordBatchMax + 3
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("rec_%02d", i)
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: id, Type: "fact", Content: fmt.Sprintf("事实 %02d", i), EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// First run exhausts all steps without finishing: nothing is committed
+	// and no record is purged.
+	responses := make([]string, 0, memoryAgentMaxSteps+1)
+	for i := 0; i < memoryAgentMaxSteps; i++ {
+		responses = append(responses, fmt.Sprintf(`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 条目 %d"}], "done": false}`, i))
+	}
+	// Second run finishes cleanly: only the first batch is purged, leaving the rest pending.
+	responses = append(responses, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 批次完成"}], "done": true}`)
+	scripted := &memoryDocsScriptedModel{responses: responses}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(scripted.inputs[0], `"id":"rec_`); n != memoryAgentRecordBatchMax {
+		t.Fatalf("first agent batch held %d records, want %d", n, memoryAgentRecordBatchMax)
+	}
+	if left, err := longTerm.Search(ctx, MemoryQuery{Limit: 50}); err != nil || len(left) != total {
+		t.Fatalf("records left after exhausted run = %d, want %d (err=%v)", len(left), total, err)
+	}
+	if docs, err := store.Read(); err != nil || strings.Contains(docs.User, "条目") {
+		t.Fatalf("an unfinished run committed its edits: %#v (err=%v)", docs, err)
+	}
+
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := longTerm.Search(ctx, MemoryQuery{Limit: 50}); err != nil || len(left) != total-memoryAgentRecordBatchMax {
+		t.Fatalf("records left after completed batch = %d, want %d (err=%v)", len(left), total-memoryAgentRecordBatchMax, err)
+	}
+}

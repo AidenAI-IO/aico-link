@@ -39,8 +39,13 @@ const (
 	memoryDocsMinRemovableLines = 3
 	memoryDocsTimeout           = 60 * time.Second
 	memoryDocsRecordBatchChars  = 12000
-	memoryDocsMaxFailures       = 3
-	memoryDocsMaxTokens         = 6000
+	memoryAgentRecordBatchMax   = 12
+	// Records saved since the last consolidation that the prompt lists
+	// until the worker merges them.
+	memoryDocsUnmergedPromptRecords = 20
+	memoryDocsUnmergedPromptRunes   = 2000
+	memoryDocsMaxFailures           = 3
+	memoryDocsMaxTokens             = 6000
 )
 
 // memoryDocsEnabled reports whether the consolidation layer is switched on.
@@ -95,11 +100,19 @@ type memoryDocsState struct {
 
 var memoryDocStoreMutexes sync.Map
 
-// MemoryDocStore keeps the documents under <memory>/user/. One mutex per
-// directory serializes consolidation with material appends.
+type memoryDocStoreLocks struct {
+	mu            sync.Mutex
+	consolidateMu sync.Mutex
+}
+
+// MemoryDocStore keeps the documents under <memory>/user/. mu protects short
+// disk and state reads/writes and is never held across model calls;
+// consolidateMu serializes background consolidations without blocking
+// foreground operations.
 type MemoryDocStore struct {
-	dir string
-	mu  *sync.Mutex
+	dir           string
+	mu            *sync.Mutex
+	consolidateMu *sync.Mutex
 }
 
 func newMemoryDocStore(memoryDir string) *MemoryDocStore {
@@ -107,8 +120,9 @@ func newMemoryDocStore(memoryDir string) *MemoryDocStore {
 		return nil
 	}
 	dir := filepath.Join(memoryDir, "user")
-	mu, _ := memoryDocStoreMutexes.LoadOrStore(dir, &sync.Mutex{})
-	return &MemoryDocStore{dir: dir, mu: mu.(*sync.Mutex)}
+	raw, _ := memoryDocStoreMutexes.LoadOrStore(dir, &memoryDocStoreLocks{})
+	locks := raw.(*memoryDocStoreLocks)
+	return &MemoryDocStore{dir: dir, mu: &locks.mu, consolidateMu: &locks.consolidateMu}
 }
 
 // memoryDocStoreFor returns the document store beside a long-term store, which
@@ -228,17 +242,63 @@ func (s *MemoryDocStore) readMaterialLocked() ([]memoryDocsMaterial, error) {
 		}
 	}
 	if len(material) > memoryDocsMaterialLimit {
-		material = material[len(material)-memoryDocsMaterialLimit:]
+		material = material[:memoryDocsMaterialLimit]
 	}
 	return material, nil
 }
 
-func (s *MemoryDocStore) clearMaterialLocked() error {
-	err := os.Remove(filepath.Join(s.dir, "material.jsonl"))
+// consumeMaterialLocked removes the processed entries from material.jsonl,
+// each matched once by time and text, and keeps everything else, including
+// entries appended while consolidation ran. It reports whether entries remain.
+func (s *MemoryDocStore) consumeMaterialLocked(processed []memoryDocsMaterial) (bool, error) {
+	path := filepath.Join(s.dir, "material.jsonl")
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
-	return err
+	if err != nil {
+		return false, fmt.Errorf("read memory material: %w", err)
+	}
+	done := make(map[memoryDocsMaterial]int, len(processed))
+	for _, item := range processed {
+		done[memoryDocsMaterial{At: item.At, Text: strings.TrimSpace(item.Text)}]++
+	}
+	var remaining []memoryDocsMaterial
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var item memoryDocsMaterial
+		if json.Unmarshal(bytes.TrimSpace(line), &item) != nil || strings.TrimSpace(item.Text) == "" {
+			continue
+		}
+		key := memoryDocsMaterial{At: item.At, Text: strings.TrimSpace(item.Text)}
+		if done[key] > 0 {
+			done[key]--
+			continue
+		}
+		remaining = append(remaining, item)
+	}
+	if len(remaining) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		return false, nil
+	}
+	var buf bytes.Buffer
+	for _, item := range remaining {
+		line, _ := json.Marshal(item)
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	return true, writeFileAtomic(path, buf.Bytes(), 0o644)
+}
+
+// markMaterialPending asks the memory worker for another run, after a
+// consolidation was dropped because the documents changed during it.
+func (c *memoryDocsConsolidator) markMaterialPending() error {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	state := c.store.readStateLocked()
+	state.MaterialPending = true
+	return c.store.writeStateLocked(state)
 }
 
 func (s *MemoryDocStore) readStateLocked() memoryDocsState {
@@ -345,32 +405,68 @@ Rules:
 - Change nothing that the input does not support. If nothing needs to change, return the current documents unchanged.
 - user.md must stay under 2000 characters and now.md under 1500.`
 
+// memoryDocsRewriteResult is the outcome of one rewrite or agent run: the
+// documents now in effect, whether the proposal was committed, and whether it
+// was dropped because the documents changed while the model was working.
+type memoryDocsRewriteResult struct {
+	docs     memoryDocs
+	accepted bool
+	conflict bool
+}
+
+func mergeMemoryDocsCursors(existing, next map[string]string) map[string]string {
+	merged := make(map[string]string, len(existing)+len(next))
+	for folder, ts := range existing {
+		merged[folder] = ts
+	}
+	for folder, ts := range next {
+		cur, ok := merged[folder]
+		if !ok || cur == "" {
+			merged[folder] = ts
+			continue
+		}
+		tCur, errCur := time.Parse(time.RFC3339Nano, cur)
+		tNext, errNext := time.Parse(time.RFC3339Nano, ts)
+		if errCur != nil || (errNext == nil && tNext.After(tCur)) {
+			merged[folder] = ts
+		}
+	}
+	return merged
+}
+
 // ConsolidateIfStale rewrites the documents when user messages are waiting or
 // the saved records or notification facts changed since the last rewrite.
+// Only short disk/state sections hold store.mu; model calls run without it so
+// foreground reads and tool calls are never blocked.
 func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	if c == nil || c.store == nil || c.model == nil {
 		return nil
 	}
+	c.store.consolidateMu.Lock()
+	defer c.store.consolidateMu.Unlock()
+
 	c.store.mu.Lock()
-	defer c.store.mu.Unlock()
 	queued, err := c.store.readMaterialLocked()
 	if err != nil {
+		c.store.mu.Unlock()
 		return err
 	}
 	state := c.store.readStateLocked()
+	docs, err := c.store.readLocked()
+	c.store.mu.Unlock()
+	if err != nil {
+		return err
+	}
+
 	fromSessions, cursors, materialPending, err := c.sessionMaterial(state.Cursors)
 	if err != nil {
 		return err
 	}
-	material := append(queued, fromSessions...)
+	material := append(append([]memoryDocsMaterial{}, queued...), fromSessions...)
 	recordsChanged := storeIndexSignature(c.longTerm) != state.LongTerm
 	factsChanged := storeIndexSignature(c.temporary) != state.Temporary
 	if len(material) == 0 && !recordsChanged && !factsChanged && !state.RecordsPending && !state.MaterialPending {
 		return nil
-	}
-	docs, err := c.store.readLocked()
-	if err != nil {
-		return err
 	}
 	now := c.now().In(c.location)
 	records, err := memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit)
@@ -394,36 +490,50 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			changed = append(changed, record)
 		}
 	}
-	// Changed records are integrated in batches that fit the input budget.
-	// Records outside this batch stay unprocessed and wait for the next run.
-	batch, pending := memoryDocsRecordBatch(changed, memoryDocsRecordBatchChars)
+	// Changed records are integrated in batches that fit both the input budget
+	// and, in agent mode, the action budget. Records outside this batch stay
+	// unprocessed and wait for the next run.
+	maxBatchCount := 0
+	if memoryDocsAgentEnabled() {
+		maxBatchCount = memoryAgentRecordBatchMax
+	}
+	batch, pending := memoryDocsRecordBatch(changed, memoryDocsRecordBatchChars, maxBatchCount)
 
 	accepted, processed := false, false
 	// The user's own words and saved records are consolidated without any
 	// third-party content, so notification text cannot reach the profile or
 	// start a matter even when both kinds of material are waiting.
 	if len(material) > 0 || len(batch) > 0 || state.ConsolidatedAt == "" {
-		var ok bool
 		input := memoryDocsInput{
 			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
 			NewUserMessages: material, SavedRecords: batch, ExistingRecords: existing,
 		}
-		docs, ok, err = c.consolidateUserMaterial(ctx, docs, input, records, now, known)
+		res, err := c.consolidateUserMaterial(ctx, docs, input, records, now, known)
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if res.conflict {
+			c.logf("[memory-docs] skipped commit after concurrent document edit; keeping material for retry")
+			return c.markMaterialPending()
+		}
+		docs = res.docs
+		if !res.accepted {
 			// A rejected rewrite keeps its material and records for a retry,
 			// and drops them only after repeated rejections.
-			state.Failures++
-			if state.Failures < memoryDocsMaxFailures {
-				c.logf("[memory-docs] kept material after rejected rewrite %d/%d", state.Failures, memoryDocsMaxFailures)
-				return c.store.writeStateLocked(state)
+			c.store.mu.Lock()
+			liveState := c.store.readStateLocked()
+			liveState.Failures++
+			if liveState.Failures < memoryDocsMaxFailures {
+				c.logf("[memory-docs] kept material after rejected rewrite %d/%d", liveState.Failures, memoryDocsMaxFailures)
+				err := c.store.writeStateLocked(liveState)
+				c.store.mu.Unlock()
+				return err
 			}
-			c.logf("[memory-docs] dropped material after %d rejected rewrites", state.Failures)
+			c.store.mu.Unlock()
+			c.logf("[memory-docs] dropped material after %d rejected rewrites", liveState.Failures)
 		}
-		accepted, processed = ok, true
-		if ok {
+		accepted, processed = res.accepted, true
+		if res.accepted {
 			// Integrated records now live in the documents and topics, so
 			// the copies are deleted rather than kept as a second truth.
 			for _, record := range batch {
@@ -436,28 +546,54 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		}
 	}
 	// Notification facts may then only update matters that already exist.
+	// The first pass is already committed, so a failed or conflicting second
+	// pass still records its progress below and leaves the facts pending.
+	factsDeferred, factsConflict := false, false
 	if factsChanged && len(facts) > 0 && docs.Now != "" {
-		var ok bool
-		docs, ok, err = c.rewrite(ctx, docs, memoryDocsInput{
+		res, err := c.rewrite(ctx, docs, memoryDocsInput{
 			CurrentTime: now.Format("2006-01-02 15:04 Monday MST"), CurrentDocuments: docs,
 			NotificationFacts: facts,
 		}, true, now, nil)
-		if err != nil {
-			return err
+		switch {
+		case err != nil:
+			c.logf("[memory-docs] notification pass failed, keeping facts for retry: %v", err)
+			factsDeferred = true
+		case res.conflict:
+			c.logf("[memory-docs] skipped notification commit after concurrent document edit")
+			factsDeferred, factsConflict = true, true
+		default:
+			docs = res.docs
+			accepted = accepted || res.accepted
 		}
-		accepted = accepted || ok
 	}
-	if err := c.store.clearMaterialLocked(); err != nil {
+
+	after, afterErr := memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit)
+	longTermSig := storeIndexSignature(c.longTerm)
+	tempSig := storeIndexSignature(c.temporary)
+
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	// The queue may have grown while the model worked, including the same
+	// session messages queued again by a history clear, so exactly the
+	// processed entries are removed rather than a count from the front.
+	queueRemaining, err := c.store.consumeMaterialLocked(material)
+	if err != nil {
 		return err
+	}
+	liveState := c.store.readStateLocked()
+	if factsDeferred {
+		tempSig = liveState.Temporary
 	}
 	// A search can create or rebuild an index, and a deletion changes it, so
 	// the state records the signatures after this rewrite. Records in this
 	// batch take their current revision; others keep what was recorded
 	// before, so changed records outside the batch stay pending.
 	next := memoryDocsState{
-		LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary),
-		ConsolidatedAt: state.ConsolidatedAt, RecordsPending: len(pending) > 0,
-		Cursors: cursors, MaterialPending: materialPending,
+		LongTerm: longTermSig, Temporary: tempSig,
+		ConsolidatedAt:  liveState.ConsolidatedAt,
+		RecordsPending:  len(pending) > 0,
+		Cursors:         mergeMemoryDocsCursors(liveState.Cursors, cursors),
+		MaterialPending: materialPending || queueRemaining || factsConflict,
 	}
 	inBatch := make(map[string]bool, len(batch))
 	if processed {
@@ -465,19 +601,19 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			inBatch[record.ID] = true
 		}
 	}
-	if after, err := memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit); err == nil {
+	if afterErr == nil {
 		next.Records = make(map[string]int, len(after))
 		for _, record := range after {
 			if inBatch[record.ID] {
 				next.Records[record.ID] = record.revision
-			} else if revision, ok := state.Records[record.ID]; ok {
+			} else if revision, ok := liveState.Records[record.ID]; ok {
 				next.Records[record.ID] = revision
 			}
 		}
 	}
 	// Until a rewrite has been accepted, the profile records stay in use: a
 	// rejected first rewrite must not leave the user with an empty profile.
-	if accepted || state.ConsolidatedAt != "" {
+	if accepted || liveState.ConsolidatedAt != "" {
 		next.ConsolidatedAt = now.Format(time.RFC3339)
 	}
 	if err := c.store.regenerateIndexLocked(now); err != nil {
@@ -488,20 +624,21 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 
 // consolidateUserMaterial rewrites the documents from the user's words and a
 // batch of saved records.
-func (c *memoryDocsConsolidator) consolidateUserMaterial(ctx context.Context, docs memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, known map[string]int) (memoryDocs, bool, error) {
+func (c *memoryDocsConsolidator) consolidateUserMaterial(ctx context.Context, docs memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, known map[string]int) (memoryDocsRewriteResult, error) {
 	if memoryDocsAgentEnabled() {
 		return c.agentRewrite(ctx, docs, input, records, now, known)
 	}
 	return c.rewrite(ctx, docs, input, false, now, known)
 }
 
-// memoryDocsRecordBatch splits records into a first batch that fits budget
-// characters, always holding at least one record, and the rest.
-func memoryDocsRecordBatch(records []memoryDocsRecord, budget int) ([]memoryDocsRecord, []memoryDocsRecord) {
+// memoryDocsRecordBatch splits records into a first batch that fits charBudget
+// characters and (when maxCount > 0) at most maxCount records, always holding
+// at least one record, and the rest.
+func memoryDocsRecordBatch(records []memoryDocsRecord, charBudget, maxCount int) ([]memoryDocsRecord, []memoryDocsRecord) {
 	used := 0
 	for i, record := range records {
 		size := utf8.RuneCountInString(record.Content) + len(record.ID) + len(record.Type) + 32
-		if i > 0 && used+size > budget {
+		if i > 0 && ((maxCount > 0 && i >= maxCount) || used+size > charBudget) {
 			return records[:i], records[i:]
 		}
 		used += size
@@ -513,17 +650,39 @@ func memoryDocsRecordBatch(records []memoryDocsRecord, budget int) ([]memoryDocs
 // validation. It returns the documents now in effect and whether the proposal
 // was accepted. Records the model lists for deletion are forgotten only when
 // they are among deletable.
-func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, notificationOnly bool, now time.Time, deletable map[string]int) (memoryDocs, bool, error) {
+func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, notificationOnly bool, now time.Time, deletable map[string]int) (memoryDocsRewriteResult, error) {
 	started := time.Now()
 	proposal, err := c.propose(ctx, input)
 	if err != nil {
-		return current, false, err
+		return memoryDocsRewriteResult{docs: current}, err
 	}
 	proposed := proposal.memoryDocs
 	if reason := validateMemoryDocs(current, proposed, notificationOnly); reason != "" {
 		c.logf("[memory-docs] rejected rewrite: %s", reason)
-		return current, false, nil
+		return memoryDocsRewriteResult{docs: current}, nil
 	}
+	c.store.mu.Lock()
+	live, err := c.store.readLocked()
+	if err != nil {
+		c.store.mu.Unlock()
+		return memoryDocsRewriteResult{docs: current}, err
+	}
+	if live != current {
+		c.store.mu.Unlock()
+		return memoryDocsRewriteResult{docs: live, conflict: true}, nil
+	}
+	if proposed != current {
+		writer := "consolidator"
+		if notificationOnly {
+			writer = "notification_pass"
+		}
+		if err := c.store.writeLocked(current, proposed, now, writer, memoryDocsSources(input)); err != nil {
+			c.store.mu.Unlock()
+			return memoryDocsRewriteResult{docs: current}, err
+		}
+	}
+	c.store.mu.Unlock()
+
 	deleted := 0
 	for _, id := range proposal.DeleteRecordIDs {
 		if _, ok := deletable[id]; !ok || c.longTerm == nil {
@@ -533,19 +692,13 @@ func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs
 			deleted++
 		}
 	}
-	if proposed != current {
-		writer := "consolidator"
-		if notificationOnly {
-			writer = "notification_pass"
-		}
-		if err := c.store.writeLocked(current, proposed, now, writer, memoryDocsSources(input)); err != nil {
-			return current, false, err
-		}
-	}
 	c.logf("[memory-docs] rewrote documents notification_only=%t user=%d now=%d runes material=%d records=%d existing=%d facts=%d deleted_records=%d in %s",
 		notificationOnly, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
 		len(input.NewUserMessages), len(input.SavedRecords), len(input.ExistingRecords), len(input.NotificationFacts), deleted, time.Since(started).Round(time.Millisecond))
-	return proposed, true, nil
+	return memoryDocsRewriteResult{
+		docs:     proposed,
+		accepted: true,
+	}, nil
 }
 
 // sessionMaterial returns the user's messages stored after each folder's
@@ -934,11 +1087,57 @@ func (r *Runtime) waitMemoryDocsConsolidation(ctx context.Context) {
 // storedUserProfilePrompt returns the documents once they have been built,
 // even when empty, so a memory the documents dropped is not read back from
 // the records. Before the first consolidation it returns the saved profile.
+//
+// Records saved since the last consolidation are listed after the documents
+// until the worker merges them, so a fact saved or imported between two
+// consolidations is in front of the model rather than only in recall.
 func (r *Runtime) storedUserProfilePrompt(ctx context.Context) (string, error) {
 	if store := r.memoryDocStore(); store != nil && store.consolidated() {
-		return store.PromptSection()
+		section, err := store.PromptSection()
+		if err != nil {
+			return "", err
+		}
+		var longTerm *LongTermMemoryStore
+		if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok {
+			longTerm = plane.longTerm
+		}
+		if unmerged := store.unmergedRecordsSection(ctx, longTerm); unmerged != "" {
+			section = strings.TrimSpace(section + "\n" + unmerged)
+		}
+		return section, nil
 	}
 	return r.memories.UserProfilePrompt(ctx)
+}
+
+// unmergedRecordsSection lists saved records that are new or changed since
+// the documents last took them in, within a small budget.
+func (s *MemoryDocStore) unmergedRecordsSection(ctx context.Context, longTerm *LongTermMemoryStore) string {
+	records, err := memoryDocsRecords(ctx, longTerm, memoryDocsRecordLimit)
+	if err != nil || len(records) == 0 {
+		return ""
+	}
+	s.mu.Lock()
+	state := s.readStateLocked()
+	s.mu.Unlock()
+	var b strings.Builder
+	count, used := 0, 0
+	for _, record := range records {
+		if revision, ok := state.Records[record.ID]; (ok && revision == record.revision) || record.Type == "screen_snapshot" {
+			continue
+		}
+		line := "- " + record.Content + "\n"
+		size := utf8.RuneCountInString(line)
+		if count >= memoryDocsUnmergedPromptRecords || used+size > memoryDocsUnmergedPromptRunes {
+			break
+		}
+		b.WriteString(line)
+		count++
+		used += size
+	}
+	if count == 0 {
+		return ""
+	}
+	return "### Saved recently, not yet merged into the documents\n" + b.String()
 }
 
 // consolidateMemoryDocsNow consolidates pending material with the runtime's

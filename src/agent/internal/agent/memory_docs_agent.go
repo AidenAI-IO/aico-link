@@ -35,7 +35,8 @@ const memoryAgentInstructions = `You maintain two short memory documents about t
 Documents:
 - user.md: stable facts about the user: identity, how to address them, preferences, rules, addresses, people in their life, work, health constraints such as allergies.
 - now.md: what the user is dealing with now: trips, plans, appointments, deadlines, things they wait for. Use absolute dates from current_time.
-- topics/<slug>.md: details that do not fit those two documents, one subject per file, such as a relative, a project or a trip. Each topic has a one-line summary that appears in the topic index. Keep user.md and now.md short; put supporting details and finished matters into topics.
+- topics/<slug>.md: background that does not need to be in front of the assistant every turn, one subject per file, such as a relative, a project or a finished trip. Each topic has a one-line summary that appears in the topic index. Only user.md and now.md are always read; a topic is read only when the assistant searches for it.
+Keep what the user may ask about next in user.md and now.md: an ongoing or upcoming matter stays in now.md with its date, place, times, bookings and people, even when a topic holds more about it. Move a matter into a topic once it is finished, or move background details when space is short.
 Each entry is one line starting with "- ", written as a statement about the user in the user's language, such as "- 用户希望回复尽量简短".
 
 Tools (each action is an object with "tool" and its fields):
@@ -90,13 +91,17 @@ type memoryAgentRun struct {
 	used      map[string]bool
 }
 
-func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, deletable map[string]int) (memoryDocs, bool, error) {
+func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, deletable map[string]int) (memoryDocsRewriteResult, error) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, memoryAgentTimeout)
 	defer cancel()
+
+	c.store.mu.Lock()
 	topics, err := c.store.readTopicsLocked()
+	topicIndex := c.store.readIndexLocked()
+	c.store.mu.Unlock()
 	if err != nil {
-		return current, false, err
+		return memoryDocsRewriteResult{docs: current}, err
 	}
 	original := make(map[string]memoryTopic, len(topics))
 	for slug, topic := range topics {
@@ -104,7 +109,7 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	}
 	run := &memoryAgentRun{docs: current, records: records, deletable: deletable, seenIDs: map[string]bool{}, topics: topics, original: original, used: map[string]bool{}}
 	// The consolidator already limits new records to one batch that fits the
-	// input budget; later batches arrive in later runs.
+	// input and action budgets; later batches arrive in later runs.
 	newRecords := input.SavedRecords
 	for _, record := range newRecords {
 		run.seenIDs[record.ID] = true
@@ -116,18 +121,19 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		"new_user_messages":  input.NewUserMessages,
 		"new_records":        newRecords,
 		"saved_record_count": len(records),
-		"topic_index":        c.store.readIndexLocked(),
+		"topic_index":        topicIndex,
 	})
 	messages := []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, memoryAgentInstructions),
 		llms.TextParts(llms.ChatMessageTypeHuman, string(opening)),
 	}
 	actions, steps := 0, 0
+	completed := false
 	for steps < memoryAgentMaxSteps && actions < memoryAgentMaxActions {
 		steps++
 		content, err := c.generateMemoryJSON(ctx, messages, memoryAgentStepMaxTokens)
 		if err != nil {
-			return current, false, fmt.Errorf("memory agent step %d: %w", steps, err)
+			return memoryDocsRewriteResult{docs: current}, fmt.Errorf("memory agent step %d: %w", steps, err)
 		}
 		var step memoryAgentStep
 		if err := json.Unmarshal([]byte(extractJSONObject(content)), &step); err != nil {
@@ -136,11 +142,14 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			continue
 		}
 		if len(step.Actions) == 0 {
+			completed = true
 			break
 		}
+		budgetExhausted := false
 		results := make([]string, 0, len(step.Actions))
 		for _, action := range step.Actions {
 			if actions >= memoryAgentMaxActions {
+				budgetExhausted = true
 				results = append(results, "action budget exhausted")
 				break
 			}
@@ -148,11 +157,19 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			results = append(results, run.do(action))
 		}
 		if step.Done {
+			completed = !budgetExhausted
 			break
 		}
 		payload, _ := json.Marshal(map[string]any{"results": results})
 		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
 			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
+	}
+	// A run that ran out of steps or actions stopped partway through its
+	// records; committing half of it and resending the batch would duplicate
+	// entries, so it counts as a rejected run and the batch is retried whole.
+	if !completed {
+		c.logf("[memory-docs] rejected agent run after %d steps: did not finish within %d steps and %d actions", steps, memoryAgentMaxSteps, memoryAgentMaxActions)
+		return memoryDocsRewriteResult{docs: current}, nil
 	}
 	proposed := run.docs
 	moved := map[string]bool{}
@@ -168,24 +185,45 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	}
 	if reason != "" {
 		c.logf("[memory-docs] rejected agent run after %d steps: %s", steps, reason)
-		return current, false, nil
+		return memoryDocsRewriteResult{docs: current}, nil
 	}
-	deleted := 0
-	for _, id := range run.forget {
-		if c.longTerm != nil && c.longTerm.Purge(ctx, id) == nil {
-			deleted++
+
+	c.store.mu.Lock()
+	liveDocs, err := c.store.readLocked()
+	if err != nil {
+		c.store.mu.Unlock()
+		return memoryDocsRewriteResult{docs: current}, err
+	}
+	liveTopics, err := c.store.readTopicsLocked()
+	if err != nil {
+		c.store.mu.Unlock()
+		return memoryDocsRewriteResult{docs: current}, err
+	}
+	if liveDocs != current {
+		c.store.mu.Unlock()
+		return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
+	}
+	for slug, topic := range run.topics {
+		before, existed := run.original[slug]
+		if !existed || before != topic {
+			if liveTopic, liveOK := liveTopics[slug]; liveOK != existed || liveTopic != before {
+				c.store.mu.Unlock()
+				return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
+			}
 		}
 	}
 	if proposed != current {
 		if err := c.store.writeLocked(current, proposed, now, "memory_agent", memoryDocsSources(input)); err != nil {
-			return current, false, err
+			c.store.mu.Unlock()
+			return memoryDocsRewriteResult{docs: current}, err
 		}
 	}
 	var used []string
 	for slug, topic := range run.topics {
 		if before, ok := run.original[slug]; !ok || before != topic {
 			if err := c.store.writeTopicLocked(before, topic, now, "memory_agent", memoryDocsSources(input)); err != nil {
-				return proposed, true, err
+				c.store.mu.Unlock()
+				return memoryDocsRewriteResult{docs: proposed, accepted: true}, err
 			}
 		}
 	}
@@ -196,12 +234,21 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		c.logf("[memory-docs] record topic use failed: %v", err)
 	}
 	if err := c.store.redactLedgerLocked(run.forgotten); err != nil {
-		return proposed, true, err
+		c.store.mu.Unlock()
+		return memoryDocsRewriteResult{docs: proposed, accepted: true}, err
+	}
+	c.store.mu.Unlock()
+
+	deleted := 0
+	for _, id := range run.forget {
+		if c.longTerm != nil && c.longTerm.Purge(ctx, id) == nil {
+			deleted++
+		}
 	}
 	c.logf("[memory-docs] agent run steps=%d actions=%d edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
 		steps, actions, run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
 		len(input.NewUserMessages), len(input.SavedRecords), time.Since(started).Round(time.Millisecond))
-	return proposed, true, nil
+	return memoryDocsRewriteResult{docs: proposed, accepted: true}, nil
 }
 
 // do runs one action against the working copy and describes the result.
