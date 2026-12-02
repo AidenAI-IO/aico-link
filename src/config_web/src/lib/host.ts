@@ -10,6 +10,8 @@
  *   - `aico_config_save_state` {title, dirty, disabled, apply, action_label};
  *     `title` and `action_label` arrive translated into the device's language
  *   - `aico_config_restart` {apply, phase: 'started' | 'finished' | 'failed'}
+ *   - `aico_connection_state` {connected}; the page's aggregate host,
+ *     transport, and heartbeat connectivity
  */
 
 /**

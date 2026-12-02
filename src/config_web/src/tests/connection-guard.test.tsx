@@ -2,15 +2,44 @@ import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionGuard } from '../app/ConnectionGuard';
 import { startConnectionHeartbeat } from '../app/connectionHeartbeat';
+import { postToHost } from '../lib/host';
 
 vi.mock('../app/connectionHeartbeat', () => ({ startConnectionHeartbeat: vi.fn() }));
+vi.mock('../lib/host', () => ({ postToHost: vi.fn() }));
 
 let publishHeartbeat: (connected: boolean) => void;
 
 beforeEach(() => {
+  vi.mocked(postToHost).mockClear();
   vi.mocked(startConnectionHeartbeat).mockImplementation((publish) => {
     publishHeartbeat = publish;
     return vi.fn();
+  });
+});
+
+it('reports aggregate connection state to the native host', () => {
+  render(<ConnectionGuard />);
+  expect(postToHost).toHaveBeenLastCalledWith({ type: 'aico_connection_state', connected: true });
+
+  act(() =>
+    window.dispatchEvent(
+      new CustomEvent('aico:transport-connection-changed', { detail: 'disconnected' }),
+    ),
+  );
+  expect(postToHost).toHaveBeenLastCalledWith({
+    type: 'aico_connection_state',
+    connected: false,
+  });
+
+  act(() => publishHeartbeat(false));
+  act(() =>
+    window.dispatchEvent(
+      new CustomEvent('aico:transport-connection-changed', { detail: 'connected' }),
+    ),
+  );
+  expect(postToHost).toHaveBeenLastCalledWith({
+    type: 'aico_connection_state',
+    connected: false,
   });
 });
 
