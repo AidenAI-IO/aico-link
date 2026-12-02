@@ -5,8 +5,10 @@ port 8080. Vite writes the checked-in browser bundle to
 `../internal/agent/web_ui/assets/app.js`; the Go Agent embeds that directory in
 its binary.
 
-The migration is intentionally incremental. React owns the application chrome
-and shared UI state. The existing protocol services under
+The migration is intentionally incremental. One React root and Jotai provider
+now own the application chrome, activity layer, composer, and shared UI state;
+portals preserve the existing layout slots while avoiding independent React
+trees. The existing protocol services under
 `../internal/agent/web_ui/scripts/` continue to own streaming chat, voice, and
 device communication while those modules are moved behind typed React hooks.
 The bridge in `src/legacy.ts` is the only supported integration point for new

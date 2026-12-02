@@ -2,42 +2,32 @@ import { Provider } from "jotai";
 import { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { ActivityLayer } from "./ActivityLayer";
-import { Composer } from "./Composer";
+import { App } from "./App";
 import { installLegacyBridge } from "./legacy";
 import { agentWebStore } from "./state";
 import { initializeTheme } from "./theme";
-import { TopBar } from "./TopBar";
 
-const target = document.getElementById("topbarRoot");
-if (!target) throw new Error("Agent Web UI is missing #topbarRoot");
-const composerTarget = document.getElementById("composerRoot");
-if (!composerTarget) throw new Error("Agent Web UI is missing #composerRoot");
-const activityTarget = document.getElementById("activityRoot");
-if (!activityTarget) throw new Error("Agent Web UI is missing #activityRoot");
+function requireTarget(id: string): HTMLElement {
+  const target = document.getElementById(id);
+  if (!target) throw new Error(`Agent Web UI is missing #${id}`);
+  return target;
+}
+
+const runtimeTarget = requireTarget("reactRuntimeRoot");
+const targets = {
+  activity: requireTarget("activityRoot"),
+  composer: requireTarget("composerRoot"),
+  topbar: requireTarget("topbarRoot"),
+};
 
 initializeTheme(agentWebStore);
 installLegacyBridge(agentWebStore);
 
 flushSync(() => {
-  createRoot(target).render(
+  createRoot(runtimeTarget).render(
     <StrictMode>
       <Provider store={agentWebStore}>
-        <TopBar />
-      </Provider>
-    </StrictMode>,
-  );
-  createRoot(composerTarget).render(
-    <StrictMode>
-      <Provider store={agentWebStore}>
-        <Composer />
-      </Provider>
-    </StrictMode>,
-  );
-  createRoot(activityTarget).render(
-    <StrictMode>
-      <Provider store={agentWebStore}>
-        <ActivityLayer />
+        <App targets={targets} />
       </Provider>
     </StrictMode>,
   );
