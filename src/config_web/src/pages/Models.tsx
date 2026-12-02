@@ -23,8 +23,8 @@ import { useQuery, useSchema } from '../hooks/query';
 import { matches, sectionFields, fieldLabel, optionsFor, placeholderFor } from '../lib/schema';
 import type { Field } from '../lib/schema';
 import { apiError, json } from '../api/client';
-import { getActiveLocale, msg, resolve } from '../lib/i18n';
-import { ChoiceRow, CustomValue } from '../components/choices';
+import { getActiveLocale, msg, resolve, t } from '../lib/i18n';
+import { ChoiceRow } from '../components/choices';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Row, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError, ValueField } from '../components/fields';
@@ -65,15 +65,20 @@ export const providerLabel = (type: string) =>
     ),
   );
 export function recordLabel(name: string, record?: ProviderRecord) {
-  const label = providerLabel(record?.type || '');
-  return name.toLowerCase() === (record?.type || '').toLowerCase() ? label : `${name} (${label})`;
+  const type = record?.type || '';
+  // A dangling model.provider with no model_providers entry used to render as
+  // "openrouter ()" once providerLabel('') resolved to an empty string.
+  if (!type) return name;
+  const label = providerLabel(type);
+  return name.toLowerCase() === type.toLowerCase() ? label : `${name} (${label})`;
 }
 export const DECISION_PROVIDERS = ['typesafe', 'openai', 'gemini', 'openrouter'];
 export interface ModelSpec {
   reasoning?: { supported?: boolean; efforts?: string[] };
 }
 export interface ModelCatalogue {
-  models: { id: string; name?: string; recommended?: boolean }[];
+  models: { id: string; name?: string; description?: string; recommended?: boolean }[];
+  status?: 'missing_key' | 'auth_failed' | 'access_denied' | 'unavailable' | 'manual';
   spec?: ModelSpec;
 }
 export function effortChoices(spec?: ModelSpec) {
@@ -115,17 +120,77 @@ export async function selectModel(
   provider: string,
   type: string,
   model: string,
-  effort: unknown,
 ): Promise<ConfigPatch> {
-  const patch: ConfigPatch = { model: { provider, model } };
-  if (effort) {
+  const selection: JsonObject = { provider, model };
+  const config = props.model.store.get(props.model.config);
+  const previous = config?.model?.provider || '';
+  const previousRecord = config?.model_providers?.[previous];
+  const targetRecord = config?.model_providers?.[provider];
+  const previousType = previousRecord?.type || previous;
+  if (
+    config?.model?.api_mode &&
+    previous !== provider &&
+    (previousType !== type || (previousRecord?.base_url || '') !== (targetRecord?.base_url || ''))
+  )
+    selection.api_mode = null;
+  if (config?.model?.reasoning_effort) {
     const catalog = await props.model
-      .send<ModelCatalogue>(`/api/models?${new URLSearchParams({ provider: type, model })}`)
-      .catch(() => ({ models: [] }) as ModelCatalogue);
-    if (!effortChoices(catalog.spec)?.includes(String(effort)))
-      patch.model = { provider, model, reasoning_effort: '' };
+      .send<ModelCatalogue>(
+        `/api/models?${new URLSearchParams({
+          provider: type,
+          model,
+          ...(config?.model_providers?.[provider] ? { record: provider } : {}),
+        })}`,
+      )
+      .catch(() => null);
+    // An effort saved during the lookup must also match the target model.
+    const currentEffort = props.model.store.get(props.model.config)?.model?.reasoning_effort;
+    if (
+      currentEffort &&
+      catalog?.spec?.reasoning &&
+      !effortChoices(catalog.spec)?.includes(String(currentEffort))
+    )
+      selection.reasoning_effort = '';
   }
-  return patch;
+  return { model: selection };
+}
+
+/** After a main-model save, probe connectivity without blocking; failures are warnings only. */
+export async function warnIfModelUnreachable(
+  props: PageProps,
+  values: { provider?: string; model?: string },
+) {
+  const provider = String(values.provider || '').trim();
+  const modelId = String(values.model || '').trim();
+  if (!provider || !modelId) return;
+  // Merge the just-selected provider/model onto the saved model section so the
+  // probe keeps temperature / reasoning_effort / … instead of zeroing them and
+  // falling back to provider defaults (same shape as the manual ConnectionTest).
+  const saved = section(props.model.store.get(props.model.config) || {}, 'model');
+  const probe = { ...saved, provider, model: modelId };
+  try {
+    const response = await props.model.send<{
+      ok?: boolean;
+      results?: { passed: boolean; detail?: string }[];
+    }>('/api/config/test', {
+      method: 'POST',
+      ...json({ section: 'model', values: probe }),
+    });
+    if (response.ok) return;
+    const detail = response.results?.find((entry) => !entry.passed)?.detail?.trim();
+    toast(
+      detail
+        ? t('model.test_failed_detail', {
+            detail,
+            defaultValue: '连接失败：{{detail}}',
+          })
+        : msg('model.test_failed_continue', '已保存，但连接测试未通过；可稍后在有网络或代理时再测'),
+    );
+  } catch {
+    toast(
+      msg('model.test_failed_continue', '已保存，但连接测试未通过；可稍后在有网络或代理时再测'),
+    );
+  }
 }
 export function ModelsPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_model', '模型设置'));
@@ -172,17 +237,24 @@ export function ModelsPage(props: PageProps) {
 export function MainModelPage(props: PageProps) {
   const saver = useSettings(props, msg('model.main', '主模型'), '/model');
   const model = section(saver.config, 'model');
-  const type = saver.config.model_providers?.[String(model.provider)]?.type || '';
+  const record = saver.config.model_providers?.[String(model.provider || '')];
+  const type = record?.type || String(model.provider || '');
+  const recordName = record ? String(model.provider || '') : '';
   const catalogue = useQuery(
     (signal) =>
-      props.model.send<ModelCatalogue>(
-        `/api/models?${new URLSearchParams({ provider: type, model: String(model.model || ''), locale: getActiveLocale() })}`,
-        { signal },
-      ),
-    [props.model, type, model.model],
+      type && model.model
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?${new URLSearchParams({
+              provider: type,
+              model: String(model.model || ''),
+              ...(recordName ? { record: recordName } : {}),
+            })}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] } as ModelCatalogue),
+    [props.model, type, model.model, recordName, record?.base_url],
   );
   const efforts = effortChoices(catalogue.data?.spec);
-  const record = saver.config.model_providers?.[String(model.provider || '')];
   const numberField = (
     key: string,
     label: import('../types').TextSpec,
@@ -232,12 +304,7 @@ export function MainModelPage(props: PageProps) {
         </Row>
       </Group>
       <Group caption={msg('model.section_model', '模型配置')}>
-        <Row
-          label={msg('model.model', '模型')}
-          value={String(model.model || resolve(msg('model.not_set', '未设置')))}
-          chevron
-          onPress={() => props.navigate('/model/models')}
-        />
+        <MainModelField props={props} saver={saver} model={model} type={type} />
       </Group>
       <Group caption={msg('model.section_parameters', '参数设置')}>
         {numberField(
@@ -299,39 +366,42 @@ export function ConnectionTest({
   values: Record<string, unknown>;
 }) {
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ fingerprint: string; text: string } | null>(null);
-  const fingerprint = JSON.stringify(values);
   return (
     <div className="ds-group">
       <Button
         className="ds-card-action"
         action={`test-${sectionName}-connection`}
         disabled={busy}
+        aria-busy={busy || undefined}
         onClick={async () => {
-          const tested = fingerprint;
           setBusy(true);
           try {
             const response = await props.model.send<{
               ok: boolean;
               results?: { passed: boolean; detail?: string }[];
             }>('/api/config/test', { method: 'POST', ...json({ section: sectionName, values }) });
-            setResult({
-              fingerprint: tested,
-              text: response.ok
-                ? resolve(msg('model.test_passed', '连接成功'))
-                : response.results?.find((entry) => !entry.passed)?.detail ||
-                  resolve(msg('model.test_failed', '连接失败')),
-            });
+            if (response.ok) {
+              toast(msg('model.test_passed', '连接成功'));
+              return;
+            }
+            const detail = response.results?.find((entry) => !entry.passed)?.detail?.trim();
+            toast(
+              detail
+                ? t('model.test_failed_detail', {
+                    detail,
+                    defaultValue: '连接失败：{{detail}}',
+                  })
+                : msg('model.test_failed', '连接失败'),
+            );
           } catch (error) {
-            setResult({ fingerprint: tested, text: apiError(error).message });
+            toast(apiError(error).message);
           } finally {
             setBusy(false);
           }
         }}
       >
-        <Text value={msg('model.test', '测试连接')} />
+        <Text value={busy ? msg('model.testing', '正在测试…') : msg('model.test', '测试连接')} />
       </Button>
-      {result?.fingerprint === fingerprint && <p role="status">{result.text}</p>}
     </div>
   );
 }
@@ -343,6 +413,7 @@ export function ProviderForm({
   mode,
   back,
   onSaved,
+  afterSavePath,
   actions,
 }: {
   props: PageProps;
@@ -352,6 +423,7 @@ export function ProviderForm({
   mode?: VoiceMode;
   back: string;
   onSaved?: (name: string) => Promise<void>;
+  afterSavePath?: (name: string) => string;
   actions?: ReactNode;
 }) {
   const saver = useSettings(props, msg('model.edit_provider_title', '编辑提供商'), back, false);
@@ -376,6 +448,7 @@ export function ProviderForm({
   const fallback: Field[] = [{ key: 'api_key', secret: true }, { key: 'base_url' }];
   const shown = fields.length ? fields : recordSection === 'model_providers' ? fallback : [];
   const touched =
+    (!existing && recordSection === 'model_providers' && type !== 'custom') ||
     providerType !== (type === 'custom' ? 'openai' : type) ||
     Object.keys(draft).length > 1 ||
     (!existing && shown.length === 0 && !!schema.data);
@@ -396,7 +469,7 @@ export function ProviderForm({
       });
       if (outcome === 'saved') {
         await onSaved?.(name);
-        props.navigate(back, { replace: true });
+        props.navigate(afterSavePath?.(name) || back, { replace: true });
       }
     } finally {
       setBusy(false);
@@ -579,51 +652,107 @@ export function ProvidersPage(props: PageProps) {
     </div>
   );
 }
-export function ModelPicker(props: PageProps) {
-  const saver = useSettings(props, msg('model.model', '模型'), '/model/main');
-  const selected = saver.config.model || {};
-  const type = saver.config.model_providers?.[selected.provider || '']?.type || '';
-  const history = useAtomValue(props.model.modelHistory);
-  const scope = modelScope(
-    'model',
-    selected.provider || '',
-    saver.config.model_providers?.[selected.provider || ''] || {},
-  );
+/** Combobox model field: type to filter the provider catalogue (decision-model style). */
+function MainModelField({
+  props,
+  saver,
+  model,
+  type,
+  switching = false,
+}: {
+  props: PageProps;
+  saver: ReturnType<typeof useSettings>;
+  model: Record<string, unknown>;
+  type: string;
+  switching?: boolean;
+}) {
+  const localeRevision = useAtomValue(props.model.locale);
+  const provider = String(model.provider || '');
+  const record = saver.config.model_providers?.[provider];
   const catalog = useQuery(
     (signal) =>
-      props.model.send<ModelCatalogue>(
-        `/api/models?provider=${encodeURIComponent(type)}&locale=${getActiveLocale()}`,
-        { signal },
-      ),
-    [type, props.model],
+      type
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?${new URLSearchParams({
+              provider: type,
+              locale: getActiveLocale(),
+              ...(record ? { record: provider } : {}),
+            })}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] } as ModelCatalogue),
+    [type, provider, !!record, record?.base_url, record?.has_api_key, props.model, localeRevision],
   );
-  async function choose(model: string) {
-    const outcome = await saver.apply(
-      'model.model',
-      await selectModel(props, selected.provider || '', type, model, selected.reasoning_effort),
-    );
-    if (outcome === 'saved') props.navigate('/model/main');
-  }
+  const suggestions = (catalog.data?.models || []).map((entry) =>
+    entry.recommended
+      ? {
+          ...entry,
+          name: entry.name || entry.id,
+          description: [resolve(msg('provider.recommended', '推荐')), entry.description || '']
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : entry,
+  );
+  const status = catalog.data?.status;
+  const catalogMessage =
+    status === 'auth_failed'
+      ? msg('model.catalog_auth_failed', '厂商拒绝了 API Key，请核对密钥')
+      : status === 'access_denied'
+        ? msg('model.catalog_access_denied', '当前凭证无权访问厂商模型列表')
+        : undefined;
+  return (
+    <>
+      <QueryError {...catalog} />
+      <ValueField
+        key={provider}
+        label={msg('model.model', '模型')}
+        saved={model.model}
+        action="main-model"
+        placeholder={resolve(msg('model.custom_model_placeholder', '输入模型 ID'))}
+        description={msg(
+          'model.main_model_help',
+          '输入时显示该厂商模型建议，也可填写列表外的模型 ID',
+        )}
+        suggestions={suggestions}
+        status={catalogMessage}
+        showAllOnFocus
+        onCommit={async (value) => {
+          const next = String(value || '').trim();
+          if (!next) return 'invalid';
+          const outcome = await saver.apply(
+            'model.model',
+            await selectModel(props, provider, type, next),
+          );
+          if (outcome === 'saved') {
+            if (switching) props.navigate('/model/main', { replace: true });
+            void warnIfModelUnreachable(props, { provider, model: next });
+          }
+          return outcome;
+        }}
+      />
+    </>
+  );
+}
+
+export function ModelPicker(props: PageProps) {
+  // Kept for /model/models deep links; same combobox as the main model page.
+  const saver = useSettings(props, msg('model.model', '模型'), '/model/main');
+  const selected = saver.config.model || {};
+  const requested = props.route.query?.provider || '';
+  const switching = requested !== selected.provider && !!saver.config.model_providers?.[requested];
+  const model = switching ? { ...selected, provider: requested, model: '' } : selected;
+  const record = saver.config.model_providers?.[model.provider || ''];
+  const type = record?.type || model.provider || '';
   return (
     <div className="ds-screen">
-      <QueryError {...catalog} />
-      <Group>
-        {withModelHistory(catalog.data?.models || [], history[scope]).map((model) => (
-          <Row
-            key={model.id}
-            label={model.name || model.id}
-            description={model.id}
-            onPress={() => void choose(model.id)}
-          >
-            {selected.model === model.id && <SelectedCheck />}
-          </Row>
-        ))}
-      </Group>
-      <Group>
-        <CustomValue
-          label={msg('model.custom_model', '其他模型')}
-          placeholder={msg('model.custom_model_placeholder', '输入模型 ID')}
-          onUse={choose}
+      <Group caption={switching ? recordLabel(requested, record) : undefined}>
+        <MainModelField
+          props={props}
+          saver={saver}
+          model={model}
+          type={type}
+          switching={switching}
         />
       </Group>
     </div>
@@ -807,24 +936,7 @@ export function ProviderEditPage(props: PageProps) {
   const existingName = props.route.query?.name;
   const record = saver.config.model_providers?.[existingName || ''];
   const type = record?.type || props.route.query?.type || 'openai';
-  async function choose(name: string, record: ProviderRecord) {
-    try {
-      const catalog = await props.model.send<ModelCatalogue>(
-        `/api/models?provider=${encodeURIComponent(record.type)}`,
-      );
-      const current = saver.config.model?.model || '';
-      const selected = catalog.models.some((model) => model.id === current)
-        ? current
-        : (catalog.models.find((model) => model.recommended) || catalog.models[0])?.id || current;
-      const result = await saver.apply(
-        'model.provider',
-        await selectModel(props, name, record.type, selected, saver.config.model?.reasoning_effort),
-      );
-      if (result === 'saved') props.navigate('/model/main');
-    } catch (error) {
-      toast(apiError(error).message);
-    }
-  }
+  const modelPickerPath = (name: string) => `/model/models?provider=${encodeURIComponent(name)}`;
   return (
     <ProviderForm
       props={props}
@@ -832,11 +944,16 @@ export function ProviderEditPage(props: PageProps) {
       type={type}
       existingName={existingName}
       back="/model/providers"
+      afterSavePath={modelPickerPath}
       actions={
         existingName && record && saver.config.model?.provider !== existingName ? (
           <>
             <div className="page__footer page__footer--stack">
-              <Button variant="secondary" block onClick={() => void choose(existingName, record)}>
+              <Button
+                variant="secondary"
+                block
+                onClick={() => props.navigate(modelPickerPath(existingName))}
+              >
                 <Text value={msg('model.use_provider', '设为主模型提供商')} />
               </Button>
             </div>

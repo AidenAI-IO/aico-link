@@ -25,7 +25,8 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
 | 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent；在主机上独立启动的本地 Agent 不会重启，而是开始新会话（`agent_restart_scheduled: false`） |
 | 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
-| 模型 | `GET /api/models?provider=...&locale=...` | 返回本地化的模型目录；`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
+| 模型 | `GET /api/models?provider=...&record=...&locale=...` | 使用选中的已保存提供商记录列出模型。`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
+| 模型 | `POST /api/models?locale=...` | 使用未保存的设置列出模型。通过 JSON 发送 `provider`、可选的 `api_key`、可选的已保存 `record` 和 Ollama 可选的 `base_url` |
 | STT 测试 | `POST /api/config-test/stt/start` | 使用提交的未保存设置开始一次麦克风录音测试 |
 | STT 测试 | `POST /api/config-test/stt/stop` | 停止录音并返回转写结果 |
 | 存储 | `GET /api/storage/status` | 读取 SD/eMMC 状态和格式化任务 |
@@ -105,6 +106,24 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 `format_job` 是异步的，其状态可以是 `idle`、`running`、`success` 或 `failed`。
 `migration` 表示从 eMMC 到 SD 的后台迁移，使用相同的状态值。卡可能存在但未挂载，
 因此客户端在启用格式化和弹出操作时，必须分别使用 `card.present` 和 `card.mounted` 判断。
+
+## 主模型目录
+
+通过 `record` 传入已保存的提供商记录名，即可使用该记录的 Key 和 Base URL。
+首次配置时输入的新 Key 通过 POST 提交。板端不会保存或返回临时凭据。
+临时配置可通过 `record` 使用已保存的地址和新 Key。
+列表拉取成功时，板端返回 `source: "provider"` 并标记命中的推荐项。
+列表不可用时，板端返回 `source: "fallback"` 和仅属于该提供商的推荐项。
+`status` 区分 `missing_key`、`auth_failed`、`access_denied` 和 `unavailable`。
+该提供商没有匹配的推荐项时返回空列表。
+已知模型携带内置的能力信息 `spec`。如果目录配置了 `default`，也会返回该字段，
+其值可能不在返回的模型列表中。
+
+OpenRouter 无 Key 时列出公开模型，有 Key 时应用账号偏好。其实时目录只列出支持
+文本和图像输入、文本输出、工具调用和 Chat Completions 的模型。
+Ollama 列出配置地址上已安装的模型。
+自定义 OpenAI 和 Anthropic 中转返回 `source: "manual"`。所有情况下都可直接输入模型 ID。
+保存模型和测试推理连接是两项独立操作。
 
 ## 配置保存响应
 

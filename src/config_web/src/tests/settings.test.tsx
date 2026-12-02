@@ -5,7 +5,7 @@ import { Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeviceState } from '../state/device';
 import type { Configuration, PageProps, Transport } from '../types';
-import { DecisionPage, ModelPicker, ProviderForm } from '../pages/Models';
+import { DecisionPage, ModelPicker, ProviderForm, recordLabel, selectModel } from '../pages/Models';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -253,18 +253,15 @@ it('keeps model suggestions optional and publishes persisted values without eras
   expect(writes[1]).toEqual({ decision: { base_url: null } });
   model.dispose();
 });
-it('retains saved custom main models after switching, recreating the app and a catalog failure', async () => {
+it('saves a typed main model id through the combobox field', async () => {
   let config = {
     model: { provider: 'account', model: 'listed' },
     model_providers: { account: { type: 'openai', base_url: 'https://one.example' } },
   };
-  let offline = false;
   const send: Transport = async (path, options) => {
-    if (path.startsWith('/api/models')) {
-      if (offline) throw new Error('catalog offline');
-      return { models: [{ id: 'listed', name: 'Listed model' }] };
-    }
+    if (path.startsWith('/api/models')) return { models: [{ id: 'listed', name: 'Listed model' }] };
     if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config/test') return { ok: true };
     if (options?.method === 'PATCH')
       config = {
         ...config,
@@ -274,40 +271,68 @@ it('retains saved custom main models after switching, recreating the app and a c
   };
   const app = setup(send, config);
   app.props.route.path = '/model/models';
-  const view = app.mount(<ModelPicker {...app.props} />);
+  app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  expect(screen.getAllByRole('button', { name: 'Listed model listed' })).toHaveLength(1);
-  fireEvent.change(screen.getByLabelText('Other model'), { target: { value: 'custom/saved' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Use' }));
-  await act(flush);
-  expect(screen.getByRole('button', { name: 'custom/saved custom/saved' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Listed model listed' }));
-  await act(flush);
-  view.unmount();
-  app.model.dispose();
-
-  offline = true;
-  const fresh = setup(send, config);
-  fresh.props.route.path = '/model/models';
-  fresh.mount(<ModelPicker {...fresh.props} />);
-  await act(flush);
-  const custom = screen.getByRole('button', { name: 'custom/saved custom/saved' });
-  expect(screen.getByText('catalog offline')).toBeTruthy();
-  fireEvent.click(custom);
+  const field = screen.getByRole('combobox', { name: 'Model' });
+  fireEvent.focus(field);
+  fireEvent.change(field, { target: { value: 'custom/saved' } });
+  fireEvent.blur(field);
   await act(flush);
   expect(config.model.model).toBe('custom/saved');
-  config = {
-    ...config,
-    model_providers: { account: { type: 'openai', base_url: 'https://two.example' } },
-    model: { ...config.model, model: 'different-endpoint-model' },
+  expect(JSON.stringify(app.model.store.get(app.model.modelHistory))).toContain('custom/saved');
+  app.model.dispose();
+});
+it('opens the selected account during a switch and saves a manual ID after catalog authentication fails', async () => {
+  const config = {
+    model: { provider: 'old', model: 'saved-id' },
+    model_providers: { old: { type: 'openai' }, next: { type: 'openai' } },
   };
-  act(() => fresh.model.publishSave({ config }));
+  const writes: unknown[] = [];
+  const reads: string[] = [];
+  const app = setup(async (path, options) => {
+    if (path.startsWith('/api/models')) {
+      reads.push(path);
+      return {
+        source: 'fallback',
+        status: 'auth_failed',
+        models: [{ id: 'recommended-id', recommended: true }],
+      };
+    }
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config/test') return { ok: false };
+    if (options?.method === 'PATCH') {
+      const patch = JSON.parse(String(options.body)).config;
+      writes.push(patch);
+      return { config: { ...config, model: patch.model }, apply: 'live' };
+    }
+    return { config };
+  }, config);
+  app.props.route = { path: '/model/models', query: { provider: 'next' } };
+  app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  expect(screen.queryByRole('button', { name: 'custom/saved custom/saved' })).toBe(null);
-  fresh.model.dispose();
+  expect(
+    reads.some((path) => new URL(path, 'http://board').searchParams.get('record') === 'next'),
+  ).toBe(true);
+  const input = screen.getByRole('combobox', { name: 'Model' });
+  const notice = screen.getByRole('status');
+  expect(input.getAttribute('aria-describedby')).toBe(notice.id);
+  expect(notice.textContent).toContain('The provider rejected the API key');
+  expect(input.parentElement).toBe(notice.parentElement);
+  expect(input.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.focus(input);
+  expect(screen.getByRole('option', { name: /recommended-id/i })).toBeTruthy();
+  fireEvent.change(input, { target: { value: 'manual-id' } });
+  fireEvent.blur(input);
+  await act(flush);
+  expect(writes).toEqual([{ model: { provider: 'next', model: 'manual-id' } }]);
+  expect(app.props.navigate).toHaveBeenCalledWith('/model/main', { replace: true });
+  app.model.dispose();
 });
 it('excludes rejected custom models from saved choices', async () => {
-  const config = { model: { provider: 'demo', model: 'original' } };
+  const config = {
+    model: { provider: 'demo', model: 'original' },
+    model_providers: { demo: { type: 'openai' } },
+  };
   const send: Transport = async (path) => {
     if (path.startsWith('/api/models')) return { models: [] };
     if (path === '/api/config/plan') throw { status: 400, error: 'rejected' };
@@ -316,13 +341,99 @@ it('excludes rejected custom models from saved choices', async () => {
   const app = setup(send, config);
   app.mount(<ModelPicker {...app.props} />);
   await act(flush);
-  fireEvent.change(screen.getByLabelText('Other model'), { target: { value: 'custom/rejected' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+  const field = screen.getByRole('combobox', { name: 'Model' });
+  fireEvent.change(field, { target: { value: 'custom/rejected' } });
+  fireEvent.blur(field);
   await act(flush);
-  expect(screen.queryByRole('button', { name: 'custom/rejected custom/rejected' })).toBe(null);
   expect(JSON.stringify(app.model.store.get(app.model.modelHistory))).not.toContain(
     'custom/rejected',
   );
+  app.model.dispose();
+});
+it.each([
+  { spec: { reasoning: { supported: false } }, updatedEffort: null, expected: '' },
+  { spec: { reasoning: { supported: true, efforts: ['low'] } }, updatedEffort: 'low' },
+  {
+    spec: { reasoning: { supported: true, efforts: ['low'] } },
+    updatedEffort: 'medium',
+    expected: '',
+  },
+  { spec: undefined, updatedEffort: 'medium' },
+])(
+  'reconciles reasoning effort with the target model and recent saves (%j)',
+  async ({ spec, updatedEffort, expected }) => {
+    let config: Configuration = {
+      model: { provider: 'demo', model: 'original', reasoning_effort: 'high' },
+      model_providers: { demo: { type: 'openai' } },
+    };
+    let resolveSpec!: (value: unknown) => void;
+    const request = new Promise((resolve) => {
+      resolveSpec = resolve;
+    });
+    const app = setup(
+      async (path) => (path.startsWith('/api/models?') ? request : { config }),
+      config,
+    );
+    await flush();
+    const selection = selectModel(app.props, 'demo', 'openai', 'target');
+    if (updatedEffort) {
+      config = { ...config, model: { ...config.model, reasoning_effort: updatedEffort } };
+      app.model.publishSave({ config });
+    }
+    resolveSpec({ spec });
+    expect(await selection).toEqual({
+      model: {
+        provider: 'demo',
+        model: 'target',
+        ...(expected === '' ? { reasoning_effort: '' } : {}),
+      },
+    });
+    app.model.dispose();
+  },
+);
+it('warns after saving a model when the connection probe fails', async () => {
+  let config: Configuration = {
+    model: {
+      provider: 'demo',
+      model: 'original',
+      reasoning_effort: 'high',
+      temperature: 0.2,
+    },
+    model_providers: { demo: { type: 'openai' } },
+  };
+  let probe: Record<string, unknown> | undefined;
+  const send: Transport = async (path, options) => {
+    if (path.startsWith('/api/models')) return { models: [{ id: 'listed', recommended: true }] };
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config/test') {
+      probe = JSON.parse(String(options?.body || '{}')).values;
+      return { ok: false, results: [{ passed: false, detail: '401' }] };
+    }
+    if (options?.method === 'PATCH') {
+      config = {
+        ...config,
+        model: { ...config.model, ...JSON.parse(String(options.body)).config.model },
+      };
+    }
+    return { config, config_valid: true, apply: 'live' };
+  };
+  const app = setup(send, config);
+  app.props.route.path = '/model/models';
+  app.mount(<ModelPicker {...app.props} />);
+  await act(flush);
+  const field = screen.getByRole('combobox', { name: 'Model' });
+  fireEvent.focus(field);
+  fireEvent.click(screen.getByRole('option', { name: /listed/i }));
+  await act(flush);
+  expect(config.model?.model).toBe('listed');
+  await act(flush);
+  expect(screen.getByText('Connection failed: 401')).toBeTruthy();
+  expect(probe).toMatchObject({
+    provider: 'demo',
+    model: 'listed',
+    reasoning_effort: 'high',
+    temperature: 0.2,
+  });
   app.model.dispose();
 });
 it.each(['voice', 'decision'])(
@@ -892,4 +1003,12 @@ it('does not save settings when apply planning is unavailable', async () => {
     ),
   ).toBe(false);
   model.dispose();
+});
+
+it('labels a known provider and keeps a dangling provider name readable', () => {
+  expect(recordLabel('openrouter', { type: 'openrouter' })).toBe('OpenRouter');
+  expect(recordLabel('openrouter', undefined)).toBe('openrouter');
+  expect(recordLabel('relay-1', { type: 'openai', base_url: 'https://relay.example/v1' })).toBe(
+    'relay-1 (OpenAI)',
+  );
 });
