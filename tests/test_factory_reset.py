@@ -99,7 +99,15 @@ class FactoryResetTest(unittest.TestCase):
         self.assertTrue((self.data / 'system/factory-reset.pending').exists())
         self.assertFalse((self.data / 'system/factory-reset-completed').exists())
 
-        with patch.object(reset.subprocess, 'run'):
+        card = sys_block / 'mmcblk9/device'
+        card.mkdir(parents=True)
+        (card / 'type').write_text('SD\n')
+        (card / 'cid').write_text('inserted-after-reset-started\n')
+        with patch.object(reset.subprocess, 'run') as run:
+            with self.assertRaisesRegex(RuntimeError, 'remove the current SD card'):
+                reset.reset_at_boot(self.data, sys_block, None)
+            run.assert_not_called()
+            (card / 'type').unlink()
             reset.reset_at_boot(self.data, sys_block, None)
         completion = json.loads((self.data / 'system/factory-reset-completed').read_text())
         self.assertEqual(completion['generation'], plan['generation'])
@@ -108,6 +116,38 @@ class FactoryResetTest(unittest.TestCase):
         self.assertTrue(routines['owns_timer'])
         self.assertEqual(routines['routines'], [])
         self.assertFalse((self.data / 'system/factory-reset.pending').exists())
+
+    def test_boot_reset_rejects_replacement_card_but_retries_without_card(self):
+        self.write('system/factory-reset.pending', '1\n')
+        sys_block = self.root / 'sys-block'
+        card = sys_block / 'mmcblk9/device'
+        card.mkdir(parents=True)
+        card_type = card / 'type'
+        card_type.write_text('SD\n')
+        cid = card / 'cid'
+        cid.write_text('original\n')
+
+        # Fail the first attempt after it records the card, without mounting.
+        with patch.object(Path, 'mkdir', side_effect=OSError('card unavailable')):
+            with self.assertRaisesRegex(OSError, 'card unavailable'):
+                reset.reset_at_boot(self.data, sys_block, None)
+        plan = json.loads((self.data / 'system/factory-reset-sd').read_text())
+
+        cid.write_text('replacement\n')
+        with patch.object(reset.subprocess, 'run') as run:
+            with self.assertRaisesRegex(RuntimeError, 'remove the current SD card'):
+                reset.reset_at_boot(self.data, sys_block, None)
+            run.assert_not_called()
+            self.assertTrue((self.data / 'system/factory-reset.pending').exists())
+            self.assertTrue((self.data / 'agent/memory/private').exists())
+
+            card_type.unlink()
+            reset.reset_at_boot(self.data, sys_block, None)
+            run.assert_called_once()
+        self.assertFalse((self.data / 'system/factory-reset.pending').exists())
+        self.assertFalse((self.data / 'agent/memory/private').exists())
+        completion = json.loads((self.data / 'system/factory-reset-completed').read_text())
+        self.assertEqual(completion['generation'], plan['generation'])
 
     def test_managed_symlink_does_not_delete_external_content(self):
         import shutil

@@ -95,10 +95,12 @@ password, access tokens, and old configuration snapshots before services start.
 Device machine identity, SSH host identity, factory OTA metadata, and installed
 firmware remain. Bundled skills come from the installed firmware again.
 On an inserted SD card only the managed `aico/` subtree is erased; other files
-are preserved. Removed cards cannot be erased. An unreadable inserted card or a
-failed cleanup leaves
-the reset pending and prevents user-data services from starting; fix the cause
-and reboot to retry. Do not remove or exchange the card during reset.
+are preserved. If cleanup fails, including when the SD card is unreadable, the
+reset stays pending and user-data services stay stopped. After the attempt fails,
+fix the cause and reboot to retry. You can retry with the original card or
+with no card. Retrying without a card completes internal cleanup only. If
+you insert a different card, or insert one after an attempt that started with
+no card, remove it before retrying. Leave the card in place while cleanup runs.
 If automatic reboot scheduling fails after acceptance, `POST /api/device/reboot`
 remains available while configuration mutations stay blocked. Before deleting
 data, the boot worker holds the OTA updater's configured lock and rechecks the

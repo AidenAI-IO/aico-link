@@ -284,10 +284,10 @@ def reset_at_boot(userdata, sys_block, home_owner):
     if sd != Path('/mnt/sdcard') or sd.is_symlink():
         raise RuntimeError('invalid reset SD mount')
     mounted_here = False
-    # Only actual SD devices, never eMMC. A present unreadable card blocks reset
-    # rather than silently retaining the previous user's managed data.
-    if saved.get('card_id') != card_id:
-        raise RuntimeError('reinsert the SD card present when reset started')
+    # A retry without a card can finish internal cleanup. Never erase a card
+    # that was not present on the first attempt.
+    if cards and saved.get('card_id') != card_id:
+        raise RuntimeError('remove the current SD card or reinsert the original card before retrying')
     if cards:
         device = '/dev/' + cards[0].name
         if Path(device + 'p1').exists():
