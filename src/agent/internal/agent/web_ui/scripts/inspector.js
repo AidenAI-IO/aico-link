@@ -1,5 +1,5 @@
 // Inspector sidebar: connected device, background tasks and shared files.
-// Hardware resources live in resources.js.
+// Hardware resources are rendered by the React resources module.
 const screenRefreshMs = 5000;
 const taskRefreshMs = 2000;
 const fileRefreshMs = 5000;

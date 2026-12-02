@@ -42,59 +42,7 @@
                 </figure>
             </section>
 
-            <details class="inspector-section resource-panel" id="resourcePanel">
-                <summary class="resource-panel-head">
-                    <span class="inspector-section-title">Hardware resources</span>
-                    <span class="resource-summary" id="resourceSummary"></span>
-                </summary>
-                <div class="resource-panel-body">
-                    <div class="resource-status" id="resourceStatus"></div>
-                    <div class="resource-network">
-                        <div class="resource-reading"><span>Wi-Fi</span><span id="resourceWiFi">Unavailable</span></div>
-                        <div class="resource-rate-grid">
-                            <div><span class="resource-caption">↓ RX</span><span id="resourceRX">Unavailable</span></div>
-                            <div><span class="resource-caption">↑ TX</span><span id="resourceTX">Unavailable</span></div>
-                        </div>
-                    </div>
-                    <div class="resource-gauge">
-                        <div class="resource-reading"><span>Battery</span><span><span id="resourceBattery">Unavailable</span><span class="resource-caption" id="resourceVoltage"></span></span></div>
-                        <meter id="resourceBatteryMeter" min="0" max="100" value="0" aria-label="Battery level" hidden></meter>
-                    </div>
-                    <div class="resource-gauge-grid">
-                        <div class="resource-gauge">
-                            <div class="resource-reading"><span>CPU</span><span id="resourceCPU">Unavailable</span></div>
-                            <meter id="resourceCPUMeter" min="0" max="100" value="0" aria-label="CPU utilization" hidden></meter>
-                        </div>
-                        <div class="resource-gauge">
-                            <div class="resource-reading"><span>NPU</span><span id="resourceNPU">Unavailable</span></div>
-                            <meter id="resourceNPUMeter" min="0" max="100" value="0" aria-label="NPU utilization" hidden></meter>
-                        </div>
-                    </div>
-                    <div class="resource-gauge">
-                        <div class="resource-reading"><span>Memory</span><span id="resourceMemory">Unavailable</span></div>
-                        <meter id="resourceMemoryMeter" min="0" max="100" value="0" aria-label="Memory usage" hidden></meter>
-                    </div>
-                    <div class="resource-gauge">
-                        <div class="resource-reading"><span title="Contiguous memory reserved for camera, NPU and other DMA buffers">CMA</span><span id="resourceCMA">Unavailable</span></div>
-                        <meter id="resourceCMAMeter" min="0" max="100" value="0" aria-label="CMA usage" hidden></meter>
-                    </div>
-                    <div class="resource-storage">
-                        <div class="resource-caption">Storage</div>
-                        <div id="resourceDisks">Unavailable</div>
-                    </div>
-                    <details class="resource-details">
-                        <summary>Details</summary>
-                        <dl>
-                            <dt>Network addresses</dt><dd id="resourceAddresses">Unavailable</dd>
-                            <dt>Traffic totals · RX / TX</dt><dd id="resourceTotals">Unavailable</dd>
-                            <dt>Memory · used / total</dt><dd id="resourceMemoryDetail">Unavailable</dd>
-                            <dt>CMA · allocated / reserved</dt><dd id="resourceCMADetail">Unavailable</dd>
-                            <dt>Storage · used / total</dt><dd id="resourceDiskDetails">Unavailable</dd>
-                        </dl>
-                    </details>
-                    <a class="terminal-open-link" id="terminalOpenLink" href="/webtty/" target="_blank" rel="noopener noreferrer">Open terminal ↗</a>
-                </div>
-            </details>
+            <div id="resourcesRoot"></div>
 
             <details class="inspector-section resource-panel" id="coreServicesPanel">
                 <summary class="resource-panel-head">

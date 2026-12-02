@@ -86,9 +86,14 @@ textarea:focus-visible {
 }
 
 #activityRoot,
-#composerRoot {
+#composerRoot,
+#resourcesRoot {
     display: contents;
 }
+
+.device-card + #resourcesRoot .resource-panel { border-top: 0; padding-top: 6px; }
+#resourcesRoot + .inspector-section { border-top: 1px solid var(--line); }
+.inspector.screen-expanded > #resourcesRoot { display: none; }
 
 .topbar { grid-column: 1 / -1; }
 
