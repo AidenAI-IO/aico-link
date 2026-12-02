@@ -4,15 +4,18 @@ on:
   schedule:
     # 02:07 Asia/Shanghai daily (UTC 18:07 previous day).
     - cron: '7 18 * * *'
-  # Baseline gate for a pull request: a maintainer adds the run-baseline-gate
-  # label after reviewing the change. pull_request_target takes this workflow
-  # from main, so a pull request cannot change the trigger or the label check.
-  # Only the head commit at labeling time is tested; the label is removed at
-  # once, so testing a later push needs a new label.
-  pull_request_target:
-    types: [labeled]
+  workflow_call:
+    inputs:
+      pr_head_sha:
+        description: Exact PR head selected by the benchmark command workflow
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
+      report_pr:
+        description: Optional pull request number for the result comment
+        required: false
+        type: string
       profile:
         description: Suite profile
         required: true
@@ -49,64 +52,51 @@ permissions:
   contents: read
 
 concurrency:
-  # A separate group keeps a queued gate run from replacing a queued full run
-  # on the same branch. A new gate label on a pull request cancels the gate
-  # run of its previous label. Labels for other purposes get their own group
-  # so they never cancel a gate run.
-  # Each branch yields a nonempty string: '' is falsy in expressions, so a
-  # `cond && '' || other` form would always fall through to `other`.
+  # Comment runs have individual groups so every accepted command is queued.
+  # Separate groups also keep manually dispatched gate and full runs apart.
   group: >-
-    ${{ (github.event_name == 'pull_request_target' && github.event.label.name == 'run-baseline-gate')
-    && format('benchmark-gate-pr-{0}', github.event.pull_request.number)
-    || github.event_name == 'pull_request_target'
-    && format('benchmark-label-{0}', github.run_id)
+    ${{ (inputs.pr_head_sha != '' || inputs.report_pr != '') && format('benchmark-command-{0}', github.run_id)
     || format('benchmark-{0}-{1}', github.ref, inputs.profile == 'baseline-gate' && 'gate' || 'full') }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+  cancel-in-progress: false
 
 jobs:
   plan:
-    # Labels other than run-baseline-gate start nothing.
-    if: ${{ github.event_name != 'pull_request_target' || (github.event_name == 'pull_request_target' && github.event.action == 'labeled' && github.event.label.name == 'run-baseline-gate') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: write
       statuses: write
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       profile: ${{ steps.profile.outputs.profile }}
       timeout_minutes: ${{ steps.profile.outputs.timeout_minutes }}
     steps:
-      # Always the trusted default branch: the gate list comes from main.
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Consume the gate label and mark the pull request pending
-        if: ${{ github.event_name == 'pull_request_target' }}
+      - name: Mark the gate pending on the PR head
+        if: ${{ inputs.pr_head_sha != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ inputs.pr_head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/run-baseline-gate" >/dev/null || true
           gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=pending \
             -f context=baseline-gate -f target_url="$RUN_URL" \
             -f description="Running the baseline gate" >/dev/null
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: profile
-        name: Select scheduled profile
+        name: Select benchmark profile
         env:
           DISPATCH_PROFILE: ${{ inputs.profile }}
+          PR_HEAD_SHA: ${{ inputs.pr_head_sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ -n "$PR_HEAD_SHA" ]]; then
+            profile="baseline-gate"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             profile="${DISPATCH_PROFILE:-runnable}"
           elif [[ "$EVENT_NAME" == "schedule" ]]; then
             profile="runnable"
-          elif [[ "$EVENT_NAME" == "pull_request_target" ]]; then
-            profile="baseline-gate"
           else
             echo "Unsupported benchmark workflow event: $EVENT_NAME" >&2
             exit 1
@@ -159,11 +149,13 @@ jobs:
     needs: plan
     # A distinct check name lets the gate become a required status check.
     name: ${{ needs.plan.outputs.profile == 'baseline-gate' && 'baseline-gate' || 'run' }}
-    # Pull request code reaches this self-hosted runner only through the
-    # maintainer-applied run-baseline-gate label on pull_request_target.
+    # Only the default-branch command workflow can pass a PR head to this runner.
     if: >-
-      ${{ (startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request' && github.event_name != 'pull_request_target')
-      || (github.event_name == 'pull_request_target' && github.event.action == 'labeled' && github.event.label.name == 'run-baseline-gate') }}
+      ${{ (inputs.pr_head_sha == '' && startsWith(github.ref, 'refs/heads/')
+      && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'issue_comment')
+      || (inputs.pr_head_sha != '' && github.event_name == 'issue_comment'
+      && github.event.action == 'created' && github.event.issue.pull_request
+      && github.workflow_ref == format('{0}/.github/workflows/benchmark-commands.yml@refs/heads/{1}', github.repository, github.event.repository.default_branch)) }}
     runs-on: ${{ vars.AICO_RUNNER_PRIMARY || 'aiden-hosted-02' }}
     # One runner serves this label, so a job matrix could never start a second job:
     # every case ran back to back and repaid the checkout/uv/docker setup 13 times.
@@ -172,6 +164,8 @@ jobs:
     # what makes them safe to overlap. Per-case timeouts live in the driver; the
     # profile-level ceiling only prevents an unexpectedly stuck batch.
     timeout-minutes: ${{ fromJSON(needs.plan.outputs.timeout_minutes) }}
+    outputs:
+      artifact_url: ${{ steps.upload_benchmark_artifacts.outputs.artifact-url || steps.retry_benchmark_artifacts.outputs.artifact-url }}
     env:
       MATRIX: ${{ needs.plan.outputs.matrix }}
       BENCHMARK_CI_MAX_PARALLEL: '4'
@@ -247,8 +241,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # A labeled pull request: the head commit the maintainer reviewed.
-          ref: ${{ github.event.pull_request.head.sha || '' }}
+          # The command handler resolves this SHA before any benchmark job starts.
+          ref: ${{ inputs.pr_head_sha || '' }}
       - name: Reap orphaned benchmark containers and run directories
         # Every other cleanup is keyed to this job's RUN_ID, so a cancelled job or a
         # SIGKILLed runner leaks containers and run directories that nothing collects.
@@ -910,18 +904,47 @@ jobs:
           BENCHMARK_REPORT_BASE_URL: ${{ vars.BENCHMARK_REPORT_BASE_URL }}
         run: uv run --no-project --python 3.12 --with oss2==2.19.1 python -m ci.publish_dashboard_oss
 
-  report:
-    # The pull request verdict comes from main's ci.gate_verdict and gate list
-    # on a GitHub-hosted runner, so the pull request's own code can neither
-    # weaken the gate nor fake the result. Posted as the baseline-gate commit
-    # status on the tested head and as a pull request comment.
+  report-full:
     needs: [plan, run]
-    if: ${{ always() && needs.plan.result == 'success' && github.event_name == 'pull_request_target' }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.report_pr != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.report_pr }}
+          HEAD_SHA: ${{ github.sha }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          RUN_RESULT: ${{ needs.run.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          ARTIFACT_URL: ${{ needs.run.outputs.artifact_url }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          body="$RUNNER_TEMP/full-benchmark-comment.md"
+          {
+            printf '## Full benchmark\n\n'
+            if [[ "$RUN_RESULT" == 'skipped' ]]; then
+              printf 'Benchmark planning ended with **%s**. The benchmark job was skipped.\n' "$PLAN_RESULT"
+            else
+              printf 'Benchmark job result: **%s**.\n' "$RUN_RESULT"
+            fi
+            printf '\nCommit `%s`. [Benchmark results and run summary](%s).\n' "${HEAD_SHA:0:9}" "$RUN_URL"
+            if [[ -n "$ARTIFACT_URL" ]]; then
+              printf '\n[Download benchmark reports](%s).\n' "$ARTIFACT_URL"
+            fi
+          } > "$body"
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+
+  report:
+    # Use the command workflow's default-branch revision to judge the PR artifacts.
+    needs: [plan, run]
+    if: ${{ always() && github.event_name == 'issue_comment' && inputs.pr_head_sha != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
-      issues: read
       pull-requests: write
       statuses: write
     steps:
@@ -939,25 +962,13 @@ jobs:
         working-directory: benchmark
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ inputs.pr_head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PREFIX: ci-${{ github.run_id }}-${{ github.run_attempt }}
           RUNS_DIR: ${{ runner.temp }}/gate/runs
         run: |
           set -uo pipefail
-          # A newer run-baseline-gate label cancels this run and starts a
-          # successor, which owns the status from then on. The label event
-          # exists before the successor starts, so checking for it has no race;
-          # a run cancelled by hand has no newer label and still reports.
-          started="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
-          newer="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events" \
-            --jq "[.[] | select(.event == \"labeled\" and .label.name == \"run-baseline-gate\" and .created_at > \"$started\")] | length" |
-            awk '{n += $1} END {print n + 0}')"
-          if [[ "$newer" != "0" ]]; then
-            echo "A newer run-baseline-gate label superseded this run; leaving the status to its run." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           summary="$RUNNER_TEMP/gate-summary.md"
           if [[ -d "$RUNS_DIR" ]]; then
             # Actions runs this script with bash -e: capture the verdict's exit
@@ -984,7 +995,7 @@ jobs:
           {
             grep -v '^::' "$summary"
             echo
-            echo "Tested commit ${HEAD_SHA:0:9} ([run]($RUN_URL)). Add the \`run-baseline-gate\` label again to test a later push."
+            echo "Tested commit ${HEAD_SHA:0:9} ([run]($RUN_URL)). Comment \`/benchmark gate\` again to test a later push."
           } > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
           exit "$code"

@@ -525,7 +525,8 @@ The execution policy is based only on whether CI can prepare the environment:
 | Manual dispatch | `hardware` | ADB, VPhone, desktop, and real-phone bridge cases (16 cases) |
 | Manual dispatch | `adb` | Native Android comparisons, built-in app workflows, and Bridge capabilities on the configured emulator |
 | Manual dispatch | `all` | Every catalog case; requires all configured environments |
-| `run-baseline-gate` label on a pull request | `baseline-gate` | Must-pass tasks from `benchmark/ci/baseline_gate_v1.json` on the labeled head commit |
+| `/benchmark gate` comment on a pull request | `baseline-gate` | Must-pass tasks from `benchmark/ci/baseline_gate_v1.json` on the resolved PR head commit |
+| `/benchmark full` comment on a pull request | `runnable` | Benchmark workflow on the PR branch with its default inputs |
 | Manual dispatch | `baseline-gate` | The same must-pass tasks on any repository branch, such as a pull request branch before merging |
 
 The scheduled sweep runs at 02:07 Asia/Shanghai every day. It selects every
@@ -579,7 +580,7 @@ Pull requests run the catalog and planner tests in the normal `CI` workflow, but
 do not receive Agent/Judge/Langfuse secrets and therefore do not operate a
 device. Real benchmark execution comes from the daily schedule on the default
 branch, a manual `workflow_dispatch` on any repository branch, or the
-maintainer-applied `run-baseline-gate` label described below.
+pull request comment commands described below.
 
 ### Baseline gate
 
@@ -619,40 +620,26 @@ not generate a dashboard, so task subsets never appear as suite regressions.
 
 #### Checking a pull request
 
-The repository is public and the benchmark runs on a self-hosted runner with
-benchmark credentials, so pull request code never runs there automatically. A
-maintainer reviews the pull request's current head commit and then adds the
-`run-baseline-gate` label. The gate tests whatever commit is the head when the
-label is added, so check that no commit was pushed after your review before
-adding it.
-That triggers the Benchmark workflow through `pull_request_target`, whose
-definition always comes from `main`, so a pull request cannot change the
-trigger. The workflow:
+The `Benchmark commands` workflow runs from the default branch. On an open
+pull request, a new comment whose entire body is `/benchmark gate` or
+`/benchmark full` is accepted from GitHub `MEMBER` and `OWNER` authors.
+Review the current PR head, including changes under `benchmark/`, before
+posting either command. The selected PR code runs on a self-hosted runner with
+benchmark credentials and produces the benchmark results.
 
-1. removes the label and sets a pending `baseline-gate` commit status on the
-   pull request's head commit;
-2. builds the task list from `main`'s `baseline_gate_v1.json`;
-3. checks out exactly the head commit that was labeled, runs the gate on the
-   self-hosted runner, and reruns tasks that did not pass once;
-4. judges the results with `main`'s `ci.gate_verdict` on a GitHub-hosted runner,
-   sets the `baseline-gate` status to success, failure, or error, and comments
-   the result table on the pull request.
-
-A later push is not tested until a maintainer adds the label again, which also
-cancels a gate run still in progress for that pull request; the cancelled run
-leaves the `baseline-gate` status to its successor. A run cancelled by hand
-still reports `error`. Fork pull requests
-work the same way, because the label, not the author, starts the run.
-`scripts/test_github_actions_self_hosted_safety.sh` accepts this one guard for
-pull request code on the self-hosted runner, and only when `pull_request_target`
-reacts to `labeled` events alone.
-
-The label is a trust decision. The labeled commit runs on the self-hosted
-runner with the benchmark credentials, and its own benchmark code writes the
-results that `main`'s `ci.gate_verdict` then judges. A pull request that
-changes the benchmark runner could therefore report results it did not earn.
-Add the label only after reviewing the change, including any change under
-`benchmark/`.
+- `/benchmark gate` resolves the PR's current head SHA when the command is
+  handled, sets `baseline-gate` to pending on that commit, and builds the task
+  list from the default branch. The self-hosted job checks out that exact SHA
+  and retries unpassed tasks once. A GitHub-hosted job applies the default
+  branch's verdict code to the uploaded results, then sets the commit status to
+  success, failure, or error and posts the results to the PR. This command
+  supports fork PRs. Post a new comment to test a later push.
+- `/benchmark full` dispatches `benchmark.yml` on the PR head branch with the
+  default benchmark settings, including `profile=runnable`. When the benchmark
+  jobs finish, the workflow comments on the PR with the result, the tested
+  commit, and links to the run summary and any available report artifacts.
+  GitHub can dispatch a branch of this repository, so use `/benchmark gate`
+  for a fork PR.
 
 To make the gate a merge requirement, add `baseline-gate` as a required status
 check in the `main` ruleset. Branches in this repository can also be checked

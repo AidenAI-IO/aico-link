@@ -421,7 +421,8 @@ Actions 摘要会提供仪表盘链接。
 | 手动分派 | `hardware` | ADB、VPhone、桌面和真实手机桥接用例（16 个） |
 | 手动分派 | `adb` | 在配置的模拟器上进行原生 Android 对比、内置 App 工作流和 Bridge 能力测试 |
 | 手动分派 | `all` | 所有目录用例；需要所有环境均已配置 |
-| pull request 上的 `run-baseline-gate` 标签 | `baseline-gate` | 在打标签时的 head 提交上运行 `benchmark/ci/baseline_gate_v1.json` 中的必过任务 |
+| pull request 上的 `/benchmark gate` 评论 | `baseline-gate` | 在解析出的 PR head 提交上运行 `benchmark/ci/baseline_gate_v1.json` 中的必过任务 |
+| pull request 上的 `/benchmark full` 评论 | `runnable` | 在 PR 分支上使用默认参数运行 Benchmark 工作流 |
 | 手动分派 | `baseline-gate` | 在任意仓库分支上运行同样的必过任务，例如合入前的 pull request 分支 |
 
 定时全量运行每天 Asia/Shanghai 时间 02:07 执行。它会选择环境为 `isolated`、`mobilegym` 或 `adb`
@@ -455,7 +456,7 @@ VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple 
 
 pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但不会获得 Agent/Judge/Langfuse 的 secret，
 因此不会操作设备。真实的基准测试执行来自默认分支上的每日定时运行、任意仓库分支上的手动 `workflow_dispatch`，
-或下文所述由维护者添加的 `run-baseline-gate` 标签。
+或下文所述的 pull request 评论指令。
 
 ### 基线门禁
 
@@ -479,26 +480,16 @@ pull request 会在常规 `CI` 工作流中运行目录和规划器测试，但�
 
 #### 检查 pull request
 
-仓库是公开的，而基准测试运行在带有基准凭据的自托管 runner 上，因此 pull request 的代码不会自动在那里运行。
-维护者审查 pull request 当前的 head 提交后再添加 `run-baseline-gate` 标签。门禁测试的是添加标签那一刻的 head 提交，
-因此添加前请确认审查之后没有新的提交推送进来。它通过 `pull_request_target` 触发 Benchmark 工作流，
-而该事件的工作流定义始终来自 `main`，所以 pull request 无法修改触发条件。工作流会：
+`Benchmark commands` 工作流来自默认分支。对于打开的 pull request，GitHub 将作者标记为 `MEMBER` 或 `OWNER` 时，
+工作流会接受正文恰好为 `/benchmark gate` 或 `/benchmark full` 的新评论。发送指令前请先审查 PR 当前的 head 提交，
+包括 `benchmark/` 下的改动。选中的 PR 代码会在带有基准凭据的自托管 runner 上运行，并生成基准结果。
 
-1. 移除标签，并在 pull request 的 head 提交上设置一个 pending 状态的 `baseline-gate` 提交状态；
-2. 根据 `main` 上的 `baseline_gate_v1.json` 构建任务列表；
-3. 精确检出打标签时的 head 提交，在自托管 runner 上运行门禁，并对未通过的任务重跑一次；
-4. 在 GitHub 托管的 runner 上用 `main` 的 `ci.gate_verdict` 判定结果，将 `baseline-gate` 状态设为 success、failure 或 error，
-   并把结果表格评论到 pull request 上。
-
-之后的推送不会被测试，直到维护者再次添加标签；再次添加标签还会取消该 pull request 仍在进行中的门禁运行，
-被取消的运行会把 `baseline-gate` 状态留给新的运行。手动取消的运行仍会报告 `error`。
-来自 fork 的 pull request 也以同样方式运行，因为启动运行的是标签而不是作者。
-`scripts/test_github_actions_self_hosted_safety.sh` 只接受这一种让 pull request 代码进入自托管 runner 的守卫，
-并且要求 `pull_request_target` 只响应 `labeled` 事件。
-
-添加标签是一个信任决定。被打标签的提交会带着基准凭据在自托管 runner 上运行，并由它自己的基准代码写出结果，
-再由 `main` 的 `ci.gate_verdict` 判定。因此，修改了基准 runner 的 pull request 可能报告并非真实取得的结果。
-请只在审查过变更（包括 `benchmark/` 下的任何变更）之后再添加标签。
+- `/benchmark gate` 在处理指令时解析 PR 当前的 head SHA，把该提交的 `baseline-gate` 状态设为 pending，再从默认分支生成任务列表。
+  自托管作业检出这个确切的 SHA，并将未通过的任务重跑一次。GitHub 托管作业用默认分支的判定代码处理上传的结果，
+  将提交状态设为 success、failure 或 error，并在 PR 下回复结果。此指令支持 fork PR。要测试后续推送，请重新发送评论。
+- `/benchmark full` 在 PR 的 head 分支上分派 `benchmark.yml`，使用默认基准参数，包括 `profile=runnable`。
+  基准作业结束后，工作流会在 PR 下回复结果、被测提交、运行摘要链接，以及可用的报告产物链接。
+  GitHub 只能在本仓库的分支上分派此工作流，fork PR 请使用 `/benchmark gate`。
 
 要把门禁作为合入要求，请在 `main` 的 ruleset 中把 `baseline-gate` 添加为必需的状态检查。仓库内的分支也可以不经 pull request 直接检查：
 
