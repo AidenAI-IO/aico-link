@@ -3,6 +3,7 @@ import { msg } from '../lib/i18n';
 import { Text } from '../components/ui';
 import { startConnectionHeartbeat } from './connectionHeartbeat';
 import { createPortal } from 'react-dom';
+import { postToHost } from '../lib/host';
 
 export type HostConnectionState = 'connected' | 'disconnected';
 
@@ -57,6 +58,10 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     hostState === 'disconnected' ||
     transportState === 'disconnected' ||
     heartbeatState === 'disconnected';
+
+  useEffect(() => {
+    postToHost({ type: 'aico_connection_state', connected: !disconnected });
+  }, [disconnected]);
 
   useEffect(() => {
     if (!disconnected || !guardRef.current) return;

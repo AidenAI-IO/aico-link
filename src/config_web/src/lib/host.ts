@@ -13,6 +13,8 @@
  *   - `aico_config_reset` — the board accepted a reset or reported one pending.
  *     The app should clear local onboarding and reopen setup. Board cleanup may
  *     still be pending.
+ *   - `aico_connection_state` {connected}; the page's aggregate host,
+ *     transport, and heartbeat connectivity
  */
 
 /**
