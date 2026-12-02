@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tmc/langchaingo/llms"
 )
 
 func TestMemoryAgentEditsEntriesAndForgetsRecords(t *testing.T) {
@@ -141,5 +143,38 @@ func TestMemoryTopicLifecycleArchivesEndedAndOverBudgetTopics(t *testing.T) {
 	}
 	if index := store.readIndexLocked(); strings.Count(index, "\n")+1 > memoryIndexMaxTopics || strings.Contains(index, "trip") {
 		t.Fatalf("index = %s", index)
+	}
+}
+
+// memoryDocsTruncatingModel reports a truncated answer once, then answers.
+type memoryDocsTruncatingModel struct {
+	memoryDocsScriptedModel
+	truncated bool
+}
+
+func (m *memoryDocsTruncatingModel) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
+	if !m.truncated {
+		m.truncated = true
+		return &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "", StopReason: "length"}}}, nil
+	}
+	return m.memoryDocsScriptedModel.GenerateContent(ctx, messages, options...)
+}
+
+func TestMemoryAgentRetriesATruncatedStep(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	memoryDir := t.TempDir()
+	store := newMemoryDocStore(memoryDir)
+	model := &memoryDocsTruncatingModel{memoryDocsScriptedModel: memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 2027-03-10 飞北京"}], "done": true}`,
+	}}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")), model: model, location: time.UTC, now: time.Now}
+	if err := store.AppendMaterial([]string{"3月10日我飞北京"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if docs, _ := store.Read(); docs.Now != "- 2027-03-10 飞北京" {
+		t.Fatalf("now.md = %q", docs.Now)
 	}
 }

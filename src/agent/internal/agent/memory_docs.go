@@ -40,7 +40,7 @@ const (
 	memoryDocsTimeout           = 60 * time.Second
 	memoryDocsRecordBatchChars  = 12000
 	memoryDocsMaxFailures       = 3
-	memoryDocsMaxTokens         = 3000
+	memoryDocsMaxTokens         = 6000
 )
 
 // memoryDocsEnabled reports whether the consolidation layer is switched on.
@@ -175,21 +175,29 @@ func (s *MemoryDocStore) AppendMaterial(texts []string, at time.Time) error {
 	if s == nil {
 		return nil
 	}
-	var buf bytes.Buffer
+	items := make([]memoryDocsMaterial, 0, len(texts))
 	for _, text := range texts {
-		text = strings.TrimSpace(text)
-		if text == "" {
+		items = append(items, memoryDocsMaterial{At: at.Format(time.RFC3339), Text: text})
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appendMaterialLocked(items)
+}
+
+func (s *MemoryDocStore) appendMaterialLocked(items []memoryDocsMaterial) error {
+	var buf bytes.Buffer
+	for _, item := range items {
+		item.Text = strings.TrimSpace(item.Text)
+		if item.Text == "" {
 			continue
 		}
-		line, _ := json.Marshal(memoryDocsMaterial{At: at.Format(time.RFC3339), Text: text})
+		line, _ := json.Marshal(item)
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
 	if buf.Len() == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return fmt.Errorf("create memory document directory: %w", err)
 	}
@@ -594,6 +602,31 @@ func memoryDocsSources(input memoryDocsInput) []string {
 	return sources
 }
 
+// queueSessionMaterial moves the user's messages after the cursors into the
+// material queue and advances the cursors, without a model call.
+func (c *memoryDocsConsolidator) queueSessionMaterial() error {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	state := c.store.readStateLocked()
+	for {
+		material, cursors, pending, err := c.sessionMaterial(state.Cursors)
+		if err != nil {
+			return err
+		}
+		if len(material) > 0 {
+			if err := c.store.appendMaterialLocked(material); err != nil {
+				return err
+			}
+		}
+		state.Cursors = cursors
+		if !pending {
+			break
+		}
+	}
+	state.MaterialPending = false
+	return c.store.writeStateLocked(state)
+}
+
 // consolidated reports whether the documents have been built at least once,
 // after which they replace the saved profile records even when empty.
 func (s *MemoryDocStore) consolidated() bool {
@@ -609,16 +642,12 @@ func (c *memoryDocsConsolidator) propose(ctx context.Context, input memoryDocsIn
 	payload, _ := json.Marshal(input)
 	callCtx, cancel := context.WithTimeout(ctx, memoryDocsTimeout)
 	defer cancel()
-	response, err := c.model.GenerateContent(callCtx, []llms.MessageContent{
+	content, err := c.generateMemoryJSON(callCtx, []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, memoryDocsInstructions),
 		llms.TextParts(llms.ChatMessageTypeHuman, string(payload)),
-	}, llms.WithJSONMode(), llms.WithMaxTokens(memoryDocsMaxTokens))
+	}, memoryDocsMaxTokens)
 	if err != nil {
 		return memoryDocsProposal{}, fmt.Errorf("memory documents model call: %w", err)
-	}
-	content, err := memoryMergeResponseContent(response, memoryDocsMaxTokens)
-	if err != nil {
-		return memoryDocsProposal{}, err
 	}
 	var proposal memoryDocsProposal
 	if err := json.Unmarshal([]byte(extractJSONObject(content)), &proposal); err != nil {
@@ -835,7 +864,71 @@ func (r *Runtime) memoryDocsConsolidator(cfg Config, m model.Model) *memoryDocsC
 // never runs on the reply path: workers run when the device is idle, before
 // a history clear, and after notification processing.
 func (r *Runtime) runUserProfilePrompt(ctx context.Context, cfg Config, m model.Model) (string, error) {
+	r.waitMemoryDocsConsolidation(ctx)
 	return r.storedUserProfilePrompt(ctx)
+}
+
+var (
+	memoryDocsInflightMu sync.Mutex
+	memoryDocsInflight   = map[*Runtime]chan struct{}{}
+)
+
+// memoryDocsInflightWait bounds how long a run waits for a consolidation that
+// a history clear started.
+const memoryDocsInflightWait = 90 * time.Second
+
+// prepareMemoryDocsForClear keeps the user's messages that a history clear is
+// about to delete: it moves them into the material queue, which takes no
+// model call, then consolidates in the background so the clear itself does
+// not wait for the model.
+func (r *Runtime) prepareMemoryDocsForClear() {
+	consolidator := r.memoryDocsConsolidator(r.ConfigSnapshot(), r.models)
+	if consolidator == nil {
+		return
+	}
+	if err := consolidator.queueSessionMaterial(); err != nil {
+		if r.logger != nil {
+			r.logger.Warn("[memory-docs] keep messages before clearing history failed: %v", err)
+		}
+		return
+	}
+	memoryDocsInflightMu.Lock()
+	if _, running := memoryDocsInflight[r]; running {
+		memoryDocsInflightMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	memoryDocsInflight[r] = done
+	memoryDocsInflightMu.Unlock()
+	go func() {
+		defer func() {
+			memoryDocsInflightMu.Lock()
+			delete(memoryDocsInflight, r)
+			memoryDocsInflightMu.Unlock()
+			close(done)
+		}()
+		if err := r.consolidateMemoryDocsNow(context.Background()); err != nil && r.logger != nil {
+			r.logger.Warn("[memory-docs] consolidation after clearing history failed: %v", err)
+		}
+	}()
+}
+
+// waitMemoryDocsConsolidation waits for a consolidation started by a history
+// clear, so the next run reads documents that include what was cleared.
+func (r *Runtime) waitMemoryDocsConsolidation(ctx context.Context) {
+	memoryDocsInflightMu.Lock()
+	done := memoryDocsInflight[r]
+	memoryDocsInflightMu.Unlock()
+	if done == nil {
+		return
+	}
+	timer := time.NewTimer(memoryDocsInflightWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
 }
 
 // storedUserProfilePrompt returns the documents once they have been built,

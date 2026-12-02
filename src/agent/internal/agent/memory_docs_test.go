@@ -276,3 +276,32 @@ func TestMemoryDocsReadsEachSessionMessageOnce(t *testing.T) {
 		t.Fatalf("second input = %s, err = %v", scripted.inputs[1], err)
 	}
 }
+
+func TestMemoryDocsKeepsSessionMessagesBeforeAClear(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	folder := filepath.Join(t.TempDir(), "session")
+	manager, err := contextmanager.NewContextManager(folder, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.AppendMessagesWithResult([]messages.Message{{Role: messages.MessageRoleUser, Content: "我对海鲜过敏", Timestamp: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	scripted := &memoryDocsScriptedModel{responses: []string{`{"user_md": "- 用户对海鲜过敏", "now_md": ""}`}}
+	consolidator := &memoryDocsConsolidator{
+		sessionFolders: []string{folder}, store: newMemoryDocStore(memoryDir),
+		longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
+		model: scripted, location: time.UTC, now: time.Now,
+	}
+	if err := consolidator.queueSessionMaterial(); err != nil {
+		t.Fatal(err)
+	}
+	// The clear deletes the conversation; the queued messages remain.
+	if err := contextmanager.ClearAllSessions(folder); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || scripted.calls != 1 || strings.Count(scripted.inputs[0], "我对海鲜过敏") != 1 {
+		t.Fatalf("calls = %d, input = %v, err = %v", scripted.calls, scripted.inputs, err)
+	}
+}

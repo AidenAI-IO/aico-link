@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -20,9 +21,11 @@ import (
 // the same validation as a single rewrite. The protocol is plain JSON rather
 // than provider tool calling so every model behaves the same.
 const (
-	memoryAgentMaxSteps      = 6
-	memoryAgentMaxActions    = 24
-	memoryAgentStepMaxTokens = 1500
+	memoryAgentMaxSteps   = 6
+	memoryAgentMaxActions = 24
+	// A model that reasons by default spends output tokens before it
+	// answers, so a step has room for that and one retry with twice as much.
+	memoryAgentStepMaxTokens = 4000
 	memoryAgentTimeout       = 90 * time.Second
 	memoryAgentSearchResults = 8
 )
@@ -122,13 +125,9 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	actions, steps := 0, 0
 	for steps < memoryAgentMaxSteps && actions < memoryAgentMaxActions {
 		steps++
-		response, err := c.model.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(memoryAgentStepMaxTokens))
+		content, err := c.generateMemoryJSON(ctx, messages, memoryAgentStepMaxTokens)
 		if err != nil {
 			return current, false, fmt.Errorf("memory agent step %d: %w", steps, err)
-		}
-		content, err := memoryMergeResponseContent(response, memoryAgentStepMaxTokens)
-		if err != nil {
-			return current, false, err
 		}
 		var step memoryAgentStep
 		if err := json.Unmarshal([]byte(extractJSONObject(content)), &step); err != nil {
@@ -461,4 +460,26 @@ func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 		return "forget: give lines or record_ids"
 	}
 	return strings.Join(results, "\n")
+}
+
+// generateMemoryJSON asks the model for a JSON answer. When reasoning uses up
+// the output budget before the answer, it retries once with twice the
+// budget and a request to answer directly.
+func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, messages []llms.MessageContent, maxTokens int) (string, error) {
+	response, err := c.model.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
+	if err != nil {
+		return "", err
+	}
+	content, err := memoryMergeResponseContent(response, maxTokens)
+	if !errors.Is(err, errMemoryMergeTruncated) {
+		return content, err
+	}
+	c.logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
+	retry := append(append([]llms.MessageContent{}, messages...),
+		llms.TextParts(llms.ChatMessageTypeHuman, "Your previous answer ran out of output tokens before the JSON. Answer with the JSON only, without long reasoning."))
+	response, err = c.model.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
+	if err != nil {
+		return "", err
+	}
+	return memoryMergeResponseContent(response, maxTokens*2)
 }
