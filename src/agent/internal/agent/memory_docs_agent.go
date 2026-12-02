@@ -11,7 +11,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+<<<<<<< HEAD
 	agentmessages "aico-agent/internal/agent/messages"
+=======
+	"aico-agent/internal/agent/model"
+>>>>>>> 682b735a6 (feat(agent): add a multi-step notification memory agent with restricted now.md annotations)
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -724,7 +728,11 @@ func memoryAgentActionSummary(action memoryAgentAction, result string) string {
 // the output budget before the answer, it retries once with twice the
 // budget and a request to answer directly.
 func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, messages []llms.MessageContent, maxTokens int) (string, memoryAgentUsage, error) {
-	response, err := c.model.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
+	return generateMemoryJSON(ctx, c.model, messages, maxTokens, c.logf)
+}
+
+func generateMemoryJSON(ctx context.Context, m model.Model, messages []llms.MessageContent, maxTokens int, logf func(string, ...any)) (string, memoryAgentUsage, error) {
+	response, err := m.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
 	if err != nil {
 		return "", memoryAgentUsage{}, err
 	}
@@ -733,10 +741,12 @@ func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, message
 	if !errors.Is(err, errMemoryMergeTruncated) {
 		return content, usage, err
 	}
-	c.logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
+	if logf != nil {
+		logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
+	}
 	retry := append(append([]llms.MessageContent{}, messages...),
 		llms.TextParts(llms.ChatMessageTypeHuman, "Your previous answer ran out of output tokens before the JSON. Answer with the JSON only, without long reasoning."))
-	response, err = c.model.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
+	response, err = m.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
 	if err != nil {
 		return "", usage, err
 	}
