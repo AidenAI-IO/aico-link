@@ -186,6 +186,65 @@
   .app__topbar--sub .app__brand {
     display: none;
   }
+
+  /*
+   * Phone navigation replaces one full-width page with another. The browser
+   * captures the old and new app frames, which keeps the Web content and its
+   * standalone navigation bar moving as one surface. Embedded hosts retain
+   * their native bar. Deliberately avoid opacity so neither page flashes or
+   * fades during the hand-off.
+   */
+  :root[data-route-transition='forward']::view-transition-old(root) {
+    animation: config-route-forward-old 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  :root[data-route-transition='forward']::view-transition-new(root) {
+    animation: config-route-forward-new 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  :root[data-route-transition='backward']::view-transition-old(root) {
+    animation: config-route-backward-old 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  :root[data-route-transition='backward']::view-transition-new(root) {
+    animation: config-route-backward-new 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    mix-blend-mode: normal;
+  }
+}
+
+@keyframes config-route-forward-old {
+  to {
+    transform: translateX(-28%);
+  }
+}
+
+@keyframes config-route-forward-new {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes config-route-backward-old {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes config-route-backward-new {
+  from {
+    transform: translateX(-28%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 1ms !important;
+  }
 }
 
 .app__body {

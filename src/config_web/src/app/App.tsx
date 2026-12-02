@@ -2,6 +2,7 @@ import type { DeviceState } from '../state/device';
 import type { HeaderSpec, Navigate, PageProps, Route, TextSpec } from '../types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
+import { flushSync } from 'react-dom';
 import { routes, localRoutes } from './routes';
 import { createRouter } from './router';
 import { ALL_ITEMS } from './navItems';
@@ -43,6 +44,16 @@ const titles: Record<string, TextSpec> = {
   '/advanced/mcp': 'MCP',
   '/firmware/log': msg('ota.log', '更新日志'),
 };
+
+type RouteTransitionDirection = 'forward' | 'backward';
+
+function routeDepth(path: string) {
+  return path.split('/').filter(Boolean).length;
+}
+
+export function routeTransitionDirection(from: Route, to: Route): RouteTransitionDirection {
+  return routeDepth(to.path) < routeDepth(from.path) ? 'backward' : 'forward';
+}
 function routeHeader(route: Route, navigate: Navigate): HeaderSpec {
   const title =
     route.params?.ssid ||
@@ -106,6 +117,7 @@ export function App({ model }: { model: DeviceState }) {
   const [route, setRoute] = useState<Route | null>(null);
   const [header, setHeader] = useState<HeaderSpec>({});
   const router = useRef<ReturnType<typeof createRouter> | null>(null);
+  const activeRoute = useRef<Route | null>(null);
   const locale = useAtomValue(model.configLocale);
   const localeRevision = useAtomValue(model.locale);
   const navigate = useCallback(
@@ -130,8 +142,29 @@ export function App({ model }: { model: DeviceState }) {
       routes: model.local ? localRoutes : routes,
       render: (value) => {
         const next = { ...value, path: (value as Route).path.replace(/\/+$/, '') || '/' } as Route;
-        setRoute(next);
-        setHeader(routeHeader(next, navigate));
+        const previous = activeRoute.current;
+        const update = () => {
+          activeRoute.current = next;
+          setRoute(next);
+          setHeader(routeHeader(next, navigate));
+        };
+        const transition = document.startViewTransition;
+        const singleColumn =
+          typeof window.matchMedia === 'function'
+            ? window.matchMedia('(max-width: 899px)').matches
+            : window.innerWidth <= 899;
+        if (previous && singleColumn && transition) {
+          document.documentElement.dataset.routeTransition = routeTransitionDirection(
+            previous,
+            next,
+          );
+          const animation = transition.call(document, () => flushSync(update));
+          void animation.finished.finally(() => {
+            delete document.documentElement.dataset.routeTransition;
+          });
+        } else {
+          update();
+        }
         model.activate(next.path);
       },
     });
