@@ -22,6 +22,9 @@ export function apiError(value: unknown): APIError {
 }
 let writes: Promise<unknown> = Promise.resolve();
 const WRITE_TIMEOUT_MS = 30000;
+function publishTransportState(state: 'connected' | 'disconnected') {
+  window.dispatchEvent(new CustomEvent('aico:transport-connection-changed', { detail: state }));
+}
 export async function performRequest<T>(
   path: string,
   options?: RequestInit,
@@ -56,6 +59,14 @@ export async function performRequest<T>(
           }),
         ])
       : send()));
+    publishTransportState('connected');
+  } catch (error) {
+    const timedOut =
+      upstream?.aborted &&
+      upstream.reason instanceof Error &&
+      upstream.reason.message === 'Status request timed out';
+    if (!upstream?.aborted || timedOut) publishTransportState('disconnected');
+    throw error;
   } finally {
     if (timer) clearTimeout(timer);
     upstream?.removeEventListener('abort', relayAbort);

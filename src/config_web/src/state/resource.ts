@@ -72,7 +72,7 @@ export function createResource<T>(
   };
   function cancel() {
     epoch++;
-    controller?.abort();
+    controller?.abort(new Error('Status request cancelled'));
     rejectCancelled?.(new Error('Status request cancelled'));
     rejectCancelled = null;
     controller = null;
@@ -101,7 +101,7 @@ export function createResource<T>(
     const expiry = new Promise<never>((_, reject) => {
       rejectCancelled = reject;
       deadline = setTimeout(() => {
-        abort.abort();
+        abort.abort(new Error('Status request timed out'));
         reject(new Error('Status request timed out'));
       }, timeout);
     });
