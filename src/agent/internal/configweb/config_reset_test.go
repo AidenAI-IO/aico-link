@@ -109,6 +109,11 @@ model = "gpt-test"
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := server.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 	req := httptest.NewRequest(http.MethodPost, "/api/config/reset", strings.NewReader(`{"confirm":"reset-config"}`))
 	req.Header.Set("Content-Type", "application/json")
 	ctx, cancel := context.WithCancel(req.Context())
@@ -216,6 +221,12 @@ func TestConfigResetDoesNotWriteWhenBackupStartsAfterDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Join the storage poller before TempDir removes its state directory.
+	t.Cleanup(func() {
+		if err := server.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 
 	body := strings.NewReader(`{"confirm":"reset-config"}`)
 	var backupLease *maintenanceLease
