@@ -939,7 +939,7 @@ jobs:
             else
               printf 'Benchmark job result: **%s**.\n' "$RUN_RESULT"
             fi
-            printf '\nCommit `%s`. [Benchmark results and run summary](%s).\n' "${HEAD_SHA:0:9}" "$RUN_URL"
+            printf '\nCommit `%s`. [Benchmark results and run summary](%s).\n' "$HEAD_SHA" "$RUN_URL"
             if [[ -n "$ARTIFACT_URL" ]]; then
               printf '\n[Download benchmark reports](%s).\n' "$ARTIFACT_URL"
             fi
@@ -1005,7 +1005,7 @@ jobs:
               printf '## Baseline gate\n\nThe gate verdict did not produce a summary. See the run logs for details.\n'
             fi
             echo
-            echo "Tested commit ${HEAD_SHA:0:9} ([run]($RUN_URL)). Comment \`/benchmark gate <reviewed-sha>\` to test a later push."
+            printf '\nTested commit `%s` ([run](%s)). Comment `/benchmark gate` to test a later push.\n' "$HEAD_SHA" "$RUN_URL"
           } > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
           exit "$code"

@@ -525,7 +525,7 @@ The execution policy is based only on whether CI can prepare the environment:
 | Manual dispatch | `hardware` | ADB, VPhone, desktop, and real-phone bridge cases (16 cases) |
 | Manual dispatch | `adb` | Native Android comparisons, built-in app workflows, and Bridge capabilities on the configured emulator |
 | Manual dispatch | `all` | Every catalog case; requires all configured environments |
-| `/benchmark gate <reviewed-sha>` comment on a pull request | `baseline-gate` | Must-pass tasks from `benchmark/ci/baseline_gate_v1.json` on the resolved PR head commit |
+| `/benchmark gate` comment on a pull request | `baseline-gate` | Must-pass tasks from `benchmark/ci/baseline_gate_v1.json` on the resolved PR head commit |
 | `/benchmark full` comment on a pull request | `runnable` | Benchmark workflow on the PR branch with its default inputs |
 | Manual dispatch | `baseline-gate` | The same must-pass tasks on any repository branch, such as a pull request branch before merging |
 
@@ -620,24 +620,24 @@ and does not fail the gate. Gate runs disable Langfuse telemetry and publishing 
 #### Checking a pull request
 
 The `Benchmark commands` workflow runs from the default branch. On an open
-pull request, a new comment whose entire body is `/benchmark gate <reviewed-sha>` or
+pull request, a new comment whose entire body is `/benchmark gate` or
 `/benchmark full` is accepted from GitHub `MEMBER` and `OWNER` authors.
 Review the current PR head, including changes under `benchmark/`, before
 posting either command. The selected PR code runs on a self-hosted runner with
 benchmark credentials and produces the benchmark results.
 
-- `/benchmark gate <reviewed-sha>` requires the full SHA of the reviewed commit
-  and accepts it only if it matches the PR head when the command is handled.
-  The default branch supplies the task list and verdict code. Once the plan is
-  ready, the workflow posts a pending status and runs the exact SHA on the
-  self-hosted runner, retrying unpassed tasks once. The GitHub-hosted report
-  job posts the verdict and updates the commit status. This command supports
-  fork PRs. Review the new commit and post its SHA to test a later push.
+- `/benchmark gate` resolves the PR head SHA when the command is handled and
+  pins the run to that commit. The default branch supplies the task list and
+  verdict code. Once the plan is ready, the workflow posts a pending status
+  and runs the exact SHA on the self-hosted runner, retrying unpassed tasks
+  once. The GitHub-hosted report job posts the verdict and tested SHA and
+  updates the commit status. This command supports fork PRs. Post a new comment
+  to test a later push.
 - `/benchmark full` dispatches `benchmark.yml` on the PR head branch with the
   default benchmark settings, including `profile=runnable`. When the benchmark
   jobs finish, the workflow comments on the PR with the result, the tested
   commit, and links to the run summary and any available report artifacts.
-  GitHub can dispatch a branch of this repository, so use `/benchmark gate <reviewed-sha>`
+  GitHub can dispatch a branch of this repository, so use `/benchmark gate`
   for a fork PR. If the branch predates `report_pr`, update it from the default
   branch before retrying.
 

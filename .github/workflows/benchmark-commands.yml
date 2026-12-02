@@ -14,7 +14,7 @@ jobs:
       && startsWith(github.event.comment.body, '/benchmark ') }}
     runs-on: ubuntu-latest
     permissions:
-      pull-requests: write
+      pull-requests: read
     outputs:
       command: ${{ steps.resolve.outputs.command }}
       head_sha: ${{ steps.resolve.outputs.head_sha }}
@@ -29,31 +29,15 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
           case "$COMMENT_BODY" in
-            '/benchmark gate'|'/benchmark gate '*)
-              command=gate
-              if [[ ! "$COMMENT_BODY" =~ ^/benchmark\ gate\ ([0-9a-fA-F]{40})$ ]]; then
-                gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-                  'Use `/benchmark gate <reviewed-sha>` with the full SHA of the reviewed head commit.'
-                exit 0
-              fi
-              reviewed_sha="${BASH_REMATCH[1],,}"
-              ;;
+            '/benchmark gate') command=gate ;;
             '/benchmark full') command=full ;;
             *) exit 0 ;;
           esac
           head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '
-            select(.state == "open" and .head.repo != null) | .head')"
+            select(.state == "open" and .head.repo != null) |
+            "head_sha=\(.head.sha)\nhead_branch=\(.head.ref)\nhead_repository=\(.head.repo.full_name)"')"
           [[ -n "$head" ]] || exit 0
-          head_sha="$(jq -r .sha <<< "$head")"
-          if [[ "$command" == gate && "$head_sha" != "$reviewed_sha" ]]; then
-            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-              'The reviewed commit no longer matches the PR head. Review the current head and submit a new `/benchmark gate <reviewed-sha>` command.'
-            exit 0
-          fi
-          {
-            printf 'command=%s\nhead_sha=%s\n' "$command" "$head_sha"
-            jq -r '"head_branch=\(.ref)\nhead_repository=\(.repo.full_name)"' <<< "$head"
-          } >> "$GITHUB_OUTPUT"
+          printf 'command=%s\n%s\n' "$command" "$head" >> "$GITHUB_OUTPUT"
 
   gate:
     needs: route
@@ -85,7 +69,7 @@ jobs:
         run: |
           if [[ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]]; then
             gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body \
-              'The `/benchmark full` command requires a branch in this repository. Use `/benchmark gate <reviewed-sha>` for a fork PR.'
+              'The `/benchmark full` command requires a branch in this repository. Use `/benchmark gate` for a fork PR.'
             exit 1
           fi
           if ! dispatch="$(gh workflow run benchmark.yml --repo "$GITHUB_REPOSITORY" --ref="$HEAD_BRANCH" \
