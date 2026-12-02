@@ -513,3 +513,41 @@ func TestMemoryDocsPromptListsRecordsUntilTheyAreMerged(t *testing.T) {
 		t.Fatalf("unmerged section after consolidation = %q", section)
 	}
 }
+
+func TestMemoryDocsFactsArrivingDuringAConsolidationAreProcessedNext(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	store := newMemoryDocStore(memoryDir)
+	if err := store.AppendMaterial([]string{"3月10日飞北京，早上 8:30 起飞"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	blocking := newMemoryDocsBlockingModel(0,
+		`{"user_md": "", "now_md": "- 2027-03-10 飞北京，8:30 起飞"}`,
+		// The next run merges the new record, then applies the new fact.
+		`{"user_md": "- 用户喜欢靠窗座位", "now_md": "- 2027-03-10 飞北京，8:30 起飞"}`,
+		`{"user_md": "- 用户喜欢靠窗座位", "now_md": "- 2027-03-10 飞北京，延误到 10:30 起飞"}`)
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: blocking, location: time.UTC, now: time.Now}
+	done := make(chan error, 1)
+	go func() { done <- consolidator.ConsolidateIfStale(ctx) }()
+	<-blocking.entered
+	// A notification fact and a saved record arrive while the model works.
+	if _, err := temporary.AddMemory(ctx, MemoryItem{ID: "fact_delay", Type: "fact", Content: "CA1234 延误到 10:30", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "seat", Type: "preference", Content: "用户喜欢靠窗座位", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	close(blocking.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := store.Read()
+	if err != nil || !strings.Contains(docs.Now, "10:30") || !strings.Contains(docs.User, "靠窗") || blocking.calls != 3 {
+		t.Fatalf("docs = %#v, calls = %d, err = %v", docs, blocking.calls, err)
+	}
+}

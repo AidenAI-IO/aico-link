@@ -477,6 +477,10 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The fact signature is taken once the facts are read (a search can
+	// create the index) and before the model works, so a fact that arrives
+	// meanwhile still looks new to the next run.
+	startTemporary := storeIndexSignature(c.temporary)
 	// Only records that are new or changed since the last rewrite are
 	// integrated. Unchanged records are listed for deletion only, so content
 	// the documents dropped is not read back from a record that still exists.
@@ -569,7 +573,15 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 
 	after, afterErr := memoryDocsRecords(ctx, c.longTerm, memoryDocsRecordLimit)
 	longTermSig := storeIndexSignature(c.longTerm)
-	tempSig := storeIndexSignature(c.temporary)
+	tempSig := startTemporary
+	// The long-term signature is taken after this run's own deletions; a
+	// record saved meanwhile is not in known and keeps the records pending.
+	arrived := false
+	for _, record := range after {
+		if _, ok := known[record.ID]; !ok {
+			arrived = true
+		}
+	}
 
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
@@ -591,7 +603,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	next := memoryDocsState{
 		LongTerm: longTermSig, Temporary: tempSig,
 		ConsolidatedAt:  liveState.ConsolidatedAt,
-		RecordsPending:  len(pending) > 0,
+		RecordsPending:  len(pending) > 0 || arrived,
 		Cursors:         mergeMemoryDocsCursors(liveState.Cursors, cursors),
 		MaterialPending: materialPending || queueRemaining || factsConflict,
 	}
