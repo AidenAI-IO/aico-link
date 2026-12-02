@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"aico-agent/internal/lanaccess"
@@ -73,6 +74,25 @@ func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := os.Stat("/usr/lib/aico/aico-factory-reset"); err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "factory reset worker is not installed")
+		return
+	}
+	// Serialize with the portal's hybrid update queue. Use its nonblocking
+	// lock because a running worker may already be waiting for maintenance.
+	otaLock, err := s.acquireOTALock()
+	if err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			writeJSONError(w, http.StatusConflict, "finish OTA update before factory reset")
+		} else {
+			writeJSONError(w, http.StatusServiceUnavailable, "OTA update lock is unavailable")
+		}
+		return
+	}
+	defer otaLock.Close()
+	if _, err := os.Stat(s.options.HybridUpdateMarkerPath); err == nil {
+		writeJSONError(w, http.StatusConflict, "finish OTA update before factory reset")
+		return
+	} else if !os.IsNotExist(err) {
+		writeJSONError(w, http.StatusServiceUnavailable, "OTA update status is unavailable")
 		return
 	}
 	// Reject already-pending OTA here. The boot worker checks again under the

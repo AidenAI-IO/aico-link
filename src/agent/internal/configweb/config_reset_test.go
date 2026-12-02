@@ -1,6 +1,7 @@
 package configweb
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -110,8 +111,10 @@ model = "gpt-test"
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/config/reset", strings.NewReader(`{"confirm":"reset-config"}`))
 	req.Header.Set("Content-Type", "application/json")
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
 	resp := httptest.NewRecorder()
-	server.APIHandler().ServeHTTP(resp, req)
+	server.APIHandler().ServeHTTP(resp, req.WithContext(ctx))
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 	}
@@ -180,6 +183,7 @@ func TestQuoteSystemEnvValueRoundTripsThroughParseSystemEnv(t *testing.T) {
 		{"ANDROID_SERIAL", `say "hi"`},
 		{"ANDROID_SERIAL", `path\with\slash`},
 		{"ANDROID_SERIAL", `has'quote`},
+		{"ANDROID_SERIAL", "测试设备"},
 	}
 	for _, tc := range cases {
 		line := tc.key + "=" + quoteSystemEnvValue(tc.value) + "\n"

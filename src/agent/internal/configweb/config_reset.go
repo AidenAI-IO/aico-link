@@ -2,6 +2,7 @@ package configweb
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -110,7 +111,9 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	defer s.finishConfigSave()
 
 	applyErr := s.applyConfigServices()
-	clearedOK := s.proxyAgentReset(w, r, "/api/handoff-reset", "config reset")
+	// A disconnected client cannot undo the config write. Finish the
+	// bounded Agent cleanup even if the response can no longer be sent.
+	clearedOK := s.proxyAgentReset(w, r.WithContext(context.WithoutCancel(r.Context())), "/api/handoff-reset", "config reset")
 	restartErr := s.scheduleAgentRestart()
 	if !clearedOK {
 		// proxyAgentReset already wrote the failure response.
@@ -227,7 +230,7 @@ func copyGroupedPath(dst, src map[string]any, path ...string) {
 	write := dst
 	for i, key := range path {
 		if i == len(path)-1 {
-			write[key] = cloneGroupedValue(cur)
+			write[key] = cur
 			return
 		}
 		next, ok := write[key].(map[string]any)
@@ -236,25 +239,6 @@ func copyGroupedPath(dst, src map[string]any, path ...string) {
 			write[key] = next
 		}
 		write = next
-	}
-}
-
-func cloneGroupedValue(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, child := range typed {
-			out[key] = cloneGroupedValue(child)
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, child := range typed {
-			out[i] = cloneGroupedValue(child)
-		}
-		return out
-	default:
-		return typed
 	}
 }
 
@@ -327,7 +311,7 @@ func quoteSystemEnvValue(value string) string {
 			'&', ';', '|', '<', '>', '(', ')':
 			return true
 		default:
-			return false
+			return r >= 0x80
 		}
 	}) >= 0
 	if !needsQuote {
