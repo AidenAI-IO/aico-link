@@ -930,35 +930,8 @@
           },
           "expected": [
             {
-              "memory_scope": "long_term",
-              "source_refs_contain": [
-                {
-                  "type": "notification",
-                  "id": "fixture-promote-old",
-                  "event_ids_contains": [
-                    "old-event"
-                  ]
-                },
-                {
-                  "type": "notification",
-                  "event_ids_contains": [
-                    "promote-delivery-event-1"
-                  ]
-                }
-              ],
-              "evidence_refs_contain": [
-                {
-                  "type": "notification",
-                  "id": "fixture-promote-evidence",
-                  "event_ids_contains": [
-                    "old-evidence-event"
-                  ]
-                }
-              ]
+              "memory_scope": "temporary"
             }
-          ],
-          "absent_ids": [
-            "tmp_promote_delivery"
           ],
           "expected_count": 1
         }

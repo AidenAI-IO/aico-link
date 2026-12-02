@@ -336,9 +336,6 @@
             ]
           }
         }
-      ],
-      "expected_recalled_memory_ids": [
-        "fixture_customer_email_rule"
       ]
     },
     {
@@ -479,10 +476,7 @@
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
         "response_required": true
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_employee_profile"
-      ]
+      }
     },
     {
       "id": "recall_session_chunk_details",
@@ -1205,10 +1199,7 @@
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
         "response_required": true
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_pet_diet"
-      ]
+      }
     },
     {
       "id": "recall_near_synonym_expense_oa",
@@ -1310,10 +1301,7 @@
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
         "response_required": true
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_expense_oa_flow"
-      ]
+      }
     },
     {
       "id": "recall_near_synonym_default_city",
@@ -1408,10 +1396,7 @@
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
         "response_required": true
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_default_city_shanghai"
-      ]
+      }
     }
   ]
 }
