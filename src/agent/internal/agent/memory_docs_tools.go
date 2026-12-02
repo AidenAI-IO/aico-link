@@ -271,18 +271,35 @@ func (s *MemoryDocStore) ReplaceEntry(file, target, content, writer, source stri
 		text *string
 	}{{"user.md", &next.User}, {"now.md", &next.Now}}
 	// Prefer an exact ID or exact normalized text match across both documents
-	// before falling back to a unique substring match.
-	for _, exactOnly := range []bool{true, false} {
-		for _, doc := range docRefs {
-			lines := memoryDocLines(*doc.text)
-			if i := matchMemoryDocLineMode(doc.name, lines, target, exactOnly); i >= 0 {
-				removed = lines[i]
-				*doc.text = strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
-				break
-			}
-		}
-		if removed != "" {
+	// before falling back to a substring match that is unique across both.
+	for _, doc := range docRefs {
+		lines := memoryDocLines(*doc.text)
+		if i := matchMemoryDocLineMode(doc.name, lines, target, true); i >= 0 {
+			removed = lines[i]
+			*doc.text = strings.Join(append(lines[:i:i], lines[i+1:]...), "\n")
 			break
+		}
+	}
+	if removed == "" {
+		key := memoryDocMatchKey(target)
+		if key != "" {
+			var matchDoc *string
+			var matchLines []string
+			matchIdx, matches := -1, 0
+			for _, doc := range docRefs {
+				lines := memoryDocLines(*doc.text)
+				for i, line := range lines {
+					lineKey := memoryDocMatchKey(line)
+					if strings.Contains(lineKey, key) || strings.Contains(key, lineKey) {
+						matchDoc, matchLines, matchIdx = doc.text, lines, i
+						matches++
+					}
+				}
+			}
+			if matches == 1 && matchDoc != nil {
+				removed = matchLines[matchIdx]
+				*matchDoc = strings.Join(append(matchLines[:matchIdx:matchIdx], matchLines[matchIdx+1:]...), "\n")
+			}
 		}
 	}
 	targetText, limit := &next.User, memoryDocsUserMaxRunes

@@ -195,12 +195,7 @@ func TestNotificationMemoryProcessorBatchesUsefulNotificationsIntoOneModelCall(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := &episodeMemoryScriptedModel{responses: []string{`{
-  "results":[
-    {"context_id":"1","proposal":{"actions":[{"action":"ignore"}]}},
-    {"context_id":"2","proposal":{"actions":[{"action":"ignore"}]}}
-  ]
-}`}}
+	model := &episodeMemoryScriptedModel{responses: []string{`{"actions":[],"done":true}`}}
 	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
 	if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessBatch() error = %v", err)
@@ -276,8 +271,8 @@ func TestNotificationMemoryBenchmarkPathDrainsMultipleBatches(t *testing.T) {
 		})
 	}
 	model := &episodeMemoryScriptedModel{responses: []string{
-		notificationIgnoreBatchResponse(events[:10]),
-		`{"results":[{"context_id":"11","proposal":{"actions":[{"action":"ignore"}]}}]}`,
+		`{"actions":[],"done":true}`,
+		`{"actions":[],"done":true}`,
 	}}
 	plane := NewFilesystemMemoryPlane(root, DefaultMemoryExtractionConfig(), nil)
 	if err := plane.StartMemoryWorker(model); err != nil {
@@ -313,15 +308,7 @@ func TestNotificationMemoryBenchmarkPathTracksProvenanceBeyondFirstHundredPendin
 		})
 	}
 	for start := 1; start <= 100; start += 10 {
-		results := make([]notificationMemoryBatchResult, 0, 10)
-		for contextID := start; contextID < start+10; contextID++ {
-			results = append(results, notificationMemoryBatchResult{
-				ContextID: strconv.Itoa(contextID),
-				Proposal:  notificationMemoryProposal{Actions: []notificationMemoryAction{{Action: "ignore"}}},
-			})
-		}
-		data, _ := json.Marshal(notificationMemoryBatchResponse{Results: results})
-		responses = append(responses, string(data))
+		responses = append(responses, `{"actions":[],"done":true}`)
 	}
 	responses = append(responses, `{"actions":[{"tool":"save_fact","content":"Backlog item 101","source_ids":["101"]}],"done":true}`)
 	model := &episodeMemoryScriptedModel{responses: responses}
@@ -402,15 +389,7 @@ func TestNotificationMemoryProcessorUsesTenRecordBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	response := func(first, last int) string {
-		results := make([]notificationMemoryBatchResult, 0, last-first+1)
-		for index := first; index <= last; index++ {
-			results = append(results, notificationMemoryBatchResult{
-				ContextID: strconv.Itoa(index),
-				Proposal:  notificationMemoryProposal{Actions: []notificationMemoryAction{{Action: "ignore"}}},
-			})
-		}
-		data, _ := json.Marshal(notificationMemoryBatchResponse{Results: results})
-		return string(data)
+		return `{"actions":[],"done":true}`
 	}
 	model := &episodeMemoryScriptedModel{responses: []string{response(1, 10), response(11, 11)}}
 	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
@@ -439,7 +418,7 @@ func TestNotificationMemoryProcessorSkipsInvalidSingleProposalAndAdvancesCursor(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, &episodeMemoryScriptedModel{responses: []string{`{"actions":[{"action":"not-a-real-action","scope":"temporary"}]}`}})
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, &episodeMemoryScriptedModel{responses: []string{`{"actions":[{"tool":"not-a-real-action"}],"done":true}`}})
 	if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessBatch() error=%v, want invalid record isolation", err)
 	}
@@ -470,7 +449,7 @@ func TestNotificationMemoryProcessorRetriesMalformedJSONAndAdvancesCursor(t *tes
 			}
 			model := &episodeMemoryScriptedModel{responses: []string{
 				tt.malformed,
-				`{"results":[{"context_id":"1","proposal":{"actions":[{"action":"ignore"}]}}]}`,
+				`{"actions":[],"done":true}`,
 			}}
 			processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
 

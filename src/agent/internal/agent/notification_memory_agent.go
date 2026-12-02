@@ -216,8 +216,13 @@ func (p *NotificationMemoryProcessor) resolveRecordsWithAgent(ctx context.Contex
 		if len(step.Actions) == 0 {
 			p.logf("[notification-agent] step=%d actions=[] done=%t tokens=in:%d/cached:%d/out:%d in %s",
 				steps, step.Done, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
-			completed = true
-			break
+			if step.Done {
+				completed = true
+				break
+			}
+			messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
+				llms.TextParts(llms.ChatMessageTypeHuman, "No actions returned while done=false. Return actions to run or {\"actions\": [], \"done\": true} when finished."))
+			continue
 		}
 		budgetExhausted := false
 		results := make([]string, 0, len(step.Actions))

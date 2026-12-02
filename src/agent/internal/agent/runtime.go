@@ -1970,15 +1970,17 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	}
 	defer unlock()
 
-	if err := r.memories.ClearAll(ctx, "default"); err != nil {
-		return err
-	}
-
+	// Clear session transcripts before ClearAll acquires the memory
+	// consolidation lock, so any consolidation queued behind ClearAll cannot
+	// re-read old session messages after the cursor state is deleted.
 	if err := contextmanager.ClearAllSessions(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear backend context sessions: %w", err)
 	}
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
+	}
+	if err := r.memories.ClearAll(ctx, "default"); err != nil {
+		return err
 	}
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)

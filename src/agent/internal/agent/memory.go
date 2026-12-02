@@ -165,6 +165,10 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 	}
 	defer fl.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	for _, path := range []string{
 		filepath.Join(m.storageDir, "long_term"),
 		filepath.Join(m.storageDir, "temporary"),
