@@ -237,3 +237,42 @@ func TestMemoryDocsMidConversationChangesAreSentOnce(t *testing.T) {
 		t.Fatalf("system message changed mid-conversation: %q", list[0].Content)
 	}
 }
+
+func TestMemoryDocsReadsEachSessionMessageOnce(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	folder := filepath.Join(t.TempDir(), "session")
+	manager, err := contextmanager.NewContextManager(folder, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Add(-time.Hour)
+	if _, err := manager.AppendMessagesWithResult([]messages.Message{
+		{Role: messages.MessageRoleUser, Content: "我下周三飞北京", Timestamp: base},
+		{Role: messages.MessageRoleAssistant, Content: "好的", Timestamp: base.Add(time.Second)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"user_md": "", "now_md": "- 下周三飞北京"}`,
+		`{"user_md": "", "now_md": "- 下周三飞北京\\n- 周五回杭州"}`,
+	}}
+	consolidator := &memoryDocsConsolidator{
+		sessionFolders: []string{folder}, store: newMemoryDocStore(memoryDir),
+		longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
+		model: scripted, location: time.UTC, now: time.Now,
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || !strings.Contains(scripted.inputs[0], "我下周三飞北京") || strings.Contains(scripted.inputs[0], "好的") {
+		t.Fatalf("first input = %s, err = %v", scripted.inputs[0], err)
+	}
+	// Nothing new after the cursor: no model call.
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || scripted.calls != 1 {
+		t.Fatalf("calls = %d, err = %v", scripted.calls, err)
+	}
+	if _, err := manager.AppendMessagesWithResult([]messages.Message{{Role: messages.MessageRoleUser, Content: "周五回杭州", Timestamp: base.Add(time.Minute)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || strings.Contains(scripted.inputs[1], "我下周三飞北京") || !strings.Contains(scripted.inputs[1], "周五回杭州") {
+		t.Fatalf("second input = %s, err = %v", scripted.inputs[1], err)
+	}
+}

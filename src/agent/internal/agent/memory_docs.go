@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 
@@ -84,6 +86,13 @@ type memoryDocsState struct {
 	RecordsPending bool `json:"records_pending,omitempty"`
 	// Failures counts consecutive rejected rewrites of the same material.
 	Failures int `json:"failures,omitempty"`
+	// Cursors maps each session folder to the timestamp of the last message
+	// already consolidated. Material is read only after it, so a conversation
+	// is consolidated once and never reprocessed.
+	Cursors map[string]string `json:"cursors,omitempty"`
+	// MaterialPending reports that more session messages wait than one run
+	// takes.
+	MaterialPending bool `json:"material_pending,omitempty"`
 }
 
 var memoryDocStoreMutexes sync.Map
@@ -279,13 +288,15 @@ func (s *MemoryDocStore) PromptSection() (string, error) {
 
 // memoryDocsConsolidator rewrites the documents from pending material.
 type memoryDocsConsolidator struct {
-	store     *MemoryDocStore
-	longTerm  *LongTermMemoryStore
-	temporary *LongTermMemoryStore
-	model     model.Model
-	location  *time.Location
-	now       func() time.Time
-	logger    *Logger
+	// sessionFolders are the conversations whose user messages are material.
+	sessionFolders []string
+	store          *MemoryDocStore
+	longTerm       *LongTermMemoryStore
+	temporary      *LongTermMemoryStore
+	model          model.Model
+	location       *time.Location
+	now            func() time.Time
+	logger         *Logger
 }
 
 type memoryDocsInput struct {
@@ -341,14 +352,19 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	}
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
-	material, err := c.store.readMaterialLocked()
+	queued, err := c.store.readMaterialLocked()
 	if err != nil {
 		return err
 	}
 	state := c.store.readStateLocked()
+	fromSessions, cursors, materialPending, err := c.sessionMaterial(state.Cursors)
+	if err != nil {
+		return err
+	}
+	material := append(queued, fromSessions...)
 	recordsChanged := storeIndexSignature(c.longTerm) != state.LongTerm
 	factsChanged := storeIndexSignature(c.temporary) != state.Temporary
-	if len(material) == 0 && !recordsChanged && !factsChanged && !state.RecordsPending {
+	if len(material) == 0 && !recordsChanged && !factsChanged && !state.RecordsPending && !state.MaterialPending {
 		return nil
 	}
 	docs, err := c.store.readLocked()
@@ -429,6 +445,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	next := memoryDocsState{
 		LongTerm: storeIndexSignature(c.longTerm), Temporary: storeIndexSignature(c.temporary),
 		ConsolidatedAt: state.ConsolidatedAt, RecordsPending: len(pending) > 0,
+		Cursors: cursors, MaterialPending: materialPending,
 	}
 	inBatch := make(map[string]bool, len(batch))
 	if processed {
@@ -510,6 +527,45 @@ func (c *memoryDocsConsolidator) rewrite(ctx context.Context, current memoryDocs
 		notificationOnly, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
 		len(input.NewUserMessages), len(input.SavedRecords), len(input.ExistingRecords), len(input.NotificationFacts), deleted, time.Since(started).Round(time.Millisecond))
 	return proposed, true, nil
+}
+
+// sessionMaterial returns the user's messages stored after each folder's
+// cursor, oldest first and at most memoryDocsMaterialLimit, with the cursors
+// that would follow them and whether more remain. Compaction summaries and
+// scheduled-task prompts are not the user's words and are skipped.
+func (c *memoryDocsConsolidator) sessionMaterial(previous map[string]string) ([]memoryDocsMaterial, map[string]string, bool, error) {
+	cursors := make(map[string]string, len(previous))
+	for folder, cursor := range previous {
+		cursors[folder] = cursor
+	}
+	var material []memoryDocsMaterial
+	pending := false
+	for _, folder := range c.sessionFolders {
+		list, err := contextmanager.ReadCurrentSessionMessages(folder)
+		if err != nil {
+			return nil, previous, false, err
+		}
+		after, _ := time.Parse(time.RFC3339Nano, cursors[folder])
+		latest := after
+		for _, message := range list {
+			if message.Timestamp.IsZero() || !message.Timestamp.After(after) {
+				continue
+			}
+			text := strings.TrimSpace(message.Content)
+			if message.Role == messages.MessageRoleUser && !message.CompactionSummary && text != "" && !strings.HasPrefix(text, "Scheduled task ") {
+				if len(material) >= memoryDocsMaterialLimit {
+					pending = true
+					break
+				}
+				material = append(material, memoryDocsMaterial{At: message.Timestamp.Format(time.RFC3339), Text: text})
+			}
+			latest = message.Timestamp
+		}
+		if !latest.IsZero() {
+			cursors[folder] = latest.Format(time.RFC3339Nano)
+		}
+	}
+	return material, cursors, pending, nil
 }
 
 // consolidated reports whether the documents have been built at least once,
@@ -724,22 +780,24 @@ func (r *Runtime) memoryDocsConsolidator(cfg Config, m model.Model) *memoryDocsC
 	if loaded, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil && loaded != nil {
 		location = loaded
 	}
+	// The user's own words are in the backend conversation in text mode. In
+	// realtime mode the backend holds tasks the voice model delegated, so
+	// the voice conversation is the material.
+	folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
+	if cfg.InputModeOrDefault() == "realtime" {
+		folder = agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
+	}
 	return &memoryDocsConsolidator{
-		store: store, longTerm: plane.longTerm, temporary: plane.temporaryStore(),
+		sessionFolders: []string{folder},
+		store:          store, longTerm: plane.longTerm, temporary: plane.temporaryStore(),
 		model: m, location: location, now: time.Now, logger: r.logger,
 	}
 }
 
-// runUserProfilePrompt returns the user profile for a run. With memory
-// documents on, it first consolidates anything that changed since the last
-// run, such as seeded records or notification facts, using m so the run's
-// token metrics include the rewrite.
+// runUserProfilePrompt returns the user profile for a run. Consolidation
+// never runs on the reply path: workers run when the device is idle, before
+// a history clear, and after notification processing.
 func (r *Runtime) runUserProfilePrompt(ctx context.Context, cfg Config, m model.Model) (string, error) {
-	if consolidator := r.memoryDocsConsolidator(cfg, m); consolidator != nil {
-		if err := consolidator.ConsolidateIfStale(ctx); err != nil && r.logger != nil {
-			r.logger.Warn("[memory-docs] consolidation failed; using current documents: %v", err)
-		}
-	}
 	return r.storedUserProfilePrompt(ctx)
 }
 
@@ -753,22 +811,69 @@ func (r *Runtime) storedUserProfilePrompt(ctx context.Context) (string, error) {
 	return r.memories.UserProfilePrompt(ctx)
 }
 
-// consolidateMemoryDocsAfterRun queues the run's user messages and rewrites
-// the documents before the run returns, so the next read of memory already
-// reflects what the user just said.
-func (r *Runtime) consolidateMemoryDocsAfterRun(ctx context.Context, cfg Config, m model.Model, recorder *EpisodeRecorder) {
-	consolidator := r.memoryDocsConsolidator(cfg, m)
-	if consolidator == nil || recorder == nil {
+// consolidateMemoryDocsNow consolidates pending material with the runtime's
+// model, outside any run.
+func (r *Runtime) consolidateMemoryDocsNow(ctx context.Context) error {
+	consolidator := r.memoryDocsConsolidator(r.ConfigSnapshot(), r.models)
+	if consolidator == nil {
+		return nil
+	}
+	return consolidator.ConsolidateIfStale(ctx)
+}
+
+// memoryDocsProcessor runs consolidation on the shared MemoryWorker, so it
+// happens in the idle window and yields to foreground work like the other
+// memory processors.
+type memoryDocsProcessor struct {
+	runtime *Runtime
+}
+
+func (p *memoryDocsProcessor) Initialize() error { return nil }
+
+func (p *memoryDocsProcessor) NextRunAt(context.Context) (time.Time, error) {
+	return time.Time{}, nil
+}
+
+func (p *memoryDocsProcessor) ProcessBatch(ctx context.Context, _ func() bool) (MemoryBatchResult, error) {
+	if err := p.runtime.consolidateMemoryDocsNow(ctx); err != nil {
+		return MemoryBatchResult{}, err
+	}
+	store := p.runtime.memoryDocStore()
+	if store == nil {
+		return MemoryBatchResult{}, nil
+	}
+	store.mu.Lock()
+	state := store.readStateLocked()
+	store.mu.Unlock()
+	return MemoryBatchResult{HasPending: state.RecordsPending || state.MaterialPending}, nil
+}
+
+func (p *memoryDocsProcessor) logBatchError(err error) {
+	if p.runtime.logger != nil {
+		p.runtime.logger.Warn("[memory-docs] idle consolidation failed: %v", err)
+	}
+}
+
+// startMemoryDocsWorker registers consolidation on the memory worker and
+// after notification processing.
+func (r *Runtime) startMemoryDocsWorker() {
+	plane, ok := r.memoryPlane.(*FilesystemMemoryPlane)
+	if !ok || plane == nil || r.memoryDocStore() == nil {
 		return
 	}
-	if err := consolidator.store.AppendMaterial(recorder.runUserTexts(), time.Now()); err != nil {
-		if r.logger != nil {
-			r.logger.Warn("[memory-docs] record material failed: %v", err)
+	plane.memoryWorkerMu.Lock()
+	worker := plane.memoryWorker
+	plane.afterNotificationMemory = func(ctx context.Context) {
+		if err := r.consolidateMemoryDocsNow(ctx); err != nil && r.logger != nil {
+			r.logger.Warn("[memory-docs] consolidation after notifications failed: %v", err)
 		}
+	}
+	plane.memoryWorkerMu.Unlock()
+	if worker == nil {
 		return
 	}
-	if err := consolidator.ConsolidateIfStale(ctx); err != nil && r.logger != nil {
-		r.logger.Warn("[memory-docs] consolidation after run failed: %v", err)
+	if err := worker.AddProcessor(&memoryDocsProcessor{runtime: r}); err != nil && r.logger != nil {
+		r.logger.Warn("[memory-docs] register idle consolidation failed: %v", err)
 	}
 }
 

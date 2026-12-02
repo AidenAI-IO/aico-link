@@ -812,6 +812,7 @@ func (r *Runtime) startMemoryWorker(runtimeLogger *Logger) {
 	err := plane.StartMemoryWorker(r.models)
 	r.episodeMemoryInitErr = err
 	if err == nil {
+		r.startMemoryDocsWorker()
 		return
 	}
 	if runtimeLogger != nil {
@@ -1528,7 +1529,6 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if streamCallbackHandler != nil {
 		streamCallbackHandler.HandleAssistantOutput(ctx, output)
 	}
-	r.consolidateMemoryDocsAfterRun(ctx, cfg, m, episodeRecorder)
 	r.commitEpisodeBestEffort(episodeRecorder, normalizedInput, output, metrics, nil, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
 	episodeCommitted = true
 
@@ -1857,6 +1857,11 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	userSystemPrompt, hasUserContext, err := r.currentUserContextSystemPrompt()
 	if err != nil {
 		return err
+	}
+	// Clearing deletes the conversations the memory worker reads, so their
+	// unconsolidated turns are consolidated first.
+	if err := r.consolidateMemoryDocsNow(ctx); err != nil && r.logger != nil {
+		r.logger.Warn("[memory-docs] consolidation before clearing history failed: %v", err)
 	}
 	if err := contextmanager.ClearAllSessions(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear backend context sessions: %w", err)
