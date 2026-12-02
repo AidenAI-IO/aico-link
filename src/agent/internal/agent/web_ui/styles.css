@@ -80,6 +80,11 @@ textarea:focus-visible {
     grid-template-rows: auto minmax(0, 1fr);
 }
 
+#topbarRoot {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+
 .topbar { grid-column: 1 / -1; }
 
 /* The inspector sits in its own column as one floating card, so it never

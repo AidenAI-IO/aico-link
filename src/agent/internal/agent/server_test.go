@@ -3009,6 +3009,7 @@ func TestServerServesEmbeddedWebUIAssets(t *testing.T) {
 		content     string
 	}{
 		{path: "/web-ui/styles.css", contentType: "text/css", content: ":root {"},
+		{path: "/web-ui/assets/app.js", contentType: "text/javascript", content: "AicoWebUIState"},
 		{path: "/web-ui/scripts/bootstrap.js", contentType: "text/javascript", content: "loadHistory();"},
 		{path: "/web-ui/scripts/resources.js", contentType: "text/javascript", content: "startResourcePolling"},
 		{path: "/web-ui/scripts/streaming_text.js", contentType: "text/javascript", content: "function createStreamingTextReveal("},

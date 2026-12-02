@@ -1,0 +1,24 @@
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
+import { resolve } from "node:path";
+
+export default defineConfig({
+  plugins: [react()],
+  define: {
+    "process.env.NODE_ENV": JSON.stringify("production"),
+  },
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./src/test-setup.ts"],
+  },
+  build: {
+    emptyOutDir: false,
+    outDir: resolve(import.meta.dirname, "../internal/agent/web_ui/assets"),
+    lib: {
+      entry: resolve(import.meta.dirname, "src/main.tsx"),
+      formats: ["iife"],
+      name: "AicoAgentWebUI",
+      fileName: () => "app.js",
+    },
+  },
+});
