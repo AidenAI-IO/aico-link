@@ -197,6 +197,53 @@ func TestQuoteSystemEnvValueRoundTripsThroughParseSystemEnv(t *testing.T) {
 	}
 }
 
+type resetRequestReader func([]byte) (int, error)
+
+func (read resetRequestReader) Read(p []byte) (int, error) { return read(p) }
+
+func TestConfigResetDoesNotWriteWhenBackupStartsAfterDispatch(t *testing.T) {
+	options := testOptions(t)
+	files := map[string]string{
+		options.AgentConfigPath: "[basic_settings.device]\ndevice_type = \"Android\"\n",
+		options.SystemEnvPath:   "OPENAI_API_KEY=synthetic\n",
+	}
+	for path, content := range files {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := strings.NewReader(`{"confirm":"reset-config"}`)
+	var backupLease *maintenanceLease
+	request := httptest.NewRequest(http.MethodPost, "/api/config/reset", resetRequestReader(func(p []byte) (int, error) {
+		// API dispatch has already checked maintenance when the body is read.
+		if backupLease == nil {
+			lease, err := server.maintenance.begin("backup", "test-backup", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			backupLease = lease
+			t.Cleanup(lease.Release)
+		}
+		return body.Read(p)
+	}))
+	response := httptest.NewRecorder()
+	server.APIHandler().ServeHTTP(response, request)
+	if response.Code != http.StatusLocked {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	for path, before := range files {
+		after, err := os.ReadFile(path)
+		if err != nil || string(after) != before {
+			t.Fatalf("reset changed %s during backup: %v", path, err)
+		}
+	}
+}
+
 func TestConfigResetRequiresConfirmToken(t *testing.T) {
 	server, err := NewServer(testOptions(t))
 	if err != nil {

@@ -60,6 +60,12 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lease, err := s.maintenance.begin("config-reset", "config-reset", false)
+	if err != nil {
+		s.writeMaintenanceLocked(w)
+		return
+	}
+	defer lease.Release()
 	s.configSaveMu.Lock()
 	defer s.configSaveMu.Unlock()
 
@@ -114,6 +120,9 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	// A disconnected client cannot undo the config write. Finish the
 	// bounded Agent cleanup even if the response can no longer be sent.
 	clearedOK := s.proxyAgentReset(w, r.WithContext(context.WithoutCancel(r.Context())), "/api/handoff-reset", "config reset")
+	// Cleanup has finished. Drop the lease so the restart can run immediately
+	// if maintenance is idle.
+	lease.Release()
 	restartErr := s.scheduleAgentRestart()
 	if !clearedOK {
 		// proxyAgentReset already wrote the failure response.
