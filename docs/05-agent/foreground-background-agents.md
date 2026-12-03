@@ -276,6 +276,17 @@ the task manager handles those state changes separately.
 
 ## Result delivery
 
+```mermaid
+flowchart TD
+    T["Task manager: result or waiting action"] -->|"Publish event and checkpoint"| Q["Persistent EventQueue"]
+    Q -->|"Signal change and list pending"| D["Realtime delivery: batch, prioritize, retry"]
+    D -->|"Send on idle, open text from standby"| S["Realtime session"]
+    S -->|"Text saved or voice playback drained"| D
+    S -->|"User confirms action"| T
+    T -->|"Confirmation saved"| D
+    D -->|"Ack delivered result or confirmed action"| Q
+```
+
 The task manager publishes `task.finished` to a persistent event queue. The
 realtime daemon subscribes to changes and reads pending events without
 claiming them. It batches normal-priority outcomes in a 500 ms sliding window
@@ -312,7 +323,8 @@ After the user confirms, the foreground calls `response_user_action` with the
 task ID, action ID, goal revision and a concise `user_message`. The manager
 persists the confirmation before scheduling continuation, then the daemon
 acknowledges the event. The continuation uses the backend conversation context
-to verify the device state. If the process stopped after the continuation
+to verify the device state. If that conversation was cleared or replaced, the
+manager rejects the confirmation. If the process stopped after the continuation
 started, recovery reports an interrupted task and asks the user to check the
 device before retrying.
 
