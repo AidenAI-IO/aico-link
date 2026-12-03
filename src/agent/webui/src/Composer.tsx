@@ -1,5 +1,14 @@
-import { useAtomValue } from "jotai";
-import { composerAtom } from "./state";
+import { useAtomValue, useSetAtom } from "jotai";
+import { useRef } from "react";
+import { composerAtom, runtimeAtom } from "./state";
+import { DraftAttachments, ComposerHint } from "./composer/AttachmentDrafts";
+import {
+  addAttachmentsAtom,
+  clipboardImages,
+  draftsAtom,
+  uploadPendingAtom,
+  maxAttachments,
+} from "./composer/attachments";
 
 declare global {
   interface Window {
@@ -25,11 +34,16 @@ function Icon({
 
 export function Composer() {
   const snapshot = useAtomValue(composerAtom);
+  const drafts = useAtomValue(draftsAtom);
+  const uploading = useAtomValue(uploadPendingAtom);
+  const busy = useAtomValue(runtimeAtom).busy;
+  const addFiles = useSetAtom(addAttachmentsAtom);
+  const fileButton = useRef<HTMLButtonElement>(null);
 
   return (
     <form
       className="composer"
-      data-attachment-count={snapshot.attachmentCount}
+      data-attachment-count={drafts.length}
       data-draft-present={snapshot.draft.trim() ? "true" : undefined}
       data-primary-mode={snapshot.mode}
       onSubmit={(event) => {
@@ -38,13 +52,38 @@ export function Composer() {
       }}
     >
       <div className="composer-shell" id="composerShell">
-        <input type="file" id="fileInput" className="hidden-input" multiple />
-        <div className="draft-attachments" id="draftAttachments" />
+        <input
+          type="file"
+          id="fileInput"
+          className="hidden-input"
+          multiple
+          onChange={async (event) => {
+            const input = event.currentTarget;
+            const files = Array.from(event.currentTarget.files || []);
+            event.currentTarget.value = "";
+            await addFiles(files);
+            requestAnimationFrame(() => {
+              if (
+                document.activeElement === document.body ||
+                document.activeElement === input
+              )
+                fileButton.current?.focus({ preventScroll: true });
+            });
+          }}
+        />
+        <DraftAttachments />
         <textarea
           id="input"
           className="composer-input"
           rows={1}
           placeholder="Message Aico"
+          onPaste={(event) => {
+            const files = clipboardImages(event.clipboardData);
+            if (files.length) {
+              event.preventDefault();
+              void addFiles(files, "pasted");
+            }
+          }}
         />
         <div className="composer-footer">
           <div className="composer-toolbar">
@@ -52,19 +91,21 @@ export function Composer() {
               type="button"
               className="composer-icon-btn"
               id="fileBtn"
+              ref={fileButton}
               onClick={() => document.getElementById("fileInput")?.click()}
-              title="Add file"
+              disabled={uploading || busy || drafts.length >= maxAttachments}
+              title={
+                drafts.length >= maxAttachments
+                  ? "Attachment limit reached"
+                  : "Add file"
+              }
               aria-label="Add file"
             >
               <Icon className="composer-add-icon">
                 <path d="M12 5v14M5 12h14" />
               </Icon>
             </button>
-            <div
-              className="composer-hint"
-              id="composerHint"
-              aria-live="polite"
-            />
+            <ComposerHint />
           </div>
           <div className="composer-actions">
             <button

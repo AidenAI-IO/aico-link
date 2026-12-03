@@ -28,9 +28,18 @@ raw HTML. The build also generates the dependency-free classic
 remaining protocol services and regression tests. The original DOM renderers
 remain only as a compatibility path; they do not render the React chat view.
 
-Remaining migration areas include composer attachment uploads and
-voice/request transport ownership. Their APIs and existing behavior are retained
+Remaining migration areas include voice/request transport ownership.
+Their APIs and existing behavior are retained
 while those modules move into the typed application layer.
+
+The composer owns attachment drafts, file selection, paste handling, and upload
+progress in Jotai. Mixed batches preserve successful images and files when
+another item fails. Images remain visual inputs; other files upload to the
+shared-file API. The draft retains the four-image and sixteen-item limits and
+offers sign-in in a separate tab when the upload session expires. Clearing a
+draft aborts its in-flight job and ignores late completions. The legacy
+attachment script and its fake-DOM harness have been replaced by typed model
+and React interaction tests.
 
 Background tasks, live task details, task history, shared files, file previews,
 and notifications are React components. Query atoms share requests, stop polling

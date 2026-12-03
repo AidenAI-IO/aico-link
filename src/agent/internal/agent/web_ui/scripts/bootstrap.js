@@ -15,8 +15,6 @@ startRealtimeVoiceStatusPolling();
 
 inputEl.addEventListener('input', autoResizeInput);
 inputEl.addEventListener('input', renderComposerPrimary);
-document.getElementById('fileInput').addEventListener('change', handleFileSelection);
-inputEl.addEventListener('paste', handleComposerPaste);
 if (!window.AicoWebUIState?.reactConversation) stateModalCloseEl.addEventListener('click', closeStateDetails);
 if (!window.AicoWebUIState?.reactConversation) stateModalEl.addEventListener('click', function(event) {
     if (event.target === stateModalEl) closeStateDetails();

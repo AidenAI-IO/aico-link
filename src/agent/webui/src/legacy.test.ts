@@ -20,6 +20,12 @@ describe("protocol bridge", () => {
     input.value = "draft";
     input.dispatchEvent(new Event("input"));
     expect(store.get(composerAtom).draft).toBe("draft");
+    window.setComposerHint("Voice is unavailable", true, true);
+    expect(window.AicoWebUIState.getComposer().hint).toBe(
+      "Voice is unavailable",
+    );
+    window.resetComposerHint();
+    expect(window.AicoWebUIState.getComposer().hint).toBe("");
 
     document.getElementById("loading")!.classList.add("active");
     document.getElementById("pendingSteer")!.classList.remove("hidden");

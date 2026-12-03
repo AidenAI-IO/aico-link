@@ -21,10 +21,8 @@ const stateModalCloseEl = document.getElementById('stateModalClose');
 const maxDraftImageAttachments = 4;
 const maxDraftAttachments = 16;
 
-let fileUploadPending = false;
-let nextAttachmentId = 1;
-let draftAttachments = [];
-let composerHintTimer = null;
+var fileUploadPending = false;
+var draftAttachments = [];
 let currentChatRequestId = '';
 let externalActiveRequestId = '';
 let externalActiveStartedAt = 0;

@@ -3,7 +3,21 @@ import { bytes } from "./resources/model";
 import { createConversationFeed } from "./conversation/feed";
 import { galleryAtom } from "./conversation/overlays";
 import { notifyAtom } from "./notifications";
-import { mediaURL, type ConversationImage } from "./conversation/presentation";
+import {
+  mediaURL,
+  sharedURL,
+  attachmentSource,
+  type ConversationImage,
+} from "./conversation/presentation";
+import type { MessageAttachment } from "./conversation/types";
+import {
+  draftsAtom,
+  uploadPendingAtom,
+  composerHintAtom,
+  clearDraftsAtom,
+  attachmentPayload,
+  type DraftAttachment,
+} from "./composer/attachments";
 import {
   conversationAtom,
   conversationLiveAtom,
@@ -52,10 +66,48 @@ declare global {
       options?: { kind?: "error" | "info"; sticky?: boolean },
     ): void;
     showErrorToast(prefix: string, error: unknown): void;
+    draftAttachments: DraftAttachment[];
+    fileUploadPending: boolean;
+    cloneAttachmentsForTransport(
+      items: DraftAttachment[],
+    ): ReturnType<typeof attachmentPayload>;
+    cloneAttachmentsForMessage(items: DraftAttachment[]): MessageAttachment[];
+    clearDraftAttachments(): void;
+    setComposerHint(text: string, error?: boolean, sticky?: boolean): void;
+    resetComposerHint(): void;
+    safeSharedURL(value?: string): string;
+    isSharedFileURL(value: string): boolean;
+    attachmentDataURL(item: MessageAttachment): string;
+    setComposerState(busy: boolean): void;
   }
 }
 
 export function installLegacyBridge(store: Store): () => void {
+  Object.defineProperty(window, "draftAttachments", {
+    configurable: true,
+    get: () => store.get(draftsAtom),
+    set: (items: DraftAttachment[]) => {
+      store.set(draftsAtom, items);
+    },
+  });
+  Object.defineProperty(window, "fileUploadPending", {
+    configurable: true,
+    get: () => store.get(uploadPendingAtom),
+    set: (pending: boolean) => {
+      store.set(uploadPendingAtom, pending);
+    },
+  });
+  window.cloneAttachmentsForTransport = attachmentPayload;
+  window.cloneAttachmentsForMessage = (items) =>
+    items.map((item) => ({ ...item }));
+  window.clearDraftAttachments = () => store.set(clearDraftsAtom);
+  window.setComposerHint = (text, error = false, sticky = false) =>
+    store.set(composerHintAtom, { text, error, sticky });
+  window.resetComposerHint = () => store.set(composerHintAtom, { text: "" });
+  window.safeSharedURL = sharedURL;
+  window.isSharedFileURL = (value) =>
+    Boolean(sharedURL(value) && !sharedURL(value).endsWith("/"));
+  window.attachmentDataURL = attachmentSource;
   window.showToast = (text, options) =>
     store.set(notifyAtom, text, options?.kind, options?.sticky);
   window.showErrorToast = (prefix, error) =>
@@ -74,7 +126,11 @@ export function installLegacyBridge(store: Store): () => void {
   });
   const bridge: Window["AicoWebUIState"] = {
     getRuntime: () => store.get(runtimeAtom),
-    getComposer: () => store.get(composerAtom),
+    getComposer: () => ({
+      ...store.get(composerAtom),
+      attachmentCount: store.get(draftsAtom).length,
+      hint: store.get(composerHintAtom).text,
+    }),
     getConversation: () => store.get(conversationAtom),
     dispatchConversation: (action) =>
       store.set(dispatchConversationAtom, action),
@@ -143,10 +199,9 @@ export function installLegacyBridge(store: Store): () => void {
       "input",
     ) as HTMLTextAreaElement | null;
     const composer = {
-      attachmentCount:
-        document.getElementById("draftAttachments")?.children.length ?? 0,
+      attachmentCount: store.get(draftsAtom).length,
       draft: input?.value ?? "",
-      hint: document.getElementById("composerHint")?.textContent ?? "",
+      hint: store.get(composerHintAtom).text,
       mode: document.getElementById("sendBtn")?.dataset.mode ?? "send",
     };
     const previousRuntime = store.get(runtimeAtom);
@@ -165,8 +220,18 @@ export function installLegacyBridge(store: Store): () => void {
   };
   const input = document.getElementById("input");
   input?.addEventListener("input", syncDOMState);
+  const refreshAttachments = () => {
+    if (typeof window.setComposerState === "function")
+      window.setComposerState(store.get(runtimeAtom).busy);
+    syncDOMState();
+  };
+  const stopDrafts = store.sub(draftsAtom, refreshAttachments);
+  const stopUploads = store.sub(uploadPendingAtom, refreshAttachments);
   syncDOMState();
   return () => {
+    stopDrafts();
+    stopUploads();
+    store.set(clearDraftsAtom);
     feed.stop();
     input?.removeEventListener("input", syncDOMState);
   };
