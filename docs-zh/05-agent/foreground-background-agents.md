@@ -96,6 +96,7 @@ created -> queued -> running -> completed
 可选择运行真实模型评测：使用配置中的模型、合成的历史值和模拟的设备 shell，对比归档与不归档时的召回效果，包括目标更改和中间插入其他任务的情况，并检查用户保存的屏幕内容仍能通过 `recall_memory` 找到。工具调用轮数有上限，之后再给一轮不带工具的回复；每条结果会记录未命中的原因：查错存储、召回为空、结果未被使用或轮数用完。在固定的测试镜像内运行，设置 `AICO_TASK_MEMORY_LIVE_CONFIG` 指向私有的 `agent.toml`，设置 `AICO_TASK_MEMORY_LIVE_REPEATS=3`；还可设置 `AICO_TASK_MEMORY_LIVE_RESULTS` 指向检出目录以外的位置，保存回复和用量：
 
 ```bash
+cd src/agent
 go test -v -count=1 -timeout=12m ./internal/agent -run '^TestTaskConversationMemoryLive$'
 ```
 

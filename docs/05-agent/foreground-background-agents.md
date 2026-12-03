@@ -254,6 +254,7 @@ private `agent.toml`, `AICO_TASK_MEMORY_LIVE_REPEATS=3`, and optionally
 responses and usage:
 
 ```bash
+cd src/agent
 go test -v -count=1 -timeout=12m ./internal/agent -run '^TestTaskConversationMemoryLive$'
 ```
 
