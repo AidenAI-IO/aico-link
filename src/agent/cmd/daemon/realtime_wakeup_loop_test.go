@@ -15,6 +15,7 @@ import (
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	streamcontract "aico-agent/internal/stream"
 	"nhooyr.io/websocket"
 )
@@ -318,8 +319,36 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 	t.Cleanup(func() { realtimeBeforeClaim = oldClaim })
 	withdrawReady <- h.startBrowser()
 
-	if got := h.nextSession("the queued task update").route; got != agent.RealtimeAudioRouteDevice {
-		t.Fatalf("task update opened a %s session, want device", got)
+	h.noSession("a task update after the browser activation was withdrawn")
+}
+
+func TestWakeupLoopPersistedTaskResultWaitsForUser(t *testing.T) {
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	h := newLoopHarness(t, tasks)
+	changed := queue.Subscribe()
+	if _, err := tasks.Create("background work"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("task result was not published")
+	}
+	h.noSession("a persisted task result")
+	h.post("/api/chat", `{"message":"hello"}`)
+	if got := h.nextSession("the user chat request").route; got != agent.RealtimeAudioRouteText {
+		t.Fatalf("user chat opened %s, want text", got)
+	}
+	if len(queue.ListPending()) != 1 {
+		t.Fatal("task result was lost before delivery")
 	}
 }
 

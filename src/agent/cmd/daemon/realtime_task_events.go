@@ -1,0 +1,250 @@
+package main
+
+import (
+	"slices"
+	"time"
+
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
+)
+
+// realtimeTaskEvents owns only the current delivery attempts. The queue owns
+// all pending outcomes and retains them across provider and process restarts.
+type realtimeTaskEvents struct {
+	queue  *eventqueue.Queue
+	tasks  *agenttask.Manager
+	acking map[string]struct{}
+}
+
+func newRealtimeTaskEvents(tasks *agenttask.Manager) *realtimeTaskEvents {
+	return &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+}
+
+func (e *realtimeTaskEvents) subscribe() <-chan struct{} {
+	if e.queue == nil {
+		return nil
+	}
+	return e.queue.Subscribe()
+}
+
+func (e *realtimeTaskEvents) initialSignal() <-chan struct{} {
+	if e.queue == nil {
+		return nil
+	}
+	ready := make(chan struct{})
+	close(ready)
+	return ready
+}
+
+func (e *realtimeTaskEvents) pending() (out []agenttask.Task) {
+	if e.queue == nil {
+		return nil
+	}
+	for _, record := range e.queue.ListPending() {
+		if _, settling := e.acking[record.ID]; settling {
+			continue
+		}
+		switch record.Kind {
+		case agenttask.EventFinished:
+			if task, ok := agenttask.DecodeFinished(record.Event); ok {
+				out = append(out, task)
+			}
+		case agenttask.EventUserAction:
+			if task, ok := agenttask.DecodeUserAction(record.Event); ok && e.tasks.ActionDelivery(task.ID, record.ID) == agenttask.ActionNeedsPrompt {
+				out = append(out, task)
+			}
+		}
+	}
+	return out
+}
+
+// Reconcile applies task lifecycle changes to the delivery queue. Reads used
+// for batching and send admission have no settlement side effects.
+func (e *realtimeTaskEvents) reconcile() {
+	if e.queue == nil {
+		return
+	}
+	e.flushAcks()
+	for _, record := range e.queue.ListPending() {
+		if record.Kind != agenttask.EventUserAction {
+			continue
+		}
+		task, ok := agenttask.DecodeUserAction(record.Event)
+		if !ok {
+			continue
+		}
+		var err error
+		switch e.tasks.ActionDelivery(task.ID, record.ID) {
+		case agenttask.ActionObsolete:
+			err = e.queue.Withdraw(record.ID)
+		case agenttask.ActionConfirmed:
+			err = e.queue.Ack(record.ID)
+		}
+		if err != nil {
+			logging.Warnf("agent", "realtime", "Settle action event %s: %v", record.ID, err)
+		}
+	}
+}
+
+func (e *realtimeTaskEvents) settle(updates []agenttask.Task) {
+	if e.queue == nil {
+		if e.tasks != nil {
+			e.tasks.CompleteTaskUpdateDelivery(updates)
+		}
+		return
+	}
+	for _, task := range updates {
+		if task.PendingUserAction == nil {
+			if e.acking == nil {
+				e.acking = make(map[string]struct{})
+			}
+			e.acking[agenttask.FinishedEventID(task.ID)] = struct{}{}
+		}
+	}
+	e.flushAcks()
+}
+
+func (e *realtimeTaskEvents) delivered(updates []agenttask.Task) {
+	defer e.settle(updates)
+	if e.queue == nil {
+		return
+	}
+	for _, task := range updates {
+		if action := task.PendingUserAction; action != nil {
+			if err := e.tasks.MarkActionPrompted(task.ID, action.ID); err != nil {
+				logging.Warnf("agent", "realtime", "Persist delivered action prompt %s: %v", action.ID, err)
+			}
+		}
+	}
+}
+
+func deliveryEventID(task agenttask.Task) string {
+	if action := task.PendingUserAction; action != nil {
+		return action.ID
+	}
+	return agenttask.FinishedEventID(task.ID)
+}
+
+func (e *realtimeTaskEvents) flushAcks() {
+	for id := range e.acking {
+		if err := e.queue.Ack(id); err != nil {
+			logging.Warnf("agent", "realtime", "Persist acknowledgement for %s: %v", id, err)
+			continue
+		}
+		delete(e.acking, id)
+	}
+}
+
+func (e *realtimeTaskEvents) resolve(updates []agenttask.Task) []agenttask.Task {
+	live := e.pending()
+	ids := make(map[string]bool, len(live))
+	for _, task := range live {
+		ids[deliveryEventID(task)] = true
+	}
+	out := updates[:0]
+	for _, task := range updates {
+		if ids[deliveryEventID(task)] {
+			out = append(out, task)
+		}
+	}
+	return out
+}
+
+// The volatile task manager is also used by standalone callers and tests.
+func (e *realtimeTaskEvents) restore(updates []agenttask.Task) {
+	if e.queue == nil && e.tasks != nil && len(updates) != 0 {
+		restoreRealtimeTaskUpdates(e.tasks, updates)
+	}
+}
+
+func (e *realtimeTaskEvents) endSession(updates []agenttask.Task) {
+	e.restore(updates)
+	if e.queue == nil && e.tasks != nil {
+		e.tasks.RestoreUserActionTasks(e.tasks.PendingUserActionTasks())
+	}
+}
+
+// realtimeTaskBatch is session-local. A successful send transfers the batch
+// to the response and playback lifecycle. Pending events stay in the queue.
+type realtimeTaskBatch struct {
+	pending  []agenttask.Task
+	ready    bool
+	timer    *time.Timer
+	deadline <-chan time.Time
+}
+
+func (b *realtimeTaskBatch) debounce() {
+	b.ready = false
+	if b.timer == nil {
+		b.timer = time.NewTimer(realtimeTaskResultDebounce)
+	} else {
+		b.timer.Reset(realtimeTaskResultDebounce)
+	}
+	b.deadline = b.timer.C
+}
+
+func (b *realtimeTaskBatch) expire() {
+	b.deadline = nil
+	b.ready = true
+}
+
+func (b *realtimeTaskBatch) close() {
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+}
+
+func (b *realtimeTaskBatch) collect(events *realtimeTaskEvents, inFlight ...[]agenttask.Task) {
+	occupied := make(map[string]bool)
+	for _, tasks := range append(inFlight, b.pending) {
+		for _, task := range tasks {
+			occupied[deliveryEventID(task)] = true
+		}
+	}
+	pending := events.pending()
+	addedNormal := false
+	for _, task := range pending {
+		if !occupied[deliveryEventID(task)] {
+			b.pending = append(b.pending, task)
+			addedNormal = addedNormal || !realtimeTaskAwaitsUserAction(task)
+		}
+	}
+	if addedNormal {
+		b.debounce()
+	}
+	if slices.ContainsFunc(b.pending, realtimeTaskAwaitsUserAction) {
+		b.ready = true
+	}
+}
+
+func (b *realtimeTaskBatch) prepare(events *realtimeTaskEvents) (sending, remaining []agenttask.Task) {
+	if events.queue == nil {
+		b.pending = events.tasks.BeginTaskUpdateDelivery(b.pending)
+		return b.pending, nil
+	}
+	b.pending = events.resolve(b.pending)
+	var urgent, normal []agenttask.Task
+	for _, task := range b.pending {
+		if realtimeTaskAwaitsUserAction(task) {
+			urgent = append(urgent, task)
+		} else {
+			normal = append(normal, task)
+		}
+	}
+	if len(urgent) != 0 {
+		return urgent, normal
+	}
+	if b.deadline != nil {
+		return nil, b.pending
+	}
+	return normal, nil
+}
+
+func (b *realtimeTaskBatch) sent(remaining []agenttask.Task) {
+	b.pending = remaining
+	b.ready = false
+	if len(remaining) != 0 && b.deadline == nil {
+		b.ready = true
+	}
+}

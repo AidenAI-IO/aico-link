@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 type stubQuickCapturer struct {
@@ -73,7 +74,7 @@ func TestQuickCaptureControllerRejectsConcurrentTrigger(t *testing.T) {
 	<-runDone
 
 	controller.mu.Lock()
-	running := controller.running
+	running := controller.done != nil
 	controller.mu.Unlock()
 	if running {
 		t.Fatal("controller still marked running after capture completed")
@@ -105,5 +106,60 @@ func TestQuickCaptureControllerUnavailable(t *testing.T) {
 	var nilController *QuickCaptureController
 	if err := nilController.Trigger(); !errors.Is(err, ErrQuickCaptureUnavailable) {
 		t.Fatalf("nil Trigger() error = %v, want ErrQuickCaptureUnavailable", err)
+	}
+}
+
+type drainingQuickCapturer struct {
+	started, cancelled, release chan struct{}
+}
+
+func (c drainingQuickCapturer) Capture(ctx context.Context) (string, error) {
+	close(c.started)
+	<-ctx.Done()
+	close(c.cancelled)
+	<-c.release
+	return "", ctx.Err()
+}
+
+func TestQuickCapturePauseDrainsBeforeReset(t *testing.T) {
+	capturer := drainingQuickCapturer{
+		started: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{}),
+	}
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(capturer.release) }) }
+	defer unblock()
+	controller := NewQuickCaptureController(capturer, nil)
+	if err := controller.Trigger(); err != nil {
+		t.Fatal(err)
+	}
+	<-capturer.started
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	resetStarted := make(chan struct{})
+	resetDone := make(chan error, 1)
+	go func() {
+		resetDone <- controller.withCapturePaused(ctx, func(context.Context) error {
+			close(resetStarted)
+			return controller.Trigger()
+		})
+	}()
+	select {
+	case <-capturer.cancelled:
+	case <-ctx.Done():
+		t.Fatal("pause did not cancel the in-flight capture")
+	}
+	select {
+	case <-resetStarted:
+		t.Fatal("reset started before the capture exited")
+	default:
+	}
+	unblock()
+	if err := <-resetDone; !errors.Is(err, ErrQuickCaptureUnavailable) {
+		t.Fatalf("trigger during reset returned %v", err)
+	}
+	controller.capturer = &stubQuickCapturer{id: "after-reset"}
+	controller.spawn = func(run func()) { run() }
+	if err := controller.Trigger(); err != nil {
+		t.Fatalf("capture could not resume: %v", err)
 	}
 }
