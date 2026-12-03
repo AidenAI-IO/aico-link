@@ -34,10 +34,12 @@ func DecodeUserAction(event eventqueue.Event) (Task, bool) {
 
 type actionCheckpoint struct {
 	UserActionEvent
-	Prompted  bool   `json:"prompted"`
-	Reply     string `json:"reply,omitempty"`
-	Started   bool   `json:"started,omitempty"`
-	SessionID string `json:"backend_session_id,omitempty"`
+	Prompted       bool   `json:"prompted"`
+	Reply          string `json:"reply,omitempty"`
+	Started        bool   `json:"started,omitempty"`
+	SessionID      string `json:"backend_session_id,omitempty"`
+	ResumePrompt   string `json:"resume_prompt,omitempty"`
+	ResumeRevision uint64 `json:"resume_revision,omitempty"`
 }
 
 type ActionDelivery uint8
@@ -61,8 +63,9 @@ func (m *Manager) restoreActionsLocked() error {
 		if key != actionCheckpointPrefix+cp.Task.ID || cp.ActionID == "" || cp.Task.PendingUserAction == nil || cp.Revision == 0 {
 			return fmt.Errorf("invalid action checkpoint %s", key)
 		}
-		cp.Task.GoalRevision = cp.Revision
-		item := &entry{task: cp.Task, goalRevision: cp.Revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
+		revision := max(cp.Revision, cp.ResumeRevision)
+		cp.Task.GoalRevision = revision
+		item := &entry{task: cp.Task, goalRevision: revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
 		m.tasks[item.task.ID] = item
 		if cp.Started {
 			// The continuation may have changed device state before the crash.
@@ -72,6 +75,9 @@ func (m *Manager) restoreActionsLocked() error {
 		} else if cp.Reply != "" {
 			item.task.PendingUserAction = nil
 			item.nextPrompt = cp.Reply
+			if cp.ResumePrompt != "" {
+				item.nextPrompt = cp.ResumePrompt
+			}
 			item.resumeQueued = true
 			m.pending = append(m.pending, item.task.ID)
 		}

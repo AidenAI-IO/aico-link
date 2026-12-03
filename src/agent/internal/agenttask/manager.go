@@ -878,15 +878,29 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			item.resumeQueued = true
 			break
 		}
-		m.updateGoalLocked(item, prompt)
 		if item.resumeQueued || item.cancel == nil {
 			nextPrompt := formatUpdatedTaskPrompt(oldPrompt, prompt)
 			if item.nextPrompt != "" {
 				nextPrompt = item.nextPrompt + "\n\n" + nextPrompt
 			}
+			if item.resumeQueued && item.action != nil && item.action.Reply != "" {
+				next := *item.action
+				next.ResumePrompt = nextPrompt
+				next.ResumeRevision = item.goalRevision + 1
+				next.Task.Prompt = prompt
+				next.Task.UpdatedAt = m.now().UTC()
+				if err := m.saveActionLocked(item, &next); err != nil {
+					return Task{}, err
+				}
+				item.task.Prompt, item.task.UpdatedAt = next.Task.Prompt, next.Task.UpdatedAt
+				item.goalRevision, item.task.GoalRevision = next.ResumeRevision, next.ResumeRevision
+			} else {
+				m.updateGoalLocked(item, prompt)
+			}
 			item.nextPrompt = nextPrompt
 			break
 		}
+		m.updateGoalLocked(item, prompt)
 		message := SteerMessage{
 			ID:        fmt.Sprintf("%s_goal_%d", taskID, item.goalRevision),
 			Content:   formatUpdatedTaskPrompt(oldPrompt, prompt),

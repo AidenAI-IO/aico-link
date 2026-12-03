@@ -221,6 +221,10 @@ func TestShutdownPreservesConfirmedActionWhileOriginalRunFinishes(t *testing.T) 
 			if err := q.Ack(actionID); err != nil {
 				t.Fatal(err)
 			}
+			updated, err := m.Update(task.ID, "verify the account")
+			if err != nil {
+				t.Fatal(err)
+			}
 			if explicitlyCancel {
 				if _, _, err := m.Cancel(task.ID); err != nil {
 					t.Fatal(err)
@@ -241,8 +245,13 @@ func TestShutdownPreservesConfirmedActionWhileOriginalRunFinishes(t *testing.T) 
 			}
 			select {
 			case prompt := <-resumed:
-				if prompt != "signed in" {
-					t.Fatalf("resume prompt = %q", prompt)
+				want := "signed in\n\n" + formatUpdatedTaskPrompt(task.Prompt, updated.Prompt)
+				if prompt != want {
+					t.Fatalf("resume prompt = %q, want %q", prompt, want)
+				}
+				got := waitForStatus(t, restarted, task.ID, StatusCompleted)
+				if got.Prompt != updated.Prompt || got.GoalRevision != updated.GoalRevision {
+					t.Fatalf("resumed goal = %q at revision %d, want %q at revision %d", got.Prompt, got.GoalRevision, updated.Prompt, updated.GoalRevision)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("confirmed task did not resume after restart")

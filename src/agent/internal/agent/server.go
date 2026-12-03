@@ -3981,13 +3981,16 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	reset := s.runtime.ClearHandoffData
-	if s.handoffInputs != nil {
-		reset = func(ctx context.Context) error {
-			return s.handoffInputs(ctx, s.runtime.ClearHandoffData)
-		}
+	reset := func(ctx context.Context) error {
+		return s.quickCapture.withCapturePaused(ctx, s.runtime.ClearHandoffData)
 	}
-	if err := reset(r.Context()); err != nil {
+	var err error
+	if s.handoffInputs != nil {
+		err = s.handoffInputs(r.Context(), reset)
+	} else {
+		err = reset(r.Context())
+	}
+	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("Handoff reset failed: %v", err)
 		}
