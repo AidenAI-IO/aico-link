@@ -3,12 +3,16 @@ export interface RouteDefinition {
   path: string;
   name?: string;
 }
+export interface RenderOptions {
+  /** The browser already animated this history change, e.g. an iOS edge swipe. */
+  uaTransition: boolean;
+}
 export function createRouter({
   routes,
   render,
 }: {
   routes: RouteDefinition[];
-  render: (route: Route) => void;
+  render: (route: Route, options: RenderOptions) => void;
 }) {
   let active: Route | null = null;
   function match(path: string): Route | null {
@@ -39,7 +43,10 @@ export function createRouter({
     }
     return null;
   }
-  async function navigate(path: string, options: { replace?: boolean; silent?: boolean } = {}) {
+  async function navigate(
+    path: string,
+    options: { replace?: boolean; silent?: boolean; uaTransition?: boolean } = {},
+  ) {
     const url = new URL(path, window.location.origin);
     if (!options.silent) {
       if (options.replace) window.history.replaceState({}, '', url.pathname + url.search);
@@ -48,11 +55,14 @@ export function createRouter({
     }
     const route = match(url.pathname);
     active = route ? { ...route, query: Object.fromEntries(url.searchParams) } : match('/');
-    if (active) render(active);
+    if (active) render(active, { uaTransition: options.uaTransition === true });
     return !!route;
   }
-  const onPopState = () => {
-    void navigate(window.location.pathname + window.location.search, { silent: true });
+  const onPopState = (event: PopStateEvent) => {
+    void navigate(window.location.pathname + window.location.search, {
+      silent: true,
+      uaTransition: event.hasUAVisualTransition === true,
+    });
   };
   const onClick = (event: MouseEvent) => {
     if (

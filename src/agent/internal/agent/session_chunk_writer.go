@@ -18,8 +18,8 @@ import (
 
 // SessionChunkWriter writes conversation chunks to session directories.
 //
-// Chunks are the only record of conversation spans that compaction removed from
-// the live transcript, so the writer also derives the tags and entities that
+// Chunks make conversation spans removed by compaction or task boundaries
+// searchable, so the writer also derives the tags and entities that
 // recall_session_chunks searches on.
 type SessionChunkWriter struct {
 	sessionFolder string

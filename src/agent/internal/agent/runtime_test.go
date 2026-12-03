@@ -178,6 +178,106 @@ func TestRuntimeRun(t *testing.T) {
 	}
 }
 
+func TestRuntimeFreshConversationArchivesPreviousTask(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: append(roleDirectResponses("The featured title is Northbound Lanterns."), roleDirectResponses("Battery is 72%.")...)}
+	model.responses = append(model.responses, roleDirectResponses("Continuing the battery task.")...)
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	ctx := context.Background()
+	for i, request := range []RunRequest{
+		{Input: "Read the bookshop's featured title.", FreshConversation: true},
+		{Input: "Read the battery level.", FreshConversation: true},
+		{Input: "Continue the battery task."},
+	} {
+		if _, err := runtime.Run(ctx, request); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+	}
+	secondPrompt, _ := json.Marshal(model.messages[1])
+	thirdPrompt, _ := json.Marshal(model.messages[2])
+	if strings.Contains(string(secondPrompt), "Northbound Lanterns") || !strings.Contains(string(thirdPrompt), "Battery is 72%.") {
+		t.Fatal("fresh task retained old turns or continuation lost its own turns")
+	}
+	tool, ok := runtime.tools.Get("recall_session_chunks")
+	if !ok {
+		t.Fatal("session recall tool not registered")
+	}
+	output, err := tool.Call(ctx, `{"tags":["bookshop"]}`)
+	if err != nil || !strings.Contains(output, "Northbound Lanterns") {
+		t.Fatalf("previous task is not recallable: %s, %v", output, err)
+	}
+}
+
+func TestRuntimeRestoresSuspendedTaskAfterInterveningTask(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	llmModel := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("login", "request_user_action", `{"reason":"authentication","details":"Log in to read order 4821."}`),
+		contentResponse("Weather is sunny."),
+		contentResponse("Order 4821 has shipped."),
+		contentResponse("Scheduled weather check completed."),
+	}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: llmModel}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	var checkpointA, checkpointB string
+	paused := false
+	_, err := runtime.Run(ctx, RunRequest{
+		Input: "Read order 4821.", FreshConversation: true,
+		OnTaskConversationComplete: func(id string) { checkpointA = id },
+		UserActionHandler:          func(context.Context, HumanHandoffRequest) error { paused = true; return nil },
+	})
+	if err != nil || !paused || checkpointA == "" {
+		t.Fatalf("A did not pause with a checkpoint: paused=%t id=%q err=%v", paused, checkpointA, err)
+	}
+	_, err = runtime.Run(ctx, RunRequest{
+		Input: "Read the weather.", FreshConversation: true,
+		OnTaskConversationComplete: func(id string) { checkpointB = id },
+	})
+	if err != nil || checkpointB == "" || checkpointB == checkpointA {
+		t.Fatalf("B did not start independently: id=%q err=%v", checkpointB, err)
+	}
+	_, err = runtime.Run(ctx, RunRequest{
+		Input: "Logged in now.", TaskConversationID: checkpointA,
+		OnTaskConversationComplete: func(id string) { checkpointA = id },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, _ := json.Marshal(llmModel.messages[2])
+	for _, want := range []string{"Read order 4821.", "Log in to read order 4821.", "Logged in now."} {
+		if !strings.Contains(string(prompt), want) {
+			t.Fatalf("resumed A lost %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(string(prompt), "Weather is sunny") || strings.Contains(string(prompt), "Read the weather") {
+		t.Fatalf("resumed A inherited B's turns: %s", prompt)
+	}
+	if checkpointA == checkpointB {
+		t.Fatal("resuming A reused B's session instead of creating a revision")
+	}
+	// Use the same lineage guard as a scheduled run originating in B.
+	if _, err := runtime.Run(ctx, RunRequest{Input: "Scheduled weather check.", ResumeSessionID: checkpointB}); err != nil {
+		t.Fatalf("B's schedule lost its session lineage: %v", err)
+	}
+	tool, _ := runtime.tools.Get("recall_session_chunks")
+	output, err := tool.Call(ctx, `{"tags":["weather"]}`)
+	if err != nil || !strings.Contains(output, "Weather is sunny") {
+		t.Fatalf("switching back to A did not archive B: %s, %v", output, err)
+	}
+	// Clearing history must prevent a checkpoint from reviving old content.
+	if err := runtime.ClearMemory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkpointCalled := false
+	_, err = runtime.Run(ctx, RunRequest{Input: "Resume old order.", TaskConversationID: checkpointA,
+		OnTaskConversationComplete: func(string) { checkpointCalled = true }})
+	if err == nil || !strings.Contains(err.Error(), "task session was cleared or replaced") || checkpointCalled {
+		t.Fatalf("cleared task resumed or its checkpoint was overwritten: callback=%t err=%v", checkpointCalled, err)
+	}
+}
+
 func TestRuntimeParseFallbackDoesNotPersistInterruptNotice(t *testing.T) {
 	configDir := ensureTestConfigDir(t, t.TempDir())
 	runtime := NewRuntimeWithDeps(
@@ -2463,7 +2563,11 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	runtime.contextManager = manager
 	runtime.logger = nil
 
-	result, err := runtime.Run(context.Background(), RunRequest{Input: "hello"})
+	beforeCompaction := manager.GetSessionID()
+	var checkpoint string
+	result, err := runtime.Run(context.Background(), RunRequest{Input: "hello",
+		OnTaskConversationComplete: func(id string) { checkpoint = id },
+	})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -2472,6 +2576,9 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	}
 	if len(llmModel.messages) != 2 {
 		t.Fatalf("model call count = %d, want 2 (summary + planner)", len(llmModel.messages))
+	}
+	if checkpoint == beforeCompaction || checkpoint != manager.GetSessionID() {
+		t.Fatalf("checkpoint %q did not capture the compacted session %q", checkpoint, manager.GetSessionID())
 	}
 }
 

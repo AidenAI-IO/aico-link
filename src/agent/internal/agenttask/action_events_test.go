@@ -1,6 +1,7 @@
 package agenttask
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -9,15 +10,31 @@ import (
 	"aico-agent/internal/eventqueue"
 )
 
+type checkpointActionRunner struct {
+	resumed chan string
+}
+
+func (r checkpointActionRunner) Run(ctx context.Context, prompt string) (string, error) {
+	id, record := ConversationFromContext(ctx)
+	if prompt == "open the app" {
+		err := UserActionPublisherFromContext(ctx)(UserAction{Reason: "authentication", BackendSessionID: "before-compaction"})
+		record("after-compaction")
+		return "", err
+	}
+	r.resumed <- id
+	return "done", nil
+}
+
 func TestWaitingActionSurvivesManagerRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.json")
+	runner := checkpointActionRunner{resumed: make(chan string, 1)}
 	open := func() (*Manager, *eventqueue.Queue) {
 		t.Helper()
 		q, err := eventqueue.Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := NewManager(&userActionRunner{started: make(chan string, 2)})
+		m := NewManager(runner)
 		if err := m.SetDeliveryQueue(q); err != nil {
 			m.Close()
 			t.Fatal(err)
@@ -60,6 +77,14 @@ func TestWaitingActionSurvivesManagerRestart(t *testing.T) {
 	}
 	if got := m.ActionDelivery(task.ID, actionID); got != ActionConfirmed {
 		t.Fatalf("confirmed delivery state = %v", got)
+	}
+	select {
+	case id := <-runner.resumed:
+		if id != "after-compaction" {
+			t.Fatalf("restored conversation = %q, want latest paused revision", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("confirmed task did not resume")
 	}
 }
 

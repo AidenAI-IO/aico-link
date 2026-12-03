@@ -61,13 +61,17 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: contextmanager.CurrentSessionID(r.backendSessionFolder())})
 		}
 	}
+	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
 	request := agent.RunRequest{
 		WaitForIdle:             true,
-		ResumeSessionID:         agenttask.ResumeSessionFromContext(ctx),
 		Input:                   prompt,
 		Turn:                    agent.NewTextTurnInput(prompt, nil),
 		AsyncEpisodeMaintenance: true,
 		UserActionHandler:       actionHandler,
+		// Each task starts clean; the foreground writes self-contained tasks.
+		FreshConversation:          agenttask.FirstRunFromContext(ctx),
+		TaskConversationID:         conversationID,
+		OnTaskConversationComplete: recordConversation,
 	}
 	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
 		request.StreamScope = stream.EventScope{TaskID: observation.Task.ID}

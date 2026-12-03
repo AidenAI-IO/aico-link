@@ -107,6 +107,30 @@ func StepRecorderFromContext(ctx context.Context) func(Step) {
 	return recorder
 }
 
+type firstRunContextKey struct{}
+
+type conversationContextKey struct{}
+
+type taskConversation struct {
+	id     string
+	record func(string)
+}
+
+// ConversationFromContext returns the last backend conversation checkpoint and
+// a recorder for the checkpoint produced by this run. It stays internal to the
+// task entry rather than becoming part of the foreground task API.
+func ConversationFromContext(ctx context.Context) (string, func(string)) {
+	conversation, _ := ctx.Value(conversationContextKey{}).(taskConversation)
+	return conversation.id, conversation.record
+}
+
+// FirstRunFromContext reports whether this is a task's first run. Reruns
+// after a goal update or a user action continue the same task.
+func FirstRunFromContext(ctx context.Context) bool {
+	first, _ := ctx.Value(firstRunContextKey{}).(bool)
+	return first
+}
+
 type steerControlContextKey struct{}
 
 type SteerMessage struct {
@@ -270,8 +294,9 @@ func (m *Manager) ObservationSnapshot(taskID string) Observation {
 }
 
 type entry struct {
-	task   Task
-	cancel context.CancelFunc
+	task           Task
+	cancel         context.CancelFunc
+	conversationID string
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
 	silent          bool
@@ -1264,10 +1289,7 @@ func (m *Manager) runTask(taskID string) {
 		item.appliedRevision = item.goalRevision
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
-		var resumeSessionID string
-		if item.action != nil && item.action.Reply != "" {
-			resumeSessionID = item.action.SessionID
-		}
+		conversationID := item.conversationID
 		m.observeLocked(item, "running")
 		if advanced {
 			m.observeLocked(item, "goal_applied")
@@ -1275,9 +1297,16 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Unlock()
 
 		runCtx := context.WithValue(taskCtx, taskContextKey{}, func() Observation { return m.ObservationSnapshot(taskID) })
-		if resumeSessionID != "" {
-			runCtx = context.WithValue(runCtx, resumeSessionKey{}, resumeSessionID)
-		}
+		runCtx = context.WithValue(runCtx, conversationContextKey{}, taskConversation{
+			id: conversationID,
+			record: func(id string) {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if current := m.tasks[taskID]; current != nil {
+					m.recordConversationLocked(current, id)
+				}
+			},
+		})
 		runCtx = context.WithValue(runCtx, userActionHandlerContextKey{}, func(action UserAction) error {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -1309,6 +1338,11 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
+		// A rerun without a checkpoint (the first run failed before recording
+		// one) must still leave the previous task's conversation.
+		if !alreadyStarted || conversationID == "" {
+			runCtx = context.WithValue(runCtx, firstRunContextKey{}, true)
+		}
 		result, err := m.runner.Run(runCtx, prompt)
 		cancel()
 

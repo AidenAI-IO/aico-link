@@ -1,13 +1,13 @@
 package agenttask
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	"github.com/google/uuid"
 )
 
@@ -62,7 +62,7 @@ func (m *Manager) restoreActionsLocked() error {
 			return fmt.Errorf("invalid action checkpoint %s", key)
 		}
 		cp.Task.GoalRevision = cp.Revision
-		item := &entry{task: cp.Task, goalRevision: cp.Revision, appliedRevision: cp.Revision, action: &cp}
+		item := &entry{task: cp.Task, goalRevision: cp.Revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
 		m.tasks[item.task.ID] = item
 		if cp.Started {
 			// The continuation may have changed device state before the crash.
@@ -182,9 +182,16 @@ func (m *Manager) validateActionContext(sessionID string) error {
 	return nil
 }
 
-type resumeSessionKey struct{}
-
-func ResumeSessionFromContext(ctx context.Context) string {
-	id, _ := ctx.Value(resumeSessionKey{}).(string)
-	return id
+// A paused task can be recovered after restart. Save the final revision
+// alongside the action so recovery and in-process continuation restore the
+// same conversation.
+func (m *Manager) recordConversationLocked(item *entry, id string) {
+	item.conversationID = id
+	if cp := item.action; cp != nil && !cp.Started && id != "" && cp.SessionID != id {
+		next := *cp
+		next.SessionID = id
+		if err := m.saveActionLocked(item, &next); err != nil {
+			logging.Warnf("agent", "tasks", "Persist conversation revision for %s: %v", item.task.ID, err)
+		}
+	}
 }
