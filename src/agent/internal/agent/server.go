@@ -74,6 +74,7 @@ type Server struct {
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
 	stopInputsForHandoff    func()
+	clearInputsAndHistory   func(context.Context, func(context.Context) error) error
 	usbIngress              USBIngress
 	runtime                 *Runtime
 	addr                    string
@@ -3914,7 +3915,7 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear memory failed: %v", err)
 		}
@@ -3936,7 +3937,7 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearAllMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearAllMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear all memory failed: %v", err)
 		}
@@ -3950,6 +3951,19 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// SetHistoryClear installs the input lifecycle's history-clear coordination
+// before serving HTTP.
+func (s *Server) SetHistoryClear(clear func(context.Context, func(context.Context) error) error) {
+	s.clearInputsAndHistory = clear
+}
+
+func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	if s.clearInputsAndHistory != nil {
+		return s.clearInputsAndHistory(ctx, clear)
+	}
+	return clear(ctx)
 }
 
 // SetHandoffInputStop installs the daemon's input shutdown before serving HTTP.

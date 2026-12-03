@@ -170,9 +170,8 @@ arrives while the farewell response is still active is queued until its
 is pending, task updates and voice notifications are not injected, so a queued
 result cannot start a new response during the goodbye.
 
-Background work continues during standby. A pending task result or user action
-request activates a text-only Realtime session. Its replies are saved to the
-conversation history. The activation does not open the microphone or speaker.
+Background work continues during standby. Task results and user action requests
+remain pending until the user starts or resumes a Realtime session.
 
 ## Task lifecycle
 
@@ -324,7 +323,7 @@ the task manager handles those state changes separately.
 flowchart TD
     T["Task manager: result or waiting action"] -->|"Publish event and checkpoint"| Q["Persistent EventQueue"]
     Q -->|"Signal change and list pending"| D["Realtime delivery: batch, prioritize, retry"]
-    D -->|"Send on idle, open text from standby"| S["Realtime session"]
+    D -->|"Send when the active session is idle"| S["Realtime session"]
     S -->|"Text saved or voice playback drained"| D
     S -->|"User confirms action"| T
     T -->|"Confirmation saved"| D
@@ -333,13 +332,16 @@ flowchart TD
 
 The task manager publishes `task.finished` to a persistent event queue. The
 realtime daemon subscribes to changes and reads pending events without
-claiming them. It batches normal-priority outcomes in a 500 ms sliding window
-and injects them as a user message once the foreground is idle. Live speech,
-active model responses and bridged chat requests take precedence.
+claiming them once a user has activated the session. It batches normal-priority
+outcomes in a 500 ms sliding window and injects them as a user message once the
+foreground is idle. Live speech, active model responses and bridged chat requests
+take precedence.
 
 Text delivery is acknowledged after the reply is saved to the conversation
 history. Voice delivery waits for playback to drain. Unacknowledged events
-remain pending across provider and process restarts. A failure while recording
+remain pending across provider and process restarts. The queue retains the last
+100 settled IDs for publish deduplication. Clearing conversation history also
+clears pending task events and their checkpoints. A failure while recording
 an acknowledgement can cause a repeat after restarting the process. The
 foreground can also settle an interrupted voice result if the user does not
 want to hear the rest. See [Event and history lifecycle](realtime-voice.md#event-and-history-lifecycle).

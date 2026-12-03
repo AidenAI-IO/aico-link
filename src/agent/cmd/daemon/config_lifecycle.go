@@ -467,6 +467,38 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	}, nil
 }
 
+// clearHistory drains the realtime consumer and joins its task manager before
+// replacing queue state. Keep the loop stopped until the history clear ends.
+func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.quiescing.Load() {
+		return fmt.Errorf("input controller is closing")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cfg := c.cfg
+	if cfg.InputModeOrDefault() == "realtime" && c.shutdown != nil {
+		c.shutdownVoice()
+		<-c.done
+		defer func() {
+			if !c.quiescing.Load() {
+				c.startVoice(cfg, c.dialog)
+			}
+		}()
+	}
+	path := agentpath.RealtimeEventQueueFile(cfg.ConfigDir)
+	if _, err := os.Stat(path); err == nil {
+		if err := eventqueue.ResetFile(path); err != nil {
+			return fmt.Errorf("clear realtime event queue: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect realtime event queue: %w", err)
+	}
+	return clear(ctx)
+}
+
 // StopForShutdown marks the lifecycle as closing so a configuration
 // preparation cancelled by Runtime.StopConfigReloads leaves the drained voice
 // loop stopped instead of restarting it. Call before StopConfigReloads.

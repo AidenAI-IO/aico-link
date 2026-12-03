@@ -199,7 +199,7 @@ for every endpoint; only the audio path differs.
 
 | Route | Started by | Microphone and speaker |
 | --- | --- | --- |
-| `device` | Wake word, MCU wakeup, or task update | Board audio through `audio_service` (or the local host backend) |
+| `device` | Wake word or MCU wakeup | Board audio through `audio_service` (or the local host backend) |
 | `web` | The voice button in the Web UI | The browser that pressed it, over `/api/realtime/voice/ws` |
 | `text` | A `/api/chat` message while no conversation is running | None; the provider is asked for text replies |
 

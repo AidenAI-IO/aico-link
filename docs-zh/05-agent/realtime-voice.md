@@ -163,7 +163,7 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 
 | 路由 | 发起方式 | 麦克风与扬声器 |
 | --- | --- | --- |
-| `device` | 唤醒词、MCU 唤醒或任务更新 | 通过 `audio_service`（或本地主机后端）使用开发板音频 |
+| `device` | 唤醒词或 MCU 唤醒 | 通过 `audio_service`（或本地主机后端）使用开发板音频 |
 | `web` | Web UI 中的语音按钮 | 按下按钮的浏览器，通过 `/api/realtime/voice/ws` |
 | `text` | 没有对话在运行时的一条 `/api/chat` 消息 | 无；向提供商请求文本回复 |
 
