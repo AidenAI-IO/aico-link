@@ -1264,8 +1264,11 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, userActionHandlerContextKey{}, func(action UserAction) error {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if current, exists := m.tasks[taskID]; exists && current.task.Status == StatusRunning && !current.resumeQueued {
+			if current, exists := m.tasks[taskID]; exists && !m.closed && current.task.Status == StatusRunning && !current.resumeQueued {
 				if m.deliveryQueue != nil {
+					if current.appliedRevision != current.goalRevision {
+						return errors.New("task goal changed before the user action request")
+					}
 					return m.publishActionLocked(current, action)
 				}
 				current.task.PendingUserAction = &action
@@ -1299,6 +1302,10 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
+		if m.closed && item.action != nil && item.task.PendingUserAction != nil {
+			m.mu.Unlock()
+			return
+		}
 		if item.task.Status == StatusCancelled || item.task.Status == StatusFailed || item.task.Status == StatusCompleted {
 			m.mu.Unlock()
 			return
