@@ -5,16 +5,16 @@ port 8080. Vite writes the checked-in browser bundle to
 `../internal/agent/web_ui/assets/app.js`; the Go Agent embeds that directory in
 its binary.
 
-The migration is intentionally incremental. One React root and Jotai provider
-now own the application chrome, activity layer, composer, conversation, and shared UI state;
-portals preserve the existing layout slots while avoiding independent React
-trees. The existing protocol services under
-`../internal/agent/web_ui/scripts/` continue to own chat requests, voice, and
-device communication while those modules are moved behind typed React hooks.
-The bridge in `src/legacy.ts` connects protocol updates to Jotai without watching
-the document for mutations. The remaining `projectedMessages` global is an
-accessor for `conversationAtom`, so history, live transport updates, and React
-share one array. `Conversation` renders that array with stable React keys for
+One React root and Jotai provider own the application chrome, activity layer,
+composer, conversation, and shared UI state. Portals preserve the existing layout
+slots while avoiding independent React trees. `src/runtime/application.ts` owns
+the chat transport, conversation feed, semantic events, and voice runtime for one
+page lifetime. Views consume atoms and invoke typed actions; protocol code does
+not read or mutate form controls. The application closes streams, cancels
+requests and timers, and releases local audio on page exit. A restored browser
+back/forward-cache page starts a fresh application lifetime.
+
+`Conversation` renders raw records from `conversationAtom` with stable React keys for
 messages, tool groups, and entries. Reasoning, spoken segments, tool details,
 attachments, state details, and the image viewer are React components. Stream
 completion updates the same elements, preserving expanded rows, focus, and audio
@@ -23,14 +23,23 @@ prepends older messages, including scrolling performed while the fetch was pendi
 
 Pure identity, grouping, Markdown/speech parsing, and text reveal live in
 `src/conversation/`. React text nodes render model output without interpreting
-raw HTML. The build also generates the dependency-free classic
-`scripts/conversation_projection.js` entry from those same modules for the
-remaining protocol services and regression tests. The original DOM renderers
-remain only as a compatibility path; they do not render the React chat view.
+raw HTML. The classic chat, voice, bootstrap, compatibility projection, and DOM
+renderers have been removed. Transport and rendering tests exercise the same
+typed modules as the application.
 
-Remaining migration areas include voice/request transport ownership.
-Their APIs and existing behavior are retained
-while those modules move into the typed application layer.
+The request stream reports delivery and failures, while the raw conversation feed
+is the only source of displayed assistant records. HTTP recovery never replaces
+them with model context or request-completion text. Running requests and pending
+steers share atoms with the composer and activity layer. Stopping requires a
+second activation within three seconds; rejected steers restore an empty draft.
+
+`src/voice/` owns browser microphone capture, resampling, WebSocket PCM transport,
+and scheduled playback. Vite builds its AudioWorklet as a separate embedded
+asset. Ending a session stops tracks, playback, metering, timers, and sockets;
+microphone permission granted after cancellation is released immediately. Muting
+the microphone clears buffered capture, and speaker mute controls a shared gain
+node. Remote/device sessions remain available through status polling and typed
+mute/stop actions.
 
 The composer owns attachment drafts, file selection, paste handling, and upload
 progress in Jotai. Mixed batches preserve successful images and files when

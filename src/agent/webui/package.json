@@ -7,7 +7,7 @@
     "node": ">=22.23.2"
   },
   "scripts": {
-    "build": "vite build --config vite.projection.config.ts && vite build",
+    "build": "vite build",
     "test": "vitest run",
     "lint": "eslint src vite*.config.ts eslint.config.js",
     "format": "prettier --write .",

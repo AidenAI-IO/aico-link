@@ -1,7 +1,8 @@
-import { useAtom, useAtomValue } from "jotai";
+import { useAtom, useAtomValue, useStore } from "jotai";
+import { useEffect, useRef } from "react";
 import { menuOpenAtom, runtimeAtom, themeAtom } from "./state";
 import { toggleTheme } from "./theme";
-import { agentWebStore } from "./state";
+import { runtimeActionsAtom } from "./runtime/state";
 
 function Icon({ children }: { children: React.ReactNode }) {
   return (
@@ -16,6 +17,24 @@ export function TopBar() {
   const runtime = useAtomValue(runtimeAtom);
   const [menuOpen, setMenuOpen] = useAtom(menuOpenAtom);
   const nextTheme = theme === "light" ? "dark" : "light";
+  const store = useStore();
+  const actions = useAtomValue(runtimeActionsAtom);
+  const menuRoot = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (!menuRoot.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menuOpen, setMenuOpen]);
 
   return (
     <header className="topbar" data-busy={runtime.busy || undefined}>
@@ -57,7 +76,7 @@ export function TopBar() {
           type="button"
           className="topbar-icon-btn theme-toggle"
           id="themeToggle"
-          onClick={() => toggleTheme(agentWebStore)}
+          onClick={() => toggleTheme(store)}
           title={`Switch to ${nextTheme} theme`}
           aria-label={`Switch to ${nextTheme} theme`}
         >
@@ -76,6 +95,7 @@ export function TopBar() {
         <details
           className="topbar-menu"
           id="topbarMenu"
+          ref={menuRoot}
           open={menuOpen}
           onToggle={(event) => setMenuOpen(event.currentTarget.open)}
         >
@@ -110,7 +130,7 @@ export function TopBar() {
             <button
               type="button"
               className="danger"
-              onClick={() => window.clearSession()}
+              onClick={() => void actions?.clear()}
             >
               <Icon>
                 <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
@@ -121,7 +141,7 @@ export function TopBar() {
             <button
               type="button"
               className="danger"
-              onClick={() => window.clearSessionAndMemory()}
+              onClick={() => void actions?.clear(true)}
             >
               <Icon>
                 <path d="M3 6h18" />

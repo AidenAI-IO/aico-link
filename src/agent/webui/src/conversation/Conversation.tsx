@@ -1,6 +1,7 @@
 import { useAtom, useAtomValue } from "jotai";
 import {
   Component,
+  useCallback,
   memo,
   useLayoutEffect,
   useMemo,
@@ -44,6 +45,7 @@ import {
 import { ToolGroup } from "./ToolGroup";
 import { ConversationScroll, useRevealedMessage } from "./useRevealedMessage";
 import type { ConversationMessage } from "./types";
+import { conversationPagingAtom } from "../runtime/state";
 
 function Message({
   message,
@@ -246,6 +248,7 @@ class ScrollBoundary extends Component<
     messages: ConversationMessage[];
     prepend: boolean;
     sticky: RefObject<boolean>;
+    onRender(): void;
     children: ReactNode;
   },
   Record<string, never>,
@@ -279,7 +282,7 @@ class ScrollBoundary extends Component<
         .find((button) => button.dataset.toolEntryKey === snapshot.focusedEntry)
         ?.focus({ preventScroll: true });
     }
-    queueMicrotask(() => window.fillConversationWithOlderHistory?.());
+    queueMicrotask(this.props.onRender);
   }
   render() {
     return this.props.children;
@@ -291,16 +294,29 @@ export function Conversation() {
   const live = useAtomValue(conversationLiveAtom);
   const prepend = useAtomValue(conversationPrependAtom);
   const sticky = useRef(true);
+  const paging = useAtomValue(conversationPagingAtom);
+  const fillOlder = useCallback(() => {
+    const element = document.getElementById("conversation");
+    if (
+      element &&
+      paging?.hasOlder() &&
+      element.scrollHeight <= element.clientHeight + 110
+    )
+      void paging.loadOlder();
+  }, [paging]);
+  useLayoutEffect(fillOlder, [fillOlder, messages]);
   useLayoutEffect(() => {
     const element = document.getElementById("conversation");
     if (!element) return;
     const scroll = () => {
       sticky.current =
         element.scrollHeight - element.scrollTop - element.clientHeight < 72;
+      if (element.scrollTop < 110 && paging?.hasOlder())
+        void paging.loadOlder();
     };
     element.addEventListener("scroll", scroll, { passive: true });
     return () => element.removeEventListener("scroll", scroll);
-  }, []);
+  }, [paging]);
   const items = useMemo(
     () =>
       groupConversationItems(
@@ -310,7 +326,12 @@ export function Conversation() {
   );
   return (
     <ConversationScroll value={sticky}>
-      <ScrollBoundary messages={messages} prepend={prepend} sticky={sticky}>
+      <ScrollBoundary
+        messages={messages}
+        prepend={prepend}
+        sticky={sticky}
+        onRender={fillOlder}
+      >
         <div className="conversation-inner">
           <div
             className={`empty-state${items.length ? " hidden" : ""}`}
@@ -342,10 +363,4 @@ export function Conversation() {
       <ImageViewer />
     </ConversationScroll>
   );
-}
-
-declare global {
-  interface Window {
-    fillConversationWithOlderHistory?(): void;
-  }
 }

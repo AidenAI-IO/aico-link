@@ -1,25 +1,32 @@
 import { Provider } from "jotai";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Composer } from "./Composer";
-import { agentWebStore, composerAtom } from "./state";
+import { agentWebStore } from "./state";
 import { draftsAtom } from "./composer/attachments";
+import {
+  chatStateAtom,
+  draftTextAtom,
+  runtimeActionsAtom,
+} from "./runtime/state";
+import { mockActions } from "./runtime/test-helpers";
+
+afterEach(cleanup);
 
 describe("Composer", () => {
+  let actions: ReturnType<typeof mockActions>;
   beforeEach(() => {
     agentWebStore.set(draftsAtom, [
       { id: 1, kind: "file", name: "notes.txt", size: 5 },
       { id: 2, kind: "file", name: "report.csv", size: 8 },
     ]);
-    agentWebStore.set(composerAtom, {
-      attachmentCount: 2,
-      draft: "continue the task",
-      hint: "",
-      mode: "steer",
-    });
-    window.sendMessage = vi.fn();
-    window.toggleRealtimeVoiceMute = vi.fn();
-    window.toggleRealtimeVoiceSpeaker = vi.fn();
+    agentWebStore.set(draftTextAtom, "continue the task");
+    agentWebStore.set(chatStateAtom, (state) => ({
+      ...state,
+      external: { id: "run", startedAt: Date.now(), steerable: true },
+    }));
+    actions = mockActions();
+    agentWebStore.set(runtimeActionsAtom, actions);
   });
 
   it("renders the protocol-compatible controls from shared state", () => {
@@ -37,7 +44,7 @@ describe("Composer", () => {
     expect(container.querySelector("#draftAttachments")).not.toBeNull();
 
     fireEvent.submit(form!);
-    expect(window.sendMessage).toHaveBeenCalledOnce();
+    expect(actions.send).toHaveBeenCalledOnce();
     expect(screen.getByRole("button", { name: "Add file" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
     expect(document.activeElement).toBe(

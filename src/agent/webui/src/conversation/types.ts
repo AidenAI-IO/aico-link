@@ -39,12 +39,6 @@ export interface ConversationMessage {
   [key: string]: unknown;
 }
 
-export type ConversationAction =
-  | { type: "history"; messages: ConversationMessage[] }
-  | { type: "remove"; key: string }
-  | { type: "final"; message: ConversationMessage }
-  | { type: "live"; message: ConversationMessage; beforeRequestId?: string };
-
 export type ConversationItem =
   | { type: "tools"; key: string; messages: ConversationMessage[] }
   | { type: "message"; message: ConversationMessage };

@@ -13,7 +13,5 @@ tar -C "${source_root}/src/agent/webui" --exclude=node_modules --exclude=coverag
 cd "${test_dir}/webui"
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
-for artifact in assets/app.js scripts/conversation_projection.js; do
-    cmp "${test_dir}/internal/agent/web_ui/${artifact}" \
-        "${source_root}/src/agent/internal/agent/web_ui/${artifact}"
-done
+diff -ru "${test_dir}/internal/agent/web_ui/assets" \
+    "${source_root}/src/agent/internal/agent/web_ui/assets"

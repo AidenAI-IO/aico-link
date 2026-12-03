@@ -12,7 +12,7 @@ export default defineConfig({
     setupFiles: ["./src/test-setup.ts"],
   },
   build: {
-    emptyOutDir: false,
+    emptyOutDir: true,
     outDir: resolve(import.meta.dirname, "../internal/agent/web_ui/assets"),
     lib: {
       entry: resolve(import.meta.dirname, "src/main.tsx"),

@@ -1,22 +1,19 @@
-import { useAtomValue, useSetAtom } from "jotai";
-import { useRef } from "react";
-import { composerAtom, runtimeAtom } from "./state";
+import { useAtom, useAtomValue, useSetAtom } from "jotai";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { runtimeAtom } from "./state";
+import { composerViewAtom } from "./composer/view";
+import { useBusySweep } from "./composer/useBusySweep";
+import {
+  draftTextAtom,
+  runtimeActionsAtom,
+  voiceViewAtom,
+} from "./runtime/state";
 import { DraftAttachments, ComposerHint } from "./composer/AttachmentDrafts";
 import {
   addAttachmentsAtom,
   clipboardImages,
-  draftsAtom,
-  uploadPendingAtom,
   maxAttachments,
 } from "./composer/attachments";
-
-declare global {
-  interface Window {
-    sendMessage(): void;
-    toggleRealtimeVoiceMute(): void;
-    toggleRealtimeVoiceSpeaker(): void;
-  }
-}
 
 function Icon({
   className,
@@ -33,28 +30,47 @@ function Icon({
 }
 
 export function Composer() {
-  const snapshot = useAtomValue(composerAtom);
-  const drafts = useAtomValue(draftsAtom);
-  const uploading = useAtomValue(uploadPendingAtom);
+  const view = useAtomValue(composerViewAtom);
+  const actions = useAtomValue(runtimeActionsAtom);
+  const voice = useAtomValue(voiceViewAtom);
+  const [text, setText] = useAtom(draftTextAtom);
   const busy = useAtomValue(runtimeAtom).busy;
+  const sweep = useBusySweep(busy);
   const addFiles = useSetAtom(addAttachmentsAtom);
   const fileButton = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const resize = () => {
+    if (input.current) {
+      input.current.style.height = "auto";
+      input.current.style.height = `${Math.min(input.current.scrollHeight, 180)}px`;
+    }
+  };
+  useLayoutEffect(resize, [text, view.count]);
+  useEffect(() => {
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
 
   return (
     <form
       className="composer"
-      data-attachment-count={drafts.length}
-      data-draft-present={snapshot.draft.trim() ? "true" : undefined}
-      data-primary-mode={snapshot.mode}
+      data-attachment-count={view.count}
+      data-draft-present={view.draft.trim() ? "true" : undefined}
+      data-primary-mode={view.mode}
       onSubmit={(event) => {
         event.preventDefault();
-        window.sendMessage();
+        void actions?.send();
       }}
     >
-      <div className="composer-shell" id="composerShell">
+      <div
+        className={`composer-shell${sweep ? " busy" : ""}`}
+        id="composerShell"
+      >
         <input
           type="file"
           id="fileInput"
+          ref={fileInput}
           className="hidden-input"
           multiple
           onChange={async (event) => {
@@ -74,9 +90,22 @@ export function Composer() {
         <DraftAttachments />
         <textarea
           id="input"
+          ref={input}
           className="composer-input"
           rows={1}
-          placeholder="Message Aico"
+          placeholder={view.placeholder}
+          value={text}
+          onChange={(event) => setText(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              void actions?.send(true);
+            }
+          }}
           onPaste={(event) => {
             const files = clipboardImages(event.clipboardData);
             if (files.length) {
@@ -92,10 +121,10 @@ export function Composer() {
               className="composer-icon-btn"
               id="fileBtn"
               ref={fileButton}
-              onClick={() => document.getElementById("fileInput")?.click()}
-              disabled={uploading || busy || drafts.length >= maxAttachments}
+              onClick={() => fileInput.current?.click()}
+              disabled={view.fileDisabled}
               title={
-                drafts.length >= maxAttachments
+                view.count >= maxAttachments
                   ? "Attachment limit reached"
                   : "Add file"
               }
@@ -110,12 +139,12 @@ export function Composer() {
           <div className="composer-actions">
             <button
               type="button"
-              className="composer-icon-btn voice-toggle hidden"
+              className={`composer-icon-btn voice-toggle${voice.active ? "" : " hidden"}${voice.muted ? " off" : ""}`}
               id="voiceMuteBtn"
-              onClick={() => window.toggleRealtimeVoiceMute()}
-              title="Mute microphone"
-              aria-label="Mute microphone"
-              aria-pressed="false"
+              onClick={() => void actions?.toggleMute()}
+              title={voice.muted ? "Unmute microphone" : "Mute microphone"}
+              aria-label={voice.muted ? "Unmute microphone" : "Mute microphone"}
+              aria-pressed={voice.muted}
             >
               <Icon className="voice-icon-on">
                 <rect x="9" y="3" width="6" height="11" rx="3" />
@@ -127,12 +156,14 @@ export function Composer() {
             </button>
             <button
               type="button"
-              className="composer-icon-btn voice-toggle hidden"
+              className={`composer-icon-btn voice-toggle${voice.active ? "" : " hidden"}${voice.speakerMuted ? " off" : ""}`}
               id="voiceSpeakerBtn"
-              onClick={() => window.toggleRealtimeVoiceSpeaker()}
-              title="Mute speaker"
-              aria-label="Mute speaker"
-              aria-pressed="false"
+              onClick={() => void actions?.toggleSpeaker()}
+              title={voice.speakerMuted ? "Unmute speaker" : "Mute speaker"}
+              aria-label={
+                voice.speakerMuted ? "Unmute speaker" : "Mute speaker"
+              }
+              aria-pressed={voice.speakerMuted}
             >
               <Icon className="voice-icon-on">
                 <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" />
@@ -147,9 +178,10 @@ export function Composer() {
               type="submit"
               className="composer-primary-btn"
               id="sendBtn"
-              title="Send"
-              aria-label="Send"
-              data-mode="send"
+              title={view.label}
+              aria-label={view.label}
+              data-mode={view.mode}
+              disabled={view.disabled || !actions}
             >
               <Icon className="primary-icon-send">
                 <path d="M12 19V5M6 11l6-6 6 6" />

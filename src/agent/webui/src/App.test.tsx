@@ -34,14 +34,6 @@ describe("App", () => {
       services: document.getElementById("services-target")!,
       workspace: document.getElementById("workspace-target")!,
     };
-    window.clearSession = vi.fn();
-    window.clearSessionAndMemory = vi.fn();
-    window.cancelCurrentRun = vi.fn();
-    window.cancelPendingSteer = vi.fn();
-    window.markStopRunPointer = vi.fn();
-    window.sendMessage = vi.fn();
-    window.toggleRealtimeVoiceMute = vi.fn();
-    window.toggleRealtimeVoiceSpeaker = vi.fn();
   });
 
   it("renders all migrated surfaces from one provider", () => {

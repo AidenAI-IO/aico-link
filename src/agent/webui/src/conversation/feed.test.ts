@@ -5,7 +5,7 @@ import {
   type ConversationPage,
   type RawMessage,
 } from "./feed";
-import { assistantMessageForToolCall, messageIdentity } from "./projection";
+import { messageIdentity } from "./projection";
 import type { ConversationMessage } from "./types";
 
 class MockSource {
@@ -73,7 +73,6 @@ describe("raw conversation feed", () => {
     );
     expect(completed[1].content).toBe("partial answer");
     expect(completed[1].timestamp).toBe(draft.timestamp);
-    expect(assistantMessageForToolCall(tool)).toBeNull();
     const replayed = mergeRawMessages(completed, streamed);
     expect(replayed[1].content).toBe("partial answer");
     const transcript = {

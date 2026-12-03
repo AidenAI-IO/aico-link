@@ -1,4 +1,10 @@
 import { atom, createStore } from "jotai/vanilla";
+import {
+  activeRunAtom,
+  chatStateAtom,
+  connectedAtom,
+  voiceViewAtom,
+} from "./runtime/state";
 
 export type Theme = "dark" | "light";
 
@@ -9,26 +15,12 @@ export interface RuntimeSnapshot {
   voiceActive: boolean;
 }
 
-export interface ComposerSnapshot {
-  attachmentCount: number;
-  draft: string;
-  hint: string;
-  mode: string;
-}
-
 export const themeAtom = atom<Theme>("dark");
 export const menuOpenAtom = atom(false);
-export const runtimeAtom = atom<RuntimeSnapshot>({
-  busy: false,
-  connected: true,
-  steerPending: false,
-  voiceActive: false,
-});
-export const composerAtom = atom<ComposerSnapshot>({
-  attachmentCount: 0,
-  draft: "",
-  hint: "",
-  mode: "send",
-});
-
+export const runtimeAtom = atom<RuntimeSnapshot>((get) => ({
+  busy: Boolean(get(activeRunAtom)) || get(chatStateAtom).stopping,
+  connected: get(connectedAtom),
+  steerPending: Boolean(get(chatStateAtom).pending),
+  voiceActive: get(voiceViewAtom).active,
+}));
 export const agentWebStore = createStore();

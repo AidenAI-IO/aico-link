@@ -52,6 +52,7 @@ export function mergeRawMessages(
 
 export function createConversationFeed(callbacks: FeedCallbacks) {
   let session = "";
+  let stopped = false;
   // Only HTTP snapshots advance this watermark. SSE delivery is best-effort;
   // a reconnect must fetch updates even if later notifications were received.
   let revision = 0;
@@ -85,6 +86,7 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
     if (source) return;
     source = new EventSource("/api/conversation/events");
     source.onmessage = (event) => {
+      if (stopped) return;
       let update: {
         session_id: string;
         revision?: number;
@@ -200,6 +202,7 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
   }
 
   function load(): Promise<void> {
+    if (stopped) return Promise.resolve();
     connect();
     if (request) return request;
     request = read(false);
@@ -207,6 +210,7 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
   }
 
   function loadOlder(): Promise<void> {
+    if (stopped) return Promise.resolve();
     if (!initialized || start <= 0 || request)
       return request ?? Promise.resolve();
     request = read(true);
@@ -217,7 +221,9 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
     load,
     loadOlder,
     hasOlder: () => initialized && start > 0,
+    reset: () => reset(""),
     stop() {
+      stopped = true;
       generation++;
       controller?.abort();
       clearTimeout(retry);

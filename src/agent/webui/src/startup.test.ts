@@ -28,11 +28,14 @@ describe("embedded Web UI startup", () => {
     class MockSource {
       static CLOSED = 2;
       readyState = 1;
+      closed = false;
       onmessage: ((event: { data: string }) => void) | null = null;
       constructor(url: string) {
         sources.set(url, this);
       }
-      close() {}
+      close() {
+        this.closed = true;
+      }
     }
     let revision = 2;
     let messages = [
@@ -150,7 +153,22 @@ describe("embedded Web UI startup", () => {
       expect(
         fetch.mock.calls.some(([path]) => path.startsWith("/api/history")),
       ).toBe(false);
+      const beforeRestore = [...sources.values()];
+      window.dispatchEvent(
+        new window.PageTransitionEvent("pagehide", { persisted: true }),
+      );
+      expect(beforeRestore.every((source) => source.closed)).toBe(true);
+      window.dispatchEvent(
+        new window.PageTransitionEvent("pageshow", { persisted: true }),
+      );
+      await vi.waitFor(() =>
+        expect(sources.get("/api/conversation/events")).not.toBe(
+          beforeRestore[0],
+        ),
+      );
+      expect(window.document.querySelector(".message.assistant")).toBe(reply);
     } finally {
+      window.dispatchEvent(new window.PageTransitionEvent("pagehide"));
       window.close();
     }
   });
