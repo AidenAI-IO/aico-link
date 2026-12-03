@@ -1,6 +1,7 @@
 package agenttask
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,9 +23,10 @@ type UserActionEvent struct {
 
 type actionCheckpoint struct {
 	UserActionEvent
-	Prompted bool   `json:"prompted"`
-	Reply    string `json:"reply,omitempty"`
-	Started  bool   `json:"started,omitempty"`
+	Prompted  bool   `json:"prompted"`
+	Reply     string `json:"reply,omitempty"`
+	Started   bool   `json:"started,omitempty"`
+	SessionID string `json:"backend_session_id,omitempty"`
 }
 
 type ActionDelivery uint8
@@ -54,6 +56,8 @@ func (m *Manager) restoreActionsLocked() error {
 		if cp.Started {
 			// The continuation may have changed device state before the crash.
 			m.finishLocked(item, StatusFailed, "", "The program stopped while continuing this task. Check the device before retrying.")
+		} else if err := m.validateActionContext(cp.SessionID); err != nil {
+			m.finishLocked(item, StatusFailed, "", err.Error())
 		} else if cp.Reply != "" {
 			item.task.PendingUserAction = nil
 			item.nextPrompt = cp.Reply
@@ -76,7 +80,7 @@ func (m *Manager) publishActionLocked(item *entry, action UserAction) error {
 	task.PendingUserAction = &action
 	task.UpdatedAt = m.now().UTC()
 	payload := UserActionEvent{Task: task, ActionID: action.ID, Revision: task.GoalRevision}
-	cp := actionCheckpoint{UserActionEvent: payload}
+	cp := actionCheckpoint{UserActionEvent: payload, SessionID: action.BackendSessionID}
 	err := m.deliveryQueue.PublishWithCheckpoint(eventqueue.Event{
 		ID: action.ID, Kind: EventUserAction, Version: 1, Priority: eventqueue.High,
 		OccurredAt: task.UpdatedAt, Payload: encodeEvent(payload),
@@ -146,7 +150,30 @@ func (m *Manager) confirmActionLocked(item *entry, actionID string, revision uin
 	if cp == nil || cp.ActionID != actionID || cp.Revision != revision {
 		return errors.New("user action is no longer current")
 	}
+	if err := m.validateActionContext(cp.SessionID); err != nil {
+		return err
+	}
 	next := *cp
 	next.Reply = reply
 	return m.saveActionLocked(item, &next)
+}
+
+// BackendContextValidator binds a resumed task to the conversation that
+// requested the action. Runners that have no conversation can omit it.
+type BackendContextValidator interface {
+	ValidateBackendContext(sessionID string) error
+}
+
+func (m *Manager) validateActionContext(sessionID string) error {
+	if validator, ok := m.runner.(BackendContextValidator); ok {
+		return validator.ValidateBackendContext(sessionID)
+	}
+	return nil
+}
+
+type resumeSessionKey struct{}
+
+func ResumeSessionFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(resumeSessionKey{}).(string)
+	return id
 }

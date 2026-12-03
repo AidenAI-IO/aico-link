@@ -73,6 +73,7 @@ type Server struct {
 	usbListenStops          []chan struct{}
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
+	stopInputsForHandoff    func()
 	usbIngress              USBIngress
 	runtime                 *Runtime
 	addr                    string
@@ -3951,6 +3952,11 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
+// SetHandoffInputStop installs the daemon's input shutdown before serving HTTP.
+func (s *Server) SetHandoffInputStop(stop func()) {
+	s.stopInputsForHandoff = stop
+}
+
 // handleHandoffReset clears memory, task history, schedules/routines, and
 // Agent sidecar configuration files for a Config Web configuration reset.
 func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
@@ -3960,6 +3966,9 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
+	if s.stopInputsForHandoff != nil {
+		s.stopInputsForHandoff()
+	}
 	if err := s.runtime.ClearHandoffData(r.Context()); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Handoff reset failed: %v", err)

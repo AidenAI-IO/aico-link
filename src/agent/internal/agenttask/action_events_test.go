@@ -1,6 +1,7 @@
 package agenttask
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -59,5 +60,49 @@ func TestWaitingActionSurvivesManagerRestart(t *testing.T) {
 	}
 	if got := m.ActionDelivery(task.ID, actionID); got != ActionConfirmed {
 		t.Fatalf("confirmed delivery state = %v", got)
+	}
+}
+
+// The runner models a conversation that can be replaced while the action waits.
+type contextBoundActionRunner struct {
+	userActionRunner
+	session string
+}
+
+func (r *contextBoundActionRunner) ValidateBackendContext(sessionID string) error {
+	if sessionID == r.session {
+		return nil
+	}
+	return errors.New("backend conversation replaced")
+}
+
+func TestWaitingActionRejectsConfirmationAfterContextReplacement(t *testing.T) {
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &contextBoundActionRunner{userActionRunner: userActionRunner{started: make(chan string, 2)}}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	changed := queue.Subscribe()
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("action was not published")
+	}
+	waiting, _ := m.Query(task.ID)
+	runner.session = "replacement"
+	if _, err := m.ContinueAction(task.ID, waiting.PendingUserAction.ID, waiting.GoalRevision, "signed in"); err == nil {
+		t.Fatal("accepted confirmation after context replacement")
+	}
+	if got := m.ActionDelivery(task.ID, waiting.PendingUserAction.ID); got != ActionNeedsPrompt {
+		t.Fatalf("action advanced after rejected confirmation: %v", got)
 	}
 }

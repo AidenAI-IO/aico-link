@@ -13,13 +13,16 @@ import (
 // realtimeTaskEvents owns only the current delivery attempts. The queue owns
 // all pending outcomes and retains them across provider and process restarts.
 type realtimeTaskEvents struct {
-	queue  *eventqueue.Queue
-	tasks  *agenttask.Manager
-	acking map[string]struct{}
+	queue      *eventqueue.Queue
+	tasks      *agenttask.Manager
+	acking     map[string]struct{}
+	wake       taskWakeState
+	retry      <-chan time.Time
+	retryDelay time.Duration
 }
 
 func newRealtimeTaskEvents(tasks *agenttask.Manager) *realtimeTaskEvents {
-	return &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+	return &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks, retryDelay: time.Second}
 }
 
 func (e *realtimeTaskEvents) subscribe() <-chan struct{} {
@@ -252,5 +255,43 @@ func (b *realtimeTaskBatch) sent(remaining []agenttask.Task) {
 	b.ready = false
 	if len(remaining) != 0 && b.deadline == nil {
 		b.debounce()
+	}
+}
+
+func (e *realtimeTaskEvents) newWork() bool {
+	e.reconcile()
+	_, sequence := e.pending()
+	return e.wake.shouldActivate(sequence)
+}
+
+func (e *realtimeTaskEvents) retryWork() bool {
+	e.retry = nil
+	e.reconcile()
+	if pending, _ := e.pending(); len(pending) != 0 {
+		return true
+	}
+	if len(e.acking) != 0 {
+		e.retry = time.After(e.retryDelay)
+	}
+	return false
+}
+
+// A provider can end its event stream before delivering the reply without
+// reporting an error. Remaining work determines whether a retry is needed.
+func (e *realtimeTaskEvents) afterSession(retryDelivery bool) {
+	if e.queue == nil {
+		return
+	}
+	e.reconcile()
+	pending, sequence := e.pending()
+	switch {
+	case retryDelivery && len(pending) != 0:
+		e.wake.observeSession(sequence)
+		e.retry = time.After(e.retryDelay)
+		e.retryDelay = min(e.retryDelay*2, time.Minute)
+	case len(e.acking) != 0:
+		e.retry = time.After(e.retryDelay)
+	case len(pending) == 0:
+		e.retry, e.retryDelay = nil, time.Second
 	}
 }

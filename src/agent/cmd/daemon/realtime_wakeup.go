@@ -656,13 +656,11 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 	}
 
 	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
-	var taskWake, eventWake taskWakeState
+	var taskWake taskWakeState
 	delivery := newRealtimeTaskEvents(tasks)
 	bridge.delivery = delivery
 	queueChanged := delivery.initialSignal()
 	eventTextPending := false
-	var eventRetry <-chan time.Time
-	eventRetryDelay := time.Second
 	// voice is the conversation in progress. It spans the provider sessions
 	// that carry it, so a session the provider rotates reconnects with the
 	// same audio endpoint, mute state and stop request. It stays nil without
@@ -701,19 +699,14 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				pendingActivation = false
 				signalWakeupEvent(events)
 			}
-		case <-eventRetry:
-			eventRetry = nil
-			delivery.reconcile()
-			if pending, _ := delivery.pending(); len(pending) != 0 {
+		case <-delivery.retry:
+			if delivery.retryWork() {
 				eventTextPending = true
 				activations.Wake()
-			} else if len(delivery.acking) != 0 {
-				eventRetry = time.After(eventRetryDelay)
 			}
 		case <-queueChanged:
 			queueChanged = delivery.subscribe()
-			delivery.reconcile()
-			if _, seq := delivery.pending(); eventWake.shouldActivate(seq) {
+			if delivery.newWork() {
 				eventTextPending = true
 				if failureAnnouncementCancel == nil {
 					activations.Wake()
@@ -814,18 +807,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				rotated, sessionErr = false, nil
 			}
 			route := voice.Route()
-			if delivery.queue != nil {
-				pending, sequence := delivery.pending()
-				if route == agent.RealtimeAudioRouteText && eventActivation && sessionErr != nil && !rotated && len(pending) != 0 {
-					eventWake.observeSession(sequence)
-					eventRetry = time.After(eventRetryDelay)
-					eventRetryDelay = min(eventRetryDelay*2, time.Minute)
-				} else if len(delivery.acking) != 0 {
-					eventRetry = time.After(eventRetryDelay)
-				} else if len(pending) == 0 {
-					eventRetry, eventRetryDelay = nil, time.Second
-				}
-			}
+			delivery.afterSession(route == agent.RealtimeAudioRouteText && eventActivation && !rotated && !voice.Stopped() && !errors.Is(sessionErr, errRealtimeShutdown))
 			if !rotated {
 				reason := ""
 				if sessionErr != nil && !errors.Is(sessionErr, errRealtimeShutdown) {
@@ -1217,7 +1199,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 			realtimeVoiceToolDefinition(
 				realtimeResponseUserActionTool,
 				"Continue work after the user did the device action you asked for. Only call after the user confirms completion. Pass the current action_id and goal_revision from the work update along with what the user did as user_message.",
-				map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}, "action_id": map[string]any{"type": "string"}, "goal_revision": map[string]any{"type": "integer"}}, "required": []string{"task_id", "user_message"}},
+				map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}, "action_id": map[string]any{"type": "string"}, "goal_revision": map[string]any{"type": "integer"}}, "required": []string{"task_id", "action_id", "goal_revision", "user_message"}},
 			),
 		)
 	}
@@ -1455,10 +1437,19 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 // the requested task, or every outstanding task when no task_id was given. An
 // empty list is encoded as [] rather than null so the model reads it as a list.
 func realtimeTaskListJSON(tasks []agenttask.Task) string {
-	if tasks == nil {
-		tasks = []agenttask.Task{}
+	type taskView struct {
+		agenttask.Task
+		ActionGoalRevision uint64 `json:"goal_revision,omitempty"`
 	}
-	return realtimeToolJSON(map[string]any{"tasks": tasks})
+	views := make([]taskView, 0, len(tasks))
+	for _, task := range tasks {
+		view := taskView{Task: task}
+		if task.PendingUserAction != nil && task.PendingUserAction.ID != "" {
+			view.ActionGoalRevision = task.GoalRevision
+		}
+		views = append(views, view)
+	}
+	return realtimeToolJSON(map[string]any{"tasks": views})
 }
 
 func realtimeToolJSON(value any) string {

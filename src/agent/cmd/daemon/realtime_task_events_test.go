@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,4 +79,55 @@ func TestRealtimeTaskEventAckFollowsTextHistory(t *testing.T) {
 		}
 	}
 	t.Fatal("text reply was missing from history after acknowledgement")
+}
+
+func TestRealtimeTaskEventRetriesAfterCleanSessionEnd(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	changed := q.Subscribe()
+	if _, err := tasks.Create("prepare report"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("task did not publish")
+	}
+	delivery := newRealtimeTaskEvents(tasks)
+	delivery.retryDelay = time.Millisecond
+	if !delivery.newWork() {
+		t.Fatal("new event did not request activation")
+	}
+	delivery.afterSession(true)
+	select {
+	case <-delivery.retry:
+	case <-time.After(time.Second):
+		t.Fatal("undelivered event did not schedule a retry")
+	}
+	if !delivery.retryWork() {
+		t.Fatal("unacknowledged event did not request reactivation")
+	}
+}
+
+func TestRealtimeTaskQueryIncludesActionConfirmationFields(t *testing.T) {
+	task := agenttask.Task{ID: "task", GoalRevision: 4, PendingUserAction: &agenttask.UserAction{ID: "action"}}
+	var reply struct {
+		Tasks []struct {
+			PendingUserAction *agenttask.UserAction `json:"pending_user_action"`
+			Revision          uint64                `json:"goal_revision"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(realtimeTaskListJSON([]agenttask.Task{task})), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if len(reply.Tasks) != 1 || reply.Tasks[0].Revision != task.GoalRevision || reply.Tasks[0].PendingUserAction == nil || reply.Tasks[0].PendingUserAction.ID != task.PendingUserAction.ID {
+		t.Fatalf("query omitted action confirmation fields: %+v", reply)
+	}
 }

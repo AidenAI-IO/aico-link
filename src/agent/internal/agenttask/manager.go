@@ -90,10 +90,11 @@ type Timeline struct {
 }
 
 type UserAction struct {
-	ID              string `json:"action_id,omitempty"`
-	Reason          string `json:"reason"`
-	Details         string `json:"details"`
-	SuggestedAction string `json:"suggested_action,omitempty"`
+	BackendSessionID string `json:"-"`
+	ID               string `json:"action_id,omitempty"`
+	Reason           string `json:"reason"`
+	Details          string `json:"details"`
+	SuggestedAction  string `json:"suggested_action,omitempty"`
 }
 
 type userActionHandlerContextKey struct{}
@@ -1263,6 +1264,10 @@ func (m *Manager) runTask(taskID string) {
 		item.appliedRevision = item.goalRevision
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
+		var resumeSessionID string
+		if item.action != nil && item.action.Reply != "" {
+			resumeSessionID = item.action.SessionID
+		}
 		m.observeLocked(item, "running")
 		if advanced {
 			m.observeLocked(item, "goal_applied")
@@ -1270,6 +1275,9 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Unlock()
 
 		runCtx := context.WithValue(taskCtx, taskContextKey{}, func() Observation { return m.ObservationSnapshot(taskID) })
+		if resumeSessionID != "" {
+			runCtx = context.WithValue(runCtx, resumeSessionKey{}, resumeSessionID)
+		}
 		runCtx = context.WithValue(runCtx, userActionHandlerContextKey{}, func(action UserAction) error {
 			m.mu.Lock()
 			defer m.mu.Unlock()

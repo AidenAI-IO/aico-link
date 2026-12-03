@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aico-agent/internal/agent/agentpath"
 )
 
 func TestClearHandoffSidecarsRemovesUserDataAndKeepsIdentity(t *testing.T) {
@@ -129,5 +133,37 @@ func TestClearRoutinesWithoutManagerRewritesUnreadableStateWithoutOwnership(t *t
 	}
 	if strings.Contains(string(data), `"owns_timer": true`) {
 		t.Fatalf("unreadable clear invented timer ownership: %s", data)
+	}
+}
+
+func TestHandoffResetDrainsInputsBeforeRemovingEventQueue(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	runtime, err := NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	server := NewServer(runtime, ":0")
+	defer server.Close()
+	path := agentpath.RealtimeEventQueueFile(cfg.ConfigDir)
+	if err := os.WriteFile(path, []byte(`{"pending":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
+	server.SetHandoffInputStop(func() {
+		stopped = true
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("event queue removed before input shutdown: %v", err)
+		}
+	})
+	response := httptest.NewRecorder()
+	server.handleHandoffReset(response, httptest.NewRequest(http.MethodPost, "/api/handoff-reset", nil))
+	if response.Code != http.StatusOK || !stopped {
+		t.Fatalf("reset status = %d, stopped = %t: %s", response.Code, stopped, response.Body)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("event queue remains after reset: stat error = %v", err)
 	}
 }
