@@ -424,7 +424,7 @@ Common fields:
 | `aico_app` | Optional simulated Aico App for MobileGym tasks: connection, app state, permissions, and injected faults for Phone Bridge tools. Requires `environment_bridge_types: ["mobilegym"]`; see [Simulated Aico App](mobilegym/README.md#simulated-aico-app) |
 | `initial_state` | Optional MobileGym data applied after reset: `apps` and/or `os` patches for `window.__SIM__.setState` (calendar events, contacts, notes, and other app data), and `files`, a list of `{path, content, mime_type}` text files written under `/sdcard/` (for example `/sdcard/Download/contacts.txt`). Requires `environment_bridge_types: ["mobilegym"]` |
 | `environment_assertions` | Optional dotted-path checks against the environment's final state and route (for example `apps.scroll_lab.selectedItemId` or `route.path`). A scalar value must match exactly; an object whose keys are a subset of `min`/`max` is an inclusive numeric band (for example `{"min": 4, "max": 10}`); an object whose keys are a subset of `$length`/`$exactly_once` checks a list in any order: `$length` is the exact item count and each `$exactly_once` matcher must match exactly one item, using the nested subset syntax of `required_tool_calls` plus `{"$digits": "14155550132"}`, which compares only the digits of a string such as a phone number |
-| `memory_assertions` | Optional post-task `recall_memory` observation with `query`, `expected_count`, `expected`, and/or `absent_ids`; uses the same checks as `assert_memory` setup |
+| `memory_assertions` | Optional post-task `recall_memory` observation with `query`, `expected_count`, `expected`, `absent_ids`, `absent_content`, and/or `documents`; uses the same checks as `assert_memory` setup |
 | `rubric` | The judge model's scoring items. An optional `scope: "precondition"` evaluates a starting-state check against the pre-screenshot separately from Agent outcomes. The default scope is `outcome`; at least one outcome check is required. |
 | `hard_assertions` | Deterministic checks, e.g. tool-call counts, timeout, required/forbidden tools |
 | `hard_assertions.required_tool_calls` | Requires a tool call whose input contains a specified nested subset |
@@ -498,6 +498,10 @@ recipe error as `device_prepare_fallback` and sets `setup_path` to
 confirmed one. For `camera_photo` with `then: "home"`, preparation resets Home
 and waits for launcher text before returning. `wait_for_text` can override the
 launcher labels for the target image; sending a Home key alone is insufficient.
+For `maps_directions`, `wait_for_all_text` requires every configured label to
+appear in the same UI hierarchy. The walking route fixtures check both endpoints
+and the Steps button on the overview. If confirmation times out, the recipe
+reopens Maps once and waits up to 20 more seconds before falling back.
 Subpage, notification-panel, and `home` recipes require non-empty
 `wait_for_text` confirmation labels and validate them before device actions.
 A configured recipe without an environment URL also reports an explicit
@@ -625,6 +629,16 @@ content spellings (for example, a Chinese or English city name) in one record.
 Reference entries may
 match `type`, `id`, and `event_ids_contains`, which lets suites verify evidence
 preservation without adding scenario-specific runner logic.
+When the Agent keeps memory as documents (`AICO_MEMORY_CONSOLIDATION`), saved
+records are merged into document entries and topics, which `recall_memory`
+returns with `memory_scope` `document` or `topic`, and record ids, types and
+counts no longer exist. An `assert_memory` step or `memory_assertions` block
+may add a `documents` object holding its own `expected`, `expected_count`,
+`absent_ids` and/or `absent_content`; when any recalled result is a document
+entry or topic, those replace the record expectations. Without `documents`,
+the record expectations apply unchanged. `absent_content` lists strings that
+no recalled result's content may contain, case-insensitively, which checks a
+forgotten or replaced value when entries have no stable ids.
 
 ```bash
 cd benchmark

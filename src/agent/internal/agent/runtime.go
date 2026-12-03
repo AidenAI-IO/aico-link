@@ -210,6 +210,16 @@ type RunRequest struct {
 	// lesson extraction and referenced-memory maintenance off the response path.
 	AsyncEpisodeMaintenance bool
 	UserActionHandler       UserActionHandler
+	// FreshConversation starts the run in a conversation that keeps only the
+	// system message, so a background task does not carry earlier tasks.
+	FreshConversation bool
+	// TaskConversationID restores a task checkpoint as a revision of the current
+	// conversation. Scheduled work uses ResumeSessionID to resolve its latest
+	// task revision with the same history-clear guard.
+	TaskConversationID string
+	// OnTaskConversationComplete records the latest revision while this run
+	// still owns the runtime gate, including compaction and pause revisions.
+	OnTaskConversationComplete func(string)
 }
 
 type RunResult struct {
@@ -848,6 +858,7 @@ func (r *Runtime) startMemoryWorker(runtimeLogger *Logger) {
 	err := plane.StartMemoryWorker(r.models)
 	r.episodeMemoryInitErr = err
 	if err == nil {
+		r.startMemoryDocsWorker()
 		return
 	}
 	if runtimeLogger != nil {
@@ -1348,7 +1359,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// Read the user profile once per run: new sessions start with it and the
 	// refresh below brings an existing session up to date.
-	userProfile, profileErr := r.memories.UserProfilePrompt(ctx)
+	userProfile, profileErr := r.runUserProfilePrompt(ctx, cfg, m)
 	if profileErr != nil {
 		r.memories.warnProfileReadFailure(profileErr)
 	}
@@ -1417,6 +1428,22 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if r.configContextRotate.Load() {
 		r.configContextRotate.Store(false)
 	}
+	if req.ResumeSessionID != "" {
+		if err := restoreTaskConversation(ctx, r.contextManager, req.ResumeSessionID, r.sessionChunkWriter()); err != nil {
+			return RunResult{}, fmt.Errorf("restore scheduled task conversation: %w", err)
+		}
+	} else if req.TaskConversationID != "" {
+		if err := restoreTaskConversation(ctx, r.contextManager, req.TaskConversationID, r.sessionChunkWriter()); err != nil {
+			return RunResult{}, fmt.Errorf("restore task conversation: %w", err)
+		}
+	} else if req.FreshConversation {
+		if err := startTaskConversation(ctx, r.contextManager, r.sessionChunkWriter()); err != nil {
+			return RunResult{}, fmt.Errorf("start task conversation: %w", err)
+		}
+	}
+	if req.OnTaskConversationComplete != nil {
+		defer func() { req.OnTaskConversationComplete(r.contextManager.GetSessionID()) }()
+	}
 	if err := recordConversationIdentity(r.executionSessionFolder(), r.conversationIdentity()); err != nil {
 		return RunResult{}, err
 	}
@@ -1426,7 +1453,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// The profile only enriches the prompt, so a read or refresh failure keeps
 	// the section the session already carries instead of failing the run.
 	if profileErr == nil {
-		if err := refreshUserProfileSection(r.contextManager, userProfile); err != nil {
+		if err := r.applyMemoryDocsProfile(userProfile); err != nil {
 			r.logger.Warn("[memory] refresh user profile section failed: %v", err)
 		}
 	}
@@ -1436,15 +1463,6 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// A request to keep a secret may come a turn before the secret itself.
 	episodeRecorder.setPriorUserTexts(recentUserTexts(r.contextManager, priorUserTurnsForMemoryRequests))
-	if req.ResumeSessionID != "" {
-		matches, err := r.contextManager.HasSessionAncestor(req.ResumeSessionID)
-		if err != nil {
-			return RunResult{}, err
-		}
-		if !matches {
-			return RunResult{}, errors.New("scheduled task session was cleared or replaced; reschedule it in the current conversation")
-		}
-	}
 	// append runtime context as assistant message if present (e.g., voice interruption notification)
 	if runtimeContext := strings.TrimSpace(req.RuntimeContext); runtimeContext != "" {
 		if err := r.contextManager.AppendMessage(messages.Message{
@@ -1623,7 +1641,7 @@ func (r *Runtime) UserProfilePrompt(ctx context.Context) (string, error) {
 	if r == nil {
 		return "", nil
 	}
-	userProfile, err := r.memories.UserProfilePrompt(ctx)
+	userProfile, err := r.storedUserProfilePrompt(ctx)
 	if err != nil {
 		r.memories.warnProfileReadFailure(err)
 	}
@@ -1641,7 +1659,7 @@ func (r *Runtime) StoredUserContextProfile() string {
 }
 
 func (r *Runtime) getSystemPrompt() string {
-	userProfile, err := r.memories.UserProfilePrompt(context.Background())
+	userProfile, err := r.storedUserProfilePrompt(context.Background())
 	if err != nil {
 		r.memories.warnProfileReadFailure(err)
 	}
@@ -1649,8 +1667,8 @@ func (r *Runtime) getSystemPrompt() string {
 }
 
 // sessionChunkWriter builds the writer that persists a compacted conversation
-// span as a searchable chunk. Compaction is the only producer of chunks, so both
-// the threshold and overflow-recovery paths share this one construction.
+// span as a searchable chunk. Compaction, overflow recovery, and fresh task
+// conversations share this construction.
 func (r *Runtime) sessionChunkWriter() *SessionChunkWriter {
 	if r == nil {
 		return nil
@@ -1722,6 +1740,7 @@ func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
 			formated.WriteString(caption + "\n")
 		}
 		formated.WriteString(recalled)
+		formated.WriteString(r.takeMemoryDocsUpdate())
 		if !r.hasPriorUserMessage() {
 			if hint := r.conactLandmarkHint(); hint != "" {
 				if formated.Len() != 0 {
@@ -1936,6 +1955,11 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Clearing deletes the conversations the memory worker reads, so their
+	// unconsolidated turns are kept for consolidation first.
+	if err := r.prepareMemoryDocsForClear(); err != nil {
+		return fmt.Errorf("keep unconsolidated memory messages before clear: %w", err)
+	}
 	if err := contextmanager.ClearAllSessions(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear backend context sessions: %w", err)
 	}
@@ -2056,15 +2080,17 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 		}
 	}
 
-	if err := r.memories.ClearAll(ctx, "default"); err != nil {
-		return err
-	}
-
+	// Clear session transcripts before ClearAll acquires the memory
+	// consolidation lock, so any consolidation queued behind ClearAll cannot
+	// re-read old session messages after the cursor state is deleted.
 	if err := contextmanager.ClearAllSessions(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear backend context sessions: %w", err)
 	}
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
+	}
+	if err := r.memories.ClearAll(ctx, "default"); err != nil {
+		return err
 	}
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)

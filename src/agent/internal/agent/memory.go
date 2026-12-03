@@ -151,11 +151,23 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Serialize against any in-flight document consolidation so cleared
+	// documents cannot be written back after ClearAll returns.
+	docStore := newMemoryDocStore(m.storageDir)
+	docStore.consolidateMu.Lock()
+	defer docStore.consolidateMu.Unlock()
+	docStore.mu.Lock()
+	defer docStore.mu.Unlock()
+
 	fl := NewFileLock(m.storageDir)
 	if err := fl.Lock(m.lockTimeout); err != nil {
 		return fmt.Errorf("lock for removing memory %q: %w", agentName, err)
 	}
 	defer fl.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	for _, path := range []string{
 		filepath.Join(m.storageDir, "long_term"),
@@ -166,6 +178,7 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 		filepath.Join(m.storageDir, "notifications"),
 		filepath.Join(m.storageDir, "session"),
 		filepath.Join(m.storageDir, "session_archive"),
+		filepath.Join(m.storageDir, "user"),
 	} {
 		if err := os.RemoveAll(path); err != nil {
 			return fmt.Errorf("remove filesystem memory path %q for %q: %w", path, agentName, err)

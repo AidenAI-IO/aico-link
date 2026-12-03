@@ -358,47 +358,48 @@ func TestRecallSessionChunksToolSearchesAllSessions(t *testing.T) {
 	}
 }
 
-// Chunks are returned in descending created_at order (newest first) when limit is applied.
+// Recall limits must select the newest history even when task boundaries share
+// the index's second-resolution timestamp.
 func TestRecallSessionChunksToolReturnsNewestFirst(t *testing.T) {
-	ctx := context.Background()
-	sessionFolder := t.TempDir()
-
-	// Write chunks with delays to ensure different timestamps (RFC3339 has second precision)
-	writeTestChunk(t, sessionFolder, "s_old", []messages.Message{
-		{Role: messages.MessageRoleUser, Content: "old message"},
-	}, "Old chunk", []string{"test"}, nil)
-	time.Sleep(1100 * time.Millisecond)
-
-	writeTestChunk(t, sessionFolder, "s_middle", []messages.Message{
-		{Role: messages.MessageRoleUser, Content: "middle message"},
-	}, "Middle chunk", []string{"test"}, nil)
-	time.Sleep(1100 * time.Millisecond)
-
-	writeTestChunk(t, sessionFolder, "s_new", []messages.Message{
-		{Role: messages.MessageRoleUser, Content: "new message"},
-	}, "New chunk", []string{"test"}, nil)
-
-	tool := NewRecallSessionChunksTool(NewMultiSessionChunkStore(sessionFolder))
-	out, err := tool.Call(ctx, `{"tags":["test"],"limit":2}`)
-	if err != nil {
-		t.Fatalf("Call() error = %v", err)
-	}
-
-	var decoded struct {
-		Results []ChunkRecallResult `json:"results"`
-	}
-	if err := json.Unmarshal([]byte(out), &decoded); err != nil {
-		t.Fatalf("decode output %q: %v", out, err)
-	}
-	if len(decoded.Results) != 2 {
-		t.Fatalf("expected 2 results (limit applied), got %d", len(decoded.Results))
-	}
-	// The newest two should be returned, in descending order
-	if decoded.Results[0].Summary != "New chunk" {
-		t.Fatalf("first result summary = %q, want New chunk", decoded.Results[0].Summary)
-	}
-	if decoded.Results[1].Summary != "Middle chunk" {
-		t.Fatalf("second result summary = %q, want Middle chunk", decoded.Results[1].Summary)
+	for _, sameSecond := range []bool{false, true} {
+		t.Run(fmt.Sprintf("same_second=%t", sameSecond), func(t *testing.T) {
+			folder := t.TempDir()
+			index := chunkIndex{Version: 1}
+			for i, summary := range []string{"Old chunk", "Middle chunk", "New chunk"} {
+				second := i
+				if sameSecond {
+					second = 0
+				}
+				index.Chunks = append(index.Chunks, chunkIndexEntry{
+					ID: fmt.Sprint(i), SessionID: fmt.Sprint(i), Summary: summary,
+					CreatedAt: time.Date(2026, 1, 1, 0, 0, second, 0, time.UTC).Format(time.RFC3339),
+				})
+			}
+			data, err := yaml.Marshal(index)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(folder, "chunks"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(folder, "chunks", "index.yaml"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			tool := NewRecallSessionChunksTool(NewMultiSessionChunkStore(folder))
+			out, err := tool.Call(context.Background(), `{"limit":2}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded struct {
+				Results []ChunkRecallResult `json:"results"`
+			}
+			if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if len(decoded.Results) != 2 || decoded.Results[0].Summary != "New chunk" || decoded.Results[1].Summary != "Middle chunk" {
+				t.Fatalf("recall limit did not select the newest chunks: %s", out)
+			}
+		})
 	}
 }
 

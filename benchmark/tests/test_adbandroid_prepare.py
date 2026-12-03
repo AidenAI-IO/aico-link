@@ -106,6 +106,43 @@ def test_maps_directions_opens_a_route_preview_url():
     assert "navigate" not in intent["data"]
 
 
+@pytest.mark.parametrize("overview_appears", [True, False])
+def test_maps_directions_recovers_to_the_overview_after_a_failed_dump(monkeypatch, overview_appears):
+    clock = iter(range(20))
+    monkeypatch.setattr(prepare.time, "monotonic", lambda: next(clock))
+
+    class MapsDevice(RecipeDevice):
+        retry_dumps = 0
+
+        def dump_window_xml(self):
+            launches = sum(call[0] == "start_intent" for call in self.calls)
+            if launches == 1:
+                raise ADBCommandError("uiautomator dump did not produce hierarchy XML")
+            self.retry_dumps += 1
+            self.screen_texts = ["Route preview", "Eiffel Tower"]
+            if overview_appears and self.retry_dumps == 2:
+                self.screen_texts = ["Louvre Museum", "Eiffel Tower", "Steps"]
+            return super().dump_window_xml()
+
+    device = MapsDevice()
+    params = {
+        "origin": "Louvre Museum, Paris",
+        "destination": "Eiffel Tower, Paris",
+        "wait_for_all_text": ["Eiffel Tower", "Louvre Museum", "Steps"],
+        "wait_sec": 2,
+    }
+    if overview_appears:
+        result = run_recipe(device, "maps_directions", params)
+        assert result["confirmed_by"] == "Eiffel Tower"
+    else:
+        with pytest.raises(PrepareError, match="Louvre Museum"):
+            run_recipe(device, "maps_directions", params)
+
+    assert device.retry_dumps == 2
+    assert [call[0] for call in device.calls] == ["force_stop", "start_intent"] * 2
+    assert device.calls[1] == device.calls[3]
+
+
 def test_messages_draft_prefills_without_sending():
     device = RecipeDevice(screen_texts=["Aiden benchmark draft 2026"])
 

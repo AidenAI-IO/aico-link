@@ -40,7 +40,11 @@ func (s *MultiSessionChunkStore) RecallChunks(ctx context.Context, query ChunkRe
 			logging.Warnf("agent", "chunk_store", "failed to load global chunk index: %v", err)
 			continue
 		}
-		for _, chunk := range index.Chunks {
+		// Preserve newest-first write order within each append-only index,
+		// including chunks with equal timestamps. Prefer the canonical store
+		// when a migrated archive contains the same chunk ID.
+		for i := len(index.Chunks) - 1; i >= 0; i-- {
+			chunk := index.Chunks[i]
 			if !seen[chunk.ID] {
 				seen[chunk.ID] = true
 				chunks = append(chunks, chunk)
@@ -71,7 +75,7 @@ func (s *MultiSessionChunkStore) RecallChunks(ctx context.Context, query ChunkRe
 	}
 
 	// Sort by created_at descending (newest first)
-	sort.Slice(allResults, func(i, j int) bool {
+	sort.SliceStable(allResults, func(i, j int) bool {
 		iCreatedAt := chunkCreatedAt[allResults[i].ChunkID]
 		jCreatedAt := chunkCreatedAt[allResults[j].ChunkID]
 		// Descending order: newer timestamps come first

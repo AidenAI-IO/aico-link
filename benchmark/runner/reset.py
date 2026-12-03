@@ -897,7 +897,30 @@ def read_memory_results(client: AgentClient, setup: dict[str, Any]) -> list[dict
     return results
 
 
+# Recall results from the Agent's memory documents rather than saved records.
+DOCUMENT_MEMORY_SCOPES = {"document", "topic"}
+
+
+def _memory_expectations(results: list[dict[str, Any]], setup: dict[str, Any]) -> dict[str, Any]:
+    """Return the expectations that apply to these results.
+
+    When the Agent keeps memory as documents, saved records are merged into
+    document entries and topics, so record ids, types and counts no longer
+    exist. A setup's ``documents`` expectations then replace ``expected``,
+    ``expected_count`` and ``absent_ids``; without them the record
+    expectations apply unchanged.
+    """
+    documents = setup.get("documents")
+    if documents and any(
+        str(item.get("memory_scope") or "").strip().lower() in DOCUMENT_MEMORY_SCOPES
+        for item in results
+    ):
+        return documents
+    return setup
+
+
 def assert_memory_results(results: list[dict[str, Any]], setup: dict[str, Any]) -> None:
+    setup = _memory_expectations(results, setup)
     expected_count = setup.get("expected_count")
     if expected_count is not None:
         try:
@@ -918,6 +941,18 @@ def assert_memory_results(results: list[dict[str, Any]], setup: dict[str, Any]) 
     unexpected = [item for item in absent_ids if item.strip() in result_ids]
     if unexpected:
         raise SetupAssertionError(f"assert_memory found absent id(s): {', '.join(unexpected)}")
+
+    absent_content = setup.get("absent_content") or []
+    if not isinstance(absent_content, list) or not all(
+        isinstance(item, str) and item.strip() for item in absent_content
+    ):
+        raise ResetError("assert_memory absent_content must be a list of non-empty strings")
+    found = [
+        value for value in absent_content
+        if any(value.casefold() in str(item.get("content") or "").casefold() for item in results)
+    ]
+    if found:
+        raise SetupAssertionError(f"assert_memory found absent content: {', '.join(found)}")
 
     expected = setup.get("expected") or []
     if not isinstance(expected, list) or not all(isinstance(item, dict) for item in expected):

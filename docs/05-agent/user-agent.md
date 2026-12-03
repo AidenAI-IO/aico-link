@@ -37,7 +37,9 @@ by the unified foreground.
   existing input configuration prepare/commit/rollback workflow. A candidate
   mode does not become effective before commit. Provider connection, turn
   detection, cancellation acknowledgement, media negotiation, mute, and playback
-  continue to use the existing Classic/Realtime implementations.
+  continue to use the existing Classic/Realtime implementations. Replacing an
+  idle Realtime text loop closes its provider connection without waiting for
+  the provider's inactivity timeout.
 - Worker ownership survives input-loop replacement. Each task retains its own
   context and model snapshot across steering and human handoff; new tasks use
   current configuration. Device-backend replacement waits for active Workers.
@@ -100,6 +102,15 @@ new inbox remain subsequent work. Current monitor speech retains its existing
 notification manager. The staged switch reuses existing media shutdown behavior;
 provider connection failure still follows that provider's existing reconnect and
 error behavior rather than a speculative live connection before config commit.
+
+Target-board validation with Gemini confirmed typed requests, tool continuation,
+cancellation and the following turn, Web PCM input/output, and Worker execution
+across both mode switches. Automatic Worker announcements sometimes returned
+transcription without audio. Those reports remain pending until a channel
+completes delivery; a Classic typed interaction can deliver them through text.
+This remains an acceptance gap for automatic Realtime voice reporting. Hardware
+wakeup, speaker audibility, acoustics, and echo cancellation still need an
+in-room acceptance run.
 
 Before enabling this path by default, validate real provider cancellation/replay
 and playback on the target board, compare latency/memory with the legacy path,

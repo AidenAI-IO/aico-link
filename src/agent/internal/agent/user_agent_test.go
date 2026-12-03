@@ -446,6 +446,37 @@ func TestUserAgentWorkerNoticeSurvivesPublicProjection(t *testing.T) {
 	}
 }
 
+func TestUserAgentMemoryConsolidationReadsCanonicalHistoryInBothModes(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "1")
+	for _, mode := range []string{"stt", "realtime"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := Config{ConfigDir: t.TempDir(), InputMode: mode, UserAgentEnabled: true}
+			for folder, text := range map[string]string{"user": "I prefer coffee without sugar.", "backend": "legacy delegated device task"} {
+				manager, err := contextmanager.NewContextManager(filepath.Join(cfg.ConfigDir, "sessions", folder), "system")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: text, Timestamp: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			memoryDir := t.TempDir()
+			scripted := &memoryDocsScriptedModel{responses: []string{`{"actions": [], "done": true}`}}
+			r := &Runtime{config: cfg, userAgent: true, memoryPlane: &FilesystemMemoryPlane{longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))}}
+			consolidator := r.memoryDocsConsolidator(cfg, scripted)
+			if consolidator == nil {
+				t.Fatal("memory consolidation unavailable")
+			}
+			if err := consolidator.ConsolidateIfStale(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(scripted.inputs) != 1 || !strings.Contains(scripted.inputs[0], "coffee without sugar") || strings.Contains(scripted.inputs[0], "legacy delegated device task") {
+				t.Fatalf("consolidation read the wrong conversation: %v", scripted.inputs)
+			}
+		})
+	}
+}
+
 func TestUserAgentReservedHandoffCanResumeWithFullPeerQueue(t *testing.T) {
 	for _, replace := range []bool{false, true} {
 		t.Run(fmt.Sprint(replace), func(t *testing.T) {
