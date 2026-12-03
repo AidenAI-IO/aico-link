@@ -35,6 +35,8 @@ type NotificationMemoryProcessor struct {
 	context   *NotificationContext
 	temporary *LongTermMemoryStore
 	longTerm  *LongTermMemoryStore
+	docStore  *MemoryDocStore
+	model     model.Model
 	merge     *MemoryMergeEngine
 	logger    *Logger
 	now       func() time.Time
@@ -54,6 +56,8 @@ func NewNotificationMemoryProcessor(notificationContext *NotificationContext, me
 		context:   notificationContext,
 		temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
 		longTerm:  longTermStore,
+		docStore:  newMemoryDocStore(memoryDir),
+		model:     models,
 		merge:     merge,
 		now:       func() time.Time { return time.Now().UTC() },
 	}
@@ -229,6 +233,9 @@ type validatedNotificationResult struct {
 func (p *NotificationMemoryProcessor) resolveRecords(ctx context.Context, records []NotificationRecord) error {
 	if len(records) == 0 {
 		return nil
+	}
+	if memoryDocsAgentEnabled() && p.model != nil {
+		return p.resolveRecordsWithAgent(ctx, records)
 	}
 	if p.merge == nil {
 		return nil

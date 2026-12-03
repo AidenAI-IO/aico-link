@@ -407,6 +407,19 @@ func (s *LongTermMemoryStore) forgetLocked(ctx context.Context, id string, reaso
 	return s.rebuildIndexLocked(ctx)
 }
 
+// Purge deletes a memory file outright, without keeping a deleted copy or a
+// tombstone, and rebuilds the index. Memory documents use it to forget.
+func (s *LongTermMemoryStore) Purge(ctx context.Context, id string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	path := s.memoryPath(id)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("purge memory %q: %w", id, err)
+	}
+	s.invalidateParsedMemoryCache(path)
+	return s.rebuildIndexLocked(ctx)
+}
+
 func (s *LongTermMemoryStore) SupersedeMemory(ctx context.Context, oldID string, newItem MemoryItem) (string, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

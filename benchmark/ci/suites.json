@@ -4,6 +4,7 @@
     {"id": "realtime-collaboration", "suite": "suites/realtime_collaboration_v1.json", "environment": "isolated", "execution_mode": "realtime-text", "runnable": false},
     {"id": "memory", "suite": "suites/memory_v1.json", "environment": "isolated", "max_concurrency": 2},
     {"id": "memory-admission", "suite": "suites/memory_admission_v1.json", "environment": "isolated", "max_concurrency": 2},
+    {"id": "pa-memory", "suite": "suites/pa_memory_v1.json", "environment": "isolated", "max_concurrency": 2, "runnable": false},
     {"id": "shell-utility", "suite": "suites/shell_utility_v1.json", "environment": "isolated", "max_concurrency": 2},
     {"id": "mobilegym-scroll", "suite": "suites/mobilegym_scroll_regression.json", "environment": "mobilegym", "target_platform": "android", "max_concurrency": 2, "timeout_minutes": 240},
     {"id": "phone-bridge-policy", "suite": "suites/aico_app/phone_bridge_data_policy_v1.json", "environment": "isolated"},
