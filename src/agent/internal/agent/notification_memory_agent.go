@@ -436,6 +436,9 @@ func (r *notificationAgentRun) updateFact(action notificationAgentAction) string
 		return "update_fact rejected: " + errMsg
 	}
 	expiresAt := r.factsByID[id].ExpiresAt
+	if prev, ok := r.updates[id]; ok && strings.TrimSpace(prev.expiresAt) != "" {
+		expiresAt = prev.expiresAt
+	}
 	if strings.TrimSpace(action.ExpiresAt) != "" || strings.TrimSpace(expiresAt) == "" {
 		expiresAt, errMsg = r.normalizeExpiry(action.ExpiresAt)
 		if errMsg != "" {
