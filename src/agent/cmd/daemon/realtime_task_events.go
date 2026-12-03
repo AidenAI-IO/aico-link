@@ -45,26 +45,31 @@ func (e *realtimeTaskEvents) pending() (out []agenttask.Task) {
 		if _, settling := e.acking[record.ID]; settling {
 			continue
 		}
-		task, ok := agenttask.DecodeFinished(record.Event)
-		if !ok {
-			task, ok = agenttask.DecodeUserAction(record.Event)
-			if !ok || e.tasks.ActionDelivery(task.ID, record.ID) != agenttask.ActionNeedsPrompt {
-				continue
+		switch record.Kind {
+		case agenttask.EventFinished:
+			if task, ok := agenttask.DecodeFinished(record.Event); ok {
+				out = append(out, task)
+			}
+		case agenttask.EventUserAction:
+			if task, ok := agenttask.DecodeUserAction(record.Event); ok && e.tasks.ActionDelivery(task.ID, record.ID) == agenttask.ActionNeedsPrompt {
+				out = append(out, task)
 			}
 		}
-		out = append(out, task)
 	}
 	return out
 }
 
 // Reconcile applies task lifecycle changes to the delivery queue. Reads used
-// for wakeup, batching and send admission have no settlement side effects.
+// for batching and send admission have no settlement side effects.
 func (e *realtimeTaskEvents) reconcile() {
 	if e.queue == nil {
 		return
 	}
 	e.flushAcks()
 	for _, record := range e.queue.ListPending() {
+		if record.Kind != agenttask.EventUserAction {
+			continue
+		}
 		task, ok := agenttask.DecodeUserAction(record.Event)
 		if !ok {
 			continue
