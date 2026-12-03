@@ -141,7 +141,7 @@ export function App({ model }: { model: DeviceState }) {
     window.addEventListener('online', onOnline);
     router.current = createRouter({
       routes: model.local ? localRoutes : routes,
-      render: (value) => {
+      render: (value, { uaTransition }) => {
         const next = { ...value, path: (value as Route).path.replace(/\/+$/, '') || '/' } as Route;
         const previous = activeRoute.current;
         const update = () => {
@@ -154,7 +154,10 @@ export function App({ model }: { model: DeviceState }) {
           typeof window.matchMedia === 'function'
             ? window.matchMedia('(max-width: 899px)').matches
             : window.innerWidth <= 899;
-        if (previous && singleColumn && transition) {
+        // When the browser has already animated the change (an iOS edge swipe
+        // shows the previous page before popstate fires), a second transition
+        // would capture the page that was just swiped away and slide it out again.
+        if (previous && singleColumn && transition && !uaTransition) {
           const owner = ++routeTransitionOwner.current;
           document.documentElement.dataset.routeTransition = routeTransitionDirection(
             previous,
