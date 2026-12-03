@@ -430,6 +430,9 @@ type revisionRunner struct {
 	mu      sync.Mutex
 	runs    int
 	first   []bool
+	// checkpoint is recorded by the first run; empty models a first run that
+	// failed before switching conversations.
+	checkpoint string
 }
 
 func (r *revisionRunner) Run(ctx context.Context, prompt string) (string, error) {
@@ -439,6 +442,9 @@ func (r *revisionRunner) Run(ctx context.Context, prompt string) (string, error)
 	r.first = append(r.first, FirstRunFromContext(ctx))
 	r.mu.Unlock()
 	r.started <- prompt
+	if _, record := ConversationFromContext(ctx); run == 1 && r.checkpoint != "" {
+		record(r.checkpoint)
+	}
 	if run == 1 {
 		select {
 		case <-r.release:
@@ -451,7 +457,15 @@ func (r *revisionRunner) Run(ctx context.Context, prompt string) (string, error)
 }
 
 func TestManagerRerunsWhenUpdateWasNotConsumed(t *testing.T) {
-	runner := &revisionRunner{started: make(chan string, 2), release: make(chan struct{})}
+	for _, checkpoint := range []string{"checkpoint", ""} {
+		t.Run(fmt.Sprintf("checkpoint=%q", checkpoint), func(t *testing.T) {
+			testManagerRerunsWhenUpdateWasNotConsumed(t, checkpoint)
+		})
+	}
+}
+
+func testManagerRerunsWhenUpdateWasNotConsumed(t *testing.T, checkpoint string) {
+	runner := &revisionRunner{started: make(chan string, 2), release: make(chan struct{}), checkpoint: checkpoint}
 	manager := newManager(runner, 4, time.Now)
 	defer manager.Close()
 	sink := &phaseSink{}
@@ -481,12 +495,13 @@ func TestManagerRerunsWhenUpdateWasNotConsumed(t *testing.T) {
 	if applied := sink.appliedRevisions("goal_applied"); len(applied) != 1 || applied[0] != 2 {
 		t.Fatalf("goal_applied revisions = %v, want [2]", applied)
 	}
-	// Only the first run starts a fresh conversation; the rerun continues it.
+	// The rerun continues the recorded checkpoint; without one it must start
+	// fresh rather than run in the previous task's conversation.
 	runner.mu.Lock()
 	first := runner.first
 	runner.mu.Unlock()
-	if len(first) != 2 || !first[0] || first[1] {
-		t.Fatalf("first-run flags = %v, want [true false]", first)
+	if want := checkpoint == ""; len(first) != 2 || !first[0] || first[1] != want {
+		t.Fatalf("first-run flags = %v, want [true %t]", first, want)
 	}
 }
 

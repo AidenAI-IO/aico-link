@@ -1255,7 +1255,9 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
-		if !alreadyStarted {
+		// A rerun without a checkpoint (the first run failed before recording
+		// one) must still leave the previous task's conversation.
+		if !alreadyStarted || conversationID == "" {
 			runCtx = context.WithValue(runCtx, firstRunContextKey{}, true)
 		}
 		result, err := m.runner.Run(runCtx, prompt)
