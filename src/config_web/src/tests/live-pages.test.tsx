@@ -443,7 +443,7 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
-  it('retains direct Wi-Fi mode and provides a close action in the join sheet', async () => {
+  it('uses the system proxy by default and provides a close action in the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));
     const view = mount(value, <WiFiPage {...props(value, '/wifi')} />);
@@ -457,10 +457,10 @@ describe('live React views', () => {
       .mockResolvedValue({ ok: true, failureReason: '', payload: {} });
     fireEvent.click(cafe);
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'password123' } });
-    fireEvent.click(screen.getByRole('switch', { name: '直连' }));
+    expect(screen.queryByRole('switch', { name: '直连' })).toBe(null);
     fireEvent.click(screen.getByRole('button', { name: '加入网络' }));
     await act(flush);
-    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'direct' }));
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'system' }));
   });
   it('uses live OTA activity to block a duplicate start without interpreting an old log as current', () => {
     const value = model();
@@ -713,6 +713,27 @@ describe('live React views', () => {
     );
     expect(input.value).toBe('http://draft:8080');
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  });
+  it('restores system proxy mode when the saved-network proxy is disabled', async () => {
+    const value = model();
+    value.publishWiFi({
+      ...wifi('Home'),
+      wifi: { networks: [{ ssid: 'Home', proxy_mode: 'proxy', proxy_url: 'http://saved:8080' }] },
+    });
+    const page = props(value, '/wifi/Home');
+    page.route.params = { ssid: 'Home' };
+    const connect = vi
+      .spyOn(wifiAPI, 'connect')
+      .mockResolvedValue({ ok: true, failureReason: '', payload: {} });
+    mount(value, <WiFiDetail {...page} />);
+
+    expect(screen.queryByRole('switch', { name: '直连' })).toBe(null);
+    fireEvent.click(screen.getByRole('switch', { name: '配置代理' }));
+    await act(flush);
+
+    expect(connect).toHaveBeenCalledWith(
+      expect.objectContaining({ proxyMode: 'system', proxyUrl: '' }),
+    );
   });
   it('updates navigation summaries from shared storage, firmware and saved configuration', () => {
     const value = model();
