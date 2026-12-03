@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tmc/langchaingo/llms"
+
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/stream"
@@ -216,4 +218,19 @@ func (s *blockingStreamSink) Emit(ctx context.Context, _ stream.Event) error {
 	<-ctx.Done()
 	s.lastErr = ctx.Err()
 	return s.lastErr
+}
+
+func TestRawConversationUsageIgnoresMissingResponseChoices(t *testing.T) {
+	handler := &runtimeCallbackHandler{}
+	for _, response := range []*llms.ContentResponse{nil, {}, {Choices: []*llms.ContentChoice{nil}}} {
+		handler.HandleLLMGenerateContentStart(context.Background(), nil)
+		handler.HandleLLMGenerateContentEnd(context.Background(), response)
+		if handler.currentResponseUsage() != nil {
+			t.Fatal("missing choice retained usage")
+		}
+	}
+	handler.HandleLLMGenerateContentEnd(context.Background(), usageResponse(10, 5, 15))
+	if usage := handler.currentResponseUsage(); usage == nil || usage.TotalTokens != 15 {
+		t.Fatalf("valid choice usage = %+v", usage)
+	}
 }

@@ -27,3 +27,62 @@ describe("conversation grouping", () => {
     });
   });
 });
+
+describe("tool invocation correlation", () => {
+  it("pairs same-name calls by invocation and request IDs when results finish in reverse order", () => {
+    const entries = toolGroupEntries([
+      {
+        id: "a",
+        type: "tool_call",
+        request_id: "run",
+        tool_call_id: "a",
+        tool_name: "search",
+        tool_input: "first",
+      },
+      {
+        id: "b",
+        type: "tool_call",
+        request_id: "run",
+        tool_call_id: "b",
+        tool_name: "search",
+        tool_input: "second",
+      },
+      {
+        id: "foreign",
+        type: "tool_result",
+        request_id: "other",
+        tool_call_id: "a",
+        tool_name: "search",
+        content: "unrelated",
+      },
+      {
+        id: "br",
+        type: "tool_result",
+        request_id: "run",
+        tool_call_id: "b",
+        tool_name: "search",
+        content: "second result",
+      },
+      {
+        id: "ar",
+        type: "tool_result",
+        request_id: "run",
+        tool_call_id: "a",
+        tool_name: "search",
+        content: "first result",
+      },
+    ]);
+    expect(entries[0]).toMatchObject({
+      call: { tool_input: "first" },
+      result: { content: "first result" },
+    });
+    expect(entries[1]).toMatchObject({
+      call: { tool_input: "second" },
+      result: { content: "second result" },
+    });
+    expect(entries[2]).toMatchObject({
+      call: null,
+      result: { content: "unrelated" },
+    });
+  });
+});

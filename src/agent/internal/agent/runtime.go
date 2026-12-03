@@ -2525,7 +2525,7 @@ func (h *runtimeCallbackHandler) HandleLLMGenerateContentStart(ctx context.Conte
 
 func (h *runtimeCallbackHandler) HandleLLMGenerateContentEnd(ctx context.Context, res *llms.ContentResponse) {
 	recordUsageMetrics(h.metrics, res)
-	if res != nil && len(res.Choices) > 0 {
+	if res != nil && len(res.Choices) > 0 && res.Choices[0] != nil {
 		h.mu.Lock()
 		h.responseUsage = messages.UsageFromGenerationInfo(res.Choices[0].GenerationInfo)
 		h.mu.Unlock()

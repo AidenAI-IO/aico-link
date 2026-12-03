@@ -121,7 +121,11 @@ export function toolGroupEntries(messages: ConversationMessage[]): ToolEntry[] {
           candidate.kind === "tool" &&
           Boolean(candidate.call) &&
           !candidate.result &&
-          (!name || candidate.call?.tool_name === name),
+          (message.tool_call_id
+            ? candidate.call?.tool_call_id === message.tool_call_id &&
+              candidate.call?.request_id === message.request_id
+            : !candidate.call?.tool_call_id &&
+              (!name || candidate.call?.tool_name === name)),
       );
       if (entry) entry.result = message;
       else

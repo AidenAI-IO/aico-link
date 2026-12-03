@@ -22,6 +22,33 @@ import (
 	"aico-agent/internal/stream"
 )
 
+func newTestConversationStore(t *testing.T, path string, onError func(error)) *conversationStore {
+	t.Helper()
+	store := newConversationStore(path, onError)
+	if store.persistence != nil {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := store.persistence.close(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	return store
+}
+
+func flushConversation(t *testing.T, store *conversationStore) {
+	t.Helper()
+	if store.persistence == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := store.persistence.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func conversationEvent(kind stream.EventKind, text string) stream.Event {
 	event := stream.NewEvent(stream.EventIdentity{EventID: "event", Sequence: 1, ConversationID: "test", SessionEpoch: 1, TurnID: "run"}, kind, map[string]string{"text": text})
 	event.Origin = "agent.runtime"
@@ -52,7 +79,7 @@ func requestRawPage(server *Server, query string) (conversationPage, error) {
 
 func TestRawConversationKeepsStreamIdentityThroughToolBoundaryAndReload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conversation", "messages.jsonl")
-	store := newConversationStore(path, func(err error) { t.Errorf("journal: %v", err) })
+	store := newTestConversationStore(t, path, func(err error) { t.Errorf("journal: %v", err) })
 	store.appendMessage(Message{Type: "user", RequestID: "run", Content: "Find the weather"})
 	store.observe(conversationEvent(stream.EventReasoningDelta, "I should check"))
 	store.observe(conversationEvent(stream.EventTextDelta, "Checking "))
@@ -77,7 +104,8 @@ func TestRawConversationKeepsStreamIdentityThroughToolBoundaryAndReload(t *testi
 	if !store.messages[1].Timestamp.Equal(draft.Timestamp) {
 		t.Fatal("stream finalization changed timestamp")
 	}
-	reloaded := newConversationStore(path, func(err error) { t.Fatal(err) })
+	flushConversation(t, store)
+	reloaded := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	if !reflect.DeepEqual(reloaded.messages, store.messages) {
 		t.Fatalf("reload changed raw messages\n got %#v\nwant %#v", reloaded.messages, store.messages)
 	}
@@ -130,8 +158,9 @@ func TestRawConversationChangesAndClearAreIndependentOfContext(t *testing.T) {
 
 func TestRawConversationRecoversPartialJournalAndClearRemovesOldData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "messages.jsonl")
-	store := newConversationStore(path, nil)
+	store := newTestConversationStore(t, path, nil)
 	store.appendMessage(Message{Type: "user", RequestID: "first", Content: "original"})
+	flushConversation(t, store)
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -142,9 +171,11 @@ func TestRawConversationRecoversPartialJournalAndClearRemovesOldData(t *testing.
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store = newConversationStore(path, func(err error) { t.Fatal(err) })
+	flushConversation(t, store)
+	store = newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	store.appendMessage(Message{Type: "user", RequestID: "second", Content: "after restart"})
-	if got := newConversationStore(path, func(err error) { t.Fatal(err) }); len(got.messages) != 2 {
+	flushConversation(t, store)
+	if got := newTestConversationStore(t, path, func(err error) { t.Fatal(err) }); len(got.messages) != 2 {
 		t.Fatal("valid records were lost after truncated suffix")
 	}
 	if err := store.reset(); err != nil {
@@ -154,7 +185,7 @@ func TestRawConversationRecoversPartialJournalAndClearRemovesOldData(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "original") || len(newConversationStore(path, nil).messages) != 0 {
+	if strings.Contains(string(data), "original") || len(newTestConversationStore(t, path, nil).messages) != 0 {
 		t.Fatal("clear retained old raw conversation")
 	}
 	info, _ := os.Stat(path)
@@ -205,7 +236,7 @@ func TestRawConversationConcurrentSnapshotsAndSlowSubscribers(t *testing.T) {
 }
 
 func TestRawConversationReasoningResetAndLateTranscript(t *testing.T) {
-	store := newConversationStore("", nil)
+	store := newTestConversationStore(t, "", nil)
 	store.observe(conversationEvent(stream.EventReasoningReset, ""))
 	if len(store.messages) != 0 {
 		t.Fatal("a reasoning reset created an empty reply")
@@ -223,7 +254,7 @@ func TestRawConversationReasoningResetAndLateTranscript(t *testing.T) {
 }
 
 func TestRawConversationUncorrelatedFinalsRemainSeparate(t *testing.T) {
-	store := newConversationStore("", nil)
+	store := newTestConversationStore(t, "", nil)
 	for range 2 {
 		store.appendMessage(Message{Type: "assistant", Content: "Done"})
 	}
@@ -233,7 +264,7 @@ func TestRawConversationUncorrelatedFinalsRemainSeparate(t *testing.T) {
 }
 
 func TestRawConversationRealtimeToolsCloseThePrecedingSegment(t *testing.T) {
-	store := newConversationStore("", nil)
+	store := newTestConversationStore(t, "", nil)
 	emit := func(kind stream.EventKind, text string) {
 		event := conversationEvent(kind, text)
 		event.Origin, event.ResponseID, event.CallID = "realtimevoice", "response", "call"
@@ -254,11 +285,14 @@ func TestRawConversationRealtimeToolsCloseThePrecedingSegment(t *testing.T) {
 	if store.messages[3].AudioFile != "answer.wav" || store.messages[3].Usage == nil || store.messages[3].Usage.TotalTokens != 7 {
 		t.Fatal("duplicate final lost completed metadata")
 	}
+	if store.messages[1].ToolCallID != "call" || store.messages[2].ToolCallID != "call" {
+		t.Fatal("tool invocation lost its call ID")
+	}
 }
 
 func TestRawConversationCheckpointsSurviveRestartWithoutReorderingConcurrentReplies(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "messages.jsonl")
-	store := newConversationStore(path, func(err error) { t.Fatal(err) })
+	store := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	store.observe(conversationEvent(stream.EventTextDelta, "first"))
 	first := store.messages[0]
 	second := conversationEvent(stream.EventTextDelta, "second")
@@ -267,11 +301,13 @@ func TestRawConversationCheckpointsSurviveRestartWithoutReorderingConcurrentRepl
 	store.appendMessage(Message{Type: "assistant", RequestID: "another-run", Content: "second"})
 	store.checkpoints[first.ID] = time.Now().Add(-2 * time.Second)
 	store.observe(conversationEvent(stream.EventTextDelta, " checkpoint"))
+	flushConversation(t, store)
 	if err := os.WriteFile(filepath.Join(path+".pending", "000-bad.json"), []byte("invalid checkpoint"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var recoveryErrors []error
-	reloaded := newConversationStore(path, func(err error) { recoveryErrors = append(recoveryErrors, err) })
+	flushConversation(t, store)
+	reloaded := newTestConversationStore(t, path, func(err error) { recoveryErrors = append(recoveryErrors, err) })
 	if len(recoveryErrors) != 1 {
 		t.Fatalf("checkpoint error was not reported: %v", recoveryErrors)
 	}
@@ -281,7 +317,7 @@ func TestRawConversationCheckpointsSurviveRestartWithoutReorderingConcurrentRepl
 }
 
 func TestRawConversationSteerDoesNotReplaceTheOriginalInput(t *testing.T) {
-	store := newConversationStore("", nil)
+	store := newTestConversationStore(t, "", nil)
 	store.appendMessage(Message{Type: "user", RequestID: "run", Content: "original task"})
 	store.observe(conversationEvent(stream.EventTextDelta, "before steer"))
 	firstID := store.messages[1].ID
@@ -294,7 +330,7 @@ func TestRawConversationSteerDoesNotReplaceTheOriginalInput(t *testing.T) {
 }
 
 func TestRawConversationRuntimeRetryPreservesInterruptedText(t *testing.T) {
-	store := newConversationStore("", nil)
+	store := newTestConversationStore(t, "", nil)
 	sink := newSemanticEventBroadcaster(16)
 	sink.observe = store.observe
 	handler := &runtimeCallbackHandler{
@@ -317,11 +353,12 @@ func TestRawConversationRuntimeRetryPreservesInterruptedText(t *testing.T) {
 
 func TestRawConversationRestartInvalidatesUncheckpointedRevision(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "messages.jsonl")
-	store := newConversationStore(path, func(err error) { t.Fatal(err) })
+	store := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	store.observe(conversationEvent(stream.EventTextDelta, "checkpointed"))
 	store.observe(conversationEvent(stream.EventTextDelta, " uncheckpointed"))
 	oldSession, oldRevision := store.sessionID, store.revision
-	recovered := newConversationStore(path, func(err error) { t.Fatal(err) })
+	flushConversation(t, store)
+	recovered := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	server := &Server{conversation: recovered}
 	server.conversationOnce.Do(func() {})
 	page := rawPage(t, server, "since="+strconv.FormatUint(oldRevision, 10)+"&session_id="+oldSession)
@@ -335,7 +372,7 @@ func TestRawConversationClearRepairsAnUnreadableJournal(t *testing.T) {
 	if err := os.WriteFile(path, []byte("broken record\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	store := newConversationStore(path, nil)
+	store := newTestConversationStore(t, path, nil)
 	if !store.appendDisabled {
 		t.Fatal("unreadable journal still accepts appends")
 	}
@@ -343,7 +380,8 @@ func TestRawConversationClearRepairsAnUnreadableJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.appendMessage(Message{Type: "user", RequestID: "new", Content: "after clear"})
-	reloaded := newConversationStore(path, func(err error) { t.Fatal(err) })
+	flushConversation(t, store)
+	reloaded := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	if len(reloaded.messages) != 1 || reloaded.messages[0].Content != "after clear" {
 		t.Fatalf("clear failed to repair disk journal: %+v", reloaded.messages)
 	}
@@ -361,8 +399,9 @@ func (file shortConversationWrite) Write(data []byte) (int, error) {
 
 func TestRawConversationFailedAppendDoesNotCorruptFollowingRecords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "messages.jsonl")
-	store := newConversationStore(path, func(err error) { t.Fatal(err) })
+	store := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	store.appendMessage(Message{Type: "user", Content: "first"})
+	flushConversation(t, store)
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -375,7 +414,8 @@ func TestRawConversationFailedAppendDoesNotCorruptFollowingRecords(t *testing.T)
 		t.Fatalf("partial append was not repaired: %v, healthy=%v", writeErr, healthy)
 	}
 	store.appendMessage(Message{Type: "user", Content: "second"})
-	if restored := newConversationStore(path, func(err error) { t.Fatal(err) }); len(restored.messages) != 2 || restored.messages[1].Content != "second" {
+	flushConversation(t, store)
+	if restored := newTestConversationStore(t, path, func(err error) { t.Fatal(err) }); len(restored.messages) != 2 || restored.messages[1].Content != "second" {
 		t.Fatal("failed append corrupted a later record")
 	}
 }
@@ -433,5 +473,53 @@ func TestRawConversationSSEAndHistoryUseTheSameRecord(t *testing.T) {
 	page := rawPage(t, server, "limit=50")
 	if live.Message.ID != final.Message.ID || final.Message.ID != page.Messages[0].ID || connected.SessionID != page.SessionID || !reflect.DeepEqual(*final.Message, page.Messages[0]) {
 		t.Fatal("SSE final and history are different projections")
+	}
+	for _, kind := range []string{"tool_call", "tool_result"} {
+		server.rawConversation().appendMessage(Message{Type: kind, RequestID: "run", ToolCallID: "call-1", ToolName: "search"})
+		if update := read(); update.Message.ToolCallID != "call-1" || update.Message.Type != kind {
+			t.Fatalf("SSE lost invocation identity: %+v", update.Message)
+		}
+	}
+}
+
+func TestRawConversationToolCallIDsSurvivePagingAndRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "messages.jsonl")
+	store := newTestConversationStore(t, path, nil)
+	for _, item := range []struct {
+		kind stream.EventKind
+		call string
+	}{
+		{stream.EventToolCallReady, "a"}, {stream.EventToolCallReady, "b"},
+		{stream.EventToolCompleted, "b"}, {stream.EventToolCompleted, "a"},
+	} {
+		event := conversationEvent(item.kind, "result for "+item.call)
+		event.Origin, event.CallID = "realtimevoice", item.call
+		event.Payload = map[string]string{"tool": "search"}
+		if item.kind == stream.EventToolCompleted {
+			event.Payload = map[string]string{"tool": "search", "output": "result for " + item.call}
+		}
+		store.observe(event)
+	}
+	flushConversation(t, store)
+	restored := newTestConversationStore(t, path, nil)
+	server := &Server{conversation: restored}
+	server.conversationOnce.Do(func() {})
+	for _, query := range []string{"limit=2", "limit=2&before=2"} {
+		page := rawPage(t, server, query)
+		if len(page.Messages) != 2 {
+			t.Fatalf("page=%+v", page)
+		}
+		for _, message := range page.Messages {
+			if message.ToolCallID != "a" && message.ToolCallID != "b" {
+				t.Fatalf("paged invocation=%+v", message)
+			}
+		}
+	}
+	if restored.messages[0].ToolCallID != "a" || restored.messages[2].ToolCallID != "b" || restored.messages[3].ToolCallID != "a" {
+		t.Fatal("restart changed invocation identity")
+	}
+	message := messageFromRunEvent(RunEvent{Type: "tool_call", ToolCallID: "runtime-call", ToolName: "search"}, "episode", "run")
+	if message.ToolCallID != "runtime-call" {
+		t.Fatal("runtime projection dropped call ID")
 	}
 }

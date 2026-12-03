@@ -47,9 +47,10 @@ func TestRawConversationWebDeliveryReservationAndRetry(t *testing.T) {
 
 func TestRawConversationWebRetryRecognizesAcceptedRequestAfterRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "messages.jsonl")
-	first := newConversationStore(path, func(err error) { t.Fatal(err) })
+	first := newTestConversationStore(t, path, func(err error) { t.Fatal(err) })
 	first.appendMessage(Message{Type: "user", RequestID: "accepted", Content: "question"})
-	server := &Server{conversation: newConversationStore(path, func(err error) { t.Fatal(err) })}
+	flushConversation(t, first)
+	server := &Server{conversation: newTestConversationStore(t, path, func(err error) { t.Fatal(err) })}
 	server.conversationOnce.Do(func() {})
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", strings.NewReader(`{"message":"question","request_id":"accepted"}`))
 	req.Header.Set("Idempotency-Key", "accepted")

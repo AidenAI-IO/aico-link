@@ -175,6 +175,7 @@ type Message struct {
 	Usage            *messages.Usage     `json:"usage,omitempty"`
 	SpeechEligible   bool                `json:"speech_eligible,omitempty"`
 	ToolName         string              `json:"tool_name,omitempty"`
+	ToolCallID       string              `json:"tool_call_id,omitempty"`
 	ToolInput        string              `json:"tool_input,omitempty"`
 	ToolError        *ToolError          `json:"tool_error,omitempty"`
 	Attachments      []MessageAttachment `json:"attachments,omitempty"`
@@ -224,6 +225,7 @@ func messageFromRunEvent(event RunEvent, fallbackEpisodeID string, requestID str
 		Usage:            event.Usage,
 		SpeechEligible:   event.SpeechEligible,
 		ToolName:         event.ToolName,
+		ToolCallID:       event.ToolCallID,
 		ToolInput:        event.ToolInput,
 		ToolError:        cloneToolError(event.ToolError),
 		Timestamp:        event.Timestamp,
@@ -960,6 +962,13 @@ func (s *Server) Close() {
 			s.httpListener = nil
 		}
 		s.httpMu.Unlock()
+		if store := s.rawConversation(); store.persistence != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), agentHTTPShutdownTimeout)
+			if err := store.persistence.close(ctx); err != nil && s.logger != nil {
+				s.logger.Warn("Conversation persistence shutdown: %v", err)
+			}
+			cancel()
+		}
 	})
 	// A closed server cannot accept new runs, and request-scoped output
 	// registration is rejected while closing, so no termination marker is

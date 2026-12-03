@@ -162,8 +162,10 @@ func (s *Server) handleConversationEvents(w http.ResponseWriter, r *http.Request
 }
 
 func (s *conversationStore) reset() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.persistence != nil {
+		s.persistence.disk.Lock()
+		defer s.persistence.disk.Unlock()
+	}
 	newSession := createRequestID()
 	record := conversationUpdate{SessionID: newSession, Reset: true}
 	var cleanupErr error
@@ -194,6 +196,10 @@ func (s *conversationStore) reset() error {
 		// cleanup error after notifying clients so the caller can retry it.
 		cleanupErr = os.RemoveAll(s.path + ".pending")
 	}
+	// Disk replacement is serialized with the writer, but normal event
+	// observation stays available until the new generation is committed here.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, message := range s.messages {
 		if message.RequestID != "" {
 			s.ignored[message.RequestID] = struct{}{}
@@ -205,7 +211,18 @@ func (s *conversationStore) reset() error {
 		}
 	}
 	s.sessionID, s.revision, s.messages = newSession, 0, nil
+	s.diskSessionID = newSession
+	if s.persistence != nil {
+		s.persistence.sessionID = newSession
+		s.persistence.journaled = make(map[string]bool)
+		s.persistence.checkpointed = make(map[string]uint64)
+		s.persistence.mu.Lock()
+		s.persistence.pending = nil
+		s.persistence.enqueued++
+		s.persistence.mu.Unlock()
+	}
 	s.indices = make(map[string]int)
+	s.firstRevisions = make(map[string]uint64)
 	s.active = make(map[string]string)
 	s.completed = make(map[string]string)
 	s.checkpoints = make(map[string]time.Time)

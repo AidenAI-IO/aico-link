@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,27 +31,33 @@ type ConversationMessage struct {
 }
 
 type conversationUpdate struct {
-	SessionID string               `json:"session_id"`
-	Revision  uint64               `json:"revision"`
-	Message   *ConversationMessage `json:"message,omitempty"`
-	Reset     bool                 `json:"reset,omitempty"`
+	SessionID     string               `json:"session_id"`
+	Revision      uint64               `json:"revision"`
+	Message       *ConversationMessage `json:"message,omitempty"`
+	Reset         bool                 `json:"reset,omitempty"`
+	FirstRevision uint64               `json:"first_revision,omitempty"`
 }
 
 type conversationStore struct {
-	mu             sync.Mutex
-	path           string
-	appendDisabled bool
-	sessionID      string
-	revision       uint64
-	messages       []ConversationMessage
-	indices        map[string]int
-	active         map[string]string
-	completed      map[string]string
-	ignored        map[string]struct{}
-	checkpoints    map[string]time.Time
-	webDeliveries  map[string]struct{}
-	subscribers    map[chan conversationUpdate]struct{}
-	onError        func(error)
+	mu                sync.Mutex
+	path              string
+	appendDisabled    bool
+	persistence       *conversationPersistence
+	diskSessionID     string
+	journalHasSession bool
+	recoveryWrites    []conversationWrite
+	sessionID         string
+	revision          uint64
+	messages          []ConversationMessage
+	indices           map[string]int
+	firstRevisions    map[string]uint64
+	active            map[string]string
+	completed         map[string]string
+	ignored           map[string]struct{}
+	checkpoints       map[string]time.Time
+	webDeliveries     map[string]struct{}
+	subscribers       map[chan conversationUpdate]struct{}
+	onError           func(error)
 }
 
 func newConversationStore(path string, onError func(error)) *conversationStore {
@@ -58,7 +65,9 @@ func newConversationStore(path string, onError func(error)) *conversationStore {
 		path: path, sessionID: uuid.NewString(), active: make(map[string]string),
 		indices: make(map[string]int), completed: make(map[string]string), ignored: make(map[string]struct{}),
 		checkpoints: make(map[string]time.Time), subscribers: make(map[chan conversationUpdate]struct{}), onError: onError,
+		firstRevisions: make(map[string]uint64),
 	}
+	store.diskSessionID = store.sessionID
 	if path != "" {
 		if err := store.load(); err != nil && !os.IsNotExist(err) {
 			store.report(err)
@@ -71,8 +80,12 @@ func newConversationStore(path string, onError func(error)) *conversationStore {
 		// A received revision may be newer than its last disk checkpoint.
 		// Change the cursor generation on every restart so reconnecting
 		// clients replace stale drafts even if recovery reuses a revision.
-		store.sessionID = uuid.NewString()
 		store.persist(conversationUpdate{SessionID: store.sessionID, Revision: store.revision})
+		store.persistence = newConversationPersistence(store)
+		for _, job := range store.recoveryWrites {
+			store.persistence.enqueue(job.record, job.final)
+		}
+		store.recoveryWrites = nil
 	}
 	return store
 }
@@ -105,13 +118,21 @@ func (s *conversationStore) load() error {
 			}
 			return fmt.Errorf("read conversation journal: %w", err)
 		}
-		s.sessionID = record.SessionID
+		s.diskSessionID = record.SessionID
+		s.journalHasSession = record.SessionID != ""
 		s.revision = record.Revision
 		if record.Reset {
 			s.messages = nil
 			s.indices = make(map[string]int)
+			s.firstRevisions = make(map[string]uint64)
 		}
 		if record.Message != nil {
+			if _, exists := s.indices[record.Message.ID]; !exists {
+				s.firstRevisions[record.Message.ID] = record.FirstRevision
+				if record.FirstRevision == 0 {
+					s.firstRevisions[record.Message.ID] = record.Revision
+				}
+			}
 			s.put(*record.Message)
 		}
 		offset += int64(len(line))
@@ -162,6 +183,7 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 	if s.appendDisabled {
 		return false
 	}
+	record.SessionID = s.diskSessionID
 	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		s.report(err)
 		return false
@@ -221,34 +243,43 @@ func (s *conversationStore) checkpointPath(id string) string {
 	return filepath.Join(s.path+".pending", fmt.Sprintf("%x.json", sha256.Sum256([]byte(id))))
 }
 
-func (s *conversationStore) checkpoint(record conversationUpdate) {
-	if s.path == "" || record.Message == nil {
-		return
+func (s *conversationStore) removeCheckpoint(id string) {
+	if s.path != "" {
+		_ = os.Remove(s.checkpointPath(id))
 	}
+}
+
+func (s *conversationStore) checkpoint(record conversationUpdate) bool {
+	if s.path == "" || record.Message == nil {
+		return true
+	}
+	record.SessionID = s.diskSessionID
 	path := s.checkpointPath(record.Message.ID)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		s.report(err)
-		return
+		return false
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".checkpoint-*")
 	if err != nil {
 		s.report(err)
-		return
+		return false
 	}
 	defer os.Remove(file.Name())
 	err = json.NewEncoder(file).Encode(record)
 	closeErr := file.Close()
 	if err != nil {
 		s.report(err)
-		return
+		return false
 	}
 	if closeErr != nil {
 		s.report(closeErr)
-		return
+		return false
 	}
 	if err := os.Rename(file.Name(), path); err != nil {
 		s.report(err)
+		return false
 	}
+	return true
 }
 
 func (s *conversationStore) loadCheckpoints() error {
@@ -260,6 +291,9 @@ func (s *conversationStore) loadCheckpoints() error {
 		return err
 	}
 	var failures []error
+	recovered := make(map[string]bool)
+	var records []conversationUpdate
+	sessions := make(map[string]struct{})
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -274,19 +308,46 @@ func (s *conversationStore) loadCheckpoints() error {
 			failures = append(failures, err)
 			continue
 		}
-		if record.SessionID != s.sessionID || record.Message == nil {
+		if record.Message == nil || record.SessionID == "" || (s.journalHasSession && record.SessionID != s.diskSessionID) {
 			continue
 		}
-		if index, ok := s.indices[record.Message.ID]; ok && s.messages[index].Revision < record.Message.Revision {
+		if record.FirstRevision == 0 {
+			record.FirstRevision = record.Revision
+		}
+		records = append(records, record)
+		sessions[record.SessionID] = struct{}{}
+	}
+	if !s.journalHasSession {
+		// A failed first header leaves an empty journal, but its checkpoints
+		// still carry the generation. Clear always commits a reset header, so
+		// only an unambiguous checkpoint generation may seed an empty journal.
+		if len(sessions) > 1 {
+			return errors.Join(append(failures, errors.New("ambiguous checkpoint sessions without a journal header"))...)
+		}
+		for session := range sessions {
+			s.diskSessionID = session
+		}
+	}
+	// Orphan checkpoints can be the only durable copy after a first append
+	// failed. Recover their original insertion order, not filename order.
+	sort.Slice(records, func(i, j int) bool { return records[i].FirstRevision < records[j].FirstRevision })
+	for _, record := range records {
+		if index, ok := s.indices[record.Message.ID]; !ok || s.messages[index].Revision < record.Message.Revision {
+			if !ok {
+				s.firstRevisions[record.Message.ID] = record.FirstRevision
+			}
 			s.put(*record.Message)
 			s.revision = max(s.revision, record.Revision)
+			recovered[record.Message.ID] = true
 		}
 	}
 	// A daemon restart ends its streams. Keep their received text under the
 	// same IDs and mark them interrupted rather than reviving stale drafts.
 	for _, message := range append([]ConversationMessage(nil), s.messages...) {
-		if message.Status == "streaming" {
-			message.Status = "interrupted"
+		if message.Status == "streaming" || recovered[message.ID] {
+			if message.Status == "streaming" {
+				message.Status = "interrupted"
+			}
 			s.publish(message, true)
 		}
 	}
@@ -297,6 +358,9 @@ func (s *conversationStore) publish(message ConversationMessage, final bool) {
 	s.revision++
 	message.Revision = s.revision
 	index, exists := s.indices[message.ID]
+	if !exists {
+		s.firstRevisions[message.ID] = s.revision
+	}
 	if exists {
 		message.Timestamp = s.messages[index].Timestamp
 	}
@@ -304,12 +368,18 @@ func (s *conversationStore) publish(message ConversationMessage, final bool) {
 		message.Timestamp = time.Now().UTC()
 	}
 	s.put(message)
-	record := conversationUpdate{SessionID: s.sessionID, Revision: s.revision, Message: &message}
-	// Persist complete messages immediately and checkpoint partial text at
-	// most once a second. Token delivery never performs one disk write per token.
+	record := conversationUpdate{SessionID: s.sessionID, Revision: s.revision, FirstRevision: s.firstRevisions[message.ID], Message: &message}
+	// Queue complete messages immediately and checkpoint partial text at most
+	// once a second. Normal event observation never performs disk I/O.
 	if final || !exists || time.Since(s.checkpoints[message.ID]) >= time.Second {
-		if final || !exists {
+		if s.persistence != nil {
+			s.persistence.enqueue(record, final)
+		} else if final || !exists {
 			persisted := s.persist(record)
+			if !persisted && s.path != "" {
+				s.checkpoint(record)
+				s.recoveryWrites = append(s.recoveryWrites, conversationWrite{record, final})
+			}
 			if persisted && final && s.path != "" {
 				_ = os.Remove(s.checkpointPath(message.ID))
 			}
@@ -524,7 +594,7 @@ func (s *conversationStore) observe(event stream.Event) {
 		if event.Kind != stream.EventToolCallReady {
 			kind = "tool_result"
 		}
-		s.appendMessage(Message{Type: kind, RequestID: requestID, ToolName: eventString(payload, "Name", "name", "ToolName", "tool_name", "tool"), ToolInput: eventString(payload, "Arguments", "arguments"), Content: text, IsError: event.Kind == stream.EventToolFailed, Source: source, Timestamp: event.ReceivedAt})
+		s.appendMessage(Message{Type: kind, RequestID: requestID, ToolCallID: event.CallID, ToolName: eventString(payload, "Name", "name", "ToolName", "tool_name", "tool"), ToolInput: eventString(payload, "Arguments", "arguments"), Content: text, IsError: event.Kind == stream.EventToolFailed, Source: source, Timestamp: event.ReceivedAt})
 	case stream.EventRunTerminal, stream.EventResponseTerminal, stream.EventSessionClosed, stream.EventStreamDiscontinuity:
 		if event.Kind == stream.EventStreamDiscontinuity && requestID == "" {
 			return

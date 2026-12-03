@@ -136,6 +136,10 @@ the preceding segment. Late voice transcripts carry `before_id` to place them
 above the corresponding reply.
 An aborted model response keeps its received text as an interrupted segment;
 retry output starts a new segment instead of overwriting the previous text.
+Tool calls and results retain `tool_call_id` across the runtime, journal, HTTP,
+and SSE paths. The view pairs results by call and request IDs, including
+same-name calls that finish out of order. Records from older versions without
+call IDs retain their arrival-order pairing.
 
 The HTTP response contains `session_id`, `revision`, `start`, `end`, `total`,
 `has_more`, and `messages`. `limit` and `before_id` (the first loaded record ID)
@@ -148,12 +152,28 @@ a fresh page with `reset: true`. The SSE endpoint sends the same records as
 SSE delivery alone must not advance the HTTP recovery watermark.
 
 The Agent records messages under `CONFIG_DIR/conversation/messages.jsonl`,
-independently of the ContextManager. Complete records persist immediately;
-in-progress text uses atomic checkpoints at most once per second. A process
+independently of the ContextManager. In-memory observation and SSE delivery
+remain ordered and do not perform disk I/O. A separate serial writer queues
+complete records immediately and checkpoints in-progress text at most once per
+second. Failed first appends stay queued and retry before later journal writes;
+an in-memory row alone is not treated as a durable journal base. Failed final
+appends save the newest revision in an atomic checkpoint, retaining it until
+the journal accepts that revision. Checkpoints retain the first revision so
+rows without a journal base recover in their original insertion order. If the
+first session append also failed, an empty journal can recover one unambiguous
+checkpoint generation; multiple generations are reported instead of guessed.
+If both writes fail, the pending revision remains in memory for retry. A process
 restart restores the latest checkpoint under its original ID and marks the
-unfinished message interrupted. A crash can lose text since that checkpoint.
+unfinished message interrupted. Completed checkpoint records remain completed
+and are repaired into the journal during recovery. Graceful shutdown drains
+pending writes within the server's five-second shutdown deadline and reports
+remaining failures; late callbacks get a final write attempt without leaving
+retry timers running. A crash can lose queued writes and text since the last
+successful checkpoint, including a new row whose journal and checkpoint writes never succeeded.
 Each daemon restart rotates `session_id` so clients cannot reuse a cursor from
 an in-memory revision that was newer than the recovered checkpoint.
+The disk journal and its checkpoints retain their own generation until Clear,
+so rotating the client cursor cannot invalidate a checkpoint awaiting repair.
 Clear session and clear-all reset this journal as well as model context.
 Compaction and model changes do not rewrite the displayed conversation.
 The journal currently loads the retained conversation into memory; HTTP paging

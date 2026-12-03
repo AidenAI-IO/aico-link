@@ -76,6 +76,8 @@ func (b *semanticEventBroadcaster) Publish(event stream.Event) error {
 		return err
 	}
 	if b.observe != nil {
+		// Keep the memory projection in this order. Its persistence queue owns
+		// disk writes separately so storage cannot hold the broadcaster lock.
 		b.observe(event)
 	}
 	for ch := range b.subscribers {

@@ -24,6 +24,7 @@ export interface ConversationMessage {
   episode_id?: string;
   tool_text_key?: string;
   tool_name?: string;
+  tool_call_id?: string;
   tool_input?: string;
   content?: string;
   reasoning_content?: string;
