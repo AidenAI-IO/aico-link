@@ -34,24 +34,51 @@ type Pending struct {
 	Event
 }
 
+const settledLimit = 100
+
+// settledIDs stores IDs from least to most recently settled.
+type settledIDs []string
+
+func (ids *settledIDs) UnmarshalJSON(data []byte) error {
+	var ordered []string
+	if err := json.Unmarshal(data, &ordered); err != nil {
+		// Earlier snapshots stored a map without timestamps. Preserve as many
+		// IDs as possible in a deterministic order when migrating that format.
+		var legacy map[string]bool
+		if legacyErr := json.Unmarshal(data, &legacy); legacyErr != nil {
+			return err
+		}
+		for id, settled := range legacy {
+			if settled {
+				ordered = append(ordered, id)
+			}
+		}
+		slices.Sort(ordered)
+	}
+	*ids = slices.Clone(ordered[max(0, len(ordered)-settledLimit):])
+	return nil
+}
+
 type state struct {
 	Sequence    uint64                     `json:"sequence"`
 	Pending     []Pending                  `json:"pending"`
-	Settled     map[string]bool            `json:"settled"`
+	Settled     settledIDs                 `json:"settled"`
 	Checkpoints map[string]json.RawMessage `json:"checkpoints,omitempty"`
 }
 
 // Queue has one process owner. Subscribers observe changes and the foreground
 // owns delivery scheduling. An empty path creates a volatile queue for tests.
 type Queue struct {
-	mu      sync.Mutex
-	path    string
-	state   state
-	changed chan struct{}
+	mu            sync.Mutex
+	path          string
+	state         state
+	changed       chan struct{}
+	syncDirectory func(*os.File) error
+	writeErr      error
 }
 
 func Open(path string) (*Queue, error) {
-	q := &Queue{path: path, changed: make(chan struct{})}
+	q := &Queue{path: path, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
 	if path == "" {
 		return q, nil
 	}
@@ -98,7 +125,10 @@ func (q *Queue) PublishWithCheckpoint(event Event, key string, value json.RawMes
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.state.Settled[event.ID] || q.index(event.ID) >= 0 {
+	if q.writeErr != nil {
+		return q.writeErr
+	}
+	if slices.Contains(q.state.Settled, event.ID) || q.index(event.ID) >= 0 {
 		return nil
 	}
 	next := q.state
@@ -119,17 +149,17 @@ func (q *Queue) Withdraw(id string) error { return q.settle(id) }
 func (q *Queue) settle(id string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.writeErr != nil {
+		return q.writeErr
+	}
 	i := q.index(id)
 	if i < 0 {
 		return nil
 	}
 	next := q.state
 	next.Pending = slices.Delete(slices.Clone(next.Pending), i, i+1)
-	next.Settled = make(map[string]bool, len(q.state.Settled)+1)
-	for key := range q.state.Settled {
-		next.Settled[key] = true
-	}
-	next.Settled[id] = true
+	start := max(0, len(next.Settled)-(settledLimit-1))
+	next.Settled = append(slices.Clone(next.Settled[start:]), id)
 	return q.commit(next)
 }
 
@@ -168,9 +198,27 @@ func (q *Queue) index(id string) int {
 	return slices.IndexFunc(q.state.Pending, func(e Pending) bool { return e.ID == id })
 }
 
+// ResetFile clears a queue after its owner has stopped. A corrupt snapshot
+// can also be reset because its contents are not needed.
+func ResetFile(path string) error {
+	_, err := writeState(path, state{}, (*os.File).Sync)
+	return err
+}
+
 func (q *Queue) commit(next state) error {
+	if q.writeErr != nil {
+		return q.writeErr
+	}
 	if q.path != "" {
-		if err := writeState(q.path, next); err != nil {
+		installed, err := writeState(q.path, next, q.syncDirectory)
+		if err != nil {
+			if installed {
+				// The installed snapshot may survive a crash even though the
+				// caller did not get a durable success. Freeze this owner so
+				// it cannot overwrite that snapshot from stale memory.
+				q.writeErr = fmt.Errorf("event queue directory sync failed after rename, reopen required: %w", err)
+				return q.writeErr
+			}
 			return err
 		}
 	}
@@ -180,19 +228,20 @@ func (q *Queue) commit(next state) error {
 	return nil
 }
 
-func writeState(path string, next state) error {
+// writeState reports whether the new snapshot replaced the previous file.
+func writeState(path string, next state, syncDirectory func(*os.File) error) (installed bool, err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
+		return false, err
 	}
 	dirFile, err := os.Open(dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer dirFile.Close()
 	f, err := os.CreateTemp(dir, ".eventqueue-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.Remove(f.Name())
 	err = json.NewEncoder(f).Encode(next)
@@ -203,10 +252,10 @@ func writeState(path string, next state) error {
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Rename(f.Name(), path); err != nil {
-		return err
+		return false, err
 	}
-	return dirFile.Sync()
+	return true, syncDirectory(dirFile)
 }
