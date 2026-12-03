@@ -191,11 +191,12 @@ func TestRestoreTaskConversationKeepsCurrentSettingsAndArchivesAtomically(t *tes
 				t.Fatal(err)
 			}
 			suspended := manager.GetSessionID()
-			other, err := contextmanager.NewContextManagerRevisionFromMessageList(manager, []messages.Message{
+			_, version := manager.MessageSnapshot()
+			other, err := contextmanager.NewTaskRevisionFromMessageListAtVersion(manager, []messages.Message{
 				{Role: messages.MessageRoleSystem, Content: "current settings"},
 				{Role: messages.MessageRoleUser, Content: "task B"},
 				{Role: messages.MessageRoleAssistant, Content: "B is done"},
-			})
+			}, version, "")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -188,7 +188,8 @@ type RunRequest struct {
 	// system message, so a background task does not carry earlier tasks.
 	FreshConversation bool
 	// TaskConversationID restores a task checkpoint as a revision of the current
-	// conversation. ResumeSessionID remains the scheduled-work lineage guard.
+	// conversation. Scheduled work uses ResumeSessionID to resolve its latest
+	// task revision with the same history-clear guard.
 	TaskConversationID string
 	// OnTaskConversationComplete records the latest revision while this run
 	// still owns the runtime gate, including compaction and pause revisions.
@@ -1368,7 +1369,11 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if r.configContextRotate.Load() {
 		r.configContextRotate.Store(false)
 	}
-	if req.TaskConversationID != "" {
+	if req.ResumeSessionID != "" {
+		if err := restoreTaskConversation(ctx, r.contextManager, req.ResumeSessionID, r.sessionChunkWriter()); err != nil {
+			return RunResult{}, fmt.Errorf("restore scheduled task conversation: %w", err)
+		}
+	} else if req.TaskConversationID != "" {
 		if err := restoreTaskConversation(ctx, r.contextManager, req.TaskConversationID, r.sessionChunkWriter()); err != nil {
 			return RunResult{}, fmt.Errorf("restore task conversation: %w", err)
 		}
@@ -1399,15 +1404,6 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// A request to keep a secret may come a turn before the secret itself.
 	episodeRecorder.setPriorUserTexts(recentUserTexts(r.contextManager, priorUserTurnsForMemoryRequests))
-	if req.ResumeSessionID != "" {
-		matches, err := r.contextManager.HasSessionAncestor(req.ResumeSessionID)
-		if err != nil {
-			return RunResult{}, err
-		}
-		if !matches {
-			return RunResult{}, errors.New("scheduled task session was cleared or replaced; reschedule it in the current conversation")
-		}
-	}
 	// append runtime context as assistant message if present (e.g., voice interruption notification)
 	if runtimeContext := strings.TrimSpace(req.RuntimeContext); runtimeContext != "" {
 		if err := r.contextManager.AppendMessage(messages.Message{
