@@ -43,7 +43,7 @@ function JoinSheet({
 }) {
   const [ssid, setSSID] = useState(network.ssid || '');
   const [password, setPassword] = useState('');
-  const [mode, setMode] = useState<'system' | 'direct' | 'proxy'>('system');
+  const [mode, setMode] = useState<'system' | 'proxy'>('system');
   const [url, setURL] = useState('');
   const [error, setError] = useState('');
   const { busy } = useAtomValue(model.resources.wifi.view);
@@ -196,16 +196,6 @@ function JoinSheet({
               onChange={(enabled) => setMode(enabled ? 'proxy' : 'system')}
             />
           </Row>
-          {mode !== 'proxy' && (
-            <Row label={msg('wifi.proxy_direct', '直连')} className="ds-row--plain">
-              <Switch
-                checked={mode === 'direct'}
-                disabled={busy}
-                label={msg('wifi.proxy_direct', '直连')}
-                onChange={(direct) => setMode(direct ? 'direct' : 'system')}
-              />
-            </Row>
-          )}
           {mode === 'proxy' && (
             <label className="ds-field">
               <Text value={msg('wifi.proxy_url', '代理 URL')} className="ds-field__label" />
@@ -402,16 +392,11 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
   const profile = savedNetwork(snapshot, ssid);
   const [urlDraft, setURLDraft] = useState<string | null>(null);
   const [modeDraft, setModeDraft] = useState<boolean | null>(null);
-  const [directDraft, setDirectDraft] = useState<boolean | null>(null);
   const [error, setError] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const enabled = modeDraft ?? profile?.proxy_mode === 'proxy';
   const url = urlDraft ?? profile?.proxy_url ?? '';
-  async function save(
-    next: boolean,
-    value: string,
-    direct = directDraft ?? profile?.proxy_mode === 'direct',
-  ) {
+  async function save(next: boolean, value: string) {
     if (!profile || busy) return;
     const choice = proxyChangeRequest({ enabled: next, url: value, savedUrl: profile.proxy_url });
     if (!choice.ok) {
@@ -424,7 +409,7 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
         () =>
           connect({
             ssid,
-            proxyMode: !next && direct ? 'direct' : (choice.proxyMode as 'system' | 'proxy'),
+            proxyMode: choice.proxyMode as 'system' | 'proxy',
             proxyUrl: choice.proxyUrl,
           }),
         selectWiFi,
@@ -432,10 +417,8 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
       if (!result.ok) throw new Error(failureText(result));
       setURLDraft(null);
       setModeDraft(null);
-      setDirectDraft(null);
     } catch (failure) {
       setModeDraft(null);
-      setDirectDraft(null);
       setError(failure instanceof Error ? failure.message : String(failure));
     }
   }
@@ -494,19 +477,6 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
               }}
             />
           </Row>
-          {!enabled && (
-            <Row label={msg('wifi.proxy_direct', '直连')}>
-              <Switch
-                checked={directDraft ?? profile.proxy_mode === 'direct'}
-                disabled={busy}
-                label={msg('wifi.proxy_direct', '直连')}
-                onChange={(value) => {
-                  setDirectDraft(value);
-                  void save(false, url, value);
-                }}
-              />
-            </Row>
-          )}
           <label className="ds-field" hidden={!enabled}>
             <Text value={msg('wifi.proxy_url', '代理 URL')} className="ds-field__label" />
             <input
