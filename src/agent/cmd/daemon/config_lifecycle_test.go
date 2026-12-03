@@ -608,3 +608,61 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 		})
 	}
 }
+
+func TestInputLifecycleHandoffResetResumesOnlyOnFailure(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.InputMode = "realtime"
+	cfg.QuickCapture.Enabled = new(bool)
+	runtime, err := agent.NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	server := agent.NewServer(runtime, ":0")
+	defer server.Close()
+	controller := newInputLifecycle(runtime, server)
+	defer controller.Close()
+	controller.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
+	started := make(chan struct{}, 2)
+	controller.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, _ <-chan struct{}) {
+		started <- struct{}{}
+		<-shutdown
+	}
+	if err := controller.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	waitForStart := func() {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("input loop did not start")
+		}
+	}
+	waitForStart()
+	resetFailed := errors.New("reset failed")
+	if err := controller.handoffReset(context.Background(), func(context.Context) error {
+		select {
+		case <-controller.done:
+		default:
+			t.Error("input loop is still running during reset")
+		}
+		return resetFailed
+	}); !errors.Is(err, resetFailed) {
+		t.Fatalf("handoff reset error = %v", err)
+	}
+	waitForStart()
+	if err := controller.handoffReset(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !controller.closed {
+		t.Fatal("input lifecycle reopened after successful handoff")
+	}
+	select {
+	case <-controller.done:
+	default:
+		t.Fatal("input loop is still running after successful handoff")
+	}
+}

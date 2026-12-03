@@ -136,7 +136,8 @@ func (m *Manager) MarkActionPrompted(taskID, actionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	item := m.tasks[taskID]
-	if item == nil || item.action == nil || item.action.ActionID != actionID || item.action.Prompted || item.action.Reply != "" {
+	if item == nil || !item.hasResumableAction() || item.task.PendingUserAction == nil ||
+		item.task.PendingUserAction.ID != actionID || item.action.ActionID != actionID || item.action.Prompted {
 		return nil
 	}
 	next := *item.action

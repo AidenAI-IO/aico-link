@@ -131,3 +131,122 @@ func TestWaitingActionRejectsConfirmationAfterContextReplacement(t *testing.T) {
 		t.Fatalf("action advanced after rejected confirmation: %v", got)
 	}
 }
+
+type durableActionTestRunner func(context.Context, string) (string, error)
+
+func (r durableActionTestRunner) Run(ctx context.Context, prompt string) (string, error) {
+	return r(ctx, prompt)
+}
+
+func TestLatePromptCompletionDoesNotRestoreCancelledTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	q, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(durableActionTestRunner(func(ctx context.Context, _ string) (string, error) {
+		return "", UserActionPublisherFromContext(ctx)(UserAction{Reason: "authentication"})
+	}))
+	defer m.Close()
+	if err := m.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("sign in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForPendingUserAction(t, m, task.ID)
+	if _, _, err := m.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task.ID, StatusCancelled)
+	if err := m.MarkActionPrompted(task.ID, waiting.PendingUserAction.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+
+	q, err = eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewManager(nil)
+	defer restarted.Close()
+	if err := restarted.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := restarted.Query(task.ID)
+	if !ok || got.Status != StatusCancelled || got.PendingUserAction != nil {
+		t.Fatalf("restored task = %+v, found = %t", got, ok)
+	}
+}
+
+func TestShutdownPreservesConfirmedActionWhileOriginalRunFinishes(t *testing.T) {
+	for _, explicitlyCancel := range []bool{false, true} {
+		name := "shutdown"
+		if explicitlyCancel {
+			name = "explicit cancellation before shutdown"
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.json")
+			resumed := make(chan string, 1)
+			open := func(runner Runner) (*Manager, *eventqueue.Queue) {
+				t.Helper()
+				q, err := eventqueue.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := NewManager(runner)
+				t.Cleanup(m.Close)
+				if err := m.SetDeliveryQueue(q); err != nil {
+					t.Fatal(err)
+				}
+				return m, q
+			}
+			m, q := open(durableActionTestRunner(func(ctx context.Context, _ string) (string, error) {
+				if err := UserActionPublisherFromContext(ctx)(UserAction{Reason: "authentication"}); err != nil {
+					return "", err
+				}
+				<-ctx.Done()
+				return "", ctx.Err()
+			}))
+			task, err := m.Create("sign in")
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting := waitForPendingUserAction(t, m, task.ID)
+			actionID := waiting.PendingUserAction.ID
+			if _, err := m.ContinueAction(task.ID, actionID, waiting.GoalRevision, "signed in"); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.Ack(actionID); err != nil {
+				t.Fatal(err)
+			}
+			if explicitlyCancel {
+				if _, _, err := m.Cancel(task.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.Close()
+
+			restarted, _ := open(durableActionTestRunner(func(_ context.Context, prompt string) (string, error) {
+				resumed <- prompt
+				return "done", nil
+			}))
+			if explicitlyCancel {
+				got, ok := restarted.Query(task.ID)
+				if !ok || got.Status != StatusCancelled {
+					t.Fatalf("restored explicitly cancelled task = %+v, found = %t", got, ok)
+				}
+				return
+			}
+			select {
+			case prompt := <-resumed:
+				if prompt != "signed in" {
+					t.Fatalf("resume prompt = %q", prompt)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("confirmed task did not resume after restart")
+			}
+		})
+	}
+}

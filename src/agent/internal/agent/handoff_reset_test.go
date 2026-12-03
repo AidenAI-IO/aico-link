@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -152,11 +153,12 @@ func TestHandoffResetDrainsInputsBeforeRemovingEventQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := false
-	server.SetHandoffInputStop(func() {
+	server.SetHandoffReset(func(ctx context.Context, reset func(context.Context) error) error {
 		stopped = true
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("event queue removed before input shutdown: %v", err)
 		}
+		return reset(ctx)
 	})
 	response := httptest.NewRecorder()
 	server.handleHandoffReset(response, httptest.NewRequest(http.MethodPost, "/api/handoff-reset", nil))

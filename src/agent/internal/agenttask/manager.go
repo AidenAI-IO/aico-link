@@ -1156,6 +1156,13 @@ func (m *Manager) RestoreTerminalTasks(tasks []Task) {
 	m.mu.Unlock()
 }
 
+// hasResumableAction reports whether shutdown can preserve a durable wait or
+// confirmation that the worker has yet to resume.
+func (item *entry) hasResumableAction() bool {
+	return item.task.Status == StatusRunning && !item.finishing && item.action != nil &&
+		(item.task.PendingUserAction != nil || (item.resumeQueued && item.action.Reply != ""))
+}
+
 func (m *Manager) Close() {
 	if m == nil {
 		return
@@ -1167,7 +1174,7 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	for _, item := range m.tasks {
-		if item.action != nil && (item.task.PendingUserAction != nil || item.resumeQueued) {
+		if item.hasResumableAction() {
 			continue
 		}
 		switch item.task.Status {
@@ -1322,7 +1329,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
-		if m.closed && item.action != nil && item.task.PendingUserAction != nil {
+		if m.closed && item.hasResumableAction() {
 			m.mu.Unlock()
 			return
 		}

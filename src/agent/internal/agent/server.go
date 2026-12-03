@@ -73,7 +73,7 @@ type Server struct {
 	usbListenStops          []chan struct{}
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
-	stopInputsForHandoff    func()
+	handoffInputs           func(context.Context, func(context.Context) error) error
 	clearInputsAndHistory   func(context.Context, func(context.Context) error) error
 	usbIngress              USBIngress
 	runtime                 *Runtime
@@ -3966,9 +3966,10 @@ func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) e
 	return clear(ctx)
 }
 
-// SetHandoffInputStop installs the daemon's input shutdown before serving HTTP.
-func (s *Server) SetHandoffInputStop(stop func()) {
-	s.stopInputsForHandoff = stop
+// SetHandoffReset installs the input lifecycle's handoff coordination before
+// serving HTTP.
+func (s *Server) SetHandoffReset(reset func(context.Context, func(context.Context) error) error) {
+	s.handoffInputs = reset
 }
 
 // handleHandoffReset clears memory, task history, schedules/routines, and
@@ -3980,10 +3981,13 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if s.stopInputsForHandoff != nil {
-		s.stopInputsForHandoff()
+	reset := s.runtime.ClearHandoffData
+	if s.handoffInputs != nil {
+		reset = func(ctx context.Context) error {
+			return s.handoffInputs(ctx, s.runtime.ClearHandoffData)
+		}
 	}
-	if err := s.runtime.ClearHandoffData(r.Context()); err != nil {
+	if err := reset(r.Context()); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Handoff reset failed: %v", err)
 		}

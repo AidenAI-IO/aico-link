@@ -349,16 +349,20 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 	if err != nil {
 		return err
 	}
-	var quick wakeupWatcher
-	if !cfg.Benchmark.RealtimeText {
-		quick, err = startQuickCaptureGPIOWatcher(cfg, c.server, c.newWatcher)
+	c.startQuickCapture(cfg)
+	c.startVoice(cfg, dialog)
+	return nil
+}
+
+func (c *inputLifecycle) startQuickCapture(cfg agent.Config) {
+	if cfg.Benchmark.RealtimeText {
+		return
 	}
+	quick, err := startQuickCaptureGPIOWatcher(cfg, c.server, c.newWatcher)
 	if err != nil {
 		logging.Warnf("agent", "quick_capture", "GPIO trigger disabled: %v", err)
 	}
 	c.quick = quick
-	c.startVoice(cfg, dialog)
-	return nil
 }
 
 func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bool), error) {
@@ -499,6 +503,36 @@ func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Co
 	return clear(ctx)
 }
 
+// handoffReset stops inputs while the old user's data is cleared. Config Web
+// restarts the daemon on success. On failure the current input loop can resume.
+func (c *inputLifecycle) handoffReset(ctx context.Context, reset func(context.Context) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed {
+		return reset(ctx)
+	}
+	if c.quick != nil {
+		c.quick.Stop()
+		c.quick = nil
+	}
+	if c.shutdown != nil {
+		c.shutdownVoice()
+		<-c.done
+	}
+	if err := reset(ctx); err != nil {
+		if !c.quiescing.Load() {
+			c.startQuickCapture(c.cfg)
+			c.startVoice(c.cfg, c.dialog)
+		}
+		return err
+	}
+	c.closeLocked()
+	return nil
+}
+
 // StopForShutdown marks the lifecycle as closing so a configuration
 // preparation cancelled by Runtime.StopConfigReloads leaves the drained voice
 // loop stopped instead of restarting it. Call before StopConfigReloads.
@@ -509,6 +543,10 @@ func (c *inputLifecycle) StopForShutdown() {
 func (c *inputLifecycle) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closeLocked()
+}
+
+func (c *inputLifecycle) closeLocked() {
 	if c.closed {
 		return
 	}
