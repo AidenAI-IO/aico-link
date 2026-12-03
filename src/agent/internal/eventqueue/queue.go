@@ -36,33 +36,11 @@ type Pending struct {
 
 const settledLimit = 100
 
-// settledIDs stores IDs from least to most recently settled.
-type settledIDs []string
-
-func (ids *settledIDs) UnmarshalJSON(data []byte) error {
-	var ordered []string
-	if err := json.Unmarshal(data, &ordered); err != nil {
-		// Earlier snapshots stored a map without timestamps. Preserve as many
-		// IDs as possible in a deterministic order when migrating that format.
-		var legacy map[string]bool
-		if legacyErr := json.Unmarshal(data, &legacy); legacyErr != nil {
-			return err
-		}
-		for id, settled := range legacy {
-			if settled {
-				ordered = append(ordered, id)
-			}
-		}
-		slices.Sort(ordered)
-	}
-	*ids = slices.Clone(ordered[max(0, len(ordered)-settledLimit):])
-	return nil
-}
-
 type state struct {
-	Sequence    uint64                     `json:"sequence"`
-	Pending     []Pending                  `json:"pending"`
-	Settled     settledIDs                 `json:"settled"`
+	Sequence uint64    `json:"sequence"`
+	Pending  []Pending `json:"pending"`
+	// Settled lists IDs from least to most recently settled.
+	Settled     []string                   `json:"settled"`
 	Checkpoints map[string]json.RawMessage `json:"checkpoints,omitempty"`
 }
 
