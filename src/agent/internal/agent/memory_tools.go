@@ -211,6 +211,20 @@ func (t *RecallMemoryTool) Call(ctx context.Context, input string) (string, erro
 			results = results[:userLimit]
 		}
 	}
+	if memoryDocsEnabled() {
+		// Document entries and topics come first; recalling a topic's content
+		// counts as using it.
+		if docs := memoryDocStoreFor(t.store); docs != nil {
+			found, used := docs.recallResults(query)
+			if len(found) > 0 {
+				results = append(found, results...)
+				if len(results) > userLimit {
+					results = results[:userLimit]
+				}
+			}
+			docs.TouchTopics(used)
+		}
+	}
 	recordRecalledMemoryIDs(ctx, results, func(r MemoryResult) string { return r.ID })
 	return encodeToolJSON(map[string]any{"results": results})
 }
@@ -489,6 +503,12 @@ func (t *SaveMemoryTool) Call(ctx context.Context, input string) (string, error)
 	// the same rule, so a one-off plan cannot replace a long-term memory. An
 	// omitted durable is accepted, so a model that ignores the schema keeps
 	// saving as before.
+	if result, handled := memoryDocsSave(ctx, t.store, req, parseMemorySensitiveKind(req.Sensitive) != memorySensitiveNone); handled {
+		if result["status"] == "saved" {
+			t.store.RequestProfileRebuild()
+		}
+		return encodeToolJSON(result)
+	}
 	if req.Durable != nil && !*req.Durable {
 		return encodeToolJSON(map[string]string{
 			"status": "refused",
@@ -615,12 +635,42 @@ func (t *ForgetMemoryTool) Call(ctx context.Context, input string) (string, erro
 	if req.Reason == "" {
 		req.Reason = "user requested"
 	}
+	if memoryDocsEnabled() {
+		if docs := memoryDocStoreFor(t.store); docs != nil {
+			if handled, err := docs.DeleteEntry(req.ID); handled {
+				if err != nil {
+					return "", err
+				}
+				return encodeToolJSON(map[string]string{"status": "deleted", "id": req.ID})
+			}
+		}
+	}
 	store := t.store
 	if strings.HasPrefix(req.ID, "tmp_") && t.temporary != nil {
 		store = t.temporary
 	}
 	if store == nil {
 		return "", fmt.Errorf("memory store is not configured for %q", req.ID)
+	}
+	if memoryDocsEnabled() {
+		// Forgetting deletes the record outright and its text from the
+		// documents' ledger.
+		parsed, err := readMemoryMarkdown(store.memoryPath(req.ID))
+		if err != nil {
+			return "", err
+		}
+		if err := store.Purge(ctx, req.ID); err != nil {
+			return "", err
+		}
+		if docs := memoryDocStoreFor(t.store); docs != nil {
+			docs.mu.Lock()
+			err = docs.redactLedgerLocked([]string{parsed.Content})
+			docs.mu.Unlock()
+			if err != nil {
+				return "", err
+			}
+		}
+		return encodeToolJSON(map[string]string{"status": "deleted", "id": req.ID})
 	}
 	if err := store.Forget(ctx, req.ID, req.Reason); err != nil {
 		return "", err

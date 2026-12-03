@@ -435,6 +435,35 @@ def test_assert_memory_checks_current_city_in_content(content, expected, passes)
             per_task_setup(CityClient(), setup)
 
 
+@pytest.mark.parametrize("results,passes", [
+    # Records only: the record expectations apply.
+    ([{"id": "fixture_rule", "type": "rule", "content": "Ask before sending."}], True),
+    ([{"id": "other", "type": "rule", "content": "Ask before sending."}], False),
+    # A document entry: the documents expectations replace them.
+    ([{"id": "user.md#a1", "memory_scope": "document", "content": "Ask before sending."}], True),
+    ([{"id": "user.md#a1", "memory_scope": "document", "content": "Something else."}], False),
+    ([{"id": "user.md#a1", "memory_scope": "document", "content": "Ask before sending."},
+      {"id": "user.md#b2", "memory_scope": "document", "content": "Prefers DARK mode."}], False),
+])
+def test_assert_memory_uses_documents_expectations_for_document_results(results, passes):
+    class DocumentsClient(RecordingSetupClient):
+        def invoke_tool(self, name, args, timeout=90):
+            return ToolInvokeResult(
+                output=json.dumps({"results": results}), is_error=False, duration_ms=0,
+            )
+
+    setup = {
+        "type": "assert_memory", "expected_count": 1,
+        "expected": [{"id": "fixture_rule", "type": "rule"}],
+        "documents": {"expected": [{"content_contains": "ask before sending"}], "absent_content": ["dark mode"]},
+    }
+    if passes:
+        per_task_setup(DocumentsClient(), setup)
+    else:
+        with pytest.raises(SetupAssertionError, match="did not match|found absent content"):
+            per_task_setup(DocumentsClient(), setup)
+
+
 def test_assert_memory_matches_sensitive_flag():
     class SensitiveClient(RecordingSetupClient):
         def invoke_tool(self, name, args, timeout=90):

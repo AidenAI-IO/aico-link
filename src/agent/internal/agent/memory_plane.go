@@ -36,6 +36,9 @@ type FilesystemMemoryPlane struct {
 	notificationProcessor *NotificationMemoryProcessor
 	memoryWorker          *MemoryWorker
 	storageWriteGate      StorageWriteGate
+	// afterNotificationMemory runs after notifications are processed on
+	// request, so derived memory can follow without waiting for idle.
+	afterNotificationMemory func(context.Context)
 }
 
 type MemoryRetrieveRequest struct {
@@ -432,11 +435,20 @@ func (p *FilesystemMemoryPlane) SeedNotificationMemoryForBenchmark(ctx context.C
 // through the same processor and shared worker used during normal idle work.
 // It is a benchmark control path, not a foreground runtime API.
 func (p *FilesystemMemoryPlane) ProcessNotificationMemoryNow(ctx context.Context) (string, []string, error) {
-	return p.processNotificationMemoryNow(
+	cursor, ids, err := p.processNotificationMemoryNow(
 		ctx,
 		notificationMemoryProcessNowMaxAttempts,
 		notificationMemoryProcessNowBusyDelay,
 	)
+	if err == nil {
+		p.memoryWorkerMu.RLock()
+		after := p.afterNotificationMemory
+		p.memoryWorkerMu.RUnlock()
+		if after != nil {
+			after(ctx)
+		}
+	}
+	return cursor, ids, err
 }
 
 func (p *FilesystemMemoryPlane) processNotificationMemoryNow(ctx context.Context, maxAttempts int, busyDelay time.Duration) (string, []string, error) {
