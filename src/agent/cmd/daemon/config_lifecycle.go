@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcu"
 )
@@ -313,10 +315,16 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			tasks := newRealtimeAgentTaskManager(cfg, c.runtime, activity)
 			if tasks != nil {
 				defer tasks.Close()
-				if recorder := c.server.CollaborationRecorder(); recorder != nil {
-					tasks.SetEventSink(recorder)
+				queue, err := eventqueue.Open(filepath.Join(cfg.ConfigDir, "realtime-events.json"))
+				if err != nil {
+					logging.Errorf("agent", "realtime", "Open event queue: %v", err)
+					return
 				}
+				tasks.SetDeliveryQueue(queue)
 				if c.server != nil {
+					if recorder := c.server.CollaborationRecorder(); recorder != nil {
+						tasks.SetEventSink(recorder)
+					}
 					c.server.SetAgentTasks(tasks)
 					defer c.server.SetAgentTasks(nil)
 				}
