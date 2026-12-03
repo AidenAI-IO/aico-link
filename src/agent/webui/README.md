@@ -174,7 +174,7 @@ Each daemon restart rotates `session_id` so clients cannot reuse a cursor from
 an in-memory revision that was newer than the recovered checkpoint.
 The disk journal and its checkpoints retain their own generation until Clear,
 so rotating the client cursor cannot invalidate a checkpoint awaiting repair.
-Clear session and clear-all reset this journal as well as model context.
+Clear session, clear-all, and handoff reset clear this journal as well as model context.
 Compaction and model changes do not rewrite the displayed conversation.
 The journal currently loads the retained conversation into memory; HTTP paging
 limits client transfers, but does not limit the Agent's retained history.
@@ -184,6 +184,17 @@ converted into raw records because it cannot recover the original streamed
 identities or intermediate content. `/api/history` retains its previous contract
 for existing companion App versions. App clients can adopt the new raw API
 without coupling their display state to model context. The Context debug page continues to inspect model context explicitly.
+
+## Visual comparison
+
+These screenshots use the same synthetic conversation, device, task, and file
+data at 1280 × 720. The baseline is `main` at `475ea90ba`. The refactor preserves
+the workspace layout while moving its rendering and state ownership to React
+and Jotai.
+
+| Before                                                     | After                                                    |
+| ---------------------------------------------------------- | -------------------------------------------------------- |
+| ![Workspace before refactoring](docs/workspace-before.jpg) | ![Workspace after refactoring](docs/workspace-after.jpg) |
 
 ## Development
 
