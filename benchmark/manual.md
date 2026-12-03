@@ -498,6 +498,10 @@ recipe error as `device_prepare_fallback` and sets `setup_path` to
 confirmed one. For `camera_photo` with `then: "home"`, preparation resets Home
 and waits for launcher text before returning. `wait_for_text` can override the
 launcher labels for the target image; sending a Home key alone is insufficient.
+For `maps_directions`, `wait_for_all_text` requires every configured label to
+appear in the same UI hierarchy. The walking route fixtures check both endpoints
+and the Steps button on the overview. If confirmation times out, the recipe
+reopens Maps once and waits up to 20 more seconds before falling back.
 Subpage, notification-panel, and `home` recipes require non-empty
 `wait_for_text` confirmation labels and validate them before device actions.
 A configured recipe without an environment URL also reports an explicit

@@ -41,6 +41,7 @@ CONTACTS_RAW_URI = "content://com.android.contacts/raw_contacts"
 CONTACTS_DATA_URI = "content://com.android.contacts/data"
 MEDIA_IMAGES_URI = "content://media/external/images/media"
 DEFAULT_WAIT_SEC = 20.0
+MAPS_RETRY_WAIT_SEC = 20.0
 POLL_INTERVAL_SEC = 0.8
 # A matched label can precede the rest of the screen; let it finish drawing
 # before the runner takes the pre-task screenshot.
@@ -80,13 +81,14 @@ def wait_for_any_text(
     candidates: list[str],
     *,
     timeout_sec: float = DEFAULT_WAIT_SEC,
+    require_all: bool = False,
     sleep: Callable[[float], None] | None = None,
     clock: Callable[[], float] | None = None,
 ) -> str:
-    """Wait until any candidate is visible (case-insensitive substring)."""
+    """Match labels by case-insensitive substring in one UI hierarchy."""
     sleep = sleep or time.sleep
     clock = clock or time.monotonic
-    wanted = [candidate.casefold() for candidate in candidates if candidate]
+    wanted = [(candidate, candidate.casefold()) for candidate in candidates if candidate]
     if not wanted:
         raise PrepareError("no confirmation text given")
     deadline = clock() + timeout_sec
@@ -97,13 +99,14 @@ def wait_for_any_text(
         except ADBCommandError as exc:
             texts = []
             last_error = str(exc)
-        for original, needle in zip(candidates, wanted):
-            if any(needle in text for text in texts):
-                sleep(POST_MATCH_SETTLE_SEC)
-                return original
+        matches = [original for original, needle in wanted if any(needle in text for text in texts)]
+        if matches and (not require_all or len(matches) == len(wanted)):
+            sleep(POST_MATCH_SETTLE_SEC)
+            return matches[0]
         if clock() >= deadline:
             detail = f"; last dump error: {last_error}" if last_error else ""
-            raise PrepareError(f"none of {candidates!r} became visible within {timeout_sec:.0f}s{detail}")
+            condition = "not all" if require_all else "none"
+            raise PrepareError(f"{condition} of {candidates!r} became visible within {timeout_sec:.0f}s{detail}")
         sleep(POLL_INTERVAL_SEC)
 
 
@@ -173,7 +176,7 @@ def prepare_chrome_pages(device: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def prepare_maps_directions(device: Any, params: dict[str, Any]) -> dict[str, Any]:
-    """Open a Google Maps route preview (never turn-by-turn navigation)."""
+    """Open and confirm the Google Maps directions overview."""
     origin = _string_param(params, "origin")
     destination = _string_param(params, "destination")
     mode = str(params.get("travelmode") or "walking")
@@ -182,17 +185,24 @@ def prepare_maps_directions(device: Any, params: dict[str, Any]) -> dict[str, An
     query = urllib.parse.urlencode(
         {"api": "1", "origin": origin, "destination": destination, "travelmode": mode}
     )
-    device.force_stop(MAPS_PACKAGE)
-    device.start_intent(
-        action="android.intent.action.VIEW",
-        data=f"https://www.google.com/maps/dir/?{query}",
-        package=MAPS_PACKAGE,
-    )
-    matched = wait_for_any_text(
-        device,
-        _texts_param(params, "wait_for_text", [destination]),
-        timeout_sec=_timeout_param(params),
-    )
+    require_all = "wait_for_all_text" in params
+    text_key = "wait_for_all_text" if require_all else "wait_for_text"
+    labels = _texts_param(params, text_key, [destination])
+    timeout = _timeout_param(params)
+    for attempt, wait in enumerate((timeout, min(timeout, MAPS_RETRY_WAIT_SEC)), start=1):
+        device.force_stop(MAPS_PACKAGE)
+        device.start_intent(
+            action="android.intent.action.VIEW",
+            data=f"https://www.google.com/maps/dir/?{query}",
+            package=MAPS_PACKAGE,
+        )
+        try:
+            matched = wait_for_any_text(device, labels, timeout_sec=wait, require_all=require_all)
+        except PrepareError:
+            if attempt == 2:
+                raise
+        else:
+            break
     return {"origin": origin, "destination": destination, "travelmode": mode, "confirmed_by": matched}
 
 
