@@ -641,11 +641,12 @@ func (m *Manager) Query(taskID string) (Task, bool) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	item, ok := m.tasks[strings.TrimSpace(taskID)]
-	if !ok {
-		return Task{}, false
+	taskID = strings.TrimSpace(taskID)
+	if item := m.tasks[taskID]; item != nil {
+		return item.task, true
 	}
-	return item.task, true
+	task, ok := m.pendingFinishes()[taskID]
+	return task, ok
 }
 
 // Outstanding returns the work a caller must consider before starting
@@ -660,15 +661,20 @@ func (m *Manager) Outstanding() []Task {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	pending := m.pendingFinishIDs()
+	pending := m.pendingFinishes()
 	var tasks []Task
 	for id, item := range m.tasks {
 		if item.task.Status.terminal() {
-			if _, waiting := m.terminalNotifications[id]; !waiting && !pending[FinishedEventID(id)] {
+			_, queued := pending[id]
+			if _, waiting := m.terminalNotifications[id]; !waiting && !queued {
 				continue
 			}
 		}
 		tasks = append(tasks, item.task)
+		delete(pending, id)
+	}
+	for _, task := range pending {
+		tasks = append(tasks, task)
 	}
 	slices.SortFunc(tasks, func(a, b Task) int {
 		if order := b.CreatedAt.Compare(a.CreatedAt); order != 0 {
@@ -685,22 +691,24 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 	}
 	taskID = strings.TrimSpace(taskID)
 	m.mu.Lock()
-	item, ok := m.tasks[taskID]
-	if !ok {
-		m.mu.Unlock()
-		return Task{}, false, errors.New("agent task not found")
+	item := m.tasks[taskID]
+	var restored Task
+	if item == nil {
+		var ok bool
+		restored, ok = m.pendingFinishes()[taskID]
+		if !ok {
+			m.mu.Unlock()
+			return Task{}, false, errors.New("agent task not found")
+		}
+		item = &entry{task: restored}
 	}
 	var notificationCleared bool
 	var cancel context.CancelFunc
 	if item.task.Status.terminal() {
-		// Cancellation is idempotent for terminal tasks, and it also means "do
-		// not announce this result" while delivery is still owned by the
-		// manager or claimed by a foreground session.
 		if m.deliveryQueue != nil {
-			id := FinishedEventID(taskID)
-			notificationCleared = m.pendingFinishIDs()[id]
+			_, notificationCleared = m.pendingFinishes()[taskID]
 			if notificationCleared {
-				if err := m.deliveryQueue.Ack(id); err != nil {
+				if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
 					m.mu.Unlock()
 					return Task{}, false, err
 				}
@@ -780,8 +788,9 @@ func (m *Manager) CancelAll() []Task {
 	m.mu.Lock()
 	var cancelled []Task
 	var stops []context.CancelFunc
-	for id := range m.pendingFinishIDs() {
-		if err := m.deliveryQueue.Ack(id); err != nil {
+	for taskID := range m.pendingFinishes() {
+		id := FinishedEventID(taskID)
+		if err := m.deliveryQueue.Withdraw(id); err != nil {
 			logSettlementFailure(id, err)
 		}
 	}
@@ -1375,13 +1384,15 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	item.task.PendingUserAction = nil
 	item.actionNotified = false
 	item.pendingSteer = nil
-	m.terminalSeq++
-	if m.deliveryQueue == nil && !item.silent {
-		m.terminalNotifications[item.task.ID] = terminalNotificationQueued
-	}
 	m.observeLocked(item, "terminal")
-	m.signalTerminalLocked()
-	m.signalWakeLocked()
+	if m.deliveryQueue == nil {
+		m.terminalSeq++
+		if !item.silent {
+			m.terminalNotifications[item.task.ID] = terminalNotificationQueued
+		}
+		m.signalTerminalLocked()
+		m.signalWakeLocked()
+	}
 }
 
 func (m *Manager) pendingSteerMessage(taskID string) (SteerMessage, bool) {

@@ -84,14 +84,24 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	}()
 }
 
-func (m *Manager) pendingFinishIDs() map[string]bool {
+func DecodeFinished(event eventqueue.Event) (Task, bool) {
+	var payload FinishedEvent
+	if event.Kind != EventFinished || event.Version != 1 || json.Unmarshal(event.Payload, &payload) != nil ||
+		payload.Task.ID == "" || event.ID != FinishedEventID(payload.Task.ID) || !payload.Task.Status.terminal() {
+		return Task{}, false
+	}
+	payload.Task.GoalRevision = payload.Revision
+	return payload.Task, true
+}
+
+func (m *Manager) pendingFinishes() map[string]Task {
 	if m.deliveryQueue == nil {
 		return nil
 	}
-	pending := make(map[string]bool)
+	pending := make(map[string]Task)
 	for _, event := range m.deliveryQueue.ListPending() {
-		if event.Kind == EventFinished {
-			pending[event.ID] = true
+		if task, ok := DecodeFinished(event.Event); ok {
+			pending[task.ID] = task
 		}
 	}
 	return pending

@@ -29,12 +29,11 @@ func (e *realtimeTaskEvents) pending() (out []agenttask.Task, sequence uint64) {
 		}
 		switch record.Kind {
 		case agenttask.EventFinished:
-			var payload agenttask.FinishedEvent
-			if err := json.Unmarshal(record.Payload, &payload); err != nil || record.ID != agenttask.FinishedEventID(payload.Task.ID) {
+			task, ok := agenttask.DecodeFinished(record.Event)
+			if !ok {
 				continue
 			}
-			payload.Task.GoalRevision = payload.Revision
-			out = append(out, payload.Task)
+			out = append(out, task)
 		case agenttask.EventUserAction:
 			var payload agenttask.UserActionEvent
 			if err := json.Unmarshal(record.Payload, &payload); err != nil || payload.Task.PendingUserAction == nil || payload.Task.PendingUserAction.ID != record.ID {
