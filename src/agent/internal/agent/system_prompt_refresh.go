@@ -134,7 +134,7 @@ func startTaskConversation(ctx context.Context, manager *contextmanager.ContextM
 	}
 	system := messageList[0]
 	system.ResponsesResponseID = ""
-	candidate, err := contextmanager.NewContextManagerRevisionFromMessageListAtVersion(manager, []messages.Message{system}, version)
+	candidate, err := contextmanager.NewTaskRevisionFromMessageListAtVersion(manager, []messages.Message{system}, version, "")
 	if err != nil {
 		return err
 	}
@@ -144,12 +144,9 @@ func startTaskConversation(ctx context.Context, manager *contextmanager.ContextM
 // Restore the suspended task's transcript, but keep the current session as the
 // revision parent so schedules created by intervening tasks retain their lineage.
 func restoreTaskConversation(ctx context.Context, manager *contextmanager.ContextManager, id string, writer *SessionChunkWriter) error {
-	matches, err := manager.HasSessionAncestor(id)
+	id, err := manager.LatestTaskSession(id)
 	if err != nil {
 		return err
-	}
-	if !matches {
-		return fmt.Errorf("task session was cleared or replaced")
 	}
 	if manager.GetSessionID() == id {
 		return nil
@@ -171,7 +168,7 @@ func restoreTaskConversation(ctx context.Context, manager *contextmanager.Contex
 	if err := writer.WriteChunk(ctx, manager.GetSessionID(), current[1:], taskConversationSummary(current[1:])); err != nil {
 		return fmt.Errorf("archive intervening task: %w", err)
 	}
-	candidate, err := contextmanager.NewContextManagerRevisionFromMessageListAtVersion(manager, restored, version)
+	candidate, err := contextmanager.NewTaskRevisionFromMessageListAtVersion(manager, restored, version, id)
 	if err != nil {
 		return err
 	}
