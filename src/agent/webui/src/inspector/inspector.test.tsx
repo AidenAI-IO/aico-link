@@ -62,6 +62,8 @@ describe("React inspector", () => {
     );
     act(() =>
       store.set(deviceAtom, {
+        statusLoading: false,
+        frameLoading: false,
         status: {
           connected: true,
           environment: {
@@ -105,6 +107,8 @@ describe("React inspector", () => {
     expect(button.getAttribute("aria-pressed")).toBe("false");
     act(() =>
       store.set(deviceAtom, {
+        statusLoading: false,
+        frameLoading: false,
         status: null,
         statusStale: false,
         frame: {

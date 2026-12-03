@@ -38,12 +38,14 @@ export const coreServicesExpandedAtom = atom(false);
 export const coreIncidentsExpandedAtom = atom(false);
 export const selectedIncidentAtom = atom("");
 interface ServicesState {
+  loading: boolean;
   current: ServicesSnapshot;
   previous: ServicesSnapshot | null;
   sampledAt: number | null;
   error: boolean;
 }
 export const servicesSnapshotAtom = atom<ServicesState>({
+  loading: true,
   current: {},
   previous: null,
   sampledAt: null,
@@ -54,7 +56,12 @@ export const servicesAtom = atom(
   (_get, set, value: SetStateAction<ServicesState>) =>
     set(servicesSnapshotAtom, value),
 );
-export const incidentsAtom = atom<{ events: Incident[]; error: boolean }>({
+export const incidentsAtom = atom<{
+  events: Incident[];
+  error: boolean;
+  loading: boolean;
+}>({
+  loading: true,
   events: [],
   error: false,
 });
@@ -68,11 +75,13 @@ servicesAtom.onMount = (set) => {
     }));
   reset();
   const stop = startPolling({
+    pending: () => set((state) => ({ ...state, loading: true, error: false })),
     interval: 5000,
     read: (signal) =>
       readJSON<ServicesSnapshot>("/api/diagnostics/services", signal),
     sample: (value) =>
       set((state) => ({
+        loading: false,
         current: {
           sampled_at_ms: value?.sampled_at_ms,
           services: Array.isArray(value?.services)
@@ -90,7 +99,13 @@ servicesAtom.onMount = (set) => {
         error: false,
       })),
     failed: () =>
-      set({ current: {}, previous: null, sampledAt: null, error: true }),
+      set({
+        current: {},
+        previous: null,
+        sampledAt: null,
+        error: true,
+        loading: false,
+      }),
     reset,
   });
   return () => {
@@ -100,6 +115,7 @@ servicesAtom.onMount = (set) => {
 };
 incidentsAtom.onMount = (set) =>
   startPolling({
+    pending: () => set((state) => ({ ...state, loading: true, error: false })),
     interval: 5000,
     read: (signal) =>
       readJSON<{ events?: Incident[] }>(
@@ -108,12 +124,13 @@ incidentsAtom.onMount = (set) =>
       ),
     sample: (value) =>
       set({
+        loading: false,
         events: Array.isArray(value?.events)
           ? value.events.filter(realIncident)
           : [],
         error: false,
       }),
-    failed: () => set({ events: [], error: true }),
+    failed: () => set({ events: [], error: true, loading: false }),
   });
 
 export interface UnitLog {

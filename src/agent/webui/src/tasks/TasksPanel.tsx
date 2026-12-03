@@ -3,6 +3,7 @@ import { useMemo, useRef } from "react";
 import { queryAtom } from "../api/query";
 import { requestJSON } from "../api/client";
 import { Modal } from "../ui/Modal";
+import { Loading } from "../ui/Loading";
 import { TaskTimeline } from "./TaskTimeline";
 import {
   cancelTaskAtom,
@@ -144,7 +145,10 @@ export function TasksPanel() {
           );
         })}
       </ol>
-      {!tasks.length && (
+      {query.loading && !tasks.length && (
+        <Loading label="Loading background tasks" />
+      )}
+      {!query.loading && !tasks.length && (
         <p className="inspector-empty" id="taskEmpty">
           {query.error
             ? "Background tasks are unavailable."
@@ -186,18 +190,20 @@ function TaskModalContent({ id }: { id: string }) {
       <div className="state-detail-header">
         <div>
           <div className="message-role" id="taskModalStatus">
-            {error
-              ? "Unavailable"
-              : task
-                ? [
-                    taskStatus(task),
-                    task.started_at
-                      ? `started ${taskTime(task.started_at)}`
-                      : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-                : "Task"}
+            {loading && !data ? (
+              <Loading label="Loading task status" variant="line" />
+            ) : error ? (
+              "Unavailable"
+            ) : task ? (
+              [
+                taskStatus(task),
+                task.started_at ? `started ${taskTime(task.started_at)}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            ) : (
+              "Task"
+            )}
           </div>
           <strong id="taskModalTitle">{task ? taskTitle(task) : "Task"}</strong>
         </div>
@@ -215,7 +221,7 @@ function TaskModalContent({ id }: { id: string }) {
         {error ? (
           <p className="inspector-empty">This task is no longer available.</p>
         ) : !task && loading ? (
-          <p className="inspector-empty">Loading…</p>
+          <Loading label="Loading task details" />
         ) : (
           task && (
             <>

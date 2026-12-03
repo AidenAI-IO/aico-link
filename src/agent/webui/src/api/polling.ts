@@ -4,6 +4,7 @@ export interface PollingOptions<T> {
   read(signal: AbortSignal): Promise<T>;
   sample(value: T): void;
   failed(error: unknown): void;
+  pending?(): void;
   reset?(): void;
 }
 
@@ -25,6 +26,7 @@ export function startPolling<T>(options: PollingOptions<T>) {
       options.timeout ?? 4000,
     );
     try {
+      options.pending?.();
       const value = await options.read(controller.signal);
       if (!stopped && generation === started && !controller.signal.aborted)
         options.sample(value);

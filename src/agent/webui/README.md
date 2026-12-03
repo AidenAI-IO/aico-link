@@ -106,6 +106,15 @@ device renderer have been removed.
 
 ## Diagnostics and styles
 
+Non-conversation reads use shared shimmer placeholders while their first data
+is pending, including device previews, resources, services/logs, task details,
+files/previews, and diagnostic snapshots. Loading is distinct from a successful
+empty response or an actual failure. Refreshes retain existing content and
+clear prior errors while retrying. CPU and network rates show placeholders
+until enough samples arrive. Placeholders provide accessible status labels and
+respect reduced-motion preferences. Chat streaming and activity indicators
+retain their existing behavior.
+
 Context, Memory, and Coordinate/UTG are React views in `src/diagnostics/`.
 They use the same provider, theme state, request utilities, TypeScript, lint,
 formatting, tests, and embedded bundle as the chat page. Page entry points select
@@ -195,6 +204,14 @@ and Jotai.
 | Before                                                     | After                                                    |
 | ---------------------------------------------------------- | -------------------------------------------------------- |
 | ![Workspace before refactoring](docs/workspace-before.jpg) | ![Workspace after refactoring](docs/workspace-after.jpg) |
+
+The following comparison holds inspector requests pending with synthetic data.
+Before the loading update, panels show unavailable or empty states before their
+responses arrive. Afterward, pending panels use shimmer placeholders.
+
+| Before loading update                                                        | After loading update                                                            |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| ![Pending inspector data before the loading update](docs/loading-before.jpg) | ![Shimmer placeholders while inspector data is pending](docs/loading-after.jpg) |
 
 ## Development
 

@@ -25,6 +25,7 @@ export function queryAtom<T>(
     const stop = startPolling({
       interval,
       read,
+      pending: () => set((state) => ({ ...state, loading: true, error: "" })),
       sample: (data) =>
         set((state) => ({ ...state, data, loading: false, error: "" })),
       failed: (error) =>

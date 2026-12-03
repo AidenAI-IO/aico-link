@@ -9,6 +9,7 @@ import {
   type InventoryItem,
 } from "./model";
 import { Chips, CopyButton, InventoryHeader } from "./shared";
+import { Loading } from "../ui/Loading";
 
 function ItemCard({ item }: { item: InventoryItem }) {
   const raw = { ...item };
@@ -77,12 +78,14 @@ function InventorySection({
   items,
   error,
   empty,
+  loading = false,
 }: {
   title: string;
   kind: string;
   items: InventoryItem[];
   error?: string;
   empty: string;
+  loading?: boolean;
 }) {
   const [filter, setFilter] = useState("");
   const list = items.filter((item) => matchesQuery(item, filter));
@@ -109,7 +112,9 @@ function InventorySection({
           {error}
         </div>
       )}
-      {list.length ? (
+      {loading && !items.length ? (
+        <Loading label={`Loading ${title}`} />
+      ) : list.length ? (
         list.map((item, index) => (
           <ItemCard
             key={`${item._plane || item.type || item.memory_scope || item.source}:${item.id || item.chunk_id || index}`}
@@ -144,7 +149,7 @@ function EpisodeDetail({ id }: { id: string }) {
       ) : query.data ? (
         <pre className="dump">{query.data}</pre>
       ) : (
-        <div className="empty">loading…</div>
+        <Loading label="Loading episode details" />
       )}
     </>
   );
@@ -153,10 +158,12 @@ function EpisodeSection({
   items,
   error,
   refreshed,
+  loading = false,
 }: {
   items: InventoryItem[];
   error?: string;
   refreshed: number;
+  loading?: boolean;
 }) {
   const [filter, setFilter] = useState("");
   const [input, setInput] = useState("");
@@ -283,7 +290,8 @@ function EpisodeSection({
           )}
         </details>
       ))}
-      {!list.length && !error && (
+      {loading && !entries.length && <Loading label="Loading episodes" />}
+      {!loading && !list.length && !error && (
         <div className="empty">
           {entries.length ? "No matches." : "No recent episodes."}
         </div>
@@ -304,20 +312,39 @@ export function MemoryPage() {
         partial={sections.some((section) => section.error)}
       />
       <div className="stats">
-        {["Long-term/temp", "Device", "Chunks", "Episode"].map(
-          (name, index) => (
-            <span key={name}>
-              {name}{" "}
-              <strong>
-                {sections[index].error ? "err" : sections[index].items.length}
-              </strong>
+        {!query.data ? (
+          query.loading ? (
+            <Loading label="Loading memory statistics" variant="line" />
+          ) : null
+        ) : (
+          <>
+            {["Long-term/temp", "Device", "Chunks", "Episode"].map(
+              (name, index) => (
+                <span key={name}>
+                  {name}{" "}
+                  <strong>
+                    {sections[index].error ? (
+                      query.loading ? (
+                        <Loading
+                          label="Refreshing memory statistics"
+                          variant="line"
+                        />
+                      ) : (
+                        "err"
+                      )
+                    ) : (
+                      sections[index].items.length
+                    )}
+                  </strong>
+                </span>
+              ),
+            )}
+            <span>
+              Refresh{" "}
+              <strong>{query.data ? `${query.data.elapsed} ms` : "—"}</strong>
             </span>
-          ),
+          </>
         )}
-        <span>
-          Refresh{" "}
-          <strong>{query.data ? `${query.data.elapsed} ms` : "—"}</strong>
-        </span>
       </div>
       <p className="note">
         Read-only inventory via debug list APIs (includes sensitive). Search
@@ -333,28 +360,42 @@ export function MemoryPage() {
         </p>
       )}
       <main>
-        <InventorySection
-          title="Long-term / Temporary"
-          kind="longterm"
-          {...sections[0]}
-          empty="No long-term or temporary memories."
-        />
-        <InventorySection
-          title="Device"
-          kind="device"
-          {...sections[1]}
-          empty="No device memories."
-        />
-        <InventorySection
-          title="Session chunks"
-          kind="chunks"
-          {...sections[2]}
-          empty="No session chunks."
-        />
-        <EpisodeSection
-          {...sections[3]}
-          refreshed={query.data?.revision || 0}
-        />
+        {query.loading && !query.data ? (
+          <Loading label="Loading memory inventory" lines={6} />
+        ) : query.data ? (
+          <>
+            <InventorySection
+              title="Long-term / Temporary"
+              kind="longterm"
+              {...sections[0]}
+              loading={query.loading && Boolean(sections[0].error)}
+              error={query.loading ? "" : sections[0].error}
+              empty="No long-term or temporary memories."
+            />
+            <InventorySection
+              title="Device"
+              kind="device"
+              {...sections[1]}
+              loading={query.loading && Boolean(sections[1].error)}
+              error={query.loading ? "" : sections[1].error}
+              empty="No device memories."
+            />
+            <InventorySection
+              title="Session chunks"
+              kind="chunks"
+              {...sections[2]}
+              loading={query.loading && Boolean(sections[2].error)}
+              error={query.loading ? "" : sections[2].error}
+              empty="No session chunks."
+            />
+            <EpisodeSection
+              {...sections[3]}
+              loading={query.loading && Boolean(sections[3].error)}
+              error={query.loading ? "" : sections[3].error}
+              refreshed={query.data?.revision || 0}
+            />
+          </>
+        ) : null}
       </main>
     </>
   );

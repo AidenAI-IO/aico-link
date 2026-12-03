@@ -7,9 +7,11 @@ import {
   deviceName,
 } from "./device";
 import { timeLabel } from "../conversation/presentation";
+import { Loading } from "../ui/Loading";
 
 export function DevicePanel() {
-  const { status, statusStale, frame } = useAtomValue(deviceAtom);
+  const { status, statusStale, frame, statusLoading, frameLoading } =
+    useAtomValue(deviceAtom);
   const [expanded, setExpanded] = useAtom(deviceExpandedAtom);
   const [source, setSource] = useState("");
   const blob = frame?.blob;
@@ -42,6 +44,9 @@ export function DevicePanel() {
   }, [setExpanded]);
   const environment = status?.environment || {};
   const connected = status?.connected;
+  const loading =
+    !source &&
+    (statusLoading || (frameLoading && connected !== false && !statusStale));
   return (
     <section
       className="inspector-section device-card"
@@ -50,7 +55,8 @@ export function DevicePanel() {
       <figure
         className="device-screen"
         id="deviceScreen"
-        data-state={source ? "live" : "empty"}
+        data-state={source ? "live" : loading ? "loading" : "empty"}
+        aria-busy={loading}
         role="button"
         tabIndex={0}
         aria-pressed={expanded}
@@ -63,6 +69,7 @@ export function DevicePanel() {
           }
         }}
       >
+        {loading && <Loading label="Loading device preview" variant="screen" />}
         <img
           id="deviceScreenImage"
           src={source || undefined}
@@ -75,11 +82,15 @@ export function DevicePanel() {
               {connected && status ? deviceName(status) : ""}
             </h2>
             <div className="device-subtitle" id="deviceSubtitle">
-              {statusStale
-                ? "Connection status unavailable"
-                : connected
-                  ? `Connected · ${[environment.system_name || status.platform, environment.system_version].filter(Boolean).join(" ") || "phone"}`
-                  : ""}
+              {statusLoading && !status ? (
+                <Loading label="Loading device status" variant="line" />
+              ) : statusStale && !statusLoading ? (
+                "Connection status unavailable"
+              ) : connected ? (
+                `Connected · ${[environment.system_name || status.platform, environment.system_version].filter(Boolean).join(" ") || "phone"}`
+              ) : (
+                ""
+              )}
             </div>
             <dl className="device-facts" id="deviceFacts">
               {connected &&
@@ -97,7 +108,9 @@ export function DevicePanel() {
               ? frame.stale
                 ? "Stale frame"
                 : `Updated ${timeLabel(frame.receivedAt)}`
-              : "No screen"}
+              : loading
+                ? ""
+                : "No screen"}
           </span>
         </figcaption>
       </figure>

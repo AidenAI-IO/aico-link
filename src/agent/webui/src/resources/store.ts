@@ -12,6 +12,12 @@ export const resourcesAtom = atom<ResourceState>({
 // after the last subscriber leaves, including React StrictMode remounts.
 resourcesAtom.onMount = (set) =>
   startResourcePolling({
+    pending: () =>
+      set((state) =>
+        Object.keys(state.current).length
+          ? state
+          : { ...state, status: "loading" },
+      ),
     sample: (snapshot) =>
       set((state) => ({
         current: snapshot,

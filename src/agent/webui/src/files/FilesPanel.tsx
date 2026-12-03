@@ -1,6 +1,7 @@
 import { useAtomValue, useSetAtom } from "jotai";
 import { bytes } from "../resources/model";
 import { deleteFileAtom, filesAtom, openFileAtom } from "./model";
+import { Loading } from "../ui/Loading";
 
 export function FilesPanel() {
   const query = useAtomValue(filesAtom);
@@ -57,7 +58,10 @@ export function FilesPanel() {
           </li>
         ))}
       </ul>
-      {(!files.length || query.error) && (
+      {query.loading && !files.length && (
+        <Loading label="Loading shared files" />
+      )}
+      {!query.loading && (!files.length || query.error) && (
         <p className="inspector-empty" id="fileEmpty">
           {query.error ? "Shared files are unavailable." : "No shared files."}
         </p>

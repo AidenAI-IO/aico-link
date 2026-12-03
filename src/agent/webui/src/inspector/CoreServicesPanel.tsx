@@ -1,5 +1,6 @@
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Loading } from "../ui/Loading";
 import {
   coreIncidentsExpandedAtom,
   coreServicesExpandedAtom,
@@ -74,7 +75,11 @@ function IncidentLog({ unit }: { unit: string }) {
         </button>
       </div>
       <pre className="core-incident-log" ref={root}>
-        {log.status === "loading" ? "Loading…" : log.text}
+        {log.status === "loading" ? (
+          <Loading label="Loading service log" />
+        ) : (
+          log.text
+        )}
       </pre>
     </>
   );
@@ -157,7 +162,7 @@ function IncidentRow({
 }
 
 function CoreServicesContent() {
-  const { current, previous } = useAtomValue(servicesAtom);
+  const { current, previous, loading, error } = useAtomValue(servicesAtom);
   const incidents = useAtomValue(incidentsAtom);
   const [expanded, setExpanded] = useAtom(coreIncidentsExpandedAtom);
   const setSelected = useSetAtom(selectedIncidentAtom);
@@ -188,53 +193,69 @@ function CoreServicesContent() {
         className="core-services-list"
         aria-live="polite"
       >
-        {services.length
-          ? services.map((service) => {
-              const severity = serviceSeverity(service);
-              const cpu = serviceCPU(
-                service,
-                previousByUnit.get(service.unit),
-                seconds,
-              );
-              return (
-                <button
-                  type="button"
-                  className="core-service-row"
-                  key={service.unit}
-                  data-unit={service.unit}
-                  data-severity={severity}
-                  onClick={() => select(service.unit)}
+        {services.length ? (
+          services.map((service) => {
+            const severity = serviceSeverity(service);
+            const cpu = serviceCPU(
+              service,
+              previousByUnit.get(service.unit),
+              seconds,
+            );
+            return (
+              <button
+                type="button"
+                className="core-service-row"
+                key={service.unit}
+                data-unit={service.unit}
+                data-severity={severity}
+                onClick={() => select(service.unit)}
+              >
+                <span className="core-service-copy">
+                  <span className="core-service-name">
+                    {service.label || service.unit}
+                  </span>
+                  <span className="core-service-metrics">
+                    {cpu == null ? (
+                      service.proc ? (
+                        <>
+                          CPU{" "}
+                          <Loading
+                            label="Sampling service CPU usage"
+                            variant="line"
+                          />
+                        </>
+                      ) : (
+                        "CPU —"
+                      )
+                    ) : (
+                      `CPU ${Math.round(cpu)}%`
+                    )}{" "}
+                    · MEM {serviceBytes(service.proc?.mem_rss_bytes)}
+                    {Number(service.n_restarts) > 0
+                      ? ` · R${service.n_restarts}`
+                      : ""}
+                  </span>
+                </span>
+                <span
+                  className="core-service-state"
+                  title={
+                    [service.active_state, service.sub_state, service.result]
+                      .filter(Boolean)
+                      .join(" · ") || service.load_error
+                  }
                 >
-                  <span className="core-service-copy">
-                    <span className="core-service-name">
-                      {service.label || service.unit}
-                    </span>
-                    <span className="core-service-metrics">
-                      {cpu == null
-                        ? service.proc
-                          ? "CPU …"
-                          : "CPU —"
-                        : `CPU ${Math.round(cpu)}%`}{" "}
-                      · MEM {serviceBytes(service.proc?.mem_rss_bytes)}
-                      {Number(service.n_restarts) > 0
-                        ? ` · R${service.n_restarts}`
-                        : ""}
-                    </span>
-                  </span>
-                  <span
-                    className="core-service-state"
-                    title={
-                      [service.active_state, service.sub_state, service.result]
-                        .filter(Boolean)
-                        .join(" · ") || service.load_error
-                    }
-                  >
-                    {severityLabel(severity)}
-                  </span>
-                </button>
-              );
-            })
-          : "Unavailable"}
+                  {severityLabel(severity)}
+                </span>
+              </button>
+            );
+          })
+        ) : loading ? (
+          <Loading label="Loading core services" />
+        ) : error ? (
+          "Unavailable"
+        ) : (
+          "No core services."
+        )}
       </div>
       <details
         className="resource-details"
@@ -252,7 +273,10 @@ function CoreServicesContent() {
             />
           ))}
         </div>
-        {!incidents.events.length && (
+        {!incidents.events.length && incidents.loading && (
+          <Loading label="Loading failure history" />
+        )}
+        {!incidents.events.length && !incidents.loading && (
           <p className="inspector-empty" id="coreIncidentsEmpty">
             {incidents.error
               ? "Failure history unavailable."

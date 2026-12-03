@@ -1,3 +1,4 @@
+import { Loading } from "../ui/Loading";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { queryAtom } from "../api/query";
@@ -47,8 +48,8 @@ function FolderPreview({ folder }: { folder: FileEntry }) {
   }, [data, folder.focusKey]);
   if (error)
     return <p className="file-preview-message">Could not list this folder.</p>;
-  if (!data || loading)
-    return <p className="file-preview-message">Loading folder…</p>;
+  if (!data && loading) return <Loading label="Loading folder" />;
+  if (!data) return null;
   const entries = [...(data.files || [])].sort(
     (a, b) =>
       Number(b.kind === "directory") - Number(a.kind === "directory") ||
@@ -116,11 +117,11 @@ function PreviewContent({ entry }: { entry: FileEntry }) {
     >
       {error ? (
         <p className="file-preview-message">{error}</p>
-      ) : !data || loading ? (
-        <p className="file-preview-message">Loading preview…</p>
-      ) : (
+      ) : !data && loading ? (
+        <Loading label="Loading file preview" />
+      ) : data ? (
         <FilePreview file={entry} preview={data} />
-      )}
+      ) : null}
     </div>
   );
 }

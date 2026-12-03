@@ -2,6 +2,7 @@ import { useAtomValue } from "jotai";
 import { useEffect, useRef, useState } from "react";
 import { contextAtom, type ContextDump } from "./model";
 import { InventoryHeader } from "./shared";
+import { Loading } from "../ui/Loading";
 
 interface Attachment {
   role: string;
@@ -165,16 +166,22 @@ export function ContextPage() {
         </p>
       )}
       <main>
-        <ContextColumn
-          role="user"
-          dump={query.data?.user}
-          open={setAttachment}
-        />
-        <ContextColumn
-          role="backend"
-          dump={query.data?.backend}
-          open={setAttachment}
-        />
+        {query.loading && !query.data ? (
+          <Loading label="Loading context snapshot" lines={6} />
+        ) : query.data ? (
+          <>
+            <ContextColumn
+              role="user"
+              dump={query.data?.user}
+              open={setAttachment}
+            />
+            <ContextColumn
+              role="backend"
+              dump={query.data?.backend}
+              open={setAttachment}
+            />
+          </>
+        ) : null}
       </main>
       {attachment && (
         <AttachmentDialog

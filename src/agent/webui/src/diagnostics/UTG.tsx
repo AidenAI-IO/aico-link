@@ -1,6 +1,7 @@
 import { useAtomValue } from "jotai";
 import { useEffect, useState } from "react";
 import { utgAtom } from "./model";
+import { Loading } from "../ui/Loading";
 export function UTGPanel() {
   const { data, error, loading, refresh } = useAtomValue(utgAtom);
   const [query, setQuery] = useState("");
@@ -50,24 +51,29 @@ export function UTGPanel() {
           Refresh
         </button>
       </div>
-      <p role="status" className="debug-status">
-        {loading
-          ? "Loading UTG…"
-          : error
-            ? `Could not load UTG (${error}).${data ? " Showing the last successful snapshot." : ""}`
-            : data
-              ? [
-                  data.enabled ? "ConAct-UTG enabled." : "ConAct-UTG disabled.",
-                  !data.available
-                    ? "Persistent UTG is not available for this runtime."
-                    : populated
-                      ? ""
-                      : "No learned landmarks yet. The Agent can learn after a completed visual task.",
-                ]
-                  .filter(Boolean)
-                  .join(" ")
-              : ""}
-      </p>
+      <div role={loading ? undefined : "status"} className="debug-status">
+        {loading ? (
+          <Loading
+            label="Loading UTG snapshot"
+            variant={data ? "line" : "panel"}
+          />
+        ) : error ? (
+          `Could not load UTG (${error}).${data ? " Showing the last successful snapshot." : ""}`
+        ) : data ? (
+          [
+            data.enabled ? "ConAct-UTG enabled." : "ConAct-UTG disabled.",
+            !data.available
+              ? "Persistent UTG is not available for this runtime."
+              : populated
+                ? ""
+                : "No learned landmarks yet. The Agent can learn after a completed visual task.",
+          ]
+            .filter(Boolean)
+            .join(" ")
+        ) : (
+          ""
+        )}
+      </div>
       {data && (
         <>
           <dl className="utg-overview">

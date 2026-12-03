@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { QueryState } from "../api/query";
+import { Loading } from "../ui/Loading";
 
 export function InventoryHeader({
   title,
@@ -15,14 +16,16 @@ export function InventoryHeader({
       <span className="mark" />
       <div className="inventory-heading">
         <h1>{title}</h1>
-        <span className="meta" role="status">
-          {query.loading
-            ? "loading…"
-            : query.error
-              ? "error"
-              : partial
-                ? "loaded with errors"
-                : "loaded"}
+        <span className="meta" role={query.loading ? undefined : "status"}>
+          {query.loading ? (
+            <Loading label={`Loading ${title}`} variant="line" />
+          ) : query.error ? (
+            "error"
+          ) : partial ? (
+            "loaded with errors"
+          ) : (
+            "loaded"
+          )}
         </span>
       </div>
       <div className="inventory-actions">

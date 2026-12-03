@@ -1,3 +1,4 @@
+import { Loading } from "../ui/Loading";
 import { atom, useAtomValue, useSetAtom } from "jotai";
 import {
   useEffect,
@@ -155,11 +156,13 @@ function HoverContent({
           {data?.file.name || fileLocation(href)?.name}
         </span>
         <span className="shared-link-preview-meta">
-          {error
-            ? "Preview unavailable."
-            : data
-              ? fileMeta(data.file)
-              : "Loading…"}
+          {error ? (
+            "Preview unavailable."
+          ) : data ? (
+            fileMeta(data.file)
+          ) : (
+            <Loading label="Loading file preview" variant="line" />
+          )}
         </span>
       </div>
     </div>,

@@ -1,3 +1,4 @@
+import { Loading } from "../ui/Loading";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -36,7 +37,8 @@ function HistoryDetail({
 }: QueryState<HistoryTask | null>) {
   if (error)
     return <p className="inspector-empty">Task details are unavailable.</p>;
-  if (!data || loading) return <p className="inspector-empty">Loading…</p>;
+  if (!data && loading) return <Loading label="Loading task history details" />;
+  if (!data) return null;
   const source = (
     {
       provider: "Provider reported",
@@ -288,13 +290,10 @@ function HistoryDialog() {
             </tbody>
           </table>
         </div>
-        {(page.loading || page.error || !page.items.length) && (
+        {page.loading && <Loading label="Loading task history" />}
+        {!page.loading && (page.error || !page.items.length) && (
           <p className="inspector-empty" id="taskHistoryNotice" role="status">
-            {page.error
-              ? "Task history is unavailable."
-              : page.loading
-                ? "Loading…"
-                : "No task history."}
+            {page.error ? "Task history is unavailable." : "No task history."}
           </p>
         )}
         {(page.cursor || page.error) && (

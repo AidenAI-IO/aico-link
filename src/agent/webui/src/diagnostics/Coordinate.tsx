@@ -1,3 +1,4 @@
+import { Loading } from "../ui/Loading";
 import { atom } from "jotai/vanilla";
 import { useAtom } from "jotai";
 import {
@@ -368,8 +369,19 @@ export function CoordinatePanel({ active }: { active: boolean }) {
             />{" "}
             Auto-refresh every 2 seconds
           </label>
-          <div className="debug-status" role="status">
-            {status}
+          <div className="debug-status" role={busy ? undefined : "status"}>
+            {busy ? (
+              <Loading
+                label={
+                  busy === "action"
+                    ? "Sending device action"
+                    : "Loading screenshot"
+                }
+                variant="line"
+              />
+            ) : (
+              status
+            )}
           </div>
           <button
             type="button"
@@ -467,6 +479,9 @@ export function CoordinatePanel({ active }: { active: boolean }) {
           Capture or upload a screenshot, then click it to inspect normalized
           coordinates.
         </p>
+        {!frame && busy && (
+          <Loading label="Loading screenshot preview" lines={6} />
+        )}
         {frame && (
           <>
             <div className="debug-canvas">

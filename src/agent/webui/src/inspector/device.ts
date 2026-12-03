@@ -23,11 +23,15 @@ interface DeviceFrame {
   receivedAt: string;
 }
 export interface DeviceState {
+  statusLoading: boolean;
+  frameLoading: boolean;
   status: DeviceStatus | null;
   statusStale: boolean;
   frame: DeviceFrame | null;
 }
 export const deviceAtom = atom<DeviceState>({
+  statusLoading: true,
+  frameLoading: true,
   status: null,
   statusStale: false,
   frame: null,
@@ -38,12 +42,15 @@ deviceAtom.onMount = (set) => {
   let statusFailures = 0;
   let frameFailures = 0;
   const stopStatus = startPolling({
+    pending: () => set((current) => ({ ...current, statusLoading: true })),
     interval: 5000,
     read: (signal) =>
       readJSON<DeviceStatus>("/api/phone-bridge/status", signal),
     sample: (status) => {
       statusFailures = 0;
       set((current) => ({
+        ...current,
+        statusLoading: false,
         status,
         statusStale: false,
         frame: status.connected === false ? null : current.frame,
@@ -52,6 +59,8 @@ deviceAtom.onMount = (set) => {
     failed: () => {
       statusFailures++;
       set((current) => ({
+        ...current,
+        statusLoading: false,
         status: statusFailures < 3 ? current.status : null,
         statusStale: true,
         frame: statusFailures < 3 ? current.frame : null,
@@ -59,6 +68,7 @@ deviceAtom.onMount = (set) => {
     },
   });
   const stopFrame = startPolling({
+    pending: () => set((current) => ({ ...current, frameLoading: true })),
     interval: 5000,
     async read(signal) {
       const response = await readJSON<{
@@ -82,6 +92,7 @@ deviceAtom.onMount = (set) => {
       frameFailures = 0;
       set((current) => ({
         ...current,
+        frameLoading: false,
         // A concurrent screen response must not revive a disconnected preview.
         frame:
           current.status?.connected === false ||
@@ -94,6 +105,7 @@ deviceAtom.onMount = (set) => {
       frameFailures++;
       set((current) => ({
         ...current,
+        frameLoading: false,
         frame:
           frameFailures < 3 && current.frame
             ? { ...current.frame, stale: true }
@@ -104,7 +116,13 @@ deviceAtom.onMount = (set) => {
   return () => {
     stopStatus();
     stopFrame();
-    set({ status: null, statusStale: false, frame: null });
+    set({
+      status: null,
+      statusStale: false,
+      frame: null,
+      statusLoading: true,
+      frameLoading: true,
+    });
   };
 };
 
