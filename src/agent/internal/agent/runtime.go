@@ -184,6 +184,15 @@ type RunRequest struct {
 	// lesson extraction and referenced-memory maintenance off the response path.
 	AsyncEpisodeMaintenance bool
 	UserActionHandler       UserActionHandler
+	// FreshConversation starts the run in a conversation that keeps only the
+	// system message, so a background task does not carry earlier tasks.
+	FreshConversation bool
+	// TaskConversationID restores a task checkpoint as a revision of the current
+	// conversation. ResumeSessionID remains the scheduled-work lineage guard.
+	TaskConversationID string
+	// OnTaskConversationComplete records the latest revision while this run
+	// still owns the runtime gate, including compaction and pause revisions.
+	OnTaskConversationComplete func(string)
 }
 
 type RunResult struct {
@@ -1358,6 +1367,18 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if r.configContextRotate.Load() {
 		r.configContextRotate.Store(false)
 	}
+	if req.TaskConversationID != "" {
+		if err := restoreTaskConversation(ctx, r.contextManager, req.TaskConversationID, r.sessionChunkWriter()); err != nil {
+			return RunResult{}, fmt.Errorf("restore task conversation: %w", err)
+		}
+	} else if req.FreshConversation {
+		if err := startTaskConversation(ctx, r.contextManager, r.sessionChunkWriter()); err != nil {
+			return RunResult{}, fmt.Errorf("start task conversation: %w", err)
+		}
+	}
+	if req.OnTaskConversationComplete != nil {
+		defer func() { req.OnTaskConversationComplete(r.contextManager.GetSessionID()) }()
+	}
 	if err := recordConversationIdentity(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), modelConversationIdentity(cfg.Model)); err != nil {
 		return RunResult{}, err
 	}
@@ -1581,8 +1602,8 @@ func (r *Runtime) getSystemPrompt() string {
 }
 
 // sessionChunkWriter builds the writer that persists a compacted conversation
-// span as a searchable chunk. Compaction is the only producer of chunks, so both
-// the threshold and overflow-recovery paths share this one construction.
+// span as a searchable chunk. Compaction, overflow recovery, and fresh task
+// conversations share this construction.
 func (r *Runtime) sessionChunkWriter() *SessionChunkWriter {
 	if r == nil {
 		return nil

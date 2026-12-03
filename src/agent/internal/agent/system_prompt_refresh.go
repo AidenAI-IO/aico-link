@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
@@ -81,4 +84,91 @@ func refreshUserProfileSection(manager *contextmanager.ContextManager, profile s
 		return err
 	}
 	return manager.Activate(candidate)
+}
+
+// startTaskConversation gives a run a conversation of its own: a revision that
+// keeps only the system message. The previous transcript stays on disk, and the
+// revision links to it, so scheduled tasks created earlier still find their
+// session through the lineage. A conversation that already holds only the
+// system message is kept as is. Archive the removed turns before activation so
+// the next task can recall their results without carrying them in every prompt.
+func startTaskConversation(ctx context.Context, manager *contextmanager.ContextManager, writer *SessionChunkWriter) error {
+	if manager == nil {
+		return nil
+	}
+	messageList, version := manager.MessageSnapshot()
+	if len(messageList) < 2 || messageList[0].Role != messages.MessageRoleSystem {
+		return nil
+	}
+	if err := writer.WriteChunk(ctx, manager.GetSessionID(), messageList[1:], taskConversationSummary(messageList[1:])); err != nil {
+		return fmt.Errorf("archive previous task: %w", err)
+	}
+	system := messageList[0]
+	system.ResponsesResponseID = ""
+	candidate, err := contextmanager.NewContextManagerRevisionFromMessageListAtVersion(manager, []messages.Message{system}, version)
+	if err != nil {
+		return err
+	}
+	return manager.Activate(candidate)
+}
+
+// Restore the suspended task's transcript, but keep the current session as the
+// revision parent so schedules created by intervening tasks retain their lineage.
+func restoreTaskConversation(ctx context.Context, manager *contextmanager.ContextManager, id string, writer *SessionChunkWriter) error {
+	matches, err := manager.HasSessionAncestor(id)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return fmt.Errorf("task session was cleared or replaced")
+	}
+	if manager.GetSessionID() == id {
+		return nil
+	}
+	previous, err := contextmanager.LoadContextManagerFromSessionID(manager.GetSessionFolder(), id)
+	if err != nil {
+		return err
+	}
+	current, version := manager.MessageSnapshot()
+	restored := previous.CloneMessageList()
+	if len(current) == 0 || len(restored) == 0 || current[0].Role != messages.MessageRoleSystem || restored[0].Role != messages.MessageRoleSystem {
+		return fmt.Errorf("task session has no system message")
+	}
+	// Settings may have changed while the task was paused.
+	restored[0] = current[0]
+	for i := range restored {
+		restored[i].ResponsesResponseID = ""
+	}
+	if err := writer.WriteChunk(ctx, manager.GetSessionID(), current[1:], taskConversationSummary(current[1:])); err != nil {
+		return fmt.Errorf("archive intervening task: %w", err)
+	}
+	candidate, err := contextmanager.NewContextManagerRevisionFromMessageListAtVersion(manager, restored, version)
+	if err != nil {
+		return err
+	}
+	return manager.Activate(candidate)
+}
+
+// Keep the task instructions, replies, compaction summaries, and interruption
+// notices as recallable evidence. Tool traces and screenshots stay in the chunk
+// file; they must not inflate the summary returned by recall_session_chunks.
+// This uses the recorded text directly and does not make a summarization call.
+func taskConversationSummary(messageList []messages.Message) string {
+	var summary strings.Builder
+	for _, message := range messageList {
+		switch message.Role {
+		case messages.MessageRoleUser, messages.MessageRoleAssistant, messages.MessageRoleNotice:
+		default:
+			continue
+		}
+		content := strings.TrimSpace(message.Content)
+		if content == "" {
+			continue
+		}
+		if !message.Timestamp.IsZero() {
+			fmt.Fprintf(&summary, "[%s] ", message.Timestamp.Format(time.RFC3339))
+		}
+		fmt.Fprintf(&summary, "%s: %s\n", message.Role, content)
+	}
+	return strings.TrimSpace(summary.String())
 }

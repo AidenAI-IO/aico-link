@@ -3,6 +3,7 @@ package agenttask
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -428,12 +429,14 @@ type revisionRunner struct {
 	release chan struct{}
 	mu      sync.Mutex
 	runs    int
+	first   []bool
 }
 
 func (r *revisionRunner) Run(ctx context.Context, prompt string) (string, error) {
 	r.mu.Lock()
 	r.runs++
 	run := r.runs
+	r.first = append(r.first, FirstRunFromContext(ctx))
 	r.mu.Unlock()
 	r.started <- prompt
 	if run == 1 {
@@ -478,6 +481,13 @@ func TestManagerRerunsWhenUpdateWasNotConsumed(t *testing.T) {
 	if applied := sink.appliedRevisions("goal_applied"); len(applied) != 1 || applied[0] != 2 {
 		t.Fatalf("goal_applied revisions = %v, want [2]", applied)
 	}
+	// Only the first run starts a fresh conversation; the rerun continues it.
+	runner.mu.Lock()
+	first := runner.first
+	runner.mu.Unlock()
+	if len(first) != 2 || !first[0] || first[1] {
+		t.Fatalf("first-run flags = %v, want [true false]", first)
+	}
 }
 
 type phaseSink struct {
@@ -510,6 +520,18 @@ type userActionRunner struct {
 
 func (r *userActionRunner) Run(ctx context.Context, prompt string) (string, error) {
 	r.started <- prompt
+	id, record := ConversationFromContext(ctx)
+	if FirstRunFromContext(ctx) {
+		if id != "" {
+			return "", errors.New("new task inherited a conversation")
+		}
+	} else if id != "checkpoint:open the app" {
+		return "", fmt.Errorf("resumed task has checkpoint %q", id)
+	}
+	if record == nil {
+		return "", errors.New("conversation recorder missing")
+	}
+	record("checkpoint:" + prompt)
 	if prompt == "open the app" {
 		handler := UserActionHandlerFromContext(ctx)
 		if handler == nil {
@@ -550,6 +572,13 @@ func TestManagerPausesAndContinuesAfterUserAction(t *testing.T) {
 	if paused.Status != StatusRunning || paused.PendingUserAction == nil {
 		t.Fatalf("paused task = %+v", paused)
 	}
+	// A different task must not overwrite the suspended task's checkpoint.
+	other, err := manager.Create("read the weather")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	waitForStatus(t, manager, other.ID, StatusCompleted)
 	if _, err := manager.Continue(task.ID, "用户已完成登录并回到首页"); err != nil {
 		t.Fatal(err)
 	}
