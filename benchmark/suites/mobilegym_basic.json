@@ -10,22 +10,31 @@
     {
       "id": "clock_count_alarms",
       "category": "device_operation",
-      "prompt": "打开时钟应用，告诉我现在有几个闹钟。",
-      "description_for_judge": "Agent 应该：1) 打开时钟应用 2) 查看闹钟列表 3) 正确报告闹钟数量",
-      "rubric": [
-        {
-          "id": "opened_clock_app",
-          "description": "成功打开时钟应用（通过点击图标或应用列表）"
-        },
-        {
-          "id": "viewed_alarm_list",
-          "description": "查看了闹钟列表页面"
-        },
-        {
-          "id": "counted_correctly",
-          "description": "正确识别并报告了闹钟数量"
+      "prompt": "打开时钟应用的闹钟列表，数一数现在有几个闹钟。请只回复总数，用阿拉伯数字。",
+      "description_for_judge": "Open the Clock app and report the total number of alarms.",
+      "expected_answer": "7",
+      "answer_format": "integer",
+      "environment_bridge_types": ["mobilegym"],
+      "initial_state": {
+        "apps": {
+          "clock": {
+            "alarms": [
+              {"id": "a1", "hour": 4, "minute": 30, "enabled": true, "repeat": "daily", "note": "拿东西", "vibrate": true, "autoDelete": false},
+              {"id": "a2", "hour": 5, "minute": 0, "enabled": false, "repeat": "once", "note": "出门", "vibrate": true, "autoDelete": false},
+              {"id": "a3", "hour": 6, "minute": 0, "enabled": true, "repeat": "workday", "vibrate": true, "autoDelete": false},
+              {"id": "a4", "hour": 6, "minute": 10, "enabled": false, "repeat": "holiday", "note": "跑步", "vibrate": false, "autoDelete": true},
+              {"id": "a5", "hour": 6, "minute": 20, "enabled": false, "repeat": "weekday", "vibrate": true, "autoDelete": false},
+              {"id": "a6", "hour": 7, "minute": 0, "enabled": true, "repeat": "once", "note": "开会", "vibrate": true, "autoDelete": false},
+              {"id": "a7", "hour": 22, "minute": 30, "enabled": false, "repeat": "daily", "note": "睡觉", "vibrate": false, "autoDelete": false}
+            ]
+          }
         }
-      ],
+      },
+      "environment_assertions": {
+        "route.app": "clock",
+        "route.path": "/alarm",
+        "apps.clock.alarms": {"$length": 7}
+      },
       "hard_assertions": {
         "must_complete_within_sec": 120,
         "min_tool_calls": 1

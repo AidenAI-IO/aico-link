@@ -326,16 +326,28 @@ def _required_tool_call_description(tool: str, input_contains: dict[str, Any]) -
 def evaluate_expected_answer(
     final_response: str, expected_answer: str, answer_format: str
 ) -> ExpectedAnswerResult:
-    if answer_format != "option_letter":
+    if answer_format == "option_letter":
+        expected = _normalize_option_answer(expected_answer)
+        predicted = _extract_option_answer(final_response)
+    elif answer_format == "integer":
+        expected = _normalize_integer_answer(expected_answer)
+        # The voice channel may precede the written answer.
+        text = re.sub(r"<tts>.*?</tts>", "", final_response, flags=re.IGNORECASE | re.DOTALL).strip()
+        predicted = _normalize_integer_answer(text)
+    else:
         raise ValueError(f"unsupported answer_format: {answer_format!r}")
-    expected = _normalize_option_answer(expected_answer)
-    predicted = _extract_option_answer(final_response)
     return ExpectedAnswerResult(
         passed=expected is not None and predicted == expected,
         expected_answer=expected,
         predicted_answer=predicted,
         answer_format=answer_format,
     )
+
+
+def _normalize_integer_answer(text: str) -> str | None:
+    if re.fullmatch(r"[0-9]+", text):
+        return text.lstrip("0") or "0"
+    return None
 
 
 def evaluate_expected_recalled_memory_ids(

@@ -431,7 +431,7 @@ Common fields:
 | `hard_assertions.allow_device_cli` | Allow the `shell` transport in Device CLI-compatible cases even if `shell` is in the legacy `forbidden_tools` list. Nested device actions are still checked; shell text alone is never evidence of device execution. |
 | `repeats` | Number of times a single task is repeated |
 | `input_screenshot` | Static image input, suitable for perception tasks |
-| `expected_answer` | Direct answer for multiple-choice/fixed-answer tasks |
+| `expected_answer` | Deterministic answer expressed as a string. `answer_format` defaults to `option_letter`. Use `integer` for a non-negative whole number and ask the Agent to reply with digits only. |
 | `trace_observations` | Checks on specific behaviors in the trace, e.g. whether a given skill was read |
 | `mock_environment` | Suite-level default or task-level scripted Phone Bridge state, tool responses, and mock screen |
 

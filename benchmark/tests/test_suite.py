@@ -427,7 +427,7 @@ def test_mobilegym_basic_accepts_equivalent_navigation_tools(task_id, tool, tool
         tool_calls=[ToolCall(step=1, tool=tool, input=tool_input)],
         final_response="Task completed", total_tool_calls=1, total_duration_ms=100,
     )
-    # Outcome correctness is checked by the suite's unchanged visual rubrics.
+    # These tasks allow equivalent navigation tools before scoring the outcome.
     assert evaluate_hard_assertions(trace, task.hard_assertions, timed_out=False).all_passed
     trace.tool_calls = []
     trace.total_tool_calls = 0

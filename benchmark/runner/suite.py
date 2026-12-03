@@ -219,9 +219,6 @@ def load_suite(path: Path) -> Suite:
         if rubric and not any(item.scope == "outcome" for item in rubric):
             raise SuiteValidationError(f"task {tid}: rubric requires at least one outcome check")
         ha = raw.get("hard_assertions") or {}
-        # A task may omit the judge only when deterministic call checks decide it.
-        if not rubric_raw and not ha.get("required_tool_calls") and scenario is None:
-            raise SuiteValidationError(f"task {tid}: empty rubric requires hard_assertions.required_tool_calls")
         # Validate hard_assertions types
         rr = ha.get("response_required", True)
         if isinstance(rr, str):
@@ -285,8 +282,13 @@ def load_suite(path: Path) -> Suite:
                     raise SuiteValidationError(
                         f"task {tid}: expected_answer must contain exactly one option A-D, got {expected_answer!r}"
                     )
-        if answer_format is not None and answer_format != "option_letter":
-            raise SuiteValidationError(f"task {tid}: unsupported answer_format {answer_format!r}")
+            elif answer_format == "integer":
+                if not re.fullmatch(r"[0-9]+", expected_answer):
+                    raise SuiteValidationError(
+                        f"task {tid}: expected_answer must be a non-negative integer string"
+                    )
+            else:
+                raise SuiteValidationError(f"task {tid}: unsupported answer_format {answer_format!r}")
         expected_recalled_memory_ids = raw.get("expected_recalled_memory_ids", [])
         if not isinstance(expected_recalled_memory_ids, list) or not all(
             isinstance(item, str) and item.strip() for item in expected_recalled_memory_ids
@@ -318,6 +320,8 @@ def load_suite(path: Path) -> Suite:
         environment_assertions = _parse_environment_assertions(
             raw.get("environment_assertions"), tid
         )
+        if not rubric and not (required_tool_calls or expected_answer is not None or environment_assertions or scenario):
+            raise SuiteValidationError(f"task {tid}: empty rubric requires a deterministic outcome check")
         android_bridge_input_text = raw.get("android_bridge_input_text")
         if android_bridge_input_text is not None and (
             not isinstance(android_bridge_input_text, str) or not android_bridge_input_text

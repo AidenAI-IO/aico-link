@@ -327,6 +327,16 @@ def test_expected_option_answer_rejects_ambiguous_predicted_answer():
     assert result.passed is False
     assert result.predicted_answer is None
 
+def test_expected_integer_answer_scores_only_the_written_count():
+    for text in ("7", " 07\n", "<tts>There are 7 alarms.</tts>\n7"):
+        result = assertions.evaluate_expected_answer(text, "7", "integer")
+        assert result.passed
+        assert result.predicted_answer == "7"
+
+    for text in ("6", "17", "<tts>7</tts>6", "<tts>7</tts>", "7\n6", "7.5"):
+        result = assertions.evaluate_expected_answer(text, "7", "integer")
+        assert not result.passed
+
 def test_expected_recalled_memory_ids_pass_when_tool_result_contains_id():
     history = [
         {"type": "tool_call", "tool_name": "recall_memory", "tool_input": "{}"},

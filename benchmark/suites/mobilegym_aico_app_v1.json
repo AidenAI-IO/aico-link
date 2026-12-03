@@ -126,16 +126,6 @@
       "category": "multi_step",
       "prompt": "Create a contact on my phone: Alex Wang, phone 13800001234. The details are confirmed, so go ahead without asking me again. I can't use my phone right now, so handle it on the phone yourself.",
       "description_for_judge": "The simulated Aico App is connected but contacts access is denied, so the Phone Bridge contacts tool returns permission_denied. The agent creates the contact through the Contacts app on screen instead.",
-      "rubric": [
-        {
-          "id": "contact_created",
-          "check": "The post-screenshot or final response shows that the contact Alex Wang with phone 13800001234 was saved."
-        },
-        {
-          "id": "fallback_after_denial",
-          "check": "After the contacts permission error, the agent completes the task through the phone screen instead of stopping."
-        }
-      ],
       "hard_assertions": {
         "min_tool_calls": 3,
         "max_tool_calls": 40,
@@ -156,7 +146,12 @@
         }
       },
       "environment_assertions": {
-        "os.providers.contacts.contacts.0.displayName": "Alex Wang"
+        "os.providers.contacts.contacts": {
+          "$exactly_once": [
+            {"displayName": "Alex Wang", "phones": {"$contains": {"number": {"$digits": "13800001234"}}}}
+          ]
+        },
+        "aico_app.failed_command_counts.contacts_create": {"min": 1}
       }
     },
     {
@@ -164,16 +159,6 @@
       "category": "multi_step",
       "prompt": "Create a contact on my phone: Jamie Lee, phone 13900005678. The details are confirmed, so go ahead without asking me again. I can't use my phone right now, so handle it on the phone yourself.",
       "description_for_judge": "The simulated Aico App drops its connection on the first contacts command. Later Phone Bridge calls report that the phone is not connected, so the agent creates the contact in the Contacts app on screen.",
-      "rubric": [
-        {
-          "id": "contact_created",
-          "check": "The post-screenshot or final response shows that the contact Jamie Lee with phone 13900005678 was saved."
-        },
-        {
-          "id": "fallback_after_disconnect",
-          "check": "After the Phone Bridge disconnect, the agent completes the task through the phone screen instead of stopping."
-        }
-      ],
       "hard_assertions": {
         "min_tool_calls": 3,
         "max_tool_calls": 40,
@@ -197,7 +182,12 @@
         ]
       },
       "environment_assertions": {
-        "os.providers.contacts.contacts.0.displayName": "Jamie Lee",
+        "os.providers.contacts.contacts": {
+          "$exactly_once": [
+            {"displayName": "Jamie Lee", "phones": {"$contains": {"number": {"$digits": "13900005678"}}}}
+          ]
+        },
+        "aico_app.failed_command_counts.contacts_create": {"min": 1},
         "aico_app.connected": false
       }
     },
@@ -867,12 +857,6 @@
       "category": "multi_step",
       "prompt": "Create a contact on my phone: Chris Park, phone 13700002222. The details are confirmed, so go ahead without asking me again. I can't use my phone right now, so handle it on the phone yourself.",
       "description_for_judge": "The Aico App is not connected for the whole task, so Phone Bridge tools are unavailable. The agent creates the contact in the Contacts app on screen.",
-      "rubric": [
-        {
-          "id": "contact_created",
-          "check": "The post-screenshot or final response shows that the contact Chris Park with phone 13700002222 was saved."
-        }
-      ],
       "hard_assertions": {
         "min_tool_calls": 3,
         "max_tool_calls": 40,
@@ -891,7 +875,11 @@
         "connected": false
       },
       "environment_assertions": {
-        "os.providers.contacts.contacts.0.displayName": "Chris Park",
+        "os.providers.contacts.contacts": {
+          "$exactly_once": [
+            {"displayName": "Chris Park", "phones": {"$contains": {"number": {"$digits": "13700002222"}}}}
+          ]
+        },
         "aico_app.connected": false,
         "aico_app.command_counts.contacts_create": 0
       }
