@@ -2279,6 +2279,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if req.RequestID == "" {
 		req.RequestID = createRequestID()
 	}
+	releaseDelivery, claimed := s.claimWebChatDelivery(w, r, req.RequestID)
+	if !claimed {
+		return
+	}
+	defer releaseDelivery()
 
 	turnInput, historyAttachments, err := s.resolveRequestInput(req)
 	if err != nil {

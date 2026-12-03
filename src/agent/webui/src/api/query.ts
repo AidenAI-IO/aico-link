@@ -34,7 +34,13 @@ export function queryAtom<T>(
           error: error instanceof Error ? error.message : "Unavailable",
         })),
     });
-    set((state) => ({ ...state, refresh: stop.refresh }));
+    set((state) => ({
+      ...state,
+      refresh() {
+        set((current) => ({ ...current, loading: true, error: "" }));
+        stop.refresh();
+      },
+    }));
     return () => {
       stop();
       set((state) => ({ ...state, refresh() {} }));

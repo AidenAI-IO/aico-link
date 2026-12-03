@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApplication } from "./application";
 import { createChatRuntime } from "./chat";
 import { consumeChatStream } from "./stream";
-import { chatStateAtom, draftTextAtom } from "./state";
+import { chatStateAtom, draftTextAtom, failedSendAtom } from "./state";
 import { conversationAtom } from "../conversation/store";
 import type { RawMessage } from "../conversation/feed";
 import { noticesAtom } from "../notifications";
@@ -51,6 +51,135 @@ afterEach(() => {
 });
 
 describe("typed request runtime", () => {
+  it("keeps an offline payload and reuses its ID to reconcile an accepted retry", async () => {
+    const fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Offline"))
+      .mockResolvedValueOnce(json({ error: "request_already_accepted" }, 409));
+    vi.stubGlobal("fetch", fetch);
+    const store = createStore();
+    store.set(draftTextAtom, "Question lost before headers");
+    const chat = createChatRuntime(store, {
+      load: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn(),
+    });
+    disposers.push(chat.dispose);
+    await chat.send();
+    const failed = store.get(failedSendAtom)!;
+    expect(failed.content).toBe("Question lost before headers");
+    expect(store.get(draftTextAtom)).toBe(failed.content);
+    store.set(conversationAtom, [
+      {
+        id: `user:${failed.id}`,
+        revision: 1,
+        type: "user",
+        request_id: failed.id,
+        content: failed.content,
+      },
+    ]);
+    await chat.send();
+    expect(fetch.mock.calls).toHaveLength(2);
+    const ids = fetch.mock.calls.map(
+      ([, options]) => JSON.parse(options.body).request_id,
+    );
+    expect(ids).toEqual([failed.id, failed.id]);
+    expect(store.get(failedSendAtom)).toBeNull();
+    expect(store.get(draftTextAtom)).toBe("");
+    expect(store.get(conversationAtom)).toHaveLength(1);
+    expect(store.get(conversationAtom)[0].revision).toBe(1);
+  });
+
+  it("keeps the local stream and Stop available when cancellation fails", async () => {
+    let signal!: AbortSignal;
+    let cancelCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, options: RequestInit) => {
+        if (url === "/api/chat") {
+          signal = options.signal as AbortSignal;
+          return new Response(new ReadableStream({ start() {} }));
+        }
+        cancelCalls++;
+        return cancelCalls === 1
+          ? new Response("Unavailable", { status: 503 })
+          : json({ status: "canceled" });
+      }),
+    );
+    const store = createStore();
+    store.set(draftTextAtom, "Question");
+    const chat = createChatRuntime(store, {
+      load: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn(),
+    });
+    disposers.push(chat.dispose);
+    const sending = chat.send();
+    await vi.advanceTimersByTimeAsync(0);
+    const run = store.get(chatStateAtom).local;
+    await chat.stopRun();
+    await chat.stopRun();
+    expect(signal.aborted).toBe(false);
+    expect(store.get(chatStateAtom).local).toBe(run);
+    await chat.stopRun();
+    await chat.stopRun();
+    await sending;
+    expect(signal.aborted).toBe(true);
+    expect(store.get(chatStateAtom).local).toBeNull();
+  });
+
+  it("retains an external run after a failed Stop and expires the confirmation at its displayed deadline", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Unavailable", { status: 503 })),
+    );
+    const store = createStore();
+    store.set(chatStateAtom, (state) => ({
+      ...state,
+      external: { id: "run", startedAt: 1, steerable: true },
+    }));
+    const chat = createChatRuntime(store, {
+      load: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn(),
+    });
+    disposers.push(chat.dispose);
+    await chat.stopRun();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(store.get(chatStateAtom).armedUntil).toBe(0);
+    await chat.stopRun();
+    await chat.stopRun();
+    expect(store.get(chatStateAtom).external?.id).toBe("run");
+  });
+
+  it("serializes steering with cancellation so a failed rollback cannot overwrite newer input", async () => {
+    let finish!: (response: Response) => void;
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const store = createStore();
+    const previous = { id: "old", request_id: "run", content: "Steer A" };
+    store.set(chatStateAtom, (state) => ({
+      ...state,
+      external: { id: "run", startedAt: 1, steerable: true },
+      pending: previous,
+    }));
+    const chat = createChatRuntime(store, {
+      load: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn(),
+    });
+    disposers.push(chat.dispose);
+    const cancelling = chat.cancelSteer();
+    store.set(draftTextAtom, "Steer B");
+    await chat.send();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    finish(new Response("Unavailable", { status: 503 }));
+    await cancelling;
+    expect(store.get(chatStateAtom).pending).toBe(previous);
+    expect(store.get(draftTextAtom)).toBe("Steer B");
+  });
+
   it.each([false, true])(
     "recovers a rejected draft without overwriting newer input (new draft: %s)",
     async (newDraft) => {
@@ -91,6 +220,27 @@ describe("typed request runtime", () => {
       );
       expect(store.get(draftsAtom)).toEqual(newDraft ? [] : drafts);
       expect(store.get(conversationAtom)).toEqual([]);
+      if (newDraft) {
+        render(
+          <Provider store={store}>
+            <Composer />
+          </Provider>,
+        );
+        expect(
+          screen
+            .getByRole("button", { name: "Restore failed message" })
+            .hasAttribute("disabled"),
+        ).toBe(true);
+        act(() => {
+          store.set(draftTextAtom, "");
+          store.set(draftsAtom, []);
+        });
+        fireEvent.click(
+          screen.getByRole("button", { name: "Restore failed message" }),
+        );
+        expect(store.get(draftTextAtom)).toBe("Rejected question");
+        expect(store.get(draftsAtom)).toEqual(drafts);
+      }
     },
   );
   it("keeps raw message elements through send, streaming, completion and HTTP recovery without reading model context", async () => {
@@ -191,6 +341,14 @@ describe("typed request runtime", () => {
         .get("/api/conversation/events")!
         .emit({ session_id: "raw", revision, message: messages[1] }),
     );
+    messages = [
+      messages[0],
+      {
+        ...messages[1],
+        content: "Received answer · recovered over HTTP",
+        revision: ++revision,
+      },
+    ];
     const encoded = new TextEncoder().encode(
       '{"type":"done","response":"Rewritten model context"}\n',
     );
@@ -200,7 +358,11 @@ describe("typed request runtime", () => {
       await sending;
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(screen.getByText("Received answer").closest("article")).toBe(row);
+    expect(
+      screen
+        .getByText("Received answer · recovered over HTTP")
+        .closest("article"),
+    ).toBe(row);
     expect(screen.queryByText("Rewritten model context")).toBeNull();
     expect(store.get(chatStateAtom).local).toBeNull();
     expect(

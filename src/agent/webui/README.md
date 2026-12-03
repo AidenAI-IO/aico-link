@@ -31,7 +31,20 @@ The request stream reports delivery and failures, while the raw conversation fee
 is the only source of displayed assistant records. HTTP recovery never replaces
 them with model context or request-completion text. Running requests and pending
 steers share atoms with the composer and activity layer. Stopping requires a
-second activation within three seconds; rejected steers restore an empty draft.
+second activation within three seconds. A failed cancellation retains the run
+and its stream so Stop can be retried. Steer submission and cancellation are
+serialized; rejected steers restore an empty draft.
+
+A send that fails before acknowledgment keeps its payload and request ID in a
+recovery atom. It restores an empty composer or offers Restore failed message
+without replacing newer input. Retrying the same payload reuses that ID and
+sends `Idempotency-Key: REQUEST_ID`. The streaming chat endpoint reserves keyed
+requests before resolving input and returns `request_already_accepted` when the
+raw user record already exists, including after a daemon restart. A concurrent
+unacknowledged delivery returns `request_pending`; it can be retried later.
+This opt-in header prevents duplicate execution during network recovery.
+Requests without the header retain their existing request-ID reuse behavior.
+Recovery drafts are held for the current page lifetime.
 
 `src/voice/` owns browser microphone capture, resampling, WebSocket PCM transport,
 and scheduled playback. Vite builds its AudioWorklet as a separate embedded
@@ -91,6 +104,27 @@ and reload the latest tail when reopened; the UI does not present them as an
 archived log for a particular incident. The old `core_services.js` and imperative
 device renderer have been removed.
 
+## Diagnostics and styles
+
+Context, Memory, and Coordinate/UTG are React views in `src/diagnostics/`.
+They use the same provider, theme state, request utilities, TypeScript, lint,
+formatting, tests, and embedded bundle as the chat page. Page entry points select
+only the requested view; diagnostics do not start chat or voice transports.
+The former inline scripts, global handlers, and separate theme/debug scripts
+have been removed. Context and Memory share scoped inventory styles. The
+workspace stylesheet lives in `public/workspace.css` and is copied by Vite;
+diagnostic styles are built into `assets/app.css`.
+
+Snapshot atoms cancel requests when their last view closes and reject late
+responses. Context retains its last successful snapshot on failure. Memory
+reports partial section failures, keeps filters and expanded cards through a
+refresh, and loads episode details on demand. Coordinate capture/upload/action
+operations cancel superseded reads; hiding the page or switching tabs cancels
+in-flight work and pauses automatic capture. Normalized coordinates map to the
+active device touch region for both cropped and full screenshots. Marker
+coordinates survive automatic refreshes. UTG filters retain their values while
+its snapshot refreshes. Screenshot action requests keep the existing API.
+
 ## Raw conversation history
 
 The chat view reads `GET /api/conversation` and `/api/conversation/events`.
@@ -129,8 +163,7 @@ Recording starts with this version; existing ContextManager history is not
 converted into raw records because it cannot recover the original streamed
 identities or intermediate content. `/api/history` retains its previous contract
 for existing companion App versions. App clients can adopt the new raw API
-without coupling their display state to model context. The context and memory
-debug pages continue to inspect model context explicitly.
+without coupling their display state to model context. The Context debug page continues to inspect model context explicitly.
 
 ## Development
 

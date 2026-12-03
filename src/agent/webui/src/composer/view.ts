@@ -30,6 +30,8 @@ export const composerViewAtom = atom((get) => {
           : "send";
   const disabled =
     chat.clearing ||
+    chat.stopping ||
+    chat.cancellingSteer ||
     (mode === "send"
       ? uploading || !hasDraft || (busy && !chat.local)
       : mode === "steer"

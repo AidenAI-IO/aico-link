@@ -10,8 +10,8 @@
     "build": "vite build",
     "test": "vitest run",
     "lint": "eslint src vite*.config.ts eslint.config.js",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format": "prettier --write . \"../internal/agent/web_ui/*.html\"",
+    "format:check": "prettier --check . \"../internal/agent/web_ui/*.html\"",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run build && npm test"
   },

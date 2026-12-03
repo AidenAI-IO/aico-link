@@ -77,13 +77,16 @@ describe("stream reveal", () => {
     let text = "字".repeat(10000);
     h.reveal.bind("run", { content }, { content: text });
     h.reveal.flush();
+    expect(sizes).toContain(text.length);
+    sizes.length = 0;
     for (let at = 0; at < 100; at++) {
       text += "字";
       h.reveal.bind("run", { content }, { content: text });
     }
     h.drain();
     expect(content.textContent).toBe(text);
-    expect(sizes.slice(1).every((size) => size <= 2)).toBe(true);
+    expect(sizes.length).toBeGreaterThan(0);
+    expect(sizes.every((size) => size <= 2)).toBe(true);
   });
   it("catches up after a large burst and stops scheduled writes when cleared", () => {
     const h = harness();

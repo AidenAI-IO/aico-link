@@ -7,12 +7,14 @@ import {
   draftTextAtom,
   runtimeActionsAtom,
   voiceViewAtom,
+  failedSendAtom,
 } from "./runtime/state";
 import { DraftAttachments, ComposerHint } from "./composer/AttachmentDrafts";
 import {
   addAttachmentsAtom,
   clipboardImages,
   maxAttachments,
+  draftsAtom,
 } from "./composer/attachments";
 
 function Icon({
@@ -34,6 +36,8 @@ export function Composer() {
   const actions = useAtomValue(runtimeActionsAtom);
   const voice = useAtomValue(voiceViewAtom);
   const [text, setText] = useAtom(draftTextAtom);
+  const failed = useAtomValue(failedSendAtom);
+  const setDrafts = useSetAtom(draftsAtom);
   const busy = useAtomValue(runtimeAtom).busy;
   const sweep = useBusySweep(busy);
   const addFiles = useSetAtom(addAttachmentsAtom);
@@ -63,6 +67,23 @@ export function Composer() {
         void actions?.send();
       }}
     >
+      {failed && (
+        <div className="send-recovery" role="status">
+          <span>Message delivery was not confirmed.</span>
+          <button
+            type="button"
+            disabled={busy || view.hasDraft}
+            onClick={() => {
+              if (view.hasDraft || busy) return;
+              setText(failed.content);
+              setDrafts(failed.attachments);
+              input.current?.focus();
+            }}
+          >
+            Restore failed message
+          </button>
+        </div>
+      )}
       <div
         className={`composer-shell${sweep ? " busy" : ""}`}
         id="composerShell"

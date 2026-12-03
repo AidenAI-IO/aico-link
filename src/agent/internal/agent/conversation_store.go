@@ -48,6 +48,7 @@ type conversationStore struct {
 	completed      map[string]string
 	ignored        map[string]struct{}
 	checkpoints    map[string]time.Time
+	webDeliveries  map[string]struct{}
 	subscribers    map[chan conversationUpdate]struct{}
 	onError        func(error)
 }

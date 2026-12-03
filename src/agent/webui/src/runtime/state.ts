@@ -1,4 +1,5 @@
 import { atom } from "jotai/vanilla";
+import type { DraftAttachment } from "../composer/attachments";
 import { conversationAtom } from "../conversation/store";
 import {
   isContextMarkerMessage,
@@ -38,6 +39,11 @@ export const chatStateAtom = atom<ChatState>({
   armedUntil: 0,
 });
 export const draftTextAtom = atom("");
+export const failedSendAtom = atom<{
+  id: string;
+  content: string;
+  attachments: DraftAttachment[];
+} | null>(null);
 export const connectedAtom = atom(false);
 export const activeRunAtom = atom(
   (get) => get(chatStateAtom).local || get(chatStateAtom).external,

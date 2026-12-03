@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -3003,29 +3004,47 @@ func TestServerHandleChatSteerRejectsNonRunningRequest(t *testing.T) {
 func TestServerServesEmbeddedWebUIAssets(t *testing.T) {
 	server := &Server{logger: newTestLogger(), bridge: NewPhoneBridge(newTestLogger())}
 	handler := server.Handler()
-	for _, test := range []struct {
-		path        string
-		contentType string
-		content     string
-	}{
-		{path: "/web-ui/styles.css", contentType: "text/css", content: ":root {"},
-		{path: "/web-ui/assets/app.js", contentType: "text/javascript", content: "AicoWebUIState"},
-		{path: "/web-ui/scripts/bootstrap.js", contentType: "text/javascript", content: "loadHistory();"},
-		{path: "/web-ui/scripts/streaming_text.js", contentType: "text/javascript", content: "function createStreamingTextReveal("},
-		{path: "/web-ui/memory.html", contentType: "text/html", content: "/api/memory/debug"},
-	} {
+	request := func(path, contentType string) string {
+		t.Helper()
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
-
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 		if recorder.Code != http.StatusOK {
-			t.Fatalf("GET %s: unexpected status: %d body=%s", test.path, recorder.Code, recorder.Body.String())
+			t.Fatalf("GET %s: unexpected status: %d", path, recorder.Code)
 		}
-		if got := recorder.Header().Get("Content-Type"); !strings.HasPrefix(got, test.contentType) {
-			t.Fatalf("GET %s: unexpected content type: %q", test.path, got)
+		if got := recorder.Header().Get("Content-Type"); !strings.HasPrefix(got, contentType) {
+			t.Fatalf("GET %s: unexpected content type: %q", path, got)
 		}
-		if !strings.Contains(recorder.Body.String(), test.content) {
-			t.Fatalf("GET %s: embedded content is missing", test.path)
+		if recorder.Body.Len() == 0 {
+			t.Fatalf("GET %s: empty embedded asset", path)
 		}
+		return recorder.Body.String()
+	}
+	references := regexp.MustCompile(`(?:src|href)="(/web-ui/[^"<>]+)"`)
+	for _, page := range []string{"/", "/debug", "/web-ui/context.html", "/web-ui/memory.html"} {
+		html := request(page, "text/html")
+		for _, match := range references.FindAllStringSubmatch(html, -1) {
+			contentType := "text/javascript"
+			if strings.HasSuffix(match[1], ".css") {
+				contentType = "text/css"
+			}
+			request(match[1], contentType)
+		}
+	}
+	if err := fs.WalkDir(webUIFiles, "assets", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		contentType := "text/javascript"
+		if strings.HasSuffix(path, ".css") {
+			contentType = "text/css"
+		}
+		request("/web-ui/"+path, contentType)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

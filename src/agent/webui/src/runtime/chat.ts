@@ -5,6 +5,7 @@ import {
   attachmentPayload,
   clearDraftsAtom,
   draftsAtom,
+  type DraftAttachment,
 } from "../composer/attachments";
 import {
   conversationAtom,
@@ -22,6 +23,7 @@ import {
   type ActiveRun,
   type PendingSteer,
   type ChatState,
+  failedSendAtom,
 } from "./state";
 import { consumeChatStream } from "./stream";
 
@@ -187,7 +189,7 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
     const run = store.get(steerableRunAtom);
     const state = store.get(chatStateAtom);
     const text = store.get(draftTextAtom).trim();
-    if (!run || state.submitting || !text) return;
+    if (!run || state.submitting || state.cancellingSteer || !text) return;
     if (store.get(draftsAtom).length) {
       store.set(
         notifyAtom,
@@ -251,7 +253,16 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
     const drafts = store.get(draftsAtom);
     const attachments = attachmentPayload(drafts);
     if (!text && !attachments.length) return;
-    const run: ActiveRun = { id: id(), startedAt: Date.now(), steerable: true };
+    const failed = store.get(failedSendAtom);
+    const samePayload =
+      failed?.content === text &&
+      JSON.stringify(attachmentPayload(failed.attachments)) ===
+        JSON.stringify(attachments);
+    const run: ActiveRun = {
+      id: samePayload ? failed.id : id(),
+      startedAt: Date.now(),
+      steerable: true,
+    };
     const controller = new AbortController();
     requestController = controller;
     cancelled = false;
@@ -262,19 +273,23 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
     store.set(clearDraftsAtom);
     store.set(conversationPrependAtom, false);
     store.set(conversationLiveAtom, true);
-    store.set(conversationAtom, (messages) => [
-      ...messages,
-      {
-        id: `user:${run.id}`,
-        revision: 0,
-        type: "user",
-        request_id: run.id,
-        content: text,
-        attachments: drafts.map((item) => ({ ...item })),
-        timestamp: new Date().toISOString(),
-      },
-    ]);
-    let rejected = false;
+    store.set(conversationAtom, (messages) =>
+      messages.some((message) => message.id === `user:${run.id}`)
+        ? messages
+        : [
+            ...messages,
+            {
+              id: `user:${run.id}`,
+              revision: 0,
+              type: "user",
+              request_id: run.id,
+              content: text,
+              attachments: drafts.map((item) => ({ ...item })),
+              timestamp: new Date().toISOString(),
+            },
+          ],
+    );
+    let accepted = false;
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
@@ -282,6 +297,7 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
           "Content-Type": "application/json",
           Accept: "application/x-ndjson",
           "X-Aico-Stream": "ndjson",
+          "Idempotency-Key": run.id,
         },
         signal: controller.signal,
         body: JSON.stringify({
@@ -291,9 +307,22 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
         }),
       });
       if (!response.ok) {
-        rejected = true;
-        throw new Error((await response.text()) || "Request failed");
+        const error = await response.text();
+        let code = "";
+        try {
+          code = JSON.parse(error).error;
+        } catch {
+          /* Plain error. */
+        }
+        if (response.status === 409 && code === "request_already_accepted") {
+          accepted = true;
+          if (samePayload) store.set(failedSendAtom, null);
+          return;
+        }
+        throw new Error(error || "Request failed");
       }
+      accepted = true;
+      if (samePayload) store.set(failedSendAtom, null);
       await consumeChatStream(response, controller.signal, (event) => {
         if (event.type === "message" && event.message) received(event.message);
       });
@@ -305,11 +334,16 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
       )
         notify("Message failed", error);
       if (
-        rejected &&
+        !accepted &&
         !disposed &&
         !controller.signal.aborted &&
         !store.get(chatStateAtom).clearing
       ) {
+        store.set(failedSendAtom, {
+          id: run.id,
+          content: text,
+          attachments: drafts as DraftAttachment[],
+        });
         if (!store.get(draftTextAtom).trim() && !store.get(draftsAtom).length) {
           store.set(draftTextAtom, text);
           store.set(draftsAtom, drafts);
@@ -343,22 +377,25 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
       armedRequest = run.id;
       update({ armedUntil: Date.now() + 3000 });
       clearTimeout(armTimer);
-      armTimer = setTimeout(disarm, 3100);
+      armTimer = setTimeout(disarm, 3000);
       return;
     }
     disarm();
     epoch++;
-    cancelled = true;
-    update({ stopping: true, pending: null });
-    requestController?.abort();
+    update({ stopping: true });
+    let stopped = false;
     try {
       await post("/api/chat/cancel", { request_id: run.id }, true);
+      stopped = true;
+      cancelled = true;
+      requestController?.abort();
+      if (!disposed) update({ pending: null });
     } catch (error) {
       notify("Stop failed", error);
     } finally {
       epoch++;
       if (!disposed) {
-        if (store.get(chatStateAtom).external?.id === run.id)
+        if (stopped && store.get(chatStateAtom).external?.id === run.id)
           update({ external: null });
         update({ stopping: false });
         refresh();
@@ -372,6 +409,8 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
       !run ||
       !previous ||
       store.get(chatStateAtom).cancellingSteer ||
+      store.get(chatStateAtom).submitting ||
+      store.get(chatStateAtom).stopping ||
       disposed
     )
       return;
@@ -411,6 +450,7 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
       requestController?.abort();
       disarm();
       store.set(clearDraftsAtom);
+      store.set(failedSendAtom, null);
       callbacks.clear();
       update({ local: null, external: null, pending: null, stopping: false });
       await callbacks.load();

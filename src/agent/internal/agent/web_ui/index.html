@@ -1,34 +1,33 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Aico</title>
-    <link rel="stylesheet" href="/web-ui/styles.css">
-</head>
-<body>
+    <link rel="stylesheet" href="/web-ui/assets/workspace.css" />
+    <link rel="stylesheet" href="/web-ui/assets/app.css" />
+  </head>
+  <body>
     <div class="app-shell">
-        <div id="topbarRoot"></div>
+      <div id="topbarRoot"></div>
 
-        <main class="main-panel">
+      <main class="main-panel">
+        <div class="workspace-content">
+          <section class="conversation" id="conversation"></section>
+          <div id="activityRoot"></div>
+          <div id="composerRoot"></div>
+        </div>
+      </main>
 
-            <div class="workspace-content">
-              <section class="conversation" id="conversation"></section>
-              <div id="activityRoot"></div>
-              <div id="composerRoot"></div>
-            </div>
-        </main>
+      <aside class="inspector" id="inspector" aria-label="Device inspector">
+        <div id="deviceRoot"></div>
 
-        <aside class="inspector" id="inspector" aria-label="Device inspector">
-            <div id="deviceRoot"></div>
+        <div id="resourcesRoot"></div>
 
-            <div id="resourcesRoot"></div>
+        <div id="coreServicesRoot"></div>
 
-            <div id="coreServicesRoot"></div>
-
-            <div id="workspaceInspectorRoot"></div>
-        </aside>
-
+        <div id="workspaceInspectorRoot"></div>
+      </aside>
     </div>
 
     <div id="conversationStateRoot"></div>
@@ -36,5 +35,5 @@
     <div id="reactRuntimeRoot" hidden></div>
 
     <script defer src="/web-ui/assets/app.js"></script>
-</body>
+  </body>
 </html>

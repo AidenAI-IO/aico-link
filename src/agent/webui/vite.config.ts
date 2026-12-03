@@ -18,6 +18,7 @@ export default defineConfig({
       entry: resolve(import.meta.dirname, "src/main.tsx"),
       formats: ["iife"],
       name: "AicoAgentWebUI",
+      cssFileName: "app",
       fileName: () => "app.js",
     },
   },
