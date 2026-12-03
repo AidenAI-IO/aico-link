@@ -19,7 +19,15 @@ type FinishedEvent struct {
 }
 
 // SetDeliveryQueue is called before the manager is made available to callers.
-func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) { m.deliveryQueue = queue }
+func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deliveryQueue = queue
+	if queue == nil {
+		return nil
+	}
+	return m.restoreActionsLocked()
+}
 
 func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 	if m == nil {
@@ -39,7 +47,13 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 		ID: FinishedEventID(task.ID), Kind: EventFinished, Version: 1,
 		OccurredAt: task.UpdatedAt, Payload: payload,
 	}
-	if err := m.deliveryQueue.Publish(event); err == nil {
+	persist := func() error {
+		if item.silent {
+			return m.saveActionLocked(item, nil)
+		}
+		return m.deliveryQueue.PublishWithCheckpoint(event, actionCheckpointPrefix+task.ID, nil)
+	}
+	if err := persist(); err == nil {
 		m.applyFinishLocked(item, task)
 		return
 	} else {
@@ -57,10 +71,7 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 				return
 			case <-ticker.C:
 				m.mu.Lock()
-				var err error
-				if !item.silent {
-					err = m.deliveryQueue.Publish(event)
-				}
+				err := persist()
 				if err == nil {
 					m.applyFinishLocked(item, task)
 				}

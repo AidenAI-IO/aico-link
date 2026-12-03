@@ -1,0 +1,152 @@
+package agenttask
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"aico-agent/internal/eventqueue"
+	"github.com/google/uuid"
+)
+
+const EventUserAction = "task.user_action_required"
+
+const actionCheckpointPrefix = "task-action/"
+
+type UserActionEvent struct {
+	Task     Task   `json:"task"`
+	ActionID string `json:"action_id"`
+	Revision uint64 `json:"goal_revision"`
+}
+
+type actionCheckpoint struct {
+	UserActionEvent
+	Prompted bool   `json:"prompted"`
+	Reply    string `json:"reply,omitempty"`
+	Started  bool   `json:"started,omitempty"`
+}
+
+type ActionDelivery uint8
+
+const (
+	ActionObsolete ActionDelivery = iota
+	ActionNeedsPrompt
+	ActionAwaitingUser
+	ActionConfirmed
+)
+
+func (m *Manager) restoreActionsLocked() error {
+	for key, data := range m.deliveryQueue.Checkpoints() {
+		if !strings.HasPrefix(key, actionCheckpointPrefix) {
+			continue
+		}
+		var cp actionCheckpoint
+		if err := json.Unmarshal(data, &cp); err != nil {
+			return fmt.Errorf("decode %s: %w", key, err)
+		}
+		if key != actionCheckpointPrefix+cp.Task.ID || cp.ActionID == "" || cp.Task.PendingUserAction == nil || cp.Revision == 0 {
+			return fmt.Errorf("invalid action checkpoint %s", key)
+		}
+		cp.Task.GoalRevision = cp.Revision
+		item := &entry{task: cp.Task, goalRevision: cp.Revision, appliedRevision: cp.Revision, action: &cp}
+		m.tasks[item.task.ID] = item
+		if cp.Started {
+			// The continuation may have changed device state before the crash.
+			m.finishLocked(item, StatusFailed, "", "The program stopped while continuing this task. Check the device before retrying.")
+		} else if cp.Reply != "" {
+			item.task.PendingUserAction = nil
+			item.nextPrompt = cp.Reply
+			item.resumeQueued = true
+			m.pending = append(m.pending, item.task.ID)
+		}
+	}
+	if len(m.pending) > 0 {
+		select {
+		case m.pendingChanged <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+func (m *Manager) publishActionLocked(item *entry, action UserAction) error {
+	action.ID = uuid.NewString()
+	task := item.task
+	task.PendingUserAction = &action
+	task.UpdatedAt = m.now().UTC()
+	payload := UserActionEvent{Task: task, ActionID: action.ID, Revision: task.GoalRevision}
+	cp := actionCheckpoint{UserActionEvent: payload}
+	err := m.deliveryQueue.PublishWithCheckpoint(eventqueue.Event{
+		ID: action.ID, Kind: EventUserAction, Version: 1, Priority: eventqueue.High,
+		OccurredAt: task.UpdatedAt, Payload: encodeEvent(payload),
+	}, actionCheckpointPrefix+task.ID, encodeEvent(cp))
+	if err != nil {
+		return err
+	}
+	item.task = task
+	item.action = &cp
+	m.observeLocked(item, "user_action_required")
+	return nil
+}
+
+func encodeEvent(value any) json.RawMessage {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(err) // Event and checkpoint types contain only JSON values.
+	}
+	return data
+}
+
+func (m *Manager) ActionDelivery(taskID, actionID string) ActionDelivery {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item := m.tasks[taskID]
+	if item == nil || item.action == nil || item.action.ActionID != actionID {
+		return ActionObsolete
+	}
+	if item.action.Reply != "" {
+		return ActionConfirmed
+	}
+	if item.finishing || item.task.Status != StatusRunning || item.task.PendingUserAction == nil {
+		return ActionObsolete
+	}
+	if item.action.Prompted {
+		return ActionAwaitingUser
+	}
+	return ActionNeedsPrompt
+}
+
+func (m *Manager) MarkActionPrompted(taskID, actionID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item := m.tasks[taskID]
+	if item == nil || item.action == nil || item.action.ActionID != actionID || item.action.Prompted || item.action.Reply != "" {
+		return nil
+	}
+	next := *item.action
+	next.Prompted = true
+	return m.saveActionLocked(item, &next)
+}
+
+func (m *Manager) saveActionLocked(item *entry, next *actionCheckpoint) error {
+	var data json.RawMessage
+	if next != nil {
+		data = encodeEvent(next)
+	}
+	if err := m.deliveryQueue.SaveCheckpoint(actionCheckpointPrefix+item.task.ID, data); err != nil {
+		return err
+	}
+	item.action = next
+	return nil
+}
+
+func (m *Manager) confirmActionLocked(item *entry, actionID string, revision uint64, reply string) error {
+	cp := item.action
+	if cp == nil || cp.ActionID != actionID || cp.Revision != revision {
+		return errors.New("user action is no longer current")
+	}
+	next := *cp
+	next.Reply = reply
+	return m.saveActionLocked(item, &next)
+}

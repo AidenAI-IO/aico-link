@@ -320,7 +320,10 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 					logging.Errorf("agent", "realtime", "Open event queue: %v", err)
 					return
 				}
-				tasks.SetDeliveryQueue(queue)
+				if err := tasks.SetDeliveryQueue(queue); err != nil {
+					logging.Errorf("agent", "realtime", "Restore waiting actions: %v", err)
+					return
+				}
 				if c.server != nil {
 					if recorder := c.server.CollaborationRecorder(); recorder != nil {
 						tasks.SetEventSink(recorder)

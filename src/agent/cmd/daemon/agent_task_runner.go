@@ -37,10 +37,9 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 		taskID = observation.Task.ID
 	}
 	var actionHandler agent.UserActionHandler
-	if handler := agenttask.UserActionHandlerFromContext(ctx); handler != nil {
+	if handler := agenttask.UserActionPublisherFromContext(ctx); handler != nil {
 		actionHandler = func(_ context.Context, req agent.HumanHandoffRequest) error {
-			handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction})
-			return nil
+			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction})
 		}
 	}
 	request := agent.RunRequest{

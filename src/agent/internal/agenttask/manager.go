@@ -90,6 +90,7 @@ type Timeline struct {
 }
 
 type UserAction struct {
+	ID              string `json:"action_id,omitempty"`
 	Reason          string `json:"reason"`
 	Details         string `json:"details"`
 	SuggestedAction string `json:"suggested_action,omitempty"`
@@ -120,16 +121,20 @@ type steerControl struct {
 	acknowledge func(SteerMessage)
 }
 
-func WithUserActionHandler(ctx context.Context, handler func(UserAction)) context.Context {
-	return context.WithValue(ctx, userActionHandlerContextKey{}, handler)
+func UserActionHandlerFromContext(ctx context.Context) func(UserAction) {
+	handler := UserActionPublisherFromContext(ctx)
+	if handler == nil {
+		return nil
+	}
+	return func(action UserAction) { _ = handler(action) }
 }
 
-func UserActionHandlerFromContext(ctx context.Context) func(UserAction) {
+func UserActionPublisherFromContext(ctx context.Context) func(UserAction) error {
 	if ctx == nil {
 		return nil
 	}
-	h, _ := ctx.Value(userActionHandlerContextKey{}).(func(UserAction))
-	return h
+	handler, _ := ctx.Value(userActionHandlerContextKey{}).(func(UserAction) error)
+	return handler
 }
 
 func withSteerControl(
@@ -270,6 +275,7 @@ type entry struct {
 	// is not announced to the foreground.
 	silent          bool
 	finishing       bool
+	action          *actionCheckpoint
 	nextPrompt      string
 	actionNotified  bool
 	resumeQueued    bool
@@ -826,6 +832,12 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			if !m.enqueueLocked(taskID) {
 				return Task{}, errQueueFull
 			}
+			if item.action != nil {
+				if err := m.saveActionLocked(item, nil); err != nil {
+					m.dequeueLocked(taskID)
+					return Task{}, err
+				}
+			}
 			m.updateGoalLocked(item, prompt)
 			item.task.PendingUserAction = nil
 			item.actionNotified = false
@@ -864,6 +876,10 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 }
 
 func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
+	return m.ContinueAction(taskID, "", 0, userMessage)
+}
+
+func (m *Manager) ContinueAction(taskID, actionID string, revision uint64, userMessage string) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
 	}
@@ -877,6 +893,11 @@ func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
 		m.mu.Unlock()
 		return Task{}, errors.New("agent task not found")
 	}
+	if item.action != nil && item.action.ActionID == actionID && item.action.Revision == revision && item.action.Reply != "" {
+		task := item.task
+		m.mu.Unlock()
+		return task, nil
+	}
 	if item.finishing || item.task.Status != StatusRunning || item.task.PendingUserAction == nil {
 		m.mu.Unlock()
 		return Task{}, errors.New("agent task is not waiting for user action")
@@ -884,6 +905,13 @@ func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
 	if !m.enqueueLocked(taskID) {
 		m.mu.Unlock()
 		return Task{}, errQueueFull
+	}
+	if m.deliveryQueue != nil {
+		if err := m.confirmActionLocked(item, actionID, revision, userMessage); err != nil {
+			m.dequeueLocked(taskID)
+			m.mu.Unlock()
+			return Task{}, err
+		}
 	}
 	item.task.PendingUserAction = nil
 	item.actionNotified = false
@@ -1135,6 +1163,9 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	for _, item := range m.tasks {
+		if item.action != nil && (item.task.PendingUserAction != nil || item.resumeQueued) {
+			continue
+		}
 		switch item.task.Status {
 		case StatusCreated, StatusQueued:
 			m.finishLocked(item, StatusCancelled, "", "")
@@ -1184,7 +1215,7 @@ func (m *Manager) runTask(taskID string) {
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
-		if !ok || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
+		if !ok || m.closed || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
 			m.mu.Unlock()
 			return
 		}
@@ -1192,6 +1223,15 @@ func (m *Manager) runTask(taskID string) {
 			m.finishLocked(item, StatusFailed, "", "background agent is unavailable")
 			m.mu.Unlock()
 			return
+		}
+		if item.action != nil && item.action.Reply != "" && !item.action.Started {
+			cp := *item.action
+			cp.Started = true
+			if err := m.saveActionLocked(item, &cp); err != nil {
+				m.finishLocked(item, StatusFailed, "", fmt.Sprintf("save continuation: %v", err))
+				m.mu.Unlock()
+				return
+			}
 		}
 		taskCtx, cancel := context.WithCancel(m.ctx)
 		startedAt := m.now().UTC()
@@ -1221,9 +1261,13 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Unlock()
 
 		runCtx := context.WithValue(taskCtx, taskContextKey{}, func() Observation { return m.ObservationSnapshot(taskID) })
-		runCtx = WithUserActionHandler(runCtx, func(action UserAction) {
+		runCtx = context.WithValue(runCtx, userActionHandlerContextKey{}, func(action UserAction) error {
 			m.mu.Lock()
+			defer m.mu.Unlock()
 			if current, exists := m.tasks[taskID]; exists && current.task.Status == StatusRunning && !current.resumeQueued {
+				if m.deliveryQueue != nil {
+					return m.publishActionLocked(current, action)
+				}
 				current.task.PendingUserAction = &action
 				current.actionNotified = false
 				current.task.UpdatedAt = m.now().UTC()
@@ -1233,7 +1277,7 @@ func (m *Manager) runTask(taskID string) {
 				default:
 				}
 			}
-			m.mu.Unlock()
+			return nil
 		})
 		runCtx = withSteerControl(runCtx, func(context.Context) (SteerMessage, bool) {
 			return m.pendingSteerMessage(taskID)
@@ -1306,7 +1350,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.UpdatedAt = now
 	task.CompletedAt = &now
 	task.PendingUserAction = nil
-	if m.deliveryQueue != nil && !item.silent {
+	if m.deliveryQueue != nil && (!item.silent || item.action != nil) {
 		m.persistFinishLocked(item, task)
 		return
 	}

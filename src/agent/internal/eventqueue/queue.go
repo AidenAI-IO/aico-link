@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,9 +35,10 @@ type Pending struct {
 }
 
 type state struct {
-	Sequence uint64          `json:"sequence"`
-	Pending  []Pending       `json:"pending"`
-	Settled  map[string]bool `json:"settled"`
+	Sequence    uint64                     `json:"sequence"`
+	Pending     []Pending                  `json:"pending"`
+	Settled     map[string]bool            `json:"settled"`
+	Checkpoints map[string]json.RawMessage `json:"checkpoints,omitempty"`
 }
 
 // Queue has one process owner. Subscribers observe changes and the foreground
@@ -86,6 +88,11 @@ func (q *Queue) ListPending() []Pending {
 }
 
 func (q *Queue) Publish(event Event) error {
+	return q.PublishWithCheckpoint(event, "", nil)
+}
+
+// PublishWithCheckpoint commits a producer checkpoint in the same transaction.
+func (q *Queue) PublishWithCheckpoint(event Event, key string, value json.RawMessage) error {
 	if event.ID == "" || event.Kind == "" || event.Version == 0 || event.Priority > High || !json.Valid(event.Payload) {
 		return errors.New("invalid event")
 	}
@@ -98,6 +105,9 @@ func (q *Queue) Publish(event Event) error {
 	next.Sequence++
 	event.Payload = slices.Clone(event.Payload)
 	next.Pending = append(slices.Clone(next.Pending), Pending{Sequence: next.Sequence, Event: event})
+	if key != "" {
+		next.setCheckpoint(key, value)
+	}
 	return q.commit(next)
 }
 
@@ -116,6 +126,37 @@ func (q *Queue) Ack(id string) error {
 	}
 	next.Settled[id] = true
 	return q.commit(next)
+}
+
+// Checkpoints returns producer state independently of event acknowledgement.
+func (q *Queue) Checkpoints() map[string]json.RawMessage {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make(map[string]json.RawMessage, len(q.state.Checkpoints))
+	for key, value := range q.state.Checkpoints {
+		out[key] = slices.Clone(value)
+	}
+	return out
+}
+
+func (q *Queue) SaveCheckpoint(key string, value json.RawMessage) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	next := q.state
+	next.setCheckpoint(key, value)
+	return q.commit(next)
+}
+
+func (s *state) setCheckpoint(key string, value json.RawMessage) {
+	s.Checkpoints = maps.Clone(s.Checkpoints)
+	if value == nil {
+		delete(s.Checkpoints, key)
+		return
+	}
+	if s.Checkpoints == nil {
+		s.Checkpoints = make(map[string]json.RawMessage)
+	}
+	s.Checkpoints[key] = slices.Clone(value)
 }
 
 func (q *Queue) index(id string) int {

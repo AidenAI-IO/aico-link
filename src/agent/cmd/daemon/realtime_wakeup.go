@@ -656,7 +656,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 
 	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
 	var taskWake, eventWake taskWakeState
-	delivery := realtimeTaskEvents{queue: tasks.DeliveryQueue()}
+	delivery := realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
 	var queueChanged <-chan struct{}
 	if delivery.queue != nil {
 		initial := make(chan struct{})
@@ -1194,8 +1194,8 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 			),
 			realtimeVoiceToolDefinition(
 				realtimeResponseUserActionTool,
-				"Continue work after the user did the device action you asked for. Pass what the user did as user_message.",
-				map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}}, "required": []string{"task_id", "user_message"}},
+				"Continue work after the user did the device action you asked for. Only call after the user confirms completion. Pass the current action_id and goal_revision from the work update along with what the user did as user_message.",
+				map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}, "action_id": map[string]any{"type": "string"}, "goal_revision": map[string]any{"type": "integer"}}, "required": []string{"task_id", "user_message"}},
 			),
 		)
 	}
@@ -1397,6 +1397,8 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		var input struct {
 			TaskID      string `json:"task_id"`
 			UserMessage string `json:"user_message"`
+			ActionID    string `json:"action_id"`
+			Revision    uint64 `json:"goal_revision"`
 		}
 		if err := json.Unmarshal([]byte(arguments), &input); err != nil {
 			return realtimeToolJSON(map[string]any{"error": "invalid task arguments"})
@@ -1404,9 +1406,14 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		if e.tasks == nil {
 			return realtimeToolJSON(map[string]any{"error": "background agent is unavailable"})
 		}
-		task, err := e.tasks.Continue(input.TaskID, input.UserMessage)
+		task, err := e.tasks.ContinueAction(input.TaskID, input.ActionID, input.Revision, input.UserMessage)
 		if err != nil {
 			return realtimeToolJSON(map[string]any{"error": err.Error()})
+		}
+		if queue := e.tasks.DeliveryQueue(); queue != nil {
+			if err := queue.Ack(input.ActionID); err != nil {
+				logging.Warnf("agent", "realtime", "Confirm delivery of user action %s: %v", input.ActionID, err)
+			}
 		}
 		return realtimeToolJSON(task)
 	default:
@@ -2067,7 +2074,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	toolResults := make(chan realtimeToolResult, 16)
 	toolTracker := newRealtimeToolTracker()
 	var pendingTaskUpdates []agenttask.Task
-	delivery := realtimeTaskEvents{queue: tasks.DeliveryQueue()}
+	delivery := realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
 	var deliveryChanged <-chan struct{}
 	var deliveryRetry <-chan time.Time
 	if delivery.queue != nil {
@@ -2437,18 +2444,21 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		occupied := make(map[string]bool)
 		for _, batch := range [][]agenttask.Task{pendingTaskUpdates, spokenTaskUpdates, interruptedTaskUpdates, judgingTaskUpdates} {
 			for _, task := range batch {
-				occupied[task.ID] = true
+				occupied[deliveryEventID(task)] = true
 			}
 		}
 		pending, _ := delivery.pending()
-		added := false
+		added, urgent := false, false
 		for _, task := range pending {
-			if !occupied[task.ID] {
+			if !occupied[deliveryEventID(task)] {
 				pendingTaskUpdates = append(pendingTaskUpdates, task)
 				added = true
+				urgent = urgent || task.PendingUserAction != nil
 			}
 		}
-		if added {
+		if urgent {
+			taskUpdatesReady = true
+		} else if added {
 			debounceTaskUpdates()
 		}
 	}
@@ -2476,6 +2486,18 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if len(delivering) == 0 {
 			taskUpdatesReady = false
 			return nil
+		}
+		var urgent, normal []agenttask.Task
+		for _, task := range delivering {
+			if task.PendingUserAction != nil {
+				urgent = append(urgent, task)
+			} else {
+				normal = append(normal, task)
+			}
+		}
+		remaining := []agenttask.Task(nil)
+		if delivery.queue != nil && len(urgent) != 0 {
+			delivering, remaining = urgent, normal
 		}
 		currentTurnID = ""
 		message := formatRealtimeTaskUpdates(delivering, unheardTaskUpdates)
@@ -2507,8 +2529,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		spokenTaskUpdatesAudible = false
 		spokenTaskUpdatesSilenced = false
 		spokenTaskUpdatesAudioBytes = 0
-		pendingTaskUpdates = nil
+		pendingTaskUpdates = remaining
 		taskUpdatesReady = false
+		if len(remaining) > 0 {
+			debounceTaskUpdates()
+		}
 		requestResponse()
 		recordForeground("response.requested", nil, "",
 			&streamcontract.Collaboration{Version: 1, ResponseRequestID: pendingResponseRequestID,
@@ -2693,6 +2718,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				requeueSpokenTaskUpdates(err, realtimeRequeueFailed)
 			} else if len(spokenTaskUpdates) > 0 {
 				logging.Infof("agent", "realtime", "Task update heard: tasks=%d playback_wait_ms=%d", len(spokenTaskUpdates), time.Since(taskDrainStarted).Milliseconds())
+				delivery.prompted(spokenTaskUpdates)
+				delivery.prompted(spokenTaskUpdates)
 				settleTaskUpdates(spokenTaskUpdates)
 				for _, task := range spokenTaskUpdates {
 					delete(unheardTaskUpdates, task.ID)
@@ -2825,9 +2852,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		case <-deliveryChanged:
 			deliveryChanged = delivery.queue.Subscribe()
 			collectDeliveryUpdates()
+			if err := tryInjectTaskUpdates(); err != nil {
+				return err
+			}
 		case <-deliveryRetry:
 			delivery.flushAcks()
 			collectDeliveryUpdates()
+			if err := tryInjectTaskUpdates(); err != nil {
+				return err
+			}
 		case <-agentTaskNotifications(tasks):
 			pendingTaskUpdates = append(pendingTaskUpdates, tasks.DrainTerminalTasks()...)
 			debounceTaskUpdates()
@@ -3291,7 +3324,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if info.Capabilities.ExplicitToolContinuation {
 					toolTracker.start(event.ResponseID)
 				}
-				if activeNotificationToken != "" || suppressedNotificationResponsePending || hasSuppressedNotificationResponse(suppressedNotificationResponseIDs, event.ResponseID) {
+				if activeNotificationToken != "" || suppressedNotificationResponsePending || hasSuppressedNotificationResponse(suppressedNotificationResponseIDs, event.ResponseID) ||
+					(event.Name == realtimeResponseUserActionTool && (len(responseUpdateIDs) > 0 || len(pendingResponseUpdateIDs) > 0)) {
 					startRealtimeSuppressedToolCall(toolCtx, event, toolResults)
 				} else {
 					foregroundToolCalls.Add(1)
@@ -4260,6 +4294,9 @@ func formatRealtimeTaskLine(task agenttask.Task) string {
 		line += fmt.Sprintf(" error=%q", limitRealtimeTaskField(task.Error, 500))
 	}
 	if task.PendingUserAction != nil {
+		if task.PendingUserAction.ID != "" {
+			line += fmt.Sprintf(" action_id=%s goal_revision=%d", task.PendingUserAction.ID, task.GoalRevision)
+		}
 		line += fmt.Sprintf(" pending_user_action={reason:%q details:%q suggested_action:%q}",
 			task.PendingUserAction.Reason,
 			task.PendingUserAction.Details,

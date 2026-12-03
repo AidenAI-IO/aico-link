@@ -15,6 +15,7 @@ import (
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	streamcontract "aico-agent/internal/stream"
 	"nhooyr.io/websocket"
 )
@@ -80,7 +81,7 @@ func newLoopHarness(t *testing.T, tasks *agenttask.Manager) *loopHarness {
 
 	oldRunner := realtimeSessionRunner
 	realtimeSessionRunner = func(_ agent.Config, _ chan os.Signal, _ *agent.Runtime, _ *agenttask.Manager, _ streamcontract.EventSink, voice *agent.RealtimeVoiceSession, bridges ...*realtimeChatBridge) error {
-		if voice.Route() == agent.RealtimeAudioRouteText {
+		if voice.Route() == agent.RealtimeAudioRouteText && (tasks == nil || tasks.DeliveryQueue() == nil) {
 			// Answer the chat request that opened the session, so it does
 			// not wake the loop again once the session ends.
 			command := <-bridges[0].commands
@@ -320,6 +321,25 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 
 	if got := h.nextSession("the queued task update").route; got != agent.RealtimeAudioRouteDevice {
 		t.Fatalf("task update opened a %s session, want device", got)
+	}
+}
+
+func TestWakeupLoopPersistedTaskResultOpensText(t *testing.T) {
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	h := newLoopHarness(t, tasks)
+	if _, err := tasks.Create("background work"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.nextSession("persisted task result").route; got != agent.RealtimeAudioRouteText {
+		t.Fatalf("task result opened %s, want text", got)
 	}
 }
 
