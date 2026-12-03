@@ -351,8 +351,12 @@ func (r *notificationAgentRun) validateSources(ids []string) ([]string, string) 
 		if id == "" || seen[id] {
 			continue
 		}
-		if _, ok := r.recordsByContext[id]; !ok {
+		rec, ok := r.recordsByContext[id]
+		if !ok {
 			return nil, "unknown source_id " + id
+		}
+		if looksLikeNotificationSecret(rec.NotificationEvent.Title + " " + rec.NotificationEvent.Message) {
+			return nil, "source_id " + id + " looks like a secret or verification code"
 		}
 		seen[id] = true
 		valid = append(valid, id)
@@ -431,9 +435,12 @@ func (r *notificationAgentRun) updateFact(action notificationAgentAction) string
 	if errMsg != "" {
 		return "update_fact rejected: " + errMsg
 	}
-	expiresAt, errMsg := r.normalizeExpiry(action.ExpiresAt)
-	if errMsg != "" {
-		return "update_fact rejected: " + errMsg
+	expiresAt := r.factsByID[id].ExpiresAt
+	if strings.TrimSpace(action.ExpiresAt) != "" || strings.TrimSpace(expiresAt) == "" {
+		expiresAt, errMsg = r.normalizeExpiry(action.ExpiresAt)
+		if errMsg != "" {
+			return "update_fact rejected: " + errMsg
+		}
 	}
 	delete(r.removes, id)
 	if prev, ok := r.updates[id]; ok {
@@ -475,8 +482,12 @@ func (r *notificationAgentRun) annotateNow(action notificationAgentAction) strin
 		return "annotate_now rejected: target must be an exact existing line starting with \"- \""
 	}
 	sourceID := strings.TrimSpace(action.SourceID)
-	if _, ok := r.recordsByContext[sourceID]; !ok {
+	rec, ok := r.recordsByContext[sourceID]
+	if !ok {
 		return "annotate_now rejected: unknown source_id " + sourceID
+	}
+	if looksLikeNotificationSecret(rec.NotificationEvent.Title + " " + rec.NotificationEvent.Message) {
+		return "annotate_now rejected: source_id " + sourceID + " looks like a secret or verification code"
 	}
 	status := strings.Join(strings.Fields(action.Status), " ")
 	if status == "" {

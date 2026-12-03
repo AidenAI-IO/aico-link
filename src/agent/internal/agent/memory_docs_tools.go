@@ -23,6 +23,9 @@ func memoryDocEntryID(file, line string) string {
 
 // AddEntry adds one entry to user.md or now.md for the foreground agent.
 func (s *MemoryDocStore) AddEntry(file, content, writer, source string) (string, error) {
+	if strings.ContainsAny(strings.TrimSpace(content), "\r\n") {
+		return "", fmt.Errorf("content must be a single line")
+	}
 	line := normalizeMemoryDocList("- " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "- ")))
 	if line == "" {
 		return "", fmt.Errorf("content is required")
@@ -107,6 +110,9 @@ func (s *MemoryDocStore) DeleteEntry(id string) (bool, error) {
 				if memoryDocEntryID(file, line) != file+"#"+hash {
 					kept = append(kept, line)
 				}
+			}
+			if len(kept) == len(lines) {
+				return true, fmt.Errorf("no entry %s", id)
 			}
 			next.Body = strings.Join(kept, "\n")
 		}
@@ -254,6 +260,9 @@ func memoryDocsSave(ctx context.Context, store *LongTermMemoryStore, req SaveMem
 // that target names, by entry id or by its text, in one write. It returns the
 // new entry id and the removed line, or "" when nothing matched.
 func (s *MemoryDocStore) ReplaceEntry(file, target, content, writer, source string) (string, string, error) {
+	if strings.ContainsAny(strings.TrimSpace(content), "\r\n") {
+		return "", "", fmt.Errorf("content must be a single line")
+	}
 	line := normalizeMemoryDocList("- " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "- ")))
 	if line == "" {
 		return "", "", fmt.Errorf("content is required")

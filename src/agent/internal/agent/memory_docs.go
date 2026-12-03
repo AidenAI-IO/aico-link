@@ -1275,16 +1275,18 @@ func (r *Runtime) applyMemoryDocsProfile(profile string) error {
 		// A new conversation, or a system message refreshed elsewhere.
 		view = memoryDocsView{base: current, seen: current}
 	}
-	if view.seen == profile {
-		memoryDocsSeen[r] = view
-		return nil
-	}
 	if memoryDocsAtBoundary(list, time.Now()) {
-		if err := refreshUserProfileSection(r.contextManager, profile); err != nil {
-			return err
+		if current != profile {
+			if err := refreshUserProfileSection(r.contextManager, profile); err != nil {
+				return err
+			}
 		}
 		delete(memoryDocsPending, r)
 		memoryDocsSeen[r] = memoryDocsView{base: profile, seen: profile}
+		return nil
+	}
+	if view.seen == profile {
+		memoryDocsSeen[r] = view
 		return nil
 	}
 	added := addedMemoryDocLines(view.seen, profile)
