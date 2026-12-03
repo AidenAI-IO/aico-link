@@ -41,9 +41,14 @@ func (e *realtimeTaskEvents) pending() (out []agenttask.Task, sequence uint64) {
 				continue
 			}
 			switch e.tasks.ActionDelivery(payload.Task.ID, record.ID) {
-			case agenttask.ActionObsolete, agenttask.ActionConfirmed:
+			case agenttask.ActionObsolete:
+				if err := e.queue.Withdraw(record.ID); err != nil {
+					logging.Warnf("agent", "realtime", "Withdraw obsolete action %s: %v", record.ID, err)
+				}
+				continue
+			case agenttask.ActionConfirmed:
 				if err := e.queue.Ack(record.ID); err != nil {
-					logging.Warnf("agent", "realtime", "Settle obsolete action %s: %v", record.ID, err)
+					logging.Warnf("agent", "realtime", "Acknowledge confirmed action %s: %v", record.ID, err)
 				}
 				continue
 			case agenttask.ActionAwaitingUser:

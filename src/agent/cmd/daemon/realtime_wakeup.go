@@ -372,6 +372,7 @@ func (s realtimeSessionAdmissionState) canInjectVoiceNotification() bool {
 type realtimeChatBridge struct {
 	commands chan realtimeChatCommand
 	wakeup   func()
+	delivery *realtimeTaskEvents // Owned by the serial standby and session loops.
 
 	mu     sync.RWMutex
 	active bool
@@ -656,7 +657,8 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 
 	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
 	var taskWake, eventWake taskWakeState
-	delivery := realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+	delivery := &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+	bridge.delivery = delivery
 	var queueChanged <-chan struct{}
 	if delivery.queue != nil {
 		initial := make(chan struct{})
@@ -664,6 +666,8 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 		queueChanged = initial
 	}
 	eventTextPending := false
+	var eventRetry <-chan time.Time
+	eventRetryDelay := time.Second
 	// voice is the conversation in progress. It spans the provider sessions
 	// that carry it, so a session the provider rotates reconnects with the
 	// same audio endpoint, mute state and stop request. It stays nil without
@@ -701,6 +705,15 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			if pendingActivation {
 				pendingActivation = false
 				signalWakeupEvent(events)
+			}
+		case <-eventRetry:
+			eventRetry = nil
+			delivery.flushAcks()
+			if pending, _ := delivery.pending(); len(pending) != 0 {
+				eventTextPending = true
+				activations.Wake()
+			} else if len(delivery.acking) != 0 {
+				eventRetry = time.After(eventRetryDelay)
 			}
 		case <-queueChanged:
 			queueChanged = delivery.queue.Subscribe()
@@ -795,6 +808,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			// later activation, while one it delivered is no longer pending
 			// and cannot open an empty session.
 			taskWake.observeSession(agentTaskTerminalSequence(tasks))
+			eventActivation := eventTextPending
 			eventTextPending = false
 			sessionErr := realtimeSessionRunner(cfg, sigChan, runtime, tasks, semanticSink, voice, bridge)
 			rotated := errors.Is(sessionErr, realtimevoice.ErrSessionRotated)
@@ -804,6 +818,18 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				rotated, sessionErr = false, nil
 			}
 			route := voice.Route()
+			if delivery.queue != nil {
+				pending, sequence := delivery.pending()
+				if route == agent.RealtimeAudioRouteText && eventActivation && sessionErr != nil && !rotated && len(pending) != 0 {
+					eventWake.observeSession(sequence)
+					eventRetry = time.After(eventRetryDelay)
+					eventRetryDelay = min(eventRetryDelay*2, time.Minute)
+				} else if len(delivery.acking) != 0 {
+					eventRetry = time.After(eventRetryDelay)
+				} else if len(pending) == 0 {
+					eventRetry, eventRetryDelay = nil, time.Second
+				}
+			}
 			if !rotated {
 				reason := ""
 				if sessionErr != nil && !errors.Is(sessionErr, errRealtimeShutdown) {
@@ -2074,7 +2100,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	toolResults := make(chan realtimeToolResult, 16)
 	toolTracker := newRealtimeToolTracker()
 	var pendingTaskUpdates []agenttask.Task
-	delivery := realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+	delivery := &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+	if chatBridge != nil && chatBridge.delivery != nil {
+		delivery = chatBridge.delivery
+	}
 	var deliveryChanged <-chan struct{}
 	var deliveryRetry <-chan time.Time
 	if delivery.queue != nil {
@@ -2241,7 +2270,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		for _, task := range spokenTaskUpdates {
 			if why == realtimeRequeueFailed {
 				failedTellings[task.ID]++
-				if failedTellings[task.ID] >= realtimeTaskUpdateTellings {
+				if failedTellings[task.ID] >= realtimeTaskUpdateTellings && (delivery.queue == nil || (!textOnly && task.PendingUserAction == nil)) {
 					givenUp = append(givenUp, task)
 					continue
 				}
@@ -2448,15 +2477,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			}
 		}
 		pending, _ := delivery.pending()
-		added, urgent := false, false
+		added := false
 		for _, task := range pending {
 			if !occupied[deliveryEventID(task)] {
 				pendingTaskUpdates = append(pendingTaskUpdates, task)
 				added = true
-				urgent = urgent || task.PendingUserAction != nil
 			}
 		}
-		if urgent {
+		if slices.ContainsFunc(pendingTaskUpdates, realtimeTaskAwaitsUserAction) {
 			taskUpdatesReady = true
 		} else if added {
 			debounceTaskUpdates()
@@ -2531,7 +2559,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		spokenTaskUpdatesAudioBytes = 0
 		pendingTaskUpdates = remaining
 		taskUpdatesReady = false
-		if len(remaining) > 0 {
+		if len(remaining) > 0 && taskDebounce == nil {
 			debounceTaskUpdates()
 		}
 		requestResponse()

@@ -111,7 +111,12 @@ func (q *Queue) PublishWithCheckpoint(event Event, key string, value json.RawMes
 	return q.commit(next)
 }
 
-func (q *Queue) Ack(id string) error {
+func (q *Queue) Ack(id string) error { return q.settle(id) }
+
+// Withdraw retires an obsolete event without reporting it as delivered.
+func (q *Queue) Withdraw(id string) error { return q.settle(id) }
+
+func (q *Queue) settle(id string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	i := q.index(id)
