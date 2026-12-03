@@ -21,6 +21,17 @@ type UserActionEvent struct {
 	Revision uint64 `json:"goal_revision"`
 }
 
+// DecodeUserAction reads the supported user-action event payload.
+func DecodeUserAction(event eventqueue.Event) (Task, bool) {
+	var payload UserActionEvent
+	if event.Kind != EventUserAction || event.Version != 1 || json.Unmarshal(event.Payload, &payload) != nil ||
+		payload.Task.PendingUserAction == nil || payload.ActionID != event.ID || payload.Task.PendingUserAction.ID != event.ID {
+		return Task{}, false
+	}
+	payload.Task.GoalRevision = payload.Revision
+	return payload.Task, true
+}
+
 type actionCheckpoint struct {
 	UserActionEvent
 	Prompted  bool   `json:"prompted"`

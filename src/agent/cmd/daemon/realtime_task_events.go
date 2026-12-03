@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"slices"
 	"time"
 
@@ -51,7 +50,7 @@ func (e *realtimeTaskEvents) pending() (out []agenttask.Task, sequence uint64) {
 		}
 		task, ok := agenttask.DecodeFinished(record.Event)
 		if !ok {
-			task, ok = decodeRealtimeAction(record)
+			task, ok = agenttask.DecodeUserAction(record.Event)
 			if !ok || e.tasks.ActionDelivery(task.ID, record.ID) != agenttask.ActionNeedsPrompt {
 				continue
 			}
@@ -62,16 +61,6 @@ func (e *realtimeTaskEvents) pending() (out []agenttask.Task, sequence uint64) {
 	return out, sequence
 }
 
-func decodeRealtimeAction(record eventqueue.Pending) (agenttask.Task, bool) {
-	var payload agenttask.UserActionEvent
-	if record.Kind != agenttask.EventUserAction || record.Version != 1 || json.Unmarshal(record.Payload, &payload) != nil ||
-		payload.Task.PendingUserAction == nil || payload.Task.PendingUserAction.ID != record.ID {
-		return agenttask.Task{}, false
-	}
-	payload.Task.GoalRevision = payload.Revision
-	return payload.Task, true
-}
-
 // Reconcile applies task lifecycle changes to the delivery queue. Reads used
 // for wakeup, batching and send admission have no settlement side effects.
 func (e *realtimeTaskEvents) reconcile() {
@@ -80,7 +69,7 @@ func (e *realtimeTaskEvents) reconcile() {
 	}
 	e.flushAcks()
 	for _, record := range e.queue.ListPending() {
-		task, ok := decodeRealtimeAction(record)
+		task, ok := agenttask.DecodeUserAction(record.Event)
 		if !ok {
 			continue
 		}
@@ -213,17 +202,18 @@ func (b *realtimeTaskBatch) collect(events *realtimeTaskEvents, inFlight ...[]ag
 		}
 	}
 	pending, _ := events.pending()
-	added := false
+	addedNormal := false
 	for _, task := range pending {
 		if !occupied[deliveryEventID(task)] {
 			b.pending = append(b.pending, task)
-			added = true
+			addedNormal = addedNormal || !realtimeTaskAwaitsUserAction(task)
 		}
+	}
+	if addedNormal {
+		b.debounce()
 	}
 	if slices.ContainsFunc(b.pending, realtimeTaskAwaitsUserAction) {
 		b.ready = true
-	} else if added {
-		b.debounce()
 	}
 }
 
@@ -254,7 +244,7 @@ func (b *realtimeTaskBatch) sent(remaining []agenttask.Task) {
 	b.pending = remaining
 	b.ready = false
 	if len(remaining) != 0 && b.deadline == nil {
-		b.debounce()
+		b.ready = true
 	}
 }
 
