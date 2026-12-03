@@ -527,6 +527,7 @@ The execution policy is based only on whether CI can prepare the environment:
 | Manual dispatch | `all` | Every catalog case; requires all configured environments |
 | `/benchmark gate` comment on a pull request | `baseline-gate` | Must-pass tasks from `benchmark/ci/baseline_gate_v1.json` on the resolved PR head commit |
 | `/benchmark full` comment on a pull request | `runnable` | Benchmark workflow on the PR branch with its default inputs |
+| `/benchmark config` comment on a pull request | — | Config Web baseline (`benchmark/ci/config_baseline/`) on the resolved PR head commit |
 | Manual dispatch | `baseline-gate` | The same must-pass tasks on any repository branch, such as a pull request branch before merging |
 
 The scheduled sweep runs at 02:07 Asia/Shanghai every day. It selects every
@@ -620,8 +621,8 @@ and does not fail the gate. Gate runs disable Langfuse telemetry and publishing 
 #### Checking a pull request
 
 The `Benchmark commands` workflow runs from the default branch. On an open
-pull request, a new comment whose entire body is `/benchmark gate` or
-`/benchmark full` is accepted from GitHub `MEMBER` and `OWNER` authors.
+pull request, a new comment whose entire body is `/benchmark gate`,
+`/benchmark full`, or `/benchmark config` is accepted from GitHub `MEMBER` and `OWNER` authors.
 Review the current PR head, including changes under `benchmark/`, before
 posting either command. The selected PR code runs on a self-hosted runner with
 benchmark credentials and produces the benchmark results.
@@ -640,6 +641,14 @@ benchmark credentials and produces the benchmark results.
   GitHub can dispatch a branch of this repository, so use `/benchmark gate`
   for a fork PR. If the branch predates `report_pr`, update it from the default
   branch before retrying.
+- `/benchmark config` pins the PR head SHA the same way and runs the Config Web
+  baseline: model, STT/TTS, realtime voice, and configuration backup settings,
+  checked against throwaway containers built from that commit, with no board.
+  It sets the `benchmark-config` commit status and comments the result table.
+  The provider keys come from an `agent.toml` kept on the runner; see
+  `benchmark/ci/config_baseline/README.md`. Run it for any PR that changes
+  Config Web or configuration handling, and add `benchmark-config` as a
+  required status check to make that a merge requirement.
 
 To make the gate a merge requirement, add `baseline-gate` as a required status
 check in the `main` ruleset. Branches in this repository can also be checked

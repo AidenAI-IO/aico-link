@@ -1,0 +1,205 @@
+name: Benchmark config
+
+# Config Web baseline: model, STT/TTS, realtime and backup settings that users
+# change often, checked against throwaway containers on the benchmark runner.
+# A maintainer comments `/benchmark config` on a PR (benchmark-commands.yml),
+# or runs this workflow by hand for a branch of this repository.
+
+on:
+  workflow_call:
+    inputs:
+      pr_head_sha:
+        description: Exact PR head selected by the benchmark command workflow
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      daemon_image:
+        description: Use this existing daemon image instead of building one, for example aico-agent-daemon:local
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Serialize status writers for the same SHA, including reruns.
+  group: ${{ format('benchmark-config-{0}', inputs.pr_head_sha || github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  pending:
+    if: ${{ inputs.pr_head_sha != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Mark the config baseline pending on the PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ inputs.pr_head_sha }}
+          STATUS_CONTEXT: benchmark-config
+        run: bash benchmark/ci/gate_status.sh pending 'Running the Config Web baseline'
+
+  run:
+    # Only the default-branch command workflow can pass a PR head to this runner.
+    if: >-
+      ${{ (inputs.pr_head_sha == '' && startsWith(github.ref, 'refs/heads/')
+      && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name != 'issue_comment')
+      || (inputs.pr_head_sha != '' && github.event_name == 'issue_comment'
+      && github.event.action == 'created' && github.event.issue.pull_request
+      && github.workflow_ref == format('{0}/.github/workflows/benchmark-commands.yml@refs/heads/{1}', github.repository, github.event.repository.default_branch)) }}
+    runs-on: ${{ vars.AICO_RUNNER_PRIMARY || 'aiden-hosted-02' }}
+    timeout-minutes: 30
+    outputs:
+      artifact_name: ${{ steps.names.outputs.artifact_name }}
+    env:
+      # agent.toml with working provider keys. It stays on the runner (mode 600)
+      # and is never uploaded; see benchmark/ci/config_baseline/README.md.
+      CONFIG_BASELINE_SEED: ${{ vars.BENCHMARK_CONFIG_SEED || '' }}
+      DAEMON_IMAGE_INPUT: ${{ inputs.daemon_image || '' }}
+      DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
+      PREFIX: aico-config-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+      OUT_DIR: ${{ runner.temp }}/config-baseline
+    steps:
+      - name: Reclaim workspace ownership
+        run: |
+          owner="$(id -u):$(id -g)"
+          if [[ -d "$GITHUB_WORKSPACE" ]] && find "$GITHUB_WORKSPACE" ! -user "$(id -u)" -print -quit | grep -q .; then
+            if command -v sudo >/dev/null 2>&1; then
+              sudo chown -R "$owner" "$GITHUB_WORKSPACE"
+            elif [[ "$(id -u)" == "0" ]]; then
+              chown -R "$owner" "$GITHUB_WORKSPACE"
+            fi
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # The command handler resolves this SHA before any job starts.
+          ref: ${{ inputs.pr_head_sha || '' }}
+      - name: Name the artifact
+        id: names
+        run: echo "artifact_name=config-baseline-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Remove leftover baseline containers
+        continue-on-error: true
+        run: |
+          # Containers of a cancelled or killed run; every run labels its own.
+          docker ps -aq --filter label=aico-config-baseline=1 | xargs -r docker rm -f >/dev/null
+      - name: Build the daemon image from this commit
+        if: ${{ env.DAEMON_IMAGE_INPUT == '' }}
+        working-directory: benchmark/docker
+        env:
+          AICO_DAEMON_IMAGE: aico-agent-daemon:config-baseline
+        run: |
+          # Same image and cached build as the benchmark suites; only the tag
+          # differs, so a parallel benchmark keeps its own image.
+          docker compose -f docker-compose.agent-daemon.yml build daemon
+          echo "DAEMON_IMAGE=$AICO_DAEMON_IMAGE" >> "$GITHUB_ENV"
+      - name: Use the given daemon image
+        if: ${{ env.DAEMON_IMAGE_INPUT != '' }}
+        run: |
+          docker image inspect "$DAEMON_IMAGE_INPUT" >/dev/null
+          echo "DAEMON_IMAGE=$DAEMON_IMAGE_INPUT" >> "$GITHUB_ENV"
+      - name: Run the Config Web baseline
+        run: |
+          set -uo pipefail
+          seed="${CONFIG_BASELINE_SEED:-$HOME/config-baseline/agent.toml}"
+          code=0
+          python3 benchmark/ci/config_baseline/run.py --image "$DAEMON_IMAGE" --seed "$seed" \
+            --out "$OUT_DIR" --prefix "$PREFIX" || code=$?
+          if [[ -f "$OUT_DIR/summary.md" ]]; then
+            cat "$OUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "exit_code=$code" > "$OUT_DIR/exit_code"
+          exit "$code"
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.names.outputs.artifact_name }}
+          # Results and summaries only: no configuration, keys or logs.
+          path: |
+            ${{ runner.temp }}/config-baseline/results.json
+            ${{ runner.temp }}/config-baseline/summary.md
+            ${{ runner.temp }}/config-baseline/key_problems.json
+            ${{ runner.temp }}/config-baseline/exit_code
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove baseline containers
+        if: ${{ always() }}
+        continue-on-error: true
+        run: docker ps -aq --filter "name=^${PREFIX}-" | xargs -r docker rm -f >/dev/null
+
+  report:
+    # Uses the command workflow's default-branch revision to report on the PR.
+    needs: [pending, run]
+    if: ${{ always() && github.event_name == 'issue_comment' && inputs.pr_head_sha != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download results
+        if: ${{ needs.run.outputs.artifact_name != '' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.run.outputs.artifact_name }}
+          path: ${{ runner.temp }}/config-baseline
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ inputs.pr_head_sha }}
+          STATUS_CONTEXT: benchmark-config
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: ${{ runner.temp }}/config-baseline/results.json
+          SUMMARY: ${{ runner.temp }}/config-baseline/summary.md
+          KEY_PROBLEMS: ${{ runner.temp }}/config-baseline/key_problems.json
+        run: |
+          set -uo pipefail
+          if [[ -f "$RESULTS" ]]; then
+            read -r passed failed known keyed < <(python3 -c '
+          import json, sys
+          rows = json.load(open(sys.argv[1]))
+          print(*(sum(r["result"] == t for r in rows) for t in ("PASS", "FAIL", "KNOWN", "KEY")))' "$RESULTS")
+            bad_keys="$(python3 -c '
+          import json, sys
+          try:
+              print(", ".join(json.load(open(sys.argv[1]))))
+          except (OSError, ValueError):
+              pass' "$KEY_PROBLEMS")"
+            if (( failed > 0 )); then
+              state=failure; description="Failed $failed, passed $passed"
+            elif [[ -n "$bad_keys" ]]; then
+              # A key on the runner, not the PR: error, so it is not read as a regression.
+              state=error; description="Runner key unusable: $bad_keys ($keyed cases blocked)"
+            elif (( passed > 0 )); then
+              state=success; description="Passed $passed, known issues $known"
+            else
+              state=error; description="No case ran"
+            fi
+          else
+            state=error; description="Did not complete"
+          fi
+          bash benchmark/ci/gate_status.sh "$state" "$description"
+          {
+            if [[ -f "$SUMMARY" ]]; then
+              cat "$SUMMARY"
+            else
+              printf '## Config Web baseline\n\nThe run produced no results (setup failure or cancellation).\n'
+            fi
+            printf '\nTested commit `%s` ([run](%s)). Comment `/benchmark config` to test a later push.\n' "$HEAD_SHA" "$RUN_URL"
+          } > "$RUNNER_TEMP/comment.md"
+          cat "$RUNNER_TEMP/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"

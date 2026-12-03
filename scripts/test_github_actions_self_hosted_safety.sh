@@ -68,6 +68,12 @@ BENCHMARK_COMMAND_GUARD = <<~'GUARD'.gsub(/\s+/, " ").strip
   && github.workflow_ref == format('{0}/.github/workflows/benchmark-commands.yml@refs/heads/{1}', github.repository, github.event.repository.default_branch)) }}
 GUARD
 
+# Jobs the default-branch benchmark command workflow calls with a PR head.
+BENCHMARK_COMMAND_JOBS = [
+  [".github/workflows/benchmark.yml", "run"],
+  [".github/workflows/benchmark-config.yml", "run"],
+].freeze
+
 def workflow_triggers(workflow)
   # YAML 1.1 reads the bare key `on` as true.
   triggers = workflow["on"] || workflow[true] || {}
@@ -105,7 +111,7 @@ Dir.glob(File.join(workflow_dir, "*.{yml,yaml}")).sort.each do |file|
     triggers = workflow_triggers(workflow)
     if triggers.key?("issue_comment")
       failures << "#{relative_file}:#{job_name} cannot run directly on self-hosted from issue_comment"
-    elsif relative_file == ".github/workflows/benchmark.yml" && job_name == "run"
+    elsif BENCHMARK_COMMAND_JOBS.include?([relative_file, job_name])
       next if condition.gsub(/\s+/, " ").strip == BENCHMARK_COMMAND_GUARD
       failures << "#{relative_file}:#{job_name} must restrict PR checkout to the default-branch benchmark command workflow"
     elsif !repo_branch_guarded?(condition, dynamic_runner)

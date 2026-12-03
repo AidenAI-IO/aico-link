@@ -31,6 +31,7 @@ jobs:
           case "$COMMENT_BODY" in
             '/benchmark gate') command=gate ;;
             '/benchmark full') command=full ;;
+            '/benchmark config') command=config ;;
             *) exit 0 ;;
           esac
           head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '
@@ -51,6 +52,19 @@ jobs:
     with:
       pr_head_sha: ${{ needs.route.outputs.head_sha }}
     secrets: inherit
+
+  config:
+    needs: route
+    if: ${{ needs.route.outputs.command == 'config' && needs.route.outputs.head_sha != '' }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      statuses: write
+    # Needs no secrets: provider keys stay in a file on the runner.
+    uses: ./.github/workflows/benchmark-config.yml
+    with:
+      pr_head_sha: ${{ needs.route.outputs.head_sha }}
 
   full:
     needs: route
