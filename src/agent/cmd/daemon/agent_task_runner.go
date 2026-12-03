@@ -23,9 +23,14 @@ func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activ
 		return nil
 	}
 	manager := agenttask.NewManager(runtimeAgentTaskRunner{runtime: runtime, activity: activity})
-	if activity != nil {
-		manager.SetLifecycleObserver(activity.Observe)
-	}
+	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
+		if activity != nil {
+			activity.Observe(task, phase)
+		}
+		if runtime != nil && runtime.UnifiedUserAgent() && phase == "terminal" {
+			runtime.FinishWorker(task.ID)
+		}
+	})
 	return manager
 }
 
@@ -115,7 +120,7 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 	}
 	request.LiveActivityEventHandler = func(event agent.RunEvent) { r.activity.Event(taskID, event) }
 	request.SteerInterrupt = agenttask.SteerInterruptFromContext(ctx)
-	result, err := r.runtime.Run(ctx, request)
+	result, err := r.runtime.RunWorker(ctx, taskID, request)
 	if err != nil && ctx.Err() != nil {
 		suppliedMu.Lock()
 		defer suppliedMu.Unlock()

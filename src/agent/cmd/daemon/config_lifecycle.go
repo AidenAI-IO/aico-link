@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcu"
 )
@@ -22,6 +23,9 @@ type inputLifecycle struct {
 	dialog          *agent.AudioDialog
 	runtime         *agent.Runtime
 	server          *agent.Server
+	tasks           *agenttask.Manager
+	taskReportsStop context.CancelFunc
+	taskReportsDone chan struct{}
 	cfg             agent.Config
 	stop            chan struct{}
 	shutdown        chan os.Signal
@@ -203,7 +207,7 @@ func voiceConfig(cfg agent.Config) agent.Config {
 	return agent.Config{
 		HID: cfg.HID, Device: cfg.Device, Search: cfg.Search,
 		ScreenStableTimeoutMs: cfg.ScreenStableTimeoutMs, ScreenStableMs: cfg.ScreenStableMs, ScreenStableDiffThreshold: cfg.ScreenStableDiffThreshold,
-		InputMode: cfg.InputMode, Audio: cfg.Audio, STT: cfg.STT, TTS: cfg.TTS, VoiceModel: cfg.VoiceModel,
+		InputMode: cfg.InputMode, UserAgentEnabled: cfg.UserAgentEnabled, Audio: cfg.Audio, STT: cfg.STT, TTS: cfg.TTS, VoiceModel: cfg.VoiceModel,
 		Locale: cfg.Locale, Timezone: cfg.Timezone, Instruction: cfg.Instruction, Prompt: cfg.Prompt,
 		AudioArchive: cfg.AudioArchive, VADBackend: cfg.VADBackend, VADModelPath: cfg.VADModelPath, VADHelperPath: cfg.VADHelperPath,
 		VADSpeechThreshold: cfg.VADSpeechThreshold, SilenceMs: cfg.SilenceMs, MinSpeechMs: cfg.MinSpeechMs,
@@ -270,10 +274,20 @@ func (c *inputLifecycle) buildDialog(cfg agent.Config) (*agent.AudioDialog, erro
 	dialog.SetVoiceActivitySink(c.server.RealtimeEventSink())
 	dialog.SetStorageManager(c.runtime.Storage())
 	dialog.SetStorageMonitor(c.runtime.StorageMonitor())
+	if c.runtime.UnifiedUserAgent() {
+		dialog.SetUserAgentReportReadiness(func() bool { return hasPendingUserAgentReports(c.runtime.WorkerTasks()) })
+	}
 	return dialog, nil
 }
 
 func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog) {
+	if c.runtime.UnifiedUserAgent() {
+		c.runtime.NextUserAgentEngineEpoch()
+		if cfg.InputModeOrDefault() != "realtime" {
+			c.server.SetRealtimeChatHandler(nil)
+		}
+		configureClassicUserAgent(c.runtime, cfg, c.tasks)
+	}
 	cfg.Benchmark = c.runtime.ConfigSnapshot().Benchmark
 	c.cfg = cfg
 	c.stop = make(chan struct{})
@@ -310,8 +324,11 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			if c.server != nil {
 				activity = c.server.BackgroundTaskActivity()
 			}
-			tasks := newRealtimeAgentTaskManager(cfg, c.runtime, activity)
-			if tasks != nil {
+			tasks := c.tasks
+			if tasks == nil && !c.runtime.UnifiedUserAgent() {
+				tasks = newRealtimeAgentTaskManager(cfg, c.runtime, activity)
+			}
+			if tasks != nil && !c.runtime.UnifiedUserAgent() {
 				defer tasks.Close()
 				if recorder := c.server.CollaborationRecorder(); recorder != nil {
 					tasks.SetEventSink(recorder)
@@ -338,6 +355,26 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 	if err != nil {
 		return err
 	}
+	if c.runtime.UnifiedUserAgent() && c.tasks == nil {
+		c.tasks = newRealtimeAgentTaskManager(cfg, c.runtime, c.server.BackgroundTaskActivity())
+		if err := c.runtime.ConfigureWorkerDelivery(c.tasks); err != nil {
+			c.tasks.Close()
+			c.tasks = nil
+			return err
+		}
+		c.runtime.SetWorkerTasks(c.tasks)
+		c.server.SetAgentTasks(c.tasks)
+		if recorder := c.server.CollaborationRecorder(); recorder != nil {
+			c.tasks.SetEventSink(recorder)
+		}
+		reportCtx, cancel := context.WithCancel(context.Background())
+		c.taskReportsStop = cancel
+		c.taskReportsDone = make(chan struct{})
+		go func() { defer close(c.taskReportsDone); c.runClassicTextReports(reportCtx) }()
+	}
+	if err := c.runtime.SelectUserAgentMode(context.Background(), cfg); err != nil {
+		return err
+	}
 	var quick wakeupWatcher
 	if !cfg.Benchmark.RealtimeText {
 		quick, err = startQuickCaptureGPIOWatcher(cfg, c.server, c.newWatcher)
@@ -362,6 +399,16 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 		return nil, err
 	}
 	old := c.cfg
+	if c.runtime.UnifiedUserAgent() {
+		modeFinish, err := c.runtime.PrepareUserAgentMode(ctx, cfg)
+		if err != nil {
+			serverFinish(false)
+			c.mu.Unlock()
+			return nil, err
+		}
+		finishServer := serverFinish
+		serverFinish = func(commit bool) { modeFinish(commit); finishServer(commit) }
+	}
 	c.dialogMu.Lock()
 	oldDialog := c.dialog
 	c.dialogMu.Unlock()
@@ -369,6 +416,9 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	quickChanged := old.QuickCapture.GPIOPin != cfg.QuickCapture.GPIOPin || old.QuickCapture.EnabledOrDefault() != cfg.QuickCapture.EnabledOrDefault()
 	if voiceChanged {
 		close(c.stop)
+		if c.runtime.UnifiedUserAgent() {
+			c.server.StopRealtimeTextSession()
+		}
 		select {
 		case <-c.done:
 		case <-ctx.Done():
@@ -470,6 +520,10 @@ func (c *inputLifecycle) Close() {
 		return
 	}
 	c.closed = true
+	if c.taskReportsStop != nil {
+		c.taskReportsStop()
+		<-c.taskReportsDone
+	}
 	if c.quick != nil {
 		c.quick.Stop()
 	}
@@ -483,6 +537,10 @@ func (c *inputLifecycle) Close() {
 	c.dialogMu.Unlock()
 	if dialog != nil {
 		_ = dialog.Close()
+	}
+	if c.tasks != nil {
+		c.tasks.Close()
+		c.server.SetAgentTasks(nil)
 	}
 }
 

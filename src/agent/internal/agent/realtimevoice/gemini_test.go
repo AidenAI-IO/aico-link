@@ -563,6 +563,21 @@ func TestGeminiInterruptedTurnCompleteIsCancelled(t *testing.T) {
 	}
 }
 
+func TestGeminiTranscriptOnlyResponseStartsAfterCancelledTurn(t *testing.T) {
+	s := &geminiSession{toolNames: map[string]string{}}
+	s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[{"text":"old answer"}]}}}`))
+	s.translate([]byte(`{"serverContent":{"interrupted":true,"turnComplete":true}}`))
+	s.translate([]byte(`{"serverContent":{"inputTranscription":{"text":"next request"}}}`))
+	events := s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"next answer"}}}`))
+	if len(events) != 3 || events[0].Kind != EventTranscriptFinal || events[0].Role != "user" || events[1].Kind != EventResponseStarted || events[2].Kind != EventTranscriptDelta {
+		t.Fatalf("transcript-only response did not establish a new owner: %+v", events)
+	}
+	events = s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
+	if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
+		t.Fatalf("transcript-only response did not finish: %+v", events)
+	}
+}
+
 func TestGeminiInterruptSendsClientContentWithoutStartingNewTurn(t *testing.T) {
 	received := make(chan map[string]any, 1)
 	upgrader := websocket.Upgrader{}
@@ -671,6 +686,44 @@ func TestGeminiToolTurnsKeepResponseOwnership(t *testing.T) {
 	observe(`{"serverContent":{"turnComplete":true}}`)
 	if starts != 1 || terminals != 1 || s.responseActive {
 		t.Fatalf("interaction lifecycle: starts=%d terminals=%d active=%t", starts, terminals, s.responseActive)
+	}
+}
+
+func TestGeminiToolContinuationCompletesWithoutIntermediateBoundary(t *testing.T) {
+	for _, output := range []string{
+		`{"serverContent":{"outputTranscription":{"text":"UA_TIME_TOOL_OK"}}}`,
+		`{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BAU="}}]}}}`,
+	} {
+		s := &geminiSession{toolNames: map[string]string{}}
+		s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call_1","name":"get_current_time","args":{}}]}}`))
+		// Gemini 3.1 Live can omit the tool-generation turnComplete and emit
+		// only transcription, generationComplete, then the answer's turnComplete.
+		for _, frame := range []string{output, `{"serverContent":{"generationComplete":true}}`} {
+			for _, event := range s.translate([]byte(frame)) {
+				if event.Kind == EventResponseDone || event.Kind == EventResponseCancelled {
+					t.Fatalf("continuation ended before turnComplete: %+v", event)
+				}
+			}
+		}
+		events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
+		if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
+			t.Fatalf("answer did not settle: events=%+v active=%t", events, s.responseActive)
+		}
+	}
+}
+
+func TestGeminiFastToolResultsAllowTerminalWithoutContinuationOutput(t *testing.T) {
+	s := &geminiSession{toolNames: map[string]string{}}
+	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Submitted."}}}`))
+	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"a","name":"create_agent_task","args":{}},{"id":"b","name":"get_current_time","args":{}}]}}`))
+	s.toolResultSubmitted("a")
+	if !s.toolTurnPending {
+		t.Fatal("first result retired another outstanding tool")
+	}
+	s.toolResultSubmitted("b")
+	events := s.translate([]byte(`{"serverContent":{"generationComplete":true,"turnComplete":true}}`))
+	if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
+		t.Fatalf("acknowledged tools left a completed answer busy: %+v", events)
 	}
 }
 

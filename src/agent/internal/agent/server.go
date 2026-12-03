@@ -160,28 +160,29 @@ type MessageAttachment struct {
 
 // Message represents a public chat or tool event.
 type Message struct {
-	Type             string              `json:"type"` // "user", "assistant", "tool_call", "tool_result"
-	Role             string              `json:"role,omitempty"`
-	EpisodeID        string              `json:"episode_id,omitempty"`
-	RequestID        string              `json:"request_id,omitempty"`
-	Status           string              `json:"status,omitempty"`
-	Modality         string              `json:"modality,omitempty"`
-	OriginalText     string              `json:"original_text,omitempty"`
-	Transcript       string              `json:"transcript,omitempty"`
-	Content          string              `json:"content"`
-	ReasoningContent string              `json:"reasoning_content,omitempty"`
-	Usage            *messages.Usage     `json:"usage,omitempty"`
-	SpeechEligible   bool                `json:"speech_eligible,omitempty"`
-	ToolName         string              `json:"tool_name,omitempty"`
-	ToolInput        string              `json:"tool_input,omitempty"`
-	ToolError        *ToolError          `json:"tool_error,omitempty"`
-	Attachments      []MessageAttachment `json:"attachments,omitempty"`
-	Artifacts        []InputArtifact     `json:"artifacts,omitempty"`
-	Source           string              `json:"source,omitempty"`
-	AudioFile        string              `json:"audio_file,omitempty"`
-	AudioDurationMs  int64               `json:"audio_duration_ms,omitempty"`
-	Timestamp        time.Time           `json:"timestamp"`
-	IsError          bool                `json:"is_error,omitempty"`
+	Notices          []messages.NoticeEvent `json:"notices,omitempty"`
+	Type             string                 `json:"type"` // "user", "assistant", "tool_call", "tool_result"
+	Role             string                 `json:"role,omitempty"`
+	EpisodeID        string                 `json:"episode_id,omitempty"`
+	RequestID        string                 `json:"request_id,omitempty"`
+	Status           string                 `json:"status,omitempty"`
+	Modality         string                 `json:"modality,omitempty"`
+	OriginalText     string                 `json:"original_text,omitempty"`
+	Transcript       string                 `json:"transcript,omitempty"`
+	Content          string                 `json:"content"`
+	ReasoningContent string                 `json:"reasoning_content,omitempty"`
+	Usage            *messages.Usage        `json:"usage,omitempty"`
+	SpeechEligible   bool                   `json:"speech_eligible,omitempty"`
+	ToolName         string                 `json:"tool_name,omitempty"`
+	ToolInput        string                 `json:"tool_input,omitempty"`
+	ToolError        *ToolError             `json:"tool_error,omitempty"`
+	Attachments      []MessageAttachment    `json:"attachments,omitempty"`
+	Artifacts        []InputArtifact        `json:"artifacts,omitempty"`
+	Source           string                 `json:"source,omitempty"`
+	AudioFile        string                 `json:"audio_file,omitempty"`
+	AudioDurationMs  int64                  `json:"audio_duration_ms,omitempty"`
+	Timestamp        time.Time              `json:"timestamp"`
+	IsError          bool                   `json:"is_error,omitempty"`
 }
 
 func normalizePublicMessage(message Message) (Message, bool) {
@@ -198,6 +199,9 @@ func normalizePublicMessage(message Message) (Message, bool) {
 		message.Type = runEventToolCall
 	case "tool_result":
 		message.Type = "tool_result"
+	case "notice":
+		message.Type = "notice"
+		message.Role = "notice"
 	case messageTypeProactive:
 		message.Type = messageTypeProactive
 		message.Role = ""
@@ -579,6 +583,9 @@ func NewServer(runtime *Runtime, addr string) *Server {
 func (s *Server) SetRealtimeChatHandler(handler RealtimeChatHandler) {
 	if s == nil {
 		return
+	}
+	if s.runtime.UnifiedUserAgent() {
+		handler = s.runtime.bindRealtimeUserEngine(handler)
 	}
 	s.realtimeChatMu.Lock()
 	s.realtimeChatHandler = handler
@@ -4332,7 +4339,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	window := s.runtime.WebContextWindow(selectRange)
 	result := make([]Message, 0, len(window.Messages))
 	role := "backend"
-	if s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if s.runtime.UnifiedUserAgent() || s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
 		role = "user"
 	}
 	for i, item := range window.Messages {
@@ -4348,6 +4355,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 
 func webMessageFromContextMessage(item messages.Message, contextRole string) (Message, bool) {
 	message := Message{Content: item.Content, ReasoningContent: item.ReasoningContent, Timestamp: item.Timestamp}
+	message.Notices = append([]messages.NoticeEvent(nil), item.Notices...)
 	if item.Usage != nil {
 		usage := *item.Usage
 		message.Usage = &usage

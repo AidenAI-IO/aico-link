@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/mcu"
 	"aico-agent/internal/routines"
@@ -32,6 +31,10 @@ func (r *Runtime) StartRoutines() error {
 		mcu.Client{Socket: strings.TrimSpace(os.Getenv("AICO_MCU_SERVICE_SOCKET"))},
 		func(ctx context.Context, routine routines.Routine) (string, error) {
 			prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+			if r.userAgent {
+				result, err := r.runScheduledWorker(ctx, routine.ID, routine.SessionID, prompt)
+				return result.Output, err
+			}
 			result, err := r.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
 			return result.Output, err
 		})
@@ -116,7 +119,7 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 				return "", fmt.Errorf("run_at must include a timezone: %w", err)
 			}
 		}
-		sessionID := contextmanager.CurrentSessionID(agentpath.ContextManagerSessionFolder(cfg.ConfigDir))
+		sessionID := contextmanager.CurrentSessionID(t.runtime.executionSessionFolder())
 		r, err := t.manager.Save(ctx, routines.Routine{ID: args.ID, Task: args.Task, SessionID: sessionID, RunAt: at, IntervalS: args.IntervalS})
 		if err != nil {
 			return "", err

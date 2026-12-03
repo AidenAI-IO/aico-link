@@ -207,6 +207,39 @@ func TestRealtimeLocalPlaybackFinalizesEachResponse(t *testing.T) {
 	}
 }
 
+func TestRealtimeForcedFinalizationKeepsEndedSessionIdle(t *testing.T) {
+	audio := &fakeRealtimePlaybackAudio{}
+	playback := realtimePlaybackState{}
+	format := agent.AudioFormat{SampleRate: 24000, Channels: 1, BitWidth: 16}
+	if err := playback.append(audio, format, []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.finishResponse(audio, true); err != nil {
+		t.Fatal(err)
+	}
+	// audio_service can reap the finalized session once its report drains.
+	audio.failWriteAt = len(audio.writes) + 1
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatalf("keepalive wrote to a finalized session: %v", err)
+	}
+	if len(audio.writes) != 2 {
+		t.Fatalf("writes after finalization=%d, want PCM and final only", len(audio.writes))
+	}
+	audio.failWriteAt = 0
+	if err := playback.beginResponse(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.append(audio, format, []byte{3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if audio.starts != 2 || len(audio.writes) != 4 || audio.writes[3].final {
+		t.Fatalf("next response did not reopen persistent playback: starts=%d writes=%+v", audio.starts, audio.writes)
+	}
+}
+
 func TestEnsureImplicitRealtimeResponseReopensPlaybackAfterInterruption(t *testing.T) {
 	audio := &fakeRealtimePlaybackAudio{}
 	playback := realtimePlaybackState{}

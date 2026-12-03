@@ -317,8 +317,9 @@ type Config struct {
 	Timezone            string                        `toml:"timezone,omitempty"`
 	Instruction         string                        `toml:"-"` // Built-in runtime instruction; the legacy custom_instruction key is read but ignored (see applyRuntimeInstructionDefault).
 	Prompt              string                        `toml:"prompt,omitempty"`
-	InputMode           string                        `toml:"input_mode,omitempty"`  // "stt" or "realtime"
-	VADBackend          string                        `toml:"vad_backend,omitempty"` // "rknn", "cpu"
+	InputMode           string                        `toml:"input_mode,omitempty"`         // "stt" or "realtime"
+	UserAgentEnabled    bool                          `toml:"user_agent_enabled,omitempty"` // Staged unified User Agent rollout; restart required.
+	VADBackend          string                        `toml:"vad_backend,omitempty"`        // "rknn", "cpu"
 	VADModelPath        string                        `toml:"vad_model_path,omitempty"`
 	VADHelperPath       string                        `toml:"vad_helper_path,omitempty"`
 	VADSpeechThreshold  float64                       `toml:"vad_speech_threshold,omitempty"`
@@ -507,6 +508,9 @@ func (c Config) usesBackendAgent() bool {
 // cannot inject task-update text, so it always runs as false without rewriting
 // config.
 func (c Config) UseBackendAgentEffective() bool {
+	if c.UserAgentEnabled {
+		return true
+	}
 	if !c.VoiceModel.UseBackendAgent {
 		return false
 	}

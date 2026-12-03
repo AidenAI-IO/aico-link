@@ -415,9 +415,10 @@ type geminiSession struct {
 	responseInterrupted bool
 	// A tool generation ends before the server's automatic tool continuation.
 	// Its turnComplete must not finish the user interaction.
-	toolTurnPending bool
-	toolMu          sync.Mutex
-	toolNames       map[string]string
+	toolTurnPending    bool
+	toolResultsPending map[string]struct{}
+	toolMu             sync.Mutex
+	toolNames          map[string]string
 	// userTranscript accumulates inputTranscription deltas for the current user
 	// turn. Gemini Live never marks an input transcript as finished, so the turn
 	// boundary is the only place a final transcript can be emitted.
@@ -484,9 +485,21 @@ func (s *geminiSession) SendToolResultWithImages(ctx context.Context, id, output
 		// NON_BLOCKING tools need scheduling; INTERRUPT surfaces the result immediately.
 		functionResponse["response"].(map[string]any)["scheduling"] = "INTERRUPT"
 	}
+	// A fast tool can finish before Gemini sends its only turnComplete. Mark
+	// submission before the socket write, whose reply can arrive immediately.
+	s.toolResultSubmitted(id)
 	return s.writeJSON(ctx, map[string]any{"toolResponse": map[string]any{
 		"functionResponses": []map[string]any{functionResponse},
 	}})
+}
+
+func (s *geminiSession) toolResultSubmitted(id string) {
+	s.responseMu.Lock()
+	defer s.responseMu.Unlock()
+	delete(s.toolResultsPending, id)
+	if len(s.toolResultsPending) == 0 {
+		s.toolTurnPending = false
+	}
 }
 
 func geminiFunctionResponse(id, name, output string, images []Image) map[string]any {
@@ -692,6 +705,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.responseActive = false
 			s.responseInterrupted = true
 			s.toolTurnPending = false
+			s.toolResultsPending = nil
 			s.responseMu.Unlock()
 			active = false
 		}
@@ -707,7 +721,8 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// The user turn ends when the model starts answering it. modelTurn
 		// repeats for every audio chunk, so only the transition into a response
 		// may finalize; turnComplete covers a turn that produced no modelTurn.
-		startingResponse := content.ModelTurn != nil && !active
+		hasOutput := content.ModelTurn != nil || (content.OutputTranscription != nil && content.OutputTranscription.Text != "")
+		startingResponse := hasOutput && !active
 		if startingResponse || content.TurnComplete {
 			// Emitted before EventResponseStarted below: the daemon persists in
 			// event order, so a later flush would file the user turn behind the
@@ -721,6 +736,14 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.responseMu.Lock()
 			s.responseActive = true
 			s.responseInterrupted = false
+			s.responseMu.Unlock()
+		}
+		if hasOutput {
+			// Live may resume directly after toolResponse without an intermediate
+			// turnComplete for the tool call. Output from that continuation means
+			// its next turnComplete closes the answer, even for transcript-only output.
+			s.responseMu.Lock()
+			s.toolTurnPending = false
 			s.responseMu.Unlock()
 		}
 		if content.OutputTranscription != nil && content.OutputTranscription.Text != "" {
@@ -789,6 +812,12 @@ func (s *geminiSession) translate(body []byte) []Event {
 	if envelope.ToolCall != nil {
 		s.responseMu.Lock()
 		s.toolTurnPending = len(envelope.ToolCall.FunctionCalls) > 0
+		if s.toolResultsPending == nil {
+			s.toolResultsPending = make(map[string]struct{})
+		}
+		for _, call := range envelope.ToolCall.FunctionCalls {
+			s.toolResultsPending[call.ID] = struct{}{}
+		}
 		if !s.responseActive {
 			if final, ok := s.finalUserTranscriptEvent(); ok {
 				events = append(events, final)
@@ -818,6 +847,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.toolMu.Lock()
 			delete(s.toolNames, id)
 			s.toolMu.Unlock()
+			s.toolResultSubmitted(id)
 			events = append(events, Event{Kind: EventToolCallCancelled, CallID: id})
 		}
 	}

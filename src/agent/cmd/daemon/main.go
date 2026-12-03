@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/backup"
 	"aico-agent/internal/configupdate"
 	"aico-agent/internal/configweb"
@@ -500,6 +501,7 @@ type pendingVoiceTurn struct {
 }
 
 type voiceTurnResult struct {
+	delivered              bool
 	interrupted            bool
 	waitForWakeupRequested bool
 	// requeueWakeup is set when an MCU wakeup closed a wait_for_wakeup turn.
@@ -588,6 +590,11 @@ func runWakeupModeWithVoice(cfg agent.Config, dialog audioDialogRunner, runtime 
 			return
 		case <-events:
 			logging.Infof("agent", "wakeup", "MCU wakeup triggered, opening voice session...")
+		case <-classicTaskWakeNotifications(runtime):
+			pending, _ := runtime.WorkerTasks().TerminalState()
+			if len(pending) == 0 || !runtime.LastUserInteractionAudio() {
+				continue
+			}
 		case <-webStarts:
 			requested = ""
 		}
@@ -848,6 +855,7 @@ func signalWakeupEvent(wakeupEvents chan<- struct{}) {
 }
 
 func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent) bool {
+	reportDeferred := false
 	maxTurns := cfg.VoiceMaxTurns
 	turns := 0
 	firstTurn := true
@@ -886,6 +894,19 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 		var input agent.TurnInput
 		var utterance []int16
 		var turnContext agent.VoiceTurnContext
+		var taskReports []agenttask.Task
+		if nextTurn == nil && runtime != nil && runtime.WorkerTasks() != nil && !reportDeferred && !dialog.VADSpeaking() && !dialog.VoiceSession().SpeakerMuted() {
+			tasks := runtime.WorkerTasks()
+			pending := append(tasks.DrainTerminalTasks(), tasks.DrainUserActionTasks()...)
+			taskReports = tasks.BeginTaskUpdateDelivery(pending)
+			if len(taskReports) > 0 {
+				nextTurn = &pendingVoiceTurn{input: agent.NewTextTurnInput(formatRealtimeTaskUpdates(taskReports, nil), nil)}
+				nextTurn.input.Source = "worker_event"
+				for _, task := range taskReports {
+					nextTurn.input.EventIDs = append(nextTurn.input.EventIDs, agent.WorkerEventID(task))
+				}
+			}
+		}
 
 		if nextTurn != nil {
 			input = nextTurn.input
@@ -914,6 +935,9 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 				return true
 			}
 			if len(utterance) == 0 {
+				if runtime != nil && !reportDeferred && hasPendingUserAgentReports(runtime.WorkerTasks()) && !dialog.VoiceSession().Stopped() {
+					continue
+				}
 				logging.Infof("agent", "session", "no utterance, closing voice session")
 				return false
 			}
@@ -963,6 +987,16 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 
 		interruptOnWakeup := cfg.VoiceInterruptOnWakeupOrDefault()
 		result := runVoiceTurnWithInputContext(cfg, dialog, runtime, input, utterance, sigChan, events, turnContext, interruptOnWakeup)
+		if len(taskReports) > 0 {
+			if result.delivered {
+				runtime.WorkerTasks().CompleteTaskUpdateDelivery(taskReports)
+			} else {
+				restoreRealtimeTaskUpdates(runtime.WorkerTasks(), taskReports)
+			}
+			reportDeferred = !result.delivered
+		} else {
+			reportDeferred = false
+		}
 		if result.exit {
 			return true
 		}
@@ -1143,7 +1177,7 @@ thinking:
 
 	speechText := result.SpokenTextForConfig(cfg)
 	if result.SpeechStreamed {
-		return voiceTurnResult{}
+		return voiceTurnResult{delivered: turnErr == nil && !dialog.VoiceSession().SpeakerMuted()}
 	}
 	prepared := runtime.PrepareSpokenText(context.Background(), agent.SpokenTextInput{
 		ResponseText:   speechText,
@@ -1169,6 +1203,7 @@ thinking:
 	var speakOddByte byte
 	bargeInSpeechFrames := 0
 	bargeInArmedAt := time.Now().Add(250 * time.Millisecond)
+	delivered := false
 
 speaking:
 	for {
@@ -1204,6 +1239,7 @@ speaking:
 				}
 			}
 		case err := <-speakCh:
+			delivered = err == nil && turnErr == nil && !dialog.VoiceSession().SpeakerMuted()
 			cancelSpeak()
 			runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, err)
 			if err != nil && !errors.Is(err, context.Canceled) {
@@ -1243,7 +1279,7 @@ speaking:
 		}
 	}
 
-	return voiceTurnResult{}
+	return voiceTurnResult{delivered: delivered}
 }
 
 func interruptedFollowUpContext(result voiceTurnResult) agent.VoiceTurnContext {
@@ -1533,6 +1569,9 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 	stopRequested := dialog.VoiceSession().StopRequested()
 
 	for {
+		if pending, ok := dialog.(interface{ UserAgentReportReady() bool }); ok && !speechDetected && pending.UserAgentReportReady() {
+			return nil, false
+		}
 		select {
 		case <-sigChan:
 			return nil, true
