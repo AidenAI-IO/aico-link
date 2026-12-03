@@ -81,41 +81,6 @@ func TestRealtimeTaskEventAckFollowsTextHistory(t *testing.T) {
 	t.Fatal("text reply was missing from history after acknowledgement")
 }
 
-func TestRealtimeTaskEventRetriesAfterCleanSessionEnd(t *testing.T) {
-	q, err := eventqueue.Open("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
-	defer tasks.Close()
-	if err := tasks.SetDeliveryQueue(q); err != nil {
-		t.Fatal(err)
-	}
-	changed := q.Subscribe()
-	if _, err := tasks.Create("prepare report"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-changed:
-	case <-time.After(time.Second):
-		t.Fatal("task did not publish")
-	}
-	delivery := newRealtimeTaskEvents(tasks)
-	delivery.retryDelay = time.Millisecond
-	if !delivery.newWork() {
-		t.Fatal("new event did not request activation")
-	}
-	delivery.afterSession(true)
-	select {
-	case <-delivery.retry:
-	case <-time.After(time.Second):
-		t.Fatal("undelivered event did not schedule a retry")
-	}
-	if !delivery.retryWork() {
-		t.Fatal("unacknowledged event did not request reactivation")
-	}
-}
-
 func TestRealtimeTaskQueryIncludesActionConfirmationFields(t *testing.T) {
 	task := agenttask.Task{ID: "task", GoalRevision: 4, PendingUserAction: &agenttask.UserAction{ID: "action"}}
 	var reply struct {

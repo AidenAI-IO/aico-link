@@ -656,11 +656,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 	}
 
 	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
-	var taskWake taskWakeState
-	delivery := newRealtimeTaskEvents(tasks)
-	bridge.delivery = delivery
-	queueChanged := delivery.initialSignal()
-	eventTextPending := false
+	bridge.delivery = newRealtimeTaskEvents(tasks)
 	// voice is the conversation in progress. It spans the provider sessions
 	// that carry it, so a session the provider rotates reconnects with the
 	// same audio endpoint, mute state and stop request. It stays nil without
@@ -699,45 +695,6 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				pendingActivation = false
 				signalWakeupEvent(events)
 			}
-		case <-delivery.retry:
-			if delivery.retryWork() {
-				eventTextPending = true
-				activations.Wake()
-			}
-		case <-queueChanged:
-			queueChanged = delivery.subscribe()
-			if delivery.newWork() {
-				eventTextPending = true
-				if failureAnnouncementCancel == nil {
-					activations.Wake()
-				} else {
-					pendingActivation = true
-				}
-			}
-		case <-agentTaskWakeNotifications(tasks):
-			pending, seq := agentTaskTerminalState(tasks)
-			if len(pending) == 0 {
-				// The batch was already delivered by a session, so the wake
-				// signal is stale and must not open an empty session.
-				continue
-			}
-			if !taskWake.shouldActivate(seq) {
-				// A restored update from a previous session. The manager keeps
-				// it pending for the next session instead of activating in a
-				// loop.
-				continue
-			}
-			if failureAnnouncementCancel != nil {
-				// Do not cut the failure announcement short for a task update;
-				// activating after it exits keeps the user informed about both.
-				// Record it as a device activation now, so the later wakeup
-				// opens the device instead of being skipped.
-				activations.DeferDevice()
-				pendingActivation = true
-				continue
-			}
-			logging.Infof("agent", "realtime", "Background task update ready, activating realtime voice model...")
-			activations.Device()
 		case <-events:
 			// Realtime is the preferred consumer. Stop idle standalone speech
 			// before opening the realtime audio session.
@@ -767,11 +724,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				// A browser waiting to start brings its own audio. Otherwise
 				// the device opens only for a device activation; a typed chat
 				// request on its own opens a text session.
-				if eventTextPending {
-					pending, _ := delivery.pending()
-					eventTextPending = len(pending) > 0
-				}
-				requested := realtimeRequestedRoute(activations.TakeDevice(), chatBridgeHasPending(bridge) || eventTextPending)
+				requested := realtimeRequestedRoute(activations.TakeDevice(), chatBridgeHasPending(bridge))
 				if server != nil && !cfg.Benchmark.RealtimeText {
 					voice = server.ClaimRealtimeVoiceSession(cfg, requested)
 					if voice == nil {
@@ -789,16 +742,6 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 					activations.SetRunning(true)
 				}
 			}
-			// The session is about to consume every terminal update available
-			// now. Record that watermark only once a session opens: a wakeup
-			// that opens nothing must leave an update queued behind it able
-			// to activate the loop. An update produced while the session is
-			// connected and dropped by its teardown is still announced by a
-			// later activation, while one it delivered is no longer pending
-			// and cannot open an empty session.
-			taskWake.observeSession(agentTaskTerminalSequence(tasks))
-			eventActivation := eventTextPending
-			eventTextPending = false
 			sessionErr := realtimeSessionRunner(cfg, sigChan, runtime, tasks, semanticSink, voice, bridge)
 			rotated := errors.Is(sessionErr, realtimevoice.ErrSessionRotated)
 			if rotated && voice.Stopped() {
@@ -807,7 +750,6 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				rotated, sessionErr = false, nil
 			}
 			route := voice.Route()
-			delivery.afterSession(route == agent.RealtimeAudioRouteText && eventActivation && !rotated && !voice.Stopped() && !errors.Is(sessionErr, errRealtimeShutdown))
 			if !rotated {
 				reason := ""
 				if sessionErr != nil && !errors.Is(sessionErr, errRealtimeShutdown) {
@@ -3999,52 +3941,6 @@ func agentTaskNotifications(tasks *agenttask.Manager) <-chan struct{} {
 		return nil
 	}
 	return tasks.TerminalNotifications()
-}
-
-func agentTaskWakeNotifications(tasks *agenttask.Manager) <-chan struct{} {
-	if tasks == nil {
-		return nil
-	}
-	return tasks.WakeNotifications()
-}
-
-func agentTaskTerminalSequence(tasks *agenttask.Manager) uint64 {
-	if tasks == nil {
-		return 0
-	}
-	return tasks.TerminalSequence()
-}
-
-func agentTaskTerminalState(tasks *agenttask.Manager) ([]agenttask.Task, uint64) {
-	if tasks == nil {
-		return nil, 0
-	}
-	return tasks.TerminalState()
-}
-
-// taskWakeState decides whether a terminal task update should activate the
-// foreground from standby. The watermark is the manager's terminal sequence,
-// so a batch is announced once: a session that could not deliver an update
-// restores it without re-activating in a loop, and the next user activation
-// still picks the update up from the manager.
-type taskWakeState struct {
-	lastSeq uint64
-}
-
-func (s *taskWakeState) shouldActivate(seq uint64) bool {
-	if seq == 0 || seq <= s.lastSeq {
-		return false
-	}
-	s.lastSeq = seq
-	return true
-}
-
-// observeSession records the terminal updates a session is about to consume,
-// whether it goes on to deliver them or restores them on teardown.
-func (s *taskWakeState) observeSession(seq uint64) {
-	if seq > s.lastSeq {
-		s.lastSeq = seq
-	}
 }
 
 func agentTaskUserActionNotifications(tasks *agenttask.Manager) <-chan struct{} {

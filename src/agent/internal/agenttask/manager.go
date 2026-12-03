@@ -340,7 +340,6 @@ type Manager struct {
 	terminalNotifications map[string]terminalNotificationState
 	terminalSeq           uint64
 	terminalChanged       chan struct{}
-	wakeChanged           chan struct{}
 	actionChanged         chan struct{}
 	closed                bool
 	observationSequence   uint64
@@ -419,7 +418,6 @@ func newManager(runner Runner, queueSize int, now func() time.Time) *Manager {
 		timelines:             make(map[string]*Timeline),
 		terminalNotifications: make(map[string]terminalNotificationState),
 		terminalChanged:       make(chan struct{}, 1),
-		wakeChanged:           make(chan struct{}, 1),
 		actionChanged:         make(chan struct{}, 1),
 	}
 	m.wg.Add(1)
@@ -966,31 +964,6 @@ func (m *Manager) TerminalNotifications() <-chan struct{} {
 	return m.terminalChanged
 }
 
-// WakeNotifications signals once per new terminal task update. A standby
-// consumer uses it to activate the foreground so a result is announced without
-// waiting for the user to speak first. It is deliberately separate from
-// TerminalNotifications: consuming a wake signal must never steal the drain
-// signal from the foreground session that owns result delivery.
-func (m *Manager) WakeNotifications() <-chan struct{} {
-	if m == nil {
-		return nil
-	}
-	return m.wakeChanged
-}
-
-// TerminalSequence counts terminal task updates produced so far. A standby
-// consumer uses it as a watermark: a session records the sequence it is about
-// to consume, so a batch activates the foreground once while an update the
-// session never received can still be announced later.
-func (m *Manager) TerminalSequence() uint64 {
-	if m == nil {
-		return 0
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.terminalSeq
-}
-
 func (m *Manager) UserActionNotifications() <-chan struct{} {
 	if m == nil {
 		return nil
@@ -1136,11 +1109,7 @@ func (m *Manager) CompleteTaskUpdateDelivery(tasks []Task) {
 	}
 }
 
-// TerminalState returns the terminal updates still waiting for delivery
-// together with the sequence they were observed at, without consuming them.
-// Both values are read under one lock so a standby consumer cannot combine an
-// emptiness check with a sequence from a different moment: activating for a
-// batch that is already gone would open an empty foreground session.
+// TerminalState returns queued legacy updates and their publication count.
 func (m *Manager) TerminalState() ([]Task, uint64) {
 	if m == nil {
 		return nil, 0
@@ -1433,7 +1402,6 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 			m.terminalNotifications[item.task.ID] = terminalNotificationQueued
 		}
 		m.signalTerminalLocked()
-		m.signalWakeLocked()
 	}
 }
 
@@ -1515,13 +1483,6 @@ func formatUpdatedTaskPrompt(oldPrompt, newPrompt string) string {
 func (m *Manager) signalTerminalLocked() {
 	select {
 	case m.terminalChanged <- struct{}{}:
-	default:
-	}
-}
-
-func (m *Manager) signalWakeLocked() {
-	select {
-	case m.wakeChanged <- struct{}{}:
 	default:
 	}
 }
