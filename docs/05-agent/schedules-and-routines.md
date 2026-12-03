@@ -71,8 +71,14 @@ Session identity survives Agent restarts, including restarts on a later date.
 The generated prompt date is refreshed as appended state without replacing the
 conversation. Context compaction creates revisions;
 scheduled execution follows that lineage rather than reopening an obsolete
-transcript. Clearing history or a configuration change that replaces the
-conversation with a new root makes the old schedule fail explicitly. It never
+transcript. Task boundaries keep a separate conversation identity in session
+metadata. When another background task has run meanwhile, scheduled execution
+archives that task and restores the latest activated revision of its own
+conversation, including compaction and earlier scheduled results. The persisted
+revision chain resolves the latest version after restart too; speculative,
+unactivated revisions are excluded. Clearing history or a configuration change
+that replaces the conversation with a new root makes the old schedule fail
+explicitly. It never
 recreates cleared history or silently executes in an unrelated conversation.
 Create a new schedule in the new conversation to continue there.
 
