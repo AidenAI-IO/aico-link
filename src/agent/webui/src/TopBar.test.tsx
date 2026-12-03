@@ -27,6 +27,9 @@ describe("TopBar", () => {
     menu!.open = true;
     fireEvent(menu!, new Event("toggle"));
     expect(agentWebStore.get(menuOpenAtom)).toBe(true);
+    expect(
+      screen.getByRole("link", { name: "Memory" }).getAttribute("href"),
+    ).toBe("/web-ui/memory.html");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear session" }));
     expect(actions.clear).toHaveBeenCalledOnce();

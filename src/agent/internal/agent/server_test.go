@@ -3468,38 +3468,6 @@ func TestContextPageUsesSafeAttachmentHandlers(t *testing.T) {
 	}
 }
 
-func TestMemoryDebugPageIsLinkedAndReadOnly(t *testing.T) {
-	index := readWebUIResource(t, "index.html")
-	if !strings.Contains(index, `href="/web-ui/memory.html"`) {
-		t.Fatal("chat web UI is missing the Memory debug entry")
-	}
-	page := readWebUIResource(t, "memory.html")
-	for _, needle := range []string{
-		"/api/memory/debug?plane=",
-		"/api/episodes?limit=50",
-		"/api/episodes/",
-		"memoryFilter",
-		"deviceFilter",
-		"chunksFilter",
-		"episodeFilter",
-		"data-copy",
-		"data-copy-episode",
-		`aria-label="Copy"`,
-		"data-episode-id",
-		"episode-item",
-		"includes sensitive",
-	} {
-		if !strings.Contains(page, needle) {
-			t.Fatalf("memory debug page is missing %q", needle)
-		}
-	}
-	for _, needle := range []string{"forget_memory", "save_memory", "/api/clear-all", "recall_memory"} {
-		if strings.Contains(page, needle) {
-			t.Fatalf("memory debug page should stay inventory/read-only; found %q", needle)
-		}
-	}
-}
-
 func TestServerClearStopsRunsBeforeResettingSession(t *testing.T) {
 	for _, path := range []string{"/api/clear", "/api/clear-all"} {
 		t.Run(path, func(t *testing.T) {

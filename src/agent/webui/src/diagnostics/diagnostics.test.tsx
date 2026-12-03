@@ -99,21 +99,19 @@ describe("diagnostic views", () => {
     },
   );
 
-  it("retries an episode detail when Load is submitted again after failure", async () => {
+  it("retries an episode detail after failure using read-only requests", async () => {
     let attempts = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url.includes("episodes?"))
-          return json({ episodes: [{ id: "ep_retry" }] });
-        if (url.includes("episodes/")) {
-          if (++attempts === 1)
-            return new Response("Unavailable", { status: 503 });
-          return json({ id: "ep_retry", content: "Recovered episode" });
-        }
-        return json({ items: [] });
-      }),
-    );
+    const fetch = vi.fn(async (url: string, _options?: RequestInit) => {
+      if (url.includes("episodes?"))
+        return json({ episodes: [{ id: "ep_retry" }] });
+      if (url.includes("episodes/")) {
+        if (++attempts === 1)
+          return new Response("Unavailable", { status: 503 });
+        return json({ id: "ep_retry", content: "Recovered episode" });
+      }
+      return json({ items: [] });
+    });
+    vi.stubGlobal("fetch", fetch);
     render(
       <Provider store={createStore()}>
         <MemoryPage />
@@ -125,6 +123,9 @@ describe("diagnostic views", () => {
     await flush();
     expect(attempts).toBe(2);
     expect(screen.getByText(/Recovered episode/)).toBeTruthy();
+    for (const [, options] of fetch.mock.calls) {
+      expect(options?.method || "GET").toBe("GET");
+    }
   });
   it("rejects a decoded screenshot that arrives after leaving the coordinate tab", async () => {
     let finish!: (image: HTMLImageElement) => void;
