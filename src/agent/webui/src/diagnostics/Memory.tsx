@@ -11,6 +11,8 @@ import {
 import { Chips, CopyButton, InventoryHeader } from "./shared";
 
 function ItemCard({ item }: { item: InventoryItem }) {
+  const raw = { ...item };
+  delete raw._plane;
   const id = item.id || item.chunk_id || "";
   const body = item.content || item.summary || "(empty)";
   const title =
@@ -48,7 +50,7 @@ function ItemCard({ item }: { item: InventoryItem }) {
                 {value}
               </span>
             ))}
-          <CopyButton text={JSON.stringify(item, null, 2)} />
+          <CopyButton text={JSON.stringify(raw, null, 2)} />
         </div>
       </summary>
       <div className="item-detail">
@@ -102,20 +104,21 @@ function InventorySection({
         value={filter}
         onChange={(event) => setFilter(event.currentTarget.value)}
       />
-      {error ? (
+      {error && (
         <div className="error" role="alert">
           {error}
         </div>
-      ) : list.length ? (
+      )}
+      {list.length ? (
         list.map((item, index) => (
           <ItemCard
             key={`${item._plane || item.type || item.memory_scope || item.source}:${item.id || item.chunk_id || index}`}
             item={item}
           />
         ))
-      ) : (
+      ) : !error ? (
         <div className="empty">{items.length ? "No matches." : empty}</div>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -348,7 +351,10 @@ export function MemoryPage() {
           {...sections[2]}
           empty="No session chunks."
         />
-        <EpisodeSection {...sections[3]} refreshed={query.data?.at || 0} />
+        <EpisodeSection
+          {...sections[3]}
+          refreshed={query.data?.revision || 0}
+        />
       </main>
     </>
   );

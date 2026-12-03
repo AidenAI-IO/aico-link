@@ -120,7 +120,7 @@ describe("diagnostic views", () => {
       </Provider>,
     );
     await flush();
-    expect(screen.getByText("Request failed: 503")).toBeTruthy();
+    expect(screen.getByText(/Request failed: 503/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Load" }));
     await flush();
     expect(attempts).toBe(2);
@@ -171,67 +171,74 @@ describe("diagnostic views", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
   });
-  it("keeps filters, open memory cards and focus through a refresh, and reports partial failures", async () => {
-    let fail = false;
-    const fetch = vi.fn(async (url: string) => {
-      if (url.includes("plane=long_term"))
-        return json({
-          items: [
-            {
-              id: "same",
-              title: "Travel preference",
-              content: "Quiet train",
-              type: "memory",
-              source: "long_term",
-            },
-          ],
-        });
-      if (url.includes("plane=temporary"))
-        return json({
-          items: [
-            {
-              id: "same",
-              title: "Today",
-              content: "Train timetable",
-              type: "memory",
-              source: "temporary",
-            },
-          ],
-        });
-      if (url.includes("plane=device") && fail)
-        return new Response("offline", { status: 503 });
-      if (url.includes("episodes?"))
-        return json({ episodes: [{ id: "ep_1", user_goal: "Check screen" }] });
-      if (url.includes("episodes/"))
-        return json({ id: "ep_1", messages: ["Raw episode"] });
-      return json({ items: [] });
-    });
-    vi.stubGlobal("fetch", fetch);
-    render(
-      <Provider store={createStore()}>
-        <MemoryPage />
-      </Provider>,
-    );
-    await flush();
-    const filter = screen.getByRole("searchbox", {
-      name: "Search Long-term / Temporary",
-    });
-    fireEvent.change(filter, { target: { value: "train" } });
-    const row = screen.getByText("Travel preference").closest("details")!;
-    fireEvent.click(row.querySelector("summary")!); // jsdom does not implement details' default action.
-    row.open = true;
-    filter.focus();
-    fail = true;
-    fireEvent.click(screen.getByRole("button", { name: "↻ Refresh" }));
-    await flush();
-    expect(screen.getByText("Travel preference").closest("details")).toBe(row);
-    expect(row.open).toBe(true);
-    expect((filter as HTMLInputElement).value).toBe("train");
-    expect(document.activeElement).toBe(filter);
-    expect(screen.getByRole("status").textContent).toBe("loaded with errors");
-    expect(screen.getByText("Request failed: 503")).toBeTruthy();
-    expect(screen.getByText("Raw episode", { exact: false })).toBeTruthy();
-  });
+  it.each(["device", "temporary"])(
+    "keeps filters, open cards and successful items when %s fails during refresh",
+    async (failedPlane) => {
+      let fail = false;
+      const fetch = vi.fn(async (url: string) => {
+        if (url.includes(`plane=${failedPlane}`) && fail)
+          return new Response("offline", { status: 503 });
+        if (url.includes("plane=long_term"))
+          return json({
+            items: [
+              {
+                id: "same",
+                title: "Travel preference",
+                content: "Quiet train",
+                type: "memory",
+                source: "long_term",
+              },
+            ],
+          });
+        if (url.includes("plane=temporary"))
+          return json({
+            items: [
+              {
+                id: "same",
+                title: "Today",
+                content: "Train timetable",
+                type: "memory",
+                source: "temporary",
+              },
+            ],
+          });
+        if (url.includes("episodes?"))
+          return json({
+            episodes: [{ id: "ep_1", user_goal: "Check screen" }],
+          });
+        if (url.includes("episodes/"))
+          return json({ id: "ep_1", messages: ["Raw episode"] });
+        return json({ items: [] });
+      });
+      vi.stubGlobal("fetch", fetch);
+      render(
+        <Provider store={createStore()}>
+          <MemoryPage />
+        </Provider>,
+      );
+      await flush();
+      const filter = screen.getByRole("searchbox", {
+        name: "Search Long-term / Temporary",
+      });
+      fireEvent.change(filter, { target: { value: "train" } });
+      const row = screen.getByText("Travel preference").closest("details")!;
+      fireEvent.click(row.querySelector("summary")!); // jsdom does not implement details' default action.
+      row.open = true;
+      filter.focus();
+      fail = true;
+      fireEvent.click(screen.getByRole("button", { name: "↻ Refresh" }));
+      await flush();
+      expect(screen.getByText("Travel preference").closest("details")).toBe(
+        row,
+      );
+      expect(row.open).toBe(true);
+      expect((filter as HTMLInputElement).value).toBe("train");
+      expect(document.activeElement).toBe(filter);
+      expect(screen.getByRole("status").textContent).toBe("loaded with errors");
+      expect(screen.getByText(/Request failed: 503/)).toBeTruthy();
+      expect(screen.getByText("Raw episode", { exact: false })).toBeTruthy();
+    },
+  );
   it("retains context and the same message row when a refresh fails, and cancels pending requests on unmount", async () => {
     const store = createStore();
     let pendingSignal: AbortSignal | undefined;

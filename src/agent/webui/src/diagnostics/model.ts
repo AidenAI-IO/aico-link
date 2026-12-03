@@ -52,6 +52,7 @@ export function shortTime(value?: string) {
     "$1 $2",
   );
 }
+let memoryRevision = 0;
 export const memoryAtom = queryAtom(async (signal) => {
   const started = performance.now();
   const plane = async (name: string) => {
@@ -62,9 +63,8 @@ export const memoryAtom = queryAtom(async (signal) => {
     return (result.items || []).map((item) => ({ ...item, _plane: name }));
   };
   const results = await Promise.allSettled([
-    Promise.all([plane("long_term"), plane("temporary")]).then((parts) =>
-      parts.flat(),
-    ),
+    plane("long_term"),
+    plane("temporary"),
     plane("device"),
     plane("chunks"),
     readJSON<{ episodes?: InventoryItem[] }>(
@@ -72,21 +72,30 @@ export const memoryAtom = queryAtom(async (signal) => {
       signal,
     ).then((data) => data.episodes || []),
   ]);
-  const sections = results.map((result) =>
+  const parts = results.map((result, index) =>
     result.status === "fulfilled"
       ? { items: result.value, error: "" }
       : {
           items: [] as InventoryItem[],
           error: String(
-            result.reason instanceof Error
-              ? result.reason.message
-              : result.reason,
+            `${["long_term", "temporary", "device", "chunks", "episodes"][index]}: ${
+              result.reason instanceof Error
+                ? result.reason.message
+                : result.reason
+            }`,
           ),
         },
   );
+  const sections = [
+    {
+      items: [...parts[0].items, ...parts[1].items],
+      error: [parts[0].error, parts[1].error].filter(Boolean).join(" · "),
+    },
+    ...parts.slice(2),
+  ];
   return {
     sections,
-    at: performance.now(),
+    revision: ++memoryRevision,
     elapsed: Math.round(performance.now() - started),
   };
 });

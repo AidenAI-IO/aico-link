@@ -35,7 +35,6 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
   let disposed = false;
   let epoch = 0;
   let requestController: AbortController | null = null;
-  let cancelled = false;
   let armedRequest = "";
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   let poll: ReturnType<typeof startPolling> | null = null;
@@ -265,7 +264,6 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
     };
     const controller = new AbortController();
     requestController = controller;
-    cancelled = false;
     epoch++;
     disarm();
     update({ local: run, external: null, pending: null });
@@ -327,11 +325,7 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
         if (event.type === "message" && event.message) received(event.message);
       });
     } catch (error) {
-      if (
-        !cancelled &&
-        !controller.signal.aborted &&
-        !store.get(chatStateAtom).clearing
-      )
+      if (!controller.signal.aborted && !store.get(chatStateAtom).clearing)
         notify("Message failed", error);
       if (
         !accepted &&
@@ -383,13 +377,14 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
     disarm();
     epoch++;
     update({ stopping: true });
+    const controller = requestController;
     let stopped = false;
     try {
       await post("/api/chat/cancel", { request_id: run.id }, true);
       stopped = true;
-      cancelled = true;
-      requestController?.abort();
-      if (!disposed) update({ pending: null });
+      controller?.abort();
+      if (!disposed && store.get(activeRunAtom)?.id === run.id)
+        update({ pending: null });
     } catch (error) {
       notify("Stop failed", error);
     } finally {
@@ -397,7 +392,8 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
       if (!disposed) {
         if (stopped && store.get(chatStateAtom).external?.id === run.id)
           update({ external: null });
-        update({ stopping: false });
+        const current = store.get(activeRunAtom);
+        if (!current || current.id === run.id) update({ stopping: false });
         refresh();
       }
     }
@@ -446,7 +442,6 @@ export function createChatRuntime(store: Store, callbacks: ChatCallbacks) {
     try {
       await post(memory ? "/api/clear-all" : "/api/clear");
       if (disposed) return;
-      cancelled = true;
       requestController?.abort();
       disarm();
       store.set(clearDraftsAtom);

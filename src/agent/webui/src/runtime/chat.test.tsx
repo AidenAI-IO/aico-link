@@ -51,6 +51,50 @@ afterEach(() => {
 });
 
 describe("typed request runtime", () => {
+  it("does not let a late Stop response abort a new run after Clear", async () => {
+    const signals: AbortSignal[] = [];
+    let finishStop!: (response: Response) => void;
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, options: RequestInit) => {
+        if (url === "/api/chat") {
+          signals.push(options.signal as AbortSignal);
+          return new Response(new ReadableStream({ start() {} }));
+        }
+        if (url === "/api/chat/cancel")
+          return new Promise<Response>((resolve) => {
+            finishStop = resolve;
+          });
+        return json({ status: "ok" });
+      }),
+    );
+    const store = createStore();
+    const chat = createChatRuntime(store, {
+      load: vi.fn().mockResolvedValue(undefined),
+      clear: vi.fn(),
+    });
+    disposers.push(chat.dispose);
+    store.set(draftTextAtom, "Run A");
+    const first = chat.send();
+    await vi.advanceTimersByTimeAsync(0);
+    await chat.stopRun();
+    const stopping = chat.stopRun();
+    await chat.clear();
+    await first;
+    store.set(draftTextAtom, "Run B");
+    const second = chat.send();
+    await vi.advanceTimersByTimeAsync(0);
+    const run = store.get(chatStateAtom).local;
+    finishStop(json({ status: "canceled" }));
+    await stopping;
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+    expect(store.get(chatStateAtom).local).toBe(run);
+    chat.dispose();
+    await second;
+  });
+
   it("keeps an offline payload and reuses its ID to reconcile an accepted retry", async () => {
     const fetch = vi
       .fn()

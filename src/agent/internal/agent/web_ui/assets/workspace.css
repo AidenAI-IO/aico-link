@@ -3356,7 +3356,7 @@ img.zoomable {
 .image-viewer {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 1010;
   display: flex;
   align-items: center;
   justify-content: center;
