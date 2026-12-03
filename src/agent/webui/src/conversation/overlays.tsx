@@ -14,6 +14,8 @@ export const galleryAtom = atom<{
   images: ConversationImage[];
   index: number;
 } | null>(null);
+let overlayCount = 0;
+let previousInert = false;
 
 export function useOverlay(
   open: boolean,
@@ -25,22 +27,41 @@ export function useOverlay(
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    const list = previous?.closest(".inspector-list");
+    const fallback = list
+      ?.closest("section")
+      ?.querySelector<HTMLElement>(".inspector-section-title");
+    const shell = document.querySelector<HTMLElement>(".app-shell");
+    if (overlayCount++ === 0 && shell) {
+      previousInert = Boolean(shell.inert);
+      shell.inert = true;
+    }
     document.body.classList.add("state-modal-open");
-    root.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    return () => {
-      if (
-        !document.querySelector(
-          ".state-modal:not(.hidden), .image-viewer:not(.hidden)",
-        )
+    root.current
+      ?.querySelector<HTMLButtonElement>(
+        "button[data-autofocus], button:not([hidden]):not(.hidden)",
       )
+      ?.focus();
+    return () => {
+      if (--overlayCount === 0) {
         document.body.classList.remove("state-modal-open");
+        if (shell) shell.inert = previousInert;
+      }
       if (previous?.isConnected) previous.focus({ preventScroll: true });
+      else if (fallback?.isConnected) {
+        const next = list?.querySelector<HTMLElement>(".inspector-row-main");
+        if (next) next.focus({ preventScroll: true });
+        else {
+          fallback.tabIndex = -1;
+          fallback.focus({ preventScroll: true });
+        }
+      }
     };
   }, [open, root]);
 }
 
 export function trapOverlayKey(
-  event: KeyboardEvent<HTMLDivElement>,
+  event: KeyboardEvent<HTMLElement>,
   close: () => void,
 ) {
   if (event.key === "Escape") {
@@ -50,15 +71,19 @@ export function trapOverlayKey(
   } else if (event.key === "Tab") {
     const controls = Array.from(
       event.currentTarget.querySelectorAll<HTMLElement>(
-        'button:not([disabled]):not([hidden]), a[href], audio[controls], [tabindex="0"]',
+        'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), audio[controls], video[controls], iframe, summary, [tabindex="0"]',
       ),
-    );
+    ).filter((control) => !control.closest("[hidden], .hidden"));
     if (!controls.length) return;
     const at = controls.indexOf(document.activeElement as HTMLElement);
-    const next =
-      (at + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
-    event.preventDefault();
-    controls[next].focus();
+    if (
+      at < 0 ||
+      (!event.shiftKey && at === controls.length - 1) ||
+      (event.shiftKey && at === 0)
+    ) {
+      event.preventDefault();
+      controls[event.shiftKey ? controls.length - 1 : 0].focus();
+    }
   }
 }
 
@@ -191,7 +216,7 @@ export function ImageViewer() {
       aria-modal="true"
       aria-label="Image viewer"
       ref={root}
-      onClick={(event) => {
+      onMouseDown={(event) => {
         if (event.target === event.currentTarget) setGallery(null);
       }}
       onKeyDown={(event) => {

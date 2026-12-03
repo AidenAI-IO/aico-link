@@ -5,6 +5,7 @@ import {
   type MarkdownInline,
 } from "./markdown";
 import { sharedURL } from "./presentation";
+import { SharedLink } from "../files/SharedLink";
 
 function Inline({ nodes }: { nodes: MarkdownInline[] }) {
   return nodes.map((node, index) => {
@@ -15,6 +16,17 @@ function Inline({ nodes }: { nodes: MarkdownInline[] }) {
     if (node.type === "link") {
       const shared = sharedURL(node.href);
       const external = /^https?:/i.test(node.href) || Boolean(shared);
+      if (shared && !shared.endsWith("/"))
+        return (
+          <SharedLink
+            key={index}
+            href={shared}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Inline nodes={node.children} />
+          </SharedLink>
+        );
       return (
         <a
           key={index}

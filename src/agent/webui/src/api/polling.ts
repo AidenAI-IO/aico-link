@@ -1,15 +1,15 @@
 export interface PollingOptions<T> {
-  interval: number;
+  interval: number | null;
   timeout?: number;
   read(signal: AbortSignal): Promise<T>;
   sample(value: T): void;
-  failed(): void;
+  failed(error: unknown): void;
   reset?(): void;
 }
 
 // Poll after completion, with one request per owner. Visibility changes create
 // a new generation so even a transport that ignores abort cannot publish late.
-export function startPolling<T>(options: PollingOptions<T>): () => void {
+export function startPolling<T>(options: PollingOptions<T>) {
   let stopped = false;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -28,12 +28,17 @@ export function startPolling<T>(options: PollingOptions<T>): () => void {
       const value = await options.read(controller.signal);
       if (!stopped && generation === started && !controller.signal.aborted)
         options.sample(value);
-    } catch {
-      if (!stopped && generation === started) options.failed();
+    } catch (error) {
+      if (!stopped && generation === started) options.failed(error);
     } finally {
       clearTimeout(timeout);
       if (active === controller) active = null;
-      if (!stopped && generation === started && !document.hidden)
+      if (
+        !stopped &&
+        generation === started &&
+        !document.hidden &&
+        options.interval !== null
+      )
         timer = setTimeout(refresh, options.interval);
     }
   }
@@ -48,13 +53,14 @@ export function startPolling<T>(options: PollingOptions<T>): () => void {
   }
   document.addEventListener("visibilitychange", visibility);
   void refresh();
-  return () => {
+  const stop = () => {
     stopped = true;
     generation++;
     clearTimeout(timer);
     active?.abort();
     document.removeEventListener("visibilitychange", visibility);
   };
+  return Object.assign(stop, { refresh: visibility });
 }
 
 export async function readJSON<T>(

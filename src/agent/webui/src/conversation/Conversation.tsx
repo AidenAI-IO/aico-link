@@ -192,7 +192,7 @@ export function ConversationStateModal() {
       aria-modal="true"
       aria-labelledby="stateModalTitle"
       ref={root}
-      onClick={(event) => {
+      onMouseDown={(event) => {
         if (event.target === event.currentTarget) setActive("");
       }}
       onKeyDown={(event) => trapOverlayKey(event, () => setActive(""))}

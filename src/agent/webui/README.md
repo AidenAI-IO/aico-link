@@ -28,10 +28,25 @@ raw HTML. The build also generates the dependency-free classic
 remaining protocol services and regression tests. The original DOM renderers
 remain only as a compatibility path; they do not render the React chat view.
 
-Remaining migration areas include background tasks and task history,
-the shared-file browser, composer attachment uploads, and
+Remaining migration areas include composer attachment uploads and
 voice/request transport ownership. Their APIs and existing behavior are retained
-while the conversation UI is migrated.
+while those modules move into the typed application layer.
+
+Background tasks, live task details, task history, shared files, file previews,
+and notifications are React components. Query atoms share requests, stop polling
+when their last subscriber unmounts, and invalidate older responses after
+mutations. Task and file rows keep stable keys; polling preserves focus, open
+timeline steps, and scroll positions. Queue reordering supports dragging and
+Alt+ArrowUp/ArrowDown. Task history fetches pages on demand, deduplicates records,
+and aborts pending list/detail requests when closed.
+
+File previews retain folder navigation and restore focus to the selected entry
+on Back. Images, audio, video, and PDFs use object URLs owned by the rendered
+preview. HTML retains its relative base URL inside an opaque sandbox with
+scripts enabled and no same-origin access. Preview byte limits apply to the
+actual response as well as listing metadata. Shared-file links use React hover
+cards and open fresh metadata with the last click taking precedence. The old
+inspector, task-history, shared-link, and toast scripts have been removed.
 
 Hardware resources are fully rendered by React from `resourcesAtom`. Its first
 subscriber starts one polling loop and its last subscriber stops it. Visibility

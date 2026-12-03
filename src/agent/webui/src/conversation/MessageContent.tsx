@@ -2,6 +2,7 @@ import { useSetAtom } from "jotai";
 import { useEffect, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
 import { galleryAtom } from "./overlays";
+import { SharedLink } from "../files/SharedLink";
 import {
   attachmentSource,
   markerContent,
@@ -105,7 +106,7 @@ export function Attachments({ items = [] }: { items?: MessageAttachment[] }) {
           );
         const href = sharedURL(item.download_url);
         return href ? (
-          <a
+          <SharedLink
             key={index}
             className="shared-file-link"
             href={href}
@@ -113,7 +114,7 @@ export function Attachments({ items = [] }: { items?: MessageAttachment[] }) {
             rel="noopener noreferrer"
           >
             {item.name || decodeName(href)}
-          </a>
+          </SharedLink>
         ) : null;
       })}
     </div>

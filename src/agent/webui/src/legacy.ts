@@ -2,6 +2,7 @@ import type { Store } from "jotai/vanilla/store";
 import { bytes } from "./resources/model";
 import { createConversationFeed } from "./conversation/feed";
 import { galleryAtom } from "./conversation/overlays";
+import { notifyAtom } from "./notifications";
 import { mediaURL, type ConversationImage } from "./conversation/presentation";
 import {
   conversationAtom,
@@ -46,10 +47,21 @@ declare global {
     clearSessionAndMemory(): void;
     closeTopbarMenu(): void;
     renderRawConversation(messages: ConversationMessage[], live: boolean): void;
+    showToast(
+      text: string,
+      options?: { kind?: "error" | "info"; sticky?: boolean },
+    ): void;
+    showErrorToast(prefix: string, error: unknown): void;
   }
 }
 
 export function installLegacyBridge(store: Store): () => void {
+  window.showToast = (text, options) =>
+    store.set(notifyAtom, text, options?.kind, options?.sticky);
+  window.showErrorToast = (prefix, error) =>
+    window.showToast(
+      `${prefix ? prefix + ": " : ""}${error instanceof Error ? error.message : String(error || "")}`,
+    );
   const feed = createConversationFeed({
     current: () => store.get(conversationAtom),
     render: (messages, live) => window.renderRawConversation(messages, live),

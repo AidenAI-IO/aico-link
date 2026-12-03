@@ -11,9 +11,6 @@ refreshCurrentLiveActivity();
 setInterval(refreshCurrentLiveActivity, 2000);
 autoResizeInput();
 connectSSE();
-startInspector();
-startTaskHistory();
-startSharedFileLinks();
 startRealtimeVoiceStatusPolling();
 
 inputEl.addEventListener('input', autoResizeInput);

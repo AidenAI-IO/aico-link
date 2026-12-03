@@ -23,6 +23,7 @@ const targets = {
   state: requireTarget("conversationStateRoot"),
   device: requireTarget("deviceRoot"),
   services: requireTarget("coreServicesRoot"),
+  workspace: requireTarget("workspaceInspectorRoot"),
 };
 
 initializeTheme(agentWebStore);

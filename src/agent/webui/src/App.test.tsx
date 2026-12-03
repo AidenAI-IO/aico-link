@@ -21,6 +21,7 @@ describe("App", () => {
       <div id="state-target"></div>
       <div id="device-target"></div>
       <div id="services-target"></div>
+      <div id="workspace-target"></div>
     `;
     targets = {
       topbar: document.getElementById("topbar-target")!,
@@ -31,6 +32,7 @@ describe("App", () => {
       state: document.getElementById("state-target")!,
       device: document.getElementById("device-target")!,
       services: document.getElementById("services-target")!,
+      workspace: document.getElementById("workspace-target")!,
     };
     window.clearSession = vi.fn();
     window.clearSessionAndMemory = vi.fn();

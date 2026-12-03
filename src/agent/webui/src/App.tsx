@@ -5,6 +5,12 @@ import { TopBar } from "./TopBar";
 import { ResourcesPanel } from "./resources/ResourcesPanel";
 import { DevicePanel } from "./inspector/DevicePanel";
 import { CoreServicesPanel } from "./inspector/CoreServicesPanel";
+import { TasksPanel, TaskModal } from "./tasks/TasksPanel";
+import { TaskHistoryPanel } from "./tasks/TaskHistory";
+import { FilesPanel } from "./files/FilesPanel";
+import { FileModal } from "./files/FileModal";
+import { SharedLinkPreview } from "./files/SharedLink";
+import { Notifications } from "./notifications";
 import {
   Conversation,
   ConversationStateModal,
@@ -19,6 +25,7 @@ export interface AppTargets {
   state: HTMLElement;
   device: HTMLElement;
   services: HTMLElement;
+  workspace: HTMLElement;
 }
 
 export function App({ targets }: { targets: AppTargets }) {
@@ -32,6 +39,18 @@ export function App({ targets }: { targets: AppTargets }) {
       {createPortal(<ConversationStateModal />, targets.state)}
       {createPortal(<DevicePanel />, targets.device)}
       {createPortal(<CoreServicesPanel />, targets.services)}
+      {createPortal(
+        <>
+          <TasksPanel />
+          <TaskHistoryPanel />
+          <FilesPanel />
+        </>,
+        targets.workspace,
+      )}
+      <TaskModal />
+      <FileModal />
+      <SharedLinkPreview />
+      <Notifications />
     </>
   );
 }
