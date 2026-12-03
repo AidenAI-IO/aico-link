@@ -523,3 +523,35 @@ func TestRawConversationToolCallIDsSurvivePagingAndRestart(t *testing.T) {
 		t.Fatal("runtime projection dropped call ID")
 	}
 }
+
+func TestRawConversationHandoffResetClearsJournalAndRejectsLateOutput(t *testing.T) {
+	configDir := t.TempDir()
+	runtime := NewRuntimeWithDeps(
+		withTestConfigDir(t, Config{ConfigDir: configDir, Model: ModelConfig{Provider: "fake"}}),
+		&testModelResolver{model: &scriptedModel{}}, NewMemoryManager(configDir),
+		NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex(),
+	)
+	server := &Server{runtime: runtime}
+	store := server.rawConversation()
+	store.appendMessage(Message{Type: "user", RequestID: "previous-user", Content: "private question"})
+	event := conversationEvent(stream.EventTextDelta, "private draft")
+	event.TurnID = "previous-user"
+	store.observe(event)
+	previous := store.sessionID
+	recorder := httptest.NewRecorder()
+	server.handleHandoffReset(recorder, httptest.NewRequest(http.MethodPost, "/api/handoff-reset", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("handoff reset: %d %s", recorder.Code, recorder.Body.String())
+	}
+	store.appendMessage(Message{Type: "assistant", RequestID: "previous-user", Content: "late private answer"})
+	flushConversation(t, store)
+	page := rawPage(t, server, "limit=50")
+	if len(page.Messages) != 0 || page.SessionID == previous {
+		t.Fatalf("handoff retained conversation: %+v", page)
+	}
+	restored := newTestConversationStore(t, store.path, nil)
+	if len(restored.messages) != 0 {
+		t.Fatal("handoff retained the previous journal after restart")
+	}
+	server.Close()
+}

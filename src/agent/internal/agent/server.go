@@ -3995,6 +3995,10 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Handoff reset failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	if err := s.rawConversation().reset(); err != nil {
+		http.Error(w, fmt.Sprintf("Clear conversation failed: %v", err), http.StatusInternalServerError)
+		return
+	}
 
 	if s.logger != nil {
 		s.logger.Info("Handoff reset cleared memory, routines, and sidecars")
