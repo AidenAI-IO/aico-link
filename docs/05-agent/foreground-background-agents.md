@@ -215,6 +215,49 @@ persisting it, the manager discards that stale result and immediately runs the
 latest complete goal again. This closes the race between a direct final answer
 and an update arriving after the agent loop's last steer check.
 
+Each task starts in a fresh backend conversation that keeps only the system
+prompt, so earlier tasks' turns and screenshots do not grow its prompt. The
+foreground therefore writes each task as a self-contained description,
+preserving the user's intent, constraints, scope, and relevant known information
+without inventing missing information. The
+manager records the task's latest conversation revision after each run,
+including compaction. Reruns after a goal update or a user action restore that
+task's transcript before adding the new input. If another task ran while it was
+paused, restoration creates a revision of the current conversation containing
+the paused task's messages and the current system prompt. It archives the
+intervening task and preserves its lineage without mixing its turns into the
+resumed task. The previous transcript stays on disk and revisions link to it, so a
+schedule created during an earlier task still resumes; clearing history still
+breaks that link and prevents an old task checkpoint from restoring cleared
+history. Checkpoints live in memory with their task entries.
+
+Before starting the fresh conversation, the runtime archives the removed turns
+through the same session chunk writer used by compaction. The searchable
+summary keeps the recorded instructions, replies, and interruption notices,
+with their timestamps; tool traces and screenshots remain in the chunk file.
+This needs no additional model call. An archive failure stops the transition
+and preserves the previous conversation. When a task refers to an earlier
+result without its concrete value, the backend can recover it with
+`recall_session_chunks` instead of repeating the lookup. Recalled text is
+historical evidence, not a new instruction or verification of current state.
+
+An opt-in evaluation checks this with the configured real model, synthetic
+historical values, and a stubbed device shell. It compares recall with and
+without task archives, including corrected goals and intervening tasks, and
+checks that a user-saved screen value is still found through `recall_memory`.
+Tool turns are bounded, followed by one reply without tools, and each result
+records whether a miss came from the wrong store, an empty recall, an unused
+result, or the exhausted budget. Run it
+inside the pinned test image with `AICO_TASK_MEMORY_LIVE_CONFIG` pointing to a
+private `agent.toml`, `AICO_TASK_MEMORY_LIVE_REPEATS=3`, and optionally
+`AICO_TASK_MEMORY_LIVE_RESULTS` pointing outside the checkout to save the
+responses and usage:
+
+```bash
+cd src/agent
+go test -v -count=1 -timeout=12m ./internal/agent -run '^TestTaskConversationMemoryLive$'
+```
+
 ## Queue order and the Web UI
 
 Waiting tasks run one at a time in queue order. A task resumed after a user

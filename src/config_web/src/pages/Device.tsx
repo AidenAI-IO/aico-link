@@ -1,20 +1,22 @@
 import type { FormEvent } from 'react';
 import type { DeviceState } from '../state/device';
 import type { PageProps, MirroringData, OperationResult } from '../types';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { Modal, confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
 import { isEmbedded } from '../lib/environment';
+import { postToHost } from '../lib/host';
 import { LOCAL_ITEMS } from '../app/navItems';
 import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
-import { Button, Group, ResourceError, Row, Switch, Text } from '../components/ui';
+import { Button, Group, Icon, ResourceError, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
+import { apiError } from '../api/client';
 
 const report = (error: unknown) => toast(error instanceof Error ? error.message : String(error));
 const json = (body: unknown) => ({
@@ -72,6 +74,8 @@ export function AdvancedPage({ model, navigate }: PageProps) {
   const lanResource = useAtomValue(model.resources.lan.view);
   const { data: lan, stale } = lanResource;
   const config = useAtomValue(model.resources.snapshot.view);
+  const [resetting, setResetting] = useState(false);
+  const resetInFlight = useRef(false);
   return (
     <div className="ds-screen">
       <Group>
@@ -137,6 +141,79 @@ export function AdvancedPage({ model, navigate }: PageProps) {
         />
       </Group>
       <USBInternet model={model} />
+      {!model.local && (
+        <Group
+          note={
+            snapshot.factory_reset_warnings?.length
+              ? msg(
+                  'config.reset_custom_warning',
+                  '恢复出厂已完成。部分自定义文件未能确认归属，请检查原先配置的存储位置。',
+                )
+              : undefined
+          }
+        >
+          <Row
+            labelTone="danger"
+            leading={<Icon name="alertBadge" className="ds-row__badge" />}
+            label={msg('config.reset', '恢复出厂设置')}
+            descriptionFlush
+            description={msg(
+              'config.reset_help',
+              '清除用户配置、数据、Wi-Fi、代理、密码和授权，保留设备身份和当前固件。SD 卡仅清除 Aico 数据。重启后重新连接并设置。',
+            )}
+            action="reset-config"
+            loading={resetting}
+            onPress={
+              resetting
+                ? undefined
+                : async () => {
+                    if (resetInFlight.current) return;
+                    if (
+                      !(await confirmSheet({
+                        title: msg('config.reset_confirm_title', '确认恢复出厂设置？'),
+                        body: msg(
+                          'config.reset_confirm_body',
+                          '将清除板内用户数据、Wi-Fi、代理、密码和授权，以及已插入 SD 卡的 Aico 数据。其他 SD 文件保留。板子将重启并断开连接，此操作不可撤销。',
+                        ),
+                        danger: true,
+                      }))
+                    ) {
+                      return;
+                    }
+                    resetInFlight.current = true;
+                    setResetting(true);
+                    try {
+                      await model.send('/api/config/reset', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ confirm: 'factory-reset' }),
+                      });
+                      // Tell the companion App to clear its local onboarding flag
+                      // and reopen setup; a standalone browser ignores this.
+                      postToHost({ type: 'aico_config_reset' });
+                      toast(
+                        msg(
+                          'config.reset_done',
+                          '恢复出厂请求已接受，板子将重启，请稍后重新连接并设置',
+                        ),
+                      );
+                    } catch (error) {
+                      const failure = apiError(error);
+                      // A durable reset may need a manual reboot; still forget
+                      // the previous setup on the companion app.
+                      if (failure.reset_pending) {
+                        postToHost({ type: 'aico_config_reset' });
+                      }
+                      toast(failure.message);
+                    } finally {
+                      resetInFlight.current = false;
+                      setResetting(false);
+                    }
+                  }
+            }
+          />
+        </Group>
+      )}
     </div>
   );
 }

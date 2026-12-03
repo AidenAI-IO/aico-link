@@ -76,6 +76,42 @@
   text-align: left;
 }
 
+/* With a description the leading badge sits on the title line, not the
+ * vertical center of the whole multi-line block. */
+.ds-row--described {
+  align-items: flex-start;
+}
+
+.ds-row--described .ds-row__badge,
+.ds-row--described .ds-row__icon {
+  margin-top: calc((var(--font-line-body) - var(--size-icon)) / 2);
+}
+
+/* Full-width help under the title line, left-aligned with the card padding. */
+.ds-row--flush-help {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.ds-row--flush-help .ds-row__topline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  width: 100%;
+  min-width: 0;
+}
+
+.ds-row--flush-help .ds-row__badge,
+.ds-row--flush-help .ds-row__icon {
+  margin-top: 0;
+}
+
+.ds-row--flush-help .ds-row__description {
+  margin-top: var(--space-sm);
+  text-align: left;
+}
+
 .ds-row--tappable {
   cursor: pointer;
 }

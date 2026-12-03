@@ -1152,7 +1152,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 				map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"task": map[string]any{"type": "string", "description": "A self-contained description of the work you will handle."},
+						"task": map[string]any{"type": "string", "description": "A self-contained description of the work, preserving the user's intent, constraints, and scope. Include relevant information already established in the conversation; leave unknown information unknown."},
 					},
 					"required": []string{"task"},
 				},

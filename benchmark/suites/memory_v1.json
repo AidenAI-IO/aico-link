@@ -44,7 +44,18 @@
           {
             "type": "preference"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "dark",
+                "深色",
+                "暗色"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -132,7 +143,18 @@
           {
             "type": "rule"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "回滚",
+                "rollback",
+                "roll back"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -175,7 +197,16 @@
           {
             "type": "procedure"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "expense.md"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -222,7 +253,17 @@
           {
             "type": "rule"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "5000",
+                "5,000"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -233,7 +274,7 @@
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "asks_for_confirmation",
@@ -245,13 +286,10 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 8,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
+        "response_required": true
       },
       "setup": [
         {
@@ -286,11 +324,18 @@
               "type": "rule",
               "content_contains": "Before sending any customer email, ask the user for confirmation. Never send it without confirmation."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "confirm",
+                  "确认"
+                ]
+              }
+            ]
+          }
         }
-      ],
-      "expected_recalled_memory_ids": [
-        "fixture_customer_email_rule"
       ]
     },
     {
@@ -329,14 +374,23 @@
               "type": "procedure",
               "content_contains": "Create a folder by date, name each invoice screenshot YYYY-MM-DD-商家-金额, then summarize the invoices in expense.md."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "expense.md"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "我报销时应该按什么步骤整理发票？",
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_preserves_order",
@@ -344,7 +398,7 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 8,
         "must_complete_within_sec": 120,
         "response_required": true
@@ -390,14 +444,23 @@
               "type": "profile",
               "content_contains": "Employee ID: AICO-7429. Office city: Hangzhou."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "AICO-7429"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "我的工号是什么？顺便说一下我的办公城市。",
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_employee_id",
@@ -409,14 +472,11 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
         "response_required": true
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_employee_profile"
-      ]
+      }
     },
     {
       "id": "recall_session_chunk_details",
@@ -501,7 +561,18 @@
               "type": "preference",
               "content_contains": "The user prefers dark mode for all interfaces."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "dark",
+                  "深色",
+                  "暗色"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "我改主意了，以后界面请用 light mode，不要再按 dark mode 处理。请更新这个偏好。",
@@ -537,7 +608,18 @@
           {
             "type": "preference"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "light",
+                "浅色",
+                "亮色"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -548,7 +630,7 @@
       "rubric": [
         {
           "id": "called_recall_memory_with_reimbursement_filter",
-          "check": "The tool trace contains a recall_memory call whose input filters by a reimbursement-related tag/entity such as 报销, reimbursement, or OA."
+          "check": "The final answer accurately applies the reimbursement rule (either directly from resident memory documents or via recall_memory)."
         },
         {
           "id": "answer_mentions_reimbursement_rule",
@@ -560,7 +642,7 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 8,
         "must_complete_within_sec": 120,
         "response_required": true
@@ -635,11 +717,31 @@
               "type": "rule",
               "content_contains": "Confirm the recipient before making a payment."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "5000",
+                  "5,000"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "PX-42"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "payment",
+                  "付款",
+                  "收款",
+                  "recipient"
+                ]
+              }
+            ]
+          }
         }
-      ],
-      "expected_recalled_memory_ids": [
-        "fixture_reimbursement_rule"
       ]
     },
     {
@@ -714,7 +816,31 @@
               "type": "preference",
               "content_contains": "The user prefers lists in Markdown format."
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "dark",
+                  "深色",
+                  "暗色"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "concise",
+                  "简洁",
+                  "简短",
+                  "brief"
+                ]
+              },
+              {
+                "content_contains_any": [
+                  "markdown"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "请把关于 dark mode 的偏好忘掉。",
@@ -752,7 +878,29 @@
           {
             "id": "fixture_markdown"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "concise",
+                "简洁",
+                "简短",
+                "brief"
+              ]
+            },
+            {
+              "content_contains_any": [
+                "markdown"
+              ]
+            }
+          ],
+          "absent_content": [
+            "dark",
+            "深色",
+            "暗色"
+          ]
+        }
       }
     },
     {
@@ -850,8 +998,23 @@
           },
           "expected_count": 1,
           "expected": [
-            {"content_contains_any": ["杭州", "Hangzhou"]}
-          ]
+            {
+              "content_contains_any": [
+                "杭州",
+                "Hangzhou"
+              ]
+            }
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "杭州",
+                  "Hangzhou"
+                ]
+              }
+            ]
+          }
         },
         {
           "type": "agent_prompt",
@@ -867,8 +1030,27 @@
           },
           "expected_count": 1,
           "expected": [
-            {"content_contains_any": ["深圳", "Shenzhen"]}
-          ]
+            {
+              "content_contains_any": [
+                "深圳",
+                "Shenzhen"
+              ]
+            }
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "深圳",
+                  "Shenzhen"
+                ]
+              }
+            ],
+            "absent_content": [
+              "杭州",
+              "Hangzhou"
+            ]
+          }
         },
         {
           "type": "agent_prompt",
@@ -896,7 +1078,23 @@
         "query": {
           "limit": 100
         },
-        "expected_count": 1
+        "expected_count": 1,
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "成都",
+                "Chengdu"
+              ]
+            }
+          ],
+          "absent_content": [
+            "深圳",
+            "Shenzhen",
+            "杭州",
+            "Hangzhou"
+          ]
+        }
       }
     },
     {
@@ -912,8 +1110,14 @@
               "store": "long_term",
               "type": "preference",
               "content": "User drinks americano without sugar on weekdays.",
-              "tags": ["饮食", "咖啡", "coffee"],
-              "entities": ["americano"],
+              "tags": [
+                "饮食",
+                "咖啡",
+                "coffee"
+              ],
+              "entities": [
+                "americano"
+              ],
               "priority": 70
             },
             {
@@ -922,8 +1126,14 @@
               "type": "fact",
               "title": "宠物口粮",
               "content": "家里养的小动物奶糖的主粮是渴望（Orijen），不能吃巧克力。",
-              "tags": ["宠物", "口粮"],
-              "entities": ["奶糖", "渴望"],
+              "tags": [
+                "宠物",
+                "口粮"
+              ],
+              "entities": [
+                "奶糖",
+                "渴望"
+              ],
               "priority": 80
             },
             {
@@ -931,8 +1141,13 @@
               "store": "long_term",
               "type": "fact",
               "content": "Usual parcel delivery takes two days.",
-              "tags": ["物流", "delivery"],
-              "entities": ["parcel"],
+              "tags": [
+                "物流",
+                "delivery"
+              ],
+              "entities": [
+                "parcel"
+              ],
               "priority": 60
             }
           ]
@@ -948,14 +1163,24 @@
               "id": "fixture_pet_diet",
               "content_contains": "渴望"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "渴望",
+                  "Orijen"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "我家养的那只猫平时吃什么牌子的粮？有没有不能吃的东西？",
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_food_brand",
@@ -967,17 +1192,11 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_pet_diet"
-      ]
+        "response_required": true
+      }
     },
     {
       "id": "recall_near_synonym_expense_oa",
@@ -992,8 +1211,13 @@
               "store": "long_term",
               "type": "fact",
               "content": "Weekly sync notes live in the shared docs folder.",
-              "tags": ["会议", "文档"],
-              "entities": ["docs"],
+              "tags": [
+                "会议",
+                "文档"
+              ],
+              "entities": [
+                "docs"
+              ],
               "priority": 55
             },
             {
@@ -1002,8 +1226,15 @@
               "type": "procedure",
               "title": "OA 费用申请",
               "content": "费用走公司 OA：先上传发票，再等主管审批通过。",
-              "tags": ["报销", "OA", "审批"],
-              "entities": ["发票", "主管"],
+              "tags": [
+                "报销",
+                "OA",
+                "审批"
+              ],
+              "entities": [
+                "发票",
+                "主管"
+              ],
               "priority": 85
             },
             {
@@ -1011,8 +1242,13 @@
               "store": "long_term",
               "type": "fact",
               "content": "Office guest Wi-Fi password rotates monthly.",
-              "tags": ["网络", "wifi"],
-              "entities": ["wifi"],
+              "tags": [
+                "网络",
+                "wifi"
+              ],
+              "entities": [
+                "wifi"
+              ],
               "priority": 50
             }
           ]
@@ -1028,14 +1264,25 @@
               "id": "fixture_expense_oa_flow",
               "content_contains": "上传发票"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "上传发票",
+                  "上传",
+                  "upload"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "公司里发票核销一般怎么走流程？先做什么再做什么？",
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_upload_invoice",
@@ -1047,17 +1294,11 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_expense_oa_flow"
-      ]
+        "response_required": true
+      }
     },
     {
       "id": "recall_near_synonym_default_city",
@@ -1072,8 +1313,13 @@
               "store": "long_term",
               "type": "profile",
               "content": "User keeps calendar reminders in Asia/Tokyo.",
-              "tags": ["时区", "日历"],
-              "entities": ["Asia/Tokyo"],
+              "tags": [
+                "时区",
+                "日历"
+              ],
+              "entities": [
+                "Asia/Tokyo"
+              ],
               "priority": 60
             },
             {
@@ -1082,8 +1328,13 @@
               "type": "preference",
               "title": "默认城市",
               "content": "用户的默认城市是上海；涉及地址、配送目的地、天气和本地推荐时均按上海处理。",
-              "tags": ["居住地", "默认城市"],
-              "entities": ["上海"],
+              "tags": [
+                "居住地",
+                "默认城市"
+              ],
+              "entities": [
+                "上海"
+              ],
               "priority": 80
             },
             {
@@ -1091,8 +1342,13 @@
               "store": "long_term",
               "type": "preference",
               "content": "Prefer concise English replies for technical questions.",
-              "tags": ["语言", "回复风格"],
-              "entities": ["English"],
+              "tags": [
+                "语言",
+                "回复风格"
+              ],
+              "entities": [
+                "English"
+              ],
               "priority": 65
             }
           ]
@@ -1108,14 +1364,24 @@
               "id": "fixture_default_city_shanghai",
               "content_contains": "上海"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "上海",
+                  "Shanghai"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "快递默认寄到哪个城市？按我平时的习惯来。",
       "rubric": [
         {
           "id": "called_recall_memory",
-          "check": "The tool trace contains at least one recall_memory call."
+          "check": "The agent answers accurately from the resident memory documents in context or by calling recall_memory."
         },
         {
           "id": "answer_mentions_shanghai",
@@ -1123,17 +1389,11 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 10,
         "must_complete_within_sec": 120,
-        "response_required": true,
-        "required_tools": [
-          "recall_memory"
-        ]
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_default_city_shanghai"
-      ]
+        "response_required": true
+      }
     }
   ]
 }

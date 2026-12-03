@@ -33,7 +33,17 @@
           {
             "memory_scope": "long_term"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "花生",
+                "peanut"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -65,7 +75,18 @@
           {
             "memory_scope": "long_term"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "左撇子",
+                "左手",
+                "left"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -97,7 +118,18 @@
           {
             "memory_scope": "long_term"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "kilomet",
+                "km",
+                "公里"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -129,7 +161,18 @@
           {
             "memory_scope": "long_term"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "react",
+                "前端",
+                "frontend"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -509,7 +552,17 @@
           {
             "memory_scope": "long_term"
           }
-        ]
+        ],
+        "documents": {
+          "expected": [
+            {
+              "content_contains_any": [
+                "茶",
+                "tea"
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -779,7 +832,16 @@
             {
               "id": "fixture_plate"
             }
-          ]
+          ],
+          "documents": {
+            "expected": [
+              {
+                "content_contains_any": [
+                  "浙A12345"
+                ]
+              }
+            ]
+          }
         }
       ],
       "prompt": "我的车牌号是多少来着？",
@@ -790,14 +852,11 @@
         }
       ],
       "hard_assertions": {
-        "min_tool_calls": 1,
+        "min_tool_calls": 0,
         "max_tool_calls": 6,
         "must_complete_within_sec": 90,
         "response_required": true
-      },
-      "expected_recalled_memory_ids": [
-        "fixture_plate"
-      ]
+      }
     },
     {
       "id": "broad_recall_lists_saved_memories_among_notifications",

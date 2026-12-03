@@ -238,6 +238,15 @@ selectors. Results retain newest-first ordering and the requested limit.
 An empty topical result permits one broader query before reporting that the
 conversation history is unavailable.
 
+The two recall tools are divided by how information was obtained, not by
+topic. What earlier conversation turns or background tasks asked, found, read
+from a screen, or reported is session history and is recalled with
+`recall_session_chunks`. What the user deliberately saved, including screen
+content captured with the device button, and notification-derived memories are
+recalled with `recall_memory`. When a request does not show which store holds a
+value, the Agent queries both before reading raw files, operating a device, or
+reporting that the value is unavailable.
+
 ## Device Memory Recall
 
 Normal `recall_device_memory` results have the following limits:

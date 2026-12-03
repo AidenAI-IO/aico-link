@@ -650,6 +650,7 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("/api/clear", s.handleClear)
 	mux.HandleFunc("/api/clear-all", s.handleClearAll)
+	mux.HandleFunc("/api/handoff-reset", s.handleHandoffReset)
 	mux.HandleFunc("/api/skills/reload", s.handleSkillsReload)
 	mux.HandleFunc("/api/tools", s.handleTools)
 	mux.HandleFunc("/api/tools/", s.handleTools)
@@ -3972,6 +3973,31 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 
 	if s.logger != nil {
 		s.logger.Info("All memory cleared")
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// handleHandoffReset clears memory, task history, schedules/routines, and
+// Agent sidecar configuration files for a Config Web configuration reset.
+func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.cancelAllActiveRuns()
+	if err := s.runtime.ClearHandoffData(r.Context()); err != nil {
+		if s.logger != nil {
+			s.logger.Error("Handoff reset failed: %v", err)
+		}
+		http.Error(w, fmt.Sprintf("Handoff reset failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if s.logger != nil {
+		s.logger.Info("Handoff reset cleared memory, routines, and sidecars")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
