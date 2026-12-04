@@ -52,6 +52,9 @@ type SharedFile struct {
 }
 
 type Message struct {
+	EventID                string                  `json:"event_id,omitempty"`
+	EventIDs               []string                `json:"event_ids,omitempty"`
+	Notices                []NoticeEvent           `json:"notices,omitempty"`
 	SharedFiles            []SharedFile            `json:"shared_files,omitempty"`
 	Role                   MessageRole             `json:"role"`
 	Content                string                  `json:"content"`
@@ -98,6 +101,15 @@ type Message struct {
 	Proactive bool `json:"proactive,omitempty"`
 }
 
+// NoticeEvent is additive card metadata; older clients still render Content.
+type NoticeEvent struct {
+	EventID           string `json:"event_id"`
+	DeliveryClass     string `json:"delivery_class"`
+	TaskID            string `json:"task_id,omitempty"`
+	GoalRevision      uint64 `json:"goal_revision,omitempty"`
+	ConfirmationToken string `json:"confirmation_token,omitempty"`
+}
+
 // Usage is the provider-neutral token usage recorded for an LLM response.
 // Providers may use different names for input/output tokens; they are
 // normalized to these three fields before being persisted with the message.
@@ -109,6 +121,8 @@ type Usage struct {
 
 func (msg Message) Clone() Message {
 	cloned := msg
+	cloned.EventIDs = append([]string(nil), msg.EventIDs...)
+	cloned.Notices = append([]NoticeEvent(nil), msg.Notices...)
 	cloned.SharedFiles = append([]SharedFile(nil), msg.SharedFiles...)
 	if msg.Usage != nil {
 		usage := *msg.Usage

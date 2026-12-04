@@ -85,6 +85,12 @@ func (a *realtimeActivations) SetTextSession(stop func()) {
 	}
 }
 
+// DeferDevice records a device activation without waking the loop, for a
+// loop that will wake itself later, such as after a failure announcement.
+func (a *realtimeActivations) DeferDevice() {
+	a.device.Store(true)
+}
+
 // Wake wakes the loop without claiming the device, for a browser voice start,
 // a typed chat request, or a re-signal of an activation that is already
 // recorded.

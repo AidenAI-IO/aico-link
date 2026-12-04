@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -45,6 +47,19 @@ func dialContext(ctx context.Context, dialer *websocket.Dialer, endpoint string,
 		dialer = websocket.DefaultDialer
 	}
 	attempt := *dialer
+	if dialer.Proxy != nil {
+		attempt.Proxy = func(req *http.Request) (*url.URL, error) {
+			proxyURL, err := dialer.Proxy(req)
+			if err == nil && proxyURL != nil && strings.EqualFold(proxyURL.Scheme, "socks5h") {
+				// Gorilla's SOCKS5 transport already sends hostnames to the proxy,
+				// but x/net/proxy only recognizes the socks5 spelling.
+				alias := *proxyURL
+				alias.Scheme = "socks5"
+				return &alias, nil
+			}
+			return proxyURL, err
+		}
+	}
 	type cancellation struct {
 		stop func() bool
 		done chan struct{}

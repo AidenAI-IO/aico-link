@@ -47,6 +47,19 @@ func TestRealtimeActivationsClearServedDeviceWake(t *testing.T) {
 	}
 }
 
+// A task update deferred behind a failure announcement must still open the
+// device when the loop wakes itself after the announcement.
+func TestRealtimeActivationsKeepDeferredDeviceWake(t *testing.T) {
+	a := newRealtimeActivations()
+	a.DeferDevice()
+	// The loop re-signals after the announcement without naming a source.
+	a.Wake()
+	<-a.events
+	if !a.TakeDevice() {
+		t.Fatal("a deferred task update did not claim the device")
+	}
+}
+
 // A board wakeup while a session runs is ignored; in standby it opens the
 // device.
 func TestRealtimeActivationsIgnoreWakeupWhileRunning(t *testing.T) {

@@ -25,10 +25,12 @@ import (
 	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agent/statemanager"
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcpclient"
 	"aico-agent/internal/routines"
 	"aico-agent/internal/stream"
+	"aico-agent/internal/useragent"
 	"aico-agent/internal/util"
 
 	"github.com/google/uuid"
@@ -57,6 +59,27 @@ const (
 )
 
 type Runtime struct {
+	executionFolder         string
+	executionIdentity       string
+	userAgent               bool
+	userController          *useragent.Controller[RunRequest, RunResult]
+	foregroundTools         []langtools.Tool
+	foregroundPrompt        string
+	workerOperations        sync.RWMutex
+	workerRunGateInit       sync.Once
+	workerRunGate           chan struct{}
+	workerDeviceMu          sync.Mutex
+	workerDeviceOwner       string
+	workerDeviceChanged     chan struct{}
+	workerSessionsMu        sync.Mutex
+	workerSessions          map[string]*Runtime
+	workerCleanup           sync.WaitGroup
+	workerTasks             *agenttask.Manager
+	userInbox               *useragent.Inbox[agenttask.Task]
+	userConfigMu            sync.RWMutex
+	lastUserAudio           atomic.Bool
+	userConversationID      string
+	userEngineEpoch         atomic.Uint64
 	config                  Config
 	configReloadMu          sync.Mutex
 	configOperations        sync.RWMutex
@@ -139,6 +162,9 @@ type asyncRuntimeWork struct {
 }
 
 type RunRequest struct {
+	// NoticeInput is an external fact, never a new instruction from the user.
+	NoticeInput          bool
+	realtimeEventHandler func(context.Context, RealtimeChatEvent)
 	// Scheduled work waits for the current run and retains its conversation.
 	WaitForIdle       bool
 	ResumeSessionID   string
@@ -205,11 +231,12 @@ type RunResult struct {
 	// Deprecated: use WaitForWakeupRequested.
 	SleepRequested bool `json:"sleep_requested,omitempty"`
 	// Deprecated: use WaitForWakeupReason.
-	SleepReason      string `json:"sleep_reason,omitempty"`
-	SpeechStreamed   bool   `json:"-"`
-	speechGeneration uint64
-	Preempted        bool         `json:"preempted,omitempty"`
-	TurnFailure      *TurnFailure `json:"-"`
+	SleepReason             string `json:"sleep_reason,omitempty"`
+	SpeechStreamed          bool   `json:"-"`
+	SpeechPlaybackCompleted bool   `json:"-"`
+	speechGeneration        uint64
+	Preempted               bool         `json:"preempted,omitempty"`
+	TurnFailure             *TurnFailure `json:"-"`
 }
 
 func canonicalTurnInputFromRunRequest(req RunRequest) TurnInput {
@@ -680,6 +707,15 @@ func NewRuntime(cfg Config) (*Runtime, error) {
 		rt.mcpClients = manager
 		go manager.Start()
 	}
+	if cfg.UserAgentEnabled {
+		if err := rt.EnableUserAgent(); err != nil {
+			_ = rt.Close()
+			return nil, err
+		}
+	} else if err := rollbackUserConversation(cfg); err != nil {
+		_ = rt.Close()
+		return nil, err
+	}
 
 	return rt, nil
 }
@@ -1007,7 +1043,17 @@ func (r *Runtime) exportInterruptedEpisodesBestEffort(episodes []TaskEpisode) {
 	}
 }
 
-func (r *Runtime) Run(ctx context.Context, req RunRequest) (result RunResult, runErr error) {
+func (r *Runtime) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r.userController != nil {
+		return r.userController.Submit(ctx, req, req.WaitForIdle)
+	}
+	return r.runOwned(ctx, req)
+}
+
+func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResult, runErr error) {
 
 	defer func() {
 		if runErr != nil && isLLMTurnFailureSource(runErr) {
@@ -1032,6 +1078,9 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest) (result RunResult, ru
 		return RunResult{}, err
 	}
 	defer unlockRun()
+	if r.userAgent {
+		req.StreamScope.ConversationID, req.StreamScope.SessionEpoch = r.UserAgentStreamIdentity()
+	}
 	r.configOperations.RLock()
 	defer r.configOperations.RUnlock()
 
@@ -1039,7 +1088,7 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// transferred tools itself. Take the decision under the same config snapshot
 	// the rest of the run reads, so a reload cannot flip it mid-run.
 	cfg := r.ConfigSnapshot()
-	if !cfg.usesBackendAgent() {
+	if !cfg.usesBackendAgent() && r.executionFolder == "" {
 		return RunResult{}, fmt.Errorf("backend agent is disabled for this realtime session; all processing should be handled by the realtime voice session")
 	}
 
@@ -1112,6 +1161,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 
 	if normalizedInput == "" {
 		return RunResult{}, errors.New("input is required")
+	}
+	if r.userAgent && !req.NoticeInput && turnInput.Source != "worker_event" {
+		r.RecordUserInteraction(turnInput.Source == "voice" || turnInput.Modality == TurnModalitySTT || turnInput.Modality == TurnModalityAudio)
 	}
 
 	runID := "run_" + uuid.NewString()
@@ -1237,6 +1289,11 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 
 	availableTools = r.availableTools()
+	if r.userAgent {
+		r.userConfigMu.RLock()
+		availableTools = append([]langtools.Tool{}, r.foregroundTools...)
+		r.userConfigMu.RUnlock()
+	}
 	availableTools = wrapSessionRecallTelemetry(availableTools, chunkRecalls)
 	retrieveReq := MemoryRetrieveRequest{
 		Input:         normalizedInput,
@@ -1324,11 +1381,16 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// transcript, as it does after history is cleared.
 	startup := r.contextManager == nil
 	if startup {
-		if err := startConversationForIdentity(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), modelConversationIdentity(cfg.Model), profile.SystemPrompt); err != nil {
+		if r.userAgent {
+			if err := portableUserContext(r.executionSessionFolder()); err != nil {
+				return RunResult{}, err
+			}
+		}
+		if err := startConversationForIdentity(r.executionSessionFolder(), r.conversationIdentity(), profile.SystemPrompt); err != nil {
 			return RunResult{}, err
 		}
 	}
-	if recoveredManager, err := recoverPendingBackendRunManager(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), r.contextManager); err != nil {
+	if recoveredManager, err := recoverPendingBackendRunManager(r.executionSessionFolder(), r.contextManager); err != nil {
 		return RunResult{}, err
 	} else if recoveredManager != nil {
 		if recoveredManager != r.contextManager {
@@ -1349,7 +1411,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		}
 	}
 	if r.configContextRotate.Load() && hadContextManager {
-		candidate, resetErr := contextmanager.NewContextManagerCandidate(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), profile.SystemPrompt)
+		candidate, resetErr := contextmanager.NewContextManagerCandidate(r.executionSessionFolder(), profile.SystemPrompt)
 		if resetErr != nil {
 			return RunResult{}, resetErr
 		}
@@ -1385,7 +1447,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if req.OnTaskConversationComplete != nil {
 		defer func() { req.OnTaskConversationComplete(r.contextManager.GetSessionID()) }()
 	}
-	if err := recordConversationIdentity(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), modelConversationIdentity(cfg.Model)); err != nil {
+	if err := recordConversationIdentity(r.executionSessionFolder(), r.conversationIdentity()); err != nil {
 		return RunResult{}, err
 	}
 	if r.configPromptRefresh.Load() {
@@ -1415,7 +1477,16 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// append user message to context manager
 	userMessage := userMessageFromInput(r.contextManager, turnInput.InputText, turnInput.Attachments)
-	appended, err := r.contextManager.AppendMessagesWithResult([]messages.Message{userMessage})
+	if req.NoticeInput || turnInput.Source == "worker_event" {
+		userMessage.Role = messages.MessageRoleNotice
+	}
+	userMessage.EventIDs = append([]string(nil), turnInput.EventIDs...)
+	var appended contextmanager.AppendResult
+	if r.userAgent && len(userMessage.EventIDs) > 0 {
+		err = r.AppendWorkerReport(r.contextManager, userMessage.EventIDs, userMessage.Content)
+	} else {
+		appended, err = r.contextManager.AppendMessagesWithResult([]messages.Message{userMessage})
+	}
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -1613,7 +1684,7 @@ func (r *Runtime) sessionChunkWriter() *SessionChunkWriter {
 	if r.memories != nil {
 		extraction = r.memories.extraction
 	}
-	return NewSessionChunkWriter(agentpath.ContextManagerSessionFolder(configDir), extraction)
+	return NewSessionChunkWriter(r.executionSessionFolder(), extraction)
 }
 
 func (r *Runtime) hasPriorUserMessage() bool {
@@ -1630,6 +1701,9 @@ func (r *Runtime) hasPriorUserMessage() bool {
 
 func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
 	return func(message messages.Message) contextmanager.AppendMessageHookResult {
+		if r.userAgent {
+			return contextmanager.AppendMessageHookResult{Message: &message}
+		}
 		// if not user message, just skip
 		if message.Role != messages.MessageRoleUser {
 			return contextmanager.AppendMessageHookResult{
@@ -1871,6 +1945,14 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
+	if r.userInbox != nil {
+		if err := r.userInbox.ResetContext(); err != nil {
+			return err
+		}
+	}
+	if err := clearUserConversationArchives(r.ConfigSnapshot().ConfigDir); err != nil {
+		return err
+	}
 
 	userSystemPrompt, hasUserContext, err := r.currentUserContextSystemPrompt()
 	if err != nil {
@@ -1890,7 +1972,12 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)
 	}
-	if hasUserContext {
+	if r.userAgent {
+		if err := r.loadUserConversationID(true); err != nil {
+			return err
+		}
+		r.NextUserAgentEngineEpoch()
+	} else if hasUserContext {
 		if err := r.rotateUserContext(userSystemPrompt); err != nil {
 			return err
 		}
@@ -1987,6 +2074,14 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
+	if err := clearUserConversationArchives(r.ConfigSnapshot().ConfigDir); err != nil {
+		return err
+	}
+	if r.userInbox != nil {
+		if err := r.userInbox.ResetContext(); err != nil {
+			return err
+		}
+	}
 
 	// Clear session transcripts before ClearAll acquires the memory
 	// consolidation lock, so any consolidation queued behind ClearAll cannot
@@ -2003,6 +2098,12 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)
 	}
+	if r.userAgent {
+		if err := r.loadUserConversationID(true); err != nil {
+			return err
+		}
+		r.NextUserAgentEngineEpoch()
+	}
 
 	return nil
 }
@@ -2017,7 +2118,7 @@ func (r *Runtime) ContextDump() contextmanager.MessageListDump {
 	if strings.TrimSpace(r.ConfigSnapshot().ConfigDir) == "" {
 		return contextmanager.MessageListDump{}
 	}
-	manager, err := contextmanager.LoadContextManagerFromCurrentSession(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir))
+	manager, err := contextmanager.LoadContextManagerFromCurrentSession(r.executionSessionFolder())
 	if err != nil || manager == nil {
 		return contextmanager.MessageListDump{}
 	}
@@ -2042,7 +2143,7 @@ func (r *Runtime) WebContextDump() contextmanager.MessageListDump {
 	if r == nil {
 		return contextmanager.MessageListDump{}
 	}
-	if r.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if r.userAgent || r.ConfigSnapshot().InputModeOrDefault() == "realtime" {
 		return r.UserContextDump()
 	}
 	return r.ContextDump()
@@ -2055,7 +2156,7 @@ func (r *Runtime) WebContextWindow(selectRange func(sessionID string, view []mes
 		return contextmanager.MessageListWindow{}
 	}
 	cfg := r.ConfigSnapshot()
-	realtime := cfg.InputModeOrDefault() == "realtime"
+	realtime := r.userAgent || cfg.InputModeOrDefault() == "realtime"
 	if !realtime && r.contextManager != nil {
 		return r.contextManager.MessageListWindow(selectRange)
 	}
@@ -2112,8 +2213,13 @@ func (r *Runtime) ReadContextAttachment(role, attachmentID string) ([]byte, stri
 // when the model changed since it was recorded, for example while the Agent
 // was stopped. A live model change rotates at the next task boundary instead.
 func (r *Runtime) initializeContextManager(cfg Config, systemPrompt string) (*contextmanager.ContextManager, error) {
-	folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
-	if err := startConversationForIdentity(folder, modelConversationIdentity(cfg.Model), systemPrompt); err != nil {
+	folder := r.executionSessionFolder()
+	if r.userAgent {
+		if err := portableUserContext(folder); err != nil {
+			return nil, err
+		}
+	}
+	if err := startConversationForIdentity(folder, r.conversationIdentity(), systemPrompt); err != nil {
 		return nil, err
 	}
 	return InitializeContextManager(systemPrompt, folder, []contextmanager.AppendMessageHook{r.getStateHook()})
@@ -2128,7 +2234,7 @@ func (r *Runtime) rotateContext() error {
 		}
 		return nil
 	}
-	candidate, err := contextmanager.NewContextManagerCandidate(agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir), r.getSystemPrompt())
+	candidate, err := contextmanager.NewContextManagerCandidate(r.executionSessionFolder(), r.getSystemPrompt())
 	if err != nil {
 		return err
 	}
@@ -2488,6 +2594,12 @@ func (r *Runtime) exportEpisodeBestEffort(episode TaskEpisode, promptCapture *te
 
 func (r *Runtime) buildAgentProfile(skills *SkillManager, availableTools []langtools.Tool, userProfile string) RoleProfile {
 	cfg := r.ConfigSnapshot()
+	if r.userAgent {
+		r.userConfigMu.RLock()
+		prompt := r.foregroundPrompt
+		r.userConfigMu.RUnlock()
+		return RoleProfile{SystemPrompt: withUserProfileSection(prompt, userProfile), Skills: skills, Tools: availableTools}
+	}
 	rules := deviceCLIRoleRules()
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)
@@ -3203,6 +3315,19 @@ Memory entries:
 
 // Close releases resources held by the runtime
 func (r *Runtime) Close() error {
+	if r.userController != nil {
+		r.userController.Close()
+	}
+	r.workerSessionsMu.Lock()
+	var workerIDs []string
+	for id := range r.workerSessions {
+		workerIDs = append(workerIDs, id)
+	}
+	r.workerSessionsMu.Unlock()
+	for _, id := range workerIDs {
+		r.ReleaseWorker(id)
+	}
+	r.workerCleanup.Wait()
 	if r.mcpClients != nil {
 		r.mcpClients.Close()
 	}

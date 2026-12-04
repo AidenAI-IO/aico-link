@@ -12,6 +12,7 @@ import (
 
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agenttask"
 
 	langtools "github.com/tmc/langchaingo/tools"
 )
@@ -203,6 +204,40 @@ func TestRealtimeLocalPlaybackFinalizesEachResponse(t *testing.T) {
 	}
 	if len(audio.stops) != 1 || audio.starts != 2 {
 		t.Fatalf("after next response: starts=%d stops=%v, want starts=2 stops=[1]", audio.starts, audio.stops)
+	}
+}
+
+func TestRealtimeForcedFinalizationKeepsEndedSessionIdle(t *testing.T) {
+	audio := &fakeRealtimePlaybackAudio{}
+	playback := realtimePlaybackState{}
+	format := agent.AudioFormat{SampleRate: 24000, Channels: 1, BitWidth: 16}
+	if err := playback.append(audio, format, []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.finishResponse(audio, true); err != nil {
+		t.Fatal(err)
+	}
+	// audio_service can reap the finalized session once its report drains.
+	audio.writeErr = errors.New("unexpected write to finalized playback")
+	audio.failWriteAt = len(audio.writes) + 1
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatalf("keepalive wrote to a finalized session: %v", err)
+	}
+	if len(audio.writes) != 2 {
+		t.Fatalf("writes after finalization=%d, want PCM and final only", len(audio.writes))
+	}
+	audio.failWriteAt = 0
+	if err := playback.beginResponse(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.append(audio, format, []byte{3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if audio.starts != 2 || len(audio.writes) != 4 || audio.writes[3].final {
+		t.Fatalf("next response did not reopen persistent playback: starts=%d writes=%+v", audio.starts, audio.writes)
 	}
 }
 
@@ -1336,6 +1371,120 @@ func TestFailActiveRealtimeChatReportsSessionError(t *testing.T) {
 	}
 }
 
+func TestTaskWakeStateActivatesOncePerTerminalBatch(t *testing.T) {
+	var state taskWakeState
+	if state.shouldActivate(0) {
+		t.Fatal("empty terminal sequence activated standby")
+	}
+	if !state.shouldActivate(1) {
+		t.Fatal("first terminal update did not activate standby")
+	}
+	if state.shouldActivate(1) {
+		t.Fatal("duplicate terminal sequence activated standby twice")
+	}
+	state.observeSession(2)
+	if state.shouldActivate(2) {
+		t.Fatal("update already consumed by a session activated standby again")
+	}
+	if !state.shouldActivate(3) {
+		t.Fatal("new terminal update did not activate standby")
+	}
+}
+
+func TestTaskWakeStateDoesNotRetryRestoredUpdate(t *testing.T) {
+	var state taskWakeState
+	if !state.shouldActivate(1) {
+		t.Fatal("first terminal update did not activate standby")
+	}
+	// The session failed to deliver and restored the update without advancing
+	// the sequence, so standby must not re-activate in a loop.
+	state.observeSession(1)
+	if state.shouldActivate(1) {
+		t.Fatal("restored terminal update re-activated standby")
+	}
+}
+
+func TestTaskWakeStateObserveSessionKeepsNewerSequence(t *testing.T) {
+	state := taskWakeState{lastSeq: 4}
+	state.observeSession(2)
+	if !state.shouldActivate(5) {
+		t.Fatal("stale session observation moved the watermark back")
+	}
+	if state.shouldActivate(5) {
+		t.Fatal("terminal update activated standby twice")
+	}
+}
+
 type staticTaskRunner struct{ result string }
 
 func (r staticTaskRunner) Run(context.Context, string) (string, error) { return r.result, nil }
+
+func TestAgentTaskWakeActivatesStandbyAndKeepsDrainSignal(t *testing.T) {
+	manager := agenttask.NewManager(staticTaskRunner{result: "the report is ready"})
+	defer manager.Close()
+	if _, err := manager.Create("prepare the report"); err != nil {
+		t.Fatal(err)
+	}
+
+	var state taskWakeState
+	select {
+	case <-agentTaskWakeNotifications(manager):
+	case <-time.After(time.Second):
+		t.Fatal("terminal task did not signal standby")
+	}
+	if pending, _ := agentTaskTerminalState(manager); len(pending) != 1 {
+		t.Fatalf("pending terminal tasks = %+v", pending)
+	}
+	if !state.shouldActivate(agentTaskTerminalSequence(manager)) {
+		t.Fatal("terminal task did not activate standby")
+	}
+	// The wake consumer must not have stolen the session's drain signal.
+	select {
+	case <-agentTaskNotifications(manager):
+	case <-time.After(time.Second):
+		t.Fatal("wake consumer stole the terminal drain signal")
+	}
+	drained := manager.DrainTerminalTasks()
+	if len(drained) != 1 || drained[0].Result != "the report is ready" {
+		t.Fatalf("drained = %+v", drained)
+	}
+	// A delivered batch is no longer pending, so a stale wake signal cannot
+	// open an empty session.
+	if pending, _ := agentTaskTerminalState(manager); len(pending) != 0 {
+		t.Fatalf("delivered update still pending: %+v", pending)
+	}
+	if state.shouldActivate(agentTaskTerminalSequence(manager)) {
+		t.Fatal("standby re-activated for an already delivered update")
+	}
+}
+
+func TestAgentTaskWakeAnnouncesUpdateDroppedBySession(t *testing.T) {
+	manager := agenttask.NewManager(staticTaskRunner{result: "done"})
+	defer manager.Close()
+	if _, err := manager.Create("do the thing"); err != nil {
+		t.Fatal(err)
+	}
+	var state taskWakeState
+	select {
+	case <-agentTaskWakeNotifications(manager):
+	case <-time.After(time.Second):
+		t.Fatal("terminal task did not signal standby")
+	}
+	if !state.shouldActivate(agentTaskTerminalSequence(manager)) {
+		t.Fatal("terminal task did not activate standby")
+	}
+	state.observeSession(agentTaskTerminalSequence(manager))
+
+	// The session drained the update but ended before injecting it, so
+	// teardown returned it to the queue. It must still be pending for delivery.
+	<-agentTaskNotifications(manager)
+	manager.RestoreTerminalTasks(manager.DrainTerminalTasks())
+	if pending, _ := agentTaskTerminalState(manager); len(pending) != 1 {
+		t.Fatalf("restored update not pending: %+v", pending)
+	}
+	// The sequence did not advance, so a restored batch must not re-activate:
+	// the update waits for the next user activation instead of looping.
+	if state.shouldActivate(agentTaskTerminalSequence(manager)) {
+		t.Fatal("restored update re-activated standby")
+	}
+}

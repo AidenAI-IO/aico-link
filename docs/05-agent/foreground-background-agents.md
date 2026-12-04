@@ -1,5 +1,9 @@
 # Foreground and Background Agents
 
+This page describes the default legacy path (`user_agent_enabled = false`).
+The opt-in [unified User Agent](user-agent.md) uses a durable inbox and
+daemon-owned Workers, including a separate policy for reporting from standby.
+
 Realtime voice mode uses two cooperating agents:
 
 - The realtime voice model is the foreground agent. It owns the live

@@ -657,6 +657,11 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 
 	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
 	bridge.delivery = newRealtimeTaskEvents(tasks)
+	var taskWake taskWakeState
+	var taskWakeNotifications <-chan struct{}
+	if runtime != nil && runtime.UnifiedUserAgent() {
+		taskWakeNotifications = agentTaskWakeNotifications(tasks)
+	}
 	// voice is the conversation in progress. It spans the provider sessions
 	// that carry it, so a session the provider rotates reconnects with the
 	// same audio endpoint, mute state and stop request. It stays nil without
@@ -695,6 +700,30 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				pendingActivation = false
 				signalWakeupEvent(events)
 			}
+		case <-taskWakeNotifications:
+			pending, seq := agentTaskTerminalState(tasks)
+			if len(pending) == 0 {
+				// The batch was already delivered by a session, so the wake
+				// signal is stale and must not open an empty session.
+				continue
+			}
+			if !taskWake.shouldActivate(seq) {
+				// A restored update from a previous session. The manager keeps
+				// it pending for the next session instead of activating in a
+				// loop.
+				continue
+			}
+			if failureAnnouncementCancel != nil {
+				// Do not cut the failure announcement short for a task update;
+				// activating after it exits keeps the user informed about both.
+				// Record it as a device activation now, so the later wakeup
+				// opens the device instead of being skipped.
+				activations.DeferDevice()
+				pendingActivation = true
+				continue
+			}
+			logging.Infof("agent", "realtime", "Background task update ready, activating realtime voice model...")
+			activations.Device()
 		case <-events:
 			// Realtime is the preferred consumer. Stop idle standalone speech
 			// before opening the realtime audio session.
@@ -742,6 +771,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 					activations.SetRunning(true)
 				}
 			}
+			taskWake.observeSession(agentTaskTerminalSequence(tasks))
 			sessionErr := realtimeSessionRunner(cfg, sigChan, runtime, tasks, semanticSink, voice, bridge)
 			rotated := errors.Is(sessionErr, realtimevoice.ErrSessionRotated)
 			if rotated && voice.Stopped() {
@@ -1146,6 +1176,23 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		)
 	}
 
+	if runtime != nil && runtime.UnifiedUserAgent() {
+		for i := range tools {
+			if tools[i].Name == realtimeEndConversationTool {
+				tools[i].Description = "End the voice conversation and return to standby when the user is done or asks to stop talking, for example goodbye, 退下, 退一下, 再见, stop listening, go idle, or standby. Say a short farewell in the same response; the microphone stays open until you finish speaking. The user can start a new conversation at any time, and you keep your memory and history. Work you are already doing continues, and the device comes back to report its outcome, so you may briefly say you will let them know."
+			}
+			if tools[i].Name == realtimeResponseUserActionTool {
+				tools[i] = realtimeVoiceToolDefinition(
+					realtimeResponseUserActionTool,
+					"Continue work after the user did the device action you asked for. Pass what the user did as user_message.",
+					map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}, "confirmation_token": map[string]any{"type": "string", "description": "The current pending action's confirmation_token, when present."}}, "required": []string{"task_id", "user_message"}},
+				)
+			}
+		}
+		if schedule, ok := runtime.Tool("schedule"); ok {
+			tools = append(tools, realtimeDelegatedVoiceToolDefinition(schedule, schedule.Description()))
+		}
+	}
 	return tools
 }
 
@@ -1191,7 +1238,11 @@ func newRealtimeVoiceToolExecutor(runtime *agent.Runtime, tasks *agenttask.Manag
 		available = availableTools[0]
 	} else {
 		available = make([]langtools.Tool, 0, len(realtimeDelegatedTools))
-		for _, name := range realtimeDelegatedTools {
+		names := append([]string(nil), realtimeDelegatedTools...)
+		if runtime.UnifiedUserAgent() {
+			names = append(names, "schedule")
+		}
+		for _, name := range names {
 			if tool, ok := runtime.Tool(name); ok {
 				available = append(available, tool)
 			}
@@ -1341,10 +1392,11 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		return realtimeTaskListJSON([]agenttask.Task{task})
 	case realtimeResponseUserActionTool:
 		var input struct {
-			TaskID      string `json:"task_id"`
-			UserMessage string `json:"user_message"`
-			ActionID    string `json:"action_id"`
-			Revision    uint64 `json:"goal_revision"`
+			TaskID            string `json:"task_id"`
+			UserMessage       string `json:"user_message"`
+			ActionID          string `json:"action_id"`
+			Revision          uint64 `json:"goal_revision"`
+			ConfirmationToken string `json:"confirmation_token"`
 		}
 		if err := json.Unmarshal([]byte(arguments), &input); err != nil {
 			return realtimeToolJSON(map[string]any{"error": "invalid task arguments"})
@@ -1352,7 +1404,13 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		if e.tasks == nil {
 			return realtimeToolJSON(map[string]any{"error": "background agent is unavailable"})
 		}
-		task, err := e.tasks.ContinueAction(input.TaskID, input.ActionID, input.Revision, input.UserMessage)
+		var task agenttask.Task
+		var err error
+		if e.runtime != nil && e.runtime.UnifiedUserAgent() {
+			task, err = e.tasks.ContinueWithToken(input.TaskID, input.UserMessage, input.ConfirmationToken)
+		} else {
+			task, err = e.tasks.ContinueAction(input.TaskID, input.ActionID, input.Revision, input.UserMessage)
+		}
 		if err != nil {
 			return realtimeToolJSON(map[string]any{"error": err.Error()})
 		}
@@ -1611,6 +1669,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// A text session, started by a typed chat request alone, opens no
 	// microphone or speaker and asks the provider for text replies.
 	textOnly := cfg.Benchmark.RealtimeText || voice.Route() == agent.RealtimeAudioRouteText
+	if runtime != nil && runtime.UnifiedUserAgent() {
+		runtime.RecordUserInteraction(!textOnly)
+	}
 	sessionConfig := realtimeProviderSessionConfigWithTools(cfg, runtime, runtimeTools, textOnly)
 	var foregroundToolCalls sync.WaitGroup
 	if runtime != nil {
@@ -1685,6 +1746,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	voice.MarkReady()
 	info := session.Info()
 	semanticEmitter := newRealtimeSemanticEmitter(sink)
+	if semanticEmitter != nil && runtime != nil && runtime.UnifiedUserAgent() {
+		semanticEmitter.conversationID, _ = runtime.UserAgentStreamIdentity()
+		semanticEmitter.sessionEpoch = runtime.NextUserAgentEngineEpoch()
+	}
 	if semanticEmitter != nil {
 		// Open returns only after the managed session has negotiated its media
 		// contract, so publish readiness even for providers that do not expose a
@@ -2024,6 +2089,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	}
 	toolResults := make(chan realtimeToolResult, 16)
 	toolTracker := newRealtimeToolTracker()
+	var deferredTaskUpdates []agenttask.Task
 	var taskBatch realtimeTaskBatch
 	defer taskBatch.close()
 	delivery := newRealtimeTaskEvents(tasks)
@@ -2093,7 +2159,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if taskDrainCancel != nil {
 			taskDrainCancel()
 		}
-		delivery.endSession(append(taskBatch.pending, spokenTaskUpdates...))
+		delivery.endSession(append(append(taskBatch.pending, spokenTaskUpdates...), deferredTaskUpdates...))
 	}()
 	// rejectedResponseRetry is set when the provider refused a response the
 	// session asked for because its own response was running. The request is
@@ -2175,6 +2241,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		for _, task := range spokenTaskUpdates {
 			if why == realtimeRequeueFailed {
 				failedTellings[task.ID]++
+				if failedTellings[task.ID] >= realtimeTaskUpdateTellings && runtime != nil && runtime.UnifiedUserAgent() {
+					deferredTaskUpdates = append(deferredTaskUpdates, task)
+					tasks.DeferTaskUpdates([]agenttask.Task{task})
+					continue
+				}
 				if failedTellings[task.ID] >= realtimeTaskUpdateTellings && (delivery.queue == nil || (!textOnly && task.PendingUserAction == nil)) {
 					givenUp = append(givenUp, task)
 					continue
@@ -2252,8 +2323,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// is told again whatever their words were.
 				unheardTaskUpdates[task.ID] = realtimeRetell
 				settled = append(settled, task)
-			case verdict == agent.InterruptedReportUnwanted || step > 1:
+			case verdict == agent.InterruptedReportUnwanted || (step > 1 && (runtime == nil || !runtime.UnifiedUserAgent())):
 				dropped = append(dropped, task)
+			case step > 1:
+				deferredTaskUpdates = append(deferredTaskUpdates, task)
+				tasks.DeferTaskUpdates([]agenttask.Task{task})
 			case step == 1:
 				unheardTaskUpdates[task.ID] = realtimeAskToRetell
 				settled = append(settled, task)
@@ -2268,7 +2342,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				delete(unheardTaskUpdates, task.ID)
 				delete(interruptions, task.ID)
 			}
-			delivery.settle(dropped)
+			if runtime != nil && runtime.UnifiedUserAgent() {
+				tasks.DismissTaskUpdateDelivery(dropped)
+			} else {
+				delivery.settle(dropped)
+			}
 		}
 		if len(settled) == 0 {
 			return
@@ -2378,7 +2456,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		currentTurnID = ""
 		message := formatRealtimeTaskUpdates(delivering, unheardTaskUpdates)
-		if err := appendRealtimeNoticeMessage(userContext, message); err != nil {
+		appendNotice := func() error { return appendRealtimeNoticeMessage(userContext, message) }
+		if runtime != nil && runtime.UnifiedUserAgent() {
+			ids := make([]string, 0, len(delivering))
+			for _, task := range delivering {
+				ids = append(ids, agent.WorkerEventID(task))
+			}
+			appendNotice = func() error { return runtime.AppendWorkerReport(userContext, ids, message) }
+		}
+		if err := appendNotice(); err != nil {
 			return fmt.Errorf("persist task update in realtime context: %w", err)
 		}
 		if err := textSession.SendText(ctx, message); err != nil {
@@ -3943,6 +4029,52 @@ func agentTaskNotifications(tasks *agenttask.Manager) <-chan struct{} {
 	return tasks.TerminalNotifications()
 }
 
+func agentTaskWakeNotifications(tasks *agenttask.Manager) <-chan struct{} {
+	if tasks == nil {
+		return nil
+	}
+	return tasks.WakeNotifications()
+}
+
+func agentTaskTerminalSequence(tasks *agenttask.Manager) uint64 {
+	if tasks == nil {
+		return 0
+	}
+	return tasks.TerminalSequence()
+}
+
+func agentTaskTerminalState(tasks *agenttask.Manager) ([]agenttask.Task, uint64) {
+	if tasks == nil {
+		return nil, 0
+	}
+	return tasks.TerminalState()
+}
+
+// taskWakeState decides whether a terminal task update should activate the
+// foreground from standby. The watermark is the manager's terminal sequence,
+// so a batch is announced once: a session that could not deliver an update
+// restores it without re-activating in a loop, and the next user activation
+// still picks the update up from the manager.
+type taskWakeState struct {
+	lastSeq uint64
+}
+
+func (s *taskWakeState) shouldActivate(seq uint64) bool {
+	if seq == 0 || seq <= s.lastSeq {
+		return false
+	}
+	s.lastSeq = seq
+	return true
+}
+
+// observeSession records the terminal updates a session is about to consume,
+// whether it goes on to deliver them or restores them on teardown.
+func (s *taskWakeState) observeSession(seq uint64) {
+	if seq > s.lastSeq {
+		s.lastSeq = seq
+	}
+}
+
 func agentTaskUserActionNotifications(tasks *agenttask.Manager) <-chan struct{} {
 	if tasks == nil {
 		return nil
@@ -4759,7 +4891,7 @@ func (p *realtimePlaybackState) currentTime() time.Time {
 }
 
 func (p *realtimePlaybackState) keepAlive(audio realtimePlaybackAudio, format agent.AudioFormat) error {
-	if p.finalizeResponses {
+	if p.finalizeResponses || p.finalized {
 		return nil
 	}
 	if err := p.open(audio, format); err != nil {

@@ -80,10 +80,11 @@ func (textRealtimeAudio) Close(string)                      {}
 // carry over. A nil *RealtimeVoiceSession is a device conversation without
 // Web UI controls, as the loop runs without an agent server.
 type RealtimeVoiceSession struct {
-	audio    RealtimeAudioIO
-	ready    atomic.Bool
-	muted    atomic.Bool
-	silenced atomic.Bool
+	audio            RealtimeAudioIO
+	ready            atomic.Bool
+	muted            atomic.Bool
+	silenced         atomic.Bool
+	speakerMuteEpoch atomic.Uint64
 	// muteChanged wakes the session loop after a mute change, so it can act
 	// on audio that is already queued.
 	muteChanged chan struct{}
@@ -424,6 +425,18 @@ func (s *Server) stopRealtimeVoice() {
 	}
 }
 
+// StopRealtimeTextSession releases an idle text provider connection when its
+// input loop is replaced. Call after foreground admission has settled; unlike
+// voice sessions, text sessions have no public End control or audio to drain.
+func (s *Server) StopRealtimeTextSession() {
+	c := &s.realtimeVoice
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if active := c.running(); active != nil && !active.voice() {
+		active.RequestStop()
+	}
+}
+
 func (s *Server) setRealtimeVoiceMuted(microphone, speaker *bool) bool {
 	c := &s.realtimeVoice
 	c.mu.Lock()
@@ -447,6 +460,9 @@ func (v *RealtimeVoiceSession) SetMuted(microphone, speaker *bool) {
 	}
 	if speaker != nil {
 		v.silenced.Store(*speaker)
+		if *speaker {
+			v.speakerMuteEpoch.Add(1)
+		}
 	}
 	select {
 	case v.muteChanged <- struct{}{}:
@@ -511,4 +527,13 @@ func (s *Server) handleRealtimeVoiceMute(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, s.RealtimeVoiceStatus())
+}
+
+// SpeakerMuteEpoch preserves a mute transition even if mute/unmute events
+// coalesce before the session loop observes them.
+func (v *RealtimeVoiceSession) SpeakerMuteEpoch() uint64 {
+	if v == nil {
+		return 0
+	}
+	return v.speakerMuteEpoch.Load()
 }
