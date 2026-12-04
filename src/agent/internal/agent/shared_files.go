@@ -11,7 +11,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -20,7 +22,46 @@ import (
 	"github.com/google/uuid"
 )
 
-const maxSharedFileBytes int64 = 100 << 20
+const maxSharedFileBytes int64 = 1 << 30
+const sharedStorageReserveBytes int64 = 128 << 20
+const sharedUploadTimeout = 30 * time.Minute
+
+var errSharedStorageFull = errors.New("shared storage has insufficient free space")
+var sharedStorageWriteMu sync.Mutex
+
+// Recheck free space while writing, including clients that did not declare a size.
+// Serialize each bounded write with its check so concurrent API uploads cannot
+// spend the same free bytes. Other processes can still consume space; ENOSPC
+// is handled as a storage failure and the unpublished file is removed.
+type sharedStorageWriter struct {
+	writer    io.Writer
+	available func() (int64, error)
+}
+
+func (s sharedStorageWriter) Write(data []byte) (int, error) {
+	sharedStorageWriteMu.Lock()
+	defer sharedStorageWriteMu.Unlock()
+	available, err := s.available()
+	if err != nil {
+		return 0, err
+	}
+	if int64(len(data)) > available {
+		return 0, errSharedStorageFull
+	}
+	return s.writer.Write(data)
+}
+
+func sharedUploadAvailable() (int64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(sharedFilesDir(), &stat); err != nil {
+		return 0, err
+	}
+	available := int64(stat.Bavail)*int64(stat.Bsize) - sharedStorageReserveBytes
+	if available < 0 {
+		available = 0
+	}
+	return available, nil
+}
 
 // The device mounts persistent userdata here; tests and desktop runs may override it.
 func sharedFilesDir() string {
@@ -204,7 +245,7 @@ func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Minute))
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(sharedUploadTimeout))
 		uploadSharedFile(w, r)
 	case http.MethodGet:
 		entries, err := listSharedFiles(r.URL.Query().Get("path"))
@@ -212,7 +253,13 @@ func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Shared directory unavailable", http.StatusNotFound)
 			return
 		}
-		writeJSON(w, map[string]any{"files": entries, "max_upload_bytes": maxSharedFileBytes})
+		available, err := sharedUploadAvailable()
+		if err != nil {
+			http.Error(w, "Cannot inspect shared storage", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, map[string]any{"files": entries, "max_upload_bytes": maxSharedFileBytes,
+			"available_upload_bytes": available, "reserved_storage_bytes": sharedStorageReserveBytes})
 	case http.MethodDelete:
 		deleteSharedFile(w, r, r.URL.Query().Get("path"))
 	default:
@@ -226,6 +273,10 @@ func uploadSharedFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func uploadSharedFileWithLimit(w http.ResponseWriter, r *http.Request, limit int64) {
+	uploadSharedFileWithStorage(w, r, limit, sharedUploadAvailable)
+}
+
+func uploadSharedFileWithStorage(w http.ResponseWriter, r *http.Request, limit int64, available func() (int64, error)) {
 	r.Body = http.MaxBytesReader(w, r.Body, limit+(1<<20))
 	reader, err := r.MultipartReader()
 	if err != nil {
@@ -248,6 +299,27 @@ func uploadSharedFileWithLimit(w http.ResponseWriter, r *http.Request, limit int
 		http.Error(w, "Shared storage unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	declared := int64(-1)
+	if header := r.Header.Get("X-Aico-File-Size"); header != "" {
+		declared, err = strconv.ParseInt(header, 10, 64)
+		if err != nil || declared < 0 {
+			http.Error(w, "Invalid file size", http.StatusBadRequest)
+			return
+		}
+		if declared > limit {
+			http.Error(w, fmt.Sprintf("File exceeds upload limit (%d bytes)", limit), http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
+	free, err := available()
+	if err != nil {
+		http.Error(w, "Cannot inspect shared storage", http.StatusServiceUnavailable)
+		return
+	}
+	if free <= 0 || declared > free {
+		http.Error(w, "Not enough shared storage; delete files and try again", http.StatusInsufficientStorage)
+		return
+	}
 	root, err := os.OpenRoot(sharedFilesDir())
 	if err != nil {
 		http.Error(w, "Shared storage unavailable", http.StatusServiceUnavailable)
@@ -262,14 +334,22 @@ func uploadSharedFileWithLimit(w http.ResponseWriter, r *http.Request, limit int
 	}
 	defer root.Remove(temp)
 	defer file.Close()
-	size, err := io.Copy(file, io.LimitReader(part, limit+1))
+	size, err := io.CopyBuffer(sharedStorageWriter{writer: file, available: available}, io.LimitReader(part, limit+1), make([]byte, 256<<10))
 	var limitErr *http.MaxBytesError
 	if size > limit || errors.As(err, &limitErr) {
-		http.Error(w, "File exceeds 100 MiB upload limit", http.StatusRequestEntityTooLarge)
+		http.Error(w, fmt.Sprintf("File exceeds upload limit (%d bytes)", limit), http.StatusRequestEntityTooLarge)
+		return
+	}
+	if errors.Is(err, errSharedStorageFull) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		http.Error(w, "Not enough shared storage; delete files and try again", http.StatusInsufficientStorage)
 		return
 	}
 	if err != nil {
 		http.Error(w, "Upload failed", http.StatusBadRequest)
+		return
+	}
+	if declared >= 0 && size != declared {
+		http.Error(w, "File size changed during upload", http.StatusBadRequest)
 		return
 	}
 	if _, err := reader.NextPart(); err != io.EOF {
