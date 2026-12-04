@@ -93,6 +93,8 @@ label.wide, .wide { margin-bottom: 12px; }
 #bundle-status .ok { color: var(--pass); }
 #bundle-status .missing { color: var(--fail); }
 .targets { margin-top: 4px; }
+.rv-image { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 10px; }
+.rv-image label { flex-direction: row; align-items: center; gap: 6px; font-weight: 400; }
 .confirm { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; font-weight: 400; }
 #log .gx { color: #86efac; }
 #log .rv { color: #e2e8f0; }

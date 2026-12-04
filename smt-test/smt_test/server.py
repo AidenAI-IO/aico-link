@@ -18,7 +18,8 @@ from .runner import EventBus, Run
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 SETTINGS_FILE = os.path.join(plan.TOOL_DIR, ".settings.json")
 DEFAULT_USER = "aico"
-DEFAULT_PASSWORD = "luckfox"
+# aico password of the factory test image (scripts/debian-system/build.sh factory-test).
+DEFAULT_PASSWORD = "Aico1234"
 
 
 def list_ports(refresh_probes=True):
@@ -56,7 +57,7 @@ def load_settings():
 def save_settings(settings):
     """Merge the non-secret settings of a run into the settings file."""
     keys = ("mcu_port", "rv_port", "user", "suites", "mcu_reference", "boot_timeout",
-            "flash_mcu_port", "gx_port", "bundle", "targets", "mode")
+            "flash_mcu_port", "gx_port", "bundle", "targets", "rv_image", "mode")
     keep = load_settings()
     keep.update({key: settings[key] for key in keys if key in settings and settings[key] is not None})
     try:
@@ -194,11 +195,15 @@ class Station:
             raise ValueError("烧录 GX8002 需要选择 GX8002 串口")
         if "rv1106" in targets and not request.get("confirm_erase"):
             raise ValueError("RV1106 全量烧录会清空 userdata，请勾选确认")
+        rv_image = request.get("rv_image") or "production"
+        if rv_image not in flash.RV_IMAGES:
+            raise ValueError(f"未知的 RV1106 镜像：{rv_image}")
         bundle = os.path.abspath(os.path.expanduser((request.get("bundle") or plan.DEFAULT_BUNDLE).strip()))
         label = (request.get("label") or "").strip()
         public = {"mode": "flash", "label": label, "flash_mcu_port": mcu_port and mcu_port["device"],
-                  "gx_port": gx_port and gx_port["device"], "bundle": bundle, "targets": targets}
-        context = {"mcu_port": mcu_port, "gx_port": gx_port, "bundle_dir": bundle, "targets": targets}
+                  "gx_port": gx_port and gx_port["device"], "bundle": bundle, "targets": targets, "rv_image": rv_image}
+        context = {"mcu_port": mcu_port, "gx_port": gx_port, "bundle_dir": bundle, "targets": targets,
+                   "rv_image": rv_image}
         return self._launch(plan.build_flash({"targets": targets}), context, public, "flash-" + label if label else "flash")
 
     def _launch(self, steps, context, public, label):

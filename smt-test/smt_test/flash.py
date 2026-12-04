@@ -12,7 +12,11 @@
   flash is backed up and the oscillator trim record at 0xFF000 is checked
   before anything is written; only the image is written.
 - RV1106: the full update.img over USB with Rockchip's upgrade_tool, once
-  the board shows up in Maskrom or Loader mode. This erases userdata.
+  the board shows up in Maskrom or Loader mode. This erases userdata. The
+  bundle may hold two: the production image and the factory test image
+  (scripts/debian-system/build.sh factory-test), whose aico account has the
+  station's default password. Boards are tested on the factory test image
+  and get the production image before they ship.
 """
 import hashlib
 import os
@@ -35,8 +39,15 @@ REPO_DIR = os.path.dirname(TOOL_DIR)
 MCU_IMAGE = "mcu/aico-power-hub.bin"
 GX_IMAGE = "gx8002/mcu_nor.bin"
 RV_IMAGE = "rv1106/update.img"
+RV_FACTORY_IMAGE = "rv1106/update-factory-test.img"
+RV_IMAGES = {"production": RV_IMAGE, "factory": RV_FACTORY_IMAGE}
 TARGETS = ("mcu", "gx8002", "rv1106")
 IMAGES = {"mcu": MCU_IMAGE, "gx8002": GX_IMAGE, "rv1106": RV_IMAGE}
+
+
+def image_of(target, rv_image="production"):
+    """Bundle-relative path of the image flashed to target."""
+    return RV_IMAGES[rv_image] if target == "rv1106" else IMAGES[target]
 
 PACK_NAME = "GigaDevice.GD32L23x_DFP.2.3.0.pack"
 PACK_SHA256 = "6b78b378091286d076f4c7d08351b8d6238aee103e55f815f188b8cc97acd5bd"
@@ -94,7 +105,7 @@ def bundle_overview(bundle):
         "path": bundle,
         "exists": exists,
         "images": {target: exists and os.path.isfile(os.path.join(bundle, relative))
-                   for target, relative in IMAGES.items()},
+                   for target, relative in {**IMAGES, "rv1106_factory": RV_FACTORY_IMAGE}.items()},
         "sums": exists and os.path.isfile(os.path.join(bundle, "SHA256SUMS")),
     }
 
@@ -137,7 +148,7 @@ def step_bundle(ctx, rep):
     files = {}
     for index, target in enumerate(targets):
         rep.progress(index / len(targets))
-        relative = IMAGES[target]
+        relative = image_of(target, ctx.get("rv_image", "production"))
         path = os.path.join(bundle, relative)
         if not os.path.isfile(path):
             rep.fail(f"缺少 {relative}")
@@ -184,6 +195,8 @@ def step_bundle(ctx, rep):
         docker_ok(ctx, rep)
 
     if "rv1106" in files:
+        if ctx.get("rv_image") == "factory":
+            rep.warn("RV1106 将烧录工厂测试镜像（aico 有已知密码）：检测完成后、出货之前必须烧录正式 update.img")
         tool = upgrade_tool_path()
         if tool is None or not os.access(tool, os.X_OK):
             rep.fail(f"找不到可在本机运行的 upgrade_tool（{platform.system()} {platform.machine()}）")
@@ -837,7 +850,8 @@ def step_rv_flash(ctx, rep):
         elif line and not line.startswith("Using "):
             rep.detail(line[:80])
 
-    rep.detail("全量烧录 update.img（会清空 userdata）")
+    name = os.path.basename(ctx["files"]["rv1106"])
+    rep.detail(f"全量烧录 {name}（会清空 userdata）")
     try:
         rc, lines = run_tool([tool, "uf", ctx["files"]["rv1106"]], os.path.dirname(tool), on_line,
                              rep.cancelled, 1800)
@@ -846,7 +860,7 @@ def step_rv_flash(ctx, rep):
         return
     text = "\n".join(lines)
     if rc == 0 and re.search(r"Upgrade firmware ok", text, re.I):
-        rep.passed("RV1106 update.img 烧录完成，板子将自动重启")
+        rep.passed(f"RV1106 {name} 烧录完成，板子将自动重启")
     else:
         last = next((line for line in reversed(lines) if "fail" in line.lower()), lines[-1] if lines else "")
         rep.fail(f"RV1106 烧录失败（upgrade_tool 退出码 {rc}）：{last}")

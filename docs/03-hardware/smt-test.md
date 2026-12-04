@@ -37,9 +37,36 @@ rail (VCHG), not 3.3 V; leave it unconnected.
 - The RV1106 has an image on eMMC and boots it. The station waits for the
   login prompt, so the board can be powered before or after the run starts.
 - The station logs in on the debug UART as `aico` with the password from the
-  advanced settings (default `luckfox`) and uses `sudo`. A freshly flashed
-  image locks the `aico` account until a device password is set, so prepare
-  test images with a known password.
+  advanced settings (default `Aico1234`) and uses `sudo`. The production
+  image locks the `aico` account until the owner sets a device password, so
+  boards are tested on the factory test image (see
+  [Factory test image](#factory-test-image)) and get the production image
+  before they ship.
+
+### Factory test image
+
+The factory test image is the production image with a device password
+already in userdata. At boot, `aico-lan-access-sync` applies it to the `aico`
+account as it does for a password set in Config Web, so console login and
+`sudo` work with it. Boot, rootfs and the production `update.img` are
+unchanged. Build it on the Linux build host after the `images` and `config`
+actions:
+
+```bash
+AICO_FACTORY_TEST_PASSWORD=Aico1234 scripts/debian-system/build.sh factory-test
+```
+
+It writes `output/debian-system/image-factory-test/update-factory-test.img`.
+`AICO_FACTORY_TEST_PASSWORD` defaults to `Aico1234` and follows the device
+password rules (6 to 72 bytes); a different value must also be entered in the
+station's advanced settings. The image also carries the marker
+`/userdata/system/factory-test`. The production audit fails when userdata
+holds a device password or the marker, and the station's 板卡信息 step warns
+when it finds the marker.
+
+The production flow is: flash the factory test image, run the checks, then
+flash the production `update.img`. Flashing replaces userdata, so the known
+password does not survive onto a shipped board.
 
 ## Checks
 
@@ -54,7 +81,7 @@ reported as skipped, so one fault does not produce a cascade of failures.
 | MCU 运行状态 | MCU connect | The RAM debug log (located by its header) grows within 6.5 s; board variant line; the last battery refresh: charger and BQ27220 gauge I2C answers |
 | RV1106 启动 | ports | A login or shell prompt appears within the boot timeout (default 150 s); two `Booting Linux` banners mean a reboot loop and fail the step, with the count of kernel `voltage jitter detected` reports |
 | RV1106 登录 | boot | Login, `sudo` to root; kernel console messages are silenced (`dmesg -n 1`) for the run and restored afterwards |
-| RV1106 板卡信息 | login | Device tree model is Aico Link; OS and kernel; eMMC present; memory; `systemctl is-system-running` |
+| RV1106 板卡信息 | login | Device tree model is Aico Link; OS and kernel; eMMC present; memory; `systemctl is-system-running`; a warning when the board runs the factory test image |
 | 上传检测脚本 | login | `scripts/board/` of this checkout, with `overlay-debian/usr/bin/aico-power`, is uploaded over the UART (base64, verified by SHA-256) to `/tmp/aico-smt/board` |
 | 基础冒烟 … 休眠唤醒 | upload | The selected suites of [Board hardware tests](board-hardware-tests.md), run with `board_hw_test.sh --only <suite>` |
 
@@ -122,8 +149,13 @@ folder holds, and the station remembers the choice. The bundle folder holds:
 | `mcu/GigaDevice.GD32L23x_DFP.2.3.0.pack` | GigaDevice flash algorithm (pinned SHA-256; copy from aico-mcu `third_party/packs/`) |
 | `gx8002/mcu_nor.bin` | GX8002 image |
 | `gx8002/bootx` | NationalChip bootx v1.12.15 (pinned SHA-256; from gx8002-lvp-tws `tools/bootx/`) |
-| `rv1106/update.img` | RV1106 full image |
-| `SHA256SUMS` | Checksums of the three images, checked before flashing |
+| `rv1106/update.img` | RV1106 production image |
+| `rv1106/update-factory-test.img` | RV1106 factory test image (see [Factory test image](#factory-test-image)) |
+| `SHA256SUMS` | Checksums of the images, checked before flashing |
+
+Under RV1106 镜像 the operator picks which RV1106 image to flash: the factory
+test image before the checks, or the production image before the board
+ships. The choice is remembered; it starts on the production image.
 
 The steps:
 
@@ -132,7 +164,7 @@ The steps:
 | 固件包检查 | Image checksums against `SHA256SUMS`, the MCU image's vector table, the GX8002 image size (at most 512 KiB), the pack, bootx, Docker and `upgrade_tool` |
 | MCU 固件烧录 | The procedure of aico-mcu `scripts/flash.py`: two matching full-flash reads saved as a backup, reset-halt with interrupts off, sector programming of the image only, full readback and option-byte check, reset, and a check that the core runs. An MCU that already holds the image is left alone |
 | GX8002 固件烧录 | bootx dumps the whole 1 MiB flash as a backup; the run stops unless the oscillator trim record (`GRUS` at `0xFF000`) is present. bootx then writes the image at offset 0, reads it back, reads the trim record again and reboots the chip; the step finally looks for `osc_trim=1` in the GX8002 boot log |
-| RV1106 固件烧录 | Waits up to 300 s for a Rockchip device in Maskrom or Loader mode, then runs `upgrade_tool uf update.img`. A blank board enters Maskrom by itself; a board with a system needs BOOT held while USB-C is plugged in. This erases all data on the eMMC, userdata included, and the page asks for a confirmation |
+| RV1106 固件烧录 | Waits up to 300 s for a Rockchip device in Maskrom or Loader mode, then runs `upgrade_tool uf` with the chosen image. A blank board enters Maskrom by itself; a board with a system needs BOOT held while USB-C is plugged in. This erases all data on the eMMC, userdata included, and the page asks for a confirmation |
 
 bootx is only available for Linux x86-64, so the station runs it in a
 `linux/amd64` container (`python:3.12-slim`, pulled on first use; Docker

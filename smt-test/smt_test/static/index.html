@@ -46,7 +46,7 @@
         <span id="bundle" class="folder-path" title=""></span>
         <button id="choose-bundle" type="button">选择文件夹…</button>
       </div>
-      <small id="bundle-status" class="muted">包含 mcu/aico-power-hub.bin、gx8002/mcu_nor.bin、rv1106/update.img 和 SHA256SUMS</small>
+      <small id="bundle-status" class="muted">包含 mcu/aico-power-hub.bin、gx8002/mcu_nor.bin、rv1106/update.img（正式）、rv1106/update-factory-test.img（工厂测试）和 SHA256SUMS</small>
     </div>
     <div class="suites targets">
       <label class="suite"><input type="checkbox" value="mcu" checked>
@@ -54,7 +54,12 @@
       <label class="suite"><input type="checkbox" value="gx8002" checked>
         <span><b>GX8002 语音芯片</b><small class="muted">bootx 写入 mcu_nor.bin；先整片备份并确认 0xFF000 校准记录（需要 Docker）</small></span></label>
       <label class="suite"><input type="checkbox" value="rv1106" checked>
-        <span><b>RV1106 系统</b><small class="muted">USB-C 全量烧录 update.img；全新板自动进入 Maskrom，已有系统请按住 BOOT 再插 USB-C</small></span></label>
+        <span><b>RV1106 系统</b><small class="muted">USB-C 全量烧录；全新板自动进入 Maskrom，已有系统请按住 BOOT 再插 USB-C</small></span></label>
+    </div>
+    <div class="rv-image">
+      <span class="field-title">RV1106 镜像</span>
+      <label><input type="radio" name="rv-image" value="factory"> 工厂测试镜像（update-factory-test.img，用于 SMT 检测）</label>
+      <label><input type="radio" name="rv-image" value="production" checked> 正式镜像（update.img，出货前烧录）</label>
     </div>
     <label class="confirm"><input id="confirm-erase" type="checkbox"> 我确认 RV1106 全量烧录会清空板上的全部数据（含 userdata）</label>
 

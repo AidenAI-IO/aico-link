@@ -271,8 +271,8 @@ def step_login(ctx, rep):
     while True:
         text = console.text(since)
         if LOGIN_FAILED.search(text) or LOGIN_PROMPT.search(text.rstrip("\n").rsplit("\n", 1)[-1]):
-            rep.fail(f"{user} 登录失败：用户名或密码不对。新镜像在设置设备密码之前 aico 账户是锁定的，"
-                     "需要用设置过密码的镜像或先设置设备密码")
+            rep.fail(f"{user} 登录失败：用户名或密码不对。正式镜像在设置设备密码之前 aico 账户是锁定的，"
+                     "检测请烧录工厂测试镜像（update-factory-test.img）")
             return
         if console.wait_quiet(1.0, 1.2) and classify_tail(console.tail(200)) == "shell":
             break
@@ -331,6 +331,7 @@ INFO_SCRIPT = (
     "printf 'mem_kb=%s\\n' \"$(awk '/MemTotal/{print $2}' /proc/meminfo)\"; "
     "printf 'emmc_sectors=%s\\n' \"$(cat /sys/block/mmcblk0/size 2>/dev/null)\"; "
     "printf 'uptime=%s\\n' \"$(cut -d' ' -f1 /proc/uptime)\"; "
+    "printf 'factory_test=%s\\n' \"$(test -e /userdata/system/factory-test && echo yes)\"; "
     "printf 'system=%s\\n' \"$(systemctl is-system-running 2>/dev/null)\"; "
     "printf 'failed=%s\\n' \"$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | tr '\\n' ' ')\""
 )
@@ -376,6 +377,10 @@ def step_info(ctx, rep):
         rep.warn(f"systemd 状态 {system}，失败的服务：{failed}")
     else:
         rep.warn(f"systemd 状态 {system or '未知'}")
+    if info.get("factory_test") == "yes":
+        rep.warn("板上是工厂测试镜像（aico 有已知密码）：检测完成后、出货之前必须烧录正式 update.img")
+    else:
+        rep.passed("板上是正式镜像")
 
 
 def step_upload(ctx, rep):

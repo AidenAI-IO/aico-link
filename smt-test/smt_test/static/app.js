@@ -63,6 +63,9 @@ async function loadState() {
   if (settings.targets) {
     document.querySelectorAll(".targets input").forEach((i) => { i.checked = settings.targets.includes(i.value); });
   }
+  if (settings.rv_image) {
+    document.querySelectorAll('input[name="rv-image"]').forEach((i) => { i.checked = i.value === settings.rv_image; });
+  }
   $("flash-state-error").hidden = !state.error;
   $("flash-state-error").textContent = state.error || "";
   $("suites").innerHTML = state.suites.map((s) => `
@@ -71,7 +74,7 @@ async function loadState() {
   return state;
 }
 
-const TARGET_NAMES = { mcu: "MCU", gx8002: "GX8002", rv1106: "RV1106" };
+const TARGET_NAMES = { mcu: "MCU", gx8002: "GX8002", rv1106: "RV1106 正式", rv1106_factory: "RV1106 工厂测试" };
 
 function showBundle(bundle) {
   const path = bundle.path || "";
@@ -150,6 +153,7 @@ async function startFlash() {
     label: $("flash-label").value,
     bundle: $("bundle").dataset.path || "",
     targets,
+    rv_image: (document.querySelector('input[name="rv-image"]:checked') || {}).value || "production",
     confirm_erase: $("confirm-erase").checked,
   };
   const error = (text) => { $("flash-start-error").textContent = text; };
