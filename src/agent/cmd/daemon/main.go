@@ -248,6 +248,13 @@ func main() {
 	}
 	defer server.Close()
 	inputs := newInputLifecycle(runtime, server)
+	if tasks := newAgentTaskManager(runtime, server.BackgroundTaskActivity()); tasks != nil {
+		if recorder := server.CollaborationRecorder(); recorder != nil {
+			tasks.SetEventSink(recorder)
+		}
+		server.SetAgentTasks(tasks)
+		inputs.tasks = tasks
+	}
 	if !*classicVoice {
 		inputs.classicVoiceDisabled = true
 		logging.Infof("agent", "startup", "Classic voice disabled by -classic-voice=false: the stt input mode is text only; realtime is unaffected")

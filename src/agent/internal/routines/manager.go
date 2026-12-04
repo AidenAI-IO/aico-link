@@ -30,15 +30,33 @@ type MCU interface {
 }
 
 type Routine struct {
-	ID        string    `json:"id"`
-	Task      string    `json:"task"`
-	SessionID string    `json:"session_id"`
-	RunAt     time.Time `json:"run_at"`
-	IntervalS int64     `json:"interval_s"`
-	Status    string    `json:"status"`
-	LastRunAt time.Time `json:"last_run_at,omitempty"`
-	Result    string    `json:"result,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	ID        string     `json:"id"`
+	Task      string     `json:"task"`
+	SessionID string     `json:"session_id"`
+	GUI       *GUIOrigin `json:"gui,omitempty"`
+	RunAt     time.Time  `json:"run_at"`
+	IntervalS int64      `json:"interval_s"`
+	Status    string     `json:"status"`
+	LastRunAt time.Time  `json:"last_run_at,omitempty"`
+	Result    string     `json:"result,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// GUIOrigin identifies an isolated worker conversation and its registered
+// tools. Older schedules use the shared backend conversation.
+type GUIOrigin struct {
+	Folder        string   `json:"folder"`
+	Tools         []string `json:"tools"`
+	ModelIdentity string   `json:"model_identity"`
+}
+
+func (r Routine) clone() Routine {
+	if r.GUI != nil {
+		origin := *r.GUI
+		origin.Tools = slices.Clone(origin.Tools)
+		r.GUI = &origin
+	}
+	return r
 }
 
 type State struct {
@@ -120,7 +138,11 @@ func (m *Manager) Close() {
 func (m *Manager) List() ([]Routine, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.state.Routines), m.timerErr
+	items := slices.Clone(m.state.Routines)
+	for i := range items {
+		items[i] = items[i].clone()
+	}
+	return items, m.timerErr
 }
 
 func (m *Manager) OwnsTimer() bool {
@@ -170,6 +192,7 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 			return Routine{}, errors.New("wait for the running routine to stop before updating it")
 		}
 		r.SessionID = next.Routines[index].SessionID
+		r.GUI = next.Routines[index].GUI
 	} else {
 		if len(next.Routines) >= 1000 {
 			return Routine{}, errors.New("routine storage is full")
@@ -189,7 +212,7 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	r.RunAt, r.Status = r.RunAt.UTC(), "scheduled"
 	next.OwnsTimer = true
 	if index < 0 {
-		next.Routines = append(next.Routines, r)
+		next.Routines = append(next.Routines, r.clone())
 	} else {
 		next.Routines[index] = r
 	}
@@ -200,7 +223,7 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	// routine visible for reconciliation, with a separate timer_error in List.
 	m.reconcileLocked(ctx)
 	m.signal(m.changed)
-	return r, nil
+	return r.clone(), nil
 }
 
 func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
@@ -223,7 +246,7 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 	}
 	m.reconcileLocked(ctx)
 	m.signal(m.changed)
-	return m.state.Routines[i], nil
+	return m.state.Routines[i].clone(), nil
 }
 
 // Clear removes every routine, releases the MCU wakeup timer when owned, and
@@ -531,7 +554,7 @@ func (m *Manager) worker() {
 			ctx, stop := context.WithCancel(m.ctx)
 			m.activeID, m.activeStop = r.ID, stop
 			m.mu.Unlock()
-			result, err := m.run(ctx, r)
+			result, err := m.run(ctx, r.clone())
 			shutdown := m.ctx.Err() != nil
 			if ctx.Err() != nil && err == nil {
 				err = ctx.Err()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"aico-agent/internal/agent"
@@ -9,10 +10,15 @@ import (
 	"aico-agent/internal/stream"
 )
 
+// workerRuntime executes each dequeued task with the resources supplied by its producer.
+type workerRuntime interface {
+	Run(context.Context, agent.RunRequest) (agent.RunResult, error)
+}
+
 // runtimeAgentTaskRunner adapts the legacy agent Runtime to the narrow
 // orchestration boundary owned by internal/agenttask.
 type runtimeAgentTaskRunner struct {
-	runtime *agent.Runtime
+	runtime workerRuntime
 	// activity shows each task's steps on the phone's Live Activity; nil
 	// leaves it alone.
 	activity *agent.BackgroundTaskActivity
@@ -22,14 +28,38 @@ func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activ
 	if !cfg.UseBackendAgentEffective() {
 		return nil
 	}
-	manager := agenttask.NewManager(runtimeAgentTaskRunner{runtime: runtime, activity: activity})
-	if activity != nil {
-		manager.SetLifecycleObserver(activity.Observe)
+	return newAgentTaskManager(runtime, activity)
+}
+
+func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
+	var worker workerRuntime
+	if runtime != nil {
+		worker = runtime
 	}
+	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity}
+	var manager *agenttask.Manager
+	if runtime == nil {
+		manager = agenttask.NewManager(runner)
+	} else {
+		manager = runtime.TaskManager()
+		manager.SetRunner(runner)
+	}
+	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
+		if task.Kind == agenttask.KindRecap && phase == "terminal" && runtime != nil {
+			runtime.WakeMemoryMaintenance()
+		}
+		if activity != nil {
+			activity.Observe(task, phase)
+		}
+	})
 	return manager
 }
 
-func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
+func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, input string) (string, error) {
+	if r.runtime == nil {
+		return "", errors.New("worker runtime is unavailable")
+	}
+	prompt := agent.WorkerUserMessage(task.Prompt, input)
 	// Run events advance the task's Live Activity step; the manager's
 	// lifecycle observer starts and settles it.
 	taskID := ""
@@ -43,17 +73,15 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 			return nil
 		}
 	}
-	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
 	request := agent.RunRequest{
 		WaitForIdle:             true,
 		Input:                   prompt,
 		Turn:                    agent.NewTextTurnInput(prompt, nil),
 		AsyncEpisodeMaintenance: true,
 		UserActionHandler:       actionHandler,
-		// Each task starts clean; the foreground writes self-contained tasks.
-		FreshConversation:          agenttask.FirstRunFromContext(ctx),
-		TaskConversationID:         conversationID,
-		OnTaskConversationComplete: recordConversation,
+		// A new worker: its context is only the task system prompt and this
+		// user message. The shared backend conversation is left untouched.
+		Worker: &task.Request,
 	}
 	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
 		request.StreamScope = stream.EventScope{TaskID: observation.Task.ID}

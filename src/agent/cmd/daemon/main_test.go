@@ -571,7 +571,7 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
 		t.Fatalf("decode created task: %v", err)
 	}
-	if created.Status != agenttask.StatusQueued || created.ID == "" {
+	if created.Status != agenttask.StatusQueued || created.ID == "" || created.Kind != agenttask.KindGUI {
 		t.Fatalf("created task = %+v", created)
 	}
 
@@ -751,8 +751,8 @@ func decodeRealtimeTaskQuery(t *testing.T, output string) []agenttask.Task {
 
 func TestFormatRealtimeTaskUpdatesAggregatesResults(t *testing.T) {
 	message := formatRealtimeTaskUpdates([]agenttask.Task{
-		{ID: "task_1", Prompt: "first", Status: agenttask.StatusCompleted, Result: "done"},
-		{ID: "task_2", Prompt: "second", Status: agenttask.StatusFailed, Error: "boom"},
+		{ID: "task_1", Request: agenttask.Request{Prompt: "first"}, Status: agenttask.StatusCompleted, Result: "done"},
+		{ID: "task_2", Request: agenttask.Request{Prompt: "second"}, Status: agenttask.StatusFailed, Error: "boom"},
 	}, map[string]realtimeRetelling{"task_2": realtimeRetell})
 	for _, value := range []string{"task_1", "task_2", "done", "boom"} {
 		if !strings.Contains(message, value) {
@@ -916,7 +916,7 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notice := formatRealtimeTaskUpdates([]agenttask.Task{{ID: "task_news", Status: agenttask.StatusCompleted, Prompt: "read the news", Result: "three headlines"}}, nil)
+	notice := formatRealtimeTaskUpdates([]agenttask.Task{{ID: "task_news", Status: agenttask.StatusCompleted, Request: agenttask.Request{Prompt: "read the news"}, Result: "three headlines"}}, nil)
 	if err := appendRealtimeNoticeMessage(manager, notice); err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +980,7 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, task := range []agenttask.Task{{ID: "task_gone", Prompt: "browse the feed"}, {ID: "task_done", Prompt: "read the news"}, live, stopped} {
+	for i, task := range []agenttask.Task{{ID: "task_gone", Request: agenttask.Request{Prompt: "browse the feed"}}, {ID: "task_done", Request: agenttask.Request{Prompt: "read the news"}}, live, stopped} {
 		call := realtimevoice.Event{CallID: fmt.Sprintf("call_%d", i), Name: realtimeCreateTaskTool, Arguments: `{}`}
 		output, _ := json.Marshal(task)
 		if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: task.Prompt}); err != nil {
@@ -1142,7 +1142,7 @@ type fakeBackgroundTaskRunner struct {
 	release chan struct{}
 }
 
-func (r *fakeBackgroundTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
+func (r *fakeBackgroundTaskRunner) Run(ctx context.Context, _ agenttask.Task, prompt string) (string, error) {
 	r.started <- prompt
 	select {
 	case <-r.release:

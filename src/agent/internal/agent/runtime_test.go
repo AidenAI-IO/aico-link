@@ -2,6 +2,7 @@ package agent
 
 import (
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agenttask"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -3379,7 +3380,68 @@ func TestRuntimeRunOpenRouterUsesToolsWithoutStreaming(t *testing.T) {
 	}
 }
 
-func TestRuntimeRunFakeProviderUsesFunctionAgentToolCalls(t *testing.T) {
+func TestRuntimeArchivesCancelledGUIWorker(t *testing.T) {
+	for _, blockArchive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("archiveBlocked=%t", blockArchive), func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+			started := make(chan struct{})
+			slow := &blockingTool{name: "slow", description: "Slow tool.", started: started, canceled: make(chan struct{})}
+			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: &strictToolPairModel{}}, NewMemoryManager(""),
+				&ToolSet{tools: map[string]langtools.Tool{"slow": slow}}, NewSkillIndex())
+			t.Cleanup(func() { _ = rt.Close() })
+			req := RunRequest{Input: "look up the bookshop", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Tools: agenttask.NamedTools("slow")}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := rt.Run(ctx, req); done <- err }()
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatalf("GUI run ended before tool call: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("GUI tool did not start")
+			}
+			chunks := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "chunks")
+			if blockArchive {
+				if err := os.WriteFile(chunks, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cancel()
+			err := <-done
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("GUI run returned %v", err)
+			}
+			if blockArchive {
+				if !strings.Contains(err.Error(), "archive GUI session") {
+					t.Fatalf("archive failure missing from %v", err)
+				}
+				if err := os.Remove(chunks); err != nil {
+					t.Fatal(err)
+				}
+				req.Input = "check the weather"
+				if _, err := rt.Run(context.Background(), req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			index, err := loadChunkIndexFromPath(filepath.Join(chunks, "index.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			matches := 0
+			for _, chunk := range index.Chunks {
+				if strings.Contains(chunk.Summary, "look up the bookshop") && strings.Contains(chunk.Summary, "Interrupt [canceled]") {
+					matches++
+				}
+			}
+			if matches != 1 {
+				t.Fatalf("expected one archived interrupted run, got %+v", index.Chunks)
+			}
+		})
+	}
+}
+
+func TestRuntimeIsolatedWorkerUsesTaskTools(t *testing.T) {
 	model := &scriptedModel{
 		responses: roleToolResponses("audio_volume", `{"__arg1":"{}"}`, "The current audio volume is 42."),
 	}
@@ -3401,13 +3463,18 @@ func TestRuntimeRunFakeProviderUsesFunctionAgentToolCalls(t *testing.T) {
 		NewSkillIndex(),
 	)
 
-	result, err := runtime.Run(context.Background(), RunRequest{Input: "当前音量是多少？"})
+	result, err := runtime.Run(context.Background(), RunRequest{Worker: &agenttask.Request{Kind: agenttask.KindGUI, SystemPrompt: "Report the volume.", Tools: agenttask.NamedTools("audio_volume")}, Input: "当前音量是多少？"})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 
 	if result.Output != "The current audio volume is 42." {
 		t.Fatalf("unexpected output: %q", result.Output)
+	}
+	for _, tools := range model.tools {
+		if len(tools) != 1 || tools[0].Function.Name != "audio_volume" {
+			t.Fatalf("worker model received tools %+v", tools)
+		}
 	}
 	if len(tool.inputs) != 1 || tool.inputs[0] != "{}" {
 		t.Fatalf("unexpected tool inputs: %#v", tool.inputs)

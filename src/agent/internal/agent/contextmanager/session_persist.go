@@ -54,16 +54,25 @@ func CurrentSessionID(sessionFolder string) string {
 
 // fetchCurrentSession fetches the current session ID from the session folder, should be called when initializing the context manager.
 func fetchCurrentSession(sessionFolder string) string {
-	// sessionFolder/.current_session content is the session ID
-	sessionID := ""
-	sessionIDFile := filepath.Join(sessionFolder, ".current_session")
-	if _, err := os.Stat(sessionIDFile); err == nil {
-		content, err := os.ReadFile(sessionIDFile)
-		if err == nil {
-			sessionID = strings.TrimSpace(string(content))
-		}
+	id, _ := ReadCurrentSessionID(sessionFolder)
+	return id
+}
+
+// ReadCurrentSessionID returns an empty ID for a new session folder and
+// reports an unreadable pointer so callers can preserve it for recovery.
+func ReadCurrentSessionID(sessionFolder string) (string, error) {
+	content, err := os.ReadFile(filepath.Join(sessionFolder, ".current_session"))
+	if os.IsNotExist(err) {
+		return "", nil
 	}
-	return sessionID
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(content))
+	if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
+		return "", fmt.Errorf("invalid current session ID in %s", sessionFolder)
+	}
+	return id, nil
 }
 
 func saveCurrentSession(sessionFolder string, sessionID string) error {

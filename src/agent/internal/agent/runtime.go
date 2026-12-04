@@ -25,6 +25,7 @@ import (
 	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agent/statemanager"
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcpclient"
 	"aico-agent/internal/routines"
@@ -75,6 +76,8 @@ type Runtime struct {
 	configMu                sync.RWMutex
 	models                  model.Model
 	memories                *MemoryManager
+	taskManagerMu           sync.Mutex
+	taskManager             *agenttask.Manager
 	tools                   *ToolSet
 	mcpClients              *mcpclient.Manager
 	skills                  *SkillManager
@@ -142,6 +145,7 @@ type RunRequest struct {
 	// Scheduled work waits for the current run and retains its conversation.
 	WaitForIdle       bool
 	ResumeSessionID   string
+	guiOrigin         *routines.GUIOrigin
 	Input             string
 	Attachments       []InputAttachment
 	Turn              TurnInput
@@ -187,6 +191,9 @@ type RunRequest struct {
 	// FreshConversation starts the run in a conversation that keeps only the
 	// system message, so a background task does not carry earlier tasks.
 	FreshConversation bool
+	// Worker supplies the complete definition of an isolated queued task.
+	Worker       *agenttask.Request `json:"-"`
+	SystemPrompt string
 	// TaskConversationID restores a task checkpoint as a revision of the current
 	// conversation. ResumeSessionID remains the scheduled-work lineage guard.
 	TaskConversationID string
@@ -819,6 +826,9 @@ func (r *Runtime) startMemoryWorker(runtimeLogger *Logger) {
 	if runtimeLogger != nil {
 		plane.logger = runtimeLogger
 	}
+	plane.memoryWorkerMu.Lock()
+	plane.tasks = r.TaskManager()
+	plane.memoryWorkerMu.Unlock()
 	err := plane.StartMemoryWorker(r.models)
 	r.episodeMemoryInitErr = err
 	if err == nil {
@@ -1015,6 +1025,18 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}()
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return RunResult{}, err
+	}
+	if task := req.Worker; task != nil {
+		req.SystemPrompt = task.SystemPrompt
+		req.Input = taskInput(req.Input, task.Material)
+		req.Turn = NewTextTurnInput(req.Input, nil)
+		req.MaxTokens = task.MaxTokens
+		if task.Kind == agenttask.KindBackground || task.Kind == agenttask.KindRecap {
+			return r.runWorker(ctx, req)
+		}
 	}
 	if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok {
 		plane.MemoryTaskStarted()
@@ -1236,6 +1258,22 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 
 	availableTools = r.availableTools()
+	if req.Worker != nil {
+		var defs []agenttask.Tool
+		for _, tool := range req.Worker.Tools {
+			switch tool.Name() {
+			case conactFold, conactSearch, conactGoto:
+				if tool.Implementation == nil {
+					continue
+				} // Created with the device session below.
+			}
+			defs = append(defs, tool)
+		}
+		availableTools, err = resolveWorkerTools(defs, availableTools)
+		if err != nil {
+			return RunResult{}, err
+		}
+	}
 	availableTools = wrapSessionRecallTelemetry(availableTools, chunkRecalls)
 	retrieveReq := MemoryRetrieveRequest{
 		Input:         normalizedInput,
@@ -1267,6 +1305,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 
 	maxIterations := effectiveMaxIterations(cfg.MaxIterations)
+	if req.Worker != nil && req.Worker.MaxIterations > 0 {
+		maxIterations = req.Worker.MaxIterations
+	}
 
 	// Record tool count in metrics for observability
 	metrics.ToolCount = len(availableTools)
@@ -1317,17 +1358,60 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		steerRecorder = tracker
 	}
 
+	// A worker task gets a new agent. Its context is not the shared backend
+	// conversation: only this task's system prompt and the messages this run
+	// appends. The previous manager is restored before run returns.
+	if req.Worker != nil {
+		systemPrompt := strings.TrimSpace(req.SystemPrompt)
+		if systemPrompt == "" {
+			systemPrompt = profile.SystemPrompt
+		}
+		writer := r.sessionChunkWriter()
+		origin := routines.GUIOrigin{ModelIdentity: modelConversationIdentity(cfg.Model)}
+		if req.guiOrigin != nil {
+			if req.guiOrigin.ModelIdentity != origin.ModelIdentity || !safeRunSessionID(req.guiOrigin.Folder) {
+				return RunResult{}, errors.New("scheduled GUI conversation was replaced; reschedule it in the current conversation")
+			}
+			origin = *req.guiOrigin
+		} else {
+			for _, tool := range req.Worker.Tools {
+				if tool.Implementation == nil {
+					origin.Tools = append(origin.Tools, tool.Name())
+				}
+			}
+		}
+		isolated, err := writer.openGUIConversation(ctx, systemPrompt, origin.Folder)
+		if err != nil {
+			return RunResult{}, err
+		}
+		previous := r.contextManager
+		r.contextManager = isolated
+		origin.Folder = filepath.Base(isolated.GetSessionFolder())
+		ctx = context.WithValue(ctx, guiScheduleContextKey{}, guiScheduleContext{manager: isolated, origin: origin})
+		defer func() {
+			r.contextManager = previous
+			if err := writer.archiveGUIConversation(context.WithoutCancel(ctx), isolated); err != nil {
+				runErr = errors.Join(runErr, err)
+			}
+		}()
+	}
+
 	// At startup, settle an offline model change before interrupted-run
 	// recovery loads the previous conversation. Recovery then sees the new
 	// conversation as current and only marks the interruption in the old
 	// transcript, as it does after history is cleared.
 	startup := r.contextManager == nil
-	if startup {
+	if req.Worker != nil {
+		startup = false
+	} else if startup {
 		if err := startConversationForIdentity(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), modelConversationIdentity(cfg.Model), profile.SystemPrompt); err != nil {
 			return RunResult{}, err
 		}
 	}
-	if recoveredManager, err := recoverPendingBackendRunManager(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), r.contextManager); err != nil {
+	if req.Worker != nil {
+		// The worker context is already installed. Do not recover or rewrite
+		// the shared backend session.
+	} else if recoveredManager, err := recoverPendingBackendRunManager(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), r.contextManager); err != nil {
 		return RunResult{}, err
 	} else if recoveredManager != nil {
 		if recoveredManager != r.contextManager {
@@ -1341,13 +1425,15 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// provider-specific continuation metadata.
 	// setup context manager if not initialized
 	hadContextManager := r.contextManager != nil
-	if r.contextManager == nil {
+	if req.Worker != nil {
+		hadContextManager = true
+	} else if r.contextManager == nil {
 		r.contextManager, err = r.initializeContextManager(cfg, profile.SystemPrompt)
 		if err != nil {
 			return RunResult{}, err
 		}
 	}
-	if r.configContextRotate.Load() && hadContextManager {
+	if req.Worker == nil && r.configContextRotate.Load() && hadContextManager {
 		candidate, resetErr := contextmanager.NewContextManagerCandidate(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), profile.SystemPrompt)
 		if resetErr != nil {
 			return RunResult{}, resetErr
@@ -1355,7 +1441,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		if resetErr = r.contextManager.Activate(candidate); resetErr != nil {
 			return RunResult{}, resetErr
 		}
-	} else if (r.configPromptRefresh.Load() || startup) && hadContextManager {
+	} else if req.Worker == nil && (r.configPromptRefresh.Load() || startup) && hadContextManager {
 		// A prompt setting saved since the last task, such as the response
 		// locale or time zone, rewrites the system message and keeps the
 		// conversation. At startup, a conversation supplied by interrupted-run
@@ -1365,10 +1451,12 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 			return RunResult{}, fmt.Errorf("refresh session system prompt: %w", err)
 		}
 	}
-	if r.configContextRotate.Load() {
+	if req.Worker == nil && r.configContextRotate.Load() {
 		r.configContextRotate.Store(false)
 	}
-	if req.TaskConversationID != "" {
+	if req.Worker != nil {
+		// Context is already only this task's system prompt.
+	} else if req.TaskConversationID != "" {
 		if err := restoreTaskConversation(ctx, r.contextManager, req.TaskConversationID, r.sessionChunkWriter()); err != nil {
 			return RunResult{}, fmt.Errorf("restore task conversation: %w", err)
 		}
@@ -1376,19 +1464,24 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		if err := startTaskConversation(ctx, r.contextManager, r.sessionChunkWriter()); err != nil {
 			return RunResult{}, fmt.Errorf("start task conversation: %w", err)
 		}
+		if strings.TrimSpace(req.SystemPrompt) != "" {
+			if err := syncSessionSystemPrompt(r.contextManager, req.SystemPrompt); err != nil {
+				return RunResult{}, fmt.Errorf("set task system prompt: %w", err)
+			}
+		}
 	}
 	if req.OnTaskConversationComplete != nil {
 		defer func() { req.OnTaskConversationComplete(r.contextManager.GetSessionID()) }()
 	}
-	if err := recordConversationIdentity(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), modelConversationIdentity(cfg.Model)); err != nil {
-		return RunResult{}, err
-	}
-	if r.configPromptRefresh.Load() {
+	if req.Worker == nil {
+		if err := recordConversationIdentity(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), modelConversationIdentity(cfg.Model)); err != nil {
+			return RunResult{}, err
+		}
 		r.configPromptRefresh.Store(false)
 	}
 	// The profile only enriches the prompt, so a read or refresh failure keeps
 	// the section the session already carries instead of failing the run.
-	if profileErr == nil {
+	if profileErr == nil && req.Worker == nil {
 		if err := r.applyMemoryDocsProfile(userProfile); err != nil {
 			r.logger.Warn("[memory] refresh user profile section failed: %v", err)
 		}
@@ -1472,15 +1565,11 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 
 	conactEnabled := cfg.supportsConact()
 
-	agentLoop := NewAgentLoop(m, profile, maxIterations, executorHandler, episodeRecorder, r.contextManager)
+	agentLoop := AgentLoop{Model: m, Profile: profile, MaxIterations: maxIterations, CallbacksHandler: executorHandler, Recorder: episodeRecorder, contextManager: r.contextManager}
 	agentLoop.notices = notices
 	agentLoop.ScreenState = r.screenState
 	agentLoop.SteerRecorder = steerRecorder
 	agentLoop.ToolResultObserver = newScreenToolResultObserver(r.screenState)
-	agentLoop.SteerInterrupt = req.SteerInterrupt
-	agentLoop.SteerProvider = req.SteerProvider
-	agentLoop.FinalSteerProvider = req.FinalSteerProvider
-	agentLoop.SteerWaiter = req.SteerWaiter
 	agentLoop.TerminationPolicy = NewTerminationPolicy(cfg.TerminationPolicy)
 	agentLoop.DevicePlatform = r.devicePlatformFromState()
 	agentLoop.PointerMode = r.devicePointerModeFromState()
@@ -1497,8 +1586,16 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if conactEnabled {
 		agentLoop.conact = newConactRun(r)
+		if req.Worker != nil {
+			agentLoop.conactToolNames = []string{}
+			for _, t := range req.Worker.Tools {
+				if t.Implementation == nil {
+					agentLoop.conactToolNames = append(agentLoop.conactToolNames, t.Name())
+				}
+			}
+		}
 	}
-	output, err = agentLoop.Run(loopCtx, normalizedInput, callOptions...)
+	output, _, err = req.runAgentSession(loopCtx, agentLoop, normalizedInput, callOptions...)
 	// If the agent couldn't parse the LLM output format, extract the raw
 	// text and return it as the response instead of failing.
 	if errors.Is(err, agents.ErrUnableToParseOutput) {
@@ -2178,6 +2275,26 @@ func (r *Runtime) AvailableTools() []langtools.Tool {
 	return r.availableTools()
 }
 
+// WorkerSystemPrompt is the system prompt stamped onto a GUI task.
+func (r *Runtime) WorkerSystemPrompt() string {
+	if r == nil {
+		return ""
+	}
+	return r.getSystemPrompt()
+}
+
+// WorkerToolNames is the device tool catalog stamped onto a GUI task.
+func (r *Runtime) WorkerToolNames() []string {
+	if r == nil {
+		return nil
+	}
+	names := toolNamesFromTools(r.availableTools())
+	if r.ConfigSnapshot().supportsConact() {
+		names = append(names, conactFold, conactSearch, conactGoto)
+	}
+	return names
+}
+
 // Tool returns a registered runtime tool by name. Realtime voice uses this to
 // reuse the same recall_memory implementation and long-term store as the
 // legacy agent while exposing its own smaller model-facing tool catalog.
@@ -2221,6 +2338,22 @@ func (r *Runtime) filterPhoneBridgeAgentTools(tools []langtools.Tool) []langtool
 			tool = newNotificationCapabilityTool(tool, false, true)
 		}
 		filtered = append(filtered, tool)
+	}
+	return filtered
+}
+
+func filterNamedTools(tools []langtools.Tool, names []string) []langtools.Tool {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			allowed[name] = true
+		}
+	}
+	filtered := make([]langtools.Tool, 0, len(names))
+	for _, tool := range tools {
+		if tool != nil && allowed[tool.Name()] {
+			filtered = append(filtered, tool)
+		}
 	}
 	return filtered
 }
@@ -3235,8 +3368,22 @@ func (r *Runtime) Close() error {
 		telemetryCancel()
 	}
 	if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok {
+		plane.memoryWorkerMu.Lock()
+		worker, docs := plane.memoryWorker, plane.docsProcessor
+		plane.docsProcessor = nil
+		plane.afterNotificationMemory = nil
+		plane.memoryWorkerMu.Unlock()
+		if worker != nil && docs != nil {
+			worker.RemoveProcessor(docs)
+		}
 		plane.StopEpisodeMemory()
 		plane.StopNotificationMemory()
+	}
+	r.taskManagerMu.Lock()
+	tasks := r.taskManager
+	r.taskManagerMu.Unlock()
+	if tasks != nil {
+		tasks.Close()
 	}
 	if r.storageMonitor != nil {
 		r.storageMonitor.Stop()

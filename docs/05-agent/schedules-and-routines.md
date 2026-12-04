@@ -67,6 +67,8 @@ results and conversation context. The runtime waits for the active run to
 finish. Ordinary queued background tasks also wait, so they do not preempt a
 scheduled run. An interactive user request can still interrupt scheduled work.
 
+A schedule created by a GUI worker keeps its private conversation and the names of its registered tools. On expiry, the runtime loads the latest revision of that conversation, including after a daemon restart.
+
 Session identity survives Agent restarts, including restarts on a later date.
 The generated prompt date is refreshed as appended state without replacing the
 conversation. Context compaction creates revisions;

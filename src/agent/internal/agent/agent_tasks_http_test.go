@@ -65,10 +65,14 @@ func TestAgentTasksHTTP(t *testing.T) {
 		t.Fatalf("reorder without a backend agent: %d", got.Code)
 	}
 
-	tasks := &fakeAgentTasks{tasks: []agenttask.Task{{ID: "task_1", Prompt: "check screen", Status: agenttask.StatusRunning}}}
+	tasks := &fakeAgentTasks{tasks: []agenttask.Task{{ID: "task_1", Request: agenttask.Request{
+		Prompt: "check screen", SystemPrompt: "private profile fact", Tools: agenttask.NamedTools("screenshot"),
+	}, Status: agenttask.StatusRunning}}}
 	server.SetAgentTasks(tasks)
 	if got := serve(http.MethodGet, "/api/agent-tasks/task_1", ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"title":"screenshot"`) {
 		t.Fatalf("detail: %d %s", got.Code, got.Body)
+	} else if body := got.Body.String(); strings.Contains(body, "private profile fact") || !strings.Contains(body, `"tools":["screenshot"]`) || !strings.Contains(body, "check screen") {
+		t.Fatalf("unexpected public task fields: %s", body)
 	}
 	if got := serve(http.MethodGet, "/api/agent-tasks/missing", ""); got.Code != http.StatusNotFound {
 		t.Fatalf("missing detail: %d", got.Code)
@@ -116,7 +120,7 @@ type scriptedRun struct {
 	done   chan string
 }
 
-func (r *scriptedTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
+func (r *scriptedTaskRunner) Run(ctx context.Context, _ agenttask.Task, prompt string) (string, error) {
 	run := scriptedRun{ctx: ctx, prompt: prompt, done: make(chan string)}
 	r.runs <- run
 	select {
@@ -161,6 +165,11 @@ func TestBackgroundTaskActivity(t *testing.T) {
 	server := &Server{logger: newTestLogger()}
 	server.liveActivity = NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 	activity := server.BackgroundTaskActivity()
+	recap := agenttask.Task{ID: "recap", Request: agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review notifications"}}
+	activity.Observe(recap, "running")
+	if state := server.liveActivity.Snapshot(recap.ID); state != nil {
+		t.Fatalf("recap published a Live Activity: %+v", state)
+	}
 	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
 	manager := agenttask.NewManager(runner)
 	defer manager.Close()
@@ -181,7 +190,11 @@ func TestBackgroundTaskActivity(t *testing.T) {
 	if _, err := manager.Update(task.ID, "Order a mango tea"); err != nil {
 		t.Fatal(err)
 	}
-	first.done <- "ordered fruit tea"
+	select {
+	case <-first.ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("previous run was not cancelled after the goal update")
+	}
 	second := runner.next(t)
 	if state := server.liveActivity.Snapshot(task.ID); state == nil || state.EndedAt != nil || state.TaskTitle != "Order a fruit tea" {
 		t.Fatalf("rerun task = %#v", state)
@@ -200,7 +213,7 @@ func TestBackgroundTaskActivity(t *testing.T) {
 
 	// Without a Live Activity there is nothing to report to.
 	var disabled *BackgroundTaskActivity
-	disabled.Observe(agenttask.Task{ID: "task_2", Prompt: "goal"}, "running")
+	disabled.Observe(agenttask.Task{ID: "task_2", Request: agenttask.Request{Prompt: "goal"}}, "running")
 	disabled.Event("task_2", RunEvent{Type: runEventToolCall, ToolName: "screenshot"})
 	if (&Server{}).BackgroundTaskActivity() != nil {
 		t.Fatal("a server without a Live Activity returned a reporter")

@@ -1525,7 +1525,7 @@ func TestRealtimeWordsBeforeCancelledTaskResultAreJudged(t *testing.T) {
 // task to end, as request_user_action does.
 type userActionTaskRunner struct{}
 
-func (userActionTaskRunner) Run(ctx context.Context, _ string) (string, error) {
+func (userActionTaskRunner) Run(ctx context.Context, _ agenttask.Task, _ string) (string, error) {
 	if handler := agenttask.UserActionHandlerFromContext(ctx); handler != nil {
 		handler(agenttask.UserAction{Reason: "verification", Details: "approve the sign-in on the phone"})
 	}

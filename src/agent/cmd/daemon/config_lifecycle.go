@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcu"
 )
@@ -39,6 +40,9 @@ type inputLifecycle struct {
 	// conversation can start from a wakeup or a browser. Typed chat does not
 	// use the dialog and keeps working. Realtime is not affected.
 	classicVoiceDisabled bool
+	// tasks is the process-lifetime queue. Realtime reuses it for GUI work
+	// when the backend agent is on, and does not close it.
+	tasks *agenttask.Manager
 }
 
 func resolveMCUServiceSocket() string {
@@ -310,15 +314,30 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			if c.server != nil {
 				activity = c.server.BackgroundTaskActivity()
 			}
-			tasks := newRealtimeAgentTaskManager(cfg, c.runtime, activity)
+			tasks := c.tasks
+			owned := false
+			if cfg.UseBackendAgentEffective() {
+				if tasks == nil {
+					tasks = newRealtimeAgentTaskManager(cfg, c.runtime, activity)
+					owned = c.runtime == nil && tasks != nil
+				}
+			} else {
+				// Recap tasks still use the shared queue. This session does not
+				// delegate GUI work.
+				tasks = nil
+			}
 			if tasks != nil {
-				defer tasks.Close()
-				if recorder := c.server.CollaborationRecorder(); recorder != nil {
-					tasks.SetEventSink(recorder)
+				if owned {
+					defer tasks.Close()
 				}
 				if c.server != nil {
-					c.server.SetAgentTasks(tasks)
-					defer c.server.SetAgentTasks(nil)
+					if recorder := c.server.CollaborationRecorder(); recorder != nil {
+						tasks.SetEventSink(recorder)
+					}
+					if owned {
+						c.server.SetAgentTasks(tasks)
+						defer c.server.SetAgentTasks(nil)
+					}
 				}
 			}
 			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, tasks, c.newVoiceWatcher, stop)

@@ -195,7 +195,7 @@ func (s *Server) BackgroundTaskActivity() *BackgroundTaskActivity {
 // starts on the first "running" and settles only on "terminal", including for
 // a task cancelled while it waits for the user and no run is active.
 func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
-	if a == nil || task.ID == "" {
+	if a == nil || task.ID == "" || task.Kind == agenttask.KindRecap {
 		return
 	}
 	live := a.server.liveActivity

@@ -55,6 +55,42 @@ func writeTestChunk(t *testing.T, sessionFolder, sessionID string, msgs []messag
 // Compaction hands WriteChunk only the messages and a plain-text summary, so
 // the writer must derive the tags and entities recall filters on. Without this,
 // a compacted span would be reachable only by chunk_id.
+func TestGUIArchiveKeepsReferencedAttachment(t *testing.T) {
+	ctx := context.Background()
+	writer := NewSessionChunkWriter(t.TempDir())
+	cm, err := writer.startGUIConversation(ctx, "GUI instructions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := cm.StoreAttachment("image/png", []byte("screenshot bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "look here", Attachments: []messages.Attachment{attachment}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.archiveGUIConversation(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(writer.sessionFolder, "chunks")
+	index, err := loadChunkIndexFromPath(filepath.Join(dir, "index.yaml"))
+	if err != nil || len(index.Chunks) != 1 {
+		t.Fatalf("archive = %+v, %v", index, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, index.Chunks[0].File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg messages.Message
+	if err := json.Unmarshal(data, &msg); err != nil || len(msg.Attachments) != 1 {
+		t.Fatalf("archived message = %+v, %v", msg, err)
+	}
+	data, err = os.ReadFile(msg.Attachments[0].FilePath)
+	if err != nil || string(data) != "screenshot bytes" {
+		t.Fatalf("archived attachment = %q, %v", data, err)
+	}
+}
+
 func TestSessionChunkWriterDerivesSearchTermsFromContent(t *testing.T) {
 	ctx := context.Background()
 	sessionFolder := t.TempDir()

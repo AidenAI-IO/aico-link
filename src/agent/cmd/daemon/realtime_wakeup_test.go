@@ -1383,7 +1383,9 @@ func TestTaskWakeStateObserveSessionKeepsNewerSequence(t *testing.T) {
 
 type staticTaskRunner struct{ result string }
 
-func (r staticTaskRunner) Run(context.Context, string) (string, error) { return r.result, nil }
+func (r staticTaskRunner) Run(context.Context, agenttask.Task, string) (string, error) {
+	return r.result, nil
+}
 
 func TestAgentTaskWakeActivatesStandbyAndKeepsDrainSignal(t *testing.T) {
 	manager := agenttask.NewManager(staticTaskRunner{result: "the report is ready"})

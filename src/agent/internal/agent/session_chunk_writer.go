@@ -1,12 +1,14 @@
 package agent
 
 import (
+	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +26,188 @@ import (
 type SessionChunkWriter struct {
 	sessionFolder string
 	extraction    MemoryExtractionConfig
+}
+
+// A single GUI run owns the device. The pending record survives a crash or a
+// failed archive, while each private conversation has its own revision pointer.
+type guiArchive struct {
+	Folder string    `json:"folder"`
+	Since  time.Time `json:"since,omitempty"`
+}
+
+func (w *SessionChunkWriter) startGUIConversation(ctx context.Context, prompt string) (*contextmanager.ContextManager, error) {
+	return w.openGUIConversation(ctx, prompt, "")
+}
+
+func (w *SessionChunkWriter) openGUIConversation(ctx context.Context, prompt, resumeFolder string) (*contextmanager.ContextManager, error) {
+	if w == nil {
+		return nil, fmt.Errorf("GUI session storage is unavailable")
+	}
+	base := filepath.Join(w.sessionFolder, "gui-worker")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return nil, err
+	}
+	// Read the pre-migration layout if an archive was interrupted on upgrade.
+	legacyID, err := contextmanager.ReadCurrentSessionID(base)
+	if err != nil {
+		return nil, err
+	}
+	if legacyID != "" {
+		if err := w.recoverGUIArchive(ctx, base, guiArchive{}); err != nil {
+			return nil, err
+		}
+	}
+	pendingPath := filepath.Join(base, ".pending-archive.json")
+	data, err := os.ReadFile(pendingPath)
+	if err == nil {
+		var pending guiArchive
+		if err := json.Unmarshal(data, &pending); err != nil {
+			return nil, err
+		}
+		if !safeRunSessionID(pending.Folder) {
+			return nil, fmt.Errorf("invalid pending GUI conversation")
+		}
+		if err := w.recoverGUIArchive(ctx, filepath.Join(base, pending.Folder), pending); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	pending := guiArchive{Folder: resumeFolder}
+	var cm *contextmanager.ContextManager
+	if resumeFolder == "" {
+		pending.Folder = "s_" + uuid.NewString()
+		dir := filepath.Join(base, pending.Folder)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		cm, err = contextmanager.NewContextManager(dir, prompt)
+	} else {
+		if !safeRunSessionID(resumeFolder) {
+			return nil, fmt.Errorf("invalid GUI schedule origin")
+		}
+		dir := filepath.Join(base, resumeFolder)
+		cm, err = contextmanager.LoadContextManagerFromCurrentSession(dir)
+		pending.Since = time.Now().UTC()
+	}
+	if err != nil {
+		return nil, err
+	}
+	data, err = json.Marshal(pending)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeFileAtomic(pendingPath, data, 0o600); err != nil {
+		return nil, err
+	}
+	return cm, nil
+}
+
+func (w *SessionChunkWriter) recoverGUIArchive(ctx context.Context, dir string, pending guiArchive) error {
+	cm, err := contextmanager.LoadContextManagerFromCurrentSession(dir)
+	if err != nil {
+		return err
+	}
+	cm, err = recoverPendingBackendRunManager(dir, cm)
+	if err != nil {
+		return err
+	}
+	if cm == nil {
+		return fmt.Errorf("missing pending GUI conversation in %s", dir)
+	}
+	return w.finishGUIArchive(ctx, cm, pending)
+}
+
+func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *contextmanager.ContextManager) error {
+	data, err := os.ReadFile(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json"))
+	if err != nil {
+		return err
+	}
+	var pending guiArchive
+	if err := json.Unmarshal(data, &pending); err != nil {
+		return err
+	}
+	if pending.Folder != filepath.Base(cm.GetSessionFolder()) {
+		return fmt.Errorf("GUI archive does not own active conversation")
+	}
+	return w.finishGUIArchive(ctx, cm, pending)
+}
+
+func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextmanager.ContextManager, pending guiArchive) error {
+	list, _ := cm.MessageSnapshot()
+	start := 1
+	for start < len(list) && list[start].Timestamp.Before(pending.Since) {
+		start++
+	}
+	id := cm.GetSessionID()
+	if start < len(list) {
+		key := "gui-final/" + id
+		if !pending.Since.IsZero() {
+			key += "/" + pending.Since.Format(time.RFC3339Nano)
+		}
+		chunkID := "chunk_" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String()
+		if err := w.writeChunk(ctx, id, list[start:], taskConversationSummary(list[start:]), chunkID); err != nil {
+			return fmt.Errorf("archive GUI session %s: %w", id, err)
+		}
+	}
+	dir := cm.GetSessionFolder()
+	if pending.Folder == "" {
+		// The old flat layout has no schedules bound to it.
+		return os.Remove(filepath.Join(dir, ".current_session"))
+	}
+	_, err := os.Stat(filepath.Join(dir, ".scheduled"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if clearErr := os.Remove(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json")); clearErr != nil {
+		return clearErr
+	}
+	if os.IsNotExist(err) {
+		return removeGUITranscript(dir)
+	}
+	return nil
+}
+
+// Chunks (including earlier compaction chunks) refer to attachments and tool
+// artifacts by their original paths. Keep those files and trim the transcript
+// and empty session directories after publication.
+func removeGUITranscript(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	hasAssets := false
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			found := false
+			err := filepath.WalkDir(path, func(_ string, e fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if !e.IsDir() {
+					found = true
+					return fs.SkipAll
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if found {
+				hasAssets = true
+				continue
+			}
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	if hasAssets {
+		return nil
+	}
+	return os.Remove(dir)
 }
 
 // pendingSessionChunk stages a speculative summary's history in memory until
@@ -97,6 +281,10 @@ func dedupeStrings(values []string) []string {
 
 // WriteChunk writes a chunk of messages with their summary to the session's chunks directory.
 func (w *SessionChunkWriter) WriteChunk(ctx context.Context, sessionID string, msgs []messages.Message, summary string) error {
+	return w.writeChunk(ctx, sessionID, msgs, summary, "")
+}
+
+func (w *SessionChunkWriter) writeChunk(ctx context.Context, sessionID string, msgs []messages.Message, summary, chunkID string) error {
 	// A nil writer is wrapped in a non-nil ChunkWriter interface by the caller,
 	// so guard the receiver here rather than relying on an interface nil check.
 	if w == nil || w.sessionFolder == "" || sessionID == "" {
@@ -127,8 +315,20 @@ func (w *SessionChunkWriter) WriteChunk(ctx context.Context, sessionID string, m
 	}
 	defer fl.Unlock()
 
-	// Generate chunk ID
-	chunkID := "chunk_" + uuid.New().String()
+	indexPath := filepath.Join(chunksDir, "index.yaml")
+	index, err := loadChunkIndexFromPath(indexPath)
+	if err != nil {
+		return fmt.Errorf("load chunk index: %w", err)
+	}
+	if chunkID == "" {
+		chunkID = "chunk_" + uuid.New().String()
+	} else {
+		for _, entry := range index.Chunks {
+			if entry.ID == chunkID {
+				return nil
+			}
+		}
+	}
 
 	// Write chunk messages to JSONL
 	chunkFile := filepath.Join(chunksDir, chunkID+".jsonl")
@@ -169,13 +369,6 @@ func (w *SessionChunkWriter) WriteChunk(ctx context.Context, sessionID string, m
 	// that every .jsonl has an index entry.
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-
-	// Update index
-	indexPath := filepath.Join(chunksDir, "index.yaml")
-	index, err := loadChunkIndexFromPath(indexPath)
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("load chunk index: %w", err)
 	}
 
 	// Calculate checksum

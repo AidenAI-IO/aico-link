@@ -55,9 +55,31 @@ func (s Status) terminal() bool {
 	}
 }
 
+// Kind selects the executor and scheduling compatibility. An empty kind means gui.
+// The system prompt, tool names, and task description live on the task.
+// The worker starts a new agent from those fields.
+type Kind string
+
+const (
+	KindRecap      Kind = "recap"
+	KindBackground Kind = "background"
+	KindGUI        Kind = "gui"
+)
+
+func normalizeKind(kind Kind) (Kind, error) {
+	switch kind {
+	case "", KindGUI:
+		return KindGUI, nil
+	case KindBackground, KindRecap:
+		return kind, nil
+	default:
+		return "", fmt.Errorf("unknown task kind %q", kind)
+	}
+}
+
 type Task struct {
+	Request
 	ID                string      `json:"id"`
-	Prompt            string      `json:"prompt"`
 	Status            Status      `json:"status"`
 	Result            string      `json:"result,omitempty"`
 	Error             string      `json:"error,omitempty"`
@@ -197,7 +219,7 @@ func SteerAcknowledgerFromContext(ctx context.Context) func(SteerMessage) {
 // A run stopped by cancellation may still return text, normally from
 // CancelledResult, describing work it completed before stopping.
 type Runner interface {
-	Run(context.Context, string) (string, error)
+	Run(context.Context, Task, string) (string, error)
 }
 
 // CompletedStep is one successful tool call made by a run.
@@ -287,15 +309,21 @@ func (m *Manager) ObservationSnapshot(taskID string) Observation {
 }
 
 type entry struct {
+	done           chan struct{}
 	task           Task
 	cancel         context.CancelFunc
 	conversationID string
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
-	silent          bool
-	nextPrompt      string
-	actionNotified  bool
-	resumeQueued    bool
+	silent         bool
+	nextPrompt     string
+	actionNotified bool
+	resumeQueued   bool
+	// replace stops the active run so the next loop starts a new worker.
+	replace bool
+	// inFlight covers dispatch through runner teardown, including a handoff
+	// that has already been queued for continuation.
+	inFlight        bool
 	goalRevision    uint64
 	appliedRevision uint64
 	pendingSteer    *SteerMessage
@@ -310,8 +338,8 @@ const (
 	terminalNotificationDelivering
 )
 
-// Manager serializes background work and keeps create, cancel, and query
-// operations independent from task execution latency.
+// Manager schedules background work by task kind and keeps create, cancel,
+// and query operations independent from task execution latency.
 type Manager struct {
 	runner Runner
 	now    func() time.Time
@@ -319,11 +347,13 @@ type Manager struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	queueSize int
-	// pending holds task IDs in the order the worker starts them. Queued tasks
-	// can be reordered; resumed tasks keep their position.
+	// pending holds queued task IDs in start order. The scheduler starts the
+	// earliest task whose kind is compatible with work that already holds a
+	// slot. Queued tasks can be reordered; resumed tasks keep their position.
 	pending        []string
 	pendingChanged chan struct{}
 	wg             sync.WaitGroup
+	runs           sync.WaitGroup
 
 	mu                    sync.RWMutex
 	tasks                 map[string]*entry
@@ -376,6 +406,14 @@ func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	_ = observation.StreamSink.Emit(context.Background(), event)
 }
 
+// SetRunner attaches the daemon's device handoff and activity reporting to
+// subsequent executions. Already dispatched work keeps its runner.
+func (m *Manager) SetRunner(runner Runner) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runner = runner
+}
+
 // SetLifecycleObserver installs a callback that sees every task transition
 // (phase "running", "terminal", ...) once per manager state change, not once
 // per runner call. It runs under the manager lock, so it must be quick and
@@ -419,18 +457,62 @@ func newManager(runner Runner, queueSize int, now func() time.Time) *Manager {
 
 func (m *Manager) Create(prompt string) (Task, error) { return m.CreateWithCause(prompt, Cause{}) }
 
+// CreateWithCause queues a gui task. create_agent_task does not send a kind.
 func (m *Manager) CreateWithCause(prompt string, cause Cause) (Task, error) {
+	return m.CreateKindWithCause(KindGUI, prompt, cause)
+}
+
+// CreateKind queues a task of the given kind. An empty kind is gui.
+func (m *Manager) CreateKind(kind Kind, prompt string) (Task, error) {
+	return m.CreateKindWithCause(kind, prompt, Cause{})
+}
+
+// Request is one task handed to the generic worker.
+// SystemPrompt and Tools are the agent definition. Prompt is the task description.
+type Request struct {
+	Kind          Kind   `json:"kind,omitempty"`
+	Material      string `json:"-"`
+	MaxIterations int    `json:"-"`
+	MaxTokens     int    `json:"-"`
+	SystemPrompt  string `json:"-"`
+	Tools         []Tool `json:"tools,omitempty"`
+	Prompt        string `json:"prompt"`
+	Cause         Cause  `json:"-"`
+	Silent        bool   `json:"-"`
+}
+
+func (m *Manager) Submit(req Request) (Task, error) {
+	return m.submit(req, false)
+}
+
+// ErrKindBusy leaves the producer's material pending for a later submission.
+var ErrKindBusy = errors.New("work of this kind is already outstanding")
+
+// SubmitIfIdle enqueues only when this kind has no outstanding task.
+func (m *Manager) SubmitIfIdle(req Request) (Task, error) {
+	return m.submit(req, true)
+}
+
+func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
 	}
-	prompt = strings.TrimSpace(prompt)
+	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		return Task{}, errors.New("task is required")
 	}
+	kind, err := normalizeKind(req.Kind)
+	if err != nil {
+		return Task{}, err
+	}
 	now := m.now().UTC()
+	req.Kind = kind
+	req.SystemPrompt = strings.TrimSpace(req.SystemPrompt)
+	req.Prompt = prompt
+	req.Tools = slices.Clone(req.Tools)
 	task := Task{
+		Request:      req,
 		ID:           "task_" + uuid.NewString(),
-		Prompt:       prompt,
 		Status:       StatusCreated,
 		GoalRevision: 1,
 		CreatedAt:    now,
@@ -442,16 +524,29 @@ func (m *Manager) CreateWithCause(prompt string, cause Cause) (Task, error) {
 		m.mu.Unlock()
 		return Task{}, errors.New("agent task manager is closed")
 	}
+	// Concurrent idle maintenance requests share one outstanding recap.
+	if coalesce {
+		for _, item := range m.tasks {
+			if item.task.Kind == kind && !item.task.Status.terminal() {
+				m.mu.Unlock()
+				return Task{}, ErrKindBusy
+			}
+		}
+	}
 	if !m.enqueueLocked(task.ID) {
 		m.mu.Unlock()
 		return Task{}, errQueueFull
 	}
 	task.Status = StatusQueued
-	m.tasks[task.ID] = &entry{task: task, goalRevision: 1}
-	m.observeLocked(m.tasks[task.ID], "created", cause)
-	m.observeLocked(m.tasks[task.ID], "queued", cause)
+	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: req.Silent}
+	m.observeLocked(m.tasks[task.ID], "created", req.Cause)
+	m.observeLocked(m.tasks[task.ID], "queued", req.Cause)
 	m.mu.Unlock()
 	return task, nil
+}
+
+func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Task, error) {
+	return m.Submit(Request{Kind: kind, Prompt: prompt, Cause: cause})
 }
 
 var errQueueFull = errors.New("agent task queue is full")
@@ -463,11 +558,15 @@ func (m *Manager) enqueueLocked(taskID string) bool {
 		return false
 	}
 	m.pending = append(m.pending, taskID)
+	m.signalPending()
+	return true
+}
+
+func (m *Manager) signalPending() {
 	select {
 	case m.pendingChanged <- struct{}{}:
 	default:
 	}
-	return true
 }
 
 func (m *Manager) dequeueLocked(taskID string) {
@@ -664,6 +763,37 @@ func (m *Manager) Query(taskID string) (Task, bool) {
 	return item.task, true
 }
 
+// Wait returns the terminal snapshot. Cancelling a wait leaves the task running.
+func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
+	if m == nil {
+		return Task{}, errors.New("agent task manager is unavailable")
+	}
+	m.mu.Lock()
+	item, ok := m.tasks[strings.TrimSpace(taskID)]
+	if !ok {
+		m.mu.Unlock()
+		return Task{}, errors.New("agent task not found")
+	}
+	if item.task.Status.terminal() {
+		task := item.task
+		m.mu.Unlock()
+		return task, nil
+	}
+	if item.done == nil {
+		item.done = make(chan struct{})
+	}
+	done := item.done
+	m.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return Task{}, ctx.Err()
+	case <-done:
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return item.task, nil
+	}
+}
+
 // Outstanding returns the work a caller must consider before starting
 // something new: tasks that have not finished, plus finished tasks whose result
 // has not been delivered to the foreground yet. Finished tasks that were
@@ -811,11 +941,12 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 		return Task{}, errors.New("task is required")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	item, ok := m.tasks[taskID]
 	if !ok {
+		m.mu.Unlock()
 		return Task{}, errors.New("agent task not found")
 	}
+	var stop context.CancelFunc
 	oldPrompt := item.task.Prompt
 	switch item.task.Status {
 	case StatusCreated, StatusQueued:
@@ -823,6 +954,7 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 	case StatusRunning:
 		if item.task.PendingUserAction != nil {
 			if !m.enqueueLocked(taskID) {
+				m.mu.Unlock()
 				return Task{}, errQueueFull
 			}
 			m.updateGoalLocked(item, prompt)
@@ -833,6 +965,9 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			break
 		}
 		m.updateGoalLocked(item, prompt)
+		// A continuation already waiting to run keeps that user message and
+		// picks up the new goal when it starts. An in-flight run is stopped
+		// so the next loop is a new worker with only the new goal.
 		if item.resumeQueued || item.cancel == nil {
 			nextPrompt := formatUpdatedTaskPrompt(oldPrompt, prompt)
 			if item.nextPrompt != "" {
@@ -841,25 +976,27 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			item.nextPrompt = nextPrompt
 			break
 		}
-		message := SteerMessage{
-			ID:        fmt.Sprintf("%s_goal_%d", taskID, item.goalRevision),
-			Content:   formatUpdatedTaskPrompt(oldPrompt, prompt),
-			Timestamp: item.task.UpdatedAt,
-			Revision:  item.goalRevision,
-		}
-		if item.pendingSteer == nil && item.steerSignal != nil {
-			close(item.steerSignal)
-		}
-		item.pendingSteer = &message
+		item.nextPrompt = prompt
+		item.pendingSteer = nil
+		item.replace = true
+		stop = item.cancel
 	case StatusCancelling:
+		m.mu.Unlock()
 		return Task{}, errors.New("agent task is cancelling")
 	case StatusCancelled, StatusFailed, StatusCompleted:
+		m.mu.Unlock()
 		return Task{}, errors.New("agent task is already finished")
 	default:
+		m.mu.Unlock()
 		return Task{}, fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
 	}
 	m.observeLocked(item, "goal_updated", cause)
-	return item.task, nil
+	task := item.task
+	m.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	return task, nil
 }
 
 func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
@@ -1158,28 +1295,96 @@ func (m *Manager) worker() {
 	defer m.wg.Done()
 	for {
 		if m.ctx.Err() != nil {
+			m.runs.Wait()
 			return
 		}
 		m.mu.Lock()
-		var taskID string
-		if len(m.pending) > 0 {
-			taskID = m.pending[0]
-			m.pending = m.pending[1:]
+		if m.ctx.Err() != nil {
+			m.mu.Unlock()
+			m.runs.Wait()
+			return
 		}
+		taskIDs := m.takeRunnableLocked()
 		m.mu.Unlock()
-		if taskID == "" {
+		if len(taskIDs) == 0 {
 			select {
 			case <-m.ctx.Done():
+				m.runs.Wait()
 				return
 			case <-m.pendingChanged:
 			}
 			continue
 		}
-		m.runTask(taskID)
+		for _, taskID := range taskIDs {
+			m.runs.Add(1)
+			go func(taskID string) {
+				defer m.runs.Done()
+				m.runTask(taskID)
+			}(taskID)
+		}
 	}
 }
 
+// takeRunnableLocked removes every queued task that can start now. gui blocks
+// another gui, including one that is waiting for the user. recap blocks
+// another recap. background blocks nothing and is blocked by nothing.
+func (m *Manager) takeRunnableLocked() []string {
+	blocking := map[Kind]bool{}
+	for _, item := range m.tasks {
+		if item.inFlight || (!item.resumeQueued && slotStatus(item.task.Status)) {
+			if kind := kindSlot(item.task.Kind); kind != "" {
+				blocking[kind] = true
+			}
+		}
+	}
+	var start, rest []string
+	for _, id := range m.pending {
+		item := m.tasks[id]
+		if item == nil || item.task.Status.terminal() {
+			continue
+		}
+		kind := kindSlot(item.task.Kind)
+		if item.inFlight || (kind != "" && blocking[kind]) {
+			rest = append(rest, id)
+			continue
+		}
+		if kind != "" {
+			blocking[kind] = true
+		}
+		item.inFlight = true
+		start = append(start, id)
+	}
+	m.pending = rest
+	return start
+}
+
+// kindSlot reports the exclusive slot a kind holds. background shares its
+// slot with every kind, including another background. An empty kind is gui,
+// matching tasks created before a kind was recorded.
+func kindSlot(kind Kind) Kind {
+	switch kind {
+	case KindBackground:
+		return ""
+	case KindRecap:
+		return KindRecap
+	default:
+		return KindGUI
+	}
+}
+
+func slotStatus(status Status) bool {
+	return status == StatusRunning || status == StatusCancelling
+}
+
 func (m *Manager) runTask(taskID string) {
+	defer func() {
+		m.mu.Lock()
+		if item := m.tasks[taskID]; item != nil {
+			item.inFlight = false
+		}
+		m.mu.Unlock()
+		m.signalPending()
+	}()
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
@@ -1187,7 +1392,8 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Unlock()
 			return
 		}
-		if m.runner == nil {
+		runner := m.runner
+		if runner == nil {
 			m.finishLocked(item, StatusFailed, "", "background agent is unavailable")
 			m.mu.Unlock()
 			return
@@ -1202,6 +1408,7 @@ func (m *Manager) runTask(taskID string) {
 			item.task.StartedAt = &startedAt
 		}
 		item.task.UpdatedAt = startedAt
+		task := item.task
 		prompt := item.nextPrompt
 		if prompt == "" {
 			prompt = item.task.Prompt
@@ -1213,6 +1420,7 @@ func (m *Manager) runTask(taskID string) {
 		item.appliedRevision = item.goalRevision
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
+
 		conversationID := item.conversationID
 		m.observeLocked(item, "running")
 		if advanced {
@@ -1260,7 +1468,7 @@ func (m *Manager) runTask(taskID string) {
 		if !alreadyStarted || conversationID == "" {
 			runCtx = context.WithValue(runCtx, firstRunContextKey{}, true)
 		}
-		result, err := m.runner.Run(runCtx, prompt)
+		result, err := runner.Run(runCtx, task, prompt)
 		cancel()
 
 		m.mu.Lock()
@@ -1274,7 +1482,20 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Unlock()
 			return
 		}
-		if item.task.Status == StatusCancelling || errors.Is(err, context.Canceled) {
+		if item.task.Status == StatusCancelling {
+			m.finishLocked(item, StatusCancelled, limitText(result, maxResultRunes), "")
+			m.mu.Unlock()
+			return
+		}
+		if item.replace {
+			item.replace = false
+			if item.nextPrompt == "" {
+				item.nextPrompt = item.task.Prompt
+			}
+			m.mu.Unlock()
+			continue
+		}
+		if errors.Is(err, context.Canceled) {
 			// Cancellation cannot undo side effects, so keep the runner's account
 			// of what it already did for the foreground to report.
 			m.finishLocked(item, StatusCancelled, limitText(result, maxResultRunes), "")
@@ -1309,6 +1530,16 @@ func (m *Manager) runTask(taskID string) {
 }
 
 func (m *Manager) finishLocked(item *entry, status Status, result, taskError string) {
+	item.task.Material = ""
+	names := slices.Clone(item.task.Tools)
+	for i := range names {
+		names[i].Implementation = nil
+	}
+	item.task.Tools = names
+	if item.done != nil {
+		close(item.done)
+		item.done = nil
+	}
 	m.dequeueLocked(item.task.ID)
 	now := m.now().UTC()
 	item.task.Status = status
@@ -1329,6 +1560,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 		m.terminalNotifications[item.task.ID] = terminalNotificationQueued
 	}
 	m.observeLocked(item, "terminal")
+	m.signalPending()
 	m.signalTerminalLocked()
 	m.signalWakeLocked()
 }

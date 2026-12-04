@@ -12,6 +12,7 @@ import (
 
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
 	"aico-agent/internal/routines"
 	"github.com/tmc/langchaingo/llms"
@@ -85,6 +86,67 @@ func TestScheduleToolCreateListUpdateCancel(t *testing.T) {
 	items, _ := manager.List()
 	if items[0].Status != "cancelled" || items[0].Task != "Check again" || items[0].IntervalS != 0 {
 		t.Fatalf("items=%+v", items)
+	}
+}
+
+func TestGUIScheduleResumesItsOwnConversationAfterRestart(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, InputMode: "realtime", VoiceModel: VoiceModelConfig{UseBackendAgent: true}})
+	path := filepath.Join(cfg.ConfigDir, "routines", "state.json")
+	open := func(model *scriptedModel) (*Runtime, *routines.Manager) {
+		t.Helper()
+		rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+		manager, err := routines.Open(path, &scheduleTestMCU{}, rt.runScheduledRoutine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.routines = manager
+		rt.tools.tools["schedule"] = &ScheduleTool{manager: manager, runtime: rt, now: time.Now}
+		return rt, manager
+	}
+	creator, pending := open(&scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("schedule-1", "schedule", `{"action":"create","task":"read the result","delay_s":1}`),
+		contentResponse("pickup code from original run: 4729"),
+	}})
+	if _, err := creator.Run(context.Background(), RunRequest{Input: "schedule a check", Worker: &agenttask.Request{
+		Kind: agenttask.KindGUI, SystemPrompt: "Use this private GUI conversation.", Tools: agenttask.NamedTools("schedule"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := pending.List()
+	if len(items) != 1 || items[0].GUI == nil {
+		t.Fatalf("GUI routine missing: %+v", items)
+	}
+	if err := creator.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("shared result"), contentResponse("collected")}}
+	resumed, due := open(model)
+	defer resumed.Close()
+	if _, err := resumed.Run(context.Background(), RunRequest{Input: "unrelated shared conversation"}); err != nil {
+		t.Fatal(err)
+	}
+	// The simulated MCU reports an inactive timer after restart. The manager
+	// reconciles the expired countdown and executes its persisted occurrence.
+	time.Sleep(time.Until(items[0].RunAt.Add(time.Second)))
+	due.Start()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		items, _ = due.List()
+		if items[0].Status == "completed" {
+			break
+		}
+		if items[0].Status == "failed" || time.Now().After(deadline) {
+			t.Fatalf("due routine: %+v", items[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if items[0].Result != "collected" || len(model.messages) != 2 ||
+		!runtimeModelCallContains(model.messages[1], "4729") || runtimeModelCallContains(model.messages[1], "unrelated shared conversation") {
+		t.Fatalf("scheduled run resumed wrong conversation: %+v", items[0])
+	}
+	if len(model.tools[1]) != 1 || model.tools[1][0].Function.Name != "schedule" {
+		t.Fatalf("scheduled worker tools = %+v", model.tools[1])
 	}
 }
 

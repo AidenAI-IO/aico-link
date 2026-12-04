@@ -112,6 +112,11 @@ func LoadContextManagerFromCurrentSession(sessionFolder string) (*ContextManager
 	return LoadContextManagerFromSessionID(sessionFolder, sessionID)
 }
 
+// NewInMemory creates an isolated transcript for a single worker run.
+func NewInMemory(initial []messages.Message) *ContextManager {
+	return &ContextManager{currentSession: session.New(newSessionID(), "", initial)}
+}
+
 // NewContextManager creates a new context manager and saves the session ID to the session folder as current session.
 func NewContextManager(sessionFolder string, systemPrompt string) (*ContextManager, error) {
 	manager, err := NewContextManagerCandidate(sessionFolder, systemPrompt)

@@ -173,13 +173,17 @@ func (m *ModelManager) GenerateContentFromMessageList(ctx context.Context, messa
 		return nil, err
 	}
 	return withProviderRetry(ctx, defaultProviderRetryPolicy(), options, func(attemptCtx context.Context, attemptOptions []llms.CallOption) (*llms.ContentResponse, error) {
-		if contextModel, ok := model.(interface {
-			GenerateContentFromMessageList(context.Context, []messages.Message, ...llms.CallOption) (*llms.ContentResponse, error)
-		}); ok {
-			return contextModel.GenerateContentFromMessageList(attemptCtx, messageList, attemptOptions...)
-		}
-		return model.GenerateContent(attemptCtx, messages.ConvertMessageList(messageList), attemptOptions...)
+		return generateFromMessageList(attemptCtx, model, messageList, attemptOptions...)
 	})
+}
+
+func generateFromMessageList(ctx context.Context, m llms.Model, list []messages.Message, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	if provider, ok := m.(interface {
+		GenerateContentFromMessageList(context.Context, []messages.Message, ...llms.CallOption) (*llms.ContentResponse, error)
+	}); ok {
+		return provider.GenerateContentFromMessageList(ctx, list, opts...)
+	}
+	return m.GenerateContent(ctx, messages.ConvertMessageList(list), opts...)
 }
 
 func (m *ModelManager) Call(ctx context.Context, prompt string, options ...llms.CallOption) (string, error) {
