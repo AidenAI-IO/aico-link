@@ -6,13 +6,14 @@
   readback and an option-byte check, then a reset.
 - GX8002 voice chip: over its UART0 (FPC J17-9/J17-10, board J2-13/J2-14, MODE high) with
   NationalChip's bootx. bootx exists only for Linux x86-64, so it runs in a
-  linux/amd64 container and its serial port is relayed to the host adapter,
-  baud-rate changes included. The station power-cycles the GX8002 through
+  linux/amd64 container (Docker Desktop on macOS and Windows) and its serial
+  port is relayed over TCP to the host adapter, baud-rate changes included. The station power-cycles the GX8002 through
   the MCU's rail GPIOs over SWD so that its ROM answers bootx. The whole
   flash is backed up and the oscillator trim record at 0xFF000 is checked
   before anything is written; only the image is written.
-- RV1106: the full update.img over USB with Rockchip's upgrade_tool, once
-  the board shows up in Maskrom or Loader mode. This erases userdata. The
+- RV1106: the full update.img over USB with Rockchip's upgrade_tool (the
+  SDK's upgrade_tool.exe on Windows), once the board shows up in Maskrom or
+  Loader mode. This erases userdata. The
   bundle may hold two: the production image and the factory test image
   (scripts/debian-system/build.sh factory-test), whose aico account has the
   station's default password. Boards are tested on the factory test image
@@ -21,9 +22,8 @@
 import hashlib
 import os
 import platform
-import pty
+import queue
 import re
-import select
 import shutil
 import socket
 import struct
@@ -68,6 +68,12 @@ GPIO_CTL, GPIO_OCTL, GPIO_BOP, GPIO_BC = 0x00, 0x14, 0x18, 0x28
 PA1_ASR_IO, PB0_ASR_CORE = 1 << 1, 1 << 0  # GX8002 3.3 V I/O and 1.2 V core enables
 
 RV_WAIT_S = 300
+WINDOWS_UPGRADE_TOOL = os.path.join(REPO_DIR, "pico-sdk", "tools", "windows", "SocToolKit", "bin", "windows",
+                                    "upgrade_tool.exe")
+UPGRADE_TOOL_CONFIG = os.path.join(REPO_DIR, "upgrade_tool", "config.ini")
+STATION_TOOL_DIR = os.path.join(TOOL_DIR, ".upgrade_tool")
+# Windows has no pty: tool output comes through a pipe there.
+USE_PTY = os.name != "nt"
 
 
 # ---------------------------------------------------------------- bundle
@@ -116,7 +122,23 @@ def upgrade_tool_path():
         return os.path.join(REPO_DIR, "upgrade_tool", "upgrade_tool")
     if system == "Linux" and machine in ("x86_64", "AMD64"):
         return os.path.join(REPO_DIR, "pico-sdk", "tools", "linux", "Linux_Upgrade_Tool", "upgrade_tool")
+    if system == "Windows":
+        return windows_upgrade_tool()
     return None
+
+
+def windows_upgrade_tool():
+    """The SDK's upgrade_tool.exe, copied into the station folder next to a
+    config.ini: the tool reads config.ini from its own folder and writes its
+    logs there, and the SDK copy has none."""
+    if not (os.path.isfile(WINDOWS_UPGRADE_TOOL) and os.path.isfile(UPGRADE_TOOL_CONFIG)):
+        return None
+    os.makedirs(STATION_TOOL_DIR, exist_ok=True)
+    for source in (WINDOWS_UPGRADE_TOOL, UPGRADE_TOOL_CONFIG):
+        copy = os.path.join(STATION_TOOL_DIR, os.path.basename(source))
+        if not os.path.isfile(copy) or sha256_file(copy) != sha256_file(source):
+            shutil.copyfile(source, copy)
+    return os.path.join(STATION_TOOL_DIR, "upgrade_tool.exe")
 
 
 def mcu_image_problem(data):
@@ -554,7 +576,7 @@ def gx_restore(target, saved):
 
 def run_bootx(ctx, rep, commands, workdir, timeout_s, progress=(0.0, 1.0)):
     """Run bootx once; power-cycle the GX8002 when bootx waits for the ROM."""
-    with open(os.path.join(workdir, "bridge.py"), "w") as handle:
+    with open(os.path.join(workdir, "bridge.py"), "w", encoding="utf-8", newline="\n") as handle:
         handle.write(BRIDGE)
     tcp_port = free_port()
     name = f"aico-smt-bootx-{os.getpid()}-{int(time.time() * 1000) % 100000}"
@@ -763,29 +785,47 @@ def parse_rockusb_list(text):
 
 
 def run_tool(argv, cwd, on_line, cancelled, timeout_s):
-    """Run a command on a pty (its progress output is not buffered); return (rc, lines)."""
-    master, slave = os.openpty()
-    proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
-    os.close(slave)
+    """Run a command, passing each output line to on_line; return (rc, lines).
+
+    On macOS and Linux the command writes to a pty so that its progress output
+    is not block-buffered; on Windows it writes to a pipe.
+    """
+    if USE_PTY:
+        source, slave = os.openpty()
+        proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+        os.close(slave)
+    else:
+        proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT)
+        source = proc.stdout.fileno()
+    chunks = queue.Queue()
+
+    def pump():
+        while True:
+            try:
+                chunk = os.read(source, 65536)
+            except OSError:  # a pty reports EIO once the command has exited
+                chunk = b""
+            chunks.put(chunk)
+            if not chunk:
+                return
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
     lines, pending = [], ""
     deadline = time.monotonic() + timeout_s
     try:
         while True:
             if cancelled():
-                proc.kill()
                 raise RuntimeError("已停止")
             if time.monotonic() > deadline:
-                proc.kill()
                 raise RuntimeError(f"{os.path.basename(argv[0])} 在 {timeout_s} 秒内没有完成")
-            ready, _, _ = select.select([master], [], [], 0.5)
-            if not ready:
-                if proc.poll() is not None:
+            try:
+                chunk = chunks.get(timeout=0.5)
+            except queue.Empty:
+                if proc.poll() is not None:  # exited, and no EOF on the pty
                     break
                 continue
-            try:
-                chunk = os.read(master, 65536)
-            except OSError:
-                break
             if not chunk:
                 break
             pending += chunk.decode("utf-8", "replace")
@@ -800,11 +840,19 @@ def run_tool(argv, cwd, on_line, cancelled, timeout_s):
             on_line(pending.strip())
         return proc.wait(30), lines
     finally:
-        os.close(master)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(30)
+        reader.join(2)  # the pump must not read a reused descriptor
+        if USE_PTY:
+            os.close(source)
+        else:
+            proc.stdout.close()
 
 
 def list_rockusb(tool):
-    done = subprocess.run([tool, "ld"], cwd=os.path.dirname(tool), capture_output=True, text=True, timeout=30)
+    done = subprocess.run([tool, "ld"], cwd=os.path.dirname(tool), capture_output=True, text=True,
+                          errors="replace", timeout=30)
     return parse_rockusb_list(done.stdout)
 
 
@@ -821,8 +869,9 @@ def step_rv_flash(ctx, rep):
             break
         waited = time.monotonic() - started
         if waited > wait_s:
+            driver = "；Windows 需先安装 DriverAssitant 中的 Rockusb 驱动" if os.name == "nt" else ""
             rep.fail(f"{wait_s} 秒内没有检测到 Maskrom/Loader 模式的 RV1106：检查 USB-C 连接，"
-                     "或按住 BOOT 键重新插入 USB-C")
+                     f"或按住 BOOT 键重新插入 USB-C{driver}")
             return
         rep.detail(f"等待 RV1106 进入 Maskrom/Loader 模式（已等 {waited:.0f} 秒）："
                    "全新板接上 USB-C 会自动进入 Maskrom；已有系统的板请按住 BOOT 键再插入 USB-C")

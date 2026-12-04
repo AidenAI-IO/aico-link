@@ -142,7 +142,8 @@ def probe_for_port(port_serial_number):
     """The CMSIS-DAP probe whose USB serial number matches the selected port."""
     probes = connected_probes()
     for probe in probes:
-        if port_serial_number and probe.unique_id == port_serial_number:
+        # Windows reports the port's serial number upper-cased.
+        if port_serial_number and probe.unique_id.upper() == port_serial_number.upper():
             return probe, probes
     return None, probes
 

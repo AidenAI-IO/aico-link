@@ -4,3 +4,5 @@
 /.settings.json
 /reports/
 /firmware/
+/.upgrade_tool/
+/dist/

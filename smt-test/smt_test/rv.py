@@ -94,18 +94,28 @@ def expected_sections(suite):
 
 
 def board_archive():
-    """scripts/board as a gzip tarball: (bytes, sha256)."""
+    """scripts/board as a gzip tarball: (bytes, sha256).
+
+    Text files get LF line endings and scripts the executable bit whatever the
+    checkout did with them (Git on Windows converts to CRLF by default, and
+    Windows has no executable bit).
+    """
     buffer = io.BytesIO()
     files = [(os.path.join(BOARD_SCRIPTS, name), name) for name in sorted(os.listdir(BOARD_SCRIPTS))]
     files.append((AICO_POWER, "aico-power"))
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path, name in files:
             if os.path.isfile(path) and not name.endswith(".pyc"):
-                info = archive.gettarinfo(path, arcname=f"board/{name}")
-                info.uid = info.gid = 0
-                info.uname = info.gname = "root"
                 with open(path, "rb") as handle:
-                    archive.addfile(info, handle)
+                    data = handle.read()
+                if b"\0" not in data:
+                    data = data.replace(b"\r\n", b"\n")
+                info = tarfile.TarInfo(f"board/{name}")
+                info.size = len(data)
+                info.mtime = int(os.path.getmtime(path))
+                info.mode = 0o755 if data.startswith(b"#!") or name.endswith(".sh") else 0o644
+                info.uname = info.gname = "root"
+                archive.addfile(info, io.BytesIO(data))
     data = buffer.getvalue()
     return data, hashlib.sha256(data).hexdigest()
 

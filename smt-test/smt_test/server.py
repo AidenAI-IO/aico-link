@@ -28,7 +28,7 @@ def list_ports(refresh_probes=True):
         from serial.tools import list_ports as serial_ports
     except ImportError:
         return [], "缺少 pyserial：请用 start-smt-test 启动，以便自动安装依赖"
-    probe_ids = set(mcu.list_probe_ids(refresh_probes))
+    probe_ids = {probe_id.upper() for probe_id in mcu.list_probe_ids(refresh_probes)}
     ports = []
     for port in serial_ports.comports():
         if port.vid is None:  # Bluetooth and other virtual ports
@@ -40,7 +40,7 @@ def list_ports(refresh_probes=True):
             "manufacturer": port.manufacturer or "",
             "location": port.location or "",
             "vid_pid": f"{port.vid:04x}:{port.pid:04x}",
-            "swd_probe": bool(port.serial_number and port.serial_number in probe_ids),
+            "swd_probe": bool(port.serial_number and port.serial_number.upper() in probe_ids),
         })
     ports.sort(key=lambda p: p["device"])
     return ports, None

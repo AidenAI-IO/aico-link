@@ -1,9 +1,11 @@
 """Host tests for the SMT station logic; stdlib only, no probe or serial port."""
+import io
 import os
 import queue
 import re
 import struct
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -276,6 +278,33 @@ class RVTest(unittest.TestCase):
         self.assertIn("电压抖动", items[0][1])
 
 
+class BoardArchiveTest(unittest.TestCase):
+    def test_a_windows_checkout_still_uploads_lf_executable_scripts(self):
+        with tempfile.TemporaryDirectory() as checkout:
+            os.makedirs(os.path.join(checkout, "board"))
+            with open(os.path.join(checkout, "board", "suite.sh"), "wb") as handle:
+                handle.write(b"echo one\r\necho two\r\n")
+            with open(os.path.join(checkout, "board", "blob.bin"), "wb") as handle:
+                handle.write(b"\0\r\n")
+            with open(os.path.join(checkout, "aico-power"), "wb") as handle:
+                handle.write(b"#!/usr/bin/env python3\r\nprint()\r\n")
+            for path in os.listdir(os.path.join(checkout, "board")):
+                os.chmod(os.path.join(checkout, "board", path), 0o644)
+            saved = rv.BOARD_SCRIPTS, rv.AICO_POWER
+            rv.BOARD_SCRIPTS, rv.AICO_POWER = os.path.join(checkout, "board"), os.path.join(checkout, "aico-power")
+            try:
+                data, _ = rv.board_archive()
+            finally:
+                rv.BOARD_SCRIPTS, rv.AICO_POWER = saved
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            members = {member.name: member for member in archive.getmembers()}
+            self.assertEqual(archive.extractfile("board/suite.sh").read(), b"echo one\necho two\n")
+            self.assertEqual(archive.extractfile("board/blob.bin").read(), b"\0\r\n")
+            self.assertEqual(archive.extractfile("board/aico-power").read(), b"#!/usr/bin/env python3\nprint()\n")
+        self.assertEqual({name: member.mode for name, member in members.items()},
+                         {"board/suite.sh": 0o755, "board/blob.bin": 0o644, "board/aico-power": 0o755})
+
+
 class RunTest(unittest.TestCase):
     def test_dependents_are_skipped_and_cleanup_runs(self):
         cleaned = []
@@ -453,14 +482,21 @@ class FlashTest(unittest.TestCase):
         return rep
 
     def test_rv_flash_follows_upgrade_tool(self):
-        rep = self.run_rv_step()
-        self.assertEqual([result for result, _ in rep.items], ["PASS", "PASS"])
-        self.assertIn("Maskrom", rep.items[0][1])
-        self.assertTrue(any("100%" in detail for detail in rep.details))
-        self.assertGreater(max(rep.fractions), 0.9)
-        failed = self.run_rv_step(fail=True)
-        self.assertEqual(failed.items[-1][0], "FAIL")
-        self.assertIn("Download Image Fail", failed.items[-1][1])
+        original = flash.USE_PTY
+        try:
+            for use_pty in (True, False):  # macOS/Linux, Windows
+                flash.USE_PTY = use_pty
+                with self.subTest(use_pty=use_pty):
+                    rep = self.run_rv_step()
+                    self.assertEqual([result for result, _ in rep.items], ["PASS", "PASS"])
+                    self.assertIn("Maskrom", rep.items[0][1])
+                    self.assertTrue(any("100%" in detail for detail in rep.details))
+                    self.assertGreater(max(rep.fractions), 0.9)
+                    failed = self.run_rv_step(fail=True)
+                    self.assertEqual(failed.items[-1][0], "FAIL")
+                    self.assertIn("Download Image Fail", failed.items[-1][1])
+        finally:
+            flash.USE_PTY = original
 
 
 def bus_generation(bus):
