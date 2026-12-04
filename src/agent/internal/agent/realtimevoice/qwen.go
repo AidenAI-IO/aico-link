@@ -18,6 +18,7 @@ import (
 const (
 	DefaultQwenRealtimeModel = "qwen-audio-3.0-realtime-plus"
 	DefaultQwenRealtimeVoice = "longanqian"
+	qwenOmni38RealtimeModel  = "qwen3.8-omni-flash-realtime"
 )
 
 type QwenProvider struct {
@@ -55,6 +56,7 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	}
 	transport := newJSONWebSocketTransport(conn, "qwen realtime", p.EventBuffer)
 	session := &qwenSession{
+		replayToolsAsText:   model == qwenOmni38RealtimeModel,
 		jsonRealtimeSession: newJSONRealtimeSession(transport, newPCM16SessionInfo(cfg.SessionID, 16000, 24000, Capabilities{EmitsSpeechEvents: true, ExplicitToolContinuation: true})),
 	}
 	transport.start(func(body []byte) []Event {
@@ -184,6 +186,31 @@ func buildQwenSessionUpdate(cfg SessionConfig) qwenSessionUpdate {
 
 type qwenSession struct {
 	*jsonRealtimeSession
+	replayToolsAsText bool
+}
+
+func (s *qwenSession) ReplayContext(ctx context.Context, items []ContextItem) error {
+	if !s.replayToolsAsText {
+		return s.jsonRealtimeSession.ReplayContext(ctx, items)
+	}
+	// Qwen 3.8 Omni accepts an inserted function_call item but rejects a
+	// function_call_output for its call ID. Replay the historical tool records
+	// as assistant messages so only live calls use the function protocol.
+	history := make([]ContextItem, 0, len(items))
+	for _, item := range items {
+		var text string
+		switch item.Type {
+		case "function_call":
+			text = fmt.Sprintf("Historical tool call %q: %s(%s)", item.CallID, item.Name, item.Arguments)
+		case "function_call_output":
+			text = fmt.Sprintf("Historical tool result for %q: %s", item.CallID, item.Output)
+		default:
+			history = append(history, item)
+			continue
+		}
+		history = append(history, ContextItem{Type: "message", Role: "assistant", Content: text})
+	}
+	return s.jsonRealtimeSession.ReplayContext(ctx, history)
 }
 
 func (s *qwenSession) Interrupt(ctx context.Context, interruption ResponseInterruption) error {

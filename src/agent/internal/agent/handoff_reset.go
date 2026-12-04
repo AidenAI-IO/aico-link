@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/routines"
 )
 
@@ -127,6 +128,7 @@ func (r *Runtime) clearHandoffSidecars() error {
 		return nil
 	}
 	for _, path := range []string{
+		agentpath.RealtimeEventQueueFile(cfg.ConfigDir),
 		filepath.Join(cfg.ConfigDir, "mcp-servers.json"),
 		filepath.Join(cfg.ConfigDir, QuickActionsFileName),
 		filepath.Join(cfg.ConfigDir, androidSearchEntriesFileName),
