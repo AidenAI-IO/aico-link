@@ -67,6 +67,7 @@ suites:
     quick_command: |
       go test -race -count=1 -timeout=2m ./internal/mcpclient
       go test -count=1 -timeout=2m -run '^TestMCPClient' ./internal/agent ./internal/configweb
+      go test -race -count=1 -timeout=2m -run '^Test(RawConversation|ServerServesEmbeddedWebUIAssets|CoordinateDebug|ProviderScreenshotUsesReportedPhoneWidth)' ./internal/agent
       go test -race -count=1 -timeout=2m ./internal/agent/tts/adapters/ekho
       go test -count=1 -timeout=2m -run '^TestShared' ./internal/ota
       go test -count=1 -timeout=2m -run '^TestSourceLstat' ./internal/backup
@@ -80,12 +81,10 @@ suites:
   - name: web
     ci_shard: agent
     class: deterministic
-    paths: [tests, src/config_web, src/agent/internal/agent/web_ui_test]
+    paths: [tests, src/config_web, src/agent/webui, src/agent/internal/agent/web_ui]
     command: |
       bash scripts/test_config_web.sh
-      node src/agent/internal/agent/web_ui_test/streaming_text.test.js
-      node src/agent/internal/agent/web_ui_test/history_reconciliation.test.js
-      node src/agent/internal/agent/web_ui_test/markdown.test.js
+      bash scripts/test_agent_webui.sh
       node --test --experimental-vm-modules \
         tests/*.mjs \
         tests/contracts/*.test.mjs
