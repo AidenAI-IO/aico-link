@@ -108,16 +108,19 @@ const J17 = ["VCHG", "RV1106 TX", "RV1106 RX", "UART1 RX", "UART1 TX", "MCU RX0"
 const MODE_JUMPER = { 8: ["MODE", "与 15 短接"], 15: ["3.3 V", "与 8 短接"] };
 const SWD = { 12: ["SWCLK", "接调试器 SWCLK"], 13: ["SWDIO", "接调试器 SWDIO"], 16: ["GND", "接调试器和串口的 GND"] };
 const KEEP_OFF = { 1: ["VCHG", "不要连接：充电系统电源"], 11: ["COM3", "保持悬空：GX8002 core 使能"] };
+// U70 pin 14 (NO4, behind COM4 = J17-12) carries SWCLK and pin 15 (NO5, COM5 = J17-13)
+// SWDIO on every V2 board; the SCH V2.19 symbol names those two pins the other way round.
+const SWD_NOTE = "所有 V2 板都是 12 接 SWCLK、13 接 SWDIO；SCH V2.19 原理图上 U70 的 NO4、NO5 引脚名标反了，以本图为准。";
 const WIRING = {
   test: {
     pins: { 2: ["RV1106 TX", "接串口 RX"], 3: ["RV1106 RX", "接串口 TX"], ...MODE_JUMPER, ...SWD },
-    notes: ["SCH V2.19 生产的板子 SWD 两根线对调：12 接 SWDIO，13 接 SWCLK。",
+    notes: [SWD_NOTE,
             "休眠检测会通过 SWD 驱动唤醒引脚，14 脚不需要接线。"],
   },
   flash: {
     pins: { 9: ["GX8002 RX", "接串口 TX"], 10: ["GX8002 TX", "接串口 RX"], ...MODE_JUMPER, ...SWD },
     notes: ["RV1106 通过板上 USB-C 烧录，不经过 J17。",
-            "SCH V2.19 生产的板子 SWD 两根线对调：12 接 SWDIO，13 接 SWCLK。",
+            SWD_NOTE,
             "工位通过 SWD 控制 GX8002 掉电重启，烧录 GX8002 也要接调试器。"],
   },
 };
