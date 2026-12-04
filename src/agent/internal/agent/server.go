@@ -73,6 +73,8 @@ type Server struct {
 	usbListenStops          []chan struct{}
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
+	handoffInputs           func(context.Context, func(context.Context) error) error
+	clearInputsAndHistory   func(context.Context, func(context.Context) error) error
 	usbIngress              USBIngress
 	runtime                 *Runtime
 	addr                    string
@@ -3933,18 +3935,13 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear memory failed: %v", err)
 		}
 		http.Error(w, fmt.Sprintf("Clear memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if err := s.rawConversation().reset(); err != nil {
-		http.Error(w, fmt.Sprintf("Clear conversation failed: %v", err), http.StatusInternalServerError)
-		return
-	}
-
 	if s.logger != nil {
 		s.logger.Info("Conversation history cleared")
 	}
@@ -3959,24 +3956,48 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearAllMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearAllMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear all memory failed: %v", err)
 		}
 		http.Error(w, fmt.Sprintf("Clear all memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if err := s.rawConversation().reset(); err != nil {
-		http.Error(w, fmt.Sprintf("Clear conversation failed: %v", err), http.StatusInternalServerError)
-		return
-	}
-
 	if s.logger != nil {
 		s.logger.Info("All memory cleared")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// SetHistoryClear installs the input lifecycle's history-clear coordination
+// before serving HTTP.
+func (s *Server) SetHistoryClear(clear func(context.Context, func(context.Context) error) error) {
+	s.clearInputsAndHistory = clear
+}
+
+func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	reset := func(ctx context.Context) error {
+		if err := clear(ctx); err != nil {
+			return err
+		}
+		// Reset the presentation journal before the lifecycle resumes inputs.
+		if err := s.rawConversation().reset(); err != nil {
+			return fmt.Errorf("clear conversation: %w", err)
+		}
+		return nil
+	}
+	if s.clearInputsAndHistory != nil {
+		return s.clearInputsAndHistory(ctx, reset)
+	}
+	return reset(ctx)
+}
+
+// SetHandoffReset installs the input lifecycle's handoff coordination before
+// serving HTTP.
+func (s *Server) SetHandoffReset(reset func(context.Context, func(context.Context) error) error) {
+	s.handoffInputs = reset
 }
 
 // handleHandoffReset clears memory, task history, schedules/routines, and
@@ -3988,18 +4009,30 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearHandoffData(r.Context()); err != nil {
+	reset := func(ctx context.Context) error {
+		return s.quickCapture.withCapturePaused(ctx, func(ctx context.Context) error {
+			if err := s.runtime.ClearHandoffData(ctx); err != nil {
+				return err
+			}
+			if err := s.rawConversation().reset(); err != nil {
+				return fmt.Errorf("clear conversation: %w", err)
+			}
+			return nil
+		})
+	}
+	var err error
+	if s.handoffInputs != nil {
+		err = s.handoffInputs(r.Context(), reset)
+	} else {
+		err = reset(r.Context())
+	}
+	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("Handoff reset failed: %v", err)
 		}
 		http.Error(w, fmt.Sprintf("Handoff reset failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if err := s.rawConversation().reset(); err != nil {
-		http.Error(w, fmt.Sprintf("Clear conversation failed: %v", err), http.StatusInternalServerError)
-		return
-	}
-
 	if s.logger != nil {
 		s.logger.Info("Handoff reset cleared memory, routines, and sidecars")
 	}

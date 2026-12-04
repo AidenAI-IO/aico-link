@@ -524,34 +524,70 @@ func TestRawConversationToolCallIDsSurvivePagingAndRestart(t *testing.T) {
 	}
 }
 
-func TestRawConversationHandoffResetClearsJournalAndRejectsLateOutput(t *testing.T) {
-	configDir := t.TempDir()
-	runtime := NewRuntimeWithDeps(
-		withTestConfigDir(t, Config{ConfigDir: configDir, Model: ModelConfig{Provider: "fake"}}),
-		&testModelResolver{model: &scriptedModel{}}, NewMemoryManager(configDir),
-		NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex(),
-	)
-	server := &Server{runtime: runtime}
-	store := server.rawConversation()
-	store.appendMessage(Message{Type: "user", RequestID: "previous-user", Content: "private question"})
-	event := conversationEvent(stream.EventTextDelta, "private draft")
-	event.TurnID = "previous-user"
-	store.observe(event)
-	previous := store.sessionID
-	recorder := httptest.NewRecorder()
-	server.handleHandoffReset(recorder, httptest.NewRequest(http.MethodPost, "/api/handoff-reset", nil))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("handoff reset: %d %s", recorder.Code, recorder.Body.String())
+func TestRawConversationResetClearsJournalBeforeInputsResume(t *testing.T) {
+	for _, path := range []string{"/api/clear", "/api/clear-all", "/api/handoff-reset"} {
+		t.Run(path, func(t *testing.T) {
+			configDir := t.TempDir()
+			runtime := NewRuntimeWithDeps(
+				withTestConfigDir(t, Config{ConfigDir: configDir, Model: ModelConfig{Provider: "fake"}}),
+				&testModelResolver{model: &scriptedModel{}}, NewMemoryManager(configDir),
+				NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex(),
+			)
+			defer runtime.Close()
+			server := &Server{runtime: runtime}
+			defer server.Close()
+			store := server.rawConversation()
+			store.appendMessage(Message{Type: "user", RequestID: "previous-user", Content: "private question"})
+			event := conversationEvent(stream.EventTextDelta, "private draft")
+			event.TurnID = "previous-user"
+			store.observe(event)
+			previous := store.sessionID
+			coordinated := false
+			coordinate := func(ctx context.Context, reset func(context.Context) error) error {
+				coordinated = true
+				if err := reset(ctx); err != nil {
+					return err
+				}
+				if page := rawPage(t, server, "limit=50"); len(page.Messages) != 0 || page.SessionID == previous {
+					t.Errorf("raw conversation not reset inside input pause: %+v", page)
+				}
+				if path != "/api/handoff-reset" {
+					// Model a message arriving as the lifecycle resumes inputs.
+					store.appendMessage(Message{Type: "user", RequestID: "resumed-input", Content: "new question"})
+				}
+				return nil
+			}
+			server.SetHistoryClear(coordinate)
+			server.SetHandoffReset(coordinate)
+			handler := server.handleClear
+			switch path {
+			case "/api/clear-all":
+				handler = server.handleClearAll
+			case "/api/handoff-reset":
+				handler = server.handleHandoffReset
+			}
+			recorder := httptest.NewRecorder()
+			handler(recorder, httptest.NewRequest(http.MethodPost, path, nil))
+			if recorder.Code != http.StatusOK || !coordinated {
+				t.Fatalf("reset: %d %s, coordinated=%t", recorder.Code, recorder.Body.String(), coordinated)
+			}
+			store.appendMessage(Message{Type: "assistant", RequestID: "previous-user", Content: "late private answer"})
+			flushConversation(t, store)
+			page := rawPage(t, server, "limit=50")
+			want := 0
+			if path != "/api/handoff-reset" {
+				want = 1
+			}
+			if len(page.Messages) != want || page.SessionID == previous {
+				t.Fatalf("reset retained old data or lost resumed input: %+v", page)
+			}
+			if want == 1 && page.Messages[0].Content != "new question" {
+				t.Fatalf("resumed input changed: %+v", page.Messages[0])
+			}
+			restored := newTestConversationStore(t, store.path, nil)
+			if !reflect.DeepEqual(restored.messages, page.Messages) && !(len(restored.messages) == 0 && want == 0) {
+				t.Fatalf("journal after reset differs on restart: %+v", restored.messages)
+			}
+		})
 	}
-	store.appendMessage(Message{Type: "assistant", RequestID: "previous-user", Content: "late private answer"})
-	flushConversation(t, store)
-	page := rawPage(t, server, "limit=50")
-	if len(page.Messages) != 0 || page.SessionID == previous {
-		t.Fatalf("handoff retained conversation: %+v", page)
-	}
-	restored := newTestConversationStore(t, store.path, nil)
-	if len(restored.messages) != 0 {
-		t.Fatal("handoff retained the previous journal after restart")
-	}
-	server.Close()
 }

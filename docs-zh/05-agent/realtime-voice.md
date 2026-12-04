@@ -122,6 +122,8 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 重连后的上下文重放会把每条 `state` 消息恢复到其工具结果中。支持图片的模型会再次
 收到最新的一张图片；更早的图片，以及其他模型的所有图片，都会被占位符替代。
 
+对于 `qwen3.8-omni-flash-realtime`，适配器将历史工具调用及结果作为助手文本重放。DashScope 文档中的 `function_call_output` 流程使用模型在当前会话中生成的调用 ID。即使模型确认了重放时插入的调用记录，也会拒绝该调用的结果。当前会话中的工具调用继续使用文档规定的协议。
+
 在同一个回复中，语音和工具或后台任务的执行可能重叠，因此实时指令要求一道结果声明
 门槛：在能体现实际结果的结果可用之前，模型只能确认自己正在处理请求；之后必须依据该
 证据报告成功或失败。只表明工作已被接受、已排队或已开始的工具结果不算数。工具错误则
@@ -163,7 +165,7 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 
 | 路由 | 发起方式 | 麦克风与扬声器 |
 | --- | --- | --- |
-| `device` | 唤醒词、MCU 唤醒或任务更新 | 通过 `audio_service`（或本地主机后端）使用开发板音频 |
+| `device` | 唤醒词或 MCU 唤醒 | 通过 `audio_service`（或本地主机后端）使用开发板音频 |
 | `web` | Web UI 中的语音按钮 | 按下按钮的浏览器，通过 `/api/realtime/voice/ws` |
 | `text` | 没有对话在运行时的一条 `/api/chat` 消息 | 无；向提供商请求文本回复 |
 
