@@ -231,3 +231,93 @@ func TestUserAgentClassicConfirmationSignalsPendingAudioReport(t *testing.T) {
 		t.Fatal("confirmation incorrectly required a terminal result")
 	}
 }
+
+// A pending report must not preempt audio already buffered by barge-in.
+type reportAwareAudioDialog struct {
+	*fakeAudioDialog
+	speaking bool
+}
+
+func (d *reportAwareAudioDialog) VADSpeaking() bool          { return d.speaking }
+func (d *reportAwareAudioDialog) UserAgentReportReady() bool { return true }
+func (d *reportAwareAudioDialog) ProcessVADFrame(samples []int16) ([]int16, error) {
+	utterance, err := d.fakeAudioDialog.ProcessVADFrame(samples)
+	if utterance != nil {
+		d.speaking = false
+	}
+	return utterance, err
+}
+
+func TestUserAgentPendingReportPreservesBargeInCaptureAndShutdown(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(map[bool]string{false: "buffered speech", true: "shutdown"}[shutdown], func(t *testing.T) {
+			signal := make(chan os.Signal, 1)
+			dialog := &reportAwareAudioDialog{fakeAudioDialog: &fakeAudioDialog{frameSamples: 2, chunks: []*agent.AudioChunkResult{{PCM: pcm16BytesFromSamples(100, 200)}}, utterance: []int16{100, 200}}, speaking: true}
+			if shutdown {
+				signal <- os.Interrupt
+			}
+			utterance, exit := listenOneUtteranceInSession(dialog, signal, make(chan voiceEvent), time.Second, false, func() bool { return true })
+			if shutdown {
+				if !exit || len(dialog.frames) != 0 {
+					t.Fatalf("pending report bypassed shutdown: exit=%t frames=%d", exit, len(dialog.frames))
+				}
+			} else if exit || len(utterance) != 2 || utterance[0] != 100 || len(dialog.frames) != 1 {
+				t.Fatalf("pending report blocked buffered speech: utterance=%v exit=%t frames=%d", utterance, exit, len(dialog.frames))
+			}
+			if dialog.resets != 0 {
+				t.Fatal("listening discarded the barge-in VAD state")
+			}
+		})
+	}
+}
+
+func TestUserAgentSingleTurnWakeCapturesSpeechWithPendingReport(t *testing.T) {
+	disabled := false
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.UserAgentEnabled = true
+	cfg.InputMode = "stt"
+	cfg.VoiceFollowupEnabled = &disabled
+	cfg.Model.Provider = "fake"
+	cfg.Model.Model = "fake"
+	runtime, err := agent.NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(context.Context, string) (string, error) { return "pending report", nil }))
+	defer tasks.Close()
+	runtime.SetWorkerTasks(tasks)
+	if _, err := tasks.Create("work"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tasks.TerminalNotifications():
+	case <-time.After(time.Second):
+		t.Fatal("report did not become pending")
+	}
+	signal := make(chan os.Signal, 1)
+	dialog := &reportAwareAudioDialog{fakeAudioDialog: &fakeAudioDialog{frameSamples: 2, chunks: []*agent.AudioChunkResult{{PCM: pcm16BytesFromSamples(100, 200)}}, utterance: []int16{100, 200}, runVoiceTurn: func(context.Context, agent.TurnInput, []int16) (agent.RunResult, error) {
+		signal <- os.Interrupt
+		return agent.RunResult{SpeechStreamed: true, SpeechPlaybackCompleted: true}, nil
+	}}}
+	watcher := &fakeWakeupWatcher{fireOnStart: true}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runWakeupMode(cfg, dialog, runtime, signal, func(callback func()) (wakeupWatcher, error) { watcher.callback = callback; return watcher, nil })
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		signal <- os.Interrupt
+		<-done
+		t.Fatal("pending report prevented the wakeup's speech capture")
+	}
+	if len(dialog.utterances) != 1 || len(dialog.utterances[0]) != 2 || dialog.utterances[0][0] != 100 {
+		t.Fatalf("speech was not captured: %v", dialog.utterances)
+	}
+	if !tasks.HasPendingReports() {
+		t.Fatal("single-turn capture consumed the pending report")
+	}
+}

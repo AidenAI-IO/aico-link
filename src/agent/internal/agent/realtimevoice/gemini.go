@@ -735,16 +735,6 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.responseInterrupted = false
 			s.responseMu.Unlock()
 		}
-		if hasOutput {
-			// Live may resume directly after toolResponse without an intermediate
-			// turnComplete for the tool call. Output from that continuation means
-			// its next turnComplete closes the answer, even for transcript-only output.
-			s.responseMu.Lock()
-			if len(s.toolResultsPending) == 0 {
-				s.toolTurnPending = false
-			}
-			s.responseMu.Unlock()
-		}
 		if content.OutputTranscription != nil && content.OutputTranscription.Text != "" {
 			kind := EventTranscriptDelta
 			if content.OutputTranscription.Finished {
@@ -771,6 +761,16 @@ func (s *geminiSession) translate(body []byte) []Event {
 					events = append(events, Event{Kind: EventTranscriptDelta, Role: "assistant", Text: part.Text, TextSource: "text"})
 				}
 			}
+		}
+		if content.GenerationComplete {
+			// Output transcription can trail the tool call even after its result
+			// was submitted. Only the server's generation completion can retire
+			// the pending tool boundary when Live omits an intermediate turnComplete.
+			s.responseMu.Lock()
+			if len(s.toolResultsPending) == 0 {
+				s.toolTurnPending = false
+			}
+			s.responseMu.Unlock()
 		}
 		if content.TurnComplete {
 			if envelope.UsageMetadata != nil {
@@ -887,6 +887,7 @@ type geminiServerContent struct {
 	ModelTurn           *geminiModelTurn     `json:"modelTurn"`
 	InputTranscription  *geminiTranscription `json:"inputTranscription"`
 	OutputTranscription *geminiTranscription `json:"outputTranscription"`
+	GenerationComplete  bool                 `json:"generationComplete"`
 	TurnComplete        bool                 `json:"turnComplete"`
 	Interrupted         bool                 `json:"interrupted"`
 	InteractionStatus   string               `json:"interactionStatus,omitempty"` // IDLE | IN_PROGRESS (Gemini 3.8 Extended Thinking)

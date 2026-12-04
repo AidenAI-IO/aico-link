@@ -868,6 +868,9 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 	playReadyCue := false
 	var nextTurn *pendingVoiceTurn
 	var pendingTurnContext agent.VoiceTurnContext
+	reportReady := func() bool {
+		return runtime != nil && !reportDeferred && hasPendingUserAgentReports(runtime.WorkerTasks()) && !dialog.VADSpeaking() && !dialog.VoiceSession().Stopped() && !dialog.VoiceSession().SpeakerMuted()
+	}
 	speakerGate := agent.NewSpeakerGateFromConfig(cfg)
 	if runtime != nil {
 		speakerGate.SyncLiveSettings(runtime.ConfigSnapshot())
@@ -898,7 +901,7 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 		var utterance []int16
 		var turnContext agent.VoiceTurnContext
 		var taskReports []agenttask.Task
-		if nextTurn == nil && runtime != nil && runtime.WorkerTasks() != nil && !reportDeferred && !dialog.VADSpeaking() && !dialog.VoiceSession().SpeakerMuted() {
+		if nextTurn == nil && reportReady() {
 			tasks := runtime.WorkerTasks()
 			pending := append(tasks.DrainTerminalTasks(), tasks.DrainUserActionTasks()...)
 			taskReports = tasks.BeginTaskUpdateDelivery(pending)
@@ -932,13 +935,13 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 			}
 
 			var exit bool
-			utterance, exit = listenOneUtteranceInSession(dialog, sigChan, events, timeout, playReadyCue)
+			utterance, exit = listenOneUtteranceInSession(dialog, sigChan, events, timeout, playReadyCue, reportReady)
 			playReadyCue = false
 			if exit {
 				return true
 			}
 			if len(utterance) == 0 {
-				if runtime != nil && !reportDeferred && hasPendingUserAgentReports(runtime.WorkerTasks()) && !dialog.VoiceSession().Stopped() && !dialog.VoiceSession().SpeakerMuted() {
+				if reportReady() {
 					continue
 				}
 				logging.Infof("agent", "session", "no utterance, closing voice session")
@@ -1503,7 +1506,7 @@ func listenOneUtterance(dialog audioDialogRunner, sigChan chan os.Signal, events
 // listenOneUtteranceInSession captures one utterance while the session mic stays open.
 // playReadyCue should be true only for follow-up turns; the first turn already
 // gets StartRecording's tip and must not double-beep on wakeup.
-func listenOneUtteranceInSession(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, playReadyCue bool) ([]int16, bool) {
+func listenOneUtteranceInSession(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, playReadyCue bool, reportReady ...func() bool) ([]int16, bool) {
 	logging.Infof("agent", "listen", "Recording audio...")
 	if !dialog.RecordingActive() {
 		if err := dialog.StartRecording(); err != nil {
@@ -1521,7 +1524,7 @@ func listenOneUtteranceInSession(dialog audioDialogRunner, sigChan chan os.Signa
 			dialog.PlayListenReadyCue()
 		}
 	}
-	utterance, exit := captureUtteranceWithTimeout(dialog, sigChan, events, listenTimeout)
+	utterance, exit := captureUtteranceWithTimeout(dialog, sigChan, events, listenTimeout, reportReady...)
 	if !exit {
 		drainWakeupsWhileListening(events)
 	}
@@ -1556,7 +1559,7 @@ func endListenOnWakeup(dialog audioDialogRunner, vadPending, captured []int16, s
 	return nil, false
 }
 
-func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration) ([]int16, bool) {
+func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, reportReady ...func() bool) ([]int16, bool) {
 	frameSamples := dialog.VADFrameSamples()
 	if frameSamples <= 0 {
 		logging.Errorf("agent", "listen", "invalid VAD frame size: %d", frameSamples)
@@ -1574,9 +1577,6 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 	stopRequested := dialog.VoiceSession().StopRequested()
 
 	for {
-		if pending, ok := dialog.(interface{ UserAgentReportReady() bool }); ok && !speechDetected && pending.UserAgentReportReady() {
-			return nil, false
-		}
 		select {
 		case <-sigChan:
 			return nil, true
@@ -1586,6 +1586,12 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			logging.Infof("agent", "listen", "voice session ended from the Web UI")
 			return nil, false
 		default:
+		}
+
+		// Only a session that drains reports can yield idle capture. Preserve
+		// buffered barge-in speech and always process stop signals first.
+		if len(reportReady) > 0 && !speechDetected && !dialog.VADSpeaking() && reportReady[0]() {
+			return nil, false
 		}
 
 		if listenTimeout > 0 && time.Since(startedAt) >= listenTimeout {

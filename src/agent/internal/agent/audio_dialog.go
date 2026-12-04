@@ -31,15 +31,14 @@ var (
 
 // AudioDialog manages the audio conversation loop
 type AudioDialog struct {
-	userAgentReportReady func() bool
-	config               Config
-	runtime              *Runtime
-	audioClient          *AudioServiceClient
-	recordBackend        audioRecordingBackend
-	sttClient            STTClient
-	ttsManager           *tts.ProviderManager
-	ttsPlaybackBackend   tts.AudioServiceBackend
-	vad                  *AudioVAD
+	config             Config
+	runtime            *Runtime
+	audioClient        *AudioServiceClient
+	recordBackend      audioRecordingBackend
+	sttClient          STTClient
+	ttsManager         *tts.ProviderManager
+	ttsPlaybackBackend tts.AudioServiceBackend
+	vad                *AudioVAD
 	// recordReadMu serializes reads with session start/stop and STT finalization.
 	recordReadMu        sync.Mutex
 	recordMu            sync.Mutex
@@ -74,11 +73,6 @@ type AudioDialog struct {
 	// activitySink receives the conversation's listening, thinking and
 	// speaking transitions for the Web UI voice mode.
 	activitySink stream.EventSink
-}
-
-func (d *AudioDialog) SetUserAgentReportReadiness(ready func() bool) { d.userAgentReportReady = ready }
-func (d *AudioDialog) UserAgentReportReady() bool {
-	return d.userAgentReportReady != nil && !d.VoiceSession().SpeakerMuted() && d.userAgentReportReady()
 }
 
 type activeTTSOutput struct {

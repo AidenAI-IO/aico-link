@@ -831,3 +831,40 @@ func TestGeminiOutputBeforeToolResultDoesNotFinishResponse(t *testing.T) {
 		t.Fatalf("submitted continuation did not finish: %+v", events)
 	}
 }
+
+func TestGeminiTrailingToolTranscriptDoesNotCloseAtIntermediateBoundary(t *testing.T) {
+	for _, resultBeforeTranscript := range []bool{false, true} {
+		t.Run(map[bool]string{false: "result after trailing transcript", true: "result before trailing transcript"}[resultBeforeTranscript], func(t *testing.T) {
+			s := &geminiSession{toolNames: map[string]string{}}
+			starts, done := 0, 0
+			observe := func(raw string) {
+				for _, event := range s.translate([]byte(raw)) {
+					if event.Kind == EventResponseStarted {
+						starts++
+					}
+					if event.Kind == EventResponseDone {
+						done++
+					}
+				}
+			}
+			observe(`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`)
+			if resultBeforeTranscript {
+				s.toolResultSubmitted("call")
+			}
+			observe(`{"serverContent":{"outputTranscription":{"text":"Checking the time.","finished":true}}}`)
+			if !resultBeforeTranscript {
+				s.toolResultSubmitted("call")
+			}
+			observe(`{"serverContent":{"turnComplete":true}}`)
+			if done != 0 || !s.responseActive {
+				t.Fatal("trailing tool-generation transcript ended response ownership")
+			}
+			observe(`{"serverContent":{"outputTranscription":{"text":"It is noon.","finished":true}}}`)
+			observe(`{"serverContent":{"generationComplete":true}}`)
+			observe(`{"serverContent":{"turnComplete":true}}`)
+			if starts != 1 || done != 1 || s.responseActive {
+				t.Fatalf("continuation split into another response: starts=%d done=%d active=%t", starts, done, s.responseActive)
+			}
+		})
+	}
+}

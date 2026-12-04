@@ -667,10 +667,13 @@ func TestConfigApplyCancellationWhileWaitingForWorkerPreservesDevices(t *testing
 	go func() { done <- r.applyConfig(ctx, next) }()
 	deadline := time.After(time.Second)
 	for {
-		if !r.configOperations.TryRLock() {
+		// A pending writer blocks new readers. The held read lock prevents
+		// acquisition, so this proves applyConfig passed its initial ctx check
+		// and reached the Worker write-lock wait.
+		if !r.workerOperations.TryRLock() {
 			break
 		}
-		r.configOperations.RUnlock()
+		r.workerOperations.RUnlock()
 		select {
 		case <-deadline:
 			r.workerOperations.RUnlock()

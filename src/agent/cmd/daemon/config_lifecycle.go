@@ -276,9 +276,6 @@ func (c *inputLifecycle) buildDialog(cfg agent.Config) (*agent.AudioDialog, erro
 	dialog.SetVoiceActivitySink(c.server.RealtimeEventSink())
 	dialog.SetStorageManager(c.runtime.Storage())
 	dialog.SetStorageMonitor(c.runtime.StorageMonitor())
-	if c.runtime.UnifiedUserAgent() {
-		dialog.SetUserAgentReportReadiness(func() bool { return hasPendingUserAgentReports(c.runtime.WorkerTasks()) })
-	}
 	return dialog, nil
 }
 

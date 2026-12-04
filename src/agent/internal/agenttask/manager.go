@@ -1023,12 +1023,9 @@ func (m *Manager) continueAction(taskID, userMessage, token, actionID string, re
 		m.mu.Unlock()
 		return Task{}, errQueueFull
 	}
-	if m.deliveryStore != nil {
-		if err := m.deliveryStore.Suppress(taskID); err != nil {
-			m.mu.Unlock()
-			return Task{}, err
-		}
-	}
+	// Keep the durable handoff recoverable until runTask replaces it with the
+	// resumed running checkpoint. A restart in this interval reports an
+	// interruption without replaying the accepted device action.
 	if !m.enqueueLocked(taskID) {
 		m.mu.Unlock()
 		return Task{}, errQueueFull

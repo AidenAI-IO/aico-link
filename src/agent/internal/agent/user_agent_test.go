@@ -1035,3 +1035,49 @@ func TestUserAgentQueuedClassicRequestUsesPostClearStreamIdentity(t *testing.T) 
 		}
 	}
 }
+
+func TestUserAgentAcceptedConfirmationRemainsRecoverableBeforeResumedRun(t *testing.T) {
+	cfg := Config{ConfigDir: t.TempDir()}
+	runtime := &Runtime{config: cfg}
+	requested := make(chan struct{})
+	tasks := agenttask.NewManager(userAgentTaskRunner(func(ctx context.Context, _ string) (string, error) {
+		if err := agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "unlock device"}); err != nil {
+			return "", err
+		}
+		close(requested)
+		// Keep the original runner occupied after confirmation is accepted. Its
+		// continuation cannot checkpoint until this call returns.
+		<-ctx.Done()
+		return "", ctx.Err()
+	}))
+	defer tasks.Close()
+	if err := runtime.ConfigureWorkerDelivery(tasks); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tasks.Create("operate device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-requested:
+	case <-time.After(time.Second):
+		t.Fatal("handoff was not published")
+	}
+	current, _ := tasks.Query(task.ID)
+	if _, err := tasks.ContinueWithToken(task.ID, "unlocked", current.PendingUserAction.ConfirmationToken); err != nil {
+		t.Fatal(err)
+	}
+	recovered := agenttask.NewManager(userAgentTaskRunner(func(context.Context, string) (string, error) {
+		t.Error("accepted confirmation replayed device actions")
+		return "", nil
+	}))
+	defer recovered.Close()
+	afterRestart := &Runtime{config: cfg}
+	if err := afterRestart.ConfigureWorkerDelivery(recovered); err != nil {
+		t.Fatal(err)
+	}
+	batch := recovered.BeginTaskUpdateDelivery(recovered.DrainTerminalTasks())
+	if len(batch) != 1 || batch[0].ID != task.ID || batch[0].Status != agenttask.StatusFailed || !strings.Contains(batch[0].Error, "interrupted") {
+		t.Fatalf("accepted continuation disappeared at restart: %+v", batch)
+	}
+}
