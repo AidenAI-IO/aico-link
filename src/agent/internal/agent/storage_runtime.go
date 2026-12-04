@@ -60,6 +60,11 @@ func runtimeStorageMonitorParts(cfg Config) (StorageMonitorConfig, []StorageClea
 		artifactCleaner := contextmanager.NewArtifactStoreCleaner(folder, priority)
 		priority++
 		cleaners = append(cleaners, withMinimumStorageLevel(artifactCleaner, StorageLevelNormal))
+		if cfg.UserAgentEnabled {
+			legacyCleaner := contextmanager.NewArtifactStoreCleaner(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), priority)
+			priority++
+			cleaners = append(cleaners, withMinimumStorageLevel(legacyCleaner, StorageLevelNormal))
+		}
 	}
 
 	// The live conversation is the current ContextManager session; log cleaners

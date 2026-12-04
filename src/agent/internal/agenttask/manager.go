@@ -1102,7 +1102,7 @@ func (m *Manager) HasPendingReports() bool {
 		}
 	}
 	for _, item := range m.tasks {
-		if item.task.PendingUserAction != nil && !item.actionNotified {
+		if !item.finishing && item.task.PendingUserAction != nil && !item.actionNotified {
 			return true
 		}
 	}
@@ -1117,7 +1117,7 @@ func (m *Manager) DrainUserActionTasks() []Task {
 	defer m.mu.Unlock()
 	var result []Task
 	for _, item := range m.tasks {
-		if item.task.Status == StatusRunning && item.task.PendingUserAction != nil && !item.actionNotified {
+		if !item.finishing && item.task.Status == StatusRunning && item.task.PendingUserAction != nil && !item.actionNotified {
 			item.actionNotified = true
 			result = append(result, item.task)
 		}
@@ -1209,7 +1209,7 @@ func (m *Manager) BeginTaskUpdateDelivery(tasks []Task) []Task {
 	result := make([]Task, 0, len(tasks))
 	for _, snapshot := range tasks {
 		item, ok := m.tasks[snapshot.ID]
-		if !ok {
+		if !ok || item.finishing {
 			continue
 		}
 		if snapshot.Status.terminal() {
@@ -1466,6 +1466,15 @@ func (m *Manager) runTask(taskID string) {
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
 		conversationID := item.conversationID
+		if m.deliveryStore != nil {
+			if err := m.deliveryStore.Prepare(item.task); err != nil {
+				cancel()
+				item.cancel = nil
+				m.finishLocked(item, StatusFailed, "", fmt.Sprintf("save task execution before starting: %v", err))
+				m.mu.Unlock()
+				return
+			}
+		}
 		m.observeLocked(item, "running")
 		if advanced {
 			m.observeLocked(item, "goal_applied")
@@ -1487,25 +1496,28 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if current, exists := m.tasks[taskID]; exists && !m.closed && current.task.Status == StatusRunning && !current.resumeQueued {
+				if current.appliedRevision != current.goalRevision {
+					return errors.New("task goal changed before the user action request")
+				}
 				if m.deliveryQueue != nil {
-					if current.appliedRevision != current.goalRevision {
-						return errors.New("task goal changed before the user action request")
-					}
 					return m.publishActionLocked(current, action)
 				}
 				if m.deliveryStore != nil {
 					action.ConfirmationToken = uuid.NewString()
 				}
-				current.task.PendingUserAction = &action
+				candidate := current.task
+				candidate.PendingUserAction = &action
+				candidate.UpdatedAt = m.now().UTC()
 				if m.deliveryStore != nil {
+					if err := m.deliveryStore.Prepare(candidate); err != nil {
+						return fmt.Errorf("save user action request: %w", err)
+					}
 					m.reservedTask = taskID
 				}
+				current.task = candidate
 				current.actionNotified = false
-				current.task.UpdatedAt = m.now().UTC()
-				if m.deliveryStore != nil {
-					_ = m.deliveryStore.Prepare(current.task)
-				}
 				m.observeLocked(current, "user_action_required")
+				m.signalWakeLocked()
 				select {
 				case m.actionChanged <- struct{}{}:
 				default:
@@ -1604,6 +1616,10 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 		m.persistFinishLocked(item, task)
 		return
 	}
+	if m.deliveryStore != nil {
+		m.persistStoreFinishLocked(item, task)
+		return
+	}
 	m.applyFinishLocked(item, task)
 }
 
@@ -1618,13 +1634,6 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	item.task.PendingUserAction = nil
 	item.actionNotified = false
 	item.pendingSteer = nil
-	if m.deliveryStore != nil {
-		if !item.silent {
-			_ = m.deliveryStore.Prepare(item.task)
-		} else {
-			_ = m.deliveryStore.Suppress(item.task.ID)
-		}
-	}
 	m.observeLocked(item, "terminal")
 	if m.deliveryQueue == nil {
 		m.terminalSeq++
@@ -1735,4 +1744,26 @@ func limitText(value string, maxRunes int) string {
 		return value
 	}
 	return string(runes[:maxRunes]) + "…"
+}
+
+// CommitTaskUpdateDelivery holds task identity stable during local persistence
+// and publication. Acquire foreground admission before calling this method.
+func (m *Manager) CommitTaskUpdateDelivery(snapshot Task, commit func(Task) error) (bool, error) {
+	if m == nil {
+		return false, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item := m.tasks[snapshot.ID]
+	if item == nil || item.finishing || item.task.Status != snapshot.Status || item.task.GoalRevision != snapshot.GoalRevision || !item.task.UpdatedAt.Equal(snapshot.UpdatedAt) {
+		return false, nil
+	}
+	if snapshot.Status.terminal() {
+		if m.terminalNotifications[snapshot.ID] != terminalNotificationDelivering {
+			return false, nil
+		}
+	} else if item.task.PendingUserAction == nil || snapshot.PendingUserAction == nil || !item.actionNotified || item.task.PendingUserAction.ConfirmationToken != snapshot.PendingUserAction.ConfirmationToken {
+		return false, nil
+	}
+	return true, commit(item.task)
 }

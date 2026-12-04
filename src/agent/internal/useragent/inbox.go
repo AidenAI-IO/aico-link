@@ -1,11 +1,12 @@
 package useragent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sync"
 	"time"
 )
@@ -29,12 +30,15 @@ type DomainEvent[P any] struct {
 	Delivered         bool          `json:"delivered"`
 	Resolved          bool          `json:"resolved"`
 	ConfirmationToken string        `json:"confirmation_token,omitempty"`
+	GoalRevision      uint64        `json:"goal_revision,omitempty"`
 }
 
 type Inbox[P any] struct {
-	mu     sync.Mutex
-	path   string
-	events map[string]DomainEvent[P]
+	mu            sync.Mutex
+	path          string
+	events        map[string]DomainEvent[P]
+	unsynced      bool
+	syncDirectory func(string) error
 }
 
 func OpenInbox[P any](path string) (*Inbox[P], error) {
@@ -95,7 +99,41 @@ func (i *Inbox[P]) persist(candidate map[string]DomainEvent[P]) error {
 		return err
 	}
 	i.events = candidate
+	i.unsynced = true
+	return i.syncParent()
+}
+
+func (i *Inbox[P]) syncParent() error {
+	if !i.unsynced {
+		return nil
+	}
+	var err error
+	if i.syncDirectory != nil {
+		err = i.syncDirectory(filepath.Dir(i.path))
+	} else {
+		var dir *os.File
+		dir, err = os.Open(filepath.Dir(i.path))
+		if err == nil {
+			err = dir.Sync()
+			closeErr := dir.Close()
+			if err == nil {
+				err = closeErr
+			}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("sync inbox directory after replacement: %w", err)
+	}
+	i.unsynced = false
 	return nil
+}
+
+// Sync retries a post-rename directory failure even when a transition has
+// already removed the last pending event from the installed snapshot.
+func (i *Inbox[P]) Sync() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.syncParent()
 }
 
 func (i *Inbox[P]) update(id string, mutate func(*DomainEvent[P]) error) error {
@@ -121,7 +159,8 @@ func (i *Inbox[P]) Publish(event DomainEvent[P]) error {
 }
 
 // Replace saves the new obligation and retires superseded facts in one atomic
-// write. A failed write leaves every previous pending event intact.
+// write. Failures before rename leave the previous events intact. A directory
+// sync failure retains the installed snapshot and is retried on republication.
 func (i *Inbox[P]) Replace(event DomainEvent[P], supersedes func(DomainEvent[P]) bool) error {
 	if event.ID == "" || event.Source == "" || event.Type == "" || event.OccurredAt.IsZero() {
 		return errors.New("incomplete User Agent event")
@@ -135,10 +174,12 @@ func (i *Inbox[P]) Replace(event DomainEvent[P], supersedes func(DomainEvent[P])
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if existing, ok := i.events[event.ID]; ok {
-		if !reflect.DeepEqual(existing.Payload, event.Payload) || existing.Class != event.Class {
+		oldPayload, oldErr := json.Marshal(existing.Payload)
+		newPayload, newErr := json.Marshal(event.Payload)
+		if oldErr != nil || newErr != nil || !bytes.Equal(oldPayload, newPayload) || existing.Class != event.Class {
 			return errors.New("conflicting User Agent event ID")
 		}
-		return nil
+		return i.syncParent()
 	}
 	candidate := make(map[string]DomainEvent[P], len(i.events)+1)
 	for key, value := range i.events {

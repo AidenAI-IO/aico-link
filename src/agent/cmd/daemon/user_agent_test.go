@@ -139,3 +139,95 @@ func TestUserAgentModeSwitchReleasesIdleRealtimeTextConnection(t *testing.T) {
 		t.Fatal("replacement Classic loop was not published")
 	}
 }
+
+func TestUserAgentStreamedReportRequiresCompleteUnmutedPlayback(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		completed, mute bool
+		want            bool
+	}{{"drained", true, false, true}, {"partial playback", false, false, false}, {"mute then unmute", true, true, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			voice := agent.NewRealtimeVoiceSession(fakeRouteAudio(agent.RealtimeAudioRouteDevice))
+			dialog := &fakeAudioDialog{voice: voice, runVoiceTurn: func(context.Context, agent.TurnInput, []int16) (agent.RunResult, error) {
+				if test.mute {
+					muted := true
+					voice.SetMuted(nil, &muted)
+					muted = false
+					voice.SetMuted(nil, &muted)
+				}
+				return agent.RunResult{SpeechStreamed: true, SpeechPlaybackCompleted: test.completed}, nil
+			}}
+			result := runVoiceTurnWithInputContext(agent.Config{}, dialog, nil, agent.NewTextTurnInput("report", nil), nil, make(chan os.Signal, 1), make(chan voiceEvent), agent.VoiceTurnContext{}, true)
+			if result.delivered != test.want {
+				t.Fatalf("delivery=%t, want %t", result.delivered, test.want)
+			}
+		})
+	}
+}
+
+func TestUserAgentMutedReportAllowsClassicIdleExit(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.UserAgentEnabled = true
+	cfg.Model.Provider = "fake"
+	cfg.Model.Model = "fake"
+	cfg.VoiceFirstTurnTimeoutMs = 20
+	r, err := agent.NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(context.Context, string) (string, error) { return "report", nil }))
+	defer tasks.Close()
+	r.SetWorkerTasks(tasks)
+	if _, err := tasks.Create("work"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tasks.TerminalNotifications():
+	case <-time.After(time.Second):
+		t.Fatal("report did not complete")
+	}
+	voice := agent.NewRealtimeVoiceSession(fakeRouteAudio(agent.RealtimeAudioRouteDevice))
+	muted := true
+	voice.SetMuted(nil, &muted)
+	dialog := &fakeAudioDialog{voice: voice, repeatEmpty: true}
+	done := make(chan bool, 1)
+	signal := make(chan os.Signal, 1)
+	go func() { done <- runVoiceSession(cfg, dialog, r, signal, make(chan voiceEvent)) }()
+	select {
+	case exit := <-done:
+		if exit {
+			t.Fatal("idle timeout requested daemon exit")
+		}
+	case <-time.After(time.Second):
+		signal <- os.Interrupt
+		<-done
+		t.Fatal("muted pending report prevented idle exit")
+	}
+	if !tasks.HasPendingReports() {
+		t.Fatal("idle exit lost the unheard report")
+	}
+}
+
+func TestUserAgentClassicConfirmationSignalsPendingAudioReport(t *testing.T) {
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
+		agenttask.UserActionHandlerFromContext(ctx)(agenttask.UserAction{Reason: "confirm on device"})
+		return "", nil
+	}))
+	defer tasks.Close()
+	if _, err := tasks.Create("work"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-tasks.WakeNotifications():
+	case <-time.After(time.Second):
+		t.Fatal("confirmation did not wake Classic")
+	}
+	if !hasPendingUserAgentReports(tasks) {
+		t.Fatal("confirmation was rejected by the pending-report guard")
+	}
+	if terminal, _ := tasks.TerminalState(); len(terminal) != 0 {
+		t.Fatal("confirmation incorrectly required a terminal result")
+	}
+}

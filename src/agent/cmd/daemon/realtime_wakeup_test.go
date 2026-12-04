@@ -218,6 +218,7 @@ func TestRealtimeForcedFinalizationKeepsEndedSessionIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	// audio_service can reap the finalized session once its report drains.
+	audio.writeErr = errors.New("unexpected write to finalized playback")
 	audio.failWriteAt = len(audio.writes) + 1
 	if err := playback.keepAlive(audio, format); err != nil {
 		t.Fatalf("keepalive wrote to a finalized session: %v", err)

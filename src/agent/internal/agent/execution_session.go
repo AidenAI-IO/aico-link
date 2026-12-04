@@ -114,6 +114,10 @@ func (r *Runtime) AppendUserNotice(ctx context.Context, id, content string) erro
 		return err
 	}
 	defer unlock()
+	return r.appendUserNoticeLocked(id, content)
+}
+
+func (r *Runtime) appendUserNoticeLocked(id, content string) error {
 	if r.contextManager == nil {
 		manager, err := r.initializeContextManager(r.ConfigSnapshot(), r.getSystemPrompt())
 		if err != nil {
@@ -130,6 +134,25 @@ func (r *Runtime) AppendUserNotice(ctx context.Context, id, content string) erro
 		return r.AppendWorkerReport(r.contextManager, []string{id}, content)
 	}
 	return r.contextManager.AppendMessage(messages.Message{Role: messages.MessageRoleNotice, Content: content, EventID: id})
+}
+
+// AppendUserTaskNotice revalidates the snapshot only after the foreground lock
+// is owned, then keeps task updates/cancellation out of the commit and publish.
+func (r *Runtime) AppendUserTaskNotice(ctx context.Context, tasks *agenttask.Manager, task agenttask.Task, content string, publish func()) (bool, error) {
+	unlock, err := r.lockRun(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	return tasks.CommitTaskUpdateDelivery(task, func(current agenttask.Task) error {
+		if err := r.appendUserNoticeLocked(WorkerEventID(current), content); err != nil {
+			return err
+		}
+		if publish != nil {
+			publish()
+		}
+		return nil
+	})
 }
 
 func (r *Runtime) UnifiedUserAgent() bool { return r != nil && r.userAgent }

@@ -258,6 +258,9 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	if hardwareChanged && r.userAgent {
 		r.workerOperations.Lock()
 		defer r.workerOperations.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if hardwareChanged && oldTools != nil {
 		tools = NewBuiltinToolSetFromConfig(cfg, ProxyConfigFromEnvironment(), WithScreenState(r.screenState), WithWaitForWakeupController(r.waitForWakeup), WithScreenStableDefaults(cfg.ScreenStableDefaults()), WithShellTemporaryDirectory(managedPythonTmp))

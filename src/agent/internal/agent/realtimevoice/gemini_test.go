@@ -106,14 +106,16 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.(ToolResultSender).SendToolResult(context.Background(), "call_1", `{"ok":true}`); err != nil {
-		t.Fatal(err)
-	}
 
 	want := []EventKind{EventResponseStarted, EventTranscriptDelta, EventAudio, EventToolCall, EventUsage, EventResponseDone}
 	for _, kind := range want {
 		select {
 		case event := <-session.Events():
+			if event.Kind == EventToolCall {
+				if err := session.(ToolResultSender).SendToolResult(context.Background(), "call_1", `{"ok":true}`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if event.Kind != kind {
 				t.Fatalf("event kind = %s, want %s (%+v)", event.Kind, kind, event)
 			}
@@ -682,6 +684,8 @@ func TestGeminiToolTurnsKeepResponseOwnership(t *testing.T) {
 			t.Fatalf("%s tool boundary ended the interaction: terminals=%d active=%t", name, terminals, s.responseActive)
 		}
 	}
+	s.toolResultSubmitted("query_agent_task")
+	s.toolResultSubmitted("create_agent_task")
 	observe(`{"serverContent":{"modelTurn":{"parts":[{"text":"I'm working on that."}]}}}`)
 	observe(`{"serverContent":{"turnComplete":true}}`)
 	if starts != 1 || terminals != 1 || s.responseActive {
@@ -696,6 +700,7 @@ func TestGeminiToolContinuationCompletesWithoutIntermediateBoundary(t *testing.T
 	} {
 		s := &geminiSession{toolNames: map[string]string{}}
 		s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call_1","name":"get_current_time","args":{}}]}}`))
+		s.toolResultSubmitted("call_1")
 		// Gemini 3.1 Live can omit the tool-generation turnComplete and emit
 		// only transcription, generationComplete, then the answer's turnComplete.
 		for _, frame := range []string{output, `{"serverContent":{"generationComplete":true}}`} {
@@ -712,18 +717,19 @@ func TestGeminiToolContinuationCompletesWithoutIntermediateBoundary(t *testing.T
 	}
 }
 
-func TestGeminiFastToolResultsAllowTerminalWithoutContinuationOutput(t *testing.T) {
+func TestGeminiFastToolResultsKeepIntermediateBoundaryOpen(t *testing.T) {
 	s := &geminiSession{toolNames: map[string]string{}}
 	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Submitted."}}}`))
 	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"a","name":"create_agent_task","args":{}},{"id":"b","name":"get_current_time","args":{}}]}}`))
 	s.toolResultSubmitted("a")
-	if !s.toolTurnPending {
-		t.Fatal("first result retired another outstanding tool")
-	}
 	s.toolResultSubmitted("b")
-	events := s.translate([]byte(`{"serverContent":{"generationComplete":true,"turnComplete":true}}`))
+	if events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`)); len(events) != 0 || !s.responseActive {
+		t.Fatalf("fast results closed at the tool-generation boundary: %+v", events)
+	}
+	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Work accepted."}}}`))
+	events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
 	if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
-		t.Fatalf("acknowledged tools left a completed answer busy: %+v", events)
+		t.Fatalf("continuation did not close the same response: %+v", events)
 	}
 }
 
@@ -809,5 +815,19 @@ func TestGeminiToolResultSchedulingOnlyForExtendedThinking(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+}
+
+func TestGeminiOutputBeforeToolResultDoesNotFinishResponse(t *testing.T) {
+	s := &geminiSession{toolNames: map[string]string{}}
+	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`))
+	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Checking."}}}`))
+	if events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`)); len(events) != 0 || !s.responseActive {
+		t.Fatalf("outstanding tool result lost response ownership: %+v", events)
+	}
+	s.toolResultSubmitted("call")
+	events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
+	if len(events) != 1 || events[0].Kind != EventResponseDone {
+		t.Fatalf("submitted continuation did not finish: %+v", events)
 	}
 }

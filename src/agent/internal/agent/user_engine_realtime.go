@@ -37,7 +37,7 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 					return RunResult{}, errors.New("realtime engine ended without a terminal result")
 				}
 				if req.realtimeEventHandler != nil {
-					req.realtimeEventHandler(event)
+					req.realtimeEventHandler(ctx, event)
 				}
 				switch event.Type {
 				case RealtimeChatEventDelta:
@@ -61,19 +61,26 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 		events := make(chan RealtimeChatEvent, 64)
 		go func() {
 			defer close(events)
-			terminal := false
-			_, err := r.userController.SubmitExpected(ctx, RunRequest{Input: req.Message, RequestID: req.RequestID, realtimeEventHandler: func(event RealtimeChatEvent) {
+			var terminal *RealtimeChatEvent
+			_, err := r.userController.SubmitExpected(ctx, RunRequest{Input: req.Message, RequestID: req.RequestID, realtimeEventHandler: func(runCtx context.Context, event RealtimeChatEvent) {
 				if event.Type == RealtimeChatEventDone || event.Type == RealtimeChatEventError {
-					terminal = true
+					copy := event
+					terminal = &copy
+					return
 				}
 				select {
 				case events <- event:
-				case <-ctx.Done():
+				case <-runCtx.Done():
 				}
 			}}, useragent.Realtime, epoch)
-			if err != nil && !terminal {
+			// Terminal publication follows admission release. A stalled HTTP
+			// reader can no longer keep the foreground engine occupied.
+			if terminal == nil && err != nil {
+				terminal = &RealtimeChatEvent{Type: RealtimeChatEventError, Error: err.Error()}
+			}
+			if terminal != nil {
 				select {
-				case events <- RealtimeChatEvent{Type: RealtimeChatEventError, Error: err.Error()}:
+				case events <- *terminal:
 				case <-ctx.Done():
 				}
 			}

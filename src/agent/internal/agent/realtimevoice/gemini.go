@@ -485,8 +485,8 @@ func (s *geminiSession) SendToolResultWithImages(ctx context.Context, id, output
 		// NON_BLOCKING tools need scheduling; INTERRUPT surfaces the result immediately.
 		functionResponse["response"].(map[string]any)["scheduling"] = "INTERRUPT"
 	}
-	// A fast tool can finish before Gemini sends its only turnComplete. Mark
-	// submission before the socket write, whose reply can arrive immediately.
+	// Record submission before the socket write, because automatic continuation
+	// output can arrive immediately. Submission alone does not end the tool turn.
 	s.toolResultSubmitted(id)
 	return s.writeJSON(ctx, map[string]any{"toolResponse": map[string]any{
 		"functionResponses": []map[string]any{functionResponse},
@@ -497,9 +497,6 @@ func (s *geminiSession) toolResultSubmitted(id string) {
 	s.responseMu.Lock()
 	defer s.responseMu.Unlock()
 	delete(s.toolResultsPending, id)
-	if len(s.toolResultsPending) == 0 {
-		s.toolTurnPending = false
-	}
 }
 
 func geminiFunctionResponse(id, name, output string, images []Image) map[string]any {
@@ -743,7 +740,9 @@ func (s *geminiSession) translate(body []byte) []Event {
 			// turnComplete for the tool call. Output from that continuation means
 			// its next turnComplete closes the answer, even for transcript-only output.
 			s.responseMu.Lock()
-			s.toolTurnPending = false
+			if len(s.toolResultsPending) == 0 {
+				s.toolTurnPending = false
+			}
 			s.responseMu.Unlock()
 		}
 		if content.OutputTranscription != nil && content.OutputTranscription.Text != "" {
@@ -791,7 +790,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 					s.responseInterrupted = false
 				}
 				// IN_PROGRESS or an absent status keeps the interaction open.
-			} else if s.toolTurnPending && !s.responseInterrupted {
+			} else if (s.toolTurnPending || len(s.toolResultsPending) != 0) && !s.responseInterrupted {
 				// Gemini emits turnComplete for the tool generation, then resumes
 				// automatically after toolResponse. Keep the response owner across
 				// query -> create (and other chained calls) until the final answer.

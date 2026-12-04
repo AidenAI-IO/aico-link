@@ -652,3 +652,43 @@ func TestUserContextSurvivesVoiceModelChange(t *testing.T) {
 		t.Fatal("backend model change kept the old user context")
 	}
 }
+
+func TestConfigApplyCancellationWhileWaitingForWorkerPreservesDevices(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	r := &Runtime{config: cfg, userAgent: true}
+	defer r.Close()
+	r.workerOperations.RLock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	next := cfg
+	next.Audio.SampleRate = cfg.Audio.SampleRateOrDefault() + 1000
+	done := make(chan error, 1)
+	go func() { done <- r.applyConfig(ctx, next) }()
+	deadline := time.After(time.Second)
+	for {
+		if !r.configOperations.TryRLock() {
+			break
+		}
+		r.configOperations.RUnlock()
+		select {
+		case <-deadline:
+			r.workerOperations.RUnlock()
+			t.Fatal("reload did not reach Worker wait")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	r.workerOperations.RUnlock()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled reload returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reload did not stop after Worker exit")
+	}
+	if r.ConfigSnapshot().Audio != cfg.Audio {
+		t.Fatal("cancelled reload replaced audio configuration")
+	}
+}

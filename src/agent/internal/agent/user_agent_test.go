@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -299,8 +301,13 @@ func TestUserAgentHandoffKeepsDeviceExclusiveUntilTaskSettles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := <-entered; got != "first" {
-		t.Fatal(got)
+	select {
+	case got := <-entered:
+		if got != "first" {
+			t.Fatal(got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first Worker was not dispatched")
 	}
 	second, err := m.Create("second")
 	if err != nil {
@@ -418,7 +425,13 @@ func TestUserAgentCancelDeliveringNoticeDoesNotRecoverIt(t *testing.T) {
 	if _, _, err := m.Cancel(task.ID); err != nil {
 		t.Fatal(err)
 	}
+	if pending := r.userInbox.Pending(); len(pending) != 0 {
+		t.Fatal("cancellation did not persist dismissal before completing the stale claim")
+	}
 	m.CompleteTaskUpdateDelivery(claimed)
+	if pending := r.userInbox.Pending(); len(pending) != 0 {
+		t.Fatal("stale completion restored a cancelled notice")
+	}
 	recovered := agenttask.NewManager(nil)
 	defer recovered.Close()
 	if err := r.ConfigureWorkerDelivery(recovered); err != nil {
@@ -580,11 +593,22 @@ func TestUserAgentMigrationRejectsSymlinkedSourceAndRollbackNeedsNoArchive(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	journal := filepath.Join(target, pendingBackendRunFile)
+	if err := savePendingBackendRun(target, &pendingBackendRun{RunID: "unfinished", SessionID: manager.GetSessionID()}); err != nil {
+		t.Fatal(err)
+	}
+	beforeJournal, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(target, filepath.Join(root, "backend")); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrateUserConversation(Config{ConfigDir: dir, InputMode: "stt"}); err == nil {
 		t.Fatal("symlinked source silently installed an empty conversation")
+	}
+	if data, err := os.ReadFile(journal); err != nil || string(data) != string(beforeJournal) {
+		t.Fatal("symlink rejection mutated the source journal")
 	}
 	if contextmanager.CurrentSessionID(target) != manager.GetSessionID() {
 		t.Fatal("migration touched original history")
@@ -598,5 +622,416 @@ func TestUserAgentMigrationRejectsSymlinkedSourceAndRollbackNeedsNoArchive(t *te
 	}
 	if err := rollbackUserConversation(Config{ConfigDir: dir, InputMode: "stt"}); err != nil {
 		t.Fatalf("rollback required an archive that never existed: %v", err)
+	}
+}
+
+func TestUserAgentRecoversRunningWorkerWithoutReplayingDeviceActions(t *testing.T) {
+	cfg := Config{ConfigDir: t.TempDir()}
+	runtime := &Runtime{config: cfg}
+	entered := make(chan struct{})
+	m := agenttask.NewManager(userAgentTaskRunner(func(ctx context.Context, _ string) (string, error) {
+		close(entered)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}))
+	defer m.Close()
+	if err := runtime.ConfigureWorkerDelivery(m); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("device action")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("Worker did not start")
+	}
+	restored := agenttask.NewManager(userAgentTaskRunner(func(context.Context, string) (string, error) {
+		t.Error("recovered device action was replayed")
+		return "", nil
+	}))
+	defer restored.Close()
+	recoveredRuntime := &Runtime{config: cfg}
+	if err := recoveredRuntime.ConfigureWorkerDelivery(restored); err != nil {
+		t.Fatal(err)
+	}
+	pending := restored.BeginTaskUpdateDelivery(restored.DrainTerminalTasks())
+	if len(pending) != 1 || pending[0].ID != task.ID || pending[0].Status != agenttask.StatusFailed || !strings.Contains(pending[0].Error, "interrupted") {
+		t.Fatalf("running Worker disappeared: %+v", pending)
+	}
+}
+
+func TestUserAgentRecoveredReportKeepsRevisionAndContextReceipt(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
+			cfg := Config{ConfigDir: t.TempDir()}
+			r := &Runtime{config: cfg}
+			m := agenttask.NewManager(nil)
+			defer m.Close()
+			if err := r.ConfigureWorkerDelivery(m); err != nil {
+				t.Fatal(err)
+			}
+			task := agenttask.Task{ID: "task", GoalRevision: 7, Status: agenttask.StatusCompleted, Result: "done", UpdatedAt: time.Now().UTC()}
+			if err := (workerDeliveryStore{inbox: r.userInbox}).Prepare(task); err != nil {
+				t.Fatal(err)
+			}
+			folder := filepath.Join(cfg.ConfigDir, "sessions", "user")
+			cm, err := contextmanager.NewContextManager(folder, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := WorkerEventID(task)
+			if err := r.AppendWorkerReport(cm, []string{id}, "done"); err != nil {
+				t.Fatal(err)
+			}
+			if legacy {
+				path := filepath.Join(folder, "inbox.json")
+				var state map[string]json.RawMessage
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &state); err != nil {
+					t.Fatal(err)
+				}
+				var events map[string]map[string]json.RawMessage
+				if err := json.Unmarshal(state["events"], &events); err != nil {
+					t.Fatal(err)
+				}
+				for _, event := range events {
+					delete(event, "goal_revision")
+				}
+				state["events"], _ = json.Marshal(events)
+				data, _ = json.Marshal(state)
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restored := agenttask.NewManager(nil)
+			defer restored.Close()
+			if err := r.ConfigureWorkerDelivery(restored); err != nil {
+				t.Fatal(err)
+			}
+			batch := restored.BeginTaskUpdateDelivery(restored.DrainTerminalTasks())
+			if len(batch) != 1 || WorkerEventID(batch[0]) != id {
+				t.Fatalf("revision identity changed: %+v", batch)
+			}
+			before := len(cm.CloneMessageList())
+			if err := r.AppendWorkerReport(cm, []string{WorkerEventID(batch[0])}, "done"); err != nil {
+				t.Fatal(err)
+			}
+			if len(cm.CloneMessageList()) != before {
+				t.Fatal("recovery duplicated a context-committed report")
+			}
+		})
+	}
+}
+
+func TestUserAgentNoticeWaitRevalidatesCancellationAndGoal(t *testing.T) {
+	for _, cancelTask := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelTask), func(t *testing.T) {
+			cfg := Config{ConfigDir: t.TempDir()}
+			r := &Runtime{config: cfg}
+			m := agenttask.NewManager(nil)
+			defer m.Close()
+			if err := r.ConfigureWorkerDelivery(m); err != nil {
+				t.Fatal(err)
+			}
+			task := agenttask.Task{ID: "task", GoalRevision: 1, Status: agenttask.StatusCompleted, Result: "done", UpdatedAt: time.Now().UTC()}
+			if !cancelTask {
+				entered := make(chan struct{})
+				live := agenttask.NewManager(userAgentTaskRunner(func(ctx context.Context, prompt string) (string, error) {
+					if prompt == "old goal" {
+						agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "old action"})
+						close(entered)
+					}
+					return "", nil
+				}))
+				defer live.Close()
+				m = live
+				if err := r.ConfigureWorkerDelivery(m); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				task, err = m.Create("old goal")
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-entered:
+				case <-time.After(time.Second):
+					t.Fatal("no action")
+				}
+				task, _ = m.Query(task.ID)
+			} else {
+				if err := (workerDeliveryStore{inbox: r.userInbox}).Prepare(task); err != nil {
+					t.Fatal(err)
+				}
+				m.SetDeliveryStore(workerDeliveryStore{inbox: r.userInbox}, []agenttask.Task{task})
+			}
+			batch := m.BeginTaskUpdateDelivery(append(m.DrainTerminalTasks(), m.DrainUserActionTasks()...))
+			if len(batch) != 1 {
+				t.Fatalf("missing report: %+v", batch)
+			}
+			unlock, err := r.lockRun(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() {
+				committed, err := r.AppendUserTaskNotice(context.Background(), m, batch[0], "stale notice", func() { t.Error("stale notice was broadcast") })
+				if committed && err == nil {
+					err = fmt.Errorf("stale report committed")
+				}
+				result <- err
+			}()
+			if cancelTask {
+				_, _, err = m.Cancel(task.ID)
+			} else {
+				_, err = m.Update(task.ID, "replacement")
+			}
+			unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("notice did not settle")
+			}
+			if r.contextManager != nil {
+				for _, message := range r.contextManager.CloneMessageList() {
+					if message.Content == "stale notice" {
+						t.Fatal("stale report entered history")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestUserAgentAbandonedMigrationRetiresPlanAndRemovesCandidate(t *testing.T) {
+	for _, stage := range []string{"copying", "prepared", "abandoning"} {
+		t.Run(stage, func(t *testing.T) {
+			cfg := Config{ConfigDir: t.TempDir(), InputMode: "realtime"}
+			root := filepath.Join(cfg.ConfigDir, "sessions")
+			cm, err := contextmanager.NewContextManager(filepath.Join(root, "user"), "realtime")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cm.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "current realtime"}); err != nil {
+				t.Fatal(err)
+			}
+			state := userConversationMigration{Version: 1, SourceMode: "stt", Candidate: ".user-agent-candidate-test", Archive: "user-legacy-test", Stage: stage}
+			candidate := filepath.Join(root, state.Candidate)
+			if stage != "abandoning" {
+				if err := os.MkdirAll(candidate, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(candidate, "private-copy"), []byte("history"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writeUserJSON(filepath.Join(root, ".user-agent-migration.json"), state); err != nil {
+				t.Fatal(err)
+			}
+			if err := rollbackUserConversation(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+				t.Fatal("abandoned transcript candidate survived rollback")
+			}
+			if err := migrateUserConversation(cfg); err != nil {
+				t.Fatal(err)
+			}
+			adopted, err := contextmanager.LoadContextManagerFromCurrentSession(filepath.Join(root, "user"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if adopted.GetSessionID() != cm.GetSessionID() {
+				t.Fatal("re-enable reused the abandoned Classic migration plan")
+			}
+		})
+	}
+}
+
+func TestUserAgentMigrationAlignsMemoryCursorWithAdoptedHistory(t *testing.T) {
+	cfg := Config{ConfigDir: t.TempDir(), InputMode: "stt"}
+	backend := filepath.Join(cfg.ConfigDir, "sessions", "backend")
+	user := filepath.Join(cfg.ConfigDir, "sessions", "user")
+	cm, err := contextmanager.NewContextManager(backend, "classic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if err := cm.AppendMessages([]messages.Message{
+		{Role: messages.MessageRoleUser, Content: "already consolidated", Timestamp: at.Add(-time.Hour)},
+		{Role: messages.MessageRoleUser, Content: "still needs consolidation", Timestamp: at.Add(time.Minute)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	store := newMemoryDocStore(filepath.Join(cfg.ConfigDir, "memory"))
+	if err := os.MkdirAll(store.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writeStateLocked(memoryDocsState{Cursors: map[string]string{backend: at.Format(time.RFC3339Nano), user: at.Add(time.Hour).Format(time.RFC3339Nano)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateUserConversation(cfg); err != nil {
+		t.Fatal(err)
+	}
+	consolidator := &memoryDocsConsolidator{store: store, sessionFolders: []string{user}}
+	state := store.readStateLocked()
+	material, _, _, err := consolidator.sessionMaterial(state.Cursors)
+	if err != nil || len(material) != 1 || material[0].Text != "still needs consolidation" {
+		t.Fatalf("adopted material=%+v error=%v", material, err)
+	}
+	if err := consolidator.queueSessionMaterial(); err != nil {
+		t.Fatal(err)
+	}
+	material, _, _, err = consolidator.sessionMaterial(store.readStateLocked().Cursors)
+	if err != nil || len(material) != 0 {
+		t.Fatalf("adopted material repeated: %+v %v", material, err)
+	}
+	if err := rollbackUserConversation(cfg); err != nil {
+		t.Fatal(err)
+	}
+	state = store.readStateLocked()
+	if state.Cursors[backend] != state.Cursors[user] {
+		t.Fatal("rollback did not export the canonical consolidation cursor")
+	}
+}
+
+func TestUserAgentRealtimeBackpressureDoesNotRetainAdmissionAfterInterrupt(t *testing.T) {
+	r := &Runtime{config: Config{InputMode: "realtime"}, userController: useragent.New[RunRequest, RunResult](useragent.Realtime)}
+	provider := make(chan RealtimeChatEvent, 128)
+	for range 128 {
+		provider <- RealtimeChatEvent{Type: RealtimeChatEventDelta, Delta: "chunk"}
+	}
+	handler := r.bindRealtimeUserEngine(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) { return provider, nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := handler(ctx, RealtimeChatRequest{Message: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(time.Second)
+	for len(provider) > 63 {
+		select {
+		case <-deadline:
+			t.Fatal("forwarding did not reach backpressure")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	r.userController.Interrupt()
+	modeCtx, modeCancel := context.WithTimeout(context.Background(), time.Second)
+	defer modeCancel()
+	if err := r.userController.SetMode(modeCtx, useragent.Classic); err != nil {
+		t.Fatalf("blocked HTTP writer retained admission: %v", err)
+	}
+}
+
+func TestUserAgentRealtimeDoneReleasesAdmissionBeforeNextRequest(t *testing.T) {
+	r := &Runtime{config: Config{InputMode: "realtime"}, userController: useragent.New[RunRequest, RunResult](useragent.Realtime)}
+	handler := r.bindRealtimeUserEngine(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+		events := make(chan RealtimeChatEvent, 1)
+		events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "done"}
+		close(events)
+		return events, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for range 100 {
+		events, err := handler(ctx, RealtimeChatRequest{Message: "next"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case event := <-events:
+			if event.Type != RealtimeChatEventDone {
+				t.Fatalf("next request saw retained admission: %+v", event)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func TestUserAgentRejectedEmptyInputKeepsLastValidAudioInteraction(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, UserAgentEnabled: true})
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{}}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.EnableUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	r.RecordUserInteraction(true)
+	if _, err := r.Run(context.Background(), RunRequest{Input: ""}); err == nil {
+		t.Fatal("empty input accepted")
+	}
+	if !r.LastUserInteractionAudio() {
+		t.Fatal("invalid text request replaced the valid voice interaction")
+	}
+}
+
+// Signals when controller admission starts, so history can be cleared while a
+// queued request is waiting without relying on scheduler timing.
+type userAgentAdmissionContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *userAgentAdmissionContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Done()
+}
+
+func TestUserAgentQueuedClassicRequestUsesPostClearStreamIdentity(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, UserAgentEnabled: true})
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("answer")}}}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.EnableUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	finish, err := r.userController.PrepareMode(context.Background(), useragent.Classic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish(false)
+	ctx := &userAgentAdmissionContext{Context: context.Background(), entered: make(chan struct{})}
+	sink := &recordingStreamSink{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Run(ctx, RunRequest{Input: "queued request", WaitForIdle: true, StreamSink: sink})
+		done <- err
+	}()
+	select {
+	case <-ctx.entered:
+	case <-time.After(time.Second):
+		t.Fatal("request did not wait for admission")
+	}
+	if err := r.ClearMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	conversation, epoch := r.UserAgentStreamIdentity()
+	finish(false)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued request did not complete")
+	}
+	if len(sink.events) == 0 {
+		t.Fatal("request emitted no events")
+	}
+	for _, event := range sink.events {
+		if event.ConversationID != conversation || event.SessionEpoch != epoch {
+			t.Fatalf("stream retained pre-clear identity: %+v", event.EventIdentity)
+		}
 	}
 }

@@ -95,8 +95,16 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 				continue
 			}
 			commitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			id := agent.WorkerEventID(task)
-			err := c.runtime.AppendUserNotice(commitCtx, id, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil))
+			committed, err := c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil), func() {
+				content := task.Result
+				if task.Error != "" {
+					content = task.Error
+				}
+				if task.PendingUserAction != nil {
+					content = task.PendingUserAction.Reason + "\n" + task.PendingUserAction.Details
+				}
+				c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: agent.WorkerEventID(task), Content: content, Status: string(task.Status), Source: "worker", Timestamp: time.Now(), Notices: agent.WorkerNoticeMetadata(task)})
+			})
 			cancel()
 			if err != nil {
 				delay := retryDelay[task.ID] * 2
@@ -114,14 +122,10 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 			}
 			delete(retryAfter, task.ID)
 			delete(retryDelay, task.ID)
-			content := task.Result
-			if task.Error != "" {
-				content = task.Error
+
+			if !committed {
+				continue
 			}
-			if task.PendingUserAction != nil {
-				content = task.PendingUserAction.Reason + "\n" + task.PendingUserAction.Details
-			}
-			c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: id, Content: content, Status: string(task.Status), Source: "worker", Timestamp: time.Now(), Notices: agent.WorkerNoticeMetadata(task)})
 			c.tasks.CompleteTaskUpdateDelivery([]agenttask.Task{task})
 		}
 		c.mu.Unlock()

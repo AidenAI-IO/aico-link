@@ -595,8 +595,7 @@ func runWakeupModeWithVoice(cfg agent.Config, dialog audioDialogRunner, runtime 
 		case <-events:
 			logging.Infof("agent", "wakeup", "MCU wakeup triggered, opening voice session...")
 		case <-classicTaskWakeNotifications(runtime):
-			pending, _ := runtime.WorkerTasks().TerminalState()
-			if len(pending) == 0 || !runtime.LastUserInteractionAudio() {
+			if !hasPendingUserAgentReports(runtime.WorkerTasks()) || !runtime.LastUserInteractionAudio() {
 				continue
 			}
 		case <-webStarts:
@@ -939,7 +938,7 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 				return true
 			}
 			if len(utterance) == 0 {
-				if runtime != nil && !reportDeferred && hasPendingUserAgentReports(runtime.WorkerTasks()) && !dialog.VoiceSession().Stopped() {
+				if runtime != nil && !reportDeferred && hasPendingUserAgentReports(runtime.WorkerTasks()) && !dialog.VoiceSession().Stopped() && !dialog.VoiceSession().SpeakerMuted() {
 					continue
 				}
 				logging.Infof("agent", "session", "no utterance, closing voice session")
@@ -1058,6 +1057,8 @@ func runVoiceTurnWithInput(cfg agent.Config, dialog audioDialogRunner, runtime *
 }
 
 func runVoiceTurnWithInputContext(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, input agent.TurnInput, utterance []int16, sigChan chan os.Signal, events <-chan voiceEvent, turnContext agent.VoiceTurnContext, interruptOnWakeup bool) voiceTurnResult {
+	speakerMuteEpoch := dialog.VoiceSession().SpeakerMuteEpoch()
+	speakerInitiallyMuted := dialog.VoiceSession().SpeakerMuted()
 	turnCtx, cancel := context.WithCancel(context.Background())
 	resultCh := make(chan struct {
 		result agent.RunResult
@@ -1181,7 +1182,7 @@ thinking:
 
 	speechText := result.SpokenTextForConfig(cfg)
 	if result.SpeechStreamed {
-		return voiceTurnResult{delivered: turnErr == nil && !dialog.VoiceSession().SpeakerMuted()}
+		return voiceTurnResult{delivered: turnErr == nil && result.SpeechPlaybackCompleted && !speakerInitiallyMuted && !dialog.VoiceSession().SpeakerMuted() && speakerMuteEpoch == dialog.VoiceSession().SpeakerMuteEpoch()}
 	}
 	prepared := runtime.PrepareSpokenText(context.Background(), agent.SpokenTextInput{
 		ResponseText:   speechText,
@@ -1243,7 +1244,7 @@ speaking:
 				}
 			}
 		case err := <-speakCh:
-			delivered = err == nil && turnErr == nil && !dialog.VoiceSession().SpeakerMuted()
+			delivered = err == nil && turnErr == nil && !dialog.VoiceSession().SpeakerMuted() && speakerMuteEpoch == dialog.VoiceSession().SpeakerMuteEpoch()
 			cancelSpeak()
 			runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, err)
 			if err != nil && !errors.Is(err, context.Canceled) {

@@ -1611,6 +1611,7 @@ func (d *AudioDialog) runAgentTurnWithActiveRequest(ctx context.Context, input T
 			logging.Errorf("agent", "audio_dialog", "new TTS stream failed: %v", closeErr)
 		}
 		result.SpeechStreamed = newStream.wasSuperseded() || finalSpeechStreamed && newStream.emittedSpeech(closeErr)
+		result.SpeechPlaybackCompleted = finalSpeechStreamed && newStream.playbackCompleted(closeErr)
 		speechGeneration.advance(newStream.generation())
 	}
 	result.speechGeneration = speechGeneration.current()
@@ -1997,6 +1998,7 @@ func (d *AudioDialog) ProcessTextInput(ctx context.Context, text string, runtime
 			logging.Errorf("agent", "audio_dialog", "new TTS stream failed: %v", closeErr)
 		}
 		result.SpeechStreamed = newStream.wasSuperseded() || finalSpeechStreamed && newStream.emittedSpeech(closeErr)
+		result.SpeechPlaybackCompleted = finalSpeechStreamed && newStream.playbackCompleted(closeErr)
 		speechGeneration.advance(newStream.generation())
 	}
 	if err != nil {

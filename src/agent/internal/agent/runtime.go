@@ -164,7 +164,7 @@ type asyncRuntimeWork struct {
 type RunRequest struct {
 	// NoticeInput is an external fact, never a new instruction from the user.
 	NoticeInput          bool
-	realtimeEventHandler func(RealtimeChatEvent)
+	realtimeEventHandler func(context.Context, RealtimeChatEvent)
 	// Scheduled work waits for the current run and retains its conversation.
 	WaitForIdle       bool
 	ResumeSessionID   string
@@ -231,11 +231,12 @@ type RunResult struct {
 	// Deprecated: use WaitForWakeupRequested.
 	SleepRequested bool `json:"sleep_requested,omitempty"`
 	// Deprecated: use WaitForWakeupReason.
-	SleepReason      string `json:"sleep_reason,omitempty"`
-	SpeechStreamed   bool   `json:"-"`
-	speechGeneration uint64
-	Preempted        bool         `json:"preempted,omitempty"`
-	TurnFailure      *TurnFailure `json:"-"`
+	SleepReason             string `json:"sleep_reason,omitempty"`
+	SpeechStreamed          bool   `json:"-"`
+	SpeechPlaybackCompleted bool   `json:"-"`
+	speechGeneration        uint64
+	Preempted               bool         `json:"preempted,omitempty"`
+	TurnFailure             *TurnFailure `json:"-"`
 }
 
 func canonicalTurnInputFromRunRequest(req RunRequest) TurnInput {
@@ -1047,7 +1048,6 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		ctx = context.Background()
 	}
 	if r.userController != nil {
-		req.StreamScope.ConversationID, req.StreamScope.SessionEpoch = r.UserAgentStreamIdentity()
 		return r.userController.Submit(ctx, req, req.WaitForIdle)
 	}
 	return r.runOwned(ctx, req)
@@ -1078,6 +1078,9 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 		return RunResult{}, err
 	}
 	defer unlockRun()
+	if r.userAgent {
+		req.StreamScope.ConversationID, req.StreamScope.SessionEpoch = r.UserAgentStreamIdentity()
+	}
 	r.configOperations.RLock()
 	defer r.configOperations.RUnlock()
 
@@ -1145,9 +1148,6 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	startTime := time.Now()
 	metrics := &RunMetrics{}
 	turnInput := canonicalTurnInputFromRunRequest(req)
-	if r.userAgent && !req.NoticeInput && turnInput.Source != "worker_event" {
-		r.RecordUserInteraction(turnInput.Source == "voice" || turnInput.Modality == TurnModalitySTT || turnInput.Modality == TurnModalityAudio)
-	}
 	preRunEvents := cloneTaskEpisodeEvents(turnInput.TelemetryEvents)
 	normalizedInput := turnInput.InputText
 	cfg := r.ConfigSnapshot()
@@ -1161,6 +1161,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 
 	if normalizedInput == "" {
 		return RunResult{}, errors.New("input is required")
+	}
+	if r.userAgent && !req.NoticeInput && turnInput.Source != "worker_event" {
+		r.RecordUserInteraction(turnInput.Source == "voice" || turnInput.Modality == TurnModalitySTT || turnInput.Modality == TurnModalityAudio)
 	}
 
 	runID := "run_" + uuid.NewString()

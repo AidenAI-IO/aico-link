@@ -49,7 +49,10 @@ func writeUserJSON(path string, value any) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
 }
 
 // Migration is restartable and never combines conversations by timestamp.
@@ -97,6 +100,11 @@ func migrateUserConversation(cfg Config) error {
 		candidate := filepath.Join(root, state.Candidate)
 		if state.Stage == "copying" {
 			source := filepath.Join(root, "backend")
+			if info, err := os.Lstat(source); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("refusing to copy a symlinked conversation root")
+			} else if err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			if _, err := os.Stat(filepath.Join(source, ".current_session")); err == nil {
 				if _, err := recoverPendingBackendRunManager(source, nil); err != nil {
 					return err
@@ -114,6 +122,9 @@ func migrateUserConversation(cfg Config) error {
 				if _, err := contextmanager.LoadContextManagerFromCurrentSession(candidate); err != nil {
 					return err
 				}
+			}
+			if err := syncConversationTree(candidate); err != nil {
+				return err
 			}
 			state.Stage = "prepared"
 			if err := writeUserJSON(path, state); err != nil {
@@ -136,6 +147,14 @@ func migrateUserConversation(cfg Config) error {
 			} else if !os.IsNotExist(err) {
 				return err
 			}
+		}
+	}
+	if state.Candidate != "" {
+		if err := syncDir(root); err != nil {
+			return err
+		}
+		if err := relocateUserMemoryCursor(cfg, filepath.Join(root, "backend"), userFolder); err != nil {
+			return err
 		}
 	}
 	if err := os.MkdirAll(userFolder, 0700); err != nil {
@@ -165,7 +184,7 @@ func copyConversationTree(source, destination string, installed ...string) error
 	} else if err != nil {
 		return err
 	}
-	return filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(source, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -222,6 +241,10 @@ func copyConversationTree(source, destination string, installed ...string) error
 		}
 		return os.WriteFile(target, data, 0600)
 	})
+	if err != nil {
+		return err
+	}
+	return syncConversationTree(destination)
 }
 
 func relocateConversationPath(path, source, destination string) string {
@@ -284,29 +307,51 @@ func rollbackUserConversation(cfg Config) error {
 	if state.Version != 1 {
 		return errors.New("unsupported User Agent migration version")
 	}
-	if !state.Active && state.Stage == "prepared" {
-		if !strings.HasPrefix(state.Candidate, ".user-agent-candidate-") || !strings.HasPrefix(state.Archive, "user-legacy-") || filepath.Base(state.Candidate) != state.Candidate || filepath.Base(state.Archive) != state.Archive {
+	if !state.Active && (state.Stage == "copying" || state.Stage == "prepared" || state.Stage == "abandoning") {
+		if state.Candidate != "" && (!strings.HasPrefix(state.Candidate, ".user-agent-candidate-") || !strings.HasPrefix(state.Archive, "user-legacy-") || filepath.Base(state.Candidate) != state.Candidate || filepath.Base(state.Archive) != state.Archive) {
 			return errors.New("invalid interrupted User Agent migration paths")
 		}
-		_, candidateErr := os.Stat(filepath.Join(root, state.Candidate))
-		if candidateErr == nil {
-			if _, err := os.Stat(filepath.Join(root, "user")); os.IsNotExist(err) {
-				if err := os.Rename(filepath.Join(root, state.Archive), filepath.Join(root, "user")); err != nil && !os.IsNotExist(err) {
-					return err
-				}
-			} else if err != nil {
+		installed := false
+		if state.Stage == "prepared" && state.Candidate != "" {
+			_, err := os.Stat(filepath.Join(root, state.Candidate))
+			if err != nil && !os.IsNotExist(err) {
 				return err
 			}
-			state.Stage = "complete"
-			return writeUserJSON(path, state)
-		} else if !os.IsNotExist(candidateErr) {
-			return candidateErr
+			installed = os.IsNotExist(err)
 		}
-		if _, err := os.Stat(filepath.Join(root, "user")); err != nil {
-			return err
+		if installed {
+			if _, err := os.Stat(filepath.Join(root, "user")); err != nil {
+				return err
+			}
+			// Installation may have completed before its cursor/manifest commit.
+			if err := relocateUserMemoryCursor(cfg, filepath.Join(root, "backend"), filepath.Join(root, "user")); err != nil {
+				return err
+			}
+			state.Active, state.Stage = true, "complete"
+		} else {
+			if state.Candidate != "" {
+				if _, err := os.Stat(filepath.Join(root, "user")); os.IsNotExist(err) {
+					if err := os.Rename(filepath.Join(root, state.Archive), filepath.Join(root, "user")); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+				} else if err != nil {
+					return err
+				}
+			}
+			state.Stage = "abandoning"
+			if err := writeUserJSON(path, state); err != nil {
+				return err
+			}
+			if state.Candidate != "" {
+				if err := os.RemoveAll(filepath.Join(root, state.Candidate)); err != nil {
+					return err
+				}
+			}
+			if err := syncDir(root); err != nil {
+				return err
+			}
+			return writeUserJSON(path, userConversationMigration{Version: 1, Stage: "complete"})
 		}
-		state.Active = true
-		state.Stage = "complete"
 	}
 	if !state.Active {
 		return nil
@@ -343,6 +388,9 @@ func rollbackUserConversation(cfg Config) error {
 			if err := recordConversationIdentity(candidate, modelConversationIdentity(cfg.Model)); err != nil {
 				return err
 			}
+			if err := syncConversationTree(candidate); err != nil {
+				return err
+			}
 			state.Stage = "export-prepared"
 			if err := writeUserJSON(path, state); err != nil {
 				return err
@@ -364,6 +412,14 @@ func rollbackUserConversation(cfg Config) error {
 				return err
 			}
 		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := syncDir(root); err != nil {
+		return err
+	}
+	if cfg.InputModeOrDefault() != "realtime" {
+		if err := relocateUserMemoryCursor(cfg, filepath.Join(root, "user"), filepath.Join(root, "backend")); err != nil {
 			return err
 		}
 	}
@@ -438,4 +494,68 @@ func (r *Runtime) loadUserConversationID(reset bool) error {
 	r.userConversationID = value.ID
 	r.userConfigMu.Unlock()
 	return nil
+}
+
+// Sync copied data and child directory entries before publishing a prepared
+// marker. The manifest's directory sync also commits the candidate's name.
+func syncConversationTree(root string) error {
+	var dirs []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		err = file.Sync()
+		closeErr := file.Close()
+		if err != nil {
+			return err
+		}
+		return closeErr
+	})
+	if err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := syncDir(dirs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// A copied transcript carries its source consolidation watermark. Keeping an
+// unrelated destination cursor would skip unconsolidated adopted messages.
+func relocateUserMemoryCursor(cfg Config, source, destination string) error {
+	store := newMemoryDocStore(filepath.Join(cfg.ConfigDir, "memory"))
+	store.consolidateMu.Lock()
+	defer store.consolidateMu.Unlock()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	data, err := os.ReadFile(filepath.Join(store.dir, "state.json"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var state memoryDocsState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return err
+	}
+	if state.Cursors == nil {
+		return nil
+	}
+	if cursor, ok := state.Cursors[source]; ok {
+		state.Cursors[destination] = cursor
+	} else {
+		delete(state.Cursors, destination)
+	}
+	return writeUserJSON(filepath.Join(store.dir, "state.json"), state)
 }

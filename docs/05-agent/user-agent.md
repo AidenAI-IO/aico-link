@@ -54,9 +54,12 @@ by the unified foreground.
 - User-action requests remain unresolved until the task manager accepts the
   matching continuation. Changing a waiting task's goal invalidates the old
   request. Existing tools and clients retain their task-action flow.
-- Pending reports already admitted to the inbox survive restart. Execution
-  itself remains volatile: recovered confirmations become interruption reports,
-  and the Agent never automatically replays potentially completed device actions.
+- Workers persist a running checkpoint before device execution. A restart
+  converts unfinished work, including pending confirmations, into interruption
+  reports and never automatically replays potentially completed device actions.
+  Failed outcome writes remain pending for retry; the device work is not rerun.
+- Text reports revalidate the task revision and confirmation token after waiting
+  for foreground admission, before committing history and broadcasting a notice.
 
 The shared foreground controller lives in `internal/useragent`; the existing
 engine/media loops remain adapters around it. Serialized semantic events and

@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
@@ -35,6 +37,9 @@ func WorkerNoticeMetadata(task agenttask.Task) []messages.NoticeEvent {
 func (s workerDeliveryStore) Prepare(task agenttask.Task) error {
 	class, kind := useragent.UserNotice, "task."+string(task.Status)
 	token := ""
+	if !isWorkerTerminal(task.Status) && task.PendingUserAction == nil {
+		class = useragent.AgentNotice
+	}
 	if task.PendingUserAction != nil {
 		class = useragent.UserConfirm
 		kind = "task.user_action"
@@ -43,7 +48,7 @@ func (s workerDeliveryStore) Prepare(task agenttask.Task) error {
 			token = WorkerEventID(task)
 		}
 	}
-	return s.inbox.Replace(useragent.DomainEvent[agenttask.Task]{ID: WorkerEventID(task), OccurredAt: task.UpdatedAt, Source: "worker", Type: kind, Class: class, Payload: task, ConfirmationToken: token}, func(event useragent.DomainEvent[agenttask.Task]) bool {
+	return s.inbox.Replace(useragent.DomainEvent[agenttask.Task]{ID: WorkerEventID(task), OccurredAt: task.UpdatedAt, Source: "worker", Type: kind, Class: class, Payload: task, ConfirmationToken: token, GoalRevision: task.GoalRevision}, func(event useragent.DomainEvent[agenttask.Task]) bool {
 		return event.Payload.ID == task.ID && event.ID != WorkerEventID(task)
 	})
 }
@@ -66,7 +71,7 @@ func (s workerDeliveryStore) Suppress(taskID string) error {
 			}
 		}
 	}
-	return nil
+	return s.inbox.Sync()
 }
 
 func (r *Runtime) ConfigureWorkerDelivery(tasks *agenttask.Manager) error {
@@ -85,13 +90,13 @@ func (r *Runtime) ConfigureWorkerDelivery(tasks *agenttask.Manager) error {
 		}
 	}
 	for _, event := range latest {
-		task := event.Payload
-		if task.PendingUserAction != nil {
+		task := workerEventTask(event)
+		if !isWorkerTerminal(task.Status) {
 			// Execution state is volatile. Retain the obligation to report the
 			// loss, but never resume external actions using a recovered token.
 			task.PendingUserAction = nil
 			task.Status = agenttask.StatusFailed
-			task.Error = "The Agent restarted while this task awaited user action. Its execution was interrupted; inspect the device before retrying."
+			task.Error = "The Agent restarted while this task was unfinished. Its execution was interrupted; inspect the device before retrying."
 			task.UpdatedAt = time.Now().UTC()
 			task.CompletedAt = &task.UpdatedAt
 			if err := store.Prepare(task); err != nil {
@@ -135,7 +140,7 @@ func (r *Runtime) AppendWorkerReport(manager *contextmanager.ContextManager, ids
 			for _, event := range r.userInbox.Pending() {
 				for _, id := range missing {
 					if event.ID == id {
-						notices = append(notices, WorkerNoticeMetadata(event.Payload)...)
+						notices = append(notices, WorkerNoticeMetadata(workerEventTask(event))...)
 					}
 				}
 			}
@@ -152,4 +157,21 @@ func (r *Runtime) AppendWorkerReport(manager *contextmanager.ContextManager, ids
 		}
 	}
 	return nil
+}
+
+func isWorkerTerminal(status agenttask.Status) bool {
+	return status == agenttask.StatusCompleted || status == agenttask.StatusFailed || status == agenttask.StatusCancelled
+}
+
+func workerEventTask(event useragent.DomainEvent[agenttask.Task]) agenttask.Task {
+	task := event.Payload
+	task.GoalRevision = event.GoalRevision
+	if task.GoalRevision == 0 {
+		// Version-1 inboxes encoded the revision in the stable event ID only.
+		parts := strings.SplitN(event.ID, ":", 4)
+		if len(parts) == 4 && parts[0] == "worker" && parts[1] == task.ID {
+			task.GoalRevision, _ = strconv.ParseUint(parts[2], 10, 64)
+		}
+	}
+	return task
 }

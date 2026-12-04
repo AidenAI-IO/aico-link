@@ -110,3 +110,44 @@ func (m *Manager) pendingFinishes() map[string]Task {
 func logSettlementFailure(id string, err error) {
 	logging.Errorf("agent", "tasks", "Settle task event %s: %v", id, err)
 }
+
+// A failed terminal write remains an explicit in-flight transition. The runner
+// is never replayed; only the same outcome is retried until it is durable.
+func (m *Manager) persistStoreFinishLocked(item *entry, task Task) {
+	persist := func() error {
+		if item.silent {
+			return m.deliveryStore.Suppress(task.ID)
+		}
+		return m.deliveryStore.Prepare(task)
+	}
+	if err := persist(); err == nil {
+		m.applyFinishLocked(item, task)
+		return
+	} else {
+		logging.Errorf("agent", "tasks", "Persist Worker outcome %s: %v", task.ID, err)
+		item.task.Error = "Saving task outcome: " + err.Error()
+	}
+	item.finishing = true
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.ctx.Done():
+				return
+			case <-ticker.C:
+				m.mu.Lock()
+				err := persist()
+				if err == nil {
+					m.applyFinishLocked(item, task)
+				}
+				m.mu.Unlock()
+				if err == nil {
+					return
+				}
+			}
+		}
+	}()
+}

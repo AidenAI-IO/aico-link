@@ -227,3 +227,36 @@ func TestControllerRejectsWrongEngineAndCancelledInputAtAdmission(t *testing.T) 
 		t.Fatal("wrong engine or cancelled input executed")
 	}
 }
+
+func TestInboxDirectorySyncFailureKeepsInstalledSnapshotRetryable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inbox.json")
+	inbox, err := OpenInbox[string](path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	inbox.syncDirectory = func(string) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("directory sync failed")
+		}
+		return nil
+	}
+	event := DomainEvent[string]{ID: "result", OccurredAt: time.Now(), Source: "worker", Type: "task.finished", Class: UserNotice, Payload: "done"}
+	if err := inbox.Publish(event); err == nil {
+		t.Fatal("directory sync failure was hidden")
+	}
+	if len(inbox.Pending()) != 1 {
+		t.Fatal("installed snapshot was rolled back after rename")
+	}
+	reopened, err := OpenInbox[string](path)
+	if err != nil || len(reopened.Pending()) != 1 {
+		t.Fatalf("replacement missing: %v", err)
+	}
+	if err := inbox.Publish(event); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || inbox.unsynced {
+		t.Fatal("idempotent republication did not retry the directory sync")
+	}
+}
