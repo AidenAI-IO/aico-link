@@ -211,7 +211,7 @@ func beginManagedTTSStream(ctx context.Context, manager *tts.ProviderManager, pl
 	if err != nil {
 		return nil, err
 	}
-	return &streamSessionWriter{session: session, sink: targetSink}, nil
+	return &streamSessionWriter{session: session, sink: targetSink, playback: playback}, nil
 }
 
 type ttsStreamObserver func(*streamSessionWriter) func()
@@ -317,6 +317,8 @@ type streamSessionWriter struct {
 	mu           sync.Mutex
 	session      tts.StreamSession
 	sink         *tts.AudioServiceSink
+	playback     tts.AudioServiceBackend
+	preview      string
 	cancel       context.CancelFunc
 	spoke        bool
 	lastErr      error
@@ -351,6 +353,15 @@ func (w *streamSessionWriter) Write(p []byte) (int, error) {
 	}
 	session := w.session
 	w.textWritten = true
+	// Keep only the preview prefix; it is not a second transcript archive.
+	if len([]rune(w.preview)) < 160 {
+		runes := []rune(w.preview + string(p))
+		if len(runes) > 160 {
+			runes = runes[:160]
+		}
+		w.preview = string(runes)
+	}
+	SetPlaybackPreview(w.playback, w.preview)
 	w.mu.Unlock()
 
 	if err := session.WriteText(string(p)); err != nil {

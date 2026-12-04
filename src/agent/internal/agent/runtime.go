@@ -337,6 +337,9 @@ const (
 	runEventReasoningDelta         = "reasoning_delta"
 	runEventReasoningReset         = "reasoning_reset"
 	runEventToolProgress           = "tool_progress"
+	// runEventModelTurnStart marks a model request starting; it only drives
+	// the Live Activity and is not a public chat message.
+	runEventModelTurnStart = "model_turn_start"
 )
 
 func historicalPruneEvent(stats compactor.HistoricalPruneStats, changed bool, err error, reason string) TaskEpisodeEvent {
@@ -378,6 +381,8 @@ type RunEvent struct {
 	ToolName         string     `json:"tool_name,omitempty"`
 	ToolInput        string     `json:"tool_input,omitempty"`
 	ToolStatus       string     `json:"tool_status,omitempty"`
+	ProgressKey      string     `json:"progress_key,omitempty"`
+	ObservingScreen  bool       `json:"observing_screen,omitempty"`
 	Content          string     `json:"content,omitempty"`
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
 	SpeechEligible   bool       `json:"speech_eligible,omitempty"`
@@ -2544,6 +2549,11 @@ func (h *runtimeCallbackHandler) HandleLLMStart(ctx context.Context, prompts []s
 func (h *runtimeCallbackHandler) HandleLLMGenerateContentStart(ctx context.Context, ms []llms.MessageContent) {
 }
 
+// HandleModelTurnStart reports that the agent loop is waiting on the model.
+func (h *runtimeCallbackHandler) HandleModelTurnStart(ctx context.Context, observingScreen bool) {
+	h.emitRunEvent(RunEvent{Type: runEventModelTurnStart, EpisodeID: h.episodeID, ObservingScreen: observingScreen, Timestamp: time.Now()})
+}
+
 func (h *runtimeCallbackHandler) HandleLLMGenerateContentEnd(ctx context.Context, res *llms.ContentResponse) {
 	recordUsageMetrics(h.metrics, res)
 }
@@ -2787,14 +2797,13 @@ func (h *runtimeCallbackHandler) HandleToolProgress(ctx context.Context, call To
 		return
 	}
 	h.emitRunEvent(RunEvent{
-		Type:       runEventToolProgress,
-		EpisodeID:  h.episodeID,
-		ToolCallID: call.Action.ToolID,
-		ToolName:   call.Spec.Name,
-		ToolInput:  call.Input,
-		ToolStatus: progress.Status,
-		Content:    progress.Content,
-		Timestamp:  time.Now(),
+		Type:        runEventToolProgress,
+		EpisodeID:   h.episodeID,
+		ToolCallID:  call.Action.ToolID,
+		ToolName:    call.Spec.Name,
+		ToolInput:   call.Input,
+		ProgressKey: progress.Key,
+		Timestamp:   time.Now(),
 	})
 }
 

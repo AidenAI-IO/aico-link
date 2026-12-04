@@ -117,7 +117,7 @@ func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 	if len(outer) != 2 || outer[0].ToolName != "shell" || outer[1].ToolName != "shell" {
 		t.Fatalf("nested events reached the run stream: %+v", outer)
 	}
-	if state := manager.Snapshot("request"); state.ToolStatus != "failed" || state.LastError != "" {
+	if state := manager.Snapshot("request"); state.Display.Stage != LiveActivityStageRecovering || state.Display.Detail != "Problem: Run command" {
 		t.Fatalf("expected a display-safe shell failure after successful actions: %+v", state)
 	}
 	states := deviceCLIStateMessages(got.deviceFrame, deviceCLIZoom{})
@@ -278,12 +278,20 @@ func TestDeviceCLITapWaitsBeforeReturning(t *testing.T) {
 		dispatched = time.Now()
 		return `{"ok":true}`, nil
 	}
-	result, err := executeDeviceCLI(context.Background(), s, []string{"tap", "350", "270"}, capture)
+	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
+	manager.StartTask("tap-wait", "Tap and wait")
+	ctx := context.WithValue(context.Background(), deviceCLIActivityKey{}, func(event RunEvent) {
+		manager.UpdateFromRunEvent("tap-wait", event)
+	})
+	result, err := executeDeviceCLI(ctx, s, []string{"tap", "350", "270"}, capture)
 	if err != nil || result.IsError || dispatched.IsZero() || time.Since(dispatched) < 50*time.Millisecond {
 		t.Fatalf("tap must settle after dispatch before the next command: %+v, %v", result, err)
 	}
 	if len(capture.calls) != 1 {
 		t.Fatalf("tap delay must not add a device action: %+v", capture.calls)
+	}
+	if state := manager.Snapshot("tap-wait"); state.Display.Stage != LiveActivityStageObserving || state.Display.Short != "Wait" {
+		t.Fatalf("tap settle display = %+v", state.Display)
 	}
 }
 
@@ -474,7 +482,7 @@ func TestDeviceCLILiveActivityPreservesBridgeRecovery(t *testing.T) {
 	ctx := context.WithValue(context.Background(), deviceCLIRuntimeKey{}, rt)
 	ctx = context.WithValue(ctx, deviceCLIActivityKey{}, func(event RunEvent) {
 		state := manager.UpdateFromRunEvent("request", event)
-		if state.CurrentTarget != "" || strings.Contains(state.CurrentStep, "Private Name") {
+		if strings.Contains(jsonString(state.Display), "Private Name") {
 			t.Errorf("private contact query reached Live Activity: %+v", state)
 		}
 	})
@@ -490,7 +498,7 @@ func TestDeviceCLILiveActivityPreservesBridgeRecovery(t *testing.T) {
 		t.Fatalf("expected shell failure with evidence of a rejected Bridge operation: %+v", got)
 	}
 	state := manager.Snapshot("request")
-	if state.Status != LiveActivityStatusNeedsApp || state.ToolStatus != "waiting_app" || !state.RequiresApp || state.LastError != "" {
+	if state.Status != LiveActivityStatusNeedsApp || state.Display.Stage != LiveActivityStageWaitingApp {
 		t.Fatalf("shell completion must preserve the Bridge recovery prompt: %+v", state)
 	}
 	if state := manager.CompleteTask("request", "Finished"); state.Status != LiveActivityStatusCompleted {

@@ -242,6 +242,7 @@ func (s *Server) SetRealtimeVoiceActivation(activate func()) {
 	if activate == nil && pending != nil {
 		pending.Close(errRealtimeVoiceUnavailable.Error())
 	}
+	s.notifyLiveActivityVoice()
 }
 
 // ClaimRealtimeVoiceSession selects the audio endpoint for the conversation
@@ -256,7 +257,10 @@ func (s *Server) SetRealtimeVoiceActivation(activate func()) {
 func (s *Server) ClaimRealtimeVoiceSession(cfg Config, requested RealtimeAudioRoute) *RealtimeVoiceSession {
 	c := &s.realtimeVoice
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer func() {
+		c.mu.Unlock()
+		s.notifyLiveActivityVoice()
+	}()
 	var audio RealtimeAudioIO
 	switch {
 	case c.pending != nil && !c.pending.closed():
@@ -296,6 +300,13 @@ func (s *Server) EndRealtimeVoiceSession(session *RealtimeVoiceSession, reason s
 	}
 	c.mu.Unlock()
 	session.audio.Close(reason)
+	s.notifyLiveActivityVoice()
+}
+
+func (s *Server) notifyLiveActivityVoice() {
+	if s.liveActivity != nil {
+		s.liveActivity.SetVoiceActive(s.RealtimeVoiceStatus().State != "idle")
+	}
 }
 
 // RealtimeVoiceStatus reports the current realtime voice state.
@@ -373,6 +384,7 @@ func (s *Server) startWebRealtimeVoice(web *webRealtimeAudio) error {
 	c.pending = web
 	activate := c.activate
 	c.mu.Unlock()
+	s.notifyLiveActivityVoice()
 	activate()
 	return nil
 }
@@ -406,6 +418,7 @@ func (s *Server) releaseWebRealtimeVoice(web *webRealtimeAudio) {
 		active.RequestStop()
 	}
 	c.mu.Unlock()
+	s.notifyLiveActivityVoice()
 }
 
 // stopRealtimeVoice ends the running voice session and withdraws a queued
@@ -422,6 +435,7 @@ func (s *Server) stopRealtimeVoice() {
 	if pending != nil {
 		pending.Close("")
 	}
+	s.notifyLiveActivityVoice()
 }
 
 func (s *Server) setRealtimeVoiceMuted(microphone, speaker *bool) bool {
