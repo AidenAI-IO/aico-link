@@ -53,4 +53,19 @@ describe("Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove report.csv" }));
     expect(document.activeElement).toBe(container.querySelector("#input"));
   });
+  it("preserves the default text paste when an active run rejects clipboard images", () => {
+    render(
+      <Provider store={agentWebStore}>
+        <Composer />
+      </Provider>,
+    );
+    const clipboardData = {
+      files: [new File(["image"], "pasted.png", { type: "image/png" })],
+      getData: () => "pasted text",
+    };
+    expect(
+      fireEvent.paste(screen.getByRole("textbox"), { clipboardData }),
+    ).toBe(true);
+    expect(agentWebStore.get(draftsAtom)).toHaveLength(2);
+  });
 });

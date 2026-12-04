@@ -129,7 +129,7 @@ export function Composer() {
           }}
           onPaste={(event) => {
             const files = clipboardImages(event.clipboardData);
-            if (files.length) {
+            if (files.length && !view.fileDisabled) {
               event.preventDefault();
               void addFiles(files, "pasted");
             }

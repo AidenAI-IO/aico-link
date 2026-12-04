@@ -258,13 +258,12 @@ describe("attachment uploads", () => {
   );
 
   it("keeps attachment and markdown shared links on the board and rejects executable and external URLs", () => {
-    expect(
-      sharedURL(
-        `${window.location.protocol}//${window.location.hostname}:8000/share/report.csv`,
-      ),
-    ).toBe("/share/report.csv");
+    expect(sharedURL(`${window.location.origin}/share/report.csv`)).toBe(
+      "/share/report.csv",
+    );
     for (const bad of [
       "https://evil.test/share/file",
+      `${window.location.protocol}//${window.location.hostname}:8000/share/report.csv`,
       "javascript:alert(1)",
       "//evil.test/share/file",
       "file:///share/file",

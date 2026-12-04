@@ -22,7 +22,7 @@ export type MarkdownBlock =
 // rendering only creates elements and text nodes, so model output can never
 // inject HTML. Partial input from a stream renders sensibly: an unclosed
 // fence is a code block so far, and unclosed emphasis stays literal.
-const mdFencePattern = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+export const mdFencePattern = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
 const mdHeadingPattern = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const mdRulePattern = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const mdQuotePattern = /^ {0,3}> ?(.*)$/;

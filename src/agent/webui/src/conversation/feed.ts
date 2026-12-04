@@ -66,6 +66,21 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
   let controller: AbortController | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let pending = new Map<string, RawMessage>();
+  let history: ConversationMessage[] = [];
+  let readingOlder = false;
+  let olderQueued = false;
+
+  function displayed() {
+    const local = callbacks
+      .current()
+      .filter(
+        (item): item is RawMessage =>
+          item.revision === 0 && typeof item.id === "string",
+      );
+    return mergeRawMessages(mergeRawMessages(history, local), [
+      ...pending.values(),
+    ]);
+  }
 
   function reset(nextSession: string) {
     generation++;
@@ -79,6 +94,9 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
     beforeID = "";
     initialized = false;
     pending = new Map();
+    history = [];
+    readingOlder = false;
+    olderQueued = false;
     callbacks.render([], false);
   }
 
@@ -101,13 +119,22 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
       if (session && session !== update.session_id) reset(update.session_id);
       if (!session) session = update.session_id;
       if (update.message) {
-        if (initialized) {
+        const previous = pending.get(update.message.id);
+        if (!previous || previous.revision < update.message.revision)
+          pending.set(update.message.id, update.message);
+        if (
+          initialized &&
+          (!request ||
+            callbacks.current().some((item) => item.id === update.message!.id))
+        ) {
           callbacks.beforeRender?.(false);
           callbacks.render(
-            mergeRawMessages(callbacks.current(), [update.message]),
+            request
+              ? mergeRawMessages(callbacks.current(), [update.message])
+              : displayed(),
             true,
           );
-        } else pending.set(update.message.id, update.message);
+        }
       } else {
         if (update.reset) reset(update.session_id);
         recoveryRevision = Math.max(recoveryRevision, update.revision ?? 0);
@@ -120,10 +147,12 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
 
   async function read(older: boolean) {
     const started = generation;
+    const requestedSession = session;
     const abort = new AbortController();
     controller = abort;
     const timeout = setTimeout(() => abort.abort(), 10000);
     let received = false;
+    let superseded = false;
     const params = new URLSearchParams({ limit: older ? "50" : "200" });
     if (session) params.set("session_id", session);
     if (older) params.set("before_id", beforeID);
@@ -139,34 +168,33 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
       if (started !== generation || abort.signal.aborted) return;
       if (!Array.isArray(page.messages) || !page.session_id)
         throw new Error("Invalid conversation page");
+      if (!requestedSession && session && session !== page.session_id) {
+        superseded = true;
+        return;
+      }
       const sameSession = session === page.session_id;
       const full = !page.changes && !older;
-      let messages: ConversationMessage[];
       if (!sameSession || page.reset || full) {
-        // Keep unacknowledged local input as well as newer live rows while a
-        // same-session snapshot is in flight. A session reset discards both.
-        const live =
-          !page.reset && (sameSession || !session)
-            ? callbacks
-                .current()
-                .filter(
-                  (item): item is RawMessage =>
-                    typeof item.revision === "number" &&
-                    (item.revision === 0 || item.revision > page.revision) &&
-                    typeof item.id === "string",
-                )
-            : [];
-        messages = mergeRawMessages(page.messages, live);
+        if (page.reset || (session && !sameSession)) {
+          pending.clear();
+          callbacks.render([], false);
+        }
+        history = page.messages;
       } else if (older) {
-        messages = mergeRawMessages(
-          page.messages,
-          callbacks.current() as RawMessage[],
-        );
+        history = mergeRawMessages(page.messages, history as RawMessage[]);
       } else {
-        messages = mergeRawMessages(callbacks.current(), page.messages);
+        history = mergeRawMessages(history, page.messages);
       }
-      messages = mergeRawMessages(messages, [...pending.values()]);
-      pending.clear();
+      // HTTP establishes row order; live revisions remain an overlay until
+      // a snapshot has acknowledged them. A later SSE row cannot get ahead
+      // of an earlier row recovered by a delayed HTTP response.
+      for (const item of history) {
+        if (
+          (item.revision ?? -1) >=
+          (pending.get(item.id || "")?.revision ?? Infinity)
+        )
+          pending.delete(item.id || "");
+      }
       session = page.session_id;
       if (!older || !sameSession || page.reset) revision = page.revision;
       if (!page.changes) {
@@ -178,7 +206,7 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
       const afterRender = callbacks.beforeRender?.(
         older && sameSession && !page.reset,
       );
-      callbacks.render(messages, !full && sameSession);
+      callbacks.render(displayed(), !full && sameSession);
       afterRender?.();
       callbacks.status(true);
       clearTimeout(retry);
@@ -193,10 +221,16 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
       if (started === generation) {
         controller = null;
         request = null;
+        readingOlder = false;
         // The SSE subscription may have connected after this HTTP snapshot
         // was taken. Recover that gap even when its watermark arrived during
         // the in-flight request, without retrying failed fetches in a loop.
-        if (received && recoveryRevision > revision) void load();
+        if (superseded || (received && recoveryRevision > revision))
+          void load();
+        else if (received && olderQueued) {
+          olderQueued = false;
+          void loadOlder();
+        }
       }
     }
   }
@@ -211,8 +245,12 @@ export function createConversationFeed(callbacks: FeedCallbacks) {
 
   function loadOlder(): Promise<void> {
     if (stopped) return Promise.resolve();
-    if (!initialized || start <= 0 || request)
-      return request ?? Promise.resolve();
+    if (!initialized || start <= 0) return request ?? Promise.resolve();
+    if (request) {
+      if (!readingOlder) olderQueued = true;
+      return request;
+    }
+    readingOlder = true;
     request = read(true);
     return request;
   }

@@ -43,6 +43,13 @@ requests before resolving input and returns `request_already_accepted` when the
 raw user record already exists, including after a daemon restart. A concurrent
 unacknowledged delivery returns `request_pending`; it can be retried later.
 This opt-in header prevents duplicate execution during network recovery.
+Before starting a keyed request in either chat runtime, the endpoint waits for
+the acceptance record to be synced to the journal. A write failure or timeout
+returns an error and prevents execution.
+During the current process, a retry with the same key can resume an input whose
+acceptance barrier failed before execution. It reuses the published user row.
+After execution is admitted, or after restart restores an accepted record, the
+key remains rejected to avoid repeating side effects.
 Requests without the header retain their existing request-ID reuse behavior.
 Recovery drafts are held for the current page lifetime.
 
@@ -224,8 +231,9 @@ npm run check
 ```
 
 `npm run check` runs TypeScript, ESLint, Prettier, Vitest, and the production
-build. Commit source changes, `package-lock.json`, and the generated
-`assets/app.js` together. The repository-level required check remains
+build. Commit source changes, `package-lock.json`, and every changed file under
+`../internal/agent/web_ui/assets/` together, including generated JavaScript and
+CSS and added or removed worklet files. The repository-level required check remains
 `make check` from the repository root.
 
 The Docker web suite copies this package to a temporary directory and verifies

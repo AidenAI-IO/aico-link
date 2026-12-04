@@ -1,10 +1,41 @@
 import { createStore } from "jotai/vanilla";
 import { afterEach, expect, it, vi } from "vitest";
 import { queryAtom } from "./query";
+import { pagedAtom } from "./paged";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+it("settles a page timeout even if its reader resolves late, and allows retry", async () => {
+  vi.useFakeTimers();
+  const requests: Array<
+    (value: { items: { id: string }[]; cursor: string }) => void
+  > = [];
+  const query = pagedAtom<{ id: string }>(
+    () => new Promise((resolve) => requests.push(resolve)),
+  );
+  const store = createStore();
+  const unsubscribe = store.sub(query, () => {});
+  await vi.advanceTimersByTimeAsync(10000);
+  requests[0]({ items: [{ id: "late" }], cursor: "wrong" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(store.get(query)).toMatchObject({
+    loading: false,
+    error: "Unavailable",
+    items: [],
+    cursor: "",
+  });
+  store.get(query).more();
+  requests[1]({ items: [{ id: "retry" }], cursor: "next" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(store.get(query)).toMatchObject({
+    loading: false,
+    error: "",
+    items: [{ id: "retry" }],
+    cursor: "next",
+  });
+  unsubscribe();
 });
 it("shares request ownership and discards responses invalidated by refresh or unmount", async () => {
   vi.useFakeTimers();

@@ -72,7 +72,7 @@ describe("React conversation", () => {
             format: "png",
             data: "aGVsbG8=",
             width: { unexpected: true },
-            action_output: { status: "done" },
+            action_output: { toString: "done" },
           }),
         ),
         tool_name: "screenshot",
@@ -84,6 +84,30 @@ describe("React conversation", () => {
     expect(
       screen.getByRole("img", { name: "Screenshot preview" }),
     ).toBeTruthy();
+  });
+  it("opens the owning state image when identical bytes have different captions", () => {
+    const states = ["First", "Second"].map((name, index) => ({
+      ...message(`state-${index}`, "state", `step: ${name}`),
+      attachments: [
+        { kind: "image", name, mime_type: "image/png", data: "aGVsbG8=" },
+      ],
+    }));
+    const view = mount([
+      { ...message("result", "tool_result", "{}"), tool_name: "probe" },
+      ...states,
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /Ran 1 tool/ }));
+    const entries = view.container.querySelectorAll<HTMLElement>(".tool-entry");
+    fireEvent.click(
+      within(entries[2]).getByRole("button", { name: "View Second" }),
+    );
+    const gallery = screen.getByRole("dialog", { name: "Image viewer" });
+    expect(within(gallery).getByRole("img", { name: "Second" })).toBeTruthy();
+    fireEvent.click(
+      within(gallery).getByRole("button", { name: "Previous image" }),
+    );
+    expect(within(gallery).getByRole("img", { name: "First" })).toBeTruthy();
+    fireEvent.keyDown(gallery, { key: "Escape" });
   });
   it("updates streamed text in the same node and retains expanded reasoning, spoken text, and tool details after completion", () => {
     const draft = {
@@ -171,7 +195,7 @@ describe("React conversation", () => {
       message(
         "reply",
         "assistant",
-        "# Title\n<script>alert(1)</script>\n\n[file](/share/a%20b.txt) [unsafe](javascript:alert(1))\n\n```html\n<tts>code</tts>\n```",
+        `# Title\n<script>alert(1)</script>\n\n[file](/share/a%20b.txt) [unsafe](javascript:alert(1)) [other port](${window.location.protocol}//${window.location.hostname}:8443/share/manual/)\n\n\`\`\`html\n<tts>code</tts>\n\`\`\``,
       ),
     ]);
     expect(view.container.querySelector("script")).toBeNull();
@@ -180,6 +204,11 @@ describe("React conversation", () => {
       screen.getByRole("link", { name: "file" }).getAttribute("href"),
     ).toBe("/share/a%20b.txt");
     expect(screen.queryByRole("link", { name: "unsafe" })).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "other port" }).getAttribute("href"),
+    ).toBe(
+      `${window.location.protocol}//${window.location.hostname}:8443/share/manual/`,
+    );
     expect(view.container.querySelector("pre code")?.textContent).toBe(
       "<tts>code</tts>",
     );

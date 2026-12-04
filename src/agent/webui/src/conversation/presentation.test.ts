@@ -4,6 +4,26 @@ import { splitSpeechText } from "./presentation";
 
 describe("conversation text parsing", () => {
   it("keeps unmatched tag prefixes after completion and code contents throughout streaming", () => {
+    const listFence = "- item\n    ~~~\n    <tts>literal</tts>\n    ~~~";
+    expect(splitSpeechText(listFence)).toEqual([
+      { speech: false, text: listFence },
+    ]);
+    for (const prefix of ["- ~~~\n  example\n\n", "> - item\n    ~~~\n"]) {
+      expect(splitSpeechText(prefix + "<tts>Hello</tts>")).toEqual([
+        { speech: false, text: prefix },
+        { speech: true, text: "Hello" },
+      ]);
+    }
+    expect(splitSpeechText("~~~js`bad\n<tts>hello</tts>")).toEqual([
+      { speech: false, text: "~~~js`bad\n" },
+      { speech: true, text: "hello" },
+    ]);
+    expect(
+      splitSpeechText("~~~\r\n<tts>literal</tts>\r\n~~~\r\n<tts>hello</tts>"),
+    ).toEqual([
+      { speech: false, text: "~~~\r\n<tts>literal</tts>\r\n~~~\r\n" },
+      { speech: true, text: "hello" },
+    ]);
     expect(splitSpeechText("Range starts at [", false)).toEqual([
       { speech: false, text: "Range starts at [" },
     ]);

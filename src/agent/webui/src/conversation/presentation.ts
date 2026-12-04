@@ -1,4 +1,5 @@
 import type { ConversationMessage, MessageAttachment } from "./types";
+import { mdFencePattern } from "./markdown";
 export interface SpeechSegment {
   speech: boolean;
   text: string;
@@ -67,13 +68,74 @@ function markdownCodeRanges(text: string) {
     quoteDepth: number;
   } | null = null;
   let offset = 0;
+  const listIndents: number[] = [];
+  let listQuoteDepth = 0;
   for (const line of text.split("\n")) {
-    let content = line;
+    // Only normalize the structural view; offsets stay in the original text.
+    let content = line.replace(/\r$/, "").replace(/\t/g, "    ");
     let quoteDepth = 0;
     let quote: RegExpMatchArray | null;
     while ((quote = content.match(/^ {0,3}> ?/))) {
       content = content.slice(quote[0].length);
       quoteDepth++;
+    }
+    if (quoteDepth !== listQuoteDepth) {
+      listIndents.length = 0;
+      listQuoteDepth = quoteDepth;
+    }
+    if (active && listIndents.length && !content.trim()) {
+      // A blank line outside the item's following indentation ends the
+      // containing list before Markdown parses its (possibly open) fence.
+      let next = offset + line.length + 1;
+      let following = text.slice(next).split("\n")[0] || "";
+      while (!following.trim() && next < text.length) {
+        next += following.length + 1;
+        following = text.slice(next).split("\n")[0] || "";
+      }
+      following = following.replace(/\r$/, "").replace(/\t/g, "    ");
+      let followingDepth = 0;
+      let followingQuote: RegExpMatchArray | null;
+      while ((followingQuote = following.match(/^ {0,3}> ?/))) {
+        following = following.slice(followingQuote[0].length);
+        followingDepth++;
+      }
+      if (
+        followingDepth !== quoteDepth ||
+        /^ */.exec(following)![0].length < listIndents[listIndents.length - 1]
+      ) {
+        ranges.push([active.start, offset]);
+        active = null;
+        listIndents.length = 0;
+      }
+    }
+    if (!active) {
+      const list = content.match(/^( *)([-*+]|\d{1,9}[.)])(?:[ \t]+(.*))?$/);
+      if (list) {
+        while (
+          listIndents.length &&
+          list[1].length < listIndents[listIndents.length - 1]
+        )
+          listIndents.pop();
+        listIndents.push(list[1].length + list[2].length + 1);
+        content = list[3] || "";
+      } else {
+        const spaces = /^ */.exec(content)![0].length;
+        while (
+          content.trim() &&
+          listIndents.length &&
+          spaces < listIndents[listIndents.length - 1]
+        )
+          listIndents.pop();
+        if (listIndents.length)
+          content = content.slice(listIndents[listIndents.length - 1]);
+      }
+    } else if (listIndents.length) {
+      content = content.slice(
+        Math.min(
+          /^ */.exec(content)![0].length,
+          listIndents[listIndents.length - 1],
+        ),
+      );
     }
     if (active && quoteDepth < active.quoteDepth) {
       ranges.push([active.start, offset]);
@@ -90,7 +152,7 @@ function markdownCodeRanges(text: string) {
         active = null;
       }
     } else {
-      const fence = content.match(/^ {0,3}(`{3,}|~{3,})[^\n]*$/);
+      const fence = content.match(mdFencePattern);
       if (fence)
         active = {
           start: offset,
@@ -184,7 +246,7 @@ export interface Screenshot {
   width?: number;
   height?: number;
   size?: number;
-  action_output?: string;
+  action_output?: unknown;
 }
 
 export function isScreenshot(value: unknown): value is Screenshot {
@@ -244,7 +306,7 @@ export function sharedURL(value?: string): string {
   try {
     const url = new URL(value, window.location.origin);
     return ["http:", "https:"].includes(url.protocol) &&
-      url.hostname === window.location.hostname &&
+      url.origin === window.location.origin &&
       url.pathname.startsWith("/share/")
       ? url.pathname
       : "";

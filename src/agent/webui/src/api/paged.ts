@@ -32,7 +32,8 @@ export function pagedAtom<T extends { id: string }>(
       set((current) => ({ ...current, loading: true, error: "" }));
       try {
         const page = await read(cursor, controller.signal);
-        if (stopped || controller.signal.aborted) return;
+        if (stopped) return;
+        if (controller.signal.aborted) throw new Error("Unavailable");
         cursor = page.cursor;
         set((current) => ({
           ...current,

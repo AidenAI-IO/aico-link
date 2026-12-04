@@ -60,6 +60,113 @@ afterEach(() => {
 });
 
 describe("raw conversation feed", () => {
+  it.each([false, true])(
+    "keeps HTTP row order and newer live revisions when SSE arrives before recovery completes (already live: %s)",
+    async (alreadyLive) => {
+      const pending: Array<(value: Response) => void> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>((resolve) => pending.push(resolve))),
+      );
+      let messages: ConversationMessage[] = [];
+      const feed = createConversationFeed({
+        current: () => messages,
+        render: (value) => {
+          messages = value;
+        },
+        status: vi.fn(),
+      });
+      const initial = feed.load();
+      pending[0](response(page([raw("user", 1, "question", "user")], 1)));
+      await initial;
+      const live = {
+        session_id: "session",
+        message: raw("tool", 4, "newer result", "tool_result"),
+      };
+      if (alreadyLive) MockSource.current.send(live);
+      const refresh = feed.load();
+      MockSource.current.send(live);
+      pending[1](
+        response(
+          page(
+            [
+              raw("assistant", 2, "prose"),
+              raw("tool", 3, "older result", "tool_result"),
+            ],
+            3,
+            { changes: true },
+          ),
+        ),
+      );
+      await refresh;
+      expect(messages.map((item) => item.id)).toEqual([
+        "user",
+        "assistant",
+        "tool",
+      ]);
+      expect(messages[2].content).toBe("newer result");
+      feed.stop();
+    },
+  );
+
+  it("rejects an initial snapshot captured before SSE established a new session", async () => {
+    const pending: Array<(value: Response) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => pending.push(resolve))),
+    );
+    let messages: ConversationMessage[] = [];
+    const feed = createConversationFeed({
+      current: () => messages,
+      render: (value) => {
+        messages = value;
+      },
+      status: vi.fn(),
+    });
+    const initial = feed.load();
+    MockSource.current.send({ session_id: "new", revision: 0 });
+    pending[0](response(page([raw("old", 1, "cleared")], 1)));
+    await initial;
+    expect(messages).toEqual([]);
+    expect(pending).toHaveLength(2);
+    pending[1](
+      response(page([raw("new", 1, "fresh")], 1, { session_id: "new" })),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messages.map((item) => item.content)).toEqual(["fresh"]);
+    feed.stop();
+  });
+
+  it("coalesces older-page requests made during a refresh", async () => {
+    const pending: Array<(value: Response) => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => pending.push(resolve))),
+    );
+    let messages: ConversationMessage[] = [];
+    const feed = createConversationFeed({
+      current: () => messages,
+      render: (value) => {
+        messages = value;
+      },
+      status: vi.fn(),
+    });
+    const initial = feed.load();
+    pending[0](response(page([raw("recent", 2, "recent")], 2, { start: 50 })));
+    await initial;
+    const refresh = feed.load();
+    void feed.loadOlder();
+    void feed.loadOlder();
+    pending[1](response(page([], 2, { changes: true })));
+    await refresh;
+    expect(pending).toHaveLength(3);
+    pending[2](response(page([raw("old", 1, "older")], 2)));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(messages.map((item) => item.id)).toEqual(["old", "recent"]);
+    expect(pending).toHaveLength(3);
+    feed.stop();
+  });
+
   it("preserves row identity, order and tool prose across streaming and final snapshots", () => {
     const user = raw("user:run", 1, "question", "user");
     const draft = raw("answer", 2, "par");

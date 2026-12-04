@@ -33,7 +33,7 @@ function Result({ message }: { message: ConversationMessage }) {
         text={message.content || ""}
       />
     );
-  const metadata = [
+  const metadata: [string, unknown][] = [
     ["Format", image.format || "jpeg"],
     ["Width", image.width],
     ["Height", image.height],
@@ -49,7 +49,11 @@ function Result({ message }: { message: ConversationMessage }) {
             <div className="tool-meta-item" key={key}>
               <div className="tool-meta-key">{key}</div>
               <div className="tool-meta-value">
-                {value == null ? "" : String(value)}
+                {value == null
+                  ? ""
+                  : typeof value === "object"
+                    ? JSON.stringify(value)
+                    : String(value)}
               </div>
             </div>
           ))}
@@ -86,7 +90,8 @@ function Entry({
       : entry.result
         ? messageImages(entry.result)
         : [];
-  const index = imagePositions.get(entryImages[0]?.src) ?? -1;
+  const owner = entry.kind === "marker" ? entry.message : entry.result;
+  const index = owner ? (imagePositions.get(messageIdentity(owner)) ?? -1) : -1;
   const content = entry.kind === "marker" ? markerContent(entry.message) : "";
   return (
     <div className={`tool-entry ${status}${expanded ? " open" : ""}`}>
@@ -177,10 +182,11 @@ export function ToolGroup({ messages }: { messages: ConversationMessage[] }) {
   ];
   const states = entries.length - tools.length;
   if (states) details.push(`${states} state update${states === 1 ? "" : "s"}`);
-  const images = messages.flatMap(messageImages);
+  const images: ConversationImage[] = [];
   const imagePositions = new Map<string, number>();
-  images.forEach((image, index) => {
-    if (!imagePositions.has(image.src)) imagePositions.set(image.src, index);
+  messages.forEach((message) => {
+    imagePositions.set(messageIdentity(message), images.length);
+    images.push(...messageImages(message));
   });
   return (
     <article className={`tool-group${open ? " open" : ""}`}>
