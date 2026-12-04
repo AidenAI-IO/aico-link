@@ -846,7 +846,7 @@ func (s *Server) Start() error {
 			if s.lanAccess != nil {
 				shareHandler = lanaccess.Guard(s.lanAccess, shareHandler)
 			}
-			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: 5 * time.Minute, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
+			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: sharedUploadTimeout, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
 		}
 	}
 	shareServer := s.shareServer
