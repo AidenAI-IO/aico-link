@@ -110,8 +110,9 @@ Non-conversation reads use shared shimmer placeholders while their first data
 is pending, including device previews, resources, services/logs, task details,
 files/previews, and diagnostic snapshots. Loading is distinct from a successful
 empty response or an actual failure. Refreshes retain existing content and
-clear prior errors while retrying. CPU and network rates show placeholders
-until enough samples arrive. Placeholders provide accessible status labels and
+clear prior errors while retrying. Hardware CPU and network rates show placeholders
+until enough samples arrive; individual services use `CPU ...` while sampling.
+Placeholders provide accessible status labels and
 respect reduced-motion preferences. Chat streaming and activity indicators
 retain their existing behavior.
 

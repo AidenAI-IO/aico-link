@@ -215,21 +215,11 @@ function CoreServicesContent() {
                     {service.label || service.unit}
                   </span>
                   <span className="core-service-metrics">
-                    {cpu == null ? (
-                      service.proc ? (
-                        <>
-                          CPU{" "}
-                          <Loading
-                            label="Sampling service CPU usage"
-                            variant="line"
-                          />
-                        </>
-                      ) : (
-                        "CPU —"
-                      )
-                    ) : (
-                      `CPU ${Math.round(cpu)}%`
-                    )}{" "}
+                    {cpu == null
+                      ? service.proc
+                        ? "CPU ..."
+                        : "CPU —"
+                      : `CPU ${Math.round(cpu)}%`}{" "}
                     · MEM {serviceBytes(service.proc?.mem_rss_bytes)}
                     {Number(service.n_restarts) > 0
                       ? ` · R${service.n_restarts}`
