@@ -29,9 +29,6 @@ export function InventoryHeader({
         </span>
       </div>
       <div className="inventory-actions">
-        <a className="refresh" href="/">
-          Chat
-        </a>
         <button
           className="refresh"
           type="button"
