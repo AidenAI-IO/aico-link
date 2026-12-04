@@ -7,147 +7,206 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <h1>Aico Link 贴片测试</h1>
-  <span id="status" class="pill idle">空闲</span>
-  <button id="quit" class="ghost" title="关闭测试程序">退出程序</button>
-</header>
-
-<main>
-  <nav id="tabs" class="tabs">
+<header class="bar">
+  <div class="brand">Aico Link<span>贴片测试工位</span></div>
+  <nav id="tabs" class="tabs" aria-label="工作模式">
     <button data-mode="test" class="tab active">贴片检测</button>
     <button data-mode="flash" class="tab">固件烧录</button>
   </nav>
+  <div class="bar-end">
+    <span id="status" class="status idle">空闲</span>
+    <button id="quit" class="quiet" title="关闭测试程序">退出程序</button>
+  </div>
+</header>
 
-  <section id="flash-setup" class="card" hidden>
-    <h2>选择串口</h2>
-    <p id="flash-state-error" class="error" hidden></p>
-    <div class="grid">
-      <label>MCU SWD 串口
-        <select id="flash-mcu-port"></select>
-        <small>CMSIS-DAP 调试器，接 FPC J17-12 SWCLK / 13 SWDIO / 16 GND，J17-8 MODE 接 15（3.3 V）；烧录 GX8002 时也用它控制 GX8002 供电</small>
-      </label>
-      <label>GX8002 串口
-        <select id="gx-port"></select>
-        <small>转接板 TX 接 FPC J17-9（GX8002 RX），RX 接 J17-10（GX8002 TX），MODE 拉高</small>
-      </label>
-      <label>板号 / 条码（可选）
-        <input id="flash-label" type="text" autocomplete="off" placeholder="用于报告文件名">
-      </label>
-    </div>
-    <div class="row">
-      <button class="ghost refresh">刷新串口列表</button>
-    </div>
+<main id="setup-view" class="setup-layout">
+  <!-- Board check setup -->
+  <section id="setup" class="sheet">
+    <div class="sheet-body">
+      <p id="state-error" class="alert" hidden></p>
 
-    <h2>固件</h2>
-    <div class="wide folder">
-      <span class="field-title">固件目录</span>
-      <div class="folder-row">
-        <span id="bundle" class="folder-path" title=""></span>
-        <button id="choose-bundle" type="button">选择文件夹…</button>
-      </div>
-      <small id="bundle-status" class="muted">包含 mcu/aico-power-hub.bin、gx8002/mcu_nor.bin、rv1106/update.img（正式）、rv1106/update-factory-test.img（工厂测试）和 SHA256SUMS</small>
-    </div>
-    <div class="suites targets">
-      <label class="suite"><input type="checkbox" value="mcu" checked>
-        <span><b>MCU（GD32L235）</b><small class="muted">SWD 写入 aico-power-hub.bin，烧录前备份、烧录后整片回读校验</small></span></label>
-      <label class="suite"><input type="checkbox" value="gx8002" checked>
-        <span><b>GX8002 语音芯片</b><small class="muted">bootx 写入 mcu_nor.bin；先整片备份并确认 0xFF000 校准记录（需要 Docker）</small></span></label>
-      <label class="suite"><input type="checkbox" value="rv1106" checked>
-        <span><b>RV1106 系统</b><small class="muted">USB-C 全量烧录；全新板自动进入 Maskrom，已有系统请按住 BOOT 再插 USB-C</small></span></label>
-    </div>
-    <div class="rv-image">
-      <span class="field-title">RV1106 镜像</span>
-      <label><input type="radio" name="rv-image" value="factory"> 工厂测试镜像（update-factory-test.img，用于 SMT 检测）</label>
-      <label><input type="radio" name="rv-image" value="production" checked> 正式镜像（update.img，出货前烧录）</label>
-    </div>
-    <label class="confirm"><input id="confirm-erase" type="checkbox"> 我确认 RV1106 全量烧录会清空板上的全部数据（含 userdata）</label>
+      <section class="group">
+        <div class="group-head">
+          <h2>串口</h2>
+          <button id="refresh" class="link refresh" type="button">刷新串口列表</button>
+        </div>
+        <div class="fields">
+          <label class="field">
+            <span class="field-name">MCU SWD</span>
+            <select id="mcu-port"></select>
+            <span class="field-note">CMSIS-DAP 调试器，通过 SWD 读取 MCU</span>
+          </label>
+          <label class="field">
+            <span class="field-name">RV1106 调试串口</span>
+            <select id="rv-port"></select>
+            <span class="field-note">USB 转串口，115200 8N1</span>
+          </label>
+        </div>
+      </section>
 
-    <div class="row">
-      <button id="flash-start" class="primary">一键烧录</button>
-      <span id="flash-start-error" class="error"></span>
-    </div>
-  </section>
-
-  <section id="setup" class="card">
-    <h2>选择串口</h2>
-    <p id="state-error" class="error" hidden></p>
-    <div class="grid">
-      <label>MCU SWD 串口
-        <select id="mcu-port"></select>
-        <small>CMSIS-DAP 调试器的串口，用来通过 SWD 读取 MCU；接 FPC J17-12 SWCLK / 13 SWDIO / 16 GND，J17-8 MODE 接 15（3.3 V）</small>
-      </label>
-      <label>RV1106 调试串口
-        <select id="rv-port"></select>
-        <small>RV1106 DEBUG UART（115200 8N1）：转接板 RX 接 FPC J17-2，TX 接 J17-3</small>
-      </label>
-      <label>板号 / 条码（可选）
-        <input id="label" type="text" autocomplete="off" placeholder="扫码或输入，用于报告文件名">
-      </label>
-    </div>
-    <div class="row">
-      <button id="refresh" class="ghost refresh">刷新串口列表</button>
-    </div>
-
-    <h2>检测项目</h2>
-    <p class="hint">MCU 检测（SWD 连接、固件、运行状态）和 RV1106 启动、登录、板卡信息总会执行。</p>
-    <div id="suites" class="suites"></div>
-    <label class="confirm"><input id="interactive" type="checkbox">
-      人工参与的检测：说话、确认 LED、触摸按键等需要操作员在板旁的步骤，按网页上的提示操作（不勾选则这些步骤记为跳过）</label>
-
-    <details>
-      <summary>高级设置</summary>
-      <div class="grid">
-        <label>登录用户<input id="user" type="text" autocomplete="off"></label>
-        <label>登录密码<input id="password" type="password" autocomplete="off"></label>
-        <label>参考 MCU 固件（.bin，可选）
-          <input id="mcu-reference" type="text" autocomplete="off" placeholder="留空则不比对固件版本">
+      <section class="group">
+        <div class="group-head">
+          <h2>检测项目</h2>
+        </div>
+        <p class="group-note">MCU 检测和 RV1106 启动、登录、板卡信息每次都会执行。</p>
+        <div id="suites" class="checklist"></div>
+        <label class="option">
+          <input id="interactive" type="checkbox">
+          <span><b>人工参与的检测</b>
+            <small>说话、确认 LED、触摸按键等步骤按网页提示操作；不勾选时这些步骤记为跳过</small></span>
         </label>
-        <label>RV1106 启动等待（秒）<input id="boot-timeout" type="number" min="30" max="600"></label>
-      </div>
-    </details>
+      </section>
 
-    <div class="row">
+      <details class="group advanced">
+        <summary>高级设置</summary>
+        <div class="fields">
+          <label class="field"><span class="field-name">登录用户</span><input id="user" type="text" autocomplete="off"></label>
+          <label class="field"><span class="field-name">登录密码</span><input id="password" type="password" autocomplete="off"></label>
+          <label class="field"><span class="field-name">参考 MCU 固件（.bin）</span>
+            <input id="mcu-reference" type="text" autocomplete="off" placeholder="留空则不比对固件版本"></label>
+          <label class="field"><span class="field-name">RV1106 启动等待（秒）</span>
+            <input id="boot-timeout" type="number" min="30" max="600"></label>
+        </div>
+      </details>
+    </div>
+
+    <div class="actionbar">
+      <label class="field board-field">
+        <span class="field-name">板号 / 条码</span>
+        <input id="label" type="text" autocomplete="off" placeholder="扫码或输入，回车开始">
+      </label>
+      <span id="start-error" class="error" role="alert"></span>
       <button id="start" class="primary">开始检测</button>
-      <span id="start-error" class="error"></span>
     </div>
   </section>
 
-  <section id="summary" class="card" hidden>
-    <div id="verdict" class="verdict"></div>
-    <div id="counts" class="counts"></div>
-    <div id="failures"></div>
-    <p class="muted">报告目录：<code id="report-dir"></code></p>
-    <div class="row">
-      <button id="again" class="primary">下一块</button>
+  <!-- Firmware flashing setup -->
+  <section id="flash-setup" class="sheet" hidden>
+    <div class="sheet-body">
+      <p id="flash-state-error" class="alert" hidden></p>
+
+      <section class="group">
+        <div class="group-head">
+          <h2>串口</h2>
+          <button class="link refresh" type="button">刷新串口列表</button>
+        </div>
+        <div class="fields">
+          <label class="field">
+            <span class="field-name">MCU SWD</span>
+            <select id="flash-mcu-port"></select>
+            <span class="field-note">烧录 MCU，也用它控制 GX8002 的供电</span>
+          </label>
+          <label class="field">
+            <span class="field-name">GX8002 串口</span>
+            <select id="gx-port"></select>
+            <span class="field-note">USB 转串口，只在烧录 GX8002 时需要</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="group">
+        <div class="group-head">
+          <h2>固件目录</h2>
+          <button id="choose-bundle" class="link" type="button">选择文件夹…</button>
+        </div>
+        <div id="bundle" class="path" title=""></div>
+        <p id="bundle-status" class="group-note"></p>
+      </section>
+
+      <section class="group">
+        <div class="group-head">
+          <h2>烧录内容</h2>
+        </div>
+        <div class="checklist targets">
+          <label class="check"><input type="checkbox" value="mcu" checked>
+            <span><b>MCU（GD32L235）</b>
+              <small>SWD 写入前整片备份，写入后整片回读校验</small>
+              <em class="file" data-file="mcu">mcu/aico-power-hub.bin</em></span></label>
+          <label class="check"><input type="checkbox" value="gx8002" checked>
+            <span><b>GX8002 语音芯片</b>
+              <small>bootx 写入前整片备份并确认 0xFF000 校准记录，需要 Docker</small>
+              <em class="file" data-file="gx8002">gx8002/mcu_nor.bin</em></span></label>
+          <label class="check"><input type="checkbox" value="rv1106" checked>
+            <span><b>RV1106 系统</b>
+              <small>通过板上 USB-C 全量烧录；全新板自动进入 Maskrom，已有系统需按住 BOOT 再插 USB-C</small></span></label>
+        </div>
+        <fieldset class="rv-image">
+          <legend>RV1106 镜像</legend>
+          <label class="option"><input type="radio" name="rv-image" value="factory">
+            <span><b>工厂测试镜像</b><small>贴片检测前烧录，aico 有已知密码</small>
+              <em class="file" data-file="rv1106_factory">rv1106/update-factory-test.img</em></span></label>
+          <label class="option"><input type="radio" name="rv-image" value="production" checked>
+            <span><b>正式镜像</b><small>检测合格后、出货前烧录</small>
+              <em class="file" data-file="rv1106">rv1106/update.img</em></span></label>
+        </fieldset>
+      </section>
+    </div>
+
+    <div class="actionbar">
+      <label class="field board-field">
+        <span class="field-name">板号 / 条码</span>
+        <input id="flash-label" type="text" autocomplete="off" placeholder="可选，用于报告文件名">
+      </label>
+      <label class="confirm"><input id="confirm-erase" type="checkbox">
+        <span>RV1106 全量烧录会清空板上全部数据（含 userdata），我已确认</span></label>
+      <span id="flash-start-error" class="error" role="alert"></span>
+      <button id="flash-start" class="primary">开始烧录</button>
     </div>
   </section>
 
-  <section id="run" class="card" hidden>
-    <div class="progress-head">
-      <div>
-        <div class="current-label">当前检测</div>
-        <div id="current" class="current">准备中…</div>
-      </div>
-      <div id="percent" class="percent">0%</div>
+  <aside id="wiring" class="wiring" aria-label="J17 接线">
+    <div class="wiring-head">
+      <h2>J17 接线</h2>
+      <span>接口 FPC V2，2.54 mm 单排</span>
     </div>
-    <div class="bar"><div id="bar-fill"></div></div>
-    <div class="row">
-      <button id="stop" class="danger">停止检测</button>
-      <span id="elapsed" class="muted"></span>
-    </div>
-    <div id="prompt" class="prompt" hidden>
-      <div id="prompt-label" class="prompt-label">需要操作员</div>
-      <div id="prompt-text" class="prompt-text"></div>
-      <div id="prompt-buttons" class="row"></div>
+    <ol id="pins" class="pins"></ol>
+    <ul id="wiring-notes" class="wiring-notes"></ul>
+  </aside>
+</main>
+
+<main id="run-view" class="run-layout" hidden>
+  <section id="run" class="sheet run-main">
+    <div class="run-head">
+      <h2 id="run-title">检测步骤</h2>
+      <span id="elapsed" class="elapsed"></span>
     </div>
     <ol id="steps" class="steps"></ol>
-    <details id="log-box" open>
+    <details id="log-box" class="log-box">
       <summary>实时输出</summary>
       <pre id="log"></pre>
     </details>
   </section>
 
+  <aside class="run-side">
+    <div class="board">
+      <span class="field-name">板号</span>
+      <div id="run-label" class="board-id"></div>
+    </div>
+
+    <div id="prompt" class="prompt" hidden>
+      <div id="prompt-label" class="prompt-label">需要操作员确认</div>
+      <div id="prompt-text" class="prompt-text"></div>
+      <div id="prompt-buttons" class="prompt-buttons"></div>
+    </div>
+
+    <div id="progress-block" class="progress">
+      <div class="progress-row">
+        <span class="field-name">当前</span>
+        <span id="percent" class="percent">0%</span>
+      </div>
+      <div id="current" class="current">准备中…</div>
+      <div class="track"><div id="bar-fill"></div></div>
+      <button id="stop" class="danger">停止检测</button>
+    </div>
+
+    <section id="summary" class="summary" hidden>
+      <div id="verdict" class="verdict"></div>
+      <dl id="counts" class="counts"></dl>
+      <div id="failures" class="problems"></div>
+      <p class="report"><span class="field-name">报告目录</span><code id="report-dir"></code></p>
+      <button id="again" class="primary">下一块</button>
+    </section>
+  </aside>
 </main>
 
 <script src="/static/app.js"></script>

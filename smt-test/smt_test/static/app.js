@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const ICONS = { pending: "·", running: "…", pass: "✓", warn: "!", fail: "✕", skip: "–" };
+const ICONS = { pending: "", running: "", pass: "✓", warn: "!", fail: "✕", skip: "–" };
 const STATUS_TEXT = { pending: "等待", running: "进行中", pass: "通过", warn: "警告", fail: "失败", skip: "跳过" };
 const MAX_LOG_LINES = 800;
 
@@ -69,12 +69,10 @@ async function loadState() {
   $("flash-state-error").hidden = !state.error;
   $("flash-state-error").textContent = state.error || "";
   $("suites").innerHTML = state.suites.map((s) => `
-    <label class="suite"><input type="checkbox" value="${s.id}" ${chosen.includes(s.id) ? "checked" : ""}>
-      <span><b>${escapeHtml(s.title)}</b><small class="muted">${escapeHtml(s.description)}</small></span></label>`).join("");
+    <label class="check"><input type="checkbox" value="${s.id}" ${chosen.includes(s.id) ? "checked" : ""}>
+      <span><b>${escapeHtml(s.title)}</b><small>${escapeHtml(s.description)}</small></span></label>`).join("");
   return state;
 }
-
-const TARGET_NAMES = { mcu: "MCU", gx8002: "GX8002", rv1106: "RV1106 正式", rv1106_factory: "RV1106 工厂测试" };
 
 function showBundle(bundle) {
   const path = bundle.path || "";
@@ -84,17 +82,59 @@ function showBundle(bundle) {
   box.classList.toggle("empty", !path);
   // The box is right-to-left so a long path is cut at its start; the bidi marks keep the
   // leading "/" where it belongs.
-  box.textContent = path ? `\u200e${path}\u200e` : "未选择";
+  box.textContent = path ? `\u200e${path}\u200e` : "尚未选择固件目录";
   const status = $("bundle-status");
-  if (!bundle.images) return;
-  if (!bundle.exists) {
+  const images = (bundle.exists && bundle.images) || {};
+  document.querySelectorAll(".file[data-file]").forEach((el) => {
+    el.classList.toggle("ok", images[el.dataset.file] === true);
+    el.classList.toggle("missing", !!bundle.images && images[el.dataset.file] !== true);
+  });
+  if (!bundle.images) {
+    status.textContent = "目录中应有 mcu/、gx8002/、rv1106/ 三个子目录和 SHA256SUMS";
+  } else if (!bundle.exists) {
     status.innerHTML = '<span class="missing">目录不存在，请重新选择</span>';
-    return;
+  } else if (bundle.sums) {
+    status.innerHTML = '<span class="ok">✓ SHA256SUMS</span>：烧录前按它校验每个固件';
+  } else {
+    status.innerHTML = '<span class="missing">✕ 缺少 SHA256SUMS</span>：无法校验固件完整性';
   }
-  const parts = Object.entries(bundle.images).map(([target, found]) =>
-    `<span class="${found ? "ok" : "missing"}">${found ? "✓" : "✕"} ${TARGET_NAMES[target] || target}</span>`);
-  parts.push(`<span class="${bundle.sums ? "ok" : "missing"}">${bundle.sums ? "✓" : "✕"} SHA256SUMS</span>`);
-  status.innerHTML = parts.join("　");
+}
+
+// ------------------------------------------------------------ J17 wiring
+
+// Interface FPC V2, J17 pins 1..16 (the net, or the switched signal with MODE high).
+const J17 = ["VCHG", "RV1106 TX", "RV1106 RX", "UART1 RX", "UART1 TX", "MCU RX0", "MCU TX0", "MODE",
+             "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "MCU 3V3", "GND"];
+const MODE_JUMPER = { 8: ["MODE", "与 15 短接"], 15: ["3.3 V", "与 8 短接"] };
+const SWD = { 12: ["SWCLK", "接调试器 SWCLK"], 13: ["SWDIO", "接调试器 SWDIO"], 16: ["GND", "接调试器和串口的 GND"] };
+const KEEP_OFF = { 1: ["VCHG", "不要连接：充电系统电源"], 11: ["COM3", "保持悬空：GX8002 core 使能"] };
+const WIRING = {
+  test: {
+    pins: { 2: ["RV1106 TX", "接串口 RX"], 3: ["RV1106 RX", "接串口 TX"], ...MODE_JUMPER, ...SWD },
+    notes: ["SCH V2.19 生产的板子 SWD 两根线对调：12 接 SWDIO，13 接 SWCLK。",
+            "休眠检测会通过 SWD 驱动唤醒引脚，14 脚不需要接线。"],
+  },
+  flash: {
+    pins: { 9: ["GX8002 RX", "接串口 TX"], 10: ["GX8002 TX", "接串口 RX"], ...MODE_JUMPER, ...SWD },
+    notes: ["RV1106 通过板上 USB-C 烧录，不经过 J17。",
+            "SCH V2.19 生产的板子 SWD 两根线对调：12 接 SWDIO，13 接 SWCLK。",
+            "工位通过 SWD 控制 GX8002 掉电重启，烧录 GX8002 也要接调试器。"],
+  },
+};
+
+function renderWiring(which) {
+  const wiring = WIRING[which] || WIRING.test;
+  const pins = $("pins");
+  pins.innerHTML = J17.map((net, index) => {
+    const number = index + 1;
+    const used = wiring.pins[number];
+    const off = KEEP_OFF[number];
+    const [name, note] = used || off || [net, ""];
+    const kind = used ? "used" : off ? "keep-off" : "";
+    return `<li class="pin ${kind}"><span class="pin-num">${number}</span><span class="pad"></span>` +
+      `<span class="pin-text"><b>${escapeHtml(name)}</b><small>${escapeHtml(note)}</small></span></li>`;
+  }).join("") + '<span class="jumper" style="--from: 8; --to: 15" aria-hidden="true"></span>';
+  $("wiring-notes").innerHTML = wiring.notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("");
 }
 
 async function chooseBundle() {
@@ -174,21 +214,23 @@ async function startFlash() {
 function setMode(next) {
   mode = next;
   document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.mode === mode));
+  renderWiring(mode);
 }
 
 // ------------------------------------------------------------ run view
 
 function show(view) {
-  $("setup").hidden = view !== "setup" || mode !== "test";
-  $("flash-setup").hidden = view !== "setup" || mode !== "flash";
+  $("setup-view").hidden = view !== "setup";
+  $("setup").hidden = mode !== "test";
+  $("flash-setup").hidden = mode !== "flash";
   $("tabs").classList.toggle("locked", view !== "setup");
-  $("run").hidden = view === "setup";
+  $("run-view").hidden = view === "setup";
+  $("progress-block").hidden = view !== "run";
   $("summary").hidden = view !== "summary";
-  $("stop").hidden = view !== "run";
 }
 
 function setStatus(kind, text) {
-  $("status").className = `pill ${kind}`;
+  $("status").className = `status ${kind}`;
   $("status").textContent = text;
 }
 
@@ -199,19 +241,26 @@ function renderPlan(event) {
   $("steps").innerHTML = "";
   $("log").textContent = "";
   logLines = 0;
+  const label = (event.settings && event.settings.label) || "";
+  $("run-label").textContent = label || "未填写";
+  $("run-label").classList.toggle("empty", !label);
+  $("run-title").textContent = mode === "flash" ? "烧录步骤" : "检测步骤";
+  $("stop").textContent = mode === "flash" ? "停止烧录" : "停止检测";
+  $("stop").disabled = false;
   for (const step of event.steps) {
     const li = document.createElement("li");
-    li.className = "step";
+    li.className = "step pending";
     li.innerHTML = `
       <div class="step-head">
         <span class="icon pending">${ICONS.pending}</span>
-        <div><div class="step-title"><span class="step-group"></span><span class="name"></span></div>
+        <span class="step-group"></span>
+        <div><div class="step-title"></div>
           <div class="step-detail"></div><div class="mini" hidden><div></div></div></div>
         <span class="step-counts"></span>
       </div>
       <ul class="items" hidden></ul>`;
     li.querySelector(".step-group").textContent = step.group;
-    li.querySelector(".name").textContent = step.title;
+    li.querySelector(".step-title").textContent = step.title;
     li.querySelector(".step-detail").textContent = step.description || "";
     li.querySelector(".step-head").addEventListener("click", () => {
       const items = li.querySelector(".items");
@@ -233,7 +282,7 @@ function renderPlan(event) {
 function updateElapsed() {
   if (!runStarted) return;
   const seconds = Math.max(0, Math.round((Date.now() - runStarted) / 1000));
-  $("elapsed").textContent = `已用时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  $("elapsed").textContent = `用时 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 function setProgress(value) {
@@ -248,6 +297,7 @@ function updateStep(event) {
   const step = event.step;
   entry.data = step;
   const li = entry.el;
+  li.className = `step ${step.status}`;
   const icon = li.querySelector(".icon");
   icon.className = `icon ${step.status}`;
   icon.textContent = ICONS[step.status] || "?";
@@ -257,14 +307,11 @@ function updateStep(event) {
   mini.hidden = step.status !== "running";
   mini.firstElementChild.style.width = `${Math.round(step.progress * 100)}%`;
   const c = step.counts;
-  const parts = [];
-  if (c.PASS) parts.push(`通过 ${c.PASS}`);
-  if (c.WARN) parts.push(`警告 ${c.WARN}`);
-  if (c.FAIL) parts.push(`失败 ${c.FAIL}`);
-  if (c.SKIP) parts.push(`跳过 ${c.SKIP}`);
-  li.querySelector(".step-counts").textContent = parts.join("  ");
+  li.querySelector(".step-counts").innerHTML = COUNT_NAMES
+    .filter(([key]) => c[key])
+    .map(([key, name]) => `<span class="c-${key}" title="${name}">${name} ${c[key]}</span>`).join("");
   if (step.status === "running") {
-    $("current").textContent = step.detail ? `${step.title} — ${step.detail}` : step.title;
+    $("current").textContent = step.detail ? `${step.title}：${step.detail}` : step.title;
   }
   if (step.status === "fail") li.querySelector(".items").hidden = false;
   setProgress(event.progress);
@@ -293,6 +340,8 @@ function addLog(event) {
   }
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
+
+const COUNT_NAMES = [["PASS", "通过"], ["WARN", "警告"], ["FAIL", "失败"], ["SKIP", "跳过"]];
 
 const PROMPT_BUTTONS = { enter: [["", "继续", "primary"]], yesno: [["y", "是", "primary"], ["n", "否", "danger"]] };
 
@@ -328,17 +377,18 @@ function renderSummary(event) {
   const flashing = mode === "flash";
   const verdictText = (flashing
     ? { PASS: "烧录成功", FAIL: "烧录失败", ABORTED: "已中止" }
-    : { PASS: "合格 PASS", FAIL: "不合格 FAIL", ABORTED: "已中止" })[event.verdict] || event.verdict;
+    : { PASS: "合格", FAIL: "不合格", ABORTED: "已中止" })[event.verdict] || event.verdict;
   $("verdict").className = `verdict ${event.verdict}`;
-  $("verdict").textContent = verdictText;
+  const seconds = Math.round(event.duration_s);
+  $("elapsed").textContent = `用时 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  $("verdict").innerHTML = `${escapeHtml(verdictText)}<small>用时 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒</small>`;
   const c = event.counts;
-  $("counts").innerHTML = `<span>通过 <b>${c.PASS}</b></span><span>警告 <b>${c.WARN}</b></span>` +
-    `<span>失败 <b>${c.FAIL}</b></span><span>跳过 <b>${c.SKIP}</b></span>` +
-    `<span>用时 <b>${Math.round(event.duration_s)}</b> 秒</span>`;
-  const list = (title, entries) => entries.length ? `<div class="problems"><h3>${title}</h3><ul>` +
-    entries.map((e) => `<li><b>${escapeHtml(e.step)}</b>：${escapeHtml(e.message)}</li>`).join("") + "</ul></div>" : "";
-  $("failures").innerHTML = list(`失败项（${event.failures.length}）`, event.failures) +
-    list(`警告（${event.warnings.length}）`, event.warnings);
+  $("counts").innerHTML = COUNT_NAMES.map(([key, name]) =>
+    `<div class="${c[key] ? `n-${key}` : ""}"><dt>${name}</dt><dd>${c[key]}</dd></div>`).join("");
+  const list = (kind, title, entries) => entries.length ? `<div class="${kind}"><h3>${title}</h3><ul>` +
+    entries.map((e) => `<li><b>${escapeHtml(e.step)}</b>${escapeHtml(e.message)}</li>`).join("") + "</ul></div>" : "";
+  $("failures").innerHTML = list("fails", `失败项 ${event.failures.length}`, event.failures) +
+    list("warns", `警告 ${event.warnings.length}`, event.warnings);
   $("report-dir").textContent = event.report_dir;
   $("current").textContent = flashing ? "烧录结束" : "检测完成";
   const pass = flashing ? "成功" : "合格";
@@ -368,6 +418,10 @@ function connectEvents() {
 // ------------------------------------------------------------ wiring
 
 $("start").addEventListener("click", start);
+// A barcode scanner ends the code with Enter: scanning a board starts its check.
+$("label").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !$("start").disabled) start();
+});
 $("flash-start").addEventListener("click", startFlash);
 $("choose-bundle").addEventListener("click", chooseBundle);
 document.querySelectorAll(".refresh").forEach((button) => button.addEventListener("click",
@@ -395,7 +449,7 @@ $("again").addEventListener("click", async () => {
 $("quit").addEventListener("click", async () => {
   if (!confirm("关闭测试程序？")) return;
   await api("/api/shutdown", {}).catch(() => {});
-  document.body.innerHTML = "<main><div class='card'><h2>测试程序已关闭，可以关闭此页面。</h2></div></main>";
+  document.body.innerHTML = "<div class='closed'><h2>测试程序已关闭</h2><p>可以关闭此页面。再次使用请重新启动测试程序。</p></div>";
 });
 
 loadState().then(() => {
