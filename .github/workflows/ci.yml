@@ -150,6 +150,71 @@ jobs:
           echo "Full manifest did not pass (plan=$PLAN_RESULT, shards=$SHARDS_RESULT)" >&2
           exit 1
 
+  # User-facing Config Web settings (model, STT/TTS, realtime, configuration
+  # backup) against real providers; see tests/config_web_live/README.md.
+  # Runs like the other test jobs (skipped for documentation-only PRs). Secrets
+  # exist only for pushes and for PRs from branches of this repository.
+  config-web-live:
+    needs: classify-pr
+    if: >-
+      ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true'
+      && (github.event_name == 'push'
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: config-web-live-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      CONFIG_WEB_DEEPSEEK_API_KEY: ${{ secrets.CONFIG_WEB_DEEPSEEK_API_KEY }}
+      CONFIG_WEB_GEMINI_API_KEY: ${{ secrets.CONFIG_WEB_GEMINI_API_KEY }}
+      CONFIG_WEB_TENCENT_ASR_SECRET_ID: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_ID }}
+      CONFIG_WEB_TENCENT_ASR_SECRET_KEY: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_KEY }}
+      CONFIG_WEB_ALICLOUD_API_KEY: ${{ secrets.CONFIG_WEB_ALICLOUD_API_KEY }}
+      CONFIG_WEB_QWEN_API_KEY: ${{ secrets.CONFIG_WEB_QWEN_API_KEY }}
+      CONFIG_WEB_TENCENT_ASR_APP_ID: ${{ vars.CONFIG_WEB_TENCENT_ASR_APP_ID }}
+      CONFIG_WEB_TENCENT_ASR_REGION: ${{ vars.CONFIG_WEB_TENCENT_ASR_REGION }}
+      CONFIG_WEB_ALICLOUD_TTS_MODEL: ${{ vars.CONFIG_WEB_ALICLOUD_TTS_MODEL }}
+      CONFIG_WEB_QWEN_REALTIME_ENDPOINT: ${{ vars.CONFIG_WEB_QWEN_REALTIME_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/agent/go.mod
+          cache-dependency-path: src/agent/go.sum
+      - name: Build the Agent daemon
+        working-directory: src/agent
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/daemon" ./cmd/daemon
+      - name: Run the Config Web live tests
+        run: |
+          set -uo pipefail
+          OUT_DIR="$RUNNER_TEMP/config-web-live"
+          code=0
+          python3 tests/config_web_live/run.py --daemon-binary "$RUNNER_TEMP/daemon" \
+            --seed-template tests/config_web_live/seed.template.toml --out "$OUT_DIR" || code=$?
+          if [[ -f "$OUT_DIR/summary.txt" ]]; then
+            { echo '```text'; cat "$OUT_DIR/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # run.py annotates failed cases and unusable keys itself.
+          if [[ "$code" == 2 ]]; then
+            echo "::error title=Config Web live::Could not start; missing CONFIG_WEB_* secrets or variables are named in the log."
+          fi
+          exit "$code"
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: config-web-live-${{ github.run_id }}-${{ github.run_attempt }}
+          # Results only: no configuration, keys or Agent logs.
+          path: |
+            ${{ runner.temp }}/config-web-live/results.json
+            ${{ runner.temp }}/config-web-live/summary.txt
+            ${{ runner.temp }}/config-web-live/key_problems.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   docker-tests:
     needs: classify-pr
     if: ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true' }}
