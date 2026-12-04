@@ -11,7 +11,7 @@ REPORTS_DIR = os.path.join(TOOL_DIR, "reports")
 DEFAULT_MCU_REFERENCE = os.path.join(TOOL_DIR, "firmware", "mcu", "aico-power-hub.bin")
 
 # Rough durations in seconds; they only weight the overall progress bar.
-SUITE_WEIGHTS = {"lowlevel": 40, "audio": 90, "hdmi": 60, "mcu": 40, "peripherals": 90}
+SUITE_WEIGHTS = {"lowlevel": 40, "audio": 90, "hdmi": 60, "mcu": 40, "peripherals": 90, "sleep": 120}
 
 
 def step_ports(ctx, rep):

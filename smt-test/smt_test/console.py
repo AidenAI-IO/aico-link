@@ -23,6 +23,11 @@ BAUD = 115200
 WRITE_PIECE = 128
 WRITE_GAP_S = 0.004
 
+# What the board suites print when they wait for the operator
+# (scripts/board/board_hw_common.sh prompt_enter and ask_yes_no).
+OPERATOR_PROMPT = re.compile(r"(?:Press Enter when ready\.\.\. |\[y/n\] )$")
+PROMPT_QUIET_S = 0.3
+
 # CSI, OSC, charset selection and single-character escapes.
 ANSI = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z]|[=>78DEHMc])")
 # A trailing, still incomplete escape sequence is kept for the next chunk.
@@ -154,11 +159,17 @@ class Console:
         rc, lines = self.run_stream(command, None, timeout, timeout, cancelled)
         return rc, "\n".join(lines)
 
-    def run_stream(self, command, on_line, inactivity_s, total_s, cancelled=None, on_silence=None):
+    def run_stream(self, command, on_line, inactivity_s, total_s, cancelled=None, on_silence=None,
+                   on_prompt=None):
         """Run a command, calling on_line for each output line as it arrives.
 
         on_silence, if given, is called about once a second with the seconds
         since the last received byte while the command runs.
+
+        on_prompt, if given, is called with the unfinished last line when the
+        command waits at an operator prompt (OPERATOR_PROMPT); the text it
+        returns is typed as the answer, None types nothing. The time spent in
+        on_prompt counts towards neither timeout.
 
         The shell prints SMTB_<n> before and SMTE_<n>_<status> after the
         command. The markers are built by printf from separate words, so the
@@ -175,6 +186,9 @@ class Console:
         inside = False
         lines = []
         last_silence_call = started
+        answered = -1  # text position of the last prompt answered
+        paused = 0.0
+        resumed = started
         while True:
             with self._cond:
                 text = self._text
@@ -202,16 +216,29 @@ class Console:
             if cancelled is not None and cancelled():
                 self.write("\x03")
                 raise ConsoleClosed("cancelled")
+            if inside and on_prompt is not None and position != answered and \
+                    time.monotonic() - self.last_rx >= PROMPT_QUIET_S:
+                with self._cond:
+                    partial = self._text[position:]
+                if "\n" not in partial and OPERATOR_PROMPT.search(partial):
+                    answered = position
+                    asked = time.monotonic()
+                    answer = on_prompt(partial.strip())
+                    resumed = time.monotonic()
+                    paused += resumed - asked
+                    if answer is not None:
+                        self.write(answer + "\r")
+                    continue
             now = time.monotonic()
-            if now - started > total_s:
+            if now - started - paused > total_s:
                 self.write("\x03")
                 raise TimeoutError(f"command did not finish within {total_s:.0f} s")
-            if inside and now - max(self.last_rx, started) > inactivity_s:
+            if inside and now - max(self.last_rx, resumed) > inactivity_s:
                 self.write("\x03")
                 raise TimeoutError(f"no output for {inactivity_s:.0f} s")
             if inside and on_silence is not None and now - last_silence_call >= 1:
                 last_silence_call = now
-                on_silence(now - max(self.last_rx, started))
+                on_silence(now - max(self.last_rx, resumed))
             if not inside and now - started > min(inactivity_s, 20):
                 raise TimeoutError("the shell did not start the command (no begin marker)")
             with self._cond:

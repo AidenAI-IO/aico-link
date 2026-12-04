@@ -184,6 +184,7 @@ suites:
     paths:
       - overlay-debian/usr/bin/aico-power
       - overlay-debian/etc/systemd/system/aico-suspend.service
+      - overlay-debian/etc/systemd/system/aico-suspend-deep.service
       - tests/test_aico_power.py
       - tests/test_rv1106_s2idle.py
       - tests/rv1106_s2idle_harness.c
@@ -200,6 +201,7 @@ suites:
     required_inputs:
       - overlay-debian/usr/bin/aico-power
       - overlay-debian/etc/systemd/system/aico-suspend.service
+      - overlay-debian/etc/systemd/system/aico-suspend-deep.service
       - tests/test_aico_power.py
       - tests/test_rv1106_s2idle.py
       - tests/rv1106_s2idle_harness.c
@@ -318,7 +320,7 @@ suites:
 
   - name: smt-test
     class: deterministic
-    paths: [smt-test, scripts/board]
+    paths: [smt-test, scripts/board, overlay-debian/usr/bin/aico-power]
     command: python3 smt-test/tests/test_smt_test.py
     quick: true
     dependencies: [python3]

@@ -11,8 +11,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from smt_test import console, flash, mcu, rv  # noqa: E402
-from smt_test.runner import EventBus, Run, Step  # noqa: E402
+from smt_test import console, flash, mcu, rv, wake  # noqa: E402
+from smt_test.runner import EventBus, Reporter, Run, Step  # noqa: E402
 
 
 class ScriptedTransport:
@@ -55,8 +55,20 @@ def fake_shell(output, status):
 
 
 class FakeReporter:
-    def __init__(self):
+    def __init__(self, answers=()):
         self.items, self.details, self.fractions = [], [], []
+        self.answers, self.asked, self.notices = list(answers), [], []
+
+    def ask(self, kind, text):
+        self.asked.append((kind, text))
+        time.sleep(0.6)  # longer than the test's inactivity limit
+        return self.answers.pop(0)
+
+    def notice(self, text):
+        self.notices.append(text)
+
+    def clear_notice(self):
+        self.notices.append(None)
 
     def item(self, result, message, detail=None):
         self.items.append((result, message))
@@ -209,6 +221,33 @@ class RVTest(unittest.TestCase):
         self.assertIn("hci0 present", rep.items[-1][1])
         self.assertTrue(any("无输出" in detail for detail in rep.details))
 
+    def test_interactive_prompts_are_answered_from_the_page(self):
+        commands = []
+
+        def shell(command):
+            commands.append(command)
+            if "board_hw_test.sh --only" in command:
+                number = re.search(r"SMTB (\d+);", command).group(1)
+                shell.number = number
+                return (f"SMTB_{number}\r\n== LEDs ==\r\n>>> Look at the red LED\r\n"
+                        "??? Is the red LED on? [y/n] ").encode()
+            if command == "y":  # the station's shell does not echo the answer
+                return f"[PASS] red LED on (confirmed by operator)\r\nSMTE_{shell.number}_0\r\n$ ".encode()
+            return b""
+
+        transport = ScriptedTransport(shell=shell)
+        con = console.Console(transport)
+        rep = FakeReporter(answers=["y"])
+        try:
+            rv.make_suite_step("mcu")({"rv_console": con, "run_id": "t", "interactive": True,
+                                       "suite_inactivity_s": 0.5}, rep)
+        finally:
+            con.close()
+        self.assertIn("--interactive", commands[0])
+        self.assertEqual(rep.notices, ["Look at the red LED"])
+        self.assertEqual(rep.asked, [("yesno", "Is the red LED on?")])
+        self.assertEqual(rep.items, [("PASS", "LEDs：red LED on (confirmed by operator)")])
+
     def run_console_step(self, chunks, boot_timeout=30):
         transport = ScriptedTransport(chunks)
         original = rv.SerialTransport
@@ -274,6 +313,92 @@ class RunTest(unittest.TestCase):
             holder["run"].execute()
         self.assertEqual(steps[1].status, "skip")
         self.assertEqual(holder["run"].verdict, "ABORTED")
+
+
+    def test_operator_answer_reaches_the_waiting_step(self):
+        bus = EventBus()
+        step = Step("a", "A", "g", 1, None)
+        with tempfile.TemporaryDirectory() as report_dir:
+            run = Run([step], {}, bus, report_dir)
+            answers = []
+            asker = threading.Thread(target=lambda: answers.append(Reporter(run, step).ask("yesno", "LED on?")))
+            asker.start()
+            deadline = time.monotonic() + 5
+            prompt = None
+            while prompt is None and time.monotonic() < deadline:
+                _, events = bus.after(bus_generation(bus), 0, 0.1)
+                prompt = next((e for e in events if e["type"] == "prompt" and e["kind"] == "yesno"), None)
+            self.assertTrue(run.answer(prompt["id"], "n"))
+            asker.join(5)
+            self.assertFalse(run.answer(prompt["id"], "y"))  # answered already
+            asker = threading.Thread(target=lambda: answers.append(Reporter(run, step).ask("enter", "go")))
+            asker.start()
+            run.cancel_requested.set()
+            asker.join(5)
+        self.assertEqual(answers, ["n", None])
+        _, events = bus.after(bus_generation(bus), 0, 0)
+        self.assertEqual([e["kind"] for e in events if e["type"] == "prompt"][-1], "none")
+
+
+class FakeGPIOTarget:
+    """GD32 GPIOA registers; the "firmware" pulses PA12 while PA8 is driven high."""
+
+    def __init__(self, on_pulse=None):
+        self.ctl, self.octl, self.on_pulse = 0x2800_0000, 0, on_pulse
+
+    def read32(self, address):
+        if address == wake.GPIOA + wake.GPIO_CTL:
+            return self.ctl
+        if address == wake.GPIOA + wake.GPIO_ISTAT:
+            driven = (self.ctl >> 16) & 3 == 1 and self.octl & (1 << 8)
+            if driven and self.on_pulse:
+                self.on_pulse()
+                self.on_pulse = None
+            return self.octl | ((1 << 12) if driven else 0)
+        raise AssertionError(hex(address))
+
+    def write32(self, address, value):
+        if address == wake.GPIOA + wake.GPIO_CTL:
+            self.ctl = value
+        elif address == wake.GPIOA + wake.GPIO_BOP:
+            self.octl |= value
+        elif address == wake.GPIOA + wake.GPIO_BC:
+            self.octl &= ~value
+        else:
+            raise AssertionError(hex(address))
+
+
+class WakeTest(unittest.TestCase):
+    def test_deep_sleep_is_woken_through_ext_wake_in(self):
+        con = console.Console(ScriptedTransport())
+        target = FakeGPIOTarget(on_pulse=lambda: con.feed(
+            b"wake up status:10\r\nGPIO0 interrupt wakeup:10\r\nrv1106 exit sleep\r\n"))
+
+        class Session:
+            pass
+
+        session = Session()
+        session.target = target
+        probe = mcu.MCUContext()
+        probe.session = session
+        ctx = {"mcu": probe}
+        self.assertIn("deep:external", rv.suite_command("sleep", ctx, "t"))
+        self.assertNotIn("external", rv.suite_command("sleep", {}, "t"))
+        rep = FakeReporter()
+        threading.Timer(0.3, lambda: con.feed(b"rv1106 enter sleep\r\n-01234-WFI-")).start()
+        original = wake.DEEP_SETTLE_S
+        wake.DEEP_SETTLE_S = 0.2
+        try:
+            handled = wake.handle_marker(ctx, rep, con, "AICO-SLEEP-ARMED mode=deep wake=external hold_s=1 "
+                                         "fallback_s=46", "deep：")
+        finally:
+            wake.DEEP_SETTLE_S = original
+            con.close()
+        self.assertTrue(handled)
+        self.assertEqual([result for result, _ in rep.items], ["PASS", "PASS", "PASS"])
+        self.assertIn("GPIO0_A4", rep.items[-1][1])
+        self.assertEqual((target.ctl, target.octl), (0x2800_0000, 0))  # PA8 is an input again
+        self.assertEqual(wake.deep_wake_items("wake up status:10\nGPIO0 interrupt wakeup:2\n")[0][0], "FAIL")
 
 
 FAKE_UPGRADE_TOOL = """#!/bin/sh

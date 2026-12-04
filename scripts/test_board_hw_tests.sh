@@ -38,18 +38,18 @@ expect_line() {
 }
 
 # 1. Syntax, help and local-only policy -------------------------------------
-for script in board_hw_common.sh board_hw_audio.sh board_hw_hdmi.sh board_hw_mcu.sh board_hw_peripherals.sh board_hw_test.sh; do
+for script in board_hw_common.sh board_hw_audio.sh board_hw_hdmi.sh board_hw_mcu.sh board_hw_peripherals.sh board_hw_sleep.sh board_hw_test.sh; do
     sh -n "$SCRIPT_DIR/$script"
     if command -v dash >/dev/null 2>&1; then dash -n "$SCRIPT_DIR/$script"; fi
 done
-for script in board_hw_audio.sh board_hw_hdmi.sh board_hw_mcu.sh board_hw_peripherals.sh board_hw_test.sh; do
+for script in board_hw_audio.sh board_hw_hdmi.sh board_hw_mcu.sh board_hw_peripherals.sh board_hw_sleep.sh board_hw_test.sh; do
     sh "$SCRIPT_DIR/$script" --help >/dev/null || fail "$script --help"
     if grep -E 'AICO_AGENT|AICO_CONFIG_WEB|/api/|ssh |:8080' "$SCRIPT_DIR/$script" | grep -v '^#' | grep -v 'aico@192.168.42.1' >/dev/null; then
         fail "$script depends on the Agent, Config Web or SSH"
     fi
 done
 entry_help="$(sh "$SCRIPT_DIR/board_hw_test.sh" --help)"
-for suite in lowlevel audio hdmi mcu peripherals; do
+for suite in lowlevel audio hdmi mcu peripherals sleep; do
     expect_line "$suite" "$entry_help"
 done
 

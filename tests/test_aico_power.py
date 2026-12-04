@@ -67,10 +67,10 @@ class AicoPowerTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return result
 
-    def run_command(self, argument):
+    def run_command(self, argument, *extra):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
-            result = CLI.main([argument, "--execute"])
+            result = CLI.main([argument, "--execute", *extra])
         return result, errors.getvalue()
 
     def assert_untouched(self):
@@ -103,11 +103,26 @@ class AicoPowerTests(unittest.TestCase):
                           mock.call("suspend_resume")])
 
     def test_deep_sleep_is_disabled_without_hardware_wake_line(self):
-        result, errors = self.run_command("deep-sleep")
-        self.assertEqual(result, 1)
-        self.assertIn("PMU wake line", errors)
+        for execute in (True, False):
+            with self.subTest(execute=execute), mock.patch.object(CLI.subprocess, "run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                result = CLI.main(["deep-sleep", "--execute"] if execute else ["deep-sleep"])
+            self.assertEqual(result, 1)
+            self.assertIn("PMU wake line", errors.getvalue())
+            run.assert_not_called()
         self.assert_untouched()
         self.mcu.assert_not_called()
+
+    def test_deep_sleep_with_wake_line_uses_the_same_grant_transaction(self):
+        # The s2idle idle-driver requirement does not apply to deep sleep.
+        CLI.CPU_IDLE_DRIVER.write_text("none\n")
+        result, errors = self.run_command("deep-sleep", "--wake-line")
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.mem_sleep.read_text(), "deep\n")
+        self.assertEqual(self.state.read_text(), "mem\n")
+        self.assertEqual(self.mcu.call_args_list,
+                         [mock.call("suspend_prepare"), mock.call("get_state"),
+                          mock.call("suspend_resume")])
 
     def test_s2idle_currently_selected_in_brackets_is_supported(self):
         self.mem_sleep.write_text("[s2idle] deep\n")
@@ -303,16 +318,21 @@ class AicoPowerTests(unittest.TestCase):
         self.assertEqual(self.mcu.call_args_list[-1], mock.call("suspend_resume"))
 
     def test_public_command_runs_under_systemd(self):
-        with mock.patch.object(CLI.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            self.assertEqual(CLI.main(["sleep"]), 0)
+        for argv, unit_name in ((["sleep"], "aico-suspend.service"),
+                                (["deep-sleep", "--wake-line"], "aico-suspend-deep.service")):
+            with self.subTest(unit=unit_name), mock.patch.object(CLI.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(CLI.main(argv), 0)
+            run.assert_called_once_with(["systemctl", "start", unit_name], check=False)
+            # The unit runs the worker with the same mode and wake-line flag.
+            unit = (ROOT / "overlay-debian/etc/systemd/system" / unit_name).read_text()
+            execute = [line for line in unit.splitlines() if line.startswith("ExecStart=")][0]
+            self.assertEqual(execute.split()[1:3], [argv[0], "--execute"])
+            self.assertEqual("--wake-line" in execute, "--wake-line" in argv)
+            self.assertIn("ExecStopPost=/usr/bin/aico-power --recover", unit)
+            self.assertIn("TimeoutStartSec=infinity", unit)
         self.assert_untouched()
         self.mcu.assert_not_called()
-        run.assert_called_once_with(["systemctl", "start", "aico-suspend.service"], check=False)
-        unit = (ROOT / "overlay-debian/etc/systemd/system/aico-suspend.service").read_text()
-        self.assertIn("ExecStart=/usr/bin/aico-power sleep --execute", unit)
-        self.assertIn("ExecStopPost=/usr/bin/aico-power --recover", unit)
-        self.assertIn("TimeoutStartSec=infinity", unit)
 
     def test_systemd_failure_is_returned_to_caller(self):
         with mock.patch.object(CLI.subprocess, "run") as run, \

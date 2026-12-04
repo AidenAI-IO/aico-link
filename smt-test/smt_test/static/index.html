@@ -87,6 +87,8 @@
     <h2>检测项目</h2>
     <p class="hint">MCU 检测（SWD 连接、固件、运行状态）和 RV1106 启动、登录、板卡信息总会执行。</p>
     <div id="suites" class="suites"></div>
+    <label class="confirm"><input id="interactive" type="checkbox">
+      人工参与的检测：说话、确认 LED、触摸按键等需要操作员在板旁的步骤，按网页上的提示操作（不勾选则这些步骤记为跳过）</label>
 
     <details>
       <summary>高级设置</summary>
@@ -128,6 +130,11 @@
     <div class="row">
       <button id="stop" class="danger">停止检测</button>
       <span id="elapsed" class="muted"></span>
+    </div>
+    <div id="prompt" class="prompt" hidden>
+      <div id="prompt-label" class="prompt-label">需要操作员</div>
+      <div id="prompt-text" class="prompt-text"></div>
+      <div id="prompt-buttons" class="row"></div>
     </div>
     <ol id="steps" class="steps"></ol>
     <details id="log-box" open>

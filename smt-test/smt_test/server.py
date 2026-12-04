@@ -172,11 +172,13 @@ class Station:
         label = (request.get("label") or "").strip()
         user = (request.get("user") or DEFAULT_USER).strip()
         password = request.get("password") if request.get("password") is not None else DEFAULT_PASSWORD
+        interactive = bool(request.get("interactive"))
         public = {"mode": "test", "label": label, "mcu_port": mcu_port["device"], "rv_port": rv_port["device"],
-                  "user": user, "suites": suites, "mcu_reference": reference, "boot_timeout": boot_timeout}
+                  "user": user, "suites": suites, "interactive": interactive, "mcu_reference": reference,
+                  "boot_timeout": boot_timeout}
         context = {
             "mcu_port": mcu_port, "rv_port": rv_port, "user": user, "password": password,
-            "mcu_reference": reference, "boot_timeout": boot_timeout,
+            "mcu_reference": reference, "boot_timeout": boot_timeout, "interactive": interactive,
         }
         return self._launch(plan.build({"suites": suites}), context, public, label)
 
@@ -213,6 +215,17 @@ class Station:
             self.thread = threading.Thread(target=self.run.execute, name="smt-run", daemon=True)
             self.thread.start()
         return report_dir
+
+    def answer(self, request):
+        run = self.run
+        if run is None or not self.busy():
+            raise ValueError("没有正在运行的检测")
+        try:
+            prompt_id = int(request.get("id"))
+        except (TypeError, ValueError):
+            raise ValueError("invalid prompt id") from None
+        if not run.answer(prompt_id, request.get("answer")):
+            raise ValueError("这个提示已经回答过了")
 
     def stop(self):
         if self.run is not None and self.busy():
@@ -287,6 +300,9 @@ def make_handler(station, shutdown, picker=None):
                         return self._json({"ok": True, "bundle": None})
                     save_settings({"bundle": chosen})
                     return self._json({"ok": True, "bundle": flash.bundle_overview(chosen)})
+                if path == "/api/answer":
+                    station.answer(self._body())
+                    return self._json({"ok": True})
                 if path == "/api/stop":
                     station.stop()
                     return self._json({"ok": True})

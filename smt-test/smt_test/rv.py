@@ -3,8 +3,9 @@
 The console is reached the way an operator would: wait for the login prompt
 (watching for restarts while the board boots), log in, become root with sudo,
 then upload the board-side test scripts from scripts/board and run their
-suites non-interactively, turning their [PASS]/[WARN]/[FAIL]/[SKIP] lines and
-"== section ==" headers into live results.
+suites, turning their [PASS]/[WARN]/[FAIL]/[SKIP] lines and "== section =="
+headers into live results. With the interactive switch on, the suites' operator
+prompts are shown on the page and answered from there.
 """
 import base64
 import hashlib
@@ -14,10 +15,14 @@ import re
 import tarfile
 import time
 
+from . import wake
 from .console import Console, ConsoleClosed, SerialTransport
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BOARD_SCRIPTS = os.path.join(REPO_ROOT, "scripts", "board")
+# Uploaded with the scripts: the sleep suite runs this copy when the image's
+# aico-power predates the deep-sleep verification path.
+AICO_POWER = os.path.join(REPO_ROOT, "overlay-debian", "usr", "bin", "aico-power")
 REMOTE_DIR = "/tmp/aico-smt"
 UPLOAD_CHUNK = 700  # base64 characters per command; the FIQ console buffers 1 KiB
 
@@ -39,11 +44,38 @@ SUITES = {
     "hdmi": ("HDMI 采集", "RK628 接收器、采集帧率与内容、JPEG（需接 HDMI 信号源）", ["board_hw_hdmi.sh"]),
     "mcu": ("MCU 联动", "RV 与 MCU 串口链路、电池/充电、唤醒定时器、LED", ["board_hw_mcu.sh"]),
     "peripherals": ("外设", "系统健康、Wi-Fi、蓝牙、USB gadget、存储、TF 卡、NPU、RTC", ["board_hw_peripherals.sh"]),
+    "sleep": ("休眠唤醒", "s2idle 与深度睡眠，由 MCU 唤醒（外部唤醒 EXT_WAKE_IN、定时器）", ["board_hw_sleep.sh"]),
 }
-SUITE_ORDER = ["lowlevel", "audio", "hdmi", "mcu", "peripherals"]
+SUITE_ORDER = ["lowlevel", "audio", "hdmi", "mcu", "peripherals", "sleep"]
 RESULT_LINE = re.compile(r"^\[(PASS|WARN|FAIL|SKIP)\] (.*)$")
 SECTION_LINE = re.compile(r"^== (.+) ==$")
 SILENCE_NOTICE_S = 20
+# An answered prompt stays at the start of the next line: the station's shell
+# does not echo the answer, so the board's next output follows the prompt.
+PROMPT_PREFIX = re.compile(r"^(?:>>> Press Enter when ready\.\.\. |\?\?\? .*?\[y/n\] )+")
+INSTRUCTION_LINE = re.compile(r"^>>> (.+)$")
+SLEEP_HOLD_S = 10
+
+
+def sleep_cycles(external, interactive):
+    """The sleep suite's cycles: external wakes need the MCU SWD session."""
+    cycles = ["s2idle:external", "deep:external", "deep:timer"] if external else ["s2idle:timer", "deep:timer"]
+    if interactive:
+        cycles.append("deep:touch")
+    return ",".join(cycles)
+
+
+def suite_command(suite, ctx, run_id):
+    words = ["sh", "board_hw_test.sh", "--only", suite]
+    if ctx.get("interactive"):
+        words.append("--interactive")
+    if suite == "sleep":
+        external = getattr(ctx.get("mcu"), "session", None) is not None
+        words += ["--suspend", "--sleep-cycles", sleep_cycles(external, ctx.get("interactive"))]
+    words += ["--artifact-dir", f"{REMOTE_DIR}/evidence", "--run-id", run_id]
+    # stdin is closed: the suites read operator answers from /dev/tty, which
+    # is this console, and only with --interactive.
+    return f"cd {REMOTE_DIR}/board && {' '.join(words)} </dev/null 2>&1"
 
 
 def expected_sections(suite):
@@ -64,9 +96,10 @@ def expected_sections(suite):
 def board_archive():
     """scripts/board as a gzip tarball: (bytes, sha256)."""
     buffer = io.BytesIO()
+    files = [(os.path.join(BOARD_SCRIPTS, name), name) for name in sorted(os.listdir(BOARD_SCRIPTS))]
+    files.append((AICO_POWER, "aico-power"))
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for name in sorted(os.listdir(BOARD_SCRIPTS)):
-            path = os.path.join(BOARD_SCRIPTS, name)
+        for path, name in files:
             if os.path.isfile(path) and not name.endswith(".pyc"):
                 info = archive.gettarinfo(path, arcname=f"board/{name}")
                 info.uid = info.gid = 0
@@ -90,8 +123,24 @@ def classify_tail(tail):
     return "other"
 
 
+def section_prefix(state):
+    if state.get("section") and state["section"] not in ("summary", "overall summary"):
+        return f"{state['section']}："
+    return ""
+
+
 def suite_line(rep, line, state):
     """Route one line of suite output to the reporter."""
+    line = PROMPT_PREFIX.sub("", line)
+    instruction = INSTRUCTION_LINE.match(line)
+    if instruction:
+        state["instruction"] = instruction.group(1).strip()
+        state["notice"] = True
+        rep.notice(state["instruction"])
+        return
+    if state.get("notice") and (RESULT_LINE.match(line) or SECTION_LINE.match(line)):
+        state["notice"] = False
+        rep.clear_notice()
     section = SECTION_LINE.match(line)
     if section:
         state["sections"] += 1
@@ -101,10 +150,7 @@ def suite_line(rep, line, state):
         return
     result = RESULT_LINE.match(line)
     if result:
-        message = result.group(2)
-        if state.get("section") and state["section"] not in ("summary", "overall summary"):
-            message = f"{state['section']}：{message}"
-        rep.item(result.group(1), message)
+        rep.item(result.group(1), section_prefix(state) + result.group(2))
         return
     if line.startswith("bundle sha256 "):
         state["bundle_sha256"] = line.split()[-1]
@@ -376,11 +422,7 @@ def make_suite_step(suite):
     def step(ctx, rep):
         console = _console(ctx)
         state = {"sections": 0, "expected": expected_sections(suite), "section": ""}
-        run_id = f"{ctx['run_id']}-{suite}"
-        # Without --interactive the suites never read the terminal; stdin is
-        # closed anyway so nothing can wait for an operator.
-        command = (f"cd {REMOTE_DIR}/board && sh board_hw_test.sh --only {suite} "
-                   f"--artifact-dir {REMOTE_DIR}/evidence --run-id {run_id} </dev/null 2>&1")
+        command = suite_command(suite, ctx, f"{ctx['run_id']}-{suite}")
         inactivity_s = ctx.get("suite_inactivity_s", 300)
         last_line = {"text": ""}
 
@@ -390,7 +432,20 @@ def make_suite_step(suite):
             if last_line.get("silent"):
                 last_line["silent"] = False
                 rep.detail(state["section"] or "启动")
+            if suite == "sleep" and wake.handle_marker(ctx, rep, console, line, section_prefix(state)):
+                rep.detail(state["section"] or "启动")
+                return
             suite_line(rep, line, state)
+
+        def on_prompt(partial):
+            # The prompt line itself is unfinished, so on_line has not seen it.
+            if partial.endswith("[y/n]"):
+                question = partial[4:-5].strip() if partial.startswith("??? ") else partial
+                answer = rep.ask("yesno", question)
+            else:
+                answer = rep.ask("enter", state.get("instruction") or "按板端提示操作，完成后继续")
+            state["notice"] = False
+            return answer
 
         def on_silence(seconds):
             # Long quiet stretches are normal (recordings, NPU self-tests), but
@@ -403,7 +458,8 @@ def make_suite_step(suite):
         rep.detail("启动")
         try:
             rc, _ = console.run_stream(command, on_line, inactivity_s, ctx.get("suite_timeout_s", 1500),
-                                       rep.cancelled, on_silence)
+                                       rep.cancelled, on_silence,
+                                       on_prompt if ctx.get("interactive") else None)
         except TimeoutError as exc:
             where = f"「{state['section']}」小节" if state["section"] else "检测脚本"
             after = f"，最后输出：{last_line['text'][:80]}" if last_line["text"] else ""

@@ -32,7 +32,8 @@ rail (VCHG), not 3.3 V; leave it unconnected.
 
 ## Board preparation
 
-- The MCU runs its normal firmware; the station only reads it.
+- The MCU runs its normal firmware; the station only reads it, apart from the
+  wake pin it drives in the sleep check (see [Sleep and wake](#sleep-and-wake)).
 - The RV1106 has an image on eMMC and boots it. The station waits for the
   login prompt, so the board can be powered before or after the run starts.
 - The station logs in on the debug UART as `aico` with the password from the
@@ -54,23 +55,54 @@ reported as skipped, so one fault does not produce a cascade of failures.
 | RV1106 启动 | ports | A login or shell prompt appears within the boot timeout (default 150 s); two `Booting Linux` banners mean a reboot loop and fail the step, with the count of kernel `voltage jitter detected` reports |
 | RV1106 登录 | boot | Login, `sudo` to root; kernel console messages are silenced (`dmesg -n 1`) for the run and restored afterwards |
 | RV1106 板卡信息 | login | Device tree model is Aico Link; OS and kernel; eMMC present; memory; `systemctl is-system-running` |
-| 上传检测脚本 | login | `scripts/board/` of this checkout is uploaded over the UART (base64, verified by SHA-256) to `/tmp/aico-smt/board` |
-| 基础冒烟 … 外设 | upload | The selected suites of [Board hardware tests](board-hardware-tests.md), run unattended with `board_hw_test.sh --only <suite>` |
+| 上传检测脚本 | login | `scripts/board/` of this checkout, with `overlay-debian/usr/bin/aico-power`, is uploaded over the UART (base64, verified by SHA-256) to `/tmp/aico-smt/board` |
+| 基础冒烟 … 休眠唤醒 | upload | The selected suites of [Board hardware tests](board-hardware-tests.md), run with `board_hw_test.sh --only <suite>` |
 
-The SWD connection attaches without halting or resetting the MCU and never
-writes target memory, so the MCU keeps the RV1106 powered throughout. The
-checks flash nothing; flashing is the separate 固件烧录 tab, described in
-[Flashing](#flashing).
+The SWD connection attaches without halting or resetting the MCU, so the MCU
+keeps the RV1106 powered throughout. It writes target memory only in the
+休眠唤醒 step, to drive one pin. The checks flash nothing; flashing is the
+separate 固件烧录 tab, described in [Flashing](#flashing).
 
-The board-side suites run without `--interactive`: steps that need a person
-(speech, LED confirmation, touch key, cable handling) report `[SKIP]`. The
-HDMI suite needs an HDMI source on the input. Every `[PASS]`, `[WARN]`,
-`[FAIL]` and `[SKIP]` line of a suite becomes one result on the page, prefixed
-with its section.
+Steps that need a person (speech, LED confirmation, touch key, cable
+handling) run only when 人工参与的检测 is ticked under the suite list; it is
+off by default, and those steps then report `[SKIP]`. With it ticked, the
+suites run with `--interactive`: an instruction for the operator appears in a
+banner above the step list, and a question the board waits on shows 继续, or
+是 and 否, which the station types into the board's console. Waiting for an
+answer does not count towards the stall timeout. The HDMI suite needs an HDMI
+source on the input. Every `[PASS]`, `[WARN]`, `[FAIL]` and `[SKIP]` line of a
+suite becomes one result on the page, prefixed with its section.
 
 The verdict is FAIL when any result failed, PASS otherwise; warnings do not
 fail a board. 停止检测 interrupts the running command, skips the remaining
 steps and reports the run as aborted.
+
+### Sleep and wake
+
+The 休眠唤醒 step runs the [sleep suite](board-hardware-tests.md#sleep-board_hw_sleepsh)
+with `--suspend` and checks that the MCU wakes a suspended RV1106. Its cycles
+are s2idle and deep sleep, each woken by EXT_WAKE_IN, and deep sleep woken by
+the MCU wake-up timer; with 人工参与的检测 ticked, a deep-sleep cycle woken by
+the touch key follows. Without an SWD connection only the timer cycles run.
+Deep sleep needs a board with the MCU-to-RV wake line (SCH V2.19 and later).
+
+For an EXT_WAKE_IN cycle the station plays the device on the expansion
+connector. J17-14 is EXT_WAKE_IN only in user mode, and MODE is high for the
+SWD probe, so the station drives the MCU's PA8 itself: it waits until the
+RV1106 is asleep (in deep sleep, until rv1106_pm prints `-WFI-` on the debug
+UART), switches PA8 to an output driven high for 200 ms over SWD, and puts the
+pin back as it found it. The MCU keeps running. The step then checks:
+
+- the MCU pulses PA12, the wake line to the RV1106's GPIO0_A4, as read over
+  SWD;
+- in deep sleep, the wake report rv1106_pm prints on the debug UART names a
+  GPIO0 interrupt on GPIO0_A4;
+- on the board, as for every cycle: the time asleep, the `external_input`
+  wake event from the MCU, the `mcu-wake` interrupt count, and the MCU link
+  and suspend recovery after resume.
+
+A board whose wake fails is woken by the fallback wake-up timer about a
+minute later, so the run goes on.
 
 ## Flashing
 
@@ -145,5 +177,5 @@ The suites' own evidence bundles stay on the board under
 `smt-test/tests/test_smt_test.py` covers the console framing, log parsing,
 result routing and run sequencing with fakes; the `smt-test` manifest suite
 runs it. The station logic lives in `smt-test/smt_test/`: `plan.py` defines
-the step sequence, `mcu.py` and `rv.py` the checks, `runner.py` the run engine
-and report, and `server.py` with `static/` the page.
+the step sequence, `mcu.py` and `rv.py` the checks, `wake.py` the station side of
+the sleep check, `runner.py` the run engine, operator prompts and report, and `server.py` with `static/` the page.

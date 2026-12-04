@@ -87,10 +87,11 @@ Debian 开发板配置包含 `rv1106-pm.config`，以及 Aico Link 开发板 DTS
 ```bash
 aico-power sleep       # Coordinated s2idle suspend
 aico-power deep-sleep  # Reports unsupported on this board
+aico-power deep-sleep --wake-line  # Deep sleep, for verification on SCH V2.19 boards
 ```
 
 该命令会启动 `aico-suspend.service` 并等待其结果。工作进程独立于发起调用的 SSH 会话运行。
-它会验证挂起模式以及已启用的 `rv1106_idle` 计时回调，同步文件系统，并选择 `/sys/power/mem_sleep`。
+它会验证挂起模式，对 `s2idle` 还会验证已启用的 `rv1106_idle` 计时回调，同步文件系统，并选择 `/sys/power/mem_sleep`。
 它会通过 wpa_supplicant 暂时断开处于已连接或正在连接状态的 `wlan0`，然后通过本地服务获取 MCU 的挂起许可，
 接着读取 `/sys/power/wakeup_count`，并在把该计数和 `mem` 写入 `/sys/power/state` 之前确认许可仍然有效。
 每项控制都使用一次无缓冲写入：挂起失败后，不会在关闭文件时带着已过期的 wakeup-count 检查重试。
@@ -128,10 +129,15 @@ SCH v1 没有把 MCU 输出连接到 PMU bank 上的 RV 唤醒引脚。SCH V2.19
 MCU 每次唤醒都会在这条线上输出脉冲，生产 DTS 将其安装为可唤醒的 `mcu-wake` 按键
 （见 [SCH V2.19 适配](../03-hardware/sch-v2-19-adaptation.md)）。
 两个版本上 `deep-sleep` 仍会返回错误而不改变电源状态：唤醒线尚未在 V2.19 开发板上验证，其余缺口列在该页面中。
+为了完成这项验证，`deep-sleep --wake-line` 通过 `aico-suspend-deep.service` 以深度睡眠模式执行同样的协调挂起流程。
+这个参数表示开发板有唤醒线；命令本身无法区分两个版本，SCH v1 开发板进入深度睡眠后不会再被唤醒。
+[开发板硬件测试](../03-hardware/board-hardware-tests.md#休眠board_hw_sleepsh)的休眠套件和
+[贴片测试工位](../03-hardware/smt-test.md)会使用它。
 硬件测试中使用的临时
 J2-13/GPIO0_A6 唤醒按键不会由生产 DTS 安装。挂起期间 shell 和网络访问会暂停。
 
-进行硬件验证时，比较命令执行前后的 `/sys/kernel/debug/suspend_stats`，并在内核日志中检查恢复时的 IRQ。
+进行硬件验证时，比较命令执行前后的 `/sys/power/suspend_stats/success`（或 `/sys/kernel/debug/suspend_stats`），
+并在内核日志中检查恢复时的 IRQ；`board_hw_sleep.sh` 会自动完成这些检查。
 在这块开发板上，触摸唤醒应该报告 `ttyS5` 以及对应的 MCU `touch_key` 事件。
 仅凭 SSH 无响应并不能证明挂起成功。
 SCH v1 通过 R204/R203 把 USB_VBUSDET 连接到 VSYS_LOAD。OTG PHY 使用 `rockchip,vbus-always-on`

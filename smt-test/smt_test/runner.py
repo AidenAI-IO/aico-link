@@ -139,6 +139,21 @@ class Reporter:
     def cancelled(self):
         return self._run.cancel_requested.is_set()
 
+    def ask(self, kind, text):
+        """Show an operator prompt and wait for the answer.
+
+        kind "enter" is answered with "" (继续), "yesno" with "y" or "n";
+        None means the run was stopped while waiting.
+        """
+        return self._run.ask(self._step, kind, text)
+
+    def notice(self, text):
+        """Show an operator instruction that needs no answer (clear_notice ends it)."""
+        self._run.bus.publish({"type": "prompt", "step": self._step.id, "kind": "info", "text": text})
+
+    def clear_notice(self):
+        self._run.bus.publish({"type": "prompt", "step": self._step.id, "kind": "none", "text": ""})
+
     def count(self, result):
         return sum(1 for item in self._step.items if item["result"] == result)
 
@@ -154,6 +169,10 @@ class Run:
         self.finished = None
         self.verdict = None
         self._log_file = None
+        self._prompt_cond = threading.Condition()
+        self._prompt_id = 0
+        self._prompt_open = None
+        self._answer = None
 
     # ------------------------------------------------------------ events
 
@@ -176,6 +195,34 @@ class Run:
             self._log_file.write(f"[{stream}] {line}\n")
             self._log_file.flush()
         self.bus.publish({"type": "log", "stream": stream, "line": line})
+
+    # ------------------------------------------------------------ operator
+
+    def ask(self, step, kind, text):
+        with self._prompt_cond:
+            self._prompt_id += 1
+            prompt_id = self._prompt_open = self._prompt_id
+            self._answer = None
+        self.log("host", f"operator prompt: {text}")
+        self.bus.publish({"type": "prompt", "step": step.id, "kind": kind, "text": text, "id": prompt_id})
+        with self._prompt_cond:
+            while self._answer is None and not self.cancel_requested.is_set():
+                self._prompt_cond.wait(0.25)
+            answer, self._answer, self._prompt_open = self._answer, None, None
+        self.bus.publish({"type": "prompt", "step": step.id, "kind": "none", "text": ""})
+        self.log("host", "operator answer: " + ("(stopped)" if answer is None else {"": "继续", "y": "是", "n": "否"}[answer]))
+        return answer
+
+    def answer(self, prompt_id, value):
+        """Answer the open prompt; False when it is not open (already answered)."""
+        if value not in ("", "y", "n"):
+            raise ValueError("invalid answer")
+        with self._prompt_cond:
+            if self._prompt_open is None or prompt_id != self._prompt_open:
+                return False
+            self._answer = value
+            self._prompt_cond.notify_all()
+        return True
 
     # ------------------------------------------------------------ execution
 

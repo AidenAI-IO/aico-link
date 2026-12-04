@@ -202,14 +202,17 @@ hw_finish() {
 # ------------------------------------------------------------ helpers
 
 # Count the [PASS]/[WARN]/[FAIL] lines a helper printed into the suite totals.
+# The output streams while the helper runs: prompts and progress lines must
+# reach the operator (and the test station) before the helper exits.
 hw_tool() {
     hw_tool_out="$(mktemp "${TMPDIR:-/tmp}/aico_hw_tool.XXXXXX")" || {
         fail "cannot create temporary log"
         return 1
     }
-    python3 "$HW_TOOLS" "$@" >"$hw_tool_out" 2>&1
-    hw_tool_rc=$?
-    cat "$hw_tool_out"
+    { python3 -u "$HW_TOOLS" "$@" 2>&1; echo "$?" >"$hw_tool_out.rc"; } | tee "$hw_tool_out"
+    hw_tool_rc="$(cat "$hw_tool_out.rc" 2>/dev/null)"
+    [ -n "$hw_tool_rc" ] || hw_tool_rc=1
+    rm -f "$hw_tool_out.rc"
     hw_tool_fails="$(grep -c '^\[FAIL\]' "$hw_tool_out" 2>/dev/null)"
     hw_tool_warns="$(grep -c '^\[WARN\]' "$hw_tool_out" 2>/dev/null)"
     FAILS=$((FAILS + ${hw_tool_fails:-0}))

@@ -173,7 +173,9 @@ The matching change is in the `aico-mcu` repository; its
   the resume report instead of as the frame that wakes the system.
 - `aico-power deep-sleep` stays disabled. Besides board verification, the
   command cannot tell SCH v1, which has no wake line, from SCH V2.19, because
-  both report the same model string.
+  both report the same model string. For the verification itself,
+  `aico-power deep-sleep --wake-line` suspends in deep mode on a board the
+  operator knows to be V2.19.
 
 ## Not verified on hardware
 
@@ -190,6 +192,9 @@ from this change:
   (`scripts/test_mcu_after_flash.py --expect-source external_input`).
 - The wake line: `mcu-wake` appears in `/proc/interrupts` and counts once for
   each `wakeup` event, with and without `aico-power sleep`.
+  `board_hw_sleep.sh --suspend --deep` and the SMT station's 休眠唤醒 step
+  check the count, the wake source and, in deep sleep, the GPIO0_A4 wake
+  report for each cycle.
 - The time from the pulse to the resume report against the MCU's 2 s wait,
   for s2idle and for deep sleep.
 - A wake that arrives after the suspend grant but before the kernel sleeps.

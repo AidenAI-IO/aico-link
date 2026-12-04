@@ -34,6 +34,7 @@ scp aico@192.168.42.1:/tmp/aico_hw_*.tar.gz .
 | `board_hw_hdmi.sh` | Receiver lock, capture rate and content, input modes (`--modes`), cable hotplug, source sleep, JPEG path |
 | `board_hw_mcu.sh` | MCU link, battery and charger, wake-up timer, LEDs, touch key, wake word, charger and power-switch events |
 | `board_hw_peripherals.sh` | System health, Wi-Fi (incl. throughput), Bluetooth (incl. phone connection), USB gadget, storage and TF card, NPU models, RTC |
+| `board_hw_sleep.sh` | Suspend support, then with `--suspend` s2idle and deep-sleep cycles woken by the MCU (timer, touch key, or EXT_WAKE_IN from the SMT test station) |
 
 Site-specific values (servers, URLs, an expected Wi-Fi network, thresholds)
 are never built in. Put them in a copy of `board_hw.conf.example` and pass it

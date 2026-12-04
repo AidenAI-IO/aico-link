@@ -45,6 +45,13 @@
 # TEST_POWER_KEY=0             # 1 = short power-switch press (interactive)
 # MCU_SOCKET=/run/mcu_service/mcu_service.sock
 
+# ---------------------------------------------------------------- sleep
+# SUSPEND_RUN=0                # 1 = run the suspend cycles (drops USB network/SSH while asleep)
+# SUSPEND_DEEP=0               # 1 = add deep-sleep cycles (boards with the wake line only)
+# SUSPEND_CYCLES=              # e.g. "s2idle:timer,deep:timer"; empty = the default list
+# SUSPEND_HOLD_S=10            # timer delay / wait before the station's external wake
+# SUSPEND_TIMEOUT_S=45         # fallback timer after SUSPEND_HOLD_S for external and touch wakes
+
 # ---------------------------------------------------------------- peripherals
 # RUN_GROUPS=                  # e.g. "wifi storage"; empty = all groups
 # SKIP_GROUPS=

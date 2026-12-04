@@ -12,6 +12,8 @@ Runs on the board under the board_hw_*.sh suites. Subcommands:
                   between two screenshots
   mcu             request to the MCU service socket, printed as JSON
   mcu-events      wait for MCU hardware events (wake sources, HDMI plug)
+  sleep-cycle     one coordinated suspend (s2idle or deep) and the checks of its
+                  wake-up: time asleep, MCU wake source, wake interrupt
   ble-status      ble_service status, printed as JSON
   evidence-finalize write the run evidence: run.json, kernel.log, SHA256SUMS, tarball
   self-test       exercise the signal analysis and socket framing locally
@@ -689,6 +691,173 @@ def cmd_mcu_events(args: argparse.Namespace) -> int:
     return report.exit_code()
 
 
+# ---------------------------------------------------------------- sleep
+
+SLEEP_MARKER = "AICO-SLEEP-ARMED"
+SUSPEND_STATS = "/sys/power/suspend_stats/success"
+AICO_POWER = "/usr/bin/aico-power"
+DEEP_UNIT = "/etc/systemd/system/aico-suspend-deep.service"
+RECOVERY_STATE = "/run/aico-suspend/state.json"
+
+
+def mcu_write(path: str, op: str, **fields) -> dict:
+    """A mutating MCU service request with the request id and generation it needs."""
+    state = uds_request(path, {"op": "get_state"}, timeout=10.0)
+    request = {"op": op, "request_id": f"aico-hwtest-{os.getpid()}-{time.time_ns()}", **fields}
+    generation = (state.get("state") or {}).get("generation")
+    if generation:
+        request["generation"] = generation
+    return uds_request(path, request, timeout=15.0)
+
+
+def irq_count(name: str) -> int | None:
+    """Total count of the /proc/interrupts line whose action name is NAME."""
+    for line in read_text("/proc/interrupts").splitlines():
+        fields = line.split()
+        if fields and fields[-1] == name and fields[0].endswith(":"):
+            return sum(int(f) for f in fields[1:] if f.isdigit())
+    return None
+
+
+def read_int(path: str) -> int | None:
+    try:
+        return int(read_text(path).strip())
+    except ValueError:
+        return None
+
+
+def sleep_verdict(mode: str, wake: str, hold_s: int, fallback_s: int, slept_s: float,
+                  sources: list[str], stats_delta: int | None, irq_delta: int | None) -> list[tuple[str, str]]:
+    """Checks of one suspend cycle as (level, message), level pass/warn/fail."""
+    expected = {"timer": "rtc_timer", "external": "external_input", "touch": "touch_key"}[wake]
+    checks = []
+    if stats_delta is not None:
+        checks.append(("pass" if stats_delta >= 1 else "fail",
+                       f"kernel counted the suspend (suspend_stats success +{stats_delta})"))
+    checks.append(("pass" if slept_s >= 1.0 else "fail", f"asleep for {slept_s:.1f} s (boot clock minus monotonic clock)"))
+    if wake == "timer" and slept_s >= 1.0:
+        early = slept_s < hold_s - 2
+        checks.append(("fail" if early else "pass",
+                       f"the timer woke the board after {slept_s:.1f} s of {hold_s} s" + (" (woke early)" if early else "")))
+    if expected in sources:
+        checks.append(("pass", f"MCU reported the {expected} wake"))
+    elif "rtc_timer" in sources and wake != "timer":
+        checks.append(("fail", f"no {expected} wake: the fallback timer woke the board after {fallback_s} s"))
+    else:
+        seen = ", ".join(sources) if sources else "none"
+        checks.append(("fail", f"MCU did not report the {expected} wake (wake events: {seen})"))
+    if irq_delta is None:
+        checks.append(("warn", "mcu-wake interrupt not found in /proc/interrupts"))
+    else:
+        message = f"mcu-wake interrupt (GPIO0_A4) fired {irq_delta} time(s)"
+        level = "pass" if irq_delta >= 1 else ("fail" if mode == "deep" else "warn")
+        checks.append((level, message))
+    return checks
+
+
+def cmd_sleep_cycle(args: argparse.Namespace) -> int:
+    """Suspend once and check the wake-up. The station watches SLEEP_MARKER."""
+    report = Report()
+    sock = args.socket
+    try:
+        state = (uds_request(sock, {"op": "get_state"}, timeout=10.0).get("state") or {})
+        timer = uds_request(sock, {"op": "get_wakeup_timer"}, timeout=10.0)
+        first = uds_request(sock, {"op": "events_since", "since": "0", "limit": 1})
+    except OSError as exc:
+        report.fail(f"MCU service socket {sock}: {exc}")
+        return report.exit_code()
+    if str(state.get("rv_state")).lower() not in ("ready", "2"):
+        report.fail(f"MCU reports RV state '{state.get('rv_state')}', not ready; not suspending")
+        return report.exit_code()
+    if (timer.get("timer") or {}).get("active"):
+        report.skip(f"a wake-up timer is already active; not suspending ({json.dumps(timer.get('timer'))})")
+        return report.exit_code()
+    cursor, generation = first.get("last_id", "0"), first.get("generation", "")
+
+    # The installed aico-power may predate the deep-sleep verification path;
+    # the station uploads the checkout's copy next to this script.
+    command = [args.aico_power, "sleep" if args.mode == "s2idle" else "deep-sleep"]
+    if args.mode == "deep":
+        command.append("--wake-line")
+        if not os.path.exists(DEEP_UNIT) and args.fallback_power and os.path.exists(args.fallback_power):
+            report.warn(f"{DEEP_UNIT} is not installed; running {args.fallback_power} directly")
+            command = [sys.executable, args.fallback_power, "deep-sleep", "--execute", "--wake-line"]
+
+    fallback_s = args.hold_s if args.wake == "timer" else args.hold_s + args.timeout_s
+    stats_before = read_int(SUSPEND_STATS)
+    irq_before = irq_count(args.irq_name)
+    try:
+        armed = mcu_write(sock, "set_wakeup_timer", delay_s=fallback_s)
+    except OSError as exc:
+        report.fail(f"set_wakeup_timer: {exc}")
+        return report.exit_code()
+    if armed.get("status") != "OK":
+        report.fail(f"set_wakeup_timer failed: {armed}")
+        return report.exit_code()
+    report.info(f"wake-up timer armed for {fallback_s} s" + ("" if args.wake == "timer" else " (fallback)"))
+    if args.wake == "touch":
+        print(">>> When the board is asleep (in about 3 s), touch the capacitive key once.", flush=True)
+    print(f"{SLEEP_MARKER} mode={args.mode} wake={args.wake} hold_s={args.hold_s} fallback_s={fallback_s}", flush=True)
+    time.sleep(0.5)  # let the console drain before the UART suspends
+
+    boot0, mono0 = time.clock_gettime(time.CLOCK_BOOTTIME), time.monotonic()
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=fallback_s + 120)
+        rc, output = result.returncode, (result.stdout + result.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        rc, output = -1, str(exc)
+    slept = (time.clock_gettime(time.CLOCK_BOOTTIME) - boot0) - (time.monotonic() - mono0)
+
+    sources: list[str] = []
+    try:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            page = uds_request(sock, {"op": "events_since", "since": cursor, "generation": generation,
+                                      "limit": 50, "wait_ms": 1000}, timeout=15)
+            for event in page.get("events") or []:
+                if event.get("type") == "wakeup":
+                    sources.append(event.get("source") or "unknown")
+                    report.info(f"event {event.get('id')}: {json.dumps(event, sort_keys=True)}")
+            cursor = page.get("next_id", cursor)
+            if sources:
+                break
+    except OSError as exc:
+        report.warn(f"MCU events_since after resume: {exc}")
+    finally:
+        try:
+            cancelled = mcu_write(sock, "cancel_wakeup_timer")
+            if cancelled.get("status") != "OK":
+                report.warn(f"cancel_wakeup_timer: {cancelled}")
+        except OSError as exc:
+            report.warn(f"cancel_wakeup_timer: {exc}")
+
+    command_text = " ".join(command)
+    if rc != 0:
+        report.fail(f"{command_text} exited with rc={rc}")
+        for line in output.splitlines()[-10:]:
+            report.info(line)
+        return report.exit_code()
+    report.pass_(f"{command_text} suspended and returned")
+    stats_after = read_int(SUSPEND_STATS)
+    irq_after = irq_count(args.irq_name)
+    stats_delta = None if stats_before is None or stats_after is None else stats_after - stats_before
+    irq_delta = None if irq_before is None or irq_after is None else irq_after - irq_before
+    for level, message in sleep_verdict(args.mode, args.wake, args.hold_s, fallback_s, slept,
+                                        sources, stats_delta, irq_delta):
+        {"pass": report.pass_, "warn": report.warn, "fail": report.fail}[level](message)
+    wakeup_irq = read_text("/sys/power/pm_wakeup_irq").strip()
+    if wakeup_irq:
+        report.info(f"pm_wakeup_irq: {wakeup_irq}")
+    try:
+        after = (uds_request(sock, {"op": "get_state"}, timeout=10.0).get("state") or {})
+        report.check(str(after.get("rv_state")).lower() in ("ready", "2"),
+                     f"MCU reports RV state '{after.get('rv_state')}' after resume")
+    except OSError as exc:
+        report.fail(f"MCU get_state after resume: {exc}")
+    report.check(not os.path.exists(RECOVERY_STATE), "suspend recovery finished (no pending recovery state)")
+    return report.exit_code()
+
+
 def cmd_ble_status(args: argparse.Namespace) -> int:
     try:
         response = uds_request(args.socket, {"op": args.op})
@@ -1077,6 +1246,16 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
         thread.join(5)
         expect(reply.get("battery", {}).get("percent") == 80 and seen == [{"op": "get_battery"}], "UDS framing round trip")
 
+    checks = sleep_verdict("deep", "external", 10, 55, 8.5, ["external_input"], 1, 1)
+    expect(all(lvl == "pass" for lvl, _ in checks), f"external deep wake passes, got {checks}")
+    checks = sleep_verdict("deep", "external", 10, 55, 54.0, ["rtc_timer"], 1, 1)
+    expect(any(lvl == "fail" and "fallback timer" in m for lvl, m in checks), f"fallback wake fails, got {checks}")
+    checks = sleep_verdict("deep", "timer", 10, 10, 3.0, ["rtc_timer"], 1, 0)
+    expect([lvl for lvl, m in checks if "early" in m or "interrupt" in m] == ["fail", "fail"],
+           f"early timer wake and missing deep wake interrupt fail, got {checks}")
+    checks = sleep_verdict("s2idle", "timer", 10, 10, 0.0, [], 0, 0)
+    expect([lvl for lvl, _ in checks] == ["fail", "fail", "fail", "warn"], f"no suspend fails, got {checks}")
+
     if failures:
         for message in failures:
             print(f"[FAIL] self-test: {message}")
@@ -1179,6 +1358,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seconds", type=int, default=30)
     p.add_argument("--prompt", default="")
     p.set_defaults(func=cmd_mcu_events)
+
+    p = sub.add_parser("sleep-cycle", help="one coordinated suspend and the checks of its wake-up")
+    p.add_argument("--socket", default=MCU_SOCKET)
+    p.add_argument("--mode", choices=("s2idle", "deep"), required=True)
+    p.add_argument("--wake", choices=("timer", "external", "touch"), required=True,
+                   help="timer: the MCU wake-up timer; external: EXT_WAKE_IN driven by the "
+                        "test station; touch: the operator touches the key")
+    p.add_argument("--hold-s", type=int, default=10,
+                   help="timer delay, or how long the station waits before the external wake")
+    p.add_argument("--timeout-s", type=int, default=45,
+                   help="external and touch wakes: fallback timer this long after --hold-s")
+    p.add_argument("--aico-power", default=AICO_POWER)
+    p.add_argument("--fallback-power", default="",
+                   help="aico-power copy to run when the deep-sleep unit is not installed")
+    p.add_argument("--irq-name", default="mcu-wake")
+    p.set_defaults(func=cmd_sleep_cycle)
 
     p = sub.add_parser("ble-status", help="ble_service status (or another request with --op)")
     p.add_argument("--socket", default=BLE_SOCKET)

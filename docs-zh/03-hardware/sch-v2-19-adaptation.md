@@ -126,7 +126,8 @@ RV1106 也没有任何信号线可以复位 GX8002 或给它重新上电：它�
 - `aico-power sleep`（s2idle）不变，仍通过 UART5 唤醒。`mcu-wake` 按键增加了第二条唤醒路径。
 - 在 SCH V2.19 上，`aico-power sleep` 现在是在上报恢复之后收到 `wakeup` 事件，而不再由这一帧来唤醒系统。
 - `aico-power deep-sleep` 保持禁用。除上板验证外，该命令还无法区分没有唤醒线的 SCH v1 和 SCH V2.19，
-  因为两者报告相同的 model 字符串。
+  因为两者报告相同的 model 字符串。为了完成验证本身，`aico-power deep-sleep --wake-line`
+  可以在操作员确认是 V2.19 的开发板上以深度睡眠模式挂起。
 
 ## 尚未在硬件上验证
 
@@ -139,6 +140,8 @@ RV1106 也没有任何信号线可以复位 GX8002 或给它重新上电：它�
 - MODE 为低时的 EXT_WAKE_IN
   （`scripts/test_mcu_after_flash.py --expect-source external_input`）。
 - 唤醒线：`mcu-wake` 出现在 `/proc/interrupts` 中，并且每个 `wakeup` 事件计数一次，无论是否执行了 `aico-power sleep`。
+  `board_hw_sleep.sh --suspend --deep` 和贴片测试工位的“休眠唤醒”步骤会在每一轮检查这个计数、唤醒源，
+  以及深度睡眠时 GPIO0_A4 的唤醒报告。
 - 从脉冲到上报恢复的时间与 MCU 2 s 等待时间的对比，s2idle 和深度睡眠都要测。
 - 在获得挂起许可之后、内核真正睡眠之前到达的唤醒。它的事件现在会被保留，`aico-power` 在 MCU 状态检查中
   不再能看到它；这次挂起必须靠 `mcu-wake` 按键抬高的内核 wakeup count 来中止。

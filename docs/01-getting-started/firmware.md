@@ -104,11 +104,12 @@ Run either command as root:
 ```bash
 aico-power sleep       # Coordinated s2idle suspend
 aico-power deep-sleep  # Reports unsupported on this board
+aico-power deep-sleep --wake-line  # Deep sleep, for verification on SCH V2.19 boards
 ```
 
 The command starts `aico-suspend.service` and waits for its result. The worker
-runs independently of the invoking SSH session. It verifies both the suspend
-mode and the enabled `rv1106_idle` timekeeping callback, syncs filesystems,
+runs independently of the invoking SSH session. It verifies the suspend
+mode and, for `s2idle`, the enabled `rv1106_idle` timekeeping callback, syncs filesystems,
 and selects `/sys/power/mem_sleep`. It temporarily disconnects connected or
 connecting `wlan0` through wpa_supplicant, then obtains an MCU suspend grant through
 the local service, then reads `/sys/power/wakeup_count` and confirms the grant
@@ -165,13 +166,20 @@ the production DTS installs it as the wake-capable `mcu-wake` key (see
 [SCH V2.19 adaptation](../03-hardware/sch-v2-19-adaptation.md)).
 `deep-sleep` still returns an error without changing the power state on both
 revisions: the wake line has not been verified on a V2.19 board, and the
-remaining gaps are listed on that page.
+remaining gaps are listed on that page. For that verification,
+`deep-sleep --wake-line` runs the same coordinated transaction in deep mode
+through `aico-suspend-deep.service`. The flag states that the board has the
+wake line; the command cannot tell the revisions apart, and an SCH v1 board in
+deep sleep does not wake up again. The sleep suite of the
+[board hardware tests](../03-hardware/board-hardware-tests.md#sleep-board_hw_sleepsh)
+and the [SMT test station](../03-hardware/smt-test.md) use it.
 The temporary
 J2-13/GPIO0_A6 wake key used in hardware testing is not installed by the
 production DTS. Shell and network access pause while suspended.
 
-For hardware validation, compare `/sys/kernel/debug/suspend_stats` before and
-after the command and inspect the kernel log for the resume IRQ. A touch wake
+For hardware validation, compare `/sys/power/suspend_stats/success` (or
+`/sys/kernel/debug/suspend_stats`) before and after the command and inspect
+the kernel log for the resume IRQ; `board_hw_sleep.sh` automates these checks. A touch wake
 on this board should report `ttyS5` and a matching MCU `touch_key` event.
 SSH becoming unresponsive alone does not prove successful suspend.
 SCH v1 connects USB_VBUSDET through R204/R203 to VSYS_LOAD. The OTG PHY uses

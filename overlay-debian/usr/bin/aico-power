@@ -23,7 +23,9 @@ WAKEUP_COUNT_TIMEOUT = 5
 WIFI_INTERFACE = Path("/sys/class/net/wlan0")
 RECOVERY_STATE = Path("/run/aico-suspend/state.json")
 BOOT_RECOVERED = Path("/run/aico-suspend/boot-recovered")
-SUSPEND_UNIT = "aico-suspend.service"
+SUSPEND_UNITS = {"s2idle": "aico-suspend.service", "deep": "aico-suspend-deep.service"}
+NO_WAKE_LINE = ("deep sleep needs the MCU-to-RV PMU wake line (SCH V2.19 and later); "
+                "pass --wake-line on such a board to verify it")
 CPU_IDLE_DRIVER = Path("/sys/devices/system/cpu/cpuidle/current_driver")
 CPU_IDLE_DISABLED = Path("/sys/devices/system/cpu/cpu0/cpuidle/state1/disable")
 
@@ -167,12 +169,14 @@ def read_wakeup_count(path):
         signal.signal(signal.SIGALRM, previous)
 
 
-def suspend(mode):
+def suspend(mode, wake_line=False):
     # Hold the lock until resume so concurrent commands cannot change the mode
     # between selecting it and requesting suspend.
     with power_lock():
-        if mode != "s2idle":
-            raise RuntimeError("deep sleep requires an MCU-to-RV PMU wake line; this board has none")
+        if mode == "deep" and not wake_line:
+            raise RuntimeError(NO_WAKE_LINE)
+        if mode not in ("s2idle", "deep"):
+            raise RuntimeError("unknown suspend mode: " + mode)
 
         states = (POWER_DIR / "state").read_text().split()
         modes = [token.strip("[]")
@@ -183,8 +187,8 @@ def suspend(mode):
             raise RuntimeError(
                 f"this kernel does not advertise {mode}; available modes: "
                 + ", ".join(modes))
-        if (CPU_IDLE_DRIVER.read_text().strip() != "rv1106_idle" or
-                CPU_IDLE_DISABLED.read_text().strip() != "0"):
+        if mode == "s2idle" and (CPU_IDLE_DRIVER.read_text().strip() != "rv1106_idle" or
+                                 CPU_IDLE_DISABLED.read_text().strip() != "0"):
             raise RuntimeError("s2idle requires the enabled RV1106 timekeeping idle driver")
         print(f"Requesting {mode} suspend.", flush=True)
         os.sync()
@@ -211,9 +215,12 @@ def suspend(mode):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Suspend the board using coordinated s2idle.")
+        description="Suspend the board using coordinated s2idle or deep sleep.")
     parser.add_argument("command", choices=MODES, nargs="?",
-                        help="sleep: s2idle; deep-sleep: unavailable on this board")
+                        help="sleep: s2idle; deep-sleep: suspend-to-RAM, only with --wake-line")
+    parser.add_argument("--wake-line", action="store_true",
+                        help="the board has the MCU-to-RV deep-sleep wake line (SCH V2.19 "
+                             "and later); deep-sleep is still being verified on such boards")
     internal = parser.add_mutually_exclusive_group()
     internal.add_argument("--execute", action="store_true", help=argparse.SUPPRESS)
     internal.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
@@ -226,18 +233,21 @@ def main(argv=None):
         if args.recover:
             with power_lock():
                 recover()
-        elif args.command == "deep-sleep":
-            raise RuntimeError("deep sleep requires an MCU-to-RV PMU wake line; this board has none")
-        elif args.command != "sleep":
+        elif args.command not in MODES:
             parser.error("specify sleep or deep-sleep")
-        elif args.execute:
-            suspend("s2idle")
         else:
-            # PID 1 owns the worker: disconnecting the invoking SSH session
-            # cannot kill it, and ExecStopPost recovers even after SIGKILL.
-            result = subprocess.run(["systemctl", "start", SUSPEND_UNIT], check=False)
-            if result.returncode:
-                raise RuntimeError("suspend failed; see journalctl -u " + SUSPEND_UNIT)
+            mode = MODES[args.command]
+            if mode == "deep" and not args.wake_line:
+                raise RuntimeError(NO_WAKE_LINE)
+            if args.execute:
+                suspend(mode, args.wake_line)
+            else:
+                # PID 1 owns the worker: disconnecting the invoking SSH session
+                # cannot kill it, and ExecStopPost recovers even after SIGKILL.
+                unit = SUSPEND_UNITS[mode]
+                result = subprocess.run(["systemctl", "start", unit], check=False)
+                if result.returncode:
+                    raise RuntimeError("suspend failed; see journalctl -u " + unit)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"aico-power: {error}", file=sys.stderr)
         return 1

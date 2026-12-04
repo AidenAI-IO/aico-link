@@ -96,3 +96,9 @@ label.wide, .wide { margin-bottom: 12px; }
 .confirm { flex-direction: row; align-items: center; gap: 8px; margin-top: 12px; font-weight: 400; }
 #log .gx { color: #86efac; }
 #log .rv { color: #e2e8f0; }
+.prompt { margin-top: 16px; padding: 16px 18px; border-radius: 10px; border: 2px solid var(--warn); background: var(--warn-bg); }
+.prompt.info { border-color: var(--run); background: var(--run-bg); }
+.prompt-label { font-size: 13px; color: var(--muted); }
+.prompt-text { font-size: 20px; font-weight: 600; margin-top: 4px; }
+.prompt .row { margin-top: 12px; }
+.prompt .row:empty { display: none; }

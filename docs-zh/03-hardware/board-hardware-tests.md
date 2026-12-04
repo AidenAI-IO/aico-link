@@ -28,7 +28,7 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 
 | 选项 | 作用 |
 | --- | --- |
-| `--only audio,mcu` / `--skip hdmi` | 选择套件：`lowlevel`、`audio`、`hdmi`、`mcu`、`peripherals` |
+| `--only audio,mcu` / `--skip hdmi` | 选择套件：`lowlevel`、`audio`、`hdmi`、`mcu`、`peripherals`、`sleep` |
 | `--modes all` / `--modes 1080p30,1080p60` | HDMI：依次切换输入模式，然后恢复原来的选择（需要 root） |
 | `--hotplug` | HDMI：拔出并重新插入线缆（需配合 `--interactive`） |
 | `--sleep-test` | HDMI：在线缆保持连接时关闭并重新打开信号源显示（需配合 `--interactive`） |
@@ -38,6 +38,9 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 | `--iperf-server HOST[:PORT]` | 对局域网电脑上的 `iperf3 -s` 双向测试 Wi-Fi TCP 吞吐量（开发板上需要 `iperf3`） |
 | `--download-url URL` | 用 curl 测试 Wi-Fi 下载速度，例如由局域网电脑提供的大文件 |
 | `--ble-connect` / `--ble-pair` | BLE：等待手机连接；`--ble-pair` 会先打开配对窗口（需配合 `--interactive`） |
+| `--suspend` | 休眠：执行挂起轮次。开发板睡眠期间 USB 网络和 SSH 会中断，因此请在调试串口上运行 |
+| `--deep` | 休眠：加入深度睡眠轮次（仅限有 MCU 到 RV 唤醒线的开发板） |
+| `--sleep-cycles s2idle:timer,deep:timer` | 休眠：用指定的轮次代替默认列表 |
 | `--config FILE` | 所有套件的设置，参见[配置与扩展](#配置与扩展) |
 | `--artifact-dir DIR`、`--report PATH` | 采集数据、截图和报告的写入位置（默认 `/tmp`） |
 
@@ -128,6 +131,25 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 
 `--only` 和 `--skip` 接受逗号分隔的检查组。`--ble-pair` 会新增一个已绑定设备，而 `--modes`
 在运行期间会改变已保存的 HDMI 选择（结束后会恢复），因此两者都需要显式启用。没有风扇检查：当前开发板上没有风扇控制。
+
+### 休眠（`board_hw_sleep.sh`）
+
+不带 `--suspend` 时，该套件只检查开发板能否挂起；带上它时，每一轮通过 `aico-power` 让开发板挂起一次。
+一轮写作 `MODE:WAKE`：`s2idle` 或 `deep`，唤醒方式为 `timer`（MCU 唤醒定时器）、`touch`
+（操作员触摸按键，需 `--interactive`）或 `external`（EXT_WAKE_IN，由[贴片测试工位](smt-test.md#休眠与唤醒)驱动）。
+默认列表为 `s2idle:timer`，带 `--deep` 时加上 `deep:timer`，带 `--interactive` 时再加上触摸轮次。
+深度睡眠轮次需要有 MCU 到 RV 唤醒线的开发板（SCH V2.19 及以后）：没有这条线时，开发板进入深度睡眠后不会再被唤醒。
+
+| 检查项 | 通过条件 |
+| --- | --- |
+| 挂起支持 | `/sys/power/state` 中有 `mem`；`mem_sleep` 中有 `s2idle` 和 `deep`；cpuidle 驱动为 `rv1106_idle`；已安装 `aico-power` |
+| 唤醒线 | `/proc/interrupts` 中有 `mcu-wake`（GPIO0_A4）；gpio-keys 已启用为唤醒源（警告） |
+| 每一轮 | 之前没有已激活的唤醒定时器（否则跳过）。`aico-power` 挂起并返回；`suspend_stats` 的 success 计入这次挂起；睡眠时长（boot 时钟减 monotonic 时钟）至少 1 秒，定时器唤醒时比 `--hold-s` 短不超过 2 秒；MCU 报告预期的唤醒源（`rtc_timer`、`touch_key`、`external_input`）；外部或触摸轮次若由备用定时器唤醒则判为失败；`mcu-wake` 中断计数增加（深度睡眠必需，s2idle 为警告）；之后 RV 状态为 `ready`，且没有待处理的挂起恢复 |
+
+外部和触摸轮次会把唤醒定时器设为备用，在 `--hold-s`（默认 10 秒）之后再过 `--timeout-s`（默认 45 秒）触发，
+所以唤醒缺失时该轮判为失败，而不会让开发板一直睡下去。每一轮结束后测试都会取消定时器。
+若已安装的镜像中没有 `aico-suspend-deep.service`，深度睡眠轮次会运行套件旁边的 `aico-power` 副本
+（由贴片测试工位上传），并给出警告。
 
 ## 限值与校准
 

@@ -121,6 +121,7 @@ async function start() {
     mcu_reference: $("mcu-reference").value,
     boot_timeout: Number($("boot-timeout").value),
     suites: [...document.querySelectorAll("#suites input:checked")].map((i) => i.value),
+    interactive: $("interactive").checked,
   };
   if (!body.mcu_port || !body.rv_port) {
     $("start-error").textContent = "请选择 MCU SWD 串口和 RV1106 调试串口";
@@ -189,6 +190,7 @@ function setStatus(kind, text) {
 
 function renderPlan(event) {
   setMode((event.settings && event.settings.mode) || "test");
+  $("prompt").hidden = true;
   steps = new Map();
   $("steps").innerHTML = "";
   $("log").textContent = "";
@@ -288,7 +290,35 @@ function addLog(event) {
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
+const PROMPT_BUTTONS = { enter: [["", "继续", "primary"]], yesno: [["y", "是", "primary"], ["n", "否", "danger"]] };
+
+function showPrompt(event) {
+  const box = $("prompt");
+  if (event.kind === "none") {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.className = `prompt ${event.kind}`;
+  $("prompt-label").textContent = event.kind === "info" ? "请按提示操作" : "需要操作员确认";
+  $("prompt-text").textContent = event.text;
+  const buttons = $("prompt-buttons");
+  buttons.innerHTML = "";
+  for (const [answer, label, style] of PROMPT_BUTTONS[event.kind] || []) {
+    const button = document.createElement("button");
+    button.className = style;
+    button.textContent = label;
+    button.addEventListener("click", async () => {
+      buttons.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+      await api("/api/answer", { id: event.id, answer }).catch(() => {});
+    });
+    buttons.appendChild(button);
+  }
+  box.scrollIntoView({ block: "nearest" });
+}
+
 function renderSummary(event) {
+  $("prompt").hidden = true;
   clearInterval(elapsedTimer);
   setProgress(1);
   const flashing = mode === "flash";
@@ -326,6 +356,7 @@ function connectEvents() {
     else if (event.type === "step") updateStep(event);
     else if (event.type === "item") addItem(event);
     else if (event.type === "log") addLog(event);
+    else if (event.type === "prompt") showPrompt(event);
     else if (event.type === "done") renderSummary(event);
   };
 }

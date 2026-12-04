@@ -36,7 +36,7 @@ The page is served on `127.0.0.1` only. Closing the terminal window or the
 
 | Path | Content |
 | --- | --- |
-| `smt_test/` | Station: web server, run engine, MCU (pyOCD) and RV1106 (serial console) checks, flashing (`flash.py`), page |
+| `smt_test/` | Station: web server, run engine, MCU (pyOCD) and RV1106 (serial console) checks, flashing (`flash.py`), sleep-check wake driver (`wake.py`), page |
 | `tests/test_smt_test.py` | Host tests (standard library only), also run by the `smt-test` manifest suite |
 | `firmware/mcu/aico-power-hub.bin` | Optional reference MCU image (not committed); when present it is compared with the MCU flash |
 | `reports/` | One folder per board (not committed) |
