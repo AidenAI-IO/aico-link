@@ -53,9 +53,13 @@ type conversationStore struct {
 	firstRevisions    map[string]uint64
 	active            map[string]string
 	completed         map[string]string
+	firstReplies      map[string]string
 	ignored           map[string]struct{}
 	checkpoints       map[string]time.Time
 	webDeliveries     map[string]struct{}
+	webUnstarted      map[string]string
+	directorySyncs    map[string]struct{}
+	syncDirectory     func(string) error
 	subscribers       map[chan conversationUpdate]struct{}
 	onError           func(error)
 }
@@ -66,9 +70,20 @@ func newConversationStore(path string, onError func(error)) *conversationStore {
 		indices: make(map[string]int), completed: make(map[string]string), ignored: make(map[string]struct{}),
 		checkpoints: make(map[string]time.Time), subscribers: make(map[chan conversationUpdate]struct{}), onError: onError,
 		firstRevisions: make(map[string]uint64),
+		firstReplies:   make(map[string]string),
+		directorySyncs: make(map[string]struct{}),
+		syncDirectory:  syncConversationDirectory,
 	}
 	store.diskSessionID = store.sessionID
 	if path != "" {
+		// A previous process may have created the journal directory but
+		// stopped before syncing its entry in the configuration directory.
+		for dir := filepath.Dir(filepath.Clean(path)); ; dir = filepath.Dir(dir) {
+			store.directorySyncs[dir] = struct{}{}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
 		if err := store.load(); err != nil && !os.IsNotExist(err) {
 			store.report(err)
 			// Do not append onto a journal with an unreadable middle record.
@@ -158,6 +173,9 @@ func (s *conversationStore) load() error {
 }
 
 func (s *conversationStore) put(message ConversationMessage) {
+	if message.Type == "assistant" && message.RequestID != "" && s.firstReplies[message.RequestID] == "" {
+		s.firstReplies[message.RequestID] = message.ID
+	}
 	if index, ok := s.indices[message.ID]; ok {
 		s.messages[index] = message
 		return
@@ -184,7 +202,7 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		return false
 	}
 	record.SessionID = s.diskSessionID
-	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+	if err := s.makeConversationDirectory(filepath.Dir(s.path)); err != nil {
 		s.report(err)
 		return false
 	}
@@ -199,6 +217,9 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		return false
 	}
 	err, healthy := appendConversationRecord(file, append(data, '\n'))
+	if err == nil && record.Message != nil && record.Message.Type == "user" {
+		err = file.Sync()
+	}
 	if !healthy {
 		s.appendDisabled = true
 	}
@@ -211,7 +232,47 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		s.appendDisabled = true
 		return false
 	}
+	if record.Message != nil && record.Message.Type == "user" {
+		if err := s.syncDirectory(filepath.Dir(s.path)); err != nil {
+			s.report(err)
+			return false
+		}
+	}
 	return true
+}
+
+func syncConversationDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	err = dir.Sync()
+	return errors.Join(err, dir.Close())
+}
+
+// Sync the entries for newly created ancestors as well as the journal's own
+// directory. This also covers creation by the initial session-header append.
+func (s *conversationStore) makeConversationDirectory(path string) error {
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(dir); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		s.directorySyncs[filepath.Dir(dir)] = struct{}{}
+	}
+	if err := os.MkdirAll(path, 0700); err != nil {
+		return err
+	}
+	for dir := range s.directorySyncs {
+		if err := s.syncDirectory(dir); err != nil {
+			return err
+		}
+	}
+	// Keep the entire set on failure, even though MkdirAll succeeded and
+	// later retries now find existing directories.
+	clear(s.directorySyncs)
+	return nil
 }
 
 type conversationJournalWriter interface {
@@ -420,6 +481,15 @@ func (s *conversationStore) appendMessage(message Message) {
 	if _, ignored := s.ignored[requestID]; ignored {
 		return
 	}
+	if message.Type == "user" {
+		if _, unstarted := s.webUnstarted[requestID]; unstarted {
+			if _, exists := s.indices["user:"+requestID]; exists {
+				// A retry resumes the previously published input after a failed
+				// acceptance barrier instead of adding a second user row.
+				return
+			}
+		}
+	}
 	if message.Type == "assistant" {
 		var draft ConversationMessage
 		if index, exists := s.indices[s.completed[requestID]]; requestID != "" && exists && s.active[requestID] == "" &&
@@ -570,14 +640,11 @@ func (s *conversationStore) observe(event stream.Event) {
 		if id == "" {
 			id = event.EventID
 		}
-		before := s.active[requestID]
-		if before == "" {
-			before = s.completed[requestID]
-		}
+		before := s.firstReplies[requestID]
 		// Providers may finalize the user's transcript after starting their
 		// reply. Use the response ID when present to anchor the input above it.
 		if before == "" && event.ResponseID != "" {
-			before = s.active[event.ResponseID]
+			before = s.firstReplies[event.ResponseID]
 		}
 		s.publish(ConversationMessage{ID: "transcript:" + id, BeforeID: before, Message: Message{Type: "user", RequestID: requestID, Content: text, Source: "voice", Timestamp: event.ReceivedAt}}, true)
 	case stream.EventTextFinal:

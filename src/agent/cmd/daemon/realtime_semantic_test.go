@@ -81,7 +81,8 @@ func TestRealtimeSemanticEmitterIncludesLocalToolResults(t *testing.T) {
 	emitter.turnID = "web-chat"
 	call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "response", CallID: "call", Name: "weather", Arguments: "{}"}
 	emitter.emit(call)
-	emitter.emitToolResult(call, "Sunny", false)
+	emitter.turnID = "next-chat"
+	emitter.emitToolResult(call, "web-chat", "Sunny", false)
 	if len(sink.events) != 2 || sink.events[1].Kind != streamcontract.EventToolCompleted {
 		t.Fatalf("tool events=%+v", sink.events)
 	}
@@ -94,7 +95,7 @@ func TestRealtimeSemanticEmitterIncludesLocalToolResults(t *testing.T) {
 	}
 	executor := newRealtimeVoiceToolExecutor(nil, nil)
 	failed := executor.result(context.Background(), realtimevoice.Event{Name: realtimeRecallTool})
-	emitter.emitToolResult(failed.call, failed.output, failed.isError)
+	emitter.emitToolResult(failed.call, "web-chat", failed.output, failed.isError)
 	if sink.events[2].Kind != streamcontract.EventToolFailed {
 		t.Fatalf("execution error reported as success: %+v", sink.events[2])
 	}

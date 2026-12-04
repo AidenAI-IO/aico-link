@@ -210,7 +210,7 @@ func (e *realtimeSemanticEmitter) emitError(err error) {
 
 // Tool results must be observable independently of model context. Providers
 // emit calls, but the local executor owns the corresponding result.
-func (e *realtimeSemanticEmitter) emitToolResult(call realtimevoice.Event, output string, isError bool) {
+func (e *realtimeSemanticEmitter) emitToolResult(call realtimevoice.Event, turnID, output string, isError bool) {
 	if e == nil || e.sink == nil {
 		return
 	}
@@ -221,7 +221,7 @@ func (e *realtimeSemanticEmitter) emitToolResult(call realtimevoice.Event, outpu
 	}
 	event := streamcontract.NewEvent(streamcontract.EventIdentity{
 		EventID: uuid.NewString(), Sequence: e.sequence, ConversationID: e.conversationID,
-		SessionEpoch: e.sessionEpoch, TurnID: e.turnID, ResponseID: call.ResponseID, CallID: call.CallID,
+		SessionEpoch: e.sessionEpoch, TurnID: turnID, ResponseID: call.ResponseID, CallID: call.CallID,
 	}, kind, map[string]string{"tool": call.Name, "arguments": call.Arguments, "output": output})
 	event.Origin = "realtimevoice"
 	event.Visibility = streamcontract.VisibilityUser
@@ -1938,6 +1938,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	defer watchdog.stop()
 	type foregroundTool struct {
 		responseID string
+		turnID     string
 		cancel     context.CancelFunc
 	}
 	foregroundTools := make(map[string]foregroundTool)
@@ -2681,7 +2682,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			if !canSendToolResult {
 				return fmt.Errorf("realtime provider %s cannot send tool results", providerName)
 			}
-			semanticEmitter.emitToolResult(call, result.output, result.isError)
+			semanticEmitter.emitToolResult(call, tool.turnID, result.output, result.isError)
 			if err := sendRealtimeToolResult(ctx, toolResultSender, imageToolResultSender, result); err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("send realtime tool result: %w", err))
 			}
@@ -3222,7 +3223,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				logging.Infof("agent", "realtime", "Tool call: name=%s provider=%s session_id=%s request_id=%s response_id=%s item_id=%s call_id=%s", event.Name, providerName, info.ID, realtimeChatRequestID(activeChat), event.ResponseID, event.ItemID, event.CallID)
 				toolCtx, cancelTool := context.WithCancel(ctx)
 				toolCtx = agenttask.WithCause(toolCtx, agenttask.Cause{TurnID: currentTurnID, ResponseID: event.ResponseID, CallID: event.CallID})
-				foregroundTools[event.CallID] = foregroundTool{responseID: event.ResponseID, cancel: cancelTool}
+				foregroundTools[event.CallID] = foregroundTool{responseID: event.ResponseID, turnID: currentTurnID, cancel: cancelTool}
 				watchdog.progress()
 				if info.Capabilities.ExplicitToolContinuation {
 					toolTracker.start(event.ResponseID)

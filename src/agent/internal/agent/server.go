@@ -2291,7 +2291,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if req.RequestID == "" {
 		req.RequestID = createRequestID()
 	}
-	releaseDelivery, claimed := s.claimWebChatDelivery(w, r, req.RequestID)
+	releaseDelivery, claimed := s.claimWebChatDelivery(w, r, req)
 	if !claimed {
 		return
 	}
@@ -2346,6 +2346,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	s.logger.Info("Appending history")
+	if err := s.confirmWebChatDelivery(r.Context(), r, req.RequestID); err != nil {
+		if s.liveActivity != nil {
+			s.liveActivity.FailTask(req.RequestID, "Message acceptance could not be persisted")
+		}
+		http.Error(w, "Message acceptance could not be persisted", http.StatusServiceUnavailable)
+		return
+	}
 	s.logger.Info("Creating run request")
 	var speechWriter *speech.StreamWriter
 	var speechGeneration ttsRunGeneration

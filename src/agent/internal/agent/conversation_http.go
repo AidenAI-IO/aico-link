@@ -170,7 +170,7 @@ func (s *conversationStore) reset() error {
 	record := conversationUpdate{SessionID: newSession, Reset: true}
 	var cleanupErr error
 	if s.path != "" {
-		if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+		if err := s.makeConversationDirectory(filepath.Dir(s.path)); err != nil {
 			return err
 		}
 		file, err := os.CreateTemp(filepath.Dir(s.path), ".conversation-clear-*")
@@ -225,6 +225,8 @@ func (s *conversationStore) reset() error {
 	s.firstRevisions = make(map[string]uint64)
 	s.active = make(map[string]string)
 	s.completed = make(map[string]string)
+	s.firstReplies = make(map[string]string)
+	s.webUnstarted = nil
 	s.checkpoints = make(map[string]time.Time)
 	for channel := range s.subscribers {
 		select {

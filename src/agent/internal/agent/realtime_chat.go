@@ -168,6 +168,10 @@ func (s *Server) handleRealtimeChatStream(w http.ResponseWriter, r *http.Request
 		cancel()
 	}()
 	s.publishMessage(userMessage)
+	if err := s.confirmWebChatDelivery(r.Context(), r, req.RequestID); err != nil {
+		http.Error(w, "Message acceptance could not be persisted", http.StatusServiceUnavailable)
+		return
+	}
 	if s.liveActivity != nil {
 		s.liveActivity.StartTask(req.RequestID, input.InputText, s.liveActivityPhoneID(req))
 	}

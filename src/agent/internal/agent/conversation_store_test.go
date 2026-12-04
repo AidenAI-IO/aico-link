@@ -244,11 +244,14 @@ func TestRawConversationReasoningResetAndLateTranscript(t *testing.T) {
 	store.observe(conversationEvent(stream.EventReasoningDelta, "discarded reasoning"))
 	store.observe(conversationEvent(stream.EventReasoningReset, ""))
 	store.observe(conversationEvent(stream.EventTextDelta, "Hello"))
+	store.appendMessage(Message{Type: "tool_call", RequestID: "run", ToolName: "weather"})
+	store.appendMessage(Message{Type: "tool_result", RequestID: "run", ToolName: "weather", Content: "Sunny"})
+	store.observe(conversationEvent(stream.EventTextDelta, "Follow-up"))
 	transcript := conversationEvent(stream.EventTranscriptFinal, "Hi")
 	transcript.ItemID, transcript.Origin = "input-1", "realtimevoice"
 	store.observe(transcript)
-	store.appendMessage(Message{Type: "assistant", RequestID: "run", Content: "Hello", Timestamp: time.Now()})
-	if len(store.messages) != 2 || store.messages[0].Type != "user" || store.messages[1].Content != "Hello" || store.messages[1].ReasoningContent != "" {
+	store.appendMessage(Message{Type: "assistant", RequestID: "run", Content: "Follow-up", Timestamp: time.Now()})
+	if len(store.messages) != 5 || store.messages[0].Type != "user" || store.messages[1].Content != "Hello" || store.messages[1].ReasoningContent != "" || store.messages[4].Content != "Follow-up" {
 		t.Fatalf("transcript order/reset=%+v", store.messages)
 	}
 }

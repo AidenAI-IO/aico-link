@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,40 @@ import (
 
 	"aico-agent/internal/stream"
 )
+
+func TestRawConversationRetriesFailedAncestorSync(t *testing.T) {
+	root := t.TempDir()
+	store := newTestConversationStore(t, "", nil)
+	store.path = filepath.Join(root, "new-config", "conversation", "messages.jsonl")
+	ancestor := filepath.Join(root, "new-config")
+	fail := true
+	retried := false
+	store.syncDirectory = func(path string) error {
+		if path == ancestor {
+			if fail {
+				return errors.New("injected ancestor sync failure")
+			}
+			retried = true
+		}
+		return syncConversationDirectory(path)
+	}
+	message := ConversationMessage{ID: "user:durable", Message: Message{Type: "user", RequestID: "durable", Content: "question"}}
+	record := conversationUpdate{Message: &message, Revision: 1}
+	if store.persist(record) {
+		t.Fatal("accepted a record before its ancestor sync completed")
+	}
+	if _, err := os.Stat(filepath.Dir(store.path)); err != nil {
+		t.Fatal(err)
+	}
+	// The directories exist now; the unfinished ancestor sync must still run.
+	fail = false
+	if !store.persist(record) || !retried {
+		t.Fatal("retry skipped the unfinished ancestor sync")
+	}
+	if got := newTestConversationStore(t, store.path, nil); len(got.messages) != 1 || got.messages[0].ID != message.ID {
+		t.Fatal("successful retry did not persist the acceptance record")
+	}
+}
 
 func waitConversationError(t *testing.T, failures <-chan error) {
 	t.Helper()
