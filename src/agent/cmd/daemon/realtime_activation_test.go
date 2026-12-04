@@ -102,7 +102,7 @@ func TestRealtimeActivationsWakeupEndsTextSession(t *testing.T) {
 
 	// One recorded while the loop was claiming the text session ends it as
 	// soon as it is published.
-	a.DeferDevice()
+	a.Wakeup()
 	a.SetTextSession(func() { stopped++ })
 	if stopped != 2 {
 		t.Fatal("a device activation recorded before the text session started did not end it")

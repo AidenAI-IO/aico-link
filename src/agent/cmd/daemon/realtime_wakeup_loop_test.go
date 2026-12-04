@@ -15,6 +15,7 @@ import (
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	streamcontract "aico-agent/internal/stream"
 	"nhooyr.io/websocket"
 )
@@ -55,10 +56,11 @@ func (h *loopHarness) wake() {
 	(*callback)()
 }
 
-func newLoopHarness(t *testing.T, tasks *agenttask.Manager) *loopHarness {
+func newLoopHarness(t *testing.T, tasks *agenttask.Manager, unified ...bool) *loopHarness {
 	t.Helper()
 	cfg := agent.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
+	cfg.UserAgentEnabled = len(unified) > 0 && unified[0]
 	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
 	cfg.InputMode, cfg.STT.Provider, cfg.TTS.Provider = "realtime", "", ""
 	cfg.QuickCapture.Enabled = new(bool)
@@ -318,8 +320,36 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 	t.Cleanup(func() { realtimeBeforeClaim = oldClaim })
 	withdrawReady <- h.startBrowser()
 
-	if got := h.nextSession("the queued task update").route; got != agent.RealtimeAudioRouteDevice {
-		t.Fatalf("task update opened a %s session, want device", got)
+	h.noSession("a task update after the browser activation was withdrawn")
+}
+
+func TestWakeupLoopPersistedTaskResultWaitsForUser(t *testing.T) {
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	h := newLoopHarness(t, tasks)
+	changed := queue.Subscribe()
+	if _, err := tasks.Create("background work"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("task result was not published")
+	}
+	h.noSession("a persisted task result")
+	h.post("/api/chat", `{"message":"hello"}`)
+	if got := h.nextSession("the user chat request").route; got != agent.RealtimeAudioRouteText {
+		t.Fatalf("user chat opened %s, want text", got)
+	}
+	if len(queue.ListPending()) != 1 {
+		t.Fatal("task result was lost before delivery")
 	}
 }
 
@@ -378,3 +408,19 @@ type idleWakeupWatcher struct{}
 
 func (idleWakeupWatcher) Start() error { return nil }
 func (idleWakeupWatcher) Stop()        {}
+
+func TestWakeupLoopUnifiedTaskResultActivatesOnce(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
+	t.Cleanup(tasks.Close)
+	h := newLoopHarness(t, tasks, true)
+	if _, err := tasks.Create("background work"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.nextSession("the unified Worker result").route; got != agent.RealtimeAudioRouteDevice {
+		t.Fatalf("Worker result opened %s, want device", got)
+	}
+	h.noSession("the same unconsumed Worker result")
+	if pending, _ := tasks.TerminalState(); len(pending) != 1 {
+		t.Fatal("unconsumed Worker result was lost")
+	}
+}

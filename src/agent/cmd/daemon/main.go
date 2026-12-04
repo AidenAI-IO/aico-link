@@ -259,6 +259,10 @@ func main() {
 		return
 	}
 	defer func() { inputs.StopForShutdown(); runtime.StopConfigReloads(); inputs.Close() }()
+	// Config Web restarts Agent after handoff. Drain the event producers and
+	// consumer before the reset removes their shared storage.
+	server.SetHandoffReset(inputs.handoffReset)
+	server.SetHistoryClear(inputs.clearHistory)
 	runtime.SetConfigPreparer(inputs.Prepare)
 
 	_ = logging.LogEvent(logging.Info, "agent", "startup", "daemon_starting",

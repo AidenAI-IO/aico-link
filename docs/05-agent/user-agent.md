@@ -48,6 +48,9 @@ by the unified foreground.
 - Worker reports use a durable inbox. Text delivery completes after context
   insertion; audio delivery completes after the announcement and playback
   drain. Three unsuccessful audio attempts no longer count as delivery.
+- A terminal Worker report activates Realtime from standby once per batch.
+  If that session cannot deliver it, the report waits for the next activation.
+  The default legacy path keeps task events pending until the user activates it.
 - User-action requests remain unresolved until the task manager accepts the
   matching continuation. Changing a waiting task's goal invalidates the old
   request. Existing tools and clients retain their task-action flow.
