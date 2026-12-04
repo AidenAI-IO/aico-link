@@ -23,6 +23,13 @@ def model_test(c: Container):
     return result.get("ok"), model
 
 
+def other_model(c: Container, provider: str, current: str, fallback: str) -> str:
+    """A model of the same provider that differs from the current one."""
+    models = c.api("GET", f"/api/models?provider={provider}&record={provider}")[1].get("models") or []
+    ids = [m.get("id") for m in models if m.get("id")] + [fallback]
+    return next((i for i in ids if i != current), "")
+
+
 def run_cases(a: Container, b: Container, rec: Results, alt_model: str) -> None:
     secrets = secrets_in(a.file())
 
@@ -46,12 +53,17 @@ def run_cases(a: Container, b: Container, rec: Results, alt_model: str) -> None:
     rec.record("D-02", "P0", "re-import an unchanged backup", status == 200 and again == exported and state in ("applied", "reboot_required"),
                f"http={status} state={state} reasons={app.get('reboot_reasons') or app.get('apply_reasons') or []} identical={again == exported}")
 
+    original = a.config().get("model") or {}
+    alt_model = other_model(a, str(original.get("provider")), str(original.get("model")), alt_model)
     changed = re.sub(rb'(?m)^(\[model_settings\.model\][^\[]*?^model = )"[^"]*"', rb'\1"' + alt_model.encode() + rb'"', exported, count=1)
     status, _, _ = a.http("PUT", "/api/config/backup", raw_body=changed)
     state, _ = a.wait_applied()
     ok, model = model_test(a)
-    rec.record("D-03", "P0", "import a changed backup", status == 200 and model.get("model") == alt_model and ok is True,
-               f"http={status} state={state} model_now={model.get('model')} model_test_ok={ok}")
+    rec.record("D-03", "P0", "import a changed backup",
+               bool(alt_model) and changed != exported and status == 200 and state in ("applied", "reboot_required")
+               and model.get("model") == alt_model and ok is True,
+               f"http={status} state={state} model {original.get('model')} -> {model.get('model')} (wanted {alt_model or 'none available'}) "
+               f"model_test_ok={ok}")
     a.http("PUT", "/api/config/backup", raw_body=exported)
     a.wait_applied()
 
@@ -62,7 +74,7 @@ def run_cases(a: Container, b: Container, rec: Results, alt_model: str) -> None:
     sections = ("model", "model_providers", "voice_model", "voice_model_providers", "stt", "stt_providers", "tts", "tts_providers", "decision")
     same = all(ca.get(k) == cb.get(k) for k in sections)
     ok, model = model_test(b)
-    rec.record("D-04", "P0", "migrate board A -> board B", status == 200 and same and ok is True,
+    rec.record("D-04", "P0", "migrate board A -> board B", status == 200 and state in ("applied", "reboot_required") and same and ok is True,
                f"http={status} state={state} B_before={before_b.get('provider')}/{before_b.get('model')} "
                f"after={model.get('provider')}/{model.get('model')} sections_equal={same} B_model_test_ok={ok}")
 

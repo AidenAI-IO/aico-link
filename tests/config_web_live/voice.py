@@ -31,9 +31,11 @@ def wrong_credentials(kind: str, provider: str) -> dict:
     return values
 
 
+def audio_socket_present(c: Container) -> bool:
+    return run("docker", "exec", c.name, "test", "-S", SOCKET).returncode == 0
+
+
 def start_fake_audio(c: Container) -> bool:
-    if run("docker", "exec", c.name, "test", "-S", SOCKET).returncode == 0:
-        raise RuntimeError(f"{SOCKET} already exists in {c.name}; refusing to replace a real audio service")
     run("docker", "cp", str(HERE / "fake_audio_service.py"), f"{c.name}:/tmp/fake_audio_service.py", check=True)
     run("docker", "exec", "-d", c.name, "python3", "/tmp/fake_audio_service.py", SOCKET, CAPTURE, check=True)
     for _ in range(20):
@@ -70,10 +72,14 @@ def run_cases(c: Container, rec: Results, tts_provider: str, text: str, expect: 
     d = c.config_test("stt", wrong_credentials(kind, stt), audio_base64=audio)
     rec.record("B-02b", "P0", "STT wrong credential is rejected", rejected_for_auth(d), first_detail(d))
 
-    if not start_fake_audio(c):
-        rec.record("B-03", "P0", f"TTS synthesize ({tts_provider})", False, "fake audio_service did not start")
+    if audio_socket_present(c):
+        # Never replace (or clean up) a real audio service.
+        rec.record("B-03", "P0", f"TTS synthesize ({tts_provider})", False, f"{SOCKET} already exists; refusing to replace it")
         return
     try:
+        if not start_fake_audio(c):
+            rec.record("B-03", "P0", f"TTS synthesize ({tts_provider})", False, "fake audio_service did not start")
+            return
         d = c.provider_test("tts", {"provider": tts_provider}, text=text)
         rec.key_check("tts", d, tts_provider)
         wav = latest_capture(c)
@@ -87,7 +93,7 @@ def run_cases(c: Container, rec: Results, tts_provider: str, text: str, expect: 
             rec.record("B-04x", "P0", "TTS -> STT loopback matches the text", False, "no TTS audio captured")
 
         d = c.config_test("tts", {"provider": tts_provider, "api_key": BAD}, text="测试")
-        rec.record("B-05", "P0", "TTS wrong key must fail", d.get("ok") is False,
+        rec.record("B-05", "P0", "TTS wrong key is rejected", rejected_for_auth(d),
                    first_detail(d) + (" (the saved record key overrides the submitted key)" if d.get("ok") else ""))
     finally:
         stop_fake_audio(c)

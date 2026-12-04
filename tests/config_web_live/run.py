@@ -36,6 +36,11 @@ from common import Container, Results, secrets_in
 
 REPO = Path(__file__).resolve().parents[2]
 PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?::-([^}]*))?\}")
+SECRET_NAME = re.compile(r"(KEY|SECRET|TOKEN)")
+
+
+def placeholder_names(path: Path) -> set[str]:
+    return {m.group(1) for m in PLACEHOLDER.finditer(path.read_text(encoding="utf-8"))} if path.is_file() else set()
 
 # Failures that match a tracked product bug. They are reported, do not fail the
 # run, and show as PASS once fixed (then remove the entry).
@@ -137,7 +142,12 @@ def main() -> int:
     factory = (REPO / "docker" / "dev" / "agent.toml").read_bytes()
     groups = set(args.groups.split(","))
     args.out.mkdir(parents=True, exist_ok=True)
-    rec = Results(KNOWN_ISSUES, preflight.CASE_NEEDS, secrets_in(seed))
+    # Scrub every saved credential plus the exact secret values the template
+    # was filled with, whatever their length or field name.
+    filled = {os.environ[n].encode() for n in placeholder_names(source) if args.seed_template
+              and SECRET_NAME.search(n) and len(os.environ.get(n, "")) >= 4}
+    rec = Results(KNOWN_ISSUES, preflight.CASE_NEEDS, secrets_in(seed) | filled)
+    setup_failed = False
     started = time.time()
     containers: list[Container] = []
 
@@ -171,6 +181,7 @@ def main() -> int:
             b.start()
             guarded("D", backup_cases.run_cases, a, b, rec, pc_cases.ALT_MODEL)
     except Exception:
+        setup_failed = True
         rec.error("setup", traceback.format_exc(limit=3))
     finally:
         # Agent logs are not kept: they may carry provider responses, and the
@@ -185,7 +196,7 @@ def main() -> int:
     print(summary, end="")
     annotate(summary)
     (args.out / "key_problems.json").write_text(json.dumps(rec.bad_keys, ensure_ascii=False) + "\n", encoding="utf-8")
-    if not rec.rows:
+    if setup_failed or not rec.rows:
         return 2
     if rec.failed():
         return 1

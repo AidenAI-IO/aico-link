@@ -166,12 +166,6 @@ jobs:
       group: config-web-live-${{ github.ref }}
       cancel-in-progress: true
     env:
-      CONFIG_WEB_DEEPSEEK_API_KEY: ${{ secrets.CONFIG_WEB_DEEPSEEK_API_KEY }}
-      CONFIG_WEB_GEMINI_API_KEY: ${{ secrets.CONFIG_WEB_GEMINI_API_KEY }}
-      CONFIG_WEB_TENCENT_ASR_SECRET_ID: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_ID }}
-      CONFIG_WEB_TENCENT_ASR_SECRET_KEY: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_KEY }}
-      CONFIG_WEB_ALICLOUD_API_KEY: ${{ secrets.CONFIG_WEB_ALICLOUD_API_KEY }}
-      CONFIG_WEB_QWEN_API_KEY: ${{ secrets.CONFIG_WEB_QWEN_API_KEY }}
       CONFIG_WEB_TENCENT_ASR_APP_ID: ${{ vars.CONFIG_WEB_TENCENT_ASR_APP_ID }}
       CONFIG_WEB_TENCENT_ASR_REGION: ${{ vars.CONFIG_WEB_TENCENT_ASR_REGION }}
       CONFIG_WEB_ALICLOUD_TTS_MODEL: ${{ vars.CONFIG_WEB_ALICLOUD_TTS_MODEL }}
@@ -188,6 +182,14 @@ jobs:
         working-directory: src/agent
         run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/daemon" ./cmd/daemon
       - name: Run the Config Web live tests
+        # Provider keys only for this step, not for checkout or the build.
+        env:
+          CONFIG_WEB_DEEPSEEK_API_KEY: ${{ secrets.CONFIG_WEB_DEEPSEEK_API_KEY }}
+          CONFIG_WEB_GEMINI_API_KEY: ${{ secrets.CONFIG_WEB_GEMINI_API_KEY }}
+          CONFIG_WEB_TENCENT_ASR_SECRET_ID: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_ID }}
+          CONFIG_WEB_TENCENT_ASR_SECRET_KEY: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_KEY }}
+          CONFIG_WEB_ALICLOUD_API_KEY: ${{ secrets.CONFIG_WEB_ALICLOUD_API_KEY }}
+          CONFIG_WEB_QWEN_API_KEY: ${{ secrets.CONFIG_WEB_QWEN_API_KEY }}
         run: |
           set -uo pipefail
           OUT_DIR="$RUNNER_TEMP/config-web-live"

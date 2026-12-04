@@ -140,10 +140,13 @@ def run_mode_cases(c: Container, rec: Results) -> None:
 
     c.patch({"voice_model_providers": {"nokey-test": {"type": "qwen"}}})
     c.wait_applied()
+    created = "nokey-test" in (c.config().get("voice_model_providers") or {})
     s, b, _ = c.patch({"voice_model": {"provider": "nokey-test"}})
+    error = str(b.get("error") or "")
     current = (c.config().get("voice_model") or {}).get("provider")
-    rec.record("C-02", "P0", "realtime refuses a provider without key", s >= 400 or current != "nokey-test",
-               f"http={s} provider_now={current} {str(b.get('error') or '')[:90]}")
+    rec.record("C-02", "P0", "realtime refuses a provider without key",
+               created and s == 400 and "api_key is required" in error and current == "qwen",
+               f"record_created={created} http={s} provider_now={current} {error[:90]}")
     c.patch({"voice_model": {"provider": "qwen"}})
     c.wait_applied()
     c.patch({"voice_model_providers": {"nokey-test": None}})

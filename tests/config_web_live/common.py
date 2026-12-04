@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -19,11 +20,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = "/userdata/agent/agent.toml"
-SECRET_PATTERN = re.compile(rb'(?m)^\s*(?:api_key|secret_key|secret_id)\s*=\s*"([^"$][^"]{11,})"')
+# Values of credential fields (names ending in key, secret, token or
+# secret_id), 6+ characters, excluding ${...} placeholders.
+SECRET_PATTERN = re.compile(rb'(?m)^\s*\w*(?:key|secret|token|secret_id)\s*=\s*"([^"$][^"]{5,})"', re.IGNORECASE)
 
 
 def run(*args: str, input: bytes | None = None, check: bool = False, timeout: float = 120) -> subprocess.CompletedProcess:
-    return subprocess.run(args, input=input, capture_output=True, check=check, timeout=timeout)
+    proc = subprocess.run(args, input=input, capture_output=True, timeout=timeout)
+    if check and proc.returncode:
+        stderr = proc.stderr.decode(errors="replace").strip()[-200:]
+        raise RuntimeError(f"{' '.join(args[:2])} failed ({proc.returncode}): {stderr}")
+    return proc
 
 
 def secrets_in(config: bytes) -> set[bytes]:
@@ -253,8 +260,10 @@ class Results:
         if tag == "FAIL":  # the rest is in the summary and results.json
             print(f"{tag:4} {case_id} {name}: {detail}", flush=True)
 
-    def error(self, group: str, message: str) -> None:
-        message = self.scrub(message)[:500]
+    def error(self, group: str, trace: str) -> None:
+        trace = self.scrub(trace)
+        print(trace, file=sys.stderr, flush=True)
+        message = (trace.strip().splitlines() or ["unknown error"])[-1][:300]  # the exception itself
         self.rows.append({"id": group, "result": "FAIL", "name": "case group crashed", "detail": message})
         print(f"FAIL {group} case group crashed: {message}", flush=True)
 
