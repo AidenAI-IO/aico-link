@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,6 +39,34 @@ func postSharedFile(t *testing.T, handler http.Handler, name, content string) *h
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 	return recorder
+}
+
+func TestSharedFilesListingBeforeFirstUpload(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	t.Setenv("AICO_SHARE_DIR", dir)
+	t.Setenv("AICO_SHARE_ADDR", "")
+	handler := (&Server{}).Handler()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/files", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("initial listing: %d %s", response.Code, response.Body)
+	}
+	var listing struct {
+		Files     []sharedFile `json:"files"`
+		Available *int64       `json:"available_upload_bytes"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if listing.Files == nil || len(listing.Files) != 0 || listing.Available == nil || *listing.Available < 0 {
+		t.Fatalf("expected empty listing with storage capacity: %s", response.Body)
+	}
+	if response := postSharedFile(t, handler, "first.txt", "first upload"); response.Code != http.StatusCreated {
+		t.Fatalf("first upload: %d %s", response.Code, response.Body)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "first.txt")); err != nil || string(data) != "first upload" {
+		t.Fatalf("first upload content: %q %v", data, err)
+	}
 }
 
 func TestSharedFilesUploadDownloadAndHistory(t *testing.T) {
@@ -671,11 +700,14 @@ func TestSharedFilesStorageBudgetAndDeclaredSize(t *testing.T) {
 		name, declared string
 		free           int64
 		consume        bool
+		inspectErrorAt int
 		want           int
 	}{
 		{name: "known too large for disk", declared: "8", free: 7, want: 507},
 		{name: "unknown length disk full", free: 7, want: 507},
 		{name: "space consumed after preflight", declared: "8", free: 8, consume: true, want: 507},
+		{name: "inspection fails during preflight", declared: "8", free: 8, inspectErrorAt: 1, want: 503},
+		{name: "inspection fails during copy", declared: "8", free: 8, inspectErrorAt: 2, want: 503},
 		{name: "size mismatch", declared: "7", free: 100, want: 400},
 		{name: "invalid size", declared: "-2", free: 100, want: 400},
 		{name: "advertised limit", declared: "17", free: 100, want: 413},
@@ -697,6 +729,9 @@ func TestSharedFilesStorageBudgetAndDeclaredSize(t *testing.T) {
 			calls := 0
 			space := func() (int64, error) {
 				calls++
+				if calls == tc.inspectErrorAt {
+					return 0, syscall.EIO
+				}
 				if tc.consume && calls > 1 {
 					return 0, nil
 				}

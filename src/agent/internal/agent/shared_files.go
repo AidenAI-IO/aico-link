@@ -27,6 +27,7 @@ const sharedStorageReserveBytes int64 = 128 << 20
 const sharedUploadTimeout = 30 * time.Minute
 
 var errSharedStorageFull = errors.New("shared storage has insufficient free space")
+var errSharedStorageInspection = errors.New("cannot inspect shared storage")
 var sharedStorageWriteMu sync.Mutex
 
 // Recheck free space while writing, including clients that did not declare a size.
@@ -43,7 +44,7 @@ func (s sharedStorageWriter) Write(data []byte) (int, error) {
 	defer sharedStorageWriteMu.Unlock()
 	available, err := s.available()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errSharedStorageInspection, err)
 	}
 	if int64(len(data)) > available {
 		return 0, errSharedStorageFull
@@ -248,6 +249,10 @@ func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(sharedUploadTimeout))
 		uploadSharedFile(w, r)
 	case http.MethodGet:
+		if err := os.MkdirAll(sharedFilesDir(), 0755); err != nil {
+			http.Error(w, "Shared storage unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		entries, err := listSharedFiles(r.URL.Query().Get("path"))
 		if err != nil {
 			http.Error(w, "Shared directory unavailable", http.StatusNotFound)
@@ -338,6 +343,10 @@ func uploadSharedFileWithStorage(w http.ResponseWriter, r *http.Request, limit i
 	var limitErr *http.MaxBytesError
 	if size > limit || errors.As(err, &limitErr) {
 		http.Error(w, fmt.Sprintf("File exceeds upload limit (%d bytes)", limit), http.StatusRequestEntityTooLarge)
+		return
+	}
+	if errors.Is(err, errSharedStorageInspection) {
+		http.Error(w, "Cannot inspect shared storage", http.StatusServiceUnavailable)
 		return
 	}
 	if errors.Is(err, errSharedStorageFull) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
