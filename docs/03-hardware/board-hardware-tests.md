@@ -157,7 +157,7 @@ Without `--suspend` the suite only checks that the board can suspend; with
 it, each cycle suspends the board once through `aico-power`. A cycle is
 `MODE:WAKE`: `s2idle` or `deep`, woken by `timer` (the MCU wake-up timer),
 `touch` (the operator touches the key, with `--interactive`) or `external`
-(EXT_WAKE_IN, driven by the [SMT test station](smt-test.md#sleep-and-wake)).
+(EXT_WAKE_IN, driven by the SMT test station, `smt-test/`).
 The default list is `s2idle:timer`, plus `deep:timer` with `--deep`, plus the
 touch cycles with `--interactive`. Deep cycles need a board with the
 MCU-to-RV wake line (SCH V2.19 and later): without it a board in deep sleep

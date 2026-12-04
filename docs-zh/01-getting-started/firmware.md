@@ -132,7 +132,7 @@ MCU 每次唤醒都会在这条线上输出脉冲，生产 DTS 将其安装为�
 为了完成这项验证，`deep-sleep --wake-line` 通过 `aico-suspend-deep.service` 以深度睡眠模式执行同样的协调挂起流程。
 这个参数表示开发板有唤醒线；命令本身无法区分两个版本，SCH v1 开发板进入深度睡眠后不会再被唤醒。
 [开发板硬件测试](../03-hardware/board-hardware-tests.md#休眠board_hw_sleepsh)的休眠套件和
-[贴片测试工位](../03-hardware/smt-test.md)会使用它。
+贴片测试工位（`smt-test/`）会使用它。
 硬件测试中使用的临时
 J2-13/GPIO0_A6 唤醒按键不会由生产 DTS 安装。挂起期间 shell 和网络访问会暂停。
 

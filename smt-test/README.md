@@ -7,8 +7,9 @@ MCU and RV1106 checks one after another, shows the current check and the
 progress live, and ends with a PASS/FAIL summary. Each board gets a report
 folder under `reports/`.
 
-See [SMT test station](../docs/03-hardware/smt-test.md) for what is checked,
-the board preparation and the report format.
+The operator documentation (wiring, board preparation, the checks, flashing
+and the report format) is kept with the test firmware bundles, outside this
+repository.
 
 ## Start
 
@@ -19,9 +20,7 @@ the board preparation and the report format.
 - Windows: double-click `start-smt-test.bat` (not yet tried on Windows).
 
 The 固件烧录 tab flashes the MCU, GX8002 and RV1106 images of a firmware
-bundle in one run; see [Wiring](../docs/03-hardware/smt-test.md#wiring) for
-the connections and [Flashing](../docs/03-hardware/smt-test.md#flashing) for
-the bundle layout. GX8002 flashing needs Docker Desktop.
+bundle in one run. GX8002 flashing needs Docker Desktop.
 
 Or start it by hand from this folder:
 

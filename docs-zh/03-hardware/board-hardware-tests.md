@@ -136,7 +136,7 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 
 不带 `--suspend` 时，该套件只检查开发板能否挂起；带上它时，每一轮通过 `aico-power` 让开发板挂起一次。
 一轮写作 `MODE:WAKE`：`s2idle` 或 `deep`，唤醒方式为 `timer`（MCU 唤醒定时器）、`touch`
-（操作员触摸按键，需 `--interactive`）或 `external`（EXT_WAKE_IN，由[贴片测试工位](smt-test.md#休眠与唤醒)驱动）。
+（操作员触摸按键，需 `--interactive`）或 `external`（EXT_WAKE_IN，由贴片测试工位 `smt-test/` 驱动）。
 默认列表为 `s2idle:timer`，带 `--deep` 时加上 `deep:timer`，带 `--interactive` 时再加上触摸轮次。
 深度睡眠轮次需要有 MCU 到 RV 唤醒线的开发板（SCH V2.19 及以后）：没有这条线时，开发板进入深度睡眠后不会再被唤醒。
 

@@ -172,7 +172,7 @@ through `aico-suspend-deep.service`. The flag states that the board has the
 wake line; the command cannot tell the revisions apart, and an SCH v1 board in
 deep sleep does not wake up again. The sleep suite of the
 [board hardware tests](../03-hardware/board-hardware-tests.md#sleep-board_hw_sleepsh)
-and the [SMT test station](../03-hardware/smt-test.md) use it.
+and the SMT test station (`smt-test/`) use it.
 The temporary
 J2-13/GPIO0_A6 wake key used in hardware testing is not installed by the
 production DTS. Shell and network access pause while suspended.
