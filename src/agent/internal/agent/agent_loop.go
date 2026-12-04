@@ -355,6 +355,20 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	if handler, ok := l.CallbacksHandler.(streamingReasoningHandler); ok && handler.StreamingReasoningEnabled() {
 		handler.ResetStreamingReasoning(ctx)
 	}
+	if handler, ok := l.CallbacksHandler.(modelTurnStartHandler); ok {
+		window := llmExecutor.ContextManager().MessageListWindow(func(_ string, view []messages.Message) (int, int) {
+			start := len(view)
+			for start > 0 {
+				role := view[start-1].Role
+				if role == messages.MessageRoleAssistant || role == messages.MessageRoleToolCall {
+					break
+				}
+				start--
+			}
+			return start, len(view)
+		})
+		handler.HandleModelTurnStart(ctx, modelInputObservesScreen(window.Messages))
+	}
 	contentResp, err := llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
 	if err != nil {
 		l.abortStreamingResponse(ctx)
@@ -1058,6 +1072,23 @@ func (l *AgentLoop) abortStreamingResponse(ctx context.Context) {
 	if handler, ok := l.CallbacksHandler.(streamingResponseBoundaryHandler); ok {
 		handler.AbortStreamingResponse(ctx)
 	}
+}
+
+type modelTurnStartHandler interface {
+	HandleModelTurnStart(context.Context, bool)
+}
+
+// Only new screen observations make this a screen-reading turn. A screenshot
+// retained in an earlier model turn must not turn every later request into one.
+func modelInputObservesScreen(input []messages.Message) bool {
+	for _, message := range input {
+		for _, attachment := range message.Attachments {
+			if attachment.Source == messages.AttachmentSourceScreenshotObservation {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type roleOutputHandler interface {

@@ -27,6 +27,7 @@ import (
 //	{"type":"capture_stop"}                     stop sending microphone PCM
 //	{"type":"playback_start","format":{...}}    following PCM uses format
 //	{"type":"playback_stop"}                    drop queued speech (barge-in)
+//	{"type":"playback_text","text":"..."}       bounded preview of this reply
 //	{"type":"ended","reason":"..."}             the session is over
 //	{"type":"session","resume_token":"..."}     how to rejoin (resumable only)
 //
@@ -81,6 +82,7 @@ type webRealtimeFrame struct {
 	// sent, to tell a resumed client the formats of the frames that follow.
 	announces webRealtimeAnnouncement
 	format    webRealtimeFormat
+	preview   *string
 }
 
 type webRealtimeAnnouncement int
@@ -141,8 +143,10 @@ type webRealtimeAudio struct {
 	// capture_stop) and playback_start it took from the queue. A resumed
 	// client is told these first, so speech held across a format change
 	// still plays in its own format.
-	sentCapture  *webRealtimeFormat
-	sentPlayback *webRealtimeFormat
+	sentCapture   *webRealtimeFormat
+	sentPlayback  *webRealtimeFormat
+	sentPreview   string
+	queuedPreview string
 	// prerolling is true from the early capture request until the session's
 	// first capture; preroll holds the microphone audio received meanwhile,
 	// and then that capture's audio not yet read.
@@ -322,12 +326,15 @@ func (w *webRealtimeAudio) dropQueuedSpeech() {
 	w.mu.Lock()
 	kept := w.out[:0]
 	for _, frame := range w.out {
-		if frame.kind != websocket.MessageBinary {
+		if frame.kind == websocket.MessageBinary {
+			w.unsent--
+		} else if frame.preview == nil {
 			kept = append(kept, frame)
 		}
 	}
-	w.unsent -= len(w.out) - len(kept)
 	w.out = kept
+	w.queuedPreview = ""
+	w.sentPreview = ""
 	w.speechGen++
 	w.mu.Unlock()
 }
@@ -464,6 +471,9 @@ func (w *webRealtimeAudio) write() {
 				if w.sentPlayback != nil {
 					restate = append(restate, playbackStartFrame(*w.sentPlayback))
 				}
+				if w.sentPreview != "" {
+					restate = append(restate, controlFrame(map[string]string{"type": "playback_text", "text": w.sentPreview}))
+				}
 				logging.Infof("agent", "realtime", "Voice client resumed its session: held_frames=%d", len(w.out))
 			}
 			writingGen = gen
@@ -518,6 +528,9 @@ func (w *webRealtimeAudio) write() {
 		}
 		frame := w.out[0]
 		w.out = w.out[1:]
+		if frame.preview != nil {
+			w.sentPreview = *frame.preview
+		}
 		speechGen := w.speechGen
 		switch frame.announces {
 		case announcesCaptureStart:
@@ -541,10 +554,12 @@ func (w *webRealtimeAudio) write() {
 			status := websocket.CloseStatus(err)
 			clean := status == websocket.StatusNormalClosure || status == websocket.StatusGoingAway
 			w.mu.Lock()
-			canceled := frame.kind == websocket.MessageBinary && speechGen != w.speechGen
+			canceled := (frame.kind == websocket.MessageBinary || frame.preview != nil) && speechGen != w.speechGen
 			if canceled {
 				// A barge-in dropped this speech while it was being written.
-				w.unsent--
+				if frame.kind == websocket.MessageBinary {
+					w.unsent--
+				}
 			} else if w.resumeToken != "" && !w.closing {
 				// Still counted in unsent: it is sent on the next connection.
 				w.out = append([]webRealtimeFrame{frame}, w.out...)
@@ -731,6 +746,21 @@ func drainWebRealtimeMic(mic chan []byte) {
 }
 
 type webRealtimePlayback struct{ w *webRealtimeAudio }
+
+func (p webRealtimePlayback) SetPlaybackPreview(text string) {
+	w := p.w
+	w.mu.Lock()
+	if text == w.queuedPreview {
+		w.mu.Unlock()
+		return
+	}
+	w.queuedPreview = text
+	frame := controlFrame(map[string]string{"type": "playback_text", "text": text})
+	frame.preview = &text
+	overflow := w.enqueueLocked(frame)
+	w.mu.Unlock()
+	w.finishEnqueue(overflow)
+}
 
 func (p webRealtimePlayback) StartPlayback(format tts.AudioFormat) (uint64, error) {
 	w := p.w

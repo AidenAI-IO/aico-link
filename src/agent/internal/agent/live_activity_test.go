@@ -8,7 +8,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"aico-agent/internal/agent/messages"
 )
 
 func TestLiveActivityManagerLifecycle(t *testing.T) {
@@ -16,30 +19,15 @@ func TestLiveActivityManagerLifecycle(t *testing.T) {
 	if manager == nil {
 		t.Fatal("NewLiveActivityManager() = nil")
 	}
-
 	state := manager.StartTask("req-1", "Open Settings and enable Wi-Fi")
-	if state == nil || state.Status != LiveActivityStatusRunning {
+	if state == nil || state.Status != LiveActivityStatusRunning || state.Locale != "en-US" || !state.CanStop || state.Progress <= 0 {
 		t.Fatalf("StartTask() state = %#v", state)
 	}
-	if state.Progress <= 0 || !state.CanStop || state.Phase != LiveActivityPhasePlanning || state.CurrentAction != "process" || state.ToolStatus != "processing" {
-		t.Fatalf("unexpected initial state: %#v", state)
+	state = manager.CompleteTask("req-1", "Wi-Fi is on")
+	want := LiveActivityDisplay{Stage: LiveActivityStageCompleted, Title: "Task completed", Short: "Done", Detail: "Wi-Fi is on"}
+	if state == nil || state.Status != LiveActivityStatusCompleted || state.Display != want || state.CanStop || state.Progress != 1 || state.EndedAt == nil {
+		t.Fatalf("CompleteTask() state = %#v", state)
 	}
-
-	state = manager.UpdateFromRunEvent("req-1", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "screenshot",
-		Content:   "Checking the current screen",
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.LastToolName != "screenshot" || !strings.Contains(state.CurrentStep, "Checking") {
-		t.Fatalf("unexpected tool update state: %#v", state)
-	}
-
-	state = manager.CompleteTask("req-1", "Done")
-	if state == nil || state.Status != LiveActivityStatusCompleted || state.ToolStatus != "succeeded" || state.CanStop || state.Progress != 1 {
-		t.Fatalf("unexpected completion state: %#v", state)
-	}
-
 }
 
 func TestLiveActivityManagerDisablingCancelsAllRunningTasks(t *testing.T) {
@@ -51,255 +39,292 @@ func TestLiveActivityManagerDisablingCancelsAllRunningTasks(t *testing.T) {
 
 	for _, requestID := range []string{"req-1", "req-2"} {
 		state := manager.Snapshot(requestID)
-		if state == nil || state.Status != LiveActivityStatusCanceled || state.ToolStatus != "" {
+		if state == nil || state.Status != LiveActivityStatusCanceled || state.Display.Stage != LiveActivityStageCanceled {
 			t.Fatalf("state[%s] = %#v, want canceled", requestID, state)
 		}
 	}
 }
 
-func TestLiveActivityManagerSummarizesAgentSteps(t *testing.T) {
+// One run through the board's display rules: every event leaves the phone a
+// stage, its words, and the timer the stage needs.
+func TestLiveActivityDisplayFollowsTheRun(t *testing.T) {
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
-	manager.StartTask("req-1", "Book a table")
+	manager.StartTask("req", "Send the report")
+	base := time.Now().Add(-time.Minute)
+	at := func(seconds int) time.Time { return base.Add(time.Duration(seconds) * time.Second) }
+	notConnected := `{"ok":false,"error":"phone bridge not connected"}`
 
-	state := manager.UpdateFromRunEvent("req-1", RunEvent{
-		Type:      "role_output",
-		Role:      "agent",
-		Content:   `{"plan":["Open Maps","Search restaurant"]}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "Planning: Open Maps" {
-		t.Fatalf("agent step = %#v, want Open Maps", state)
+	steps := []struct {
+		name   string
+		event  RunEvent
+		want   LiveActivityDisplay
+		timer  time.Time // zero: no timer
+		status string
+	}{
+		{
+			name:  "model request",
+			event: RunEvent{Type: runEventModelTurnStart, Timestamp: at(1)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageThinking, Title: "Thinking", Short: "Think", Detail: "Analyzing the task and preparing the next step"},
+			timer: at(1),
+		},
+		{
+			name:  "reasoning keeps the model timer",
+			event: RunEvent{Type: runEventReasoningDelta, ReasoningContent: "The report is in Mail", Timestamp: at(2)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageThinking, Title: "Thinking", Short: "Think", Detail: "Analyzing the task and preparing the next step"},
+			timer: at(1),
+		},
+		{
+			name:  "tap",
+			event: RunEvent{Type: runEventToolCall, ToolName: "touch_gesture", ToolInput: `{"type":"tap"}`, Timestamp: at(3)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Tap", Detail: "Tapping the screen", ToolLabel: "Touch"},
+			timer: at(3),
+		},
+		{
+			name:  "screen read after the tap",
+			event: RunEvent{Type: runEventToolProgress, ProgressKey: toolProgressReadScreen, Timestamp: at(4)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageObserving, Title: "Checking screen", Short: "Screen", Detail: "Reading the screen after the action", ToolLabel: "Touch"},
+			timer: at(4),
+		},
+		{
+			name:  "tap done",
+			event: RunEvent{Type: "tool_result", ToolName: "touch_gesture", Timestamp: at(5)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Touch", Detail: "Action sent; checking result", ToolLabel: "Touch"},
+		},
+		{
+			name:  "app search names the tool in words",
+			event: RunEvent{Type: runEventToolCall, ToolName: toolSearchLaunchApp, ToolInput: `{"query":"Mail"}`, Timestamp: at(6)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Open app", Detail: "Finding and opening the app", ToolLabel: "Find and open app"},
+			timer: at(6),
+		},
+		{
+			name:  "accepted launch waits for the screen",
+			event: RunEvent{Type: "tool_result", ToolName: toolSearchLaunchApp, Timestamp: at(7)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageObserving, Title: "Checking screen", Short: "Screen", Detail: "Launch requested; checking the target screen", ToolLabel: "Find and open app"},
+		},
+		{
+			name:  "link",
+			event: RunEvent{Type: runEventToolCall, ToolName: toolOpenURL, ToolInput: `{"url":"https://example.com"}`, Timestamp: at(8)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Link", Detail: "Opening https://example.com", ToolLabel: "Open link"},
+			timer: at(8),
+		},
+		{
+			name:  "progress in the same stage keeps the tool timer",
+			event: RunEvent{Type: runEventToolProgress, ProgressKey: toolProgressBrowserSearch, Timestamp: at(9)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Link", Detail: "Opening the browser through system search", ToolLabel: "Open link"},
+			timer: at(8),
+		},
+		{
+			name:  "tool outside the catalog",
+			event: RunEvent{Type: runEventToolCall, ToolName: "mcp_ticket_lookup", Timestamp: at(10)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Tool", Detail: "Using a tool", ToolLabel: "Use tool"},
+			timer: at(10),
+		},
+		{
+			name:  "clipboard",
+			event: RunEvent{Type: runEventToolCall, ToolName: toolBridgeClipboard, ToolInput: `{"action":"read"}`, Timestamp: at(11)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Clipboard", Detail: "Reading clipboard", ToolLabel: "Clipboard"},
+			timer: at(11),
+		},
+		{
+			name:   "closed app asks for Aico App",
+			event:  RunEvent{Type: "tool_result", ToolName: toolBridgeClipboard, Content: notConnected, Timestamp: at(12)},
+			want:   LiveActivityDisplay{Stage: LiveActivityStageWaitingApp, Title: "Open Aico App", Short: "Open app", Detail: "Open Aico App to continue"},
+			status: LiveActivityStatusNeedsApp,
+		},
+		{
+			name:   "the model's next request keeps the prompt",
+			event:  RunEvent{Type: runEventModelTurnStart, Timestamp: at(13)},
+			want:   LiveActivityDisplay{Stage: LiveActivityStageWaitingApp, Title: "Open Aico App", Short: "Open app", Detail: "Open Aico App to continue"},
+			status: LiveActivityStatusNeedsApp,
+		},
+		{
+			name:  "screenshot",
+			event: RunEvent{Type: runEventToolCall, ToolName: "screenshot", Timestamp: at(14)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageObserving, Title: "Checking screen", Short: "Screen", Detail: "Checking the screen", ToolLabel: "Look at screen"},
+			timer: at(14),
+		},
+		{
+			name:  "a failed tool shows no error text",
+			event: RunEvent{Type: "tool_result", ToolName: "screenshot", IsError: true, Content: "capture of 4111 1111 timed out", Timestamp: at(15)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageRecovering, Title: "Action blocked", Short: "Blocked", Detail: "Problem: Look at screen", ToolLabel: "Look at screen"},
+		},
+		{
+			name:  "plan",
+			event: RunEvent{Type: "role_output", Role: "agent", Content: `{"plan":["Open Maps","Search restaurant"]}`, Timestamp: at(16)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageThinking, Title: "Thinking", Short: "Think", Detail: "Planning: Open Maps"},
+			timer: at(16),
+		},
 	}
-
-	state = manager.UpdateFromRunEvent("req-1", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "open_app",
-		ToolInput: `{"app":"Maps"}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "Opening Maps" || state.CurrentApp != "Maps" || state.Phase != LiveActivityPhaseActing || state.RequiresApp {
-		t.Fatalf("open_app step = %#v, want targeted app step and current app", state)
-	}
-
-	state = manager.UpdateFromRunEvent("req-1", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "screenshot",
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "Checking the screen" {
-		t.Fatalf("screenshot step = %#v, want Checking the screen", state)
+	for _, step := range steps {
+		state := manager.UpdateFromRunEvent("req", step.event)
+		if state == nil {
+			t.Fatalf("%s: state = nil", step.name)
+		}
+		got := state.Display
+		got.TimerStartedAt = nil
+		if got != step.want {
+			t.Errorf("%s: display = %+v, want %+v", step.name, got, step.want)
+		}
+		if timer := state.Display.TimerStartedAt; (timer == nil) != step.timer.IsZero() || (timer != nil && !timer.Equal(step.timer)) {
+			t.Errorf("%s: timer = %v, want %v", step.name, timer, step.timer)
+		}
+		if status := firstNonEmptyString([]string{step.status, LiveActivityStatusRunning}); state.Status != status {
+			t.Errorf("%s: status = %q, want %q", step.name, state.Status, status)
+		}
 	}
 }
 
-func TestLiveActivityManagerLocalizesTextByLocale(t *testing.T) {
+func TestLiveActivityDisplayUsesTheAgentLanguage(t *testing.T) {
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "zh-CN", newTestLogger())
-	if manager == nil {
-		t.Fatal("NewLiveActivityManager() = nil")
-	}
-	manager.StartTask("req-zh", "预订餐厅")
+	manager.StartTask("req", "预订餐厅")
 
-	state := manager.UpdateFromRunEvent("req-zh", RunEvent{
-		Type:      "role_output",
-		Role:      "agent",
-		Content:   `{"plan":["打开地图"]}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "规划：打开地图" {
-		t.Fatalf("zh plan step = %q, want 规划：打开地图", state.CurrentStep)
+	state := manager.UpdateFromRunEvent("req", RunEvent{Type: runEventToolCall, ToolName: toolOpenApp, ToolInput: `{"app":"地图"}`})
+	want := LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "操作中", Short: "打开应用", Detail: "正在打开地图", ToolLabel: "打开应用"}
+	if got := state.Display; got.TimerStartedAt == nil || state.Locale != "zh-CN" {
+		t.Fatalf("zh state = %#v", state)
+	} else if got.TimerStartedAt = nil; got != want {
+		t.Fatalf("zh display = %+v, want %+v", got, want)
 	}
-
-	state = manager.UpdateFromRunEvent("req-zh", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "screenshot",
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "正在查看屏幕" {
-		t.Fatalf("zh screenshot step = %q, want 正在查看屏幕", state.CurrentStep)
-	}
-
-	state = manager.UpdateFromRunEvent("req-zh", RunEvent{
-		Type:     "tool_result",
-		ToolName: "screenshot",
-	})
-	if state == nil || state.CurrentStep != "已查看屏幕" {
-		t.Fatalf("zh screenshot result step = %q, want 已查看屏幕", state.CurrentStep)
-	}
-
-	state = manager.UpdateFromRunEvent("req-zh", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "open_url",
-		ToolInput: `{"url":"https://example.com"}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "正在打开https://example.com" {
-		t.Fatalf("zh open_url step = %q, want 正在打开https://example.com", state.CurrentStep)
+	state = manager.UpdateFromRunEvent("req", RunEvent{Type: runEventToolProgress, ProgressKey: toolProgressOpenTargetApp})
+	if state.Display.Short != "跳转" || state.Display.Detail != "即将跳转，正在打开目标应用" {
+		t.Fatalf("zh progress = %+v", state.Display)
 	}
 
 	manager.Reconfigure(LiveActivityConfig{}, "en-US")
-	state = manager.UpdateFromRunEvent("req-zh", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "screenshot",
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.CurrentStep != "Checking the screen" {
-		t.Fatalf("en screenshot step after reconfigure = %q, want Checking the screen", state.CurrentStep)
+	state = manager.UpdateFromRunEvent("req", RunEvent{Type: runEventToolCall, ToolName: "screenshot"})
+	if state.Locale != "en-US" || state.Display.Detail != "Checking the screen" || state.Display.ToolLabel != "Look at screen" {
+		t.Fatalf("display after switching to English = %#v", state)
 	}
 }
 
-func TestLiveActivityManagerPublishesToolAndThinkingDetails(t *testing.T) {
+func TestLiveActivityOpenURLDetailFollowsTheScheme(t *testing.T) {
+	tests := map[string]string{
+		"https://example.com":                     "Opening https://example.com",
+		"sms:+15551234567?body=hello":             "Opening message composer",
+		"mailto:user@example.com?subject=hello":   "Opening email composer",
+		"tel:+15551234567":                        "Opening phone",
+		"shortcuts://run-shortcut?name=Commuting": "Opening link",
+	}
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
-	manager.StartTask("req-details", "Open Settings")
-
-	state := manager.UpdateFromRunEvent("req-details", RunEvent{
-		Type:             "role_output",
-		Role:             "agent",
-		Content:          `{"plan":["Open Settings"]}`,
-		ReasoningContent: "Checking the current screen state",
-		Timestamp:        time.Now(),
-	})
-	if state == nil || state.ToolStatus != "processing" || state.CurrentAction != "process" {
-		t.Fatalf("role output details = %#v", state)
-	}
-
-	state = manager.UpdateFromRunEvent("req-details", RunEvent{
-		Type:             runEventReasoningDelta,
-		ReasoningContent: "Checking the current screen state",
-		Timestamp:        time.Now(),
-	})
-	if state == nil || state.ToolStatus != "thinking" || state.CurrentAction != "think" {
-		t.Fatalf("thinking details = %#v", state)
-	}
-
-	startedAt := time.Now().Add(-2 * time.Second)
-	state = manager.UpdateFromRunEvent("req-details", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "screenshot",
-		Content:   "Checking the current screen",
-		Timestamp: startedAt,
-	})
-	if state == nil || state.ToolStatus != "running" || state.ToolStartedAt == nil || !state.ToolStartedAt.Equal(startedAt) {
-		t.Fatalf("tool start details = %#v", state)
-	}
-
-	state = manager.UpdateFromRunEvent("req-details", RunEvent{
-		Type:       runEventToolProgress,
-		ToolStatus: "running",
-		Content:    "Still checking the current screen",
-		Timestamp:  startedAt.Add(5 * time.Second),
-	})
-	if state == nil || state.ToolStartedAt == nil || !state.ToolStartedAt.Equal(startedAt) {
-		t.Fatalf("tool progress reset start time: %#v", state)
-	}
-
-	state = manager.UpdateFromRunEvent("req-details", RunEvent{
-		Type:      "tool_result",
-		ToolName:  "screenshot",
-		Content:   `{"summary":"Current screen captured"}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.ToolStatus != "succeeded" || state.ToolStartedAt != nil {
-		t.Fatalf("tool result details = %#v", state)
-	}
-}
-
-func TestLiveActivityOpenURLUsesSchemeSpecificStatus(t *testing.T) {
-	tests := []struct {
-		name string
-		url  string
-		app  string
-		step string
-	}{
-		{name: "web", url: "https://example.com", app: "Browser", step: "Opening https://example.com"},
-		{name: "sms", url: "sms:+15551234567?body=hello", app: "Messages", step: "Opening message composer"},
-		{name: "email", url: "mailto:user@example.com?subject=hello", app: "Mail", step: "Opening email composer"},
-		{name: "phone", url: "tel:+15551234567", app: "Phone", step: "Opening phone"},
-	}
-
-	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
-	text := manager.getLiveActivityText()
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			event := RunEvent{ToolName: toolOpenURL, ToolInput: jsonString(map[string]string{"url": tt.url})}
-			status := liveActivityToolCallStatus(event, text)
-			if status.app != tt.app || status.step != tt.step {
-				t.Fatalf("status = %#v, want app=%q step=%q", status, tt.app, tt.step)
-			}
-			if got := liveActivityAppFromToolCall(event, text); got != tt.app {
-				t.Fatalf("liveActivityAppFromToolCall() = %q, want %q", got, tt.app)
-			}
-		})
-	}
-	if got := liveActivityToolResultStep(toolOpenURL, text); got != "Link opened" {
-		t.Fatalf("liveActivityToolResultStep(open_url) = %q, want Link opened", got)
-	}
-}
-
-func TestLiveActivityManagerNeedsAppWhenBridgeUnavailable(t *testing.T) {
-	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
-	manager.StartTask("req-1", "Read clipboard")
-
-	state := manager.UpdateFromRunEvent("req-1", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  "bridge_clipboard",
-		ToolInput: `{"action":"read"}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.Status != LiveActivityStatusRunning || state.Phase != LiveActivityPhasePhoneBridge || !state.RequiresApp {
-		t.Fatalf("clipboard call state = %#v, want phone bridge state requiring app", state)
-	}
-	if state.CurrentStep != "Reading clipboard" {
-		t.Fatalf("clipboard call step = %q, want Reading clipboard", state.CurrentStep)
-	}
-
-	state = manager.UpdateFromRunEvent("req-1", RunEvent{
-		Type:      "tool_result",
-		ToolName:  "bridge_clipboard",
-		ToolInput: `{"action":"read"}`,
-		Content:   `{"ok":false,"error":"phone bridge not connected"}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.Status != LiveActivityStatusNeedsApp || state.Phase != LiveActivityPhaseWaitingApp || !state.RequiresApp {
-		t.Fatalf("bridge unavailable state = %#v, want needs_app", state)
-	}
-	if state.CurrentStep != "Open the companion app to continue" || state.ShowsProgress {
-		t.Fatalf("bridge unavailable display = %#v, want open companion app without progress", state)
+	manager.StartTask("req", "Open a link")
+	for url, want := range tests {
+		state := manager.UpdateFromRunEvent("req", RunEvent{Type: runEventToolCall, ToolName: toolOpenURL, ToolInput: jsonString(map[string]string{"url": url})})
+		if state.Display.Detail != want {
+			t.Errorf("open_url %s: detail = %q, want %q", url, state.Display.Detail, want)
+		}
 	}
 }
 
 func TestLiveActivityManagerKeepsHumanHandoffVisible(t *testing.T) {
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 	manager.StartTask("req-handoff", "Complete login")
+	handoff := `{"reason":"verification_code","details":"A verification code is required","suggested_action":"请在手机上输入验证码"}`
 
-	state := manager.UpdateFromRunEvent("req-handoff", RunEvent{
-		Type:      runEventToolCall,
-		ToolName:  toolUserActionStep,
-		ToolInput: `{"reason":"verification_code","details":"A verification code is required","suggested_action":"请在手机上输入验证码"}`,
-		Content:   "Waiting for the user to complete verification",
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.Status != LiveActivityStatusNeedsApp || state.Phase != LiveActivityPhaseWaitingUser {
-		t.Fatalf("handoff call state = %#v, want needs_app waiting_user", state)
-	}
-	if state.CurrentStep != "请在手机上输入验证码" || state.CurrentAction != "request_user_input" || state.ShowsProgress {
-		t.Fatalf("handoff call display = %#v, want takeover instructions without progress", state)
-	}
-
-	state = manager.UpdateFromRunEvent("req-handoff", RunEvent{
-		Type:      "tool_result",
-		ToolName:  toolUserActionStep,
-		Content:   `{"status":"HUMAN_HANDOFF_REQUESTED","reason":"verification_code","details":"A verification code is required","suggested_action":"请在手机上输入验证码"}`,
-		Timestamp: time.Now(),
-	})
-	if state == nil || state.Status != LiveActivityStatusNeedsApp || state.Phase != LiveActivityPhaseWaitingUser || state.CurrentStep != "请在手机上输入验证码" {
-		t.Fatalf("handoff result state = %#v, want persistent takeover instructions", state)
+	for _, event := range []RunEvent{
+		{Type: runEventToolCall, ToolName: toolUserActionStep, ToolInput: handoff},
+		{Type: "tool_result", ToolName: toolUserActionStep, Content: `{"status":"HUMAN_HANDOFF_REQUESTED","suggested_action":"请在手机上输入验证码"}`},
+		{Type: runEventModelTurnStart},
+		{Type: "assistant_output", Role: "assistant", Content: "Please enter the code"},
+	} {
+		state := manager.UpdateFromRunEvent("req-handoff", event)
+		if state.Status != LiveActivityStatusNeedsApp || state.Display.Stage != LiveActivityStageWaitingUser ||
+			state.Display.Detail != "请在手机上输入验证码" || state.ShowsProgress || state.Display.TimerStartedAt != nil {
+			t.Fatalf("after %s: state = %#v, want takeover instructions", event.Type, state)
+		}
 	}
 
-	state = manager.CompleteTask("req-handoff", "请在手机上输入验证码")
-	if state == nil || state.Status != LiveActivityStatusNeedsApp || state.Phase != LiveActivityPhaseWaitingUser {
-		t.Fatalf("handoff completion state = %#v, want paused needs_app", state)
+	state := manager.CompleteTask("req-handoff", "请在手机上输入验证码")
+	if state.Status != LiveActivityStatusNeedsApp || state.Display.Stage != LiveActivityStageWaitingUser || state.CanStop || state.EndedAt != nil {
+		t.Fatalf("handoff completion = %#v, want paused non-terminal state", state)
 	}
-	if state.CanStop || state.ShowsProgress || state.EndedAt != nil {
-		t.Fatalf("handoff completion lifecycle = %#v, want paused non-terminal state", state)
+}
+
+// The phone draws catalog words as given, so each must exist in both Agent
+// languages and the compact word must fit the compact Dynamic Island.
+func TestLiveActivityCatalogWordsFitThePhone(t *testing.T) {
+	for name := range builtInToolSpecMetadata {
+		if _, ok := liveActivityTools[name]; !ok {
+			t.Errorf("built-in tool %s has no display definition", name)
+		}
+	}
+	stages := map[string]bool{}
+	for stage, words := range liveActivityStages {
+		stages[stage] = true
+		checkLiveActivityWords(t, "stage "+stage, words.title, words.short)
+	}
+	for name, tool := range liveActivityTools {
+		if !stages[tool.stage] {
+			t.Errorf("tool %s: unknown stage %q", name, tool.stage)
+		}
+		checkLiveActivityWords(t, "tool "+name, tool.label, tool.step, tool.short)
+	}
+	checkLiveActivityWords(t, "unknown tool", liveActivityUnknownTool.label, liveActivityUnknownTool.step, liveActivityUnknownTool.short)
+	for key, step := range liveActivityProgressSteps {
+		if !stages[step.stage] {
+			t.Errorf("progress %s: unknown stage %q", key, step.stage)
+		}
+		checkLiveActivityWords(t, "progress "+key, step.detail, step.short)
+	}
+}
+
+// checkLiveActivityWords checks that each copy has both languages and that the
+// last one, the compact word, fits.
+func checkLiveActivityWords(t *testing.T, name string, words ...liveActivityCopy) {
+	t.Helper()
+	for _, w := range words {
+		if strings.TrimSpace(w.zh) == "" || strings.TrimSpace(w.en) == "" {
+			t.Errorf("%s: missing a language in %+v", name, w)
+		}
+	}
+	short := words[len(words)-1]
+	if len([]rune(short.zh)) > liveActivityShortMaxZH || len([]rune(short.en)) > liveActivityShortMaxEN {
+		t.Errorf("%s: compact word %+v is too long", name, short)
+	}
+}
+
+func TestServerLabelsChatToolsInTheAgentLanguage(t *testing.T) {
+	server := &Server{liveActivity: NewLiveActivityManager(LiveActivityConfig{}, "zh-CN", newTestLogger())}
+	for tool, want := range map[string]string{toolSearchLaunchApp: "查找并打开应用", "mcp_ticket_lookup": "使用工具", "": ""} {
+		if got := server.withToolLabel(Message{Type: runEventToolCall, ToolName: tool}).ToolLabel; got != want {
+			t.Errorf("tool %q: label = %q, want %q", tool, got, want)
+		}
+	}
+	server.runtime = &Runtime{config: Config{Locale: "zh-CN"}}
+	server.liveActivity = nil
+	if got := server.withToolLabel(Message{ToolName: toolSearchLaunchApp}).ToolLabel; got != "查找并打开应用" {
+		t.Errorf("Live Activity disabled: chat label = %q", got)
+	}
+}
+
+func TestLiveActivityKeepsScreenAnalysisVisible(t *testing.T) {
+	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
+	manager.StartTask("screen", "Check screen")
+	manager.UpdateFromRunEvent("screen", RunEvent{Type: runEventModelTurnStart, ObservingScreen: true})
+	state := manager.UpdateFromRunEvent("screen", RunEvent{Type: runEventReasoningDelta, ReasoningContent: "private reasoning"})
+	if state.Display.Stage != LiveActivityStageObserving || strings.Contains(state.Display.Detail, "private") {
+		t.Fatalf("screen analysis = %+v", state.Display)
+	}
+	state = manager.UpdateFromRunEvent("screen", RunEvent{Type: runEventModelTurnStart})
+	if state.Display.Stage != LiveActivityStageThinking {
+		t.Fatalf("text-only model turn = %+v", state.Display)
+	}
+}
+
+func TestModelInputObservesScreen(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		attachments []messages.Attachment
+		want        bool
+	}{
+		{name: "text input"},
+		{name: "user photo", attachments: []messages.Attachment{{MIMEType: "image/png", FilePath: "photo.png"}}},
+		{name: "screen observation", attachments: []messages.Attachment{{MIMEType: "image/jpeg", Source: messages.AttachmentSourceScreenshotObservation}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := modelInputObservesScreen([]messages.Message{{Role: messages.MessageRoleState, Attachments: tc.attachments}}); got != tc.want {
+				t.Errorf("observes screen = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -331,18 +356,51 @@ func TestLiveActivityManagerSnapshotActive(t *testing.T) {
 	}
 }
 
-// A failed private tool can echo the user's data in its error; the Live
-// Activity shows the failure without that text.
-func TestLiveActivityManagerHidesPrivateToolErrors(t *testing.T) {
-	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
-	manager.StartTask("req-1", "Read my clipboard")
-	state := manager.UpdateFromRunEvent("req-1", RunEvent{Type: "tool_result", ToolName: toolBridgeClipboard, IsError: true, Content: "clipboard holds 4111 1111 1111 1111"})
-	if state == nil || state.LastError != "" {
-		t.Fatalf("private tool error = %#v", state)
-	}
-	state = manager.UpdateFromRunEvent("req-1", RunEvent{Type: "tool_result", ToolName: "screenshot", IsError: true, Content: "screen capture timed out"})
-	if state == nil || !strings.Contains(state.LastError, "timed out") {
-		t.Fatalf("tool error = %#v", state)
+func TestLiveActivityCompletedRetentionExpiresAndWakesPhone(t *testing.T) {
+	for _, replacement := range []string{"none", "new task", "restarted task"} {
+		t.Run(replacement, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
+				// Observe wake enqueueing without starting the permanent notifier.
+				manager.localNotifyQueue = make(chan struct{}, 1)
+				manager.SetVoiceActive(true)
+				manager.StartTask("first", "First task")
+				manager.CompleteTask("first", "Done")
+				<-manager.localNotifyQueue
+				time.Sleep(liveActivityCompletedRetention - time.Nanosecond)
+				if state := manager.SnapshotCurrentForPhone(""); state.Status != LiveActivityStatusCompleted {
+					t.Fatalf("result expired early: %+v", state)
+				}
+				wantID := "aico_standby"
+				if replacement != "none" {
+					wantID = "second"
+					if replacement == "restarted task" {
+						wantID = "first"
+					}
+					manager.StartTask(wantID, "Next task")
+					if state := manager.SnapshotCurrentForPhone(""); state.RequestID != wantID || !state.CanStop {
+						t.Fatalf("new work did not replace the retained result: %+v", state)
+					}
+					<-manager.localNotifyQueue
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				state := manager.SnapshotCurrentForPhone("")
+				if state.RequestID != wantID || !state.VoiceActive {
+					t.Fatalf("expired completion replaced current task or voice: %+v", state)
+				}
+				select {
+				case <-manager.localNotifyQueue:
+					if replacement == "restarted task" {
+						t.Fatal("old completion cleanup changed a restarted task")
+					}
+				default:
+					if replacement != "restarted task" {
+						t.Fatal("completion expiry did not wake the phone")
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -480,7 +538,7 @@ func TestServerLiveActivityCurrent(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode current response: %v", err)
 	}
-	if resp.Status != "ok" || resp.LiveActivity.RequestID != "req-1" || resp.LiveActivity.Phase != LiveActivityPhasePlanning {
+	if resp.Status != "ok" || resp.LiveActivity.RequestID != "req-1" || resp.LiveActivity.Display.Stage != LiveActivityStageThinking {
 		t.Fatalf("unexpected current response: %#v", resp)
 	}
 }
@@ -556,7 +614,7 @@ func TestServerLiveActivityCurrentFiltersPhoneID(t *testing.T) {
 	if err := json.NewDecoder(missingRec.Body).Decode(&missingResp); err != nil {
 		t.Fatalf("decode missing current response: %v", err)
 	}
-	if missingResp.Status != "not_found" {
+	if missingResp.Status != "ok" {
 		t.Fatalf("unexpected missing current response: %#v", missingResp)
 	}
 }
@@ -576,21 +634,25 @@ func TestServerLiveActivityPhoneIDPreference(t *testing.T) {
 
 func TestServerLiveActivityCurrentEmpty(t *testing.T) {
 	server := &Server{logger: newTestLogger(), liveActivity: NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())}
-
-	req := liveActivityLoopbackRequest("/api/live-activity/current")
-	rec := httptest.NewRecorder()
-	server.handleLiveActivityCurrent(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status code = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		Status string `json:"status"`
-	}
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode current empty response: %v", err)
-	}
-	if resp.Status != "not_found" {
-		t.Fatalf("unexpected current empty response: %#v", resp)
+	voice := server.ClaimRealtimeVoiceSession(Config{}, RealtimeAudioRouteDevice)
+	defer server.EndRealtimeVoiceSession(voice, "")
+	for _, active := range []bool{true, false} {
+		if !active {
+			server.stopRealtimeVoice()
+		}
+		req := liveActivityLoopbackRequest("/api/live-activity/current?phone_id=phone-id")
+		rec := httptest.NewRecorder()
+		server.handleLiveActivityCurrent(rec, req)
+		var resp struct {
+			Status string            `json:"status"`
+			State  LiveActivityState `json:"live_activity"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusOK || resp.Status != "ok" || resp.State.Status != LiveActivityStatusReady || resp.State.CanStop || resp.State.VoiceActive != active || resp.State.PhoneID != "phone-id" {
+			t.Fatalf("voice=%t standby snapshot = %+v", active, resp)
+		}
 	}
 }
 

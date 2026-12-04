@@ -256,8 +256,8 @@ func TestLiveActivityManagerFailTaskUnlessSettledKeepsCanceledState(t *testing.T
 	if state == nil || state.Status != LiveActivityStatusCanceled {
 		t.Fatalf("status = %#v, want the task to stay canceled", state)
 	}
-	if state.LastError != "" {
-		t.Fatalf("last_error = %q, want cancellation to keep an empty error", state.LastError)
+	if state.Display.Stage != LiveActivityStageCanceled || state.Display.Detail != "Canceled" {
+		t.Fatalf("display = %#v, want the cancellation kept", state.Display)
 	}
 }
 
@@ -270,8 +270,8 @@ func TestLiveActivityManagerFailTaskUnlessSettledStillFailsRunningTask(t *testin
 	if state == nil || state.Status != LiveActivityStatusFailed {
 		t.Fatalf("status = %#v, want failed", state)
 	}
-	if state.LastError == "" {
-		t.Fatalf("last_error is empty, want the failure reason")
+	if state.Display.Stage != LiveActivityStageFailed || !strings.Contains(state.Display.Detail, "deadline exceeded") {
+		t.Fatalf("display = %#v, want the failure reason", state.Display)
 	}
 }
 

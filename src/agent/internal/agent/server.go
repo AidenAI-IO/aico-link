@@ -175,6 +175,7 @@ type Message struct {
 	Usage            *messages.Usage     `json:"usage,omitempty"`
 	SpeechEligible   bool                `json:"speech_eligible,omitempty"`
 	ToolName         string              `json:"tool_name,omitempty"`
+	ToolLabel        string              `json:"tool_label,omitempty"`
 	ToolInput        string              `json:"tool_input,omitempty"`
 	ToolError        *ToolError          `json:"tool_error,omitempty"`
 	Attachments      []MessageAttachment `json:"attachments,omitempty"`
@@ -4322,6 +4323,7 @@ func (s *Server) publishMessage(message Message) (Message, bool) {
 	if !ok {
 		return Message{}, false
 	}
+	message = s.withToolLabel(message)
 	// Streaming reasoning is delivered through the request's NDJSON/polling
 	// channel. It is not persisted and should not cause every SSE subscriber to
 	// reload the full history for each token.
@@ -4338,11 +4340,26 @@ func (s *Server) BroadcastMessage(msg Message) {
 	if !ok {
 		return
 	}
+	msg = s.withToolLabel(msg)
 	// Voice/STT runs have no request-scoped NDJSON connection, so their
 	// transient reasoning updates must use the shared SSE channel.
 	if (msg.Status != "streaming" || msg.Source == "voice") && s.eventBroadcaster != nil {
 		s.eventBroadcaster.Broadcast(msg)
 	}
+}
+
+// withToolLabel names the message's tool in the Agent language, so clients
+// never show a raw tool identifier.
+func (s *Server) withToolLabel(message Message) Message {
+	if message.ToolName != "" {
+		// Chat labels follow the Agent even when Live Activity is disabled.
+		locale := s.liveActivity.currentLocale()
+		if s.runtime != nil {
+			locale = s.runtime.ConfigSnapshot().LocaleOrDefault()
+		}
+		message.ToolLabel = liveActivityToolLabel(message.ToolName, locale)
+	}
+	return message
 }
 
 func (s *Server) webHistorySnapshot() []Message {
@@ -4368,6 +4385,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	for i, item := range window.Messages {
 		message, ok := webMessageFromContextMessage(item, role)
 		if ok {
+			message = s.withToolLabel(message)
 			message.RequestID = fmt.Sprintf("context-%s-%d", role, window.Start+i)
 			result = append(result, message)
 		}
@@ -4685,10 +4703,7 @@ func (s *Server) handleLiveActivityCurrent(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	phoneID := strings.TrimSpace(r.URL.Query().Get("phone_id"))
-	state := s.liveActivity.SnapshotActive()
-	if phoneID != "" {
-		state = s.liveActivity.SnapshotActiveForPhone(phoneID)
-	}
+	state := s.liveActivity.SnapshotCurrentForPhone(phoneID)
 	w.Header().Set("Content-Type", "application/json")
 	if state == nil {
 		json.NewEncoder(w).Encode(map[string]string{"status": "not_found"})

@@ -1,8 +1,22 @@
 package agent
 
 import (
+	"strings"
+
 	"aico-agent/internal/agent/tts"
 )
+
+// SetPlaybackPreview is optional presentation metadata for audio transports.
+// It never changes synthesis, playback, or response admission.
+func SetPlaybackPreview(audio tts.AudioServiceBackend, text string) {
+	if target, ok := audio.(interface{ SetPlaybackPreview(string) }); ok {
+		text = strings.TrimSpace(text)
+		if runes := []rune(text); len(runes) > 160 {
+			text = string(runes[:160])
+		}
+		target.SetPlaybackPreview(text)
+	}
+}
 
 // voiceSessionPlayback plays replies for a voice conversation. A muted
 // speaker plays silence in place of the reply, so playback timing and
@@ -10,6 +24,10 @@ import (
 type voiceSessionPlayback struct {
 	tts.AudioServiceBackend
 	voice *RealtimeVoiceSession
+}
+
+func (p voiceSessionPlayback) SetPlaybackPreview(text string) {
+	SetPlaybackPreview(p.AudioServiceBackend, text)
 }
 
 func (p voiceSessionPlayback) WritePlayChunk(sessionID uint64, data []byte, isFinal bool) error {
