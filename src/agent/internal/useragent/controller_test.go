@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -12,6 +13,18 @@ import (
 func TestControllerCancellationRetainsAdmissionAndModeUntilSettled(t *testing.T) {
 	c := New[string, string](Classic)
 	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseEngine := func() { releaseOnce.Do(func() { close(release) }) }
+	submitCtx, cancelSubmit := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancelSubmit(); releaseEngine(); c.Close() })
+	wait := func(ch <-chan struct{}, name string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for %s", name)
+		}
+	}
 	c.Bind(Classic, EngineFunc[string, string](func(ctx context.Context, _ string) (string, error) {
 		close(started)
 		<-ctx.Done()
@@ -21,10 +34,10 @@ func TestControllerCancellationRetainsAdmissionAndModeUntilSettled(t *testing.T)
 	}))
 	c.Bind(Realtime, EngineFunc[string, string](func(_ context.Context, input string) (string, error) { return "realtime:" + input, nil }))
 	done := make(chan error, 1)
-	go func() { _, err := c.Submit(context.Background(), "first", false); done <- err }()
-	<-started
+	go func() { _, err := c.Submit(submitCtx, "first", false); done <- err }()
+	wait(started, "engine start")
 	c.Interrupt()
-	<-cancelled
+	wait(cancelled, "engine cancellation")
 	if _, err := c.Submit(context.Background(), "second", false); !errors.Is(err, ErrBusy) {
 		t.Fatalf("new input admitted before cancel acknowledgement: %v", err)
 	}
@@ -37,9 +50,14 @@ func TestControllerCancellationRetainsAdmissionAndModeUntilSettled(t *testing.T)
 	if mode != Classic || epoch != 1 {
 		t.Fatalf("failed switch changed state: %s/%d", mode, epoch)
 	}
-	close(release)
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	releaseEngine()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cancelled submission to settle")
 	}
 	if err := c.SetMode(context.Background(), Realtime); err != nil {
 		t.Fatal(err)

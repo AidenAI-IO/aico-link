@@ -54,9 +54,32 @@ func TestUserAgentMigrationKeepsDisplayedHistoryArtifactsAndRollbackTurns(t *tes
 	if adopted.GetSessionID() != m.GetSessionID() {
 		t.Fatal("migration chose the target mode's old history")
 	}
-	if _, err := adopted.ReadAttachment(filepath.Base(attachment.FilePath)); err != nil {
-		t.Fatalf("migrated artifact: %v", err)
+	assertTranscriptAttachment := func(manager *contextmanager.ContextManager, destination string) {
+		t.Helper()
+		rel, err := filepath.Rel(backend, attachment.FilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range manager.CloneMessageList() {
+			if message.Content != "classic history" {
+				continue
+			}
+			if len(message.Attachments) != 1 {
+				t.Fatalf("history attachments: %#v", message.Attachments)
+			}
+			path := message.Attachments[0].FilePath
+			if want := filepath.Join(destination, rel); path != want {
+				t.Fatalf("transcript attachment path = %q, want %q", path, want)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != "image evidence" {
+				t.Fatalf("transcript attachment content = %q, error = %v", data, err)
+			}
+			return
+		}
+		t.Fatal("classic history missing from transcript")
 	}
+	assertTranscriptAttachment(adopted, user)
 	if err := adopted.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "new unified turn"}); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +97,7 @@ func TestUserAgentMigrationKeepsDisplayedHistoryArtifactsAndRollbackTurns(t *tes
 	if got := restored.CloneMessageList(); got[len(got)-1].Content != "new unified turn" {
 		t.Fatal("rollback discarded new user turns")
 	}
+	assertTranscriptAttachment(restored, backend)
 }
 
 func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
