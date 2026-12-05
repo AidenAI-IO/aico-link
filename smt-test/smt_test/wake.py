@@ -21,7 +21,10 @@ GPIOA = 0x48000000
 GPIO_CTL, GPIO_ISTAT, GPIO_BOP, GPIO_BC = 0x00, 0x10, 0x18, 0x28
 PA8_EXT_WAKE, PA12_RV_WAKE = 8, 12
 PULSE_S = 0.2           # the firmware debounces EXT_WAKE_IN for 30 ms
-WATCH_S = 1.0           # how long to look for the PA12 pulse after raising PA8
+HOLD_S = 1.0            # PA8 stays high until PA12 answers, at most this long
+WATCH_S = 1.0           # how long to look for the PA12 pulse after releasing PA8
+GAP_S = 0.2             # PA8 low between attempts, so the firmware sees a new high
+ATTEMPTS = 2
 DEEP_SETTLE_S = 2.0     # wait after the deep-sleep entry marker before waking
 DEEP_ENTRY_WAIT_S = 20  # extra time allowed for the deep-sleep entry marker
 DEEP_EXIT_WAIT_S = 6
@@ -31,28 +34,57 @@ MARKER = re.compile(r"AICO-SLEEP-ARMED mode=(\w+) wake=(\w+) hold_s=(\d+)(?: fal
 # whatever the kernel console log level.
 DEEP_ENTRY = "-WFI-"
 DEEP_EXIT = "rv1106 exit sleep"
-WAKE_STATUS = re.compile(r"wake up status:([0-9a-fA-F]+)")
-GPIO0_WAKE = re.compile(r"GPIO0 interrupt wakeup:([0-9a-fA-F]+)")
+# Printed as "wake up status:0x00000002" and "GPIO0 interrupt wakeup:0x00000010".
+WAKE_STATUS = re.compile(r"wake up status:\s*(?:0[xX])?([0-9a-fA-F]+)")
+GPIO0_WAKE = re.compile(r"GPIO0 interrupt wakeup:\s*(?:0[xX])?([0-9a-fA-F]+)")
 GPIO0_A4 = 1 << 4
 
 
-def pulse_ext_wake(target, pulse_s=PULSE_S, watch_s=WATCH_S):
-    """Drive PA8 high for pulse_s, then restore it; True when PA12 went high."""
+def pulse_ext_wake(target, pulse_s=PULSE_S, hold_s=HOLD_S, watch_s=WATCH_S):
+    """Raise PA8 until PA12 answers, then restore it.
+
+    PA8 stays high for at least pulse_s and until PA12 goes high, at most
+    hold_s. Returns (PA12 went high, PA8 was high before it was driven,
+    PA8 reads while driven, of them high). The firmware triggers on a low to
+    high change held for 30 ms: a PA8 that was already high gives it no edge,
+    and one that the board pulls low now and then shows up as missing highs.
+    """
     shift = 2 * PA8_EXT_WAKE
     saved = target.read32(GPIOA + GPIO_CTL) & (3 << shift)
+    high_before = bool(target.read32(GPIOA + GPIO_ISTAT) & (1 << PA8_EXT_WAKE))
     seen = False
+    reads = highs = 0
     started = time.monotonic()
     target.write32(GPIOA + GPIO_BOP, 1 << PA8_EXT_WAKE)
     try:
         target.write32(GPIOA + GPIO_CTL, (target.read32(GPIOA + GPIO_CTL) & ~(3 << shift)) | (1 << shift))
-        while time.monotonic() - started < pulse_s:
-            seen = seen or bool(target.read32(GPIOA + GPIO_ISTAT) & (1 << PA12_RV_WAKE))
+        while True:
+            elapsed = time.monotonic() - started
+            if elapsed >= hold_s or (seen and elapsed >= pulse_s):
+                break
+            pins = target.read32(GPIOA + GPIO_ISTAT)
+            reads += 1
+            highs += bool(pins & (1 << PA8_EXT_WAKE))
+            seen = seen or bool(pins & (1 << PA12_RV_WAKE))
     finally:
         target.write32(GPIOA + GPIO_CTL, (target.read32(GPIOA + GPIO_CTL) & ~(3 << shift)) | saved)
         target.write32(GPIOA + GPIO_BC, 1 << PA8_EXT_WAKE)
-    while not seen and time.monotonic() - started < pulse_s + watch_s:
+    released = time.monotonic()
+    while not seen and time.monotonic() - released < watch_s:
         seen = bool(target.read32(GPIOA + GPIO_ISTAT) & (1 << PA12_RV_WAKE))
-    return seen
+    return seen, high_before, reads, highs
+
+
+def mcu_log_tail(target, lines=30):
+    """The newest lines of the MCU RAM log, for the run log after a missed wake."""
+    from . import mcu
+
+    try:
+        sram = mcu.read_sram(target)
+    except Exception as exc:  # the log is only a diagnostic
+        return [f"(MCU log unreadable: {exc})"]
+    found = mcu.find_log(sram)
+    return mcu.log_text(sram, found[0]).splitlines()[-lines:] if found else []
 
 
 def deep_wake_items(text):
@@ -119,17 +151,33 @@ def handle_marker(ctx, rep, console, line, prefix=""):
             rep.passed(f"{prefix}RV1106 进入深度睡眠（{entered - armed:.1f} 秒后出现 {DEEP_ENTRY}）")
     if wake == "external":
         rep.detail(f"{prefix}通过 SWD 拉高 EXT_WAKE_IN（MCU PA8）")
-        rep.log("host", f"EXT_WAKE_IN pulse {PULSE_S * 1000:.0f} ms ({mode})")
+        rep.log("host", f"EXT_WAKE_IN high {PULSE_S * 1000:.0f}-{HOLD_S * 1000:.0f} ms until PA12 answers ({mode})")
         try:
-            pulsed = pulse_ext_wake(session.target)
+            for attempt in range(1, ATTEMPTS + 1):
+                if attempt > 1:
+                    time.sleep(GAP_S)
+                    rep.log("host", f"EXT_WAKE_IN pulse again (attempt {attempt})")
+                pulsed, high_before, reads, highs = pulse_ext_wake(session.target)
+                if pulsed:
+                    break
+                rep.log("host", f"no PA12 pulse; PA8 was {'high' if high_before else 'low'} before, "
+                                f"high in {highs} of {reads} reads while driven")
+                for log_line in mcu_log_tail(session.target):
+                    rep.log("mcu", log_line)
         except Exception as exc:
             rep.fail(f"{prefix}通过 SWD 驱动 EXT_WAKE_IN 失败：{exc}")
             return True
-        if pulsed:
+        if pulsed and attempt == 1:
             rep.passed(f"{prefix}MCU 收到 EXT_WAKE_IN 后在 PA12 发出唤醒脉冲")
+        elif pulsed:
+            rep.warn(f"{prefix}MCU 第 {attempt} 次拉高 EXT_WAKE_IN 后才在 PA12 发出唤醒脉冲"
+                     "（第一次没有响应，MCU 日志见运行记录）")
+        elif not highs:
+            rep.fail(f"{prefix}通过 SWD 拉高 PA8 后读回仍为低电平：EXT_WAKE_IN 被外部拉低"
+                     "（检查 J17 模式开关与 PA8 焊接）")
         else:
             rep.fail(f"{prefix}MCU 收到 EXT_WAKE_IN 后 PA12 没有唤醒脉冲"
-                     "（板型不是 SGM41574，或 MCU 固件不支持 EXT_WAKE_IN）")
+                     "（板型不是 SGM41574，或 MCU 固件不支持 EXT_WAKE_IN；MCU 日志见运行记录）")
         deadline = time.monotonic() + DEEP_EXIT_WAIT_S
     else:
         deadline = armed + fallback_s + DEEP_ENTRY_WAIT_S

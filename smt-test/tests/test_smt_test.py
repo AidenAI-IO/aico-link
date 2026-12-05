@@ -389,14 +389,16 @@ class RunTest(unittest.TestCase):
 class FakeGPIOTarget:
     """GD32 GPIOA registers; the "firmware" pulses PA12 while PA8 is driven high."""
 
-    def __init__(self, on_pulse=None):
+    def __init__(self, on_pulse=None, deaf=0):
         self.ctl, self.octl, self.on_pulse = 0x2800_0000, 0, on_pulse
+        self.deaf = deaf  # how many PA8 highs the firmware misses
+        self.highs = 0
 
     def read32(self, address):
         if address == wake.GPIOA + wake.GPIO_CTL:
             return self.ctl
         if address == wake.GPIOA + wake.GPIO_ISTAT:
-            driven = (self.ctl >> 16) & 3 == 1 and self.octl & (1 << 8)
+            driven = (self.ctl >> 16) & 3 == 1 and self.octl & (1 << 8) and self.highs > self.deaf
             if driven and self.on_pulse:
                 self.on_pulse()
                 self.on_pulse = None
@@ -405,6 +407,8 @@ class FakeGPIOTarget:
 
     def write32(self, address, value):
         if address == wake.GPIOA + wake.GPIO_CTL:
+            if (value >> 16) & 3 == 1 and (self.ctl >> 16) & 3 != 1:
+                self.highs += 1
             self.ctl = value
         elif address == wake.GPIOA + wake.GPIO_BOP:
             self.octl |= value
@@ -415,10 +419,18 @@ class FakeGPIOTarget:
 
 
 class WakeTest(unittest.TestCase):
+    # As rv1106_pm prints it on the debug UART.
+    WAKE_REPORT = (b"4321dcba0-wake up status:0x00000002\r\nwake up information:\r\n"
+                   b"GPIO0 interrupt wakeup:0x00000010\r\nrv1106 exit sleep\r\n")
+
     def test_deep_sleep_is_woken_through_ext_wake_in(self):
+        for deaf, results in ((0, ["PASS", "PASS", "PASS"]), (1, ["PASS", "WARN", "PASS"])):
+            with self.subTest(deaf=deaf):
+                self.wake_deep_sleep(deaf, results)
+
+    def wake_deep_sleep(self, deaf, results):
         con = console.Console(ScriptedTransport())
-        target = FakeGPIOTarget(on_pulse=lambda: con.feed(
-            b"wake up status:10\r\nGPIO0 interrupt wakeup:10\r\nrv1106 exit sleep\r\n"))
+        target = FakeGPIOTarget(on_pulse=lambda: con.feed(self.WAKE_REPORT), deaf=deaf)
 
         class Session:
             pass
@@ -441,10 +453,11 @@ class WakeTest(unittest.TestCase):
             wake.DEEP_SETTLE_S = original
             con.close()
         self.assertTrue(handled)
-        self.assertEqual([result for result, _ in rep.items], ["PASS", "PASS", "PASS"])
+        self.assertEqual([result for result, _ in rep.items], results)
         self.assertIn("GPIO0_A4", rep.items[-1][1])
         self.assertEqual((target.ctl, target.octl), (0x2800_0000, 0))  # PA8 is an input again
-        self.assertEqual(wake.deep_wake_items("wake up status:10\nGPIO0 interrupt wakeup:2\n")[0][0], "FAIL")
+        self.assertEqual(wake.deep_wake_items("wake up status:0x00000002\n"
+                                              "GPIO0 interrupt wakeup:0x00000004\n")[0][0], "FAIL")
 
 
 FAKE_UPGRADE_TOOL = """#!/bin/sh
