@@ -182,7 +182,8 @@ def step_console(ctx, rep):
         transport = SerialTransport(port)
     except Exception as exc:
         transcript.close()
-        rep.fail(f"无法打开 RV1106 调试串口 {port}：{exc}")
+        busy = "：串口正被其他程序占用（如 screen 或串口助手），请先关闭它" if any(word in str(exc).lower() for word in ("busy", "denied")) else ""  # macOS/Linux, Windows
+        rep.fail(f"无法打开 RV1106 调试串口 {port}{busy}（{exc}）")
         return
     log = ctx["log"]
     console = Console(transport, transcript, lambda line: log("rv", line))

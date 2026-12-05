@@ -169,8 +169,26 @@ def open_session(probe, frequency):
         "auto_unlock": False,
         "no_config": True,
     })
+    return open_or_release(session)
+
+
+def open_or_release(session):
+    """Open a pyOCD session, releasing the probe when opening fails.
+
+    pyOCD claims the probe before it reaches the target, and a failed open
+    (no target power, SWD wiring) keeps that claim: every later session in this
+    process, and so every later run, would fail with "Unable to claim
+    interface" until the station restarts.
+    """
     with USB_LOCK:
-        session.open()
+        try:
+            session.open()
+        except BaseException:
+            try:
+                session.close()
+            except Exception:
+                pass
+            raise
     return session
 
 

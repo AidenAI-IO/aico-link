@@ -163,7 +163,7 @@ class Station:
         mcu_port = by_device.get(request.get("mcu_port"))
         rv_port = by_device.get(request.get("rv_port"))
         if mcu_port is None or rv_port is None:
-            raise ValueError("请选择两个已连接的串口")
+            raise ValueError("请选择已连接的 MCU SWD 串口和 RV1106 调试串口")
         suites = [s for s in request.get("suites", rv.SUITE_ORDER) if s in rv.SUITES]
         reference = (request.get("mcu_reference") or "").strip()
         try:

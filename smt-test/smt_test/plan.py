@@ -15,12 +15,12 @@ SUITE_WEIGHTS = {"lowlevel": 40, "audio": 90, "hdmi": 60, "mcu": 40, "peripheral
 
 
 def step_ports(ctx, rep):
+    # The probe's serial port may carry the RV1106 debug UART: pyOCD drives SWD
+    # through the probe's other USB interface, so both can share one port.
     mcu_port, rv_port = ctx["mcu_port"], ctx["rv_port"]
-    if mcu_port["device"] == rv_port["device"]:
-        rep.fail("MCU SWD 串口与 RV1106 调试串口选成了同一个")
-        return
     rep.passed(f"MCU SWD 串口：{mcu_port['device']}（{mcu_port.get('description') or '?'}）")
-    rep.passed(f"RV1106 调试串口：{rv_port['device']}（{rv_port.get('description') or '?'}）")
+    shared = "，与 MCU SWD 共用调试器" if rv_port["device"] == mcu_port["device"] else ""
+    rep.passed(f"RV1106 调试串口：{rv_port['device']}（{rv_port.get('description') or '?'}{shared}）")
 
 
 def safe_label(label):
@@ -39,7 +39,7 @@ def build(settings):
     """Steps for one run. settings: suites, mcu_reference, ..."""
     steps = [
         Step("ports", "串口确认", "准备", 1, step_ports,
-             description="检查所选的两个串口"),
+             description="检查所选的串口"),
         Step("mcu_connect", "MCU 连接（SWD）", "MCU", 3, mcu.step_connect, ["ports"],
              "通过 SWD 连接 GD32L235，读取内核与器件信息，不暂停、不复位"),
         Step("mcu_firmware", "MCU 固件", "MCU", 4, mcu.step_firmware, ["mcu_connect"],

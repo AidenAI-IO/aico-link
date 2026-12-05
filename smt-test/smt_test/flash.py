@@ -291,9 +291,7 @@ def open_pack_session(probe, pack, frequency):
         "auto_unlock": False, "resume_on_disconnect": False, "reset_type": "sysresetreq",
         "pack": pack, "no_config": True,
     })
-    with mcu.USB_LOCK:
-        session.open()
-    return session
+    return mcu.open_or_release(session)
 
 
 def step_mcu_flash(ctx, rep):

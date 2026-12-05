@@ -51,7 +51,8 @@ async function loadState() {
   $("state-error").textContent = state.error || "";
   const swd = state.ports.find((p) => p.swd_probe);
   fillPorts($("mcu-port"), state.ports, settings.mcu_port, swd && swd.device);
-  fillPorts($("rv-port"), state.ports, settings.rv_port, null);
+  // The debugger's own serial port usually carries the RV1106 debug UART.
+  fillPorts($("rv-port"), state.ports, settings.rv_port, swd && swd.device);
   $("user").value = settings.user || defaults.user || "aico";
   if (!$("password").value) $("password").value = defaults.password || "";
   $("mcu-reference").value = settings.mcu_reference !== undefined ? settings.mcu_reference : (defaults.mcu_reference || "");
@@ -114,13 +115,14 @@ const SWD_NOTE = "所有 V2 板都是 12 接 SWCLK、13 接 SWDIO；SCH V2.19 �
 // UART, and both use SWD with MODE held high. None of these pins overlap.
 const WIRING = {
   pins: {
-    2: ["RV1106 TX", "接 RV1106 调试串口 RX"], 3: ["RV1106 RX", "接 RV1106 调试串口 TX"],
+    2: ["RV1106 TX", "接调试器串口 RX"], 3: ["RV1106 RX", "接调试器串口 TX"],
     9: ["GX8002 RX", "接 GX8002 串口 TX"], 10: ["GX8002 TX", "接 GX8002 串口 RX"],
     ...MODE_JUMPER,
-    12: ["SWCLK", "接调试器 SWCLK"], 13: ["SWDIO", "接调试器 SWDIO"], 16: ["GND", "调试器和两个串口共地"],
+    12: ["SWCLK", "接调试器 SWCLK"], 13: ["SWDIO", "接调试器 SWDIO"], 16: ["GND", "调试器和 GX8002 串口共地"],
   },
   notes: ["检测和烧录共用这套接线，切换页面不用改线。",
           SWD_NOTE,
+          "2、3 脚接调试器自带的串口时，RV1106 调试串口与 MCU SWD 选同一个端口；也可以改接单独的串口模块。",
           "烧录 RV1106 时还要接板上 USB-C，它不经过 J17。",
           "14 脚不接：休眠检测通过 SWD 驱动唤醒引脚。"],
 };
@@ -171,10 +173,6 @@ async function start() {
   };
   if (!body.mcu_port || !body.rv_port) {
     $("start-error").textContent = "请选择 MCU SWD 串口和 RV1106 调试串口";
-    return;
-  }
-  if (body.mcu_port === body.rv_port) {
-    $("start-error").textContent = "两个串口不能相同";
     return;
   }
   $("start").disabled = true;

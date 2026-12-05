@@ -183,6 +183,23 @@ class MCUTest(unittest.TestCase):
                     self.assertIn(fragment, message)
 
 
+class OpenSessionTest(unittest.TestCase):
+    def test_a_failed_open_releases_the_probe(self):
+        class Session:
+            closed = False
+
+            def open(self):
+                raise RuntimeError("SWD/JTAG communication failure (No ACK)")
+
+            def close(self):
+                self.closed = True
+
+        session = Session()
+        with self.assertRaises(RuntimeError):
+            mcu.open_or_release(session)
+        self.assertTrue(session.closed)
+
+
 class RVTest(unittest.TestCase):
     def test_console_state(self):
         self.assertEqual(rv.classify_tail("Debian GNU/Linux 13\naico login: "), "login")
