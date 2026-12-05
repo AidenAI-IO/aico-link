@@ -38,8 +38,9 @@ touches SD-card hardware.
 The manager polls for the configured SD block device and debounces insertion and
 removal. When a card appears, it:
 
-1. Prefers the first partition, falling back to the whole device when there is
-   no partition.
+1. Uses the largest partition, falling back to the whole device when there is
+   no partition. A small partition ahead of the data one (an EFI system
+   partition, the boot partition of a system image) is therefore skipped.
 2. Identifies the filesystem and runs `fsck.<type> -p` with a 60-second deadline.
    An unknown filesystem or missing checker falls back to the mount/probe gate.
    Corrected-error and reboot-recommended statuses (0–3 for ext4/exFAT) proceed
