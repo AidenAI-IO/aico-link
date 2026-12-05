@@ -50,6 +50,9 @@ class AicoPowerTests(unittest.TestCase):
         idle_disabled.write_text("0\n")
         self.patch("CPU_IDLE_DRIVER", idle_driver)
         self.patch("CPU_IDLE_DISABLED", idle_disabled)
+        self.uart_wakeup = self.root / "uart_wakeup"
+        self.uart_wakeup.write_text("enabled\n")
+        self.patch("MCU_UART_WAKEUP", self.uart_wakeup)
         self.wifi = self.patch("wifi")
         self.wifi.return_value = "DISCONNECTED"
         self.patch("os.geteuid", return_value=0)
@@ -369,6 +372,27 @@ class AicoPowerTests(unittest.TestCase):
             return "OK"
         self.wifi.side_effect = request
         return state, events
+
+    def test_only_deep_sleep_takes_the_mcu_uart_out_of_wakeup(self):
+        # A wakeup-enabled port is not restored after deep sleep, and s2idle
+        # still needs it to wake the RV1106.
+        for command, extra, during in (("sleep", (), "enabled\n"),
+                                       ("deep-sleep", ("--wake-line",), "disabled\n")):
+            seen = []
+            write_power = CLI.write_power
+            self.mem_sleep.write_text("[s2idle] deep\n")  # the previous run selected a mode
+
+            def record(path, value, seen=seen, write_power=write_power):
+                if path.name == "state":
+                    seen.append(self.uart_wakeup.read_text())
+                return write_power(path, value)
+
+            with self.subTest(command=command), mock.patch.object(CLI, "write_power", record):
+                result, errors = self.run_command(command, *extra)
+                self.assertEqual(result, 0, errors)
+                self.assertEqual(seen, [during])
+                self.assertEqual(self.uart_wakeup.read_text(), "enabled\n")
+                self.assertFalse(CLI.RECOVERY_STATE.exists())
 
     def test_wifi_is_quiesced_before_mcu_grant_and_restored(self):
         state, events = self.online_wifi()
