@@ -68,13 +68,14 @@ DEFAULT_BUNDLE = os.path.join(TOOL_DIR, "firmware")
 
 
 def step_flash_ports(ctx, rep):
-    ports = [("MCU SWD 串口", ctx.get("mcu_port")), ("GX8002 串口", ctx.get("gx_port"))]
-    chosen = [(name, port) for name, port in ports if port]
-    if len({port["device"] for _, port in chosen}) != len(chosen):
-        rep.fail("MCU SWD 串口与 GX8002 串口选成了同一个")
-        return
-    for name, port in chosen:
-        rep.passed(f"{name}：{port['device']}（{port.get('description') or '?'}）")
+    # SWD and the probe's own serial port are separate USB interfaces, so the
+    # GX8002 UART may be the SWD probe's serial port.
+    mcu_port, gx_port = ctx.get("mcu_port"), ctx.get("gx_port")
+    if mcu_port:
+        rep.passed(f"MCU SWD 串口：{mcu_port['device']}（{mcu_port.get('description') or '?'}）")
+    if gx_port:
+        shared = "，与 MCU SWD 共用调试器" if mcu_port and gx_port["device"] == mcu_port["device"] else ""
+        rep.passed(f"GX8002 串口：{gx_port['device']}（{gx_port.get('description') or '?'}{shared}）")
     if "rv1106" in ctx["targets"]:
         rep.passed("RV1106：通过 USB-C（Maskrom/Loader 模式）烧录")
 

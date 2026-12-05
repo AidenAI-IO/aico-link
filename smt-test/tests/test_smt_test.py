@@ -183,6 +183,17 @@ class MCUTest(unittest.TestCase):
                     self.assertIn(fragment, message)
 
 
+class ReadMCUFlashTest(unittest.TestCase):
+    def test_reads_the_whole_flash_from_list_blocks(self):
+        class Target:  # pyOCD returns a list of ints, not bytes
+            def read_memory_block8(self, address, size):
+                return [(address >> 12) & 0xFF] * size
+
+        data = flash.read_mcu_flash(Target())
+        self.assertEqual(len(data), flash.MCU_FLASH_SIZE)
+        self.assertEqual(data[4096], 1)
+
+
 class OpenSessionTest(unittest.TestCase):
     def test_a_failed_open_releases_the_probe(self):
         class Session:

@@ -275,7 +275,7 @@ def prepare_for_programming(target):
 def read_mcu_flash(target, rep=None, start=0.0, span=0.0):
     data = bytearray()
     for offset in range(0, MCU_FLASH_SIZE, 4096):
-        data += target.read_memory_block8(mcu.FLASH_BASE + offset, 4096)
+        data += bytes(target.read_memory_block8(mcu.FLASH_BASE + offset, 4096))  # pyOCD returns a list
         if rep is not None:
             rep.progress(start + span * (offset + 4096) / MCU_FLASH_SIZE)
     return bytes(data)
@@ -468,7 +468,7 @@ class Relay:
         self.baud = None
         self.tx_bytes = self.rx_bytes = 0
         self.rom_wait = threading.Event()  # bootx is calling the ROM (0xEF at 230400)
-        self.answered = threading.Event()  # the GX8002 sent something back
+        self.answered = threading.Event()  # the GX8002 sent something other than 0x00
         self.finished = threading.Event()
         self.error = None
 
@@ -496,7 +496,8 @@ class Relay:
                 break
             if data:
                 self.rx_bytes += len(data)
-                self.answered.set()
+                if data.strip(b"\x00"):  # the rails switching reads as a 0x00
+                    self.answered.set()
                 try:
                     self.sock.sendall(struct.pack("<BI", 0, len(data)) + data)
                 except OSError:
@@ -520,10 +521,10 @@ class Relay:
                     break
                 payload, buf = buf[5:5 + length], buf[5 + length:]
                 if kind == 0:
-                    self.serial.write(payload)
-                    self.tx_bytes += len(payload)
                     if self.baud == 230400 and payload == b"\xef":
                         self.rom_wait.set()
+                    self.serial.write(payload)
+                    self.tx_bytes += len(payload)
                 elif kind == 1:
                     self.baud = struct.unpack("<I", payload)[0]
                     try:
@@ -545,6 +546,14 @@ class Relay:
                 pass
 
 
+def gx_swd(ctx, action, *args):
+    """Run action(target, *args) over SWD; a failure names what the link is for."""
+    try:
+        return action(ctx["mcu"].target, *args)
+    except Exception as exc:
+        raise RuntimeError(f"无法通过 MCU SWD 控制 GX8002 供电：{exc}") from exc
+
+
 def gx_rails(target):
     a_ctl, a_out = target.read32(GPIOA + GPIO_CTL), target.read32(GPIOA + GPIO_OCTL)
     b_ctl, b_out = target.read32(GPIOB + GPIO_CTL), target.read32(GPIOB + GPIO_OCTL)
@@ -557,10 +566,14 @@ def gx_power_cycle(target, off_s=0.6):
     target.write32(GPIOB + GPIO_CTL, (target.read32(GPIOB + GPIO_CTL) & ~3) | 1)
     target.write32(GPIOA + GPIO_BC, PA1_ASR_IO)
     target.write32(GPIOA + GPIO_CTL, (target.read32(GPIOA + GPIO_CTL) & ~(3 << 2)) | (1 << 2))
+    # pyOCD buffers SWD writes. Start each delay after the rail change reaches the MCU.
+    target.flush()
     time.sleep(off_s)
     target.write32(GPIOA + GPIO_BOP, PA1_ASR_IO)
+    target.flush()
     time.sleep(0.005)
     target.write32(GPIOB + GPIO_BOP, PB0_ASR_CORE)
+    target.flush()
 
 
 def gx_restore(target, saved):
@@ -578,7 +591,10 @@ def run_bootx(ctx, rep, commands, workdir, timeout_s, progress=(0.0, 1.0)):
         handle.write(BRIDGE)
     tcp_port = free_port()
     name = f"aico-smt-bootx-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+    # Even in serial mode bootx initializes libusb and crashes on exit without a USB bus.
+    # An empty bus directory is sufficient; the bridge needs no host USB devices.
     argv = ["docker", "run", "--rm", "--init", "--platform", "linux/amd64", "--name", name,
+            "--tmpfs", "/dev/bus/usb/001:ro",
             "-p", f"127.0.0.1:{tcp_port}:9000", "-v", f"{workdir}:/w", "-v", f"{ctx['bootx']}:/opt/bootx:ro",
             BOOTX_IMAGE, "python3", "-u", "/w/bridge.py",
             "/opt/bootx", "-m", "grus", "-c", commands, "-d", "@TTY@"]
@@ -620,10 +636,9 @@ def run_bootx(ctx, rep, commands, workdir, timeout_s, progress=(0.0, 1.0)):
             raise RuntimeError("无法连接 bootx 运行环境")
         if not relay.rom_wait.wait(20):
             raise RuntimeError("bootx 没有开始呼叫 GX8002 ROM：" + " / ".join(output[-3:]))
-        target = ctx["mcu"].target
         for attempt in range(1, 4):
             rep.detail(f"给 GX8002 重新上电，进入 ROM 下载模式（第 {attempt} 次）")
-            gx_power_cycle(target)
+            gx_swd(ctx, gx_power_cycle)
             if relay.answered.wait(6) or relay.finished.is_set():
                 break
         else:
@@ -707,8 +722,11 @@ def step_gx_flash(ctx, rep):
     workdir = os.path.join(ctx["report_dir"], "gx8002")
     os.makedirs(workdir, exist_ok=True)
     shutil.copyfile(ctx["files"]["gx8002"], os.path.join(workdir, "mcu_nor.bin"))
-    target = ctx["mcu"].target
-    saved = gx_rails(target)
+    try:
+        saved = gx_swd(ctx, gx_rails)
+    except RuntimeError as exc:
+        rep.fail(str(exc))
+        return
     try:
         rep.detail("备份 GX8002 整片 Flash")
         code, output = run_bootx(ctx, rep, f"dump 0x0 {GX_FLASH_SIZE:#x} /w/backup.bin", workdir, 240, (0.0, 0.4))
@@ -768,9 +786,9 @@ def step_gx_flash(ctx, rep):
         rep.fail(str(exc))
     finally:
         try:
-            gx_restore(target, saved)
-        except Exception as exc:
-            rep.warn(f"无法恢复 GX8002 供电引脚原状态：{exc}")
+            gx_swd(ctx, gx_restore, saved)
+        except RuntimeError as exc:
+            rep.warn(f"没有恢复 GX8002 供电引脚原状态：{exc}")
 
 
 # ---------------------------------------------------------------- RV1106

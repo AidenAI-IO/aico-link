@@ -123,6 +123,7 @@ const WIRING = {
   notes: ["检测和烧录共用这套接线，切换页面不用改线。",
           SWD_NOTE,
           "2、3 脚接调试器自带的串口时，RV1106 调试串口与 MCU SWD 选同一个端口；也可以改接单独的串口模块。",
+          "9、10 脚同样可以接调试器自带的串口（烧录 GX8002 时改接过去），这时 GX8002 串口与 MCU SWD 选同一个端口。",
           "烧录 RV1106 时还要接板上 USB-C，它不经过 J17。",
           "14 脚不接：休眠检测通过 SWD 驱动唤醒引脚。"],
 };
@@ -201,7 +202,6 @@ async function startFlash() {
   if (!targets.length) return error("请至少选择一个要烧录的固件");
   if ((targets.includes("mcu") || targets.includes("gx8002")) && !body.mcu_port) return error("请选择 MCU SWD 串口");
   if (targets.includes("gx8002") && !body.gx_port) return error("请选择 GX8002 串口");
-  if (body.gx_port && body.gx_port === body.mcu_port) return error("两个串口不能相同");
   if (targets.includes("rv1106") && !body.confirm_erase) return error("请先勾选确认：RV1106 全量烧录会清空数据");
   $("flash-start").disabled = true;
   try {
