@@ -12,6 +12,7 @@ import json
 import subprocess
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -250,12 +251,29 @@ class AicoPowerTests(unittest.TestCase):
         self.assertEqual(self.state.read_text(), "freeze mem disk\n")
 
     def test_lock_contention_does_not_change_mode_or_suspend(self):
+        self.patch("LOCK_WAIT_S", 0.3)
         with CLI.LOCK_PATH.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result, errors = self.run_command("sleep")
         self.assertEqual(result, 1)
         self.assertTrue(errors.strip())
         self.assert_untouched()
+
+    def test_suspend_waits_for_a_short_lock_holder(self):
+        # The recovery timer holds the lock briefly; a suspend must not fail on it.
+        self.patch("LOCK_WAIT_S", 5)
+        held = CLI.LOCK_PATH.open("a")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        threading.Timer(0.3, held.close).start()
+        result, errors = self.run_command("sleep")
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.state.read_text(), "mem\n")
+
+    def test_idle_recovery_timer_does_not_take_the_lock(self):
+        with CLI.LOCK_PATH.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(CLI.main(["--recover"]), 0)
+        self.mcu.assert_not_called()
 
     def test_mode_selection_error_does_not_request_suspend(self):
         write_power = CLI.write_power

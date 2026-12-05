@@ -132,7 +132,9 @@ The grant can survive an RV reboot with MCU/UART still powered, while `/run`
 cannot. Recovery therefore confirms SUSPEND_RESUME once per RV boot and records
 `/run/aico-suspend/boot-recovered`; a sleep request must complete that same
 recovery before PREPARE. Repeated RV_READY is not sufficient. All recovery
-entry points use the worker's lock so they cannot revoke a live suspend grant.
+entry points with pending work use the worker's lock so they cannot revoke a
+live suspend grant; an activation with nothing to recover exits without taking
+it. A sleep request waits up to five seconds for the lock before it fails.
 Persistent MCU failure blocks new sleeps and leaves recovery pending.
 `sudo aico-power --recover` retries them without requesting another sleep.
 Inspect `journalctl -u aico-suspend.service -u aico-suspend-recover.service`

@@ -106,7 +106,8 @@ aico-power deep-sleep --wake-line  # Deep sleep, for verification on SCH V2.19 b
 在 MCU/UART 仍然供电的情况下，许可可以在 RV 重启后继续存在，而 `/run` 不能。
 因此恢复流程会在每次 RV 启动时确认一次 SUSPEND_RESUME，并记录 `/run/aico-suspend/boot-recovered`；
 睡眠请求必须在 PREPARE 之前完成同样的恢复。重复的 RV_READY 并不足够。
-所有恢复入口都使用工作进程的锁，因此不会撤销仍然有效的挂起许可。
+有待处理操作的恢复入口都使用工作进程的锁，因此不会撤销仍然有效的挂起许可；
+没有需要恢复的内容时，激活直接退出，不占用该锁。睡眠请求在失败之前最多等待五秒以获取该锁。
 MCU 持续失败会阻止新的睡眠，并让恢复保持待处理状态。`sudo aico-power --recover` 会重试这些操作，
 而不会请求新的睡眠。查看 `journalctl -u aico-suspend.service -u aico-suspend-recover.service`
 和 `systemctl list-timers aico-suspend-recover.timer` 了解结果。不要从 SSH 会话直接调用内部的
