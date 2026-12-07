@@ -203,6 +203,8 @@ func normalizePublicMessage(message Message) (Message, bool) {
 		message.Type = runEventToolCall
 	case "tool_result":
 		message.Type = "tool_result"
+	case "notice":
+		message.Role = "notice"
 	case messageTypeProactive:
 		message.Type = messageTypeProactive
 		message.Role = ""
@@ -587,6 +589,9 @@ func NewServer(runtime *Runtime, addr string) *Server {
 func (s *Server) SetRealtimeChatHandler(handler RealtimeChatHandler) {
 	if s == nil {
 		return
+	}
+	if s.runtime != nil && s.runtime.userController != nil {
+		handler = s.runtime.bindRealtimeUserEngine(handler)
 	}
 	s.realtimeChatMu.Lock()
 	s.realtimeChatHandler = handler
@@ -4413,7 +4418,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	window := s.runtime.WebContextWindow(selectRange)
 	result := make([]Message, 0, len(window.Messages))
 	role := "backend"
-	if s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
 		role = "user"
 	}
 	for i, item := range window.Messages {

@@ -1011,3 +1011,38 @@ func TestManagerCancelDuringHandoffStopsActiveRun(t *testing.T) {
 	}
 	waitForStatus(t, manager, task.ID, StatusCancelled)
 }
+
+func TestCommitTaskUpdateRejectsCancellationWhileRunnerIsStillStopping(t *testing.T) {
+	published, release := make(chan struct{}), make(chan struct{})
+	manager := NewManager(durableActionTestRunner(func(ctx context.Context, _ string) (string, error) {
+		UserActionHandlerFromContext(ctx)(UserAction{ID: "action", Reason: "login"})
+		close(published)
+		<-release
+		return "", ctx.Err()
+	}))
+	defer manager.Close()
+	defer close(release)
+	task, err := manager.Create("login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-published:
+	case <-time.After(time.Second):
+		t.Fatal("no action request")
+	}
+	snapshot, _ := manager.Query(task.ID)
+	commits := 0
+	if committed, err := manager.CommitTaskUpdate(snapshot, func() error { commits++; return nil }); err != nil || !committed {
+		t.Fatalf("current running snapshot rejected: %v %v", committed, err)
+	}
+	if _, _, err := manager.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := manager.CommitTaskUpdate(snapshot, func() error { commits++; return nil }); err != nil || committed {
+		t.Fatalf("cancelled action committed: %v %v", committed, err)
+	}
+	if commits != 1 {
+		t.Fatal("stale callback was invoked")
+	}
+}
