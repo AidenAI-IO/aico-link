@@ -342,3 +342,38 @@ func TestMemoryAgentLogsStepsAndTokenUsage(t *testing.T) {
 		}
 	}
 }
+
+// A run that had an edit rejected may have lost a new record's content, so it
+// commits its other edits but keeps the batch's records, marked integrated so
+// they are not consolidated again.
+func TestMemoryAgentKeepsRecordsWhenAnEditWasRejected(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	for id, content := range map[string]string{"coffee": "用户喝咖啡不加糖。", "allergy": "用户对花生过敏。"} {
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: id, Type: "profile", Content: content, EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝咖啡不加糖"}, {"tool": "edit", "file": "user.md", "op": "replace", "old": "- 不存在的条目", "line": "- 用户对花生过敏"}], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
+
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if docs, err := store.Read(); err != nil || docs.User != "- 用户喝咖啡不加糖" {
+		t.Fatalf("accepted edits were not committed: user.md = %q, err = %v", docs.User, err)
+	}
+	for _, id := range []string{"coffee", "allergy"} {
+		if _, err := os.Stat(longTerm.memoryPath(id)); err != nil {
+			t.Fatalf("record %s was deleted after a rejected edit: %v", id, err)
+		}
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || scripted.calls != 1 {
+		t.Fatalf("kept records were consolidated again: calls=%d err=%v", scripted.calls, err)
+	}
+}

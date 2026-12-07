@@ -69,9 +69,12 @@ type memoryAgentRun struct {
 	forget      []string
 	forgotten   []string
 	edits       int
-	topics      map[string]memoryTopic
-	original    map[string]memoryTopic
-	used        map[string]bool
+	// rejected reports an edit that failed, whose content may be missing
+	// from the documents even if the run later finishes.
+	rejected bool
+	topics   map[string]memoryTopic
+	original map[string]memoryTopic
+	used     map[string]bool
 }
 
 func memoryAgentOpening(current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, topicIndex string) string {
@@ -139,6 +142,7 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	if err != nil || result.conflict {
 		return result, err
 	}
+	result.keepRecords = run.rejected
 	// The documents no longer state what the user asked to forget, so the
 	// records go too, even if the run's deadline expires meanwhile.
 	purgeCtx := context.WithoutCancel(ctx)
@@ -254,6 +258,9 @@ var documentTools = recapTools[memoryAgentRun, memoryAgentAction]{
 			"old":  stringArgSchema("Exact existing line, for replace and delete"),
 		}, "file", "op"), func(r *memoryAgentRun, action memoryAgentAction) string {
 			result := r.edit(action)
+			if !strings.HasSuffix(result, ": ok") && !strings.HasSuffix(result, ": entry already exists") {
+				r.rejected = true
+			}
 			if (action.Op == "delete" || action.Op == "replace") && strings.HasSuffix(result, ": ok") {
 				if lost := r.droppedLines(r.initialDocs); len(lost) > 0 {
 					return result + "\nRestore these missing details unless finished, forgotten or corrected:\n" + strings.Join(lost, "\n")

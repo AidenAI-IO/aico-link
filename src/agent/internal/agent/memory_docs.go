@@ -382,6 +382,9 @@ type memoryDocsRewriteResult struct {
 	conflict bool
 	// pendingForget holds forgotten records whose removal failed.
 	pendingForget map[string]int
+	// keepRecords reports a committed run that had an edit rejected, so a
+	// new record's content may not have reached the documents.
+	keepRecords bool
 }
 
 func mergeMemoryDocsCursors(existing, next map[string]string) map[string]string {
@@ -503,11 +506,17 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			accepted = true
 			// Integrated records now live in the documents and topics. The
 			// documents are committed, so the copies go even if ctx ends.
-			purgeCtx := context.WithoutCancel(ctx)
-			for _, record := range batch {
-				if record.Type != "screen_snapshot" && c.longTerm != nil {
-					if err := c.longTerm.purge(purgeCtx, record.ID, record.revision); err != nil {
-						c.logf("[memory-docs] delete migrated record %s failed: %v", record.ID, err)
+			// After a rejected edit the batch is still marked integrated, so
+			// it is not consolidated again, but its records stay searchable.
+			if res.keepRecords {
+				c.logf("[memory-docs] kept %d records after a rejected edit", len(batch))
+			} else {
+				purgeCtx := context.WithoutCancel(ctx)
+				for _, record := range batch {
+					if record.Type != "screen_snapshot" && c.longTerm != nil {
+						if err := c.longTerm.purge(purgeCtx, record.ID, record.revision); err != nil {
+							c.logf("[memory-docs] delete migrated record %s failed: %v", record.ID, err)
+						}
 					}
 				}
 			}
