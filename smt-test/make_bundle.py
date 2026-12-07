@@ -22,7 +22,6 @@ import os
 import shutil
 import subprocess
 import sys
-import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from smt_test import flash  # noqa: E402  (bundle paths and tool hashes)
@@ -79,14 +78,14 @@ def git(source, *args):
 
 
 def public_url(url):
-    """The remote without any user name, password or token in it."""
-    if "://" not in url:
+    """The remote without any user name, password or token in it. Only the
+    text before the last "@" of the host part goes; the host and port stay
+    as written, so nothing is parsed that could fail."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
         return url  # scp-style git@host:path carries no secret
-    parts = urllib.parse.urlsplit(url)
-    host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
-    return urllib.parse.urlunsplit(parts._replace(netloc=host))
+    cut = min((rest.find(c) for c in "/?#" if c in rest), default=len(rest))
+    return f"{scheme}://{rest[:cut].rpartition('@')[2]}{rest[cut:]}"
 
 
 def source_lines(source):
