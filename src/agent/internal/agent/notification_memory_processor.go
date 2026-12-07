@@ -23,6 +23,8 @@ const (
 	notificationMemoryTTL         = 7 * 24 * time.Hour
 	notificationLongTermTTL       = 90 * 24 * time.Hour
 	notificationDefaultConfidence = 0.7
+	// Consecutive definitive failures of one batch before it is skipped.
+	notificationMemoryMaxFailures = 3
 )
 
 // NotificationMemoryProcessor is the notification-specific input and policy
@@ -125,7 +127,19 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 		return MemoryBatchResult{HasPending: true}, nil
 	}
 	if err := p.processNotificationRecords(ctx, batch); err != nil {
-		return MemoryBatchResult{HasPending: true}, err
+		if !memoryTaskFailedDefinitively(err) {
+			return MemoryBatchResult{HasPending: true}, err
+		}
+		failures, stateErr := p.context.RecordMemoryFailure(ctx)
+		if stateErr != nil {
+			return MemoryBatchResult{HasPending: true}, errors.Join(err, stateErr)
+		}
+		if failures < notificationMemoryMaxFailures {
+			p.logf("[notification-agent] batch failed %d/%d, keeping it for retry: %v", failures, notificationMemoryMaxFailures, err)
+			return MemoryBatchResult{HasPending: true}, err
+		}
+		// Committing below advances the cursor past the batch without memory.
+		p.logf("[notification-agent] skipped %d notifications after %d failed runs: %v", len(batch), failures, err)
 	}
 	for _, record := range removed {
 		if err := p.removeTemporary(ctx, record); err != nil {
@@ -891,7 +905,7 @@ func notificationMemoryStableIdentityIDs(event ble.NotificationEvent) []string {
 }
 
 func (p *NotificationMemoryProcessor) logBatchError(err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, agenttask.ErrKindBusy) {
 		return
 	}
 	if p != nil && p.logger != nil {

@@ -252,7 +252,6 @@ func main() {
 		if recorder := server.CollaborationRecorder(); recorder != nil {
 			tasks.SetEventSink(recorder)
 		}
-		server.SetAgentTasks(tasks)
 		inputs.tasks = tasks
 	}
 	if !*classicVoice {

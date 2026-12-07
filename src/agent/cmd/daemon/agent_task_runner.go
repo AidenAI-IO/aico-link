@@ -21,7 +21,8 @@ type runtimeAgentTaskRunner struct {
 	runtime workerRuntime
 	// activity shows each task's steps on the phone's Live Activity; nil
 	// leaves it alone.
-	activity *agent.BackgroundTaskActivity
+	activity      *agent.BackgroundTaskActivity
+	pausedFolders *sync.Map
 }
 
 func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
@@ -36,7 +37,8 @@ func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskA
 	if runtime != nil {
 		worker = runtime
 	}
-	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity}
+	pausedFolders := &sync.Map{}
+	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity, pausedFolders: pausedFolders}
 	var manager *agenttask.Manager
 	if runtime == nil {
 		manager = agenttask.NewManager(runner)
@@ -45,8 +47,15 @@ func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskA
 		manager.SetRunner(runner)
 	}
 	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
-		if task.Kind == agenttask.KindRecap && phase == "terminal" && runtime != nil {
-			runtime.WakeMemoryMaintenance()
+		if phase == "terminal" && runtime != nil {
+			if folder, ok := pausedFolders.LoadAndDelete(task.ID); ok {
+				if name, ok := folder.(string); ok && name != "" {
+					runtime.CleanupGUIConversation(name)
+				}
+			}
+			if task.Kind == agenttask.KindRecap {
+				runtime.WakeMemoryMaintenance()
+			}
 		}
 		if activity != nil {
 			activity.Observe(task, phase)
@@ -59,11 +68,15 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 	if r.runtime == nil {
 		return "", errors.New("worker runtime is unavailable")
 	}
+	conversationFolder, recordFolder := agenttask.ConversationFromContext(ctx)
 	prompt := agent.WorkerUserMessage(task.Prompt, input)
+	if task.Kind == agenttask.KindGUI && conversationFolder != "" {
+		prompt = input
+	}
 	// Run events advance the task's Live Activity step; the manager's
 	// lifecycle observer starts and settles it.
-	taskID := ""
-	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
+	taskID := task.ID
+	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok && observation.Task.ID != "" {
 		taskID = observation.Task.ID
 	}
 	var actionHandler agent.UserActionHandler
@@ -73,12 +86,25 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 			return nil
 		}
 	}
+	var onConversationComplete func(string)
+	if task.Kind == agenttask.KindGUI && (recordFolder != nil || r.pausedFolders != nil) {
+		onConversationComplete = func(folder string) {
+			if recordFolder != nil {
+				recordFolder(folder)
+			}
+			if r.pausedFolders != nil && taskID != "" && folder != "" {
+				r.pausedFolders.Store(taskID, folder)
+			}
+		}
+	}
 	request := agent.RunRequest{
-		WaitForIdle:             true,
-		Input:                   prompt,
-		Turn:                    agent.NewTextTurnInput(prompt, nil),
-		AsyncEpisodeMaintenance: true,
-		UserActionHandler:       actionHandler,
+		WaitForIdle:                true,
+		Input:                      prompt,
+		Turn:                       agent.NewTextTurnInput(prompt, nil),
+		AsyncEpisodeMaintenance:    true,
+		UserActionHandler:          actionHandler,
+		TaskConversationID:         conversationFolder,
+		OnTaskConversationComplete: onConversationComplete,
 		// A new worker: its context is only the task system prompt and this
 		// user message. The shared backend conversation is left untouched.
 		Worker: &task.Request,

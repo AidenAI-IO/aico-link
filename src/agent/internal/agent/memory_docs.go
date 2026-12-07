@@ -36,6 +36,9 @@ const (
 	// until the worker merges them.
 	memoryDocsUnmergedPromptRecords = 20
 	memoryDocsUnmergedPromptRunes   = 2000
+	// Consecutive definitive failures on the same material before it is
+	// dropped. Outages and cancellation are not counted.
+	memoryDocsMaxFailures = 3
 )
 
 // memoryDocsEnabled reports whether the document memory layer is active.
@@ -71,6 +74,8 @@ type memoryDocsState struct {
 	// RecordsPending reports that changed records did not fit one batch and
 	// wait for the next run.
 	RecordsPending bool `json:"records_pending,omitempty"`
+	// Failures counts consecutive definitive failures of the pending material.
+	Failures int `json:"failures,omitempty"`
 	// Cursors maps each session folder to the timestamp of the last message
 	// already consolidated. Material is read only after it, so a conversation
 	// is consolidated once and never reprocessed.
@@ -453,26 +458,41 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			NewUserMessages: material, SavedRecords: batch, ExistingRecords: existing,
 		}
 		res, err := c.agentRewrite(ctx, docs, input, records, now, known)
-		if err != nil {
-			return err
-		}
-		if res.conflict {
+		if err == nil && res.conflict {
 			c.logf("[memory-docs] skipped commit after a source record or document changed; keeping material for retry")
 			return c.markMaterialPending()
 		}
-		docs = res.docs
-		if !res.accepted {
-			return errors.New("memory document validation rejected the staged edits")
+		if err == nil && !res.accepted {
+			err = errMemoryEditsRejected
 		}
-		accepted, processed = true, true
-		// Integrated records now live in the documents and topics.
-		for _, record := range batch {
-			if record.Type != "screen_snapshot" && c.longTerm != nil {
-				if err := c.longTerm.purge(ctx, record.ID, record.revision); err != nil {
-					c.logf("[memory-docs] delete migrated record %s failed: %v", record.ID, err)
+		if err != nil {
+			if !memoryTaskFailedDefinitively(err) {
+				return err
+			}
+			failures, stateErr := c.recordFailure()
+			if stateErr != nil {
+				return errors.Join(err, stateErr)
+			}
+			if failures < memoryDocsMaxFailures {
+				c.logf("[memory-docs] run failed %d/%d, keeping material for retry: %v", failures, memoryDocsMaxFailures, err)
+				return err
+			}
+			// The material is consumed and the batch is marked integrated
+			// without purging, so the saved records stay searchable.
+			c.logf("[memory-docs] dropped %d messages and %d records after %d failed runs: %v", len(material), len(batch), failures, err)
+		} else {
+			docs = res.docs
+			accepted = true
+			// Integrated records now live in the documents and topics.
+			for _, record := range batch {
+				if record.Type != "screen_snapshot" && c.longTerm != nil {
+					if err := c.longTerm.purge(ctx, record.ID, record.revision); err != nil {
+						c.logf("[memory-docs] delete migrated record %s failed: %v", record.ID, err)
+					}
 				}
 			}
 		}
+		processed = true
 	} else if state.ConsolidatedAt == "" {
 		// Nothing to consolidate on a fresh install: mark the document layer
 		// initialized without spending a model call on empty input.
@@ -539,6 +559,16 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		c.logf("[memory-docs] regenerate topic index failed: %v", err)
 	}
 	return c.store.writeStateLocked(next)
+}
+
+// recordFailure counts a definitive failure of the pending material and
+// returns the consecutive total. A successful run writes a fresh state.
+func (c *memoryDocsConsolidator) recordFailure() (int, error) {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	state := c.store.readStateLocked()
+	state.Failures++
+	return state.Failures, c.store.writeStateLocked(state)
 }
 
 // memoryDocsRecordBatch splits records into a first batch that fits charBudget
@@ -987,7 +1017,7 @@ func (p *memoryDocsProcessor) NextRunAt(context.Context) (time.Time, error) {
 
 func (p *memoryDocsProcessor) ProcessBatch(ctx context.Context, _ func() bool) (MemoryBatchResult, error) {
 	if err := p.runtime.consolidateMemoryDocsNow(ctx); err != nil {
-		return MemoryBatchResult{}, err
+		return MemoryBatchResult{HasPending: errors.Is(err, agenttask.ErrKindBusy)}, err
 	}
 	store := p.runtime.memoryDocStore()
 	if store == nil {
@@ -1000,6 +1030,9 @@ func (p *memoryDocsProcessor) ProcessBatch(ctx context.Context, _ func() bool) (
 }
 
 func (p *memoryDocsProcessor) logBatchError(err error) {
+	if err == nil || errors.Is(err, agenttask.ErrKindBusy) {
+		return
+	}
 	if p.runtime.logger != nil {
 		p.runtime.logger.Warn("[memory-docs] idle consolidation failed: %v", err)
 	}

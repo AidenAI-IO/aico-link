@@ -2,6 +2,7 @@ package agenttask
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -175,6 +176,18 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	if err != nil || explicit.ID == task.ID {
 		t.Fatalf("expected a separately queued drain, got %+v, err=%v", explicit, err)
 	}
+	if active := manager.Active(); len(active) != 0 {
+		t.Fatalf("silent recaps leaked into Active(): %+v", active)
+	}
+	if outstanding := manager.Outstanding(); len(outstanding) != 0 {
+		t.Fatalf("silent recaps leaked into Outstanding(): %+v", outstanding)
+	}
+	if err := manager.Reorder(nil); err != nil {
+		t.Fatalf("Reorder(nil) failed while silent recap was queued: %v", err)
+	}
+	if cancelled := manager.CancelAll(); len(cancelled) != 0 {
+		t.Fatalf("CancelAll cancelled silent recaps: %+v", cancelled)
+	}
 	select {
 	case prompt := <-runner.started:
 		t.Fatalf("second recap started: %q", prompt)
@@ -188,6 +201,33 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	}
 	if announced := manager.DrainTerminalTasks(); len(announced) != 0 {
 		t.Fatalf("silent recap was announced: %+v", announced)
+	}
+}
+
+func TestManagerPrunesOldTerminalTasks(t *testing.T) {
+	runner := &fakeRunner{result: "done"}
+	manager := newManager(runner, 8, time.Now)
+	defer manager.Close()
+
+	total := maxRetainedTerminalTasks + 10
+	ids := make([]string, 0, total)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for range total {
+		task, err := manager.Submit(Request{Kind: KindRecap, Prompt: "recap", Silent: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manager.Wait(ctx, task.ID); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, task.ID)
+	}
+	if _, ok := manager.Query(ids[0]); ok {
+		t.Fatalf("oldest terminal task %s was not pruned", ids[0])
+	}
+	if _, ok := manager.Query(ids[len(ids)-1]); !ok {
+		t.Fatalf("newest terminal task %s was pruned", ids[len(ids)-1])
 	}
 }
 
@@ -213,6 +253,28 @@ func TestManagerWaitCancellationDoesNotCancelTask(t *testing.T) {
 		if err != nil || result.Status != StatusCompleted || result.Result != "done" {
 			t.Fatalf("task=%+v err=%v", result, err)
 		}
+	}
+}
+
+// In-process producers classify failures by the runner's error, not its text.
+func TestManagerWaitKeepsTheRunnerError(t *testing.T) {
+	cause := errors.New("budget exhausted")
+	runner := &fakeRunner{started: make(chan string, 1), err: fmt.Errorf("worker: %w", cause)}
+	manager := NewManager(runner)
+	defer manager.Close()
+	task, err := manager.Create("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result, err := manager.Wait(ctx, task.ID)
+	if err != nil || result.Status != StatusFailed || !errors.Is(result.Err, cause) || result.Error != "worker: budget exhausted" {
+		t.Fatalf("task=%+v err=%v", result, err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || strings.Contains(string(encoded), `"Err"`) {
+		t.Fatalf("encoded task exposes the error value: %s (err=%v)", encoded, err)
 	}
 }
 
@@ -538,26 +600,35 @@ func TestManagerUpdateQueuedTaskUsesLatestGoal(t *testing.T) {
 	}
 }
 
-func TestManagerUpdateRunningTaskStartsANewWorker(t *testing.T) {
-	runner := &steerAwareRunner{started: make(chan recordedRun, 2), results: make(chan string, 1)}
+func TestManagerUpdateRunningTaskPublishesSteer(t *testing.T) {
+	runner := &steerAwareRunner{started: make(chan recordedRun, 1), results: make(chan string, 1)}
 	manager := newManager(runner, 4, time.Now)
 	defer manager.Close()
 	task, err := manager.Create("old goal")
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-runner.started
+	run := <-runner.started
+	interrupt := run.interruptProvider()
 	if _, err := manager.Update(task.ID, "new goal"); err != nil {
 		t.Fatal(err)
 	}
-	var restarted recordedRun
 	select {
-	case restarted = <-runner.started:
+	case <-interrupt:
 	case <-time.After(time.Second):
-		t.Fatal("update did not start a new worker")
+		t.Fatal("update did not interrupt the running task")
 	}
-	if restarted.prompt != "new goal" {
-		t.Fatalf("restarted prompt = %q", restarted.prompt)
+	steer, ok := run.steerProvider(context.Background())
+	if !ok || !strings.Contains(steer.Content, "new goal") {
+		t.Fatalf("steer = %q, ok=%v, want updated goal", steer.Content, ok)
+	}
+	peekedAgain, ok := run.steerProvider(context.Background())
+	if !ok || peekedAgain.ID != steer.ID {
+		t.Fatalf("steer was consumed before acknowledgement: first=%+v second=%+v ok=%v", steer, peekedAgain, ok)
+	}
+	run.acknowledgeSteer(steer)
+	if _, ok := run.steerProvider(context.Background()); ok {
+		t.Fatal("acknowledged steer remained pending")
 	}
 	runner.results <- "updated result"
 	completed := waitForStatus(t, manager, task.ID, StatusCompleted)
@@ -567,30 +638,27 @@ func TestManagerUpdateRunningTaskStartsANewWorker(t *testing.T) {
 }
 
 func TestManagerRunningUpdatesAreLatestWins(t *testing.T) {
-	runner := &steerAwareRunner{started: make(chan recordedRun, 3), results: make(chan string, 1)}
+	runner := &steerAwareRunner{started: make(chan recordedRun, 1), results: make(chan string, 1)}
 	manager := newManager(runner, 4, time.Now)
 	defer manager.Close()
 	task, err := manager.Create("old goal")
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-runner.started
+	run := <-runner.started
+	interrupt := run.interruptProvider()
 	if _, err := manager.Update(task.ID, "intermediate goal"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := manager.Update(task.ID, "final goal"); err != nil {
 		t.Fatal(err)
 	}
-	var last string
-	deadline := time.After(time.Second)
-	for last != "final goal" {
-		select {
-		case run := <-runner.started:
-			last = run.prompt
-		case <-deadline:
-			t.Fatalf("last restarted prompt = %q", last)
-		}
+	<-interrupt
+	steer, ok := run.steerProvider(context.Background())
+	if !ok || !strings.Contains(steer.Content, "complete new goal:\nfinal goal") {
+		t.Fatalf("latest steer = %q, ok=%v", steer.Content, ok)
 	}
+	run.acknowledgeSteer(steer)
 	runner.results <- "done"
 	waitForStatus(t, manager, task.ID, StatusCompleted)
 }
@@ -804,7 +872,7 @@ func TestManagerPausesAndContinuesAfterUserAction(t *testing.T) {
 				t.Fatal("paused gui work did not resume")
 			}
 		}
-		if strings.Join(resumed, ",") != "open the other app,用户已完成登录并回到首页" {
+		if strings.Join(resumed, ",") != "用户已完成登录并回到首页,open the other app" {
 			t.Fatalf("resume order = %v", resumed)
 		}
 		if got := waitForStatus(t, manager, blocked.ID, StatusCompleted); got.Result != "done" {

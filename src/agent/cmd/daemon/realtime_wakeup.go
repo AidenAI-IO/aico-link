@@ -1642,6 +1642,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	sessionConfig := realtimeProviderSessionConfigWithTools(cfg, runtime, runtimeTools, textOnly)
 	var foregroundToolCalls sync.WaitGroup
 	if runtime != nil {
+		runtime.MemoryTaskStarted()
+		defer runtime.MemoryTaskFinished()
 		sessionDone := make(chan struct{})
 		unregisterReset, err := runtime.RegisterUserContextResetHook(func(clearCtx context.Context) error {
 			cancel()

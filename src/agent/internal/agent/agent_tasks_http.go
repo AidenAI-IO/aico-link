@@ -108,13 +108,17 @@ func (s *Server) handleAgentTasks(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			task, ok := tasks.Query(rest)
-			if !ok {
+			if !ok || task.Silent {
 				http.NotFound(w, r)
 				return
 			}
 			timeline, _ := tasks.Timeline(rest)
 			writeJSON(w, agentTaskDetailResponse{Task: task, Timeline: timeline})
 		case http.MethodDelete:
+			if existing, ok := tasks.Query(rest); !ok || existing.Silent {
+				http.NotFound(w, r)
+				return
+			}
 			task, _, err := tasks.Cancel(rest)
 			if err != nil {
 				http.NotFound(w, r)

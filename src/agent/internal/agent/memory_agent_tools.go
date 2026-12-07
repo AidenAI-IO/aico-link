@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // A catalog binds native tool schemas and operations to one working copy.
@@ -57,6 +59,37 @@ func (t memoryTool) Call(ctx context.Context, input string) (string, error) {
 	return t.call(input)
 }
 
+var (
+	// errMemoryTaskUnconfirmed reports a final answer that does not confirm
+	// the work, such as a refusal, so staged edits are not committed.
+	errMemoryTaskUnconfirmed = errors.New("memory task returned without confirming completion")
+	// errMemoryEditsRejected reports staged edits that failed validation.
+	errMemoryEditsRejected = errors.New("memory validation rejected the staged edits")
+)
+
+// memoryTaskFailedDefinitively reports a failure that the same material is
+// likely to repeat. Producers count these and give up on the material after a
+// few runs. Outages, cancellation and queue contention are retried freely.
+func memoryTaskFailedDefinitively(err error) bool {
+	for _, definitive := range []error{errWorkerIncomplete, errModelOutputTruncated, errMemoryTaskUnconfirmed, errMemoryEditsRejected} {
+		if errors.Is(err, definitive) {
+			return true
+		}
+	}
+	return false
+}
+
+// memoryTaskConfirmed accepts a final answer that starts with DONE, ignoring
+// case and surrounding punctuation, as in "Done." or "DONE - merged two".
+func memoryTaskConfirmed(answer string) bool {
+	answer = strings.TrimLeftFunc(answer, func(r rune) bool { return !unicode.IsLetter(r) })
+	if len(answer) < len("DONE") || !strings.EqualFold(answer[:len("DONE")], "DONE") {
+		return false
+	}
+	rest := []rune(answer[len("DONE"):])
+	return len(rest) == 0 || !unicode.IsLetter(rest[0])
+}
+
 // A producer can only commit the working copy owned by its own submission.
 func submitMemoryTask(ctx context.Context, manager *agenttask.Manager, req agenttask.Request) error {
 	if err := ctx.Err(); err != nil {
@@ -84,11 +117,14 @@ func submitMemoryTask(ctx context.Context, manager *agenttask.Manager, req agent
 	case agenttask.StatusCancelled:
 		return context.Canceled
 	case agenttask.StatusCompleted:
-		if strings.EqualFold(strings.TrimSpace(result.Result), "DONE") {
+		if memoryTaskConfirmed(result.Result) {
 			return nil
 		}
-		return errors.New("memory task returned without confirming completion")
+		return fmt.Errorf("%w: %q", errMemoryTaskUnconfirmed, truncateRunes(strings.TrimSpace(result.Result), 200))
 	default:
+		if result.Err != nil {
+			return result.Err
+		}
 		return errors.New(result.Error)
 	}
 }

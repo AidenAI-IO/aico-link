@@ -116,10 +116,10 @@ func (w *SessionChunkWriter) recoverGUIArchive(ctx context.Context, dir string, 
 	if cm == nil {
 		return fmt.Errorf("missing pending GUI conversation in %s", dir)
 	}
-	return w.finishGUIArchive(ctx, cm, pending)
+	return w.finishGUIArchive(ctx, cm, pending, false)
 }
 
-func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *contextmanager.ContextManager) error {
+func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *contextmanager.ContextManager, keepDir ...bool) error {
 	data, err := os.ReadFile(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json"))
 	if err != nil {
 		return err
@@ -131,10 +131,10 @@ func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *con
 	if pending.Folder != filepath.Base(cm.GetSessionFolder()) {
 		return fmt.Errorf("GUI archive does not own active conversation")
 	}
-	return w.finishGUIArchive(ctx, cm, pending)
+	return w.finishGUIArchive(ctx, cm, pending, len(keepDir) > 0 && keepDir[0])
 }
 
-func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextmanager.ContextManager, pending guiArchive) error {
+func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextmanager.ContextManager, pending guiArchive, keepDir bool) error {
 	list, _ := cm.MessageSnapshot()
 	start := 1
 	for start < len(list) && list[start].Timestamp.Before(pending.Since) {
@@ -163,10 +163,36 @@ func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextma
 	if clearErr := os.Remove(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json")); clearErr != nil {
 		return clearErr
 	}
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) && !keepDir {
 		return removeGUITranscript(dir)
 	}
 	return nil
+}
+
+// cleanupGUIConversation removes a retired GUI worker transcript folder when it
+// is no longer owned by an active run or schedule.
+func (w *SessionChunkWriter) cleanupGUIConversation(folder string, removeScheduled bool) error {
+	if w == nil || !safeRunSessionID(folder) {
+		return nil
+	}
+	base := filepath.Join(w.sessionFolder, "gui-worker")
+	if data, err := os.ReadFile(filepath.Join(base, ".pending-archive.json")); err == nil {
+		var pending guiArchive
+		if json.Unmarshal(data, &pending) == nil && pending.Folder == folder {
+			return nil
+		}
+	}
+	dir := filepath.Join(base, folder)
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	scheduledPath := filepath.Join(dir, ".scheduled")
+	if removeScheduled {
+		_ = os.Remove(scheduledPath)
+	} else if _, err := os.Stat(scheduledPath); err == nil {
+		return nil
+	}
+	return removeGUITranscript(dir)
 }
 
 // Chunks (including earlier compaction chunks) refer to attachments and tool

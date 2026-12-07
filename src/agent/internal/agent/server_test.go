@@ -4864,7 +4864,7 @@ func TestHandleBenchmarkSeedSessionChunkRejectsOversizedBody(t *testing.T) {
 
 func TestHandleBenchmarkSeedNotificationWritesDurableFixture(t *testing.T) {
 	server, configDir := newBenchmarkSeedMemoryServerWithModel(t, &scriptedModel{responses: []*llms.ContentResponse{
-		contentResponse(`{"actions":[],"done":true}`),
+		contentResponse("DONE"),
 	}})
 	body := `{"events":[{"source":"android","source_id":"delivery-1","source_event_id":"delivery-event-1","device_id":"benchmark-device","notification_uid":101,"event":"added","app_identifier":"com.delivery","title":"包裹更新","message":"包裹明天送达","received_at":"2026-08-21T00:01:00Z"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/benchmark/seed_notification", bytes.NewBufferString(body))
@@ -4917,7 +4917,8 @@ func TestHandleBenchmarkSeedNotificationWritesDurableFixture(t *testing.T) {
 
 func TestHandleBenchmarkProcessNotificationMemoryIsolatesInvalidProposal(t *testing.T) {
 	server, _ := newBenchmarkSeedMemoryServerWithModel(t, &scriptedModel{responses: []*llms.ContentResponse{
-		contentResponse(`{"actions":[{"tool":"unknown_tool","content":"Package arrives tomorrow"}],"done":true}`),
+		toolCallResponse("invalid", "unknown_tool", `{"content":"Package arrives tomorrow"}`),
+		contentResponse("DONE"),
 	}})
 	seedBody := `{"events":[{"source":"android","source_id":"delivery-invalid","source_event_id":"delivery-invalid-event","device_id":"benchmark-device","notification_uid":110,"event":"added","app_identifier":"com.delivery","title":"Package update","message":"Package arrives tomorrow","received_at":"2026-08-21T00:01:00Z"}]}`
 	seedReq := httptest.NewRequest(http.MethodPost, "/api/benchmark/seed_notification", bytes.NewBufferString(seedBody))

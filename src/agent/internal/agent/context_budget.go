@@ -32,6 +32,16 @@ type runContextBudget struct {
 	compactionTrigger  int
 	compactionEnabled  bool
 	providerCompaction bool
+	// ephemeral keeps compaction in memory for isolated background/recap
+	// workers without archiving private transcripts to backend chunks.
+	ephemeral bool
+}
+
+func (b *runContextBudget) chunkWriter() compactor.ChunkWriter {
+	if b.ephemeral || b.runtime == nil {
+		return nil
+	}
+	return b.runtime.sessionChunkWriter()
 }
 
 func newRunContextBudget(r *Runtime, cfg Config, contextCompactor *compactor.Compactor, recorder *EpisodeRecorder, usableInputBudget, contextWindow int) *runContextBudget {
@@ -123,7 +133,7 @@ func (b *runContextBudget) prepare(ctx context.Context, manager *contextmanager.
 		if b.runtime.logger != nil {
 			b.runtime.logger.Info("Compaction: token usage reached the threshold, summarizing conversation... tokenUsage: %d, trigger: %d, contextWindow: %d", tokenUsage, b.compactionTrigger, b.contextWindow)
 		}
-		newManager, compacted, compactErr := b.compactor.Compact(withTelemetryRole(ctx, telemetryRoleCompaction), manager, b.runtime.sessionChunkWriter())
+		newManager, compacted, compactErr := b.compactor.Compact(withTelemetryRole(ctx, telemetryRoleCompaction), manager, b.chunkWriter())
 		if b.recorder != nil {
 			b.recorder.RecordEvent(contextCompactionEvent(b.compactor.LastCompactionStats(), compacted, compactErr, "threshold"))
 		}
@@ -200,8 +210,10 @@ func (b *runContextBudget) guard(ctx context.Context, manager *contextmanager.Co
 		if switchErr := manager.Activate(activeManager); switchErr != nil {
 			return nil, false, switchErr
 		}
-		if chunkErr := pendingChunk.persist(ctx, b.runtime.sessionChunkWriter()); chunkErr != nil && b.runtime.logger != nil {
-			b.runtime.logger.Warn("Context budget recovery: failed to persist accepted summary chunk: %v", chunkErr)
+		if !b.ephemeral {
+			if chunkErr := pendingChunk.persist(ctx, b.runtime.sessionChunkWriter()); chunkErr != nil && b.runtime.logger != nil {
+				b.runtime.logger.Warn("Context budget recovery: failed to persist accepted summary chunk: %v", chunkErr)
+			}
 		}
 	}
 	return manager, changed, nil

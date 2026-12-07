@@ -179,26 +179,39 @@ func TestRuntimeRun(t *testing.T) {
 	}
 }
 
-func TestRuntimeFreshConversationArchivesPreviousTask(t *testing.T) {
+func guiWorkerTestRequest(input string, tools ...string) RunRequest {
+	return RunRequest{Input: input, Worker: &agenttask.Request{Kind: agenttask.KindGUI, SystemPrompt: "Answer directly.", Prompt: input, Tools: agenttask.NamedTools(tools...)}}
+}
+
+// Each GUI task runs in its own conversation. Neither another task nor the
+// foreground conversation sees its turns, and the archived turns stay
+// recallable.
+func TestGUIWorkersRunInTheirOwnConversations(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
-	model := &scriptedModel{responses: append(roleDirectResponses("The featured title is Northbound Lanterns."), roleDirectResponses("Battery is 72%.")...)}
-	model.responses = append(model.responses, roleDirectResponses("Continuing the battery task.")...)
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse("The featured title is Northbound Lanterns."),
+		contentResponse("Battery is 72%."),
+		contentResponse("Hello."),
+	}}
 	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
 	t.Cleanup(func() { _ = runtime.Close() })
 	ctx := context.Background()
 	for i, request := range []RunRequest{
-		{Input: "Read the bookshop's featured title.", FreshConversation: true},
-		{Input: "Read the battery level.", FreshConversation: true},
-		{Input: "Continue the battery task."},
+		guiWorkerTestRequest("Read the bookshop's featured title."),
+		guiWorkerTestRequest("Read the battery level."),
+		{Input: "Hi there."},
 	} {
 		if _, err := runtime.Run(ctx, request); err != nil {
 			t.Fatalf("run %d: %v", i, err)
 		}
 	}
 	secondPrompt, _ := json.Marshal(model.messages[1])
-	thirdPrompt, _ := json.Marshal(model.messages[2])
-	if strings.Contains(string(secondPrompt), "Northbound Lanterns") || !strings.Contains(string(thirdPrompt), "Battery is 72%.") {
-		t.Fatal("fresh task retained old turns or continuation lost its own turns")
+	foregroundPrompt, _ := json.Marshal(model.messages[2])
+	if strings.Contains(string(secondPrompt), "Northbound Lanterns") {
+		t.Fatal("a GUI task saw another task's turns")
+	}
+	if strings.Contains(string(foregroundPrompt), "Northbound Lanterns") || strings.Contains(string(foregroundPrompt), "Battery is 72%") {
+		t.Fatal("the foreground conversation received GUI task turns")
 	}
 	tool, ok := runtime.tools.Get("recall_session_chunks")
 	if !ok {
@@ -210,72 +223,125 @@ func TestRuntimeFreshConversationArchivesPreviousTask(t *testing.T) {
 	}
 }
 
-func TestRuntimeRestoresSuspendedTaskAfterInterveningTask(t *testing.T) {
+// GUI tasks share one system prompt prefix, so a memory update does not break
+// the provider's prompt cache. The current profile reaches the worker in the
+// first user turn's state message instead.
+func TestGUIWorkerPromptStaysStableWhenMemoryChanges(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	store := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "long_term"))
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Opened."), contentResponse("Opened again.")}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(t.TempDir(), WithLongTermMemoryStore(store)),
+		&ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	before := runtime.WorkerSystemPrompt()
+	if _, err := store.AddMemory(ctx, MemoryItem{ID: "name", Type: "profile", Priority: 100, Confidence: 0.9, Title: "Name",
+		Content: "The user's name is Aqing.", EvidenceExcerpts: []string{"My name is Aqing."}}); err != nil {
+		t.Fatal(err)
+	}
+	after := runtime.WorkerSystemPrompt()
+	if before != after || strings.Contains(after, "Aqing") {
+		t.Fatalf("GUI system prompt changed with memory:\nbefore=%q\nafter=%q", before, after)
+	}
+	if profile, err := runtime.UserProfilePrompt(ctx); err != nil || !strings.Contains(profile, "Aqing") {
+		t.Fatalf("fixture profile = %q, err = %v", profile, err)
+	}
+
+	// A dispatched task carries the stamped prompt; a scheduled occurrence
+	// carries none and builds the same one.
+	for i, systemPrompt := range []string{after, ""} {
+		request := guiWorkerTestRequest("Open settings.")
+		request.Worker.SystemPrompt = systemPrompt
+		if _, err := runtime.Run(ctx, request); err != nil {
+			t.Fatal(err)
+		}
+		var system, rest []llms.MessageContent
+		for _, message := range model.messages[i] {
+			if message.Role == llms.ChatMessageTypeSystem {
+				system = append(system, message)
+			} else {
+				rest = append(rest, message)
+			}
+		}
+		if !runtimeModelCallContains(system, after) || runtimeModelCallContains(system, "Aqing") || !runtimeModelCallContains(rest, "Aqing") {
+			t.Fatalf("run %d: profile placement system=%v rest=%v", i, system, rest)
+		}
+	}
+}
+
+// While a GUI task runs, readers of the shared conversation, such as the Web
+// UI context view, still see the foreground conversation.
+func TestGUIWorkerLeavesTheSharedConversationInPlace(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse("Hello."),
+		toolCallResponse("probe", "probe", `{}`),
+		contentResponse("Settings opened."),
+	}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	if _, err := runtime.Run(ctx, RunRequest{Input: "Hi there."}); err != nil {
+		t.Fatal(err)
+	}
+	foreground := runtime.contextManager
+	var sameManager bool
+	var dump string
+	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(string) (string, error) {
+		sameManager = runtime.contextManager == foreground
+		encoded, _ := json.Marshal(runtime.ContextDump())
+		dump = string(encoded)
+		return "ok", nil
+	}})
+	request := guiWorkerTestRequest("Open the settings app.")
+	request.Worker.Tools = []agenttask.Tool{probe}
+	if _, err := runtime.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if !sameManager || !strings.Contains(dump, "Hi there.") || strings.Contains(dump, "Open the settings app.") {
+		t.Fatalf("shared conversation during a GUI task: same=%t dump=%s", sameManager, dump)
+	}
+}
+
+func TestGUIWorkerResumesAfterAnInterveningTask(t *testing.T) {
 	ctx := context.Background()
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
 	llmModel := &scriptedModel{responses: []*llms.ContentResponse{
 		toolCallResponse("login", "request_user_action", `{"reason":"authentication","details":"Log in to read order 4821."}`),
 		contentResponse("Weather is sunny."),
 		contentResponse("Order 4821 has shipped."),
-		contentResponse("Scheduled weather check completed."),
 	}}
 	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: llmModel}, NewMemoryManager(""),
 		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
 	t.Cleanup(func() { _ = runtime.Close() })
-	var checkpointA, checkpointB string
-	paused := false
-	_, err := runtime.Run(ctx, RunRequest{
-		Input: "Read order 4821.", FreshConversation: true,
-		OnTaskConversationComplete: func(id string) { checkpointA = id },
-		UserActionHandler:          func(context.Context, HumanHandoffRequest) error { paused = true; return nil },
-	})
-	if err != nil || !paused || checkpointA == "" {
-		t.Fatalf("A did not pause with a checkpoint: paused=%t id=%q err=%v", paused, checkpointA, err)
+	var paused string
+	order := guiWorkerTestRequest("Read order 4821.", "request_user_action")
+	order.UserActionHandler = func(context.Context, HumanHandoffRequest) error { return nil }
+	order.OnTaskConversationComplete = func(folder string) { paused = folder }
+	if _, err := runtime.Run(ctx, order); err != nil || paused == "" {
+		t.Fatalf("order task did not pause: folder=%q err=%v", paused, err)
 	}
-	_, err = runtime.Run(ctx, RunRequest{
-		Input: "Read the weather.", FreshConversation: true,
-		OnTaskConversationComplete: func(id string) { checkpointB = id },
-	})
-	if err != nil || checkpointB == "" || checkpointB == checkpointA {
-		t.Fatalf("B did not start independently: id=%q err=%v", checkpointB, err)
+	if _, err := runtime.Run(ctx, guiWorkerTestRequest("Read the weather.")); err != nil {
+		t.Fatal(err)
 	}
-	_, err = runtime.Run(ctx, RunRequest{
-		Input: "Logged in now.", TaskConversationID: checkpointA,
-		OnTaskConversationComplete: func(id string) { checkpointA = id },
-	})
-	if err != nil {
+	resume := guiWorkerTestRequest("Logged in now.", "request_user_action")
+	resume.TaskConversationID = paused
+	if _, err := runtime.Run(ctx, resume); err != nil {
 		t.Fatal(err)
 	}
 	prompt, _ := json.Marshal(llmModel.messages[2])
 	for _, want := range []string{"Read order 4821.", "Log in to read order 4821.", "Logged in now."} {
 		if !strings.Contains(string(prompt), want) {
-			t.Fatalf("resumed A lost %q: %s", want, prompt)
+			t.Fatalf("resumed task lost %q: %s", want, prompt)
 		}
 	}
 	if strings.Contains(string(prompt), "Weather is sunny") || strings.Contains(string(prompt), "Read the weather") {
-		t.Fatalf("resumed A inherited B's turns: %s", prompt)
-	}
-	if checkpointA == checkpointB {
-		t.Fatal("resuming A reused B's session instead of creating a revision")
-	}
-	// Use the same lineage guard as a scheduled run originating in B.
-	if _, err := runtime.Run(ctx, RunRequest{Input: "Scheduled weather check.", ResumeSessionID: checkpointB}); err != nil {
-		t.Fatalf("B's schedule lost its session lineage: %v", err)
+		t.Fatalf("resumed task inherited the intervening task's turns: %s", prompt)
 	}
 	tool, _ := runtime.tools.Get("recall_session_chunks")
 	output, err := tool.Call(ctx, `{"tags":["weather"]}`)
 	if err != nil || !strings.Contains(output, "Weather is sunny") {
-		t.Fatalf("switching back to A did not archive B: %s, %v", output, err)
-	}
-	// Clearing history must prevent a checkpoint from reviving old content.
-	if err := runtime.ClearMemory(ctx); err != nil {
-		t.Fatal(err)
-	}
-	checkpointCalled := false
-	_, err = runtime.Run(ctx, RunRequest{Input: "Resume old order.", TaskConversationID: checkpointA,
-		OnTaskConversationComplete: func(string) { checkpointCalled = true }})
-	if err == nil || !strings.Contains(err.Error(), "task session was cleared or replaced") || checkpointCalled {
-		t.Fatalf("cleared task resumed or its checkpoint was overwritten: callback=%t err=%v", checkpointCalled, err)
+		t.Fatalf("the intervening task was not archived: %s, %v", output, err)
 	}
 }
 
@@ -2565,10 +2631,7 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	runtime.logger = nil
 
 	beforeCompaction := manager.GetSessionID()
-	var checkpoint string
-	result, err := runtime.Run(context.Background(), RunRequest{Input: "hello",
-		OnTaskConversationComplete: func(id string) { checkpoint = id },
-	})
+	result, err := runtime.Run(context.Background(), RunRequest{Input: "hello"})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -2578,8 +2641,8 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	if len(llmModel.messages) != 2 {
 		t.Fatalf("model call count = %d, want 2 (summary + planner)", len(llmModel.messages))
 	}
-	if checkpoint == beforeCompaction || checkpoint != manager.GetSessionID() {
-		t.Fatalf("checkpoint %q did not capture the compacted session %q", checkpoint, manager.GetSessionID())
+	if manager.GetSessionID() == beforeCompaction {
+		t.Fatal("the conversation was not compacted into a new revision")
 	}
 }
 

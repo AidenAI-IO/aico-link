@@ -1,0 +1,212 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/ble"
+)
+
+func TestSubmitMemoryTaskConfirmation(t *testing.T) {
+	for _, tt := range []struct {
+		answer    string
+		confirmed bool
+	}{
+		{"DONE", true},
+		{"Done.", true},
+		{" done — merged two entries", true},
+		{"I cannot produce that response.", false},
+		{"Not done yet", false},
+	} {
+		t.Run(tt.answer, func(t *testing.T) {
+			model := &memoryDocsScriptedModel{responses: []string{tt.answer}}
+			err := submitMemoryTask(context.Background(), testWorkerTasks(t, nativeFixture(model), nil), agenttask.Request{Prompt: "recap", SystemPrompt: "recap"})
+			if tt.confirmed && err != nil {
+				t.Fatalf("confirmed answer failed: %v", err)
+			}
+			if !tt.confirmed && (!errors.Is(err, errMemoryTaskUnconfirmed) || !memoryTaskFailedDefinitively(err)) {
+				t.Fatalf("unconfirmed answer: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestMemoryTaskFailureClassification(t *testing.T) {
+	for _, err := range []error{errWorkerIncomplete, errModelOutputTruncated, errMemoryTaskUnconfirmed, errMemoryEditsRejected} {
+		if !memoryTaskFailedDefinitively(errors.Join(errors.New("context"), err)) {
+			t.Fatalf("%v is not definitive", err)
+		}
+	}
+	for _, err := range []error{errors.New("connection reset"), context.Canceled, context.DeadlineExceeded, agenttask.ErrKindBusy} {
+		if memoryTaskFailedDefinitively(err) {
+			t.Fatalf("%v counted as definitive", err)
+		}
+	}
+}
+
+// Material the worker cannot finish is dropped after repeated runs, so idle
+// maintenance does not spend a model call on it forever.
+func TestMemoryDocsDropsMaterialAfterRepeatedDefinitiveFailures(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	store := newMemoryDocStore(memoryDir)
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "kept", Type: "fact", Content: "用户住在杭州", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendMaterial([]string{"poison material"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{}
+	for i := 0; i < memoryDocsMaxFailures; i++ {
+		model.responses = append(model.responses, "I cannot produce that response.")
+	}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+
+	for i := 1; i < memoryDocsMaxFailures; i++ {
+		if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errMemoryTaskUnconfirmed) {
+			t.Fatalf("run %d: err=%v", i, err)
+		}
+		if failures := store.readStateForTest().Failures; failures != i {
+			t.Fatalf("run %d: failures=%d", i, failures)
+		}
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatalf("final run should drop the material: %v", err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if model.calls != memoryDocsMaxFailures {
+		t.Fatalf("model calls=%d, want %d", model.calls, memoryDocsMaxFailures)
+	}
+	state := store.readStateForTest()
+	if state.Failures != 0 || state.MaterialPending || state.RecordsPending {
+		t.Fatalf("state after drop = %+v", state)
+	}
+	if left, err := longTerm.Search(ctx, MemoryQuery{Limit: 10}); err != nil || len(left) != 1 {
+		t.Fatalf("a dropped batch must keep its saved records: %d (err=%v)", len(left), err)
+	}
+}
+
+func TestMemoryDocsDoesNotCountTransientFailures(t *testing.T) {
+	ctx := context.Background()
+	store := newMemoryDocStore(t.TempDir())
+	if err := store.AppendMaterial([]string{"以后咖啡都喝无糖"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// An empty script fails every model call, like a provider outage.
+	model := &memoryDocsScriptedModel{}
+	consolidator := &memoryDocsConsolidator{store: store, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+	for i := 0; i < memoryDocsMaxFailures+1; i++ {
+		if err := consolidator.ConsolidateIfStale(ctx); err == nil || memoryTaskFailedDefinitively(err) {
+			t.Fatalf("run %d: err=%v", i, err)
+		}
+	}
+	if failures := store.readStateForTest().Failures; failures != 0 {
+		t.Fatalf("transient failures counted: %d", failures)
+	}
+	model.responses = append(model.responses, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝无糖咖啡"}], "done": true}`)
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if docs, err := store.Read(); err != nil || !strings.Contains(docs.User, "无糖") {
+		t.Fatalf("material was not kept through the outage: %+v (err=%v)", docs, err)
+	}
+}
+
+func TestNotificationMemorySkipsABatchAfterRepeatedDefinitiveFailures(t *testing.T) {
+	root := t.TempDir()
+	ctxStore, err := NewNotificationContext(root, func(context.Context, string, string, int) (ble.EventPage, error) {
+		return ble.EventPage{Generation: "g", Events: []ble.NotificationEvent{{
+			ID: "1", Source: "android", SourceID: "n1", NotificationUID: 1, SourceEventID: "evt-1",
+			AppIdentifier: "com.mail", Title: "会议", Message: "明天开会", Event: "added", ReceivedAt: "2026-08-21T00:00:00Z",
+		}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{}
+	for i := 0; i < notificationMemoryMaxFailures; i++ {
+		model.responses = append(model.responses, "I cannot produce that response.")
+	}
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
+	for i := 1; i < notificationMemoryMaxFailures; i++ {
+		if _, err := processor.ProcessBatch(context.Background(), nil); err == nil || ctxStore.State().MemoryCursor != "" {
+			t.Fatalf("run %d: err=%v cursor=%q", i, err, ctxStore.State().MemoryCursor)
+		}
+		if failures := ctxStore.State().MemoryFailures; failures != i {
+			t.Fatalf("run %d: failures=%d", i, failures)
+		}
+	}
+	if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
+		t.Fatalf("final run should skip the batch: %v", err)
+	}
+	if state := ctxStore.State(); state.MemoryCursor != "1" || state.MemoryFailures != 0 {
+		t.Fatalf("state after skip = %+v", state)
+	}
+}
+
+func TestNotificationMemoryDoesNotCountTransientFailures(t *testing.T) {
+	root := t.TempDir()
+	ctxStore, err := NewNotificationContext(root, func(context.Context, string, string, int) (ble.EventPage, error) {
+		return ble.EventPage{Generation: "g", Events: []ble.NotificationEvent{{
+			ID: "1", Source: "android", SourceID: "n1", NotificationUID: 1, SourceEventID: "evt-1",
+			AppIdentifier: "com.mail", Title: "会议", Message: "明天开会", Event: "added", ReceivedAt: "2026-08-21T00:00:00Z",
+		}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(&memoryDocsScriptedModel{}), nil))
+	for i := 0; i < notificationMemoryMaxFailures+1; i++ {
+		if _, err := processor.ProcessBatch(context.Background(), nil); err == nil {
+			t.Fatalf("run %d succeeded during an outage", i)
+		}
+	}
+	if state := ctxStore.State(); state.MemoryCursor != "" || state.MemoryFailures != 0 {
+		t.Fatalf("transient failures advanced or counted: %+v", state)
+	}
+}
+
+// Annotating saved facts is optional enrichment: a run that cannot finish is
+// not retried until the facts or now.md change.
+func TestNotificationFactReviewSettlesAfterADefinitiveFailure(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	docStore := newMemoryDocStore(memoryDir)
+	now := time.Date(2027, 3, 9, 10, 0, 0, 0, time.UTC)
+	docStore.mu.Lock()
+	if err := docStore.writeLocked(memoryDocs{}, memoryDocs{Now: "- 2027-03-10 CA1234 08:30 飞北京"}, now, "test", nil); err != nil {
+		docStore.mu.Unlock()
+		t.Fatal(err)
+	}
+	docStore.mu.Unlock()
+	model := &memoryDocsScriptedModel{responses: []string{"I cannot produce that response."}}
+	processor := NewNotificationMemoryProcessor(nil, memoryDir, nil, testWorkerTasks(t, nativeFixture(model), nil))
+	processor.now = func() time.Time { return now }
+	if _, err := processor.temporary.AddMemory(ctx, MemoryItem{ID: "tmp_1", Type: "fact", TimeScope: "temporary", Content: "CA1234 延误至 10:30",
+		ExpiresAt: "2027-03-12T00:00:00Z", Origin: memoryOriginNotification, EvidenceExcerpts: []string{"CA1234 延误至 10:30"}}); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := processor.maintainNotificationFacts(ctx); !handled || err != nil {
+		t.Fatalf("first review: handled=%t err=%v", handled, err)
+	}
+	if handled, err := processor.maintainNotificationFacts(ctx); handled || err != nil {
+		t.Fatalf("settled review ran again: handled=%t err=%v", handled, err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("model calls=%d", model.calls)
+	}
+}
+
+func (s *MemoryDocStore) readStateForTest() memoryDocsState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readStateLocked()
+}

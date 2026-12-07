@@ -36,6 +36,9 @@ const (
 	maxTimelineDetailRunes     = 400
 	maxTimelineToolResultRunes = 4000
 	maxFinishedTaskTimelines   = 16
+	// Terminal tasks are evicted once delivered and outside this window so a
+	// process-lifetime manager does not grow unboundedly across idle recaps.
+	maxRetainedTerminalTasks = 256
 )
 
 // ErrStaleOrder reports a reorder request whose task list no longer matches
@@ -79,10 +82,13 @@ func normalizeKind(kind Kind) (Kind, error) {
 
 type Task struct {
 	Request
-	ID                string      `json:"id"`
-	Status            Status      `json:"status"`
-	Result            string      `json:"result,omitempty"`
-	Error             string      `json:"error,omitempty"`
+	ID     string `json:"id"`
+	Status Status `json:"status"`
+	Result string `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Err keeps the runner's error so in-process producers can classify a
+	// failure. Error is its text for observers.
+	Err               error       `json:"-"`
 	CreatedAt         time.Time   `json:"created_at"`
 	UpdatedAt         time.Time   `json:"updated_at"`
 	StartedAt         *time.Time  `json:"started_at,omitempty"`
@@ -319,8 +325,6 @@ type entry struct {
 	nextPrompt     string
 	actionNotified bool
 	resumeQueued   bool
-	// replace stops the active run so the next loop starts a new worker.
-	replace bool
 	// inFlight covers dispatch through runner teardown, including a handoff
 	// that has already been queued for continuation.
 	inFlight        bool
@@ -368,6 +372,7 @@ type Manager struct {
 	lifecycle             func(Task, string)
 	timelines             map[string]*Timeline
 	finishedTimelines     []string
+	finishedTasks         []string
 }
 
 // SetEventSink installs a nonblocking in-process recorder before tasks are submitted.
@@ -562,6 +567,17 @@ func (m *Manager) enqueueLocked(taskID string) bool {
 	return true
 }
 
+// enqueueFrontLocked places a resumed task ahead of waiting work so a user who
+// just completed an interactive handoff is not preempted by a queued task.
+func (m *Manager) enqueueFrontLocked(taskID string) bool {
+	if len(m.pending) >= m.queueSize {
+		return false
+	}
+	m.pending = append([]string{taskID}, m.pending...)
+	m.signalPending()
+	return true
+}
+
 func (m *Manager) signalPending() {
 	select {
 	case m.pendingChanged <- struct{}{}:
@@ -573,9 +589,9 @@ func (m *Manager) dequeueLocked(taskID string) {
 	m.pending = slices.DeleteFunc(m.pending, func(id string) bool { return id == taskID })
 }
 
-// Active returns unfinished tasks in execution order: work already started
-// first, oldest start first, then waiting work in the order the worker will
-// start it.
+// Active returns unfinished user-visible tasks in execution order: work already
+// started first, oldest start first, then waiting work in the order the worker
+// will start it. Silent internal tasks (such as memory recaps) are excluded.
 func (m *Manager) Active() []Task {
 	if m == nil {
 		return nil
@@ -588,7 +604,7 @@ func (m *Manager) Active() []Task {
 	}
 	var started []Task
 	for id, item := range m.tasks {
-		if !waiting[id] && !item.task.Status.terminal() {
+		if !waiting[id] && !item.task.Status.terminal() && !item.task.Silent {
 			started = append(started, item.task)
 		}
 	}
@@ -600,7 +616,7 @@ func (m *Manager) Active() []Task {
 	})
 	result := started
 	for _, id := range m.pending {
-		if item, ok := m.tasks[id]; ok && !item.task.Status.terminal() {
+		if item, ok := m.tasks[id]; ok && !item.task.Status.terminal() && !item.task.Silent {
 			result = append(result, item.task)
 		}
 	}
@@ -626,7 +642,7 @@ func (m *Manager) Reorder(taskIDs []string) error {
 	var slots []int
 	queued := make(map[string]bool)
 	for index, id := range m.pending {
-		if item, ok := m.tasks[id]; ok && item.task.Status == StatusQueued {
+		if item, ok := m.tasks[id]; ok && item.task.Status == StatusQueued && !item.task.Silent {
 			slots = append(slots, index)
 			queued[id] = true
 		}
@@ -808,6 +824,9 @@ func (m *Manager) Outstanding() []Task {
 	defer m.mu.RUnlock()
 	var tasks []Task
 	for id, item := range m.tasks {
+		if item.task.Silent {
+			continue
+		}
 		if item.task.Status.terminal() {
 			if _, waiting := m.terminalNotifications[id]; !waiting {
 				continue
@@ -912,6 +931,9 @@ func (m *Manager) CancelAll() []Task {
 	var cancelled []Task
 	var stops []context.CancelFunc
 	for id, item := range m.tasks {
+		if item.task.Silent {
+			continue
+		}
 		if !item.task.Status.terminal() {
 			item.silent = true
 			if stop := m.cancelLocked(item); stop != nil {
@@ -941,12 +963,11 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 		return Task{}, errors.New("task is required")
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	item, ok := m.tasks[taskID]
 	if !ok {
-		m.mu.Unlock()
 		return Task{}, errors.New("agent task not found")
 	}
-	var stop context.CancelFunc
 	oldPrompt := item.task.Prompt
 	switch item.task.Status {
 	case StatusCreated, StatusQueued:
@@ -954,7 +975,6 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 	case StatusRunning:
 		if item.task.PendingUserAction != nil {
 			if !m.enqueueLocked(taskID) {
-				m.mu.Unlock()
 				return Task{}, errQueueFull
 			}
 			m.updateGoalLocked(item, prompt)
@@ -965,9 +985,9 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			break
 		}
 		m.updateGoalLocked(item, prompt)
-		// A continuation already waiting to run keeps that user message and
-		// picks up the new goal when it starts. An in-flight run is stopped
-		// so the next loop is a new worker with only the new goal.
+		// A continuation already waiting to run carries the new goal in its
+		// user message. An in-flight run receives it as a steer, appended to
+		// that worker's own transcript, so the work done so far is kept.
 		if item.resumeQueued || item.cancel == nil {
 			nextPrompt := formatUpdatedTaskPrompt(oldPrompt, prompt)
 			if item.nextPrompt != "" {
@@ -976,27 +996,25 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			item.nextPrompt = nextPrompt
 			break
 		}
-		item.nextPrompt = prompt
-		item.pendingSteer = nil
-		item.replace = true
-		stop = item.cancel
+		message := SteerMessage{
+			ID:        fmt.Sprintf("%s_goal_%d", taskID, item.goalRevision),
+			Content:   formatUpdatedTaskPrompt(oldPrompt, prompt),
+			Timestamp: item.task.UpdatedAt,
+			Revision:  item.goalRevision,
+		}
+		if item.pendingSteer == nil && item.steerSignal != nil {
+			close(item.steerSignal)
+		}
+		item.pendingSteer = &message
 	case StatusCancelling:
-		m.mu.Unlock()
 		return Task{}, errors.New("agent task is cancelling")
 	case StatusCancelled, StatusFailed, StatusCompleted:
-		m.mu.Unlock()
 		return Task{}, errors.New("agent task is already finished")
 	default:
-		m.mu.Unlock()
 		return Task{}, fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
 	}
 	m.observeLocked(item, "goal_updated", cause)
-	task := item.task
-	m.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
-	return task, nil
+	return item.task, nil
 }
 
 func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
@@ -1017,7 +1035,7 @@ func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
 		m.mu.Unlock()
 		return Task{}, errors.New("agent task is not waiting for user action")
 	}
-	if !m.enqueueLocked(taskID) {
+	if !m.enqueueFrontLocked(taskID) {
 		m.mu.Unlock()
 		return Task{}, errQueueFull
 	}
@@ -1207,6 +1225,7 @@ func (m *Manager) CompleteTaskUpdateDelivery(tasks []Task) {
 		// User-action updates remain marked as notified until the next session or
 		// until the task changes state; they need no separate terminal-style ack.
 	}
+	m.pruneTerminalTasksLocked()
 }
 
 // TerminalState returns the terminal updates still waiting for delivery
@@ -1487,14 +1506,6 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Unlock()
 			return
 		}
-		if item.replace {
-			item.replace = false
-			if item.nextPrompt == "" {
-				item.nextPrompt = item.task.Prompt
-			}
-			m.mu.Unlock()
-			continue
-		}
 		if errors.Is(err, context.Canceled) {
 			// Cancellation cannot undo side effects, so keep the runner's account
 			// of what it already did for the foreground to report.
@@ -1519,6 +1530,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		if err != nil {
+			item.task.Err = err
 			m.finishLocked(item, StatusFailed, "", err.Error())
 			m.mu.Unlock()
 			return
@@ -1560,9 +1572,42 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 		m.terminalNotifications[item.task.ID] = terminalNotificationQueued
 	}
 	m.observeLocked(item, "terminal")
+	m.finishedTasks = append(m.finishedTasks, item.task.ID)
+	m.pruneTerminalTasksLocked()
 	m.signalPending()
 	m.signalTerminalLocked()
 	m.signalWakeLocked()
+}
+
+func (m *Manager) pruneTerminalTasksLocked() {
+	if len(m.finishedTasks) <= maxRetainedTerminalTasks {
+		return
+	}
+	excess := len(m.finishedTasks) - maxRetainedTerminalTasks
+	kept := make([]string, 0, len(m.finishedTasks))
+	for _, id := range m.finishedTasks {
+		if excess <= 0 {
+			kept = append(kept, id)
+			continue
+		}
+		item, ok := m.tasks[id]
+		if !ok {
+			excess--
+			continue
+		}
+		if !item.task.Status.terminal() || item.done != nil {
+			kept = append(kept, id)
+			continue
+		}
+		if _, waiting := m.terminalNotifications[id]; waiting {
+			kept = append(kept, id)
+			continue
+		}
+		delete(m.tasks, id)
+		delete(m.timelines, id)
+		excess--
+	}
+	m.finishedTasks = kept
 }
 
 func (m *Manager) pendingSteerMessage(taskID string) (SteerMessage, bool) {
@@ -1618,6 +1663,7 @@ func (m *Manager) suppressTerminalNotificationLocked(taskID string) bool {
 		return false
 	}
 	delete(m.terminalNotifications, taskID)
+	m.pruneTerminalTasksLocked()
 	return state == terminalNotificationQueued || state == terminalNotificationClaimed
 }
 

@@ -3,14 +3,19 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/stream"
 	"github.com/tmc/langchaingo/llms"
+	langtools "github.com/tmc/langchaingo/tools"
 )
 
 func testWorkerTasks(t testing.TB, m model.Model, logger *Logger) *agenttask.Manager {
@@ -214,4 +219,210 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 		}
 	}
 	t.Fatal("second tool turn lost the provider's reasoning content")
+}
+
+// A goal update reaches the running worker as a steer in its own transcript,
+// so the run keeps what it already did instead of starting over.
+func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("old goal done"), contentResponse("new goal done")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	var delivered bool
+	result, err := runtime.Run(ctx, RunRequest{
+		Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "old goal"},
+		Input:  "old goal",
+		FinalSteerProvider: func(context.Context) (RunSteerMessage, bool) {
+			if delivered {
+				return RunSteerMessage{}, false
+			}
+			delivered = true
+			return RunSteerMessage{ID: "goal_2", Content: "The goal changed. Now complete new goal.", Timestamp: time.Now()}, true
+		},
+	})
+	if err != nil || result.Output != "new goal done" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "old goal done") || !runtimeModelCallContains(model.messages[1], "Now complete new goal.") {
+		t.Fatalf("second call lacks the earlier turn or the steer: %v", model.messages)
+	}
+}
+
+func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("handoff-1", "request_user_action", `{"reason":"authentication","details":"approve sign-in on phone"}`),
+		contentResponse("sign-in finished"),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	rt.stateManager.SetState("device_battery", "88%")
+
+	var pausedFolder string
+	var handoffReason string
+	req := RunRequest{
+		Input: "open the banking app",
+		Worker: &agenttask.Request{
+			Kind:         agenttask.KindGUI,
+			SystemPrompt: "Operate the banking app.",
+			Tools:        agenttask.NamedTools("request_user_action"),
+		},
+		UserActionHandler: func(_ context.Context, h HumanHandoffRequest) error {
+			handoffReason = h.Reason
+			return nil
+		},
+		OnTaskConversationComplete: func(folder string) { pausedFolder = folder },
+	}
+	if _, err := rt.Run(context.Background(), req); err != nil {
+		t.Fatalf("first GUI run error = %v", err)
+	}
+	if handoffReason != "authentication" || pausedFolder == "" {
+		t.Fatalf("handoff=%q folder=%q", handoffReason, pausedFolder)
+	}
+	if !runtimeModelCallContains(m.messages[0], "device_battery: 88%") {
+		t.Fatalf("GUI worker missed state hook injection: %+v", m.messages[0])
+	}
+	dir := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "gui-worker", pausedFolder)
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("paused GUI conversation was removed prematurely: %v", err)
+	}
+
+	resumed, err := rt.Run(context.Background(), RunRequest{
+		Input:              "user finished sign-in",
+		TaskConversationID: pausedFolder,
+		Worker:             req.Worker,
+	})
+	if err != nil || resumed.Output != "sign-in finished" {
+		t.Fatalf("resumed run = %+v, err = %v", resumed, err)
+	}
+	if !runtimeModelCallContains(m.messages[1], "open the banking app") || !runtimeModelCallContains(m.messages[1], "user finished sign-in") {
+		t.Fatalf("resumed GUI run lost prior conversation: %+v", m.messages[1])
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("completed GUI conversation folder was not cleaned up: %v", err)
+	}
+}
+
+func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("w1", "weather", `{"city":"Hangzhou"}`),
+		contentResponse("Sunny 22C"),
+	}}
+	weatherTool := memoryTool{
+		name: "weather", description: "Check weather", schema: objectArgsSchema(map[string]any{"city": stringArgSchema("City")}),
+		call: func(string) (string, error) { return "22C sunny", nil },
+	}
+	rt := &Runtime{
+		config: Config{ConfigDir: t.TempDir()},
+		models: &testModelResolver{model: m, spec: model.ModelSpec{Provider: "anthropic", Name: "claude-sonnet-4", ContextWindow: 100000}},
+		tools:  &ToolSet{tools: map[string]langtools.Tool{"weather": weatherTool}},
+	}
+	rt.initRunGate()
+	unlock, err := rt.lockRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	manager := rt.TaskManager()
+	defer manager.Close()
+	task, err := manager.Submit(agenttask.Request{
+		Kind:         agenttask.KindBackground,
+		SystemPrompt: "Report the weather.",
+		Prompt:       "How is Hangzhou?",
+		Tools:        agenttask.NamedTools("weather"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := manager.Wait(ctx, task.ID)
+	if err != nil || got.Status != agenttask.StatusCompleted || got.Result != "Sunny 22C" {
+		t.Fatalf("background task = %+v, err = %v", got, err)
+	}
+	if runtimeModelCallContains(m.messages[0], visualCoordinateInstruction) {
+		t.Fatalf("non-visual Anthropic worker received visual coordinate prompt: %+v", m.messages[0])
+	}
+}
+
+type workerStreamSink struct {
+	events []stream.Event
+}
+
+func (s *workerStreamSink) Emit(_ context.Context, event stream.Event) error {
+	s.events = append(s.events, event)
+	return nil
+}
+
+func TestWorkerEmitsStreamEventsAndPrunesInMemoryContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	largeOutput := strings.Repeat("alpha beta gamma delta ", 120)
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("f1", "fetch", `{"q":"1"}`),
+		toolCallResponse("f2", "fetch", `{"q":"2"}`),
+		toolCallResponse("f3", "fetch", `{"q":"3"}`),
+		contentResponse("all summarized"),
+	}}
+	fetchTool := agenttask.Bind(memoryTool{
+		name: "fetch", description: "Fetch a long page", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
+		call: func(string) (string, error) { return largeOutput, nil },
+	})
+	configDir := t.TempDir()
+	rt := &Runtime{
+		config: Config{ConfigDir: configDir},
+		models: &testModelResolver{model: m, spec: model.ModelSpec{Provider: "openai", Name: "gpt-test", ContextWindow: 4000}},
+	}
+	sink := &workerStreamSink{}
+	result, err := rt.Run(ctx, RunRequest{
+		Input:       "Summarize pages",
+		StreamSink:  sink,
+		StreamScope: stream.EventScope{TaskID: "task_bg_1"},
+		Worker: &agenttask.Request{
+			Kind:         agenttask.KindBackground,
+			SystemPrompt: "Summarize fetched pages.",
+			Prompt:       "Summarize pages",
+			Tools:        []agenttask.Tool{fetchTool},
+			MaxTokens:    1000,
+		},
+	})
+	if err != nil || result.Output != "all summarized" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	var sawStarted, sawToolCall, sawToolDone, sawTerminal bool
+	for _, ev := range sink.events {
+		switch ev.Kind {
+		case stream.EventRunStarted:
+			sawStarted = true
+		case stream.EventToolCallReady:
+			sawToolCall = true
+		case stream.EventToolCompleted:
+			sawToolDone = true
+		case stream.EventRunTerminal:
+			sawTerminal = true
+		}
+	}
+	if !sawStarted || !sawToolCall || !sawToolDone || !sawTerminal {
+		t.Fatalf("missing stream events: started=%t tool=%t done=%t terminal=%t events=%d", sawStarted, sawToolCall, sawToolDone, sawTerminal, len(sink.events))
+	}
+	// Ephemeral worker budget pruning/compaction must never write backend chunks.
+	if _, err := os.Stat(filepath.Join(agentpath.ContextManagerSessionFolder(configDir), "chunks")); !os.IsNotExist(err) {
+		t.Fatalf("in-memory worker wrote backend chunks: %v", err)
+	}
+	// Silent recap tasks must not emit stream events.
+	silentSink := &workerStreamSink{}
+	silentModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
+	silentRT := &Runtime{models: &testModelResolver{model: silentModel, spec: model.ModelSpec{ContextWindow: 4000}}}
+	if _, err := silentRT.Run(ctx, RunRequest{
+		Input:      "Recap",
+		StreamSink: silentSink,
+		Worker:     &agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Recap", Silent: true},
+	}); err != nil {
+		t.Fatalf("silent recap error = %v", err)
+	}
+	if len(silentSink.events) != 0 {
+		t.Fatalf("silent recap emitted %d stream events", len(silentSink.events))
+	}
 }

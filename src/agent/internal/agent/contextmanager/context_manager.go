@@ -202,6 +202,14 @@ func NewContextManagerRevisionFromMessageListAtVersion(parent *ContextManager, m
 }
 
 func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID string, parentVersion uint64, messageList []messages.Message) (*ContextManager, error) {
+	if sessionFolder == "" {
+		return &ContextManager{
+			currentSession:     session.New(newSessionID(), parentSessionID, messages.CloneList(messageList)),
+			activationParentID: activationParentID,
+			parentVersion:      parentVersion,
+			parentVersionSet:   true,
+		}, nil
+	}
 	revision, err := newContextManagerFromMessageList(sessionFolder, newSessionID(), parentSessionID, messageList)
 	if err != nil {
 		return nil, err
@@ -364,8 +372,11 @@ func (c *ContextManager) Activate(candidate *ContextManager) error {
 	if candidate == nil {
 		return fmt.Errorf("candidate context manager is nil")
 	}
-	if filepath.Clean(candidate.GetSessionFolder()) != filepath.Clean(c.GetSessionFolder()) {
-		return fmt.Errorf("candidate session folder differs from context manager")
+	inMemory := c.sessionFolder == "" && candidate.sessionFolder == ""
+	if !inMemory {
+		if c.sessionFolder == "" || candidate.sessionFolder == "" || filepath.Clean(candidate.GetSessionFolder()) != filepath.Clean(c.GetSessionFolder()) {
+			return fmt.Errorf("candidate session folder differs from context manager")
+		}
 	}
 	candidate.operationMu.Lock()
 	candidateSession := candidate.currentSession
@@ -382,7 +393,7 @@ func (c *ContextManager) Activate(candidate *ContextManager) error {
 	if candidateSession == nil || candidateSession.SessionID() == "" {
 		return fmt.Errorf("candidate session is unavailable")
 	}
-	if !sessionFilesExist(c.sessionFolder, candidateSession.SessionID()) {
+	if !inMemory && !sessionFilesExist(c.sessionFolder, candidateSession.SessionID()) {
 		return fmt.Errorf("candidate session %q does not exist", candidateSession.SessionID())
 	}
 
@@ -395,8 +406,10 @@ func (c *ContextManager) Activate(candidate *ContextManager) error {
 			return fmt.Errorf("candidate session is based on a stale parent session")
 		}
 	}
-	if err := saveCurrentSession(c.sessionFolder, candidateSession.SessionID()); err != nil {
-		return err
+	if !inMemory {
+		if err := saveCurrentSession(c.sessionFolder, candidateSession.SessionID()); err != nil {
+			return err
+		}
 	}
 	c.currentSession = candidateSession
 	return nil

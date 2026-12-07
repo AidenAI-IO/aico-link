@@ -35,6 +35,13 @@ func (r *Runtime) StartRoutines() error {
 	if err != nil {
 		return err
 	}
+	m.SetOnRetire(func(routine routines.Routine) {
+		if routine.GUI != nil && routine.GUI.Folder != "" {
+			if writer := r.sessionChunkWriter(); writer != nil {
+				_ = writer.cleanupGUIConversation(routine.GUI.Folder, true)
+			}
+		}
+	})
 	r.routines = m
 	r.tools.tools["schedule"] = &ScheduleTool{manager: m, runtime: r, now: time.Now}
 	m.Start()

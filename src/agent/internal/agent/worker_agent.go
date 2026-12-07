@@ -2,17 +2,25 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"aico-agent/internal/agent/compactor"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/stream"
+	"github.com/google/uuid"
 	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/llms"
 	langtools "github.com/tmc/langchaingo/tools"
 )
+
+// errWorkerIncomplete reports a run that ended without the model's final
+// answer, such as an exhausted iteration budget.
+var errWorkerIncomplete = errors.New("worker stopped before completing the task")
 
 type workerModel struct {
 	model.Model
@@ -90,19 +98,61 @@ func resolveWorkerTools(definitions []agenttask.Tool, registered []langtools.Too
 	return resolved, nil
 }
 
-func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (RunResult, error) {
+// workerToolRequiresDevice reports whether a registered runtime tool touches
+// exclusive device/GUI state and must serialize with the main device runtime.
+// Pure read-only, memory, skill, web, and handoff tools can run concurrently.
+func workerToolRequiresDevice(name string) bool {
+	switch name {
+	case "recall_memory", "save_memory", "forget_memory",
+		"recall_session_chunks", "recall_device_memory", "inspect_episode",
+		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
+		"weather", "wikipedia", "web_scraper", "web_search",
+		"request_user_action":
+		return false
+	default:
+		return true
+	}
+}
+
+func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResult, runErr error) {
 	m := r.models
 	if m == nil {
 		return RunResult{}, fmt.Errorf("worker model is unavailable")
 	}
 	task := req.Worker
+	var runEmitter *streamEventEmitter
+	if !task.Silent && req.StreamSink != nil {
+		runID := "run_" + uuid.NewString()
+		runEmitter = newStreamEventEmitter(req.StreamSink, req.StreamScope, req.RequestID, runID, "")
+		runEmitter.emit(context.Background(), stream.EventRunStarted, stream.VisibilityInternal,
+			map[string]string{"episode_id": ""}, nil)
+		defer func() {
+			state := stream.TerminalCompleted
+			if runErr != nil {
+				state = stream.TerminalFailed
+				if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+					state = stream.TerminalCancelled
+				}
+			}
+			runEmitter.emit(context.Background(), stream.EventRunTerminal, stream.VisibilityInternal,
+				map[string]string{"state": string(state), "error": streamErrorString(runErr)}, nil)
+		}()
+	}
 	var registered []langtools.Tool
+	needsRegistered, needsDevice := false, false
 	for _, t := range task.Tools {
 		if t.Implementation != nil {
 			continue
 		}
-		// Registered runtime operations borrow the device. Producer-bound
-		// operations carry their own resources and can run independently.
+		needsRegistered = true
+		if workerToolRequiresDevice(t.Name()) {
+			needsDevice = true
+			break
+		}
+	}
+	if needsDevice {
+		// Device-bound registered operations borrow the device runtime and can
+		// be preempted by an interactive foreground request.
 		unlock, err := r.lockRun(ctx)
 		if err != nil {
 			return RunResult{}, err
@@ -110,9 +160,27 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (RunResult, err
 		defer unlock()
 		r.configOperations.RLock()
 		defer r.configOperations.RUnlock()
-		ctx = context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
+		runCtx, runCancel := context.WithCancelCause(ctx)
+		r.preemptMu.Lock()
+		if r.pendingSessionClears > 0 {
+			r.preemptMu.Unlock()
+			runCancel(nil)
+			return RunResult{}, context.Canceled
+		}
+		r.activeCancel = runCancel
+		r.preemptMu.Unlock()
+		defer func() {
+			r.preemptMu.Lock()
+			r.activeCancel = nil
+			r.preemptMu.Unlock()
+			runCancel(nil)
+		}()
+		ctx = context.WithValue(runCtx, deviceCLIRuntimeKey{}, r)
 		registered = r.availableTools()
-		break
+	} else if needsRegistered {
+		r.configOperations.RLock()
+		registered = r.availableTools()
+		r.configOperations.RUnlock()
 	}
 	tools, err := resolveWorkerTools(task.Tools, registered)
 	if err != nil {
@@ -125,16 +193,45 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (RunResult, err
 	if req.UserActionHandler != nil {
 		ctx = WithUserActionHandler(ctx, req.UserActionHandler)
 	}
+	cfg := r.ConfigSnapshot()
 	input := req.Input
 	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: task.SystemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
 	tracked := &workerModel{Model: m, maxTokens: task.MaxTokens, logf: logf}
 	iterations := task.MaxIterations
 	if iterations <= 0 {
-		iterations = r.ConfigSnapshot().MaxIterations
+		iterations = cfg.MaxIterations
 	}
 	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: task.SystemPrompt, Tools: tools}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm}
-	if !task.Silent && req.EventHandler != nil {
-		loop.CallbacksHandler = &runtimeCallbackHandler{eventHandler: req.EventHandler, startTime: time.Now(), metrics: &RunMetrics{}}
+	if !task.Silent && (req.EventHandler != nil || runEmitter != nil) {
+		loop.CallbacksHandler = &runtimeCallbackHandler{
+			eventHandler:  req.EventHandler,
+			streamEmitter: runEmitter,
+			startTime:     time.Now(),
+			metrics:       &RunMetrics{},
+		}
+	}
+	if contextWindow := m.Spec().ContextWindow; contextWindow > 0 {
+		maxResponseTokens := defaultOutputReservation(m.Spec())
+		if cfg.Model.MaxResponseTokens > 0 {
+			maxResponseTokens = cfg.Model.MaxResponseTokens
+		}
+		if task.MaxTokens > 0 {
+			maxResponseTokens = task.MaxTokens
+		}
+		if usableInputBudget := toolResultUsableInputBudget(contextWindow, maxResponseTokens); usableInputBudget > 0 {
+			contextCompactor := compactor.NewCompactor(compactor.DefaultProtectRule, tracked)
+			if location, _, tzErr := loadConfiguredTimezone(cfg.TimezoneOrDefault()); tzErr == nil {
+				contextCompactor.Location = location
+			}
+			contextBudget := newRunContextBudget(r, cfg, contextCompactor, nil, usableInputBudget, contextWindow)
+			contextBudget.ephemeral = true
+			loop.ContextBudgetGuard = contextBudget.guard
+			if contextBudget.thresholdCompactionEnabled() {
+				loop.ContextCompactionTrigger = contextBudget.compactionTrigger
+				loop.ContextThresholdCompaction = contextBudget.compactAtThreshold
+			}
+			loop.ContextOverflowRecovery = contextBudget.recoverOverflow
+		}
 	}
 	opts := m.CallOptions()
 	if task.MaxTokens > 0 {
@@ -148,7 +245,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (RunResult, err
 		err = ctx.Err()
 	}
 	if !completed && err == nil {
-		return RunResult{}, fmt.Errorf("worker stopped before completing the task: %s", answer)
+		return RunResult{}, fmt.Errorf("%w: %s", errWorkerIncomplete, answer)
 	}
 	return RunResult{Output: answer}, err
 }

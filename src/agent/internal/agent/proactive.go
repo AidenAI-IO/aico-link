@@ -88,7 +88,7 @@ func (r *Runtime) AppendProactiveMessage(ctx context.Context, content string) (M
 			return Message{}, err
 		}
 		if recovered != nil {
-			recovered.AddAppendMessageHook(r.getStateHook())
+			recovered.AddAppendMessageHook(r.foregroundStateHook(recovered))
 			r.contextManager = recovered
 		} else {
 			manager, err := r.initializeContextManager(cfg, r.getSystemPrompt())

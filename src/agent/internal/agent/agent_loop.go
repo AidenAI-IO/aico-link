@@ -195,7 +195,7 @@ func (l *AgentLoop) Run(ctx context.Context, input string, options ...chains.Cha
 	}
 	agentTools := l.Profile.Tools
 	var transforms []executor.OutboundMessageTransform
-	if ctx.Value(deviceCLIRuntimeKey{}) == nil && IsAnthropicModel(l.Model.Spec().Provider, l.Model.Spec().Name) {
+	if ctx.Value(deviceCLIRuntimeKey{}) == nil && hasVisualTools(agentTools) && IsAnthropicModel(l.Model.Spec().Provider, l.Model.Spec().Name) {
 		frames := newVisualCoordinates(l.ScreenState)
 		transforms = append(transforms, frames)
 		agentTools = frames.wrap(agentTools)
@@ -761,6 +761,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return "", iterationContinue, err
 		}
 		answer := runPausingToolFinalAnswer(&toolExecution.Step)
+		l.modelCompleted = true
 		if l.Recorder != nil {
 			l.Recorder.RecordDefaultFinish(answer)
 		}

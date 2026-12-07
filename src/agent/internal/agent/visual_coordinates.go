@@ -84,6 +84,23 @@ func (v *visualCoordinates) convert(args map[string]any) (visualFrame, error) {
 	return frame, nil
 }
 
+func hasVisualTools(tools []langtools.Tool) bool {
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		switch tool.Name() {
+		case "touch_gesture", "mouse_move", "enter_text":
+			return true
+		default:
+			if visual, ok := tool.(visualObservationTool); ok && visual.ReturnsVisualObservation() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (v *visualCoordinates) wrap(tools []langtools.Tool) []langtools.Tool {
 	out := append([]langtools.Tool(nil), tools...)
 	for i, tool := range out {
