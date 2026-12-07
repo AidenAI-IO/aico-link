@@ -239,11 +239,11 @@ func TestMossLateContextAfterInterruptDoesNotReack(t *testing.T) {
 			return
 		}
 		deadline := time.Now().Add(500 * time.Millisecond)
+		_ = conn.SetReadDeadline(deadline)
 		for time.Now().Before(deadline) {
-			_ = conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 			typ, body, err := conn.ReadMessage()
 			if err != nil {
-				continue
+				return
 			}
 			if typ == websocket.BinaryMessage {
 				continue

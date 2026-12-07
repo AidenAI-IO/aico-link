@@ -105,12 +105,13 @@ Run either command as root:
 
 ```bash
 aico-power sleep       # Coordinated s2idle suspend
-aico-power deep-sleep  # Reports unsupported on this board
+aico-power deep-sleep  # Coordinated suspend-to-RAM (deep sleep)
 ```
 
-The command starts `aico-suspend.service` and waits for its result. The worker
-runs independently of the invoking SSH session. It verifies both the suspend
-mode and the enabled `rv1106_idle` timekeeping callback, syncs filesystems,
+`sleep` starts `aico-suspend.service` and `deep-sleep` starts
+`aico-suspend-deep.service`; the command waits for its result. The worker
+runs independently of the invoking SSH session. It verifies the suspend
+mode and, for `s2idle`, the enabled `rv1106_idle` timekeeping callback, syncs filesystems,
 and selects `/sys/power/mem_sleep`. It temporarily disconnects connected or
 connecting `wlan0` through wpa_supplicant, then obtains an MCU suspend grant through
 the local service, then reads `/sys/power/wakeup_count` and confirms the grant
@@ -133,7 +134,9 @@ The grant can survive an RV reboot with MCU/UART still powered, while `/run`
 cannot. Recovery therefore confirms SUSPEND_RESUME once per RV boot and records
 `/run/aico-suspend/boot-recovered`; a sleep request must complete that same
 recovery before PREPARE. Repeated RV_READY is not sufficient. All recovery
-entry points use the worker's lock so they cannot revoke a live suspend grant.
+entry points with pending work use the worker's lock so they cannot revoke a
+live suspend grant; an activation with nothing to recover exits without taking
+it. A sleep request waits up to five seconds for the lock before it fails.
 Persistent MCU failure blocks new sleeps and leaves recovery pending.
 `sudo aico-power --recover` retries them without requesting another sleep.
 Inspect `journalctl -u aico-suspend.service -u aico-suspend-recover.service`
@@ -150,26 +153,30 @@ cat /sys/power/mem_sleep
 ```
 
 Both `s2idle` and `deep` may appear in `mem_sleep`; brackets indicate the
-currently selected mode. Only `s2idle` is enabled by the board command.
-Deep sleep retains RAM and the RV power-hold signal; it does not power off the
-RV1106. The RK628 driver powers down its enable GPIO during system suspend and
-restores it on resume. ASR module and Wi-Fi/Bluetooth supply controls are not changed
-by this command. A peripheral driver that refuses suspend causes the request
-to fail; the command does not detach drivers to bypass that error.
+currently selected mode.
+Deep sleep retains RAM; it does not power off the RV1106. The RK628 driver
+powers down its enable GPIO during system suspend and restores it on resume.
+The ASR module and Wi-Fi/Bluetooth supply controls are not changed by this
+command. A peripheral driver that refuses suspend causes the request to fail;
+the command does not detach drivers to bypass that error.
 
 UART5 remains a wake source for the MCU link, so periodic MCU traffic can wake
 `s2idle` immediately. The MCU suspends periodic probes after granting a suspend
 request. Deep resume requires a suitable PMU-bank GPIO wake source and its kernel
-configuration; UART5 is not a deep-sleep wake path. The current board schematic
-does not connect an MCU output to a PMU-bank RV wake pin, so `deep-sleep`
-returns an error without changing the power state. A future board revision
-needs a verified MCU wake output and kernel wake IRQ before enabling deep.
+configuration; UART5 is not a deep-sleep wake path. SCH V2 connects MCU PA12
+to GPIO0_A4 as the deep-sleep wake line: the MCU pulses it with every wake,
+and the production DTS installs it as the wake-capable `mcu-wake` key. SCH v1
+has no such line, so an SCH v1 board in deep sleep does not wake up again; do
+not run `deep-sleep` there. The sleep suite of the
+[board hardware tests](../03-hardware/board-hardware-tests.md#sleep-board_hw_sleepsh)
+and the SMT test station (`smt-test/`) run deep-sleep cycles.
 The temporary
 J2-13/GPIO0_A6 wake key used in hardware testing is not installed by the
 production DTS. Shell and network access pause while suspended.
 
-For hardware validation, compare `/sys/kernel/debug/suspend_stats` before and
-after the command and inspect the kernel log for the resume IRQ. A touch wake
+For hardware validation, compare `/sys/power/suspend_stats/success` (or
+`/sys/kernel/debug/suspend_stats`) before and after the command and inspect
+the kernel log for the resume IRQ; `board_hw_sleep.sh` automates these checks. A touch wake
 on this board should report `ttyS5` and a matching MCU `touch_key` event.
 SSH becoming unresponsive alone does not prove successful suspend.
 SCH v1 connects USB_VBUSDET through R204/R203 to VSYS_LOAD. The OTG PHY uses

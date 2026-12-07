@@ -16,6 +16,10 @@ Aico 基础镜像。在执行该排除之前，仍会校验完整的已发布历
 带有此功能的新基础镜像会根据 `/usr/lib/aico/platform/contract.json` 自动选择仓库。例如，约定
 为 `1` 的 dev 使用 `dev-c1`；staging/prod 各自使用其约定对应的仓库。
 
+新的平台约定使用 `aico-rv1106` 平台 ID。迁移期间，APT 源配置程序、软件包预安装检查和仓库
+发布程序也接受已出货设备使用的旧版 `luckfox-rv1106` ID。新镜像和软件包不得输出旧 ID；该别名
+仅用于让这些设备在过渡期间继续使用与其匹配的已签名仓库。
+
 ```bash
 sudo apt update && sudo apt upgrade
 dpkg-query -W aico-business

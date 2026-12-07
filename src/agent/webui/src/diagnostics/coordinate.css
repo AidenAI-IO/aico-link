@@ -1,0 +1,315 @@
+.debug-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  gap: 1px;
+  min-height: calc(100vh - 64px);
+  background: var(--line);
+}
+.debug-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--surface-soft);
+}
+.debug-workspace {
+  min-width: 0;
+  padding: 20px;
+  background: var(--surface-code);
+}
+.debug-card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+.debug-card h2 {
+  margin-bottom: 14px;
+  color: var(--muted-strong);
+  font:
+    600 12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.debug-intro {
+  margin-bottom: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.debug-upload {
+  margin-top: 12px;
+  padding: 22px 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-md);
+  text-align: center;
+  cursor: pointer;
+  color: var(--muted-strong);
+  font-size: 13px;
+}
+.debug-upload:hover,
+.debug-upload.drag-over,
+.debug-upload:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-soft);
+}
+.debug-hint {
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+#fileInput {
+  display: none;
+}
+.debug-field {
+  margin-bottom: 12px;
+}
+.debug-field label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+.debug-field input,
+.debug-field select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel-strong);
+  color: var(--text);
+}
+.debug-field input:focus-visible,
+.debug-field select:focus-visible,
+.debug-upload:focus-visible,
+.debug-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.debug-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--muted-strong);
+  font-size: 13px;
+}
+.debug-check input {
+  accent-color: var(--accent);
+}
+.debug-button {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel-strong);
+  color: var(--text);
+  cursor: pointer;
+  font:
+    600 12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.debug-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.debug-button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+.debug-button.primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--bg);
+}
+.debug-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.debug-status {
+  min-height: 18px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.debug-canvas {
+  display: flex;
+  justify-content: center;
+  margin-top: 16px;
+}
+.debug-canvas canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  cursor: crosshair;
+}
+.debug-info {
+  margin-top: 16px;
+}
+.debug-info-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.debug-info-label {
+  color: var(--muted);
+}
+.debug-info-value {
+  color: var(--text);
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .debug-layout {
+    grid-template-columns: 1fr;
+  }
+  .debug-workspace {
+    padding: 16px;
+  }
+}
+[hidden] {
+  display: none !important;
+}
+.debug-tabs {
+  display: flex;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.debug-tabs button {
+  padding: 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted-strong);
+  font: inherit;
+  cursor: pointer;
+}
+.debug-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.debug-tabs button:focus-visible,
+[role="tabpanel"]:focus-visible,
+.utg-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.utg-panel {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 32px);
+}
+.utg-heading,
+.utg-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.utg-heading .debug-button {
+  width: auto;
+}
+.utg-heading .debug-intro {
+  margin: 5px 0 0;
+}
+.utg-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 10px;
+  margin: 16px 0;
+}
+.utg-overview > div {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+}
+.utg-overview dt {
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+.utg-overview dd {
+  margin: 3px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.utg-filters {
+  justify-content: start;
+  margin: 16px 0 4px;
+}
+.utg-filters .debug-field:first-child {
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+.utg-card {
+  margin: 12px 0;
+}
+.utg-card h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+.utg-scroll {
+  overflow-x: auto;
+}
+.utg-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.utg-scroll td,
+.utg-scroll th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.utg-scroll th {
+  color: var(--muted-strong);
+}
+.utg-scroll td {
+  max-width: 32ch;
+  overflow-wrap: anywhere;
+}
+.utg-scroll code {
+  overflow-wrap: anywhere;
+}
+.utg-card ul {
+  margin: 8px 0 0;
+  padding-left: 20px;
+}
+
+.debug-upload {
+  display: block;
+  width: 100%;
+  background: transparent;
+  font: inherit;
+}
+.debug-upload span {
+  display: block;
+}
+.debug-page .new-chat-btn {
+  text-decoration: none;
+}
