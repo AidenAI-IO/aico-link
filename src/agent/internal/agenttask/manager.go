@@ -1621,7 +1621,10 @@ func (m *Manager) runTask(taskID string) {
 }
 
 func (m *Manager) finishLocked(item *entry, status Status, result, taskError string) {
+	// A finished task never runs again. Drop what only execution needs: the
+	// material, the system prompt and the bound tool implementations.
 	item.task.Material = ""
+	item.task.SystemPrompt = ""
 	names := slices.Clone(item.task.Tools)
 	for i := range names {
 		names[i].Implementation = nil

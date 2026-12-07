@@ -1296,3 +1296,27 @@ func TestManagerCancelDuringHandoffStopsActiveRun(t *testing.T) {
 	}
 	waitForStatus(t, manager, task.ID, StatusCancelled)
 }
+
+// A finished task never runs again, so it drops the worker system prompt,
+// which can be tens of kilobytes, along with its material.
+func TestFinishedTaskDropsItsSystemPrompt(t *testing.T) {
+	runner := &fakeRunner{started: make(chan string, 1), result: "done"}
+	manager := NewManager(runner)
+	defer manager.Close()
+	task, err := manager.Submit(Request{Kind: KindGUI, Prompt: "open settings", SystemPrompt: strings.Repeat("rules ", 1000), Material: "private", Tools: NamedTools("shell")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done, err := manager.Wait(ctx, task.ID)
+	if err != nil || done.Status != StatusCompleted {
+		t.Fatalf("task=%+v err=%v", done, err)
+	}
+	queried, _ := manager.Query(task.ID)
+	for _, got := range []Task{done, queried} {
+		if got.SystemPrompt != "" || got.Material != "" || got.Prompt != "open settings" || len(got.Tools) != 1 || got.Tools[0].Name() != "shell" {
+			t.Fatalf("finished task kept execution details or lost its goal: %+v", got.Request)
+		}
+	}
+}
