@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -757,10 +758,49 @@ func (p webRealtimePlayback) SetPlaybackPreview(text string) {
 		return
 	}
 	w.queuedPreview = text
-	// Only the latest preview matters: drop one still waiting, so transcript
-	// deltas cannot fill the queue that holds speech.
-	kept := w.out[:0]
-	for _, queued := range w.out {
+	overflow := w.queuePreviewLocked(text)
+	w.mu.Unlock()
+	w.finishEnqueue(overflow)
+}
+
+// ClearPlaybackPreview clears text unless a newer preview replaced it.
+func (p webRealtimePlayback) ClearPlaybackPreview(text string) {
+	w := p.w
+	w.mu.Lock()
+	if text != w.queuedPreview {
+		w.mu.Unlock()
+		return
+	}
+	w.queuedPreview = ""
+	overflow := w.queuePreviewLocked("")
+	w.mu.Unlock()
+	w.finishEnqueue(overflow)
+}
+
+// queuePreviewLocked queues text so transcript deltas cannot fill the queue
+// that holds speech, while each held reply keeps the preview sent before its
+// audio. A preview that the same reply's text extends is updated in place;
+// previews with no audio after them are superseded. The caller holds w.mu.
+func (w *webRealtimeAudio) queuePreviewLocked(text string) bool {
+	last := -1
+	for i := len(w.out) - 1; i >= 0; i-- {
+		if w.out[i].preview != nil {
+			last = i
+			break
+		}
+	}
+	if last >= 0 && text != "" && strings.HasPrefix(text, *w.out[last].preview) {
+		frame := controlFrame(map[string]string{"type": "playback_text", "text": text})
+		frame.preview = &text
+		w.out[last] = frame
+		return false
+	}
+	end := len(w.out)
+	for end > 0 && w.out[end-1].kind != websocket.MessageBinary {
+		end--
+	}
+	kept := w.out[:end]
+	for _, queued := range w.out[end:] {
 		if queued.preview == nil {
 			kept = append(kept, queued)
 		}
@@ -768,9 +808,7 @@ func (p webRealtimePlayback) SetPlaybackPreview(text string) {
 	w.out = kept
 	frame := controlFrame(map[string]string{"type": "playback_text", "text": text})
 	frame.preview = &text
-	overflow := w.enqueueLocked(frame)
-	w.mu.Unlock()
-	w.finishEnqueue(overflow)
+	return w.enqueueLocked(frame)
 }
 
 func (p webRealtimePlayback) StartPlayback(format tts.AudioFormat) (uint64, error) {

@@ -195,6 +195,32 @@ func TestWebRealtimePlaybackPreviewIsBoundedAndDroppedOnInterruption(t *testing.
 	if web.queuedPreview != "Next reply" {
 		t.Fatal("interruption prevented the next reply preview")
 	}
+
+	// Held speech keeps the preview queued before it; a later reply's
+	// preview does not replace it.
+	if err := web.Playback().WritePlayChunk(1, []byte{1, 2}, false); err != nil {
+		t.Fatal(err)
+	}
+	SetPlaybackPreview(playback, "Third reply")
+	var previews []string
+	for _, frame := range web.out {
+		if frame.preview != nil {
+			previews = append(previews, *frame.preview)
+		}
+	}
+	if strings.Join(previews, "|") != "Next reply|Third reply" {
+		t.Fatalf("queued previews = %q, want each held reply's own", previews)
+	}
+
+	// Clearing a stream's unplayed preview leaves a newer one alone.
+	ClearPlaybackPreview(playback, "Next reply")
+	if web.queuedPreview != "Third reply" {
+		t.Fatalf("stale clear removed the newer preview: %q", web.queuedPreview)
+	}
+	ClearPlaybackPreview(playback, "Third reply")
+	if last := web.out[len(web.out)-1]; web.queuedPreview != "" || last.preview == nil || *last.preview != "" {
+		t.Fatalf("clear did not queue an empty preview: queued=%q", web.queuedPreview)
+	}
 }
 
 // A browser start withdrawn before the session loop reaches it must not make

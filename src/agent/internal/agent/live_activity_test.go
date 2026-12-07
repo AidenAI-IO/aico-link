@@ -237,6 +237,14 @@ func TestLiveActivityManagerKeepsHumanHandoffVisible(t *testing.T) {
 	if state.Status != LiveActivityStatusNeedsApp || state.Display.Stage != LiveActivityStageWaitingUser || state.CanStop || state.EndedAt != nil {
 		t.Fatalf("handoff completion = %#v, want paused non-terminal state", state)
 	}
+
+	// A rejected request does not make the task wait for the user.
+	manager.StartTask("req-rejected", "Complete login")
+	manager.UpdateFromRunEvent("req-rejected", RunEvent{Type: runEventToolCall, ToolName: toolUserActionStep, ToolInput: `{"details":""}`})
+	manager.UpdateFromRunEvent("req-rejected", RunEvent{Type: "tool_result", ToolName: toolUserActionStep, IsError: true, Content: "details is required"})
+	if state := manager.CompleteTask("req-rejected", "Done"); state.Status != LiveActivityStatusCompleted {
+		t.Fatalf("rejected handoff completion = %#v, want completed", state)
+	}
 }
 
 // The phone draws catalog words as given, so each must exist in both Agent

@@ -10,12 +10,26 @@ import (
 // It never changes synthesis, playback, or response admission.
 func SetPlaybackPreview(audio tts.AudioServiceBackend, text string) {
 	if target, ok := audio.(interface{ SetPlaybackPreview(string) }); ok {
-		text = strings.TrimSpace(text)
-		if runes := []rune(text); len(runes) > 160 {
-			text = string(runes[:160])
-		}
-		target.SetPlaybackPreview(text)
+		target.SetPlaybackPreview(playbackPreviewText(text))
 	}
+}
+
+// ClearPlaybackPreview removes text, a preview whose speech never played,
+// unless a newer reply has already replaced it.
+func ClearPlaybackPreview(audio tts.AudioServiceBackend, text string) {
+	if target, ok := audio.(interface{ ClearPlaybackPreview(string) }); ok {
+		if text = playbackPreviewText(text); text != "" {
+			target.ClearPlaybackPreview(text)
+		}
+	}
+}
+
+func playbackPreviewText(text string) string {
+	text = strings.TrimSpace(text)
+	if runes := []rune(text); len(runes) > 160 {
+		text = string(runes[:160])
+	}
+	return text
 }
 
 // voiceSessionPlayback plays replies for a voice conversation. A muted
@@ -28,6 +42,10 @@ type voiceSessionPlayback struct {
 
 func (p voiceSessionPlayback) SetPlaybackPreview(text string) {
 	SetPlaybackPreview(p.AudioServiceBackend, text)
+}
+
+func (p voiceSessionPlayback) ClearPlaybackPreview(text string) {
+	ClearPlaybackPreview(p.AudioServiceBackend, text)
 }
 
 func (p voiceSessionPlayback) WritePlayChunk(sessionID uint64, data []byte, isFinal bool) error {

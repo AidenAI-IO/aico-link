@@ -218,7 +218,9 @@ func (s *LiveActivityState) apply(event RunEvent, locale string) bool {
 		s.observingScreen = false
 		name := strings.ToLower(strings.TrimSpace(event.ToolName))
 		tool := liveActivityToolForCall(name, event.ToolInput)
-		s.handoff = name == toolUserActionStep
+		// Only an accepted request (its tool_result) makes the task's end wait
+		// for the user; a rejected one must not.
+		s.handoff = false
 		timer := &now
 		if tool.stage == LiveActivityStageWaitingUser {
 			timer = nil

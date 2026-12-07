@@ -3923,6 +3923,11 @@ func ensureImplicitRealtimeResponse(
 	*assistantPersisted = false
 	responseText.Reset()
 	responseTranscript.Reset()
+	// A reply started by its audio has no response-start event to clear the
+	// previous reply's preview.
+	if adapter, ok := audio.(realtimePlaybackAudioAdapter); ok {
+		agent.SetPlaybackPreview(adapter.backend, "")
+	}
 	if err := playback.beginResponse(audio, format); err != nil {
 		return err
 	}
