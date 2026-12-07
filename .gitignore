@@ -30,6 +30,7 @@ capture.md
 
 # Python (uv)
 .venv/
+.venv-ios/
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -67,3 +68,5 @@ skillopt/runs/
 
 # VPhone local environment (machine-specific paths/hosts; use vphone.env.example)
 benchmark/vphone/vphone.env
+node_modules
+src/agent/config/conversation/

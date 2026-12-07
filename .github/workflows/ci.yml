@@ -10,7 +10,49 @@ permissions:
   contents: read
 
 jobs:
+  classify-pr:
+    runs-on: ubuntu-latest
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+      manifest-matrix: ${{ steps.manifest.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          sparse-checkout: |
+            /.github/workflows/ci.yml
+            /tests/run_manifest.py
+            /tests/test-manifest.yaml
+          sparse-checkout-cone-mode: false
+      - name: Check for changes outside documentation
+        if: ${{ github.event_name == 'pull_request' }}
+        id: diff
+        shell: bash
+        run: |
+          # A PR checkout is the merge commit. Its first parent is the base
+          # tree for this run. Disable rename detection to check both paths.
+          if git diff --quiet --no-renames --ignore-submodules=none HEAD^1 HEAD -- \
+              ':(top,glob,exclude)docs/**' \
+              ':(top,glob,exclude)docs-zh/**' \
+              ':(top,literal,exclude)README.md' \
+              ':(top,literal,exclude)AGENTS.md'; then
+            echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@v6
+        if: ${{ steps.diff.outputs.docs-only != 'true' }}
+      - name: Plan full manifest shards
+        if: ${{ steps.diff.outputs.docs-only != 'true' }}
+        id: manifest
+        run: |
+          matrix=$(uv run --no-project --with PyYAML==6.0.2 python tests/run_manifest.py --ci-matrix)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # Keep the workflow visible to required checks. Run tests unless the PR
+  # classifier completed successfully and confirmed a documentation-only diff.
   benchmark-ci-catalog:
+    needs: classify-pr
+    if: ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,9 +68,11 @@ jobs:
         working-directory: benchmark
         run: |
           uv sync --frozen --only-group dev
-          uv run pytest tests/test_ci_plan.py tests/test_ci_prepare_images.py tests/test_ci_run_cases.py tests/test_ci_publish_langfuse.py -q
+          uv run pytest tests/test_ci_plan.py tests/test_ci_gate_verdict.py tests/test_ci_prepare_images.py tests/test_ci_run_cases.py tests/test_ci_publish_langfuse.py -q
 
   github-actions-safety:
+    needs: classify-pr
+    if: ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +81,13 @@ jobs:
       - name: Verify self-hosted runner safety
         run: bash scripts/test_github_actions_self_hosted_safety.sh
 
-  manifest-tests:
+  manifest-shards:
+    name: manifest (${{ matrix.shard }})
+    needs: classify-pr
+    if: ${{ needs.classify-pr.outputs.docs-only != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.classify-pr.outputs.manifest-matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -50,19 +100,7 @@ jobs:
       - name: Fetch benchmark test fixtures
         run: git submodule update --init --depth=1 benchmark/mobilegym/vendor/mobilegym
       - uses: docker/setup-buildx-action@v3
-      - name: Build Docker test image and update persistent cache
-        if: ${{ github.event_name == 'push' }}
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/test/Dockerfile
-          platforms: linux/amd64
-          load: true
-          tags: aico-link-firmware-test:ci
-          cache-from: type=gha,scope=aico-link-firmware-test
-          cache-to: type=gha,mode=max,scope=aico-link-firmware-test
       - name: Build Docker test image from persistent cache
-        if: ${{ github.event_name == 'pull_request' }}
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -71,21 +109,117 @@ jobs:
           load: true
           tags: aico-link-firmware-test:ci
           cache-from: type=gha,scope=aico-link-firmware-test
-      - name: Run the full Docker test manifest
+          # One shard refreshes the shared image cache on main.
+          cache-to: ${{ github.event_name == 'push' && matrix.shard == 'host' && 'type=gha,mode=max,scope=aico-link-firmware-test' || '' }}
+      - name: Run the Docker test manifest shard
         env:
           AICO_TEST_JOBS: '2'
           AICO_TEST_IMAGE: aico-link-firmware-test:ci
           AICO_TEST_SKIP_BUILD: '1'
-        run: make check-full
+          SUITES: ${{ toJSON(matrix.suites) }}
+        run: |
+          suite_names=$(jq -er '.[]' <<< "$SUITES")
+          args=()
+          while IFS= read -r suite; do
+            args+=(--suite "$suite")
+          done <<< "$suite_names"
+          bash scripts/run_tests_in_docker.sh --profile full "${args[@]}"
       - name: Upload Docker test summary
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: docker-test-summary-${{ github.run_id }}
+          name: docker-test-summary-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: output/test-summary.json
           if-no-files-found: ignore
 
+  # Branch protection uses this stable check name for the entire full profile.
+  manifest-tests:
+    needs: [classify-pr, manifest-shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all manifest shards to pass
+        env:
+          PLAN_RESULT: ${{ needs.classify-pr.result }}
+          DOCS_ONLY: ${{ needs.classify-pr.outputs.docs-only }}
+          SHARDS_RESULT: ${{ needs.manifest-shards.result }}
+        run: |
+          if [[ "$PLAN_RESULT" == success && ( "$DOCS_ONLY" == true || "$SHARDS_RESULT" == success ) ]]; then
+            exit 0
+          fi
+          echo "Full manifest did not pass (plan=$PLAN_RESULT, shards=$SHARDS_RESULT)" >&2
+          exit 1
+
+  # User-facing Config Web settings (model, STT/TTS, realtime, configuration
+  # backup) against real providers; see tests/config_web_live/README.md.
+  # Runs like the other test jobs (skipped for documentation-only PRs). Secrets
+  # exist only for pushes and for PRs from branches of this repository.
+  config-web-live:
+    needs: classify-pr
+    if: >-
+      ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true'
+      && (github.event_name == 'push'
+      || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: config-web-live-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      CONFIG_WEB_TENCENT_ASR_APP_ID: ${{ vars.CONFIG_WEB_TENCENT_ASR_APP_ID }}
+      CONFIG_WEB_TENCENT_ASR_REGION: ${{ vars.CONFIG_WEB_TENCENT_ASR_REGION }}
+      CONFIG_WEB_ALICLOUD_TTS_MODEL: ${{ vars.CONFIG_WEB_ALICLOUD_TTS_MODEL }}
+      CONFIG_WEB_QWEN_REALTIME_ENDPOINT: ${{ vars.CONFIG_WEB_QWEN_REALTIME_ENDPOINT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/agent/go.mod
+          cache-dependency-path: src/agent/go.sum
+      - name: Build the Agent daemon
+        working-directory: src/agent
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/daemon" ./cmd/daemon
+      - name: Run the Config Web live tests
+        # Provider keys only for this step, not for checkout or the build.
+        env:
+          CONFIG_WEB_DEEPSEEK_API_KEY: ${{ secrets.CONFIG_WEB_DEEPSEEK_API_KEY }}
+          CONFIG_WEB_GEMINI_API_KEY: ${{ secrets.CONFIG_WEB_GEMINI_API_KEY }}
+          CONFIG_WEB_TENCENT_ASR_SECRET_ID: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_ID }}
+          CONFIG_WEB_TENCENT_ASR_SECRET_KEY: ${{ secrets.CONFIG_WEB_TENCENT_ASR_SECRET_KEY }}
+          CONFIG_WEB_ALICLOUD_API_KEY: ${{ secrets.CONFIG_WEB_ALICLOUD_API_KEY }}
+          CONFIG_WEB_QWEN_API_KEY: ${{ secrets.CONFIG_WEB_QWEN_API_KEY }}
+        run: |
+          set -uo pipefail
+          OUT_DIR="$RUNNER_TEMP/config-web-live"
+          code=0
+          python3 tests/config_web_live/run.py --daemon-binary "$RUNNER_TEMP/daemon" \
+            --seed-template tests/config_web_live/seed.template.toml --out "$OUT_DIR" || code=$?
+          if [[ -f "$OUT_DIR/summary.txt" ]]; then
+            { echo '```text'; cat "$OUT_DIR/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # run.py annotates failed cases and unusable keys itself.
+          if [[ "$code" == 2 ]]; then
+            echo "::error title=Config Web live::Could not start; missing CONFIG_WEB_* secrets or variables are named in the log."
+          fi
+          exit "$code"
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: config-web-live-${{ github.run_id }}-${{ github.run_attempt }}
+          # Results only: no configuration, keys or Agent logs.
+          path: |
+            ${{ runner.temp }}/config-web-live/results.json
+            ${{ runner.temp }}/config-web-live/summary.txt
+            ${{ runner.temp }}/config-web-live/key_problems.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   docker-tests:
+    needs: classify-pr
+    if: ${{ !cancelled() && needs.classify-pr.outputs.docs-only != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

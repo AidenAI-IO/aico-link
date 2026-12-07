@@ -28,3 +28,8 @@ func contextManagerSessionFolder(configDir, role string) string {
 	}
 	return folderPath
 }
+
+// RealtimeEventQueueFile holds durable foreground events and producer checkpoints.
+func RealtimeEventQueueFile(configDir string) string {
+	return filepath.Join(configDir, "realtime-events.json")
+}

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -675,7 +676,7 @@ class IPhoneMirroringBridge(HostProcessBridge):
 IOS_REQUIREMENTS = BENCHMARK_ROOT / "ios_device" / "requirements.txt"
 IOS_ENV = pyenv.PythonEnv("ios_device", pyenv.requirements_file(IOS_REQUIREMENTS))
 DEFAULT_XCTRUNNER = "io.aiden.aico.WebDriverAgentRunner.xctrunner"
-IOS_READY_TIMEOUT_SEC = 180
+IOS_READY_TIMEOUT_SEC = 360
 IOS_STOP_TIMEOUT_SEC = 15.0
 
 
@@ -714,8 +715,8 @@ class IOSDeviceBridge(HostProcessBridge):
     stop_timeout_sec = IOS_STOP_TIMEOUT_SEC
 
     def availability(self, host: "HostFacts") -> tuple[bool, str]:
-        if host.platform != "darwin":
-            return False, "Requires macOS with Xcode"
+        if host.platform not in {"darwin", "win32"}:
+            return False, "Requires macOS or Windows with Apple USB drivers"
         return True, ""
 
     def fields(self, host: "HostFacts") -> list[dict[str, Any]]:
@@ -732,9 +733,9 @@ class IOSDeviceBridge(HostProcessBridge):
                 "xctrunner",
                 "WebDriverAgent runner",
                 "text",
-                default=DEFAULT_XCTRUNNER,
-                placeholder=DEFAULT_XCTRUNNER,
-                help="Bundle ID of the signed WDA runner installed on the phone (ends in .xctrunner).",
+                default="auto",
+                placeholder="auto",
+                help="Auto-detect the installed Aico runner after setup, or enter an explicit signed runner bundle ID.",
             ),
             field_spec(
                 "permission_policy",
@@ -748,8 +749,9 @@ class IOSDeviceBridge(HostProcessBridge):
 
     def notes(self, host: "HostFacts") -> list[str]:
         return [
-            "One-time setup is manual: sign and install WebDriverAgent with your Apple team "
-            "(python -m ios_device.setup, see benchmark/ios_device/README.md, Prerequisites and Installation).",
+            "First use: install Apple Devices on Windows, then click Prepare / renew iPhone. No Mac is required.",
+            "Setup opens a local console for Apple ID and verification codes. Free signing usually lasts 7 days; use the same action to renew.",
+            "The signing helper needs Rust and Windows C++ build tools on first build, or a prebuilt helper via AICO_WDA_SIGNER.",
             "Connect the iPhone by USB, enable Developer Mode, unlock it, and accept Trust This Computer.",
             "Only one WebDriverAgent controller can drive a device at a time; stop other WDA sessions first.",
             "Dependencies (pymobiledevice3) go into a launcher-managed Python 3.12 environment; Start installs them when missing.",
@@ -759,13 +761,20 @@ class IOSDeviceBridge(HostProcessBridge):
         return [
             action_spec("install_dependencies", "Install dependencies",
                         "Create the launcher's iOS Python environment with pymobiledevice3."),
+            action_spec("prepare_device", "Prepare / renew iPhone",
+                        "Pair an unprepared phone, guide Developer Mode, sign and install WDA with your Apple ID, then verify startup."),
         ]
 
     def normalize(self, config: Any) -> dict[str, Any]:
         config = config_dict(config)
+        runner = config.get("xctrunner")
+        if runner is not None and not isinstance(runner, str):
+            raise validation.ValidationError("WebDriverAgent runner must be a string.")
+        runner = (runner or "").strip()
         return {
             "udid": validation.ios_udid(config.get("udid")),
-            "xctrunner": validation.bundle_id(config.get("xctrunner"), field="WebDriverAgent runner", default=DEFAULT_XCTRUNNER),
+            "xctrunner": ("auto" if not runner or runner == "auto" else
+                          validation.bundle_id(runner, field="WebDriverAgent runner", default=DEFAULT_XCTRUNNER)),
             "permission_policy": validation.host_path(
                 config.get("permission_policy"), field="Permission policy file", must_exist=True, kind="file"
             ),
@@ -792,6 +801,8 @@ class IOSDeviceBridge(HostProcessBridge):
         checks = [deps]
         devices, error = self._list(host.system, python)
         if devices is None:
+            if host.platform == "win32" and "usbmuxd socket" in error:
+                error += " Install Apple Devices and verify that Apple Mobile Device Service is running."
             checks.append(check("USB devices", False, f"usbmux list failed: {error}"))
             return probe_result(checks, options={"udid": []}, device_type="iOS")
         in_use = host.devices_in_use()
@@ -818,7 +829,7 @@ class IOSDeviceBridge(HostProcessBridge):
         args = ["--probe", "--udid", target]
         if config.get("xctrunner"):
             args += ["--xctrunner", config["xctrunner"]]
-        result = host.system.run([python, "-m", self.module, *args], timeout=150, cwd=BENCHMARK_ROOT)
+        result = host.system.run([python, "-m", self.module, *args], timeout=330, cwd=BENCHMARK_ROOT)
         info = _last_json(result.stdout) if result.returncode == 0 else None
         if info is None:
             checks.append(check("WebDriverAgent", False, output_tail(result, 2)))
@@ -828,12 +839,32 @@ class IOSDeviceBridge(HostProcessBridge):
             check("Unlocked", not info.get("locked"), "unlocked" if not info.get("locked") else "the iPhone is locked; unlock it"),
             check("Input", bool(info.get("input_available")), "available" if info.get("input_available") else "unavailable while the iPhone is locked"),
         ]
+        if info.get("signing_expires_at"):
+            from datetime import datetime, timezone
+            from ios_device.provision import RENEW_BEFORE_DAYS
+            expiry = datetime.fromisoformat(info["signing_expires_at"])
+            days = (expiry - datetime.now(timezone.utc)).total_seconds() / 86400
+            checks.append(check("WDA signing", True, f"{info.get('runner', '')}; expires {expiry.isoformat()}"
+                                + (". Renew soon using Prepare / renew iPhone." if days <= RENEW_BEFORE_DAYS else "")))
         return probe_result(checks, options={"udid": options}, device_type="iOS")
 
     def run_action(self, name: str, config: dict[str, Any], host: "HostFacts") -> dict[str, Any]:
-        if name != "install_dependencies":
-            raise LookupError(name)
-        return install_action(IOS_ENV, host)
+        if name == "install_dependencies":
+            return install_action(IOS_ENV, host)
+        if name == "prepare_device":
+            target = config.get("udid") or ""
+            if (target and f"ios:{target}" in host.devices_in_use()) or (not target and any(
+                    key.startswith("ios:") for key in host.devices_in_use())):
+                return action_result(False, "Stop the iPhone instance before preparing or renewing WDA.")
+            dependencies = install_action(IOS_ENV, host)
+            if not dependencies["ok"]:
+                return dependencies
+            args = [str(IOS_ENV.python(host.state_dir)), "-m", "ios_device.prepare", "--state-dir", str(host.state_dir), "--pause"]
+            if target:
+                args += ["--udid", target]
+            host.system.open_console(args, cwd=BENCHMARK_ROOT)
+            return action_result(True, "Setup opened in a local console. Complete the steps there, then click Check here. Opening setup does not mean WDA is ready.")
+        raise LookupError(name)
 
     def start(self, ctx: BridgeContext) -> BridgeStart:
         python = ctx.ensure_pyenv(IOS_ENV)
@@ -860,9 +891,31 @@ class IOSDeviceBridge(HostProcessBridge):
             args += ["--xctrunner", ctx.config["xctrunner"]]
         if policy:
             args += ["--permission-policy", policy]
+        stop_file = ctx.bridge_log.parent / f"ios-stop-{uuid.uuid4().hex}"
+        args += ["--stop-file", stop_file]
         self.launch(ctx, self.python_command(python, self.module, *args), bind_host=LOOPBACK, port=port,
-                    device_claim=key, ios_udid=udid)
+                    device_claim=key, ios_udid=udid, bridge_stop_file=str(stop_file))
         return BridgeStart(endpoint=f"http://{HOST_DOCKER_INTERNAL}:{port}", device_type="iOS")
+
+    def stop(self, ctx: BridgeContext) -> None:
+        pid, module = self._pid(ctx.runtime)
+        stop_file = ctx.runtime.get("bridge_stop_file")
+        if stop_file:
+            path = Path(stop_file)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            if not ctx.system.wait_for_exit(pid, module, self.stop_timeout_sec):
+                # A failed identity query must retain the request and must not
+                # authorize killing an untracked (possibly recycled) PID.
+                if not ctx.system.process_uses_stop_file(pid, module, path):
+                    raise RuntimeError("The original iOS bridge identity cannot be confirmed. Its shutdown request is retained; no process was force-stopped.")
+                if self._alive(ctx.runtime, ctx.system):
+                    ctx.system.terminate(pid, wait_sec=1)
+                if not ctx.system.wait_for_exit(pid, module, 1):
+                    raise RuntimeError("iOS bridge exit is not confirmed. The shutdown request is retained; retry stopping the instance.")
+            path.unlink(missing_ok=True)
+        else:
+            super().stop(ctx)
 
 
 # -- vphone virtual iPhone ------------------------------------------------------------------
@@ -961,7 +1014,7 @@ class VPhoneBridge(HostProcessBridge):
 
     def notes(self, host: "HostFacts") -> list[str]:
         return [
-            "Start the vphone VM first with vphone-cli; see docs/09-benchmark/vphone-cli-setup-guide-en.md.",
+            "Start the vphone VM first with vphone-cli; see docs/10-benchmark/vphone-cli-setup-guide-en.md.",
             "The guest address changes on every VM boot; leave Guest SSH host empty to detect it.",
         ]
 
@@ -1184,6 +1237,7 @@ class MobileGymBridge(BridgeType):
             bridge_bind_host=bind_host,
             benchmark_dir=ctx.repo_root / "benchmark",
             parallel_envs=int(ctx.config.get("envs") or 1),
+            default_aico_app=True,
         )
         # Keep the container when it dies so its output can be read; start()
         # and stop() remove it explicitly.

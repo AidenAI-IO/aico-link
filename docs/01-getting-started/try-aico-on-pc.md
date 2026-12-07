@@ -1,10 +1,10 @@
 ---
 sidebar_position: 1
-title: Try Aico on PC
-description: Try an Aico simulator on your computer before Aico Link hardware ships.
+title: Try Aico on PC (Docker)
+description: Run the Agent in a Docker container with a simulator, emulator, or desktop bridge, without a real phone or board.
 ---
 
-# Try Aico on PC
+# Try Aico on PC (Docker)
 
 > **Simulator, not a product.** Running Aico on a PC simulates Aico Link in
 > software so you can try Aico before the hardware ships. It is not an officially
@@ -13,18 +13,33 @@ description: Try an Aico simulator on your computer before Aico Link hardware sh
 > no board microphone or speaker. Voice runs through the browser microphone in
 > Realtime mode.
 
-For a native Agent running directly on your computer with a real Android phone
-or iPhone, start with [Local Agent with a Real Phone](local-agent-real-phone.md).
-That guide provides the complete Config Web and phone-bridge startup sequence.
+## Which Guide Do I Need?
 
-The Docker sandbox is the fastest way to run Aico without a Luckfox
+Two guides run Aico on a computer. They differ in where the Agent runs and what
+it controls:
+
+| | This page: Try Aico on PC (Docker) | [Local Agent with a Real Phone](local-agent-real-phone.md) |
+| --- | --- | --- |
+| Agent runs | In a Docker container | Natively on macOS/Linux |
+| Typical target | No device, MobileGym simulator, emulator, host desktop, virtual iPhone, a custom bridge, or a real iPhone from Windows | Your own Android phone (ADB), or an iPhone over USB/WDA (macOS only) |
+| Start command | `make launcher` or `make sandbox-start`; on Windows, `uv run --locked python -m launcher` from `benchmark/` | `python3 scripts/local_agent.py android` or `ios` |
+| Needs | Docker | Go, Python, `uv`; Docker only for the first Config Web build |
+
+To drive your own phone, use [Local Agent with a Real Phone](local-agent-real-phone.md)
+for an Android phone on macOS or Linux, or an iPhone on macOS. On Windows, use
+the Launcher on this page: **iOS device** for an iPhone, **Android (ADB)** for an
+Android phone. iPhone control is not available on Linux.
+Use this page to try Aico without a phone, against a simulator, or in a
+container.
+
+The Docker sandbox is the fastest way to run Aico without an Aico Link
 board. It starts the same configuration and Agent web experiences used during
 device development, while keeping configuration and Agent state in a Docker
 named volume.
 
 Use this workflow for interactive development, configuration checks, and Agent
 testing. For repeatable task suites, parallel environments, scoring, and reports,
-use the [Benchmark workflow](../09-benchmark/README.md) instead.
+use the [Benchmark workflow](../10-benchmark/README.md) instead.
 
 ## Aico Launcher
 
@@ -37,27 +52,35 @@ runs the image with one click. The bridge types are:
 - **Android (ADB)**: a phone, emulator, or VM through `adb`;
 - **Host desktop**: this computer's screen, mouse, and keyboard (macOS and
   Linux);
-- **iPhone Mirroring**: a real iPhone through macOS iPhone Mirroring;
-- **iOS device**: a real iPhone over USB through WebDriverAgent (macOS);
+- **iOS device**: a real iPhone over USB through WebDriverAgent (macOS or Windows);
 - **Virtual iPhone**: a vphone-cli virtual iPhone (macOS);
 - **Custom bridge**: any Environment Bridge you already run.
 
-From the repository root:
+On macOS or Linux, from the repository root:
 
 ```bash
 make launcher
 ```
 
+On Windows, use the PowerShell checkout and Launcher commands under **Get the
+Source** below; `make` is not required.
+
 Open the URL the launcher prints. It needs Docker and
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/). See the
 [Aico Launcher guide](../../benchmark/launcher/README.md) for bridge
 prerequisites, state, security, and troubleshooting. Keep the launcher running
-while a Host desktop, iPhone Mirroring, or iOS device instance runs: it renews
+while a Host desktop or iOS device instance runs: it renews
 their bridge routes, which those bridges otherwise release after 30 idle
 minutes. Launcher instances use a PC settings profile, including models, search,
 language, logs and export, Realtime/Classic voice providers, and memory retention
 and reset. The overview links to the container terminal when it is enabled;
 board-only controls are unavailable.
+For an unprepared iPhone on Windows, select **iOS device** and click
+**Prepare / renew iPhone**. Setup pairs the phone and guides Developer Mode,
+then signs and installs WDA with your Apple ID in a local console; no Mac is
+required. Use **Check** to verify startup and signing expiry before starting.
+See the [iOS setup requirements](../../benchmark/ios_device/README.md#prerequisites-and-installation).
+
 ADB device selection and connections remain in the launcher. The rest of this
 page describes the Compose sandbox and manual bridge setup.
 
@@ -77,12 +100,44 @@ The sandbox does not build or use the vendored `pico-sdk/` BSP.
 
 ## Get the Source
 
-The basic sandbox does not require a recursive clone:
+On macOS or Linux, the basic sandbox does not require a recursive clone:
 
 ```bash
 git clone https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
+
+### Windows (PowerShell)
+
+Install Git, `uv`, and Docker Desktop, then start Docker Desktop with its Linux
+container engine. For iOS also install Apple Devices, Rust 1.97.1, and the MSVC
+C++ Build Tools with the **Desktop development with C++** workload and a Windows
+SDK, or select a prebuilt signing helper with `AICO_WDA_SIGNER`.
+
+The unused BSP contains Windows-reserved names such as `aux.c`. Exclude it before
+the first checkout; these Git settings apply only to this repository:
+
+```powershell
+git clone --no-checkout https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
+cd aico-link-firmware
+git config core.protectNTFS false
+git config core.autocrlf false
+git sparse-checkout set --no-cone '/*' '!/pico-sdk/'
+git checkout
+cd benchmark
+uv run --locked python -m launcher
+```
+
+Keep this process running. In Launcher, build the image, select **iOS device**,
+and use **Prepare / renew iPhone**, followed by **Check**, then save and start.
+Complete Apple sign-in in its local console and trust/Developer Mode prompts on
+the phone. Configure a real model provider and API key in Config Web after the
+instance starts. The default `fake` model only returns a demonstration response.
+See the [Launcher guide](../../benchmark/launcher/README.md#start-the-launcher)
+for proxy configuration and the
+[iOS setup guide](../../benchmark/ios_device/README.md#prerequisites-and-installation)
+for signing and developer authorization. Use Launcher for Windows iOS; the
+remaining `make`/shell examples describe the Compose sandbox.
 
 ## Start the Sandbox
 
@@ -142,7 +197,7 @@ the image reads:
 | `AICO_ENABLE_TERMINAL` | `0` | `1` starts `ttyd` behind `/webtty/` on the Agent Web UI. The Compose sandbox sets it to `1`. |
 | `AICO_CLASSIC_VOICE` | `0` | Classic voice needs a VAD helper and matching models that the image lacks, so Classic mode is text-only by default. Config Web still exposes its STT/TTS settings and reports the startup gate; saving providers does not enable the missing runtime. Supply the runtime dependencies before enabling Classic voice. Realtime mode keeps text and browser voice: `localhost` is a secure context, so the browser microphone works without TLS. |
 | `AICO_LOCAL_PHONE_BRIDGE` | `0` | `1` keeps companion App connections, status, and command queues on this Agent while an environment bridge handles screen and input. Set this for the ADB Android bridge, which has no Phone Bridge API. The Aico Launcher sets it automatically for Android (ADB) instances. |
-| `AICO_QUICK_ACTIONS_PRESET` | empty | `ios_device` or `iphone_mirroring` installs that bundled iOS quick-actions preset as `/userdata/agent/quick_actions.json` before the Agent starts. The Aico Launcher sets it for the matching bridge types. An unmodified preset copy is replaced when the preset changes and removed when it is cleared; a `quick_actions.json` you edited is never overwritten. |
+| `AICO_QUICK_ACTIONS_PRESET` | empty | `ios_device` installs the bundled iOS quick-actions preset as `/userdata/agent/quick_actions.json` before the Agent starts. The Aico Launcher sets it for iOS device instances. An unmodified preset copy is replaced when the preset changes and removed when it is cleared; a `quick_actions.json` you edited is never overwritten. |
 
 Build arguments let you build through mirrors and stamp the build:
 
@@ -182,42 +237,6 @@ created before the marker existed) has an unknown architecture, so it is moved
 aside as `/userdata/agent/python.unknown.<timestamp>`. Reinstall the Python
 packages your Agent skills need after the switch, then delete the old
 directory once you no longer need it.
-
-## Configure a Native Local Agent
-
-For an Agent running directly on macOS or Linux, use Config Web's host profile.
-Build the native binary and the static frontend, then start the portal from the repository root:
-
-```bash
-(cd src/agent && go build -o /absolute/path/to/agent ./cmd/daemon)
-bash scripts/build-config-web.sh
-```
-
-```bash
-/absolute/path/to/agent config-web --local-agent \
-  --config /absolute/path/to/agent-data/agent.toml \
-  --web-root "$PWD/src/config_web/dist" \
-  --agent-url http://127.0.0.1:8080
-```
-
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000). Use the same `agent.toml`
-as the running daemon's `-dir`. `--local-agent` defaults to port 8000 and only
-accepts a loopback bind. `--port` and `--agent-url` support other local ports.
-The command inherits the host process environment, including explicit proxy
-settings; it does not load the board's system environment or Wi-Fi proxy.
-
-The host profile provides model providers and credential tests, the main and
-decision models, prompts and context limits, web search, language, time zone,
-and Agent/model logs. API keys remain write-only. Both the API and navigation
-exclude board Wi-Fi, GPIO, voice hardware, storage maintenance, firmware, and
-system-service controls. Device type and environment bridge connections remain
-launch arguments; the overview reports the running Agent's actual target type.
-
-Saves preserve other configuration sections and request a live reload. The
-status bar distinguishes saved, pending, applied, and failed configuration.
-When the Agent is offline, configuration can still be saved; start it with the
-same data directory to load the saved values. The portal does not start or
-restart the daemon. Existing board and Docker sandbox profiles are unchanged.
 
 ## Connect an Environment Bridge
 
@@ -335,7 +354,7 @@ AICO_ENVIRONMENT_BRIDGE_ENDPOINT=http://host.docker.internal:8899 \
 
 See [ADB Android Environment Bridge](../../benchmark/adbandroid/README.md) for
 supported tools, serial selection, and device-specific limitations.
-See [Phone Bridge](../04-agent/phone-bridge.md#desktop-agent-with-adb-reverse)
+See [Phone Bridge](../05-agent/phone-bridge.md#desktop-agent-with-adb-reverse)
 for the companion App's separate network requirements.
 
 ### Other Virtual Machines or Targets
@@ -354,22 +373,12 @@ AICO_ENVIRONMENT_BRIDGE_ENDPOINT=http://host.docker.internal:<bridge-port> \
 The environment bridge is the control boundary: the sandbox does not gain direct
 access to an arbitrary virtual machine merely because the VM is running. For the
 project's virtual iPhone workflow, use `AICO_DEVICE_TYPE=iOS` and see the
-[vphone CLI setup guide](../09-benchmark/vphone-cli-setup-guide-en.md).
-
-### Real iPhone Through macOS iPhone Mirroring
-
-The experimental [iPhone Mirroring bridge](../../benchmark/iphone_mirroring/README.md)
-lets a native Mac Agent use the real iPhone already connected to Apple's
-iPhone Mirroring app. It captures the phone window and maps Agent coordinates
-to that window. Start it from `benchmark/` with
-`python3 -m iphone_mirroring`, then use the native Agent flags and dedicated
-quick-action mapping in its README. This bridge binds to Mac loopback; the
-documented workflow runs the Agent on the Mac, not in the Docker sandbox.
+[vphone CLI setup guide](../10-benchmark/vphone-cli-setup-guide-en.md).
 
 ### Host Desktop
 
-To let the Agent operate the desktop session running the benchmark, start the
-host desktop bridge from `benchmark/`:
+To let the Agent operate the desktop session running the benchmark on macOS,
+start the host desktop bridge from `benchmark/`:
 
 ```bash
 uv run python -m runner start-desktop-env --bridge-port 8898
@@ -382,6 +391,29 @@ AICO_DEVICE_TYPE=macOS \
 AICO_ENVIRONMENT_BRIDGE_ENDPOINT=http://host.docker.internal:8898 \
   docker compose up --build
 ```
+
+On native Linux, the sandbox reaches the host only through the Docker bridge
+gateway (typically `172.17.0.1`), not through the loopback address that
+`start-desktop-env` binds. Start the bridge on the gateway from `benchmark/`
+instead, and use the Linux device type:
+
+```bash
+uv run python -m desktop.scripts.start_bridge \
+  --bridge-host 172.17.0.1 --allow-private-bind --bridge-port 8898
+```
+
+> **Warning:** The bridge does not authenticate clients. Any process that can
+> reach `172.17.0.1:8898`, including other containers on this host, can drive
+> this desktop. Run it only on a trusted host.
+
+```bash
+AICO_DEVICE_TYPE=linux \
+AICO_ENVIRONMENT_BRIDGE_ENDPOINT=http://host.docker.internal:8898 \
+  docker compose up --build
+```
+
+See [Desktop Environment Bridge](../../benchmark/desktop/README.md#bind-address)
+for the accepted bind addresses.
 
 The bridge uses `pyautogui` for pointer and keyboard input and normalized
 0–1000 coordinates for all pointer operations. Install it with
@@ -456,7 +488,7 @@ URL. The sandbox does not provide model credentials automatically.
 
 ## Next Steps
 
-- [Benchmark Overview](../09-benchmark/README.md) for repeatable suites, parallel
+- [Benchmark Overview](../10-benchmark/README.md) for repeatable suites, parallel
   environments, scoring, and reports;
-- [Agent Configuration](../04-agent/configuration.md) for configuration fields;
-- [Hardware & Wiring](hardware.md) when moving to a physical board.
+- [Agent Configuration](../05-agent/configuration.md) for configuration fields;
+- [Hardware Overview](hardware.md) when moving to a physical board.

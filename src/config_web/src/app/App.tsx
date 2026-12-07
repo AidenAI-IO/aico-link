@@ -2,7 +2,8 @@ import type { DeviceState } from '../state/device';
 import type { HeaderSpec, Navigate, PageProps, Route, TextSpec } from '../types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { routes, localRoutes, containerRoutes } from './routes';
+import { flushSync } from 'react-dom';
+import { routes, localRoutes } from './routes';
 import { createRouter } from './router';
 import { ALL_ITEMS } from './navItems';
 import { applyEnvironmentClass, isEmbedded } from '../lib/environment';
@@ -35,6 +36,7 @@ import { OTAPage } from '../pages/OTA';
 import { WiFiDetail, WiFiPage } from '../pages/WiFi';
 import { SecurityPage } from '../pages/Security';
 import { Icon, Text } from '../components/ui';
+import { ConnectionGuard } from './ConnectionGuard';
 
 const titles: Record<string, TextSpec> = {
   '/advanced/lan': msg('lan.title', '局域网访问'),
@@ -42,6 +44,16 @@ const titles: Record<string, TextSpec> = {
   '/advanced/mcp': 'MCP',
   '/firmware/log': msg('ota.log', '更新日志'),
 };
+
+type RouteTransitionDirection = 'forward' | 'backward';
+
+function routeDepth(path: string) {
+  return path.split('/').filter(Boolean).length;
+}
+
+export function routeTransitionDirection(from: Route, to: Route): RouteTransitionDirection {
+  return routeDepth(to.path) < routeDepth(from.path) ? 'backward' : 'forward';
+}
 function routeHeader(route: Route, navigate: Navigate): HeaderSpec {
   const title =
     route.params?.ssid ||
@@ -105,6 +117,8 @@ export function App({ model }: { model: DeviceState }) {
   const [route, setRoute] = useState<Route | null>(null);
   const [header, setHeader] = useState<HeaderSpec>({});
   const router = useRef<ReturnType<typeof createRouter> | null>(null);
+  const activeRoute = useRef<Route | null>(null);
+  const routeTransitionOwner = useRef(0);
   const locale = useAtomValue(model.configLocale);
   const localeRevision = useAtomValue(model.locale);
   const navigate = useCallback(
@@ -126,11 +140,37 @@ export function App({ model }: { model: DeviceState }) {
     window.addEventListener('aico:wifi-changed', onWiFi);
     window.addEventListener('online', onOnline);
     router.current = createRouter({
-      routes: model.container ? containerRoutes : model.local ? localRoutes : routes,
-      render: (value) => {
+      routes: model.local ? localRoutes : routes,
+      render: (value, { uaTransition }) => {
         const next = { ...value, path: (value as Route).path.replace(/\/+$/, '') || '/' } as Route;
-        setRoute(next);
-        setHeader(routeHeader(next, navigate));
+        const previous = activeRoute.current;
+        const update = () => {
+          activeRoute.current = next;
+          setRoute(next);
+          setHeader(routeHeader(next, navigate));
+        };
+        const transition = document.startViewTransition;
+        const singleColumn =
+          typeof window.matchMedia === 'function'
+            ? window.matchMedia('(max-width: 899px)').matches
+            : window.innerWidth <= 899;
+        // When the browser has already animated the change (an iOS edge swipe
+        // shows the previous page before popstate fires), a second transition
+        // would capture the page that was just swiped away and slide it out again.
+        if (previous && singleColumn && transition && !uaTransition) {
+          const owner = ++routeTransitionOwner.current;
+          document.documentElement.dataset.routeTransition = routeTransitionDirection(
+            previous,
+            next,
+          );
+          const animation = transition.call(document, () => flushSync(update));
+          void animation.finished.finally(() => {
+            if (routeTransitionOwner.current === owner)
+              delete document.documentElement.dataset.routeTransition;
+          });
+        } else {
+          update();
+        }
         model.activate(next.path);
       },
     });
@@ -159,6 +199,7 @@ export function App({ model }: { model: DeviceState }) {
   return (
     <div className="app">
       <OverlayHost />
+      <ConnectionGuard />
       {!isEmbedded() && (
         <div className={`app__topbar ${header.onBack ? 'app__topbar--sub' : ''}`}>
           <div className="app__brand">

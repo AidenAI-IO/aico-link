@@ -2,6 +2,7 @@
 #include "aico_log.h"
 #include "frame_jpeg_encoder.h"
 #include "frame_processing.h"
+#include "frame_service_defaults.h"
 #include "cJSON/cJSON.h"
 #include "uds_message.h"
 #include <algorithm>
@@ -409,7 +410,7 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
     std::string format = json_string(request, "format");
     if (format.empty()) format = "raw";
     int quality = static_cast<int>(json_u32(request, "quality"));
-    if (quality <= 0) quality = 80;
+    if (quality <= 0) quality = kDefaultScreenshotJpegQuality;
     bool crop_black = json_bool(request, "crop_black");
     uint64_t requested_minimal_width = json_u64(request, "minimal_width");
     uint64_t requested_screen_width = json_u64(request, "screen_width");

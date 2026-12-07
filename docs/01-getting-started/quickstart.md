@@ -4,7 +4,7 @@ sidebar_position: 2
 
 # Newcomer Quickstart
 
-This page is the main path for anyone touching Aico Link hardware for the first time. It follows the order **wire up → flash → connect Wi-Fi → configure → run → develop → upgrade → troubleshoot**, stringing the whole onboarding flow into one page. Each step covers only the key action; details are linked to the corresponding topic docs.
+This page is the main path for anyone touching Aico Link hardware for the first time. It follows the order **connect → flash → connect Wi-Fi → configure → run → develop → upgrade → troubleshoot**, stringing the whole onboarding flow into one page. Each step covers only the key action; details are linked to the corresponding topic docs.
 
 > No development board yet? Start with [Try Aico on PC](try-aico-on-pc.md)
 > to open Config Web and Agent Web locally, then optionally connect the Agent to
@@ -16,34 +16,28 @@ This page is the main path for anyone touching Aico Link hardware for the first 
 
 | Step | Goal | Detailed doc |
 | --- | --- | --- |
-| 1 | Wire up per the hardware design (legacy self-assembled board only) | [Hardware & Wiring (legacy)](hardware.md) |
-| 2 | Flash the `update.img` firmware onto the Pico Zero | [Firmware Build & Flashing](firmware.md) |
-| 3 | Open the config page and connect to Wi-Fi | [Config Web](../04-agent/configuration.md#config-web-the-device-config-page) |
-| 4 | Configure keys such as model / tts / stt | [Agent Configuration](../04-agent/configuration.md) |
+| 1 | Connect the board to the target device | [Hardware Overview](hardware.md) |
+| 2 | Flash the `update.img` firmware onto the board | [Firmware Build & Flashing](firmware.md) |
+| 3 | Open the config page and connect to Wi-Fi | [Config Web](../05-agent/configuration.md#config-web-the-device-config-page) |
+| 4 | Configure keys such as model / tts / stt | [Agent Configuration](../05-agent/configuration.md) |
 | 5 | Bring the board up and verify | [Testing & Verification](testing.md) |
 | 6 | Understand the architecture and modules | [Architecture Overview](../02-architecture/overview.md) |
-| 7 | Firmware build & OTA upgrade | [Firmware](firmware.md) / [OTA](../08-ota/README.md) |
-| 8 | Troubleshoot when something breaks | [Troubleshooting](../07-operations/troubleshooting.md) |
+| 7 | Firmware build & OTA upgrade | [Firmware](firmware.md) / [OTA](../09-ota/README.md) |
+| 8 | Troubleshoot when something breaks | [Troubleshooting](../08-operations/troubleshooting.md) |
 
-## 1. Hardware & Wiring
+## 1. Connect the Hardware
 
-The self-assembled board covered in this step is legacy and no longer maintained; see [Hardware & Wiring (legacy)](hardware.md) for the last supported firmware commit. Follow that page to complete the wiring. Key connection flow:
+Aico Link is a single integrated board; see [Hardware Overview](hardware.md). Connect the target phone or computer to the board's Type-C port:
 
-- The target device (iPhone / PC) connects to a **USB-C hub**;
-- The hub's **HDMI output** goes to the Firefly RK628D HDMI-to-CSI bridge, which feeds the Pico Zero's `/dev/video0` through four CSI lanes;
-- The hub's **USB-C output** connects to the Pico Zero for data and power;
-- The Pico Zero exposes `/dev/hidg0` for keyboard input, `/dev/hidg1` for pointer/touch input, and `/dev/hidg2` for Android extension keys or Consumer Control media keys back to the target over USB;
-- Audio goes through the Pico Zero's onboard codec / ALSA; networking goes through Wi-Fi or the USB gadget network.
+- the port's **Type-C video** goes through the onboard RK628F receiver into `/dev/video0` over four CSI lanes;
+- the port's **USB 2.0 device** connection presents HID interfaces for pointer/touch input, Android extension keys or Consumer Control media keys, and keyboard input (attached on demand for iOS), plus the USB ECM network. On the board these are the `/dev/hidgN` nodes listed in [Hardware Overview](hardware.md#default-device-nodes);
+- audio goes through the onboard codec / ALSA; networking goes through Wi-Fi or the USB gadget network.
 
 To control an iOS device over USB HID, turn on `Settings > Accessibility > Zoom` and turn off `Settings > Accessibility > Touch > AssistiveTouch` on the target device.
 
 ## 2. Flash the Firmware
 
-Connect the Pico Zero's USB-C port to a computer and flash the prebuilt `update.img`. There are several flashing methods; the primary reference is the official Pico Zero documentation:
-
-- [Luckfox Pico Zero Flashing Guide](https://wiki.luckfox.com/zh/Luckfox-Pico-Zero/Flash-image/)
-
-The core flow is to put the board into flashing (Maskrom / Loader) mode first, then write `update.img` with the flashing tool:
+Connect the board's Type-C port to a computer and flash the prebuilt `update.img`. The core flow is to put the board into flashing (Maskrom / Loader) mode first, then write `update.img` with the flashing tool:
 
 On a Linux host, use the guarded flash helper so the image digest is checked
 before the factory overwrite:
@@ -80,11 +74,11 @@ http://192.168.42.1
 
 On the page, configure Wi-Fi first:
 
-- **Only 2.4GHz networks are supported**; 5GHz does not work;
+- Both 2.4 GHz and 5 GHz networks are supported;
 - Enter the SSID and password; on save it is written to
   `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`.
 
-The config page also maintains Agent configuration and system environment variables. See [Config Web](../04-agent/configuration.md#config-web-the-device-config-page) for details.
+The config page also maintains Agent configuration and system environment variables. See [Config Web](../05-agent/configuration.md#config-web-the-device-config-page) for details.
 
 ## 4. Configure the Keys
 
@@ -107,23 +101,25 @@ The Agent HTTP server and Web UI always start. `input_mode` selects whether the 
 
 > Note the two distinct web pages: `http://192.168.42.1` (port 80) is the device config page; `http://<device-ip>:8080` is the Agent Web UI, available in both `text` and `stt` modes.
 
-Field meanings, minimal working config examples, and TTS/STT provider values are in [Agent Configuration](../04-agent/configuration.md).
+Field meanings, minimal working config examples, and TTS/STT provider values are in [Agent Configuration](../05-agent/configuration.md).
 
 ## 5. Bring the Board Up
 
 After the four steps above, the board is ready to run. The Agent is supervised
-by `aico-agent.service` and starts with the firmware.
+by `aico-agent.service` and starts with the firmware. If the board was
+connected to a different computer for flashing or configuration, reconnect the
+target device to the board's Type-C port before verification.
 
 **Configuration changes**: Config Web applies supported settings online as you save them. Locale and prompt changes take effect for the next task or session boundary; only documented restart exceptions require an explicit Agent restart or device reboot, which the page indicates.
 
 ### Target Device Setup (iPhone)
 
-To control an iPhone via USB HID, enable these settings on the target device:
+To control an iPhone via USB HID with current firmware, enable these settings on the target device:
 
 1. **Settings > Accessibility > Zoom** - On. Required for HID touch input
 2. **Settings > Accessibility > Touch > AssistiveTouch** - Off. While it is on, iOS ignores the board's touch input
 
-See [Hardware & Wiring](hardware.md#ios-hid-prerequisites) for details.
+See [USB HID](../04-services/usb-hid.md) for details.
 
 ### Verification
 
@@ -139,12 +135,12 @@ Before developing, build an overall understanding first:
 
 Then dive into each module:
 
-- [Frame Service](../03-services/frame-service.md): HDMI frame capture service
-- [Audio Service](../03-services/audio-service.md): audio record/playback service
-- [USB HID & Device Control](../03-services/usb-hid.md)
-- [Go Agent Overview](../04-agent/overview.md): LLM runtime, tool calling, voice pipeline
-- [Agent Configuration](../04-agent/configuration.md): agent.toml reference and the Config Web config page
-- [Tools HTTP API](../04-agent/tools-http-api.md)
+- [Frame Service](../04-services/frame-service.md): HDMI frame capture service
+- [Audio Service](../04-services/audio-service.md): audio record/playback service
+- [USB HID & Device Control](../04-services/usb-hid.md)
+- [Go Agent Overview](../05-agent/overview.md): LLM runtime, tool calling, voice pipeline
+- [Agent Configuration](../05-agent/configuration.md): agent.toml reference and the Config Web config page
+- [Tools HTTP API](../05-agent/tools-http-api.md)
 
 Source layout is in [Source Tree](../02-architecture/source-tree.md); boot services and runtime layout are in [Boot Services & Runtime Layout](../02-architecture/boot-services.md).
 
@@ -154,13 +150,13 @@ After development, build the firmware and upgrade the device:
 
 - Native / cross-compile dev environment: [Build & Development Environment](build.md);
 - Full Debian firmware build (`./debian_build.sh`) and flashing: [Firmware Build & Flashing](firmware.md);
-- Over-the-air upgrade: [OTA Overview](../08-ota/README.md).
+- Over-the-air upgrade: [OTA Overview](../09-ota/README.md).
 
 ### OTA for a development build
 
 The **Aico Link Channel Release** workflow manually publishes `dev`, `staging`, or
 `prod`, selecting a business package or full OTA from the changes since that
-channel's previous release. See [Channel Releases](../08-ota/channel-release.md).
+channel's previous release. See [Channel Releases](../09-ota/channel-release.md).
 For a local build that was not published, use a test device with a matching
 channel, serve its artifacts from a development HTTP(S) endpoint, and point
 the device at its manifest explicitly:
@@ -175,8 +171,8 @@ ota update \
 ```
 
 The public key must match the key used by the local build. Use `--dry-run` first
-to verify downloads without switching slots. See [OTA for External Developers](../08-ota/ota-external-developers.md) for hosting details.
+to verify downloads without switching slots. See [OTA for External Developers](../09-ota/ota-external-developers.md) for hosting details.
 
 ## 8. Troubleshooting
 
-When you hit problems, start with [Troubleshooting](../07-operations/troubleshooting.md), which covers common connection, service, video/audio, Agent, and OTA issues. Log locations are in [Deployment](deployment.md).
+When you hit problems, start with [Troubleshooting](../08-operations/troubleshooting.md), which covers common connection, service, video/audio, Agent, and OTA issues. Log locations are in [Deployment](deployment.md).

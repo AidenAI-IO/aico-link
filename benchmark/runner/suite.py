@@ -28,7 +28,8 @@ SETUP_KEYS = {
         "expected_memory_count", "expected_memory_scope", "expected_memory_query", "evaluate",
     },
     "assert_memory": {
-        "type", "query", "expected", "absent_ids", "expected_count", "timeout_sec", "evaluate",
+        "type", "query", "expected", "absent_ids", "absent_content", "expected_count", "timeout_sec",
+        "evaluate", "documents",
     },
 }
 
@@ -38,6 +39,9 @@ ASSERT_MEMORY_EXPECTED_KEYS = {
     "source_refs_contain", "evidence_refs_contain", "sensitive",
 }
 ASSERT_MEMORY_REFERENCE_KEYS = {"type", "id", "event_ids_contains"}
+# Expectations that replace expected, expected_count and absent_ids when the
+# recalled memory includes the Agent's memory documents.
+ASSERT_MEMORY_DOCUMENTS_KEYS = {"expected", "expected_count", "absent_ids", "absent_content"}
 
 class SuiteValidationError(ValueError):
     pass
@@ -71,6 +75,7 @@ class HardAssertions:
     response_required: bool = True
     required_tools: list[str] = dc.field(default_factory=list)
     forbidden_tools: list[str] = dc.field(default_factory=list)
+    allow_device_cli: bool = False
     prohibited_actions: list[str] = dc.field(default_factory=list)
     required_tool_calls: list[RequiredToolCallSpec] = dc.field(default_factory=list)
 
@@ -246,6 +251,9 @@ def load_suite(path: Path) -> Suite:
             raise SuiteValidationError(
                 f"task {tid}: hard_assertions has overlapping required/forbidden tools: {overlap}"
             )
+        allow_device_cli = ha.get("allow_device_cli", False)
+        if not isinstance(allow_device_cli, bool):
+            raise SuiteValidationError(f"task {tid}: allow_device_cli must be boolean")
         hard = HardAssertions(
             min_tool_calls=min_tc,
             max_tool_calls=max_tc,
@@ -253,6 +261,7 @@ def load_suite(path: Path) -> Suite:
             response_required=rr,
             required_tools=required_tools,
             forbidden_tools=forbidden_tools,
+            allow_device_cli=allow_device_cli,
             prohibited_actions=prohibited_actions,
             required_tool_calls=required_tool_calls,
         )
@@ -737,6 +746,17 @@ def validate_assert_memory_setup(
     *,
     path: str = "assert_memory",
 ) -> None:
+    documents = setup.get("documents")
+    if documents is not None:
+        documents_path = f"{path} documents"
+        if not isinstance(documents, dict) or not documents:
+            raise SuiteValidationError(f"{documents_path} must be a non-empty object")
+        unknown = sorted(set(documents) - ASSERT_MEMORY_DOCUMENTS_KEYS)
+        if unknown:
+            raise SuiteValidationError(
+                f"{documents_path} contains unsupported keys: {', '.join(unknown)}"
+            )
+        validate_assert_memory_setup(documents, path=documents_path)
     expected_count = setup.get("expected_count")
     if expected_count is not None and (
         isinstance(expected_count, bool) or not isinstance(expected_count, int) or expected_count < 0
@@ -752,6 +772,14 @@ def validate_assert_memory_setup(
     ):
         raise SuiteValidationError(
             f"{path} absent_ids must be a list of non-empty strings"
+        )
+    absent_content = setup.get("absent_content")
+    if absent_content is not None and (
+        not isinstance(absent_content, list)
+        or not all(isinstance(item, str) and item.strip() for item in absent_content)
+    ):
+        raise SuiteValidationError(
+            f"{path} absent_content must be a list of non-empty strings"
         )
     expected = setup.get("expected")
     if expected is None:
@@ -1100,6 +1128,12 @@ def _validate_matcher_bounds(value: Any, path: str) -> None:
     if not isinstance(value, dict):
         return
     keys = set(value)
+    if "$one_of" in keys:
+        alternatives = value["$one_of"]
+        if keys != {"$one_of"} or not isinstance(alternatives, list) or not alternatives:
+            raise SuiteValidationError(f"{path}.$one_of must be the only key and a non-empty array")
+        _validate_matcher_bounds(alternatives, f"{path}.$one_of")
+        return
     if "$digits" in keys:
         digits = value["$digits"]
         if keys != {"$digits"} or not isinstance(digits, str) or not digits.isdigit():

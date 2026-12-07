@@ -73,6 +73,8 @@ type Server struct {
 	usbListenStops          []chan struct{}
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
+	handoffInputs           func(context.Context, func(context.Context) error) error
+	clearInputsAndHistory   func(context.Context, func(context.Context) error) error
 	usbIngress              USBIngress
 	runtime                 *Runtime
 	addr                    string
@@ -124,6 +126,8 @@ type Server struct {
 	steersMu            sync.Mutex
 	eventBroadcaster    *EventBroadcaster
 	semanticEvents      *semanticEventBroadcaster
+	conversationOnce    sync.Once
+	conversation        *conversationStore
 	collaboration       *CollaborationRecorder
 	storageMonitor      *StorageMonitor
 	realtimeChatMu      sync.RWMutex
@@ -173,6 +177,7 @@ type Message struct {
 	Usage            *messages.Usage     `json:"usage,omitempty"`
 	SpeechEligible   bool                `json:"speech_eligible,omitempty"`
 	ToolName         string              `json:"tool_name,omitempty"`
+	ToolCallID       string              `json:"tool_call_id,omitempty"`
 	ToolInput        string              `json:"tool_input,omitempty"`
 	ToolError        *ToolError          `json:"tool_error,omitempty"`
 	Attachments      []MessageAttachment `json:"attachments,omitempty"`
@@ -198,6 +203,8 @@ func normalizePublicMessage(message Message) (Message, bool) {
 		message.Type = runEventToolCall
 	case "tool_result":
 		message.Type = "tool_result"
+	case "notice":
+		message.Role = "notice"
 	case messageTypeProactive:
 		message.Type = messageTypeProactive
 		message.Role = ""
@@ -219,8 +226,10 @@ func messageFromRunEvent(event RunEvent, fallbackEpisodeID string, requestID str
 		RequestID:        requestID,
 		Content:          event.Content,
 		ReasoningContent: event.ReasoningContent,
+		Usage:            event.Usage,
 		SpeechEligible:   event.SpeechEligible,
 		ToolName:         event.ToolName,
+		ToolCallID:       event.ToolCallID,
 		ToolInput:        event.ToolInput,
 		ToolError:        cloneToolError(event.ToolError),
 		Timestamp:        event.Timestamp,
@@ -525,6 +534,7 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
+	s.semanticEvents.observe = s.rawConversation().observe
 	if s.bridge != nil {
 		s.bridge.SetConfiguredPlatform(runtime.devicePlatformFromState())
 	}
@@ -580,6 +590,9 @@ func (s *Server) SetRealtimeChatHandler(handler RealtimeChatHandler) {
 	if s == nil {
 		return
 	}
+	if s.runtime != nil && s.runtime.userController != nil {
+		handler = s.runtime.bindRealtimeUserEngine(handler)
+	}
 	s.realtimeChatMu.Lock()
 	s.realtimeChatHandler = handler
 	s.realtimeChatMu.Unlock()
@@ -618,6 +631,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/live-activity/current", s.handleLiveActivityCurrent)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/history", s.handleHistory)
+	mux.HandleFunc("/api/conversation", s.handleConversation)
+	mux.HandleFunc("/api/conversation/events", s.handleConversationEvents)
 	mux.HandleFunc("/api/proactive", s.handleProactive)
 	mux.HandleFunc("/api/context", s.handleContext)
 	mux.HandleFunc("/api/context/attachment", s.handleContextAttachment)
@@ -642,9 +657,13 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("/api/clear", s.handleClear)
 	mux.HandleFunc("/api/clear-all", s.handleClearAll)
+	mux.HandleFunc("/api/handoff-reset", s.handleHandoffReset)
 	mux.HandleFunc("/api/skills/reload", s.handleSkillsReload)
 	mux.HandleFunc("/api/tools", s.handleTools)
 	mux.HandleFunc("/api/tools/", s.handleTools)
+	mux.HandleFunc("/api/device-cli/drag", s.handleDeviceCLIDrag)
+	mux.HandleFunc("/api/device-cli/app", s.handleDeviceCLIApp)
+	mux.HandleFunc("/api/device-cli/type", s.handleDeviceCLIType)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/api/providers/screenshot", s.handleProviderScreenshot)
 	mux.HandleFunc("/api/providers/mnk", s.handleProviderMNK)
@@ -683,12 +702,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/diagnostics/incident-log", s.handleServiceIncidentLog)
 	mux.HandleFunc("/api/storage/cleanup", s.handleStorageCleanup)
 
-	// Coordinate debug tool. Live frames come from POST /api/providers/screenshot.
-	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap)
+	// Debug workspace. Live frames come from POST /api/providers/screenshot.
+	mux.HandleFunc("/debug", s.handleDebug)
+	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
+	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
+	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
 	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
 	mux.HandleFunc("/video-preview", s.handleVideoPreview)
-	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebug)
-	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebug)
+	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebugRedirect)
+	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebugRedirect)
 	mux.HandleFunc("/keyboard-tap-android-keys", s.handleKeyboardTapAndroidKeys)
 
 	mux.HandleFunc("/user_files", s.handleUserFiles)
@@ -709,7 +731,7 @@ func (s *Server) Handler() http.Handler {
 		// /mcp is intentionally omitted: long support_bundle/device_status calls must
 		// not hold configOperations for the whole request. Runtime tool paths take
 		// the lock inside mcpServerBackend.CallRuntimeTool / DescribeRuntimeTool.
-		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/tap") {
+		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || strings.HasPrefix(r.URL.Path, "/api/device-cli/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/tap" || r.URL.Path == "/api/debug/coordinate/tap") {
 			s.runtime.configOperations.RLock()
 			defer s.runtime.configOperations.RUnlock()
 		}
@@ -841,7 +863,7 @@ func (s *Server) Start() error {
 			if s.lanAccess != nil {
 				shareHandler = lanaccess.Guard(s.lanAccess, shareHandler)
 			}
-			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: 5 * time.Minute, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
+			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: sharedUploadTimeout, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
 		}
 	}
 	shareServer := s.shareServer
@@ -952,6 +974,13 @@ func (s *Server) Close() {
 			s.httpListener = nil
 		}
 		s.httpMu.Unlock()
+		if store := s.rawConversation(); store.persistence != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), agentHTTPShutdownTimeout)
+			if err := store.persistence.close(ctx); err != nil && s.logger != nil {
+				s.logger.Warn("Conversation persistence shutdown: %v", err)
+			}
+			cancel()
+		}
 	})
 	// A closed server cannot accept new runs, and request-scoped output
 	// registration is rejected while closing, so no termination marker is
@@ -1827,13 +1856,16 @@ func (s *Server) beginChatRun(req ChatRequest, input TurnInput, userMessage Mess
 
 func (s *Server) newChatRunRequest(run *chatRunSession, input TurnInput, episodeID, requestID string, handler func(RunEvent)) RunRequest {
 	return RunRequest{
-		Input:                   input.InputText,
-		Attachments:             input.Attachments,
-		Turn:                    input,
-		EpisodeID:               episodeID,
-		RequestID:               requestID,
-		DeviceEnvironment:       s.bridgeEnvironment(),
-		EventHandler:            handler,
+		Input:             input.InputText,
+		Attachments:       input.Attachments,
+		Turn:              input,
+		EpisodeID:         episodeID,
+		RequestID:         requestID,
+		DeviceEnvironment: s.bridgeEnvironment(),
+		EventHandler:      handler,
+		LiveActivityEventHandler: func(event RunEvent) {
+			s.liveActivity.UpdateFromRunEvent(requestID, event)
+		},
 		StreamSink:              s.semanticEvents,
 		StreamScope:             streamcontract.EventScope{ConversationID: "agent", SessionEpoch: 1, TurnID: requestID, RunID: requestID},
 		AsyncEpisodeMaintenance: true,
@@ -2268,6 +2300,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if req.RequestID == "" {
 		req.RequestID = createRequestID()
 	}
+	releaseDelivery, claimed := s.claimWebChatDelivery(w, r, req)
+	if !claimed {
+		return
+	}
+	defer releaseDelivery()
 
 	turnInput, historyAttachments, err := s.resolveRequestInput(req)
 	if err != nil {
@@ -2318,6 +2355,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	s.logger.Info("Appending history")
+	if err := s.confirmWebChatDelivery(r.Context(), r, req.RequestID); err != nil {
+		if s.liveActivity != nil {
+			s.liveActivity.FailTask(req.RequestID, "Message acceptance could not be persisted")
+		}
+		http.Error(w, "Message acceptance could not be persisted", http.StatusServiceUnavailable)
+		return
+	}
 	s.logger.Info("Creating run request")
 	var speechWriter *speech.StreamWriter
 	var speechGeneration ttsRunGeneration
@@ -3907,14 +3951,13 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear memory failed: %v", err)
 		}
 		http.Error(w, fmt.Sprintf("Clear memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-
 	if s.logger != nil {
 		s.logger.Info("Conversation history cleared")
 	}
@@ -3929,16 +3972,85 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearAllMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearAllMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear all memory failed: %v", err)
 		}
 		http.Error(w, fmt.Sprintf("Clear all memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-
 	if s.logger != nil {
 		s.logger.Info("All memory cleared")
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// SetHistoryClear installs the input lifecycle's history-clear coordination
+// before serving HTTP.
+func (s *Server) SetHistoryClear(clear func(context.Context, func(context.Context) error) error) {
+	s.clearInputsAndHistory = clear
+}
+
+func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	reset := func(ctx context.Context) error {
+		if err := clear(ctx); err != nil {
+			return err
+		}
+		// Reset the presentation journal before the lifecycle resumes inputs.
+		if err := s.rawConversation().reset(); err != nil {
+			return fmt.Errorf("clear conversation: %w", err)
+		}
+		return nil
+	}
+	if s.clearInputsAndHistory != nil {
+		return s.clearInputsAndHistory(ctx, reset)
+	}
+	return reset(ctx)
+}
+
+// SetHandoffReset installs the input lifecycle's handoff coordination before
+// serving HTTP.
+func (s *Server) SetHandoffReset(reset func(context.Context, func(context.Context) error) error) {
+	s.handoffInputs = reset
+}
+
+// handleHandoffReset clears memory, task history, schedules/routines, and
+// Agent sidecar configuration files for a Config Web configuration reset.
+func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.cancelAllActiveRuns()
+	reset := func(ctx context.Context) error {
+		return s.quickCapture.withCapturePaused(ctx, func(ctx context.Context) error {
+			if err := s.runtime.ClearHandoffData(ctx); err != nil {
+				return err
+			}
+			if err := s.rawConversation().reset(); err != nil {
+				return fmt.Errorf("clear conversation: %w", err)
+			}
+			return nil
+		})
+	}
+	var err error
+	if s.handoffInputs != nil {
+		err = s.handoffInputs(r.Context(), reset)
+	} else {
+		err = reset(r.Context())
+	}
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("Handoff reset failed: %v", err)
+		}
+		http.Error(w, fmt.Sprintf("Handoff reset failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+	if s.logger != nil {
+		s.logger.Info("Handoff reset cleared memory, routines, and sidecars")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -4073,6 +4185,17 @@ func (s *Server) handleToolInvoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Context().Value(deviceCLICaptureKey{}) != nil {
+		// Scripted benchmark fixtures must see CLI actions as well as direct tools.
+		cfg := s.runtime.ConfigSnapshot()
+		tools := benchmarkHeadlessTools(cfg, benchmarkMockTools(cfg, []langtools.Tool{spec.Tool}))
+		if len(tools) == 0 {
+			http.Error(w, fmt.Sprintf("Unknown tool: %s", toolName), http.StatusNotFound)
+			return
+		}
+		spec.Tool = tools[0]
+	}
+
 	rawInput, err := decodeToolInvokeInput(r.Body)
 	if err != nil {
 		http.Error(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
@@ -4082,7 +4205,10 @@ func (s *Server) handleToolInvoke(w http.ResponseWriter, r *http.Request) {
 	startedAt := time.Now()
 	executionCtx := r.Context()
 	cancelExecution := context.CancelFunc(func() {})
-	if httpToolExecutionSurvivesClientDisconnect(toolName) {
+	// A drag_start is not safe to leave held when the caller has already
+	// disconnected. Release operations still finish independently of the client.
+	startingDrag := toolName == "touch_gesture" && dragStartRecoveredPoint(rawInput) != nil
+	if !startingDrag && r.Context().Value(deviceCLICaptureKey{}) == nil && httpToolExecutionSurvivesClientDisconnect(toolName) {
 		executionCtx, cancelExecution = detachedHTTPToolExecutionContext(r.Context())
 	}
 	defer cancelExecution()
@@ -4243,10 +4369,14 @@ func legacyToolOutputLooksLikeError(output string) bool {
 }
 
 func (s *Server) publishMessage(message Message) (Message, bool) {
+	if message.Type == "episode_status" {
+		s.rawConversation().appendMessage(message)
+	}
 	message, ok := normalizePublicMessage(message)
 	if !ok {
 		return Message{}, false
 	}
+	s.rawConversation().appendMessage(message)
 	// Streaming reasoning is delivered through the request's NDJSON/polling
 	// channel. It is not persisted and should not cause every SSE subscriber to
 	// reload the full history for each token.
@@ -4262,6 +4392,11 @@ func (s *Server) BroadcastMessage(msg Message) {
 	msg, ok = normalizePublicMessage(msg)
 	if !ok {
 		return
+	}
+	// Streaming voice text/reasoning is already recorded by the semantic
+	// sink. The public callback supplies only completed metadata here.
+	if msg.Status != "streaming" {
+		s.rawConversation().appendMessage(msg)
 	}
 	// Voice/STT runs have no request-scoped NDJSON connection, so their
 	// transient reasoning updates must use the shared SSE channel.
@@ -4287,7 +4422,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	window := s.runtime.WebContextWindow(selectRange)
 	result := make([]Message, 0, len(window.Messages))
 	role := "backend"
-	if s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
 		role = "user"
 	}
 	for i, item := range window.Messages {

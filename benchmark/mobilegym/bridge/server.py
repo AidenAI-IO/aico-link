@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from mnk_provider import execute_mnk_request
+from screenshot_encoding import screenshot_quality
 from setup_token_registry import SetupTokenRegistry, setup_token_from_payload
 
 from .actions import action_to_dict, build_action
@@ -138,6 +139,8 @@ class BridgeServer:
         port: int = 0,
         public_host: str | None = None,
         request_timeout_sec: float = DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC,
+        *,
+        default_aico_app: bool = False,
     ):
         self.router = BridgeTaskRouter.from_state(state)
         self.state = self.router.default_state
@@ -150,6 +153,7 @@ class BridgeServer:
         self.base_url = ""
         self.tools_api = ToolsAPIHandler(self.router, request_timeout_sec)
         self.setup_tokens = SetupTokenRegistry()
+        self.default_aico_app = default_aico_app
 
     def start(self) -> str:
         if self._httpd is not None:
@@ -335,7 +339,8 @@ def _handler_for(bridge: BridgeServer):
             setup_token = setup_token_from_payload(payload)
             app_ids = _setup_app_ids(payload)
             foreground_app_id = _foreground_app_id(payload)
-            aico_app = parse_aico_app_config(payload.get("aico_app"))
+            aico_app_payload = payload.get("aico_app", {} if bridge.default_aico_app else None)
+            aico_app = parse_aico_app_config(aico_app_payload)
             initial_state = parse_initial_state(payload.get("initial_state"))
 
             def setup() -> dict[str, Any]:
@@ -367,7 +372,7 @@ def _handler_for(bridge: BridgeServer):
                         setup_token,
                         tuple(app_ids),
                         foreground_app_id,
-                        json.dumps(payload.get("aico_app"), sort_keys=True),
+                        json.dumps(aico_app_payload, sort_keys=True),
                         json.dumps(initial_state, sort_keys=True),
                     ),
                     setup,
@@ -425,23 +430,26 @@ def _handler_for(bridge: BridgeServer):
             if state is None:
                 raise NoBridgeEnvAvailableError("no MobileGym env is available")
 
+            requested_format = str(payload.get("format") or "jpeg")
+            quality = screenshot_quality(payload) or 80
+
             async def get_frame(env: Any) -> dict[str, Any]:
-                observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
+                page = getattr(env, "page", None)
+                if requested_format.strip().lower() in {"jpeg", "jpg"} and callable(getattr(page, "screenshot", None)):
+                    # The environment's observation API already encodes a quality-80 JPEG.
+                    image = await page.screenshot(type="png")
+                    screenshot = encode_screenshot(image, mime_type="image/png")
+                else:
+                    observation = await _maybe_await(env.get_observation())
+                    screenshot = _encode_observation_screenshot(observation)
+                    image = base64.b64decode(screenshot["data"])
                 seq = int(getattr(state, "_screenshot_seq", 0)) + 1
                 state._screenshot_seq = seq
-                image = base64.b64decode(screenshot["data"])
-                requested_format = str(payload.get("format") or "jpeg")
-                quality = payload.get("quality")
-                try:
-                    quality_value = int(quality) if quality is not None else 80
-                except (TypeError, ValueError):
-                    quality_value = 80
                 image, pixel_format = encode_image_as_format(
                     image,
                     str(screenshot.get("format") or ""),
                     requested_format,
-                    quality_value,
+                    quality,
                 )
                 return encode_provider_frame(
                     image,

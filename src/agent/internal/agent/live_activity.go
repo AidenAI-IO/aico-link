@@ -112,6 +112,8 @@ type liveActivityText struct {
 	TypingText                       string
 	PressingKeys                     string
 	UsingNotifications               string
+	CheckingLocation                 string
+	ReadingHealthData                string
 	Searching                        string
 	AdjustingAudio                   string
 	CheckingInformation              string
@@ -241,6 +243,8 @@ func getLiveActivityTextForLocale(locale string) liveActivityText {
 			TypingText:                       "Typing text",
 			PressingKeys:                     "Pressing keys",
 			UsingNotifications:               "Using notifications",
+			CheckingLocation:                 "Checking location",
+			ReadingHealthData:                "Reading health data",
 			Searching:                        "Searching",
 			AdjustingAudio:                   "Adjusting audio",
 			CheckingInformation:              "Checking information",
@@ -311,6 +315,8 @@ func getLiveActivityTextForLocale(locale string) liveActivityText {
 		TypingText:                       "输入文本",
 		PressingKeys:                     "按键",
 		UsingNotifications:               "使用通知",
+		CheckingLocation:                 "查看位置",
+		ReadingHealthData:                "读取健康数据",
 		Searching:                        "搜索中",
 		AdjustingAudio:                   "调整音量",
 		CheckingInformation:              "查看信息",
@@ -454,6 +460,12 @@ func (m *LiveActivityManager) UpdateFromRunEvent(requestID string, event RunEven
 		m.mu.Unlock()
 		return nil
 	}
+	// Keep the inner action's state unless the shell reports a new failure.
+	if event.liveActivityHandled && ((!event.IsError && event.ToolError == nil) ||
+		state.Status == LiveActivityStatusNeedsApp || state.ToolStatus == "failed") {
+		m.mu.Unlock()
+		return &state
+	}
 	text := m.getLiveActivityText()
 	switch event.Type {
 	case "role_output", "assistant_output":
@@ -528,6 +540,8 @@ func (m *LiveActivityManager) UpdateFromRunEvent(requestID string, event RunEven
 			state.Status = LiveActivityStatusNeedsApp
 			state.Phase = LiveActivityPhaseWaitingApp
 			state.CurrentAction = "open_aico"
+			state.CurrentStep = text.OpenCompanionAppToContinue
+			state.ShowsProgress = false
 		}
 		state.LastError = ""
 	case runEventToolCall:
@@ -589,10 +603,10 @@ func (m *LiveActivityManager) UpdateFromRunEvent(requestID string, event RunEven
 			// Private tools (clipboard, contacts, ...) can echo their data in
 			// the error; the phone's lock screen must not show it.
 			state.LastError = ""
-			if !toolResultIsSensitive(event.ToolName) {
+			if event.ToolName != "shell" && !toolResultIsSensitive(event.ToolName) {
 				state.LastError = truncateLiveActivityText(errText, 160)
 			}
-			if liveActivityResultNeedsApp(event, errText) {
+			if event.ToolStatus == "waiting_app" || liveActivityResultNeedsApp(event, errText) {
 				state.Status = LiveActivityStatusNeedsApp
 				state.Phase = LiveActivityPhaseWaitingApp
 				state.CurrentAction = "open_aico"
@@ -984,6 +998,16 @@ func liveActivityToolCallStatus(event RunEvent, text liveActivityText) liveActiv
 			status.requiresApp = true
 			status.step = text.SendingNotification
 		}
+	case toolBridgeLocation:
+		status.phase = LiveActivityPhasePhoneBridge
+		status.action = "location"
+		status.requiresApp = true
+		status.step = text.CheckingLocation
+	case toolBridgeHealth:
+		status.phase = LiveActivityPhasePhoneBridge
+		status.action = "health"
+		status.requiresApp = true
+		status.step = text.ReadingHealthData
 	case "request_user_action":
 		status.status = LiveActivityStatusNeedsApp
 		status.phase = LiveActivityPhaseWaitingUser
@@ -1017,7 +1041,8 @@ func liveActivityToolResultPhase(tool string) string {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
 	case "screenshot", "wait_for_stable_screen":
 		return LiveActivityPhaseVerifying
-	case toolOpenURL, toolBridgeOpenApp, toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification:
+	case toolOpenURL, toolBridgeOpenApp, toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
+		toolBridgeLocation, toolBridgeHealth:
 		return LiveActivityPhasePhoneBridge
 	case "request_user_action":
 		return LiveActivityPhaseWaitingUser
@@ -1088,7 +1113,8 @@ func liveActivityResultNeedsApp(event RunEvent, errText string) bool {
 
 func liveActivityToolRequiresApp(tool string) bool {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case toolOpenURL, toolBridgeOpenApp, toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification:
+	case toolOpenURL, toolBridgeOpenApp, toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
+		toolBridgeLocation, toolBridgeHealth:
 		return true
 	default:
 		return false
@@ -1328,6 +1354,10 @@ func liveActivityToolCallStep(tool string, text liveActivityText) string {
 		return text.CheckingContacts
 	case toolBridgeNotification:
 		return text.UsingNotifications
+	case toolBridgeLocation:
+		return text.CheckingLocation
+	case toolBridgeHealth:
+		return text.ReadingHealthData
 	case "web_search", "wikipedia", "web_scraper":
 		return text.Searching
 	case "audio_volume":

@@ -3,6 +3,7 @@ package agenttask
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -428,14 +429,22 @@ type revisionRunner struct {
 	release chan struct{}
 	mu      sync.Mutex
 	runs    int
+	first   []bool
+	// checkpoint is recorded by the first run; empty models a first run that
+	// failed before switching conversations.
+	checkpoint string
 }
 
 func (r *revisionRunner) Run(ctx context.Context, prompt string) (string, error) {
 	r.mu.Lock()
 	r.runs++
 	run := r.runs
+	r.first = append(r.first, FirstRunFromContext(ctx))
 	r.mu.Unlock()
 	r.started <- prompt
+	if _, record := ConversationFromContext(ctx); run == 1 && r.checkpoint != "" {
+		record(r.checkpoint)
+	}
 	if run == 1 {
 		select {
 		case <-r.release:
@@ -448,7 +457,15 @@ func (r *revisionRunner) Run(ctx context.Context, prompt string) (string, error)
 }
 
 func TestManagerRerunsWhenUpdateWasNotConsumed(t *testing.T) {
-	runner := &revisionRunner{started: make(chan string, 2), release: make(chan struct{})}
+	for _, checkpoint := range []string{"checkpoint", ""} {
+		t.Run(fmt.Sprintf("checkpoint=%q", checkpoint), func(t *testing.T) {
+			testManagerRerunsWhenUpdateWasNotConsumed(t, checkpoint)
+		})
+	}
+}
+
+func testManagerRerunsWhenUpdateWasNotConsumed(t *testing.T, checkpoint string) {
+	runner := &revisionRunner{started: make(chan string, 2), release: make(chan struct{}), checkpoint: checkpoint}
 	manager := newManager(runner, 4, time.Now)
 	defer manager.Close()
 	sink := &phaseSink{}
@@ -477,6 +494,14 @@ func TestManagerRerunsWhenUpdateWasNotConsumed(t *testing.T) {
 	// The rerun applied revision 2; observers waiting for it must see goal_applied.
 	if applied := sink.appliedRevisions("goal_applied"); len(applied) != 1 || applied[0] != 2 {
 		t.Fatalf("goal_applied revisions = %v, want [2]", applied)
+	}
+	// The rerun continues the recorded checkpoint; without one it must start
+	// fresh rather than run in the previous task's conversation.
+	runner.mu.Lock()
+	first := runner.first
+	runner.mu.Unlock()
+	if want := checkpoint == ""; len(first) != 2 || !first[0] || first[1] != want {
+		t.Fatalf("first-run flags = %v, want [true %t]", first, want)
 	}
 }
 
@@ -510,6 +535,18 @@ type userActionRunner struct {
 
 func (r *userActionRunner) Run(ctx context.Context, prompt string) (string, error) {
 	r.started <- prompt
+	id, record := ConversationFromContext(ctx)
+	if FirstRunFromContext(ctx) {
+		if id != "" {
+			return "", errors.New("new task inherited a conversation")
+		}
+	} else if id != "checkpoint:open the app" {
+		return "", fmt.Errorf("resumed task has checkpoint %q", id)
+	}
+	if record == nil {
+		return "", errors.New("conversation recorder missing")
+	}
+	record("checkpoint:" + prompt)
 	if prompt == "open the app" {
 		handler := UserActionHandlerFromContext(ctx)
 		if handler == nil {
@@ -550,6 +587,13 @@ func TestManagerPausesAndContinuesAfterUserAction(t *testing.T) {
 	if paused.Status != StatusRunning || paused.PendingUserAction == nil {
 		t.Fatalf("paused task = %+v", paused)
 	}
+	// A different task must not overwrite the suspended task's checkpoint.
+	other, err := manager.Create("read the weather")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	waitForStatus(t, manager, other.ID, StatusCompleted)
 	if _, err := manager.Continue(task.ID, "用户已完成登录并回到首页"); err != nil {
 		t.Fatal(err)
 	}
@@ -753,63 +797,6 @@ func TestManagerTerminalTasksUseCompletionTimeThenID(t *testing.T) {
 	pending, _ := manager.TerminalState()
 	assertOrder("TerminalState", pending)
 	assertOrder("DrainTerminalTasks", manager.DrainTerminalTasks())
-}
-
-func TestManagerSignalsWakeAndSequencePerTerminalTask(t *testing.T) {
-	manager := newManager(&fakeRunner{result: "done"}, 4, time.Now)
-	defer manager.Close()
-	if seq := manager.TerminalSequence(); seq != 0 {
-		t.Fatalf("initial sequence = %d, want 0", seq)
-	}
-	task, err := manager.Create("task")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForStatus(t, manager, task.ID, StatusCompleted)
-	select {
-	case <-manager.WakeNotifications():
-	case <-time.After(time.Second):
-		t.Fatal("terminal task did not signal a standby wake")
-	}
-	if seq := manager.TerminalSequence(); seq != 1 {
-		t.Fatalf("sequence = %d, want 1", seq)
-	}
-	// Draining the wake signal must not steal the foreground's drain signal.
-	terminal := waitForTerminalTasks(t, manager)
-	if len(terminal) != 1 || terminal[0].ID != task.ID {
-		t.Fatalf("terminal = %+v", terminal)
-	}
-}
-
-func TestManagerWakeSignalCoalescesWithoutAdvancingForDelivery(t *testing.T) {
-	manager := newManager(&fakeRunner{result: "done"}, 4, time.Now)
-	defer manager.Close()
-	for _, prompt := range []string{"first", "second"} {
-		if _, err := manager.Create(prompt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if manager.TerminalSequence() == 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if seq := manager.TerminalSequence(); seq != 2 {
-		t.Fatalf("sequence = %d, want 2", seq)
-	}
-	select {
-	case <-manager.WakeNotifications():
-	case <-time.After(time.Second):
-		t.Fatal("terminal tasks did not signal a standby wake")
-	}
-	// One coalesced signal is enough: a second read must not report new work.
-	select {
-	case <-manager.WakeNotifications():
-		t.Fatal("wake signal did not coalesce")
-	default:
-	}
 }
 
 func waitForPendingUserAction(t *testing.T, manager *Manager, taskID string) Task {
@@ -1023,4 +1010,39 @@ func TestManagerCancelDuringHandoffStopsActiveRun(t *testing.T) {
 		t.Fatal("the run was not stopped")
 	}
 	waitForStatus(t, manager, task.ID, StatusCancelled)
+}
+
+func TestCommitTaskUpdateRejectsCancellationWhileRunnerIsStillStopping(t *testing.T) {
+	published, release := make(chan struct{}), make(chan struct{})
+	manager := NewManager(durableActionTestRunner(func(ctx context.Context, _ string) (string, error) {
+		UserActionHandlerFromContext(ctx)(UserAction{ID: "action", Reason: "login"})
+		close(published)
+		<-release
+		return "", ctx.Err()
+	}))
+	defer manager.Close()
+	defer close(release)
+	task, err := manager.Create("login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-published:
+	case <-time.After(time.Second):
+		t.Fatal("no action request")
+	}
+	snapshot, _ := manager.Query(task.ID)
+	commits := 0
+	if committed, err := manager.CommitTaskUpdate(snapshot, func() error { commits++; return nil }); err != nil || !committed {
+		t.Fatalf("current running snapshot rejected: %v %v", committed, err)
+	}
+	if _, _, err := manager.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := manager.CommitTaskUpdate(snapshot, func() error { commits++; return nil }); err != nil || committed {
+		t.Fatalf("cancelled action committed: %v %v", committed, err)
+	}
+	if commits != 1 {
+		t.Fatal("stale callback was invoked")
+	}
 }

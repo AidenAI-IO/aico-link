@@ -8,7 +8,7 @@ table 2-1 and the SDK pinctrl definitions.
 
 | Function | RV1106 pin / mux | Previous conflict |
 | --- | --- | --- |
-| WL_EN | pin 3, GPIO3_C5, external pull-up to V_WIFI_1V8 | Linux must not drive the MCU-owned rail |
+| WL_EN | pin 3, GPIO3_C5, no external pull-up | Linux must not drive the MCU-owned rail |
 | BT wake | pin 4, GPIO3_C6 | Activity LED drove the same net |
 | CPU AVS | pin 74, GPIO1_A2, PWM0 M0 | Fixed regulator and BT host IRQ |
 | RK628 I2C | pins 93/92, GPIO1_C2/C3, I2C4 M1 | I2C3 M1 goes to MCU UART |
@@ -19,7 +19,7 @@ table 2-1 and the SDK pinctrl definitions.
 | Speaker enable | pin 22, GPIO4_C1, codec pa-ctl | GPIO3_C0 is CSI clock; simple-card did not consume spk-con |
 | RV_HOLD | pin 87, GPIO1_D1 | Incorrect GPIO0_A3; UART3 M1 conflict |
 | MCU UART | pins 86/85, UART5 M1 | Incorrect UART3 M1 |
-| ASRPro UART | pins 91/90, UART4 M1 | UART2 M1 belongs to debug console |
+| ASR UART | pins 91/90, UART4 M1 | UART2 M1 belongs to debug console |
 
 The charger and BQ27220 are on the companion MCU's I2C bus. Remove
 the fictitious RV1106 I2C1 fuel-gauge node; I2C1 M1 steals Bluetooth UART0
@@ -102,7 +102,7 @@ instead of assuming `mmcblk2`; this board exposes `/dev/mmcblk1p1`. Mount
 checks include a synced temporary write and readback, and reject read-only
 mounts or I/O errors. Failed reads cannot trigger blank-card formatting.
 Debian includes FAT32, ext4 and exFAT checking/formatting tools. See
-[Storage Manager](04-agent/storage-manager.md) for the full usability gate,
+[Storage Manager](05-agent/storage-manager.md) for the full usability gate,
 explicit device overrides and the default 64 MiB minimum free space.
 
 ### Validation
@@ -164,7 +164,7 @@ codec and Rockit to load without a bridge. Also reject null CIF input formats
 in the kernel. The missing-bridge loader test exercises this failure mode and
 idempotent repeated initialization.
 
-The agent disables Pico Zero GPIO32/33 wakeup watchers on model
+The agent disables GPIO32/33 wakeup watchers on model
 Aico Link SCH v1. Those pins now belong exclusively to RK628 power/reset.
 This does not implement MCU button/voice wakeup protocol support.
 
@@ -184,7 +184,7 @@ The inherited OPP requests (0.85–1.0V) now fall within the regulator range.
 
 ## Validation after flashing
 
-Reboot into the matched boot/OEM/rootfs build: the previous Oops leaves the
+Reboot into the matched boot/rootfs build: the previous Oops leaves the
 running kernel tainted, so restarting its service is not a clean kernel test.
 
 - Check systemctl --failed, the current boot kernel journal, /sys/kernel/debug/gpio

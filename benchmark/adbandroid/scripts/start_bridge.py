@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         "--unicode-input-method",
         choices=SUPPORTED_UNICODE_INPUT_METHODS,
         default=DEFAULT_UNICODE_INPUT_METHOD,
-        help="Unicode text input path (default: adbkeyboard)",
+        help="Unicode text input path (default: adbkeyboard); none disables native insert_text",
     )
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON")
     args = parser.parse_args(argv)
@@ -63,15 +63,9 @@ def main(argv: list[str] | None = None) -> int:
         device.check_device()
     except ADBCommandError as exc:
         print(f"warning: adb device not ready yet: {exc}", file=sys.stderr, flush=True)
-    else:
-        try:
-            installed = device.ensure_unicode_input_method_installed()
-        except ADBCommandError as exc:
-            print(f"error: could not install the selected input method: {exc}", file=sys.stderr, flush=True)
-            return 1
-        if installed:
-            print(f"Installed selected input method: {args.unicode_input_method}", file=sys.stderr, flush=True)
 
+    # Capability checks and Unicode insertion provision the IME on demand.
+    # An APK download or install can outlast the bridge readiness deadline.
     server = ADBBridgeServer(device, host=args.bridge_host, port=args.bridge_port)
     environment_url = server.start()
     docker_environment_url = endpoint_for_docker(environment_url)

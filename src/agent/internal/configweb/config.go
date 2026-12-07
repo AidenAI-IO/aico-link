@@ -160,6 +160,11 @@ func (s *Server) handleGetDeviceSnapshot(w http.ResponseWriter, _ *http.Request)
 			"system_env":     s.options.SystemEnvPath,
 		},
 	}
+	if pending, err := s.factoryResetPending(); err == nil && !pending {
+		if reset, err := s.readFactoryResetCompletion(); err == nil && len(reset.Warnings) > 0 {
+			response["factory_reset_warnings"] = reset.Warnings
+		}
+	}
 	if !valid && len(validationErrors) > 0 {
 		response["config_error"] = validationErrors[0].Message
 	}

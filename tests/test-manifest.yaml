@@ -5,6 +5,7 @@ name: aico-link-firmware
 # short local feedback; the full profile remains the CI gate. Keep commands
 # deterministic and make dependencies explicit: a missing dependency in a
 # selected required suite is a failure, not an implicit skip.
+# CI groups the full profile by ci_shard. Unassigned suites run on host.
 suites:
   - name: manifest-runner
     class: deterministic
@@ -44,6 +45,7 @@ suites:
     timeout_seconds: 900
 
   - name: go-static
+    ci_shard: agent
     class: deterministic
     paths: [src/agent]
     workdir: src/agent
@@ -56,14 +58,18 @@ suites:
     timeout_seconds: 600
 
   - name: go-unit
+    ci_shard: agent
     class: deterministic
     paths: [src/agent]
     workdir: src/agent
     command: go test -count=1 -timeout=10m ./...
     quick: true
     quick_command: |
+      go test -race -count=1 -timeout=2m ./internal/useragent
+      go test -race -count=1 -timeout=2m -run '^TestUserAgent' ./internal/agent ./cmd/daemon
       go test -race -count=1 -timeout=2m ./internal/mcpclient
       go test -count=1 -timeout=2m -run '^TestMCPClient' ./internal/agent ./internal/configweb
+      go test -race -count=1 -timeout=2m -run '^Test(RawConversation|ServerServesEmbeddedWebUIAssets|CoordinateDebug|ProviderScreenshotUsesReportedPhoneWidth)' ./internal/agent
       go test -race -count=1 -timeout=2m ./internal/agent/tts/adapters/ekho
       go test -count=1 -timeout=2m -run '^TestShared' ./internal/ota
       go test -count=1 -timeout=2m -run '^TestSourceLstat' ./internal/backup
@@ -75,13 +81,12 @@ suites:
     timeout_seconds: 900
 
   - name: web
+    ci_shard: agent
     class: deterministic
-    paths: [tests, src/config_web, src/agent/internal/agent/web_ui_test]
+    paths: [tests, src/config_web, src/agent/webui, src/agent/internal/agent/web_ui]
     command: |
       bash scripts/test_config_web.sh
-      node src/agent/internal/agent/web_ui_test/streaming_text.test.js
-      node src/agent/internal/agent/web_ui_test/history_reconciliation.test.js
-      node src/agent/internal/agent/web_ui_test/markdown.test.js
+      bash scripts/test_agent_webui.sh
       node --test --experimental-vm-modules \
         tests/*.mjs \
         tests/contracts/*.test.mjs
@@ -91,11 +96,12 @@ suites:
     timeout_seconds: 300
 
   - name: benchmark-python
+    ci_shard: benchmark
     class: deterministic
     paths: [benchmark, scripts/local_agent.py]
-    command: cd benchmark && uv run --locked pytest -q tests ../tests/benchmark mobilegym/bridge/test_tools_api.py
+    command: cd benchmark && uv run --locked pytest -q --durations=25 tests ../tests/benchmark mobilegym/bridge/test_tools_api.py
     quick: true
-    quick_command: cd benchmark && uv run --locked pytest -q tests/test_suite.py tests/test_mnk_provider.py tests/test_adbkeyboard.py tests/test_adbandroid_adb.py tests/test_adbandroid_bridge.py tests/test_adbandroid_tools.py tests/test_desktop_bridge.py tests/test_iphone_mirroring.py tests/test_ios_device.py tests/test_local_agent.py tests/test_harness.py tests/test_experiment.py tests/test_experiment_web.py tests/test_operations.py tests/test_openclaw.py tests/test_raw_tools.py tests/test_harnesses.py tests/test_ci_run_experiment.py tests/test_auto_improve.py tests/test_process.py
+    quick_command: cd benchmark && uv run --locked pytest -q tests/test_suite.py tests/test_mnk_provider.py tests/test_adbkeyboard.py tests/test_adbandroid_adb.py tests/test_adbandroid_bridge.py tests/test_adbandroid_tools.py tests/test_desktop_bridge.py tests/test_iphone_mirroring.py tests/test_ios_device.py tests/test_ios_provision.py tests/test_launcher.py tests/test_local_agent.py tests/test_harness.py tests/test_experiment.py tests/test_experiment_web.py tests/test_operations.py tests/test_openclaw.py tests/test_raw_tools.py tests/test_harnesses.py tests/test_ci_run_experiment.py tests/test_auto_improve.py tests/test_process.py
     dependencies: [uv]
     required: true
     timeout_seconds: 1200
@@ -156,16 +162,19 @@ suites:
     timeout_seconds: 1200
 
   - name: debian-systemd-overlay
+    ci_shard: agent
     class: deterministic
-    paths: [overlay-debian, scripts/test_debian_systemd_overlay.sh, scripts/test_aico_service_incident.sh]
+    paths: [overlay-debian, scripts/test_debian_systemd_overlay.sh, scripts/test_aico_service_incident.sh, tests/test_factory_reset.py]
     command: |
       bash scripts/test_debian_systemd_overlay.sh
       bash scripts/test_aico_service_incident.sh
+      python3 tests/test_factory_reset.py
     dependencies: [bash, sh, python3, rg, systemd-analyze]
     required: true
     timeout_seconds: 180
 
   - name: mcu-event-service
+    ci_shard: agent
     class: deterministic
     paths: [src/agent/internal/mcu, src/agent/cmd/mcu_service, src/agent/cmd/daemon, src/agent/internal/agent/mcu_http.go, scripts/test_mcu_after_flash.py, tests/test_mcu_after_flash.py, overlay-debian/etc/systemd/system/aico-mcu-event.service]
     command: |
@@ -184,6 +193,7 @@ suites:
     paths:
       - overlay-debian/usr/bin/aico-power
       - overlay-debian/etc/systemd/system/aico-suspend.service
+      - overlay-debian/etc/systemd/system/aico-suspend-deep.service
       - tests/test_aico_power.py
       - tests/test_rv1106_s2idle.py
       - tests/rv1106_s2idle_harness.c
@@ -200,6 +210,7 @@ suites:
     required_inputs:
       - overlay-debian/usr/bin/aico-power
       - overlay-debian/etc/systemd/system/aico-suspend.service
+      - overlay-debian/etc/systemd/system/aico-suspend-deep.service
       - tests/test_aico_power.py
       - tests/test_rv1106_s2idle.py
       - tests/rv1106_s2idle_harness.c
@@ -315,6 +326,15 @@ suites:
     dependencies: [bash, sh, python3, jq, git, openssl, rg]
     required: true
     timeout_seconds: 1200
+
+  - name: smt-test
+    class: deterministic
+    paths: [smt-test, scripts/board, overlay-debian/usr/bin/aico-power]
+    command: python3 smt-test/tests/test_smt_test.py
+    quick: true
+    dependencies: [python3]
+    required: true
+    timeout_seconds: 120
 
   - name: production-cross-smoke
     class: production

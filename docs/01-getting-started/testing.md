@@ -26,8 +26,11 @@ It is not a substitute for the full test gate. Before merging, run:
 make check-full
 ```
 
-CI runs `make check-full` on every PR, including the suites omitted by the quick
-profile. `make test` is also an alias for the full check. To run one suite while
+CI skips its test jobs on PRs limited to `docs/`, `docs-zh/`, and the root
+`README.md` and `AGENTS.md` files. Other PRs and pushes to `main` run the same
+full manifest as `make check-full` in parallel across the host, agent, and
+benchmark jobs. The `manifest-tests` check requires every shard to pass.
+`make test` is also an alias for the full check. To run one suite while
 iterating, use `bash scripts/run_tests_in_docker.sh --suite go-unit` (or another
 name from `bash scripts/run_tests_in_docker.sh --list`). All commands still run
 inside the same Docker test image.
@@ -44,10 +47,20 @@ The Linux CI runner additionally uses `--docker-socket --host-network` to run
 `docker-sandbox-smoke` inside the test image. These options are explicit and
 not part of local `make check` or `make check-full`.
 
+The `config-web-live` CI job checks the Config Web settings users change most
+(main model, STT/TTS, realtime voice, configuration backup) against real
+providers, with keys from `CONFIG_WEB_*` repository secrets. It builds the
+Agent `daemon` binary and runs [`tests/config_web_live`](../../tests/config_web_live/README.md)
+in throwaway containers, with no board. Like the other test jobs it runs on
+pushes to `main` and on every PR that is not documentation-only; fork PRs have
+no secrets and skip it. A rejected or exhausted key is reported as a key
+problem, not as a test failure.
+
 The suite list and quick commands live in [`tests/test-manifest.yaml`](../../tests/test-manifest.yaml).
 A selected required suite with a missing dependency or an unexpected skip fails
 the runner. The JSON result at `output/test-summary.json` records the profile
-and the suites actually executed.
+and the suites actually executed. CI uploads one summary per shard, with the
+shard name appended to the artifact name.
 
 The production cross-build smoke test uses the vendored `pico-sdk/` sources
 and requires the pinned RKNN archive. The Docker smoke runner downloads and
@@ -57,7 +70,7 @@ checksums the pinned OpenCV-Mobile source when it is not already cached:
 make check-production
 ```
 
-Tests cover UDS messaging, Frame Service protocol, Audio Service protocol, Ring Buffer, Wi-Fi / Agent TOML configuration parsing, image processing, and other modules.
+Tests cover UDS messaging, Frame Service protocol, Audio Service protocol, Ring Buffer, system environment parsing and generation, RK628 HDMI modes, image processing, and other modules.
 
 ## Frame Service Validation
 
@@ -99,12 +112,24 @@ cat /tmp/record.pcm | audio_service_cli --socket /run/audio_service/audio_servic
 
 ## USB HID Validation
 
+`example_usb_hid` is not part of the device image. Build it with
+`scripts/debian-apps/build-apps.sh all` and copy it to the device temporarily:
+
 ```bash
-sudo example_usb_hid setup composite
-sudo example_usb_hid keyboard tap ENTER
-sudo example_usb_hid keyboard text "hello from pico"
-sudo example_usb_hid touch click 16000 16000
+scp output/debian-apps/apps/bin/example_usb_hid root@<device-ip>:/userdata/example_usb_hid
 ```
+
+Then run it on the device by its copied path:
+
+```bash
+sudo /userdata/example_usb_hid setup composite
+sudo /userdata/example_usb_hid keyboard tap ENTER
+sudo /userdata/example_usb_hid keyboard text "hello from pico"
+sudo /userdata/example_usb_hid touch click 16000 16000
+```
+
+Remove the copy with `sudo rm /userdata/example_usb_hid` when the test is
+complete.
 
 ## Agent Validation
 

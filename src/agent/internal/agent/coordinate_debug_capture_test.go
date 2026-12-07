@@ -2,9 +2,7 @@ package agent
 
 import (
 	"errors"
-	"strings"
 	"testing"
-	"unicode"
 
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
@@ -107,41 +105,11 @@ func TestProviderScreenshotUsesReportedPhoneWidthWhenRequestOmitsHint(t *testing
 		screenCaptureClient: provider,
 	}
 
-	rec := postProviderScreenshot(t, server, `{"format":"jpeg","quality":80,"crop_black":true,"minimal_width":0}`)
+	rec := postProviderScreenshot(t, server, `{"format":"jpeg","crop_black":true,"minimal_width":0}`)
 	if rec.Code != 200 {
 		t.Fatalf("unexpected status: %d body=%s", rec.Code, rec.Body.String())
 	}
 	if provider.cropHint.ScreenWidth != 1200 || provider.cropHint.ScreenHeight != 2608 {
 		t.Fatalf("crop hint = %+v, want reported 1200x2608 screen", provider.cropHint)
-	}
-}
-
-func TestCoordinateDebugHTMLUsesProviderScreenshot(t *testing.T) {
-	if !strings.Contains(coordinateDebugHTML, "/api/providers/screenshot") {
-		t.Fatal("coordinate debug page should load frames from POST /api/providers/screenshot")
-	}
-	if strings.Contains(coordinateDebugHTML, "/api/screenshot.jpg") {
-		t.Fatal("coordinate debug page should not call /api/screenshot.jpg")
-	}
-}
-
-func TestCoordinateDebugHTMLMatchesChatThemeAndLanguage(t *testing.T) {
-	for _, expected := range []string{
-		`<html lang="en">`,
-		`href="/web-ui/styles.css"`,
-		`class="topbar"`,
-		`class="topbar-title"`,
-		`class="new-chat-btn" href="/"`,
-		`@media (max-width: 760px)`,
-		`Capture device screen`,
-		`Enter valid coordinates`,
-		`Action failed:`,
-	} {
-		if !strings.Contains(coordinateDebugHTML, expected) {
-			t.Errorf("coordinate debug page missing %q", expected)
-		}
-	}
-	if strings.IndexFunc(coordinateDebugHTML, func(r rune) bool { return unicode.Is(unicode.Han, r) }) != -1 {
-		t.Error("coordinate debug page still contains untranslated Chinese text")
 	}
 }

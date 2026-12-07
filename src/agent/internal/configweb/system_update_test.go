@@ -85,6 +85,27 @@ func TestHybridUpdateUsesLockBeforePublishingRequest(t *testing.T) {
 	}
 }
 
+func TestHybridUpdateRechecksPendingResetUnderQueueLock(t *testing.T) {
+	server, err := NewServer(testOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := server.factoryResetMarkerPath()
+	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Model an update that already passed API dispatch when reset was queued.
+	response := httptest.NewRecorder()
+	server.handleOTAUpdate(response, httptest.NewRequest(http.MethodPost, "/api/ota/updates", nil))
+	if response.Code != http.StatusLocked || server.otaUpdateRunning() {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 func TestHybridStatusDistinguishesNewBootFromRebootRequest(t *testing.T) {
 	options := testOptions(t)
 	options.BootIDPath = filepath.Join(t.TempDir(), "boot-id")

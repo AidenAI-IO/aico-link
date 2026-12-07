@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/stream"
 )
@@ -82,7 +81,7 @@ func (r *Runtime) AppendProactiveMessage(ctx context.Context, content string) (M
 	}
 
 	if r.contextManager == nil {
-		folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
+		folder := r.executionSessionFolder()
 		recovered, err := recoverPendingBackendRunManager(folder, nil)
 		if err != nil {
 			return Message{}, err
@@ -111,11 +110,15 @@ func (r *Runtime) AppendProactiveMessage(ctx context.Context, content string) (M
 		if !item.Proactive {
 			continue
 		}
-		message, ok := webMessageFromContextMessage(item, "backend")
+		role := "backend"
+		if r.userController != nil {
+			role = "user"
+		}
+		message, ok := webMessageFromContextMessage(item, role)
 		if !ok {
 			break
 		}
-		message.RequestID = fmt.Sprintf("context-backend-%d", appended.Start+i)
+		message.RequestID = fmt.Sprintf("context-%s-%d", role, appended.Start+i)
 		return message, nil
 	}
 	return Message{}, fmt.Errorf("append proactive message: message was not stored")

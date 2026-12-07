@@ -26,7 +26,7 @@ relationships rather than filename order.
 | `aico-usb-gadget.service` | Create keyboard, pointer, Consumer Control, and ECM functions |
 | `aico-usb-dnsmasq.service` | Serve DHCP only on `usb0` |
 | `aico-usb-ecm-watchdog.service` | Recover confirmed stalled ECM sessions |
-| `aico-wlan-guard.service` | Apply bounded Wi-Fi recovery |
+| `aico-wlan-guard.service` | Apply bounded Wi-Fi recovery (disabled by default) |
 | `aico-frame.service` | Run the HDMI frame service |
 | `aico-audio.service` | Run audio capture and playback |
 | `aico-ble.service` | Run BLE Wake and ANCS integration |
@@ -236,7 +236,10 @@ sleep residency or a later runtime override. Measure board power separately,
 with the same traffic, services, and suspend state for both readings. This
 Wi-Fi control does not enable Bluetooth's separate vendor low-power mode.
 
-`aico-wlan-guard.service` checks the Wi-Fi gateway every 10 seconds. It accepts
+`aico-wlan-guard.service` is disabled by default: `ENABLE_WLAN_GUARD=0` in
+`/etc/aico_boot.conf` makes its `ExecCondition` skip startup. Set it to `1` to
+enable the guard, then run `sudo systemctl start aico-wlan-guard.service` or
+reboot, because a guard skipped at boot does not start on its own. When enabled, it checks the Wi-Fi gateway every 10 seconds. It accepts
 either an ICMP response or a fresh ARP reply, so an AP filtering ping does not
 trigger repeated disconnects. After five failed checks it reassociates, then
 cycles the interface and restarts supplicant if needed. DHCP remains owned by
@@ -365,7 +368,7 @@ downloads, pending-boot data, and health markers. The immutable factory
 repository and partition baseline live separately at
 `/userdata/debian/ota/config.json`.
 
-See [OTA Overview](../08-ota/README.md) for the full state machine.
+See [OTA Overview](../09-ota/README.md) for the full state machine.
 
 ## Config Web
 

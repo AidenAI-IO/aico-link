@@ -2,6 +2,7 @@
 #include "aico_log.h"
 #include "frame_crop_bounds.h"
 #include "frame_processing.h"
+#include "frame_service_defaults.h"
 #include "image_process.h"
 #include "rockit_system.h"
 
@@ -837,7 +838,7 @@ private:
         attribute.stRcAttr.stMjpegFixQp.u32SrcFrameRateDen = 1;
         attribute.stRcAttr.stMjpegFixQp.fr32DstFrameRateNum = 1;
         attribute.stRcAttr.stMjpegFixQp.fr32DstFrameRateDen = 1;
-        attribute.stRcAttr.stMjpegFixQp.u32Qfactor = 80;
+        attribute.stRcAttr.stMjpegFixQp.u32Qfactor = kDefaultScreenshotJpegQuality;
 
         ret = create_jpeg_channel(&channel_, attribute);
         if (ret != RK_SUCCESS) {
@@ -1293,7 +1294,7 @@ void warmup_jpeg_encoder(const FrameMetadata& metadata,
     std::vector<uint8_t> discarded;
     if (nv12_jpeg_encoder().encode(yuv_data, metadata.width, metadata.height,
                                    metadata.capture_ts_ns / 1000ULL,
-                                   80, &discarded, true)) {
+                                   kDefaultScreenshotJpegQuality, &discarded, true)) {
         AICO_LOG_INFO("jpeg", "venc_warmup_complete",
                        "width=%u height=%u bytes=%zu", metadata.width,
                        metadata.height, discarded.size());

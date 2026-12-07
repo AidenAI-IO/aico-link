@@ -216,5 +216,5 @@ def test_tool_response_contains_post_action_screenshot(bridge):
     _, body = invoke(base_url, "touch_gesture", {"type": "tap", "point": {"x": 500, "y": 500}})
     output = json.loads(body["output"])
     assert output["action_output"] == "ok"
-    assert output["width"] == 720
+    assert (output["width"], output["height"]) == (498, 1080)
     assert output["source_width"] == 1290

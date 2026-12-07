@@ -80,6 +80,21 @@ def test_base64_input_is_exact_package_scoped_and_restores_keyboard(keyboard):
     assert state["ime"] == "example/.LatinIME"
 
 
+def test_disabled_input_method_never_advertises_or_sends_native_text(keyboard):
+    device, state = keyboard
+    device.unicode_input_method = "none"
+    state["installed"] = []
+
+    assert device.supports_text_insertion() is False
+    assert device.ensure_unicode_input_method_installed() is False
+    with pytest.raises(ADBCommandError, match="disabled"):
+        device.insert_text("你好", replace=True)
+    assert not any(
+        call[:2] == ["install", "-r"] or call[:3] in (["shell", "ime", "set"], ["shell", "am", "broadcast"])
+        for call in state["calls"]
+    )
+
+
 def test_capability_reflects_new_keyboard_installation(keyboard):
     device, state = keyboard
     state["installed"] = []
@@ -204,8 +219,7 @@ def test_ime_download_rejects_unexpected_sha256(monkeypatch):
 
 
 @pytest.mark.parametrize("json_output", [False, True])
-@pytest.mark.parametrize("install_fails", [False, True])
-def test_start_bridge_installs_selected_ime_before_serving(monkeypatch, capsys, json_output, install_fails):
+def test_start_bridge_defers_ime_provisioning(monkeypatch, capsys, json_output):
     calls = []
 
     class FakeDevice:
@@ -216,10 +230,7 @@ def test_start_bridge_installs_selected_ime_before_serving(monkeypatch, capsys, 
             calls.append("device-ready")
 
         def ensure_unicode_input_method_installed(self):
-            calls.append("install-selected")
-            if install_fails:
-                raise ADBCommandError("installation failed")
-            return True
+            pytest.fail("IME provisioning must not block bridge startup")
 
     class FakeServer:
         def __init__(self, device, **kwargs):
@@ -250,17 +261,9 @@ def test_start_bridge_installs_selected_ime_before_serving(monkeypatch, capsys, 
     result = start_bridge.main(args)
     captured = capsys.readouterr()
 
-    if install_fails:
-        assert result == 1
-        assert "server-created" not in calls
-        assert captured.out == ""
-        assert "installation failed" in captured.err
-        return
-
     assert result == 0
-    assert calls.index("install-selected") < calls.index("server-created")
+    assert calls.index("device-ready") < calls.index("server-started")
     assert ("device", "appium") in calls
-    assert "Installed selected input method: appium" in captured.err
     if json_output:
         startup = json.loads(captured.out)
         assert startup["environment_url"] == "http://127.0.0.1:12345"

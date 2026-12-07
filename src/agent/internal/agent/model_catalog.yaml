@@ -1,0 +1,126 @@
+# Local main-model catalog for Config Web and the companion App.
+# Keep only recommendations and each provider's default model.
+# Only recommended entries appear in the fallback list.
+# The API returns the default ID separately.
+
+providers:
+  openai:
+    default: gpt-6.1-terra
+    models:
+      - id: gpt-6.1-terra
+        recommended: true
+        descriptions:
+          en-US: "GPT-6.1 Terra"
+          zh-CN: "GPT-6.1 Terra"
+
+  anthropic:
+    default: claude-sonnet-5-5
+    models:
+      - id: claude-sonnet-5-5
+        recommended: true
+        descriptions:
+          en-US: "Claude Sonnet 5.5"
+          zh-CN: "Claude Sonnet 5.5"
+
+  kimi:
+    default: kimi-k3
+    models:
+      - id: kimi-k3
+        recommended: false
+        descriptions:
+          en-US: "Deep reasoning with 1M+ context"
+          zh-CN: "深度推理，100万+ 上下文"
+
+  kimi-cn:
+    default: kimi-k3
+    models:
+      - id: kimi-k3
+        recommended: false
+        descriptions:
+          en-US: "Deep reasoning with 1M+ context"
+          zh-CN: "深度推理，100万+ 上下文"
+
+  volcengine:
+    default: doubao-seed-2-1-pro-260628
+    models:
+      - id: doubao-seed-2-1-pro-260628
+        recommended: false
+        descriptions:
+          en-US: "Doubao Seed 2.1 Pro"
+          zh-CN: "豆包 Seed 2.1 Pro"
+
+  deepseek:
+    default: deepseek-flash
+    models:
+      - id: deepseek-flash
+        recommended: true
+        descriptions:
+          en-US: "DeepSeek V4.1 Flash"
+          zh-CN: "DeepSeek V4.1 Flash"
+
+  gemini:
+    default: gemini-3.8-flash
+    models:
+      - id: gemini-3.8-flash
+        recommended: true
+        descriptions:
+          en-US: "Most capable Gemini Flash for agents"
+          zh-CN: "最强 Gemini Flash，适合智能体"
+      - id: gemini-4-hydrogen
+        recommended: true
+        descriptions:
+          en-US: "Gemini 4 Hydrogen"
+          zh-CN: "Gemini 4 Hydrogen"
+
+  openrouter:
+    default: bytedance-seed/seed-2.0-lite
+    models:
+      - id: bytedance-seed/seed-2.0-lite
+        recommended: false
+        descriptions:
+          en-US: "ByteDance Seed 2.0 Lite (factory default)"
+          zh-CN: "字节 Seed 2.0 Lite（出厂默认）"
+      - id: anthropic/claude-sonnet-5.5
+        recommended: true
+        descriptions:
+          en-US: "claude-sonnet-5.5"
+          zh-CN: "claude-sonnet-5.5"
+      - id: google/gemini-3.8-flash
+        recommended: true
+        descriptions:
+          en-US: "gemini-3.8-flash"
+          zh-CN: "gemini-3.8-flash"
+      - id: google/gemini-4-hydrogen
+        recommended: true
+        descriptions:
+          en-US: "gemini-4-hydrogen"
+          zh-CN: "gemini-4-hydrogen"
+      - id: openai/gpt-6.1-terra
+        recommended: true
+        descriptions:
+          en-US: "gpt-6.1-terra"
+          zh-CN: "gpt-6.1-terra"
+      - id: deepseek/deepseek-v4.1-flash
+        recommended: true
+        descriptions:
+          en-US: "deepseek-v4.1-flash"
+          zh-CN: "deepseek-v4.1-flash"
+      - id: qwen/qwen3.8-flash
+        recommended: true
+        descriptions:
+          en-US: "qwen3.8-flash"
+          zh-CN: "qwen3.8-flash"
+      - id: z-ai/glm-5.3-flash
+        recommended: true
+        descriptions:
+          en-US: "glm-5.3-flash"
+          zh-CN: "glm-5.3-flash"
+
+  ollama:
+    default: qwen2.5:14b
+    models:
+      - id: qwen2.5:14b
+        recommended: false
+        descriptions:
+          en-US: "General Chinese model"
+          zh-CN: "通用中文模型"

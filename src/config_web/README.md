@@ -71,7 +71,7 @@ Generated design tokens are excluded from Prettier; regenerate them with
   older reads. Other resources pause reads during their mutations.
 - Wi-Fi polls every second; storage every three seconds; OTA and configuration
   application every two seconds; firmware every ten seconds. Agent process
-  status polls every ten seconds on the overview, Agent log and container voice
+  status polls every ten seconds on the overview, Agent log and PC voice
   routes that need it.
   USB Internet, LAN/password and installed MCP servers poll every five seconds
   on their routes. Native overview also observes iPhone mirroring support.
@@ -133,7 +133,8 @@ Generated design tokens are excluded from Prettier; regenerate them with
 
 The router preserves real URLs and the native WebView bridge. CSS, icons,
 translations and typed API transport are shared by the React pages. The build
-emits all three profile documents and the separate LLM log viewer. PC profiles
-poll only their available APIs. The container profile retains software voice,
-memory retention/reset and support-log export while excluding board controls;
-its overview follows published Agent and optional terminal URLs from status.
+emits the device, native host and Launcher container entry documents and the
+separate LLM log viewer. Both PC entry points share the same settings routes and
+navigation for software voice, memory retention/reset and support-log export.
+The Launcher overview follows published Agent and optional terminal URLs from
+status.

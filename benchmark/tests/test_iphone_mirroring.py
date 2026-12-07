@@ -56,8 +56,9 @@ def test_mirror_http_capture_and_exclusive_input(mirror):
     assert health["platform"] == "ios" and health["input_available"]
     # A visible window is not evidence of a connected, unlocked mirror session.
     assert health["connection_verified"] is False
-    status, frame = request(mirror, "/api/providers/screenshot", {})
+    status, frame = request(mirror, "/api/providers/screenshot", {"format": "jpeg", "quality": 20})
     assert status == 200
+    assert ("capture", {"quality": 0.2}) in mirror.state.device.calls
     assert (frame["data"]["meta"]["width"], frame["data"]["meta"]["height"]) == (572, 1238)
     assert base64.b64decode(frame["data"]["image"]) == b"jpeg-frame"
     click = {"operation": "click", "click": {"x": 123, "y": 456}}

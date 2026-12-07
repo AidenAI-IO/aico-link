@@ -74,3 +74,29 @@ func TestRealtimeSemanticEmitterBridgesUserTranscriptUpdates(t *testing.T) {
 		t.Fatalf("unexpected user transcript event: %#v", sink.events[0])
 	}
 }
+
+func TestRealtimeSemanticEmitterIncludesLocalToolResults(t *testing.T) {
+	sink := &recordingRealtimeSemanticSink{}
+	emitter := newRealtimeSemanticEmitter(sink)
+	emitter.turnID = "web-chat"
+	call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "response", CallID: "call", Name: "weather", Arguments: "{}"}
+	emitter.emit(call)
+	emitter.turnID = "next-chat"
+	emitter.emitToolResult(call, "web-chat", "Sunny", false)
+	if len(sink.events) != 2 || sink.events[1].Kind != streamcontract.EventToolCompleted {
+		t.Fatalf("tool events=%+v", sink.events)
+	}
+	result := sink.events[1]
+	if result.CallID != sink.events[0].CallID || result.TurnID != "web-chat" || result.ResponseID != "response" || result.Sequence <= sink.events[0].Sequence {
+		t.Fatalf("result lost invocation correlation: %+v", result)
+	}
+	if payload, ok := result.Payload.(map[string]string); !ok || payload["output"] != "Sunny" || payload["tool"] != "weather" {
+		t.Fatalf("result payload=%#v", result.Payload)
+	}
+	executor := newRealtimeVoiceToolExecutor(nil, nil)
+	failed := executor.result(context.Background(), realtimevoice.Event{Name: realtimeRecallTool})
+	emitter.emitToolResult(failed.call, "web-chat", failed.output, failed.isError)
+	if sink.events[2].Kind != streamcontract.EventToolFailed {
+		t.Fatalf("execution error reported as success: %+v", sink.events[2])
+	}
+}

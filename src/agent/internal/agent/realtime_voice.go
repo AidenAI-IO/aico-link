@@ -424,6 +424,17 @@ func (s *Server) stopRealtimeVoice() {
 	}
 }
 
+// StopRealtimeTextSession releases a provider connection before its input
+// loop is replaced; text sessions have no public voice End control.
+func (s *Server) StopRealtimeTextSession() {
+	c := &s.realtimeVoice
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if active := c.running(); active != nil && !active.voice() {
+		active.RequestStop()
+	}
+}
+
 func (s *Server) setRealtimeVoiceMuted(microphone, speaker *bool) bool {
 	c := &s.realtimeVoice
 	c.mu.Lock()

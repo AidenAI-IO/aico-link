@@ -56,10 +56,11 @@ device** (`/api/concurrent` is always 1) and needs no Docker.
 ## Unicode text with ADBKeyBoard
 
 For Chinese, emoji, multiline text, and literal `%s`, select ADBKeyBoard in the
-Launcher. When the ADB bridge starts, it installs the selected IME if it is
-missing. The bridge downloads the pinned upstream v2.5-dev APK and verifies its
-SHA-256 before installing it. The upstream APK includes the receiver fix for
-recent Android versions. Manual installation is optional:
+Launcher. The bridge installs the selected IME if needed when an input capability
+check or Unicode insertion first requests it. It downloads the pinned upstream
+v2.5-dev APK and verifies its SHA-256 before installing it. The upstream APK
+includes the receiver fix for recent Android versions. Manual installation is
+optional:
 
 ```bash
 curl -fL https://github.com/senzhk/ADBKeyBoard/releases/download/v2.5-dev/keyboardservice-debug.apk -o /tmp/ADBKeyboard.apk
@@ -128,6 +129,15 @@ Unicode input as unavailable when installation fails, retaining its ASCII input
 path. Explicit Unicode insertion still reports the installation error.
 Appium replacement requests need Android's `input keycombination` support for
 Ctrl+A and Delete.
+
+## Disabling native text insertion
+
+`--unicode-input-method none` installs no IME and reports `insert_text` as
+unavailable, so the bridge keeps only its ASCII `keyboard_text` path. The Agent
+then enters text as it does on the board, through Phone Bridge paste or its
+local keyboard path. CI starts the bridge this way for suites that use the
+Aico App (`android_phone_bridge` in `ci/suites.json`), because those suites
+check the Phone Bridge clipboard route that native insertion would replace.
 
 ## Quick start
 
@@ -310,7 +320,7 @@ In GitHub Actions, select profile `adb` and leave `suite` empty to run all
 six cases, or enter one suite path to run its matching cases. Basic and
 text-editing suite paths each select both comparison variants. The workflow requires an
 already booted device and `BENCHMARK_ANDROID_SERIAL`; see
-[CI configuration](../../docs/09-benchmark/README.md#github-actions-ci).
+[CI configuration](../../docs/10-benchmark/README.md#github-actions-ci).
 For local runs, use any suite path in the quick-start command above. Add
 `--task-id <id>` to select individual tasks and `--repeats <count>` to repeat them.
 

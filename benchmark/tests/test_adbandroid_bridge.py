@@ -43,8 +43,8 @@ class FakeADBAndroidDevice:
     def screen_size(self):
         return (self.width, self.height)
 
-    def screenshot_jpeg(self):
-        self.calls.append(("screenshot_jpeg",))
+    def screenshot_jpeg(self, quality=None):
+        self.calls.append(("screenshot_jpeg",) if quality is None else ("screenshot_jpeg", quality))
         return b"fake-jpeg-bytes", 720, 1280
 
     def tap(self, x, y):
@@ -405,7 +405,7 @@ def test_provider_screenshot_returns_frame_metadata(bridge):
         base_url,
         "/api/providers/screenshot",
         method="POST",
-        payload={"format": "jpeg", "quality": 80},
+        payload={"format": "jpeg", "quality": 20},
     )
     assert status == 200
     assert body["ok"] is True
@@ -415,7 +415,7 @@ def test_provider_screenshot_returns_frame_metadata(bridge):
     assert data["meta"]["pixel_format"] == "jpeg"
     assert data["capture_info"]["capture_backend"] == "adb"
     assert base64.b64decode(data["image"]) == b"fake-jpeg-bytes"
-    assert ("screenshot_jpeg",) in device.calls
+    assert ("screenshot_jpeg", 20) in device.calls
 
 
 def test_mnk_provider_executes_click_and_drag(bridge):
@@ -466,7 +466,7 @@ def test_mnk_provider_skips_the_post_action_screenshot(bridge):
 
     assert status == 200
     assert ("tap", 540, 480) in device.calls
-    assert ("screenshot_jpeg",) not in device.calls
+    assert not any(call[0] == "screenshot_jpeg" for call in device.calls)
 
 
 def test_mnk_provider_returns_flat_error_for_adb_failure(bridge):

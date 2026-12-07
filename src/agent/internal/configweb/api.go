@@ -16,6 +16,7 @@ const (
 	apiIPhoneMirroring
 	apiIPhoneMirroringReconnect
 	apiDeviceSnapshot
+	apiFactoryResetStatus
 	apiConfigGet
 	apiConfigSchema
 	apiConfigUpdate
@@ -25,6 +26,7 @@ const (
 	apiConfigTest
 	apiMemoryReset
 	apiConversationReset
+	apiConfigReset
 	apiSpeaker
 	apiModels
 	apiSTTTestStart
@@ -99,6 +101,7 @@ var apiRoutes = []apiRoute{
 	{apiUSBInternetPut, routeVariant{http.MethodPut, apiPrefix + "/network/usb-internet"}},
 	{apiUSBInternetSessionPut, routeVariant{http.MethodPut, apiPrefix + "/network/usb-internet/session"}},
 	{apiUSBInternetSessionDelete, routeVariant{http.MethodDelete, apiPrefix + "/network/usb-internet/session"}},
+	{apiFactoryResetStatus, routeVariant{http.MethodGet, apiPrefix + "/device/factory-reset"}},
 	{apiDeviceSnapshot, routeVariant{http.MethodGet, apiPrefix + "/device/snapshot"}},
 	{apiConfigApplication, routeVariant{http.MethodGet, apiPrefix + "/config/application"}},
 	{apiConfigGet, routeVariant{http.MethodGet, apiPrefix + "/config"}},
@@ -109,7 +112,9 @@ var apiRoutes = []apiRoute{
 	{apiConfigTest, routeVariant{http.MethodPost, apiPrefix + "/config/test"}},
 	{apiMemoryReset, routeVariant{http.MethodPost, apiPrefix + "/memory/reset"}},
 	{apiConversationReset, routeVariant{http.MethodPost, apiPrefix + "/conversation/reset"}},
+	{apiConfigReset, routeVariant{http.MethodPost, apiPrefix + "/config/reset"}},
 	{apiModels, routeVariant{http.MethodGet, apiPrefix + "/models"}},
+	{apiModels, routeVariant{http.MethodPost, apiPrefix + "/models"}},
 	{apiSTTTestStart, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/start"}},
 	{apiSTTTestStop, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/stop"}},
 	{apiStorageStatus, routeVariant{http.MethodGet, apiPrefix + "/storage/status"}},
@@ -248,9 +253,23 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
 	}
-	if s.maintenance != nil && s.maintenance.active() && endpointConflictsWithMaintenance(match.endpoint) {
-		s.writeMaintenanceLocked(w)
+	// Survives a portal restart between accepting reset and rebooting.
+	maintenanceConflict := endpointConflictsWithMaintenance(match.endpoint)
+	if match.endpoint != apiDeviceReboot && (maintenanceConflict || endpointMutatesRestore(match.endpoint)) && s.blockWorkDuringFactoryReset(w) {
 		return
+	}
+	if maintenance, active := s.maintenance.snapshot(); active && maintenanceConflict {
+		recoveryReboot := false
+		if match.endpoint == apiDeviceReboot && maintenance.Operation == "factory-reset" && maintenance.Phase == "reboot-pending" {
+			// This phase is set after the marker is written. The lease still
+			// permits recovery if the filesystem cannot confirm the marker.
+			pending, err := s.factoryResetPending()
+			recoveryReboot = pending || err != nil
+		}
+		if !recoveryReboot {
+			s.writeMaintenanceLocked(w)
+			return
+		}
 	}
 	s.startDeferredRestartIfIdle()
 	w.Header().Set("X-Aico-API-Version", "1")
@@ -259,6 +278,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleLocalIPhoneMirroring(w, r)
 	case apiUSBInternetGet, apiUSBInternetPut, apiUSBInternetSessionPut, apiUSBInternetSessionDelete:
 		s.handleUSBInternet(w, r)
+	case apiFactoryResetStatus:
+		s.handleFactoryResetStatus(w, r)
 	case apiDeviceSnapshot:
 		s.handleGetDeviceSnapshot(w, r)
 	case apiConfigApplication:
@@ -279,6 +300,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleConversationReset(w, r)
 	case apiMemoryReset:
 		s.handleMemoryReset(w, r)
+	case apiConfigReset:
+		s.handleConfigReset(w, r)
 	case apiSpeaker:
 		s.handleSpeakerProxy(w, r)
 	case apiModels:
@@ -384,9 +407,19 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func endpointMutatesRestore(endpoint apiEndpoint) bool {
+	switch endpoint {
+	case apiRestoreJobs, apiRestoreChunk, apiRestorePlan, apiRestoreValidate, apiRestoreApply:
+		return true
+	default:
+		return false
+	}
+}
+
 func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiConfigUpdate, apiConfigLocale, apiConfigTest, apiMemoryReset, apiConversationReset,
+		apiConfigReset,
 		apiSTTTestStart, apiSTTTestStop, apiStorageFormat, apiStorageEject,
 		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,

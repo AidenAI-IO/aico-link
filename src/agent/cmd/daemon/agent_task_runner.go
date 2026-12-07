@@ -9,7 +9,7 @@ import (
 	"aico-agent/internal/stream"
 )
 
-// runtimeAgentTaskRunner adapts the legacy agent Runtime to the narrow
+// runtimeAgentTaskRunner adapts Worker execution to the narrow
 // orchestration boundary owned by internal/agenttask.
 type runtimeAgentTaskRunner struct {
 	runtime *agent.Runtime
@@ -18,15 +18,21 @@ type runtimeAgentTaskRunner struct {
 	activity *agent.BackgroundTaskActivity
 }
 
-func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
-	if !cfg.UseBackendAgentEffective() {
-		return nil
-	}
+func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
 	manager := agenttask.NewManager(runtimeAgentTaskRunner{runtime: runtime, activity: activity})
-	if activity != nil {
-		manager.SetLifecycleObserver(activity.Observe)
-	}
+	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
+		if activity != nil {
+			activity.Observe(task, phase)
+		}
+		if runtime != nil && phase == "terminal" {
+			runtime.FinishWorker(task.ID)
+		}
+	})
 	return manager
+}
+
+func (r runtimeAgentTaskRunner) ValidateBackendContext(taskID, sessionID string) error {
+	return r.runtime.ValidateWorkerContext(taskID, sessionID)
 }
 
 func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
@@ -37,18 +43,22 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 		taskID = observation.Task.ID
 	}
 	var actionHandler agent.UserActionHandler
-	if handler := agenttask.UserActionHandlerFromContext(ctx); handler != nil {
+	if handler := agenttask.UserActionPublisherFromContext(ctx); handler != nil {
 		actionHandler = func(_ context.Context, req agent.HumanHandoffRequest) error {
-			handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction})
-			return nil
+			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: r.runtime.WorkerSessionID(taskID)})
 		}
 	}
+	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
 	request := agent.RunRequest{
 		WaitForIdle:             true,
 		Input:                   prompt,
 		Turn:                    agent.NewTextTurnInput(prompt, nil),
 		AsyncEpisodeMaintenance: true,
 		UserActionHandler:       actionHandler,
+		// Each task starts clean; the foreground writes self-contained tasks.
+		FreshConversation:          agenttask.FirstRunFromContext(ctx),
+		TaskConversationID:         conversationID,
+		OnTaskConversationComplete: recordConversation,
 	}
 	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
 		request.StreamScope = stream.EventScope{TaskID: observation.Task.ID}
@@ -113,8 +123,9 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 			}
 		}
 	}
+	request.LiveActivityEventHandler = func(event agent.RunEvent) { r.activity.Event(taskID, event) }
 	request.SteerInterrupt = agenttask.SteerInterruptFromContext(ctx)
-	result, err := r.runtime.Run(ctx, request)
+	result, err := r.runtime.RunWorker(ctx, taskID, request)
 	if err != nil && ctx.Err() != nil {
 		suppliedMu.Lock()
 		defer suppliedMu.Unlock()

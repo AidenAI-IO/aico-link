@@ -134,7 +134,7 @@ func (defaultToolResultPolicy) Prepare(_ context.Context, input ToolResultPrepar
 	previewBudget := min(toolResultPreviewTargetToken, contentBudget)
 	preview, structured := projectToolResultWithKind(input.Call, output, previewBudget)
 	prepared.Summary = boundTextToTokens(preview, 256)
-	sensitive := toolResultIsSensitive(toolCallName(input.Call))
+	sensitive := toolResultIsSensitive(toolCallName(input.Call)) || input.Result.containsPrivateDeviceData()
 	if input.ContextManager != nil && !sensitive {
 		mimeType := "text/plain"
 		if structured {
@@ -196,9 +196,19 @@ func failedPreparedToolResult(result ToolResult, actionCompleted bool) PreparedT
 	}
 }
 
+func (r ToolResult) containsPrivateDeviceData() bool {
+	for _, call := range r.deviceCalls {
+		if !call.NotDispatched && toolResultIsSensitive(call.Tool) {
+			return true
+		}
+	}
+	return false
+}
+
 func toolResultIsSensitive(toolName string) bool {
 	switch strings.TrimSpace(toolName) {
-	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification:
+	case toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
+		toolBridgeLocation, toolBridgeHealth:
 		return true
 	default:
 		return false
@@ -242,7 +252,7 @@ func prepareCompleteToolResult(input ToolResultPrepareInput, prepared PreparedTo
 	contentBudget := min(toolResultInlineMaxTokens, max(256, limit))
 	preview, _ := projectToolResultWithKind(input.Call, input.Result.Output, min(256, contentBudget))
 	prepared.Summary = boundTextToTokens(preview, 256)
-	if input.ContextManager != nil && !toolResultIsSensitive(toolCallName(input.Call)) {
+	if input.ContextManager != nil && !toolResultIsSensitive(toolCallName(input.Call)) && !input.Result.containsPrivateDeviceData() {
 		stored, err := input.ContextManager.StoreArtifact("text/plain", []byte(input.Result.Output), contextmanager.ArtifactMetadata{
 			ToolName:   input.Call.Spec.Name,
 			ToolCallID: input.Call.Action.ToolID,
@@ -652,6 +662,10 @@ func projectToolSpecificJSONResult(call ToolCall, output string, maxTokens int) 
 		requestFields = []string{"action", "contact_id", "query", "limit", "name", "organization"}
 	case toolBridgeNotification:
 		requestFields = []string{"action", "title", "schedule_at", "sound", "badge", "since", "generation", "limit"}
+	case toolBridgeLocation:
+		requestFields = []string{"accuracy", "include_address"}
+	case toolBridgeHealth:
+		requestFields = []string{"metrics", "from", "to", "granularity"}
 	default:
 		return "", false
 	}
@@ -673,6 +687,12 @@ func projectToolSpecificJSONResult(call ToolCall, output string, maxTokens int) 
 	} else if strings.HasPrefix(toolName, "recall_") {
 		if len(request) > 0 {
 			root["query"] = request
+		}
+	} else if toolName == toolBridgeLocation || toolName == toolBridgeHealth {
+		// Their results reuse request names such as metrics at the top level;
+		// keep the request apart so it does not overwrite the data.
+		if len(request) > 0 {
+			root["request"] = request
 		}
 	} else {
 		for key, value := range request {

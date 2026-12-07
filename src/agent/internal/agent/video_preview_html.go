@@ -7,7 +7,7 @@ const videoPreviewHTML = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Video Preview · Aico</title>
-<link rel="stylesheet" href="/web-ui/styles.css">
+<link rel="stylesheet" href="/web-ui/assets/workspace.css">
 <script src="/web-ui/scripts/theme.js"></script>
 <style>
 .video-page { max-width: 1600px; margin: 0 auto; padding: 24px; }
@@ -33,7 +33,7 @@ const videoPreviewHTML = `<!DOCTYPE html>
 <body>
 <header class="topbar">
 <div class="topbar-title"><span class="brand-dot" aria-hidden="true"></span><div><h1>Video Preview</h1><span class="topbar-subtitle">LIVE HDMI</span></div></div>
-<a class="new-chat-btn" href="/coordinate-debug" style="text-decoration:none;">Back to coordinate debug</a>
+<a class="new-chat-btn" href="/debug#coordinate" style="text-decoration:none;">Back to coordinate debug</a>
 </header>
 <main class="video-page">
 <section class="video-card" aria-label="Video controls">

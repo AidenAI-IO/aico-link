@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -100,7 +101,7 @@ func TestDecisionDisabledKeepsMainModel(t *testing.T) {
 	model := &textInputVisionRecordingModel{content: `{"mode":"ascii"}`}
 	vision := &llmTextInputVision{models: model, decider: advisor}
 
-	got, err := vision.ProbeInputMode(context.Background(), decisionTestScreenshot(t), "iOS", focusPointArgs{X: 500, Y: 300})
+	got, err := vision.ProbeInputMode(context.Background(), decisionTestScreenshot(t), "iOS", &focusPointArgs{X: 500, Y: 300})
 	if err != nil || got.Mode != textInputModeASCII || model.calls != 1 {
 		t.Fatalf("mode = %v, err = %v, llm calls = %d", got.Mode, err, model.calls)
 	}
@@ -115,7 +116,7 @@ func TestDecisionActiveUsesConfidentAnswer(t *testing.T) {
 	vision := &llmTextInputVision{models: model, decider: testDecisionAdvisor(server)}
 
 	started := time.Now()
-	got, err := vision.ProbeInputMode(context.Background(), decisionTestScreenshot(t), "iOS", focusPointArgs{X: 500, Y: 300})
+	got, err := vision.ProbeInputMode(context.Background(), decisionTestScreenshot(t), "iOS", &focusPointArgs{X: 500, Y: 300})
 	if err != nil || got.Mode != textInputModeComposition {
 		t.Fatalf("mode = %v, err = %v", got.Mode, err)
 	}
@@ -132,7 +133,7 @@ func TestDecisionActiveFallsBackOnLowConfidenceAndErrors(t *testing.T) {
 	server := newDecisionServer(t, `{"answers":{"mode":{"type":"choice","choice":"composition","confidence":0.4}}}`)
 	model := &textInputVisionRecordingModel{content: `{"mode":"ascii"}`}
 	vision := &llmTextInputVision{models: model, decider: testDecisionAdvisor(server)}
-	got, err := vision.ProbeInputMode(context.Background(), decisionTestScreenshot(t), "iOS", focusPointArgs{})
+	got, err := vision.ProbeInputMode(context.Background(), decisionTestScreenshot(t), "iOS", &focusPointArgs{})
 	if err != nil || got.Mode != textInputModeASCII || model.calls != 1 {
 		t.Fatalf("low confidence: mode = %v, err = %v, llm calls = %d", got.Mode, err, model.calls)
 	}
@@ -322,5 +323,44 @@ func TestDecisionRaceUnconfidentAnswerAddsNoLatency(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("waited %s; an unconfident decision model must not delay the main model", elapsed)
+	}
+}
+
+// A main model that fails fast is no answer: the decision model is still
+// awaited, and its confident answer decides; an unconfident one leaves the
+// main model's error.
+func TestDecisionRaceMainModelErrorWaitsForDecisionModel(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		noul    string
+		wantErr bool
+	}{
+		{name: "confident", noul: "0.99"},
+		{name: "unconfident", noul: "0.5", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				time.Sleep(200 * time.Millisecond)
+				_, _ = io.WriteString(w, `{"answers":{"opened":{"type":"noul","noul":`+test.noul+`}}}`)
+			}))
+			defer server.Close()
+			advisor := &decisionAdvisor{}
+			advisor.setConfig(func() DecisionModelConfig {
+				return DecisionModelConfig{Enabled: true, APIKey: "k", BaseURL: server.URL}
+			})
+			mainErr := errors.New("model not found")
+			result, usedLLM, err := decide(context.Background(), advisor, appOpenDecision(func(context.Context) (bridgeAppOpenResult, error) {
+				return bridgeAppOpenResult{}, mainErr
+			}, decisionTestScreenshot(t), "地图"))
+			if test.wantErr {
+				if !errors.Is(err, mainErr) || !usedLLM {
+					t.Fatalf("result = %+v, usedLLM = %v, err = %v", result, usedLLM, err)
+				}
+				return
+			}
+			if err != nil || usedLLM || !result.Opened {
+				t.Fatalf("result = %+v, usedLLM = %v, err = %v", result, usedLLM, err)
+			}
+		})
 	}
 }

@@ -48,8 +48,8 @@ def test_vphone_ios_basic_suite_loads():
 
 def test_live_validation_flow_matches_runner_contract(tmp_path):
     class ProbeDevice(FakeVPhoneDevice):
-        def screenshot_jpeg(self):
-            self.calls.append(("screenshot_jpeg",))
+        def screenshot_jpeg(self, quality=None):
+            self.calls.append(("screenshot_jpeg", quality))
             output = io.BytesIO()
             Image.new("RGB", (72, 156), color=(25, 90, 160)).save(output, format="JPEG")
             return output.getvalue(), 72, 156, self.width, self.height

@@ -1318,10 +1318,20 @@ func (d *AudioDialog) ProcessUtterance(ctx context.Context, utterance []int16, r
 	return err
 }
 
-// SetMessagePublisher sends voice conversation updates to transient consumers
-// such as the Web UI without persisting a separate conversation log.
+// SetMessagePublisher sends complete voice messages to the server's raw
+// conversation journal and the compatibility public event stream.
 func (d *AudioDialog) SetMessagePublisher(publish func(Message)) {
 	d.messagePublish = publish
+}
+
+type classicConversationSink struct{ sink stream.EventSink }
+
+func (s classicConversationSink) Emit(ctx context.Context, event stream.Event) error {
+	if s.sink == nil {
+		return nil
+	}
+	event.Origin = "classic"
+	return s.sink.Emit(ctx, event)
 }
 
 func (d *AudioDialog) publishVoiceUserInput(input TurnInput, utterance []int16, episodeID, requestID string) {
@@ -1534,6 +1544,8 @@ func (d *AudioDialog) runAgentTurnWithActiveRequest(ctx context.Context, input T
 		Turn:           input,
 		RequestID:      requestID,
 		RuntimeContext: turnContext.RuntimeContext,
+		StreamSink:     classicConversationSink{sink: d.activitySink},
+		StreamScope:    stream.EventScope{ConversationID: "agent", SessionEpoch: 1, TurnID: requestID, RunID: requestID},
 		EventHandler: func(event RunEvent) {
 			if event.Type == "assistant_output" {
 				captured := event
