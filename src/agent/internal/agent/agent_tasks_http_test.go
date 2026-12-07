@@ -231,6 +231,14 @@ func TestBackgroundTaskActivityCancelingUntilRunnerStops(t *testing.T) {
 	run := runner.next(t)
 	voice := server.ClaimRealtimeVoiceSession(Config{}, RealtimeAudioRouteDevice)
 	defer server.EndRealtimeVoiceSession(voice, "")
+	// The running snapshot carries the words the phone shows for a stop tap.
+	var running struct {
+		StopDisplay *LiveActivityDisplay `json:"stop_display"`
+	}
+	encoded, err := json.Marshal(server.liveActivity.Snapshot(task.ID))
+	if err != nil || json.Unmarshal(encoded, &running) != nil || running.StopDisplay == nil {
+		t.Fatalf("running snapshot = %s, %v", encoded, err)
+	}
 	recorder := httptest.NewRecorder()
 	server.handleChatCancel(recorder, httptest.NewRequest(http.MethodPost, "/api/chat/cancel", strings.NewReader(`{"request_id":"`+task.ID+`"}`)))
 	if recorder.Code != http.StatusOK {
@@ -246,6 +254,12 @@ func TestBackgroundTaskActivityCancelingUntilRunnerStops(t *testing.T) {
 	state := server.liveActivity.Snapshot(task.ID)
 	if state == nil || state.Display.Stage != LiveActivityStageCanceling || state.EndedAt != nil || state.CanStop || state.Display.TimerStartedAt != nil || !state.VoiceActive {
 		t.Fatalf("canceling task = %#v", state)
+	}
+	if *running.StopDisplay != state.Display {
+		t.Fatalf("stop_display = %#v, canceling display = %#v", *running.StopDisplay, state.Display)
+	}
+	if encoded, _ := json.Marshal(state); strings.Contains(string(encoded), "stop_display") {
+		t.Fatalf("canceling snapshot still offers stop_display: %s", encoded)
 	}
 	release <- struct{}{}
 	waitLiveActivity(t, server, task.ID, func(s *LiveActivityState) bool {

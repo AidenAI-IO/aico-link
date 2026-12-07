@@ -50,6 +50,28 @@ type LiveActivityState struct {
 	observingScreen bool
 }
 
+// MarshalJSON adds stop_display while the task can be stopped, so the phone's
+// feedback for a stop tap shows the same words as the canceling stage that
+// follows it.
+func (s LiveActivityState) MarshalJSON() ([]byte, error) {
+	type wire LiveActivityState
+	out := struct {
+		wire
+		StopDisplay *LiveActivityDisplay `json:"stop_display,omitempty"`
+	}{wire: wire(s)}
+	if s.CanStop {
+		display := liveActivityCancelingDisplay(s.Locale)
+		out.StopDisplay = &display
+	}
+	return json.Marshal(out)
+}
+
+func liveActivityCancelingDisplay(locale string) LiveActivityDisplay {
+	var state LiveActivityState
+	state.show(locale, LiveActivityStageCanceling, nil, liveActivityFinishingOperation.in(locale), nil)
+	return state.Display
+}
+
 // LiveActivityDisplay is the phone's layout input. The phone draws these
 // fields as given and keys only colour, icon, and timer on Stage.
 type LiveActivityDisplay struct {
@@ -417,7 +439,8 @@ func (m *LiveActivityManager) MarkTaskCanceling(requestID string) {
 	}
 	locale := m.currentLocale()
 	state.Locale = locale
-	state.show(locale, LiveActivityStageCanceling, nil, liveActivityFinishingOperation.in(locale), nil)
+	state.Display = liveActivityCancelingDisplay(locale)
+	state.Status = LiveActivityStatusRunning
 	state.CanStop = false
 	state.ShowsProgress = false
 	state.UpdatedAt = time.Now()

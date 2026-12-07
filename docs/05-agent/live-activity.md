@@ -172,8 +172,8 @@ characters.
 The board owns task semantics and copy. The App and widget lay the words out
 and never translate tool names, progress keys, or stages themselves. The App
 writes only what the board cannot know: its USB connection states, its local
-playback indicator, and the pending feedback of its own buttons before the
-board answers.
+playback indicator, and the pending feedback of its voice button before the
+board answers. A pending task stop uses the board's `stop_display`.
 
 After the manager accepts a cancellation, the task shows `canceling` with
 “正在结束当前操作” / “Finishing the current operation” until the executor stops.
@@ -224,7 +224,10 @@ When an async chat request provides a `request_id`, the Agent maintains a
 ```
 
 `voice_active` reports the independent voice conversation, even after the task
-finishes. `can_stop` only controls the displayed task's stop button.
+finishes. `can_stop` only controls the displayed task's stop button. While it is
+true, the snapshot also carries `stop_display`: the `canceling` display the task
+will show once its cancellation is accepted. The App shows those words as soon as
+the stop button is tapped, before the board answers.
 
 `status` is the task lifecycle:
 
