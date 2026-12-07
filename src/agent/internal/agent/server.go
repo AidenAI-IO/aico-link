@@ -73,6 +73,8 @@ type Server struct {
 	usbListenStops          []chan struct{}
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
+	handoffInputs           func(context.Context, func(context.Context) error) error
+	clearInputsAndHistory   func(context.Context, func(context.Context) error) error
 	usbIngress              USBIngress
 	runtime                 *Runtime
 	addr                    string
@@ -844,7 +846,7 @@ func (s *Server) Start() error {
 			if s.lanAccess != nil {
 				shareHandler = lanaccess.Guard(s.lanAccess, shareHandler)
 			}
-			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: 5 * time.Minute, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
+			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: sharedUploadTimeout, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
 		}
 	}
 	shareServer := s.shareServer
@@ -3913,7 +3915,7 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear memory failed: %v", err)
 		}
@@ -3935,7 +3937,7 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearAllMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearAllMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear all memory failed: %v", err)
 		}
@@ -3951,6 +3953,25 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
+// SetHistoryClear installs the input lifecycle's history-clear coordination
+// before serving HTTP.
+func (s *Server) SetHistoryClear(clear func(context.Context, func(context.Context) error) error) {
+	s.clearInputsAndHistory = clear
+}
+
+func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	if s.clearInputsAndHistory != nil {
+		return s.clearInputsAndHistory(ctx, clear)
+	}
+	return clear(ctx)
+}
+
+// SetHandoffReset installs the input lifecycle's handoff coordination before
+// serving HTTP.
+func (s *Server) SetHandoffReset(reset func(context.Context, func(context.Context) error) error) {
+	s.handoffInputs = reset
+}
+
 // handleHandoffReset clears memory, task history, schedules/routines, and
 // Agent sidecar configuration files for a Config Web configuration reset.
 func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
@@ -3960,7 +3981,16 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearHandoffData(r.Context()); err != nil {
+	reset := func(ctx context.Context) error {
+		return s.quickCapture.withCapturePaused(ctx, s.runtime.ClearHandoffData)
+	}
+	var err error
+	if s.handoffInputs != nil {
+		err = s.handoffInputs(r.Context(), reset)
+	} else {
+		err = reset(r.Context())
+	}
+	if err != nil {
 		if s.logger != nil {
 			s.logger.Error("Handoff reset failed: %v", err)
 		}

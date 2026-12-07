@@ -21,6 +21,9 @@ import (
 // (which carried a shared artifact_scope_id) still load; those revisions keep
 // their artifacts through the concrete artifact_path persisted in messages.
 type sessionMetadata struct {
+	// ConversationID identifies one task across compaction and restoration.
+	// ParentSessionID separately records activation history, including other tasks.
+	ConversationID string `json:"conversation_id,omitempty"`
 	// ParentSessionID is the session this one was derived from, for example the
 	// pre-compaction session of a revision. Empty for root sessions and for
 	// sessions created by builds that predate this sidecar.

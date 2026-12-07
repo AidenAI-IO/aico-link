@@ -3,12 +3,28 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/stream"
 )
+
+// attachDeliveryQueue opens the persisted realtime event queue for tasks and
+// restores actions that were waiting for the user when the process stopped.
+func attachDeliveryQueue(tasks *agenttask.Manager, configDir string) error {
+	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(configDir))
+	if err != nil {
+		return fmt.Errorf("open event queue: %w", err)
+	}
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		return fmt.Errorf("restore waiting actions: %w", err)
+	}
+	return nil
+}
 
 // workerRuntime executes each dequeued task with the resources supplied by its producer.
 type workerRuntime interface {
@@ -64,6 +80,21 @@ func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskA
 	return manager
 }
 
+// guiConversationValidator reports whether a paused GUI task's private
+// conversation still exists. Clearing history removes it.
+type guiConversationValidator interface {
+	ValidateGUIConversation(folder string) error
+}
+
+// ValidateBackendContext binds a recovered or confirmed user action to the
+// GUI worker conversation that requested it.
+func (r runtimeAgentTaskRunner) ValidateBackendContext(folder string) error {
+	if validator, ok := r.runtime.(guiConversationValidator); ok {
+		return validator.ValidateGUIConversation(folder)
+	}
+	return nil
+}
+
 func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, input string) (string, error) {
 	if r.runtime == nil {
 		return "", errors.New("worker runtime is unavailable")
@@ -80,10 +111,9 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 		taskID = observation.Task.ID
 	}
 	var actionHandler agent.UserActionHandler
-	if handler := agenttask.UserActionHandlerFromContext(ctx); handler != nil {
+	if handler := agenttask.UserActionPublisherFromContext(ctx); handler != nil {
 		actionHandler = func(_ context.Context, req agent.HumanHandoffRequest) error {
-			handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction})
-			return nil
+			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: req.ConversationID})
 		}
 	}
 	var onConversationComplete func(string)

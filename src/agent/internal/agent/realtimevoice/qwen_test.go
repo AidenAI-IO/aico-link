@@ -15,6 +15,13 @@ import (
 )
 
 func TestQwenProviderPreservesDashScopeProtocol(t *testing.T) {
+	for _, model := range []string{DefaultQwenRealtimeModel, qwenOmni38RealtimeModel} {
+		t.Run(model, func(t *testing.T) { testQwenProviderProtocol(t, model) })
+	}
+}
+
+func testQwenProviderProtocol(t *testing.T, model string) {
+	t.Helper()
 	clientEvents := make(chan map[string]any, 16)
 	updates := make(chan map[string]any, 1)
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -25,7 +32,7 @@ func TestQwenProviderPreservesDashScopeProtocol(t *testing.T) {
 		if got := r.Header.Get("X-DashScope-WorkSpace"); got != "workspace-1" {
 			t.Errorf("workspace header = %q", got)
 		}
-		if got := r.URL.Query().Get("model"); got != DefaultQwenRealtimeModel {
+		if got := r.URL.Query().Get("model"); got != model {
 			t.Errorf("model query = %q", got)
 		}
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -73,6 +80,7 @@ func TestQwenProviderPreservesDashScopeProtocol(t *testing.T) {
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
 	session, err := (QwenProvider{Endpoint: endpoint, WorkspaceID: "workspace-1"}).Open(context.Background(), SessionConfig{
 		APIKey:                 "qwen-key",
+		Model:                  model,
 		Instructions:           "be concise",
 		InputAudioFormat:       "pcm",
 		OutputAudioFormat:      "pcm",
@@ -156,13 +164,37 @@ func TestQwenProviderPreservesDashScopeProtocol(t *testing.T) {
 	})
 	assertClientEvent(func() error { return textSession.CreateResponse(context.Background()) }, "response.create", nil)
 	assertClientEvent(func() error {
-		return session.(ContextReplayer).ReplayContext(context.Background(), []ContextItem{{Type: "function_call", CallID: "call-2", Name: "clock", Arguments: `{}`}})
+		return session.(ContextReplayer).ReplayContext(context.Background(), []ContextItem{
+			{Type: "function_call", CallID: "call-2", Name: "clock", Arguments: `{}`},
+			{Type: "function_call_output", CallID: "call-2", Output: "noon"},
+		})
 	}, "conversation.item.create", func(event map[string]any) {
 		item := event["item"].(map[string]any)
-		if item["type"] != "function_call" || item["call_id"] != "call-2" || item["name"] != "clock" {
+		if model == qwenOmni38RealtimeModel {
+			assertQwenHistoryText(t, item, "clock({})")
+		} else if item["type"] != "function_call" || item["call_id"] != "call-2" || item["name"] != "clock" {
 			t.Fatalf("replayed item = %#v", item)
 		}
 	})
+	assertClientEvent(func() error { return nil }, "conversation.item.create", func(event map[string]any) {
+		item := event["item"].(map[string]any)
+		if model == qwenOmni38RealtimeModel {
+			assertQwenHistoryText(t, item, "noon")
+		} else if item["type"] != "function_call_output" || item["call_id"] != "call-2" || item["output"] != "noon" {
+			t.Fatalf("replayed result = %#v", item)
+		}
+	})
+}
+
+func assertQwenHistoryText(t *testing.T, item map[string]any, want string) {
+	t.Helper()
+	if item["type"] != "message" || item["role"] != "assistant" || item["call_id"] != nil {
+		t.Fatalf("historical item = %#v, want assistant text without a protocol call ID", item)
+	}
+	content := item["content"].([]any)[0].(map[string]any)
+	if content["type"] != "output_text" || !strings.Contains(content["text"].(string), want) {
+		t.Fatalf("replayed content = %#v, want %q", content, want)
+	}
 }
 
 func TestQwenServerDetectedBargeInDoesNotSendRedundantCancel(t *testing.T) {

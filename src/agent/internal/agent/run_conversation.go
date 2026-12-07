@@ -42,9 +42,9 @@ func (c runConversation) finish(runErr error) error {
 
 // openForegroundConversation prepares the shared backend conversation: it
 // settles an offline model change, recovers an interrupted run, applies a
-// pending rotation or system prompt refresh, and brings the user profile up
-// to date.
-func (r *Runtime) openForegroundConversation(cfg Config, systemPrompt, userProfile string, profileErr error) (runConversation, error) {
+// pending rotation or system prompt refresh, restores the conversation a
+// scheduled task was created in, and brings the user profile up to date.
+func (r *Runtime) openForegroundConversation(ctx context.Context, req RunRequest, cfg Config, systemPrompt, userProfile string, profileErr error) (runConversation, error) {
 	folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
 	// At startup, settle an offline model change before interrupted-run
 	// recovery loads the previous conversation. Recovery then sees the new
@@ -95,6 +95,13 @@ func (r *Runtime) openForegroundConversation(cfg Config, systemPrompt, userProfi
 		}
 	}
 	r.configContextRotate.Store(false)
+	// Scheduled work continues the latest revision of the conversation it was
+	// created in. A history clear breaks that lineage and fails the run.
+	if req.ResumeSessionID != "" {
+		if err := restoreTaskConversation(ctx, r.contextManager, req.ResumeSessionID, r.sessionChunkWriter()); err != nil {
+			return runConversation{}, fmt.Errorf("restore scheduled task conversation: %w", err)
+		}
+	}
 	if err := recordConversationIdentity(folder, modelConversationIdentity(cfg.Model)); err != nil {
 		return runConversation{}, err
 	}
@@ -135,6 +142,15 @@ func (r *Runtime) openGUIWorkerConversation(ctx context.Context, req RunRequest,
 	if err != nil {
 		return runConversation{}, err
 	}
+	if req.ResumeSessionID != "" {
+		matches, err := manager.HasSessionAncestor(req.ResumeSessionID)
+		if err == nil && !matches {
+			err = errors.New("scheduled task session was cleared or replaced; reschedule it in the current conversation")
+		}
+		if err != nil {
+			return runConversation{}, errors.Join(err, writer.archiveGUIConversation(context.WithoutCancel(ctx), manager, false))
+		}
+	}
 	manager.AddAppendMessageHook(r.workerStateHook(manager))
 	origin.Folder = filepath.Base(manager.GetSessionFolder())
 	var userActionRequested atomic.Bool
@@ -144,6 +160,7 @@ func (r *Runtime) openGUIWorkerConversation(ctx context.Context, req RunRequest,
 			if handler := userActionHandlerFromContext(ctx); handler != nil {
 				ctx = WithUserActionHandler(ctx, func(hctx context.Context, handoff HumanHandoffRequest) error {
 					userActionRequested.Store(true)
+					handoff.ConversationID = origin.Folder
 					return handler(hctx, handoff)
 				})
 			}
@@ -184,3 +201,19 @@ func (r *Runtime) runTools(worker *agenttask.Request) ([]langtools.Tool, []strin
 	tools, err := resolveWorkerTools(defs, registered)
 	return tools, conact, err
 }
+
+// ValidateGUIConversation reports whether a paused GUI task's private
+// conversation can still be resumed. Clearing history removes it.
+func (r *Runtime) ValidateGUIConversation(folder string) error {
+	writer := r.sessionChunkWriter()
+	if writer == nil || !safeRunSessionID(folder) {
+		return errGUIConversationGone
+	}
+	id, err := contextmanager.ReadCurrentSessionID(filepath.Join(writer.sessionFolder, "gui-worker", folder))
+	if err != nil || id == "" {
+		return errGUIConversationGone
+	}
+	return nil
+}
+
+var errGUIConversationGone = errors.New("the conversation for this task was cleared or replaced; start the task again")

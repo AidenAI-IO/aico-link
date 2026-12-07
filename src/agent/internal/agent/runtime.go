@@ -1358,7 +1358,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if req.Worker != nil {
 		conversation, err = r.openGUIWorkerConversation(ctx, req, cfg, profile.SystemPrompt)
 	} else {
-		conversation, err = r.openForegroundConversation(cfg, profile.SystemPrompt, userProfile, profileErr)
+		conversation, err = r.openForegroundConversation(ctx, req, cfg, profile.SystemPrompt, userProfile, profileErr)
 	}
 	if err != nil {
 		return RunResult{}, err
@@ -1376,15 +1376,6 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// A request to keep a secret may come a turn before the secret itself.
 	episodeRecorder.setPriorUserTexts(recentUserTexts(cm, priorUserTurnsForMemoryRequests))
-	if req.ResumeSessionID != "" {
-		matches, err := cm.HasSessionAncestor(req.ResumeSessionID)
-		if err != nil {
-			return RunResult{}, err
-		}
-		if !matches {
-			return RunResult{}, errors.New("scheduled task session was cleared or replaced; reschedule it in the current conversation")
-		}
-	}
 	// append runtime context as assistant message if present (e.g., voice interruption notification)
 	if runtimeContext := strings.TrimSpace(req.RuntimeContext); runtimeContext != "" {
 		if err := cm.AppendMessage(messages.Message{

@@ -252,6 +252,11 @@ func main() {
 		if recorder := server.CollaborationRecorder(); recorder != nil {
 			tasks.SetEventSink(recorder)
 		}
+		// One queue owner for the process. A realtime session retries the
+		// attach if it fails here.
+		if err := attachDeliveryQueue(tasks, runtime.ConfigSnapshot().ConfigDir); err != nil {
+			logging.Errorf("agent", "tasks", "%v", err)
+		}
 		inputs.tasks = tasks
 	}
 	if !*classicVoice {
@@ -264,6 +269,10 @@ func main() {
 		return
 	}
 	defer func() { inputs.StopForShutdown(); runtime.StopConfigReloads(); inputs.Close() }()
+	// Config Web restarts Agent after handoff. Drain the event producers and
+	// consumer before the reset removes their shared storage.
+	server.SetHandoffReset(inputs.handoffReset)
+	server.SetHistoryClear(inputs.clearHistory)
 	runtime.SetConfigPreparer(inputs.Prepare)
 
 	_ = logging.LogEvent(logging.Info, "agent", "startup", "daemon_starting",

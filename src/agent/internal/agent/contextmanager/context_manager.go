@@ -136,7 +136,7 @@ func NewContextManager(sessionFolder string, systemPrompt string) (*ContextManag
 // the folder's current-session pointer. Call Activate on the long-lived
 // manager once the candidate is ready to publish it.
 func NewContextManagerCandidate(sessionFolder string, systemPrompt string) (*ContextManager, error) {
-	manager, err := newContextManagerFromMessageList(sessionFolder, newSessionID(), "", nil)
+	manager, err := newContextManagerFromMessageList(sessionFolder, newSessionID(), "", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func NewContextManagerCandidate(sessionFolder string, systemPrompt string) (*Con
 }
 
 func NewContextManagerFromMessageList(sessionFolder string, messageList []messages.Message) (*ContextManager, error) {
-	return newContextManagerFromMessageList(sessionFolder, newSessionID(), "", messageList)
+	return newContextManagerFromMessageList(sessionFolder, newSessionID(), "", "", messageList)
 }
 
 // NewContextManagerRevisionFromMessageList creates a new session that continues
@@ -175,13 +175,24 @@ func NewContextManagerRevisionFromMessageList(parent *ContextManager, messageLis
 	}
 	parent.operationMu.Unlock()
 
-	return newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, parentVersion, messageList)
+	return newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, parentSessionID, parentVersion, messageList)
 }
 
 // NewContextManagerRevisionFromMessageListAtVersion is the snapshot-aware
 // revision constructor used by compaction. Activation will fail if the parent
 // session has been appended to since parentVersion was captured.
 func NewContextManagerRevisionFromMessageListAtVersion(parent *ContextManager, messageList []messages.Message, parentVersion uint64) (*ContextManager, error) {
+	return newRevisionAtVersion(parent, messageList, parentVersion, nil)
+}
+
+// NewTaskRevisionFromMessageListAtVersion creates an activation revision for
+// a different task. An empty taskSessionID starts a new conversation; otherwise
+// it continues that task's identity while keeping the active session as parent.
+func NewTaskRevisionFromMessageListAtVersion(parent *ContextManager, messageList []messages.Message, parentVersion uint64, taskSessionID string) (*ContextManager, error) {
+	return newRevisionAtVersion(parent, messageList, parentVersion, &taskSessionID)
+}
+
+func newRevisionAtVersion(parent *ContextManager, messageList []messages.Message, parentVersion uint64, taskSessionID *string) (*ContextManager, error) {
 	if parent == nil {
 		return nil, fmt.Errorf("parent context manager is nil")
 	}
@@ -198,11 +209,16 @@ func NewContextManagerRevisionFromMessageListAtVersion(parent *ContextManager, m
 		parentVersion = parent.parentVersion
 	}
 	parent.operationMu.Unlock()
-	return newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, parentVersion, messageList)
+	conversationSessionID := parentSessionID
+	if taskSessionID != nil {
+		conversationSessionID = *taskSessionID
+	}
+	return newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, conversationSessionID, parentVersion, messageList)
 }
 
-func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID string, parentVersion uint64, messageList []messages.Message) (*ContextManager, error) {
+func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, conversationSessionID string, parentVersion uint64, messageList []messages.Message) (*ContextManager, error) {
 	if sessionFolder == "" {
+		// An in-memory worker transcript has no persisted lineage.
 		return &ContextManager{
 			currentSession:     session.New(newSessionID(), parentSessionID, messages.CloneList(messageList)),
 			activationParentID: activationParentID,
@@ -210,7 +226,15 @@ func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, ac
 			parentVersionSet:   true,
 		}, nil
 	}
-	revision, err := newContextManagerFromMessageList(sessionFolder, newSessionID(), parentSessionID, messageList)
+	conversationID := ""
+	if conversationSessionID != "" {
+		var err error
+		conversationID, err = conversationIDForSession(sessionFolder, conversationSessionID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	revision, err := newContextManagerFromMessageList(sessionFolder, newSessionID(), parentSessionID, conversationID, messageList)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +244,7 @@ func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, ac
 	return revision, nil
 }
 
-func newContextManagerFromMessageList(sessionFolder, sessionID, parentSessionID string, messageList []messages.Message) (*ContextManager, error) {
+func newContextManagerFromMessageList(sessionFolder, sessionID, parentSessionID, conversationID string, messageList []messages.Message) (*ContextManager, error) {
 	attachmentStore, err := newAttachmentStore(sessionFolder, sessionID)
 	if err != nil {
 		return nil, err
@@ -231,7 +255,11 @@ func newContextManagerFromMessageList(sessionFolder, sessionID, parentSessionID 
 	}
 	parentSessionID = strings.TrimSpace(parentSessionID)
 	now := time.Now().UTC()
+	if conversationID == "" {
+		conversationID = sessionID
+	}
 	metadata := sessionMetadata{
+		ConversationID:  conversationID,
 		ParentSessionID: parentSessionID,
 		CreatedAt:       now,
 	}

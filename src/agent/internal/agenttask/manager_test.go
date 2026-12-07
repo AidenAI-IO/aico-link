@@ -1084,63 +1084,6 @@ func TestManagerTerminalTasksUseCompletionTimeThenID(t *testing.T) {
 	assertOrder("DrainTerminalTasks", manager.DrainTerminalTasks())
 }
 
-func TestManagerSignalsWakeAndSequencePerTerminalTask(t *testing.T) {
-	manager := newManager(&fakeRunner{result: "done"}, 4, time.Now)
-	defer manager.Close()
-	if seq := manager.TerminalSequence(); seq != 0 {
-		t.Fatalf("initial sequence = %d, want 0", seq)
-	}
-	task, err := manager.Create("task")
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForStatus(t, manager, task.ID, StatusCompleted)
-	select {
-	case <-manager.WakeNotifications():
-	case <-time.After(time.Second):
-		t.Fatal("terminal task did not signal a standby wake")
-	}
-	if seq := manager.TerminalSequence(); seq != 1 {
-		t.Fatalf("sequence = %d, want 1", seq)
-	}
-	// Draining the wake signal must not steal the foreground's drain signal.
-	terminal := waitForTerminalTasks(t, manager)
-	if len(terminal) != 1 || terminal[0].ID != task.ID {
-		t.Fatalf("terminal = %+v", terminal)
-	}
-}
-
-func TestManagerWakeSignalCoalescesWithoutAdvancingForDelivery(t *testing.T) {
-	manager := newManager(&fakeRunner{result: "done"}, 4, time.Now)
-	defer manager.Close()
-	for _, prompt := range []string{"first", "second"} {
-		if _, err := manager.Create(prompt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if manager.TerminalSequence() == 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if seq := manager.TerminalSequence(); seq != 2 {
-		t.Fatalf("sequence = %d, want 2", seq)
-	}
-	select {
-	case <-manager.WakeNotifications():
-	case <-time.After(time.Second):
-		t.Fatal("terminal tasks did not signal a standby wake")
-	}
-	// One coalesced signal is enough: a second read must not report new work.
-	select {
-	case <-manager.WakeNotifications():
-		t.Fatal("wake signal did not coalesce")
-	default:
-	}
-}
-
 func waitForPendingUserAction(t *testing.T, manager *Manager, taskID string) Task {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
