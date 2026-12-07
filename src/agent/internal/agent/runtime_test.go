@@ -292,7 +292,7 @@ func TestWorkerRunsLogTheirPath(t *testing.T) {
 // complete, the same as an in-memory worker.
 func TestGUIWorkerStoppedByTheLoopBudgetIsIncomplete(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
-	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(string) (string, error) { return "ok", nil }})
+	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "ok", nil }})
 	model := &scriptedModel{responses: []*llms.ContentResponse{
 		toolCallResponse("p1", "probe", `{}`), toolCallResponse("p2", "probe", `{}`), toolCallResponse("p3", "probe", `{}`),
 		toolCallResponse("p4", "probe", `{}`), toolCallResponse("p5", "probe", `{}`), toolCallResponse("p6", "probe", `{}`),
@@ -325,7 +325,7 @@ func TestGUIWorkerLeavesTheSharedConversationInPlace(t *testing.T) {
 	foreground := runtime.contextManager
 	var sameManager bool
 	var dump string
-	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(string) (string, error) {
+	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		sameManager = runtime.contextManager == foreground
 		encoded, _ := json.Marshal(runtime.ContextDump())
 		dump = string(encoded)

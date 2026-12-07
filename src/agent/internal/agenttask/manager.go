@@ -338,12 +338,7 @@ type entry struct {
 	resumeQueued   bool
 	// inFlight covers dispatch through runner teardown, including a handoff
 	// that has already been queued for continuation.
-	inFlight bool
-	// suspending marks a resumable task whose runner Suspend waits for: when
-	// the runner returns, the task is left to its checkpoint.
-	suspending bool
-	// released, when set, is closed as the in-flight runner returns.
-	released        chan struct{}
+	inFlight        bool
 	goalRevision    uint64
 	appliedRevision uint64
 	pendingSteer    *SteerMessage
@@ -374,7 +369,12 @@ type Manager struct {
 	pending        []string
 	pendingChanged chan struct{}
 	wg             sync.WaitGroup
-	runs           sync.WaitGroup
+	// paused stops dispatch while Suspend releases the delivery queue.
+	paused bool
+	// releasedWaits holds the completion channels of tasks left to their
+	// checkpoints, so callers already waiting follow the restored task.
+	releasedWaits map[string]chan struct{}
+	runs          sync.WaitGroup
 
 	mu                    sync.RWMutex
 	tasks                 map[string]*entry
@@ -822,6 +822,13 @@ func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	case <-done:
 		m.mu.RLock()
 		defer m.mu.RUnlock()
+		// A task restored from its checkpoint is a new entry.
+		if current, ok := m.tasks[item.task.ID]; ok {
+			item = current
+		}
+		if !item.task.Status.terminal() {
+			return Task{}, errors.New("agent task was discarded before it finished")
+		}
 		return item.task, nil
 	}
 }
@@ -1387,7 +1394,13 @@ func (m *Manager) worker() {
 			m.runs.Wait()
 			return
 		}
-		taskIDs := m.takeRunnableLocked()
+		var taskIDs []string
+		if !m.paused {
+			taskIDs = m.takeRunnableLocked()
+		}
+		// Runs are counted under the lock that took them, so Suspend's wait
+		// covers every run dispatched before it paused the manager.
+		m.runs.Add(len(taskIDs))
 		m.mu.Unlock()
 		if len(taskIDs) == 0 {
 			select {
@@ -1399,7 +1412,6 @@ func (m *Manager) worker() {
 			continue
 		}
 		for _, taskID := range taskIDs {
-			m.runs.Add(1)
 			go func(taskID string) {
 				defer m.runs.Done()
 				m.runTask(taskID)
@@ -1464,10 +1476,6 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Lock()
 		if item := m.tasks[taskID]; item != nil {
 			item.inFlight = false
-			if item.released != nil {
-				close(item.released)
-				item.released = nil
-			}
 		}
 		m.mu.Unlock()
 		m.signalPending()
@@ -1475,7 +1483,7 @@ func (m *Manager) runTask(taskID string) {
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
-		if !ok || m.closed || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
+		if !ok || m.closed || m.paused || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
 			m.mu.Unlock()
 			return
 		}
@@ -1581,7 +1589,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
-		if (m.closed || item.suspending) && item.hasResumableAction() {
+		if (m.closed || m.paused) && item.hasResumableAction() {
 			m.mu.Unlock()
 			return
 		}

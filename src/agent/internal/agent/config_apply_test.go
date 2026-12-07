@@ -700,3 +700,42 @@ func TestConfigApplyCancellationWhileWaitingForWorkerPreservesDevices(t *testing
 		t.Fatal("cancelled reload replaced audio configuration")
 	}
 }
+
+// A background worker can use device tools without a user agent, so a
+// hardware reload waits for workers in that mode too before closing the old
+// devices.
+func TestHardwareReloadWaitsForWorkersWithoutAUserAgent(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	r := &Runtime{config: cfg}
+	defer r.Close()
+	r.workerOperations.RLock()
+	next := cfg
+	next.Audio.SampleRate = cfg.Audio.SampleRateOrDefault() + 1000
+	done := make(chan error, 1)
+	go func() { done <- r.applyConfig(context.Background(), next) }()
+	deadline := time.After(time.Second)
+	for {
+		// A pending writer blocks new readers, which shows the reload is
+		// waiting for the Worker lock.
+		if !r.workerOperations.TryRLock() {
+			break
+		}
+		r.workerOperations.RUnlock()
+		select {
+		case err := <-done:
+			r.workerOperations.RUnlock()
+			t.Fatalf("reload replaced devices while a worker held them: %v", err)
+		case <-deadline:
+			r.workerOperations.RUnlock()
+			t.Fatal("reload did not reach the Worker wait")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	r.workerOperations.RUnlock()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload did not finish after the worker released its devices")
+	}
+}

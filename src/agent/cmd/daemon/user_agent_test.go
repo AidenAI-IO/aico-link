@@ -446,3 +446,48 @@ func TestClassicReportsFollowTheQueueAfterHistoryClear(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A notice already committed to the conversation but not yet acknowledged
+// stays suppressed when the reader follows a reopened queue that still holds
+// its event, as after a failed handoff reset, and the reader then settles it.
+func TestReaderKeepsOwedAcksAcrossAReopenedQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	first, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "report"})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(first); err != nil {
+		t.Fatal(err)
+	}
+	changed := first.Subscribe()
+	task, err := tasks.Create("report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("task did not finish")
+	}
+	reader := newRealtimeTaskEvents(tasks)
+	// The notice was committed, but its ACK is still owed.
+	reader.acking = map[string]struct{}{agenttask.FinishedEventID(task.ID): {}}
+	tasks.Suspend()
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	next := followDeliveryQueue(reader, tasks)
+	if pending := next.pending(); len(pending) != 0 {
+		t.Fatalf("a committed notice is offered again: %+v", pending)
+	}
+	next.reconcile()
+	if pending := reopened.ListPending(); len(pending) != 0 {
+		t.Fatalf("the owed ACK was not settled: %+v", pending)
+	}
+}

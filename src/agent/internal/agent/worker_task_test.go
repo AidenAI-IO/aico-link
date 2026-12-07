@@ -210,7 +210,7 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 	manager := testWorkerTasks(t, model, nil)
 	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Check the release.", Prompt: "Get the status.", Tools: []agenttask.Tool{agenttask.Bind(memoryTool{
 		name: "lookup", description: "Look up the release", schema: objectArgsSchema(nil),
-		call: func(string) (string, error) { return "release-available", nil },
+		call: func(context.Context, string) (string, error) { return "release-available", nil },
 	})}})
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +316,7 @@ func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing
 	}}
 	weatherTool := memoryTool{
 		name: "weather", description: "Check weather", schema: objectArgsSchema(map[string]any{"city": stringArgSchema("City")}),
-		call: func(string) (string, error) { return "22C sunny", nil },
+		call: func(context.Context, string) (string, error) { return "22C sunny", nil },
 	}
 	rt := &Runtime{
 		config: Config{ConfigDir: t.TempDir()},
@@ -371,7 +371,7 @@ func TestWorkerEmitsStreamEventsAndPrunesInMemoryContext(t *testing.T) {
 	}}
 	fetchTool := agenttask.Bind(memoryTool{
 		name: "fetch", description: "Fetch a long page", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
-		call: func(string) (string, error) { return largeOutput, nil },
+		call: func(context.Context, string) (string, error) { return largeOutput, nil },
 	})
 	configDir := t.TempDir()
 	rt := &Runtime{
@@ -440,7 +440,7 @@ func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
 	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first"}}
 	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second"}}
 	runtime := &Runtime{models: manager}
-	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(string) (string, error) {
+	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		manager.replacement.Store(next)
 		return "reloaded", nil
 	}})
@@ -657,36 +657,28 @@ func TestWorkerTruncationWithoutPromptUsageDoesNotRetry(t *testing.T) {
 }
 
 // A hardware reload holds the config lock and then waits for the Worker lock.
-// A device-bound worker holding the Worker lock must not then wait for the
-// config lock.
-func TestDeviceWorkerDoesNotDeadlockWithAHardwareReload(t *testing.T) {
+// A device-bound worker holds the Worker lock, so it must not need the config
+// lock: here the config lock is held throughout and the worker still ends.
+func TestDeviceWorkerDoesNotNeedTheConfigLock(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
 	runtime := &Runtime{models: &testModelResolver{model: model}}
 	runtime.configOperations.Lock()
-	ran := make(chan struct{})
+	defer runtime.configOperations.Unlock()
+	ran := make(chan error, 1)
 	go func() {
-		defer close(ran)
 		request := &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "tap", Tools: agenttask.NamedTools("tap")}
-		_, _ = runtime.RunWorker(context.Background(), "task-device", RunRequest{Input: "tap", Worker: request})
-	}()
-	// Let the worker take the Worker lock first.
-	time.Sleep(100 * time.Millisecond)
-	reloaded := make(chan struct{})
-	go func() {
-		runtime.workerOperations.Lock()
-		runtime.workerOperations.Unlock()
-		runtime.configOperations.Unlock()
-		close(reloaded)
+		_, err := runtime.RunWorker(context.Background(), "task-device", RunRequest{Input: "tap", Worker: request})
+		ran <- err
 	}()
 	select {
-	case <-reloaded:
+	case err := <-ran:
+		// The bare runtime has no device tools, so resolution fails after
+		// the locks were taken.
+		if err == nil || !strings.Contains(err.Error(), `worker tool "tap" is unavailable`) {
+			t.Fatalf("device worker = %v, want the unavailable tool error", err)
+		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("the worker and the hardware reload deadlocked")
-	}
-	select {
-	case <-ran:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the worker did not finish after the reload")
+		t.Fatal("the device worker waited for the config lock")
 	}
 }
 
@@ -702,7 +694,7 @@ func TestWorkerReportsToolCallsThatDidNotRun(t *testing.T) {
 	runtime := &Runtime{models: &testModelResolver{model: model}}
 	var ran []string
 	note := memoryTool{name: "note", description: "Record a note.", schema: objectArgsSchema(map[string]any{"text": stringArgSchema("text")}, "text"),
-		call: func(input string) (string, error) { ran = append(ran, input); return "ok", nil }}
+		call: func(_ context.Context, input string) (string, error) { ran = append(ran, input); return "ok", nil }}
 	request := &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{agenttask.Bind(note)}}
 	if _, err := runtime.RunWorker(context.Background(), "task-calls", RunRequest{Input: "work", Worker: request}); err != nil {
 		t.Fatal(err)

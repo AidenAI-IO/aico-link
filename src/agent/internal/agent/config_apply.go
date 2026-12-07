@@ -252,7 +252,9 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	oldTools := r.toolSnapshot()
 	tools := oldTools
 	hardwareChanged := !reflect.DeepEqual(current.HID, cfg.HID) || current.Device != cfg.Device || current.Audio != cfg.Audio || current.Search != cfg.Search || current.ScreenStableDefaults() != cfg.ScreenStableDefaults()
-	if hardwareChanged && r.userController != nil {
+	// Workers, including background ones without a user agent, hold device
+	// tools under workerOperations; wait for them before closing the old ones.
+	if hardwareChanged {
 		r.workerOperations.Lock()
 		defer r.workerOperations.Unlock()
 		if err := ctx.Err(); err != nil {

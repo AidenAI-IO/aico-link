@@ -400,3 +400,32 @@ func TestMemoryAgentKeepsRecordsWhenEditArgumentsAreMalformed(t *testing.T) {
 		t.Fatalf("record was deleted after a malformed edit: %v", err)
 	}
 }
+
+// A response that asks for two edits runs one. If the model then replies
+// DONE without resending the other, the batch keeps its records.
+func TestMemoryAgentKeepsRecordsWhenACallDidNotRun(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	for id, content := range map[string]string{"coffee": "用户喝咖啡不加糖。", "allergy": "用户对花生过敏。"} {
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: id, Type: "profile", Content: content, EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	twoEdits := &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{
+		{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "edit", Arguments: `{"file":"user.md","op":"add","line":"- 用户喝咖啡不加糖"}`}},
+		{ID: "call_2", Type: "function", FunctionCall: &llms.FunctionCall{Name: "edit", Arguments: `{"file":"user.md","op":"add","line":"- 用户对花生过敏"}`}},
+	}}}}
+	model := &scriptedModel{responses: []*llms.ContentResponse{twoEdits, contentResponse("DONE")}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, model, nil), location: time.UTC, now: time.Now}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"coffee", "allergy"} {
+		if _, err := os.Stat(longTerm.memoryPath(id)); err != nil {
+			t.Fatalf("record %s was deleted although an edit did not run: %v", id, err)
+		}
+	}
+}

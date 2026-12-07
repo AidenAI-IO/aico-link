@@ -555,7 +555,8 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return toolExecutionHooks.AfterToolCall(ctx, call, result)
 		}
 	}
-	toolCtx := WithEpisodeRecorder(ctx, l.Recorder)
+	unexecuted := len(validToolCalls(contentResp.Choices[0])) - len(toolCallMessage.ToolCalls)
+	toolCtx := withUnexecutedToolCalls(WithEpisodeRecorder(ctx, l.Recorder), unexecuted)
 	toolExecution := l.executeToolCall(toolCtx, ToolCallExecution{
 		Specs:  toolSpecs,
 		Action: action,
@@ -648,7 +649,6 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 				followup[0].Parts = append(followup[0].Parts, llms.TextPart(fmt.Sprintf("%s%d (after) [%s]", conactEvidencePrefix, stepID, l.conact.evidenceTag)))
 			}
 		}
-		unexecuted := len(validToolCalls(contentResp.Choices[0])) - len(toolCallMessage.ToolCalls)
 		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, unexecuted, followup...)
 	}
 	if err := ctx.Err(); err != nil {
@@ -1203,6 +1203,23 @@ const unexecutedInteractionToolResult = "Not executed: this runtime runs one too
 // the other calls from the transcript, so without it the model would assume
 // they ran.
 const unexecutedToolCallsNote = "\n\nNot executed: the same response also asked for %d other tool call(s). This runtime runs one tool call per turn; call each again in its own turn if it is still needed."
+
+type unexecutedToolCallsKey struct{}
+
+// withUnexecutedToolCalls tells the tool a turn runs how many other calls of
+// the same response it dropped, so a tool that stages work can tell that some
+// of it never ran.
+func withUnexecutedToolCalls(ctx context.Context, n int) context.Context {
+	if n <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, unexecutedToolCallsKey{}, n)
+}
+
+func unexecutedToolCalls(ctx context.Context) int {
+	n, _ := ctx.Value(unexecutedToolCallsKey{}).(int)
+	return n
+}
 
 func validToolCalls(choice *llms.ContentChoice) []llms.ToolCall {
 	if choice == nil {

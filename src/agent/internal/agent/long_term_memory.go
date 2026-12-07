@@ -424,6 +424,10 @@ func (s *LongTermMemoryStore) purge(ctx context.Context, id string, expectedRevi
 func (s *LongTermMemoryStore) purgeRecord(ctx context.Context, id string, expectedRevision int, expectedCreatedAt string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.purgeRecordLocked(ctx, id, expectedRevision, expectedCreatedAt)
+}
+
+func (s *LongTermMemoryStore) purgeRecordLocked(ctx context.Context, id string, expectedRevision int, expectedCreatedAt string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

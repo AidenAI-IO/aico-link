@@ -263,9 +263,10 @@ func TestShutdownPreservesConfirmedActionWhileOriginalRunFinishes(t *testing.T) 
 }
 
 // Suspending the shared manager does what closing a per-session manager did,
-// while the manager and its silent work keep running: a waiting action stays
-// in its checkpoint for the next queue, and other visible work is cancelled
-// with its outcome recorded before the queue is released.
+// while the manager stays open for the next queue: a waiting action stays in
+// its checkpoint, all other work is cancelled, silent recaps included, with
+// visible outcomes recorded before the queue is released, and nothing starts
+// until a queue is attached again.
 func TestSuspendReleasesTheQueueAndKeepsWaitingActions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.json")
 	queue, err := eventqueue.Open(path)
@@ -311,12 +312,18 @@ func TestSuspendReleasesTheQueueAndKeepsWaitingActions(t *testing.T) {
 	if _, ok := m.Query(paused.ID); ok {
 		t.Fatal("a waiting action stayed in memory instead of its checkpoint")
 	}
-	if task, _ := m.Query(recap.ID); task.Status != StatusRunning {
+	if task, _ := m.Query(recap.ID); task.Status != StatusCancelled {
 		t.Fatalf("silent work after suspend = %s", task.Status)
 	}
 	close(blocking.release)
-	if _, err := m.Create("still accepting work"); err != nil {
+	queued, err := m.Submit(Request{Kind: KindRecap, Prompt: "recap after clear", Silent: true})
+	if err != nil {
 		t.Fatalf("suspended manager rejected work: %v", err)
+	}
+	select {
+	case prompt := <-blocking.started:
+		t.Fatalf("%q started while the manager was suspended", prompt)
+	case <-time.After(100 * time.Millisecond):
 	}
 
 	reopened, err := eventqueue.Open(path)
@@ -332,13 +339,13 @@ func TestSuspendReleasesTheQueueAndKeepsWaitingActions(t *testing.T) {
 	if !cancelledRecorded {
 		t.Fatal("the cancelled outcome was not recorded before the queue was released")
 	}
-	m.SetRunner(runner)
 	if err := m.SetDeliveryQueue(reopened); err != nil {
 		t.Fatal(err)
 	}
 	if task, ok := m.Query(paused.ID); !ok || task.PendingUserAction == nil {
 		t.Fatalf("waiting action was not restored: %+v ok=%t", task, ok)
 	}
+	waitForStatus(t, m, queued.ID, StatusCompleted)
 }
 
 // A result whose persistence is being retried settles in memory once the
@@ -446,52 +453,6 @@ func TestSuspendWaitsForARunnerStillLeavingItsAction(t *testing.T) {
 	}
 }
 
-// Suspend gives a result whose write failed a chance to reach its queue
-// before the queue is released.
-func TestSuspendWaitsForAPendingFinishWrite(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the directory permission that makes the write fail")
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "events.json")
-	queue, err := eventqueue.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner := &fakeRunner{started: make(chan string, 1), release: make(chan struct{}), result: "done"}
-	m := NewManager(runner)
-	defer m.Close()
-	if err := m.SetDeliveryQueue(queue); err != nil {
-		t.Fatal(err)
-	}
-	task, err := m.Create("open the app")
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-runner.started
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Chmod(dir, 0o700)
-	close(runner.release)
-	time.Sleep(100 * time.Millisecond)
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		_ = os.Chmod(dir, 0o700)
-	}()
-	m.Suspend()
-	reopened, err := eventqueue.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, event := range reopened.ListPending() {
-		if finished, ok := DecodeFinished(event.Event); ok && finished.ID == task.ID {
-			return
-		}
-	}
-	t.Fatal("the result was not written before the queue was released")
-}
-
 // A result retried after its queue was replaced, for example by a history
 // clear, settles in memory instead of writing into the new queue.
 func TestFinishRetryDoesNotWriteIntoAReplacementQueue(t *testing.T) {
@@ -576,5 +537,51 @@ func TestWaitingActionKeepsTheTaskDefinition(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("restored task did not resume")
+	}
+}
+
+// A caller already waiting on a task that Suspend left to its checkpoint is
+// woken when the restored task completes.
+func TestWaitFollowsATaskRestoredFromItsCheckpoint(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	queue, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := checkpointActionRunner{resumed: make(chan string, 1)}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForPendingUserAction(t, m, task.ID)
+	result := make(chan Task, 1)
+	go func() {
+		got, _ := m.Wait(context.Background(), task.ID)
+		result <- got
+	}()
+	time.Sleep(50 * time.Millisecond)
+	m.Suspend()
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ContinueAction(task.ID, waiting.PendingUserAction.ID, waiting.GoalRevision, "signed in"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-result:
+		if got.Status != StatusCompleted {
+			t.Fatalf("waiter saw %+v, want the restored task's completion", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiter was not woken by the restored task")
 	}
 }

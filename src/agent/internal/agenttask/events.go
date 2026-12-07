@@ -1,7 +1,6 @@
 package agenttask
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 
@@ -20,6 +19,7 @@ type FinishedEvent struct {
 }
 
 // SetDeliveryQueue is called before the manager is made available to callers.
+// Attaching a queue also resumes a manager that Suspend paused.
 func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -27,92 +27,79 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 	if queue == nil {
 		return nil
 	}
-	return m.restoreActionsLocked()
+	if m.paused {
+		m.paused = false
+		m.signalPending()
+	}
+	err := m.restoreActionsLocked()
+	// A task whose checkpoint did not come back, as after a queue reset, is
+	// gone: wake whoever still waits for it.
+	for id, done := range m.releasedWaits {
+		close(done)
+		delete(m.releasedWaits, id)
+	}
+	return err
 }
 
-// Suspend releases the delivery queue so its storage can be reset or
-// reopened, as closing a per-session manager did, while the manager and its
-// silent work keep running. A task waiting for a user action leaves memory and
-// is restored from its checkpoint when a queue is attached again; if its
-// runner is still returning, Suspend waits for it first so the restored copy
-// never runs beside it. Other visible work is cancelled, and its outcome, like
-// one whose write is being retried, is recorded before the queue is released.
+// Suspend stops all work and releases the delivery queue so its storage can
+// be reset or reopened, as closing a per-session manager did, while the
+// manager itself stays open for the next queue. Queued and running tasks are
+// cancelled, silent recaps included: their producers retry the material
+// later, and cancellation does not count against it. A task waiting for a
+// user action is left to its checkpoint. Suspend returns once every runner
+// has returned, so nothing runs while the queue is detached. Tasks submitted
+// meanwhile wait until a queue is attached again.
 func (m *Manager) Suspend() {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
-	var stops []context.CancelFunc
-	var settling []string
-	leaving := make(map[string]chan struct{})
-	for id, item := range m.tasks {
-		if item.task.Silent || item.task.Status.terminal() {
+	m.paused = true
+	for _, item := range m.tasks {
+		if item.task.Status.terminal() {
 			continue
 		}
 		if item.hasResumableAction() && m.deliveryQueue != nil {
-			if item.inFlight {
-				item.suspending = true
-				if item.released == nil {
-					item.released = make(chan struct{})
-				}
-				leaving[id] = item.released
-				continue
+			// A runner still returning from its action stops without
+			// settling the task; see runTask.
+			if item.cancel != nil {
+				item.cancel()
 			}
-			m.releaseToCheckpointLocked(id)
-			continue
-		}
-		if item.finishing {
-			settling = append(settling, id)
 			continue
 		}
 		if stop := m.cancelLocked(item); stop != nil {
-			stops = append(stops, stop)
-			settling = append(settling, id)
+			stop()
 		}
 	}
 	m.mu.Unlock()
-	for _, stop := range stops {
-		stop()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), suspendTimeout)
-	defer cancel()
-	for _, released := range leaving {
-		select {
-		case <-released:
-		case <-ctx.Done():
-		}
-	}
-	for _, id := range settling {
-		_, _ = m.Wait(ctx, id)
-	}
+	m.runs.Wait()
 	m.mu.Lock()
-	for id := range leaving {
-		item := m.tasks[id]
-		if item == nil {
-			continue
-		}
-		// A runner that outlived the wait keeps its task live and resumes
-		// it normally; restoring skips a live task.
-		item.suspending = false
-		if !item.inFlight && item.hasResumableAction() {
-			m.releaseToCheckpointLocked(id)
+	defer m.mu.Unlock()
+	if m.deliveryQueue != nil {
+		for id, item := range m.tasks {
+			if !item.task.Status.terminal() && item.hasResumableAction() {
+				m.releaseToCheckpointLocked(id)
+			}
 		}
 	}
-	m.mu.Unlock()
-	_ = m.SetDeliveryQueue(nil)
+	// A result whose write is still being retried settles in memory once its
+	// queue is detached.
+	m.deliveryQueue = nil
 }
 
 // releaseToCheckpointLocked removes a waiting task from memory; its action
 // checkpoint restores it when a queue is attached again.
 func (m *Manager) releaseToCheckpointLocked(id string) {
+	if item := m.tasks[id]; item != nil && item.done != nil {
+		if m.releasedWaits == nil {
+			m.releasedWaits = make(map[string]chan struct{})
+		}
+		m.releasedWaits[id] = item.done
+	}
 	m.dequeueLocked(id)
 	delete(m.tasks, id)
 	delete(m.timelines, id)
 }
-
-// suspendTimeout bounds how long Suspend waits for runs to return and for
-// outcomes to be recorded. One that has not settled by then stays in memory.
-const suspendTimeout = 10 * time.Second
 
 func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 	if m == nil {

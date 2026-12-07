@@ -91,6 +91,10 @@ func (m *Manager) restoreActionsLocked() error {
 			cp.Task.SystemPrompt, cp.Task.MaxIterations, cp.Task.MaxTokens = d.SystemPrompt, d.MaxIterations, d.MaxTokens
 		}
 		item := &entry{task: cp.Task, goalRevision: revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
+		if done, ok := m.releasedWaits[item.task.ID]; ok {
+			item.done = done
+			delete(m.releasedWaits, item.task.ID)
+		}
 		m.tasks[item.task.ID] = item
 		if cp.Started {
 			// The continuation may have changed device state before the crash.

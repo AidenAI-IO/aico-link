@@ -22,7 +22,8 @@ type memoryOperation[S, A any] struct {
 type recapTools[S, A any] map[string]memoryOperation[S, A]
 
 // rejectionRecorder is implemented by a working copy that must know when a
-// call could not run, such as an edit whose arguments did not decode.
+// call could not run: an edit whose arguments did not decode, or calls of the
+// same response that the loop dropped (tool is then empty).
 type rejectionRecorder interface {
 	recordRejectedCall(tool string)
 }
@@ -39,7 +40,12 @@ func (tools recapTools[S, A]) bind(work *S) []agenttask.Tool {
 	var bound []agenttask.Tool
 	for _, name := range tools.names() {
 		op := tools[name]
-		bound = append(bound, agenttask.Bind(memoryTool{name: name, description: op.description, schema: op.schema, call: func(input string) (string, error) {
+		bound = append(bound, agenttask.Bind(memoryTool{name: name, description: op.description, schema: op.schema, call: func(ctx context.Context, input string) (string, error) {
+			if unexecutedToolCalls(ctx) > 0 {
+				if recorder, ok := any(work).(rejectionRecorder); ok {
+					recorder.recordRejectedCall("")
+				}
+			}
 			var args A
 			if err := json.Unmarshal([]byte(input), &args); err != nil {
 				if recorder, ok := any(work).(rejectionRecorder); ok {
@@ -56,7 +62,7 @@ func (tools recapTools[S, A]) bind(work *S) []agenttask.Tool {
 type memoryTool struct {
 	name, description string
 	schema            map[string]any
-	call              func(string) (string, error)
+	call              func(context.Context, string) (string, error)
 }
 
 func (t memoryTool) Name() string                { return t.name }
@@ -67,7 +73,7 @@ func (t memoryTool) Call(ctx context.Context, input string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return t.call(input)
+	return t.call(ctx, input)
 }
 
 var (
@@ -98,10 +104,12 @@ const recapStepTimeout = 8 * time.Second
 
 // recapRunError classifies a recap that ran out of its own time as incomplete
 // work, which counts toward the material's failures, so a batch too large to
-// finish cannot block later material forever. A deadline or cancellation from
-// the caller, such as foreground work taking over, is not counted.
-func recapRunError(caller context.Context, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) && caller.Err() == nil {
+// finish cannot block later material forever. recap carries the recap's own
+// deadline. A provider attempt that times out while the recap still has time
+// is an outage, and a deadline or cancellation from the caller, such as
+// foreground work taking over, is not counted either.
+func recapRunError(recap, caller context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(recap.Err(), context.DeadlineExceeded) && caller.Err() == nil {
 		return fmt.Errorf("%w: the recap ran out of time: %w", errWorkerIncomplete, err)
 	}
 	return err
