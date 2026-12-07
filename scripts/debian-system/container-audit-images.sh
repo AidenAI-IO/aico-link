@@ -576,6 +576,12 @@ main() {
         --boot-b "${IMAGE_DIR}/boot_b.img" \
         --rootfs "${IMAGE_DIR}/rootfs.img" \
         >"${OUTPUT_DIR}/ota-config-mounted-audit.txt"
+    # Only the factory test image (build.sh factory-test) carries a device
+    # password; a production board stays locked until its owner sets one.
+    test ! -e "${USERDATA_MOUNT}/system/device-password" \
+        || fail "production userdata holds a device password"
+    test ! -e "${USERDATA_MOUNT}/system/factory-test" \
+        || fail "production userdata carries the factory test marker"
     unmount_mounts
 
     mount_image "${IMAGE_DIR}/ota.img" "${OTA_MOUNT}"

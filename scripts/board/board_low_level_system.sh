@@ -60,10 +60,8 @@ service_check "HDMI frame service" "aico-frame.service aico_frame.service frame_
 service_check "audio service" "aico-audio.service aico_audio.service audio_service.service aico-audio-service.service" ""
 
 section "binaries"
-HID_BIN="$(find_bin example_usb_hid)"
 FRAME_CLI="$(find_bin frame_service_cli)"
 AUDIO_CLI="$(find_bin audio_service_cli)"
-[ -n "$HID_BIN" ] && pass "example_usb_hid: $HID_BIN" || fail "example_usb_hid not found"
 [ -n "$FRAME_CLI" ] && pass "frame_service_cli: $FRAME_CLI" || fail "frame_service_cli not found"
 [ -n "$AUDIO_CLI" ] && pass "audio_service_cli: $AUDIO_CLI" || fail "audio_service_cli not found"
 

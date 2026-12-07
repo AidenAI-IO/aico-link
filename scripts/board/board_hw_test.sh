@@ -54,6 +54,10 @@ Options:
   --download-url URL   Peripherals: Wi-Fi download speed from this URL
   --ble-connect        Peripherals: wait for a phone BLE connection (needs --interactive)
   --ble-pair           Peripherals: open BLE pairing first (with --ble-connect)
+  --suspend            Sleep: run the suspend cycles (drops USB network and SSH
+                       while asleep; run from the debug UART)
+  --deep               Sleep: add deep-sleep cycles (boards with the wake line only)
+  --sleep-cycles LIST  Sleep: MODE:WAKE cycles, e.g. s2idle:timer,deep:external
   --config FILE        Settings for every suite (VARIABLE=value lines; see
                        board_hw.conf.example). Command-line options win.
   --report PATH        Report file, default <evidence dir>/report.txt
@@ -81,6 +85,7 @@ csv_words() {
 ARGS_hdmi=""
 ARGS_mcu=""
 ARGS_peripherals=""
+ARGS_sleep=""
 no_spaces() {
     case "$2" in *' '*|'') die "$1 needs a value without spaces" ;; esac
 }
@@ -106,6 +111,8 @@ while [ "$#" -gt 0 ]; do
         --expect-size|--modes) [ "$#" -ge 2 ] || die "$1 needs a value"; no_spaces "$1" "$2"; ARGS_hdmi="$ARGS_hdmi $1 $2"; shift 2 ;;
         --charger|--power-key) ARGS_mcu="$ARGS_mcu $1"; shift ;;
         --ble-connect|--ble-pair) ARGS_peripherals="$ARGS_peripherals $1"; shift ;;
+        --suspend|--deep) ARGS_sleep="$ARGS_sleep $1"; shift ;;
+        --sleep-cycles) [ "$#" -ge 2 ] || die "$1 needs a value"; no_spaces "$1" "$2"; ARGS_sleep="$ARGS_sleep --cycles $2"; shift 2 ;;
         --iperf-server|--download-url) [ "$#" -ge 2 ] || die "$1 needs a value"; no_spaces "$1" "$2"; ARGS_peripherals="$ARGS_peripherals $1 $2"; shift 2 ;;
         --config) [ "$#" -ge 2 ] || die "$1 needs a value"; shift 2 ;;  # loaded and exported by hw_start
         --report) [ "$#" -ge 2 ] || die "$1 needs a value"; REPORT="$2"; shift 2 ;;
@@ -203,7 +210,7 @@ for suite in $SUITES; do
             set -- "$SCRIPT_DIR/$(suite_file "$suite")"
             [ "$INTERACTIVE" = "1" ] && set -- "$@" --interactive
             extra=""
-            case "$suite" in hdmi|mcu|peripherals) eval "extra=\$ARGS_$suite" ;; esac
+            case "$suite" in hdmi|mcu|peripherals|sleep) eval "extra=\$ARGS_$suite" ;; esac
             for word in $extra; do set -- "$@" "$word"; done
             run_suite "$suite" "$@" --artifact-dir "$AICO_LOW_LEVEL_ARTIFACT_DIR" --run-id "$RUN_ID" ;;
     esac

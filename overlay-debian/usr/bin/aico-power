@@ -17,15 +17,18 @@ import time
 
 POWER_DIR = Path("/sys/power")
 LOCK_PATH = Path("/run/lock/aico-power.lock")
+# A suspend waits this long for another holder, such as the recovery timer.
+LOCK_WAIT_S = 5
 MODES = {"sleep": "s2idle", "deep-sleep": "deep"}
 MCU_SOCKET = Path("/run/mcu_service/mcu_service.sock")
 WAKEUP_COUNT_TIMEOUT = 5
 WIFI_INTERFACE = Path("/sys/class/net/wlan0")
 RECOVERY_STATE = Path("/run/aico-suspend/state.json")
 BOOT_RECOVERED = Path("/run/aico-suspend/boot-recovered")
-SUSPEND_UNIT = "aico-suspend.service"
+SUSPEND_UNITS = {"s2idle": "aico-suspend.service", "deep": "aico-suspend-deep.service"}
 CPU_IDLE_DRIVER = Path("/sys/devices/system/cpu/cpuidle/current_driver")
 CPU_IDLE_DISABLED = Path("/sys/devices/system/cpu/cpu0/cpuidle/state1/disable")
+MCU_UART_WAKEUP = Path("/sys/class/tty/ttyS5/device/power/wakeup")
 
 
 def run_control(*args):
@@ -55,20 +58,25 @@ def save_recovery(state):
     temporary.replace(RECOVERY_STATE)
 
 
+def recovery_needed():
+    return RECOVERY_STATE.exists() or not BOOT_RECOVERED.exists()
+
+
 def recover():
     boot_pending = not BOOT_RECOVERED.exists()
-    if not RECOVERY_STATE.exists() and not boot_pending:
+    if not recovery_needed():
         return
     state = (json.loads(RECOVERY_STATE.read_text()) if RECOVERY_STATE.exists()
-             else {"mcu": False, "wifi": False})
+             else {"mcu": False, "wifi": False, "uart": False})
     if boot_pending:
         # /run is lost on RV reboot, but MCU/UART power can remain enabled.
         # Confirm RESUME once per boot before accepting a new PREPARE.
         state["mcu"] = True
         save_recovery(state)
     errors = []
-    # Always try both actions. A lost MCU link must not strand Wi-Fi offline.
-    for key, action in (("mcu", lambda: mcu_request("suspend_resume")),
+    # Always try every action. A lost MCU link must not strand Wi-Fi offline.
+    for key, action in (("uart", lambda: MCU_UART_WAKEUP.write_text("enabled\n")),
+                        ("mcu", lambda: mcu_request("suspend_resume")),
                         ("wifi", lambda: wifi("reconnect"))):
         if not state.get(key):
             continue
@@ -106,13 +114,32 @@ def quiesce_wifi(state):
     print("Wi-Fi disconnected for suspend; reconnecting on return.", flush=True)
 
 
+def suspend_mcu_uart(state):
+    # The Rockchip 8250 driver neither suspends nor resumes a port that may
+    # wake the system, and deep sleep clears the UART registers: the MCU link
+    # would come back dead. The PMU wake line wakes the RV1106 from deep sleep,
+    # so the port gives up its wakeup role and is restored like any other.
+    if not MCU_UART_WAKEUP.exists() or MCU_UART_WAKEUP.read_text().strip() != "enabled":
+        return
+    state["uart"] = True
+    save_recovery(state)
+    MCU_UART_WAKEUP.write_text("disabled\n")
+
+
 @contextlib.contextmanager
-def power_lock():
+def power_lock(wait_s=0):
+    deadline = None
     with LOCK_PATH.open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise RuntimeError("another aico-power command is running") from error
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                now = time.monotonic()
+                deadline = now + wait_s if deadline is None else deadline
+                if now >= deadline:
+                    raise RuntimeError("another aico-power command is running") from error
+                time.sleep(0.1)
         yield
 
 
@@ -169,10 +196,11 @@ def read_wakeup_count(path):
 
 def suspend(mode):
     # Hold the lock until resume so concurrent commands cannot change the mode
-    # between selecting it and requesting suspend.
-    with power_lock():
-        if mode != "s2idle":
-            raise RuntimeError("deep sleep requires an MCU-to-RV PMU wake line; this board has none")
+    # between selecting it and requesting suspend. A short wait lets a
+    # recovery run finish instead of failing the suspend.
+    with power_lock(LOCK_WAIT_S):
+        if mode not in ("s2idle", "deep"):
+            raise RuntimeError("unknown suspend mode: " + mode)
 
         states = (POWER_DIR / "state").read_text().split()
         modes = [token.strip("[]")
@@ -183,17 +211,19 @@ def suspend(mode):
             raise RuntimeError(
                 f"this kernel does not advertise {mode}; available modes: "
                 + ", ".join(modes))
-        if (CPU_IDLE_DRIVER.read_text().strip() != "rv1106_idle" or
-                CPU_IDLE_DISABLED.read_text().strip() != "0"):
+        if mode == "s2idle" and (CPU_IDLE_DRIVER.read_text().strip() != "rv1106_idle" or
+                                 CPU_IDLE_DISABLED.read_text().strip() != "0"):
             raise RuntimeError("s2idle requires the enabled RV1106 timekeeping idle driver")
         print(f"Requesting {mode} suspend.", flush=True)
         os.sync()
         write_power(POWER_DIR / "mem_sleep", mode + "\n")
         # Retry any interrupted cleanup before starting a new transaction.
         recover()
-        recovery = {"mcu": False, "wifi": False}
+        recovery = {"mcu": False, "wifi": False, "uart": False}
         try:
             quiesce_wifi(recovery)
+            if mode == "deep":
+                suspend_mcu_uart(recovery)
             recovery["mcu"] = True
             save_recovery(recovery)
             mcu_request("suspend_prepare")
@@ -211,9 +241,9 @@ def suspend(mode):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Suspend the board using coordinated s2idle.")
+        description="Suspend the board using coordinated s2idle or deep sleep.")
     parser.add_argument("command", choices=MODES, nargs="?",
-                        help="sleep: s2idle; deep-sleep: unavailable on this board")
+                        help="sleep: s2idle; deep-sleep: suspend-to-RAM")
     internal = parser.add_mutually_exclusive_group()
     internal.add_argument("--execute", action="store_true", help=argparse.SUPPRESS)
     internal.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
@@ -224,20 +254,25 @@ def main(argv=None):
         return 1
     try:
         if args.recover:
-            with power_lock():
-                recover()
-        elif args.command == "deep-sleep":
-            raise RuntimeError("deep sleep requires an MCU-to-RV PMU wake line; this board has none")
-        elif args.command != "sleep":
+            # The timer runs every 10 s: with nothing to recover, leave the
+            # lock alone so it cannot collide with a suspend request. State
+            # written after this check belongs to the worker holding the lock.
+            if recovery_needed():
+                with power_lock():
+                    recover()
+        elif args.command not in MODES:
             parser.error("specify sleep or deep-sleep")
-        elif args.execute:
-            suspend("s2idle")
         else:
-            # PID 1 owns the worker: disconnecting the invoking SSH session
-            # cannot kill it, and ExecStopPost recovers even after SIGKILL.
-            result = subprocess.run(["systemctl", "start", SUSPEND_UNIT], check=False)
-            if result.returncode:
-                raise RuntimeError("suspend failed; see journalctl -u " + SUSPEND_UNIT)
+            mode = MODES[args.command]
+            if args.execute:
+                suspend(mode)
+            else:
+                # PID 1 owns the worker: disconnecting the invoking SSH session
+                # cannot kill it, and ExecStopPost recovers even after SIGKILL.
+                unit = SUSPEND_UNITS[mode]
+                result = subprocess.run(["systemctl", "start", unit], check=False)
+                if result.returncode:
+                    raise RuntimeError("suspend failed; see journalctl -u " + unit)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"aico-power: {error}", file=sys.stderr)
         return 1
