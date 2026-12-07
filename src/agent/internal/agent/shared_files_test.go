@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -13,7 +14,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +39,34 @@ func postSharedFile(t *testing.T, handler http.Handler, name, content string) *h
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 	return recorder
+}
+
+func TestSharedFilesListingBeforeFirstUpload(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	t.Setenv("AICO_SHARE_DIR", dir)
+	t.Setenv("AICO_SHARE_ADDR", "")
+	handler := (&Server{}).Handler()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/files", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("initial listing: %d %s", response.Code, response.Body)
+	}
+	var listing struct {
+		Files     []sharedFile `json:"files"`
+		Available *int64       `json:"available_upload_bytes"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if listing.Files == nil || len(listing.Files) != 0 || listing.Available == nil || *listing.Available < 0 {
+		t.Fatalf("expected empty listing with storage capacity: %s", response.Body)
+	}
+	if response := postSharedFile(t, handler, "first.txt", "first upload"); response.Code != http.StatusCreated {
+		t.Fatalf("first upload: %d %s", response.Code, response.Body)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "first.txt")); err != nil || string(data) != "first upload" {
+		t.Fatalf("first upload content: %q %v", data, err)
+	}
 }
 
 func TestSharedFilesUploadDownloadAndHistory(t *testing.T) {
@@ -660,5 +691,113 @@ func TestSharedFilesDeleteKeepsRecordOfSameNameUpload(t *testing.T) {
 	}
 	if got := sharedFileSourceByName(listing, "report.txt"); got != sharedByUser {
 		t.Fatalf("re-uploaded report.txt shared_by = %q, want user", got)
+	}
+}
+
+// Unknown lengths and concurrent disk consumers must not fill the reserved space.
+func TestSharedFilesStorageBudgetAndDeclaredSize(t *testing.T) {
+	for _, tc := range []struct {
+		name, declared string
+		free           int64
+		consume        bool
+		inspectErrorAt int
+		want           int
+	}{
+		{name: "known too large for disk", declared: "8", free: 7, want: 507},
+		{name: "unknown length disk full", free: 7, want: 507},
+		{name: "space consumed after preflight", declared: "8", free: 8, consume: true, want: 507},
+		{name: "inspection fails during preflight", declared: "8", free: 8, inspectErrorAt: 1, want: 503},
+		{name: "inspection fails during copy", declared: "8", free: 8, inspectErrorAt: 2, want: 503},
+		{name: "size mismatch", declared: "7", free: 100, want: 400},
+		{name: "invalid size", declared: "-2", free: 100, want: 400},
+		{name: "advertised limit", declared: "17", free: 100, want: 413},
+		{name: "exact budget", declared: "8", free: 8, want: 201},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("AICO_SHARE_DIR", dir)
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			part, _ := form.CreateFormFile("file", "report.txt")
+			io.WriteString(part, "12345678")
+			form.Close()
+			request := httptest.NewRequest(http.MethodPost, "/api/files", &body)
+			request.Header.Set("Content-Type", form.FormDataContentType())
+			if tc.declared != "" {
+				request.Header.Set("X-Aico-File-Size", tc.declared)
+			}
+			calls := 0
+			space := func() (int64, error) {
+				calls++
+				if calls == tc.inspectErrorAt {
+					return 0, syscall.EIO
+				}
+				if tc.consume && calls > 1 {
+					return 0, nil
+				}
+				return tc.free, nil
+			}
+			response := httptest.NewRecorder()
+			uploadSharedFileWithStorage(response, request, 16, space)
+			if response.Code != tc.want {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			}
+			entries, _ := os.ReadDir(dir)
+			if tc.want != 201 && len(entries) != 0 {
+				t.Fatalf("failed upload left files: %v", entries)
+			}
+		})
+	}
+}
+
+// A generated multipart stream exercises the production handler above the old
+// cap without first allocating either the file or the multipart body in RAM.
+func TestSharedFilesLargeStreamingUpload(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	const size = 101 << 20
+	reader, writer := io.Pipe()
+	form := multipart.NewWriter(writer)
+	sent := make(chan error, 1)
+	expected := sha256.New()
+	go func() {
+		part, err := form.CreateFormFile("file", "large.pdf")
+		if err == nil {
+			chunk := bytes.Repeat([]byte("a"), 256<<10)
+			for remaining := int64(size); remaining > 0 && err == nil; {
+				count := min(int64(len(chunk)), remaining)
+				_, err = part.Write(chunk[:count])
+				expected.Write(chunk[:count])
+				remaining -= count
+			}
+		}
+		if err == nil {
+			err = form.Close()
+		}
+		writer.CloseWithError(err)
+		sent <- err
+	}()
+	defer reader.Close()
+	request := httptest.NewRequest(http.MethodPost, "/api/files", reader)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("X-Aico-File-Size", strconv.Itoa(size))
+	response := httptest.NewRecorder()
+	(&Server{}).sharedFilesHandler().ServeHTTP(response, request)
+	reader.Close()
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 201 {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body)
+	}
+	source, err := os.Open(filepath.Join(dir, "large.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	actual := sha256.New()
+	copied, err := io.Copy(actual, source)
+	if err != nil || copied != size || !bytes.Equal(actual.Sum(nil), expected.Sum(nil)) {
+		t.Fatalf("stream corrupted: size=%d err=%v", copied, err)
 	}
 }
