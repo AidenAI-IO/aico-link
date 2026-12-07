@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -1341,4 +1342,45 @@ type staticTaskRunner struct{ result string }
 
 func (r staticTaskRunner) Run(context.Context, agenttask.Task, string) (string, error) {
 	return r.result, nil
+}
+
+// The foreground sees the same task fields as before worker kinds existed.
+// The worker's kind, tools and system prompt are execution details.
+func TestRealtimeTaskToolsReturnOnlyForegroundFields(t *testing.T) {
+	runner := &fakeBackgroundTaskRunner{started: make(chan string, 4), release: make(chan struct{})}
+	manager := agenttask.NewManager(runner)
+	defer manager.Close()
+	defer close(runner.release)
+	executor := realtimeVoiceToolExecutor{now: time.Now, tasks: manager}
+
+	created := executor.call(context.Background(), realtimeCreateTaskTool, `{"task":"open the settings app"}`)
+	var task struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(created), &task); err != nil || task.ID == "" {
+		t.Fatalf("create output = %s (err=%v)", created, err)
+	}
+	<-runner.started
+	internal, err := manager.Submit(agenttask.Request{Kind: agenttask.KindGUI, Prompt: "read the battery", SystemPrompt: "private prompt", Tools: agenttask.NamedTools("shell", "screenshot")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs := map[string]string{
+		"create": created,
+		"update": executor.call(context.Background(), realtimeUpdateTaskTool, fmt.Sprintf(`{"task_id":%q,"task":"open the wifi settings"}`, task.ID)),
+		"query":  executor.call(context.Background(), realtimeQueryTaskTool, `{}`),
+		"query1": executor.call(context.Background(), realtimeQueryTaskTool, fmt.Sprintf(`{"task_id":%q}`, internal.ID)),
+	}
+	for name, output := range outputs {
+		for _, hidden := range []string{`"kind"`, `"tools"`, "screenshot", "private prompt", "system_prompt"} {
+			if strings.Contains(output, hidden) {
+				t.Errorf("%s output exposes %s: %s", name, hidden, output)
+			}
+		}
+		for _, field := range []string{`"id"`, `"prompt"`, `"status"`, `"created_at"`} {
+			if !strings.Contains(output, field) {
+				t.Errorf("%s output lacks %s: %s", name, field, output)
+			}
+		}
+	}
 }

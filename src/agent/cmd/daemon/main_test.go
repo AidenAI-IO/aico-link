@@ -571,8 +571,12 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &created); err != nil {
 		t.Fatalf("decode created task: %v", err)
 	}
-	if created.Status != agenttask.StatusQueued || created.ID == "" || created.Kind != agenttask.KindGUI {
+	if created.Status != agenttask.StatusQueued || created.ID == "" {
 		t.Fatalf("created task = %+v", created)
+	}
+	// The foreground does not see the kind; the queued task is GUI work.
+	if queued, ok := manager.Query(created.ID); !ok || queued.Kind != agenttask.KindGUI {
+		t.Fatalf("queued task = %+v", queued)
 	}
 
 	select {
