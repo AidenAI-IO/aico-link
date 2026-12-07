@@ -87,9 +87,11 @@ Only an authoritative board snapshot can replace task content with standby.
 Voice is independent of task progress. `voice_active` adds a small phone badge
 to the cat while a voice conversation is starting or running. When replies play
 on the phone, native playback state changes the badge to a speaker in both
-Realtime and Classic modes. Only `standby` temporarily displays the board's
-`local_display.speaking_short` (“播报中” / “Speaking”); task steps, retained outcomes, handoff, and connection states keep
-their own text. Playback does not change the task's `stage`, ID, timer, or stop
+Realtime and Classic modes. While a reply plays, standby and a retained
+`completed`, `failed`, or `canceled` outcome temporarily display the board's
+`local_display.speaking_short` (“播报中” / “Speaking”), because both are idle;
+a retained outcome keeps its result in the expanded view. Running task steps,
+`canceling`, handoff, and connection states keep their own text. Playback does not change the task's `stage`, ID, timer, or stop
 control. On playback end or interruption, the widget shows the latest underlying
 state. The optional `voice_playing` flag belongs to the App's Activity content,
 not the board API. Voice start and end send the same coalesced BLE Wake used
