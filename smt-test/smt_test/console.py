@@ -261,17 +261,21 @@ class Console:
         self._reader.join(timeout=2)
 
 
+WRITE_TIMEOUT_S = 2
+
+
 class SerialTransport:
     """pyserial port with DTR/RTS held inactive, so opening it resets nothing."""
 
     def __init__(self, port, baudrate=BAUD):
         import serial  # imported here so the rest of the module needs no pyserial
 
+        self._timeout_error = serial.SerialTimeoutException
         self._serial = serial.Serial()
         self._serial.port = port
         self._serial.baudrate = baudrate
         self._serial.timeout = 0.2
-        self._serial.write_timeout = 2  # a hung adapter raises instead of blocking the run
+        self._serial.write_timeout = WRITE_TIMEOUT_S  # a hung adapter raises instead of blocking the run
         self._serial.dtr = False
         self._serial.rts = False
         self._serial.open()
@@ -281,7 +285,13 @@ class SerialTransport:
 
     def write(self, data):
         self._serial.write(data)
-        self._serial.flush()
+        # Wait for the bytes to leave, like flush(), but within the same 2 s:
+        # flush() drains through tcdrain() on POSIX, which has no timeout.
+        deadline = time.monotonic() + WRITE_TIMEOUT_S
+        while self._serial.out_waiting:
+            if time.monotonic() > deadline:
+                raise self._timeout_error(f"serial output not drained within {WRITE_TIMEOUT_S} s")
+            time.sleep(0.005)
 
     def close(self):
         self._serial.close()

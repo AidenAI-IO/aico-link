@@ -271,7 +271,11 @@ def make_handler(station, shutdown, picker=None):
         def _local_host(self):
             # A Host other than this loopback endpoint means DNS rebinding or a proxy.
             port = self.server.server_address[1]
-            return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+            names = ("127.0.0.1", "localhost")
+            allowed = {f"{name}:{port}" for name in names}
+            if port == 80:  # browsers omit the default port from Host
+                allowed.update(names)
+            return self.headers.get("Host", "") in allowed
 
         def _local_origin(self):
             # Reject requests a web page on another site could send to localhost.

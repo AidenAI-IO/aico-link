@@ -475,7 +475,8 @@ $("stop").addEventListener("click", async () => {
   $("stop").disabled = true;
   try {
     await api("/api/stop", {});
-    $("current").textContent = "正在停止…";
+    // The run may have finished, or another started, while the request was out.
+    if (runStarted === run && !$("progress-block").hidden) $("current").textContent = "正在停止…";
   } catch (error) {
     // Offer Stop again only while the same run is still in progress.
     if (runStarted !== run || $("progress-block").hidden) return;

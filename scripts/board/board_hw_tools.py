@@ -876,9 +876,15 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
     slept = (time.clock_gettime(time.CLOCK_BOOTTIME) - boot0) - (time.monotonic() - mono0)
     stop.set()
     watcher.join(1)
-    # Events the MCU service received before the suspend entry (a touch while
-    # aico-power prepared) did not wake the board.
-    suspended_at = entry["wall"] if entry.get("suspended") else None
+    # ENTRY holds the watcher's last sample before the freeze, also when the
+    # command returned before the watcher saw the resume. Events the MCU service
+    # received up to then (a touch while aico-power prepared) did not wake the
+    # board. The freeze follows that sample within one 0.1 s period, and a
+    # resume event arrives a whole SLEPT later, so events in the next half
+    # second are too close to the entry to count either way.
+    suspended_at = None
+    if entry.get("suspended") or slept >= 1.0:
+        suspended_at = entry["wall"] + min(0.5, slept / 2)
     timer_s = fallback_s - (entry["mono"] - armed_at)
 
     sources: list[str] = []
@@ -894,7 +900,7 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
                 if received_after(event, suspended_at):
                     sources.append(event.get("source") or "unknown")
                 else:
-                    note = " (before the suspend, ignored)"
+                    note = " (before or at the suspend entry, ignored)"
                 report.info(f"event {event.get('id')}: {json.dumps(event, sort_keys=True)}{note}")
             cursor = page.get("next_id", cursor)
             if sources:

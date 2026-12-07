@@ -84,14 +84,18 @@ if [ -z "$SUSPEND_CYCLES" ]; then
     [ "$SUSPEND_DEEP" = "1" ] && SUSPEND_CYCLES="$SUSPEND_CYCLES,deep:timer"
     [ "$SUSPEND_DEEP" = "1" ] && [ "$INTERACTIVE" = "1" ] && SUSPEND_CYCLES="$SUSPEND_CYCLES,deep:touch"
 fi
+# Keep the validated tokens: later checks match ",deep:" against this list.
 set -f
+cycles=""
 for cycle in $(printf '%s' "$SUSPEND_CYCLES" | tr ',' ' '); do
     case "$cycle" in
         s2idle:timer|s2idle:touch|s2idle:external|deep:timer|deep:touch|deep:external) ;;
         *) die "unknown cycle: $cycle (MODE s2idle or deep, WAKE timer, touch or external)" ;;
     esac
+    cycles="${cycles:+$cycles,}$cycle"
 done
 set +f
+SUSPEND_CYCLES="$cycles"
 
 section "suspend support"
 warn_if_not_root
