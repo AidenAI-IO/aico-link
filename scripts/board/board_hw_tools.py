@@ -727,13 +727,14 @@ def read_int(path: str) -> int | None:
         return None
 
 
-def watch_suspend(stop: threading.Event, entry: dict) -> None:
+def watch_suspend(stop: threading.Event, entry: dict, base: float) -> None:
     """Keep ENTRY at the last wall and monotonic time before the system suspends.
 
     The boot clock runs on through a suspend and the monotonic clock does not:
-    once their difference jumps, the previous sample is the suspend entry.
+    once their difference moves past BASE, the previous sample is the suspend
+    entry. The caller takes BASE and the first ENTRY before starting the
+    thread, so a thread that first runs after the resume still sees the jump.
     """
-    base = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
     while not stop.is_set():
         wall, mono = time.time(), time.monotonic()
         if time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic() - base > 0.5:
@@ -866,7 +867,7 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
     boot0, mono0 = time.clock_gettime(time.CLOCK_BOOTTIME), time.monotonic()
     entry = {"wall": time.time(), "mono": mono0}
     stop = threading.Event()
-    watcher = threading.Thread(target=watch_suspend, args=(stop, entry), daemon=True)
+    watcher = threading.Thread(target=watch_suspend, args=(stop, entry, boot0 - mono0), daemon=True)
     watcher.start()
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=fallback_s + 120)
