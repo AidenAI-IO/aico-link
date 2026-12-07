@@ -8,14 +8,14 @@
  * RK628F/H HDMI-to-CSI bridge on I2C4, SDMMC0 TF card, SKI.WB800D80S.1
  * (AIC8800D80) WiFi/BT, AW8010 amplifier and ASRPro voice module).
  *
- * The same tree serves SCH V2.19 (AIDEN_SCH_V2_19: SGM41574 charger, GX8002
- * voice chip, J2 expansion connector). Every RV1106 pin the two revisions
- * use differently is unconnected on the other one:
- *   pin 87 GPIO1_D1     v1 RV_HOLD            V2.19 unconnected
- *   pin 63 GPIO0_A4     v1 unconnected        V2.19 deep-sleep wake from MCU PA12
- *   pins 64/65 GPIO0_A5/A6  v1 header UART1 RTS/CTS  V2.19 I2C1 on J2
- *   pins 77/83/84 GPIO1_B0/C6/C7  v1 unconnected     V2.19 GPIOs on J2
- *   pins 91/90 GPIO1_C4/C5  v1 ASRPro TX/RX   V2.19 GX8002 UART0 RX/TX
+ * The same tree serves SCH V2 (SGM41574 charger, GX8002 voice chip, J2
+ * expansion connector). Every RV1106 pin the two revisions use differently
+ * is unconnected on the other one:
+ *   pin 87 GPIO1_D1     v1 RV_HOLD            V2 unconnected
+ *   pin 63 GPIO0_A4     v1 unconnected        V2 deep-sleep wake from MCU PA12
+ *   pins 64/65 GPIO0_A5/A6  v1 header UART1 RTS/CTS  V2 I2C1 on J2
+ *   pins 77/83/84 GPIO1_B0/C6/C7  v1 unconnected     V2 GPIOs on J2
+ *   pins 91/90 GPIO1_C4/C5  v1 ASRPro TX/RX   V2 GX8002 UART0 RX/TX
  *                           (not usable as UART4; see &uart4)
  * The model string stays "Aico Link SCH v1": userspace and the image audit
  * use it as the board family name.
@@ -101,7 +101,7 @@
 	 * SCH v1 p4: SY8892, R82=56k, R84=100k, R85=24k,
 	 * R86=150k, R87=10k; 0.6V feedback and 3.3V PWM.
 	 * Vout = 1.149933V - 0.104869 * Vpwm (nominal).
-	 * SCH V2.19 fits a JW5292 (U36) with the same resistor network.
+	 * SCH V2 fits a JW5292 (U36) with the same resistor network.
 	 */
 	vdd_arm: vdd-arm {
 		compatible = "pwm-regulator";
@@ -162,7 +162,7 @@
 	 * RV_HOLD keeps VCC5V0_SYS enabled: the MCU forces the rail up at
 	 * power-on and cuts it again unless the SoC takes over the signal
 	 * within its supervision window.  The kernel drives GPIO1_D1 high
-	 * through the gpio-leds default state.  SCH V2.19 leaves pin 87
+	 * through the gpio-leds default state.  SCH V2 leaves pin 87
 	 * unconnected, so the output has no effect there.
 	 */
 	mcu_control {
@@ -195,7 +195,7 @@
 		};
 
 		/*
-		 * SCH V2.19: MCU PA12 -> GPIO0_A4 (pin 63, R205 pull-down),
+		 * SCH V2: MCU PA12 -> GPIO0_A4 (pin 63, R205 pull-down),
 		 * the deep-sleep wake line on the PMU GPIO bank.  The MCU
 		 * raises it for 100 ms with every WAKEUP event and every
 		 * shutdown request, asleep or not.  The pin is unconnected on
@@ -370,7 +370,7 @@
 };
 
 /*
- * Charger/fuel gauge are on the MCU bus, not here.  SCH V2.19 routes I2C1 M0
+ * Charger/fuel gauge are on the MCU bus, not here.  SCH V2 routes I2C1 M0
  * (GPIO0_A5/A6, pins 64/65, 4.7k pull-ups R226/R227 to VCC_3V3) to expansion
  * connector J2-13/14 while J2 MODE is low; nothing on the board uses the bus.
  * SCH v1 has the two pins on its header without pull-ups.  I2C1 M1 conflicts
@@ -457,7 +457,7 @@
 	};
 };
 
-/* v1: RV_I2C3_{SCL,SDA}_1V8 goes to the header, not RK628. V2.19: unconnected. */
+/* v1: RV_I2C3_{SCL,SDA}_1V8 goes to the header, not RK628. V2: unconnected. */
 &i2c3 {
 	status = "disabled";
 };
@@ -559,14 +559,14 @@
 	status = "disabled";
 };
 
-/* UART3 M1 RX is RV_HOLD on v1 (unconnected on V2.19), not the MCU serial link. */
+/* UART3 M1 RX is RV_HOLD on v1 (unconnected on V2), not the MCU serial link. */
 &uart3 {
 	status = "disabled";
 };
 
 /*
  * Voice chip UART pins: GPIO1_C4 (pin 91, UART4_RX_M1) and GPIO1_C5 (pin 90,
- * UART4_TX_M1).  SCH v1 wires them to the ASRPro TX and RX.  SCH V2.19 wires
+ * UART4_TX_M1).  SCH v1 wires them to the ASRPro TX and RX.  SCH V2 wires
  * them the other way round for a UART: pin 91 to GX8002 UART0_RX (through
  * R210) and pin 90 to GX8002 UART0_TX (through R173, 0 ohm).  An enabled
  * UART4 would drive its TX against the GX8002 TX output, so UART4 stays
@@ -598,7 +598,7 @@
 
 	voice {
 		/*
-		 * Pull-ups keep the GX8002 UART0_RX (V2.19, pin 91) and the
+		 * Pull-ups keep the GX8002 UART0_RX (V2, pin 91) and the
 		 * ASRPro RX (v1, pin 90) at the UART idle level.  The pads
 		 * reset to pull-down, which would outweigh the 100k pull-up
 		 * R209 on the GX8002 RX.

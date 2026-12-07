@@ -160,7 +160,7 @@ it, each cycle suspends the board once through `aico-power`. A cycle is
 (EXT_WAKE_IN, driven by the SMT test station, `smt-test/`).
 The default list is `s2idle:timer`, plus `deep:timer` with `--deep`, plus the
 touch cycles with `--interactive`. Deep cycles need a board with the
-MCU-to-RV wake line (SCH V2.19 and later): without it a board in deep sleep
+MCU-to-RV wake line (SCH V2): without it a board in deep sleep
 does not wake up again.
 
 | Check | Pass condition |

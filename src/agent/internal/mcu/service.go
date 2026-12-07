@@ -241,7 +241,7 @@ func (s *Service) HandleEvent(f Frame) {
 		e.Type = "wakeup"
 		e.SourceCode = p[0]
 		e.Source = "unknown"
-		// Code 7 is EXT_WAKE_IN on the SCH V2.19 expansion connector.
+		// Code 7 is EXT_WAKE_IN on the SCH V2 expansion connector.
 		sources := []string{"external_power", "power_switch", "touch_key", "rtc_timer", "other", "asr", "external_input"}
 		if p[0] >= 1 && int(p[0]) <= len(sources) {
 			e.Source = sources[p[0]-1]

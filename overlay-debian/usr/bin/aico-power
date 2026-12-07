@@ -26,8 +26,8 @@ WIFI_INTERFACE = Path("/sys/class/net/wlan0")
 RECOVERY_STATE = Path("/run/aico-suspend/state.json")
 BOOT_RECOVERED = Path("/run/aico-suspend/boot-recovered")
 SUSPEND_UNITS = {"s2idle": "aico-suspend.service", "deep": "aico-suspend-deep.service"}
-NO_WAKE_LINE = ("deep sleep needs the MCU-to-RV PMU wake line (SCH V2.19 and later); "
-                "pass --wake-line on such a board to verify it")
+NO_WAKE_LINE = ("deep sleep needs the MCU-to-RV PMU wake line (SCH V2); "
+                "pass --wake-line on such a board")
 CPU_IDLE_DRIVER = Path("/sys/devices/system/cpu/cpuidle/current_driver")
 CPU_IDLE_DISABLED = Path("/sys/devices/system/cpu/cpu0/cpuidle/state1/disable")
 MCU_UART_WAKEUP = Path("/sys/class/tty/ttyS5/device/power/wakeup")
@@ -249,8 +249,7 @@ def main(argv=None):
     parser.add_argument("command", choices=MODES, nargs="?",
                         help="sleep: s2idle; deep-sleep: suspend-to-RAM, only with --wake-line")
     parser.add_argument("--wake-line", action="store_true",
-                        help="the board has the MCU-to-RV deep-sleep wake line (SCH V2.19 "
-                             "and later); deep-sleep is still being verified on such boards")
+                        help="the board has the MCU-to-RV deep-sleep wake line (SCH V2)")
     internal = parser.add_mutually_exclusive_group()
     internal.add_argument("--execute", action="store_true", help=argparse.SUPPRESS)
     internal.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)

@@ -108,9 +108,6 @@ const J17 = ["VCHG", "RV1106 TX", "RV1106 RX", "UART1 RX", "UART1 TX", "MCU RX0"
              "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "MCU 3V3", "GND"];
 const MODE_JUMPER = { 8: ["MODE", "与 15 短接"], 15: ["3.3 V", "与 8 短接"] };
 const KEEP_OFF = { 1: ["VCHG", "不要连接：充电系统电源"], 11: ["COM3", "保持悬空：GX8002 core 使能"] };
-// U70 pin 14 (NO4, behind COM4 = J17-12) carries SWCLK and pin 15 (NO5, COM5 = J17-13)
-// SWDIO on every V2 board; the SCH V2.19 symbol names those two pins the other way round.
-const SWD_NOTE = "所有 V2 板都是 12 接 SWCLK、13 接 SWDIO；SCH V2.19 原理图上 U70 的 NO4、NO5 引脚名标反了，以本图为准。";
 // One wiring serves both tabs: the check uses the RV1106 debug UART, flashing the GX8002
 // UART, and both use SWD with MODE held high. None of these pins overlap.
 const WIRING = {
@@ -121,7 +118,6 @@ const WIRING = {
     12: ["SWCLK", "接调试器 SWCLK"], 13: ["SWDIO", "接调试器 SWDIO"], 16: ["GND", "调试器和 GX8002 串口共地"],
   },
   notes: ["检测和烧录共用这套接线，切换页面不用改线。",
-          SWD_NOTE,
           "2、3 脚接调试器自带的串口时，RV1106 调试串口与 MCU SWD 选同一个端口；也可以改接单独的串口模块。",
           "9、10 脚同样可以接调试器自带的串口（烧录 GX8002 时改接过去），这时 GX8002 串口与 MCU SWD 选同一个端口。",
           "烧录 RV1106 时还要接板上 USB-C，它不经过 J17。",

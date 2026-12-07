@@ -84,7 +84,7 @@ class AicoCustomBoardTest(unittest.TestCase):
         # I2C1 M1 binding also steals Bluetooth UART0 RX/TX.
         for absent in ("charger@4b", "mps,mp2720", "fuel-gauge@55", "ti,bq27220"):
             self.assertNotIn(absent, self.dts)
-        # SCH V2.19 brings I2C1 out on the expansion connector. Only the M0
+        # SCH V2 brings I2C1 out on the expansion connector. Only the M0
         # pins (GPIO0_A5/A6) are free; M1 would take them from Bluetooth.
         expansion = self.node("&i2c1")
         self.assertIn("pinctrl-0 = <&i2c1m0_xfer>;", expansion)
@@ -259,7 +259,7 @@ class AicoCustomBoardTest(unittest.TestCase):
             self.node("&acodec"),
         )
         self.assertNotIn("spk-con-gpios", self.dts)
-        # SCH V2.19 wires the UART4 M1 TX pin to the GX8002 UART0 TX output.
+        # SCH V2 wires the UART4 M1 TX pin to the GX8002 UART0 TX output.
         # UART4 must not drive it: the pins stay pulled-up GPIO inputs.
         voice = self.node("&uart4")
         self.assertIn('status = "disabled";', voice)
@@ -284,7 +284,7 @@ class AicoCustomBoardTest(unittest.TestCase):
         # UART3 M1 RX shares GPIO1_D1 with RV_HOLD.
         self.assertIn('status = "disabled";', self.node("&uart3"))
         self.assertNotIn("uart3m1_xfer", self.dts)
-        # SCH V2.19 deep-sleep wake line from the MCU: a wake-capable key on
+        # SCH V2 deep-sleep wake line from the MCU: a wake-capable key on
         # the PMU bank, held low by a pull-down where the pin is unconnected (v1).
         wake = self.node("mcu_wake: mcu-wake")
         self.assertIn("gpios = <&gpio0 RK_PA4 GPIO_ACTIVE_HIGH>;", wake)

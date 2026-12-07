@@ -87,7 +87,7 @@ Debian 开发板配置包含 `rv1106-pm.config`，以及 Aico Link 开发板 DTS
 ```bash
 aico-power sleep       # Coordinated s2idle suspend
 aico-power deep-sleep  # Reports unsupported on this board
-aico-power deep-sleep --wake-line  # Deep sleep, for verification on SCH V2.19 boards
+aico-power deep-sleep --wake-line  # Deep sleep, on SCH V2 boards with the wake line
 ```
 
 该命令会启动 `aico-suspend.service` 并等待其结果。工作进程独立于发起调用的 SSH 会话运行。
@@ -126,12 +126,10 @@ cat /sys/power/mem_sleep
 
 UART5 仍是 MCU 链路的唤醒源，因此周期性的 MCU 通信可能会立即唤醒 `s2idle`。MCU 在批准挂起请求后会暂停周期性探测。
 深度睡眠恢复需要合适的 PMU bank GPIO 唤醒源及其内核配置；UART5 不是深度睡眠的唤醒路径。
-SCH v1 没有把 MCU 输出连接到 PMU bank 上的 RV 唤醒引脚。SCH V2.19 把 MCU PA12 连接到 GPIO0_A4，作为深度睡眠唤醒线：
-MCU 每次唤醒都会在这条线上输出脉冲，生产 DTS 将其安装为可唤醒的 `mcu-wake` 按键
-（见 [SCH V2.19 适配](../03-hardware/sch-v2-19-adaptation.md)）。
-两个版本上 `deep-sleep` 仍会返回错误而不改变电源状态：唤醒线尚未在 V2.19 开发板上验证，其余缺口列在该页面中。
-为了完成这项验证，`deep-sleep --wake-line` 通过 `aico-suspend-deep.service` 以深度睡眠模式执行同样的协调挂起流程。
-这个参数表示开发板有唤醒线；命令本身无法区分两个版本，SCH v1 开发板进入深度睡眠后不会再被唤醒。
+SCH v1 没有把 MCU 输出连接到 PMU bank 上的 RV 唤醒引脚。SCH V2 把 MCU PA12 连接到 GPIO0_A4，作为深度睡眠唤醒线：
+MCU 每次唤醒都会在这条线上输出脉冲，生产 DTS 将其安装为可唤醒的 `mcu-wake` 按键。
+`aico-power` 无法区分两个版本，而 SCH v1 开发板进入深度睡眠后不会再被唤醒，因此单独执行 `deep-sleep` 会返回错误而不改变电源状态。
+`deep-sleep --wake-line` 表示开发板有唤醒线，并通过 `aico-suspend-deep.service` 以深度睡眠模式执行同样的协调挂起流程。
 [开发板硬件测试](../03-hardware/board-hardware-tests.md#休眠board_hw_sleepsh)的休眠套件和
 贴片测试工位（`smt-test/`）会使用它。
 硬件测试中使用的临时

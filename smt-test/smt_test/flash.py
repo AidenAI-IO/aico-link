@@ -743,7 +743,7 @@ def step_gx_flash(ctx, rep):
         trim = find_trim(backup)
         if trim is None:
             rep.fail("GX8002 Flash 中没有振荡器校准记录（0xFF000 处应为 GRUS）：已停止，不写入。"
-                     "V2.19 没有 32K 晶振，丢失校准记录的芯片无法在板上恢复")
+                     "V2 板上 GX8002 没有接 32K 晶振，丢失校准记录的芯片无法在板上恢复")
             return
         rep.passed(f"振荡器校准记录存在（{trim:#x}：{backup[trim:trim + 16].hex(' ')}）")
         if backup[:len(image)] == image:

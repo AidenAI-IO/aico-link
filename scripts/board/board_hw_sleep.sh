@@ -37,7 +37,7 @@ run it from the debug UART, or expect the session to stall until the wake.
 Options:
   --suspend          Run the suspend cycles (otherwise only the support checks)
   --deep             Add deep-sleep cycles to the default list. Only on boards
-                     with the MCU-to-RV wake line (SCH V2.19 and later): without
+                     with the MCU-to-RV wake line (SCH V2): without
                      it a board in deep sleep does not wake up again
   --cycles LIST      Comma-separated MODE:WAKE cycles instead of the default,
                      MODE s2idle or deep, WAKE timer, touch (an operator,
