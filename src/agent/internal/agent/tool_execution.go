@@ -95,6 +95,9 @@ func executeToolCall(ctx context.Context, execution ToolCallExecution) ToolCallE
 		call := invalidToolCall(action, startedAt)
 		emitToolStart(ctx, execution.Callback, call)
 		result := invalidToolResult(call)
+		if execution.ResultObserver != nil {
+			execution.ResultObserver(ctx, call, result)
+		}
 		emitToolResult(ctx, execution.Callback, call, result)
 		return resultForToolCall(call, result, nil, false)
 	}

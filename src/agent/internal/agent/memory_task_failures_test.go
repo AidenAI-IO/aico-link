@@ -40,6 +40,9 @@ func TestSubmitMemoryTaskConfirmation(t *testing.T) {
 			if !tt.confirmed && (!errors.Is(err, errMemoryTaskUnconfirmed) || !memoryTaskFailedDefinitively(err)) {
 				t.Fatalf("unconfirmed answer: err=%v", err)
 			}
+			if !tt.confirmed && strings.Contains(err.Error(), tt.answer) {
+				t.Fatalf("unconfirmed answer leaked model text into error: %v", err)
+			}
 		})
 	}
 }
@@ -594,32 +597,85 @@ func TestRecapDeadlineCountsAsIncompleteWork(t *testing.T) {
 }
 
 // A notification recap that drops sibling calls in a multi-call response does
-// not commit partial facts or mark the batch reviewed when the model replies DONE.
+// not commit partial facts or mark the batch reviewed when the model replies
+// DONE, even when the first call names an unavailable tool.
 func TestNotificationRecapRejectsOmittedMultiCall(t *testing.T) {
-	ctx := context.Background()
-	memoryDir := t.TempDir()
 	now := time.Now().UTC().Truncate(time.Minute)
 	expires := now.Add(72 * time.Hour).Format("2006-01-02")
-	twoSaves := &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{
-		{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "save_fact", Arguments: `{"content":"顺丰包裹已到","expires_at":"` + expires + `","source_ids":["ctx_1"]}`}},
-		{ID: "call_2", Type: "function", FunctionCall: &llms.FunctionCall{Name: "save_fact", Arguments: `{"content":"航班延误至15点","expires_at":"` + expires + `","source_ids":["ctx_2"]}`}},
-	}}}}
-	model := &scriptedModel{responses: []*llms.ContentResponse{twoSaves, contentResponse("DONE")}}
-	processor := NewNotificationMemoryProcessor(nil, memoryDir, nil, testWorkerTasks(t, model, nil))
-	processor.now = func() time.Time { return now }
-	err := processor.processNotificationRecords(ctx, []NotificationRecord{
-		{ContextID: "ctx_1", NotificationEvent: ble.NotificationEvent{ID: "ev_1", SourceEventID: "ev_1", AppIdentifier: "com.sf", Title: "包裹", Message: "顺丰包裹已到"}},
-		{ContextID: "ctx_2", NotificationEvent: ble.NotificationEvent{ID: "ev_2", SourceEventID: "ev_2", AppIdentifier: "com.air", Title: "航班", Message: "航班延误至15点"}},
-	})
-	if !errors.Is(err, errMemoryEditsRejected) || !memoryTaskFailedDefinitively(err) {
-		t.Fatalf("multi-call notification recap = %v, want definitive errMemoryEditsRejected", err)
+	for _, tc := range []struct {
+		name  string
+		calls []llms.ToolCall
+	}{
+		{
+			name: "two_save_facts",
+			calls: []llms.ToolCall{
+				{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "save_fact", Arguments: `{"content":"顺丰包裹已到","expires_at":"` + expires + `","source_ids":["ctx_1"]}`}},
+				{ID: "call_2", Type: "function", FunctionCall: &llms.FunctionCall{Name: "save_fact", Arguments: `{"content":"航班延误至15点","expires_at":"` + expires + `","source_ids":["ctx_2"]}`}},
+			},
+		},
+		{
+			name: "unknown_tool_then_save_fact",
+			calls: []llms.ToolCall{
+				{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "unknown_tool", Arguments: `{}`}},
+				{ID: "call_2", Type: "function", FunctionCall: &llms.FunctionCall{Name: "save_fact", Arguments: `{"content":"顺丰包裹已到","expires_at":"` + expires + `","source_ids":["ctx_1"]}`}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			memoryDir := t.TempDir()
+			resp := &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: tc.calls}}}
+			model := &scriptedModel{responses: []*llms.ContentResponse{resp, contentResponse("DONE")}}
+			processor := NewNotificationMemoryProcessor(nil, memoryDir, nil, testWorkerTasks(t, model, nil))
+			processor.now = func() time.Time { return now }
+			err := processor.processNotificationRecords(ctx, []NotificationRecord{
+				{ContextID: "ctx_1", NotificationEvent: ble.NotificationEvent{ID: "ev_1", SourceEventID: "ev_1", AppIdentifier: "com.sf", Title: "包裹", Message: "顺丰包裹已到"}},
+				{ContextID: "ctx_2", NotificationEvent: ble.NotificationEvent{ID: "ev_2", SourceEventID: "ev_2", AppIdentifier: "com.air", Title: "航班", Message: "航班延误至15点"}},
+			})
+			if !errors.Is(err, errMemoryEditsRejected) || !memoryTaskFailedDefinitively(err) {
+				t.Fatalf("multi-call notification recap = %v, want definitive errMemoryEditsRejected", err)
+			}
+			saved, err := processor.temporary.Search(ctx, MemoryQuery{Limit: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(saved) != 0 {
+				t.Fatalf("partial notification facts were committed: %+v", saved)
+			}
+		})
 	}
-	saved, err := processor.temporary.Search(ctx, MemoryQuery{Limit: 10})
-	if err != nil {
+}
+
+// A forget tool call whose arguments fail to decode does not consume the
+// user's forget request if the model replies DONE without issuing a valid call.
+func TestMalformedForgetCallKeepsRequestRetryable(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	store.mu.Lock()
+	if err := store.writeLocked(memoryDocs{}, memoryDocs{User: "- 用户在星河科技上班"}, time.Now(), "test", nil); err != nil {
+		store.mu.Unlock()
 		t.Fatal(err)
 	}
-	if len(saved) != 0 {
-		t.Fatalf("partial notification facts were committed: %+v", saved)
+	store.mu.Unlock()
+	if err := store.AppendMaterial([]string{"把我公司的信息忘掉"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	badForget := &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{
+		{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "forget", Arguments: `{"file":"user.md","lines":"- 用户在星河科技上班"}`}},
+	}}}}
+	model := &scriptedModel{responses: []*llms.ContentResponse{badForget, contentResponse("DONE")}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, model, nil), location: time.UTC, now: time.Now}
+	err := consolidator.ConsolidateIfStale(ctx)
+	if !errors.Is(err, errMemoryEditsRejected) {
+		t.Fatalf("malformed forget = %v, want errMemoryEditsRejected", err)
+	}
+	store.mu.Lock()
+	remaining, readErr := store.readMaterialLocked()
+	store.mu.Unlock()
+	if readErr != nil || len(remaining) != 1 {
+		t.Fatalf("forget request was consumed after malformed forget call: remaining=%+v err=%v", remaining, readErr)
 	}
 }
 

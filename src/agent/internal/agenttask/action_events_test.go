@@ -2,6 +2,7 @@ package agenttask
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -614,5 +615,93 @@ func TestWaitFollowsATaskRestoredFromItsCheckpoint(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the waiter was not woken by the restored task")
+	}
+}
+
+// A failed queue restore keeps dispatch paused and preserves released waiters
+// so a subsequent valid attach can still restore and complete the task.
+func TestFailedSetDeliveryQueueKeepsPausedAndPreservesWaiters(t *testing.T) {
+	dir := t.TempDir()
+	goodPath := filepath.Join(dir, "good.json")
+	goodQueue, err := eventqueue.Open(goodPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(checkpointActionRunner{resumed: make(chan string, 2)})
+	defer m.Close()
+	if err := m.SetDeliveryQueue(goodQueue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForPendingUserAction(t, m, task.ID)
+	waitResult := make(chan struct {
+		task Task
+		err  error
+	}, 1)
+	go func() {
+		got, waitErr := m.Wait(context.Background(), task.ID)
+		waitResult <- struct {
+			task Task
+			err  error
+		}{got, waitErr}
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		m.mu.RLock()
+		registered := m.tasks[task.ID] != nil && m.tasks[task.ID].done != nil
+		m.mu.RUnlock()
+		if registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Wait did not register completion channel")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	m.Suspend()
+	queued, err := m.Submit(Request{Kind: KindRecap, Prompt: "recap while paused", Silent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badQueue, err := eventqueue.Open(filepath.Join(dir, "bad.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := badQueue.PublishWithCheckpoint(eventqueue.Event{ID: "bad", Kind: EventUserAction, Version: 1, Payload: json.RawMessage(`{}`)}, actionCheckpointPrefix+"broken", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetDeliveryQueue(badQueue); err == nil {
+		t.Fatal("malformed checkpoint did not fail SetDeliveryQueue")
+	}
+	m.mu.RLock()
+	stillPaused := m.paused
+	waitersKept := m.releasedWaits[task.ID] != nil
+	m.mu.RUnlock()
+	if !stillPaused || !waitersKept {
+		t.Fatalf("after failed restore: paused=%t waitersKept=%t, want both true", stillPaused, waitersKept)
+	}
+	if got, _ := m.Query(queued.ID); got.Status != StatusQueued {
+		t.Fatalf("queued recap started after failed restore: %s", got.Status)
+	}
+	reopened, err := eventqueue.Open(goodPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ContinueAction(task.ID, waiting.PendingUserAction.ID, waiting.GoalRevision, "signed in"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-waitResult:
+		if got.err != nil || got.task.Status != StatusCompleted {
+			t.Fatalf("waiter after recovery = %+v err=%v, want completed", got.task, got.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter was not woken after valid queue attach")
 	}
 }

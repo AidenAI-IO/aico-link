@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -85,7 +84,7 @@ func BenchmarkNotificationMemoryProcessBatch(b *testing.B) {
 		if _, err := ctxStore.seedForBenchmark(context.Background(), events); err != nil {
 			b.Fatal(err)
 		}
-		model := &episodeMemoryScriptedModel{responses: []string{notificationIgnoreBatchResponse(events)}}
+		model := &episodeMemoryScriptedModel{responses: []string{"DONE"}}
 		processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(b, nativeFixture(model), nil))
 		processor.context.setConsumeDisabledForBenchmark(true)
 		b.StartTimer()
@@ -97,18 +96,4 @@ func BenchmarkNotificationMemoryProcessBatch(b *testing.B) {
 			b.Fatalf("model calls = %d, want one", got)
 		}
 	}
-}
-
-func notificationIgnoreBatchResponse(events []ble.NotificationEvent) string {
-	results := make([]notificationMemoryBatchResult, 0, len(events))
-	for index := range events {
-		results = append(results, notificationMemoryBatchResult{
-			ContextID: strconv.Itoa(index + 1),
-			Proposal: notificationMemoryProposal{
-				Actions: []notificationMemoryAction{{Action: "ignore"}},
-			},
-		})
-	}
-	data, _ := json.Marshal(notificationMemoryBatchResponse{Results: results})
-	return string(data)
 }

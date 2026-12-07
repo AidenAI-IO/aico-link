@@ -27,18 +27,20 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 	if queue == nil {
 		return nil
 	}
-	if m.paused {
-		m.paused = false
-		m.signalPending()
+	if err := m.restoreActionsLocked(); err != nil {
+		return err
 	}
-	err := m.restoreActionsLocked()
 	// A task whose checkpoint did not come back, as after a queue reset, is
 	// gone: wake whoever still waits for it.
 	for id, done := range m.releasedWaits {
 		close(done)
 		delete(m.releasedWaits, id)
 	}
-	return err
+	if m.paused {
+		m.paused = false
+		m.signalPending()
+	}
+	return nil
 }
 
 // Suspend stops all work and releases the delivery queue so its storage can

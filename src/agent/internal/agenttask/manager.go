@@ -1441,7 +1441,7 @@ func (m *Manager) takeRunnableLocked() []string {
 	var start, rest []string
 	for _, id := range m.pending {
 		item := m.tasks[id]
-		if item == nil || item.task.Status.terminal() {
+		if item == nil || item.task.Status.terminal() || item.finishing {
 			continue
 		}
 		kind := kindSlot(item.task.Kind)
@@ -1489,7 +1489,7 @@ func (m *Manager) runTask(taskID string) {
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
-		if !ok || m.closed || m.paused || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
+		if !ok || m.closed || m.paused || item.finishing || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
 			m.mu.Unlock()
 			return
 		}

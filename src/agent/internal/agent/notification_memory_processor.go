@@ -93,8 +93,9 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 				return MemoryBatchResult{HasPending: true}, err
 			}
 			if handled {
-				// A failed ingestion stays pending for its own retry.
-				return MemoryBatchResult{HasPending: consumeErr != nil}, consumeErr
+				// Retry if ingestion failed or if the review skipped publishing
+				// its marker due to a concurrent fact expiry/change.
+				return MemoryBatchResult{HasPending: consumeErr != nil || p.savedFactReviewPending()}, consumeErr
 			}
 		}
 		return MemoryBatchResult{HasPending: consumeErr != nil}, consumeErr
@@ -134,7 +135,7 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 		if !memoryTaskFailedDefinitively(err) {
 			return MemoryBatchResult{HasPending: true}, err
 		}
-		failures, stateErr := p.context.RecordMemoryFailure(ctx, processed[len(processed)-1].ContextID)
+		failures, stateErr := p.context.RecordMemoryFailure(ctx, notificationBatchFailureKey(batch, processed))
 		if stateErr != nil {
 			return MemoryBatchResult{HasPending: true}, errors.Join(err, stateErr)
 		}
@@ -162,7 +163,25 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 	if consumeErr != nil {
 		return MemoryBatchResult{HasPending: true}, consumeErr
 	}
-	return MemoryBatchResult{HasPending: len(remaining) > 0 || len(consumed) >= limit}, nil
+	hasPending := len(remaining) > 0 || len(consumed) >= limit
+	if !hasPending && p.tasks != nil && p.savedFactReviewPending() {
+		hasPending = true
+	}
+	return MemoryBatchResult{HasPending: hasPending}, nil
+}
+
+// notificationBatchFailureKey identifies the eligible notifications the recap
+// actually received, so newly arrived ignored/blank records do not reset the
+// failure counter for an unchanged failing batch.
+func notificationBatchFailureKey(batch, processed []NotificationRecord) string {
+	if len(batch) == 0 {
+		return processed[len(processed)-1].ContextID
+	}
+	ids := make([]string, len(batch))
+	for i, record := range batch {
+		ids[i] = record.ContextID
+	}
+	return strings.Join(ids, ",")
 }
 
 type notificationMemoryProposal struct {

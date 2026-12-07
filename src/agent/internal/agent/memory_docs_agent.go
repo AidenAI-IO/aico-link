@@ -73,16 +73,22 @@ type memoryAgentRun struct {
 	// rejected reports an edit that failed, whose content may be missing
 	// from the documents even if the run later finishes.
 	rejected bool
-	topics   map[string]memoryTopic
-	original map[string]memoryTopic
-	used     map[string]bool
+	// forgetRejected reports a forget call that failed to decode or validate
+	// before running, cleared if a later forget call applies in the same run.
+	forgetRejected bool
+	topics         map[string]memoryTopic
+	original       map[string]memoryTopic
+	used           map[string]bool
 }
 
-// recordRejectedCall marks the run when an edit, or a call the loop dropped,
-// could not run at all, so its content may be missing from the documents.
+// recordRejectedCall marks the run when an edit, forget, or a call the loop
+// dropped could not run at all.
 func (r *memoryAgentRun) recordRejectedCall(tool string) {
 	if tool == "edit" || tool == "" {
 		r.rejected = true
+	}
+	if tool == "forget" {
+		r.forgetRejected = true
 	}
 }
 
@@ -127,6 +133,9 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	})
 	if err != nil {
 		return memoryDocsRewriteResult{docs: current}, err
+	}
+	if run.forgetRejected {
+		return memoryDocsRewriteResult{docs: current}, fmt.Errorf("%w: forget call could not run", errMemoryEditsRejected)
 	}
 	proposed := run.docs
 	moved := map[string]bool{}
@@ -650,10 +659,12 @@ func (r *memoryAgentRun) search(query string) string {
 // both are redacted from the ledger when the run is committed.
 func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 	var results []string
+	applied := false
 	for _, line := range action.Lines {
 		result := r.edit(memoryAgentAction{File: action.File, Op: "delete", Old: line})
 		if strings.HasSuffix(result, ": ok") {
 			r.forgotten = append(r.forgotten, normalizeMemoryDocList(line))
+			applied = true
 		}
 		results = append(results, result)
 	}
@@ -664,12 +675,16 @@ func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 			continue
 		}
 		r.forget = append(r.forget, id)
+		applied = true
 		for _, record := range r.records {
 			if record.ID == id {
 				r.forgotten = append(r.forgotten, record.Content)
 			}
 		}
 		results = append(results, "forget: record "+id+" will be deleted")
+	}
+	if applied {
+		r.forgetRejected = false
 	}
 	if len(results) == 0 {
 		return "forget: give lines or record_ids"

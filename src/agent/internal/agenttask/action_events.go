@@ -121,6 +121,11 @@ func (m *Manager) restoreActionsLocked() error {
 }
 
 func (m *Manager) publishActionLocked(item *entry, action UserAction) error {
+	for _, tool := range item.task.Tools {
+		if tool.Implementation != nil {
+			return fmt.Errorf("task with bound in-memory tool %q cannot pause for a checkpointed user action", tool.Name())
+		}
+	}
 	action.ID = uuid.NewString()
 	task := item.task
 	task.PendingUserAction = &action

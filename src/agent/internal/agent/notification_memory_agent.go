@@ -23,7 +23,7 @@ import (
 //   - it has no tool to edit user.md or to add or delete now.md entries.
 const (
 	notificationAgentMaxSteps       = notificationAgentMaxActions + 1
-	notificationAgentMaxActions     = 16
+	notificationAgentMaxActions     = 20
 	notificationAgentStepMaxTokens  = 4000
 	notificationAgentTimeout        = notificationAgentMaxSteps * recapStepTimeout
 	notificationAgentMaxFactRunes   = 400
@@ -643,6 +643,25 @@ func (p *NotificationMemoryProcessor) savedFactsReviewed(docs memoryDocs) bool {
 	p.docStore.mu.Lock()
 	defer p.docStore.mu.Unlock()
 	return p.docStore.readStateLocked().Temporary == stableMemoryID(sig, docs.Now)
+}
+
+// savedFactReviewPending reports whether saved temporary facts exist and have
+// not yet been reviewed against the current non-empty now.md.
+func (p *NotificationMemoryProcessor) savedFactReviewPending() bool {
+	if p == nil || p.docStore == nil || p.temporary == nil {
+		return false
+	}
+	sig := storeIndexSignature(p.temporary)
+	if sig == "" {
+		return false
+	}
+	p.docStore.mu.Lock()
+	defer p.docStore.mu.Unlock()
+	docs, err := p.docStore.readLocked()
+	if err != nil || strings.TrimSpace(docs.Now) == "" {
+		return false
+	}
+	return p.docStore.readStateLocked().Temporary != stableMemoryID(sig, docs.Now)
 }
 
 func (p *NotificationMemoryProcessor) factsSignature() string {

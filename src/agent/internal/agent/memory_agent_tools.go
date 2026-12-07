@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -150,7 +149,7 @@ func submitMemoryTask(ctx context.Context, manager *agenttask.Manager, req agent
 		if memoryTaskConfirmed(result.Result) {
 			return nil
 		}
-		return fmt.Errorf("%w: %q", errMemoryTaskUnconfirmed, truncateRunes(strings.TrimSpace(result.Result), 200))
+		return errMemoryTaskUnconfirmed
 	default:
 		if result.Err != nil {
 			return result.Err
