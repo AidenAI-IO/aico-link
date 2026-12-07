@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -375,5 +376,54 @@ func TestLiveNotificationBatchLeavesAnOutstandingFactReview(t *testing.T) {
 	}
 	if handled, err := processor.maintainNotificationFacts(ctx); !handled || err != nil {
 		t.Fatalf("saved-fact review was settled by an unrelated batch: handled=%t err=%v", handled, err)
+	}
+}
+
+// A forget the documents already reflect is retried until the record is
+// deleted, so the record cannot stay searchable after a failed removal.
+func TestMemoryDocsRetriesAForgetWhoseRecordRemovalFailed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the removal fail")
+	}
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	recordsDir := filepath.Join(memoryDir, "long_term")
+	longTerm := NewLongTermMemoryStore(recordsDir)
+	store := newMemoryDocStore(memoryDir)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendMaterial([]string{"把我公司的信息忘掉"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "forget", "record_ids": ["employer"]}], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+	recordDir := filepath.Dir(longTerm.memoryPath("employer"))
+	if err := os.Chmod(recordDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := consolidator.ConsolidateIfStale(ctx)
+	if chmodErr := os.Chmod(recordDir, 0o700); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(longTerm.memoryPath("employer")); err != nil {
+		t.Fatalf("fixture: the removal did not fail: %v", err)
+	}
+	if pending := store.readStateForTest().PendingForget; pending["employer"] == 0 {
+		t.Fatalf("failed forget was not kept for retry: %+v", pending)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(longTerm.memoryPath("employer")); !os.IsNotExist(err) {
+		t.Fatalf("forgotten record still exists after the retry: %v", err)
+	}
+	if pending := store.readStateForTest().PendingForget; len(pending) != 0 {
+		t.Fatalf("retried forget stayed pending: %+v", pending)
 	}
 }

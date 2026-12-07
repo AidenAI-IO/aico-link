@@ -144,8 +144,21 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	purgeCtx := context.WithoutCancel(ctx)
 	deleted := 0
 	for _, id := range run.forget {
-		if c.longTerm != nil && c.longTerm.purge(purgeCtx, id, deletable[id]) == nil {
+		if c.longTerm == nil {
+			break
+		}
+		switch err := c.longTerm.purge(purgeCtx, id, deletable[id]); {
+		case err == nil:
 			deleted++
+		case errors.Is(err, errMemoryRevisionChanged):
+			// Edited since it was read: the new revision is not what the
+			// user asked to forget.
+		default:
+			if result.pendingForget == nil {
+				result.pendingForget = make(map[string]int)
+			}
+			result.pendingForget[id] = deletable[id]
+			c.logf("[memory-docs] forget record %s failed; retrying on the next run: %v", id, err)
 		}
 	}
 	c.logf("[memory-docs] agent run edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",

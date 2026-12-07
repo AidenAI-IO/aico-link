@@ -80,6 +80,10 @@ type memoryDocsState struct {
 	// FailedMaterial. Different material starts a new count.
 	Failures       int    `json:"failures,omitempty"`
 	FailedMaterial string `json:"failed_material,omitempty"`
+	// PendingForget maps records the user asked to forget, which the
+	// documents no longer state but whose removal failed, to the revision
+	// that was forgotten. Each run retries them first.
+	PendingForget map[string]int `json:"pending_forget,omitempty"`
 	// Cursors maps each session folder to the timestamp of the last message
 	// already consolidated. Material is read only after it, so a conversation
 	// is consolidated once and never reprocessed.
@@ -373,6 +377,8 @@ type memoryDocsRewriteResult struct {
 	docs     memoryDocs
 	accepted bool
 	conflict bool
+	// pendingForget holds forgotten records whose removal failed.
+	pendingForget map[string]int
 }
 
 func mergeMemoryDocsCursors(existing, next map[string]string) map[string]string {
@@ -418,6 +424,9 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := c.retryPendingForget(ctx, state.PendingForget); err != nil {
+		return err
+	}
 
 	fromSessions, cursors, materialPending, err := c.sessionMaterial(state.Cursors)
 	if err != nil {
@@ -451,6 +460,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	// unprocessed and wait for the next run.
 	batch, pending := memoryDocsRecordBatch(changed, memoryDocsRecordBatchChars, memoryAgentRecordBatchMax)
 
+	var pendingForget map[string]int
 	nowBeforeUserPass := docs.Now
 	accepted, processed := false, false
 	// The user's own words and saved records are consolidated without any
@@ -462,6 +472,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			NewUserMessages: material, SavedRecords: batch, ExistingRecords: existing,
 		}
 		res, err := c.agentRewrite(ctx, docs, input, records, now, known)
+		pendingForget = res.pendingForget
 		if err == nil && res.conflict {
 			c.logf("[memory-docs] skipped commit after a source record or document changed; keeping material for retry")
 			return c.markMaterialPending()
@@ -538,6 +549,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		ConsolidatedAt:  liveState.ConsolidatedAt,
 		RecordsPending:  len(pending) > 0 || arrived,
 		Cursors:         mergeMemoryDocsCursors(liveState.Cursors, cursors),
+		PendingForget:   mergePendingForget(liveState.PendingForget, pendingForget),
 		MaterialPending: materialPending || queueRemaining,
 	}
 	inBatch := make(map[string]bool, len(batch))
@@ -565,6 +577,49 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		c.logf("[memory-docs] regenerate topic index failed: %v", err)
 	}
 	return c.store.writeStateLocked(next)
+}
+
+// retryPendingForget deletes forgotten records whose removal failed in an
+// earlier run, and keeps the ones that fail again for the next run.
+func (c *memoryDocsConsolidator) retryPendingForget(ctx context.Context, pending map[string]int) error {
+	if len(pending) == 0 || c.longTerm == nil {
+		return nil
+	}
+	remaining := make(map[string]int)
+	for id, revision := range pending {
+		if err := c.longTerm.purge(ctx, id, revision); err != nil && !errors.Is(err, errMemoryRevisionChanged) {
+			remaining[id] = revision
+			c.logf("[memory-docs] forget record %s failed again; retrying on the next run: %v", id, err)
+		}
+	}
+	if len(remaining) == len(pending) {
+		return nil
+	}
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	state := c.store.readStateLocked()
+	for id := range state.PendingForget {
+		if _, failed := remaining[id]; !failed {
+			if _, retried := pending[id]; retried {
+				delete(state.PendingForget, id)
+			}
+		}
+	}
+	return c.store.writeStateLocked(state)
+}
+
+func mergePendingForget(existing, next map[string]int) map[string]int {
+	if len(existing) == 0 && len(next) == 0 {
+		return nil
+	}
+	merged := make(map[string]int, len(existing)+len(next))
+	for id, revision := range existing {
+		merged[id] = revision
+	}
+	for id, revision := range next {
+		merged[id] = revision
+	}
+	return merged
 }
 
 // recordFailure counts a definitive failure of attempt and returns how many

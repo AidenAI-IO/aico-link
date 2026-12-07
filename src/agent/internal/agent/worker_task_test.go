@@ -519,3 +519,18 @@ func TestInMemoryWorkersDoNotWaitForTheGUILane(t *testing.T) {
 		}
 	}
 }
+
+// The output reservation comes from the pinned generation's configuration,
+// not from a configuration reloaded after the worker started.
+func TestWorkerOutputReservationFollowsThePinnedGeneration(t *testing.T) {
+	root := NewModelManager(ModelConfig{Provider: "fake", Model: "first", MaxResponseTokens: 4096}, ProxyConfig{})
+	pinned := root.generation()
+	root.replaceConfig(ModelConfig{Provider: "fake", Model: "second", MaxResponseTokens: 512}, t.TempDir())
+	live := Config{Model: ModelConfig{Provider: "fake", Model: "second", MaxResponseTokens: 512}}
+	if got := workerOutputReservation(pinned, live, 0); got != 4096 {
+		t.Fatalf("reservation = %d, want the pinned generation's 4096", got)
+	}
+	if got := workerOutputReservation(pinned, live, 1000); got != 1000 {
+		t.Fatalf("task budget = %d, want 1000", got)
+	}
+}

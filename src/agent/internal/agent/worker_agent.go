@@ -204,13 +204,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		}
 	}
 	if contextWindow := m.Spec().ContextWindow; contextWindow > 0 {
-		maxResponseTokens := defaultOutputReservation(m.Spec())
-		if cfg.Model.MaxResponseTokens > 0 {
-			maxResponseTokens = cfg.Model.MaxResponseTokens
-		}
-		if task.MaxTokens > 0 {
-			maxResponseTokens = task.MaxTokens
-		}
+		maxResponseTokens := workerOutputReservation(m, cfg, task.MaxTokens)
 		if usableInputBudget := toolResultUsableInputBudget(contextWindow, maxResponseTokens); usableInputBudget > 0 {
 			contextCompactor := compactor.NewCompactor(compactor.DefaultProtectRule, tracked)
 			if location, _, tzErr := loadConfiguredTimezone(cfg.TimezoneOrDefault()); tzErr == nil {
@@ -241,6 +235,24 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		return RunResult{}, fmt.Errorf("%w: %s", errWorkerIncomplete, answer)
 	}
 	return RunResult{Output: answer}, err
+}
+
+// workerOutputReservation is the output budget a worker run reserves: the
+// task's own limit, or else the response limit of the model generation the run
+// pinned, so a reload during the run cannot shrink it below what the pinned
+// model's requests may use.
+func workerOutputReservation(m model.Model, live Config, taskMaxTokens int) int {
+	if taskMaxTokens > 0 {
+		return taskMaxTokens
+	}
+	modelCfg := live.Model
+	if manager, ok := m.(*ModelManager); ok {
+		modelCfg = manager.config
+	}
+	if modelCfg.MaxResponseTokens > 0 {
+		return modelCfg.MaxResponseTokens
+	}
+	return defaultOutputReservation(m.Spec())
 }
 
 type workerUsage struct {
