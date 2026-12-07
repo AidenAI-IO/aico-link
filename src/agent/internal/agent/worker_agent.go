@@ -43,10 +43,11 @@ func (m *workerModel) GenerateContentFromMessageList(ctx context.Context, list [
 }
 
 func (m *workerModel) generate(opts []llms.CallOption, call func([]llms.CallOption) (*llms.ContentResponse, error)) (*llms.ContentResponse, error) {
+	limit := m.maxTokens
 	for attempt := 0; attempt < 2; attempt++ {
 		callOptions := opts
-		if m.maxTokens > 0 {
-			callOptions = append(callOptions, llms.WithMaxTokens(m.maxTokens*(attempt+1)))
+		if limit > 0 {
+			callOptions = append(callOptions, llms.WithMaxTokens(limit))
 		}
 		response, err := call(callOptions)
 		if err != nil {
@@ -62,7 +63,10 @@ func (m *workerModel) generate(opts []llms.CallOption, call func([]llms.CallOpti
 		choice := response.Choices[0]
 		if isOutputTruncatedStopReason(choice.StopReason) {
 			if attempt == 0 {
-				continue
+				if next := m.retryLimit(limit, usage.input); next > limit {
+					limit = next
+					continue
+				}
 			}
 			return nil, errModelOutputTruncated
 		}
@@ -74,6 +78,21 @@ func (m *workerModel) generate(opts []llms.CallOption, call func([]llms.CallOpti
 		return response, nil
 	}
 	return nil, errModelOutputTruncated
+}
+
+// retryLimit is the output limit for retrying a truncated reply: twice the
+// limit, but no more than the context window leaves after the prompt the
+// provider reported. Without a limit or a known window it doubles; a result
+// that is not larger means no retry fits.
+func (m *workerModel) retryLimit(limit, promptTokens int) int {
+	if limit <= 0 {
+		return 0
+	}
+	next := 2 * limit
+	if window := m.Model.Spec().ContextWindow; window > 0 && promptTokens > 0 {
+		next = min(next, window-promptTokens)
+	}
+	return next
 }
 
 // resolveWorkerTools preserves the producer's order and bindings. Device tools

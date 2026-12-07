@@ -1,10 +1,15 @@
 package agent
 
 import (
+	"aico-agent/internal/agent/compactor"
+	"aico-agent/internal/agent/contextmanager"
 	"context"
 	"errors"
+	"fmt"
+	"github.com/tmc/langchaingo/chains"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -532,5 +537,110 @@ func TestWorkerOutputReservationFollowsThePinnedGeneration(t *testing.T) {
 	}
 	if got := workerOutputReservation(pinned, live, 1000); got != 1000 {
 		t.Fatalf("task budget = %d, want 1000", got)
+	}
+}
+
+// Threshold and overflow compaction of an in-memory worker keep the summary
+// in memory: no chunk reaches the root Runtime's searchable history.
+func TestEphemeralCompactionWritesNoChunk(t *testing.T) {
+	configDir := ensureTestConfigDir(t, t.TempDir())
+	rt := &Runtime{config: Config{ConfigDir: configDir}}
+	summarizer := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary of the earlier turns")}}
+	list := []messages.Message{{Role: messages.MessageRoleSystem, Content: "Work."}}
+	for i := 0; i < 12; i++ {
+		list = append(list,
+			messages.Message{Role: messages.MessageRoleUser, Content: fmt.Sprintf("private step %d", i), Timestamp: time.Now()},
+			messages.Message{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("done %d", i), Timestamp: time.Now()})
+	}
+	budget := &runContextBudget{runtime: rt, compactor: compactor.NewCompactor(compactor.DefaultProtectRule, summarizer), ephemeral: true}
+	if _, compacted, err := budget.compact(context.Background(), contextmanager.NewInMemory(list), "test"); err != nil || !compacted {
+		t.Fatalf("fixture did not compact: compacted=%t err=%v", compacted, err)
+	}
+	if _, err := os.Stat(filepath.Join(agentpath.ContextManagerSessionFolder(configDir), "chunks")); !os.IsNotExist(err) {
+		t.Fatalf("an in-memory worker wrote a chunk to the shared history: %v", err)
+	}
+}
+
+// A GUI task dispatched without its own tool list uses the catalog current
+// when it runs, so a tool that disappeared while it waited does not fail it.
+func TestGUIWorkerWithoutAToolListUsesTheCurrentCatalog(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Opened.")}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	request := RunRequest{Input: "open settings", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Prompt: "open settings"}}
+	if _, err := rt.RunWorker(context.Background(), "task-catalog", request); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range model.tools[0] {
+		names = append(names, tool.Function.Name)
+	}
+	if !slices.Contains(names, "request_user_action") {
+		t.Fatalf("worker tools = %v, want the current catalog", names)
+	}
+	if !runtimeModelCallContains(model.messages[0], rt.WorkerSystemPrompt()) {
+		t.Fatal("worker did not use the current GUI system prompt")
+	}
+}
+
+// ConAct tools a task names explicitly are unavailable while ConAct is off,
+// like any other missing tool, instead of being dropped silently.
+func TestGUIWorkerRejectsConActToolsWhileConActIsOff(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly.", Benchmark: BenchmarkConfig{Headless: true}})
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{}}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	if rt.ConfigSnapshot().supportsConact() {
+		t.Fatal("fixture: ConAct is on")
+	}
+	request := RunRequest{Input: "fold", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Prompt: "fold", Tools: agenttask.NamedTools(conactFold)}}
+	if _, err := rt.RunWorker(context.Background(), "task-conact", request); err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("err = %v, want the ConAct tool reported unavailable", err)
+	}
+}
+
+type windowedTruncatingModel struct {
+	window     int
+	prompt     int
+	maxTokens  []int
+	truncateAt int
+}
+
+func (m *windowedTruncatingModel) GenerateContent(_ context.Context, _ []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	var options llms.CallOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	m.maxTokens = append(m.maxTokens, options.MaxTokens)
+	reason := "stop"
+	if len(m.maxTokens) <= m.truncateAt {
+		reason = "length"
+	}
+	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "DONE", StopReason: reason, GenerationInfo: map[string]any{"prompt_tokens": m.prompt}}}}, nil
+}
+func (m *windowedTruncatingModel) Call(context.Context, string, ...llms.CallOption) (string, error) {
+	return "", nil
+}
+func (m *windowedTruncatingModel) CallOptions() []chains.ChainCallOption { return nil }
+func (m *windowedTruncatingModel) Spec() model.ModelSpec {
+	return model.ModelSpec{ContextWindow: m.window}
+}
+
+// A truncated reply is retried with more room only as far as the context
+// window allows after the prompt the provider reported.
+func TestWorkerTruncationRetryStaysInsideTheContextWindow(t *testing.T) {
+	capped := &windowedTruncatingModel{window: 16384, prompt: 10000, truncateAt: 1}
+	tracked := &workerModel{Model: capped, maxTokens: 4000}
+	if _, err := tracked.GenerateContent(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(capped.maxTokens) != 2 || capped.maxTokens[0] != 4000 || capped.maxTokens[1] != 6384 {
+		t.Fatalf("max tokens per attempt = %v, want [4000 6384]", capped.maxTokens)
+	}
+	full := &windowedTruncatingModel{window: 16384, prompt: 12384, truncateAt: 1}
+	tracked = &workerModel{Model: full, maxTokens: 4000}
+	if _, err := tracked.GenerateContent(context.Background(), nil); !errors.Is(err, errModelOutputTruncated) || len(full.maxTokens) != 1 {
+		t.Fatalf("err=%v attempts=%v, want truncation without a retry that cannot fit", err, full.maxTokens)
 	}
 }

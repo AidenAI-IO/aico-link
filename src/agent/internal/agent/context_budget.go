@@ -221,7 +221,7 @@ func (b *runContextBudget) guard(ctx context.Context, manager *contextmanager.Co
 
 func (b *runContextBudget) compact(ctx context.Context, manager *contextmanager.ContextManager, reason string) (*contextmanager.ContextManager, bool, error) {
 	// Tag summary calls so their prompt becomes a `summarize-context` generation.
-	newManager, compacted, compactErr := b.compactor.Compact(withTelemetryRole(ctx, telemetryRoleCompaction), manager, b.runtime.sessionChunkWriter())
+	newManager, compacted, compactErr := b.compactor.Compact(withTelemetryRole(ctx, telemetryRoleCompaction), manager, b.chunkWriter())
 	if b.recorder != nil {
 		b.recorder.RecordEvent(contextCompactionEvent(b.compactor.LastCompactionStats(), compacted, compactErr, reason))
 	}

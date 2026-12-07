@@ -2297,7 +2297,7 @@ func (r *Runtime) installMemoryPlane(plane *FilesystemMemoryPlane) {
 	r.memoryPlane = plane
 }
 
-// WorkerSystemPrompt is the system prompt stamped onto a GUI task. It depends
+// WorkerSystemPrompt is the system prompt of a GUI worker. It depends
 // only on configuration, skills and tools, so GUI tasks share a cacheable
 // prefix. The user profile reaches the worker in its first state message.
 func (r *Runtime) WorkerSystemPrompt() string {
@@ -2305,18 +2305,6 @@ func (r *Runtime) WorkerSystemPrompt() string {
 		return ""
 	}
 	return r.buildAgentProfile(r.skills, r.availableTools(), "").SystemPrompt
-}
-
-// WorkerToolNames is the device tool catalog stamped onto a GUI task.
-func (r *Runtime) WorkerToolNames() []string {
-	if r == nil {
-		return nil
-	}
-	names := toolNamesFromTools(r.availableTools())
-	if r.ConfigSnapshot().supportsConact() {
-		names = append(names, conactFold, conactSearch, conactGoto)
-	}
-	return names
 }
 
 // MemoryTaskStarted pauses idle memory maintenance while a foreground

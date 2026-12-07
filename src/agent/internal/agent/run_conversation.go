@@ -126,11 +126,15 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 }
 
 // runTools resolves the tools a run exposes. A Worker gets the tools its task
-// names. The user agent gets its focused foreground tools; a Runtime without
-// one gets every registered tool. ConAct tools are created with the device
-// session, so a Worker's ConAct names are returned separately; nil exposes all
-// run-local ConAct tools.
+// names, or the catalog current when it runs if the task names none. The user
+// agent gets its focused foreground tools; a Runtime without one gets every
+// registered tool. ConAct tools are created with the device session, so a
+// Worker's ConAct names are returned separately; nil exposes all run-local
+// ConAct tools. A named ConAct tool is unavailable while ConAct is off.
 func (r *Runtime) runTools(worker *agenttask.Request) ([]langtools.Tool, []string, error) {
+	if worker != nil && len(worker.Tools) == 0 {
+		return r.availableTools(), nil, nil
+	}
 	if worker == nil {
 		if r.userController != nil {
 			r.userConfigMu.RLock()
@@ -145,6 +149,9 @@ func (r *Runtime) runTools(worker *agenttask.Request) ([]langtools.Tool, []strin
 		switch tool.Name() {
 		case conactFold, conactSearch, conactGoto:
 			if tool.Implementation == nil {
+				if !r.ConfigSnapshot().supportsConact() {
+					return nil, nil, fmt.Errorf("worker tool %q is unavailable", tool.Name())
+				}
 				conact = append(conact, tool.Name())
 				continue
 			}
