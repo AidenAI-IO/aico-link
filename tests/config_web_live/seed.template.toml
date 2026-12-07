@@ -1,0 +1,71 @@
+# Starting agent.toml for the Config Web live tests (grouped schema).
+#
+# run.py fills ${NAME} and ${NAME:-default} from the environment: keys come
+# from GitHub secrets, endpoints and account IDs from repository variables
+# (see README.md). The rendered file stays in the job's temporary directory
+# and is never uploaded. Records here are what the cases use; keep their
+# names in step with pc_cases.py, voice.py and preflight.py.
+
+[basic_settings.language_timezone]
+locale = "zh-CN"
+timezone = "Asia/Shanghai"
+
+[basic_settings.device]
+device_type = "Android"
+
+[conversation_settings.agent]
+mcp_enabled = true
+
+[conversation_settings.search]
+provider = "duckduckgo"
+
+# Main model: DeepSeek (A group, backup cases). DeepSeek has no custom Base URL.
+[model_settings.providers.deepseek]
+type = "deepseek"
+api_key = "${CONFIG_WEB_DEEPSEEK_API_KEY}"
+
+[model_settings.model]
+provider = "deepseek"
+model = "deepseek-flash"
+reasoning_effort = "low"
+
+# Decision model (A-14).
+[model_settings.decision]
+enabled = true
+provider = "gemini"
+api_key = "${CONFIG_WEB_GEMINI_API_KEY}"
+
+[voice_settings.mode]
+input_mode = "stt"
+
+# STT: Tencent Cloud ASR (B-02, TTS -> STT loopback).
+[voice_settings.classic.stt.providers.tencent-asr]
+type = "tencent-asr"
+app_id = "${CONFIG_WEB_TENCENT_ASR_APP_ID}"
+region = "${CONFIG_WEB_TENCENT_ASR_REGION:-ap-guangzhou}"
+secret_id = "${CONFIG_WEB_TENCENT_ASR_SECRET_ID}"
+secret_key = "${CONFIG_WEB_TENCENT_ASR_SECRET_KEY}"
+
+[voice_settings.classic.stt]
+provider = "tencent-asr"
+
+# TTS: Alibaba Cloud (B-03, loopback).
+[voice_settings.classic.tts.providers.alicloud]
+type = "alicloud"
+api_key = "${CONFIG_WEB_ALICLOUD_API_KEY}"
+model = "${CONFIG_WEB_ALICLOUD_TTS_MODEL:-qwen3-tts-flash-realtime}"
+
+[voice_settings.classic.tts]
+provider = "alicloud"
+
+# Realtime: Qwen (C group). An empty endpoint selects the provider default.
+[voice_settings.realtime.providers.qwen]
+type = "qwen"
+api_key = "${CONFIG_WEB_QWEN_API_KEY}"
+endpoint = "${CONFIG_WEB_QWEN_REALTIME_ENDPOINT:-}"
+
+[voice_settings.realtime]
+provider = "qwen"
+
+[advanced_settings.runtime.telemetry]
+enabled = false
