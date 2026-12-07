@@ -175,6 +175,11 @@ func TestMainModelCatalogOpenRouterAndOllama(t *testing.T) {
 func TestMainModelSpecUsesSelectedOpenRouterRecord(t *testing.T) {
 	t.Setenv("AICO_TEST_CATALOG_KEY", "account-key")
 	options := testOptions(t)
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write the config after startup so the model metadata test skips the storage poller.
 	if err := os.WriteFile(options.AgentConfigPath, []byte(`
 [model_settings.model]
 provider = "openai"
@@ -185,10 +190,6 @@ type = "openrouter"
 api_key = "$AICO_TEST_CATALOG_KEY"
 base_url = "https://example.invalid/v1"
 `), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	server, err := NewServer(options)
-	if err != nil {
 		t.Fatal(err)
 	}
 	server.mainModelsClient = &http.Client{Transport: decisionCatalogTransport(func(req *http.Request) (*http.Response, error) {
