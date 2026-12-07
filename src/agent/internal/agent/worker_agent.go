@@ -10,7 +10,6 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
-	"aico-agent/internal/agent/tokencounter"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/stream"
 	"github.com/google/uuid"
@@ -32,21 +31,20 @@ type workerModel struct {
 }
 
 func (m *workerModel) GenerateContent(ctx context.Context, msgs []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
-	return m.generate(opts, tokencounter.EstimateLLMMessageListTokens(msgs), func(options []llms.CallOption) (*llms.ContentResponse, error) {
+	return m.generate(opts, func(options []llms.CallOption) (*llms.ContentResponse, error) {
 		return m.Model.GenerateContent(ctx, msgs, options...)
 	})
 }
 
 func (m *workerModel) GenerateContentFromMessageList(ctx context.Context, list []messages.Message, opts ...llms.CallOption) (*llms.ContentResponse, error) {
-	return m.generate(opts, tokencounter.EstimateMessagesTokens(list), func(options []llms.CallOption) (*llms.ContentResponse, error) {
+	return m.generate(opts, func(options []llms.CallOption) (*llms.ContentResponse, error) {
 		return generateFromMessageList(ctx, m.Model, list, options...)
 	})
 }
 
 // generate calls the model and retries a truncated reply once with more
-// room. messageTokens estimates the request's messages, for providers that
-// report no prompt usage.
-func (m *workerModel) generate(opts []llms.CallOption, messageTokens int, call func([]llms.CallOption) (*llms.ContentResponse, error)) (*llms.ContentResponse, error) {
+// room.
+func (m *workerModel) generate(opts []llms.CallOption, call func([]llms.CallOption) (*llms.ContentResponse, error)) (*llms.ContentResponse, error) {
 	limit := m.maxTokens
 	for attempt := 0; attempt < 2; attempt++ {
 		callOptions := opts
@@ -67,17 +65,7 @@ func (m *workerModel) generate(opts []llms.CallOption, messageTokens int, call f
 		choice := response.Choices[0]
 		if isOutputTruncatedStopReason(choice.StopReason) {
 			if attempt == 0 {
-				promptTokens := usage.input
-				if promptTokens <= 0 {
-					var options llms.CallOptions
-					for _, option := range opts {
-						if option != nil {
-							option(&options)
-						}
-					}
-					promptTokens = messageTokens + tokencounter.EstimateToolSchemaTokens(options)
-				}
-				if next := m.retryLimit(limit, promptTokens); next > limit {
+				if next := m.retryLimit(limit, usage.input); next > limit {
 					limit = next
 					continue
 				}
@@ -95,18 +83,23 @@ func (m *workerModel) generate(opts []llms.CallOption, messageTokens int, call f
 }
 
 // retryLimit is the output limit for retrying a truncated reply: twice the
-// limit, but no more than the context window leaves after the prompt. Without
-// a limit or a known window it doubles; a result that is not larger means no
-// retry fits.
+// limit, but no more than the context window leaves after the prompt the
+// provider reported. With a known window but no reported prompt size the room
+// is unknown, so there is no retry; a local estimate can undercount the
+// provider's tokenizer and overflow the window. Without a limit or a known
+// window it doubles. A result that is not larger means no retry fits.
 func (m *workerModel) retryLimit(limit, promptTokens int) int {
 	if limit <= 0 {
 		return 0
 	}
-	next := 2 * limit
-	if window := m.Model.Spec().ContextWindow; window > 0 && promptTokens > 0 {
-		next = min(next, window-promptTokens)
+	window := m.Model.Spec().ContextWindow
+	if window <= 0 {
+		return 2 * limit
 	}
-	return next
+	if promptTokens <= 0 {
+		return 0
+	}
+	return min(2*limit, window-promptTokens)
 }
 
 // resolveWorkerTools preserves the producer's order and bindings. Device tools
