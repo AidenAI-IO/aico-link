@@ -25,7 +25,7 @@ const (
 	notificationAgentMaxSteps       = notificationAgentMaxActions + 1
 	notificationAgentMaxActions     = 16
 	notificationAgentStepMaxTokens  = 4000
-	notificationAgentTimeout        = 60 * time.Second
+	notificationAgentTimeout        = notificationAgentMaxSteps * recapStepTimeout
 	notificationAgentMaxFactRunes   = 400
 	notificationAgentMaxStatusRunes = 100
 	notificationAgentSearchResults  = 8
@@ -84,8 +84,10 @@ type notificationAgentRun struct {
 	now  time.Time
 	docs memoryDocs
 	// factsReviewed reports that the saved facts were already reviewed
-	// against now.md when the batch started.
+	// against now.md when the batch started, and factsSignature identifies
+	// those facts.
 	factsReviewed    bool
+	factsSignature   string
 	recordsByContext map[string]NotificationRecord
 	factsByID        map[string]MemoryResult
 	seenFactIDs      map[string]bool
@@ -171,6 +173,7 @@ func (p *NotificationMemoryProcessor) processNotificationRecords(ctx context.Con
 	run := &notificationAgentRun{
 		now:              now,
 		docs:             docs,
+		factsSignature:   p.factsSignature(),
 		factsReviewed:    p.savedFactsReviewed(docs),
 		recordsByContext: make(map[string]NotificationRecord, len(records)),
 		factsByID:        make(map[string]MemoryResult, len(existingFacts)),
@@ -197,7 +200,7 @@ func (p *NotificationMemoryProcessor) processNotificationRecords(ctx context.Con
 		MaxIterations: notificationAgentMaxSteps, MaxTokens: notificationAgentStepMaxTokens,
 	})
 	if err != nil {
-		return err
+		return recapRunError(ctx, err)
 	}
 
 	if err := p.commitNotificationAgentRun(ctx, run); err != nil {
@@ -509,9 +512,9 @@ func (p *NotificationMemoryProcessor) maintainNotificationFacts(ctx context.Cont
 	if err != nil || sig == "" || stableMemoryID(sig, docs.Now) == state.Temporary || docs.Now == "" {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, notificationAgentTimeout)
+	reviewCtx, cancel := context.WithTimeout(ctx, notificationAgentTimeout)
 	defer cancel()
-	return true, p.annotateSavedFacts(ctx, sig, docs)
+	return true, recapRunError(ctx, p.annotateSavedFacts(reviewCtx, sig, docs))
 }
 
 func (p *NotificationMemoryProcessor) annotateSavedFacts(ctx context.Context, sig string, docs memoryDocs) error {
@@ -620,7 +623,17 @@ func (p *NotificationMemoryProcessor) savedFactsReviewed(docs memoryDocs) bool {
 	return p.docStore.readStateLocked().Temporary == stableMemoryID(sig, docs.Now)
 }
 
+func (p *NotificationMemoryProcessor) factsSignature() string {
+	if p.temporary == nil {
+		return ""
+	}
+	return storeIndexSignature(p.temporary)
+}
+
 func (p *NotificationMemoryProcessor) commitNotificationAgentRun(ctx context.Context, run *notificationAgentRun) error {
+	// A fact written by anything else while the recap ran was not reviewed by
+	// it, so the saved-fact review stays outstanding.
+	factsUnchanged := p.factsSignature() == run.factsSignature
 	if p.temporary != nil {
 		// Apply removals first.
 		for id := range run.removes {
@@ -671,7 +684,7 @@ func (p *NotificationMemoryProcessor) commitNotificationAgentRun(ctx context.Con
 	// reviewed only when nothing was outstanding before the batch: an earlier
 	// fact not yet checked against now.md still needs the saved-fact review.
 	// Without now.md, the review runs once now.md is populated.
-	if run.factsReviewed && p.docStore != nil && p.temporary != nil && strings.TrimSpace(run.docs.Now) != "" {
+	if run.factsReviewed && factsUnchanged && p.docStore != nil && p.temporary != nil && strings.TrimSpace(run.docs.Now) != "" {
 		sig := stableMemoryID(storeIndexSignature(p.temporary), run.docs.Now)
 		p.docStore.mu.Lock()
 		state := p.docStore.readStateLocked()

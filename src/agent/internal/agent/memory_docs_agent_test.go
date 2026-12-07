@@ -377,3 +377,26 @@ func TestMemoryAgentKeepsRecordsWhenAnEditWasRejected(t *testing.T) {
 		t.Fatalf("kept records were consolidated again: calls=%d err=%v", scripted.calls, err)
 	}
 }
+
+// An edit whose arguments cannot be decoded never ran, so it counts as a
+// rejected edit and the batch keeps its records.
+func TestMemoryAgentKeepsRecordsWhenEditArgumentsAreMalformed(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "allergy", Type: "profile", Content: "用户对花生过敏。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": ["- 用户对花生过敏"]}], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(longTerm.memoryPath("allergy")); err != nil {
+		t.Fatalf("record was deleted after a malformed edit: %v", err)
+	}
+}

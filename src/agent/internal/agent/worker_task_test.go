@@ -655,3 +655,72 @@ func TestWorkerTruncationWithoutPromptUsageDoesNotRetry(t *testing.T) {
 		t.Fatalf("err=%v attempts=%v, want truncation without a retry", err, unreported.maxTokens)
 	}
 }
+
+// A hardware reload holds the config lock and then waits for the Worker lock.
+// A device-bound worker holding the Worker lock must not then wait for the
+// config lock.
+func TestDeviceWorkerDoesNotDeadlockWithAHardwareReload(t *testing.T) {
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	runtime.configOperations.Lock()
+	ran := make(chan struct{})
+	go func() {
+		defer close(ran)
+		request := &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "tap", Tools: agenttask.NamedTools("tap")}
+		_, _ = runtime.RunWorker(context.Background(), "task-device", RunRequest{Input: "tap", Worker: request})
+	}()
+	// Let the worker take the Worker lock first.
+	time.Sleep(100 * time.Millisecond)
+	reloaded := make(chan struct{})
+	go func() {
+		runtime.workerOperations.Lock()
+		runtime.workerOperations.Unlock()
+		runtime.configOperations.Unlock()
+		close(reloaded)
+	}()
+	select {
+	case <-reloaded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker and the hardware reload deadlocked")
+	}
+	select {
+	case <-ran:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker did not finish after the reload")
+	}
+}
+
+// The loop runs one tool call per turn. When a response asks for more, the
+// model is told the others did not run, so a recap resends them instead of
+// assuming its edits were applied.
+func TestWorkerReportsToolCallsThatDidNotRun(t *testing.T) {
+	twoCalls := &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{
+		{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "note", Arguments: `{"text":"coffee"}`}},
+		{ID: "call_2", Type: "function", FunctionCall: &llms.FunctionCall{Name: "note", Arguments: `{"text":"allergy"}`}},
+	}}}}
+	model := &scriptedModel{responses: []*llms.ContentResponse{twoCalls, contentResponse("DONE")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	var ran []string
+	note := memoryTool{name: "note", description: "Record a note.", schema: objectArgsSchema(map[string]any{"text": stringArgSchema("text")}, "text"),
+		call: func(input string) (string, error) { ran = append(ran, input); return "ok", nil }}
+	request := &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{agenttask.Bind(note)}}
+	if _, err := runtime.RunWorker(context.Background(), "task-calls", RunRequest{Input: "work", Worker: request}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) != 1 {
+		t.Fatalf("ran %d calls, want 1", len(ran))
+	}
+	told := false
+	if len(model.messages) == 2 {
+		for _, message := range model.messages[1] {
+			for _, part := range message.Parts {
+				if result, ok := part.(llms.ToolCallResponse); ok && strings.Contains(result.Content, "1 other tool call") {
+					told = true
+				}
+			}
+		}
+	}
+	if !told {
+		t.Fatalf("the model was not told a call did not run: %+v", model.messages)
+	}
+}

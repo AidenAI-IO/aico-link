@@ -40,6 +40,22 @@ type actionCheckpoint struct {
 	SessionID      string `json:"backend_session_id,omitempty"`
 	ResumePrompt   string `json:"resume_prompt,omitempty"`
 	ResumeRevision uint64 `json:"resume_revision,omitempty"`
+	// Definition keeps the parts of an explicit task definition that the
+	// public task view omits. A task without one uses the current defaults.
+	Definition *taskDefinition `json:"definition,omitempty"`
+}
+
+type taskDefinition struct {
+	SystemPrompt  string `json:"system_prompt,omitempty"`
+	MaxIterations int    `json:"max_iterations,omitempty"`
+	MaxTokens     int    `json:"max_tokens,omitempty"`
+}
+
+func definitionOf(req Request) *taskDefinition {
+	if req.SystemPrompt == "" && req.MaxIterations == 0 && req.MaxTokens == 0 {
+		return nil
+	}
+	return &taskDefinition{SystemPrompt: req.SystemPrompt, MaxIterations: req.MaxIterations, MaxTokens: req.MaxTokens}
 }
 
 type ActionDelivery uint8
@@ -71,6 +87,9 @@ func (m *Manager) restoreActionsLocked() error {
 		}
 		revision := max(cp.Revision, cp.ResumeRevision)
 		cp.Task.GoalRevision = revision
+		if d := cp.Definition; d != nil {
+			cp.Task.SystemPrompt, cp.Task.MaxIterations, cp.Task.MaxTokens = d.SystemPrompt, d.MaxIterations, d.MaxTokens
+		}
 		item := &entry{task: cp.Task, goalRevision: revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
 		m.tasks[item.task.ID] = item
 		if cp.Started {
@@ -103,7 +122,7 @@ func (m *Manager) publishActionLocked(item *entry, action UserAction) error {
 	task.PendingUserAction = &action
 	task.UpdatedAt = m.now().UTC()
 	payload := UserActionEvent{Task: task, ActionID: action.ID, Revision: task.GoalRevision}
-	cp := actionCheckpoint{UserActionEvent: payload, SessionID: action.BackendSessionID}
+	cp := actionCheckpoint{UserActionEvent: payload, SessionID: action.BackendSessionID, Definition: definitionOf(task.Request)}
 	err := m.deliveryQueue.PublishWithCheckpoint(eventqueue.Event{
 		ID: action.ID, Kind: EventUserAction, Version: 1, Priority: eventqueue.High,
 		OccurredAt: task.UpdatedAt, Payload: encodeEvent(payload),

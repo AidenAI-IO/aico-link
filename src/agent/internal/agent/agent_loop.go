@@ -648,7 +648,8 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 				followup[0].Parts = append(followup[0].Parts, llms.TextPart(fmt.Sprintf("%s%d (after) [%s]", conactEvidencePrefix, stepID, l.conact.evidenceTag)))
 			}
 		}
-		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, followup...)
+		unexecuted := len(validToolCalls(contentResp.Choices[0])) - len(toolCallMessage.ToolCalls)
+		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, unexecuted, followup...)
 	}
 	if err := ctx.Err(); err != nil {
 		if appendErr != nil {
@@ -1154,7 +1155,9 @@ func responsesGenerationInfoForToolCall(info map[string]any, toolID string) map[
 	return cloned
 }
 
-func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *FunctionAgent, toolCall messages.Message, step schema.AgentStep, prepared PreparedToolResult, extra ...llms.MessageContent) error {
+// unexecuted counts the calls of the same response that this turn dropped
+// from the transcript without running them.
+func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *FunctionAgent, toolCall messages.Message, step schema.AgentStep, prepared PreparedToolResult, unexecuted int, extra ...llms.MessageContent) error {
 	if llmExecutor == nil {
 		return fmt.Errorf("llm executor is nil")
 	}
@@ -1169,6 +1172,9 @@ func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *Func
 		}
 	}
 	prepared.Content = toolContent
+	if unexecuted > 0 {
+		prepared.Content += fmt.Sprintf(unexecutedToolCallsNote, unexecuted)
+	}
 
 	contextMessages := []messages.Message{toolCall, toolResultMessage(
 		step.Action.ToolID,
@@ -1191,6 +1197,25 @@ func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *Func
 // unexecutedInteractionToolResult answers a native Interactions function call the
 // iteration did not run.
 const unexecutedInteractionToolResult = "Not executed: this runtime runs one tool call per turn. Call it again if it is still needed."
+
+// unexecutedToolCallsNote follows the result of the one call a turn ran when
+// the response asked for more. Transports other than native Interactions drop
+// the other calls from the transcript, so without it the model would assume
+// they ran.
+const unexecutedToolCallsNote = "\n\nNot executed: the same response also asked for %d other tool call(s). This runtime runs one tool call per turn; call each again in its own turn if it is still needed."
+
+func validToolCalls(choice *llms.ContentChoice) []llms.ToolCall {
+	if choice == nil {
+		return nil
+	}
+	var calls []llms.ToolCall
+	for _, call := range choice.ToolCalls {
+		if call.FunctionCall != nil {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
 
 // unexecutedInteractionToolResults answers the native Interactions function calls
 // the iteration did not execute. Aico runs one tool call per iteration so that

@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/tmc/langchaingo/agents"
 )
 
 // A catalog binds native tool schemas and operations to one working copy.
@@ -17,6 +20,12 @@ type memoryOperation[S, A any] struct {
 	apply       func(*S, A) string
 }
 type recapTools[S, A any] map[string]memoryOperation[S, A]
+
+// rejectionRecorder is implemented by a working copy that must know when a
+// call could not run, such as an edit whose arguments did not decode.
+type rejectionRecorder interface {
+	recordRejectedCall(tool string)
+}
 
 func (tools recapTools[S, A]) names() []string {
 	names := make([]string, 0, len(tools))
@@ -33,6 +42,9 @@ func (tools recapTools[S, A]) bind(work *S) []agenttask.Tool {
 		bound = append(bound, agenttask.Bind(memoryTool{name: name, description: op.description, schema: op.schema, call: func(input string) (string, error) {
 			var args A
 			if err := json.Unmarshal([]byte(input), &args); err != nil {
+				if recorder, ok := any(work).(rejectionRecorder); ok {
+					recorder.recordRejectedCall(name)
+				}
 				return "", err
 			}
 			return op.apply(work, args), nil
@@ -68,14 +80,31 @@ var (
 
 // memoryTaskFailedDefinitively reports a failure that the same material is
 // likely to repeat. Producers count these and give up on the material after a
-// few runs. Outages, cancellation and queue contention are retried freely.
+// few runs. Outages, cancellation and queue contention are retried freely. A
+// model that keeps returning neither a tool call nor an answer has not done
+// the work: a recap must end with DONE even when nothing changes.
 func memoryTaskFailedDefinitively(err error) bool {
-	for _, definitive := range []error{errWorkerIncomplete, errModelOutputTruncated, errMemoryTaskUnconfirmed, errMemoryEditsRejected} {
+	for _, definitive := range []error{errWorkerIncomplete, errModelOutputTruncated, errMemoryTaskUnconfirmed, errMemoryEditsRejected, agents.ErrAgentNoReturn} {
 		if errors.Is(err, definitive) {
 			return true
 		}
 	}
 	return false
+}
+
+// recapStepTimeout is the time a recap run is given per step. A recap makes
+// one tool call per step, so its deadline grows with its step budget.
+const recapStepTimeout = 8 * time.Second
+
+// recapRunError classifies a recap that ran out of its own time as incomplete
+// work, which counts toward the material's failures, so a batch too large to
+// finish cannot block later material forever. A deadline or cancellation from
+// the caller, such as foreground work taking over, is not counted.
+func recapRunError(caller context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && caller.Err() == nil {
+		return fmt.Errorf("%w: the recap ran out of time: %w", errWorkerIncomplete, err)
+	}
+	return err
 }
 
 // memoryTaskConfirmed accepts a final answer that is the word DONE on its own,

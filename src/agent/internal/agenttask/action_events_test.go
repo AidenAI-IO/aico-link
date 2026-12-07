@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -378,5 +379,202 @@ func TestFinishRetryAfterQueueDetach(t *testing.T) {
 	waitForStatus(t, m, task.ID, StatusCompleted)
 	if terminal := m.DrainTerminalTasks(); len(terminal) != 1 || terminal[0].Result != "done" {
 		t.Fatalf("terminal = %+v", terminal)
+	}
+}
+
+type taskActionRunner func(context.Context, Task, string) (string, error)
+
+func (r taskActionRunner) Run(ctx context.Context, task Task, prompt string) (string, error) {
+	return r(ctx, task, prompt)
+}
+
+// A runner that published its action is still tearing down. Suspend waits for
+// it before the task leaves memory, so the checkpoint restored on reattach
+// never runs beside the original runner.
+func TestSuspendWaitsForARunnerStillLeavingItsAction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	queue, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, release := make(chan struct{}), make(chan struct{})
+	releaseRunner := sync.OnceFunc(func() { close(release) })
+	m := NewManager(durableActionTestRunner(func(ctx context.Context, _ string) (string, error) {
+		if err := UserActionPublisherFromContext(ctx)(UserAction{Reason: "authentication"}); err != nil {
+			return "", err
+		}
+		close(published)
+		<-release
+		return "", nil
+	}))
+	defer m.Close()
+	// Deferred calls run last-in first-out: release before Close waits.
+	defer releaseRunner()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("sign in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-published
+	suspended := make(chan struct{})
+	go func() { m.Suspend(); close(suspended) }()
+	select {
+	case <-suspended:
+		t.Fatal("Suspend released the task while its runner was still running")
+	case <-time.After(150 * time.Millisecond):
+	}
+	releaseRunner()
+	select {
+	case <-suspended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Suspend did not finish after the runner returned")
+	}
+	if _, ok := m.Query(task.ID); ok {
+		t.Fatal("the waiting task stayed in memory instead of its checkpoint")
+	}
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := m.Query(task.ID); !ok || got.PendingUserAction == nil {
+		t.Fatalf("waiting action was not restored: %+v ok=%t", got, ok)
+	}
+}
+
+// Suspend gives a result whose write failed a chance to reach its queue
+// before the queue is released.
+func TestSuspendWaitsForAPendingFinishWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the write fail")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.json")
+	queue, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{started: make(chan string, 1), release: make(chan struct{}), result: "done"}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	close(runner.release)
+	time.Sleep(100 * time.Millisecond)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = os.Chmod(dir, 0o700)
+	}()
+	m.Suspend()
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range reopened.ListPending() {
+		if finished, ok := DecodeFinished(event.Event); ok && finished.ID == task.ID {
+			return
+		}
+	}
+	t.Fatal("the result was not written before the queue was released")
+}
+
+// A result retried after its queue was replaced, for example by a history
+// clear, settles in memory instead of writing into the new queue.
+func TestFinishRetryDoesNotWriteIntoAReplacementQueue(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the write fail")
+	}
+	dir := t.TempDir()
+	queue, err := eventqueue.Open(filepath.Join(dir, "events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{started: make(chan string, 1), release: make(chan struct{}), result: "done"}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	close(runner.release)
+	time.Sleep(100 * time.Millisecond)
+	replacement, err := eventqueue.Open(filepath.Join(t.TempDir(), "events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetDeliveryQueue(replacement); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task.ID, StatusCompleted)
+	if pending := replacement.ListPending(); len(pending) != 0 {
+		t.Fatalf("the old result was written into the replacement queue: %+v", pending)
+	}
+}
+
+// A paused task keeps its explicit definition across a restart; the public
+// task view still omits the system prompt.
+func TestWaitingActionKeepsTheTaskDefinition(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	resumed := make(chan Task, 1)
+	runner := taskActionRunner(func(ctx context.Context, task Task, prompt string) (string, error) {
+		if prompt == "open the app" {
+			return "", UserActionPublisherFromContext(ctx)(UserAction{Reason: "authentication"})
+		}
+		resumed <- task
+		return "done", nil
+	})
+	open := func() *Manager {
+		t.Helper()
+		q, err := eventqueue.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := NewManager(runner)
+		t.Cleanup(m.Close)
+		if err := m.SetDeliveryQueue(q); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := open()
+	task, err := m.Submit(Request{Kind: KindGUI, Prompt: "open the app", SystemPrompt: "custom agent", MaxIterations: 7, MaxTokens: 900})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := waitForPendingUserAction(t, m, task.ID)
+	m.Close()
+	m = open()
+	if _, err := m.ContinueAction(task.ID, waiting.PendingUserAction.ID, waiting.GoalRevision, "signed in"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-resumed:
+		if got.SystemPrompt != "custom agent" || got.MaxIterations != 7 || got.MaxTokens != 900 {
+			t.Fatalf("restored definition = %q iterations=%d tokens=%d", got.SystemPrompt, got.MaxIterations, got.MaxTokens)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("restored task did not resume")
 	}
 }

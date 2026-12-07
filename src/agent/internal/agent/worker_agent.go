@@ -192,9 +192,10 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		r.workerOperations.RLock()
 		defer r.workerOperations.RUnlock()
 		ctx = context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
-		r.configOperations.RLock()
+		// A hardware reload takes configOperations before workerOperations,
+		// so the config lock is not taken here. The device tools cannot be
+		// replaced while workerOperations is held, as for a GUI execution.
 		registered = r.availableTools()
-		r.configOperations.RUnlock()
 	} else if needsRegistered {
 		r.configOperations.RLock()
 		registered = r.availableTools()

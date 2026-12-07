@@ -22,7 +22,7 @@ const (
 	// A model that reasons by default spends output tokens before it
 	// answers, so a step has room for that and one retry with twice as much.
 	memoryAgentStepMaxTokens = 4000
-	memoryAgentTimeout       = 90 * time.Second
+	memoryAgentTimeout       = memoryAgentMaxSteps * recapStepTimeout
 	memoryAgentSearchResults = 8
 )
 
@@ -77,6 +77,14 @@ type memoryAgentRun struct {
 	used     map[string]bool
 }
 
+// recordRejectedCall marks the run when an edit could not run at all, so its
+// content may be missing from the documents.
+func (r *memoryAgentRun) recordRejectedCall(tool string) {
+	if tool == "edit" {
+		r.rejected = true
+	}
+}
+
 func memoryAgentOpening(current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, topicIndex string) string {
 	opening, _ := json.Marshal(map[string]any{
 		"current_time":       input.CurrentTime,
@@ -92,6 +100,7 @@ func memoryAgentOpening(current memoryDocs, input memoryDocsInput, records []mem
 
 func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, deletable map[string]int) (memoryDocsRewriteResult, error) {
 	started := time.Now()
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, memoryAgentTimeout)
 	defer cancel()
 
@@ -119,7 +128,7 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		MaxIterations: memoryAgentMaxSteps, MaxTokens: memoryAgentStepMaxTokens,
 	})
 	if err != nil {
-		return memoryDocsRewriteResult{docs: current}, err
+		return memoryDocsRewriteResult{docs: current}, recapRunError(caller, err)
 	}
 	proposed := run.docs
 	moved := map[string]bool{}
@@ -144,31 +153,28 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	}
 	result.keepRecords = run.rejected
 	// The documents no longer state what the user asked to forget, so the
-	// records go too, even if the run's deadline expires meanwhile.
+	// records go too, even if the run's deadline expires meanwhile. Each
+	// forget was recorded before the documents were published; a removal
+	// that fails stays recorded and is retried by later runs.
 	purgeCtx := context.WithoutCancel(ctx)
 	deleted := 0
-	for _, id := range run.forget {
-		if c.longTerm == nil {
-			break
-		}
-		switch err := c.longTerm.purge(purgeCtx, id, deletable[id]); {
+	done := make(map[string]pendingForget, len(result.forgets))
+	for id, record := range result.forgets {
+		switch err := c.longTerm.purgeRecord(purgeCtx, id, record.Revision, record.CreatedAt); {
 		case err == nil:
 			deleted++
+			done[id] = record
 		case errors.Is(err, errMemoryRevisionChanged):
 			// Edited since it was read: the new revision is not what the
 			// user asked to forget.
+			done[id] = record
 		default:
-			if result.pendingForget == nil {
-				result.pendingForget = make(map[string]int)
-			}
-			result.pendingForget[id] = deletable[id]
 			c.logf("[memory-docs] forget record %s failed; retrying on the next run: %v", id, err)
 		}
 	}
-	// Persist failed removals before the caller consumes the request. If
-	// that fails, the request stays queued and the run is retried.
-	if err := c.persistPendingForget(result.pendingForget); err != nil {
-		return result, err
+	if err := c.clearPendingForget(done); err != nil {
+		// The records are gone; a later run finds nothing to remove.
+		c.logf("[memory-docs] clear completed forgets failed: %v", err)
 	}
 	c.logf("[memory-docs] agent run edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
 		run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
@@ -201,6 +207,11 @@ func (c *memoryDocsConsolidator) commitMemoryAgentRun(ctx context.Context, run *
 	}
 	// Validate every record the model saw (including search hits) and keep
 	// record mutations serialized with publication of the staged documents.
+	forgotten := make(map[string]bool, len(run.forget))
+	for _, id := range run.forget {
+		forgotten[id] = true
+	}
+	forgets := make(map[string]pendingForget, len(forgotten))
 	if len(run.seenIDs) > 0 {
 		c.longTerm.writeMu.Lock()
 		defer c.longTerm.writeMu.Unlock()
@@ -215,13 +226,35 @@ func (c *memoryDocsConsolidator) commitMemoryAgentRun(ctx context.Context, run *
 			if record.Item.ID != id || record.Item.Status != "active" || effectiveMemoryRevision(record.Item) != run.deletable[id] {
 				return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
 			}
+			if forgotten[id] {
+				forgets[id] = pendingForget{Revision: run.deletable[id], CreatedAt: record.Item.CreatedAt}
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return memoryDocsRewriteResult{docs: current}, err
 	}
+	// Record each forget before the documents stop stating its record, so an
+	// interrupted run resumes the removal instead of asking the model to find
+	// the record again in documents that no longer mention it.
+	var previous map[string]pendingForget
+	if len(forgets) > 0 {
+		state := c.store.readStateLocked()
+		previous = state.PendingForget
+		state.PendingForget = mergePendingForget(previous, forgets)
+		if err := c.store.writeStateLocked(state); err != nil {
+			return memoryDocsRewriteResult{docs: current}, fmt.Errorf("record forgotten records: %w", err)
+		}
+	}
 	if proposed != current {
 		if err := c.store.writeLocked(current, proposed, now, "memory_agent", memoryDocsSources(input)); err != nil {
+			if len(forgets) > 0 {
+				state := c.store.readStateLocked()
+				state.PendingForget = previous
+				if restoreErr := c.store.writeStateLocked(state); restoreErr != nil {
+					err = errors.Join(err, restoreErr)
+				}
+			}
 			return memoryDocsRewriteResult{docs: current}, err
 		}
 	}
@@ -229,7 +262,7 @@ func (c *memoryDocsConsolidator) commitMemoryAgentRun(ctx context.Context, run *
 	for slug, topic := range run.topics {
 		if before, ok := run.original[slug]; !ok || before != topic {
 			if err := c.store.writeTopicLocked(before, topic, now, "memory_agent", memoryDocsSources(input)); err != nil {
-				return memoryDocsRewriteResult{docs: proposed, accepted: true}, err
+				return memoryDocsRewriteResult{docs: proposed, accepted: true, forgets: forgets}, err
 			}
 		}
 	}
@@ -240,9 +273,9 @@ func (c *memoryDocsConsolidator) commitMemoryAgentRun(ctx context.Context, run *
 		c.logf("[memory-docs] record topic use failed: %v", err)
 	}
 	if err := c.store.redactLedgerLocked(run.forgotten); err != nil {
-		return memoryDocsRewriteResult{docs: proposed, accepted: true}, err
+		return memoryDocsRewriteResult{docs: proposed, accepted: true, forgets: forgets}, err
 	}
-	return memoryDocsRewriteResult{docs: proposed, accepted: true}, nil
+	return memoryDocsRewriteResult{docs: proposed, accepted: true, forgets: forgets}, nil
 }
 
 var documentTools = recapTools[memoryAgentRun, memoryAgentAction]{

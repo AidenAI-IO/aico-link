@@ -12,6 +12,8 @@ import (
 
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/ble"
+	"github.com/tmc/langchaingo/agents"
+	"github.com/tmc/langchaingo/llms"
 )
 
 func TestSubmitMemoryTaskConfirmation(t *testing.T) {
@@ -401,7 +403,7 @@ func TestMemoryDocsRetriesAForgetWhoseRecordRemovalFailed(t *testing.T) {
 	}}
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
 	// Capture the durable state at the moment the queued request is consumed.
-	var forgetPersistedBeforeConsume map[string]int
+	var forgetPersistedBeforeConsume map[string]pendingForget
 	consolidator.beforeConsume = func() { forgetPersistedBeforeConsume = store.readStateLocked().PendingForget }
 	recordDir := filepath.Dir(longTerm.memoryPath("employer"))
 	if err := os.Chmod(recordDir, 0o500); err != nil {
@@ -417,10 +419,10 @@ func TestMemoryDocsRetriesAForgetWhoseRecordRemovalFailed(t *testing.T) {
 	if _, err := os.Stat(longTerm.memoryPath("employer")); err != nil {
 		t.Fatalf("fixture: the removal did not fail: %v", err)
 	}
-	if pending := store.readStateForTest().PendingForget; pending["employer"] == 0 {
+	if pending := store.readStateForTest().PendingForget; pending["employer"].Revision == 0 {
 		t.Fatalf("failed forget was not kept for retry: %+v", pending)
 	}
-	if pending := forgetPersistedBeforeConsume; pending["employer"] == 0 {
+	if pending := forgetPersistedBeforeConsume; pending["employer"].Revision == 0 {
 		t.Fatalf("the pending forget was not durable before the request was consumed: %+v", pending)
 	}
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
@@ -454,10 +456,13 @@ func TestMemoryDocsSchedulesTheRetryOfAPendingForget(t *testing.T) {
 	}
 	// A previous process recorded the forget after its removal failed.
 	store := runtime.memoryDocStore()
-	consolidator := &memoryDocsConsolidator{store: store}
-	if err := consolidator.persistPendingForget(map[string]int{"employer": records[0].revision}); err != nil {
+	store.mu.Lock()
+	state := store.readStateLocked()
+	state.PendingForget = map[string]pendingForget{"employer": {Revision: records[0].revision, CreatedAt: records[0].createdAt}}
+	if err := store.writeStateLocked(state); err != nil {
 		t.Fatal(err)
 	}
+	store.mu.Unlock()
 	recordDir := filepath.Dir(longTerm.memoryPath("employer"))
 	if err := os.Chmod(recordDir, 0o500); err != nil {
 		t.Fatal(err)
@@ -491,5 +496,216 @@ func TestMemoryDocsSchedulesTheRetryOfAPendingForget(t *testing.T) {
 	}
 	if pending := store.readStateForTest().PendingForget; len(pending) != 0 {
 		t.Fatalf("retried forget stayed pending: %+v", pending)
+	}
+}
+
+// A recap that runs out of its own time is incomplete work and counts toward
+// the material's failures; a deadline or cancellation from the caller, such
+// as foreground work taking over, does not.
+func TestRecapDeadlineCountsAsIncompleteWork(t *testing.T) {
+	live := context.Background()
+	if err := recapRunError(live, context.DeadlineExceeded); !memoryTaskFailedDefinitively(err) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("own deadline = %v, want a definitive failure", err)
+	}
+	expired, cancel := context.WithDeadline(live, time.Now().Add(-time.Second))
+	defer cancel()
+	if err := recapRunError(expired, context.DeadlineExceeded); memoryTaskFailedDefinitively(err) {
+		t.Fatalf("caller deadline counted as a failure: %v", err)
+	}
+	if err := recapRunError(live, context.Canceled); memoryTaskFailedDefinitively(err) {
+		t.Fatalf("cancellation counted as a failure: %v", err)
+	}
+	if err := recapRunError(live, agents.ErrAgentNoReturn); !memoryTaskFailedDefinitively(err) {
+		t.Fatalf("an exhausted empty response = %v, want a definitive failure", err)
+	}
+}
+
+// A pending forget names one record. A different record saved later under the
+// same id, which starts again at revision 1, is not removed in its place.
+func TestPendingForgetSparesALaterRecordWithTheSameID(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	original, err := memoryDocsRecords(ctx, longTerm, memoryDocsRecordLimit)
+	if err != nil || len(original) != 1 {
+		t.Fatalf("records=%+v err=%v", original, err)
+	}
+	store.mu.Lock()
+	state := store.readStateLocked()
+	state.PendingForget = map[string]pendingForget{"employer": {Revision: original[0].revision, CreatedAt: original[0].createdAt}}
+	if err := store.writeStateLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Unlock()
+	if err := longTerm.Purge(ctx, "employer"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在云帆科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm}
+	if _, err := consolidator.retryPendingForget(ctx, store.readStateForTest().PendingForget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(longTerm.memoryPath("employer")); err != nil {
+		t.Fatalf("the later record was removed by an old forget: %v", err)
+	}
+	if pending := store.readStateForTest().PendingForget; len(pending) != 0 {
+		t.Fatalf("a forget whose record is gone stayed pending: %+v", pending)
+	}
+}
+
+// The forget is durable before the documents stop stating the record: if it
+// cannot be recorded, the documents are not published.
+func TestForgetIsRecordedBeforeTheDocumentsArePublished(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendMaterial([]string{"把我公司的信息忘掉，另外我喝咖啡不加糖"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "forget", "record_ids": ["employer"]}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝咖啡不加糖"}], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+	// The document state cannot be written.
+	if err := os.MkdirAll(filepath.Join(store.dir, "state.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err == nil {
+		t.Fatal("the run succeeded without recording its forget")
+	}
+	if docs, err := store.Read(); err != nil || docs.User != "" {
+		t.Fatalf("documents were published before the forget was recorded: %q err=%v", docs.User, err)
+	}
+	if _, err := os.Stat(longTerm.memoryPath("employer")); err != nil {
+		t.Fatalf("the record was removed without a recorded forget: %v", err)
+	}
+}
+
+// A record whose forget is still pending is not material for consolidation,
+// so a recap cannot write the forgotten fact back into the documents.
+func TestPendingForgetKeepsTheRecordOutOfConsolidation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the removal fail")
+	}
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	original, err := memoryDocsRecords(ctx, longTerm, memoryDocsRecordLimit)
+	if err != nil || len(original) != 1 {
+		t.Fatalf("records=%+v err=%v", original, err)
+	}
+	store.mu.Lock()
+	state := store.readStateLocked()
+	state.PendingForget = map[string]pendingForget{"employer": {Revision: original[0].revision, CreatedAt: original[0].createdAt}}
+	if err := store.writeStateLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Unlock()
+	if err := store.AppendMaterial([]string{"我喝咖啡不加糖"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	recordDir := filepath.Dir(longTerm.memoryPath("employer"))
+	if err := os.Chmod(recordDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(recordDir, 0o700)
+	model := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "search", "query": "星河科技"}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝咖啡不加糖"}], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i, input := range model.inputs {
+		if strings.Contains(input, "星河科技上班") {
+			t.Fatalf("model input %d contains a record pending its forget: %s", i, input)
+		}
+	}
+	if state := store.readStateForTest(); state.RecordsPending {
+		t.Fatalf("the excluded record keeps consolidation pending: %+v", state)
+	}
+}
+
+// beforeCallModel runs a hook before the first model call, to change state
+// while a recap is in progress.
+type beforeCallModel struct {
+	*memoryDocsScriptedModel
+	hook func()
+}
+
+func (m *beforeCallModel) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
+	if m.hook != nil {
+		m.hook()
+		m.hook = nil
+	}
+	return m.memoryDocsScriptedModel.GenerateContent(ctx, messages, options...)
+}
+
+// A saved fact written while a notification recap runs was not reviewed by
+// it, so the saved-fact review stays outstanding.
+func TestFactsChangedDuringARecapStayUnreviewed(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	docStore := newMemoryDocStore(memoryDir)
+	now := time.Date(2027, 3, 9, 10, 0, 0, 0, time.UTC)
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "save_fact", "content": "顺丰包裹已到驿站", "expires_at": "2027-03-12", "source_ids": ["ctx_parcel"]}], "done": true}`,
+		"DONE",
+	}}
+	var processor *NotificationMemoryProcessor
+	model := &beforeCallModel{memoryDocsScriptedModel: scripted, hook: func() {
+		if _, err := processor.temporary.AddMemory(ctx, MemoryItem{ID: "tmp_train", Type: "fact", TimeScope: "temporary", Content: "G102 改签至 15:00",
+			ExpiresAt: "2027-03-12T00:00:00Z", Origin: memoryOriginNotification, EvidenceExcerpts: []string{"G102 改签至 15:00"}}); err != nil {
+			t.Error(err)
+		}
+	}}
+	processor = NewNotificationMemoryProcessor(nil, memoryDir, nil, testWorkerTasks(t, nativeFixture(model), nil))
+	processor.now = func() time.Time { return now }
+	docStore.mu.Lock()
+	if err := docStore.writeLocked(memoryDocs{}, memoryDocs{Now: "- 2027-03-10 G102 13:00 去上海"}, now, "test", nil); err != nil {
+		docStore.mu.Unlock()
+		t.Fatal(err)
+	}
+	docStore.mu.Unlock()
+	// The saved facts were already reviewed against this now.md.
+	if _, err := processor.temporary.AddMemory(ctx, MemoryItem{ID: "tmp_flight", Type: "fact", TimeScope: "temporary", Content: "CA1234 延误至 10:30",
+		ExpiresAt: "2027-03-12T00:00:00Z", Origin: memoryOriginNotification, EvidenceExcerpts: []string{"CA1234 延误至 10:30"}}); err != nil {
+		t.Fatal(err)
+	}
+	docStore.mu.Lock()
+	state := docStore.readStateLocked()
+	state.Temporary = stableMemoryID(storeIndexSignature(processor.temporary), "- 2027-03-10 G102 13:00 去上海")
+	if err := docStore.writeStateLocked(state); err != nil {
+		docStore.mu.Unlock()
+		t.Fatal(err)
+	}
+	docStore.mu.Unlock()
+	if !processor.savedFactsReviewed(memoryDocs{Now: "- 2027-03-10 G102 13:00 去上海"}) {
+		t.Fatal("fixture: a review was outstanding before the batch")
+	}
+	if err := processor.processNotificationRecords(ctx, []NotificationRecord{{
+		ContextID: "ctx_parcel",
+		NotificationEvent: ble.NotificationEvent{ID: "ev_parcel", SourceEventID: "ev_parcel",
+			AppIdentifier: "com.sf", Title: "包裹", Message: "顺丰包裹已到驿站"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := processor.maintainNotificationFacts(ctx); !handled || err != nil {
+		t.Fatalf("a fact written during the recap was marked reviewed: handled=%t err=%v", handled, err)
 	}
 }

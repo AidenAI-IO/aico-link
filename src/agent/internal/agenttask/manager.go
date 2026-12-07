@@ -338,7 +338,12 @@ type entry struct {
 	resumeQueued   bool
 	// inFlight covers dispatch through runner teardown, including a handoff
 	// that has already been queued for continuation.
-	inFlight        bool
+	inFlight bool
+	// suspending marks a resumable task whose runner Suspend waits for: when
+	// the runner returns, the task is left to its checkpoint.
+	suspending bool
+	// released, when set, is closed as the in-flight runner returns.
+	released        chan struct{}
 	goalRevision    uint64
 	appliedRevision uint64
 	pendingSteer    *SteerMessage
@@ -1459,6 +1464,10 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Lock()
 		if item := m.tasks[taskID]; item != nil {
 			item.inFlight = false
+			if item.released != nil {
+				close(item.released)
+				item.released = nil
+			}
 		}
 		m.mu.Unlock()
 		m.signalPending()
@@ -1572,7 +1581,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
-		if m.closed && item.hasResumableAction() {
+		if (m.closed || item.suspending) && item.hasResumableAction() {
 			m.mu.Unlock()
 			return
 		}

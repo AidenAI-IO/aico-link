@@ -33,29 +33,41 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 // Suspend releases the delivery queue so its storage can be reset or
 // reopened, as closing a per-session manager did, while the manager and its
 // silent work keep running. A task waiting for a user action leaves memory and
-// is restored from its checkpoint when a queue is attached again. Other
-// visible work is cancelled, and its outcome is recorded before the queue is
-// released.
+// is restored from its checkpoint when a queue is attached again; if its
+// runner is still returning, Suspend waits for it first so the restored copy
+// never runs beside it. Other visible work is cancelled, and its outcome, like
+// one whose write is being retried, is recorded before the queue is released.
 func (m *Manager) Suspend() {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	var stops []context.CancelFunc
-	var stopping []string
+	var settling []string
+	leaving := make(map[string]chan struct{})
 	for id, item := range m.tasks {
 		if item.task.Silent || item.task.Status.terminal() {
 			continue
 		}
 		if item.hasResumableAction() && m.deliveryQueue != nil {
-			m.dequeueLocked(id)
-			delete(m.tasks, id)
-			delete(m.timelines, id)
+			if item.inFlight {
+				item.suspending = true
+				if item.released == nil {
+					item.released = make(chan struct{})
+				}
+				leaving[id] = item.released
+				continue
+			}
+			m.releaseToCheckpointLocked(id)
+			continue
+		}
+		if item.finishing {
+			settling = append(settling, id)
 			continue
 		}
 		if stop := m.cancelLocked(item); stop != nil {
 			stops = append(stops, stop)
-			stopping = append(stopping, id)
+			settling = append(settling, id)
 		}
 	}
 	m.mu.Unlock()
@@ -64,14 +76,42 @@ func (m *Manager) Suspend() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), suspendTimeout)
 	defer cancel()
-	for _, id := range stopping {
+	for _, released := range leaving {
+		select {
+		case <-released:
+		case <-ctx.Done():
+		}
+	}
+	for _, id := range settling {
 		_, _ = m.Wait(ctx, id)
 	}
+	m.mu.Lock()
+	for id := range leaving {
+		item := m.tasks[id]
+		if item == nil {
+			continue
+		}
+		// A runner that outlived the wait keeps its task live and resumes
+		// it normally; restoring skips a live task.
+		item.suspending = false
+		if !item.inFlight && item.hasResumableAction() {
+			m.releaseToCheckpointLocked(id)
+		}
+	}
+	m.mu.Unlock()
 	_ = m.SetDeliveryQueue(nil)
 }
 
-// suspendTimeout bounds how long Suspend waits for cancelled runs to record
-// their outcome. A run that has not stopped by then settles in memory.
+// releaseToCheckpointLocked removes a waiting task from memory; its action
+// checkpoint restores it when a queue is attached again.
+func (m *Manager) releaseToCheckpointLocked(id string) {
+	m.dequeueLocked(id)
+	delete(m.tasks, id)
+	delete(m.timelines, id)
+}
+
+// suspendTimeout bounds how long Suspend waits for runs to return and for
+// outcomes to be recorded. One that has not settled by then stays in memory.
 const suspendTimeout = 10 * time.Second
 
 func (m *Manager) DeliveryQueue() *eventqueue.Queue {
@@ -92,16 +132,18 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 		ID: FinishedEventID(task.ID), Kind: EventFinished, Version: 1,
 		OccurredAt: task.UpdatedAt, Payload: payload,
 	}
+	// The outcome belongs to the queue it finished under. Once that queue is
+	// detached or replaced, as by a history clear, the outcome stays in
+	// memory, as it does for a manager without a queue.
+	queue := m.deliveryQueue
 	persist := func() error {
-		// A detached queue has no store left to write; the outcome stays in
-		// memory, as it does for a manager without a queue.
-		if m.deliveryQueue == nil {
+		if queue == nil || m.deliveryQueue != queue {
 			return nil
 		}
 		if item.silent {
 			return m.saveActionLocked(item, nil)
 		}
-		return m.deliveryQueue.PublishWithCheckpoint(event, actionCheckpointPrefix+task.ID, nil)
+		return queue.PublishWithCheckpoint(event, actionCheckpointPrefix+task.ID, nil)
 	}
 	if err := persist(); err == nil {
 		m.applyFinishLocked(item, task)

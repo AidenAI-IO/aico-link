@@ -218,9 +218,11 @@ func newRevisionAtVersion(parent *ContextManager, messageList []messages.Message
 
 func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, conversationSessionID string, parentVersion uint64, messageList []messages.Message) (*ContextManager, error) {
 	if sessionFolder == "" {
-		// An in-memory worker transcript has no persisted lineage.
+		// An in-memory worker transcript has no persisted lineage. As for a
+		// persisted revision, usage on retained messages measured the
+		// transcript before the rewrite and is not current.
 		return &ContextManager{
-			currentSession:     session.New(newSessionID(), parentSessionID, messages.CloneList(messageList)),
+			currentSession:     session.NewWithTokenPersistence(newSessionID(), parentSessionID, messageList, nil, nil, nil, len(messageList), nil),
 			activationParentID: activationParentID,
 			parentVersion:      parentVersion,
 			parentVersionSet:   true,

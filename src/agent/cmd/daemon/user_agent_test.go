@@ -393,3 +393,56 @@ func TestHistoryClearKeepsTheSharedTaskManagerOpen(t *testing.T) {
 		t.Fatalf("shared manager rejects memory recaps after a history clear: %v", err)
 	}
 }
+
+// History clear reattaches the same manager to a reopened queue; the classic
+// report loop must read the new queue, not the detached one.
+func TestClassicReportsFollowTheQueueAfterHistoryClear(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "stt"
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.QuickCapture.Enabled = new(bool)
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := agent.NewServer(r, ":0")
+	defer s.Close()
+	c := newInputLifecycle(r, s)
+	c.classicVoiceDisabled = true
+	if err := c.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// Let the report loop (500 ms ticks) bind to the first queue.
+	time.Sleep(1200 * time.Millisecond)
+	if err := c.clearHistory(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	tasks := c.tasks
+	c.mu.Unlock()
+	tasks.SetRunner(staticTaskRunner{result: "report after clear"})
+	if _, err := tasks.Create("work"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		c.mu.Lock()
+		reported := false
+		for _, message := range r.UserContextDump().Messages {
+			if message.Role == "notice" && strings.Contains(message.Content, "report after clear") {
+				reported = true
+			}
+		}
+		c.mu.Unlock()
+		if reported {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("result finished after a history clear was never reported")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

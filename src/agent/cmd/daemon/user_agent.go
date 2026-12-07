@@ -82,7 +82,9 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 			c.mu.Unlock()
 			continue
 		}
-		if delivery == nil || delivery.tasks != c.tasks {
+		// History clear reattaches the same manager to a reopened queue, so
+		// the reader and its acknowledgement state follow the queue too.
+		if delivery == nil || delivery.tasks != c.tasks || delivery.queue != c.tasks.DeliveryQueue() {
 			delivery = newRealtimeTaskEvents(c.tasks)
 		}
 		delivery.reconcile()

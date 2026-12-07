@@ -51,7 +51,7 @@ func TestAppendToolExecutionMessagesPersistsPreparedContentAndMetadata(t *testin
 			ID: "call_1", Name: "shell", Arguments: `{"command":"produce"}`,
 		}},
 	}
-	if err := appendToolExecutionMessages(llmExecutor, nil, toolCall, step, prepared); err != nil {
+	if err := appendToolExecutionMessages(llmExecutor, nil, toolCall, step, prepared, 0); err != nil {
 		t.Fatalf("appendToolExecutionMessages() error = %v", err)
 	}
 	storedMessages := manager.CloneMessageList()
@@ -99,7 +99,7 @@ func TestAppendToolExecutionMessagesUsesSharedVisualActionFlowForScreenshot(t *t
 		}},
 	}
 
-	if err := appendToolExecutionMessages(llmExecutor, parser, toolCall, step, PreparedToolResult{Content: observation, Complete: true}); err != nil {
+	if err := appendToolExecutionMessages(llmExecutor, parser, toolCall, step, PreparedToolResult{Content: observation, Complete: true}, 0); err != nil {
 		t.Fatalf("appendToolExecutionMessages() error = %v", err)
 	}
 
@@ -147,7 +147,7 @@ func TestAppendToolExecutionMessagesKeepsWaitStableScreenshotOutOfToolResult(t *
 		}},
 	}
 
-	if err := appendToolExecutionMessages(llmExecutor, parser, toolCall, step, PreparedToolResult{Content: observation, Complete: true}); err != nil {
+	if err := appendToolExecutionMessages(llmExecutor, parser, toolCall, step, PreparedToolResult{Content: observation, Complete: true}, 0); err != nil {
 		t.Fatalf("appendToolExecutionMessages() error = %v", err)
 	}
 

@@ -415,6 +415,13 @@ func (s *LongTermMemoryStore) Purge(ctx context.Context, id string) error {
 
 // A queued memory task may only remove the revision included in its input.
 func (s *LongTermMemoryStore) purge(ctx context.Context, id string, expectedRevision int) error {
+	return s.purgeRecord(ctx, id, expectedRevision, "")
+}
+
+// purgeRecord removes the record only if it is still the one observed: the
+// same revision and, when given, the same creation time. A record saved later
+// under the same id starts again at revision 1 but has a new creation time.
+func (s *LongTermMemoryStore) purgeRecord(ctx context.Context, id string, expectedRevision int, expectedCreatedAt string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -429,7 +436,8 @@ func (s *LongTermMemoryStore) purge(ctx context.Context, id string, expectedRevi
 		if err != nil {
 			return err
 		}
-		if current.Item.ID != id || effectiveMemoryRevision(current.Item) != expectedRevision {
+		if current.Item.ID != id || effectiveMemoryRevision(current.Item) != expectedRevision ||
+			(expectedCreatedAt != "" && current.Item.CreatedAt != expectedCreatedAt) {
 			return errMemoryRevisionChanged
 		}
 	}

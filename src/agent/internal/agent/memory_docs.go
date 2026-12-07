@@ -80,10 +80,12 @@ type memoryDocsState struct {
 	// FailedMaterial. Different material starts a new count.
 	Failures       int    `json:"failures,omitempty"`
 	FailedMaterial string `json:"failed_material,omitempty"`
-	// PendingForget maps records the user asked to forget, which the
-	// documents no longer state but whose removal failed, to the revision
-	// that was forgotten. Each run retries them first.
-	PendingForget map[string]int `json:"pending_forget,omitempty"`
+	// PendingForget maps records a committed run forgot to the record that
+	// was forgotten. It is recorded before the documents stop stating the
+	// record and cleared once the record is removed, so a failed removal is
+	// retried at the start of each run, and the record is kept out of
+	// consolidation meanwhile.
+	PendingForget map[string]pendingForget `json:"pending_forget,omitempty"`
 	// Cursors maps each session folder to the timestamp of the last message
 	// already consolidated. Material is read only after it, so a conversation
 	// is consolidated once and never reprocessed.
@@ -371,6 +373,19 @@ type memoryDocsRecord struct {
 	Content   string `json:"content"`
 	ExpiresAt string `json:"expires_at,omitempty"`
 	revision  int
+	createdAt string
+}
+
+// pendingForget identifies the record a forget removes: its revision and
+// creation time, so a different record saved later under the same id is
+// never removed in its place.
+type pendingForget struct {
+	Revision  int    `json:"revision"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
+func (p pendingForget) matches(record memoryDocsRecord) bool {
+	return p.Revision == record.revision && (p.CreatedAt == "" || p.CreatedAt == record.createdAt)
 }
 
 // memoryDocsRewriteResult is the outcome of one rewrite or agent run: the
@@ -380,11 +395,12 @@ type memoryDocsRewriteResult struct {
 	docs     memoryDocs
 	accepted bool
 	conflict bool
-	// pendingForget holds forgotten records whose removal failed.
-	pendingForget map[string]int
 	// keepRecords reports a committed run that had an edit rejected, so a
 	// new record's content may not have reached the documents.
 	keepRecords bool
+	// forgets are the records the committed run forgot, already recorded in
+	// the document state for removal.
+	forgets map[string]pendingForget
 }
 
 func mergeMemoryDocsCursors(existing, next map[string]string) map[string]string {
@@ -430,7 +446,8 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := c.retryPendingForget(ctx, state.PendingForget); err != nil {
+	forgetting, err := c.retryPendingForget(ctx, state.PendingForget)
+	if err != nil {
 		return err
 	}
 
@@ -448,6 +465,18 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A record whose forget is still pending is gone as far as the documents
+	// are concerned, so it is neither integrated nor shown to search.
+	excluded := make(map[string]int)
+	kept := records[:0]
+	for _, record := range records {
+		if pending, ok := forgetting[record.ID]; ok && pending.matches(record) {
+			excluded[record.ID] = record.revision
+			continue
+		}
+		kept = append(kept, record)
+	}
+	records = kept
 	// Only records that are new or changed since the last rewrite are
 	// integrated. Unchanged records are listed for deletion only, so content
 	// the documents dropped is not read back from a record that still exists.
@@ -466,7 +495,6 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	// unprocessed and wait for the next run.
 	batch, pending := memoryDocsRecordBatch(changed, memoryDocsRecordBatchChars, memoryAgentRecordBatchMax)
 
-	var pendingForget map[string]int
 	nowBeforeUserPass := docs.Now
 	accepted, processed := false, false
 	// The user's own words and saved records are consolidated without any
@@ -478,7 +506,6 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			NewUserMessages: material, SavedRecords: batch, ExistingRecords: existing,
 		}
 		res, err := c.agentRewrite(ctx, docs, input, records, now, known)
-		pendingForget = res.pendingForget
 		if err == nil && res.conflict {
 			c.logf("[memory-docs] skipped commit after a source record or document changed; keeping material for retry")
 			return c.markMaterialPending()
@@ -533,6 +560,9 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	// record saved meanwhile is not in known and keeps the records pending.
 	arrived := false
 	for _, record := range after {
+		if revision, ok := excluded[record.ID]; ok && revision == record.revision {
+			continue
+		}
 		if revision, ok := known[record.ID]; !ok || revision != record.revision {
 			arrived = true
 		}
@@ -564,7 +594,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		ConsolidatedAt:  liveState.ConsolidatedAt,
 		RecordsPending:  len(pending) > 0 || arrived,
 		Cursors:         mergeMemoryDocsCursors(liveState.Cursors, cursors),
-		PendingForget:   mergePendingForget(liveState.PendingForget, pendingForget),
+		PendingForget:   liveState.PendingForget,
 		MaterialPending: materialPending || queueRemaining,
 	}
 	inBatch := make(map[string]bool, len(batch))
@@ -594,59 +624,52 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	return c.store.writeStateLocked(next)
 }
 
-// retryPendingForget deletes forgotten records whose removal failed in an
-// earlier run, and keeps the ones that fail again for the next run.
-func (c *memoryDocsConsolidator) retryPendingForget(ctx context.Context, pending map[string]int) error {
+// retryPendingForget removes forgotten records left by an earlier run and
+// returns the forgets that are still pending.
+func (c *memoryDocsConsolidator) retryPendingForget(ctx context.Context, pending map[string]pendingForget) (map[string]pendingForget, error) {
 	if len(pending) == 0 || c.longTerm == nil {
-		return nil
+		return pending, nil
 	}
-	remaining := make(map[string]int)
-	for id, revision := range pending {
-		if err := c.longTerm.purge(ctx, id, revision); err != nil && !errors.Is(err, errMemoryRevisionChanged) {
-			remaining[id] = revision
+	remaining := make(map[string]pendingForget)
+	done := make(map[string]pendingForget)
+	for id, record := range pending {
+		if err := c.longTerm.purgeRecord(ctx, id, record.Revision, record.CreatedAt); err != nil && !errors.Is(err, errMemoryRevisionChanged) {
+			remaining[id] = record
 			c.logf("[memory-docs] forget record %s failed again; retrying on the next run: %v", id, err)
+		} else {
+			done[id] = record
 		}
 	}
-	if len(remaining) == len(pending) {
+	return remaining, c.clearPendingForget(done)
+}
+
+// clearPendingForget drops forgets whose record is gone. A forget recorded
+// again meanwhile for another record stays.
+func (c *memoryDocsConsolidator) clearPendingForget(done map[string]pendingForget) error {
+	if len(done) == 0 {
 		return nil
 	}
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
 	state := c.store.readStateLocked()
-	for id := range state.PendingForget {
-		if _, failed := remaining[id]; !failed {
-			if _, retried := pending[id]; retried {
-				delete(state.PendingForget, id)
-			}
+	for id, record := range done {
+		if state.PendingForget[id] == record {
+			delete(state.PendingForget, id)
 		}
 	}
 	return c.store.writeStateLocked(state)
 }
 
-// persistPendingForget records forgotten records whose removal failed. It
-// runs before the request that forgot them is consumed, so the deletion stays
-// durable even if the run stops before its final state write.
-func (c *memoryDocsConsolidator) persistPendingForget(pending map[string]int) error {
-	if len(pending) == 0 {
-		return nil
-	}
-	c.store.mu.Lock()
-	defer c.store.mu.Unlock()
-	state := c.store.readStateLocked()
-	state.PendingForget = mergePendingForget(state.PendingForget, pending)
-	return c.store.writeStateLocked(state)
-}
-
-func mergePendingForget(existing, next map[string]int) map[string]int {
+func mergePendingForget(existing, next map[string]pendingForget) map[string]pendingForget {
 	if len(existing) == 0 && len(next) == 0 {
 		return nil
 	}
-	merged := make(map[string]int, len(existing)+len(next))
-	for id, revision := range existing {
-		merged[id] = revision
+	merged := make(map[string]pendingForget, len(existing)+len(next))
+	for id, record := range existing {
+		merged[id] = record
 	}
-	for id, revision := range next {
-		merged[id] = revision
+	for id, record := range next {
+		merged[id] = record
 	}
 	return merged
 }
@@ -842,7 +865,7 @@ func memoryDocsRecords(ctx context.Context, store *LongTermMemoryStore, limit in
 		if content == "" || result.Sensitive {
 			continue
 		}
-		records = append(records, memoryDocsRecord{ID: result.ID, Type: result.Type, Content: content, ExpiresAt: result.ExpiresAt, revision: result.Revision})
+		records = append(records, memoryDocsRecord{ID: result.ID, Type: result.Type, Content: content, ExpiresAt: result.ExpiresAt, revision: result.Revision, createdAt: result.CreatedAt})
 	}
 	return records, nil
 }
