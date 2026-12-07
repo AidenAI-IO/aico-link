@@ -34,7 +34,7 @@ Useful options of the entry point:
 
 | Option | Effect |
 | --- | --- |
-| `--only audio,mcu` / `--skip hdmi` | Select suites: `lowlevel`, `audio`, `hdmi`, `mcu`, `peripherals` |
+| `--only audio,mcu` / `--skip hdmi` | Select suites: `lowlevel`, `audio`, `hdmi`, `mcu`, `peripherals`, `sleep` |
 | `--modes all` / `--modes 1080p30,1080p60` | HDMI: switch through the input modes, then restore the original selection (root) |
 | `--hotplug` | HDMI: cable unplug/replug (with `--interactive`) |
 | `--sleep-test` | HDMI: source display off and back on with the cable connected (with `--interactive`) |
@@ -44,6 +44,9 @@ Useful options of the entry point:
 | `--iperf-server HOST[:PORT]` | Wi-Fi TCP throughput both ways against `iperf3 -s` on a LAN computer (needs `iperf3` on the board) |
 | `--download-url URL` | Wi-Fi download speed with curl, e.g. a large file served from a LAN computer |
 | `--ble-connect` / `--ble-pair` | BLE: wait for a phone to connect; `--ble-pair` opens the pairing window first (with `--interactive`) |
+| `--suspend` | Sleep: run the suspend cycles. USB network and SSH stop while the board sleeps, so run from the debug UART |
+| `--deep` | Sleep: add the deep-sleep cycles |
+| `--sleep-cycles s2idle:timer,deep:timer` | Sleep: the cycles to run instead of the default list |
 | `--config FILE` | Settings for every suite, see [Configuration and extension](#configuration-and-extension) |
 | `--artifact-dir DIR`, `--report PATH` | Where captures, screenshots and the report are written (default `/tmp`) |
 
@@ -147,6 +150,29 @@ enumerated while sending no video; see
 `--modes` changes the saved HDMI selection while it runs (it restores it), so
 both are opt-in. There is no fan check: no fan control exists on the current
 board.
+
+### Sleep (`board_hw_sleep.sh`)
+
+Without `--suspend` the suite only checks that the board can suspend; with
+it, each cycle suspends the board once through `aico-power`. A cycle is
+`MODE:WAKE`: `s2idle` or `deep`, woken by `timer` (the MCU wake-up timer),
+`touch` (the operator touches the key, with `--interactive`) or `external`
+(EXT_WAKE_IN, driven by the SMT test station, `smt-test/`).
+The default list is `s2idle:timer`, plus `deep:timer` with `--deep`, plus the
+touch cycles with `--interactive`.
+
+| Check | Pass condition |
+| --- | --- |
+| Suspend support | `mem` in `/sys/power/state`; `s2idle` and `deep` in `mem_sleep`; cpuidle driver `rv1106_idle`; `aico-power` installed |
+| Wake line | `mcu-wake` (GPIO0_A4) in `/proc/interrupts` (without it deep cycles are skipped, and a warning only when no deep cycle is listed); gpio-keys enabled as a wakeup source (warning) |
+| Each cycle | The wake-up timer state reads back (otherwise a failure) and no timer was active (otherwise skipped). `aico-power` suspends and returns; `suspend_stats` success counts the suspend; time asleep (boot clock minus monotonic clock) at least 1 s, and for a timer wake not more than 2 s short of what was left of the timer when the kernel suspended; the first wake event the MCU reports after the suspend entry is the expected source (`rtc_timer`, `touch_key`, `external_input`), and events from before it are ignored; a wake by the fallback timer fails an external or touch cycle; the `mcu-wake` interrupt counts (required in deep sleep, warning in s2idle); RV state `ready` and no pending suspend recovery afterwards |
+
+External and touch cycles arm the wake-up timer as a fallback,
+`--timeout-s` (default 45 s) after `--hold-s` (default 10 s), so a missing
+wake fails the cycle instead of leaving the board asleep. The test cancels
+the timer after every cycle. When the installed image has no
+`aico-suspend-deep.service`, deep cycles run the `aico-power` copy found next
+to the suite (the SMT station uploads it) with a warning.
 
 ## Limits and calibration
 

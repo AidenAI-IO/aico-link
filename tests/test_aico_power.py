@@ -12,6 +12,7 @@ import json
 import subprocess
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -50,6 +51,9 @@ class AicoPowerTests(unittest.TestCase):
         idle_disabled.write_text("0\n")
         self.patch("CPU_IDLE_DRIVER", idle_driver)
         self.patch("CPU_IDLE_DISABLED", idle_disabled)
+        self.uart_wakeup = self.root / "uart_wakeup"
+        self.uart_wakeup.write_text("enabled\n")
+        self.patch("MCU_UART_WAKEUP", self.uart_wakeup)
         self.wifi = self.patch("wifi")
         self.wifi.return_value = "DISCONNECTED"
         self.patch("os.geteuid", return_value=0)
@@ -67,10 +71,10 @@ class AicoPowerTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return result
 
-    def run_command(self, argument):
+    def run_command(self, argument, *extra):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
-            result = CLI.main([argument, "--execute"])
+            result = CLI.main([argument, "--execute", *extra])
         return result, errors.getvalue()
 
     def assert_untouched(self):
@@ -102,12 +106,16 @@ class AicoPowerTests(unittest.TestCase):
                          [mock.call("suspend_prepare"), mock.call("get_state"),
                           mock.call("suspend_resume")])
 
-    def test_deep_sleep_is_disabled_without_hardware_wake_line(self):
+    def test_deep_sleep_uses_the_same_grant_transaction(self):
+        # The s2idle idle-driver requirement does not apply to deep sleep.
+        CLI.CPU_IDLE_DRIVER.write_text("none\n")
         result, errors = self.run_command("deep-sleep")
-        self.assertEqual(result, 1)
-        self.assertIn("PMU wake line", errors)
-        self.assert_untouched()
-        self.mcu.assert_not_called()
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.mem_sleep.read_text(), "deep\n")
+        self.assertEqual(self.state.read_text(), "mem\n")
+        self.assertEqual(self.mcu.call_args_list,
+                         [mock.call("suspend_prepare"), mock.call("get_state"),
+                          mock.call("suspend_resume")])
 
     def test_s2idle_currently_selected_in_brackets_is_supported(self):
         self.mem_sleep.write_text("[s2idle] deep\n")
@@ -232,12 +240,29 @@ class AicoPowerTests(unittest.TestCase):
         self.assertEqual(self.state.read_text(), "freeze mem disk\n")
 
     def test_lock_contention_does_not_change_mode_or_suspend(self):
+        self.patch("LOCK_WAIT_S", 0.3)
         with CLI.LOCK_PATH.open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             result, errors = self.run_command("sleep")
         self.assertEqual(result, 1)
         self.assertTrue(errors.strip())
         self.assert_untouched()
+
+    def test_suspend_waits_for_a_short_lock_holder(self):
+        # The recovery timer holds the lock briefly; a suspend must not fail on it.
+        self.patch("LOCK_WAIT_S", 5)
+        held = CLI.LOCK_PATH.open("a")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        threading.Timer(0.3, held.close).start()
+        result, errors = self.run_command("sleep")
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.state.read_text(), "mem\n")
+
+    def test_idle_recovery_timer_does_not_take_the_lock(self):
+        with CLI.LOCK_PATH.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(CLI.main(["--recover"]), 0)
+        self.mcu.assert_not_called()
 
     def test_mode_selection_error_does_not_request_suspend(self):
         write_power = CLI.write_power
@@ -303,16 +328,20 @@ class AicoPowerTests(unittest.TestCase):
         self.assertEqual(self.mcu.call_args_list[-1], mock.call("suspend_resume"))
 
     def test_public_command_runs_under_systemd(self):
-        with mock.patch.object(CLI.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            self.assertEqual(CLI.main(["sleep"]), 0)
+        for argv, unit_name in ((["sleep"], "aico-suspend.service"),
+                                (["deep-sleep"], "aico-suspend-deep.service")):
+            with self.subTest(unit=unit_name), mock.patch.object(CLI.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(CLI.main(argv), 0)
+            run.assert_called_once_with(["systemctl", "start", unit_name], check=False)
+            # The unit runs the worker with the same mode.
+            unit = (ROOT / "overlay-debian/etc/systemd/system" / unit_name).read_text()
+            execute = [line for line in unit.splitlines() if line.startswith("ExecStart=")][0]
+            self.assertEqual(execute.split()[1:3], [argv[0], "--execute"])
+            self.assertIn("ExecStopPost=/usr/bin/aico-power --recover", unit)
+            self.assertIn("TimeoutStartSec=infinity", unit)
         self.assert_untouched()
         self.mcu.assert_not_called()
-        run.assert_called_once_with(["systemctl", "start", "aico-suspend.service"], check=False)
-        unit = (ROOT / "overlay-debian/etc/systemd/system/aico-suspend.service").read_text()
-        self.assertIn("ExecStart=/usr/bin/aico-power sleep --execute", unit)
-        self.assertIn("ExecStopPost=/usr/bin/aico-power --recover", unit)
-        self.assertIn("TimeoutStartSec=infinity", unit)
 
     def test_systemd_failure_is_returned_to_caller(self):
         with mock.patch.object(CLI.subprocess, "run") as run, \
@@ -349,6 +378,26 @@ class AicoPowerTests(unittest.TestCase):
             return "OK"
         self.wifi.side_effect = request
         return state, events
+
+    def test_only_deep_sleep_takes_the_mcu_uart_out_of_wakeup(self):
+        # A wakeup-enabled port is not restored after deep sleep, and s2idle
+        # still needs it to wake the RV1106.
+        for command, during in (("sleep", "enabled\n"), ("deep-sleep", "disabled\n")):
+            seen = []
+            write_power = CLI.write_power
+            self.mem_sleep.write_text("[s2idle] deep\n")  # the previous run selected a mode
+
+            def record(path, value, seen=seen, write_power=write_power):
+                if path.name == "state":
+                    seen.append(self.uart_wakeup.read_text())
+                return write_power(path, value)
+
+            with self.subTest(command=command), mock.patch.object(CLI, "write_power", record):
+                result, errors = self.run_command(command)
+                self.assertEqual(result, 0, errors)
+                self.assertEqual(seen, [during])
+                self.assertEqual(self.uart_wakeup.read_text(), "enabled\n")
+                self.assertFalse(CLI.RECOVERY_STATE.exists())
 
     def test_wifi_is_quiesced_before_mcu_grant_and_restored(self):
         state, events = self.online_wifi()
