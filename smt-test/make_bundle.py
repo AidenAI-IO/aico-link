@@ -80,12 +80,15 @@ def git(source, *args):
 def public_url(url):
     """The remote without any user name, password or token in it. Only the
     text before the last "@" of the host part goes; the host and port stay
-    as written, so nothing is parsed that could fail."""
+    as written, so nothing is parsed that could fail. An "@" still left
+    after that may end a password holding an unencoded "/", "?" or "#",
+    so such a remote is withheld rather than guessed at."""
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url  # scp-style git@host:path carries no secret
     cut = min((rest.find(c) for c in "/?#" if c in rest), default=len(rest))
-    return f"{scheme}://{rest[:cut].rpartition('@')[2]}{rest[cut:]}"
+    public = f"{scheme}://{rest[:cut].rpartition('@')[2]}{rest[cut:]}"
+    return "withheld (the URL may hold credentials)" if "@" in public else public
 
 
 def source_lines(source):
