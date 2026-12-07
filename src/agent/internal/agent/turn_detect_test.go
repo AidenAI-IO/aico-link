@@ -32,11 +32,11 @@ done
 	}
 	select {
 	case err := <-waitErr:
+		// Leave the exit result for the detector to observe, even on failure.
+		waitErr <- err
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Leave the exit result for the detector to observe.
-		waitErr <- err
 	case <-time.After(3 * time.Second):
 		t.Fatal("idle helper did not exit")
 	}
