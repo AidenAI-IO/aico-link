@@ -1,341 +1,39 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Aico</title>
-    <link rel="stylesheet" href="/web-ui/styles.css">
-    <script src="/web-ui/scripts/theme.js"></script>
-</head>
-<body>
+    <link rel="stylesheet" href="/web-ui/assets/workspace.css" />
+    <link rel="stylesheet" href="/web-ui/assets/app.css" />
+  </head>
+  <body>
     <div class="app-shell">
-        <header class="topbar">
-            <a class="topbar-title" href="https://aico.link" target="_blank" rel="noopener noreferrer" title="Open aico.link">
-                <span class="brand-dot" aria-hidden="true"></span>
-                <div>
-                    <h1>Aico</h1>
-                    <span class="topbar-subtitle">AICO LINK · WORKSPACE</span>
-                </div>
-            </a>
-            <div class="topbar-actions">
-                <a href="/debug" class="topbar-icon-btn" title="Debug workspace" aria-label="Debug workspace">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/></svg>
-                </a>
-                <button type="button" class="topbar-icon-btn theme-toggle" id="themeToggle" onclick="toggleTheme()" title="Switch theme" aria-label="Switch theme">
-                    <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-                    <svg class="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-                </button>
-                <details class="topbar-menu" id="topbarMenu">
-                    <summary class="topbar-icon-btn" title="More" aria-label="More actions">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
-                    </summary>
-                    <div class="topbar-menu-items">
-                        <a href="/web-ui/context.html" target="_blank" rel="noopener" onclick="closeTopbarMenu()">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
-                            <span>Context</span>
-                        </a>
-                        <a href="/web-ui/memory.html" target="_blank" rel="noopener" onclick="closeTopbarMenu()">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 3.2 1.9 5.4 3.5 7.1.7.8 1.3 1.5 1.7 2.3.2.4.5.9.8 1.6h2c.3-.7.6-1.2.8-1.6.4-.8 1-1.5 1.7-2.3C17.1 14.4 19 12.2 19 9a7 7 0 0 0-7-7Z"/><path d="M10 21h4"/></svg>
-                            <span>Memory</span>
-                        </a>
-                        <hr>
-                        <button type="button" class="danger" onclick="clearSession()">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-                            <span>Clear session</span>
-                        </button>
-                        <button type="button" class="danger" onclick="clearSessionAndMemory()">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-                            <span>Clear session &amp; memory</span>
-                        </button>
-                    </div>
-                </details>
-            </div>
-        </header>
+      <div id="topbarRoot"></div>
 
-        <main class="main-panel">
-
-            <div class="workspace-content">
-              <section class="conversation" id="conversation">
-                <div class="conversation-inner">
-                    <div class="empty-state" id="emptyState">
-                        <h3>Aico</h3>
-                        <p>Ask a question or run a task.</p>
-                    </div>
-                    <div class="message-list" id="messages"></div>
-                </div>
-              </section>
-
-            <div class="loading" id="loading">
-                <div class="activity">
-                    <span class="activity-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-                    <span class="activity-label" id="activityLabel" role="status" aria-live="polite">Thinking</span>
-                    <span class="activity-time" id="activityTime" aria-hidden="true"></span>
-                    <button type="button" class="stop-run-btn" id="stopRunBtn" onpointerdown="markStopRunPointer(event)" onclick="cancelCurrentRun(event)" disabled>Stop</button>
-                </div>
-            </div>
-
-            <div class="pending-steer hidden" id="pendingSteer" role="status" aria-live="polite">
-                <svg class="pending-steer-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h12M13 7l5 5-5 5"/></svg>
-                <div class="pending-steer-copy">
-                    <span class="pending-steer-label">Steer queued · applies at the next step</span>
-                    <div class="pending-steer-text" id="pendingSteerText"></div>
-                </div>
-                <button type="button" class="pending-steer-cancel" id="cancelSteerBtn" onclick="cancelPendingSteer()" title="Cancel steer" aria-label="Cancel steer">
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
-                </button>
-            </div>
-
-              <section class="voice-stage hidden" id="voiceStage" aria-live="polite">
-                <div class="voice-orb" id="voiceOrb" data-activity="connecting" aria-hidden="true">
-                    <span class="voice-orb-cloud"></span>
-                    <span class="voice-orb-cloud voice-orb-cloud-alt"></span>
-                </div>
-                <div class="voice-status" id="voiceStatus">Connecting…</div>
-              </section>
-
-              <form class="composer" onsubmit="event.preventDefault(); sendMessage();">
-                <div class="composer-shell" id="composerShell">
-                    <input type="file" id="fileInput" class="hidden-input" multiple />
-                    <div class="draft-attachments" id="draftAttachments"></div>
-                    <textarea
-                        id="input"
-                        class="composer-input"
-                        rows="1"
-                        placeholder="Message Aico"
-                    ></textarea>
-                    <div class="composer-footer">
-                        <div class="composer-toolbar">
-                            <button type="button" class="composer-icon-btn" id="fileBtn" onclick="document.getElementById('fileInput').click()" title="Add file" aria-label="Add file">
-                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-                            </button>
-                            <div class="composer-hint" id="composerHint" aria-live="polite"></div>
-                        </div>
-                        <div class="composer-actions">
-                            <button type="button" class="composer-icon-btn voice-toggle hidden" id="voiceMuteBtn" onclick="toggleRealtimeVoiceMute()" title="Mute microphone" aria-label="Mute microphone" aria-pressed="false">
-                                <svg class="voice-icon-on" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
-                                <svg class="voice-icon-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 9.5V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 4.6 2.5M5.5 11a6.5 6.5 0 0 0 10.4 5.2M18.5 11c0 .9-.2 1.8-.5 2.6M12 17.5V21M4 4l16 16"/></svg>
-                            </button>
-                            <button type="button" class="composer-icon-btn voice-toggle hidden" id="voiceSpeakerBtn" onclick="toggleRealtimeVoiceSpeaker()" title="Mute speaker" aria-label="Mute speaker" aria-pressed="false">
-                                <svg class="voice-icon-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg>
-                                <svg class="voice-icon-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
-                            </button>
-                            <!-- One round button: send when there is text or an attachment,
-                                 start voice when the box is empty, end voice during a session. -->
-                            <button type="submit" class="composer-primary-btn" id="sendBtn" title="Send" aria-label="Send" data-mode="send">
-                                <svg class="primary-icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
-                                <svg class="primary-icon-steer" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h12M13 7l5 5-5 5"/></svg>
-                                <svg class="primary-icon-voice" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3"/></svg>
-                                <svg class="primary-icon-end" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-              </form>
-            </div>
-        </main>
-
-        <aside class="inspector" id="inspector" aria-label="Device inspector">
-            <section class="inspector-section device-card" aria-label="Connected device">
-                <figure class="device-screen" id="deviceScreen" data-state="empty" role="button" tabindex="0" aria-pressed="false" title="Enlarge screen">
-                    <img id="deviceScreenImage" alt="Latest screen of the connected device" hidden>
-                    <figcaption class="device-overlay">
-                        <div class="device-info">
-                            <h2 class="device-name" id="deviceName"></h2>
-                            <div class="device-subtitle" id="deviceSubtitle"></div>
-                            <dl class="device-facts" id="deviceFacts"></dl>
-                        </div>
-                        <span class="device-screen-caption" id="deviceScreenCaption">No screen</span>
-                    </figcaption>
-                </figure>
-            </section>
-
-            <details class="inspector-section resource-panel" id="resourcePanel">
-                <summary class="resource-panel-head">
-                    <span class="inspector-section-title">Hardware resources</span>
-                    <span class="resource-summary" id="resourceSummary"></span>
-                </summary>
-                <div class="resource-panel-body">
-                    <div class="resource-status" id="resourceStatus"></div>
-                    <div class="resource-network">
-                        <div class="resource-reading"><span>Wi-Fi</span><span id="resourceWiFi">Unavailable</span></div>
-                        <div class="resource-rate-grid">
-                            <div><span class="resource-caption">↓ RX</span><span id="resourceRX">Unavailable</span></div>
-                            <div><span class="resource-caption">↑ TX</span><span id="resourceTX">Unavailable</span></div>
-                        </div>
-                    </div>
-                    <div class="resource-gauge">
-                        <div class="resource-reading"><span>Battery</span><span><span id="resourceBattery">Unavailable</span><span class="resource-caption" id="resourceVoltage"></span></span></div>
-                        <meter id="resourceBatteryMeter" min="0" max="100" value="0" aria-label="Battery level" hidden></meter>
-                    </div>
-                    <div class="resource-gauge-grid">
-                        <div class="resource-gauge">
-                            <div class="resource-reading"><span>CPU</span><span id="resourceCPU">Unavailable</span></div>
-                            <meter id="resourceCPUMeter" min="0" max="100" value="0" aria-label="CPU utilization" hidden></meter>
-                        </div>
-                        <div class="resource-gauge">
-                            <div class="resource-reading"><span>NPU</span><span id="resourceNPU">Unavailable</span></div>
-                            <meter id="resourceNPUMeter" min="0" max="100" value="0" aria-label="NPU utilization" hidden></meter>
-                        </div>
-                    </div>
-                    <div class="resource-gauge">
-                        <div class="resource-reading"><span>Memory</span><span id="resourceMemory">Unavailable</span></div>
-                        <meter id="resourceMemoryMeter" min="0" max="100" value="0" aria-label="Memory usage" hidden></meter>
-                    </div>
-                    <div class="resource-gauge">
-                        <div class="resource-reading"><span title="Contiguous memory reserved for camera, NPU and other DMA buffers">CMA</span><span id="resourceCMA">Unavailable</span></div>
-                        <meter id="resourceCMAMeter" min="0" max="100" value="0" aria-label="CMA usage" hidden></meter>
-                    </div>
-                    <div class="resource-storage">
-                        <div class="resource-caption">Storage</div>
-                        <div id="resourceDisks">Unavailable</div>
-                    </div>
-                    <details class="resource-details">
-                        <summary>Details</summary>
-                        <dl>
-                            <dt>Network addresses</dt><dd id="resourceAddresses">Unavailable</dd>
-                            <dt>Traffic totals · RX / TX</dt><dd id="resourceTotals">Unavailable</dd>
-                            <dt>Memory · used / total</dt><dd id="resourceMemoryDetail">Unavailable</dd>
-                            <dt>CMA · allocated / reserved</dt><dd id="resourceCMADetail">Unavailable</dd>
-                            <dt>Storage · used / total</dt><dd id="resourceDiskDetails">Unavailable</dd>
-                        </dl>
-                    </details>
-                    <a class="terminal-open-link" id="terminalOpenLink" href="/webtty/" target="_blank" rel="noopener noreferrer">Open terminal ↗</a>
-                </div>
-            </details>
-
-            <details class="inspector-section resource-panel" id="coreServicesPanel">
-                <summary class="resource-panel-head">
-                    <span class="inspector-section-title">Core services</span>
-                    <span class="resource-summary" id="coreServicesSummary"></span>
-                </summary>
-                <div class="resource-panel-body">
-                    <div id="coreServicesList" class="core-services-list" aria-live="polite"></div>
-                    <details class="resource-details" id="coreIncidentsDetails">
-                        <summary>Recent failures</summary>
-                        <div class="core-incidents-list" id="coreIncidentsList"></div>
-                        <p class="inspector-empty" id="coreIncidentsEmpty">No recorded failures.</p>
-                    </details>
-                </div>
-            </details>
-
-            <section class="inspector-section" aria-labelledby="tasksTitle">
-                <h2 class="inspector-section-title" id="tasksTitle">Background tasks <span class="inspector-summary" id="inspectorSummary"></span></h2>
-                <ol class="inspector-list task-list" id="taskList" aria-describedby="taskHint"></ol>
-                <p class="inspector-empty" id="taskEmpty">No background tasks.</p>
-                <p class="inspector-hint" id="taskHint" hidden>Drag queued tasks to change their order.</p>
-            </section>
-
-            <section class="inspector-section" aria-labelledby="taskHistoryHeading">
-                <h2 id="taskHistoryHeading">
-                    <button type="button" class="inspector-section-title task-history-trigger" id="taskHistoryOpen" aria-haspopup="dialog">
-                        <span>Task history</span>
-                        <span class="task-history-chevron" aria-hidden="true">›</span>
-                    </button>
-                </h2>
-                <p class="inspector-empty" id="taskHistoryEmpty" hidden>No task history.</p>
-            </section>
-
-            <section class="inspector-section" aria-labelledby="filesTitle">
-                <h2 class="inspector-section-title" id="filesTitle">Shared files</h2>
-                <ul class="inspector-list file-list" id="fileList"></ul>
-                <p class="inspector-empty" id="fileEmpty">No shared files.</p>
-            </section>
-        </aside>
-
-    </div>
-
-    <div class="state-modal hidden" id="stateModal" role="dialog" aria-modal="true" aria-labelledby="stateModalTitle">
-        <section class="state-modal-card">
-            <div class="state-detail-header">
-                <div>
-                    <div class="message-role" id="stateModalKicker">State details</div>
-                    <strong id="stateModalTitle">State</strong>
-                </div>
-                <button type="button" class="state-detail-close" id="stateModalClose" aria-label="Close state details">×</button>
-            </div>
-            <div class="state-detail-body" id="stateModalBody"></div>
-        </section>
-    </div>
-
-    <div class="state-modal hidden" id="fileModal" role="dialog" aria-modal="true" aria-labelledby="fileModalTitle">
-        <section class="state-modal-card file-modal-card">
-            <div class="state-detail-header">
-                <button type="button" class="state-detail-close file-modal-back hidden" id="fileModalBack" aria-label="Back">‹</button>
-                <div class="file-modal-heading">
-                    <div class="message-role" id="fileModalMeta">File</div>
-                    <strong id="fileModalTitle">File</strong>
-                </div>
-                <div class="file-modal-actions">
-                    <a class="file-download-btn" id="fileModalDownload" href="#" download>Download</a>
-                    <button type="button" class="state-detail-close" id="fileModalClose" aria-label="Close file preview">×</button>
-                </div>
-            </div>
-            <div class="file-modal-body" id="fileModalBody"></div>
-        </section>
-    </div>
-
-    <div class="state-modal hidden" id="taskModal" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
-        <section class="state-modal-card task-modal-card">
-            <div class="state-detail-header">
-                <div>
-                    <div class="message-role" id="taskModalStatus">Task</div>
-                    <strong id="taskModalTitle">Task</strong>
-                </div>
-                <button type="button" class="state-detail-close" id="taskModalClose" aria-label="Close task details">×</button>
-            </div>
-            <div class="state-detail-body task-modal-body" id="taskModalBody"></div>
-        </section>
-    </div>
-
-    <dialog class="state-modal-card task-modal-card task-history-dialog" id="taskHistoryDialog" aria-labelledby="taskHistoryTitle">
-        <div class="state-detail-header">
-            <div class="task-history-heading">
-                <button type="button" class="state-detail-close hidden" id="taskHistoryBack" aria-label="Back to task history">‹</button>
-                <div>
-                    <div class="message-role hidden" id="taskHistoryMetadata"></div>
-                    <strong id="taskHistoryTitle" tabindex="-1">Task history</strong>
-                </div>
-            </div>
-            <form method="dialog">
-                <button type="submit" class="state-detail-close" aria-label="Close task history">×</button>
-            </form>
+      <main class="main-panel">
+        <div class="workspace-content">
+          <section class="conversation" id="conversation"></section>
+          <div id="activityRoot"></div>
+          <div id="composerRoot"></div>
         </div>
-        <div class="state-detail-body" id="taskHistoryListView">
-            <div class="hidden" id="taskHistoryTable" role="region" aria-label="Task list">
-                <table class="task-history-table" role="table">
-                    <thead><tr>
-                        <th scope="col">Task</th><th scope="col">Status</th><th scope="col">Time</th>
-                        <th scope="col">Duration</th>
-                        <th scope="col" title="Total tokens across the backend agent’s model calls for this task, including cached input.">Backend tokens</th>
-                        <th scope="col">Cached input</th><th scope="col">Uncached input</th>
-                        <th scope="col">Output</th><th scope="col">Cache hit rate</th><th scope="col">Cost</th>
-                    </tr></thead>
-                    <tbody id="taskHistoryRows" role="rowgroup"></tbody>
-                </table>
-            </div>
-            <p class="inspector-empty hidden" id="taskHistoryNotice" role="status"></p>
-            <button type="button" class="terminal-open-link task-history-more hidden" id="taskHistoryMore">Load more</button>
-        </div>
-        <div class="state-detail-body task-modal-body hidden" id="taskHistoryDetail"></div>
-    </dialog>
+      </main>
 
-    <!-- These classic scripts share page state. Load projection first and bootstrap last. -->
-    <script defer src="/web-ui/scripts/toast.js"></script>
-    <script defer src="/web-ui/scripts/conversation_projection.js"></script>
-    <script defer src="/web-ui/scripts/state.js"></script>
-    <script defer src="/web-ui/scripts/streaming_text.js"></script>
-    <script defer src="/web-ui/scripts/events.js"></script>
-    <script defer src="/web-ui/scripts/chat.js"></script>
-    <script defer src="/web-ui/scripts/markdown.js"></script>
-    <script defer src="/web-ui/scripts/messages.js"></script>
-    <script defer src="/web-ui/scripts/attachments.js"></script>
-    <script defer src="/web-ui/scripts/tool_messages.js"></script>
-    <script defer src="/web-ui/scripts/resources.js"></script>
-    <script defer src="/web-ui/scripts/core_services.js"></script>
-    <script defer src="/web-ui/scripts/inspector.js"></script>
-    <script defer src="/web-ui/scripts/task_history.js"></script>
-    <script defer src="/web-ui/scripts/shared_links.js"></script>
-    <script defer src="/web-ui/scripts/voice.js"></script>
-    <script defer src="/web-ui/scripts/bootstrap.js"></script>
-</body>
+      <aside class="inspector" id="inspector" aria-label="Device inspector">
+        <div id="deviceRoot"></div>
+
+        <div id="resourcesRoot"></div>
+
+        <div id="coreServicesRoot"></div>
+
+        <div id="workspaceInspectorRoot"></div>
+      </aside>
+    </div>
+
+    <div id="conversationStateRoot"></div>
+
+    <div id="reactRuntimeRoot" hidden></div>
+
+    <script defer src="/web-ui/assets/app.js"></script>
+  </body>
 </html>

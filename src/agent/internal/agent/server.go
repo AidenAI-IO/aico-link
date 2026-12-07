@@ -126,6 +126,8 @@ type Server struct {
 	steersMu            sync.Mutex
 	eventBroadcaster    *EventBroadcaster
 	semanticEvents      *semanticEventBroadcaster
+	conversationOnce    sync.Once
+	conversation        *conversationStore
 	collaboration       *CollaborationRecorder
 	storageMonitor      *StorageMonitor
 	realtimeChatMu      sync.RWMutex
@@ -175,6 +177,7 @@ type Message struct {
 	Usage            *messages.Usage     `json:"usage,omitempty"`
 	SpeechEligible   bool                `json:"speech_eligible,omitempty"`
 	ToolName         string              `json:"tool_name,omitempty"`
+	ToolCallID       string              `json:"tool_call_id,omitempty"`
 	ToolInput        string              `json:"tool_input,omitempty"`
 	ToolError        *ToolError          `json:"tool_error,omitempty"`
 	Attachments      []MessageAttachment `json:"attachments,omitempty"`
@@ -221,8 +224,10 @@ func messageFromRunEvent(event RunEvent, fallbackEpisodeID string, requestID str
 		RequestID:        requestID,
 		Content:          event.Content,
 		ReasoningContent: event.ReasoningContent,
+		Usage:            event.Usage,
 		SpeechEligible:   event.SpeechEligible,
 		ToolName:         event.ToolName,
+		ToolCallID:       event.ToolCallID,
 		ToolInput:        event.ToolInput,
 		ToolError:        cloneToolError(event.ToolError),
 		Timestamp:        event.Timestamp,
@@ -527,6 +532,7 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
+	s.semanticEvents.observe = s.rawConversation().observe
 	if s.bridge != nil {
 		s.bridge.SetConfiguredPlatform(runtime.devicePlatformFromState())
 	}
@@ -620,6 +626,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/live-activity/current", s.handleLiveActivityCurrent)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/history", s.handleHistory)
+	mux.HandleFunc("/api/conversation", s.handleConversation)
+	mux.HandleFunc("/api/conversation/events", s.handleConversationEvents)
 	mux.HandleFunc("/api/proactive", s.handleProactive)
 	mux.HandleFunc("/api/context", s.handleContext)
 	mux.HandleFunc("/api/context/attachment", s.handleContextAttachment)
@@ -957,6 +965,13 @@ func (s *Server) Close() {
 			s.httpListener = nil
 		}
 		s.httpMu.Unlock()
+		if store := s.rawConversation(); store.persistence != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), agentHTTPShutdownTimeout)
+			if err := store.persistence.close(ctx); err != nil && s.logger != nil {
+				s.logger.Warn("Conversation persistence shutdown: %v", err)
+			}
+			cancel()
+		}
 	})
 	// A closed server cannot accept new runs, and request-scoped output
 	// registration is rejected while closing, so no termination marker is
@@ -2276,6 +2291,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if req.RequestID == "" {
 		req.RequestID = createRequestID()
 	}
+	releaseDelivery, claimed := s.claimWebChatDelivery(w, r, req)
+	if !claimed {
+		return
+	}
+	defer releaseDelivery()
 
 	turnInput, historyAttachments, err := s.resolveRequestInput(req)
 	if err != nil {
@@ -2326,6 +2346,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	s.logger.Info("Appending history")
+	if err := s.confirmWebChatDelivery(r.Context(), r, req.RequestID); err != nil {
+		if s.liveActivity != nil {
+			s.liveActivity.FailTask(req.RequestID, "Message acceptance could not be persisted")
+		}
+		http.Error(w, "Message acceptance could not be persisted", http.StatusServiceUnavailable)
+		return
+	}
 	s.logger.Info("Creating run request")
 	var speechWriter *speech.StreamWriter
 	var speechGeneration ttsRunGeneration
@@ -3922,7 +3949,6 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Clear memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-
 	if s.logger != nil {
 		s.logger.Info("Conversation history cleared")
 	}
@@ -3944,7 +3970,6 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Clear all memory failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-
 	if s.logger != nil {
 		s.logger.Info("All memory cleared")
 	}
@@ -3960,10 +3985,20 @@ func (s *Server) SetHistoryClear(clear func(context.Context, func(context.Contex
 }
 
 func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) error) error {
-	if s.clearInputsAndHistory != nil {
-		return s.clearInputsAndHistory(ctx, clear)
+	reset := func(ctx context.Context) error {
+		if err := clear(ctx); err != nil {
+			return err
+		}
+		// Reset the presentation journal before the lifecycle resumes inputs.
+		if err := s.rawConversation().reset(); err != nil {
+			return fmt.Errorf("clear conversation: %w", err)
+		}
+		return nil
 	}
-	return clear(ctx)
+	if s.clearInputsAndHistory != nil {
+		return s.clearInputsAndHistory(ctx, reset)
+	}
+	return reset(ctx)
 }
 
 // SetHandoffReset installs the input lifecycle's handoff coordination before
@@ -3982,7 +4017,15 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 
 	s.cancelAllActiveRuns()
 	reset := func(ctx context.Context) error {
-		return s.quickCapture.withCapturePaused(ctx, s.runtime.ClearHandoffData)
+		return s.quickCapture.withCapturePaused(ctx, func(ctx context.Context) error {
+			if err := s.runtime.ClearHandoffData(ctx); err != nil {
+				return err
+			}
+			if err := s.rawConversation().reset(); err != nil {
+				return fmt.Errorf("clear conversation: %w", err)
+			}
+			return nil
+		})
 	}
 	var err error
 	if s.handoffInputs != nil {
@@ -3997,7 +4040,6 @@ func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Handoff reset failed: %v", err), http.StatusInternalServerError)
 		return
 	}
-
 	if s.logger != nil {
 		s.logger.Info("Handoff reset cleared memory, routines, and sidecars")
 	}
@@ -4318,10 +4360,14 @@ func legacyToolOutputLooksLikeError(output string) bool {
 }
 
 func (s *Server) publishMessage(message Message) (Message, bool) {
+	if message.Type == "episode_status" {
+		s.rawConversation().appendMessage(message)
+	}
 	message, ok := normalizePublicMessage(message)
 	if !ok {
 		return Message{}, false
 	}
+	s.rawConversation().appendMessage(message)
 	// Streaming reasoning is delivered through the request's NDJSON/polling
 	// channel. It is not persisted and should not cause every SSE subscriber to
 	// reload the full history for each token.
@@ -4337,6 +4383,11 @@ func (s *Server) BroadcastMessage(msg Message) {
 	msg, ok = normalizePublicMessage(msg)
 	if !ok {
 		return
+	}
+	// Streaming voice text/reasoning is already recorded by the semantic
+	// sink. The public callback supplies only completed metadata here.
+	if msg.Status != "streaming" {
+		s.rawConversation().appendMessage(msg)
 	}
 	// Voice/STT runs have no request-scoped NDJSON connection, so their
 	// transient reasoning updates must use the shared SSE channel.

@@ -371,19 +371,20 @@ func contextCompactionEvent(stats compactor.CompactionStats, compacted bool, err
 }
 
 type RunEvent struct {
-	Type             string     `json:"type"`
-	Role             string     `json:"role,omitempty"`
-	EpisodeID        string     `json:"episode_id,omitempty"`
-	ToolCallID       string     `json:"tool_call_id,omitempty"`
-	ToolName         string     `json:"tool_name,omitempty"`
-	ToolInput        string     `json:"tool_input,omitempty"`
-	ToolStatus       string     `json:"tool_status,omitempty"`
-	Content          string     `json:"content,omitempty"`
-	ReasoningContent string     `json:"reasoning_content,omitempty"`
-	SpeechEligible   bool       `json:"speech_eligible,omitempty"`
-	Timestamp        time.Time  `json:"timestamp"`
-	IsError          bool       `json:"is_error,omitempty"`
-	ToolError        *ToolError `json:"tool_error,omitempty"`
+	Type             string          `json:"type"`
+	Role             string          `json:"role,omitempty"`
+	EpisodeID        string          `json:"episode_id,omitempty"`
+	ToolCallID       string          `json:"tool_call_id,omitempty"`
+	ToolName         string          `json:"tool_name,omitempty"`
+	ToolInput        string          `json:"tool_input,omitempty"`
+	ToolStatus       string          `json:"tool_status,omitempty"`
+	Content          string          `json:"content,omitempty"`
+	ReasoningContent string          `json:"reasoning_content,omitempty"`
+	SpeechEligible   bool            `json:"speech_eligible,omitempty"`
+	Timestamp        time.Time       `json:"timestamp"`
+	IsError          bool            `json:"is_error,omitempty"`
+	ToolError        *ToolError      `json:"tool_error,omitempty"`
+	Usage            *messages.Usage `json:"usage,omitempty"`
 
 	liveActivityHandled bool
 }
@@ -2531,6 +2532,7 @@ type runtimeCallbackHandler struct {
 	mu               sync.Mutex
 	pendingActions   []schema.AgentAction
 	reasoningContent strings.Builder
+	responseUsage    *messages.Usage
 }
 
 func (h *runtimeCallbackHandler) HandleText(ctx context.Context, text string) {
@@ -2542,10 +2544,28 @@ func (h *runtimeCallbackHandler) HandleText(ctx context.Context, text string) {
 func (h *runtimeCallbackHandler) HandleLLMStart(ctx context.Context, prompts []string) {}
 
 func (h *runtimeCallbackHandler) HandleLLMGenerateContentStart(ctx context.Context, ms []llms.MessageContent) {
+	h.mu.Lock()
+	h.responseUsage = nil
+	h.mu.Unlock()
 }
 
 func (h *runtimeCallbackHandler) HandleLLMGenerateContentEnd(ctx context.Context, res *llms.ContentResponse) {
 	recordUsageMetrics(h.metrics, res)
+	if res != nil && len(res.Choices) > 0 && res.Choices[0] != nil {
+		h.mu.Lock()
+		h.responseUsage = messages.UsageFromGenerationInfo(res.Choices[0].GenerationInfo)
+		h.mu.Unlock()
+	}
+}
+
+func (h *runtimeCallbackHandler) currentResponseUsage() *messages.Usage {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.responseUsage == nil {
+		return nil
+	}
+	usage := *h.responseUsage
+	return &usage
 }
 
 // recordModelCallMetrics reports whether the call still needs a cost estimate.
@@ -2640,8 +2660,8 @@ func (h *runtimeCallbackHandler) HandleChainError(ctx context.Context, err error
 func (h *runtimeCallbackHandler) HandleToolStart(ctx context.Context, input string) {}
 
 // emitRunEvent forwards a run event to the subscribed handler. Run events are
-// live UI/telemetry signals; the durable record of a run is the Episode trace
-// plus the ContextManager transcript.
+// live UI/telemetry signals; presentation consumers record them independently
+// of the Episode trace and ContextManager transcript.
 func (h *runtimeCallbackHandler) emitRunEvent(event RunEvent) {
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now()
@@ -2672,6 +2692,7 @@ func (h *runtimeCallbackHandler) HandleAssistantOutput(ctx context.Context, cont
 		EpisodeID:        h.episodeID,
 		Content:          content,
 		ReasoningContent: reasoning,
+		Usage:            h.currentResponseUsage(),
 		Timestamp:        time.Now(),
 	})
 }
@@ -2778,6 +2799,7 @@ func (h *runtimeCallbackHandler) HandleToolCallStart(ctx context.Context, call T
 		ToolName:   call.Spec.Name,
 		ToolInput:  call.Input,
 		Content:    content,
+		Usage:      h.currentResponseUsage(),
 		Timestamp:  time.Now(),
 	})
 }
@@ -3058,6 +3080,10 @@ func (h *runtimeCallbackHandler) FinishStreamingResponse(context.Context) {
 func (h *runtimeCallbackHandler) AbortStreamingResponse(context.Context) {
 	resetStreamBuffer(h.writer)
 	resetStreamWriterState(h.writer)
+	if h.streamEmitter != nil {
+		h.streamEmitter.emit(context.Background(), stream.EventStreamDiscontinuity, stream.VisibilityUser,
+			map[string]string{"state": "interrupted"}, nil)
+	}
 }
 
 func (h *runtimeCallbackHandler) recordFirstToken() {
