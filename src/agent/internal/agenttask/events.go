@@ -66,6 +66,11 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 		OccurredAt: task.UpdatedAt, Payload: payload,
 	}
 	persist := func() error {
+		// A detached queue has no store left to write; the outcome stays in
+		// memory, as it does for a manager without a queue.
+		if m.deliveryQueue == nil {
+			return nil
+		}
 		if item.silent {
 			return m.saveActionLocked(item, nil)
 		}

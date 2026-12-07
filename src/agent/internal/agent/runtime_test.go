@@ -297,6 +297,56 @@ func TestWorkerRunsLogTheirPath(t *testing.T) {
 	}
 }
 
+// A GUI task stopped by the iteration budget before a final answer did not
+// complete, the same as an in-memory worker.
+func TestGUIWorkerStoppedByTheLoopBudgetIsIncomplete(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(string) (string, error) { return "ok", nil }})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("p1", "probe", `{}`), toolCallResponse("p2", "probe", `{}`), toolCallResponse("p3", "probe", `{}`),
+		toolCallResponse("p4", "probe", `{}`), toolCallResponse("p5", "probe", `{}`), toolCallResponse("p6", "probe", `{}`),
+	}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	request := guiWorkerTestRequest("Keep probing.")
+	request.Worker.Tools = []agenttask.Tool{probe}
+	request.Worker.MaxIterations = 2
+	if _, err := runtime.Run(context.Background(), request); !errors.Is(err, errWorkerIncomplete) {
+		t.Fatalf("err = %v, want errWorkerIncomplete", err)
+	}
+}
+
+// A failed archive does not discard the answer of a GUI task whose device
+// actions already ran. The pending archive is retried by the next GUI run.
+func TestGUIWorkerKeepsItsAnswerWhenArchivingFails(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Pickup code is 4729."), contentResponse("Battery is 72%.")}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	chunks := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "chunks")
+	if err := os.MkdirAll(filepath.Dir(chunks), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(chunks, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runtime.Run(ctx, guiWorkerTestRequest("Read the pickup code."))
+	if err != nil || result.Output != "Pickup code is 4729." {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if err := os.Remove(chunks); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.Run(ctx, guiWorkerTestRequest("Read the battery level.")); err != nil {
+		t.Fatal(err)
+	}
+	tool, _ := runtime.tools.Get("recall_session_chunks")
+	if output, err := tool.Call(ctx, `{"tags":["pickup"]}`); err != nil || !strings.Contains(output, "4729") {
+		t.Fatalf("the retried archive is not recallable: %s, %v", output, err)
+	}
+}
+
 // While a GUI task runs, readers of the shared conversation, such as the Web
 // UI context view, still see the foreground conversation.
 func TestGUIWorkerLeavesTheSharedConversationInPlace(t *testing.T) {
@@ -3479,6 +3529,8 @@ func TestRuntimeArchivesCancelledGUIWorker(t *testing.T) {
 			slow := &blockingTool{name: "slow", description: "Slow tool.", started: started, canceled: make(chan struct{})}
 			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: &strictToolPairModel{}}, NewMemoryManager(""),
 				&ToolSet{tools: map[string]langtools.Tool{"slow": slow}}, NewSkillIndex())
+			var logs bytes.Buffer
+			rt.logger = &Logger{logger: log.New(&logs, "", 0)}
 			t.Cleanup(func() { _ = rt.Close() })
 			req := RunRequest{Input: "look up the bookshop", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Tools: agenttask.NamedTools("slow")}}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -3504,8 +3556,10 @@ func TestRuntimeArchivesCancelledGUIWorker(t *testing.T) {
 				t.Fatalf("GUI run returned %v", err)
 			}
 			if blockArchive {
-				if !strings.Contains(err.Error(), "archive GUI session") {
-					t.Fatalf("archive failure missing from %v", err)
+				// The run keeps its own outcome; the archive failure is logged
+				// and retried by the next GUI run.
+				if strings.Contains(err.Error(), "archive GUI session") || !strings.Contains(logs.String(), "the next GUI run retries it") {
+					t.Fatalf("run error=%v logs=%s", err, logs.String())
 				}
 				if err := os.Remove(chunks); err != nil {
 					t.Fatal(err)

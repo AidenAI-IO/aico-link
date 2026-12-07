@@ -3,6 +3,7 @@ package agenttask
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -302,5 +303,43 @@ func TestClearDeliveryCancelsVisibleWorkAndEmptiesTheQueue(t *testing.T) {
 	}
 	if outstanding := m.Outstanding(); len(outstanding) != 0 {
 		t.Fatalf("outstanding after clear = %+v", outstanding)
+	}
+}
+
+// A result whose persistence is being retried settles in memory once the
+// queue is detached, instead of writing through a missing queue.
+func TestFinishRetryAfterQueueDetach(t *testing.T) {
+	dir := t.TempDir()
+	queue, err := eventqueue.Open(filepath.Join(dir, "events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{started: make(chan string, 1), release: make(chan struct{}), result: "done"}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	// Writes fail from now on, so the finish enters its retry loop.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	close(runner.release)
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := m.Query(task.ID); got.Status.terminal() {
+		t.Fatalf("finish was not retried: %+v", got)
+	}
+	if err := m.SetDeliveryQueue(nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task.ID, StatusCompleted)
+	if terminal := m.DrainTerminalTasks(); len(terminal) != 1 || terminal[0].Result != "done" {
+		t.Fatalf("terminal = %+v", terminal)
 	}
 }

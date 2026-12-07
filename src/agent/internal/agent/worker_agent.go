@@ -119,6 +119,11 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if m == nil {
 		return RunResult{}, fmt.Errorf("worker model is unavailable")
 	}
+	// A config reload during the run applies to later runs; this one keeps a
+	// single model with its matching spec and call options.
+	if manager, ok := m.(*ModelManager); ok {
+		m = manager.generation()
+	}
 	task := req.Worker
 	var runEmitter *streamEventEmitter
 	if !task.Silent && req.StreamSink != nil {

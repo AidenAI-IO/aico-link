@@ -20,7 +20,10 @@ func TestSubmitMemoryTaskConfirmation(t *testing.T) {
 	}{
 		{"DONE", true},
 		{"Done.", true},
-		{" done — merged two entries", true},
+		{" **DONE!** ", true},
+		{"`done`", true},
+		{"DONE? No, I could not finish.", false},
+		{"done — but one record failed", false},
 		{"I cannot produce that response.", false},
 		{"Not done yet", false},
 	} {
@@ -243,5 +246,134 @@ func TestRecapToolDefinitionsKeepTheirUsageRules(t *testing.T) {
 		if !strings.Contains(check.text, check.want) {
 			t.Errorf("tool definition lacks %q:\n%s", check.want, check.text)
 		}
+	}
+}
+
+// A saved-fact review that succeeds must not hide a failed ingestion, or the
+// worker stops retrying the source.
+func TestNotificationIngestionErrorSurvivesASuccessfulFactReview(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	docStore := newMemoryDocStore(memoryDir)
+	now := time.Date(2027, 3, 9, 10, 0, 0, 0, time.UTC)
+	docStore.mu.Lock()
+	if err := docStore.writeLocked(memoryDocs{}, memoryDocs{Now: "- 2027-03-10 CA1234 08:30 飞北京"}, now, "test", nil); err != nil {
+		docStore.mu.Unlock()
+		t.Fatal(err)
+	}
+	docStore.mu.Unlock()
+	ingestErr := errors.New("ble source unavailable")
+	ctxStore, err := NewNotificationContext(memoryDir, func(context.Context, string, string, int) (ble.EventPage, error) {
+		return ble.EventPage{}, ingestErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{responses: []string{"DONE"}}
+	processor := NewNotificationMemoryProcessor(ctxStore, memoryDir, nil, testWorkerTasks(t, nativeFixture(model), nil))
+	processor.now = func() time.Time { return now }
+	if _, err := processor.temporary.AddMemory(ctx, MemoryItem{ID: "tmp_1", Type: "fact", TimeScope: "temporary", Content: "CA1234 延误至 10:30",
+		ExpiresAt: "2027-03-12T00:00:00Z", Origin: memoryOriginNotification, EvidenceExcerpts: []string{"CA1234 延误至 10:30"}}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := processor.ProcessBatch(ctx, nil)
+	if !errors.Is(err, ingestErr) || !result.HasPending {
+		t.Fatalf("result=%+v err=%v, want the ingestion error kept pending", result, err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("fact review did not run: calls=%d", model.calls)
+	}
+}
+
+// Failures count against the exact material that failed. Material that joins
+// the batch later gets its own attempts and is not dropped with the old one.
+func TestMemoryDocsFailureCountFollowsTheAttemptedMaterial(t *testing.T) {
+	ctx := context.Background()
+	store := newMemoryDocStore(t.TempDir())
+	if err := store.AppendMaterial([]string{"poison material"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{responses: []string{"I cannot.", "I cannot.", "I cannot."}}
+	consolidator := &memoryDocsConsolidator{store: store, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+	for i := 0; i < 2; i++ {
+		if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errMemoryTaskUnconfirmed) {
+			t.Fatalf("run %d: %v", i, err)
+		}
+	}
+	if err := store.AppendMaterial([]string{"以后咖啡都喝无糖"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errMemoryTaskUnconfirmed) {
+		t.Fatalf("combined batch was dropped instead of retried: %v", err)
+	}
+	if failures := store.readStateForTest().Failures; failures != 1 {
+		t.Fatalf("failures on the new combined material = %d, want 1", failures)
+	}
+}
+
+func TestNotificationFailureCountFollowsTheAttemptedBatch(t *testing.T) {
+	root := t.TempDir()
+	events := []ble.NotificationEvent{{
+		ID: "1", Source: "android", SourceID: "n1", NotificationUID: 1, SourceEventID: "evt-1",
+		AppIdentifier: "com.mail", Title: "会议", Message: "明天开会", Event: "added", ReceivedAt: "2026-08-21T00:00:00Z",
+	}}
+	ctxStore, err := NewNotificationContext(root, func(context.Context, string, string, int) (ble.EventPage, error) {
+		return ble.EventPage{Generation: "g", Events: events}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &memoryDocsScriptedModel{responses: []string{"I cannot.", "I cannot.", "I cannot."}}
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
+	for i := 0; i < 2; i++ {
+		if _, err := processor.ProcessBatch(context.Background(), nil); err == nil {
+			t.Fatalf("run %d succeeded", i)
+		}
+	}
+	events = append(events, ble.NotificationEvent{
+		ID: "2", Source: "android", SourceID: "n2", NotificationUID: 2, SourceEventID: "evt-2",
+		AppIdentifier: "com.delivery", Title: "包裹", Message: "包裹已到驿站", Event: "added", ReceivedAt: "2026-08-21T00:01:00Z",
+	})
+	if _, err := processor.ProcessBatch(context.Background(), nil); err == nil {
+		t.Fatal("the combined batch was skipped")
+	}
+	if state := ctxStore.State(); state.MemoryCursor != "" || state.MemoryFailures != 1 {
+		t.Fatalf("state after a failure on the combined batch = %+v", state)
+	}
+}
+
+// A live batch about another notification does not settle the review of an
+// earlier saved fact against a matter added to now.md since.
+func TestLiveNotificationBatchLeavesAnOutstandingFactReview(t *testing.T) {
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	docStore := newMemoryDocStore(memoryDir)
+	now := time.Date(2027, 3, 9, 10, 0, 0, 0, time.UTC)
+	model := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "save_fact", "content": "顺丰包裹已到驿站", "expires_at": "2027-03-12", "source_ids": ["ctx_parcel"]}], "done": true}`,
+		"DONE",
+	}}
+	processor := NewNotificationMemoryProcessor(nil, memoryDir, nil, testWorkerTasks(t, nativeFixture(model), nil))
+	processor.now = func() time.Time { return now }
+	if _, err := processor.temporary.AddMemory(ctx, MemoryItem{ID: "tmp_flight", Type: "fact", TimeScope: "temporary", Content: "CA1234 延误至 10:30",
+		ExpiresAt: "2027-03-12T00:00:00Z", Origin: memoryOriginNotification, EvidenceExcerpts: []string{"CA1234 延误至 10:30"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The user adds the flight to now.md after the fact was saved.
+	docStore.mu.Lock()
+	if err := docStore.writeLocked(memoryDocs{}, memoryDocs{Now: "- 2027-03-10 CA1234 08:30 飞北京"}, now, "test", nil); err != nil {
+		docStore.mu.Unlock()
+		t.Fatal(err)
+	}
+	docStore.mu.Unlock()
+	if err := processor.processNotificationRecords(ctx, []NotificationRecord{{
+		ContextID: "ctx_parcel",
+		NotificationEvent: ble.NotificationEvent{ID: "ev_parcel", SourceEventID: "ev_parcel",
+			AppIdentifier: "com.sf", Title: "包裹", Message: "顺丰包裹已到驿站"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if handled, err := processor.maintainNotificationFacts(ctx); !handled || err != nil {
+		t.Fatalf("saved-fact review was settled by an unrelated batch: handled=%t err=%v", handled, err)
 	}
 }

@@ -569,6 +569,37 @@ func (m *ModelManager) replacementFor(cfg ModelConfig, configDir string) *ModelM
 	}
 	return next
 }
+
+// generation returns the manager that currently serves requests, pinned: a
+// reload stores its replacement on the root manager only, so the returned
+// generation never forwards elsewhere. A caller holding it keeps one model,
+// spec and set of call options for as long as it needs. Before the first
+// reload the root serves requests itself, so it is cloned into a generation
+// that the root then forwards to, which leaves its behavior unchanged.
+func (m *ModelManager) generation() *ModelManager {
+	if next := m.replacement.Load(); next != nil {
+		return next
+	}
+	if m.replacement.CompareAndSwap(nil, m.cloneGeneration()) {
+		return m.replacement.Load()
+	}
+	return m.replacement.Load()
+}
+
+func (m *ModelManager) cloneGeneration() *ModelManager {
+	next := NewModelManager(m.config, m.proxy, WithProviderModelMetadataCachePath(m.providerMetadataCachePath), WithModelsDevURL(m.modelsDevURL))
+	next.runtimeBindings = m.bindings()
+	next.metadataHTTPClient = m.metadataHTTPClient
+	next.rawHTTPLogDir = m.rawHTTPLogDir
+	m.modelMu.Lock()
+	next.model = m.model
+	m.modelMu.Unlock()
+	m.specMu.Lock()
+	next.providerSpec, next.providerSpecLoaded, next.providerSpecFetchStarted = m.providerSpec, m.providerSpecLoaded, m.providerSpecFetchStarted
+	m.specMu.Unlock()
+	return next
+}
+
 func (m *ModelManager) prepareReplacement(cfg ModelConfig, configDir string) (func(), error) {
 	next := m.replacementFor(cfg, configDir)
 	if _, err := next.get(); err != nil {

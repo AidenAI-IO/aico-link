@@ -284,8 +284,8 @@ func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T
 		t.Fatalf("GUI worker missed state hook injection: %+v", m.messages[0])
 	}
 	dir := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "gui-worker", pausedFolder)
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("paused GUI conversation was removed prematurely: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, guiOwnerPaused)); err != nil {
+		t.Fatalf("paused GUI conversation is not marked as owned by the task: %v", err)
 	}
 
 	resumed, err := rt.Run(context.Background(), RunRequest{
@@ -424,5 +424,34 @@ func TestWorkerEmitsStreamEventsAndPrunesInMemoryContext(t *testing.T) {
 	}
 	if len(silentSink.events) != 0 {
 		t.Fatalf("silent recap emitted %d stream events", len(silentSink.events))
+	}
+}
+
+// A model reload during a worker run applies to later runs. The active run
+// keeps the generation, spec and options it started with.
+func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	first := &scriptedModel{responses: []*llms.ContentResponse{toolCallResponse("swap", "swap", `{}`), contentResponse("DONE")}}
+	second := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
+	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first"}}
+	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second"}}
+	runtime := &Runtime{models: manager}
+	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(string) (string, error) {
+		manager.replacement.Store(next)
+		return "reloaded", nil
+	}})
+	request := RunRequest{Input: "work", Worker: &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{swap}}}
+	if _, err := runtime.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.messages) != 2 || len(second.messages) != 0 {
+		t.Fatalf("calls first=%d second=%d, want the whole run on the first generation", len(first.messages), len(second.messages))
+	}
+	if _, err := runtime.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.messages) != 1 {
+		t.Fatalf("a later run did not use the reloaded model: calls=%d", len(second.messages))
 	}
 }

@@ -139,9 +139,12 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	if err != nil || result.conflict {
 		return result, err
 	}
+	// The documents no longer state what the user asked to forget, so the
+	// records go too, even if the run's deadline expires meanwhile.
+	purgeCtx := context.WithoutCancel(ctx)
 	deleted := 0
 	for _, id := range run.forget {
-		if c.longTerm != nil && c.longTerm.purge(ctx, id, deletable[id]) == nil {
+		if c.longTerm != nil && c.longTerm.purge(purgeCtx, id, deletable[id]) == nil {
 			deleted++
 		}
 	}

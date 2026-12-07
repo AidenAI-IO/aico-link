@@ -89,8 +89,12 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 	if len(pending) == 0 {
 		if p.tasks != nil {
 			handled, err := p.maintainNotificationFacts(ctx)
-			if handled || err != nil {
-				return MemoryBatchResult{HasPending: err != nil}, err
+			if err != nil {
+				return MemoryBatchResult{HasPending: true}, err
+			}
+			if handled {
+				// A failed ingestion stays pending for its own retry.
+				return MemoryBatchResult{HasPending: consumeErr != nil}, consumeErr
 			}
 		}
 		return MemoryBatchResult{HasPending: consumeErr != nil}, consumeErr
@@ -130,7 +134,7 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 		if !memoryTaskFailedDefinitively(err) {
 			return MemoryBatchResult{HasPending: true}, err
 		}
-		failures, stateErr := p.context.RecordMemoryFailure(ctx)
+		failures, stateErr := p.context.RecordMemoryFailure(ctx, processed[len(processed)-1].ContextID)
 		if stateErr != nil {
 			return MemoryBatchResult{HasPending: true}, errors.Join(err, stateErr)
 		}

@@ -35,6 +35,38 @@ type guiArchive struct {
 	Since  time.Time `json:"since,omitempty"`
 }
 
+// A GUI conversation outlives its run while an owner holds it: a schedule that
+// continues it, or a task paused for a user action. Each owner is a marker
+// file in the conversation folder, so ownership survives a restart.
+const (
+	guiOwnerScheduled = ".scheduled"
+	guiOwnerPaused    = ".paused"
+)
+
+func markGUIConversation(dir, owner string) error {
+	return writeFileAtomic(filepath.Join(dir, owner), nil, 0o600)
+}
+
+func releaseGUIConversation(dir, owner string) error {
+	if err := os.Remove(filepath.Join(dir, owner)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func guiConversationOwned(dir string) (bool, error) {
+	for _, owner := range []string{guiOwnerScheduled, guiOwnerPaused} {
+		_, err := os.Stat(filepath.Join(dir, owner))
+		if err == nil {
+			return true, nil
+		}
+		if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 func (w *SessionChunkWriter) startGUIConversation(ctx context.Context, prompt string) (*contextmanager.ContextManager, error) {
 	return w.openGUIConversation(ctx, prompt, "")
 }
@@ -116,10 +148,10 @@ func (w *SessionChunkWriter) recoverGUIArchive(ctx context.Context, dir string, 
 	if cm == nil {
 		return fmt.Errorf("missing pending GUI conversation in %s", dir)
 	}
-	return w.finishGUIArchive(ctx, cm, pending, false)
+	return w.finishGUIArchive(ctx, cm, pending)
 }
 
-func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *contextmanager.ContextManager, keepDir ...bool) error {
+func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *contextmanager.ContextManager) error {
 	data, err := os.ReadFile(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json"))
 	if err != nil {
 		return err
@@ -131,10 +163,12 @@ func (w *SessionChunkWriter) archiveGUIConversation(ctx context.Context, cm *con
 	if pending.Folder != filepath.Base(cm.GetSessionFolder()) {
 		return fmt.Errorf("GUI archive does not own active conversation")
 	}
-	return w.finishGUIArchive(ctx, cm, pending, len(keepDir) > 0 && keepDir[0])
+	return w.finishGUIArchive(ctx, cm, pending)
 }
 
-func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextmanager.ContextManager, pending guiArchive, keepDir bool) error {
+// finishGUIArchive archives the run's messages and removes the transcript
+// unless an owner still holds it.
+func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextmanager.ContextManager, pending guiArchive) error {
 	list, _ := cm.MessageSnapshot()
 	start := 1
 	for start < len(list) && list[start].Timestamp.Before(pending.Since) {
@@ -156,22 +190,22 @@ func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextma
 		// The old flat layout has no schedules bound to it.
 		return os.Remove(filepath.Join(dir, ".current_session"))
 	}
-	_, err := os.Stat(filepath.Join(dir, ".scheduled"))
-	if err != nil && !os.IsNotExist(err) {
+	owned, err := guiConversationOwned(dir)
+	if err != nil {
 		return err
 	}
-	if clearErr := os.Remove(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json")); clearErr != nil {
-		return clearErr
+	if err := os.Remove(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json")); err != nil {
+		return err
 	}
-	if os.IsNotExist(err) && !keepDir {
-		return removeGUITranscript(dir)
+	if owned {
+		return nil
 	}
-	return nil
+	return removeGUITranscript(dir)
 }
 
-// cleanupGUIConversation removes a retired GUI worker transcript folder when it
-// is no longer owned by an active run or schedule.
-func (w *SessionChunkWriter) cleanupGUIConversation(folder string, removeScheduled bool) error {
+// cleanupGUIConversation releases owner's hold on a GUI worker transcript and
+// removes the transcript once no run, schedule or paused task holds it.
+func (w *SessionChunkWriter) cleanupGUIConversation(folder, owner string) error {
 	if w == nil || !safeRunSessionID(folder) {
 		return nil
 	}
@@ -186,11 +220,11 @@ func (w *SessionChunkWriter) cleanupGUIConversation(folder string, removeSchedul
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return nil
 	}
-	scheduledPath := filepath.Join(dir, ".scheduled")
-	if removeScheduled {
-		_ = os.Remove(scheduledPath)
-	} else if _, err := os.Stat(scheduledPath); err == nil {
-		return nil
+	if err := releaseGUIConversation(dir, owner); err != nil {
+		return err
+	}
+	if owned, err := guiConversationOwned(dir); err != nil || owned {
+		return err
 	}
 	return removeGUITranscript(dir)
 }

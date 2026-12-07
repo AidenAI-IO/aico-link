@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ func (r *Runtime) StartRoutines() error {
 	m.SetOnRetire(func(routine routines.Routine) {
 		if routine.GUI != nil && routine.GUI.Folder != "" {
 			if writer := r.sessionChunkWriter(); writer != nil {
-				_ = writer.cleanupGUIConversation(routine.GUI.Folder, true)
+				_ = writer.cleanupGUIConversation(routine.GUI.Folder, guiOwnerScheduled)
 			}
 		}
 	})
@@ -65,6 +66,28 @@ type guiScheduleContext struct {
 	manager *contextmanager.ContextManager
 	origin  routines.GUIOrigin
 }
+
+// reclaimGUIConversation lets an updated GUI routine keep running in its private
+// conversation. A stopped routine released that conversation; if it was
+// removed meanwhile, the update fails now rather than at expiry.
+func (t *ScheduleTool) reclaimGUIConversation(id string) error {
+	items, _ := t.manager.List()
+	i := slices.IndexFunc(items, func(r routines.Routine) bool { return r.ID == id })
+	if i < 0 || items[i].GUI == nil {
+		return nil
+	}
+	writer := t.runtime.sessionChunkWriter()
+	if writer == nil || !safeRunSessionID(items[i].GUI.Folder) {
+		return errGUIScheduleGone
+	}
+	dir := filepath.Join(writer.sessionFolder, "gui-worker", items[i].GUI.Folder)
+	if current, err := contextmanager.ReadCurrentSessionID(dir); err != nil || current == "" {
+		return errGUIScheduleGone
+	}
+	return markGUIConversation(dir, guiOwnerScheduled)
+}
+
+var errGUIScheduleGone = errors.New("the conversation of this schedule was cleaned up after it stopped; create a new schedule instead")
 
 type ScheduleTool struct {
 	manager *routines.Manager
@@ -143,12 +166,17 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 			spec.SessionID = scope.manager.GetSessionID()
 			spec.GUI = &scope.origin
 			if args.Action == "create" {
-				if err := writeFileAtomic(filepath.Join(scope.manager.GetSessionFolder(), ".scheduled"), nil, 0o600); err != nil {
+				if err := markGUIConversation(scope.manager.GetSessionFolder(), guiOwnerScheduled); err != nil {
 					return "", err
 				}
 			}
 		} else {
 			spec.SessionID = contextmanager.CurrentSessionID(agentpath.ContextManagerSessionFolder(cfg.ConfigDir))
+		}
+		if args.Action == "update" {
+			if err := t.reclaimGUIConversation(args.ID); err != nil {
+				return "", err
+			}
 		}
 		r, err := t.manager.Save(ctx, spec)
 		if err != nil {

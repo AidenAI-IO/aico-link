@@ -1463,7 +1463,8 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		agentLoop.conact = newConactRun(r)
 		agentLoop.conactToolNames = conactTools
 	}
-	output, _, err = req.runAgentSession(loopCtx, agentLoop, normalizedInput, callOptions...)
+	var completed bool
+	output, completed, err = req.runAgentSession(loopCtx, agentLoop, normalizedInput, callOptions...)
 	// If the agent couldn't parse the LLM output format, extract the raw
 	// text and return it as the response instead of failing.
 	if errors.Is(err, agents.ErrUnableToParseOutput) {
@@ -1472,7 +1473,13 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		if idx := strings.Index(raw, prefix); idx >= 0 {
 			output = strings.TrimSpace(raw[idx+len(prefix):])
 			err = nil
+			completed = true
 		}
+	}
+	// A worker stopped by a loop guard before its final answer did not finish
+	// the task, the same as an in-memory worker.
+	if req.Worker != nil && err == nil && !completed {
+		err = fmt.Errorf("%w: %s", errWorkerIncomplete, output)
 	}
 	// End execution tracking before session bookkeeping and TTS. Canceling
 	// playback after a completed loop must not mark its task interrupted.
@@ -2230,7 +2237,7 @@ func (r *Runtime) CleanupGUIConversation(folder string) {
 		return
 	}
 	if writer := r.sessionChunkWriter(); writer != nil {
-		_ = writer.cleanupGUIConversation(folder, false)
+		_ = writer.cleanupGUIConversation(folder, guiOwnerPaused)
 	}
 }
 

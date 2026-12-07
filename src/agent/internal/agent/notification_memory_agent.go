@@ -81,8 +81,11 @@ type notificationAgentAnnotation struct {
 }
 
 type notificationAgentRun struct {
-	now              time.Time
-	docs             memoryDocs
+	now  time.Time
+	docs memoryDocs
+	// factsReviewed reports that the saved facts were already reviewed
+	// against now.md when the batch started.
+	factsReviewed    bool
 	recordsByContext map[string]NotificationRecord
 	factsByID        map[string]MemoryResult
 	seenFactIDs      map[string]bool
@@ -168,6 +171,7 @@ func (p *NotificationMemoryProcessor) processNotificationRecords(ctx context.Con
 	run := &notificationAgentRun{
 		now:              now,
 		docs:             docs,
+		factsReviewed:    p.savedFactsReviewed(docs),
 		recordsByContext: make(map[string]NotificationRecord, len(records)),
 		factsByID:        make(map[string]MemoryResult, len(existingFacts)),
 		seenFactIDs:      make(map[string]bool, len(existingFacts)),
@@ -601,6 +605,21 @@ func looksLikeNotificationSecret(text string) bool {
 	return false
 }
 
+// savedFactsReviewed reports whether the saved facts were reviewed against
+// this now.md, or there is nothing to review.
+func (p *NotificationMemoryProcessor) savedFactsReviewed(docs memoryDocs) bool {
+	if p.docStore == nil || p.temporary == nil {
+		return true
+	}
+	sig := storeIndexSignature(p.temporary)
+	if sig == "" || strings.TrimSpace(docs.Now) == "" {
+		return true
+	}
+	p.docStore.mu.Lock()
+	defer p.docStore.mu.Unlock()
+	return p.docStore.readStateLocked().Temporary == stableMemoryID(sig, docs.Now)
+}
+
 func (p *NotificationMemoryProcessor) commitNotificationAgentRun(ctx context.Context, run *notificationAgentRun) error {
 	if p.temporary != nil {
 		// Apply removals first.
@@ -648,10 +667,11 @@ func (p *NotificationMemoryProcessor) commitNotificationAgentRun(ctx context.Con
 		}
 	}
 
-	// Mark the temporary store signature in document state only when now.md
-	// already existed during this run, so if now.md is populated shortly after,
-	// ConsolidateIfStale still reconciles these temporary facts against it.
-	if p.docStore != nil && p.temporary != nil && strings.TrimSpace(run.docs.Now) != "" {
+	// The batch reviewed its own new facts against now.md. Mark the store
+	// reviewed only when nothing was outstanding before the batch: an earlier
+	// fact not yet checked against now.md still needs the saved-fact review.
+	// Without now.md, the review runs once now.md is populated.
+	if run.factsReviewed && p.docStore != nil && p.temporary != nil && strings.TrimSpace(run.docs.Now) != "" {
 		sig := stableMemoryID(storeIndexSignature(p.temporary), run.docs.Now)
 		p.docStore.mu.Lock()
 		state := p.docStore.readStateLocked()

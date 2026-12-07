@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"unicode"
 )
 
 // A catalog binds native tool schemas and operations to one working copy.
@@ -79,15 +78,16 @@ func memoryTaskFailedDefinitively(err error) bool {
 	return false
 }
 
-// memoryTaskConfirmed accepts a final answer that starts with DONE, ignoring
-// case and surrounding punctuation, as in "Done." or "DONE - merged two".
+// memoryTaskConfirmed accepts a final answer that is the word DONE on its own,
+// ignoring case, surrounding spaces, Markdown emphasis and closing punctuation,
+// as in "Done." or "**DONE!**". A question, a refusal or any further text is not
+// a confirmation.
 func memoryTaskConfirmed(answer string) bool {
-	answer = strings.TrimLeftFunc(answer, func(r rune) bool { return !unicode.IsLetter(r) })
-	if len(answer) < len("DONE") || !strings.EqualFold(answer[:len("DONE")], "DONE") {
-		return false
-	}
-	rest := []rune(answer[len("DONE"):])
-	return len(rest) == 0 || !unicode.IsLetter(rest[0])
+	answer = strings.TrimSpace(answer)
+	answer = strings.Trim(answer, "*_`\"' ")
+	answer = strings.TrimRight(answer, ".!。！")
+	answer = strings.Trim(answer, "*_`\"' ")
+	return strings.EqualFold(answer, "DONE")
 }
 
 // A producer can only commit the working copy owned by its own submission.

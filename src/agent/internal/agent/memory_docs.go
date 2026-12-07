@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,8 +76,10 @@ type memoryDocsState struct {
 	// RecordsPending reports that changed records did not fit one batch and
 	// wait for the next run.
 	RecordsPending bool `json:"records_pending,omitempty"`
-	// Failures counts consecutive definitive failures of the pending material.
-	Failures int `json:"failures,omitempty"`
+	// Failures counts consecutive definitive failures of the material named by
+	// FailedMaterial. Different material starts a new count.
+	Failures       int    `json:"failures,omitempty"`
+	FailedMaterial string `json:"failed_material,omitempty"`
 	// Cursors maps each session folder to the timestamp of the last message
 	// already consolidated. Material is read only after it, so a conversation
 	// is consolidated once and never reprocessed.
@@ -469,7 +473,7 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 			if !memoryTaskFailedDefinitively(err) {
 				return err
 			}
-			failures, stateErr := c.recordFailure()
+			failures, stateErr := c.recordFailure(memoryDocsAttempt(material, batch))
 			if stateErr != nil {
 				return errors.Join(err, stateErr)
 			}
@@ -483,10 +487,12 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 		} else {
 			docs = res.docs
 			accepted = true
-			// Integrated records now live in the documents and topics.
+			// Integrated records now live in the documents and topics. The
+			// documents are committed, so the copies go even if ctx ends.
+			purgeCtx := context.WithoutCancel(ctx)
 			for _, record := range batch {
 				if record.Type != "screen_snapshot" && c.longTerm != nil {
-					if err := c.longTerm.purge(ctx, record.ID, record.revision); err != nil {
+					if err := c.longTerm.purge(purgeCtx, record.ID, record.revision); err != nil {
 						c.logf("[memory-docs] delete migrated record %s failed: %v", record.ID, err)
 					}
 				}
@@ -561,14 +567,31 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	return c.store.writeStateLocked(next)
 }
 
-// recordFailure counts a definitive failure of the pending material and
-// returns the consecutive total. A successful run writes a fresh state.
-func (c *memoryDocsConsolidator) recordFailure() (int, error) {
+// recordFailure counts a definitive failure of attempt and returns how many
+// consecutive runs failed on that same material. A successful run writes a
+// fresh state.
+func (c *memoryDocsConsolidator) recordFailure(attempt string) (int, error) {
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
 	state := c.store.readStateLocked()
+	if state.FailedMaterial != attempt {
+		state.FailedMaterial, state.Failures = attempt, 0
+	}
 	state.Failures++
 	return state.Failures, c.store.writeStateLocked(state)
+}
+
+// memoryDocsAttempt identifies the material of one run: the messages and the
+// revisions of the records in its batch.
+func memoryDocsAttempt(material []memoryDocsMaterial, batch []memoryDocsRecord) string {
+	h := sha256.New()
+	for _, m := range material {
+		fmt.Fprintf(h, "m\x00%s\x00%s\x00", m.At, m.Text)
+	}
+	for _, r := range batch {
+		fmt.Fprintf(h, "r\x00%s\x00%d\x00", r.ID, r.revision)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
 }
 
 // memoryDocsRecordBatch splits records into a first batch that fits charBudget

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -278,5 +279,49 @@ func TestScheduleOwnsManualMCUTimerHTTP(t *testing.T) {
 	s.handleMCU(w, r)
 	if w.Code != 200 || calls != 1 {
 		t.Fatalf("released timer status=%d calls=%d", w.Code, calls)
+	}
+}
+
+// Updating a stopped GUI routine whose private conversation was already
+// cleaned up fails at once, instead of at expiry.
+func TestUpdatingARetiredGUIRoutineNeedsItsConversation(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, InputMode: "realtime", VoiceModel: VoiceModelConfig{UseBackendAgent: true}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("schedule-1", "schedule", `{"action":"create","task":"read the result","delay_s":3600}`),
+		contentResponse("scheduled"),
+		contentResponse("hello"),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	manager, err := routines.Open(filepath.Join(cfg.ConfigDir, "routines", "state.json"), &scheduleTestMCU{}, rt.runScheduledRoutine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	manager.SetOnRetire(func(routine routines.Routine) {
+		_ = rt.sessionChunkWriter().cleanupGUIConversation(routine.GUI.Folder, guiOwnerScheduled)
+	})
+	rt.routines = manager
+	tool := &ScheduleTool{manager: manager, runtime: rt, now: time.Now}
+	rt.tools.tools["schedule"] = tool
+	if _, err := rt.Run(ctx, RunRequest{Input: "schedule a check", Worker: &agenttask.Request{
+		Kind: agenttask.KindGUI, SystemPrompt: "Use this private GUI conversation.", Tools: agenttask.NamedTools("schedule"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := manager.List()
+	if len(items) != 1 || items[0].GUI == nil {
+		t.Fatalf("GUI routine missing: %+v", items)
+	}
+	if _, err := manager.Cancel(ctx, items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Run(ctx, RunRequest{Input: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tool.Call(ctx, fmt.Sprintf(`{"action":"update","id":%q,"task":"read the result","delay_s":60}`, items[0].ID))
+	if err == nil || !strings.Contains(err.Error(), "create a new schedule") {
+		t.Fatalf("update of a cleaned-up GUI routine: %v", err)
 	}
 }

@@ -148,12 +148,19 @@ func (r *Runtime) openGUIWorkerConversation(ctx context.Context, req RunRequest,
 			err = errors.New("scheduled task session was cleared or replaced; reschedule it in the current conversation")
 		}
 		if err != nil {
-			return runConversation{}, errors.Join(err, writer.archiveGUIConversation(context.WithoutCancel(ctx), manager, false))
+			return runConversation{}, errors.Join(err, writer.archiveGUIConversation(context.WithoutCancel(ctx), manager))
 		}
 	}
 	manager.AddAppendMessageHook(r.workerStateHook(manager))
 	resumed := origin.Folder != ""
 	origin.Folder = filepath.Base(manager.GetSessionFolder())
+	if resumed && req.guiOrigin == nil {
+		// The paused task is running again; it re-marks the transcript if it
+		// pauses once more.
+		if err := releaseGUIConversation(manager.GetSessionFolder(), guiOwnerPaused); err != nil {
+			return runConversation{}, errors.Join(err, writer.archiveGUIConversation(context.WithoutCancel(ctx), manager))
+		}
+	}
 	if r.logger != nil {
 		r.logger.Info("worker run: task=%s kind=%s conversation=%s resumed=%t scheduled=%t tools=%d",
 			req.StreamScope.TaskID, req.Worker.Kind, origin.Folder, resumed, req.guiOrigin != nil, len(req.Worker.Tools))
@@ -164,6 +171,11 @@ func (r *Runtime) openGUIWorkerConversation(ctx context.Context, req RunRequest,
 		scope: func(ctx context.Context) context.Context {
 			if handler := userActionHandlerFromContext(ctx); handler != nil {
 				ctx = WithUserActionHandler(ctx, func(hctx context.Context, handoff HumanHandoffRequest) error {
+					// Mark ownership before the action is published, so neither a
+					// crash nor a retried archive removes what the resume needs.
+					if err := markGUIConversation(manager.GetSessionFolder(), guiOwnerPaused); err != nil {
+						return err
+					}
 					userActionRequested.Store(true)
 					handoff.ConversationID = origin.Folder
 					return handler(hctx, handoff)
@@ -173,11 +185,16 @@ func (r *Runtime) openGUIWorkerConversation(ctx context.Context, req RunRequest,
 			return context.WithValue(ctx, guiScheduleContextKey{}, guiScheduleContext{manager: manager, origin: origin})
 		},
 		done: func(error) error {
-			keep := userActionRequested.Load()
-			if keep && req.OnTaskConversationComplete != nil {
+			if userActionRequested.Load() && req.OnTaskConversationComplete != nil {
 				req.OnTaskConversationComplete(origin.Folder)
 			}
-			return writer.archiveGUIConversation(context.WithoutCancel(ctx), manager, keep)
+			// The device actions already ran, so a failed archive must not
+			// turn the task into a failure and discard its answer. The pending
+			// record stays, and the next GUI run retries the archive first.
+			if err := writer.archiveGUIConversation(context.WithoutCancel(ctx), manager); err != nil && r.logger != nil {
+				r.logger.Warn("[worker] archive GUI conversation %s failed; the next GUI run retries it: %v", origin.Folder, err)
+			}
+			return nil
 		},
 	}, nil
 }

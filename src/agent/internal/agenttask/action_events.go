@@ -152,6 +152,11 @@ func (m *Manager) MarkActionPrompted(taskID, actionID string) error {
 }
 
 func (m *Manager) saveActionLocked(item *entry, next *actionCheckpoint) error {
+	if m.deliveryQueue == nil {
+		// Detached: the action survives only in memory.
+		item.action = next
+		return nil
+	}
 	var data json.RawMessage
 	if next != nil {
 		data = encodeEvent(next)
