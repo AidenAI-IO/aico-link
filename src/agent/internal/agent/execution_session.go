@@ -21,11 +21,17 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+// NewUserAgent is the daemon's foreground entry point. NewRuntime remains the
+// execution engine reused by Worker sessions, embedders and component tests.
+func NewUserAgent(cfg Config) (*Runtime, error) {
+	return newRuntime(cfg, (*Runtime).initializeUserAgent)
+}
+
 func (r *Runtime) executionSessionFolder() string {
 	if r.executionFolder != "" {
 		return r.executionFolder
 	}
-	if r.userAgent {
+	if r.userController != nil {
 		return agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)
 	}
 	return agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)
@@ -35,17 +41,17 @@ func (r *Runtime) conversationIdentity() string {
 	if r.executionIdentity != "" {
 		return r.executionIdentity
 	}
-	if r.userAgent {
+	if r.userController != nil {
 		return unifiedUserConversationIdentity
 	}
 	return modelConversationIdentity(r.ConfigSnapshot().Model)
 }
 
-// EnableUserAgent adopts the displayed legacy conversation before accepting
+// initializeUserAgent establishes the shared user conversation before accepting
 // requests. Shared services remain owned by this Runtime; execution sessions
 // only own their context, admission gate, and cancellation scope.
-func (r *Runtime) EnableUserAgent() error {
-	if r.userAgent {
+func (r *Runtime) initializeUserAgent() error {
+	if r.userController != nil {
 		return nil
 	}
 	if strings.TrimSpace(r.ConfigSnapshot().ConfigDir) == "" {
@@ -54,25 +60,18 @@ func (r *Runtime) EnableUserAgent() error {
 	if r.ConfigSnapshot().InputModeOrDefault() == "realtime" && r.ConfigSnapshot().RealtimeProviderType() == "moss" {
 		return errors.New("unified User Agent requires realtime text/context support; Moss is unavailable")
 	}
-	if err := migrateUserConversation(r.ConfigSnapshot()); err != nil {
-		return fmt.Errorf("migrate User Agent conversation: %w", err)
+	if err := initializeUserConversation(r.ConfigSnapshot()); err != nil {
+		return fmt.Errorf("initialize User Agent conversation: %w", err)
 	}
-	r.userAgent = true
+	if err := recordConversationIdentity(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "user"), unifiedUserConversationIdentity); err != nil {
+		return err
+	}
 	if err := r.loadUserConversationID(false); err != nil {
 		return err
 	}
 	r.userEngineEpoch.Store(uint64(time.Now().UnixNano()))
 	if manager, ok := r.models.(*ModelManager); ok {
 		manager.SetSessionIDProvider(func() string { return contextmanager.CurrentSessionID(r.executionSessionFolder()) })
-	}
-	if r.tools != nil {
-		folders := []string{agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)}
-		archives, err := userConversationArchives(r.ConfigSnapshot().ConfigDir)
-		if err != nil {
-			return err
-		}
-		folders = append(folders, archives...)
-		r.tools.tools["recall_session_chunks"] = NewRecallSessionChunksTool(NewMultiSessionChunkStore(r.executionSessionFolder(), folders...))
 	}
 	r.contextManager = nil
 	r.userController = useragent.New[RunRequest, RunResult](userAgentMode(r.ConfigSnapshot()))
@@ -106,46 +105,22 @@ func (r *Runtime) PrepareUserAgentMode(ctx context.Context, cfg Config) (func(bo
 	return r.userController.PrepareMode(ctx, userAgentMode(cfg))
 }
 
-// AppendUserNotice commits external facts while no foreground engine owns the
-// user context. The daemon serializes this with mode changes and media starts.
-func (r *Runtime) AppendUserNotice(ctx context.Context, id, content string) error {
-	unlock, err := r.lockRun(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return r.appendUserNoticeLocked(id, content)
-}
-
-func (r *Runtime) appendUserNoticeLocked(id, content string) error {
-	if r.contextManager == nil {
-		manager, err := r.initializeContextManager(r.ConfigSnapshot(), r.getSystemPrompt())
-		if err != nil {
-			return err
-		}
-		r.contextManager = manager
-	}
-	for _, message := range r.contextManager.CloneMessageList() {
-		if message.EventID == id {
-			return nil
-		}
-	}
-	if r.userInbox != nil {
-		return r.AppendWorkerReport(r.contextManager, []string{id}, content)
-	}
-	return r.contextManager.AppendMessage(messages.Message{Role: messages.MessageRoleNotice, Content: content, EventID: id})
-}
-
-// AppendUserTaskNotice revalidates the snapshot only after the foreground lock
-// is owned, then keeps task updates/cancellation out of the commit and publish.
+// AppendUserTaskNotice waits for foreground admission, then validates the
+// existing task snapshot before projecting it into the shared conversation.
 func (r *Runtime) AppendUserTaskNotice(ctx context.Context, tasks *agenttask.Manager, task agenttask.Task, content string, publish func()) (bool, error) {
 	unlock, err := r.lockRun(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	return tasks.CommitTaskUpdateDelivery(task, func(current agenttask.Task) error {
-		if err := r.appendUserNoticeLocked(WorkerEventID(current), content); err != nil {
+	return tasks.CommitTaskUpdate(task, func() error {
+		if r.contextManager == nil {
+			r.contextManager, err = r.initializeContextManager(r.ConfigSnapshot(), r.getSystemPrompt())
+			if err != nil {
+				return err
+			}
+		}
+		if err := r.contextManager.AppendMessage(messages.Message{Role: messages.MessageRoleNotice, Content: content}); err != nil {
 			return err
 		}
 		if publish != nil {
@@ -155,7 +130,23 @@ func (r *Runtime) AppendUserTaskNotice(ctx context.Context, tasks *agenttask.Man
 	})
 }
 
-func (r *Runtime) UnifiedUserAgent() bool { return r != nil && r.userAgent }
+func (r *Runtime) WorkerSessionID(taskID string) string {
+	return contextmanager.CurrentSessionID(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID))
+}
+
+func (r *Runtime) ValidateWorkerContext(taskID, sessionID string) error {
+	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." {
+		return errors.New("invalid Worker task ID")
+	}
+	folder := filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID)
+	manager, err := contextmanager.LoadContextManagerFromCurrentSession(folder)
+	if err == nil && sessionID != "" {
+		if matches, err := manager.HasSessionAncestor(sessionID); matches && err == nil {
+			return nil
+		}
+	}
+	return errors.New("the conversation for this task was cleared or replaced; start the task again")
+}
 
 func (r *Runtime) UserAgentStreamIdentity() (string, uint64) {
 	r.userConfigMu.RLock()
@@ -171,18 +162,17 @@ func (r *Runtime) FinishWorker(taskID string) {
 	go func() { defer r.workerCleanup.Done(); r.ReleaseWorker(taskID) }()
 }
 
-func (r *Runtime) RecordUserInteraction(audio bool) {
-	if r != nil {
-		r.lastUserAudio.Store(audio)
-	}
+func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager) {
+	r.userConfigMu.Lock()
+	defer r.userConfigMu.Unlock()
+	r.workerTasks = tasks
 }
-func (r *Runtime) LastUserInteractionAudio() bool { return r != nil && r.lastUserAudio.Load() }
-
-func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager) { r.workerTasks = tasks }
 func (r *Runtime) WorkerTasks() *agenttask.Manager {
-	if r == nil || !r.userAgent {
+	if r == nil {
 		return nil
 	}
+	r.userConfigMu.RLock()
+	defer r.userConfigMu.RUnlock()
 	return r.workerTasks
 }
 
@@ -202,23 +192,14 @@ func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
 // second service container. A paused task keeps its execution session; an
 // unrelated task never inherits it. The scheduler still owns serialization.
 func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (RunResult, error) {
-	if !r.userAgent {
-		return r.Run(ctx, req)
-	}
 	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
 		return RunResult{}, errors.New("invalid Worker task ID")
-	}
-	if err := r.acquireWorkerDevice(ctx, taskID); err != nil {
-		return RunResult{}, err
 	}
 	unlock, err := r.lockWorkerExecution(ctx)
 	if err != nil {
 		return RunResult{}, err
 	}
 	defer unlock()
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
-		return RunResult{}, errors.New("invalid Worker task ID")
-	}
 	r.workerOperations.RLock()
 	defer r.workerOperations.RUnlock()
 	r.workerSessionsMu.Lock()
@@ -243,42 +224,8 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 	worker.config.HID, worker.config.Device, worker.config.Audio, worker.config.Search = live.HID, live.Device, live.Audio, live.Search
 	worker.configMu.Unlock()
 	r.workerSessionsMu.Unlock()
-	result, err := worker.Run(ctx, req)
+	result, err := worker.runOwned(ctx, req)
 	return result, err
-}
-
-func (r *Runtime) acquireWorkerDevice(ctx context.Context, id string) error {
-	for {
-		r.workerDeviceMu.Lock()
-		if r.workerDeviceOwner == "" || r.workerDeviceOwner == id {
-			r.workerDeviceOwner = id
-			r.workerDeviceMu.Unlock()
-			return nil
-		}
-		if r.workerDeviceChanged == nil {
-			r.workerDeviceChanged = make(chan struct{})
-		}
-		changed := r.workerDeviceChanged
-		r.workerDeviceMu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-changed:
-		}
-	}
-}
-
-func (r *Runtime) releaseWorkerDevice(id string) {
-	r.workerDeviceMu.Lock()
-	defer r.workerDeviceMu.Unlock()
-	if r.workerDeviceOwner != id {
-		return
-	}
-	r.workerDeviceOwner = ""
-	if r.workerDeviceChanged != nil {
-		close(r.workerDeviceChanged)
-		r.workerDeviceChanged = nil
-	}
 }
 
 func (r *Runtime) lockWorkerExecution(ctx context.Context) (func(), error) {
@@ -294,10 +241,6 @@ func (r *Runtime) lockWorkerExecution(ctx context.Context) (func(), error) {
 // Scheduled execution shares the Worker lane, but retains an explicit context
 // anchor. A cleared/replaced source is an error, never a reason to start over.
 func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt string) (RunResult, error) {
-	if err := r.acquireWorkerDevice(ctx, "scheduled-"+id); err != nil {
-		return RunResult{}, err
-	}
-	defer r.releaseWorkerDevice("scheduled-" + id)
 	unlock, err := r.lockWorkerExecution(ctx)
 	if err != nil {
 		return RunResult{}, err
@@ -307,7 +250,13 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	defer r.workerOperations.RUnlock()
 	cfg := r.ConfigSnapshot()
 	var source string
-	for _, folder := range []string{filepath.Join(cfg.ConfigDir, "sessions", "user"), filepath.Join(cfg.ConfigDir, "sessions", "backend")} {
+	folders := []string{filepath.Join(cfg.ConfigDir, "sessions", "user"), filepath.Join(cfg.ConfigDir, "sessions", "backend")}
+	workers, err := filepath.Glob(filepath.Join(cfg.ConfigDir, "sessions", "workers", "*"))
+	if err != nil {
+		return RunResult{}, err
+	}
+	folders = append(folders, workers...)
+	for _, folder := range folders {
 		if contextmanager.CurrentSessionID(folder) == "" {
 			continue
 		}
@@ -345,7 +294,7 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 		_ = worker.episodeMaintenance.closeAndWait(drainCtx)
 		_ = worker.telemetryExports.closeAndWait(drainCtx)
 	}()
-	return worker.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: sessionID, AsyncEpisodeMaintenance: true})
+	return worker.runOwned(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: sessionID, AsyncEpisodeMaintenance: true})
 }
 
 func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
@@ -383,7 +332,6 @@ func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
 // ReleaseWorker is also used when a paused task is cancelled. It never closes
 // shared Phone Bridge, tools, memory workers, logger, or storage services.
 func (r *Runtime) ReleaseWorker(taskID string) {
-	defer r.releaseWorkerDevice(taskID)
 	r.workerSessionsMu.Lock()
 	worker := r.workerSessions[taskID]
 	delete(r.workerSessions, taskID)
@@ -396,4 +344,26 @@ func (r *Runtime) ReleaseWorker(taskID string) {
 	defer cancel()
 	_ = worker.episodeMaintenance.closeAndWait(ctx)
 	_ = worker.telemetryExports.closeAndWait(ctx)
+}
+
+func (r *Runtime) clearWorkerConversations() error {
+	if r.userController == nil {
+		return nil
+	}
+	r.workerOperations.Lock()
+	defer r.workerOperations.Unlock()
+	r.workerCleanup.Wait()
+	folders, err := filepath.Glob(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", "*"))
+	if err != nil {
+		return err
+	}
+	for _, folder := range folders {
+		if err := contextmanager.ClearAllSessions(folder); err != nil {
+			return err
+		}
+	}
+	r.workerSessionsMu.Lock()
+	r.workerSessions = nil
+	r.workerSessionsMu.Unlock()
+	return nil
 }

@@ -1221,8 +1221,6 @@ func TestConfigMeta_CoversConfigFields(t *testing.T) {
 		"skills_dirs": true, "bundled_skills_dir": true,
 		// TOML-only MCP knobs; not in configupdate.Agent / Config Web this release.
 		"mcp_shell_enabled": true, "mcp_config_web_base_url": true,
-		// Restart-only staged rollout, intentionally configured through TOML.
-		"user_agent_enabled": true,
 	}
 	cfgType := reflect.TypeOf(Config{})
 	for name, f := range tomlKeys(cfgType) {

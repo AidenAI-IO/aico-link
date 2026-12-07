@@ -19,6 +19,7 @@ import (
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/model"
+	"aico-agent/internal/useragent"
 
 	langtools "github.com/tmc/langchaingo/tools"
 
@@ -656,7 +657,7 @@ func TestUserContextSurvivesVoiceModelChange(t *testing.T) {
 func TestConfigApplyCancellationWhileWaitingForWorkerPreservesDevices(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
-	r := &Runtime{config: cfg, userAgent: true}
+	r := &Runtime{config: cfg, userController: useragent.New[RunRequest, RunResult](useragent.Classic)}
 	defer r.Close()
 	r.workerOperations.RLock()
 	ctx, cancel := context.WithCancel(context.Background())

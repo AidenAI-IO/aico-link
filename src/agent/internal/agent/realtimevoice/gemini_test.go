@@ -106,16 +106,14 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
 		t.Fatal(err)
 	}
+	if err := session.(ToolResultSender).SendToolResult(context.Background(), "call_1", `{"ok":true}`); err != nil {
+		t.Fatal(err)
+	}
 
 	want := []EventKind{EventResponseStarted, EventTranscriptDelta, EventAudio, EventToolCall, EventUsage, EventResponseDone}
 	for _, kind := range want {
 		select {
 		case event := <-session.Events():
-			if event.Kind == EventToolCall {
-				if err := session.(ToolResultSender).SendToolResult(context.Background(), "call_1", `{"ok":true}`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if event.Kind != kind {
 				t.Fatalf("event kind = %s, want %s (%+v)", event.Kind, kind, event)
 			}
@@ -565,21 +563,6 @@ func TestGeminiInterruptedTurnCompleteIsCancelled(t *testing.T) {
 	}
 }
 
-func TestGeminiTranscriptOnlyResponseStartsAfterCancelledTurn(t *testing.T) {
-	s := &geminiSession{toolNames: map[string]string{}}
-	s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[{"text":"old answer"}]}}}`))
-	s.translate([]byte(`{"serverContent":{"interrupted":true,"turnComplete":true}}`))
-	s.translate([]byte(`{"serverContent":{"inputTranscription":{"text":"next request"}}}`))
-	events := s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"next answer"}}}`))
-	if len(events) != 3 || events[0].Kind != EventTranscriptFinal || events[0].Role != "user" || events[1].Kind != EventResponseStarted || events[2].Kind != EventTranscriptDelta {
-		t.Fatalf("transcript-only response did not establish a new owner: %+v", events)
-	}
-	events = s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
-	if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
-		t.Fatalf("transcript-only response did not finish: %+v", events)
-	}
-}
-
 func TestGeminiInterruptSendsClientContentWithoutStartingNewTurn(t *testing.T) {
 	received := make(chan map[string]any, 1)
 	upgrader := websocket.Upgrader{}
@@ -684,52 +667,10 @@ func TestGeminiToolTurnsKeepResponseOwnership(t *testing.T) {
 			t.Fatalf("%s tool boundary ended the interaction: terminals=%d active=%t", name, terminals, s.responseActive)
 		}
 	}
-	s.toolResultSubmitted("query_agent_task")
-	s.toolResultSubmitted("create_agent_task")
 	observe(`{"serverContent":{"modelTurn":{"parts":[{"text":"I'm working on that."}]}}}`)
 	observe(`{"serverContent":{"turnComplete":true}}`)
 	if starts != 1 || terminals != 1 || s.responseActive {
 		t.Fatalf("interaction lifecycle: starts=%d terminals=%d active=%t", starts, terminals, s.responseActive)
-	}
-}
-
-func TestGeminiToolContinuationCompletesWithoutIntermediateBoundary(t *testing.T) {
-	for _, output := range []string{
-		`{"serverContent":{"outputTranscription":{"text":"UA_TIME_TOOL_OK"}}}`,
-		`{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BAU="}}]}}}`,
-	} {
-		s := &geminiSession{toolNames: map[string]string{}}
-		s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call_1","name":"get_current_time","args":{}}]}}`))
-		s.toolResultSubmitted("call_1")
-		// Gemini 3.1 Live can omit the tool-generation turnComplete and emit
-		// only transcription, generationComplete, then the answer's turnComplete.
-		for _, frame := range []string{output, `{"serverContent":{"generationComplete":true}}`} {
-			for _, event := range s.translate([]byte(frame)) {
-				if event.Kind == EventResponseDone || event.Kind == EventResponseCancelled {
-					t.Fatalf("continuation ended before turnComplete: %+v", event)
-				}
-			}
-		}
-		events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
-		if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
-			t.Fatalf("answer did not settle: events=%+v active=%t", events, s.responseActive)
-		}
-	}
-}
-
-func TestGeminiFastToolResultsKeepIntermediateBoundaryOpen(t *testing.T) {
-	s := &geminiSession{toolNames: map[string]string{}}
-	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Submitted."}}}`))
-	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"a","name":"create_agent_task","args":{}},{"id":"b","name":"get_current_time","args":{}}]}}`))
-	s.toolResultSubmitted("a")
-	s.toolResultSubmitted("b")
-	if events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`)); len(events) != 0 || !s.responseActive {
-		t.Fatalf("fast results closed at the tool-generation boundary: %+v", events)
-	}
-	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Work accepted."}}}`))
-	events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
-	if len(events) != 1 || events[0].Kind != EventResponseDone || s.responseActive {
-		t.Fatalf("continuation did not close the same response: %+v", events)
 	}
 }
 
@@ -815,56 +756,5 @@ func TestGeminiToolResultSchedulingOnlyForExtendedThinking(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-	}
-}
-
-func TestGeminiOutputBeforeToolResultDoesNotFinishResponse(t *testing.T) {
-	s := &geminiSession{toolNames: map[string]string{}}
-	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`))
-	s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"Checking."}}}`))
-	if events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`)); len(events) != 0 || !s.responseActive {
-		t.Fatalf("outstanding tool result lost response ownership: %+v", events)
-	}
-	s.toolResultSubmitted("call")
-	events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
-	if len(events) != 1 || events[0].Kind != EventResponseDone {
-		t.Fatalf("submitted continuation did not finish: %+v", events)
-	}
-}
-
-func TestGeminiTrailingToolTranscriptDoesNotCloseAtIntermediateBoundary(t *testing.T) {
-	for _, resultBeforeTranscript := range []bool{false, true} {
-		t.Run(map[bool]string{false: "result after trailing transcript", true: "result before trailing transcript"}[resultBeforeTranscript], func(t *testing.T) {
-			s := &geminiSession{toolNames: map[string]string{}}
-			starts, done := 0, 0
-			observe := func(raw string) {
-				for _, event := range s.translate([]byte(raw)) {
-					if event.Kind == EventResponseStarted {
-						starts++
-					}
-					if event.Kind == EventResponseDone {
-						done++
-					}
-				}
-			}
-			observe(`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`)
-			if resultBeforeTranscript {
-				s.toolResultSubmitted("call")
-			}
-			observe(`{"serverContent":{"outputTranscription":{"text":"Checking the time.","finished":true}}}`)
-			if !resultBeforeTranscript {
-				s.toolResultSubmitted("call")
-			}
-			observe(`{"serverContent":{"turnComplete":true}}`)
-			if done != 0 || !s.responseActive {
-				t.Fatal("trailing tool-generation transcript ended response ownership")
-			}
-			observe(`{"serverContent":{"outputTranscription":{"text":"It is noon.","finished":true}}}`)
-			observe(`{"serverContent":{"generationComplete":true}}`)
-			observe(`{"serverContent":{"turnComplete":true}}`)
-			if starts != 1 || done != 1 || s.responseActive {
-				t.Fatalf("continuation split into another response: starts=%d done=%d active=%t", starts, done, s.responseActive)
-			}
-		})
 	}
 }

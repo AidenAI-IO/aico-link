@@ -945,9 +945,6 @@ func TestAudioDialogCountsPartialStreamingPlaybackAsStreamedWhenCloseFails(t *te
 	if !result.SpeechStreamed {
 		t.Fatal("SpeechStreamed = false after PCM playback began; caller could replay the full response")
 	}
-	if result.SpeechPlaybackCompleted {
-		t.Fatal("partial failed playback was marked delivered")
-	}
 }
 
 // A steer queued while the final answer is generated continues the run after

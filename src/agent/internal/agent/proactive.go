@@ -111,7 +111,7 @@ func (r *Runtime) AppendProactiveMessage(ctx context.Context, content string) (M
 			continue
 		}
 		role := "backend"
-		if r.userAgent {
+		if r.userController != nil {
 			role = "user"
 		}
 		message, ok := webMessageFromContextMessage(item, role)

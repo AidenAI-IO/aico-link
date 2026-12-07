@@ -37,6 +37,7 @@ func (t userAgentTool) Call(ctx context.Context, input string) (string, error) {
 
 func configureClassicUserAgent(runtime *agent.Runtime, cfg agent.Config, tasks *agenttask.Manager) {
 	executor := newRealtimeVoiceToolExecutor(runtime, tasks)
+	cfg.VoiceModel.UseBackendAgent = true
 	definitions := realtimeVoiceToolDefinitions(cfg, runtime)
 	tools := make([]langtools.Tool, 0, len(definitions))
 	for _, definition := range definitions {
@@ -48,26 +49,9 @@ func configureClassicUserAgent(runtime *agent.Runtime, cfg agent.Config, tasks *
 	runtime.ConfigureUserAgent(tools, prompt)
 }
 
-func hasPendingUserAgentReports(tasks *agenttask.Manager) bool {
-	if tasks == nil {
-		return false
-	}
-	return tasks.HasPendingReports()
-}
-
-func classicTaskWakeNotifications(runtime *agent.Runtime) <-chan struct{} {
-	if runtime == nil || !runtime.UnifiedUserAgent() {
-		return nil
-	}
-	return runtime.WorkerTasks().WakeNotifications()
-}
-
-// Text-only Classic sessions have no voice loop to consume results. Commit
-// notices at the idle runtime boundary; audio sessions retain playback-based
-// acknowledgement in their existing media loop.
+// Classic consumes the same persisted task events as Realtime. The input
+// lifecycle serializes mode replacement with this local text projection.
 func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
-	retryAfter := make(map[string]time.Time)
-	retryDelay := make(map[string]time.Duration)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -83,17 +67,9 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 			c.mu.Unlock()
 			continue
 		}
-		if c.runtime.LastUserInteractionAudio() && !c.classicVoiceGated(c.cfg) {
-			c.mu.Unlock()
-			continue
-		}
-		pending := append(c.tasks.DrainTerminalTasks(), c.tasks.DrainUserActionTasks()...)
-		batch := c.tasks.BeginTaskUpdateDelivery(pending)
-		for _, task := range batch {
-			if time.Now().Before(retryAfter[task.ID]) {
-				restoreRealtimeTaskUpdates(c.tasks, []agenttask.Task{task})
-				continue
-			}
+		delivery := newRealtimeTaskEvents(c.tasks)
+		delivery.reconcile()
+		for _, task := range delivery.pending() {
 			commitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			committed, err := c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil), func() {
 				content := task.Result
@@ -103,30 +79,16 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 				if task.PendingUserAction != nil {
 					content = task.PendingUserAction.Reason + "\n" + task.PendingUserAction.Details
 				}
-				c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: agent.WorkerEventID(task), Content: content, Status: string(task.Status), Source: "worker", Timestamp: time.Now(), Notices: agent.WorkerNoticeMetadata(task)})
+				c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: deliveryEventID(task), Content: content, Status: string(task.Status), Source: "worker", Timestamp: time.Now()})
 			})
 			cancel()
 			if err != nil {
-				delay := retryDelay[task.ID] * 2
-				if delay < time.Second {
-					delay = time.Second
-				}
-				if delay > 30*time.Second {
-					delay = 30 * time.Second
-				}
-				retryDelay[task.ID] = delay
-				retryAfter[task.ID] = time.Now().Add(delay)
-				logging.Warnf("agent", "user_agent", "Worker report context commit failed: task_id=%s retry_in=%s error=%v", task.ID, delay, err)
-				restoreRealtimeTaskUpdates(c.tasks, []agenttask.Task{task})
+				logging.Warnf("agent", "user_agent", "Commit Worker report: %v", err)
 				continue
 			}
-			delete(retryAfter, task.ID)
-			delete(retryDelay, task.ID)
-
-			if !committed {
-				continue
+			if committed {
+				delivery.delivered([]agenttask.Task{task})
 			}
-			c.tasks.CompleteTaskUpdateDelivery([]agenttask.Task{task})
 		}
 		c.mu.Unlock()
 	}

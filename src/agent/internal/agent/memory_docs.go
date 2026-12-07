@@ -1024,7 +1024,7 @@ func (r *Runtime) memoryDocsConsolidator(cfg Config, m model.Model) *memoryDocsC
 	// realtime mode the backend holds tasks the voice model delegated, so
 	// the voice conversation is the material.
 	folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
-	if r.userAgent || cfg.InputModeOrDefault() == "realtime" {
+	if r.userController != nil || cfg.InputModeOrDefault() == "realtime" {
 		folder = agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
 	}
 	return &memoryDocsConsolidator{

@@ -276,15 +276,3 @@ func (w *ttsBlockStream) generation() uint64 {
 	}
 	return w.output.generation
 }
-
-// playbackCompleted is proof of hearing, separate from emittedSpeech, which
-// only prevents fallback from replaying a response that already emitted PCM.
-func (w *ttsBlockStream) playbackCompleted(closeErr error) bool {
-	if closeErr != nil || w.wasSuperseded() {
-		return false
-	}
-	if current := w.snapshot(); current != nil {
-		return current.spokeSuccessfully()
-	}
-	return false
-}

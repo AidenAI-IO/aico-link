@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -209,7 +210,7 @@ func voiceConfig(cfg agent.Config) agent.Config {
 	return agent.Config{
 		HID: cfg.HID, Device: cfg.Device, Search: cfg.Search,
 		ScreenStableTimeoutMs: cfg.ScreenStableTimeoutMs, ScreenStableMs: cfg.ScreenStableMs, ScreenStableDiffThreshold: cfg.ScreenStableDiffThreshold,
-		InputMode: cfg.InputMode, UserAgentEnabled: cfg.UserAgentEnabled, Audio: cfg.Audio, STT: cfg.STT, TTS: cfg.TTS, VoiceModel: cfg.VoiceModel,
+		InputMode: cfg.InputMode, Audio: cfg.Audio, STT: cfg.STT, TTS: cfg.TTS, VoiceModel: cfg.VoiceModel,
 		Locale: cfg.Locale, Timezone: cfg.Timezone, Instruction: cfg.Instruction, Prompt: cfg.Prompt,
 		AudioArchive: cfg.AudioArchive, VADBackend: cfg.VADBackend, VADModelPath: cfg.VADModelPath, VADHelperPath: cfg.VADHelperPath,
 		VADSpeechThreshold: cfg.VADSpeechThreshold, SilenceMs: cfg.SilenceMs, MinSpeechMs: cfg.MinSpeechMs,
@@ -280,7 +281,7 @@ func (c *inputLifecycle) buildDialog(cfg agent.Config) (*agent.AudioDialog, erro
 }
 
 func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog) {
-	if c.runtime.UnifiedUserAgent() {
+	if c.runtime != nil {
 		c.runtime.NextUserAgentEngineEpoch()
 		if cfg.InputModeOrDefault() != "realtime" {
 			c.server.SetRealtimeChatHandler(nil)
@@ -319,34 +320,7 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			}
 			runWakeupModeWithVoice(cfg, dialog, c.runtime, voice, shutdown, c.newVoiceWatcher, stop)
 		case "realtime":
-			var activity *agent.BackgroundTaskActivity
-			if c.server != nil {
-				activity = c.server.BackgroundTaskActivity()
-			}
-			tasks := c.tasks
-			if tasks == nil && !c.runtime.UnifiedUserAgent() {
-				tasks = newRealtimeAgentTaskManager(cfg, c.runtime, activity)
-			}
-			if tasks != nil && !c.runtime.UnifiedUserAgent() {
-				defer tasks.Close()
-				queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
-				if err != nil {
-					logging.Errorf("agent", "realtime", "Open event queue: %v", err)
-					return
-				}
-				if err := tasks.SetDeliveryQueue(queue); err != nil {
-					logging.Errorf("agent", "realtime", "Restore waiting actions: %v", err)
-					return
-				}
-				if c.server != nil {
-					if recorder := c.server.CollaborationRecorder(); recorder != nil {
-						tasks.SetEventSink(recorder)
-					}
-					c.server.SetAgentTasks(tasks)
-					defer c.server.SetAgentTasks(nil)
-				}
-			}
-			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, tasks, c.newVoiceWatcher, stop)
+			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, c.tasks, c.newVoiceWatcher, stop)
 		default:
 			select {
 			case <-stop:
@@ -363,28 +337,40 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 	if err != nil {
 		return err
 	}
-	if c.runtime.UnifiedUserAgent() && c.tasks == nil {
-		c.tasks = newRealtimeAgentTaskManager(cfg, c.runtime, c.server.BackgroundTaskActivity())
-		if err := c.runtime.ConfigureWorkerDelivery(c.tasks); err != nil {
-			c.tasks.Close()
-			c.tasks = nil
+	if c.tasks == nil {
+		if err := c.startTasks(cfg); err != nil {
 			return err
 		}
-		c.runtime.SetWorkerTasks(c.tasks)
-		c.server.SetAgentTasks(c.tasks)
-		if recorder := c.server.CollaborationRecorder(); recorder != nil {
-			c.tasks.SetEventSink(recorder)
-		}
-		reportCtx, cancel := context.WithCancel(context.Background())
-		c.taskReportsStop = cancel
-		c.taskReportsDone = make(chan struct{})
-		go func() { defer close(c.taskReportsDone); c.runClassicTextReports(reportCtx) }()
 	}
+	reportCtx, cancel := context.WithCancel(context.Background())
+	c.taskReportsStop = cancel
+	c.taskReportsDone = make(chan struct{})
+	go func() { defer close(c.taskReportsDone); c.runClassicTextReports(reportCtx) }()
 	if err := c.runtime.SelectUserAgentMode(context.Background(), cfg); err != nil {
 		return err
 	}
 	c.startQuickCapture(cfg)
 	c.startVoice(cfg, dialog)
+	return nil
+}
+
+// The daemon owns one existing task manager and queue across engine changes.
+func (c *inputLifecycle) startTasks(cfg agent.Config) error {
+	tasks := newAgentTaskManager(c.runtime, c.server.BackgroundTaskActivity())
+	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
+	if err == nil {
+		err = tasks.SetDeliveryQueue(queue)
+	}
+	if err != nil {
+		tasks.Close()
+		return err
+	}
+	c.tasks = tasks
+	c.runtime.SetWorkerTasks(tasks)
+	c.server.SetAgentTasks(tasks)
+	if recorder := c.server.CollaborationRecorder(); recorder != nil {
+		tasks.SetEventSink(recorder)
+	}
 	return nil
 }
 
@@ -411,7 +397,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 		return nil, err
 	}
 	old := c.cfg
-	if c.runtime.UnifiedUserAgent() {
+	if c.runtime != nil {
 		modeFinish, err := c.runtime.PrepareUserAgentMode(ctx, cfg)
 		if err != nil {
 			serverFinish(false)
@@ -428,7 +414,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	quickChanged := old.QuickCapture.GPIOPin != cfg.QuickCapture.GPIOPin || old.QuickCapture.EnabledOrDefault() != cfg.QuickCapture.EnabledOrDefault()
 	if voiceChanged {
 		close(c.stop)
-		if c.runtime.UnifiedUserAgent() {
+		if c.runtime != nil {
 			c.server.StopRealtimeTextSession()
 		}
 		select {
@@ -520,7 +506,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 
 // clearHistory drains the realtime consumer and joins its task manager before
 // replacing queue state. Keep the loop stopped until the history clear ends.
-func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Context) error) (clearErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed || c.quiescing.Load() {
@@ -536,6 +522,16 @@ func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Co
 		defer func() {
 			if !c.quiescing.Load() {
 				c.startVoice(cfg, c.dialog)
+			}
+		}()
+	}
+	if c.tasks != nil {
+		c.tasks.Close()
+		defer func() {
+			if err := c.startTasks(cfg); err != nil {
+				clearErr = errors.Join(clearErr, fmt.Errorf("reopen task delivery after history clear: %w", err))
+			} else {
+				configureClassicUserAgent(c.runtime, cfg, c.tasks)
 			}
 		}()
 	}
@@ -569,8 +565,14 @@ func (c *inputLifecycle) handoffReset(ctx context.Context, reset func(context.Co
 		c.shutdownVoice()
 		<-c.done
 	}
+	if c.tasks != nil {
+		c.tasks.Close()
+	}
 	if err := reset(ctx); err != nil {
 		if !c.quiescing.Load() {
+			if restartErr := c.startTasks(c.cfg); restartErr != nil {
+				return restartErr
+			}
 			c.startQuickCapture(c.cfg)
 			c.startVoice(c.cfg, c.dialog)
 		}

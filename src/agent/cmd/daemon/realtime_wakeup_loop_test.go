@@ -56,11 +56,10 @@ func (h *loopHarness) wake() {
 	(*callback)()
 }
 
-func newLoopHarness(t *testing.T, tasks *agenttask.Manager, unified ...bool) *loopHarness {
+func newLoopHarness(t *testing.T, tasks *agenttask.Manager) *loopHarness {
 	t.Helper()
 	cfg := agent.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
-	cfg.UserAgentEnabled = len(unified) > 0 && unified[0]
 	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
 	cfg.InputMode, cfg.STT.Provider, cfg.TTS.Provider = "realtime", "", ""
 	cfg.QuickCapture.Enabled = new(bool)
@@ -408,19 +407,3 @@ type idleWakeupWatcher struct{}
 
 func (idleWakeupWatcher) Start() error { return nil }
 func (idleWakeupWatcher) Stop()        {}
-
-func TestWakeupLoopUnifiedTaskResultActivatesOnce(t *testing.T) {
-	tasks := agenttask.NewManager(staticTaskRunner{result: "done"})
-	t.Cleanup(tasks.Close)
-	h := newLoopHarness(t, tasks, true)
-	if _, err := tasks.Create("background work"); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.nextSession("the unified Worker result").route; got != agent.RealtimeAudioRouteDevice {
-		t.Fatalf("Worker result opened %s, want device", got)
-	}
-	h.noSession("the same unconsumed Worker result")
-	if pending, _ := tasks.TerminalState(); len(pending) != 1 {
-		t.Fatal("unconsumed Worker result was lost")
-	}
-}

@@ -1,8 +1,8 @@
 # Foreground and Background Agents
 
-This page describes the default legacy path (`user_agent_enabled = false`).
-The opt-in [unified User Agent](user-agent.md) uses a durable inbox and
-daemon-owned Workers, including a separate policy for reporting from standby.
+The [User Agent](user-agent.md) owns the displayed conversation across Classic
+and Realtime. Both engines delegate device work to the same daemon-owned task
+manager and reuse the task/delivery contracts described below.
 
 Realtime voice mode uses two cooperating agents:
 
@@ -18,10 +18,10 @@ maps `Run(ctx, prompt)` to the legacy `agent.Runtime`.
 
 The two conversation contexts are persisted separately under the configured
 session root: `sessions/user` contains the realtime foreground conversation,
-while `sessions/backend` contains the legacy device-operation context.
+while `sessions/workers/<task_id>` contains each Worker device-operation context.
 The user context also persists the realtime foreground's own tool calls and
 tool results, so they can be restored when a new realtime websocket session is
-opened. Backend tool traces remain isolated in `sessions/backend`; only their
+opened. Worker tool traces remain isolated in `sessions/workers/<task_id>`; only their
 aggregated task updates are injected into the foreground as user messages.
 To keep realtime context bounded, a new websocket session replays only the
 latest 10 user turns, including the assistant/tool messages belonging to those

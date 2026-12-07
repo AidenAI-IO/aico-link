@@ -1,125 +1,57 @@
-# Unified User Agent (Staged Rollout)
+# User Agent
 
-The unified User Agent keeps the displayed user conversation in
-`sessions/user/` across Classic and Realtime modes. A daemon-lifetime Worker
-service executes delegated work in independent task conversations. This path
-is opt-in; existing installations keep the legacy path by default.
+The daemon has one User Agent with Classic and Realtime engine adapters.
+`input_mode = "stt"` selects Classic and `input_mode = "realtime"` selects
+Realtime. There is no rollout flag or alternate foreground implementation.
+Both adapters use `sessions/user/` for the displayed conversation and expose
+the existing task tools for device work. Realtime requires provider support for
+text/context injection; the current Moss adapter does not support that contract.
 
-## Enablement
+## Ownership
 
-Add the following to the existing table in `agent.toml`, then restart the Agent:
+`internal/useragent.Controller` serializes foreground admission, cancellation,
+and mode changes. An interrupted request retains admission until its engine
+returns. Configuration preparation waits for that boundary before replacing
+input resources; failed preparation keeps the current mode.
 
-```toml
-[conversation_settings.agent]
-user_agent_enabled = true
-```
+The daemon owns one `agenttask.Manager` across engine changes. Workers reuse the
+existing Runtime execution engine, tool implementations, memory services, Phone
+Bridge, schedules, and telemetry. Each task stores its execution context under
+`sessions/workers/<task_id>/`; device work stays serialized. Replacing the
+foreground engine does not cancel a Worker or give it the user's conversation.
+Hardware configuration changes wait for active Worker execution before replacing
+the shared devices.
 
-Enable it while retaining the current input mode. After that startup completes,
-change modes through the existing configuration workflow. The first adoption
-uses the startup mode to select the previously displayed legacy history; a
-simultaneous first-time enablement and mode change cannot reconstruct which
-legacy history the user previously displayed.
+## Existing task and delivery contracts
 
-Changing `user_agent_enabled` requires a restart. It is intentionally absent
-from Config Web's editable fields during rollout. `input_mode = "stt"` still
-selects Classic and `input_mode = "realtime"` selects Realtime. The existing
-`-classic-voice=false` flag still permits Classic typed chat without voice
-helpers or audio devices. A configured main model is required for Worker work.
-Moss is rejected because it cannot accept the task-result text/context needed
-by the unified foreground.
+Classic exposes the same task schemas and executor as Realtime. Both use
+`create_agent_task`, `update_agent_task`, `query_agent_task`, `cancel_agent_task`,
+and `response_user_action`. Continuation uses the existing `action_id` and
+`goal_revision`; there is no separate confirmation-token protocol.
 
-## Behavior
+The existing EventQueue (`realtime-events.json`) owns task outcomes, waiting
+actions, acknowledgement, persistence, and recovery. Realtime retains its
+existing batching and playback rules. When Classic is idle, its adapter records
+pending updates as notice messages and broadcasts them through the existing chat
+channel. It uses the same queue and action checkpoints, including context
+validation before continuation. There is no second inbox or delivery ledger.
 
-- Both modes use the same user history and focused memory, task, time, volume,
-  scheduling, and conversation-ending tools. Classic delegates device actions
-  through `create_agent_task`, just as Realtime does.
-- A mode switch waits for foreground request admission to settle and uses the
-  existing input configuration prepare/commit/rollback workflow. A candidate
-  mode does not become effective before commit. Provider connection, turn
-  detection, cancellation acknowledgement, media negotiation, mute, and playback
-  continue to use the existing Classic/Realtime implementations. Replacing an
-  idle Realtime text loop closes its provider connection without waiting for
-  the provider's inactivity timeout.
-- Worker ownership survives input-loop replacement. Each task retains its own
-  context and model snapshot across steering and human handoff; new tasks use
-  current configuration. Device-backend replacement waits for active Workers.
-- Foreground cancellation does not cancel Workers. Explicit task cancellation
-  retains the existing task API and partial-completion reporting semantics.
-- Worker reports use a durable inbox. Text delivery completes after context
-  insertion; audio delivery completes after the announcement and playback
-  drain. Three unsuccessful audio attempts no longer count as delivery.
-- A terminal Worker report activates Realtime from standby once per batch.
-  If that session cannot deliver it, the report waits for the next activation.
-  The default legacy path keeps task events pending until the user activates it.
-- User-action requests remain unresolved until the task manager accepts the
-  matching continuation. Changing a waiting task's goal invalidates the old
-  request. Existing tools and clients retain their task-action flow.
-- Workers persist a running checkpoint before device execution. A restart
-  converts unfinished work, including pending confirmations, into interruption
-  reports and never automatically replays potentially completed device actions.
-  Failed outcome writes remain pending for retry; the device work is not rerun.
-- Text reports revalidate the task revision and confirmation token after waiting
-  for foreground admission, before committing history and broadcasting a notice.
+Schedules keep the existing routines manager and tools. Due work uses the
+serialized Worker execution lane and its recorded conversation anchor.
 
-The shared foreground controller lives in `internal/useragent`; the existing
-engine/media loops remain adapters around it. Serialized semantic events and
-binary PCM continue to use `internal/stream` and the existing media transports.
-Realtime typed chat retains its text-only attachment contract; unsupported
-attachments are rejected explicitly. Classic keeps its existing attachment input.
+## Conversation storage
 
-## Storage and recovery
+The canonical foreground conversation is `sessions/user/`. On first Classic
+startup, an existing backend conversation is copied only if the user folder has
+no conversation. Its transcript attachment paths are remapped; the source is
+left intact. An existing user conversation is always retained. There is no old
+engine rollback/export mechanism.
 
-```text
-sessions/
-  .user-agent-migration.json   # restartable migration/export manifest
-  user/                       # canonical foreground history and artifacts
-    inbox.json                # pending Worker facts and delivery receipts
-  workers/<task_id>/          # isolated Worker context and artifacts
-  backend/                    # legacy context / schedule compatibility anchor
-  user-legacy-*/              # preserved pre-adoption realtime history, if any
-  backend-legacy-*/           # preserved backend history on rollback
-```
+Classic and Realtime keep portable messages and tool results when switching
+models. Provider-specific continuation fields are removed in a new context
+revision. Clearing history drains the input consumer, closes the task manager,
+clears the existing queue and conversation stores, and opens a fresh manager.
 
-Classic adoption copies the active backend transcript and its artifacts into a
-candidate user store. Realtime adoption retains the existing user store. When
-both histories exist, they are not interleaved by timestamp. Absolute attachment
-and tool-result paths are mapped to the installed destination. Original files
-remain available for recovery. Session metadata and compaction ancestry are
-retained; user and legacy chunk stores remain searchable.
-
-Model/provider changes retain portable messages and complete tool pairs while
-discarding incompatible provider continuation fields in a new transcript
-revision. New Worker traces stay out of the user history. Scheduled runs share
-the serialized Worker execution lane and retain an explicit conversation anchor;
-cleared or replaced anchors fail rather than reviving cleared history.
-
-To return to the legacy path, set `user_agent_enabled = false` and restart. A
-Classic rollback exports the current user conversation before selecting the
-legacy backend store, preserving new turns and remapping their artifacts. An
-export failure prevents startup and retains the new store for recovery.
-Do not delete the migration manifest or manually replace session pointers.
-
-## Rollout boundaries
-
-The Worker execution budget remains one. Resource-aware multi-class dispatch,
-Recap producers, proactive/hidden schedules, continuous video, richer Notice and
-Confirm cards, and conversion of system-monitor notification producers to the
-new inbox remain subsequent work. Current monitor speech retains its existing
-notification manager. The staged switch reuses existing media shutdown behavior;
-provider connection failure still follows that provider's existing reconnect and
-error behavior rather than a speculative live connection before config commit.
-
-Target-board validation with Gemini confirmed typed requests, tool continuation,
-cancellation and the following turn, Web PCM input/output, and Worker execution
-across both mode switches. Automatic Worker announcements sometimes returned
-transcription without audio. Those reports remain pending until a channel
-completes delivery; a Classic typed interaction can deliver them through text.
-This remains an acceptance gap for automatic Realtime voice reporting. Hardware
-wakeup, speaker audibility, acoustics, and echo cancellation still need an
-in-room acceptance run.
-
-Before enabling this path by default, validate real provider cancellation/replay
-and playback on the target board, compare latency/memory with the legacy path,
-and complete the remaining parity gates in the
-[refactor design](user-agent-refactor-design.md). Protocol mocks and host tests
-do not establish live service or board compatibility.
+The refactor reuses the provider, audio, task, schedule, and storage capabilities
+already present on main. Provider fixes, new event classes, proactive producers,
+and new notification UI are outside this change.

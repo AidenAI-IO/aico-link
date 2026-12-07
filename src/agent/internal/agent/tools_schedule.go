@@ -31,7 +31,7 @@ func (r *Runtime) StartRoutines() error {
 		mcu.Client{Socket: strings.TrimSpace(os.Getenv("AICO_MCU_SERVICE_SOCKET"))},
 		func(ctx context.Context, routine routines.Routine) (string, error) {
 			prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
-			if r.userAgent {
+			if r.userController != nil {
 				result, err := r.runScheduledWorker(ctx, routine.ID, routine.SessionID, prompt)
 				return result.Output, err
 			}

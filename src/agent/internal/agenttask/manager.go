@@ -90,12 +90,11 @@ type Timeline struct {
 }
 
 type UserAction struct {
-	ConfirmationToken string `json:"confirmation_token,omitempty"`
-	BackendSessionID  string `json:"-"`
-	ID                string `json:"action_id,omitempty"`
-	Reason            string `json:"reason"`
-	Details           string `json:"details"`
-	SuggestedAction   string `json:"suggested_action,omitempty"`
+	BackendSessionID string `json:"-"`
+	ID               string `json:"action_id,omitempty"`
+	Reason           string `json:"reason"`
+	Details          string `json:"details"`
+	SuggestedAction  string `json:"suggested_action,omitempty"`
 }
 
 type userActionHandlerContextKey struct{}
@@ -318,14 +317,11 @@ const (
 	terminalNotificationQueued terminalNotificationState = iota + 1
 	terminalNotificationClaimed
 	terminalNotificationDelivering
-	terminalNotificationDeferred
 )
 
 // Manager serializes background work and keeps create, cancel, and query
 // operations independent from task execution latency.
 type Manager struct {
-	deliveryStore DeliveryStore
-	reservedTask  string
 	runner        Runner
 	deliveryQueue *eventqueue.Queue
 	now           func() time.Time
@@ -344,7 +340,6 @@ type Manager struct {
 	terminalNotifications map[string]terminalNotificationState
 	terminalSeq           uint64
 	terminalChanged       chan struct{}
-	wakeChanged           chan struct{}
 	actionChanged         chan struct{}
 	closed                bool
 	observationSequence   uint64
@@ -352,35 +347,6 @@ type Manager struct {
 	lifecycle             func(Task, string)
 	timelines             map[string]*Timeline
 	finishedTimelines     []string
-}
-
-// DeliveryStore records report obligations independently of task execution.
-// It uses only local atomic writes and never starts or resumes device work.
-type DeliveryStore interface {
-	Prepare(Task) error
-	Complete(Task) error
-	Suppress(string) error
-}
-
-func (m *Manager) SetDeliveryStore(store DeliveryStore, recovered []Task) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.deliveryStore = store
-	for _, task := range recovered {
-		if !task.Status.terminal() {
-			continue
-		}
-		if _, exists := m.tasks[task.ID]; exists {
-			continue
-		}
-		m.tasks[task.ID] = &entry{task: task, goalRevision: task.GoalRevision, appliedRevision: task.GoalRevision}
-		m.terminalNotifications[task.ID] = terminalNotificationQueued
-		m.terminalSeq++
-	}
-	if len(recovered) > 0 {
-		m.signalTerminalLocked()
-		m.signalWakeLocked()
-	}
 }
 
 // SetEventSink installs a nonblocking in-process recorder before tasks are submitted.
@@ -452,7 +418,6 @@ func newManager(runner Runner, queueSize int, now func() time.Time) *Manager {
 		timelines:             make(map[string]*Timeline),
 		terminalNotifications: make(map[string]terminalNotificationState),
 		terminalChanged:       make(chan struct{}, 1),
-		wakeChanged:           make(chan struct{}, 1),
 		actionChanged:         make(chan struct{}, 1),
 	}
 	m.wg.Add(1)
@@ -502,7 +467,7 @@ var errQueueFull = errors.New("agent task queue is full")
 // enqueueLocked appends taskID to the work order, or reports false when the
 // queue is full.
 func (m *Manager) enqueueLocked(taskID string) bool {
-	if len(m.pending) >= m.queueSize && m.reservedTask != taskID {
+	if len(m.pending) >= m.queueSize {
 		return false
 	}
 	m.pending = append(m.pending, taskID)
@@ -764,13 +729,6 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 	var notificationCleared bool
 	var cancel context.CancelFunc
 	if item.task.Status.terminal() {
-		state := m.terminalNotifications[taskID]
-		if m.deliveryStore != nil && state != 0 {
-			if err := m.deliveryStore.Suppress(taskID); err != nil {
-				m.mu.Unlock()
-				return Task{}, false, err
-			}
-		}
 		if m.deliveryQueue != nil {
 			_, notificationCleared = m.pendingFinishes()[taskID]
 			if notificationCleared {
@@ -783,12 +741,6 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 			notificationCleared = m.suppressTerminalNotificationLocked(taskID)
 		}
 	} else {
-		if item.task.PendingUserAction != nil && m.deliveryStore != nil {
-			if err := m.deliveryStore.Suppress(taskID); err != nil {
-				m.mu.Unlock()
-				return Task{}, false, err
-			}
-		}
 		cancel = m.cancelLocked(item)
 	}
 	task := item.task
@@ -910,14 +862,6 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 		m.updateGoalLocked(item, prompt)
 	case StatusRunning:
 		if item.task.PendingUserAction != nil {
-			if len(m.pending) >= m.queueSize && m.reservedTask != taskID {
-				return Task{}, errQueueFull
-			}
-			if m.deliveryStore != nil {
-				if err := m.deliveryStore.Suppress(taskID); err != nil {
-					return Task{}, err
-				}
-			}
 			if !m.enqueueLocked(taskID) {
 				return Task{}, errQueueFull
 			}
@@ -979,20 +923,10 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 }
 
 func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
-	return m.continueAction(taskID, userMessage, "", "", 0)
-}
-
-// Empty tokens preserve the legacy tool: it resolves the one current pending
-// request while holding the same lock used for goal replacement/cancellation.
-func (m *Manager) ContinueWithToken(taskID, userMessage, token string) (Task, error) {
-	return m.continueAction(taskID, userMessage, token, "", 0)
+	return m.ContinueAction(taskID, "", 0, userMessage)
 }
 
 func (m *Manager) ContinueAction(taskID, actionID string, revision uint64, userMessage string) (Task, error) {
-	return m.continueAction(taskID, userMessage, "", actionID, revision)
-}
-
-func (m *Manager) continueAction(taskID, userMessage, token, actionID string, revision uint64) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
 	}
@@ -1015,17 +949,6 @@ func (m *Manager) continueAction(taskID, userMessage, token, actionID string, re
 		m.mu.Unlock()
 		return Task{}, errors.New("agent task is not waiting for user action")
 	}
-	if token != "" && token != item.task.PendingUserAction.ConfirmationToken {
-		m.mu.Unlock()
-		return Task{}, errors.New("stale user confirmation")
-	}
-	if len(m.pending) >= m.queueSize && m.reservedTask != taskID {
-		m.mu.Unlock()
-		return Task{}, errQueueFull
-	}
-	// Keep the durable handoff recoverable until runTask replaces it with the
-	// resumed running checkpoint. A restart in this interval reports an
-	// interruption without replaying the accepted device action.
 	if !m.enqueueLocked(taskID) {
 		m.mu.Unlock()
 		return Task{}, errQueueFull
@@ -1055,55 +978,11 @@ func (m *Manager) TerminalNotifications() <-chan struct{} {
 	return m.terminalChanged
 }
 
-// WakeNotifications signals once per new terminal task update. A standby
-// consumer uses it to activate the foreground so a result is announced without
-// waiting for the user to speak first. It is deliberately separate from
-// TerminalNotifications: consuming a wake signal must never steal the drain
-// signal from the foreground session that owns result delivery.
-func (m *Manager) WakeNotifications() <-chan struct{} {
-	if m == nil {
-		return nil
-	}
-	return m.wakeChanged
-}
-
-// TerminalSequence counts terminal task updates produced so far. A standby
-// consumer uses it as a watermark: a session records the sequence it is about
-// to consume, so a batch activates the foreground once while an update the
-// session never received can still be announced later.
-func (m *Manager) TerminalSequence() uint64 {
-	if m == nil {
-		return 0
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.terminalSeq
-}
-
 func (m *Manager) UserActionNotifications() <-chan struct{} {
 	if m == nil {
 		return nil
 	}
 	return m.actionChanged
-}
-
-func (m *Manager) HasPendingReports() bool {
-	if m == nil {
-		return false
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, state := range m.terminalNotifications {
-		if state == terminalNotificationQueued {
-			return true
-		}
-	}
-	for _, item := range m.tasks {
-		if !item.finishing && item.task.PendingUserAction != nil && !item.actionNotified {
-			return true
-		}
-	}
-	return false
 }
 
 func (m *Manager) DrainUserActionTasks() []Task {
@@ -1114,7 +993,7 @@ func (m *Manager) DrainUserActionTasks() []Task {
 	defer m.mu.Unlock()
 	var result []Task
 	for _, item := range m.tasks {
-		if !item.finishing && item.task.Status == StatusRunning && item.task.PendingUserAction != nil && !item.actionNotified {
+		if item.task.Status == StatusRunning && item.task.PendingUserAction != nil && !item.actionNotified {
 			item.actionNotified = true
 			result = append(result, item.task)
 		}
@@ -1206,30 +1085,18 @@ func (m *Manager) BeginTaskUpdateDelivery(tasks []Task) []Task {
 	result := make([]Task, 0, len(tasks))
 	for _, snapshot := range tasks {
 		item, ok := m.tasks[snapshot.ID]
-		if !ok || item.finishing {
+		if !ok {
 			continue
 		}
 		if snapshot.Status.terminal() {
 			if m.terminalNotifications[snapshot.ID] != terminalNotificationClaimed {
 				continue
 			}
-			if m.deliveryStore != nil {
-				if err := m.deliveryStore.Prepare(item.task); err != nil {
-					m.terminalNotifications[snapshot.ID] = terminalNotificationQueued
-					continue
-				}
-			}
 			m.terminalNotifications[snapshot.ID] = terminalNotificationDelivering
 			result = append(result, item.task)
 			continue
 		}
 		if item.task.Status == StatusRunning && item.task.PendingUserAction != nil && item.actionNotified {
-			if m.deliveryStore != nil {
-				if err := m.deliveryStore.Prepare(item.task); err != nil {
-					item.actionNotified = false
-					continue
-				}
-			}
 			result = append(result, item.task)
 		}
 	}
@@ -1247,13 +1114,6 @@ func (m *Manager) CompleteTaskUpdateDelivery(tasks []Task) {
 	for _, snapshot := range tasks {
 		if snapshot.Status.terminal() {
 			if m.terminalNotifications[snapshot.ID] == terminalNotificationDelivering {
-				if m.deliveryStore != nil {
-					if err := m.deliveryStore.Complete(snapshot); err != nil {
-						m.terminalNotifications[snapshot.ID] = terminalNotificationQueued
-						m.signalTerminalLocked()
-						continue
-					}
-				}
 				delete(m.terminalNotifications, snapshot.ID)
 			}
 			continue
@@ -1263,29 +1123,7 @@ func (m *Manager) CompleteTaskUpdateDelivery(tasks []Task) {
 	}
 }
 
-// DismissTaskUpdateDelivery records explicit dismissal separately from proof
-// of hearing. A provider failure must never call this operation.
-func (m *Manager) DismissTaskUpdateDelivery(tasks []Task) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, task := range tasks {
-		if m.deliveryStore != nil {
-			if err := m.deliveryStore.Suppress(task.ID); err != nil {
-				continue
-			}
-		}
-		delete(m.terminalNotifications, task.ID)
-	}
-}
-
-// TerminalState returns the terminal updates still waiting for delivery
-// together with the sequence they were observed at, without consuming them.
-// Both values are read under one lock so a standby consumer cannot combine an
-// emptiness check with a sequence from a different moment: activating for a
-// batch that is already gone would open an empty foreground session.
+// TerminalState returns queued legacy updates and their publication count.
 func (m *Manager) TerminalState() ([]Task, uint64) {
 	if m == nil {
 		return nil, 0
@@ -1315,7 +1153,7 @@ func (m *Manager) RestoreTerminalTasks(tasks []Task) {
 	restored := false
 	for _, task := range tasks {
 		state := m.terminalNotifications[task.ID]
-		if state != terminalNotificationClaimed && state != terminalNotificationDelivering && state != terminalNotificationDeferred {
+		if state != terminalNotificationClaimed && state != terminalNotificationDelivering {
 			continue
 		}
 		item, ok := m.tasks[task.ID]
@@ -1330,21 +1168,6 @@ func (m *Manager) RestoreTerminalTasks(tasks []Task) {
 		m.signalTerminalLocked()
 	}
 	m.mu.Unlock()
-}
-
-// DeferTaskUpdates keeps required reports pending without retrying a failed
-// announcement forever in one foreground session. Teardown restores them.
-func (m *Manager) DeferTaskUpdates(tasks []Task) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, task := range tasks {
-		if _, ok := m.terminalNotifications[task.ID]; ok {
-			m.terminalNotifications[task.ID] = terminalNotificationDeferred
-		}
-	}
 }
 
 // hasResumableAction reports whether shutdown can preserve a durable wait or
@@ -1397,14 +1220,8 @@ func (m *Manager) worker() {
 		m.mu.Lock()
 		var taskID string
 		if len(m.pending) > 0 {
-			index := 0
-			if m.reservedTask != "" {
-				index = slices.Index(m.pending, m.reservedTask)
-			}
-			if index >= 0 {
-				taskID = m.pending[index]
-				m.pending = slices.Delete(m.pending, index, index+1)
-			}
+			taskID = m.pending[0]
+			m.pending = m.pending[1:]
 		}
 		m.mu.Unlock()
 		if taskID == "" {
@@ -1463,15 +1280,6 @@ func (m *Manager) runTask(taskID string) {
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
 		conversationID := item.conversationID
-		if m.deliveryStore != nil {
-			if err := m.deliveryStore.Prepare(item.task); err != nil {
-				cancel()
-				item.cancel = nil
-				m.finishLocked(item, StatusFailed, "", fmt.Sprintf("save task execution before starting: %v", err))
-				m.mu.Unlock()
-				return
-			}
-		}
 		m.observeLocked(item, "running")
 		if advanced {
 			m.observeLocked(item, "goal_applied")
@@ -1493,28 +1301,16 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if current, exists := m.tasks[taskID]; exists && !m.closed && current.task.Status == StatusRunning && !current.resumeQueued {
-				if current.appliedRevision != current.goalRevision {
-					return errors.New("task goal changed before the user action request")
-				}
 				if m.deliveryQueue != nil {
+					if current.appliedRevision != current.goalRevision {
+						return errors.New("task goal changed before the user action request")
+					}
 					return m.publishActionLocked(current, action)
 				}
-				if m.deliveryStore != nil {
-					action.ConfirmationToken = uuid.NewString()
-				}
-				candidate := current.task
-				candidate.PendingUserAction = &action
-				candidate.UpdatedAt = m.now().UTC()
-				if m.deliveryStore != nil {
-					if err := m.deliveryStore.Prepare(candidate); err != nil {
-						return fmt.Errorf("save user action request: %w", err)
-					}
-					m.reservedTask = taskID
-				}
-				current.task = candidate
+				current.task.PendingUserAction = &action
 				current.actionNotified = false
+				current.task.UpdatedAt = m.now().UTC()
 				m.observeLocked(current, "user_action_required")
-				m.signalWakeLocked()
 				select {
 				case m.actionChanged <- struct{}{}:
 				default:
@@ -1590,13 +1386,6 @@ func (m *Manager) runTask(taskID string) {
 }
 
 func (m *Manager) finishLocked(item *entry, status Status, result, taskError string) {
-	if m.reservedTask == item.task.ID {
-		m.reservedTask = ""
-		select {
-		case m.pendingChanged <- struct{}{}:
-		default:
-		}
-	}
 	m.dequeueLocked(item.task.ID)
 	if item.finishing {
 		return
@@ -1611,10 +1400,6 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.PendingUserAction = nil
 	if m.deliveryQueue != nil && (!item.silent || item.action != nil) {
 		m.persistFinishLocked(item, task)
-		return
-	}
-	if m.deliveryStore != nil {
-		m.persistStoreFinishLocked(item, task)
 		return
 	}
 	m.applyFinishLocked(item, task)
@@ -1638,7 +1423,6 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 			m.terminalNotifications[item.task.ID] = terminalNotificationQueued
 		}
 		m.signalTerminalLocked()
-		m.signalWakeLocked()
 	}
 }
 
@@ -1695,7 +1479,7 @@ func (m *Manager) suppressTerminalNotificationLocked(taskID string) bool {
 		return false
 	}
 	delete(m.terminalNotifications, taskID)
-	return state == terminalNotificationQueued || state == terminalNotificationClaimed || state == terminalNotificationDeferred
+	return state == terminalNotificationQueued || state == terminalNotificationClaimed
 }
 
 func sortTerminalTasks(tasks []Task) {
@@ -1724,13 +1508,6 @@ func (m *Manager) signalTerminalLocked() {
 	}
 }
 
-func (m *Manager) signalWakeLocked() {
-	select {
-	case m.wakeChanged <- struct{}{}:
-	default:
-	}
-}
-
 func limitText(value string, maxRunes int) string {
 	value = strings.TrimSpace(value)
 	if maxRunes <= 0 {
@@ -1743,24 +1520,18 @@ func limitText(value string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
-// CommitTaskUpdateDelivery holds task identity stable during local persistence
-// and publication. Acquire foreground admission before calling this method.
-func (m *Manager) CommitTaskUpdateDelivery(snapshot Task, commit func(Task) error) (bool, error) {
-	if m == nil {
-		return false, nil
-	}
+// CommitTaskUpdate prevents a stale snapshot from entering user history after
+// cancellation or goal replacement while foreground admission was pending.
+func (m *Manager) CommitTaskUpdate(task Task, commit func() error) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	item := m.tasks[snapshot.ID]
-	if item == nil || item.finishing || item.task.Status != snapshot.Status || item.task.GoalRevision != snapshot.GoalRevision || !item.task.UpdatedAt.Equal(snapshot.UpdatedAt) {
-		return false, nil
-	}
-	if snapshot.Status.terminal() {
-		if m.terminalNotifications[snapshot.ID] != terminalNotificationDelivering {
+	if action := task.PendingUserAction; action != nil {
+		item := m.tasks[task.ID]
+		if item == nil || item.finishing || item.task.PendingUserAction == nil || item.task.PendingUserAction.ID != action.ID || item.task.GoalRevision != task.GoalRevision {
 			return false, nil
 		}
-	} else if item.task.PendingUserAction == nil || snapshot.PendingUserAction == nil || !item.actionNotified || item.task.PendingUserAction.ConfirmationToken != snapshot.PendingUserAction.ConfirmationToken {
+	} else if _, pending := m.pendingFinishes()[task.ID]; !pending {
 		return false, nil
 	}
-	return true, commit(item.task)
+	return true, commit()
 }

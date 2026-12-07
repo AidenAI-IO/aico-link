@@ -40,7 +40,6 @@ type InputArtifact struct {
 }
 
 type TurnInput struct {
-	EventIDs        []string
 	InputText       string
 	OriginalText    string
 	Modality        string

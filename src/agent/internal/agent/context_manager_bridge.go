@@ -265,9 +265,6 @@ func modelConversationIdentity(model ModelConfig) string {
 // plain messages and tool calls and is replayed as provider-neutral items, so
 // switching voice provider keeps the conversation.
 func userConversationIdentity(cfg Config) string {
-	if cfg.UserAgentEnabled {
-		return unifiedUserConversationIdentity
-	}
 	return conversationIdentity(modelConversationIdentity(cfg.Model), "user")
 }
 

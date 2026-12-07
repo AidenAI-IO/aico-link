@@ -183,9 +183,6 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	r.configReloadMu.Lock()
 	defer r.configReloadMu.Unlock()
 	current := r.ConfigSnapshot()
-	if current.UserAgentEnabled != cfg.UserAgentEnabled {
-		return fmt.Errorf("changing user_agent_enabled requires an Agent restart")
-	}
 	if current.ConfigDir != cfg.ConfigDir {
 		return fmt.Errorf("config directory cannot be reloaded")
 	}
@@ -207,7 +204,7 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
-	} else if r.userAgent {
+	} else if r.userController != nil {
 		var err error
 		finish, err = r.PrepareUserAgentMode(ctx, cfg)
 		if err != nil {
@@ -255,7 +252,7 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	oldTools := r.toolSnapshot()
 	tools := oldTools
 	hardwareChanged := !reflect.DeepEqual(current.HID, cfg.HID) || current.Device != cfg.Device || current.Audio != cfg.Audio || current.Search != cfg.Search || current.ScreenStableDefaults() != cfg.ScreenStableDefaults()
-	if hardwareChanged && r.userAgent {
+	if hardwareChanged && r.userController != nil {
 		r.workerOperations.Lock()
 		defer r.workerOperations.Unlock()
 		if err := ctx.Err(); err != nil {
@@ -377,14 +374,14 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	// A voice model change keeps the realtime user context: it holds plain
 	// messages and tool calls that any voice provider can replay.
 	if current.Model.Provider != cfg.Model.Provider || current.Model.Model != cfg.Model.Model || current.Model.APIMode != cfg.Model.APIMode || current.Model.BaseURL != cfg.Model.BaseURL {
-		if !r.userAgent {
+		if r.userController == nil {
 			r.configContextRotate.Store(true)
 			r.configUserContextRotate.Store(true)
 		} else {
 			r.configPromptRefresh.Store(true)
 		}
 	}
-	if r.userAgent && (current.InputModeOrDefault() != cfg.InputModeOrDefault() || !reflect.DeepEqual(current.Model, cfg.Model)) {
+	if r.userController != nil && (current.InputModeOrDefault() != cfg.InputModeOrDefault() || !reflect.DeepEqual(current.Model, cfg.Model)) {
 		r.contextManager = nil
 	}
 	committed = true
@@ -418,7 +415,7 @@ func (r *Runtime) PrepareUserContext(systemPrompt string) error {
 	if r == nil {
 		return nil
 	}
-	if r.userAgent {
+	if r.userController != nil {
 		if err := portableUserContext(r.executionSessionFolder()); err != nil {
 			return err
 		}

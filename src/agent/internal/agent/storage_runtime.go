@@ -53,18 +53,9 @@ func runtimeStorageMonitorParts(cfg Config) (StorageMonitorConfig, []StorageClea
 	priority++
 	cleaners = append(cleaners, withMinimumStorageLevel(pythonCleaner, StorageLevelNormal))
 	if cfg.ConfigDir != "" {
-		folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
-		if cfg.UserAgentEnabled {
-			folder = agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
-		}
-		artifactCleaner := contextmanager.NewArtifactStoreCleaner(folder, priority)
+		artifactCleaner := contextmanager.NewArtifactStoreCleaner(agentpath.UserContextManagerSessionFolder(cfg.ConfigDir), priority)
 		priority++
 		cleaners = append(cleaners, withMinimumStorageLevel(artifactCleaner, StorageLevelNormal))
-		if cfg.UserAgentEnabled {
-			legacyCleaner := contextmanager.NewArtifactStoreCleaner(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), priority)
-			priority++
-			cleaners = append(cleaners, withMinimumStorageLevel(legacyCleaner, StorageLevelNormal))
-		}
 	}
 
 	// The live conversation is the current ContextManager session; log cleaners
@@ -73,10 +64,7 @@ func runtimeStorageMonitorParts(cfg Config) (StorageMonitorConfig, []StorageClea
 		if cfg.ConfigDir == "" {
 			return "", nil
 		}
-		folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
-		if cfg.UserAgentEnabled {
-			folder = agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
-		}
+		folder := agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
 		return contextmanager.CurrentSessionID(folder), nil
 	}
 	logDir := ""

@@ -2,17 +2,14 @@ package main
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"aico-agent/internal/agent"
-	"aico-agent/internal/agent/agentpath"
-	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/stream"
 )
 
-// runtimeAgentTaskRunner adapts the legacy agent Runtime to the narrow
+// runtimeAgentTaskRunner adapts Worker execution to the narrow
 // orchestration boundary owned by internal/agenttask.
 type runtimeAgentTaskRunner struct {
 	runtime *agent.Runtime
@@ -21,36 +18,21 @@ type runtimeAgentTaskRunner struct {
 	activity *agent.BackgroundTaskActivity
 }
 
-func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
-	if !cfg.UseBackendAgentEffective() {
-		return nil
-	}
+func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
 	manager := agenttask.NewManager(runtimeAgentTaskRunner{runtime: runtime, activity: activity})
 	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
 		if activity != nil {
 			activity.Observe(task, phase)
 		}
-		if runtime != nil && runtime.UnifiedUserAgent() && phase == "terminal" {
+		if runtime != nil && phase == "terminal" {
 			runtime.FinishWorker(task.ID)
 		}
 	})
 	return manager
 }
 
-func (r runtimeAgentTaskRunner) backendSessionFolder() string {
-	return agentpath.ContextManagerSessionFolder(r.runtime.ConfigSnapshot().ConfigDir)
-}
-
-func (r runtimeAgentTaskRunner) ValidateBackendContext(sessionID string) error {
-	if sessionID != "" {
-		manager, err := contextmanager.LoadContextManagerFromCurrentSession(r.backendSessionFolder())
-		if err == nil {
-			if matches, err := manager.HasSessionAncestor(sessionID); matches && err == nil {
-				return nil
-			}
-		}
-	}
-	return errors.New("the conversation for this task was cleared or replaced; start the task again")
+func (r runtimeAgentTaskRunner) ValidateBackendContext(taskID, sessionID string) error {
+	return r.runtime.ValidateWorkerContext(taskID, sessionID)
 }
 
 func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
@@ -63,7 +45,7 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 	var actionHandler agent.UserActionHandler
 	if handler := agenttask.UserActionPublisherFromContext(ctx); handler != nil {
 		actionHandler = func(_ context.Context, req agent.HumanHandoffRequest) error {
-			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: contextmanager.CurrentSessionID(r.backendSessionFolder())})
+			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: r.runtime.WorkerSessionID(taskID)})
 		}
 	}
 	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)

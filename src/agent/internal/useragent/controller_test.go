@@ -3,8 +3,6 @@ package useragent
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -71,64 +69,6 @@ func TestControllerCancellationRetainsAdmissionAndModeUntilSettled(t *testing.T)
 	}
 }
 
-func TestInboxDeliveryRulesSurviveRestartAndRejectStaleConfirmation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "inbox.json")
-	i, err := OpenInbox[string](path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, class := range []DeliveryClass{AgentNotice, UserNotice, UserConfirm} {
-		e := DomainEvent[string]{ID: string(class), OccurredAt: time.Now(), Source: "test", Type: "task.finished", Class: class, Payload: "result", ConfirmationToken: "current"}
-		if err := i.Publish(e); err != nil {
-			t.Fatal(err)
-		}
-		if err := i.Publish(e); err != nil {
-			t.Fatalf("idempotent publish: %v", err)
-		}
-		e.Payload = "conflicting"
-		if err := i.Publish(e); err == nil {
-			t.Fatal("conflicting event ID accepted")
-		}
-		if err := i.CommitContext(e.ID); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := i.Complete(string(UserNotice), true, false); err == nil {
-		t.Fatal("unplayed audio marked delivered")
-	}
-	if err := i.Complete(string(UserConfirm), true, true); err != nil {
-		t.Fatal(err)
-	}
-	i, err = OpenInbox[string](path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(i.Pending()) != 2 {
-		t.Fatalf("required delivery was lost: %#v", i.Pending())
-	}
-	if err := i.Resolve(string(UserConfirm), "old"); err == nil {
-		t.Fatal("stale confirmation accepted")
-	}
-	if err := i.Resolve(string(UserConfirm), "current"); err != nil {
-		t.Fatal(err)
-	}
-	if err := i.Resolve(string(UserConfirm), "current"); err == nil {
-		t.Fatal("duplicate confirmation accepted")
-	}
-	if err := i.ResetContext(); err != nil {
-		t.Fatal(err)
-	}
-	if err := i.Complete(string(UserNotice), false, false); err == nil {
-		t.Fatal("cleared context receipt accepted")
-	}
-	if err := i.CommitContext(string(UserNotice)); err != nil {
-		t.Fatal(err)
-	}
-	if err := i.Complete(string(UserNotice), false, false); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestControllerCandidateModeIsInvisibleUntilCommit(t *testing.T) {
 	c := New[string, string](Classic)
 	finish, err := c.PrepareMode(context.Background(), Realtime)
@@ -170,41 +110,6 @@ func TestControllerExpiredPreparationCannotCommit(t *testing.T) {
 	}
 }
 
-func TestInboxFailedReplacementKeepsPreviousObligation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "inbox.json")
-	i, err := OpenInbox[string](path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := DomainEvent[string]{ID: "old", OccurredAt: time.Now(), Source: "worker", Type: "task.user_action", Class: UserConfirm, Payload: "old", ConfirmationToken: "token"}
-	if err := i.Publish(old); err != nil {
-		t.Fatal(err)
-	}
-	blocked := filepath.Join(filepath.Dir(path), "directory")
-	if err := os.Mkdir(blocked, 0700); err != nil {
-		t.Fatal(err)
-	}
-	i.path = blocked
-	replacement := DomainEvent[string]{ID: "new", OccurredAt: time.Now(), Source: "worker", Type: "task.failed", Class: UserNotice, Payload: "interrupted"}
-	if err := i.Replace(replacement, func(DomainEvent[string]) bool { return true }); err == nil {
-		t.Fatal("invalid replacement destination succeeded")
-	}
-	if pending := i.Pending(); len(pending) != 1 || pending[0].ID != "old" {
-		t.Fatal("failed replacement retired old notice")
-	}
-	i.path = path
-	if err := i.Replace(replacement, func(DomainEvent[string]) bool { return true }); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := OpenInbox[string](path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pending := reopened.Pending(); len(pending) != 1 || pending[0].ID != "new" {
-		t.Fatal("atomic replacement did not persist")
-	}
-}
-
 func TestControllerRejectsWrongEngineAndCancelledInputAtAdmission(t *testing.T) {
 	c := New[string, string](Realtime)
 	calls := 0
@@ -225,38 +130,5 @@ func TestControllerRejectsWrongEngineAndCancelledInputAtAdmission(t *testing.T) 
 	}
 	if calls != 0 {
 		t.Fatal("wrong engine or cancelled input executed")
-	}
-}
-
-func TestInboxDirectorySyncFailureKeepsInstalledSnapshotRetryable(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "inbox.json")
-	inbox, err := OpenInbox[string](path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attempts := 0
-	inbox.syncDirectory = func(string) error {
-		attempts++
-		if attempts == 1 {
-			return errors.New("directory sync failed")
-		}
-		return nil
-	}
-	event := DomainEvent[string]{ID: "result", OccurredAt: time.Now(), Source: "worker", Type: "task.finished", Class: UserNotice, Payload: "done"}
-	if err := inbox.Publish(event); err == nil {
-		t.Fatal("directory sync failure was hidden")
-	}
-	if len(inbox.Pending()) != 1 {
-		t.Fatal("installed snapshot was rolled back after rename")
-	}
-	reopened, err := OpenInbox[string](path)
-	if err != nil || len(reopened.Pending()) != 1 {
-		t.Fatalf("replacement missing: %v", err)
-	}
-	if err := inbox.Publish(event); err != nil {
-		t.Fatal(err)
-	}
-	if attempts != 2 || inbox.unsynced {
-		t.Fatal("idempotent republication did not retry the directory sync")
 	}
 }
