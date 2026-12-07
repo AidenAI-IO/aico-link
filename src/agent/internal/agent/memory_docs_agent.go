@@ -221,19 +221,38 @@ func (c *memoryDocsConsolidator) commitMemoryAgentRun(ctx context.Context, run *
 }
 
 var documentTools = recapTools[memoryAgentRun, memoryAgentAction]{
-	"view":   {"Read a document or topic.", objectArgsSchema(map[string]any{"file": stringArgSchema("Document path")}, "file"), (*memoryAgentRun).view},
-	"search": {"Find entries, topics and record IDs.", objectArgsSchema(map[string]any{"query": stringArgSchema("Search terms")}, "query"), func(r *memoryAgentRun, a memoryAgentAction) string { return r.search(a.Query) }},
-	"edit": {"Edit one entry. Replace and delete require the exact old line.", objectArgsSchema(map[string]any{"file": stringArgSchema("Document path"), "op": stringEnumArgSchema("Operation", "add", "replace", "delete"), "line": stringArgSchema("New entry"), "old": stringArgSchema("Exact existing entry")}, "file", "op"), func(r *memoryAgentRun, action memoryAgentAction) string {
-		result := r.edit(action)
-		if (action.Op == "delete" || action.Op == "replace") && strings.HasSuffix(result, ": ok") {
-			if lost := r.droppedLines(r.initialDocs); len(lost) > 0 {
-				return result + "\nRestore these missing details unless finished, forgotten or corrected:\n" + strings.Join(lost, "\n")
+	"view": {"Show a document: user.md, now.md or topics/<slug>.md.",
+		objectArgsSchema(map[string]any{"file": stringArgSchema(`"user.md", "now.md" or "topics/<slug>.md"`)}, "file"), (*memoryAgentRun).view},
+	"search": {"Search the documents, topics and saved records for related entries; returns record ids.",
+		objectArgsSchema(map[string]any{"query": stringArgSchema("Words to search for")}, "query"), func(r *memoryAgentRun, a memoryAgentAction) string { return r.search(a.Query) }},
+	"edit": {`Add, change or remove one entry. op "add" adds line; adding to a topic that does not exist creates it. op "replace" changes the exact existing line old to line. op "delete" removes the exact existing line old.`,
+		objectArgsSchema(map[string]any{
+			"file": stringArgSchema(`"user.md", "now.md" or "topics/<slug>.md"`),
+			"op":   stringEnumArgSchema("add, replace or delete", "add", "replace", "delete"),
+			"line": stringArgSchema(`New entry, starting with "- "`),
+			"old":  stringArgSchema("Exact existing line, for replace and delete"),
+		}, "file", "op"), func(r *memoryAgentRun, action memoryAgentAction) string {
+			result := r.edit(action)
+			if (action.Op == "delete" || action.Op == "replace") && strings.HasSuffix(result, ": ok") {
+				if lost := r.droppedLines(r.initialDocs); len(lost) > 0 {
+					return result + "\nRestore these missing details unless finished, forgotten or corrected:\n" + strings.Join(lost, "\n")
+				}
 			}
-		}
-		return result
-	}},
-	"forget": {"Forget entries and saved records cited in the input or search results.", objectArgsSchema(map[string]any{"file": stringArgSchema("Document path"), "lines": stringArrayArgSchema("Exact entries"), "record_ids": stringArrayArgSchema("Saved record IDs")}), (*memoryAgentRun).forgetContent},
-	"topic":  {"Set a topic summary, end date or state. Give each new topic a summary.", objectArgsSchema(map[string]any{"file": stringArgSchema("topics/<slug>.md"), "summary": stringArgSchema("One-line summary"), "until": stringArgSchema("YYYY-MM-DD"), "state": stringEnumArgSchema("Topic state", "active", "archived")}, "file"), (*memoryAgentRun).setTopic},
+			return result
+		}},
+	"forget": {"Only when the user asks to forget something, delete it everywhere: the entries and the saved records that state it. Use only record ids returned by search or listed in the input. Also use record_ids alone for records that state something the user corrected. Never forget a new record you were asked to integrate.",
+		objectArgsSchema(map[string]any{
+			"file":       stringArgSchema(`"user.md" or "now.md"`),
+			"lines":      stringArrayArgSchema("Exact existing lines to delete"),
+			"record_ids": stringArrayArgSchema("Ids of saved records that state the forgotten or corrected fact"),
+		}), (*memoryAgentRun).forgetContent},
+	"topic": {"Set a topic's summary, end date or state. Every new topic needs a summary. Slugs use lowercase letters, digits and hyphens.",
+		objectArgsSchema(map[string]any{
+			"file":    stringArgSchema("topics/<slug>.md"),
+			"summary": stringArgSchema("One-line summary shown in the topic index"),
+			"until":   stringArgSchema("Optional end date of a time-bound matter, YYYY-MM-DD"),
+			"state":   stringEnumArgSchema("Optional topic state", "active", "archived"),
+		}, "file"), (*memoryAgentRun).setTopic},
 }
 
 func (r *memoryAgentRun) view(action memoryAgentAction) string {

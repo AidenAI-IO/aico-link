@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -209,4 +210,38 @@ func (s *MemoryDocStore) readStateForTest() memoryDocsState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readStateLocked()
+}
+
+// The native tool definitions carry the usage rules the recap protocol had
+// in its action list. Without them a model forgets new records it was asked
+// to integrate.
+func TestRecapToolDefinitionsKeepTheirUsageRules(t *testing.T) {
+	definition := func(tools []agenttask.Tool, name string) string {
+		for _, tool := range tools {
+			if tool.Name() == name {
+				impl := tool.Implementation.(memoryTool)
+				encoded, _ := json.Marshal(impl.schema)
+				return impl.description + "\n" + string(encoded)
+			}
+		}
+		t.Fatalf("tool %s missing", name)
+		return ""
+	}
+	docs := documentTools.bind(&memoryAgentRun{})
+	notifications := notificationTools.bind(&notificationAgentRun{})
+	for _, check := range []struct {
+		text, want string
+	}{
+		{definition(docs, "forget"), "when the user asks to forget something"},
+		{definition(docs, "forget"), "corrected"},
+		{definition(docs, "edit"), "creates it"},
+		{definition(docs, "topic"), "lowercase letters, digits and hyphens"},
+		{definition(notifications, "update_fact"), "newer notification updates the same event"},
+		{definition(notifications, "save_fact"), "defaults to +7 days"},
+		{definition(notifications, "annotate_now"), "cannot edit user.md"},
+	} {
+		if !strings.Contains(check.text, check.want) {
+			t.Errorf("tool definition lacks %q:\n%s", check.want, check.text)
+		}
+	}
 }

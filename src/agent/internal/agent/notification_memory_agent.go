@@ -206,11 +206,29 @@ func (p *NotificationMemoryProcessor) processNotificationRecords(ctx context.Con
 }
 
 var notificationTools = recapTools[notificationAgentRun, notificationAgentAction]{
-	"search":       {"Search temporary facts and read-only user documents.", objectArgsSchema(map[string]any{"query": stringArgSchema("Search terms")}, "query"), func(r *notificationAgentRun, a notificationAgentAction) string { return r.search(a.Query) }},
-	"save_fact":    {"Save a short-term fact supported by this batch.", objectArgsSchema(map[string]any{"content": stringArgSchema("Fact"), "expires_at": stringArgSchema("Expiry date"), "source_ids": stringArrayArgSchema("Notification context IDs")}, "content", "source_ids"), (*notificationAgentRun).saveFact},
-	"update_fact":  {"Update an existing temporary fact.", objectArgsSchema(map[string]any{"id": stringArgSchema("Existing fact ID"), "content": stringArgSchema("Updated fact"), "expires_at": stringArgSchema("Expiry date"), "source_ids": stringArrayArgSchema("Notification context IDs")}, "id", "content", "source_ids"), (*notificationAgentRun).updateFact},
-	"remove_fact":  {"Remove an obsolete temporary fact.", objectArgsSchema(map[string]any{"id": stringArgSchema("Fact ID")}, "id"), (*notificationAgentRun).removeFact},
-	"annotate_now": {"Annotate an exact existing now.md entry with a cited status.", objectArgsSchema(map[string]any{"target": stringArgSchema("Exact existing line"), "status": stringArgSchema("Short status"), "source_id": stringArgSchema("Source ID")}, "target", "status", "source_id"), (*notificationAgentRun).annotateNow},
+	"search": {"Search existing temporary facts and the read-only now.md and user.md.",
+		objectArgsSchema(map[string]any{"query": stringArgSchema("Words to search for")}, "query"), func(r *notificationAgentRun, a notificationAgentAction) string { return r.search(a.Query) }},
+	"save_fact": {"Save a new short-term user fact in temporary memory.",
+		objectArgsSchema(map[string]any{
+			"content":    stringArgSchema("Concise fact"),
+			"expires_at": stringArgSchema("Optional expiry date, YYYY-MM-DD; defaults to +7 days"),
+			"source_ids": stringArrayArgSchema("Context ids of the notifications that support it"),
+		}, "content", "source_ids"), (*notificationAgentRun).saveFact},
+	"update_fact": {"Merge into an existing temporary fact when a newer notification updates the same event, such as delivery progress or flight status.",
+		objectArgsSchema(map[string]any{
+			"id":         stringArgSchema("Existing fact id, tmp_..."),
+			"content":    stringArgSchema("Updated fact"),
+			"expires_at": stringArgSchema("Optional expiry date, YYYY-MM-DD"),
+			"source_ids": stringArrayArgSchema("Context ids of the notifications that support it"),
+		}, "id", "content", "source_ids"), (*notificationAgentRun).updateFact},
+	"remove_fact": {"Remove a cancelled or obsolete temporary fact.",
+		objectArgsSchema(map[string]any{"id": stringArgSchema("Fact id, tmp_...")}, "id"), (*notificationAgentRun).removeFact},
+	"annotate_now": {"Attach a status update to an existing now.md entry affected by a notification, such as a flight delayed to 10:30, a changed gate or a moved meeting. You cannot edit user.md and cannot add or delete now.md entries.",
+		objectArgsSchema(map[string]any{
+			"target":    stringArgSchema("Exact existing line in now.md"),
+			"status":    stringArgSchema("Short status update, at most 100 characters"),
+			"source_id": stringArgSchema("Context id of the supporting notification"),
+		}, "target", "status", "source_id"), (*notificationAgentRun).annotateNow},
 }
 
 func (r *notificationAgentRun) search(query string) string {
