@@ -138,6 +138,24 @@ type Server struct {
 // RealtimeEventSink returns the semantic v2 sink used by the HTTP observer
 // path. The realtime daemon uses this narrow interface to publish provider
 // events without reaching into Server's broadcaster implementation.
+// observeSemanticEvent records conversation events. A Realtime user
+// transcript is a user turn.
+func (s *Server) observeSemanticEvent(event streamcontract.Event) {
+	s.rawConversation().observe(event)
+	if event.Kind == streamcontract.EventTranscriptFinal && transcriptEventHasText(event) {
+		s.liveActivity.ReleaseSettled()
+	}
+}
+
+// noteUserTurn releases retained task outcomes when the user says or types
+// something: a new turn is new activity, from any entry point (typed chat,
+// Classic voice, or a Realtime transcript).
+func (s *Server) noteUserTurn(message Message) {
+	if message.Type == "user" {
+		s.liveActivity.ReleaseSettled()
+	}
+}
+
 func (s *Server) RealtimeEventSink() streamcontract.EventSink {
 	if s == nil {
 		return nil
@@ -533,7 +551,7 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
-	s.semanticEvents.observe = s.rawConversation().observe
+	s.semanticEvents.observe = s.observeSemanticEvent
 	if s.bridge != nil {
 		s.bridge.SetConfiguredPlatform(runtime.devicePlatformFromState())
 	}
@@ -4370,6 +4388,7 @@ func (s *Server) publishMessage(message Message) (Message, bool) {
 	}
 	message = s.withToolLabel(message)
 	s.rawConversation().appendMessage(message)
+	s.noteUserTurn(message)
 	// Streaming reasoning is delivered through the request's NDJSON/polling
 	// channel. It is not persisted and should not cause every SSE subscriber to
 	// reload the full history for each token.
@@ -4391,6 +4410,7 @@ func (s *Server) BroadcastMessage(msg Message) {
 	// sink. The public callback supplies only completed metadata here.
 	if msg.Status != "streaming" {
 		s.rawConversation().appendMessage(msg)
+		s.noteUserTurn(msg)
 	}
 	// Voice/STT runs have no request-scoped NDJSON connection, so their
 	// transient reasoning updates must use the shared SSE channel.

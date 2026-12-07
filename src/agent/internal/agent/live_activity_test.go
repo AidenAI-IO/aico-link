@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"aico-agent/internal/stream"
 	"context"
 	"encoding/json"
 	"net"
@@ -836,5 +837,43 @@ func TestChatResultErrorIncludesQueuedMessages(t *testing.T) {
 	}
 	if resp.Status != "error" || resp.Error != "boom" || len(resp.Messages) != 1 {
 		t.Fatalf("unexpected error chat result: %#v", resp)
+	}
+}
+
+// A user turn replaces retained completed, failed, and canceled outcomes, as a
+// new task would; running work and an unresolved handoff stay, and a silent
+// turn changes nothing.
+func TestUserTurnReleasesRetainedOutcomes(t *testing.T) {
+	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
+	server := &Server{logger: newTestLogger(), liveActivity: manager}
+	for _, id := range []string{"done", "stopped", "running", "handoff"} {
+		manager.StartTask(id, id)
+	}
+	manager.CompleteTask("done", "ok")
+	manager.CancelTask("stopped")
+	manager.pauseForHumanHandoff("handoff", "Please sign in")
+
+	server.observeSemanticEvent(conversationEvent(stream.EventTranscriptFinal, " "))
+	if manager.Snapshot("stopped") == nil {
+		t.Fatal("an empty transcript released a retained outcome")
+	}
+	server.observeSemanticEvent(conversationEvent(stream.EventTranscriptFinal, "what's the weather"))
+	for id, kept := range map[string]bool{"done": false, "stopped": false, "running": true, "handoff": true} {
+		if (manager.Snapshot(id) != nil) != kept {
+			t.Errorf("%s kept = %t, want %t", id, !kept, kept)
+		}
+	}
+
+	// A Classic voice turn arrives as a user message rather than a transcript;
+	// assistant messages are not a user turn.
+	manager.StartTask("failed", "failed")
+	manager.FailTask("failed")
+	server.BroadcastMessage(Message{Type: "assistant", Content: "Sure"})
+	if manager.Snapshot("failed") == nil {
+		t.Fatal("an assistant message released a retained outcome")
+	}
+	server.BroadcastMessage(Message{Type: "user", Content: "and tomorrow?", Source: "voice"})
+	if manager.Snapshot("failed") != nil {
+		t.Fatal("a Classic voice turn kept a retained outcome")
 	}
 }

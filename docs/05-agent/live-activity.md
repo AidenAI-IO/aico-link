@@ -73,9 +73,12 @@ stage picks the icon, the colour, and whether the elapsed timer runs.
   reason as `recovering`.
 
 Completed results are retained for 30 seconds. After expiry, the board sends a
-coalesced BLE Wake and returns standby, or the next eligible task. New work
-replaces a retained result immediately. Failed and canceled board snapshots keep
-their existing five-minute retention; unresolved handoff does not expire.
+coalesced BLE Wake and returns standby, or the next eligible task. Failed and
+canceled outcomes are retained for up to five minutes. These are upper limits:
+new activity replaces a retained `completed`, `failed`, or `canceled` outcome
+immediately: a new task, or any user turn, typed or spoken in Realtime or
+Classic mode. A reply to that turn therefore plays over standby. Unresolved
+handoff does not expire.
 
 App return-entry maintenance fetches the current board snapshot instead of
 assuming that no locally tracked chat means standby. Refresh failures preserve

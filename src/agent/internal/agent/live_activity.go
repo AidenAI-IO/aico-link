@@ -852,6 +852,37 @@ func (m *LiveActivityManager) scheduleCleanup(requestID string, endedAt time.Tim
 	})
 }
 
+// ReleaseSettled drops retained completed, failed, and canceled outcomes. A
+// new user turn replaces them as a new task does: retention is only the
+// longest an outcome stays when nothing else happens. Running work and
+// unresolved handoffs stay.
+func (m *LiveActivityManager) ReleaseSettled() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	released := false
+	for requestID, state := range m.states {
+		if state.EndedAt == nil {
+			continue
+		}
+		switch state.Status {
+		case LiveActivityStatusCompleted, LiveActivityStatusFailed, LiveActivityStatusCanceled:
+		default:
+			continue
+		}
+		delete(m.states, requestID)
+		if m.activeRequestID == requestID {
+			m.activeRequestID = ""
+		}
+		released = true
+	}
+	m.mu.Unlock()
+	if released {
+		m.enqueueLocalUpdate()
+	}
+}
+
 func liveActivityStateMatchesPhoneID(state LiveActivityState, phoneID string) bool {
 	phoneID = strings.TrimSpace(phoneID)
 	if phoneID == "" {
