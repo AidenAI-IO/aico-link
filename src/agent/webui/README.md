@@ -202,25 +202,6 @@ identities or intermediate content. `/api/history` retains its previous contract
 for existing companion App versions. App clients can adopt the new raw API
 without coupling their display state to model context. The Context debug page continues to inspect model context explicitly.
 
-## Visual comparison
-
-These screenshots use the same synthetic conversation, device, task, and file
-data at 1280 × 720. The baseline is `main` at `475ea90ba`. The refactor preserves
-the workspace layout while moving its rendering and state ownership to React
-and Jotai.
-
-| Before                                                     | After                                                    |
-| ---------------------------------------------------------- | -------------------------------------------------------- |
-| ![Workspace before refactoring](docs/workspace-before.jpg) | ![Workspace after refactoring](docs/workspace-after.jpg) |
-
-The following comparison holds inspector requests pending with synthetic data.
-Before the loading update, panels show unavailable or empty states before their
-responses arrive. Afterward, pending panels use shimmer placeholders.
-
-| Before loading update                                                        | After loading update                                                            |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| ![Pending inspector data before the loading update](docs/loading-before.jpg) | ![Shimmer placeholders while inspector data is pending](docs/loading-after.jpg) |
-
 ## Development
 
 Use the pinned Node.js toolchain from the repository test image:
