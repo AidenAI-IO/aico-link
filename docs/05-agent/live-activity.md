@@ -196,7 +196,7 @@ in both clients rather than inferred from display text.
 | `resuming` | 继续中 / Resuming | Execution actually resumes after handoff or another intentional pause. |
 | `answering` | 整理结果 / Summarize | The backend is preparing its result; foreground speech is independent. |
 | `waiting_app` | 点我跳转 / Open app | The task is blocked on bringing the companion App to the foreground. |
-| `waiting_user` | 等你操作 / Your turn | The task has an unresolved request for the user's action. |
+| `waiting_user` | 请求接管 / Take over | The task has an unresolved request for the user's action. |
 | `canceling` | 停止中 / Stopping | Cancellation has been accepted but the executor has not yet stopped. |
 | `completed` | 已完成 / Done | The background task manager confirms completion. |
 | `failed` | 未完成 / Failed | The background task manager confirms failure. |

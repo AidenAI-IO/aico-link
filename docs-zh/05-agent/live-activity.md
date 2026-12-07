@@ -99,7 +99,7 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 | `resuming` | 继续中 / Resuming | 接管或其他有意暂停之后，实际重新开始执行。 |
 | `answering` | 整理结果 / Summarize | 后台正在整理任务结果；与前台说话独立。 |
 | `waiting_app` | 点我跳转 / Open app | 任务因需要配套 App 回到前台而阻塞。 |
-| `waiting_user` | 等你操作 / Your turn | 任务存在尚未解决的用户操作请求。 |
+| `waiting_user` | 请求接管 / Take over | 任务存在尚未解决的用户操作请求。 |
 | `canceling` | 停止中 / Stopping | 已接受取消，但执行器尚未停止。 |
 | `completed` | 已完成 / Done | 后台任务管理器确认完成。 |
 | `failed` | 未完成 / Failed | 后台任务管理器确认失败。 |

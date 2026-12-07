@@ -60,7 +60,7 @@ var liveActivityStages = map[string]liveActivityStageCopy{
 	LiveActivityStageRecovering:  {title: liveActivityCopy{"操作受阻", "Action blocked"}, short: liveActivityCopy{"受阻", "Blocked"}},
 	LiveActivityStageAnswering:   {title: liveActivityCopy{"整理结果", "Preparing results"}, short: liveActivityCopy{"整理结果", "Summarize"}},
 	LiveActivityStageWaitingApp:  {title: liveActivityCopy{"打开 Aico App", "Open Aico App"}, short: liveActivityCopy{"点我跳转", "Open app"}},
-	LiveActivityStageWaitingUser: {title: liveActivityCopy{"请你接管", "Your turn"}, short: liveActivityCopy{"接管", "You"}},
+	LiveActivityStageWaitingUser: {title: liveActivityCopy{"请你接管", "Your turn"}, short: liveActivityCopy{"请求接管", "Take over"}},
 	LiveActivityStageCompleted:   {title: liveActivityCopy{"任务完成", "Task completed"}, short: liveActivityCopy{"完成", "Done"}},
 	LiveActivityStageFailed:      {title: liveActivityCopy{"任务失败", "Task failed"}, short: liveActivityCopy{"失败", "Failed"}},
 	LiveActivityStageCanceled:    {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"停止", "Stopped"}},
@@ -198,7 +198,7 @@ var liveActivityTools = map[string]liveActivityTool{
 	toolUserActionStep: {
 		stage: LiveActivityStageWaitingUser,
 		label: liveActivityCopy{"请你接管", "Your turn"},
-		short: liveActivityCopy{"接管", "You"},
+		short: liveActivityCopy{"请求接管", "Take over"},
 		step:  liveActivityCopy{"请在手机上继续操作", "Please take over on the phone"},
 	},
 	toolWaitForWakeup: {
