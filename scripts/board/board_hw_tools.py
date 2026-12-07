@@ -740,7 +740,7 @@ def watch_suspend(stop: threading.Event, entry: dict, base: float) -> None:
         if time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic() - base > 0.5:
             entry["suspended"] = True
             return
-        entry["wall"], entry["mono"] = wall, mono
+        entry["wall"], entry["mono"], entry["sampled"] = wall, mono, True
         stop.wait(0.1)
 
 
@@ -755,12 +755,13 @@ def received_after(event: dict, wall: float | None) -> bool:
 
 
 def sleep_verdict(mode: str, wake: str, timer_s: float, fallback_s: int, slept_s: float,
-                  sources: list[str], stats_delta: int | None, irq_delta: int | None) -> list[tuple[str, str]]:
+                  sources: list[str], stats_delta: int | None, irq_delta: int | None,
+                  entry_seen: bool = True) -> list[tuple[str, str]]:
     """Checks of one suspend cycle as (level, message), level pass/warn/fail.
 
     TIMER_S is what was left of the wake-up timer at the suspend entry, and
     SOURCES the wake sources reported after it in order: the first one woke
-    the board.
+    the board. Without ENTRY_SEEN neither can be placed against the suspend.
     """
     expected = {"timer": "rtc_timer", "external": "external_input", "touch": "touch_key"}[wake]
     checks = []
@@ -768,19 +769,22 @@ def sleep_verdict(mode: str, wake: str, timer_s: float, fallback_s: int, slept_s
         checks.append(("pass" if stats_delta >= 1 else "fail",
                        f"kernel counted the suspend (suspend_stats success +{stats_delta})"))
     checks.append(("pass" if slept_s >= 1.0 else "fail", f"asleep for {slept_s:.1f} s (boot clock minus monotonic clock)"))
-    if wake == "timer" and slept_s >= 1.0:
+    if not entry_seen:
+        checks.append(("fail", "the suspend entry was not observed, so the wake cannot be attributed; rerun the cycle"))
+    elif wake == "timer" and slept_s >= 1.0:
         early = slept_s < timer_s - 2
         checks.append(("fail" if early else "pass",
                        f"the timer woke the board after {slept_s:.1f} s of the {timer_s:.1f} s left at suspend"
                        + (" (woke early)" if early else "")))
     cause = sources[0] if sources else None
-    if cause == expected:
-        checks.append(("pass", f"MCU reported the {expected} wake"))
-    elif cause == "rtc_timer" and wake != "timer":
-        checks.append(("fail", f"no {expected} wake: the fallback timer woke the board after {fallback_s} s"))
-    else:
-        seen = ", ".join(sources) if sources else "none"
-        checks.append(("fail", f"MCU did not report the {expected} wake first (wake events: {seen})"))
+    if entry_seen:
+        if cause == expected:
+            checks.append(("pass", f"MCU reported the {expected} wake"))
+        elif cause == "rtc_timer" and wake != "timer":
+            checks.append(("fail", f"no {expected} wake: the fallback timer woke the board after {fallback_s} s"))
+        else:
+            seen = ", ".join(sources) if sources else "none"
+            checks.append(("fail", f"MCU did not report the {expected} wake first (wake events: {seen})"))
     if irq_delta is None:
         checks.append(("fail" if mode == "deep" else "warn", "mcu-wake interrupt not found in /proc/interrupts"))
     else:
@@ -922,8 +926,11 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
     irq_after = irq_count(args.irq_name)
     stats_delta = None if stats_before is None or stats_after is None else stats_after - stats_before
     irq_delta = None if irq_before is None or irq_after is None else irq_after - irq_before
+    # A suspend the watcher never sampled before (it first ran after the
+    # resume) leaves only the pre-start entry, which can be seconds early.
+    entry_seen = slept < 1.0 or bool(entry.get("sampled"))
     for level, message in sleep_verdict(args.mode, args.wake, timer_s, fallback_s, slept,
-                                        sources, stats_delta, irq_delta):
+                                        sources, stats_delta, irq_delta, entry_seen):
         {"pass": report.pass_, "warn": report.warn, "fail": report.fail}[level](message)
     wakeup_irq = read_text("/sys/power/pm_wakeup_irq").strip()
     if wakeup_irq:
@@ -1339,6 +1346,10 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
     expect(not received_after({"received_at": "2026-01-01T00:00:00.5Z"}, 1767225601.0)
            and received_after({"received_at": "2026-01-01T00:00:01.123456789Z"}, 1767225601.0),
            "wake events split at the suspend entry")
+    checks = sleep_verdict("s2idle", "touch", 10, 55, 8.0, ["touch_key"], 1, 1, entry_seen=False)
+    expect(not any(lvl == "pass" and "touch_key" in m for lvl, m in checks)
+           and any(lvl == "fail" and "not observed" in m for lvl, m in checks),
+           f"a wake without an observed suspend entry is not attributed, got {checks}")
     checks = sleep_verdict("s2idle", "timer", 10, 10, 0.0, [], 0, 0)
     expect([lvl for lvl, _ in checks] == ["fail", "fail", "fail", "warn"], f"no suspend fails, got {checks}")
 
