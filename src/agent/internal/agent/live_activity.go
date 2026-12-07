@@ -222,11 +222,12 @@ func (s *LiveActivityState) apply(event RunEvent, locale string) bool {
 		if s.waiting() {
 			return false
 		}
-		detail := liveActivityStepFromRoleOutput(event, locale)
 		if speech.ExtractText(event.Content) != "" {
-			s.show(locale, LiveActivityStageAnswering, nil, detail, nil)
+			// An answer shows what will be spoken, never its markup.
+			s.show(locale, LiveActivityStageAnswering, nil, liveActivityResultText(event.Content), nil)
 			break
 		}
+		detail := liveActivityStepFromRoleOutput(event, locale)
 		timer := s.Display.TimerStartedAt
 		if s.Display.Stage != LiveActivityStageThinking || timer == nil {
 			timer = &now

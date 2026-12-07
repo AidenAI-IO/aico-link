@@ -154,6 +154,11 @@ func TestLiveActivityDisplayFollowsTheRun(t *testing.T) {
 			want:  LiveActivityDisplay{Stage: LiveActivityStageThinking, Title: "Thinking", Short: "Think", Detail: "Planning: Open Maps"},
 			timer: at(16),
 		},
+		{
+			name:  "an answer shows only its spoken text",
+			event: RunEvent{Type: "role_output", Role: "task", Content: "<tts>One new message</tts>\n\nFrom the billing office", Timestamp: at(17)},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageAnswering, Title: "Preparing results", Short: "Summarize", Detail: "One new message"},
+		},
 	}
 	for _, step := range steps {
 		state := manager.UpdateFromRunEvent("req", step.event)
