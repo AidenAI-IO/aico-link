@@ -107,6 +107,7 @@ type Runtime struct {
 	storageMonitor          *StorageMonitor
 	ttsManager              *tts.ProviderManager
 	ttsManagerOnce          sync.Once
+	speakerModels           speakerResidency
 	episodeMaintenance      asyncRuntimeWork
 	utgReflectionRunning    atomic.Bool
 	telemetryExports        asyncRuntimeWork
@@ -3211,6 +3212,7 @@ func (r *Runtime) Close() error {
 	}
 	defer removeShellScreenshotExports()
 	r.StopConfigReloads()
+	r.speakerModels.close()
 	setUIGroundingResident(false)
 	if r.phoneBridge != nil {
 		r.phoneBridge.Close()

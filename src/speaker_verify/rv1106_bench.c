@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #if defined(AICO_RKNN_MICRO_RUNTIME) || defined(AICO_RKNN_FULL_RUNTIME)
 #include "rknn_api_minimal.h"
@@ -130,9 +131,25 @@ int main(int argc, char **argv)
     rknn_sdk_version version = {0};
     rknn_tensor_attr in = {0}, native_in = {0}, out = {0}, native_out = {0};
     unsigned long iterations = 10;
-    if (argc != 4 && argc != 5) {
+    const int serve = argc == 3 && strcmp(argv[1], "--serve") == 0;
+    if (!serve && argc != 4 && argc != 5) {
         fprintf(stderr, "usage: %s model.rknn input.f32 output.f32 [iterations]\n", argv[0]);
+        fprintf(stderr, "       %s --serve model.rknn\n", argv[0]);
         return status;
+    }
+    FILE *protocol = NULL;
+    if (serve) {
+        // The RKNN runtime can write diagnostics to stdout. Keep them off the
+        // binary protocol, including while the model is being initialized.
+        int fd = dup(STDOUT_FILENO);
+        if (fd < 0) return status;
+        protocol = fdopen(fd, "wb");
+        if (!protocol) {
+            close(fd);
+            return status;
+        }
+        if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) goto cleanup;
+        iterations = 1;
     }
     if (argc == 5) {
         char *end;
@@ -145,11 +162,12 @@ int main(int argc, char **argv)
     }
     double start = milliseconds();
     if (start < 0) FAIL("clock_gettime failed");
-    CHECK(rknn_init(&ctx, argv[1], 0, 0, NULL));
+    CHECK(rknn_init(&ctx, argv[serve ? 2 : 1], 0, 0, NULL));
     double init_ms = milliseconds() - start;
     if (init_ms < 0) FAIL("clock_gettime failed");
     CHECK(rknn_query(ctx, RKNN_QUERY_SDK_VERSION, &version, sizeof(version)));
-    printf("RKNN API: %s driver: %s\ninit: %.3f ms\n", version.api_version, version.drv_version, init_ms);
+    if (!serve)
+        printf("RKNN API: %s driver: %s\ninit: %.3f ms\n", version.api_version, version.drv_version, init_ms);
     CHECK(rknn_query(ctx, RKNN_QUERY_IN_OUT_NUM, &io, sizeof(io)));
     if (io.n_input != 1 || io.n_output != 1)
         FAIL("expected one input and one output; got %u/%u", io.n_input, io.n_output);
@@ -157,10 +175,12 @@ int main(int argc, char **argv)
     CHECK(rknn_query(ctx, RKNN_QUERY_NATIVE_INPUT_ATTR, &native_in, sizeof(native_in)));
     CHECK(rknn_query(ctx, RKNN_QUERY_OUTPUT_ATTR, &out, sizeof(out)));
     CHECK(rknn_query(ctx, RKNN_QUERY_NATIVE_NHWC_OUTPUT_ATTR, &native_out, sizeof(native_out)));
-    describe("logical input", &in);
-    describe("native NHWC input", &native_in);
-    describe("logical output", &out);
-    describe("native NHWC output", &native_out);
+    if (!serve) {
+        describe("logical input", &in);
+        describe("native NHWC input", &native_in);
+        describe("logical output", &out);
+        describe("native NHWC output", &native_out);
+    }
 
     /* Only [1,1,H,W] logical NCHW or [1,H,W,1] logical NHWC. */
     if (!same_elements(&in) || !same_elements(&native_in) ||
@@ -218,7 +238,9 @@ int main(int argc, char **argv)
     input = malloc((size_t)in.n_elems * sizeof(*input));
     output = malloc((size_t)out.n_elems * sizeof(*output));
     if (!input || !output) FAIL("could not allocate float buffers");
-    if (load_floats(argv[2], input, in.n_elems) != 0) goto cleanup;
+    if (serve && (h != 80 || w != 200 || oc != 512 || oh != 10 || ow != 25 ||
+                  out.fmt != RKNN_TENSOR_NCHW))
+        FAIL("unexpected ERes2Net serving tensor shapes");
     input_mem = rknn_create_mem(ctx, native_in.size_with_stride);
     output_mem = rknn_create_mem(ctx, native_out.size_with_stride);
     if (!input_mem || !output_mem || !input_mem->virt_addr || !output_mem->virt_addr ||
@@ -227,40 +249,59 @@ int main(int argc, char **argv)
     /* Quantized padding represents zero, not necessarily the integer zero. */
     memset(input_mem->virt_addr, native_in.type == RKNN_TENSOR_FLOAT32 ? 0 :
            (uint8_t)native_in.zp, input_mem->size);
-    for (size_t y = 0; y < h; ++y)
-        for (size_t x = 0; x < w; ++x) {
-            float v = input[y * w + x];
-            if (!isfinite(v)) FAIL("input has a nonfinite value at (%zu,%zu)", y, x);
-            put_value((uint8_t *)input_mem->virt_addr + (y * iw_stride + x) * ib,
-                      native_in.type, native_in.zp, native_in.scale, v);
-        }
     /* We quantize the native input ourselves. Mark it as already in the model's
        native representation; otherwise some runtimes apply an extra conversion. */
     native_in.pass_through = 1;
     CHECK(rknn_set_io_mem(ctx, input_mem, &native_in));
     CHECK(rknn_set_io_mem(ctx, output_mem, &native_out));
-    start = milliseconds();
-    if (start < 0) FAIL("clock_gettime failed");
-    for (unsigned long i = 0; i < iterations; ++i)
-        CHECK(rknn_run(ctx, NULL));
-    double run_ms = milliseconds() - start;
-    if (run_ms < 0) FAIL("clock_gettime failed");
-    printf("runs: %lu total: %.3f ms average: %.3f ms\n", iterations, run_ms, run_ms / iterations);
+    if (serve && (fputs("READY\n", protocol) == EOF || fflush(protocol) != 0))
+        FAIL("cannot report readiness");
+    do {
+        if (serve) {
+            int command = fgetc(stdin);
+            if (command == EOF && feof(stdin)) break;
+            if (command != 'I' ||
+                fread(input, sizeof(*input), in.n_elems, stdin) != in.n_elems)
+                FAIL("incomplete speaker inference request");
+        } else if (load_floats(argv[2], input, in.n_elems) != 0) goto cleanup;
 
-    for (size_t y = 0; y < oh; ++y)
-        for (size_t x = 0; x < ow; ++x)
-            for (size_t c = 0; c < oc; ++c) {
-                size_t offset = ((y * ow_stride + x) * oc + c) * ob;
-                float v = get_value((const uint8_t *)output_mem->virt_addr + offset, &native_out);
-                if (!isfinite(v)) FAIL("nonfinite model output at (%zu,%zu,%zu)", y, x, c);
-                size_t dst = out.n_dims == 4 && out.fmt == RKNN_TENSOR_NCHW
-                           ? (c * oh + y) * ow + x : (y * ow + x) * oc + c;
-                output[dst] = v;
+        for (size_t y = 0; y < h; ++y)
+            for (size_t x = 0; x < w; ++x) {
+                float v = input[y * w + x];
+                if (!isfinite(v)) FAIL("input has a nonfinite value at (%zu,%zu)", y, x);
+                put_value((uint8_t *)input_mem->virt_addr + (y * iw_stride + x) * ib,
+                          native_in.type, native_in.zp, native_in.scale, v);
             }
-    if (write_floats(argv[3], output, out.n_elems) != 0) goto cleanup;
-    printf("saved %u float32 values to %s\n", out.n_elems, argv[3]);
+        start = milliseconds();
+        if (start < 0) FAIL("clock_gettime failed");
+        for (unsigned long i = 0; i < iterations; ++i)
+            CHECK(rknn_run(ctx, NULL));
+        double run_ms = milliseconds() - start;
+        if (run_ms < 0) FAIL("clock_gettime failed");
+
+        for (size_t y = 0; y < oh; ++y)
+            for (size_t x = 0; x < ow; ++x)
+                for (size_t c = 0; c < oc; ++c) {
+                    size_t offset = ((y * ow_stride + x) * oc + c) * ob;
+                    float v = get_value((const uint8_t *)output_mem->virt_addr + offset, &native_out);
+                    if (!isfinite(v)) FAIL("nonfinite model output at (%zu,%zu,%zu)", y, x, c);
+                    size_t dst = out.n_dims == 4 && out.fmt == RKNN_TENSOR_NCHW
+                               ? (c * oh + y) * ow + x : (y * ow + x) * oc + c;
+                    output[dst] = v;
+                }
+        if (serve) {
+            if (fwrite(output, sizeof(*output), out.n_elems, protocol) != out.n_elems ||
+                fflush(protocol) != 0)
+                FAIL("cannot write speaker frames");
+        } else {
+            printf("runs: %lu total: %.3f ms average: %.3f ms\n", iterations, run_ms, run_ms / iterations);
+            if (write_floats(argv[3], output, out.n_elems) != 0) goto cleanup;
+            printf("saved %u float32 values to %s\n", out.n_elems, argv[3]);
+        }
+    } while (serve);
     status = EXIT_SUCCESS;
 cleanup:
+    if (protocol) fclose(protocol);
     free(input);
     free(output);
     if (output_mem && ctx && rknn_destroy_mem(ctx, output_mem) != RKNN_SUCC) {

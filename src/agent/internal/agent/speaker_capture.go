@@ -23,6 +23,9 @@ func (s *Server) captureSpeakerEnrollmentPCM(ctx context.Context) ([]int16, erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	s.recordMu.Lock()
 	if s.sttConfigTestSession != nil || s.speakerCaptureActive {
@@ -51,6 +54,9 @@ func (s *Server) captureSpeakerEnrollmentPCM(ctx context.Context) ([]int16, erro
 		SampleRate: uint32(speakerSampleRate),
 		Channels:   1,
 		BitWidth:   16,
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	started, err := startRecordingWithRetry(backend, format, recordingStartRetryTimeout, recordingStartRetryInterval)
 	if err != nil {

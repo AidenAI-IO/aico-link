@@ -257,6 +257,7 @@ func main() {
 		exitCode = 1
 		return
 	}
+	runtime.SetClassicSpeakerAvailable(*classicVoice)
 	defer func() { inputs.StopForShutdown(); runtime.StopConfigReloads(); inputs.Close() }()
 	// Config Web restarts Agent after handoff. Drain the event producers and
 	// consumer before the reset removes their shared storage.
@@ -861,9 +862,12 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 	playReadyCue := false
 	var nextTurn *pendingVoiceTurn
 	var pendingTurnContext agent.VoiceTurnContext
-	speakerGate := agent.NewSpeakerGateFromConfig(cfg)
+	var speakerGate *agent.SpeakerGate
 	if runtime != nil {
+		speakerGate = runtime.NewSpeakerGate(cfg)
 		speakerGate.SyncLiveSettings(runtime.ConfigSnapshot())
+	} else {
+		speakerGate = agent.NewSpeakerGateFromConfig(cfg)
 	}
 	if speakerGate.Enabled {
 		if count, err := speakerGate.Store.Count(); err != nil {

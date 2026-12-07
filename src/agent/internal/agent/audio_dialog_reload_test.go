@@ -5,20 +5,18 @@ import (
 	"testing"
 )
 
-func TestAudioDialogInputReplacementUsesEffectiveVADSettings(t *testing.T) {
+func TestAudioDialogInputReplacementSeparatesVADModelAndSettings(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		change func(*Config)
 		reuse  bool
 	}{
-		{"implicit silence", func(c *Config) { c.SilenceMs = 0 }, true},
-		{"negative silence", func(c *Config) { c.SilenceMs = -1 }, true},
-		{"implicit minimum speech", func(c *Config) { c.MinSpeechMs = 0 }, true},
-		{"negative minimum speech", func(c *Config) { c.MinSpeechMs = -1 }, true},
-		{"implicit threshold", func(c *Config) { c.VADSpeechThreshold = 0 }, true},
-		{"changed silence", func(c *Config) { c.SilenceMs += 100 }, false},
-		{"changed minimum speech", func(c *Config) { c.MinSpeechMs += 100 }, false},
-		{"changed threshold", func(c *Config) { c.VADSpeechThreshold = 0.7 }, false},
+		{"changed silence", func(c *Config) { c.SilenceMs += 100 }, true},
+		{"changed minimum speech", func(c *Config) { c.MinSpeechMs += 100 }, true},
+		{"changed threshold", func(c *Config) { c.VADSpeechThreshold = 0.7 }, true},
+		{"changed backend", func(c *Config) { c.VADBackend = "cpu" }, false},
+		{"changed model", func(c *Config) { c.VADModelPath += ".new" }, false},
+		{"changed executable", func(c *Config) { c.VADHelperPath += ".new" }, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := DefaultConfig()
@@ -39,25 +37,31 @@ func TestAudioDialogInputReplacementUsesEffectiveVADSettings(t *testing.T) {
 				return dialog
 			}
 			previous := newDialog(cfg)
-			original := previous.vad
+			original := previous.vad.scorer
 			tt.change(&cfg)
 			replacement := newDialog(cfg)
+			nextVAD := replacement.vad
 			commit, err := replacement.PrepareInputReplacement(previous)
-			if previous.vad != original {
+			if previous.vad.scorer != original {
 				t.Fatal("preparation changed the original VAD owner")
 			}
 			if !tt.reuse {
 				if err == nil || commit != nil {
-					t.Fatal("changed VAD settings must validate the unavailable helper")
+					t.Fatal("changed model or helper must validate the unavailable replacement")
 				}
 				return
 			}
 			if err != nil || commit == nil {
-				t.Fatalf("equivalent settings must reuse VAD without starting a helper: %v", err)
+				t.Fatalf("the same model must reuse its helper without restarting: %v", err)
 			}
 			commit()
-			if replacement.vad != original || previous.vad != nil {
-				t.Fatal("commit did not transfer VAD ownership")
+			if replacement.vad.scorer != original || previous.vad.scorer != nil {
+				t.Fatal("commit did not transfer model ownership")
+			}
+			if replacement.vad != nextVAD || nextVAD.threshold != cfg.VADSpeechThreshold ||
+				nextVAD.silenceLimit != framesForDuration(cfg.SilenceMs, 32) ||
+				nextVAD.minSpeechFrames != framesForDuration(cfg.MinSpeechMs, 32) {
+				t.Fatal("commit lost the replacement's segmentation settings")
 			}
 		})
 	}

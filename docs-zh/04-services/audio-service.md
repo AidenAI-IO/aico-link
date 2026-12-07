@@ -146,9 +146,12 @@ RKNN Mini Runtime 2.5.0，并在打包时校验它们的 SHA256。该运行时�
 如果请求失败，录音会继续进行，并记录一条 `capture_rt_unavailable` 警告。源实验在 NEON 和
 FIFO 优先级 10 下达到了离线 8 ms 跳步的时间预算，但实际端到端延迟和持续并发负载仍需在设备上测量。
 
+启用 DTLN 后，音频服务启动时预加载模型，符合条件的录音会话会复用它。成功加载模型时记录
+`dtln_loaded`，每次使用 DTLN 的录音会记录 `dtln_enabled`。将
+`AUDIO_SERVICE_DENOISE` 设为 `0` 并重启服务后释放模型。
+
 初始化失败时会记录 `dtln_unavailable`，并保留仅 VQE 的采集。推理失败时会记录 `dtln_failed`，
 返回已缓冲的原始音频，并在该会话剩余时间内绕过 DTLN。下一个录音会话会重新尝试初始化。
-初始化成功时会记录 `dtln_enabled`。
 
 如需与仅 VQE 的采集进行对比，请设置 `AUDIO_SERVICE_DENOISE=0`，重启服务，然后重复上面的录音 CLI 示例。
 在默认配置下检查服务日志中是否有 `dtln_enabled`，并在播放静音和播放进行中两种情况下试听轻声说话和词尾。

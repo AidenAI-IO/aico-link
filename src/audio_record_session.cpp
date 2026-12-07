@@ -119,25 +119,11 @@ AudioConfig AudioRecordSession::hardware_capture_config() const {
     return cfg;
 }
 
-bool AudioRecordSession::start() {
-    const char* enabled = std::getenv("AUDIO_SERVICE_DENOISE");
-    if (!enabled || std::strcmp(enabled, "0") != 0) {
-        if (fmt_.channels == 1 && fmt_.bit_width == 16 &&
-            (fmt_.sample_rate == 16000 || fmt_.sample_rate == 24000)) {
-            const char* directory = std::getenv("AUDIO_SERVICE_DTLN_DIR");
-            std::string error;
-            auto model = create_dtln_denoiser(directory && *directory ? directory :
-                                             "/usr/lib/aico/models/dtln", &error);
-            if (model) {
-                denoiser_.reset(new AudioDenoiser(std::move(model)));
-                AICO_LOG_INFO("recording", "dtln_enabled", "rate=16000 hop=128 delay_samples=384");
-            } else {
-                AICO_LOG_WARN("recording", "dtln_unavailable", "fallback=vqe error=%s", error.c_str());
-            }
-        } else {
-            AICO_LOG_WARN("recording", "dtln_format_bypassed", "rate=%u channels=%u bits=%u",
-                          fmt_.sample_rate, fmt_.channels, fmt_.bit_width);
-        }
+bool AudioRecordSession::start(std::shared_ptr<AudioDenoiser> denoiser) {
+    denoiser_ = std::move(denoiser);
+    if (denoiser_) {
+        denoiser_->reset();
+        AICO_LOG_INFO("recording", "dtln_enabled", "rate=16000 hop=128 delay_samples=384");
     }
     AudioConfig cfg = hardware_capture_config();
     if (cfg.sample_rate != static_cast<int>(fmt_.sample_rate)) {

@@ -276,6 +276,7 @@ func (c *inputLifecycle) buildDialog(cfg agent.Config) (*agent.AudioDialog, erro
 }
 
 func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog) {
+	dialog.WarmInput()
 	cfg.Benchmark = c.runtime.ConfigSnapshot().Benchmark
 	c.cfg = cfg
 	c.stop = make(chan struct{})

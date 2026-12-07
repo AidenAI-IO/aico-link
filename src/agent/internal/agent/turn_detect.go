@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -45,7 +46,10 @@ type helperTurnDetector struct {
 	stdout        *bufio.Reader
 	waitErr       chan error
 	windowSamples int
-	starting      bool
+	startDone     chan struct{}
+	cancelStart   context.CancelFunc
+	cancelHelper  context.CancelFunc
+	closed        bool
 }
 
 type startedTurnHelper struct {
@@ -152,6 +156,13 @@ func (d *helperTurnDetector) Predict(pcm []int16) (float64, error) {
 
 func (d *helperTurnDetector) Close() error {
 	d.mu.Lock()
+	d.closed = true
+	if done := d.startDone; done != nil {
+		d.cancelStart()
+		d.mu.Unlock()
+		<-done
+		return nil
+	}
 	defer d.mu.Unlock()
 	return d.closeLocked()
 }
@@ -172,60 +183,46 @@ func (d *helperTurnDetector) WarmAsync() {
 	}
 	go func() {
 		d.mu.Lock()
-		if d.cmd != nil || d.starting {
-			d.mu.Unlock()
-			return
-		}
-		d.starting = true
-		modelPath := d.modelPath
-		helperPath := d.helperPath
-		d.mu.Unlock()
-
-		started, err := spawnTurnHelper(helperPath, modelPath)
-
-		d.mu.Lock()
 		defer d.mu.Unlock()
-		d.starting = false
-		if d.cmd != nil {
-			if started != nil {
-				_ = closeStartedTurnHelper(started)
-			}
-			return
-		}
-		if err != nil {
+		if err := d.ensureStarted(); err != nil && !d.closed && !errors.Is(err, errSmartTurnStarting) {
 			logging.Warnf("agent", "turn_detect", "smart turn warm failed: %v", err)
-			return
 		}
-		d.installStarted(started)
 	}()
 }
 
 func (d *helperTurnDetector) ensureStarted() error {
+	if d.closed {
+		return errors.New("smart turn helper is closed")
+	}
 	if d.cmd != nil {
 		return nil
 	}
-	if d.starting {
+	if d.startDone != nil {
 		return errSmartTurnStarting
 	}
-	d.starting = true
-	modelPath := d.modelPath
-	helperPath := d.helperPath
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	d.startDone, d.cancelStart = done, cancel
 	d.mu.Unlock()
 
-	started, err := spawnTurnHelper(helperPath, modelPath)
+	started, err := spawnTurnHelper(ctx, d.helperPath, d.modelPath)
 
 	d.mu.Lock()
-	d.starting = false
-	if d.cmd != nil {
-		if started != nil {
-			_ = closeStartedTurnHelper(started)
-		}
-		return nil
-	}
+	defer func() {
+		d.startDone, d.cancelStart = nil, nil
+		close(done)
+	}()
 	if err != nil {
+		cancel()
 		return err
 	}
+	if d.closed {
+		_ = closeStartedTurnHelper(started)
+		cancel()
+		return errors.New("smart turn helper is closed")
+	}
 	d.installStarted(started)
+	d.cancelHelper = cancel
 	return nil
 }
 
@@ -239,8 +236,8 @@ func (d *helperTurnDetector) installStarted(started *startedTurnHelper) {
 	}
 }
 
-func spawnTurnHelper(helperPath, modelPath string) (*startedTurnHelper, error) {
-	cmd := exec.Command(helperPath, "--model", modelPath)
+func spawnTurnHelper(ctx context.Context, helperPath, modelPath string) (*startedTurnHelper, error) {
+	cmd := exec.CommandContext(ctx, helperPath, "--model", modelPath)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open turn helper stdin: %w", err)
@@ -262,7 +259,7 @@ func spawnTurnHelper(helperPath, modelPath string) (*startedTurnHelper, error) {
 	go logTurnHelperStderr(stderrPipe)
 
 	reader := bufio.NewReader(stdoutPipe)
-	line, err := readHelperLineWithTimeout(cmd, reader, "wait for turn helper readiness", turnHelperReadinessTimeout)
+	line, err := readHelperLine(ctx, cmd, reader, "wait for turn helper readiness", turnHelperReadinessTimeout)
 	if err != nil {
 		_ = terminateCommand(cmd)
 		return nil, fmt.Errorf("wait for turn helper readiness: %w", err)
@@ -315,10 +312,8 @@ func closeStartedTurnHelper(started *startedTurnHelper) error {
 		}
 		return err
 	case <-timer.C:
-		_ = terminateCommand(started.cmd)
-		if started.waitErr != nil {
-			<-started.waitErr
-		}
+		_ = started.cmd.Process.Kill()
+		<-started.waitErr
 		if writeErr != nil {
 			return writeErr
 		}
@@ -338,36 +333,13 @@ func (d *helperTurnDetector) closeLocked() error {
 	if d.cmd == nil {
 		return nil
 	}
-	var writeErr error
-	if d.stdin != nil {
-		_, writeErr = d.stdin.Write([]byte{'Q'})
-		_ = d.stdin.Close()
+	started := &startedTurnHelper{cmd: d.cmd, stdin: d.stdin, waitErr: d.waitErr}
+	cancel := d.cancelHelper
+	d.cmd, d.stdin, d.stdout, d.waitErr, d.cancelHelper = nil, nil, nil, nil, nil
+	if cancel != nil {
+		defer cancel()
 	}
-	done := d.waitErr
-	cmd := d.cmd
-	d.cmd = nil
-	d.stdin = nil
-	d.stdout = nil
-	d.waitErr = nil
-
-	timer := time.NewTimer(turnHelperShutdownTimeout)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		if writeErr != nil {
-			return writeErr
-		}
-		return err
-	case <-timer.C:
-		_ = terminateCommand(cmd)
-		if done != nil {
-			<-done
-		}
-		if writeErr != nil {
-			return writeErr
-		}
-		return errors.New("turn helper shutdown timed out")
-	}
+	return closeStartedTurnHelper(started)
 }
 
 func logTurnHelperStderr(stderr io.Reader) {

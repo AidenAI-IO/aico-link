@@ -2,6 +2,8 @@
 #include "audio_volume_state.h"
 #include "aico_log.h"
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <stdio.h>
 #include <vector>
 
@@ -35,6 +37,11 @@ AudioSessionManager::AudioSessionManager(const char* volume_state_path)
                            volume_state_path_.c_str(), error.c_str());
         }
     }
+    const char* enabled = std::getenv("AUDIO_SERVICE_DENOISE");
+    if (!enabled || std::strcmp(enabled, "0") != 0) {
+        const char* directory = std::getenv("AUDIO_SERVICE_DTLN_DIR");
+        denoise_model_dir_ = directory && *directory ? directory : "/usr/lib/aico/models/dtln";
+    }
     reaper_thread_ = std::thread([this]() { reaper_loop(); });
 }
 
@@ -54,6 +61,22 @@ AudioSessionManager::~AudioSessionManager() {
 
 uint64_t AudioSessionManager::next_session_id() {
     return next_id_++;
+}
+
+void AudioSessionManager::load_denoiser() {
+    std::string error;
+    auto model = create_dtln_denoiser(denoise_model_dir_, &error);
+    if (!model) {
+        denoiser_.reset();
+        AICO_LOG_WARN("recording", "dtln_unavailable", "fallback=vqe error=%s", error.c_str());
+        return;
+    }
+    denoiser_ = std::make_shared<AudioDenoiser>(std::move(model));
+    AICO_LOG_INFO("recording", "dtln_loaded", "path=%s", denoise_model_dir_.c_str());
+}
+
+void AudioSessionManager::preload_denoiser() {
+    if (!denoise_model_dir_.empty()) preload_denoiser_requested_.store(true);
 }
 
 bool AudioSessionManager::persist_playback_volume_if_changed(int volume) {
@@ -105,7 +128,18 @@ AicoServiceStatus AudioSessionManager::start_recording(const AudioFormat& fmt,
         id = next_session_id();
     }
     auto session = std::make_shared<AudioRecordSession>(id, fmt);
-    if (!session->start()) {
+    std::shared_ptr<AudioDenoiser> denoiser;
+    if (!denoise_model_dir_.empty()) {
+        if (fmt.channels == 1 && fmt.bit_width == 16 &&
+            (fmt.sample_rate == 16000 || fmt.sample_rate == 24000)) {
+            if (!denoiser_ || !denoiser_->active()) load_denoiser();
+            denoiser = denoiser_;
+        } else {
+            AICO_LOG_WARN("recording", "dtln_format_bypassed", "rate=%u channels=%u bits=%u",
+                          fmt.sample_rate, fmt.channels, fmt.bit_width);
+        }
+    }
+    if (!session->start(std::move(denoiser))) {
         return AicoServiceStatus::INTERNAL_ERROR;
     }
     out->session_id = id;
@@ -122,7 +156,7 @@ AicoServiceStatus AudioSessionManager::start_recording(const AudioFormat& fmt,
 AicoServiceStatus AudioSessionManager::read_record_chunk(uint64_t session_id,
                                                            uint32_t timeout_ms,
                                                            AudioChunkResult* out) {
-    reap_idle_sessions();
+    reap_idle_sessions(false);
 
     std::shared_ptr<AudioRecordSession> session;
     {
@@ -198,7 +232,7 @@ AicoServiceStatus AudioSessionManager::write_play_chunk(uint64_t session_id,
                                                           const uint8_t* data,
                                                           size_t len,
                                                           bool is_final) {
-    reap_idle_sessions();
+    reap_idle_sessions(false);
 
     std::shared_ptr<AudioPlaybackSession> session;
     {
@@ -331,32 +365,42 @@ void AudioSessionManager::fill_health(AudioHealthResult* out) const {
 
 void AudioSessionManager::reaper_loop() {
     while (!stop_reaper_.load()) {
+        if (preload_denoiser_requested_.exchange(false)) {
+            std::lock_guard<std::mutex> lock(record_lifecycle_mutex_);
+            if (!denoiser_) load_denoiser();
+        }
         std::this_thread::sleep_for(std::chrono::seconds(1));
-        reap_idle_sessions();
+        reap_idle_sessions(true);
     }
 }
 
-void AudioSessionManager::reap_idle_sessions() {
+void AudioSessionManager::reap_idle_sessions(bool reap_records) {
 	const Clock::time_point now = Clock::now();
 	const std::chrono::milliseconds timeout(kSessionTimeoutMs);
 	std::vector<std::pair<uint64_t, std::shared_ptr<AudioRecordSession>>> expired_records;
 	std::vector<std::pair<uint64_t, std::shared_ptr<AudioPlaybackSession>>> expired_playbacks;
 
+	// An expired capture must finish touching the shared denoiser before a
+	// replacement starts, even if another reader still owns that session.
+	std::unique_lock<std::mutex> lifecycle_lock(record_lifecycle_mutex_, std::defer_lock);
+	if (reap_records) lifecycle_lock.lock();
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
-		for (auto it = record_sessions_.begin(); it != record_sessions_.end();) {
-			auto at = record_last_active_.find(it->first);
-			if (at == record_last_active_.end()) {
-				record_last_active_[it->first] = now;
-				++it;
-				continue;
-			}
-			if (now - at->second >= timeout) {
-				expired_records.push_back(std::make_pair(it->first, it->second));
-				record_last_active_.erase(at);
-				it = record_sessions_.erase(it);
-			} else {
-				++it;
+		if (reap_records) {
+			for (auto it = record_sessions_.begin(); it != record_sessions_.end();) {
+				auto at = record_last_active_.find(it->first);
+				if (at == record_last_active_.end()) {
+					record_last_active_[it->first] = now;
+					++it;
+					continue;
+				}
+				if (now - at->second >= timeout) {
+					expired_records.push_back(std::make_pair(it->first, it->second));
+					record_last_active_.erase(at);
+					it = record_sessions_.erase(it);
+				} else {
+					++it;
+				}
 			}
 		}
 		for (auto it = playback_sessions_.begin(); it != playback_sessions_.end();) {
@@ -378,9 +422,11 @@ void AudioSessionManager::reap_idle_sessions() {
 
 	for (size_t i = 0; i < expired_records.size(); ++i) {
 		expired_records[i].second->stop();
+		expired_records[i].second->join();
 		AICO_LOG_INFO("recording", "idle_session_reaped", "session_id=%llu",
 		               static_cast<unsigned long long>(expired_records[i].first));
 	}
+	if (reap_records) lifecycle_lock.unlock();
 	for (size_t i = 0; i < expired_playbacks.size(); ++i) {
 		expired_playbacks[i].second->stop();
 		AICO_LOG_INFO("playback", "idle_session_reaped", "session_id=%llu",

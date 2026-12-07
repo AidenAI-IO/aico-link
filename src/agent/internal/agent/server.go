@@ -97,6 +97,8 @@ type Server struct {
 	recordMu                sync.Mutex
 	sttConfigTestSession    *sttConfigTestLiveSession
 	speakerCaptureActive    bool
+	speakerEnrollMu         sync.Mutex
+	speakerEnrollCancel     context.CancelFunc
 	bridge                  *PhoneBridge
 	bleSocketPath           string
 	mcuRequest              func(context.Context, mcu.Request) (mcu.Response, error)
@@ -908,6 +910,11 @@ func (s *Server) Close() {
 	}
 	s.closing.Store(true)
 	s.closeOnce.Do(func() {
+		s.speakerEnrollMu.Lock()
+		if s.speakerEnrollCancel != nil {
+			s.speakerEnrollCancel()
+		}
+		s.speakerEnrollMu.Unlock()
 		s.httpMu.Lock()
 		srv := s.httpServer
 		shareServer := s.shareServer

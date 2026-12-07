@@ -31,6 +31,21 @@ Go Agent 支持设备端语音交互，主要由 `internal/agent/audio_client.go
 | 对话管理器 | `audio_dialog.go` | 编排持续开麦的会话录音、VAD（可选 Smart Turn）、STT 轮换、LLM/TTS 以及插话打断 |
 | 语音通知 | `voice_notification.go`、`tts_fallback.go` | 在 TTS 之前添加持久的回复末尾提醒或最终轮次失败的替代回复；最终 TTS 不可用时使用内置的本地 WAV 回退 |
 
+## 板端模型生命周期
+
+Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
+`turn_detection_model_path` 或 `turn_detection_helper_path` 任一项时，Smart Turn
+会在 VAD 之后预加载，另一项可以使用默认路径。切换到 Realtime 会释放两个 Classic
+辅助进程。只调整检测阈值或静音时长时，只要模型和可执行文件路径一致，就复用现有进程。
+拆分版 RKNN VAD 在执行过推理后重置时，仍会重新初始化编码器以避免驱动卡死。
+收到音频帧之前的重置会保留预加载的编码器。
+
+启用 Classic、设置 `voice_speaker_gate_enabled = true` 且已录入机主声纹时，
+随软件包部署的 ERes2Net 辅助进程会保留 RKNN 上下文和 CPU 投影权重。关闭声纹验证、
+删除机主声纹或退出 Classic 后，正在处理的请求结束时释放辅助进程。声纹录入也可按需运行。
+上传和麦克风录入共用一个名额。已有录入请求在等待或处理中时，新请求会收到 HTTP 409，
+可以稍后重试。等待模型的请求取消后会腾出名额。自定义声纹工具目录继续使用原有的文件接口。
+
 ## 输入模式
 
 ### `input_mode = "stt"`
@@ -312,7 +327,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - 当 `audio.backend = "audio_service"` 时，`audio_service` 必须在运行；
 - 本地录音后端在 macOS 上使用 SoX `rec` 或 `ffmpeg`（AVFoundation），在 Linux 上使用 `pw-record`、`parec`、`arecord`、SoX `rec` 或 `ffmpeg`（PulseAudio）。播放在 macOS 上使用 `afplay`/`ffplay`，在 Linux 上使用 `pw-play`/`paplay`/`aplay`/`ffplay`，在 Windows 上使用 PowerShell。会选择第一个可用的命令。Windows 目前不支持本地录音；
 - `rknn_vad` / `cpu_vad` helper 必须可执行；当 `vad_backend="rknn"` 时，`vad_model_path` 指向转换后的 encoder RKNN；当 `vad_backend="cpu"` 时，helper 默认为 `/usr/lib/aico/cpu_vad`；
-- 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且必须设置 `turn_detection_model_path` / `turn_detection_helper_path`；两者都留空则保持仅按静音判断端点的 Silero；
+- 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且至少设置 `turn_detection_model_path` 或 `turn_detection_helper_path` 之一；两者都留空则保持仅按静音判断端点的 Silero；
 - 云端 STT/TTS 需要外部 API key；本地 Ekho 需要其可执行文件和语音数据；
 - STT 模式通常使用硬件触摸按钮启动持续语音会话；设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
 
