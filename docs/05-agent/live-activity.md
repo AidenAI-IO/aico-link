@@ -46,11 +46,14 @@ The board decides what the Live Activity says. Each snapshot carries a
 language (`zh-CN` or `en-US`). The iOS widget only lays the words out: the
 stage picks the icon, the colour, and whether the elapsed timer runs.
 
-- `standby` / `connecting` / `connected` / `disconnected`: the app's own
-  connection states. The app creates the standby Live Activity before or while
-  entering background so Dynamic Island remains an entry point back to the
-  Aico companion app, and fills these displays itself. The board also returns
-  `standby` when no task is active or retained.
+- `standby`: no task is active or retained. The board returns it with its own
+  words (“待命” / “Ready”). The app creates the standby Live Activity before or
+  while entering background so Dynamic Island remains an entry point back to
+  the Aico companion app, and reuses the board's last standby words when it has
+  to create one natively.
+- `connecting` / `connected` / `disconnected`: the app's own USB connection
+  states. The board cannot describe a link it is not on, so the app writes
+  these displays itself.
 - `thinking`, `acting`, `observing`, `answering`: the task is running.
   `observing` covers screen capture and the model request that reads the new
   screenshot. Text-only model requests enter `thinking` immediately, rather
@@ -65,6 +68,9 @@ stage picks the icon, the colour, and whether the elapsed timer runs.
   visible until the user takes over, including after the Agent turn stops.
 - `completed` / `failed` / `canceled`: the terminal text stays visible in the
   existing Live Activity instead of immediately being replaced with standby.
+  A failed task shows a fixed detail (“任务没有完成，详情见 App” / “The task
+  didn't finish; see the app”) instead of the error, for the same privacy
+  reason as `recovering`.
 
 Completed results are retained for 30 seconds. After expiry, the board sends a
 coalesced BLE Wake and returns standby, or the next eligible task. New work
@@ -97,7 +103,6 @@ caption. The optional `playback_text` message travels on the local voice socket;
 the App coalesces text updates and includes `voice_preview` only during playback.
 Stopping or interrupting playback removes the visible text. Task details and
 retained results always take precedence, even while the speaker badge is visible.
-Older endpoints without preview support keep the generic speaking description.
 
 Compact and expanded headers always place the cat, phone badge, and elapsed
 timer on the left, and `display.short` on the right. The expanded presentation
@@ -137,170 +142,43 @@ an explicit new USB connection session receives a new connection event ID.
 Tasks started in the App, Agent Web UI, or another local Agent entry point use
 the same snapshot and local update path.
 
-## Target Background Task Display Contract
+## Display Stages
 
-This section defines the target for the display refactor. The behavior and API
-sections elsewhere on this page describe the existing implementation. The new
-stages and arbitration rules below still require implementation in the Agent
-and App together.
+`status` remains the task lifecycle field. `display.stage` describes the current
+presentation and does not add states to the task manager. The board catalog in
+`live_activity_display.go` defines each stage's words:
 
-### Purpose and Ownership
-
-The island presents one background task at a time. Its purpose is to reduce
-uncertainty by showing what that task is doing now, with as many meaningful,
-truthful intermediate steps as the local update path can deliver. The user
-should be able to distinguish accepted work, execution, waiting, recovery,
-and a confirmed outcome.
-
-Foreground speech uses the independent phone/speaker indicator, with a speaking
-label only over standby. It does not replace the task with listening, speaking,
-task creation, task query, or result-announcement stages. Ending a foreground reply does not complete a
-background task. The indicator and voice hang-up button represent a live
-session, including playback and capture pauses. Native state exposes capture
-separately; the existing `voice_active` field reports the conversation, not
-individual capture cycles. The native session snapshot and lifecycle events
-drive local updates even when JavaScript is suspended.
-
-Task-management tools receive the same localized chat labels as other tools,
-but their invocation does not itself become the island's main state:
-
-| Operation | Effect on the background task display |
-| --- | --- |
-| Create | Show the accepted task as queued, or its actual running step if it starts immediately. |
-| Query | Preserve the current state; reading a task is not progress. |
-| Update | A queued task keeps its queue state with the new title. A running task shows adjustment until the new goal is applied. |
-| Cancel | Show stopping after the manager accepts cancellation; show stopped only after the task is terminal. |
-| Respond to a user action | Clear the resolved handoff, then show queued or resuming according to the manager's actual state. |
-
-“Delete task” uses cancellation semantics. It must not imply that already
-completed actions have been undone. A rejected management request does not
-change the task to the requested state. With no accepted task, a foreground
-tool failure belongs in the conversation rather than a fabricated task card.
-
-### Stages and Intermediate Steps
-
-`status` remains the lifecycle field. `display.stage` describes the current
-presentation; the following vocabulary does not add states to the task manager.
-New lifecycle values needed on the Live Activity wire must be mapped explicitly
-in both clients rather than inferred from display text.
-
-| Stage | Compact Chinese / English | Enter only when |
+| Stage | Title (Chinese / English) | Compact word (Chinese / English) |
 | --- | --- | --- |
-| `queued` | 排队中 / Queued | Accepted work is waiting for the executor, including a continuation that rejoins the queue. |
-| `preparing` | 准备中 / Preparing | The executor has taken the task and is actually preparing its context or resources. |
-| `thinking` | 思考中 / Thinking | A text-only model request starts; planning may use 规划中 / Planning. |
-| `acting` | Tool-specific | An actual operation starts: 打开应用 / Open app, 点击 / Tap, 输入 / Type, and so on. |
-| `observing` | 看屏幕 / Screen | Capturing or analyzing a new screen; settling uses 等页面 / Wait. |
-| `recovering` | 重试中 / Retrying | Recovery or a retry actually starts; an unresolved recoverable error uses 受阻 / Blocked. |
-| `updating` | 调整中 / Updating | A new goal is accepted for an executing task and is awaiting application. |
-| `resuming` | 继续中 / Resuming | Execution actually resumes after handoff or another intentional pause. |
-| `answering` | 整理结果 / Summarize | The backend is preparing its result; foreground speech is independent. |
-| `waiting_app` | 点我跳转 / Open app | The task is blocked on bringing the companion App to the foreground. |
-| `waiting_user` | 请求接管 / Take over | The task has an unresolved request for the user's action. |
-| `canceling` | 停止中 / Stopping | Cancellation has been accepted but the executor has not yet stopped. |
-| `completed` | 已完成 / Done | The background task manager confirms completion. |
-| `failed` | 未完成 / Failed | The background task manager confirms failure. |
-| `canceled` | 已停止 / Stopped | The background task manager confirms cancellation. |
+| `thinking` | 思考中 / Thinking | 思考 / Think |
+| `acting` | 操作中 / Working | Tool-specific, for example 打开应用 / Open app, 点击 / Tap, 长按 / Hold, 滑动 / Swipe, 输入 / Type |
+| `observing` | 查看屏幕 / Checking screen | 看屏幕 / Screen; waiting for the page to settle uses 等页面 / Wait |
+| `recovering` | 操作受阻 / Action blocked | 受阻 / Blocked |
+| `answering` | 整理结果 / Preparing results | 整理结果 / Summarize |
+| `waiting_app` | 打开 Aico App / Open Aico App | 点我跳转 / Open app |
+| `waiting_user` | 请你接管 / Your turn | 请求接管 / Take over |
+| `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
+| `completed` | 任务完成 / Task completed | 完成 / Done |
+| `failed` | 任务失败 / Task failed | 失败 / Failed |
+| `canceled` | 已停止 / Stopped | 停止 / Stopped |
+| `standby` | Aico | 待命 / Ready |
 
-Connection states keep their existing meanings. New artwork may share a pose
-with a related stage; missing artwork must not prevent a truthful text update.
+Many intermediate steps share a stage. Distinct steps update `short` and
+`detail` even when `stage` stays the same; for example, a Device CLI batch moves
+through the touch, the wait for the page, and the screen read within `acting`
+and `observing`. Short words fit four Chinese characters or ten Latin
+characters.
 
-Many intermediate steps share a stage. For example, an app operation can show
-opening the app, waiting for its page, capturing the screen, reading that
-screen, and checking the result. Distinct steps should update `short` and
-`detail` even when `stage` stays the same. App readiness waits, browser fallback,
-typing, memory, skills, and scheduled-task actions use their actual operation
-and progress events, including actions inside a Device CLI shell batch.
+The board owns task semantics and copy. The App and widget lay the words out
+and never translate tool names, progress keys, or stages themselves. The App
+writes only what the board cannot know: its USB connection states, its local
+playback indicator, and the pending feedback of its own buttons before the
+board answers.
 
-Every tool and progress key has a localized label, short word, and safe step
-description in the board catalog. Short words fit four Chinese characters or
-ten Latin characters. Chat uses the same tool label. Raw commands, arguments,
-model reasoning, and private tool outputs are not progress copy. Safe,
-user-facing task titles, handoff instructions, and result summaries remain
-available under the existing privacy rules.
-
-### Selection and Transitions
-
-The board selects one task and emits one coherent display. There is no timed
-rotation between tasks or separate foreground status row.
-
-1. Show the task that currently owns background execution. Its accepted
-   cancellation or goal adjustment takes precedence over its older tool step.
-2. When execution is idle, retain an unresolved handoff; otherwise select the
-   next task in the manager's actual queue order. A resumed task that is still
-   queued shows queued, even if its manager lifecycle still says running.
-3. When no unfinished work remains, retain the selected task's confirmed
-   outcome under the result-retention policy, then show standby.
-4. Creating, querying, modifying, or canceling a different queued task does
-   not replace the executing task. Another task's terminal event or a foreground
-   response ending does not hide execution or its stop button. If execution
-   proceeds while another task waits for the user, the waiting task stays in
-   task state and becomes eligible again when execution is idle.
-
-Task title, step, timer, and task stop control always refer to the selected
-background task ID. A foreground request ID must not replace that identity.
-The phone indicator remains independent across every task transition.
-
-Reject late events from an earlier task run, an earlier goal revision, or a
-finished tool call. After `updating`, old-goal tool events cannot overwrite the
-adjustment; the manager's applied-goal event releases it to the new run's step.
-After `canceling`, late progress cannot restore an executing stage. Terminal
-states cannot be overwritten by late model output. User-action acknowledgement
-must release the old waiting display before continuation begins.
-
-### Update Cadence and Waiting Feedback
-
-Record each real transition immediately, including changes within a tool or
-within one stage. Preserve the coalesced local wake cadence of roughly 750 ms.
-Within one delivery interval, send the newest valid state; do not replay a
-backlog of steps that have already finished. A fast task may legitimately skip
-visible stages. Do not delay execution or a newer state to finish an animation
-or satisfy a minimum display duration. iOS scheduling can coalesce updates
-further, so this cadence is not a guarantee that every step reaches the screen.
-
-The timer measures the current step's elapsed time. Polling, duplicate events,
-microphone changes, and copy-only refreshes do not reset it. A real new step
-can restart it even when the stage is unchanged. Queued work can show elapsed
-queue time; user handoff and terminal states have no running action timer.
-
-When an operation takes time, keep its specific step and elapsed timer visible.
-Show external-service waits, reconnection, and retry attempts only from actual
-events. A lack of new events is not evidence of a retry, failure, or success.
-Do not cycle canned steps, invent completion estimates, or present event-count
-increments as a measured percentage. A confirmed disconnect replaces stale
-live feedback with the connection state and clears the action timer.
-
-Intermediate transitions update silently. System alerts remain limited to the
-existing high-value transitions. New work may replace retained terminal text
-immediately; there is no result dwell that blocks its progress display.
-
-### Implementation and Acceptance
-
-The refactor still needs the task manager's queued, goal-updated, goal-applied,
-user-action, and continuation observations wired into the display
-manager. Today `BackgroundTaskActivity.Observe` handles running, cancelling,
-and terminal phases. Selection also needs to use actual execution ownership rather than
-the latest request update. App types, native decoding, stage artwork, timers,
-and foreground/background sync must consume the same vocabulary. In particular,
-both sync paths must retain the same canceled outcome instead of one path
-immediately replacing it with standby.
-
-Validate the contract with these behavioral scenarios when implementing it:
-
-- Create B while A executes: A keeps its step and stop target; B appears when
-  the executor selects it, without a foreground “creating” interruption.
-- Follow a shell batch through touch, page settling, screen capture, and model
-  analysis; each real step is eligible for display.
-- Update A during a model/tool call: adjustment survives stale events until
-  the new goal is applied, and the title and step use the same revision.
-- Request cancellation during an uninterruptible call: stopping remains until
-  the executor confirms termination; late progress cannot revive A.
-- Acknowledge a handoff: show queueing if needed, then continuation and its
-  real observation step; do not remain stuck on the old handoff.
-- Complete a foreground reply or toggle the microphone while A runs: A's
-  stage, timer, identity, and task control remain intact.
-- Compare native background sync and foreground polling for queued, handoff,
-  terminal, disconnect, and reconnect states; they select the same display.
+After the manager accepts a cancellation, the task shows `canceling` with
+“正在结束当前操作” / “Finishing the current operation” until the executor stops.
+Late progress cannot restore an executing stage, and terminal states cannot be
+overwritten by late model output.
 
 ## Privacy and Availability Boundaries
 
@@ -358,9 +236,8 @@ finishes. `can_stop` only controls the displayed task's stop button.
 
 `display` is what the phone shows:
 
-- `stage`: `thinking`, `acting`, `observing`, `recovering`, `answering`,
-  `waiting_app`, `waiting_user`, `canceling`, `completed`, `failed`, or `canceled`;
-  `standby` when `/api/live-activity/current` has no task to show.
+- `stage`: one of the [display stages](#display-stages); `standby` only when
+  `/api/live-activity/current` has no task to show.
 - `title`: the full state name for accessibility and system alerts.
 - `short`: the compact Dynamic Island word, up to four Chinese characters or
   ten Latin characters, including the return prompt `点我跳转`.
@@ -471,8 +348,8 @@ board snapshot.
    `/api/bluetooth/status`.
 2. Connect the phone over USB and confirm it can reach
    `http://192.168.42.1:8080/api/live-activity/current`.
-3. Background the app and confirm an `Aiden Ready` Live Activity already
-   exists.
+3. Background the app and confirm a standby Live Activity (`Aico`, `Ready`)
+   already exists.
 4. Start a task from Agent Web UI and confirm the card changes to `running`
    without reopening the app.
 5. Trigger `request_user_action` and confirm the card alerts once, displays
