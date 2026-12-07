@@ -16,11 +16,11 @@ Each run is assembled from several layers. Some layers are persisted memory, whi
 | Runtime defaults | built-in prompt rules, host runtime information | Agent | not persisted |
 | Turn state | state message before each user turn: device type, `controller_time`, `controller_timezone`, `shared_files`, screenshot | Agent | conversation history |
 | Skills | skill index plus active `SKILL.md` content | Agent | skill files and skill state |
-| Runtime context | `RunRequest.RuntimeContext`, for example phone bridge state | Agent | not persisted |
+| Runtime context | `RunRequest.RuntimeContext`, for example a voice-interruption note | Agent | conversation transcript |
 | Tool catalog | resolved built-in tools plus skill tools | Agent can call | not persisted in memory |
-| Session summary and user profile | session and long-term profile files | Agent system prompt; the user profile also ends the realtime instructions | filesystem memory |
+| User profile | saved profile, preference, and rule memories in Long-Term Memory | last section of the Agent system prompt; also ends the realtime instructions | filesystem memory |
 | Recalled device memory | `recall_device_memory` tool results | Agent tool context | filesystem memory |
-| Conversation history | hot-window memory, optional compressed-history markers | Agent | filesystem memory |
+| Conversation history | current session transcript, with a compaction summary in place of compacted messages | Agent | session transcript |
 | Input attachments | `RunRequest.Attachments` | Agent user messages | current run only |
 
 ## Agent Execution Loop
@@ -56,19 +56,21 @@ For the current execution loop, `Runtime.Run` builds a `RoleProfile` before exec
 
 1. role identity;
 2. base instruction;
-3. built-in default behavior;
-4. available skills summary;
-5. active skill instructions;
-6. request-local runtime context, if provided;
+3. device memory evidence guidance;
+4. environment and built-in default behavior;
+5. the screen information persistence rule;
+6. available skills summary;
 7. role rules;
-8. available tool information;
-9. session summary and long-term profile, if available.
+8. response language guidance;
+9. the user profile section, if the user has saved profile, preference, or rule memories.
 
-The per-call user message is built from the current loop state, including the original request, conversation history, world state, and any previous tool results.
+The system prompt is the first message of the session transcript. A prompt setting saved since the last task, such as the locale or time zone, rewrites it at the next run; a changed user profile is written into a new revision of the transcript, so an unchanged profile keeps the provider prompt cache. Tools are sent as tool schemas rather than prompt text, and full skill instructions enter the context through `skill_read` results.
+
+Each model request sends the transcript as native chat messages: the system prompt, earlier turns (or a compaction summary in place of compacted ones), and the current turn's runtime context, `<state>` message, user message, and tool exchanges.
 
 ## Memory Recall
 
-The active session summary and synthesized long-term profile can enter the Agent system prompt. Device Memory content is not injected into every run.
+The user profile section is the only memory injected into the Agent system prompt. It lists saved profile, preference, and rule memories, bounded to about 1,500 characters; facts and sensitive memories are never listed and are reached with `recall_memory`. There is no session summary in the system prompt: conversation removed by compaction is reached on demand with `recall_session_chunks`.
 
 Device Memory content is not injected before execution. The model may call `recall_device_memory` on demand when the task materially depends on saved device or UI knowledge. Runtime does not run a pre-execution relevance router, force a first tool call, or rewrite the model's query; the tool records the IDs it actually returns on the Episode.
 
@@ -88,22 +90,19 @@ normalize input and activate requested skills
 resolve model, context window, tools, and memory handle
   |
   v
-begin session: detect/rotate boundary and append current user input
-  |
-  v
 start EpisodeRecorder
   |
   v
-build role profile and agent memory
+build role profile; load or rotate the session transcript and refresh its system prompt
   |
   v
-agent execution loop
+append runtime context, turn state, and user message to the transcript
   |
   v
-commit session: append assistant output and save snapshot
+agent execution loop, pruning and compacting the transcript as needed
   |
   v
-request session-memory maintenance
+commit run: request a debounced user-profile rebuild
   |
   v
 commit task Episode and notify background consolidation
@@ -115,86 +114,81 @@ commit task Episode and notify background consolidation
 
 ### Runtime Context
 
-Runtime context is supplied per request and is not written back into memory. The phone bridge is the main producer today. It keeps connection status, platform, heartbeat time, app foreground/background state, return-entry state, PiP Bridge state, and the latest phone environment. Each run receives only compact state facts: connection state, system type and version, locale/timezone, screen size, return-entry visibility, PiP Bridge state, and confirmed launchable third-party app candidates. When the bridge disconnects, stale environment data is cleared.
+`RunRequest.RuntimeContext` carries request-local facts from the voice path. When present, it is appended to the transcript as an assistant message before the turn's `<state>` message and user message; it is never written to Long-Term or Device Memory. Phone state reaches the model through the `<state>` message instead. The phone bridge keeps connection status, platform, heartbeat time, app foreground/background state, return-entry state, PiP Bridge state, and the latest phone environment. Each run receives compact state facts in the `<state>` block: `app_connected`, `app_state`, `app_platform`, `app_pip_enabled`, `app_fgs_enabled`, `app_connected_apps` (the phone data the user connected in the companion app), and `app_time_zone` (the phone's time zone). When the bridge disconnects, stale environment data is cleared, but the last connected apps and phone time zone are kept, because a backgrounded iOS app still serves data commands. The realtime voice model does not receive `<state>`; its session instructions carry the same connected apps and phone time zone, and its session time uses the phone time zone.
 
 Tool availability is evaluated separately from the model-facing runtime-context
 text. Before each conversational run, the Agent filters App-only tools and
 their supported actions from the same live Phone Bridge and BLE capabilities.
 `open_app` remains exposed because it can select BridgeOpenApp or fall back to
 SearchLaunchApp. `open_url` remains exposed when its visible-browser fallback
-for HTTP(S) URLs is configured. `bridge_clipboard`, `bridge_calendar`,
-`bridge_contacts`, and `bridge_notification` are exposed only when foreground
-Phone Bridge, Dynamic Island restoration, PiP/FGS polling, iOS BLE Wake, or the
-direct BLE notification-query path can execute the relevant operation. In an
-iOS BLE Wake-only state, clipboard actions and contacts update are omitted;
-contacts query/create and notification send/query are filtered independently.
+for HTTP(S) URLs is configured. `bridge_notification` is exposed only when
+foreground Phone Bridge, Dynamic Island restoration, PiP/FGS polling, iOS BLE
+Wake, or the direct BLE notification-query path can execute the relevant
+operation. `bridge_clipboard`, `bridge_calendar`, `bridge_contacts`,
+`bridge_location`, and `bridge_health` stay registered but are removed from the
+model's tool catalog on every run; the model reaches them through
+`device-cli app ...` commands (see [device-cli](device-cli.md)).
 
-External runtime signals may add model-facing facts to runtime context without
-overriding session-boundary detection. For example, when the physical wakeup
-button interrupts an in-flight voice turn, the next voice input receives runtime
-context describing that interruption. Session continuation still follows the
-normal boundary rules, such as the short-gap continuation rule. A normal wakeup
-after the previous turn has finished goes through the same automatic detection.
-These signal facts are not persisted as session-event relationship labels.
+External runtime signals add model-facing facts this way. For example, when
+the physical wakeup button interrupts an in-flight voice turn, the next voice
+input receives runtime context describing that interruption.
 
-### Session Hot Window
+### Session Transcript
 
-At run begin, session management detects whether the input starts a new session
-and appends the current user input to `memory/session/events.jsonl`. At run
-commit, it appends the assistant output, persists the current snapshot with
-`SaveSnapshot`, and schedules filesystem maintenance with
-`RequestMaintenance`.
-
-The hot window lives in:
+The conversation is one append-only transcript per session. The backend Agent
+keeps its sessions in `sessions/backend/` under the config directory, and the
+realtime voice conversation keeps its own in `sessions/user/`:
 
 ```text
-memory/session/events.jsonl
+sessions/backend/.current_session        # ID of the live session
+sessions/backend/<session_id>.jsonl      # transcript, one message per line
+sessions/backend/<session_id>.meta.json  # parent session and token usage
+sessions/backend/<session_id>/           # attachments/ and tool-results/
 ```
 
-At prompt time, retained hot-window events are converted into native chat
-messages and inserted between the system prompt and the current
-task message. Prompt construction does not render them inside a
-`Conversation history:` text block and does not add hot-window labels or
-boundary markers.
+Each run appends its runtime context, `<state>` message, user message, tool
+exchanges, and assistant output to the live transcript as they happen, and each
+append is synced to disk. Prompt construction sends these messages as native
+chat messages; it does not render them inside a `Conversation history:` text
+block and does not add boundary markers.
 
-When session-boundary detection classifies a user turn as a new session, the
-runtime archives the whole active `memory/session/` directory into
-`memory/session_archive/<closed_session_id>/`, recreates an empty
-`memory/session/events.jsonl`, and clears the in-memory conversation window.
-Archived sessions are preserved as logs only; they are not restored, listed,
-switched back into, injected into prompts, or searched by
-`recall_session_chunks`.
+There is no session-boundary detection: every run continues the live
+transcript. A session rotates only when the transcript is rewritten or reset:
+
+- compaction, pruning, or a user-profile change writes the rewritten message
+  list as a new revision whose `.meta.json` names the parent session;
+- a model or provider change starts a new conversation at the next task
+  boundary;
+- clearing the history removes the session files and starts an empty session.
+
+Activating a session records its ID in `.current_session`. Earlier transcripts
+stay on disk, but they are not loaded into prompts.
 
 ### Session Compaction
 
-Session compaction is handled by `MemoryManager.maintainFilesystemMemory`. It reads active `events.jsonl`, decides whether compaction is needed, writes compacted chunks, updates active `summary.md`, and replaces `events.jsonl` with the retained hot window.
+Compaction runs inside the execution loop, against the model's usable input
+budget, rather than as maintenance after a run. Before each model request the
+Agent first prunes stale `<state>` snapshots and older tool exchanges
+(`context_prune_threshold`, `context_prune_state_limit`). When the context
+reaches `context_compaction_threshold`, the compactor keeps the first two and
+the last three messages (extended to cover the whole current turn and complete
+tool-call pairs) and replaces the middle with one LLM summary message. See
+[Configuration](configuration.md#grouped-runtime-fields) for the thresholds.
 
-Compression can be triggered by:
+The active context window comes from `ModelResolver.Spec()` when available.
+Unknown models fall back to `context_window` in `memory/extraction.yaml`.
 
-- prompt-token usage relative to the active model context window;
-- reserved token headroom;
-- configured percentage threshold;
-- event count fallback when prompt-token data is unavailable.
-
-The active context window comes from `ModelResolver.Spec()` when available. Unknown models fall back to `memory/extraction.yaml`.
-
-Compaction preserves context by:
-
-- snapping cuts to legal event boundaries;
-- keeping adjacent leading `system_event` and `screen_context` events;
-- pinning the root user input when needed;
-- summarizing split-turn prefixes and injecting a synthetic hot-window event;
-- scrubbing screenshot base64 payloads before persistence;
-- resetting `lastPromptTokens` to the retained hot-window estimate after compaction.
-
-The compressed artifacts live in:
+The compacted messages are written as a chunk:
 
 ```text
-memory/session/summary.md
-memory/session/summary_archive.md
-memory/session/chunks/index.yaml
-memory/session/chunks/<chunk_id>.jsonl
+sessions/backend/chunks/index.yaml
+sessions/backend/chunks/<chunk_id>.jsonl
 ```
+
+The index records each chunk's session, summary, tags, and entities, which
+`recall_session_chunks` searches across all sessions. A chunk that fails to
+persist is not recallable; see
+[Session Memory](session-memory.md#session-chunks) for the failure cases.
 
 ### Long-Term Memory And Profile
 
@@ -301,38 +295,41 @@ the live voice session owns the displayed user context; the endpoint returns
 ## Storage Map
 
 ```text
-/userdata/agent/memory/
-|-- session/
-|   |-- events.jsonl             # hot window
-|   |-- summary.md               # compressed session summary
-|   |-- summary_archive.md
-|   `-- chunks/
-|-- session_archive/             # closed session logs, not active context
-|   `-- <closed_session_id>/
-|-- long_term/
-|   |-- profile.md               # synthesized profile
-|   |-- index.yaml
-|   `-- memories/
-|-- device/
-|   |-- profile.yaml
-|   |-- apps/
-|   |-- procedures/
-|   |-- navigation/
-|   |-- calibration/
-|   `-- failures/
-|-- episodes/
-|   |-- index.yaml
-|   `-- <yyyy>/<episode_id>/
-`-- lifecycle/
+/userdata/agent/
+|-- sessions/
+|   |-- backend/
+|   |   |-- .current_session     # live session ID
+|   |   |-- <session_id>.jsonl   # transcript
+|   |   |-- <session_id>.meta.json
+|   |   |-- <session_id>/        # attachments and tool results
+|   |   `-- chunks/              # compacted messages and index.yaml
+|   `-- user/                    # realtime voice conversation
+`-- memory/
+    |-- long_term/
+    |   |-- profile.md           # synthesized profile
+    |   |-- index.yaml
+    |   `-- memories/
+    |-- device/
+    |   |-- profile.yaml
+    |   |-- apps/
+    |   |-- procedures/
+    |   |-- navigation/
+    |   |-- calibration/
+    |   `-- failures/
+    |-- episodes/
+    |   |-- index.yaml
+    |   `-- <yyyy>/<episode_id>/
+    `-- lifecycle/
 ```
 
 ## Invariants
 
-- Runtime context is request-local; do not use it as durable memory.
-- Active session summaries are durable within the current session; archived
-  session summaries are logs and are not prompt or recall context.
-- Hot-window labels or boundary markers are not injected into prompts or
+- Runtime context belongs to the request and its transcript; do not use it as
   durable memory.
+- Rewriting the transcript starts a new session revision; earlier transcripts
+  are kept on disk but are never loaded into prompts.
+- Compacted messages are recalled on demand through `recall_session_chunks`;
+  no session summary or boundary marker is injected into the system prompt.
 - The Agent sees retrieved experience memory and manages its own execution strategy.
 - Tool results and screenshots are evidence for the current run; reusable lessons are written only after episode commit or explicit memory-tool calls.
 - Device actions must be based on current tool observations or screenshots, not on stale remembered state alone.

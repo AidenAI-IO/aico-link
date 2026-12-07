@@ -470,7 +470,7 @@ second step:
 
 Latest results keeps scores, deltas, test-area filters, and failure evidence in
 view. Metric definitions and data-coverage notes are collapsed. Select a dataset
-to inspect its run comparison under **Weekly trends → Run details**: model,
+to inspect its run comparison under **Dataset trends → Run details**: model,
 judge prompt, attempts per task, task and attempt counts, skills, and environment.
 Branch and commit identify each run; a branch change alone is not presented as
 a change to evaluation settings. A changed suite file is flagged with a source
@@ -482,10 +482,19 @@ Task-selection metadata distinguishes a repetition change from changed coverage;
 older records without that metadata retain a general coverage-change notice.
 
 The daily benchmark workflow generates `dashboard.html` with the last 7 days
-of pass@1 trends and efficiency metrics. The dashboard opens with the agent
-models and overall pass@1 for the latest workflow run. The overall rate pools
-passes across eligible first attempts and is unavailable if any dataset lacks
-complete first-attempt counts. A separate `benchmark-weekly-report.yml`
+of pass@1 trends and efficiency metrics. Scheduled and manually dispatched
+runs publish the dashboard and its JSON to `benchmark/daily/` on OSS. Retention
+follows the bucket's existing lifecycle configuration. The Actions summary
+links to the dashboard.
+
+A switch at the top selects **Last 7 days** or **Latest run**. Each view opens
+with a summary of overall pass@1 and evaluation coverage, their change from
+the previous 7 days or the previous run, and each test area's pass@1, change,
+and coverage, expandable to its datasets. The 7-day view, which matches the
+Lark card, continues with
+dataset trends; the latest-run view continues with each dataset's latest
+results and failure details. Overall rates pool usable eligible first attempts
+and exclude diagnostic suites. A separate `benchmark-weekly-report.yml`
 workflow runs every Thursday and sends a Lark card summarizing the last 7 days
 and each dataset's change from its own previous 7 days, with a link to the dashboard. History comes from
 Langfuse v4 experiments and scores; neither downloads earlier Actions artifacts.
@@ -516,6 +525,9 @@ The execution policy is based only on whether CI can prepare the environment:
 | Manual dispatch | `hardware` | ADB, VPhone, desktop, and real-phone bridge cases (16 cases) |
 | Manual dispatch | `adb` | Native Android comparisons, built-in app workflows, and Bridge capabilities on the configured emulator |
 | Manual dispatch | `all` | Every catalog case; requires all configured environments |
+| `/benchmark gate` comment on a pull request | `baseline-gate` | Must-pass tasks from `benchmark/ci/baseline_gate_v1.json` on the resolved PR head commit |
+| `/benchmark full` comment on a pull request | `runnable` | Benchmark workflow on the PR branch with its default inputs |
+| Manual dispatch | `baseline-gate` | The same must-pass tasks on any repository branch, such as a pull request branch before merging |
 
 The scheduled sweep runs at 02:07 Asia/Shanghai every day. It selects every
 case whose environment is `isolated`, `mobilegym`, or `adb` and whose catalog
@@ -567,8 +579,75 @@ no matching case remains an error.
 Pull requests run the catalog and planner tests in the normal `CI` workflow, but
 do not receive Agent/Judge/Langfuse secrets and therefore do not operate a
 device. Real benchmark execution comes from the daily schedule on the default
-branch or a manual `workflow_dispatch` on any repository branch. Manual
-dispatch remains unavailable to pull request and fork refs.
+branch, a manual `workflow_dispatch` on any repository branch, or the
+pull request comment commands described below.
+
+### Baseline gate
+
+`benchmark/ci/baseline_gate_v1.json` lists the tasks that baseline code must
+keep passing. Each entry names a catalog case and a subset of its `task_ids`, so
+a gated task keeps its case's environment, concurrency, and scoring contract.
+`plan.py validate` checks that every entry refers to an automatic catalog case
+and an existing task, so renaming or removing a gated task fails the `CI`
+workflow until the gate is updated.
+
+The tasks were chosen from the per-task results of the scheduled and dispatched
+runs between 2026-11-12 and 2026-11-25. A task qualified when it passed every
+scored attempt on `main` (at least five), at least 90% of scored attempts on all
+branches, and every attempt after the switch to `google/gemini-3.5-flash-lite`.
+From the 66 qualifying tasks the gate keeps one to three per capability and
+drops near-duplicates (for example `episode_reflection_v1`, whose cases
+`episode_reflection_v2` repeats, the Aico App text-entry variants of the same
+Settings search, and most of the fourteen similar PersonaMem recalls). It also
+leaves out the cases whose setup dominates their runtime: the built-in Android
+app workflows and the Aico App cases. The 18 tasks in 10 cases keep a gate run
+to about five minutes. Recalibrate the list when the Agent model or a gated
+suite changes.
+
+The `baseline-gate` profile runs each gated task once, with `BENCHMARK_REPEATS`
+forced to 1. `ci.gate_verdict` then reruns only the tasks that did not pass, and
+fails the job (check name `baseline-gate`) when a task passes in neither run.
+The job summary marks each such task as a `regression` when a run scored it as
+failed, or as `unverified` when no run produced a score (judge error, timeout,
+skipped, a failure the runner marked as not attributable to the Agent, or
+missing result). A failed attempt that made no tool call but wrote
+tool-call markup such as `<parcel_call>` or `default_api:<tool>` into its reply
+is recorded as `model_format`. This is a model output defect, seen in about 5%
+of attempts with `google/gemini-3.5-flash-lite`, rather than a change in the
+Agent's decision. A task that fails only this way is reported as a warning
+and does not fail the gate. Gate runs disable Langfuse telemetry and publishing and skip dashboard generation, so task subsets never appear as suite regressions.
+
+#### Checking a pull request
+
+The `Benchmark commands` workflow runs from the default branch. On an open
+pull request, a new comment whose entire body is `/benchmark gate` or
+`/benchmark full` is accepted from GitHub `MEMBER` and `OWNER` authors.
+Review the current PR head, including changes under `benchmark/`, before
+posting either command. The selected PR code runs on a self-hosted runner with
+benchmark credentials and produces the benchmark results.
+
+- `/benchmark gate` resolves the PR head SHA when the command is handled and
+  pins the run to that commit. The default branch supplies the task list and
+  verdict code. Once the plan is ready, the workflow posts a pending status
+  and runs the exact SHA on the self-hosted runner, retrying unpassed tasks
+  once. The GitHub-hosted report job posts the verdict and tested SHA and
+  updates the commit status. This command supports fork PRs. Post a new comment
+  to test a later push.
+- `/benchmark full` dispatches `benchmark.yml` on the PR head branch with the
+  default benchmark settings, including `profile=runnable`. When the benchmark
+  jobs finish, the workflow comments on the PR with the result, the tested
+  commit, and links to the run summary and any available report artifacts.
+  GitHub can dispatch a branch of this repository, so use `/benchmark gate`
+  for a fork PR. If the branch predates `report_pr`, update it from the default
+  branch before retrying.
+
+To make the gate a merge requirement, add `baseline-gate` as a required status
+check in the `main` ruleset. Branches in this repository can also be checked
+without a pull request:
+
+```bash
+gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
+```
 
 Use the `model` dropdown when manually dispatching the workflow to select the
 Agent model for that run. Manual dispatch defaults to
@@ -799,7 +878,6 @@ credentials.
 - `AIDEN_BENCHMARK_OPENCLAW_NODE` - Node runtime used to run OpenClaw.
 - `AIDEN_BENCHMARK_CLAUDE_CODE_EXECUTABLE` - Claude Code CLI for agent experiments.
 - `AIDEN_BENCHMARK_CODEX_EXECUTABLE` - Codex CLI for agent experiments.
-- `LANGFUSE_PUBLISH_VERIFY_TIMEOUT_SECONDS` - Maximum publication read-back wait; defaults to 660 seconds to cover Langfuse asynchronous ingestion lag.
 
 ## Execution Modes
 

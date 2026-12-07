@@ -22,6 +22,8 @@ const (
 	toolBridgeCalendar     = "bridge_calendar"
 	toolBridgeContacts     = "bridge_contacts"
 	toolBridgeNotification = "bridge_notification"
+	toolBridgeLocation     = "bridge_location"
+	toolBridgeHealth       = "bridge_health"
 )
 
 var phoneBridgeBackgroundSafeCommandTypes = map[string]struct{}{
@@ -34,6 +36,8 @@ var phoneBridgeBackgroundSafeCommandTypes = map[string]struct{}{
 	"contacts_create":   {},
 	"contacts_update":   {},
 	"notification_send": {},
+	"location_get":      {},
+	"health_query":      {},
 }
 
 // iOS BLE Wake runs commands during a short system-granted background window.
@@ -47,6 +51,8 @@ var phoneBridgeBLEBackgroundCommandTypes = map[string]struct{}{
 	"contacts_query":    {},
 	"contacts_create":   {},
 	"notification_send": {},
+	"location_get":      {},
+	"health_query":      {},
 }
 
 func phoneBridgeReadyForCommand(status PhoneBridgeStatus, commandTypes ...string) bool {
@@ -107,6 +113,19 @@ func phoneBridgeCanUseFGSBackground(status PhoneBridgeStatus, commandType string
 		return false
 	}
 	return true
+}
+
+const appCLIRouteUnavailable = "App commands require at least one of app_connected, app_fgs_enabled, or app_pip_enabled to be true."
+
+// phoneBridgeCanAttemptAppCLI checks live status using the same transport
+// predicates as UpdateState. Individual operations still validate their route.
+func phoneBridgeCanAttemptAppCLI(bridge *PhoneBridge) bool {
+	if bridge == nil {
+		return false
+	}
+	status := bridge.getStatus()
+	return status.Connected || phoneBridgeCanUseFGSBackground(status, "clipboard_read") ||
+		phoneBridgeCanUsePiPBackground(status, "clipboard_read")
 }
 
 func phoneBridgeCanUseBLEBackground(status PhoneBridgeStatus, commandType string) bool {

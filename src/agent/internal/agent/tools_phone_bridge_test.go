@@ -1226,6 +1226,24 @@ func TestPhoneBridgeToolsRestoreFromDynamicIslandBeforeCommand(t *testing.T) {
 				return NewNotificationTool(bridge, restorer)
 			},
 		},
+		{
+			name:        "location read",
+			commandType: "location_get",
+			input:       `{"accuracy":"coarse"}`,
+			response:    json.RawMessage(`{"latitude":31.23,"longitude":121.47,"accuracy_m":1000}`),
+			newTool: func(bridge *PhoneBridge, restorer *PhoneBridgeRestorer) langtools.Tool {
+				return NewLocationTool(bridge, restorer)
+			},
+		},
+		{
+			name:        "health query",
+			commandType: "health_query",
+			input:       `{"metrics":["steps"],"from":"2026-07-23T00:00:00+08:00","to":"2026-07-24T00:00:00+08:00"}`,
+			response:    json.RawMessage(`{"metrics":{"steps":{"unit":"count","total":8123}}}`),
+			newTool: func(bridge *PhoneBridge, restorer *PhoneBridgeRestorer) langtools.Tool {
+				return NewHealthTool(bridge, restorer)
+			},
+		},
 	}
 
 	for _, tt := range tests {

@@ -56,7 +56,8 @@ export function usePageHeader(
     postToHost({
       type: 'aico_config_save_state',
       title: label,
-      dirty: dirty && !disabled,
+      dirty,
+      disabled,
       apply: level,
       action_label: actionText,
     });

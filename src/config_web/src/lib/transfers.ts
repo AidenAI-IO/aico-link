@@ -1,5 +1,5 @@
 export interface ArchiveHeader {
-  protection: { algorithm: string };
+  protection: { algorithm: string; [key: string]: unknown };
   created_at?: string;
   [key: string]: unknown;
 }
@@ -53,7 +53,7 @@ export async function readArchiveHeader(file: Blob): Promise<ArchiveHeader> {
     throw new Error('manifest_invalid');
   return {
     ...header,
-    protection: { algorithm: protection.algorithm },
+    protection: { ...protection, algorithm: protection.algorithm },
     created_at: typeof header.created_at === 'string' ? header.created_at : undefined,
   };
 }

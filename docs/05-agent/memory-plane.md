@@ -10,7 +10,7 @@ This document describes the current filesystem-backed memory architecture used b
 
 The memory plane separates four kinds of persisted state:
 
-- session memory keeps the active conversation and compressed history;
+- session memory keeps the conversation transcripts and compacted chunks under `<config_dir>/sessions/backend/` (see [Context Lifecycle](context-lifecycle.md#session-transcript));
 - long-term memory keeps explicitly saved information and lasting facts the user states about themselves;
 - device memory keeps reusable device, application, navigation, procedure, calibration, failure, and fact knowledge;
 - task episodes keep immutable execution evidence for audit and background consolidation.
@@ -185,12 +185,10 @@ Recall tools record the IDs actually shown to the Agent. The background worker c
 
 ## Storage Layout
 
-Memory is stored under `<config_dir>/memory/`.
+Memory is stored under `<config_dir>/memory/`. Conversation transcripts are stored separately under `<config_dir>/sessions/`.
 
 ```text
 memory/
-├── session/                     # active conversation memory
-├── session_archive/             # closed session logs
 ├── long_term/                   # explicit user memory
 ├── episodes/                    # immutable task Episodes
 ├── device/
@@ -239,6 +237,15 @@ outside the configured extraction vocabulary. Explicit chunk IDs remain exact
 selectors. Results retain newest-first ordering and the requested limit.
 An empty topical result permits one broader query before reporting that the
 conversation history is unavailable.
+
+The two recall tools are divided by how information was obtained, not by
+topic. What earlier conversation turns or background tasks asked, found, read
+from a screen, or reported is session history and is recalled with
+`recall_session_chunks`. What the user deliberately saved, including screen
+content captured with the device button, and notification-derived memories are
+recalled with `recall_memory`. When a request does not show which store holds a
+value, the Agent queries both before reading raw files, operating a device, or
+reporting that the value is unavailable.
 
 ## Device Memory Recall
 

@@ -8,7 +8,7 @@ sidebar_position: 4
 
 | Path | Description |
 | --- | --- |
-| `build-host/bin/aico_tests` | Host-native C++ test binary |
+| `build-docker-host/bin/aico_tests` | Host-native C++ test binary |
 | `output/debian-apps/apps/bin/` | Cross-compiled application and diagnostic binaries |
 | `output/debian-apps/apps/lib/` | Runtime libraries staged into rootfs platform/lib |
 | `output/debian-apps/apps-audit/` | ELF, dependency, and allowlist audit results |

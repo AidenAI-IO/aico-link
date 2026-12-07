@@ -3,6 +3,9 @@ export const messages: Record<string, Record<string, string>> = {
     'lan.password_min_length': 'Use at least {{n}} characters.',
     'config.invalid_value': 'Enter a valid value.',
     'action.confirm': 'Confirm',
+    'connection.disconnected_title': 'Aico Link disconnected',
+    'connection.disconnected_help':
+      'This page is no longer available. Go back and reconnect Aico Link.',
     'storage.full_backup_caption': 'Full data backup',
     'backup.browser_required': 'Open this page in a computer browser to create a full backup.',
     'action.reboot': 'Restart device',
@@ -1133,11 +1136,26 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.days': '{{n}} days',
     'memory.forever': 'Forever',
     'memory.notification_days': 'Notification memory retention',
+    'config.reset': 'Factory reset',
+    'config.reset_custom_warning':
+      'Factory reset finished. Some custom files may remain. Check the storage locations you previously configured.',
+    'config.reset_help':
+      'Erase user settings, data, Wi-Fi, proxy, password, and authorizations. Keep device identity and current firmware. Only Aico data on the inserted SD card is erased. Reconnect and set up again after reboot.',
+    'config.reset_confirm_title': 'Factory reset?',
+    'config.reset_confirm_body':
+      'This erases board user data, Wi-Fi, proxy, password, authorizations, and Aico data on the inserted SD card. Other SD files are kept. The board will reboot and disconnect. This cannot be undone.',
+    'config.reset_done':
+      'Factory reset accepted. The board will reboot; reconnect and set up again.',
     'memory.reset': 'Reset conversation & memory',
     'memory.reset_confirm_body':
       'This deletes all conversation history and persisted memory, then restarts Agent. This cannot be undone.',
     'memory.reset_confirm_title': 'Confirm reset',
     'memory.reset_done': 'Reset. Agent is restarting.',
+    'memory.reset_local_confirm_body':
+      'This deletes all conversation history and persisted memory. This cannot be undone.',
+    'memory.reset_local_done': 'Conversation and memory reset.',
+    'memory.reset_local_help':
+      'Deletes conversation history and all persisted memory, then starts a new conversation.',
     'memory.reset_failed': 'Reset failed.',
     'memory.reset_help':
       'Deletes conversation history and all persisted memory, then restarts Agent with a new conversation.',
@@ -1232,6 +1250,9 @@ export const messages: Record<string, Record<string, string>> = {
     'model.context_window': 'Context window (tokens)',
     'model.custom_model': 'Other model',
     'model.custom_model_placeholder': 'A model name not in the list',
+    'model.main_model_help':
+      'Type to see suggestions from this provider, or enter another model ID',
+    'model.search_placeholder': 'Search models',
     'model.edit_provider_title': 'Edit provider',
     'fields.use': 'Use',
     'model.edit_provider': 'Edit',
@@ -1300,8 +1321,14 @@ export const messages: Record<string, Record<string, string>> = {
     'model.temperature_help': 'Higher is more varied; leave empty for the model default',
     'model.temperature_invalid': 'Enter a number from 0 to 2, or leave it empty',
     'model.test': 'Test connection',
+    'model.testing': 'Testing…',
     'model.test_failed': 'Connection failed',
+    'model.test_failed_detail': 'Connection failed: {{detail}}',
     'model.test_passed': 'Connected',
+    'model.test_failed_continue':
+      'Saved, but the connection test failed. You can retest later when the network or proxy is available.',
+    'model.catalog_auth_failed': 'The provider rejected the API key. Check the key.',
+    'model.catalog_access_denied': 'This credential does not have access to the model list.',
     'model.type_kimi': 'Kimi (Global)',
     'model.type_kimi_cn': 'Kimi (China)',
     'model.type_volcengine': 'Volcengine',
@@ -1367,6 +1394,8 @@ export const messages: Record<string, Record<string, string>> = {
     'lan.password_min_length': '请使用至少 {{n}} 个字符。',
     'config.invalid_value': '请输入有效值。',
     'action.confirm': '确认',
+    'connection.disconnected_title': 'Aico Link 已断开连接',
+    'connection.disconnected_help': '当前页面无法继续操作。请返回并重新连接 Aico Link。',
     'storage.full_backup_caption': '完整数据备份',
     'backup.browser_required': '请在电脑浏览器中打开此页面以创建完整备份。',
     'action.reboot': '重启设备',
@@ -2411,11 +2440,23 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.days': '{{n}} 天',
     'memory.forever': '永久',
     'memory.notification_days': '通知记忆保留天数',
+    'config.reset': '恢复出厂设置',
+    'config.reset_custom_warning':
+      '恢复出厂已完成。部分自定义文件可能仍然存在，请检查原先配置的存储位置。',
+    'config.reset_help':
+      '清除用户配置、数据、Wi-Fi、代理、密码和授权，保留设备身份和当前固件。SD 卡仅清除 Aico 数据。重启后重新连接并设置。',
+    'config.reset_confirm_title': '确认恢复出厂设置？',
+    'config.reset_confirm_body':
+      '将清除板内用户数据、Wi-Fi、代理、密码和授权，以及已插入 SD 卡的 Aico 数据。其他 SD 文件保留。板子将重启并断开连接，此操作不可撤销。',
+    'config.reset_done': '恢复出厂请求已接受，板子将重启，请稍后重新连接并设置',
     'memory.reset': '重置对话与记忆',
     'memory.reset_confirm_body':
       '此操作将删除所有对话历史和持久化记忆，并重启 Agent。此操作不可撤销。',
     'memory.reset_confirm_title': '确认重置',
     'memory.reset_done': '已重置，Agent 正在重启',
+    'memory.reset_local_confirm_body': '此操作将删除所有对话历史和持久化记忆。此操作不可撤销。',
+    'memory.reset_local_done': '已重置对话与记忆',
+    'memory.reset_local_help': '删除对话历史和所有持久化记忆，并开始新的对话。',
     'memory.reset_failed': '重置失败',
     'memory.reset_help': '删除对话历史和所有持久化记忆，然后重启 Agent 并开始新的对话。',
     'memory.screen_ttl': '屏幕记忆保留期',
@@ -2503,6 +2544,8 @@ export const messages: Record<string, Record<string, string>> = {
     'model.context_window': '上下文窗口（Token）',
     'model.custom_model': '其他模型',
     'model.custom_model_placeholder': '输入列表中没有的模型名称',
+    'model.main_model_help': '输入时显示该厂商模型建议，也可填写列表外的模型 ID',
+    'model.search_placeholder': '搜索模型',
     'model.edit_provider_title': '编辑提供商',
     'fields.use': '使用',
     'model.edit_provider': '编辑',
@@ -2570,8 +2613,13 @@ export const messages: Record<string, Record<string, string>> = {
     'model.temperature_help': '越高回答越发散；留空表示使用模型默认值',
     'model.temperature_invalid': '请输入 0 到 2 之间的数，或留空',
     'model.test': '测试连接',
+    'model.testing': '正在测试…',
     'model.test_failed': '连接失败',
+    'model.test_failed_detail': '连接失败：{{detail}}',
     'model.test_passed': '连接成功',
+    'model.test_failed_continue': '已保存，但连接测试未通过；可稍后在有网络或代理时再测',
+    'model.catalog_auth_failed': '厂商拒绝了 API Key，请核对密钥',
+    'model.catalog_access_denied': '当前凭证无权访问厂商模型列表',
     'model.type_kimi': 'Kimi（国际）',
     'model.type_kimi_cn': 'Kimi（中国）',
     'model.type_volcengine': '火山引擎',

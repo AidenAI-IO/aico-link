@@ -401,3 +401,33 @@ func TestADBProgramsReleaseContactAfterMoveFailure(t *testing.T) {
 		})
 	}
 }
+
+// Content moves brake before release so they land where aimed; a curated
+// flick keeps its speed so the OS recognizes the gesture by velocity.
+func TestFlickReleaseSkipsBrakingOnlyWhenMarked(t *testing.T) {
+	start, end := Point{880, 600}, Point{880, 50}
+	program := []TouchAction{{Type: "touch_down", Point: &start}, {Type: "move_to", Point: &end, DurationMs: 180}, {Type: "touch_up"}}
+
+	braked := profileTouchActions(context.Background(), program)
+	if len(braked) != len(program)+1 || !braked[2].releaseTail {
+		t.Fatalf("default program has no braking tail: %+v", braked)
+	}
+
+	flick := profileTouchActions(WithFlickRelease(context.Background()), program)
+	if len(flick) != len(program) || !flick[1].linear || *flick[1].Point != end || flick[1].DurationMs != 180 {
+		t.Fatalf("flick program = %+v, want one linear move to the endpoint", flick)
+	}
+	if program[1].linear {
+		t.Fatal("mutated caller program")
+	}
+
+	swipe, err := adbSwipeActions([][2]float64{{start.X, start.Y}, {end.X, end.Y}}, ButtonLeft, SwipeOptions{DurationMs: 180, flick: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range swipe {
+		if action.releaseTail || (action.Type == "move_to" && !action.linear) {
+			t.Fatalf("flick swipe braked: %+v", swipe)
+		}
+	}
+}

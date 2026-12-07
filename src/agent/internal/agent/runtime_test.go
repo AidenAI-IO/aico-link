@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -174,6 +175,106 @@ func TestRuntimeRun(t *testing.T) {
 
 	if result.Output != "completed" {
 		t.Fatalf("unexpected output: %q", result.Output)
+	}
+}
+
+func TestRuntimeFreshConversationArchivesPreviousTask(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: append(roleDirectResponses("The featured title is Northbound Lanterns."), roleDirectResponses("Battery is 72%.")...)}
+	model.responses = append(model.responses, roleDirectResponses("Continuing the battery task.")...)
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	ctx := context.Background()
+	for i, request := range []RunRequest{
+		{Input: "Read the bookshop's featured title.", FreshConversation: true},
+		{Input: "Read the battery level.", FreshConversation: true},
+		{Input: "Continue the battery task."},
+	} {
+		if _, err := runtime.Run(ctx, request); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+	}
+	secondPrompt, _ := json.Marshal(model.messages[1])
+	thirdPrompt, _ := json.Marshal(model.messages[2])
+	if strings.Contains(string(secondPrompt), "Northbound Lanterns") || !strings.Contains(string(thirdPrompt), "Battery is 72%.") {
+		t.Fatal("fresh task retained old turns or continuation lost its own turns")
+	}
+	tool, ok := runtime.tools.Get("recall_session_chunks")
+	if !ok {
+		t.Fatal("session recall tool not registered")
+	}
+	output, err := tool.Call(ctx, `{"tags":["bookshop"]}`)
+	if err != nil || !strings.Contains(output, "Northbound Lanterns") {
+		t.Fatalf("previous task is not recallable: %s, %v", output, err)
+	}
+}
+
+func TestRuntimeRestoresSuspendedTaskAfterInterveningTask(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	llmModel := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("login", "request_user_action", `{"reason":"authentication","details":"Log in to read order 4821."}`),
+		contentResponse("Weather is sunny."),
+		contentResponse("Order 4821 has shipped."),
+		contentResponse("Scheduled weather check completed."),
+	}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: llmModel}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	t.Cleanup(func() { _ = runtime.Close() })
+	var checkpointA, checkpointB string
+	paused := false
+	_, err := runtime.Run(ctx, RunRequest{
+		Input: "Read order 4821.", FreshConversation: true,
+		OnTaskConversationComplete: func(id string) { checkpointA = id },
+		UserActionHandler:          func(context.Context, HumanHandoffRequest) error { paused = true; return nil },
+	})
+	if err != nil || !paused || checkpointA == "" {
+		t.Fatalf("A did not pause with a checkpoint: paused=%t id=%q err=%v", paused, checkpointA, err)
+	}
+	_, err = runtime.Run(ctx, RunRequest{
+		Input: "Read the weather.", FreshConversation: true,
+		OnTaskConversationComplete: func(id string) { checkpointB = id },
+	})
+	if err != nil || checkpointB == "" || checkpointB == checkpointA {
+		t.Fatalf("B did not start independently: id=%q err=%v", checkpointB, err)
+	}
+	_, err = runtime.Run(ctx, RunRequest{
+		Input: "Logged in now.", TaskConversationID: checkpointA,
+		OnTaskConversationComplete: func(id string) { checkpointA = id },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, _ := json.Marshal(llmModel.messages[2])
+	for _, want := range []string{"Read order 4821.", "Log in to read order 4821.", "Logged in now."} {
+		if !strings.Contains(string(prompt), want) {
+			t.Fatalf("resumed A lost %q: %s", want, prompt)
+		}
+	}
+	if strings.Contains(string(prompt), "Weather is sunny") || strings.Contains(string(prompt), "Read the weather") {
+		t.Fatalf("resumed A inherited B's turns: %s", prompt)
+	}
+	if checkpointA == checkpointB {
+		t.Fatal("resuming A reused B's session instead of creating a revision")
+	}
+	// Use the same lineage guard as a scheduled run originating in B.
+	if _, err := runtime.Run(ctx, RunRequest{Input: "Scheduled weather check.", ResumeSessionID: checkpointB}); err != nil {
+		t.Fatalf("B's schedule lost its session lineage: %v", err)
+	}
+	tool, _ := runtime.tools.Get("recall_session_chunks")
+	output, err := tool.Call(ctx, `{"tags":["weather"]}`)
+	if err != nil || !strings.Contains(output, "Weather is sunny") {
+		t.Fatalf("switching back to A did not archive B: %s, %v", output, err)
+	}
+	// Clearing history must prevent a checkpoint from reviving old content.
+	if err := runtime.ClearMemory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkpointCalled := false
+	_, err = runtime.Run(ctx, RunRequest{Input: "Resume old order.", TaskConversationID: checkpointA,
+		OnTaskConversationComplete: func(string) { checkpointCalled = true }})
+	if err == nil || !strings.Contains(err.Error(), "task session was cleared or replaced") || checkpointCalled {
+		t.Fatalf("cleared task resumed or its checkpoint was overwritten: callback=%t err=%v", checkpointCalled, err)
 	}
 }
 
@@ -538,8 +639,16 @@ func TestRuntimeRunWaitForWakeupTerminatesRoleLoop(t *testing.T) {
 	}
 }
 
+func cliTestShellInput(t *testing.T, args string) string {
+	t.Helper()
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl required")
+	}
+	return jsonString(map[string]any{"command": `curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '` + args + `' "$AICO_DEVICE_CLI_URL/command"`})
+}
+
 func TestRuntimeRunInjectsDeviceTypeStateIntoTools(t *testing.T) {
-	model := &scriptedModel{responses: roleToolResponses("enter_text", `{"text":"hello","focus":{"x":500,"y":500}}`, "done")}
+	model := &scriptedModel{responses: roleToolResponses("shell", cliTestShellInput(t, `["type","hello"]`), "done")}
 	tool := &deviceTypeCaptureTool{
 		stubTool: stubTool{
 			name:        "enter_text",
@@ -555,7 +664,7 @@ func TestRuntimeRunInjectsDeviceTypeStateIntoTools(t *testing.T) {
 		}),
 		&testModelResolver{model: model},
 		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"enter_text": tool}},
+		&ToolSet{tools: map[string]langtools.Tool{"enter_text": tool, "shell": &ShellTool{}}},
 		NewSkillIndex(),
 	)
 
@@ -593,7 +702,7 @@ func TestRuntimeRunDoesNotUsePhoneEnvironmentPlatformForPointerModeMismatch(t *t
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			model := &scriptedModel{responses: roleToolResponses("touch_gesture", `{"type":"tap","point":{"x":500,"y":500}}`, "continued with device_type state")}
+			model := &scriptedModel{responses: roleToolResponses("shell", cliTestShellInput(t, `["tap","500","500"]`), "continued with device_type state")}
 			tool := &stubTool{
 				name:        "touch_gesture",
 				description: "Touch.",
@@ -607,7 +716,7 @@ func TestRuntimeRunDoesNotUsePhoneEnvironmentPlatformForPointerModeMismatch(t *t
 				}),
 				&testModelResolver{model: model},
 				NewMemoryManager(""),
-				&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool}},
+				&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool, "shell": &ShellTool{}}},
 				NewSkillIndex(),
 			)
 
@@ -634,7 +743,7 @@ func TestRuntimeRunDoesNotUsePhoneEnvironmentPlatformForPointerModeMismatch(t *t
 func TestRuntimeRunDoesNotStopMismatchContentFromPhoneEnvironmentPlatform(t *testing.T) {
 	stopMessage := `touch_gesture produced no visible screen change, and the connected platform is Android while [device].device_type derives hid.pointer_mode="absolute". Stop operation here because the touch mode likely does not match the target. Please switch [device].device_type to "Android", restart the agent, and retry.`
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponseWithContent("call_1", "touch_gesture", `{"type":"long_press","point":{"x":500,"y":500}}`, stopMessage),
+		toolCallResponseWithContent("call_1", "shell", cliTestShellInput(t, `["long-press","500","500"]`), stopMessage),
 		contentResponse("continued with device_type state"),
 	}}
 	tool := &stubTool{
@@ -650,7 +759,7 @@ func TestRuntimeRunDoesNotStopMismatchContentFromPhoneEnvironmentPlatform(t *tes
 		}),
 		&testModelResolver{model: model},
 		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool}},
+		&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool, "shell": &ShellTool{}}},
 		NewSkillIndex(),
 	)
 
@@ -675,7 +784,7 @@ func TestRuntimeRunDoesNotStopMismatchContentFromPhoneEnvironmentPlatform(t *tes
 func TestRuntimeRunDoesNotStopBracketedMismatchContentFromPhoneEnvironmentPlatform(t *testing.T) {
 	stopMessage := `touch_gesture produced no visible screen change. The connected platform is Android but [device].device_type is configured for iOS. Stop operation here because the touch mode likely does not match the target.`
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponseWithContent("call_1", "touch_gesture", `{"type":"tap","point":{"x":500,"y":500}}`, stopMessage),
+		toolCallResponseWithContent("call_1", "shell", cliTestShellInput(t, `["tap","500","500"]`), stopMessage),
 		contentResponse("continued with device_type state"),
 	}}
 	tool := &stubTool{
@@ -691,7 +800,7 @@ func TestRuntimeRunDoesNotStopBracketedMismatchContentFromPhoneEnvironmentPlatfo
 		}),
 		&testModelResolver{model: model},
 		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool}},
+		&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool, "shell": &ShellTool{}}},
 		NewSkillIndex(),
 	)
 
@@ -716,7 +825,7 @@ func TestRuntimeRunDoesNotStopBracketedMismatchContentFromPhoneEnvironmentPlatfo
 func TestRuntimeRunDoesNotStopPointerModeMismatchContentForOtherTool(t *testing.T) {
 	stopMessage := `touch_gesture produced no visible screen change, and the connected platform is Android while [device].device_type derives hid.pointer_mode="absolute". Stop operation here because the touch mode likely does not match the target. Please switch [device].device_type to "Android", restart the agent, and retry.`
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponseWithContent("call_1", "screenshot", `{}`, stopMessage),
+		toolCallResponseWithContent("call_1", "shell", cliTestShellInput(t, `["look"]`), stopMessage),
 		contentResponse("continued after screenshot"),
 	}}
 	tool := &stubTool{
@@ -732,7 +841,7 @@ func TestRuntimeRunDoesNotStopPointerModeMismatchContentForOtherTool(t *testing.
 		}),
 		&testModelResolver{model: model},
 		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"screenshot": tool}},
+		&ToolSet{tools: map[string]langtools.Tool{"screenshot": tool, "shell": &ShellTool{}}},
 		NewSkillIndex(),
 	)
 
@@ -755,7 +864,7 @@ func TestRuntimeRunDoesNotStopPointerModeMismatchContentForOtherTool(t *testing.
 }
 
 func TestRuntimeRunContinuesTouchGestureWhenPointerModeMatches(t *testing.T) {
-	model := &scriptedModel{responses: roleToolResponses("touch_gesture", `{"type":"tap","point":{"x":500,"y":500}}`, "verified after inspection")}
+	model := &scriptedModel{responses: roleToolResponses("shell", cliTestShellInput(t, `["tap","500","500"]`), "verified after inspection")}
 	tool := &stubTool{
 		name:        "touch_gesture",
 		description: "Touch.",
@@ -769,7 +878,7 @@ func TestRuntimeRunContinuesTouchGestureWhenPointerModeMatches(t *testing.T) {
 		}),
 		&testModelResolver{model: model},
 		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool}},
+		&ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool, "shell": &ShellTool{}}},
 		NewSkillIndex(),
 	)
 
@@ -2454,7 +2563,11 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	runtime.contextManager = manager
 	runtime.logger = nil
 
-	result, err := runtime.Run(context.Background(), RunRequest{Input: "hello"})
+	beforeCompaction := manager.GetSessionID()
+	var checkpoint string
+	result, err := runtime.Run(context.Background(), RunRequest{Input: "hello",
+		OnTaskConversationComplete: func(id string) { checkpoint = id },
+	})
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
@@ -2463,6 +2576,9 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	}
 	if len(llmModel.messages) != 2 {
 		t.Fatalf("model call count = %d, want 2 (summary + planner)", len(llmModel.messages))
+	}
+	if checkpoint == beforeCompaction || checkpoint != manager.GetSessionID() {
+		t.Fatalf("checkpoint %q did not capture the compacted session %q", checkpoint, manager.GetSessionID())
 	}
 }
 
@@ -2482,7 +2598,7 @@ func TestRuntimeRunCompactionTriggerIncludesToolSchema(t *testing.T) {
 	largeSchemaTool := &structuredStubTool{
 		// Cross the summary threshold while leaving room for the protected
 		// head/tail messages under the hard input budget after summarization.
-		stubTool: stubTool{name: "large_schema", description: strings.Repeat("schema ", 1750)},
+		stubTool: stubTool{name: "large_schema", description: strings.Repeat("schema ", 1350)},
 		schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -2497,6 +2613,7 @@ func TestRuntimeRunCompactionTriggerIncludesToolSchema(t *testing.T) {
 	}}
 	runtime := NewRuntimeWithDeps(
 		Config{
+			Benchmark:     BenchmarkConfig{Headless: true},
 			ConfigDir:     configDir,
 			Model:         ModelConfig{Provider: "fake"},
 			Instruction:   "Answer directly.",
@@ -2606,28 +2723,30 @@ func TestRuntimeRunPrunesContextDuringSingleLongToolRun(t *testing.T) {
 		description: "Echo input.",
 		output:      strings.Repeat("bounded tool result ", 20),
 	}
+	resolver := &testModelResolver{
+		model: llmModel,
+		spec:  model.ModelSpec{Provider: "fake", Name: "long-tool-run", MaxOutput: 256},
+	}
 	runtime := NewRuntimeWithDeps(
 		Config{
+			Benchmark:             BenchmarkConfig{Headless: true},
 			ConfigDir:             configDir,
 			ContextPruneThreshold: 0.2,
 			Model:                 ModelConfig{Provider: "fake", MaxResponseTokens: 256},
 			Instruction:           "Complete every requested step.",
 			MaxIterations:         7,
 		},
-		&testModelResolver{
-			model: llmModel,
-			spec: model.ModelSpec{
-				Provider:      "fake",
-				Name:          "long-tool-run",
-				ContextWindow: 12_000,
-				MaxOutput:     256,
-			},
-		},
+		resolver,
 		NewMemoryManager(""),
 		&ToolSet{tools: map[string]langtools.Tool{"echo": tool}},
 		NewSkillIndex(),
 	)
 	runtime.logger = nil
+	// Size the window from the system prompt so the six tool exchanges, not
+	// prompt growth, decide whether threshold pruning (rather than the hard
+	// input-budget pass) runs.
+	systemPrompt := runtime.buildAgentProfile(runtime.skills, nil, "").SystemPrompt
+	resolver.spec.ContextWindow = tokencounter.EstimateTextTokens(systemPrompt) + 7_600
 
 	result, err := runtime.Run(context.Background(), RunRequest{Input: "run all six steps"})
 	if err != nil {
@@ -3431,7 +3550,7 @@ func TestRuntimeRunExecutesOnlyFirstToolCallAndKeepsModelToolCallMessage(t *test
 
 func TestRuntimeRunFeedsToolErrorsBackToModel(t *testing.T) {
 	model := &scriptedModel{
-		responses: roleReviewedToolResponses("screenshot", `{"__arg1":"{}"}`, "屏幕暂时获取失败，frame service 正在恢复。"),
+		responses: roleReviewedToolResponses("read_image", `{"__arg1":"{}"}`, "屏幕暂时获取失败，frame service 正在恢复。"),
 	}
 	runtime := NewRuntimeWithDeps(
 		withTestConfigDir(t, Config{
@@ -3441,8 +3560,8 @@ func TestRuntimeRunFeedsToolErrorsBackToModel(t *testing.T) {
 		&testModelResolver{model: model},
 		NewMemoryManager(""),
 		&ToolSet{tools: map[string]langtools.Tool{
-			"screenshot": &stubTool{
-				name:        "screenshot",
+			"read_image": &stubTool{
+				name:        "read_image",
 				description: "Capture a screenshot from the connected display.",
 				visual:      true,
 				err:         errors.New("frame service: SERVICE_RECOVERING"),
@@ -3702,13 +3821,14 @@ func TestRuntimeDirectAnswerDoesNotGenerateTodo(t *testing.T) {
 func TestRuntimeSimpleLoopDoesNotGenerateImplicitTodo(t *testing.T) {
 	model := &scriptedModel{
 		responses: []*llms.ContentResponse{
-			toolCallResponse("call_1", "screenshot", `{"__arg1":"{}"}`),
+			toolCallResponse("call_1", "read_image", `{"path":"/tmp/fixture.jpg"}`),
 			toolCallResponse("call_2", "shell", `{"command":"date"}`),
 			contentResponse("done"),
 			verifierFinishResponse("done"),
 		},
 	}
 	screenshot := &stubTool{name: "screenshot", description: "Capture screen.", output: "screen"}
+	reader := &stubTool{name: "read_image", output: "fixture image"}
 	shell := &stubTool{name: "shell", description: "Run controller commands.", output: "now"}
 	runtime := NewRuntimeWithDeps(
 		withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Use tools."}),
@@ -3717,6 +3837,7 @@ func TestRuntimeSimpleLoopDoesNotGenerateImplicitTodo(t *testing.T) {
 		&ToolSet{tools: map[string]langtools.Tool{
 			"screenshot": screenshot,
 			"shell":      shell,
+			"read_image": reader,
 		}},
 		NewSkillIndex(),
 	)
@@ -3737,8 +3858,8 @@ func TestRuntimeSimpleLoopDoesNotGenerateImplicitTodo(t *testing.T) {
 	if closed := runEventsOfType(events, "todo_closed"); len(closed) != 0 {
 		t.Fatalf("simple loop emitted implicit todo_closed events: %#v", closed)
 	}
-	if len(screenshot.inputs) != 2 || len(shell.inputs) != 1 {
-		t.Fatalf("expected simple tools to execute without todo, screenshot=%#v shell=%#v", screenshot.inputs, shell.inputs)
+	if len(reader.inputs) != 1 || len(shell.inputs) != 1 {
+		t.Fatalf("expected simple tools to execute without todo, read_image=%#v shell=%#v", reader.inputs, shell.inputs)
 	}
 }
 
@@ -3956,7 +4077,7 @@ func TestRuntimeRunStreamsToolCapableCallsWhenWriterIsProvided(t *testing.T) {
 		t.Fatalf("stream = %q, want streamed model chunks", stream.String())
 	}
 }
-func TestRuntimeRunKeyboardToolFeedsPostActionScreenshotImage(t *testing.T) {
+func TestAgentLoopKeyboardToolFeedsPostActionScreenshotImage(t *testing.T) {
 	jpegBytes := []byte("keyboard-post-action-jpeg")
 	model := &scriptedModel{
 		responses: roleReviewedToolResponses("keyboard_tap", `{"keys":["enter"]}`, "The keyboard action updated the UI."),
@@ -3968,25 +4089,14 @@ func TestRuntimeRunKeyboardToolFeedsPostActionScreenshotImage(t *testing.T) {
 		output: `{"action_output":"ok","screen_changed":false,"screen_stable":true,"stable_wait_ms":250,"width":800,"height":600,"format":"jpeg","size":25,"data":"` +
 			base64.StdEncoding.EncodeToString(jpegBytes) + `"}`,
 	}
-	runtime := NewRuntimeWithDeps(
-		withTestConfigDir(t, Config{
-			Model:       ModelConfig{Provider: "openrouter"},
-			Instruction: "Use input tools when needed.",
-		}),
-		&testModelResolver{model: model},
-		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{
-			"keyboard_tap": tool,
-		}},
-		NewSkillIndex(),
-	)
-
-	result, err := runtime.Run(context.Background(), RunRequest{Input: "press enter"})
+	manager := newPromptTestContextManager(t)
+	loop := NewAgentLoop(&testModelResolver{model: model}, RoleProfile{Tools: []langtools.Tool{tool}}, 4, nil, nil, manager)
+	output, err := loop.Run(context.Background(), "press enter")
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	if result.Output != "The keyboard action updated the UI." {
-		t.Fatalf("unexpected output: %q", result.Output)
+	if output != "The keyboard action updated the UI." {
+		t.Fatalf("unexpected output: %q", output)
 	}
 
 	var foundToolResponse, foundImage, foundStateNote bool

@@ -24,8 +24,9 @@ Default socket:
 | `restart` | Requests service to restart capture manager |
 
 `latest_frame` accepts `format: "jpeg"` or `format: "raw"`, an optional
-`crop_black` boolean, an optional legacy `minimal_width`, and optional paired
-`screen_width` / `screen_height` fields. When `crop_black` is true and current
+JPEG `quality` (defaults to `20`), an optional `crop_black` boolean, an
+optional legacy `minimal_width`, and optional paired `screen_width` /
+`screen_height` fields. When `crop_black` is true and current
 screen dimensions are present, the service computes the largest centered crop
 with that aspect ratio: either width or height remains equal to the source
 frame. Without screen dimensions, both JPEG and raw responses detect centered

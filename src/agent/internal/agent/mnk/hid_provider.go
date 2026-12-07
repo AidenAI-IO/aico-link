@@ -203,6 +203,7 @@ func (p *HIDProvider) SwipeWithOptions(ctx context.Context, path [][2]float64, b
 	if err := p.rejectActiveDrag("swipe"); err != nil {
 		return err
 	}
+	options.flick = options.flick || flickRelease(ctx)
 	return runPointerGate(p.gate, ctx, func() error {
 		return p.swipeLockedWithOptions(ctx, path, button, options)
 	})
@@ -348,7 +349,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 	if err := validateTouchActionLimits(actions); err != nil {
 		return err
 	}
-	actions = withTouchReleaseTails(actions)
+	actions = profileTouchActions(ctx, actions)
 	if err := validateTouchActionLimits(actions); err != nil {
 		return InvalidArgumentsf("profiled touch program exceeds limits: %v", err)
 	}
@@ -582,7 +583,7 @@ func (p *HIDProvider) swipeLockedWithOptions(ctx context.Context, path [][2]floa
 	// Use the same trajectory for mouse and touchscreen reports; preserve
 	// explicit end holds and edge gestures.
 	start := path[0]
-	controlledRelease := controlledReleaseAllowed(Point{start[0], start[1]}, options.HoldAfterMs)
+	controlledRelease := options.controlledRelease(Point{start[0], start[1]})
 	endpoint := absPath[len(absPath)-1]
 	if controlledRelease {
 		// Skip duplicate trailing points when locating the final moving segment.

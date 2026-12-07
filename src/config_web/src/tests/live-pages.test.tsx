@@ -443,7 +443,7 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
-  it('retains direct Wi-Fi mode and provides a close action in the join sheet', async () => {
+  it('uses the system proxy by default and provides a close action in the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));
     const view = mount(value, <WiFiPage {...props(value, '/wifi')} />);
@@ -457,10 +457,10 @@ describe('live React views', () => {
       .mockResolvedValue({ ok: true, failureReason: '', payload: {} });
     fireEvent.click(cafe);
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'password123' } });
-    fireEvent.click(screen.getByRole('switch', { name: '直连' }));
+    expect(screen.queryByRole('switch', { name: '直连' })).toBe(null);
     fireEvent.click(screen.getByRole('button', { name: '加入网络' }));
     await act(flush);
-    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'direct' }));
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'system' }));
   });
   it('uses live OTA activity to block a duplicate start without interpreting an old log as current', () => {
     const value = model();
@@ -590,36 +590,39 @@ describe('live React views', () => {
     expect(screen.getByText('还没有声纹')).toBeTruthy();
     expect(panel.querySelector('.ds-loading')).toBe(null);
   });
-  it('routes container voice, memory and logs with the PC capabilities passed to editors', async () => {
-    window.history.replaceState({}, '', '/voice');
-    const value = model(
-      async (path) =>
-        path === '/api/config'
-          ? { config: { agent: { input_mode: 'stt' } } }
-          : path === '/api/device/status'
-            ? { agent_status: { classic_voice_enabled: false } }
-            : { state: 'applied' },
-      false,
-      true,
-    );
-    const view = mount(value, <App model={value} />);
-    await act(flush);
-    expect(view.container.querySelector('[data-action="voice-mode-realtime"]')).toBeTruthy();
-    expect(screen.getByText(/当前容器未启用 Classic 语音/)).toBeTruthy();
-    expect(view.container.querySelector('[data-action="speaker-panel"]')).toBe(null);
-    fireEvent.click(view.container.querySelector('[data-action="open-memory"]')!);
-    await act(flush);
-    fireEvent.click(screen.getByRole('button', { name: /屏幕记忆保留期/ }));
-    expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '永久' })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).toBe(null);
-    expect(view.container.querySelector('[data-action="reset-memory"]')).toBeTruthy();
-    expect(screen.queryByRole('switch')).toBe(null);
-    fireEvent.click(view.container.querySelector('[data-action="open-logs"]')!);
-    await act(flush);
-    expect(view.container.querySelector('[data-action="export-logs"]')).toBeTruthy();
-  });
+  it.each([false, true])(
+    'shares PC voice, memory and logs with the editors (container: %s)',
+    async (container) => {
+      window.history.replaceState({}, '', '/voice');
+      const value = model(
+        async (path) =>
+          path === '/api/config'
+            ? { config: { agent: { input_mode: 'stt' } } }
+            : path === '/api/device/status'
+              ? { agent_status: { classic_voice_enabled: false } }
+              : { state: 'applied' },
+        !container,
+        container,
+      );
+      const view = mount(value, <App model={value} />);
+      await act(flush);
+      expect(view.container.querySelector('[data-action="voice-mode-realtime"]')).toBeTruthy();
+      expect(screen.getByText(/当前容器未启用 Classic 语音/)).toBeTruthy();
+      expect(view.container.querySelector('[data-action="speaker-panel"]')).toBe(null);
+      fireEvent.click(view.container.querySelector('[data-action="open-memory"]')!);
+      await act(flush);
+      fireEvent.click(screen.getByRole('button', { name: /屏幕记忆保留期/ }));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(screen.getByRole('button', { name: '永久' })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBe(null);
+      expect(view.container.querySelector('[data-action="reset-memory"]')).toBeTruthy();
+      expect(screen.queryByRole('switch')).toBe(null);
+      fireEvent.click(view.container.querySelector('[data-action="open-logs"]')!);
+      await act(flush);
+      expect(view.container.querySelector('[data-action="export-logs"]')).toBeTruthy();
+    },
+  );
   it('updates published Agent and optional container terminal links from shared observations', () => {
     const value = model(undefined, false, true);
     value.resources.device.publish({ agent_status: { url: 'http://127.0.0.1:51278' } });
@@ -710,6 +713,27 @@ describe('live React views', () => {
     );
     expect(input.value).toBe('http://draft:8080');
     expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  });
+  it('restores system proxy mode when the saved-network proxy is disabled', async () => {
+    const value = model();
+    value.publishWiFi({
+      ...wifi('Home'),
+      wifi: { networks: [{ ssid: 'Home', proxy_mode: 'proxy', proxy_url: 'http://saved:8080' }] },
+    });
+    const page = props(value, '/wifi/Home');
+    page.route.params = { ssid: 'Home' };
+    const connect = vi
+      .spyOn(wifiAPI, 'connect')
+      .mockResolvedValue({ ok: true, failureReason: '', payload: {} });
+    mount(value, <WiFiDetail {...page} />);
+
+    expect(screen.queryByRole('switch', { name: '直连' })).toBe(null);
+    fireEvent.click(screen.getByRole('switch', { name: '配置代理' }));
+    await act(flush);
+
+    expect(connect).toHaveBeenCalledWith(
+      expect.objectContaining({ proxyMode: 'system', proxyUrl: '' }),
+    );
   });
   it('updates navigation summaries from shared storage, firmware and saved configuration', () => {
     const value = model();

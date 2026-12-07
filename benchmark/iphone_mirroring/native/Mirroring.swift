@@ -95,10 +95,12 @@ func focus(_ window: MirrorWindow) throws {
         throw BridgeError("Cannot identify the iPhone Mirroring window; input was not sent")
     }
     let matches = windows.filter { matchesMirrorWindow($0, window) }
-    guard matches.count == 1, let selected = matches.first,
-          AXUIElementPerformAction(selected, kAXRaiseAction as CFString) == .success else {
-        throw BridgeError("Cannot raise the selected iPhone Mirroring window; input was not sent")
+    guard matches.count == 1, let selected = matches.first else {
+        throw BridgeError("Cannot uniquely identify the selected iPhone Mirroring window (\(matches.count) matches); input was not sent")
     }
+    if let focused = focusedMirrorWindow(window), CFEqual(focused, selected) { return }
+    // Some macOS versions reject AXRaise even when the window can be focused.
+    let raiseResult = AXUIElementPerformAction(selected, kAXRaiseAction as CFString)
     _ = AXUIElementSetAttributeValue(selected, kAXMainAttribute as CFString, kCFBooleanTrue)
     _ = AXUIElementSetAttributeValue(target, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     window.app.activate(options: [])
@@ -106,7 +108,7 @@ func focus(_ window: MirrorWindow) throws {
         if let focused = focusedMirrorWindow(window), CFEqual(focused, selected) { return }
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
     }
-    throw BridgeError("Cannot focus iPhone Mirroring; input was not sent")
+    throw BridgeError("Cannot focus iPhone Mirroring (AXRaise result \(raiseResult.rawValue)); input was not sent")
 }
 
 func point(_ x: Double, _ y: Double, _ window: MirrorWindow) throws -> CGPoint {

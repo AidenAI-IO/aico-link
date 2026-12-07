@@ -54,6 +54,7 @@ export function Row({
   className = '',
   labelTone,
   descriptionTone,
+  descriptionFlush = false,
   loading = false,
 }: {
   label?: TextSpec;
@@ -68,6 +69,8 @@ export function Row({
   className?: string;
   labelTone?: string;
   descriptionTone?: string;
+  /** Put the description on its own full-width line under the title, left-aligned with the card. */
+  descriptionFlush?: boolean;
   loading?: boolean;
 }) {
   const press = onPress
@@ -83,42 +86,63 @@ export function Row({
         },
       }
     : {};
+  const descriptionNode =
+    description != null ? (
+      <Text
+        value={description}
+        className={`ds-row__description ${descriptionTone ? `ds-row__description--${descriptionTone}` : ''}`}
+      />
+    ) : null;
+  const labelNode = (
+    <Text
+      value={label}
+      className={`ds-row__label ${labelTone ? `ds-row__label--${labelTone}` : ''}`}
+    />
+  );
+  const accessory = (
+    <div className="ds-row__accessory">
+      {loading ? (
+        <Loading />
+      ) : (
+        <>
+          {value != null && (
+            <Text
+              value={value}
+              className={`ds-row__value ${tone ? `ds-row__value--${tone}` : ''}`}
+            />
+          )}
+          {children}
+        </>
+      )}
+      {chevron && <Icon name="chevron" className="ds-row__chevron" />}
+    </div>
+  );
   return (
     <div
-      className={`ds-row ${onPress ? 'ds-row--tappable' : ''} ${className}`}
+      className={`ds-row ${onPress ? 'ds-row--tappable' : ''} ${description != null ? 'ds-row--described' : ''} ${descriptionFlush ? 'ds-row--flush-help' : ''} ${className}`}
       data-action={action}
       aria-busy={loading || undefined}
       {...press}
     >
-      {leading}
-      <div className="ds-row__body">
-        <Text
-          value={label}
-          className={`ds-row__label ${labelTone ? `ds-row__label--${labelTone}` : ''}`}
-        />
-        {description != null && (
-          <Text
-            value={description}
-            className={`ds-row__description ${descriptionTone ? `ds-row__description--${descriptionTone}` : ''}`}
-          />
-        )}
-      </div>
-      <div className="ds-row__accessory">
-        {loading ? (
-          <Loading />
-        ) : (
-          <>
-            {value != null && (
-              <Text
-                value={value}
-                className={`ds-row__value ${tone ? `ds-row__value--${tone}` : ''}`}
-              />
-            )}
-            {children}
-          </>
-        )}
-        {chevron && <Icon name="chevron" className="ds-row__chevron" />}
-      </div>
+      {descriptionFlush ? (
+        <>
+          <div className="ds-row__topline">
+            {leading}
+            <div className="ds-row__body">{labelNode}</div>
+            {accessory}
+          </div>
+          {descriptionNode}
+        </>
+      ) : (
+        <>
+          {leading}
+          <div className="ds-row__body">
+            {labelNode}
+            {descriptionNode}
+          </div>
+          {accessory}
+        </>
+      )}
     </div>
   );
 }

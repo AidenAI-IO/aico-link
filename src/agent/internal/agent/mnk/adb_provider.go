@@ -210,6 +210,7 @@ func (p *ADBProvider) SwipeWithOptions(ctx context.Context, path [][2]float64, b
 		return err
 	}
 	options.DurationMs = p.clampDuration(options.DurationMs, defaultSwipeGestureDurationMs, 1)
+	options.flick = options.flick || flickRelease(ctx)
 	actions, err := adbSwipeActions(path, button, options)
 	if err != nil {
 		return err
@@ -248,7 +249,7 @@ func adbSwipeActions(path [][2]float64, button string, options SwipeOptions) ([]
 	// Profile the whole path before distributing its duration. The generic
 	// atomic transformer must not floor the final segment again, or treat
 	// intermediate waypoints as independent acceleration/braking cycles.
-	controlledRelease := controlledReleaseAllowed(Point{path[0][0], path[0][1]}, options.HoldAfterMs)
+	controlledRelease := options.controlledRelease(Point{path[0][0], path[0][1]})
 	endpoint := Point{path[lastMoving][0], path[lastMoving][1]}
 	mainEnd := endpoint
 	if controlledRelease {
@@ -401,7 +402,7 @@ func (p *ADBProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 	if err := validateADBTouchActions(actions); err != nil {
 		return err
 	}
-	actions = withTouchReleaseTails(actions)
+	actions = profileTouchActions(ctx, actions)
 	if err := validateTouchActionLimits(actions); err != nil {
 		return InvalidArgumentsf("profiled touch program exceeds limits: %v", err)
 	}

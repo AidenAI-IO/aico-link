@@ -66,7 +66,7 @@ Normal updates therefore decompress a compressed image once, during the write, i
 
 ## Health Confirmation and Rollback
 
-After the new slot boots, the Go daemon calls OTA health write logic after runtime init completes. `/userdata/ota/health.ok` is only written when all the following conditions are met:
+After the new slot boots, `aico-ota-health-marker.service` runs `/usr/lib/aico/aico-ota-health-aggregate`, which probes the required services and then runs `ota mark-health`. The Agent daemon does not write the marker. `/userdata/ota/health.ok` is only written when all the following conditions are met:
 
 - `pending_boot.json` exists.
 - Current `aico.slot_suffix` equals pending target slot.

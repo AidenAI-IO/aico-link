@@ -62,7 +62,7 @@ OTA 由三层完成：`debian_build.sh` 编排 Debian 应用/系统镜像和签�
 
 ## 健康确认与回滚
 
-新槽位启动后，Go 守护进程在运行时初始化完成后调用 OTA 健康写入逻辑。只有满足以下所有条件时才会写入 `/userdata/ota/health.ok`：
+新槽位启动后，`aico-ota-health-marker.service` 会运行 `/usr/lib/aico/aico-ota-health-aggregate`，探测必需的服务后执行 `ota mark-health`。Agent 守护进程不会写入该标记。只有满足以下所有条件时才会写入 `/userdata/ota/health.ok`：
 
 - `pending_boot.json` 存在。
 - 当前 `aico.slot_suffix` 等于待定的目标槽位。

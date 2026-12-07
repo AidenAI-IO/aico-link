@@ -1,10 +1,61 @@
 package contextmanager
 
 import (
+	"fmt"
 	"testing"
 
 	"aico-agent/internal/agent/messages"
 )
+
+func TestLatestTaskSessionUsesActivatedRevisionsAndLegacyMetadata(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			folder := t.TempDir()
+			manager, err := NewContextManager(folder, "system")
+			if err != nil {
+				t.Fatal(err)
+			}
+			origin := manager.GetSessionID()
+			child, err := NewContextManagerRevisionFromMessageList(manager, manager.CloneMessageList())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if legacy {
+				for _, id := range []string{origin, child.GetSessionID()} {
+					metadata, _, err := loadSessionMetadata(folder, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					metadata.ConversationID = ""
+					if err := saveSessionMetadata(folder, id, metadata); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if got, err := manager.LatestTaskSession(origin); err != nil || got != origin {
+				t.Fatalf("unactivated candidate selected: %s, %v", got, err)
+			}
+			if err := manager.Activate(child); err != nil {
+				t.Fatal(err)
+			}
+			_, version := manager.MessageSnapshot()
+			other, err := NewTaskRevisionFromMessageListAtVersion(manager, manager.CloneMessageList(), version, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.Activate(other); err != nil {
+				t.Fatal(err)
+			}
+			manager, err = LoadContextManagerFromCurrentSession(folder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := manager.LatestTaskSession(origin); err != nil || got != child.GetSessionID() {
+				t.Fatalf("latest task revision = %s, %v; want %s", got, err, child.GetSessionID())
+			}
+		})
+	}
+}
 
 func TestHasSessionAncestorFollowsCompactionAndClearedRoot(t *testing.T) {
 	folder := t.TempDir()

@@ -170,16 +170,8 @@ arrives while the farewell response is still active is queued until its
 is pending, task updates and voice notifications are not injected, so a queued
 result cannot start a new response during the goodbye.
 
-Background work is unaffected by standby. A background task that reaches a
-terminal state while the foreground is in standby activates the foreground by
-itself, so the result is reported without the user having to speak first. The
-existing session teardown returns undelivered task updates and pending user
-actions to the manager; they are delivered by the next session, whether it was
-started by the task update or by the user. Activation is attempted once per
-terminal batch: if that session cannot deliver the update, it is returned to the
-queue and waits for the next activation instead of re-activating in a loop. A
-pending user action does not activate the foreground on its own; it is announced
-by the next session.
+Background work continues during standby. Task results and user action requests
+remain pending until the user starts or resumes a Realtime session.
 
 ## Task lifecycle
 
@@ -215,6 +207,50 @@ persisting it, the manager discards that stale result and immediately runs the
 latest complete goal again. This closes the race between a direct final answer
 and an update arriving after the agent loop's last steer check.
 
+Each task starts in a fresh backend conversation that keeps only the system
+prompt, so earlier tasks' turns and screenshots do not grow its prompt. The
+foreground therefore writes each task as a self-contained description,
+preserving the user's intent, constraints, scope, and relevant known information
+without inventing missing information. The
+manager records the task's latest conversation revision after each run,
+including compaction. Reruns after a goal update or a user action restore that
+task's transcript before adding the new input. If another task ran while it was
+paused, restoration creates a revision of the current conversation containing
+the paused task's messages and the current system prompt. It archives the
+intervening task and preserves its lineage without mixing its turns into the
+resumed task. The previous transcript stays on disk and revisions link to it, so a
+schedule created during an earlier task still resumes; clearing history still
+breaks that link and prevents an old task checkpoint from restoring cleared
+history. The manager keeps the latest revision in memory and persists it with
+any pending user action so that it can resume after a restart.
+
+Before starting the fresh conversation, the runtime archives the removed turns
+through the same session chunk writer used by compaction. The searchable
+summary keeps the recorded instructions, replies, and interruption notices,
+with their timestamps; tool traces and screenshots remain in the chunk file.
+This needs no additional model call. An archive failure stops the transition
+and preserves the previous conversation. When a task refers to an earlier
+result without its concrete value, the backend can recover it with
+`recall_session_chunks` instead of repeating the lookup. Recalled text is
+historical evidence, not a new instruction or verification of current state.
+
+An opt-in evaluation checks this with the configured real model, synthetic
+historical values, and a stubbed device shell. It compares recall with and
+without task archives, including corrected goals and intervening tasks, and
+checks that a user-saved screen value is still found through `recall_memory`.
+Tool turns are bounded, followed by one reply without tools, and each result
+records whether a miss came from the wrong store, an empty recall, an unused
+result, or the exhausted budget. Run it
+inside the pinned test image with `AICO_TASK_MEMORY_LIVE_CONFIG` pointing to a
+private `agent.toml`, `AICO_TASK_MEMORY_LIVE_REPEATS=3`, and optionally
+`AICO_TASK_MEMORY_LIVE_RESULTS` pointing outside the checkout to save the
+responses and usage:
+
+```bash
+cd src/agent
+go test -v -count=1 -timeout=12m ./internal/agent -run '^TestTaskConversationMemoryLive$'
+```
+
 ## Queue order and the Web UI
 
 Waiting tasks run one at a time in queue order. A task resumed after a user
@@ -236,7 +272,7 @@ The timeline is an observer view, not the backend context. It keeps the 40 most
 recent steps per task: status changes, tool calls (updated in place by their
 result), and assistant messages, each detail cut to 400 characters. Output of
 tools that read private phone data (clipboard, calendar, contacts,
-notifications) is left out. Timelines are kept in memory for unfinished tasks
+notifications, location, health) is left out. Timelines are kept in memory for unfinished tasks
 and the 16 most recently finished ones, and are lost when the daemon restarts.
 
 ## Backend interruption context
@@ -256,7 +292,8 @@ delivery retain their own lifecycle.
 | Unrecovered model request failure | `Interrupt [model_error]`. |
 | Model reached its output token limit, usually while reasoning, before a reply or tool call | `Interrupt [output_truncated]`. The empty model turn is not stored, so the next request can resume the conversation. |
 | Context budget, compaction, or other execution failure | `Interrupt [execution_error]`. A model turn with no reply and no tool call is not stored in history. |
-| Iteration/time budget, repeated actions, no progress, or repeated parsing failures | `Interrupt` with the loop guard's stop reason. Existing guard warnings and stop results remain available. |
+| Iteration or time budget exhausted, or repeated parsing failures | `Interrupt` with the stop reason. |
+| Repeated actions or stalled tool results | The loop guard adds a notice and the run continues. |
 | Incompatible device touch mode | `Interrupt [device_mode_mismatch]`. |
 | Runtime panic | `Interrupt [panic]`, when persistence remains possible; the panic is rethrown. |
 | Abrupt process exit with no recorded end | `Interrupt [agent_restart]`, recovered before the next backend input; completion is unknown. |
@@ -282,39 +319,36 @@ the task manager handles those state changes separately.
 
 ## Result delivery
 
-Completed, failed, and cancelled tasks are delivered to the foreground model as
-user messages. Delivery follows three rules:
+```mermaid
+flowchart TD
+    T["Task manager: result or waiting action"] -->|"Publish event and checkpoint"| Q["Persistent EventQueue"]
+    Q -->|"Signal change and list pending"| D["Realtime delivery: batch, prioritize, retry"]
+    D -->|"Send when the active session is idle"| S["Realtime session"]
+    S -->|"Text saved or voice playback drained"| D
+    S -->|"User confirms action"| T
+    T -->|"Confirmation saved"| D
+    D -->|"Ack delivered result or confirmed action"| Q
+```
 
-1. A terminal update starts a 500 ms sliding debounce window. Every additional
-   update resets that window, so results finishing close together are included
-   in one message and one foreground response.
-2. An update is injected only while the foreground session is idle. It never
-   interrupts live user speech, an active response, or a text request forwarded
-   through the realtime chat bridge.
-3. A terminal update produced while the foreground is in standby activates the
-   foreground session, as long as the update is still pending. The manager
-   publishes a wake signal per terminal batch, separate from the drain signal
-   the session owns, and the daemon keeps a watermark of the manager's terminal
-   sequence so one batch activates at most one session.
+The task manager publishes `task.finished` to a persistent event queue. The
+realtime daemon subscribes to changes and reads pending events without
+claiming them once a user has activated the session. It batches normal-priority
+outcomes in a 500 ms sliding window and injects them as a user message once the
+foreground is idle. Live speech, active model responses and bridged chat requests
+take precedence.
 
-Terminal result delivery has three manager-owned phases: queued, claimed by a
-foreground session, and delivering. Draining claims an update but does not mark
-it delivered. Immediately before text injection, the foreground resolves every
-claimed snapshot against current manager state; after the realtime provider
-accepts the response request, it acknowledges the update. If the session ends
-first, the claim is released to the pending queue for a later session.
+Text delivery is acknowledged after the reply is saved to the conversation
+history. Voice delivery waits for playback to drain. Unacknowledged events
+remain pending across provider and process restarts. The queue retains the last
+100 settled IDs for publish deduplication. Clearing conversation history also
+clears pending task events and their checkpoints. A failure while recording
+an acknowledgement can cause a repeat after restarting the process. The
+foreground can also settle an interrupted voice result if the user does not
+want to hear the rest. See [Event and history lifecycle](realtime-voice.md#event-and-history-lifecycle).
 
-Calling `cancel_agent_task` for a completed, failed, or cancelled task preserves
-that historical task status but suppresses its result while the delivery is
-queued or claimed. A claimed result already held in the foreground's pending
-list is therefore removed during the final resolve and is never announced. Once
-delivery has begun, the provider response is the point of no return and is not
-retroactively interrupted by task cancellation.
-
-A terminal task never carries a pending user action: the action is cleared when
-the task reaches a terminal state, so the foreground is never asked to complete
-an action for finished work, and teardown can tell a restored result update from
-a restored action request.
+Calling `cancel_agent_task` for a terminal task preserves its historical status.
+The daemon rechecks the queue before injection and skips a suppressed result.
+A response already sent to the provider can finish normally.
 
 ## User action handoff
 
@@ -326,17 +360,19 @@ a restored action request.
   task in `running`. The background agent loop returns at that point, but the
   task is not terminal and its pending action remains queryable.
 
-The foreground agent receives the request when it is idle and tells the user
-what to do on the device, including that they should say when it is complete.
-After the user confirms completion, the foreground calls
-`response_user_action` with the task ID and a concise `user_message`. The
-manager clears the pending action and starts another loop on the same backend
-runtime/session. The `user_message` is appended as the next user message on
-the existing context, so the background agent can verify the new state and
-continue its original task. If the realtime session ends before delivery, the
-pending action is retained for the next foreground session.
+A `task.user_action_required` event takes priority over normal task outcomes and
+skips the batching window. Once the foreground is idle, it explains what the
+user needs to do. The daemon records that it delivered the prompt and keeps
+the event pending until the user completes the action.
 
-Updating a task while it waits for user action is different from responding to
-that action: the old request is no longer authoritative, so the manager clears
-it, invalidates any claimed foreground snapshot, and resumes the backend with
-the complete replacement goal.
+After the user confirms, the foreground calls `response_user_action` with the
+task ID, action ID, goal revision and a concise `user_message`. The manager
+persists the confirmation before scheduling continuation, then the daemon
+acknowledges the event. The continuation uses the backend conversation context
+to verify the device state. If that conversation was cleared or replaced, the
+manager rejects the confirmation. If the process stopped after the continuation
+started, recovery reports an interrupted task and asks the user to check the
+device before retrying.
+
+Updating or cancelling a waiting task invalidates the old action request. The
+foreground withdraws its event and skips its prompt.

@@ -1,19 +1,30 @@
 ---
 sidebar_position: 1
-title: 在 PC 上试用 Aico
-description: 在 Aico Link 硬件发货之前，在你的电脑上试用 Aico 模拟器。
+title: 在 PC 上试用 Aico（Docker）
+description: 在 Docker 容器中运行 Agent，配合模拟器、仿真器或桌面桥接，无需真实手机或开发板。
 ---
 
-# 在 PC 上试用 Aico
+# 在 PC 上试用 Aico（Docker）
 
 > **这是模拟器，而不是产品。** 在 PC 上运行 Aico 是用软件模拟 Aico Link，让你在硬件发货前试用 Aico。
 > 它不是正式发布的产品，也无法复现硬件体验：它依赖 ADB 或其他软件桥接，而不是 HDMI 采集和 USB HID，
 > 并且没有开发板上的麦克风或扬声器。在 Realtime 模式下，语音通过浏览器麦克风进行。
 
-如果想在电脑上直接运行原生 Agent 并配合真实的 Android 手机或 iPhone，请从
-[使用真实手机运行本地 Agent](local-agent-real-phone.md) 开始。该指南提供了完整的 Config Web 和手机桥接启动流程。
+## 我该看哪篇指南？
 
-Docker 沙箱是在没有 Luckfox 开发板的情况下运行 Aico 的最快方式。它启动的配置和 Agent 网页体验与设备开发时所用的相同，
+有两篇指南介绍如何在电脑上运行 Aico。它们的区别在于 Agent 运行在哪里，以及它控制什么：
+
+| | 本页：在 PC 上试用 Aico（Docker） | [使用真实手机运行本地 Agent](local-agent-real-phone.md) |
+| --- | --- | --- |
+| Agent 运行位置 | Docker 容器中 | 在 macOS/Linux 上原生运行 |
+| 典型目标 | 无设备、MobileGym 模拟器、仿真器、主机桌面、虚拟 iPhone、自定义桥接，或在 Windows 上连接的真实 iPhone | 你自己的 Android 手机（ADB），或通过 USB/WDA 连接的 iPhone（仅 macOS） |
+| 启动命令 | `make launcher` 或 `make sandbox-start`；Windows 上在 `benchmark/` 下运行 `uv run --locked python -m launcher` | `python3 scripts/local_agent.py android` 或 `ios` |
+| 依赖 | Docker | Go、Python、`uv`；仅首次构建 Config Web 时需要 Docker |
+
+要控制你自己的手机：在 macOS 或 Linux 上控制 Android 手机，或在 macOS 上控制 iPhone，请使用 [使用真实手机运行本地 Agent](local-agent-real-phone.md)。在 Windows 上，请使用本页的 Launcher：iPhone 选 **iOS device**，Android 手机选 **Android (ADB)**。Linux 上不支持控制 iPhone。
+如果想在没有手机的情况下、针对模拟器或在容器中试用 Aico，请使用本页。
+
+Docker 沙箱是在没有 Aico Link 开发板的情况下运行 Aico 的最快方式。它启动的配置和 Agent 网页体验与设备开发时所用的相同，
 同时把配置和 Agent 状态保存在一个 Docker 命名卷中。
 
 此工作流适用于交互式开发、配置检查和 Agent 测试。如需可重复的任务套件、并行环境、评分和报告，
@@ -28,23 +39,29 @@ Docker 沙箱是在没有 Luckfox 开发板的情况下运行 Aico 的最快方�
 - **MobileGym simulator**：在 Docker 中模拟的 Android 手机；
 - **Android (ADB)**：通过 `adb` 连接的手机、模拟器或虚拟机；
 - **Host desktop**：这台电脑的屏幕、鼠标和键盘（macOS 和 Linux）；
-- **iPhone Mirroring**：通过 macOS iPhone 镜像连接的真实 iPhone；
-- **iOS device**：通过 WebDriverAgent 经 USB 连接的真实 iPhone（macOS）；
+- **iOS device**：通过 WebDriverAgent 经 USB 连接的真实 iPhone（macOS 或 Windows）；
 - **Virtual iPhone**：vphone-cli 虚拟 iPhone（macOS）；
 - **Custom bridge**：你已经在运行的任意 Environment Bridge。
 
-在仓库根目录下运行：
+在 macOS 或 Linux 上，从仓库根目录运行：
 
 ```bash
 make launcher
 ```
 
+Windows 用户请使用下方“获取源码”中的 PowerShell 克隆和 Launcher 启动命令，无需安装 `make`。
+
 打开启动器打印的 URL。它需要 Docker 和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)。
 关于桥接的前提条件、状态、安全性和故障排查，参见 [Aico Launcher 指南](../../benchmark/launcher/README.md)。
-在 Host desktop、iPhone Mirroring 或 iOS device 实例运行期间，请保持启动器运行：它会续期这些桥接的路由，
+在 Host desktop 或 iOS device 实例运行期间，请保持启动器运行：它会续期这些桥接的路由，
 否则这些桥接会在空闲 30 分钟后释放路由。Launcher 实例使用 PC 设置配置，包括模型、搜索、语言、日志与导出、
 Realtime/Classic 语音提供商，以及记忆保留与重置。启用容器终端时，概览页会提供指向它的链接；
 仅适用于开发板的控件不可用。ADB 设备选择和连接仍在启动器中完成。本页其余部分介绍 Compose 沙箱和手动桥接设置。
+
+如果 Windows 上连接的 iPhone 尚未准备好，请选择 **iOS device** 并点击
+**Prepare / renew iPhone**。安装流程会配对手机、引导启用开发者模式，并在本地控制台中
+使用你的 Apple ID 签名和安装 WDA，无需 Mac。启动实例前，先用 **Check** 验证 WDA
+启动情况和签名到期时间。参见 [iOS 安装要求](../../benchmark/ios_device/README.md#prerequisites-and-installation)。
 
 ## 前提条件
 
@@ -60,12 +77,41 @@ Realtime/Classic 语音提供商，以及记忆保留与重置。启用容器终
 
 ## 获取源码
 
-基础沙箱不需要递归克隆：
+在 macOS 或 Linux 上，基础沙箱不需要递归克隆：
 
 ```bash
 git clone https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
+
+### Windows（PowerShell）
+
+安装 Git、`uv` 和 Docker Desktop，并启动 Docker Desktop 的 Linux 容器引擎。
+iOS 还需要 Apple Devices、Rust 1.97.1，以及包含 **Desktop development with C++**
+工作负载和 Windows SDK 的 MSVC C++ Build Tools；也可以通过 `AICO_WDA_SIGNER`
+指定已经构建好的签名工具。
+
+未使用的 BSP 包含 `aux.c` 等 Windows 保留文件名。请在首次检出前排除该目录；
+以下 Git 设置只作用于这个仓库：
+
+```powershell
+git clone --no-checkout https://github.com/AidenAI-IO/aico-link.git aico-link-firmware
+cd aico-link-firmware
+git config core.protectNTFS false
+git config core.autocrlf false
+git sparse-checkout set --no-cone '/*' '!/pico-sdk/'
+git checkout
+cd benchmark
+uv run --locked python -m launcher
+```
+
+请保持该进程运行。在 Launcher 中构建镜像、选择 **iOS device**，先执行
+**Prepare / renew iPhone** 和 **Check**，然后保存并启动。在本地控制台中完成 Apple
+登录，在手机上确认信任和开发者模式提示。实例启动后，在 Config Web 中配置真实的模型
+提供商和 API key；默认 `fake` 模型只返回演示回复。
+代理配置参见 [Launcher 指南](../../benchmark/launcher/README.md#start-the-launcher)，
+签名和开发者授权参见 [iOS 安装指南](../../benchmark/ios_device/README.md#prerequisites-and-installation)。
+Windows iOS 请使用 Launcher；下文的 `make`/shell 示例介绍 Compose 沙箱。
 
 ## 启动沙箱
 
@@ -116,7 +162,7 @@ docker compose logs -f
 | `AICO_ENABLE_TERMINAL` | `0` | `1` 会在 Agent Web UI 的 `/webtty/` 后面启动 `ttyd`。Compose 沙箱将其设为 `1`。 |
 | `AICO_CLASSIC_VOICE` | `0` | Classic 语音需要 VAD 辅助程序和匹配的模型，而镜像中没有它们，因此 Classic 模式默认只支持文字。Config Web 仍会显示其 STT/TTS 设置并报告启动门槛；保存提供商并不会补齐缺失的运行时。启用 Classic 语音之前，请先提供运行时依赖。Realtime 模式保留文字和浏览器语音：`localhost` 是安全上下文，因此无需 TLS 浏览器麦克风即可工作。 |
 | `AICO_LOCAL_PHONE_BRIDGE` | `0` | `1` 会在环境桥接负责屏幕和输入时，让配套 App 的连接、状态和命令队列保留在本 Agent 上。ADB Android 桥接没有 Phone Bridge API，因此应为其设置此项。Aico Launcher 会为 Android (ADB) 实例自动设置。 |
-| `AICO_QUICK_ACTIONS_PRESET` | 空 | `ios_device` 或 `iphone_mirroring` 会在 Agent 启动前，将对应的内置 iOS 快捷操作预设安装为 `/userdata/agent/quick_actions.json`。Aico Launcher 会为匹配的桥接类型设置它。未修改过的预设副本会在预设变化时被替换，在清空该变量时被删除；你编辑过的 `quick_actions.json` 永远不会被覆盖。 |
+| `AICO_QUICK_ACTIONS_PRESET` | 空 | `ios_device` 会在 Agent 启动前，将内置的 iOS 快捷操作预设安装为 `/userdata/agent/quick_actions.json`。Aico Launcher 会为 iOS device 实例设置它。未修改过的预设副本会在预设变化时被替换，在清空该变量时被删除；你编辑过的 `quick_actions.json` 永远不会被覆盖。 |
 
 构建参数可以让你通过镜像源进行构建，并为构建打上标记：
 
@@ -150,35 +196,6 @@ Dockerfile 需要 BuildKit，Docker Desktop 以及安装了 `docker-buildx` 插�
 并在架构变化时把该目录移到一边。不带该标记的非空目录（来自标记出现之前创建的卷）架构未知，
 因此会被移到 `/userdata/agent/python.unknown.<timestamp>`。切换之后，请重新安装 Agent Skill 所需的 Python 软件包，
 并在不再需要旧目录时将其删除。
-
-## 配置原生本地 Agent
-
-对于直接在 macOS 或 Linux 上运行的 Agent，使用 Config Web 的主机配置。构建原生二进制文件和静态前端，
-然后在仓库根目录下启动该门户：
-
-```bash
-(cd src/agent && go build -o /absolute/path/to/agent ./cmd/daemon)
-bash scripts/build-config-web.sh
-```
-
-```bash
-/absolute/path/to/agent config-web --local-agent \
-  --config /absolute/path/to/agent-data/agent.toml \
-  --web-root "$PWD/src/config_web/dist" \
-  --agent-url http://127.0.0.1:8080
-```
-
-打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。使用与运行中守护进程的 `-dir` 相同的 `agent.toml`。
-`--local-agent` 默认使用端口 8000，并且只接受回环地址绑定。`--port` 和 `--agent-url` 支持其他本地端口。
-该命令继承主机进程的环境变量，包括显式的代理设置；它不会加载开发板的系统环境或 Wi-Fi 代理。
-
-主机配置提供模型提供商及凭据测试、主模型和决策模型、提示词和上下文限制、网页搜索、语言、时区以及 Agent/模型日志。
-API key 仍然是只写的。API 和导航都不包含开发板的 Wi-Fi、GPIO、语音硬件、存储维护、固件和系统服务控制。
-设备类型和环境桥接连接仍然是启动参数；概览页会报告运行中 Agent 的实际目标类型。
-
-保存会保留其他配置段，并请求实时重新加载。状态栏会区分已保存、待应用、已应用和失败的配置。
-Agent 离线时仍然可以保存配置；使用相同的数据目录启动它即可加载已保存的值。该门户不会启动或重启守护进程。
-现有的开发板和 Docker 沙箱配置保持不变。
 
 ## 连接环境桥接
 
@@ -296,13 +313,6 @@ AICO_ENVIRONMENT_BRIDGE_ENDPOINT=http://host.docker.internal:<bridge-port> \
 对于本项目的虚拟 iPhone 工作流，请使用 `AICO_DEVICE_TYPE=iOS`，并参见
 [vphone CLI 设置指南](../10-benchmark/vphone-cli-setup-guide-en.md)。
 
-### 通过 macOS iPhone 镜像连接真实 iPhone
-
-实验性的 [iPhone 镜像桥接](../../benchmark/iphone_mirroring/README.md) 让在 Mac 上原生运行的 Agent
-可以使用已经连接到 Apple iPhone 镜像 App 的真实 iPhone。它会截取手机窗口，并把 Agent 的坐标映射到该窗口。
-在 `benchmark/` 下使用 `python3 -m iphone_mirroring` 启动它，然后使用其 README 中的原生 Agent 参数和专用的快捷操作映射。
-该桥接绑定在 Mac 的回环地址上；文档中的工作流是在 Mac 上运行 Agent，而不是在 Docker 沙箱中。
-
 ### 主机桌面
 
 若要让 Agent 在 macOS 上操作运行基准测试的桌面会话，在 `benchmark/` 下启动主机桌面桥接：
@@ -402,4 +412,4 @@ docker compose logs -f
 
 - [Benchmark 概览](../10-benchmark/README.md)：可重复的测试套件、并行环境、评分和报告；
 - [Agent 配置](../05-agent/configuration.md)：配置字段；
-- [硬件与接线](hardware.md)：迁移到实体开发板时参考。
+- [硬件概览](hardware.md)：迁移到实体开发板时参考。

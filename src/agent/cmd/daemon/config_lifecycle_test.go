@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"sync"
@@ -11,6 +13,8 @@ import (
 	"time"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/eventqueue"
 )
 
 func TestInputLifecycleGPIOFailureCanRetrySameConfig(t *testing.T) {
@@ -543,5 +547,122 @@ func TestInputLifecycleClassicVoiceDisabled(t *testing.T) {
 				t.Fatalf("stt without Classic voice built %d dialogs or offers voice", n)
 			}
 		})
+	}
+}
+
+func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
+	for _, path := range []string{"/api/clear", "/api/clear-all"} {
+		t.Run(path, func(t *testing.T) {
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+			cfg.InputMode = "realtime"
+			cfg.QuickCapture.Enabled = new(bool)
+			runtime, err := agent.NewRuntime(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer runtime.Close()
+			server := agent.NewServer(runtime, ":0")
+			defer server.Close()
+			controller := newInputLifecycle(runtime, server)
+			defer controller.Close()
+			server.SetHistoryClear(controller.clearHistory)
+			controller.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
+			started := make(chan *eventqueue.Queue, 2)
+			queueFile := agentpath.RealtimeEventQueueFile(cfg.ConfigDir)
+			controller.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, _ <-chan struct{}) {
+				q, err := eventqueue.Open(queueFile)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				started <- q
+				<-shutdown
+				// An in-flight task may finish as the lifecycle drains.
+				if err := q.PublishWithCheckpoint(eventqueue.Event{ID: "late", Kind: "test", Version: 1, Payload: []byte(`{}`)}, "action", []byte(`{}`)); err != nil {
+					t.Error(err)
+				}
+			}
+			if err := controller.Start(cfg); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("initial lifecycle did not start")
+			}
+			response := httptest.NewRecorder()
+			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("clear returned %d: %s", response.Code, response.Body)
+			}
+			select {
+			case q := <-started:
+				if len(q.ListPending()) != 0 || len(q.Checkpoints()) != 0 {
+					t.Fatal("old task state survived history clear")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("lifecycle did not restart after clearing history")
+			}
+		})
+	}
+}
+
+func TestInputLifecycleHandoffResetResumesOnlyOnFailure(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.InputMode = "realtime"
+	cfg.QuickCapture.Enabled = new(bool)
+	runtime, err := agent.NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	server := agent.NewServer(runtime, ":0")
+	defer server.Close()
+	controller := newInputLifecycle(runtime, server)
+	defer controller.Close()
+	controller.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
+	started := make(chan struct{}, 2)
+	controller.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, _ <-chan struct{}) {
+		started <- struct{}{}
+		<-shutdown
+	}
+	if err := controller.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	waitForStart := func() {
+		t.Helper()
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("input loop did not start")
+		}
+	}
+	waitForStart()
+	resetFailed := errors.New("reset failed")
+	if err := controller.handoffReset(context.Background(), func(context.Context) error {
+		select {
+		case <-controller.done:
+		default:
+			t.Error("input loop is still running during reset")
+		}
+		return resetFailed
+	}); !errors.Is(err, resetFailed) {
+		t.Fatalf("handoff reset error = %v", err)
+	}
+	waitForStart()
+	if err := controller.handoffReset(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !controller.closed {
+		t.Fatal("input lifecycle reopened after successful handoff")
+	}
+	select {
+	case <-controller.done:
+	default:
+		t.Fatal("input loop is still running after successful handoff")
 	}
 }

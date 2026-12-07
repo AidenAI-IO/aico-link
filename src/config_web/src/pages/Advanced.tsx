@@ -113,18 +113,16 @@ export function LogsPage(props: PageProps) {
           }
         />
       </Group>
-      {(!props.model.local || props.model.container) && (
-        <Group>
-          <Button
-            className="ds-card-action"
-            disabled={busy}
-            action="export-logs"
-            onClick={() => void exportLogs()}
-          >
-            <Text value={msg('advanced.export_logs', '导出日志')} />
-          </Button>
-        </Group>
-      )}
+      <Group>
+        <Button
+          className="ds-card-action"
+          disabled={busy}
+          action="export-logs"
+          onClick={() => void exportLogs()}
+        >
+          <Text value={msg('advanced.export_logs', '导出日志')} />
+        </Button>
+      </Group>
     </div>
   );
 }

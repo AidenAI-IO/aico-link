@@ -46,6 +46,13 @@ func TestConfiguredTimeUsesSelectedTimezone(t *testing.T) {
 	if got := shanghai.Format("2006-01-02 15:04 -0700"); got != "2026-09-15 02:30 +0800" {
 		t.Fatalf("configuredTime() = %q", got)
 	}
+	// A phone can report an IANA zone outside the configurable list.
+	if got := configuredTime(utc, "Europe/Madrid").Format("-0700"); got != "+0200" {
+		t.Fatalf("configuredTime(Europe/Madrid) offset = %q", got)
+	}
+	if KnownTimezone("GMT+08:00") || KnownTimezone("Local") || !KnownTimezone("Europe/Madrid") {
+		t.Fatal("KnownTimezone accepts only IANA zone names")
+	}
 }
 
 func TestApplyTimezoneSetsPortableChildProcessTimezone(t *testing.T) {

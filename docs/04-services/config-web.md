@@ -30,7 +30,7 @@ formatting, validation and the retained editor compatibility boundary.
 The shell, navigation and live views consume one shared store. Visible device
 tabs observe storage every three seconds, configuration application and OTA
 every two seconds, and firmware every ten seconds. Agent process status is read
-on the overview, Agent log and container voice routes that need it. USB Internet,
+on the overview, Agent log and PC voice routes that need it. USB Internet,
 LAN/password and installed MCP status refresh every five seconds on their
 routes. Lightweight polling continues while OTA is idle, so externally started
 updates are detected. Full logs are polled only on firmware and OTA log routes.
@@ -81,11 +81,46 @@ TOML document, or an invalid file target.
 
 ### PC profiles
 
-Native host Agents use `config-web --local-agent`, which binds to loopback and
-serves model providers, conversation, search, MCP servers, language, time zone,
-and logs without initializing board services. Launcher containers use
-`--container-agent`, adding both Realtime and Classic voice provider settings,
-screen/notification memory retention, memory reset, and Agent support-log export.
+Native host Agents use `config-web --local-agent`, which binds to loopback.
+Launcher containers use `--container-agent`. Both serve the same PC settings,
+including Realtime and Classic voice providers, screen and notification memory
+retention, memory reset, and Agent support-log export. A memory reset clears the
+running Agent's memory and conversations. On a native host the Agent keeps
+running, while the Launcher also restarts the Agent service.
+Board profiles expose Advanced → Factory reset (`POST /api/config/reset`,
+`{"confirm":"factory-reset"}`). HTTP 202 means the request is durably accepted,
+not that cleanup has finished. The board reboots and clears user configuration,
+Agent data, recordings, Bluetooth bonds, Wi-Fi/proxy settings, administrator
+password, access tokens, and old configuration snapshots before services start.
+Device machine identity, SSH host identity, factory OTA metadata, and installed
+firmware remain. Bundled skills come from the installed firmware again.
+On an inserted SD card only the managed `aico/` subtree is erased; other files
+are preserved. If cleanup fails, including when the SD card is unreadable, the
+reset stays pending and user-data services stay stopped. After the attempt fails,
+fix the cause and reboot to retry. You can retry with the original card or
+with no card. Retrying without a card completes internal cleanup only. If
+you insert a different card, or insert one after an attempt that started with
+no card, remove it before retrying. Leave the card in place while cleanup runs.
+If automatic reboot scheduling fails after acceptance, `POST /api/device/reboot`
+remains available while configuration mutations stay blocked. Before deleting
+data, the boot worker holds the OTA updater's configured lock and rechecks the
+OTA phase. A running update, unfinished OTA recovery, or unreadable OTA state
+stops cleanup and preserves the pending reset, user data, and rollback snapshots.
+Finish OTA recovery before retrying the reset.
+
+The reset also clears old OTA logs and rebuilds the swap file. If original Agent
+configuration is unreadable, reset still clears the managed storage. For custom
+locations, it removes identifiable recordings and speaker profiles on internal
+userdata. The Advanced page reports when custom files may remain. The Agent
+retries clearing the MCU wake timer until it confirms the timer is inactive.
+
+The companion app closes the current connection and clears its setup flag,
+cached conversation, board session token, and settings sync record. It reopens
+first-run setup after a reset from the app or after recognizing a completed
+reset on USB reconnection. Wait for the board to reboot before configuring Wi-Fi again. The phone OS may require manually
+forgetting its old Bluetooth pairing; app permissions are not reset.
+The legacy `reset-config` confirmation remains compatible with older clients
+and performs the previous limited configuration reset, not a factory reset.
 The shared voice pages retain STT/TTS credentials, models, and Extra settings.
 Voice tabs select a configuration view in frontend memory without planning,
 saving, or applying a mode change. The selection survives subpage navigation and
@@ -129,13 +164,13 @@ The web interface allows:
 - Opening the browser terminal exposed by ttyd at `http://192.168.42.1:3000/webtty/`
 - Turning LAN access on or off under Advanced → LAN access, and setting, changing or clearing the device password under Advanced → Device password; the two are independent (see [LAN Access](./device-management-api.md#lan-access))
 - Switching the device language between Simplified Chinese (`zh-CN`) and English (`en-US`); this also controls user-facing Agent responses and `<tts>` content
-- Switching among registered model provider types such as OpenAI, Anthropic, OpenRouter, Kimi, Volcengine, and Ollama; Google Gemini models are available through compatible providers such as OpenRouter
+- Switching among registered model provider types such as OpenAI, Anthropic, Google Gemini, OpenRouter, Kimi, Volcengine, DeepSeek, and Ollama
 - Configuring API keys and model names
 - Selecting STT/TTS providers
 - Testing voice recognition and synthesis
 - Applying saved settings online, retrying failures, and explicitly rebooting only when USB settings require it
 - Applying saved settings online whenever the running Agent supports the change; documented restart exceptions are surfaced explicitly in the UI
-- Saving a system-default, direct, or custom proxy policy with each Wi-Fi network; custom proxy credentials are never returned to the browser
+- Saving a system-default or custom proxy policy with each Wi-Fi network; custom proxy credentials are never returned to the browser
 
 The Wi-Fi dialog accepts `http://`, `https://`, and `socks5://` proxy URLs. A
 saved policy is activated automatically when that SSID becomes current. The

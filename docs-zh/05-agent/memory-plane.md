@@ -10,7 +10,7 @@ sidebar_position: 9
 
 记忆平面将持久化状态分为四类：
 
-- 会话记忆保存当前对话和压缩后的历史；
+- 会话记忆在 `<config_dir>/sessions/backend/` 下保存对话记录和压缩分块（参见 [上下文生命周期](context-lifecycle.md#会话对话记录)）；
 - 长期记忆保存用户明确要求保存的信息，以及用户陈述的关于自身的持久事实；
 - 设备记忆保存可复用的设备、应用、导航、操作流程、校准、失败和事实知识；
 - 任务 Episode 保存不可变的执行证据，用于审计和后台整合。
@@ -94,12 +94,10 @@ persist the completed Episode
 
 ## 存储布局
 
-记忆存储在 `<config_dir>/memory/` 下。
+记忆存储在 `<config_dir>/memory/` 下。对话记录单独存储在 `<config_dir>/sessions/` 下。
 
 ```text
 memory/
-├── session/                     # active conversation memory
-├── session_archive/             # closed session logs
 ├── long_term/                   # explicit user memory
 ├── episodes/                    # immutable task Episodes
 ├── device/
@@ -126,6 +124,8 @@ memory/
 对于要求为将来的对话记住信息或规则的明确请求，Agent 必须在 `save_memory` 调用成功后才能确认已持久化。纠正已有的长期记忆时，Agent 会先召回它，并将其 `id` 和 `revision` 作为 `replaces_id` 和 `expected_revision` 传给 `save_memory`。Store 会拒绝过期的 revision 或不同的记忆类型；它不会仅凭 tags 或 entities 匹配来选择要替换的记录。
 
 `recall_session_chunks` 搜索后端 ContextManager 的共享分块索引。主题查询会匹配 tags、entities 和摘要文本，包括配置的提取词表之外的主题。显式的分块 ID 仍是精确选择器。结果保持从新到旧的顺序和所请求的数量上限。主题结果为空时，允许再进行一次更宽泛的查询，然后才报告对话历史不可用。
+
+两个召回工具按信息的来源划分，而不是按主题划分。之前的对话轮次或后台任务询问、查到、从屏幕读取或报告过的内容属于会话历史，用 `recall_session_chunks` 召回。用户主动保存的内容（包括用设备按键保存的屏幕内容）和由通知生成的记忆用 `recall_memory` 召回。当请求无法看出值存放在哪里时，Agent 会先查询这两个工具，然后才读取原始文件、操作设备或报告找不到该值。
 
 ## 设备记忆召回
 

@@ -66,6 +66,11 @@ func newRestoreTestServer(t *testing.T, target string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := server.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 	return server
 }
 

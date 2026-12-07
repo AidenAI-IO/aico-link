@@ -58,7 +58,7 @@ The default mount point is `/mnt/sdcard`, the default device setting is `auto`,
 and the default minimum free space is 64 MiB. Discovery selects exactly one
 `/sys/block/mmcblk*/device/type` with value `SD`; it excludes eMMC (`MMC`) and
 Wi-Fi (`SDIO`). It does not rely on the kernel's `removable` flag. Aico Link SCH v1
-uses `mmcblk1`; older Pico Zero configurations can use `mmcblk2`. An explicit
+uses `mmcblk1`. An explicit
 device override is preserved; ambiguous discovery requires an override.
 A card normally becomes usable only after it passes the mount and write checks;
 the busy-unmount case above is the exception to the minimum-free-space rejection.
@@ -258,7 +258,7 @@ user-facing delivery policies are outside StorageMonitor's scope.
 | Periodic monitoring | Available | Defaults to a 300-second interval |
 | Tiered classification | Available | Normal, Warning, Critical, Emergency |
 | Recovery hysteresis | Available | Prevents level flapping near thresholds |
-| Automatic cleanup | Available | LLM HTTP logs, audio archives, session archives |
+| Automatic cleanup | Available | Python temp files, tool-result artifacts, LLM HTTP logs, audio archives, Temporary Memory, task episodes, Notification Context, legacy session archives |
 | Post-cleanup resampling | Available | Final state always comes from statfs |
 | Degraded write controls | Available | Suspends non-essential persistence |
 | Write-error remediation | Available | Handles ENOSPC and EROFS |
@@ -285,8 +285,9 @@ The default Agent configuration directory is /userdata/agent. Important persiste
 | --- | --- |
 | Agent main log | /userdata/agent/log/agent.log |
 | LLM HTTP logs | /userdata/agent/log/llm-http-*.log |
-| Session data | /userdata/agent/memory |
-| Session archives | /userdata/agent/memory/session_archive |
+| Session data | /userdata/agent/sessions |
+| Long-term, device, and episode memory | /userdata/agent/memory |
+| Legacy session archives | /userdata/agent/memory/session_archive |
 | Long-term memory | /userdata/agent/memory/long_term |
 | Audio archives | /userdata/audio |
 | Agent configuration | /userdata/agent/agent.toml |
@@ -434,9 +435,22 @@ The runtime builds cleanup stages from the configured retention arrays.
 | Audio archives | 30 days, keep up to 10 | Warning | Only touches the audio archive directory |
 | Audio archives | 7 days, keep up to 3 | Critical | Only touches the audio archive directory |
 | Audio archives | 0 days, keep none | Emergency | Only touches the audio archive directory |
-| Session archives | 30 days | Warning | Does not touch the active session or long-term memory |
+| Legacy session archives | 30 days | Warning | Only touches `memory/session_archive/`; does not touch `sessions/` or long-term memory |
 
 A retention value of 0 creates an emergency cleanup stage. The default session_archive_retention_days value is [30], so an all-session-archives emergency stage is not enabled unless 0 is explicitly added.
+
+Current builds no longer write `memory/session_archive/`: conversation history lives in the ContextManager transcripts and compaction chunks under `sessions/` (see [Session Memory Compaction](session-memory.md)). The session-archive cleaner stays registered to reclaim archives left by older builds.
+
+The runtime also registers these cleaners at minimum level Normal:
+
+| Cleaner | Data | Protection |
+| --- | --- | --- |
+| `python_userbase` | Python temp files; see [Python Package Cleanup](#python-package-cleanup) | Retains the Python user base below Emergency |
+| `tool_result_artifacts` | Expired tool-result artifacts and unreferenced per-session artifact directories under `sessions/backend/` | Keeps artifacts still referenced by persisted sessions |
+| `temporary_memory_expired` | Temporary Memory records past `expires_at` | Rebuilds the index; keeps unexpired records |
+| `episode_retention` | Task episodes under `memory/episodes/` that ended more than 30 days ago, and the oldest beyond 1000 | Keeps running episodes and episodes cited by an active memory |
+
+Notification Context stages are listed in [Notification Memory Stages](#notification-memory-stages).
 
 #### Notification Memory Stages
 
@@ -458,10 +472,12 @@ At Critical and Emergency levels the monitor also marks
 `notification_context` unavailable, so Agent pauses new BLE consumption until
 the storage level recovers. Existing unprocessed JSONL remains protected.
 
-This is not a reuse of an existing Episode cleaner. The current Episode pipeline
-has no retention cleaner for `memory/episodes/`; its bounded processing ledger
-only removes old terminal statuses. Device Memory TTL is likewise a recall
-filter rather than physical storage reclamation.
+Task episodes have their own `episode_retention` cleaner, registered at Normal
+level. It deletes episode directories, with their index entries, that ended
+more than 30 days ago, and the oldest episodes beyond 1000. Running episodes and
+episodes cited as evidence by an active Long-Term or Device Memory are always
+kept. Device Memory TTL is a recall filter rather than physical storage
+reclamation.
 
 #### Python Package Cleanup
 
@@ -505,7 +521,7 @@ Warning triggers cleanup but does not disable capabilities. Critical and Emergen
 | --- | --- |
 | llm_http_log | Stops new raw LLM HTTP logs |
 | audio_archive | Stops new audio archives |
-| session_archive | Stops new session archives |
+| session_archive | Legacy category; current builds write no session archives |
 | session_persistence | Keeps the in-memory session and marks persistence as pending |
 
 Capabilities are recalculated after every successful check and recover automatically when storage returns to a safe level.
@@ -612,6 +628,7 @@ targets can be empty or contain these cleanup categories:
 - llm_http_log
 - audio_archive
 - session_archive
+- notification_context
 
 Full cleaner names are also accepted. Unknown categories, abbreviations, unknown JSON fields, trailing JSON documents, and request bodies larger than 64 KB return HTTP 400.
 

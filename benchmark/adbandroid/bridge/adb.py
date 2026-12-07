@@ -209,7 +209,7 @@ class ADBAndroidDevice:
         self._screen_size = size
         return size
 
-    def screenshot_jpeg(self) -> tuple[bytes, int, int]:
+    def screenshot_jpeg(self, quality: int | None = None) -> tuple[bytes, int, int]:
         """Capture the screen, downscale, and return (jpeg_bytes, width, height).
 
         Width/height are the scaled JPEG dimensions. Coordinate conversion must
@@ -228,7 +228,7 @@ class ADBAndroidDevice:
             new_height = max(1, round(image.height * self.screenshot_max_width / image.width))
             image = image.resize((self.screenshot_max_width, new_height))
         buffer = io.BytesIO()
-        image.save(buffer, format="JPEG", quality=self.jpeg_quality)
+        image.save(buffer, format="JPEG", quality=quality or self.jpeg_quality, subsampling=2)
         return buffer.getvalue(), image.width, image.height
 
     # ---- actions ---------------------------------------------------------
