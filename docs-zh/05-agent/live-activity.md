@@ -196,7 +196,7 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 
 `display` 是手机显示的内容：
 
-- `stage`：`thinking`、`acting`、`observing`、`recovering`、`answering`、`waiting_app`、`waiting_user`、`canceling`、`completed`、`failed` 或 `canceled`。
+- `stage`：`thinking`、`acting`、`observing`、`recovering`、`answering`、`waiting_app`、`waiting_user`、`canceling`、`completed`、`failed` 或 `canceled`；`/api/live-activity/current` 没有可显示的任务时为 `standby`。
 - `title`：完整状态名称，供辅助功能和系统提醒使用。
 - `short`：灵动岛收起态的短词，最多四个汉字或十个拉丁字符，跳转提示为 `点我跳转`。
 - `detail`：当前步骤。

@@ -17,6 +17,8 @@ const (
 	LiveActivityStageFailed      = "failed"
 	LiveActivityStageCanceled    = "canceled"
 	LiveActivityStageCanceling   = "canceling"
+	// LiveActivityStageStandby is the idle snapshot: no task to show.
+	LiveActivityStageStandby = "standby"
 )
 
 // Status occupies its own compact region with at most four Chinese characters.
@@ -63,6 +65,7 @@ var liveActivityStages = map[string]liveActivityStageCopy{
 	LiveActivityStageFailed:      {title: liveActivityCopy{"任务失败", "Task failed"}, short: liveActivityCopy{"失败", "Failed"}},
 	LiveActivityStageCanceled:    {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"停止", "Stopped"}},
 	LiveActivityStageCanceling:   {title: liveActivityCopy{"正在停止任务", "Stopping task"}, short: liveActivityCopy{"停止中", "Stopping"}},
+	LiveActivityStageStandby:     {title: liveActivityCopy{"Aico", "Aico"}, short: liveActivityCopy{"待命", "Ready"}},
 }
 
 // liveActivityTool is how one tool appears on the phone: its name in the chat
@@ -414,32 +417,33 @@ var liveActivityProgressSteps = map[string]liveActivityProgress{
 
 // Step details that are not a single tool's own.
 var (
-	liveActivityProcessingRequest = liveActivityCopy{"正在处理请求", "Processing request"}
-	liveActivityAnalyzingTask     = liveActivityCopy{"正在分析任务并准备下一步", "Analyzing the task and preparing the next step"}
-	liveActivityAnalyzingScreen   = liveActivityCopy{"正在分析屏幕并准备下一步", "Reading the screen and preparing the next step"}
-	liveActivityPreparingAnswer   = liveActivityCopy{"正在整理结果", "Preparing the results"}
-	liveActivityPlanningPrefix    = liveActivityCopy{"规划：", "Planning: "}
-	liveActivityUpdatingPlan      = liveActivityCopy{"正在根据你的输入调整计划", "Updating the plan from your input"}
-	liveActivityOpenAicoApp       = liveActivityCopy{"打开 Aico App 以继续", "Open Aico App to continue"}
-	liveActivityVerifyingLaunch   = liveActivityCopy{"已请求打开，正在确认目标页面", "Launch requested; checking the target screen"}
-	liveActivityFinishedPrefix    = liveActivityCopy{"已完成：", "Finished: "}
-	liveActivityProblemPrefix     = liveActivityCopy{"出现问题：", "Problem: "}
-	liveActivityOpeningTarget     = liveActivityCopy{"正在打开%s", "Opening %s"}
-	liveActivityOpeningWebpage    = liveActivityCopy{"正在打开网页", "Opening webpage"}
-	liveActivityOpeningMessages   = liveActivityCopy{"正在打开短信编辑", "Opening message composer"}
-	liveActivityOpeningMail       = liveActivityCopy{"正在打开邮件编辑", "Opening email composer"}
-	liveActivityOpeningPhone      = liveActivityCopy{"正在打开拨号", "Opening phone"}
-	liveActivityReadingClipboard  = liveActivityCopy{"正在读取剪贴板", "Reading clipboard"}
-	liveActivityWritingClipboard  = liveActivityCopy{"正在写入剪贴板", "Writing clipboard"}
-	liveActivityCreatingEvent     = liveActivityCopy{"正在创建日历事件", "Creating calendar event"}
-	liveActivityCheckingCalendar  = liveActivityCopy{"正在查看日历", "Checking calendar"}
-	liveActivityDeletingEvent     = liveActivityCopy{"正在删除日历事件", "Deleting calendar event"}
-	liveActivityCreatingContact   = liveActivityCopy{"正在创建联系人", "Creating contact"}
-	liveActivityUpdatingContact   = liveActivityCopy{"正在更新联系人", "Updating contact"}
-	liveActivityCheckingNotices   = liveActivityCopy{"正在查看通知", "Checking notifications"}
-	liveActivitySendingNotice     = liveActivityCopy{"正在发送通知", "Sending notification"}
-	liveActivityCompleted         = liveActivityCopy{"已完成", "Completed"}
-	liveActivityFailed            = liveActivityCopy{"失败", "Failed"}
-	liveActivityCanceled          = liveActivityCopy{"已取消", "Canceled"}
-	liveActivityDefaultTitle      = liveActivityCopy{"Aico 任务", "Aico task"}
+	liveActivityProcessingRequest  = liveActivityCopy{"正在处理请求", "Processing request"}
+	liveActivityAnalyzingTask      = liveActivityCopy{"正在分析任务并准备下一步", "Analyzing the task and preparing the next step"}
+	liveActivityAnalyzingScreen    = liveActivityCopy{"正在分析屏幕并准备下一步", "Reading the screen and preparing the next step"}
+	liveActivityPreparingAnswer    = liveActivityCopy{"正在整理结果", "Preparing the results"}
+	liveActivityPlanningPrefix     = liveActivityCopy{"规划：", "Planning: "}
+	liveActivityUpdatingPlan       = liveActivityCopy{"正在根据你的输入调整计划", "Updating the plan from your input"}
+	liveActivityOpenAicoApp        = liveActivityCopy{"打开 Aico App 以继续", "Open Aico App to continue"}
+	liveActivityVerifyingLaunch    = liveActivityCopy{"已请求打开，正在确认目标页面", "Launch requested; checking the target screen"}
+	liveActivityFinishedPrefix     = liveActivityCopy{"已完成：", "Finished: "}
+	liveActivityProblemPrefix      = liveActivityCopy{"出现问题：", "Problem: "}
+	liveActivityOpeningTarget      = liveActivityCopy{"正在打开%s", "Opening %s"}
+	liveActivityOpeningWebpage     = liveActivityCopy{"正在打开网页", "Opening webpage"}
+	liveActivityOpeningMessages    = liveActivityCopy{"正在打开短信编辑", "Opening message composer"}
+	liveActivityOpeningMail        = liveActivityCopy{"正在打开邮件编辑", "Opening email composer"}
+	liveActivityOpeningPhone       = liveActivityCopy{"正在打开拨号", "Opening phone"}
+	liveActivityReadingClipboard   = liveActivityCopy{"正在读取剪贴板", "Reading clipboard"}
+	liveActivityWritingClipboard   = liveActivityCopy{"正在写入剪贴板", "Writing clipboard"}
+	liveActivityCreatingEvent      = liveActivityCopy{"正在创建日历事件", "Creating calendar event"}
+	liveActivityCheckingCalendar   = liveActivityCopy{"正在查看日历", "Checking calendar"}
+	liveActivityDeletingEvent      = liveActivityCopy{"正在删除日历事件", "Deleting calendar event"}
+	liveActivityCreatingContact    = liveActivityCopy{"正在创建联系人", "Creating contact"}
+	liveActivityUpdatingContact    = liveActivityCopy{"正在更新联系人", "Updating contact"}
+	liveActivityCheckingNotices    = liveActivityCopy{"正在查看通知", "Checking notifications"}
+	liveActivitySendingNotice      = liveActivityCopy{"正在发送通知", "Sending notification"}
+	liveActivityCompleted          = liveActivityCopy{"已完成", "Completed"}
+	liveActivityFailedDetail       = liveActivityCopy{"任务没有完成，详情见 App", "The task didn't finish; see the app"}
+	liveActivityFinishingOperation = liveActivityCopy{"正在结束当前操作", "Finishing the current operation"}
+	liveActivityCanceled           = liveActivityCopy{"已取消", "Canceled"}
+	liveActivityDefaultTitle       = liveActivityCopy{"Aico 任务", "Aico task"}
 )

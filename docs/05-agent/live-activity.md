@@ -359,7 +359,8 @@ finishes. `can_stop` only controls the displayed task's stop button.
 `display` is what the phone shows:
 
 - `stage`: `thinking`, `acting`, `observing`, `recovering`, `answering`,
-  `waiting_app`, `waiting_user`, `canceling`, `completed`, `failed`, or `canceled`.
+  `waiting_app`, `waiting_user`, `canceling`, `completed`, `failed`, or `canceled`;
+  `standby` when `/api/live-activity/current` has no task to show.
 - `title`: the full state name for accessibility and system alerts.
 - `short`: the compact Dynamic Island word, up to four Chinese characters or
   ten Latin characters, including the return prompt `点我跳转`.

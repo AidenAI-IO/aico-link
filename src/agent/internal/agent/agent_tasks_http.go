@@ -214,7 +214,7 @@ func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
 		case agenttask.StatusCancelled:
 			live.CancelTask(task.ID)
 		case agenttask.StatusFailed:
-			live.FailTask(task.ID, task.Error)
+			live.FailTask(task.ID)
 		}
 	}
 }

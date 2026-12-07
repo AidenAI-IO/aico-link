@@ -284,14 +284,15 @@ func checkLiveActivityWords(t *testing.T, name string, words ...liveActivityCopy
 
 func TestServerLabelsChatToolsInTheAgentLanguage(t *testing.T) {
 	server := &Server{liveActivity: NewLiveActivityManager(LiveActivityConfig{}, "zh-CN", newTestLogger())}
-	for tool, want := range map[string]string{toolSearchLaunchApp: "查找并打开应用", "mcp_ticket_lookup": "使用工具", "": ""} {
+	searchLabel := liveActivityToolFor(toolSearchLaunchApp).label.in("zh-CN")
+	for tool, want := range map[string]string{toolSearchLaunchApp: searchLabel, "mcp_ticket_lookup": liveActivityUnknownTool.label.in("zh-CN"), "": ""} {
 		if got := server.withToolLabel(Message{Type: runEventToolCall, ToolName: tool}).ToolLabel; got != want {
 			t.Errorf("tool %q: label = %q, want %q", tool, got, want)
 		}
 	}
 	server.runtime = &Runtime{config: Config{Locale: "zh-CN"}}
 	server.liveActivity = nil
-	if got := server.withToolLabel(Message{ToolName: toolSearchLaunchApp}).ToolLabel; got != "查找并打开应用" {
+	if got := server.withToolLabel(Message{ToolName: toolSearchLaunchApp}).ToolLabel; got != searchLabel {
 		t.Errorf("Live Activity disabled: chat label = %q", got)
 	}
 }
@@ -365,8 +366,11 @@ func TestLiveActivityCompletedRetentionExpiresAndWakesPhone(t *testing.T) {
 				manager.localNotifyQueue = make(chan struct{}, 1)
 				manager.SetVoiceActive(true)
 				manager.StartTask("first", "First task")
-				manager.CompleteTask("first", "Done")
+				manager.CompleteTask("first", "<tts>Done</tts>\n\nThe full written answer")
 				<-manager.localNotifyQueue
+				if state := manager.Snapshot("first"); state.Display.Detail != "Done" {
+					t.Fatalf("result detail = %q, want the spoken summary without markup", state.Display.Detail)
+				}
 				time.Sleep(liveActivityCompletedRetention - time.Nanosecond)
 				if state := manager.SnapshotCurrentForPhone(""); state.Status != LiveActivityStatusCompleted {
 					t.Fatalf("result expired early: %+v", state)
@@ -789,7 +793,7 @@ func TestChatResultErrorIncludesQueuedMessages(t *testing.T) {
 		},
 	}
 	server.liveActivity.StartTask("req-1", "Do a task")
-	server.liveActivity.FailTask("req-1", "boom")
+	server.liveActivity.FailTask("req-1")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/chat/result?request_id=req-1", nil)
 	rec := httptest.NewRecorder()

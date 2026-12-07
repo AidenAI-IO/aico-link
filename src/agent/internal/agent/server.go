@@ -2048,7 +2048,7 @@ func (s *Server) handleChatAsync(
 					pending.messages = append(pending.messages, errorMsg)
 				}
 				if s.liveActivity != nil {
-					s.liveActivity.FailTask(requestID, err.Error())
+					s.liveActivity.FailTask(requestID)
 				}
 				pending.err = err.Error()
 			}
@@ -2406,7 +2406,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			if canceled {
 				s.liveActivity.CancelTask(req.RequestID)
 			} else {
-				s.liveActivity.FailTask(req.RequestID, err.Error())
+				s.liveActivity.FailTask(req.RequestID)
 			}
 		}
 		if canceled {

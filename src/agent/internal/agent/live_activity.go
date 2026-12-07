@@ -339,7 +339,7 @@ func (m *LiveActivityManager) CompleteTask(requestID, output string) *LiveActivi
 // human handoff.
 func (m *LiveActivityManager) completeTask(requestID, output string) *LiveActivityState {
 	return m.finishTask(requestID, LiveActivityStageCompleted, firstNonEmptyString([]string{
-		truncateLiveActivityText(output, 120),
+		truncateLiveActivityText(liveActivityResultText(output), 120),
 		liveActivityCompleted.in(m.currentLocale()),
 	}), false)
 }
@@ -358,7 +358,7 @@ func (m *LiveActivityManager) pauseForHumanHandoff(requestID, output string) *Li
 	}
 	state.Locale = locale
 	state.show(locale, LiveActivityStageWaitingUser, nil, truncateLiveActivityText(firstNonEmptyString([]string{
-		output,
+		liveActivityResultText(output),
 		state.Display.Detail,
 		liveActivityToolFor(toolUserActionStep).step.in(locale),
 	}), 120), nil)
@@ -373,8 +373,19 @@ func (m *LiveActivityManager) pauseForHumanHandoff(requestID, output string) *Li
 	return &state
 }
 
-func (m *LiveActivityManager) FailTask(requestID, message string) *LiveActivityState {
-	return m.finishTask(requestID, LiveActivityStageFailed, m.failureDetail(message), false)
+// liveActivityResultText is the reply's spoken summary when it has one: the
+// <tts> markup is not text for the phone, and the summary is the short form.
+func liveActivityResultText(output string) string {
+	if spoken := speech.BuildText(output); spoken != "" {
+		return spoken
+	}
+	return output
+}
+
+// FailTask ends a task as failed. The phone shows a fixed line, never the
+// error: private tools can echo the user's data in an error.
+func (m *LiveActivityManager) FailTask(requestID string) *LiveActivityState {
+	return m.finishTask(requestID, LiveActivityStageFailed, liveActivityFailedDetail.in(m.currentLocale()), false)
 }
 
 // FailTaskUnlessSettled fails a task only while it is still in a non-terminal
@@ -382,15 +393,8 @@ func (m *LiveActivityManager) FailTask(requestID, message string) *LiveActivityS
 // observes the cancellation afterwards must not overwrite that outcome with a
 // failure. The check and the transition share the manager lock so both terminal
 // updates cannot race.
-func (m *LiveActivityManager) FailTaskUnlessSettled(requestID, message string) *LiveActivityState {
-	return m.finishTask(requestID, LiveActivityStageFailed, m.failureDetail(message), true)
-}
-
-func (m *LiveActivityManager) failureDetail(message string) string {
-	return firstNonEmptyString([]string{
-		truncateLiveActivityText(message, 160),
-		liveActivityFailed.in(m.currentLocale()),
-	})
+func (m *LiveActivityManager) FailTaskUnlessSettled(requestID string) *LiveActivityState {
+	return m.finishTask(requestID, LiveActivityStageFailed, liveActivityFailedDetail.in(m.currentLocale()), true)
 }
 
 func (m *LiveActivityManager) CancelTask(requestID string) *LiveActivityState {
@@ -411,7 +415,7 @@ func (m *LiveActivityManager) MarkTaskCanceling(requestID string) {
 	}
 	locale := m.currentLocale()
 	state.Locale = locale
-	state.show(locale, LiveActivityStageCanceling, nil, liveActivityCopy{"正在结束当前操作", "Finishing the current operation"}.in(locale), nil)
+	state.show(locale, LiveActivityStageCanceling, nil, liveActivityFinishingOperation.in(locale), nil)
 	state.CanStop = false
 	state.ShowsProgress = false
 	state.UpdatedAt = time.Now()
@@ -687,7 +691,11 @@ func (m *LiveActivityManager) SnapshotCurrentForPhone(phoneID string) *LiveActiv
 		RequestID: "aico_standby", PhoneID: strings.TrimSpace(phoneID),
 		Locale: locale, Status: LiveActivityStatusReady,
 		VoiceActive: m.voiceActive.Load(), UpdatedAt: time.Now(),
-		Display: LiveActivityDisplay{Stage: "standby", Title: "Aico", Short: liveActivityCopy{"待命", "Ready"}.in(locale)},
+		Display: LiveActivityDisplay{
+			Stage: LiveActivityStageStandby,
+			Title: liveActivityStages[LiveActivityStageStandby].title.in(locale),
+			Short: liveActivityStages[LiveActivityStageStandby].short.in(locale),
+		},
 	}
 }
 

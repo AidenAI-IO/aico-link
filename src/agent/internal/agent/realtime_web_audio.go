@@ -333,6 +333,8 @@ func (w *webRealtimeAudio) dropQueuedSpeech() {
 		}
 	}
 	w.out = kept
+	// The playback_stop that follows also clears the client's preview, so
+	// both records start empty and a later clear needs no frame.
 	w.queuedPreview = ""
 	w.sentPreview = ""
 	w.speechGen++
@@ -755,6 +757,15 @@ func (p webRealtimePlayback) SetPlaybackPreview(text string) {
 		return
 	}
 	w.queuedPreview = text
+	// Only the latest preview matters: drop one still waiting, so transcript
+	// deltas cannot fill the queue that holds speech.
+	kept := w.out[:0]
+	for _, queued := range w.out {
+		if queued.preview == nil {
+			kept = append(kept, queued)
+		}
+	}
+	w.out = kept
 	frame := controlFrame(map[string]string{"type": "playback_text", "text": text})
 	frame.preview = &text
 	overflow := w.enqueueLocked(frame)

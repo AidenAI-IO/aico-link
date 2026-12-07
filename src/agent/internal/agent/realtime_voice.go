@@ -213,7 +213,10 @@ type RealtimeVoiceStatus struct {
 // browser start may queue behind it. A text session is never shown as voice
 // mode, and a browser start ends it so the voice conversation can begin.
 type realtimeVoiceController struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// notifyMu orders Live Activity voice updates: each reads the status
+	// and applies it as one step, so the last one applied is the latest.
+	notifyMu sync.Mutex
 	activate func()
 	pending  *webRealtimeAudio
 	active   *RealtimeVoiceSession
@@ -305,6 +308,9 @@ func (s *Server) EndRealtimeVoiceSession(session *RealtimeVoiceSession, reason s
 
 func (s *Server) notifyLiveActivityVoice() {
 	if s.liveActivity != nil {
+		c := &s.realtimeVoice
+		c.notifyMu.Lock()
+		defer c.notifyMu.Unlock()
 		s.liveActivity.SetVoiceActive(s.RealtimeVoiceStatus().State != "idle")
 	}
 }

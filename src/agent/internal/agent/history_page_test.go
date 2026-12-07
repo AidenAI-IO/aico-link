@@ -251,7 +251,7 @@ func TestLiveActivityManagerFailTaskUnlessSettledKeepsCanceledState(t *testing.T
 	manager.StartTask("req-cancel", "Do a task")
 
 	manager.CancelTask("req-cancel")
-	state := manager.FailTaskUnlessSettled("req-cancel", "realtime voice session ended")
+	state := manager.FailTaskUnlessSettled("req-cancel")
 
 	if state == nil || state.Status != LiveActivityStatusCanceled {
 		t.Fatalf("status = %#v, want the task to stay canceled", state)
@@ -265,13 +265,13 @@ func TestLiveActivityManagerFailTaskUnlessSettledStillFailsRunningTask(t *testin
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 	manager.StartTask("req-run", "Do a task")
 
-	state := manager.FailTaskUnlessSettled("req-run", "connect realtime voice model: context deadline exceeded")
+	state := manager.FailTaskUnlessSettled("req-run")
 
 	if state == nil || state.Status != LiveActivityStatusFailed {
 		t.Fatalf("status = %#v, want failed", state)
 	}
-	if state.Display.Stage != LiveActivityStageFailed || !strings.Contains(state.Display.Detail, "deadline exceeded") {
-		t.Fatalf("display = %#v, want the failure reason", state.Display)
+	if state.Display.Stage != LiveActivityStageFailed {
+		t.Fatalf("display = %#v, want failed", state.Display)
 	}
 }
 

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -167,12 +168,19 @@ func TestWebRealtimePlaybackPreviewIsBoundedAndDroppedOnInterruption(t *testing.
 			t.Fatalf("synthesis write = %d, %v", n, err)
 		}
 	}
-	if len(web.out) != 2 || len([]rune(web.queuedPreview)) != 160 || !strings.HasPrefix(web.queuedPreview, "你好") {
+	if len(web.out) != 1 || len([]rune(web.queuedPreview)) != 160 || !strings.HasPrefix(web.queuedPreview, "你好") {
 		t.Fatalf("incremental preview was not bounded: frames=%d text=%q", len(web.out), web.queuedPreview)
 	}
 	SetPlaybackPreview(playback, stream.preview+"不会改变预览")
-	if len(web.out) != 2 {
+	if len(web.out) != 1 {
 		t.Fatal("unchanged preview queued another frame")
+	}
+	// Transcript deltas outnumber the send queue; only the latest waits.
+	for i := 0; i <= webRealtimeSendQueue; i++ {
+		SetPlaybackPreview(playback, fmt.Sprintf("delta %d", i))
+	}
+	if web.closed() || len(web.out) != 1 {
+		t.Fatalf("previews filled the send queue: closed=%v frames=%d", web.closed(), len(web.out))
 	}
 	if err := web.Playback().WritePlayChunk(1, []byte{1, 2}, false); err != nil {
 		t.Fatal(err)

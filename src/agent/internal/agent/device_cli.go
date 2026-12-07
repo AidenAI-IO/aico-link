@@ -490,9 +490,14 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 	return result, ctx.Err()
 }
 
+// reportScreenWait shows the settle step after an action this shell sent. A
+// wait before any action has nothing to settle, so the shell keeps its own
+// result.
 func (c *deviceCLICapture) reportScreenWait(ctx context.Context) {
+	if !c.activityReported {
+		return
+	}
 	if report, ok := ctx.Value(deviceCLIActivityKey{}).(func(RunEvent)); ok {
-		c.activityReported = true
 		report(RunEvent{Type: runEventToolProgress, ProgressKey: toolProgressWaitStableScreen})
 	}
 }
