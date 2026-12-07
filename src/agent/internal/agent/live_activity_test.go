@@ -271,7 +271,9 @@ func TestLiveActivityCatalogWordsFitThePhone(t *testing.T) {
 		}
 		checkLiveActivityWords(t, "tool "+name, tool.label, tool.step, tool.short)
 	}
-	checkLiveActivityWords(t, "voice", liveActivityVoiceActive, liveActivityVoiceSpeaking.title, liveActivityVoiceSpeaking.short)
+	checkLiveActivityWords(t, "phone words", liveActivityConnectingDetail, liveActivityConnectedDetail,
+		liveActivityDisconnectedDetail, liveActivityVoiceActive, liveActivityEndVoice, liveActivityEndingVoice,
+		liveActivityStopTask, liveActivityVoiceSpeaking.title, liveActivityVoiceSpeaking.short)
 	checkLiveActivityWords(t, "unknown tool", liveActivityUnknownTool.label, liveActivityUnknownTool.step, liveActivityUnknownTool.short)
 	for key, step := range liveActivityProgressSteps {
 		if !stages[step.stage] {
@@ -666,20 +668,22 @@ func TestServerLiveActivityCurrentEmpty(t *testing.T) {
 			Status string            `json:"status"`
 			State  LiveActivityState `json:"live_activity"`
 		}
-		// The phone's voice words come with standby, in the Agent language.
-		var voice struct {
+		// The words the phone keeps for its own states come along, in the
+		// Agent language.
+		var local struct {
 			State struct {
-				VoiceDisplay LiveActivityVoiceDisplay `json:"voice_display"`
+				LocalDisplay LiveActivityLocalDisplay `json:"local_display"`
 			} `json:"live_activity"`
 		}
-		if err := json.Unmarshal(body, &resp); err != nil || json.Unmarshal(body, &voice) != nil {
+		if err := json.Unmarshal(body, &resp); err != nil || json.Unmarshal(body, &local) != nil {
 			t.Fatalf("decode %s: %v", body, err)
 		}
 		if rec.Code != http.StatusOK || resp.Status != "ok" || resp.State.Status != LiveActivityStatusReady || resp.State.CanStop || resp.State.VoiceActive != active || resp.State.PhoneID != "phone-id" {
 			t.Fatalf("voice=%t standby snapshot = %+v", active, resp)
 		}
-		if voice.State.VoiceDisplay != liveActivityVoiceDisplayIn("en-US") || voice.State.VoiceDisplay.SpeakingShort == "" {
-			t.Fatalf("voice_display = %+v", voice.State.VoiceDisplay)
+		words := local.State.LocalDisplay
+		if words != liveActivityLocalDisplayIn("en-US") || words.Standby != resp.State.Display || words.Disconnected.Stage != LiveActivityStageDisconnected {
+			t.Fatalf("local_display = %+v, standby = %+v", words, resp.State.Display)
 		}
 	}
 }

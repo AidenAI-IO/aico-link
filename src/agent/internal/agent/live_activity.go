@@ -50,22 +50,14 @@ type LiveActivityState struct {
 	observingScreen bool
 }
 
-// MarshalJSON adds stop_display while the task can be stopped, so the phone's
-// feedback for a stop tap shows the same words as the canceling stage that
-// follows it. voice_display always comes along: the phone may start voice or
-// play a reply between snapshots.
+// MarshalJSON adds local_display to every snapshot: the words for what the
+// phone shows on its own, which it keeps for when the board is unreachable.
 func (s LiveActivityState) MarshalJSON() ([]byte, error) {
 	type wire LiveActivityState
-	out := struct {
+	return json.Marshal(struct {
 		wire
-		StopDisplay  *LiveActivityDisplay     `json:"stop_display,omitempty"`
-		VoiceDisplay LiveActivityVoiceDisplay `json:"voice_display"`
-	}{wire: wire(s), VoiceDisplay: liveActivityVoiceDisplayIn(s.Locale)}
-	if s.CanStop {
-		display := liveActivityCancelingDisplay(s.Locale)
-		out.StopDisplay = &display
-	}
-	return json.Marshal(out)
+		LocalDisplay LiveActivityLocalDisplay `json:"local_display"`
+	}{wire: wire(s), LocalDisplay: liveActivityLocalDisplayIn(s.Locale)})
 }
 
 func liveActivityCancelingDisplay(locale string) LiveActivityDisplay {
@@ -91,23 +83,47 @@ type LiveActivityDisplay struct {
 	TimerStartedAt *time.Time `json:"timer_started_at,omitempty"`
 }
 
-// LiveActivityVoiceDisplay holds the words for the phone's own voice session.
-// The board cannot tell when the phone is playing a reply, so the phone
-// decides when to show them; the board only writes them.
-type LiveActivityVoiceDisplay struct {
+// LiveActivityLocalDisplay holds the words for what the phone shows on its
+// own: standby and its USB connection states while it cannot ask the board,
+// a stop it is waiting on, its voice session, and its control buttons. The
+// board writes every word; the phone only decides when each applies.
+type LiveActivityLocalDisplay struct {
+	Standby      LiveActivityDisplay `json:"standby"`
+	Connecting   LiveActivityDisplay `json:"connecting"`
+	Connected    LiveActivityDisplay `json:"connected"`
+	Disconnected LiveActivityDisplay `json:"disconnected"`
+	// Stopping is the canceling display a stop tap shows before the board answers.
+	Stopping LiveActivityDisplay `json:"stopping"`
 	// SpeakingTitle and SpeakingShort replace standby while a reply plays.
 	SpeakingTitle string `json:"speaking_title"`
 	SpeakingShort string `json:"speaking_short"`
-	// ActiveTitle describes a voice session while nothing plays.
-	ActiveTitle string `json:"active_title"`
+	// VoiceActiveTitle describes a voice session while nothing plays.
+	VoiceActiveTitle string `json:"voice_active_title"`
+	// Control button labels.
+	EndVoice    string `json:"end_voice"`
+	EndingVoice string `json:"ending_voice"`
+	StopTask    string `json:"stop_task"`
 }
 
-func liveActivityVoiceDisplayIn(locale string) LiveActivityVoiceDisplay {
+func liveActivityLocalDisplayIn(locale string) LiveActivityLocalDisplay {
 	locale = liveActivityLocale(locale)
-	return LiveActivityVoiceDisplay{
-		SpeakingTitle: liveActivityVoiceSpeaking.title.in(locale),
-		SpeakingShort: liveActivityVoiceSpeaking.short.in(locale),
-		ActiveTitle:   liveActivityVoiceActive.in(locale),
+	phoneState := func(stage string, detail liveActivityCopy) LiveActivityDisplay {
+		var state LiveActivityState
+		state.show(locale, stage, nil, detail.in(locale), nil)
+		return state.Display
+	}
+	return LiveActivityLocalDisplay{
+		Standby:          phoneState(LiveActivityStageStandby, liveActivityCopy{}),
+		Connecting:       phoneState(LiveActivityStageConnecting, liveActivityConnectingDetail),
+		Connected:        phoneState(LiveActivityStageConnected, liveActivityConnectedDetail),
+		Disconnected:     phoneState(LiveActivityStageDisconnected, liveActivityDisconnectedDetail),
+		Stopping:         liveActivityCancelingDisplay(locale),
+		SpeakingTitle:    liveActivityVoiceSpeaking.title.in(locale),
+		SpeakingShort:    liveActivityVoiceSpeaking.short.in(locale),
+		VoiceActiveTitle: liveActivityVoiceActive.in(locale),
+		EndVoice:         liveActivityEndVoice.in(locale),
+		EndingVoice:      liveActivityEndingVoice.in(locale),
+		StopTask:         liveActivityStopTask.in(locale),
 	}
 }
 

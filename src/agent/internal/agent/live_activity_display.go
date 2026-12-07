@@ -19,6 +19,11 @@ const (
 	LiveActivityStageCanceling   = "canceling"
 	// LiveActivityStageStandby is the idle snapshot: no task to show.
 	LiveActivityStageStandby = "standby"
+	// The phone enters its USB connection stages itself, in the words of the
+	// board's local_display: the board cannot describe a link it is not on.
+	LiveActivityStageConnecting   = "connecting"
+	LiveActivityStageConnected    = "connected"
+	LiveActivityStageDisconnected = "disconnected"
 )
 
 // Status occupies its own compact region with at most four Chinese characters.
@@ -54,25 +59,34 @@ type liveActivityStageCopy struct {
 }
 
 var liveActivityStages = map[string]liveActivityStageCopy{
-	LiveActivityStageThinking:    {title: liveActivityCopy{"思考中", "Thinking"}, short: liveActivityCopy{"思考", "Think"}},
-	LiveActivityStageActing:      {title: liveActivityCopy{"操作中", "Working"}, short: liveActivityCopy{"操作", "Working"}},
-	LiveActivityStageObserving:   {title: liveActivityCopy{"查看屏幕", "Checking screen"}, short: liveActivityCopy{"看屏幕", "Screen"}},
-	LiveActivityStageRecovering:  {title: liveActivityCopy{"操作受阻", "Action blocked"}, short: liveActivityCopy{"受阻", "Blocked"}},
-	LiveActivityStageAnswering:   {title: liveActivityCopy{"整理结果", "Preparing results"}, short: liveActivityCopy{"整理结果", "Summarize"}},
-	LiveActivityStageWaitingApp:  {title: liveActivityCopy{"打开 Aico App", "Open Aico App"}, short: liveActivityCopy{"点我跳转", "Open app"}},
-	LiveActivityStageWaitingUser: {title: liveActivityCopy{"请你接管", "Your turn"}, short: liveActivityCopy{"请求接管", "Take over"}},
-	LiveActivityStageCompleted:   {title: liveActivityCopy{"任务完成", "Task completed"}, short: liveActivityCopy{"完成", "Done"}},
-	LiveActivityStageFailed:      {title: liveActivityCopy{"任务失败", "Task failed"}, short: liveActivityCopy{"失败", "Failed"}},
-	LiveActivityStageCanceled:    {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"停止", "Stopped"}},
-	LiveActivityStageCanceling:   {title: liveActivityCopy{"正在停止任务", "Stopping task"}, short: liveActivityCopy{"停止中", "Stopping"}},
-	LiveActivityStageStandby:     {title: liveActivityCopy{"Aico", "Aico"}, short: liveActivityCopy{"待命", "Ready"}},
+	LiveActivityStageThinking:     {title: liveActivityCopy{"思考中", "Thinking"}, short: liveActivityCopy{"思考", "Think"}},
+	LiveActivityStageActing:       {title: liveActivityCopy{"操作中", "Working"}, short: liveActivityCopy{"操作", "Working"}},
+	LiveActivityStageObserving:    {title: liveActivityCopy{"查看屏幕", "Checking screen"}, short: liveActivityCopy{"看屏幕", "Screen"}},
+	LiveActivityStageRecovering:   {title: liveActivityCopy{"操作受阻", "Action blocked"}, short: liveActivityCopy{"受阻", "Blocked"}},
+	LiveActivityStageAnswering:    {title: liveActivityCopy{"整理结果", "Preparing results"}, short: liveActivityCopy{"整理结果", "Summarize"}},
+	LiveActivityStageWaitingApp:   {title: liveActivityCopy{"打开 Aico App", "Open Aico App"}, short: liveActivityCopy{"点我跳转", "Open app"}},
+	LiveActivityStageWaitingUser:  {title: liveActivityCopy{"请你接管", "Your turn"}, short: liveActivityCopy{"请求接管", "Take over"}},
+	LiveActivityStageCompleted:    {title: liveActivityCopy{"任务完成", "Task completed"}, short: liveActivityCopy{"完成", "Done"}},
+	LiveActivityStageFailed:       {title: liveActivityCopy{"任务失败", "Task failed"}, short: liveActivityCopy{"失败", "Failed"}},
+	LiveActivityStageCanceled:     {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"停止", "Stopped"}},
+	LiveActivityStageCanceling:    {title: liveActivityCopy{"正在停止任务", "Stopping task"}, short: liveActivityCopy{"停止中", "Stopping"}},
+	LiveActivityStageStandby:      {title: liveActivityCopy{"Aico", "Aico"}, short: liveActivityCopy{"待命", "Ready"}},
+	LiveActivityStageConnecting:   {title: liveActivityCopy{"正在连接 Aico App", "Connecting to Aico App"}, short: liveActivityCopy{"连接中", "Linking"}},
+	LiveActivityStageConnected:    {title: liveActivityCopy{"Aico App 已连接", "Aico App connected"}, short: liveActivityCopy{"已连接", "Linked"}},
+	LiveActivityStageDisconnected: {title: liveActivityCopy{"硬件已断开", "Hardware disconnected"}, short: liveActivityCopy{"未连接", "Offline"}},
 }
 
-// The phone's voice session is not a stage: the phone draws these over the
-// board's state while its own session runs or a reply plays.
+// Words for what the phone shows on its own (see LiveActivityLocalDisplay).
+// The voice session is not a stage: the phone draws it over the board's state.
 var (
-	liveActivityVoiceSpeaking = liveActivityStageCopy{title: liveActivityCopy{"正在播报", "Speaking"}, short: liveActivityCopy{"播报中", "Speaking"}}
-	liveActivityVoiceActive   = liveActivityCopy{"语音会话进行中", "Voice conversation active"}
+	liveActivityConnectingDetail   = liveActivityCopy{"正在建立本地连接", "Establishing local connection"}
+	liveActivityConnectedDetail    = liveActivityCopy{"已连接", "Connected"}
+	liveActivityDisconnectedDetail = liveActivityCopy{"重新连接 Aico App 后即可继续", "Reopen Aico App to continue"}
+	liveActivityVoiceSpeaking      = liveActivityStageCopy{title: liveActivityCopy{"正在播报", "Speaking"}, short: liveActivityCopy{"播报中", "Speaking"}}
+	liveActivityVoiceActive        = liveActivityCopy{"语音会话进行中", "Voice conversation active"}
+	liveActivityEndVoice           = liveActivityCopy{"挂断语音", "End voice"}
+	liveActivityEndingVoice        = liveActivityCopy{"正在挂断", "Ending voice"}
+	liveActivityStopTask           = liveActivityCopy{"终止任务", "Stop task"}
 )
 
 // liveActivityTool is how one tool appears on the phone: its name in the chat

@@ -49,11 +49,11 @@ stage picks the icon, the colour, and whether the elapsed timer runs.
 - `standby`: no task is active or retained. The board returns it with its own
   words (“待命” / “Ready”). The app creates the standby Live Activity before or
   while entering background so Dynamic Island remains an entry point back to
-  the Aico companion app, and reuses the board's last standby words when it has
-  to create one natively.
-- `connecting` / `connected` / `disconnected`: the app's own USB connection
-  states. The board cannot describe a link it is not on, so the app writes
-  these displays itself.
+  the Aico companion app, drawing it in the board's `local_display` words.
+- `connecting` / `connected` / `disconnected`: the phone's USB connection
+  states. The phone decides when it enters them, because the board cannot
+  describe a link it is not on; their words come from the board's
+  `local_display`.
 - `thinking`, `acting`, `observing`, `answering`: the task is running.
   `observing` covers screen capture and the model request that reads the new
   screenshot. Text-only model requests enter `thinking` immediately, rather
@@ -88,7 +88,7 @@ Voice is independent of task progress. `voice_active` adds a small phone badge
 to the cat while a voice conversation is starting or running. When replies play
 on the phone, native playback state changes the badge to a speaker in both
 Realtime and Classic modes. Only `standby` temporarily displays the board's
-`voice_display.speaking_short` (“播报中” / “Speaking”); task steps, retained outcomes, handoff, and connection states keep
+`local_display.speaking_short` (“播报中” / “Speaking”); task steps, retained outcomes, handoff, and connection states keep
 their own text. Playback does not change the task's `stage`, ID, timer, or stop
 control. On playback end or interruption, the widget shows the latest underlying
 state. The optional `voice_playing` flag belongs to the App's Activity content,
@@ -162,6 +162,9 @@ presentation and does not add states to the task manager. The board catalog in
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
 | `canceled` | 已停止 / Stopped | 停止 / Stopped |
 | `standby` | Aico | 待命 / Ready |
+| `connecting` | 正在连接 Aico App / Connecting to Aico App | 连接中 / Linking |
+| `connected` | Aico App 已连接 / Aico App connected | 已连接 / Linked |
+| `disconnected` | 硬件已断开 / Hardware disconnected | 未连接 / Offline |
 
 Many intermediate steps share a stage. Distinct steps update `short` and
 `detail` even when `stage` stays the same; for example, a Device CLI batch moves
@@ -169,12 +172,12 @@ through the touch, the wait for the page, and the screen read within `acting`
 and `observing`. Short words fit four Chinese characters or ten Latin
 characters.
 
-The board owns task semantics and copy. The App and widget lay the words out
-and never translate tool names, progress keys, or stages themselves. The App
-writes only what the board cannot know: its USB connection states, when its
-own voice session is active or playing, and the pending feedback of its voice
-button before the board answers. The words for voice come from the board's
-`voice_display`, and a pending task stop uses the board's `stop_display`.
+The board owns task semantics and every word the Live Activity shows. The App
+and widget lay the words out and never write, translate, or store copy of their
+own. The App decides only what the board cannot know: when it is connecting,
+connected, or offline, when its own voice session is active or playing, and
+that a stop or hang-up tap is pending. The words for all of those come from the
+board's `local_display`.
 
 After the manager accepts a cancellation, the task shows `canceling` with
 “正在结束当前操作” / “Finishing the current operation” until the executor stops.
@@ -225,16 +228,21 @@ When an async chat request provides a `request_id`, the Agent maintains a
 ```
 
 `voice_active` reports the independent voice conversation, even after the task
-finishes. `can_stop` only controls the displayed task's stop button. While it is
-true, the snapshot also carries `stop_display`: the `canceling` display the task
-will show once its cancellation is accepted. The App shows those words as soon as
-the stop button is tapped, before the board answers.
+finishes. `can_stop` only controls the displayed task's stop button.
 
-Every snapshot also carries `voice_display`, the words for the phone's own voice
-session: `speaking_short` and `speaking_title` while a reply plays, and
-`active_title` while the session is open with nothing playing. The board cannot
-tell when the phone plays audio, so the App decides when each applies. Without
-these words the widget keeps the board's state and shows only the badge.
+Every snapshot also carries `local_display`, the words for what the phone shows
+on its own, in the Agent language:
+
+- `standby`, `connecting`, `connected`, `disconnected`: full displays for the
+  states the phone enters while it cannot ask the board.
+- `stopping`: the `canceling` display a stop tap shows before the board answers.
+- `speaking_short` and `speaking_title` while a reply plays on the phone, and
+  `voice_active_title` while the voice session is open with nothing playing.
+- `end_voice`, `ending_voice`, `stop_task`: the control button labels.
+
+The App keeps the latest `local_display` for each language as its only copy of
+these words. Before it has received any, it shows none of these states; a
+reachable board is asked for its snapshot first.
 
 `status` is the task lifecycle:
 
@@ -319,7 +327,7 @@ When no matching active or retained task exists, the endpoint returns standby
 with the independent voice indicator:
 
 ```json
-{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"voice_display":{"speaking_title":"Speaking","speaking_short":"Speaking","active_title":"Voice conversation active"}}}
+{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"local_display":{"standby":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"connecting":{...},"connected":{...},"disconnected":{...},"stopping":{...},"speaking_title":"Speaking","speaking_short":"Speaking","voice_active_title":"Voice conversation active","end_voice":"End voice","ending_voice":"Ending voice","stop_task":"Stop task"}}}
 ```
 
 `GET /api/chat/result?request_id=<id>&offset=<n>` also includes a

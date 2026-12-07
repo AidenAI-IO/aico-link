@@ -33,8 +33,8 @@ Agent 会合并状态变化引起的 Wake 通知，最多大约每 750 ms 发送
 
 实时活动显示什么由开发板决定。每份快照都带有一个 `display` 对象，其中包含 `stage` 以及手机要显示的全部文字，语言与 Agent 设置一致（`zh-CN` 或 `en-US`）。iOS 小组件只负责排版：stage 决定图标、颜色，以及是否显示已用时间计时器。
 
-- `standby`：没有活动或保留任务。开发板返回该状态及其文案（“待命” / “Ready”）。App 在进入后台之前或进入后台期间创建待机实时活动，使灵动岛始终是返回 Aico 配套 App 的入口；需要在原生层创建时，沿用开发板最近一次下发的待命文案。
-- `connecting` / `connected` / `disconnected`：App 自己的 USB 连接状态。开发板无法描述自己不在其上的链路，因此由 App 自行填写这些显示内容。
+- `standby`：没有活动或保留任务。开发板返回该状态及其文案（“待命” / “Ready”）。App 在进入后台之前或进入后台期间创建待机实时活动，使灵动岛始终是返回 Aico 配套 App 的入口；显示时使用开发板 `local_display` 中的文案。
+- `connecting` / `connected` / `disconnected`：手机的 USB 连接状态。开发板无法描述自己不在其上的链路，因此由手机决定何时进入这些状态；文案来自开发板的 `local_display`。
 - `thinking`、`acting`、`observing`、`answering`：任务正在执行。`observing` 涵盖截图及读取新截图的模型请求。纯文本模型请求会立即进入 `thinking`，而不是停留在上一个工具上。Realtime 和 Classic 模式下，`answering` 都显示“整理结果” / “Preparing results”，表示后台正在整理任务结果，不表示语音已经开始播放。
 - `recovering`：某个工具失败，任务仍在继续。不会显示错误文本，因为私密工具可能在错误中回显用户数据。
 - `waiting_app`：某个操作需要配套 App 位于前台。短状态显示 `点我跳转` / `Open app`，点击实时活动即可打开 Aico。
@@ -45,7 +45,7 @@ Agent 会合并状态变化引起的 Wake 通知，最多大约每 750 ms 发送
 
 App 维护返回入口时读取开发板当前快照，不再根据本地没有跟踪中的聊天就假定待命。刷新失败时保留现有显示。本地仅用于连接维护的更新不能覆盖任务或保留结果；原生更新队列也执行此规则，即使 JavaScript 错过了更新的板端状态也不会覆盖。确认物理断连时仍显示未连接。只有权威板端快照能将任务内容替换为待命。
 
-语音与任务进度相互独立。语音会话正在连接或运行时，`voice_active` 会在猫旁叠加小电话标记。Realtime 和 Classic 模式下，回复在手机上播放时，原生播放状态会将标记改为喇叭。只有 `standby` 会临时显示开发板的 `voice_display.speaking_short`（“播报中” / “Speaking”）；任务步骤、保留的结果、接管请求和连接状态继续显示各自的文本。播放不改变任务的 `stage`、ID、计时或停止按钮。播放结束或被打断后，小组件显示最新的底层状态。可选的 `voice_playing` 标记属于 App 的 Activity 内容，不属于板端 API。语音开始和结束使用与任务变化相同的合并 BLE Wake；本机播放变化直接更新 ActivityKit，不依赖 JavaScript。
+语音与任务进度相互独立。语音会话正在连接或运行时，`voice_active` 会在猫旁叠加小电话标记。Realtime 和 Classic 模式下，回复在手机上播放时，原生播放状态会将标记改为喇叭。只有 `standby` 会临时显示开发板的 `local_display.speaking_short`（“播报中” / “Speaking”）；任务步骤、保留的结果、接管请求和连接状态继续显示各自的文本。播放不改变任务的 `stage`、ID、计时或停止按钮。播放结束或被打断后，小组件显示最新的底层状态。可选的 `voice_playing` 标记属于 App 的 Activity 内容，不属于板端 API。语音开始和结束使用与任务变化相同的合并 BLE Wake；本机播放变化直接更新 ActivityKit，不依赖 JavaScript。
 
 待命时播放语音，展开态和锁屏可以显示本次回复前 160 个字符中的最多两行，替代通用的播报描述。Realtime 使用助手语音转写；Classic 使用送入 TTS 的文本。这是回复预览，不是逐字同步字幕。可选的 `playback_text` 消息通过本地语音连接传输；App 合并文本更新，并仅在播放期间填入 `voice_preview`。播放停止或被打断后移除可见文本。任务细节和保留结果始终优先，即使喇叭标记仍在显示。
 
@@ -80,10 +80,13 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
 | `canceled` | 已停止 / Stopped | 停止 / Stopped |
 | `standby` | Aico | 待命 / Ready |
+| `connecting` | 正在连接 Aico App / Connecting to Aico App | 连接中 / Linking |
+| `connected` | Aico App 已连接 / Aico App connected | 已连接 / Linked |
+| `disconnected` | 硬件已断开 / Hardware disconnected | 未连接 / Offline |
 
 多个中间步骤可以共用一个 stage。不同步骤即使 stage 不变，也会更新 `short` 和 `detail`；例如 Device CLI 批处理会在 `acting` 和 `observing` 中依次展示触屏、等待页面和读取屏幕。短词最多四个汉字或十个拉丁字符。
 
-任务语义和文案归开发板所有。App 和小组件只负责排版，不自行翻译工具名、进度 key 或 stage。App 只填写开发板无法得知的内容：USB 连接状态、本机语音会话何时进行或播放，以及开发板响应之前语音按钮的处理中反馈。语音相关文案来自开发板的 `voice_display`，任务停止的处理中状态使用开发板的 `stop_display`。
+任务语义以及实时活动显示的每一个文字都归开发板所有。App 和小组件只负责排版，不自行编写、翻译或保存文案。App 只决定开发板无法得知的内容：何时正在连接、已连接或离线，本机语音会话何时进行或播放，以及停止或挂断的点击正在处理中。这些状态的文案全部来自开发板的 `local_display`。
 
 管理器接受取消后，任务显示 `canceling`，说明为“正在结束当前操作” / “Finishing the current operation”，直到执行器停止。迟到的进度不能恢复执行状态，终态也不会被迟到的模型输出覆盖。
 
@@ -124,9 +127,16 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 }
 ```
 
-`voice_active` 表示独立的语音会话，任务结束后仍然有效。`can_stop` 只控制当前任务的停止按钮。为 true 时，快照还会带上 `stop_display`，即任务被接受取消后将显示的 `canceling` 内容。点击停止按钮后，App 在开发板响应之前就直接显示这份文案。
+`voice_active` 表示独立的语音会话，任务结束后仍然有效。`can_stop` 只控制当前任务的停止按钮。
 
-每份快照还带有 `voice_display`，即手机本机语音会话的文案：回复播放时使用 `speaking_short` 和 `speaking_title`，会话进行但没有播放时使用 `active_title`。开发板无法得知手机何时在播放音频，因此由 App 决定何时使用哪一项。缺少这些文案时，小组件保持开发板的状态，只显示标记。
+每份快照还带有 `local_display`，即手机自行显示的内容所用的文案，语言与 Agent 设置一致：
+
+- `standby`、`connecting`、`connected`、`disconnected`：手机无法询问开发板时进入的状态的完整显示内容。
+- `stopping`：点击停止后、开发板响应之前显示的 `canceling` 内容。
+- 回复在手机上播放时使用 `speaking_short` 和 `speaking_title`，语音会话进行但没有播放时使用 `voice_active_title`。
+- `end_voice`、`ending_voice`、`stop_task`：控制按钮的名称。
+
+App 按语言保留最新的 `local_display`，这是它唯一的一份文案。收到之前不会显示这些状态；开发板可访问时会先读取它的快照。
 
 `status` 表示任务生命周期：
 
@@ -190,7 +200,7 @@ GET /api/live-activity/current?phone_id=<stable-phone-id>
 当不存在匹配的活动任务或保留任务时，接口返回带独立语音标记的待命状态：
 
 ```json
-{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"voice_display":{"speaking_title":"Speaking","speaking_short":"Speaking","active_title":"Voice conversation active"}}}
+{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"local_display":{"standby":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"connecting":{...},"connected":{...},"disconnected":{...},"stopping":{...},"speaking_title":"Speaking","speaking_short":"Speaking","voice_active_title":"Voice conversation active","end_voice":"End voice","ending_voice":"Ending voice","stop_task":"Stop task"}}}
 ```
 
 `GET /api/chat/result?request_id=<id>&offset=<n>` 也包含 `live_activity` 字段，因此前台聊天轮询可以通过同一个本地原生模块更新 ActivityKit。
