@@ -48,36 +48,6 @@ func TestDiscoverSDCard(t *testing.T) {
 	}
 }
 
-func TestLargestPartitionSkipsSmallLeadingPartitions(t *testing.T) {
-	root := t.TempDir()
-	add := func(name, sectors string) {
-		t.Helper()
-		dir := filepath.Join(root, "mmcblk1", name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if sectors != "" {
-			if err := os.WriteFile(filepath.Join(dir, "size"), []byte(sectors+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	add("queue", "") // sysfs attribute directories are not partitions
-	if got := largestPartition(root, "mmcblk1"); got != "" {
-		t.Fatalf("unpartitioned card selected %q", got)
-	}
-	add("mmcblk1p1", "90522") // the boot partition of a system image
-	if got := largestPartition(root, "mmcblk1"); got != "mmcblk1p1" {
-		t.Fatalf("single partition: got %q", got)
-	}
-	add("mmcblk1p2", "6920192")
-	add("mmcblk1p10", "6920192") // the same size: the lower number wins
-	add("mmcblk1p3", "")         // unreadable size counts as empty
-	if got := largestPartition(root, "mmcblk1"); got != "mmcblk1p2" {
-		t.Fatalf("got %q, want the largest partition mmcblk1p2", got)
-	}
-}
-
 func TestStorageDeviceDefaultsAndOverride(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	if err := os.WriteFile(path, []byte("[storage_settings.storage]\n"), 0o644); err != nil {

@@ -1572,41 +1572,19 @@ func (o *realStorageOps) setDevice(device string) {
 	o.mu.Unlock()
 }
 
-// largestPartition returns the partition of device with the most sectors, or
-// "" when the kernel sees none. Cards often carry a small partition ahead of
-// the data one (an EFI system partition, the boot partition of a system image).
-// Equal sizes resolve to the lowest partition number.
-func largestPartition(sysBlock, device string) string {
-	entries, err := os.ReadDir(filepath.Join(sysBlock, device))
-	if err != nil {
-		return ""
-	}
-	best, bestNumber, bestSectors := "", 0, uint64(0)
-	for _, entry := range entries {
-		number, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), device+"p"))
-		if err != nil || !strings.HasPrefix(entry.Name(), device+"p") {
-			continue
-		}
-		raw, _ := os.ReadFile(filepath.Join(sysBlock, device, entry.Name(), "size"))
-		sectors, _ := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
-		if best == "" || sectors > bestSectors || (sectors == bestSectors && number < bestNumber) {
-			best, bestNumber, bestSectors = entry.Name(), number, sectors
-		}
-	}
-	return best
-}
-
-// CardDevice checks /sys/block for the controller and uses the largest
+// CardDevice checks /sys/block for the controller and prefers the first
 // partition; cards formatted without a partition table use the whole device.
 func (o *realStorageOps) CardDevice() (string, bool) {
 	device := o.currentDevice()
 	if device == "" {
 		return "", false
 	}
-	if _, err := os.Stat(filepath.Join("/sys/block", device)); err != nil {
+	sysPath := filepath.Join("/sys/block", device)
+	if _, err := os.Stat(sysPath); err != nil {
 		return "", false
 	}
-	if part := largestPartition("/sys/block", device); part != "" {
+	part := device + "p1"
+	if _, err := os.Stat(filepath.Join(sysPath, part)); err == nil {
 		return "/dev/" + part, true
 	}
 	return "/dev/" + device, true
@@ -1622,7 +1600,8 @@ func (o *realStorageOps) CardIsBlank() bool {
 	if device == "" {
 		return false
 	}
-	if largestPartition("/sys/block", device) != "" {
+	sysPath := filepath.Join("/sys/block", device)
+	if _, err := os.Stat(filepath.Join(sysPath, device+"p1")); err == nil {
 		return false // kernel sees a partition table
 	}
 	dev := "/dev/" + device
