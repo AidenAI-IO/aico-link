@@ -433,3 +433,63 @@ func TestMemoryDocsRetriesAForgetWhoseRecordRemovalFailed(t *testing.T) {
 		t.Fatalf("retried forget stayed pending: %+v", pending)
 	}
 }
+
+// A forget whose removal keeps failing is retried on a schedule, including
+// after a restart, without another wake event.
+func TestMemoryDocsSchedulesTheRetryOfAPendingForget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the removal fail")
+	}
+	ctx := context.Background()
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: &scriptedModel{}}, memoryPlane: plane}
+	defer runtime.TaskManager().Close()
+	longTerm := plane.longTerm
+	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	records, err := memoryDocsRecords(ctx, longTerm, memoryDocsRecordLimit)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records=%+v err=%v", records, err)
+	}
+	// A previous process recorded the forget after its removal failed.
+	store := runtime.memoryDocStore()
+	consolidator := &memoryDocsConsolidator{store: store}
+	if err := consolidator.persistPendingForget(map[string]int{"employer": records[0].revision}); err != nil {
+		t.Fatal(err)
+	}
+	recordDir := filepath.Dir(longTerm.memoryPath("employer"))
+	if err := os.Chmod(recordDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(recordDir, 0o700)
+
+	processor := &memoryDocsProcessor{runtime: runtime, forgetRetryDelay: 20 * time.Millisecond}
+	worker := newMemoryWorker(processor, time.Millisecond)
+	if err := worker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Stop()
+	// Let the first attempts fail, then let the removal succeed.
+	time.Sleep(150 * time.Millisecond)
+	if _, err := os.Stat(longTerm.memoryPath("employer")); err != nil {
+		t.Fatalf("fixture: the removal did not fail: %v", err)
+	}
+	if err := os.Chmod(recordDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, err := os.Stat(longTerm.memoryPath("employer"))
+		if os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pending forget was not retried: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pending := store.readStateForTest().PendingForget; len(pending) != 0 {
+		t.Fatalf("retried forget stayed pending: %+v", pending)
+	}
+}

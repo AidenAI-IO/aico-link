@@ -1105,12 +1105,46 @@ func (r *Runtime) consolidateMemoryDocsNow(ctx context.Context) error {
 // memory processors.
 type memoryDocsProcessor struct {
 	runtime *Runtime
+	// forgetRetryDelay spaces retries of a forgotten record whose removal
+	// keeps failing. Zero uses memoryDocsForgetRetryDelay.
+	forgetRetryDelay time.Duration
 }
+
+// memoryDocsForgetRetryDelay is how long the worker waits before it retries
+// removing a forgotten record whose removal failed.
+const memoryDocsForgetRetryDelay = 5 * time.Minute
 
 func (p *memoryDocsProcessor) Initialize() error { return nil }
 
+// NextRunAt schedules the retry of a forget left by an earlier process, so a
+// record the user asked to forget does not wait for an unrelated wake event.
 func (p *memoryDocsProcessor) NextRunAt(context.Context) (time.Time, error) {
-	return time.Time{}, nil
+	if !p.forgetPending() {
+		return time.Time{}, nil
+	}
+	return time.Now(), nil
+}
+
+func (p *memoryDocsProcessor) forgetPending() bool {
+	store := p.runtime.memoryDocStore()
+	if store == nil {
+		return false
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return len(store.readStateLocked().PendingForget) > 0
+}
+
+// forgetRetryAt is when to retry forgets whose removal failed, or zero.
+func (p *memoryDocsProcessor) forgetRetryAt() time.Time {
+	if !p.forgetPending() {
+		return time.Time{}
+	}
+	delay := p.forgetRetryDelay
+	if delay <= 0 {
+		delay = memoryDocsForgetRetryDelay
+	}
+	return time.Now().Add(delay)
 }
 
 func (p *memoryDocsProcessor) ProcessBatch(ctx context.Context, _ func() bool) (MemoryBatchResult, error) {
@@ -1124,7 +1158,7 @@ func (p *memoryDocsProcessor) ProcessBatch(ctx context.Context, _ func() bool) (
 	store.mu.Lock()
 	state := store.readStateLocked()
 	store.mu.Unlock()
-	return MemoryBatchResult{HasPending: state.RecordsPending || state.MaterialPending}, nil
+	return MemoryBatchResult{HasPending: state.RecordsPending || state.MaterialPending, NextRunAt: p.forgetRetryAt()}, nil
 }
 
 func (p *memoryDocsProcessor) logBatchError(err error) {

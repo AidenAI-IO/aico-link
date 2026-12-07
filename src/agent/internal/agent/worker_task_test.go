@@ -644,3 +644,24 @@ func TestWorkerTruncationRetryStaysInsideTheContextWindow(t *testing.T) {
 		t.Fatalf("err=%v attempts=%v, want truncation without a retry that cannot fit", err, full.maxTokens)
 	}
 }
+
+// A provider that reports no prompt usage still gets a retry bounded by the
+// context window, using the locally estimated prompt size.
+func TestWorkerTruncationRetryEstimatesAMissingPromptUsage(t *testing.T) {
+	prompt := func(tokens int) []llms.MessageContent {
+		return []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, strings.Repeat("字", tokens))}
+	}
+	capped := &windowedTruncatingModel{window: 16384, truncateAt: 1}
+	tracked := &workerModel{Model: capped, maxTokens: 4000}
+	if _, err := tracked.GenerateContent(context.Background(), prompt(10000)); err != nil {
+		t.Fatal(err)
+	}
+	if len(capped.maxTokens) != 2 || capped.maxTokens[1] != 6384 {
+		t.Fatalf("max tokens per attempt = %v, want [4000 6384]", capped.maxTokens)
+	}
+	full := &windowedTruncatingModel{window: 16384, truncateAt: 1}
+	tracked = &workerModel{Model: full, maxTokens: 4000}
+	if _, err := tracked.GenerateContent(context.Background(), prompt(12384)); !errors.Is(err, errModelOutputTruncated) || len(full.maxTokens) != 1 {
+		t.Fatalf("err=%v attempts=%v, want truncation without a retry that cannot fit", err, full.maxTokens)
+	}
+}
