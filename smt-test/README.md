@@ -116,7 +116,8 @@ same files, such as the images copied back from the build host. The script
 finds the outputs at the paths above, runs the station's own checks on them
 (MCU image header, GX8002 size, pack and `bootx` hashes), and stops without
 leaving a folder if a required file is missing or would be refused. It warns
-when the GX8002 `.config` differs from the `aico_link_sch_v2` preset. Copy
+when the GX8002 `.config` differs from the `aico_link_sch_v2` preset, or
+cannot be compared because the folder lacks the config or the preset. Copy
 the finished folder to the station PC.
 
 ## Layout

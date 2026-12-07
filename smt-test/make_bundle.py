@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from smt_test import flash  # noqa: E402  (bundle paths and tool hashes)
@@ -77,13 +78,28 @@ def git(source, *args):
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def public_url(url):
+    """The remote without any user name, password or token in it."""
+    if "://" not in url:
+        return url  # scp-style git@host:path carries no secret
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port:
+        host += f":{parts.port}"
+    return urllib.parse.urlunsplit(parts._replace(netloc=host))
+
+
 def source_lines(source):
-    """Where the files came from: the checkout's commit, or the plain folder."""
+    """Where the files came from: the checkout's commit, or the plain folder.
+    Only a folder that is itself the top of a checkout counts: git also finds
+    an enclosing repository, whose commit says nothing about copied files."""
     lines = [f"Source:  {os.path.abspath(source)}"]
+    top = git(source, "rev-parse", "--show-toplevel")
     commit = git(source, "rev-parse", "HEAD")
-    if commit is None:
+    if top is None or commit is None or os.path.realpath(top) != os.path.realpath(source):
         return lines + ["Git:     not a git checkout; see build-metadata or the build log for the commit"]
-    remote = git(source, "remote", "get-url", "origin") or "no origin"
+    remote = git(source, "remote", "get-url", "origin")
+    remote = public_url(remote) if remote else "no origin"
     branch = git(source, "rev-parse", "--abbrev-ref", "HEAD") or "?"
     dirty = git(source, "status", "--porcelain", "--untracked-files=no")
     return lines + [f"Remote:  {remote}", f"Branch:  {branch}", f"Commit:  {commit}",
@@ -127,8 +143,10 @@ def gx_preset_note(source, copied):
     build, and the station flashes any image it is given."""
     preset = os.path.join(source, GX_PRESET)
     config = copied.get("gx8002/build.config")
-    if not (config and os.path.isfile(preset)):
-        return None
+    if not config:
+        return "Config:  WARNING: no .config or build.config in the source; not checked against the preset"
+    if not os.path.isfile(preset):
+        return f"Config:  WARNING: {GX_PRESET} not in the source; not checked against the preset"
     if config_lines(config) == config_lines(preset):
         return f"Config:  matches {GX_PRESET}"
     return f"Config:  WARNING: differs from {GX_PRESET}; rebuild with that preset for production boards"
@@ -190,12 +208,12 @@ def main(argv=None):
         for target, source in sources.items():
             print(f"{target}:", flush=True)
             images += add_target(args.out, target, source)
+        lines = [f"{sha256_file(os.path.join(args.out, relative))}  {relative}" for relative in sorted(images)]
+        with open(os.path.join(args.out, "SHA256SUMS"), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(lines) + "\n")
     except BaseException:
         shutil.rmtree(args.out, ignore_errors=True)
         raise
-    lines = [f"{sha256_file(os.path.join(args.out, relative))}  {relative}" for relative in sorted(images)]
-    with open(os.path.join(args.out, "SHA256SUMS"), "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
     overview = flash.bundle_overview(os.path.abspath(args.out))
     print(f"Bundle ready: {os.path.abspath(args.out)}")
     print(json.dumps(overview, ensure_ascii=False, indent=2))
