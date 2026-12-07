@@ -242,12 +242,16 @@ func TestXAISpekoCredentialUsesClientSecretSubprotocol(t *testing.T) {
 		_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"id": "sess_1"}})
 		_, _, _ = conn.ReadMessage()
 		_ = conn.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "sess_1"}})
+		// Keep the provider alive until the client closes its ready session.
+		_, _, _ = conn.ReadMessage()
 	}))
 	defer server.Close()
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"
-	if _, err := (XAIProvider{Endpoint: endpoint, AuthSubprotocol: true}).Open(context.Background(), SessionConfig{APIKey: "delegated", Model: "grok-voice-latest"}); err != nil {
+	session, err := (XAIProvider{Endpoint: endpoint, AuthSubprotocol: true}).Open(context.Background(), SessionConfig{APIKey: "delegated", Model: "grok-voice-latest"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer session.Close()
 }
 
 func TestXAIIntermediateCompletedDoesNotFinalizeUserTranscript(t *testing.T) {

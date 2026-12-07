@@ -1,0 +1,67 @@
+.loading-placeholder {
+  display: grid;
+  gap: 0.65rem;
+  width: 100%;
+  padding: 0.75rem 0;
+  color: inherit;
+}
+
+.loading-placeholder-bar {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  height: 0.75rem;
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.loading-placeholder-bar:nth-child(3n + 2) {
+  width: 78%;
+}
+
+.loading-placeholder-bar:nth-child(3n + 3) {
+  width: 56%;
+}
+
+.loading-placeholder-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 15%,
+    color-mix(in srgb, currentColor 13%, transparent) 50%,
+    transparent 85%
+  );
+  transform: translateX(-100%);
+  animation: placeholder-shimmer 1.5s ease-in-out infinite;
+}
+
+.loading-placeholder--line {
+  display: inline-grid;
+  width: 5rem;
+  max-width: 100%;
+  padding: 0;
+  vertical-align: middle;
+}
+
+.loading-placeholder--screen {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  padding: 1.25rem;
+  align-content: center;
+}
+
+@keyframes placeholder-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-placeholder-bar::after {
+    animation: none;
+    transform: none;
+  }
+}

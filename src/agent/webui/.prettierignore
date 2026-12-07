@@ -1,0 +1,3 @@
+node_modules
+dist
+../internal/agent/web_ui/assets

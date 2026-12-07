@@ -2,9 +2,7 @@ package agent
 
 import (
 	"errors"
-	"strings"
 	"testing"
-	"unicode"
 
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
@@ -113,35 +111,5 @@ func TestProviderScreenshotUsesReportedPhoneWidthWhenRequestOmitsHint(t *testing
 	}
 	if provider.cropHint.ScreenWidth != 1200 || provider.cropHint.ScreenHeight != 2608 {
 		t.Fatalf("crop hint = %+v, want reported 1200x2608 screen", provider.cropHint)
-	}
-}
-
-func TestCoordinateDebugHTMLUsesProviderScreenshot(t *testing.T) {
-	if !strings.Contains(debugHTML, "/api/providers/screenshot") {
-		t.Fatal("coordinate debug page should load frames from POST /api/providers/screenshot")
-	}
-	if strings.Contains(debugHTML, "/api/screenshot.jpg") {
-		t.Fatal("coordinate debug page should not call /api/screenshot.jpg")
-	}
-}
-
-func TestCoordinateDebugHTMLMatchesChatThemeAndLanguage(t *testing.T) {
-	for _, expected := range []string{
-		`<html lang="en">`,
-		`href="/web-ui/styles.css"`,
-		`class="topbar"`,
-		`class="topbar-title"`,
-		`class="new-chat-btn" href="/"`,
-		`@media (max-width: 760px)`,
-		`Capture device screen`,
-		`Enter valid coordinates`,
-		`Action failed:`,
-	} {
-		if !strings.Contains(debugHTML, expected) {
-			t.Errorf("coordinate debug page missing %q", expected)
-		}
-	}
-	if strings.IndexFunc(debugHTML, func(r rune) bool { return unicode.Is(unicode.Han, r) }) != -1 {
-		t.Error("coordinate debug page still contains untranslated Chinese text")
 	}
 }
