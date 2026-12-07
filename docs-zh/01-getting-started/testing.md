@@ -40,6 +40,11 @@ make check-docker
 Linux CI runner 还会使用 `--docker-socket --host-network` 在测试镜像中运行 `docker-sandbox-smoke`。
 这些选项是显式的，不属于本地的 `make check` 或 `make check-full`。
 
+CI 中的 `config-web-live` 任务会用真实的供应商检查 Config Web 上用户最常改的设置（主模型、STT/TTS、实时语音、配置备份），
+Key 来自仓库的 `CONFIG_WEB_*` secrets。它会构建 Agent 的 `daemon` 二进制，在临时容器中运行
+[`tests/config_web_live`](../../tests/config_web_live/README.md)，不需要板子。和其他测试任务一样，推送到 `main` 以及所有非纯文档的 PR 都会运行；
+fork 来的 PR 没有 secrets，会跳过。Key 被拒绝或额度用尽时会报告为 Key 问题，而不是测试失败。
+
 测试套件列表和快速命令位于 [`tests/test-manifest.yaml`](../../tests/test-manifest.yaml)。
 被选中的必需测试套件如果缺少依赖或出现意外跳过，运行器就会失败。`output/test-summary.json`
 中的 JSON 结果会记录所用配置以及实际执行的测试套件。CI 会为每个分片上传一份摘要，

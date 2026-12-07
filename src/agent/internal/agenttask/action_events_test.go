@@ -95,7 +95,7 @@ type contextBoundActionRunner struct {
 	session string
 }
 
-func (r *contextBoundActionRunner) ValidateBackendContext(sessionID string) error {
+func (r *contextBoundActionRunner) ValidateBackendContext(_ string, sessionID string) error {
 	if sessionID == r.session {
 		return nil
 	}
@@ -261,48 +261,82 @@ func TestShutdownPreservesConfirmedActionWhileOriginalRunFinishes(t *testing.T) 
 	}
 }
 
-// Clearing history drops task state with the conversation: visible work is
-// cancelled without an announcement, and the owner empties its queue.
-func TestClearDeliveryCancelsVisibleWorkAndEmptiesTheQueue(t *testing.T) {
-	queue, err := eventqueue.Open(filepath.Join(t.TempDir(), "events.json"))
+// Suspending the shared manager does what closing a per-session manager did,
+// while the manager and its silent work keep running: a waiting action stays
+// in its checkpoint for the next queue, and other visible work is cancelled
+// with its outcome recorded before the queue is released.
+func TestSuspendReleasesTheQueueAndKeepsWaitingActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	queue, err := eventqueue.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &fakeRunner{started: make(chan string, 2), release: make(chan struct{})}
+	runner := checkpointActionRunner{resumed: make(chan string, 1)}
 	m := NewManager(runner)
 	defer m.Close()
 	if err := m.SetDeliveryQueue(queue); err != nil {
 		t.Fatal(err)
 	}
-	done, err := m.Submit(Request{Kind: KindBackground, Prompt: "finished work"})
+	changed := queue.Subscribe()
+	paused, err := m.Create("open the app")
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-runner.started
-	running, err := m.Create("open the app")
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("action was not published")
+	}
+	blocking := &fakeRunner{started: make(chan string, 1), release: make(chan struct{})}
+	m.SetRunner(blocking)
+	running, err := m.Submit(Request{Kind: KindBackground, Prompt: "long work"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-runner.started
-	if _, _, err := m.Cancel(done.ID); err != nil {
+	<-blocking.started
+	recap, err := m.Submit(Request{Kind: KindRecap, Prompt: "recap", Silent: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	waitForStatus(t, m, done.ID, StatusCancelled)
-	if pending := queue.ListPending(); len(pending) != 1 {
-		t.Fatalf("queue before clear = %+v", pending)
+	<-blocking.started
+
+	m.Suspend()
+	if m.DeliveryQueue() != nil {
+		t.Fatal("queue still attached")
 	}
-	if err := m.ClearDelivery(); err != nil {
+	if task, _ := m.Query(running.ID); task.Status != StatusCancelled {
+		t.Fatalf("visible work after suspend = %s", task.Status)
+	}
+	if _, ok := m.Query(paused.ID); ok {
+		t.Fatal("a waiting action stayed in memory instead of its checkpoint")
+	}
+	if task, _ := m.Query(recap.ID); task.Status != StatusRunning {
+		t.Fatalf("silent work after suspend = %s", task.Status)
+	}
+	close(blocking.release)
+	if _, err := m.Create("still accepting work"); err != nil {
+		t.Fatalf("suspended manager rejected work: %v", err)
+	}
+
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if task, _ := m.Query(running.ID); task.Status != StatusCancelling && task.Status != StatusCancelled {
-		t.Fatalf("running task after clear = %s", task.Status)
+	var cancelledRecorded bool
+	for _, event := range reopened.ListPending() {
+		if task, ok := DecodeFinished(event.Event); ok && task.ID == running.ID && task.Status == StatusCancelled {
+			cancelledRecorded = true
+		}
 	}
-	waitForStatus(t, m, running.ID, StatusCancelled)
-	if pending := queue.ListPending(); len(pending) != 0 {
-		t.Fatalf("queue after clear = %+v", pending)
+	if !cancelledRecorded {
+		t.Fatal("the cancelled outcome was not recorded before the queue was released")
 	}
-	if outstanding := m.Outstanding(); len(outstanding) != 0 {
-		t.Fatalf("outstanding after clear = %+v", outstanding)
+	m.SetRunner(runner)
+	if err := m.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	if task, ok := m.Query(paused.ID); !ok || task.PendingUserAction == nil {
+		t.Fatalf("waiting action was not restored: %+v ok=%t", task, ok)
 	}
 }
 

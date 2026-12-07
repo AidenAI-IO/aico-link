@@ -9,13 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
-	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
 	"aico-agent/internal/routines"
 )
@@ -32,70 +29,23 @@ func (r *Runtime) StartRoutines() error {
 	}
 	m, err := routines.Open(filepath.Join(cfg.ConfigDir, "routines", "state.json"),
 		mcu.Client{Socket: strings.TrimSpace(os.Getenv("AICO_MCU_SERVICE_SOCKET"))},
-		r.runScheduledRoutine)
+		func(ctx context.Context, routine routines.Routine) (string, error) {
+			prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+			if r.userController != nil {
+				result, err := r.runScheduledWorker(ctx, routine.ID, routine.SessionID, prompt)
+				return result.Output, err
+			}
+			result, err := r.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
+			return result.Output, err
+		})
 	if err != nil {
 		return err
 	}
-	m.SetOnRetire(func(routine routines.Routine) {
-		if routine.GUI != nil && routine.GUI.Folder != "" {
-			if writer := r.sessionChunkWriter(); writer != nil {
-				_ = writer.cleanupGUIConversation(routine.GUI.Folder, guiOwnerScheduled)
-			}
-		}
-	})
 	r.routines = m
 	r.tools.tools["schedule"] = &ScheduleTool{manager: m, runtime: r, now: time.Now}
 	m.Start()
 	return nil
 }
-
-func (r *Runtime) runScheduledRoutine(ctx context.Context, routine routines.Routine) (string, error) {
-	prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
-	req := RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true}
-	if routine.GUI != nil {
-		req.guiOrigin = routine.GUI
-		req.Worker = &agenttask.Request{Kind: agenttask.KindGUI, Tools: agenttask.NamedTools(routine.GUI.Tools...)}
-	}
-	result, err := r.Run(ctx, req)
-	return result.Output, err
-}
-
-type guiScheduleContextKey struct{}
-
-type guiScheduleContext struct {
-	manager *contextmanager.ContextManager
-	origin  routines.GUIOrigin
-}
-
-// reclaimGUIConversation lets an updated GUI routine keep running in its private
-// conversation. A stopped routine released that conversation; if it was
-// removed meanwhile, the update fails now rather than at expiry. When this
-// call creates the schedule hold, it returns a function that withdraws it if
-// the update is rejected; a hold the routine already had is left alone.
-func (t *ScheduleTool) reclaimGUIConversation(id string) (func(), error) {
-	items, _ := t.manager.List()
-	i := slices.IndexFunc(items, func(r routines.Routine) bool { return r.ID == id })
-	if i < 0 || items[i].GUI == nil {
-		return nil, nil
-	}
-	writer := t.runtime.sessionChunkWriter()
-	if writer == nil || !safeRunSessionID(items[i].GUI.Folder) {
-		return nil, errGUIScheduleGone
-	}
-	dir := filepath.Join(writer.sessionFolder, "gui-worker", items[i].GUI.Folder)
-	if current, err := contextmanager.ReadCurrentSessionID(dir); err != nil || current == "" {
-		return nil, errGUIScheduleGone
-	}
-	if _, err := os.Stat(filepath.Join(dir, guiOwnerScheduled)); err == nil {
-		return nil, nil
-	}
-	if err := markGUIConversation(dir, guiOwnerScheduled); err != nil {
-		return nil, err
-	}
-	return func() { _ = releaseGUIConversation(dir, guiOwnerScheduled) }, nil
-}
-
-var errGUIScheduleGone = errors.New("the conversation of this schedule was cleaned up after it stopped; create a new schedule instead")
 
 type ScheduleTool struct {
 	manager *routines.Manager
@@ -158,7 +108,7 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 			return "", errors.New("provide exactly one of delay_s (1..604800) or run_at")
 		}
 		cfg := t.runtime.ConfigSnapshot()
-		if cfg.InputModeOrDefault() == "realtime" && !cfg.UseBackendAgentEffective() {
+		if cfg.InputModeOrDefault() == "realtime" && !cfg.UseBackendAgentEffective() && t.runtime.userController == nil && t.runtime.executionFolder == "" {
 			return "", errors.New("scheduled execution requires the backend agent to be enabled")
 		}
 		at := t.now().Add(time.Duration(args.DelayS) * time.Second)
@@ -169,30 +119,9 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 				return "", fmt.Errorf("run_at must include a timezone: %w", err)
 			}
 		}
-		spec := routines.Routine{ID: args.ID, Task: args.Task, RunAt: at, IntervalS: args.IntervalS}
-		if scope, ok := ctx.Value(guiScheduleContextKey{}).(guiScheduleContext); ok {
-			spec.SessionID = scope.manager.GetSessionID()
-			spec.GUI = &scope.origin
-			if args.Action == "create" {
-				if err := markGUIConversation(scope.manager.GetSessionFolder(), guiOwnerScheduled); err != nil {
-					return "", err
-				}
-			}
-		} else {
-			spec.SessionID = contextmanager.CurrentSessionID(agentpath.ContextManagerSessionFolder(cfg.ConfigDir))
-		}
-		var reclaimed func()
-		if args.Action == "update" {
-			var err error
-			if reclaimed, err = t.reclaimGUIConversation(args.ID); err != nil {
-				return "", err
-			}
-		}
-		r, err := t.manager.Save(ctx, spec)
+		sessionID := contextmanager.CurrentSessionID(t.runtime.executionSessionFolder())
+		r, err := t.manager.Save(ctx, routines.Routine{ID: args.ID, Task: args.Task, SessionID: sessionID, RunAt: at, IntervalS: args.IntervalS})
 		if err != nil {
-			if reclaimed != nil {
-				reclaimed()
-			}
 			return "", err
 		}
 		result = r

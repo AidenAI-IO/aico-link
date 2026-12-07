@@ -204,6 +204,12 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 		if err != nil {
 			return err
 		}
+	} else if r.userController != nil {
+		var err error
+		finish, err = r.PrepareUserAgentMode(ctx, cfg)
+		if err != nil {
+			return err
+		}
 	}
 	committed := false
 	if finish != nil {
@@ -246,6 +252,13 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	oldTools := r.toolSnapshot()
 	tools := oldTools
 	hardwareChanged := !reflect.DeepEqual(current.HID, cfg.HID) || current.Device != cfg.Device || current.Audio != cfg.Audio || current.Search != cfg.Search || current.ScreenStableDefaults() != cfg.ScreenStableDefaults()
+	if hardwareChanged && r.userController != nil {
+		r.workerOperations.Lock()
+		defer r.workerOperations.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	if hardwareChanged && oldTools != nil {
 		tools = NewBuiltinToolSetFromConfig(cfg, ProxyConfigFromEnvironment(), WithScreenState(r.screenState), WithWaitForWakeupController(r.waitForWakeup), WithScreenStableDefaults(cfg.ScreenStableDefaults()), WithShellTemporaryDirectory(managedPythonTmp))
 		defer func() {
@@ -309,7 +322,7 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 		}
 	}
 	if r.storageMonitor != nil && (!reflect.DeepEqual(current.Storage, cfg.Storage) || current.AudioArchive != cfg.AudioArchive || !reflect.DeepEqual(current.VoiceNotifications, cfg.VoiceNotifications)) {
-		monitorConfig, cleaners := runtimeStorageMonitorParts(cfg)
+		monitorConfig, cleaners := runtimeStorageMonitorParts(cfg, r.executionSessionFolder)
 		r.storageMonitor.Reconfigure(monitorConfig, cleaners)
 	}
 	if r.storage != nil {
@@ -361,8 +374,15 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	// A voice model change keeps the realtime user context: it holds plain
 	// messages and tool calls that any voice provider can replay.
 	if current.Model.Provider != cfg.Model.Provider || current.Model.Model != cfg.Model.Model || current.Model.APIMode != cfg.Model.APIMode || current.Model.BaseURL != cfg.Model.BaseURL {
-		r.configContextRotate.Store(true)
-		r.configUserContextRotate.Store(true)
+		if r.userController == nil {
+			r.configContextRotate.Store(true)
+			r.configUserContextRotate.Store(true)
+		} else {
+			r.configPromptRefresh.Store(true)
+		}
+	}
+	if r.userController != nil && (current.InputModeOrDefault() != cfg.InputModeOrDefault() || !reflect.DeepEqual(current.Model, cfg.Model)) {
+		r.contextManager = nil
 	}
 	committed = true
 	if finish != nil {
@@ -394,6 +414,12 @@ func (r *Runtime) StopConfigReloads() {
 func (r *Runtime) PrepareUserContext(systemPrompt string) error {
 	if r == nil {
 		return nil
+	}
+	if r.userController != nil {
+		if err := portableUserContext(r.executionSessionFolder()); err != nil {
+			return err
+		}
+		return recordConversationIdentity(r.executionSessionFolder(), unifiedUserConversationIdentity)
 	}
 	if !r.configUserContextRotate.Load() {
 		cfg := r.ConfigSnapshot()

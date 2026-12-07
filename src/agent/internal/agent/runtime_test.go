@@ -184,8 +184,7 @@ func guiWorkerTestRequest(input string, tools ...string) RunRequest {
 }
 
 // Each GUI task runs in its own conversation. Neither another task nor the
-// foreground conversation sees its turns, and the archived turns stay
-// recallable.
+// foreground conversation sees its turns.
 func TestGUIWorkersRunInTheirOwnConversations(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
 	model := &scriptedModel{responses: []*llms.ContentResponse{
@@ -212,14 +211,6 @@ func TestGUIWorkersRunInTheirOwnConversations(t *testing.T) {
 	}
 	if strings.Contains(string(foregroundPrompt), "Northbound Lanterns") || strings.Contains(string(foregroundPrompt), "Battery is 72%") {
 		t.Fatal("the foreground conversation received GUI task turns")
-	}
-	tool, ok := runtime.tools.Get("recall_session_chunks")
-	if !ok {
-		t.Fatal("session recall tool not registered")
-	}
-	output, err := tool.Call(ctx, `{"tags":["bookshop"]}`)
-	if err != nil || !strings.Contains(output, "Northbound Lanterns") {
-		t.Fatalf("previous task is not recallable: %s, %v", output, err)
 	}
 }
 
@@ -290,7 +281,7 @@ func TestWorkerRunsLogTheirPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := output.String()
-	for _, want := range []string{"worker run: task=task_gui kind=gui conversation=s_", "resumed=false", "worker run: task=task_bg kind=background conversation=in-memory"} {
+	for _, want := range []string{"worker run: task=task_gui kind=gui conversation=task_gui", "resumed=false", "worker run: task=task_bg kind=background conversation=in-memory"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("log lacks %q:\n%s", want, got)
 		}
@@ -313,37 +304,6 @@ func TestGUIWorkerStoppedByTheLoopBudgetIsIncomplete(t *testing.T) {
 	request.Worker.MaxIterations = 2
 	if _, err := runtime.Run(context.Background(), request); !errors.Is(err, errWorkerIncomplete) {
 		t.Fatalf("err = %v, want errWorkerIncomplete", err)
-	}
-}
-
-// A failed archive does not discard the answer of a GUI task whose device
-// actions already ran. The pending archive is retried by the next GUI run.
-func TestGUIWorkerKeepsItsAnswerWhenArchivingFails(t *testing.T) {
-	ctx := context.Background()
-	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
-	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Pickup code is 4729."), contentResponse("Battery is 72%.")}}
-	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
-	t.Cleanup(func() { _ = runtime.Close() })
-	chunks := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "chunks")
-	if err := os.MkdirAll(filepath.Dir(chunks), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(chunks, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := runtime.Run(ctx, guiWorkerTestRequest("Read the pickup code."))
-	if err != nil || result.Output != "Pickup code is 4729." {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	if err := os.Remove(chunks); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runtime.Run(ctx, guiWorkerTestRequest("Read the battery level.")); err != nil {
-		t.Fatal(err)
-	}
-	tool, _ := runtime.tools.Get("recall_session_chunks")
-	if output, err := tool.Call(ctx, `{"tags":["pickup"]}`); err != nil || !strings.Contains(output, "4729") {
-		t.Fatalf("the retried archive is not recallable: %s, %v", output, err)
 	}
 }
 
@@ -394,8 +354,10 @@ func TestGUIWorkerResumesAfterAnInterveningTask(t *testing.T) {
 	t.Cleanup(func() { _ = runtime.Close() })
 	var paused string
 	order := guiWorkerTestRequest("Read order 4821.", "request_user_action")
+	order.StreamScope.TaskID = "task-order"
+	order.FreshConversation = true
 	order.UserActionHandler = func(context.Context, HumanHandoffRequest) error { return nil }
-	order.OnTaskConversationComplete = func(folder string) { paused = folder }
+	order.OnTaskConversationComplete = func(id string) { paused = id }
 	if _, err := runtime.Run(ctx, order); err != nil || paused == "" {
 		t.Fatalf("order task did not pause: folder=%q err=%v", paused, err)
 	}
@@ -403,6 +365,7 @@ func TestGUIWorkerResumesAfterAnInterveningTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	resume := guiWorkerTestRequest("Logged in now.", "request_user_action")
+	resume.StreamScope.TaskID = "task-order"
 	resume.TaskConversationID = paused
 	if _, err := runtime.Run(ctx, resume); err != nil {
 		t.Fatal(err)
@@ -415,11 +378,6 @@ func TestGUIWorkerResumesAfterAnInterveningTask(t *testing.T) {
 	}
 	if strings.Contains(string(prompt), "Weather is sunny") || strings.Contains(string(prompt), "Read the weather") {
 		t.Fatalf("resumed task inherited the intervening task's turns: %s", prompt)
-	}
-	tool, _ := runtime.tools.Get("recall_session_chunks")
-	output, err := tool.Call(ctx, `{"tags":["weather"]}`)
-	if err != nil || !strings.Contains(output, "Weather is sunny") {
-		t.Fatalf("the intervening task was not archived: %s, %v", output, err)
 	}
 }
 
@@ -3518,71 +3476,6 @@ func TestRuntimeRunOpenRouterUsesToolsWithoutStreaming(t *testing.T) {
 	}
 	if len(model.sawStreaming) != 2 || model.sawStreaming[0] || model.sawStreaming[1] {
 		t.Fatalf("expected non-streaming default-mode planner calls, got %#v", model.sawStreaming)
-	}
-}
-
-func TestRuntimeArchivesCancelledGUIWorker(t *testing.T) {
-	for _, blockArchive := range []bool{false, true} {
-		t.Run(fmt.Sprintf("archiveBlocked=%t", blockArchive), func(t *testing.T) {
-			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
-			started := make(chan struct{})
-			slow := &blockingTool{name: "slow", description: "Slow tool.", started: started, canceled: make(chan struct{})}
-			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: &strictToolPairModel{}}, NewMemoryManager(""),
-				&ToolSet{tools: map[string]langtools.Tool{"slow": slow}}, NewSkillIndex())
-			var logs bytes.Buffer
-			rt.logger = &Logger{logger: log.New(&logs, "", 0)}
-			t.Cleanup(func() { _ = rt.Close() })
-			req := RunRequest{Input: "look up the bookshop", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Tools: agenttask.NamedTools("slow")}}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { _, err := rt.Run(ctx, req); done <- err }()
-			select {
-			case <-started:
-			case err := <-done:
-				t.Fatalf("GUI run ended before tool call: %v", err)
-			case <-time.After(3 * time.Second):
-				t.Fatal("GUI tool did not start")
-			}
-			chunks := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "chunks")
-			if blockArchive {
-				if err := os.WriteFile(chunks, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cancel()
-			err := <-done
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("GUI run returned %v", err)
-			}
-			if blockArchive {
-				// The run keeps its own outcome; the archive failure is logged
-				// and retried by the next GUI run.
-				if strings.Contains(err.Error(), "archive GUI session") || !strings.Contains(logs.String(), "the next GUI run retries it") {
-					t.Fatalf("run error=%v logs=%s", err, logs.String())
-				}
-				if err := os.Remove(chunks); err != nil {
-					t.Fatal(err)
-				}
-				req.Input = "check the weather"
-				if _, err := rt.Run(context.Background(), req); err != nil {
-					t.Fatal(err)
-				}
-			}
-			index, err := loadChunkIndexFromPath(filepath.Join(chunks, "index.yaml"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			matches := 0
-			for _, chunk := range index.Chunks {
-				if strings.Contains(chunk.Summary, "look up the bookshop") && strings.Contains(chunk.Summary, "Interrupt [canceled]") {
-					matches++
-				}
-			}
-			if matches != 1 {
-				t.Fatalf("expected one archived interrupted run, got %+v", index.Chunks)
-			}
-		})
 	}
 }
 

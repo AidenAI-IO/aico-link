@@ -22,6 +22,7 @@ type semanticEventBroadcaster struct {
 	conversationID string
 	sessionEpoch   uint64
 	sequence       uint64
+	observe        func(stream.Event)
 }
 
 func newSemanticEventBroadcaster(replayCapacity int) *semanticEventBroadcaster {
@@ -73,6 +74,11 @@ func (b *semanticEventBroadcaster) Publish(event stream.Event) error {
 	if err := b.replay.Append(event); err != nil {
 		b.sequence--
 		return err
+	}
+	if b.observe != nil {
+		// Keep the memory projection in this order. Its persistence queue owns
+		// disk writes separately so storage cannot hold the broadcaster lock.
+		b.observe(event)
 	}
 	for ch := range b.subscribers {
 		select {

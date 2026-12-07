@@ -1,0 +1,614 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"aico-agent/internal/agent/contextmanager"
+	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/routines"
+	"aico-agent/internal/useragent"
+	"github.com/tmc/langchaingo/llms"
+)
+
+func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	resolver := &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("user answer"), contentResponse("worker answer")}}}
+	r := NewRuntimeWithDeps(cfg, resolver, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	r.ConfigureUserAgent(nil, "Answer conversationally. Delegate device work.")
+	if _, err := r.Run(context.Background(), RunRequest{Input: "user topic"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.RunWorker(context.Background(), "task-a", RunRequest{Input: "worker task", WaitForIdle: true}); err != nil {
+		t.Fatal(err)
+	}
+	worker := r.workerSessions["task-a"]
+	if worker == nil || worker.memories != r.memories || worker.phoneBridge != r.phoneBridge {
+		t.Fatal("Worker duplicated shared services")
+	}
+	if worker.runGate == r.runGate || worker.executionSessionFolder() == r.executionSessionFolder() {
+		t.Fatal("Worker shares foreground execution ownership")
+	}
+	for _, message := range r.UserContextDump().Messages {
+		if strings.Contains(message.Content, "worker task") {
+			t.Fatal("Worker input leaked into user history")
+		}
+	}
+	for _, message := range worker.ContextDump().Messages {
+		if strings.Contains(message.Content, "user topic") {
+			t.Fatal("Worker inherited user conversation")
+		}
+	}
+	orphan := filepath.Join(cfg.ConfigDir, "sessions", ".user-import-leftover")
+	if err := os.MkdirAll(orphan, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "old.jsonl"), []byte("private history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previous, _ := r.UserAgentStreamIdentity()
+	if err := r.ClearMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("history clear retained import candidate: %v", err)
+	}
+	next, _ := r.UserAgentStreamIdentity()
+	if previous == next {
+		t.Fatal("history clear reused old conversation identity")
+	}
+	for _, message := range r.UserContextDump().Messages {
+		if message.Content == "user topic" {
+			t.Fatal("cleared user turn survived")
+		}
+	}
+	if r.contextManager.GetSessionID() != r.UserContextDump().SessionID {
+		t.Fatal("history clear left a stale Classic writer")
+	}
+}
+
+func TestUserAgentPortableContextKeepsToolsAndDropsProviderContinuation(t *testing.T) {
+	folder := t.TempDir()
+	m, err := contextmanager.NewContextManager(folder, "prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.AppendMessages([]messages.Message{{Role: messages.MessageRoleToolCall, ToolCalls: []messages.ToolCall{{ID: "call", Name: "create_agent_task", Arguments: `{"task":"look up"}`}}, ResponsesResponseID: "private", AnthropicThinkingBlocks: []json.RawMessage{json.RawMessage(`{"signature":"private"}`)}}, {Role: messages.MessageRoleToolResult, ToolResults: []messages.ToolResult{{ToolCallID: "call", Name: "create_agent_task", Content: `{"id":"task-a"}`}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := portableUserContext(folder); err != nil {
+		t.Fatal(err)
+	}
+	next, err := contextmanager.LoadContextManagerFromCurrentSession(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := next.CloneMessageList()
+	if len(list[1].ToolCalls) != 1 || len(list[2].ToolResults) != 1 || list[1].ResponsesResponseID != "" || len(list[1].AnthropicThinkingBlocks) != 0 {
+		t.Fatal("portable projection lost tool pairs or retained private continuation")
+	}
+}
+
+func TestUserAgentRealtimeBackpressureDoesNotRetainAdmissionAfterInterrupt(t *testing.T) {
+	r := &Runtime{config: Config{InputMode: "realtime"}, userController: useragent.New[RunRequest, RunResult](useragent.Realtime)}
+	provider := make(chan RealtimeChatEvent, 128)
+	for range 128 {
+		provider <- RealtimeChatEvent{Type: RealtimeChatEventDelta, Delta: "chunk"}
+	}
+	handler := r.bindRealtimeUserEngine(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) { return provider, nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := handler(ctx, RealtimeChatRequest{Message: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(time.Second)
+	for len(provider) > 63 {
+		select {
+		case <-deadline:
+			t.Fatal("forwarding did not reach backpressure")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	r.userController.Interrupt()
+	modeCtx, modeCancel := context.WithTimeout(context.Background(), time.Second)
+	defer modeCancel()
+	if err := r.userController.SetMode(modeCtx, useragent.Classic); err != nil {
+		t.Fatalf("blocked HTTP writer retained admission: %v", err)
+	}
+}
+
+func TestUserAgentRealtimeDoneReleasesAdmissionBeforeNextRequest(t *testing.T) {
+	r := &Runtime{config: Config{InputMode: "realtime"}, userController: useragent.New[RunRequest, RunResult](useragent.Realtime)}
+	handler := r.bindRealtimeUserEngine(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+		events := make(chan RealtimeChatEvent, 1)
+		events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "done"}
+		close(events)
+		return events, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	for range 100 {
+		events, err := handler(ctx, RealtimeChatRequest{Message: "next"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case event := <-events:
+			if event.Type != RealtimeChatEventDone {
+				t.Fatalf("next request saw retained admission: %+v", event)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+type userAgentAdmissionContext struct {
+	context.Context
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *userAgentAdmissionContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.entered) })
+	return c.Context.Done()
+}
+
+func TestUserAgentQueuedClassicRequestUsesPostClearStreamIdentity(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("answer")}}}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	finish, err := r.userController.PrepareMode(context.Background(), useragent.Classic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish(false)
+	ctx := &userAgentAdmissionContext{Context: context.Background(), entered: make(chan struct{})}
+	sink := &recordingStreamSink{}
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Run(ctx, RunRequest{Input: "queued request", WaitForIdle: true, StreamSink: sink})
+		done <- err
+	}()
+	select {
+	case <-ctx.entered:
+	case <-time.After(time.Second):
+		t.Fatal("request did not wait for admission")
+	}
+	if err := r.ClearMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	conversation, epoch := r.UserAgentStreamIdentity()
+	finish(false)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("queued request did not complete")
+	}
+	if len(sink.events) == 0 {
+		t.Fatal("request emitted no events")
+	}
+	for _, event := range sink.events {
+		if event.ConversationID != conversation || event.SessionEpoch != epoch {
+			t.Fatalf("stream retained pre-clear identity: %+v", event.EventIdentity)
+		}
+	}
+}
+
+func TestUserAgentImportsClassicHistoryOnceWithoutReplacingUserHistory(t *testing.T) {
+	cfg := Config{ConfigDir: t.TempDir(), InputMode: "stt"}
+	backend := filepath.Join(cfg.ConfigDir, "sessions", "backend")
+	source, err := contextmanager.NewContextManager(backend, "Classic prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := source.StoreAttachment("image/png", []byte("evidence"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "Classic topic", Attachments: []messages.Attachment{attachment}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeUserConversation(cfg); err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(cfg.ConfigDir, "sessions", "user")
+	adopted, err := contextmanager.LoadContextManagerFromCurrentSession(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := adopted.CloneMessageList()
+	last := list[len(list)-1]
+	if last.Content != "Classic topic" || len(last.Attachments) != 1 {
+		t.Fatalf("imported history=%+v", list)
+	}
+	path := last.Attachments[0].FilePath
+	if !strings.HasPrefix(path, user+string(os.PathSeparator)) {
+		t.Fatalf("attachment still refers to the old folder: %s", path)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "evidence" {
+		t.Fatalf("imported attachment=%q err=%v", data, err)
+	}
+	if err := adopted.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "current User Agent topic"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "old backend change"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeUserConversation(cfg); err != nil {
+		t.Fatal(err)
+	}
+	adopted, err = contextmanager.LoadContextManagerFromCurrentSession(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = adopted.CloneMessageList()
+	if list[len(list)-1].Content != "current User Agent topic" {
+		t.Fatal("startup replaced the canonical conversation")
+	}
+}
+
+func TestUserAgentFirstClassicTurnRetainsImportedHistory(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	backend := filepath.Join(cfg.ConfigDir, "sessions", "backend")
+	source, err := contextmanager.NewContextManager(backend, "old prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := source.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "keep the displayed topic"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordConversationIdentity(backend, modelConversationIdentity(cfg.Model)); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("continued")}}}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	r.ConfigureUserAgent(nil, "continue conversation")
+	if _, err := r.Run(context.Background(), RunRequest{Input: "next topic"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range r.UserContextDump().Messages {
+		if message.Content == "keep the displayed topic" {
+			return
+		}
+	}
+	t.Fatal("the first Classic turn rotated away the imported history")
+}
+
+func TestUserAgentWorkerToolsUseExecutingConversation(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}, MaxIterations: 5})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("schedule1", "schedule", `{"action":"create","task":"worker followup","delay_s":60}`),
+		toolCallResponse("wait1", "wait_for_wakeup", `{"reason":"worker done"}`),
+		toolCallResponse("schedule2", "schedule", `{"action":"create","task":"worker resumed","delay_s":120}`),
+		toolCallResponse("wait2", "wait_for_wakeup", `{"reason":"worker done again"}`),
+	}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	r.tools.tools[toolWaitForWakeup] = NewWaitForWakeupTool(r.waitForWakeup)
+	foreground, err := contextmanager.NewContextManager(r.executionSessionFolder(), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := routines.Open(filepath.Join(cfg.ConfigDir, "routines", "state.json"), &scheduleTestMCU{}, func(context.Context, routines.Routine) (string, error) { return "", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	r.tools.tools["schedule"] = &ScheduleTool{runtime: r, manager: manager, now: time.Now}
+	for range 2 {
+		result, err := r.RunWorker(ctx, "tools", RunRequest{Input: "schedule and finish", WaitForIdle: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.WaitForWakeupRequested {
+			t.Fatal("Worker did not consume its wakeup request")
+		}
+		if requested, _ := r.waitForWakeup.Consume(); requested {
+			t.Fatal("Worker ended the foreground interaction")
+		}
+	}
+	worker := r.workerSessions["tools"]
+	items, _ := manager.List()
+	for _, item := range items {
+		if item.SessionID != r.WorkerSessionID("tools") || item.SessionID == foreground.GetSessionID() {
+			t.Fatalf("wrong schedule owner: %+v", item)
+		}
+	}
+	if len(items) != 2 {
+		t.Fatalf("Worker schedules not created: %+v", items)
+	}
+	if _, err := r.tools.tools["schedule"].Call(ctx, `{"action":"create","task":"user followup","delay_s":180}`); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = manager.List()
+	found := false
+	for _, item := range items {
+		if item.Task == "user followup" {
+			found = item.SessionID == foreground.GetSessionID()
+		}
+	}
+	if !found {
+		t.Fatal("foreground schedule lost its user context")
+	}
+	for _, fixture := range []struct{ folder, session, summary string }{
+		{worker.executionFolder, r.WorkerSessionID("tools"), "Worker archive evidence"},
+		{filepath.Join(cfg.ConfigDir, "sessions", "backend"), "old-backend", "Backend archive evidence"},
+		{r.executionSessionFolder(), foreground.GetSessionID(), "User archive evidence"},
+	} {
+		if err := NewSessionChunkWriter(fixture.folder).WriteChunk(ctx, fixture.session, []messages.Message{{Role: messages.MessageRoleUser, Content: fixture.summary}}, fixture.summary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, execution := range []*Runtime{r, worker} {
+		output, err := execution.tools.tools["recall_session_chunks"].Call(ctx, `{"tags":[],"limit":10}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := "User archive evidence"
+		if execution == worker {
+			own = "Worker archive evidence"
+		}
+		if !strings.Contains(output, own) || !strings.Contains(output, "Backend archive evidence") {
+			t.Fatalf("archive unavailable: %s", output)
+		}
+	}
+}
+
+func TestScheduledWorkerCopyFailureCanRetry(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source")
+	manager, err := contextmanager.NewContextManager(source, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(source, "z-broken.jsonl")
+	if err := os.WriteFile(bad, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(root, "worker")
+	if err := os.MkdirAll(destination, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := installConversationCopy(source, destination); err == nil {
+		t.Fatal("invalid transcript copied")
+	}
+	if contextmanager.CurrentSessionID(destination) != "" {
+		t.Fatal("failed copy exposed a current session")
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
+	if err := installConversationCopy(source, destination); err != nil {
+		t.Fatal(err)
+	}
+	if contextmanager.CurrentSessionID(destination) != manager.GetSessionID() {
+		t.Fatal("retry did not install complete history")
+	}
+}
+
+func TestUserAgentImportPreservesRealtimeIdentityAndRemovesAbandonedCopy(t *testing.T) {
+	cfg := Config{ConfigDir: t.TempDir(), InputMode: "realtime"}
+	if err := initializeUserConversation(cfg); err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(cfg.ConfigDir, "sessions", "user")
+	identity := []byte(`{"id":"existing-conversation"}`)
+	if err := os.WriteFile(filepath.Join(user, "conversation.json"), identity, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordConversationIdentity(user, unifiedUserConversationIdentity); err != nil {
+		t.Fatal(err)
+	}
+	abandoned := filepath.Join(cfg.ConfigDir, "sessions", ".user-import-abandoned")
+	if err := os.MkdirAll(abandoned, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(abandoned, "private.jsonl"), []byte("old history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	backend := filepath.Join(cfg.ConfigDir, "sessions", "backend")
+	manager, err := contextmanager.NewContextManager(backend, "old topic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.InputMode = "stt"
+	if err := initializeUserConversation(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if contextmanager.CurrentSessionID(user) != manager.GetSessionID() {
+		t.Fatal("Classic history not imported")
+	}
+	if got, err := os.ReadFile(filepath.Join(user, "conversation.json")); err != nil || string(got) != string(identity) {
+		t.Fatalf("identity=%s err=%v", got, err)
+	}
+	if _, err := os.Stat(abandoned); !os.IsNotExist(err) {
+		t.Fatalf("abandoned private history remains: %v", err)
+	}
+}
+
+func TestUserAgentImportResumesWithCapturedMemoryCursor(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before install", true: "after install"}[installed], func(t *testing.T) {
+			cfg := Config{ConfigDir: t.TempDir()}
+			root := filepath.Join(cfg.ConfigDir, "sessions")
+			backend, user := filepath.Join(root, "backend"), filepath.Join(root, "user")
+			manager, err := contextmanager.NewContextManager(backend, "history")
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := filepath.Join(root, ".user-import-interrupted")
+			if err := copyConversationTree(backend, candidate, user); err != nil {
+				t.Fatal(err)
+			}
+			stage := userConversationImport{Candidate: filepath.Base(candidate), SessionID: manager.GetSessionID(), Cursor: "captured", HasCursor: true}
+			if err := writeUserJSON(filepath.Join(root, ".user-import.json"), stage); err != nil {
+				t.Fatal(err)
+			}
+			if installed {
+				if err := os.Rename(candidate, user); err != nil {
+					t.Fatal(err)
+				}
+			}
+			memory := newMemoryDocStore(filepath.Join(cfg.ConfigDir, "memory")).dir
+			if err := os.MkdirAll(memory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeUserJSON(filepath.Join(memory, "state.json"), memoryDocsState{Cursors: map[string]string{backend: "later backend change", user: "stale"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := initializeUserConversation(cfg); err != nil {
+				t.Fatal(err)
+			}
+			var state memoryDocsState
+			data, err := os.ReadFile(filepath.Join(memory, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &state); err != nil {
+				t.Fatal(err)
+			}
+			if state.Cursors[user] != "captured" || state.Cursors[backend] != "later backend change" {
+				t.Fatalf("wrong recovered cursors: %+v", state.Cursors)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".user-import.json")); !os.IsNotExist(err) {
+				t.Fatalf("import marker remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestUserAgentForegroundInitializesBeforeMemoryConsumers(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	r, err := newRuntime(cfg, func(r *Runtime) error {
+		plane := r.memoryPlane.(*FilesystemMemoryPlane)
+		plane.memoryWorkerMu.RLock()
+		started := plane.memoryWorker != nil
+		plane.memoryWorkerMu.RUnlock()
+		if started {
+			t.Error("memory consumer started before foreground initialization")
+		}
+		return r.initializeUserAgent()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	plane := r.memoryPlane.(*FilesystemMemoryPlane)
+	plane.memoryWorkerMu.RLock()
+	defer plane.memoryWorkerMu.RUnlock()
+	if plane.memoryWorker == nil {
+		t.Fatal("memory consumer did not start after initialization")
+	}
+}
+
+func TestRuntimeArtifactCleanupCoversNewWorkerAndBothConversationRoots(t *testing.T) {
+	cfg := Config{ConfigDir: t.TempDir()}
+	_, cleaners := runtimeStorageMonitorParts(cfg)
+	var cleaner StorageCleaner
+	for _, item := range cleaners {
+		if item.Name() == "tool_result_artifacts" {
+			cleaner = item
+		}
+	}
+	if cleaner == nil {
+		t.Fatal("artifact cleaner missing")
+	}
+	var live, expired []string
+	for _, owner := range []string{"backend", "user", filepath.Join("workers", "created-after-monitor")} {
+		folder := filepath.Join(cfg.ConfigDir, "sessions", owner)
+		manager, err := contextmanager.NewContextManager(folder, "system")
+		if err != nil {
+			t.Fatal(err)
+		}
+		keep, err := manager.StoreArtifact("text/plain", []byte("live"), contextmanager.ArtifactMetadata{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale, err := manager.StoreArtifact("text/plain", []byte("expired"), contextmanager.ArtifactMetadata{ExpiresAt: time.Now().Add(-time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, expired = append(live, keep.Path), append(expired, stale.Path)
+	}
+	if _, err := cleaner.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range live {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("live artifact removed: %s %v", path, err)
+		}
+	}
+	for _, path := range expired {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expired artifact remains: %s %v", path, err)
+		}
+	}
+}
+
+func TestRuntimeLogCleanupProtectsItsExecutingConversation(t *testing.T) {
+	for _, unified := range []bool{false, true} {
+		t.Run(map[bool]string{false: "standalone", true: "user agent"}[unified], func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			r := &Runtime{config: cfg}
+			if unified {
+				r.userController = useragent.New[RunRequest, RunResult](useragent.Classic)
+			}
+			manager, err := contextmanager.NewContextManager(r.executionSessionFolder(), "system")
+			if err != nil {
+				t.Fatal(err)
+			}
+			logDir := filepath.Join(cfg.ConfigDir, "log")
+			if err := os.MkdirAll(logDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			active := filepath.Join(logDir, "llm-http-"+manager.GetSessionID()+".log")
+			stale := filepath.Join(logDir, "llm-http-inactive.log")
+			for _, path := range []string{active, stale} {
+				if err := os.WriteFile(path, []byte("log"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, cleaners := runtimeStorageMonitorParts(cfg, r.executionSessionFolder)
+			for _, cleaner := range cleaners {
+				if cleaner.Name() == "llm_http_log_0d" {
+					if _, err := cleaner.Clean(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, err := os.Stat(active); err != nil {
+				t.Fatalf("active log removed: %v", err)
+			}
+			if _, err := os.Stat(stale); !os.IsNotExist(err) {
+				t.Fatalf("inactive log not removed: %v", err)
+			}
+		})
+	}
+}

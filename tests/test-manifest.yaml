@@ -65,8 +65,11 @@ suites:
     command: go test -count=1 -timeout=10m ./...
     quick: true
     quick_command: |
+      go test -race -count=1 -timeout=2m ./internal/useragent
+      go test -race -count=1 -timeout=2m -run '^TestUserAgent' ./internal/agent ./cmd/daemon
       go test -race -count=1 -timeout=2m ./internal/mcpclient
       go test -count=1 -timeout=2m -run '^TestMCPClient' ./internal/agent ./internal/configweb
+      go test -race -count=1 -timeout=2m -run '^Test(RawConversation|ServerServesEmbeddedWebUIAssets|CoordinateDebug|ProviderScreenshotUsesReportedPhoneWidth)' ./internal/agent
       go test -race -count=1 -timeout=2m ./internal/agent/tts/adapters/ekho
       go test -count=1 -timeout=2m -run '^TestShared' ./internal/ota
       go test -count=1 -timeout=2m -run '^TestSourceLstat' ./internal/backup
@@ -80,12 +83,10 @@ suites:
   - name: web
     ci_shard: agent
     class: deterministic
-    paths: [tests, src/config_web, src/agent/internal/agent/web_ui_test]
+    paths: [tests, src/config_web, src/agent/webui, src/agent/internal/agent/web_ui]
     command: |
       bash scripts/test_config_web.sh
-      node src/agent/internal/agent/web_ui_test/streaming_text.test.js
-      node src/agent/internal/agent/web_ui_test/history_reconciliation.test.js
-      node src/agent/internal/agent/web_ui_test/markdown.test.js
+      bash scripts/test_agent_webui.sh
       node --test --experimental-vm-modules \
         tests/*.mjs \
         tests/contracts/*.test.mjs
@@ -192,6 +193,7 @@ suites:
     paths:
       - overlay-debian/usr/bin/aico-power
       - overlay-debian/etc/systemd/system/aico-suspend.service
+      - overlay-debian/etc/systemd/system/aico-suspend-deep.service
       - tests/test_aico_power.py
       - tests/test_rv1106_s2idle.py
       - tests/rv1106_s2idle_harness.c
@@ -208,6 +210,7 @@ suites:
     required_inputs:
       - overlay-debian/usr/bin/aico-power
       - overlay-debian/etc/systemd/system/aico-suspend.service
+      - overlay-debian/etc/systemd/system/aico-suspend-deep.service
       - tests/test_aico_power.py
       - tests/test_rv1106_s2idle.py
       - tests/rv1106_s2idle_harness.c
@@ -323,6 +326,15 @@ suites:
     dependencies: [bash, sh, python3, jq, git, openssl, rg]
     required: true
     timeout_seconds: 1200
+
+  - name: smt-test
+    class: deterministic
+    paths: [smt-test, scripts/board, overlay-debian/usr/bin/aico-power]
+    command: python3 smt-test/tests/test_smt_test.py
+    quick: true
+    dependencies: [python3]
+    required: true
+    timeout_seconds: 120
 
   - name: production-cross-smoke
     class: production

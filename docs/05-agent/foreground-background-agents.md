@@ -1,5 +1,9 @@
 # Foreground and Background Agents
 
+The [User Agent](user-agent.md) owns the displayed conversation across Classic
+and Realtime. Both engines delegate device work to the same daemon-owned task
+manager and reuse the task/delivery contracts described below.
+
 Realtime voice mode uses two cooperating agents:
 
 - The realtime voice model is the foreground agent. It owns the live
@@ -14,10 +18,10 @@ maps `Run(ctx, prompt)` to the legacy `agent.Runtime`.
 
 The two conversation contexts are persisted separately under the configured
 session root: `sessions/user` contains the realtime foreground conversation,
-while `sessions/backend` contains the legacy device-operation context.
+while `sessions/workers/<task_id>` contains each Worker device-operation context.
 The user context also persists the realtime foreground's own tool calls and
 tool results, so they can be restored when a new realtime websocket session is
-opened. Backend tool traces remain isolated in `sessions/backend`; only their
+opened. Worker tool traces remain isolated in `sessions/workers/<task_id>`; only their
 aggregated task updates are injected into the foreground as user messages.
 To keep realtime context bounded, a new websocket session replays only the
 latest 10 user turns, including the assistant/tool messages belonging to those
@@ -214,40 +218,30 @@ persisting it, the manager discards that stale result and immediately runs the
 latest complete goal again. This closes the race between a direct final answer
 and an update arriving after the agent loop's last steer check.
 
-Each time a task is consumed, the worker starts a new agent. Its context is
-private: the task's system prompt, its tools, and this run's user message. It
-does not read or modify the shared backend conversation, and it does not
-restore an earlier task transcript. The system prompt and device tools are the
-ones stored on the task. The GUI system prompt depends only on configuration,
-skills, and tools, so GUI tasks share a cacheable prefix; the user profile
-current when a GUI conversation starts arrives in its first state message
-instead. A GUI task paused on `request_user_action` retains its private
-conversation until resumed or cancelled. Its pending user action is persisted
-with the name of that conversation, so the task can resume after a restart.
-Clearing history removes the conversation, and a recovered or confirmed
-action for it then fails instead of restoring cleared history. For fresh
-follow-ups, the user message keeps the task goal when the new instruction does
-not already contain it. The foreground therefore writes each task as a
-self-contained description, preserving the user's intent, constraints, scope,
-and relevant known information without inventing missing information. The
-recap worker uses the task’s system prompt and tools against the bound batch.
+Recap and background tasks run in an in-memory conversation that holds only
+the task's system prompt, its tools and this run's user message, and they do
+not take the Worker lane. A GUI task runs in a Worker execution session: a
+child Runtime with its own conversation under `sessions/workers/<task_id>/`,
+serialized with other device work on the Worker lane. Neither touches the user
+conversation. The system prompt and device tools are the ones stored on the
+task. The GUI system prompt depends only on configuration, skills, and tools,
+so GUI tasks share a cacheable prefix; the user profile current when a GUI
+conversation starts arrives in its first state message instead. A GUI task
+paused on `request_user_action` keeps its execution session. Its pending user
+action is persisted with the session's current conversation ID, so the task
+can resume after a restart; clearing history removes the worker conversations,
+and a recovered or confirmed action then fails instead of restoring cleared
+history. For fresh follow-ups, the user message keeps the task goal when the
+new instruction does not already contain it. The foreground therefore writes
+each task as a self-contained description, preserving the user's intent,
+constraints, scope, and relevant known information without inventing missing
+information. The recap worker uses the task’s system prompt and tools against
+the bound batch.
 
-When a GUI run ends, including on cancellation, the runtime archives its turns
-and keeps files referenced by the archive. A GUI conversation is kept while an
-owner holds it: a schedule created in it, or the task while it waits for a user
-action. Each owner is a marker file in the conversation folder, written before
-the action is published, so a crash or a retried archive keeps what a resume
-needs. The transcript is removed once neither owner remains. Updating a stopped
-GUI schedule whose conversation was already removed fails at once. If the
-archive write fails, the task keeps its answer, the failure is logged, and the
-next GUI run retries the archive before starting a fresh session. The searchable
-summary keeps the recorded instructions, replies, and interruption notices,
-with their timestamps. Chunk messages retain tool traces and references to the stored screenshots.
-This needs no additional model call. An archive failure stops the transition
-and preserves the previous conversation. When a task refers to an earlier
-result without its concrete value, the backend can recover it with
-`recall_session_chunks` instead of repeating the lookup. Recalled text is
-historical evidence, not a new instruction or verification of current state.
+Worker conversations are not archived into the user conversation's chunks, so
+`recall_session_chunks` from the user agent or another task does not find a
+finished GUI task's turns. Recalled text is historical evidence, not a new
+instruction or verification of current state.
 
 An opt-in evaluation checks this with the configured real model, synthetic
 historical values, and a stubbed device shell. It compares recall with and
@@ -364,10 +358,12 @@ take precedence.
 Text delivery is acknowledged after the reply is saved to the conversation
 history. Voice delivery waits for playback to drain. Unacknowledged events
 remain pending across provider and process restarts. The queue retains the last
-100 settled IDs for publish deduplication. The process-lifetime task manager
-opens the queue at startup and owns it across realtime sessions. Clearing
-conversation history cancels unfinished visible tasks without an announcement,
-and the manager clears pending task events and their checkpoints in place. A failure while recording
+100 settled IDs for publish deduplication. The daemon attaches the queue to the runtime's process-lifetime task manager,
+which memory maintenance also uses for its recaps. Clearing history or a
+handoff reset suspends that manager instead of closing it: a task waiting for a
+user action stays in its checkpoint, other visible work is cancelled with its
+outcome recorded, and the queue is released before its file is reset and
+reopened. Silent recaps keep running. A failure while recording
 an acknowledgement can cause a repeat after restarting the process. The
 foreground can also settle an interrupted voice result if the user does not
 want to hear the rest. See [Event and history lifecycle](realtime-voice.md#event-and-history-lifecycle).

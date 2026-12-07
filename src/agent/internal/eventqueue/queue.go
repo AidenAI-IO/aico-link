@@ -176,14 +176,6 @@ func (q *Queue) index(id string) int {
 	return slices.IndexFunc(q.state.Pending, func(e Pending) bool { return e.ID == id })
 }
 
-// Reset clears every event and checkpoint through the queue's owner, which
-// keeps running and cannot write the cleared state back from memory.
-func (q *Queue) Reset() error {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.commit(state{})
-}
-
 // ResetFile clears a queue after its owner has stopped. A corrupt snapshot
 // can also be reset because its contents are not needed.
 func ResetFile(path string) error {

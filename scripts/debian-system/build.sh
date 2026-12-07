@@ -27,7 +27,7 @@ readonly BUILD_EPOCH=${SOURCE_DATE_EPOCH:-1767360516}
 
 usage() {
     cat <<'EOF'
-Usage: scripts/debian-system/build.sh [all|builder|rootfs|bsp|images|config|audit]
+Usage: scripts/debian-system/build.sh [all|builder|rootfs|bsp|images|config|audit|factory-test]
 
 Environment:
   DEBIAN_SYSTEM_OUTPUT_DIR       Output directory (default: output/debian-system).
@@ -44,6 +44,8 @@ Environment:
                                  (required by images; never copied into the repository).
   OTA_DEVICE_CONFIG_PATH         Config generated from the signed release manifest
                                  (required by config and all).
+  AICO_FACTORY_TEST_PASSWORD     aico password of the factory test image
+                                 (factory-test action; default Aico1234).
   SOURCE_DATE_EPOCH              Rootfs archive/build metadata timestamp.
   RK_JOBS                        BSP build parallelism.
 
@@ -55,6 +57,12 @@ with identical bytes.
 The config action validates factory hashes against those images, installs the
 Debian-only config at /userdata/debian/ota/config.json inside userdata.img,
 and repacks update.img. Run it after generating the signed release manifest.
+
+The factory-test action, run after config, writes
+image-factory-test/update-factory-test.img: the same images with
+AICO_FACTORY_TEST_PASSWORD set as the device password in userdata, so the SMT
+test station can log in on the debug UART. It is for the test station only;
+flash the production update.img before a board ships.
 EOF
 }
 
@@ -338,6 +346,7 @@ run_images() {
 }
 
 run_sdk_packer() {
+    local image_dir=${1:-/out/image}
     # The image assembly container may use a rootless UID mapping for image/.
     # Run the SDK packer in that same container so it can create package-file
     # beside the inputs without relying on host ownership of the mount. The
@@ -346,7 +355,8 @@ run_sdk_packer() {
         -v "${SDK_DIR}:/sdk:ro" \
         -v "${OUTPUT_DIR}:/out" \
         "${ROOTFS_BUILD_IMAGE}" \
-        bash -lc '/sdk/tools/linux/Linux_Pack_Firmware/mk-update_pack.sh -id rv1106 -i /out/image'
+        bash -lc '/sdk/tools/linux/Linux_Pack_Firmware/mk-update_pack.sh -id rv1106 -i "$1"' \
+        pack "${image_dir}"
 }
 
 run_config() {
@@ -380,6 +390,34 @@ run_config() {
     test -s "${IMAGE_DIR}/update.img"
 }
 
+run_factory_test() {
+    prepare_sdk
+    docker image inspect "${ROOTFS_BUILD_IMAGE}" >/dev/null
+    test -s "${IMAGE_DIR}/update.img" || {
+        echo "Missing production update.img; run the images and config actions first" >&2
+        exit 1
+    }
+    local image_id
+    image_id=$(docker image inspect "${ROOTFS_BUILD_IMAGE}" --format '{{.Id}}')
+    docker run --rm --privileged \
+        -e "HOST_UID=$(id -u)" \
+        -e "HOST_GID=$(id -g)" \
+        -e "DEBIAN_SYSTEM_BUILD_IMAGE_ID=${image_id}" \
+        -e "AICO_FACTORY_TEST_PASSWORD=${AICO_FACTORY_TEST_PASSWORD:-Aico1234}" \
+        -v "${REPO_ROOT}:/work:ro" \
+        -v "${OUTPUT_DIR}:/out" \
+        -w /work \
+        "${ROOTFS_BUILD_IMAGE}" \
+        bash scripts/debian-system/container-install-factory-test.sh
+
+    run_sdk_packer /out/image-factory-test
+    # A distinct name, so that no file called update.img is ever the factory one.
+    mv -f "${OUTPUT_DIR}/image-factory-test/update.img" \
+        "${OUTPUT_DIR}/image-factory-test/update-factory-test.img"
+    test -s "${OUTPUT_DIR}/image-factory-test/update-factory-test.img"
+    echo "Factory test image: ${OUTPUT_DIR}/image-factory-test/update-factory-test.img (test station only)"
+}
+
 run_audit() {
     prepare_sdk
     docker image inspect "${ROOTFS_BUILD_IMAGE}" >/dev/null
@@ -393,7 +431,7 @@ main() {
             usage
             return
             ;;
-        all | builder | rootfs | bsp | images | config | audit) ;;
+        all | builder | rootfs | bsp | images | config | audit | factory-test) ;;
         *)
             usage >&2
             exit 2
@@ -422,6 +460,7 @@ main() {
         images) run_images ;;
         config) run_config ;;
         audit) run_audit ;;
+        factory-test) run_factory_test ;;
     esac
 }
 

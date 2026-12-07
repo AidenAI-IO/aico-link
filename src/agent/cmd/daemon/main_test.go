@@ -215,38 +215,6 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 	}
 }
 
-func TestRealtimeAgentTaskManagerFollowsUseBackendAgent(t *testing.T) {
-	for _, cfg := range []agent.Config{
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking"}},
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live"}},
-		{VoiceModel: agent.VoiceModelConfig{Provider: "moss", UseBackendAgent: true}},
-		{
-			VoiceModel:          agent.VoiceModelConfig{Provider: "moss-main", UseBackendAgent: true},
-			VoiceModelProviders: map[string]agent.VoiceModelProvider{"moss-main": {Type: "moss"}},
-		},
-	} {
-		if manager := newRealtimeAgentTaskManager(cfg, nil, nil); manager != nil {
-			manager.Close()
-			t.Fatalf("backend-disabled/Moss configuration unexpectedly created a backend-agent task manager: %+v", cfg.VoiceModel)
-		}
-	}
-
-	for _, cfg := range []agent.Config{
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true}},
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking", UseBackendAgent: true}},
-		{
-			VoiceModel:          agent.VoiceModelConfig{Provider: "gemini-main", UseBackendAgent: true},
-			VoiceModelProviders: map[string]agent.VoiceModelProvider{"gemini-main": {Type: "gemini", Model: "gemini-3.8-live-extended-thinking"}},
-		},
-	} {
-		manager := newRealtimeAgentTaskManager(cfg, nil, nil)
-		if manager == nil {
-			t.Fatalf("backend-agent configuration did not create its task manager: %+v", cfg.VoiceModel)
-		}
-		manager.Close()
-	}
-}
-
 func TestRealtimeSessionConfigOnlyAppliesTurnDetectionToQwen(t *testing.T) {
 	threshold := 0.2
 	for _, provider := range []string{"openai", "gemini", "xai", "speko"} {

@@ -26,35 +26,32 @@ func attachDeliveryQueue(tasks *agenttask.Manager, configDir string) error {
 	return nil
 }
 
-// workerRuntime executes each dequeued task with the resources supplied by its producer.
+// workerRuntime executes each dequeued task as a Worker.
 type workerRuntime interface {
-	Run(context.Context, agent.RunRequest) (agent.RunResult, error)
+	RunWorker(context.Context, string, agent.RunRequest) (agent.RunResult, error)
+	WorkerSessionID(taskID string) string
+	ValidateWorkerContext(taskID, sessionID string) error
 }
 
-// runtimeAgentTaskRunner adapts the legacy agent Runtime to the narrow
+// runtimeAgentTaskRunner adapts Worker execution to the narrow
 // orchestration boundary owned by internal/agenttask.
 type runtimeAgentTaskRunner struct {
 	runtime workerRuntime
 	// activity shows each task's steps on the phone's Live Activity; nil
 	// leaves it alone.
-	activity      *agent.BackgroundTaskActivity
-	pausedFolders *sync.Map
+	activity *agent.BackgroundTaskActivity
 }
 
-func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
-	if !cfg.UseBackendAgentEffective() {
-		return nil
-	}
-	return newAgentTaskManager(runtime, activity)
-}
-
+// newAgentTaskManager attaches the daemon's Worker execution and activity
+// reporting to the runtime's process-lifetime task manager, which memory
+// maintenance also uses for its recap tasks. It is never replaced or closed
+// while the runtime lives.
 func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
 	var worker workerRuntime
 	if runtime != nil {
 		worker = runtime
 	}
-	pausedFolders := &sync.Map{}
-	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity, pausedFolders: pausedFolders}
+	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity}
 	var manager *agenttask.Manager
 	if runtime == nil {
 		manager = agenttask.NewManager(runner)
@@ -63,45 +60,35 @@ func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskA
 		manager.SetRunner(runner)
 	}
 	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
-		if phase == "terminal" && runtime != nil {
-			if folder, ok := pausedFolders.LoadAndDelete(task.ID); ok {
-				if name, ok := folder.(string); ok && name != "" {
-					runtime.CleanupGUIConversation(name)
-				}
-			}
+		if activity != nil {
+			activity.Observe(task, phase)
+		}
+		if runtime != nil && phase == "terminal" {
+			runtime.FinishWorker(task.ID)
 			if task.Kind == agenttask.KindRecap {
 				runtime.WakeMemoryMaintenance()
 			}
-		}
-		if activity != nil {
-			activity.Observe(task, phase)
 		}
 	})
 	return manager
 }
 
-// guiConversationValidator reports whether a paused GUI task's private
-// conversation still exists. Clearing history removes it.
-type guiConversationValidator interface {
-	ValidateGUIConversation(folder string) error
-}
-
-// ValidateBackendContext binds a recovered or confirmed user action to the
-// GUI worker conversation that requested it.
-func (r runtimeAgentTaskRunner) ValidateBackendContext(folder string) error {
-	if validator, ok := r.runtime.(guiConversationValidator); ok {
-		return validator.ValidateGUIConversation(folder)
+func (r runtimeAgentTaskRunner) ValidateBackendContext(taskID, sessionID string) error {
+	if r.runtime == nil {
+		return errors.New("worker runtime is unavailable")
 	}
-	return nil
+	return r.runtime.ValidateWorkerContext(taskID, sessionID)
 }
 
 func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, input string) (string, error) {
 	if r.runtime == nil {
 		return "", errors.New("worker runtime is unavailable")
 	}
-	conversationFolder, recordFolder := agenttask.ConversationFromContext(ctx)
+	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
+	// A rerun of a GUI task continues its conversation, which already holds
+	// the goal; a fresh run states the goal with the new input.
 	prompt := agent.WorkerUserMessage(task.Prompt, input)
-	if task.Kind == agenttask.KindGUI && conversationFolder != "" {
+	if task.Kind == agenttask.KindGUI && conversationID != "" {
 		prompt = input
 	}
 	// Run events advance the task's Live Activity step; the manager's
@@ -113,31 +100,21 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 	var actionHandler agent.UserActionHandler
 	if handler := agenttask.UserActionPublisherFromContext(ctx); handler != nil {
 		actionHandler = func(_ context.Context, req agent.HumanHandoffRequest) error {
-			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: req.ConversationID})
-		}
-	}
-	var onConversationComplete func(string)
-	if task.Kind == agenttask.KindGUI && (recordFolder != nil || r.pausedFolders != nil) {
-		onConversationComplete = func(folder string) {
-			if recordFolder != nil {
-				recordFolder(folder)
-			}
-			if r.pausedFolders != nil && taskID != "" && folder != "" {
-				r.pausedFolders.Store(taskID, folder)
-			}
+			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: r.runtime.WorkerSessionID(taskID)})
 		}
 	}
 	request := agent.RunRequest{
-		WaitForIdle:                true,
-		Input:                      prompt,
-		Turn:                       agent.NewTextTurnInput(prompt, nil),
-		AsyncEpisodeMaintenance:    true,
-		UserActionHandler:          actionHandler,
-		TaskConversationID:         conversationFolder,
-		OnTaskConversationComplete: onConversationComplete,
-		// A new worker: its context is only the task system prompt and this
-		// user message. The shared backend conversation is left untouched.
-		Worker: &task.Request,
+		WaitForIdle:             true,
+		Input:                   prompt,
+		Turn:                    agent.NewTextTurnInput(prompt, nil),
+		AsyncEpisodeMaintenance: true,
+		UserActionHandler:       actionHandler,
+		// The Worker's conversation starts clean on the first run and is
+		// restored on a rerun. The user conversation is never touched.
+		FreshConversation:          agenttask.FirstRunFromContext(ctx),
+		TaskConversationID:         conversationID,
+		OnTaskConversationComplete: recordConversation,
+		Worker:                     &task.Request,
 	}
 	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
 		request.StreamScope = stream.EventScope{TaskID: observation.Task.ID}
@@ -204,7 +181,7 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 	}
 	request.LiveActivityEventHandler = func(event agent.RunEvent) { r.activity.Event(taskID, event) }
 	request.SteerInterrupt = agenttask.SteerInterruptFromContext(ctx)
-	result, err := r.runtime.Run(ctx, request)
+	result, err := r.runtime.RunWorker(ctx, taskID, request)
 	if err != nil && ctx.Err() != nil {
 		suppliedMu.Lock()
 		defer suppliedMu.Unlock()

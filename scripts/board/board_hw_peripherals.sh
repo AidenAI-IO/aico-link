@@ -337,10 +337,20 @@ group_bluetooth() {
     section "Bluetooth"
     if [ -d /sys/class/bluetooth/hci0 ]; then
         pass "hci0 present"
+        # btmgmt waits for every management reply without a limit and has been
+        # seen never to return on a board, which stalled the whole suite.
+        info_tool=""
         if command -v btmgmt >/dev/null 2>&1; then
-            btmgmt info 2>/dev/null | head -n 6 | indent
+            info_tool="btmgmt info"
+            info="$(timeout 10 btmgmt info </dev/null 2>/dev/null)"
         elif command -v hciconfig >/dev/null 2>&1; then
-            hciconfig hci0 2>/dev/null | indent
+            info_tool="hciconfig hci0"
+            info="$(timeout 10 hciconfig hci0 </dev/null 2>/dev/null)"
+        fi
+        info_status=$?
+        if [ -n "$info_tool" ]; then
+            [ -n "$info" ] && printf '%s\n' "$info" | head -n 6 | indent
+            [ "$info_status" -eq 124 ] && warn "$info_tool did not finish within 10 s (controller not answering management commands)"
         fi
     else
         fail "hci0 missing (UART, firmware or BT power)"

@@ -47,6 +47,15 @@ The Linux CI runner additionally uses `--docker-socket --host-network` to run
 `docker-sandbox-smoke` inside the test image. These options are explicit and
 not part of local `make check` or `make check-full`.
 
+The `config-web-live` CI job checks the Config Web settings users change most
+(main model, STT/TTS, realtime voice, configuration backup) against real
+providers, with keys from `CONFIG_WEB_*` repository secrets. It builds the
+Agent `daemon` binary and runs [`tests/config_web_live`](../../tests/config_web_live/README.md)
+in throwaway containers, with no board. Like the other test jobs it runs on
+pushes to `main` and on every PR that is not documentation-only; fork PRs have
+no secrets and skip it. A rejected or exhausted key is reported as a key
+problem, not as a test failure.
+
 The suite list and quick commands live in [`tests/test-manifest.yaml`](../../tests/test-manifest.yaml).
 A selected required suite with a missing dependency or an unexpected skip fails
 the runner. The JSON result at `output/test-summary.json` records the profile

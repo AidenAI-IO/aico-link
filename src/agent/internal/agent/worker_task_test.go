@@ -14,6 +14,7 @@ import (
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/stream"
+	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
 	langtools "github.com/tmc/langchaingo/tools"
 )
@@ -259,7 +260,7 @@ func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T
 	t.Cleanup(func() { _ = rt.Close() })
 	rt.stateManager.SetState("device_battery", "88%")
 
-	var pausedFolder string
+	var paused string
 	var handoffReason string
 	req := RunRequest{
 		Input: "open the banking app",
@@ -272,25 +273,22 @@ func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T
 			handoffReason = h.Reason
 			return nil
 		},
-		OnTaskConversationComplete: func(folder string) { pausedFolder = folder },
+		FreshConversation:          true,
+		OnTaskConversationComplete: func(id string) { paused = id },
 	}
-	if _, err := rt.Run(context.Background(), req); err != nil {
+	if _, err := rt.RunWorker(context.Background(), "task-bank", req); err != nil {
 		t.Fatalf("first GUI run error = %v", err)
 	}
-	if handoffReason != "authentication" || pausedFolder == "" {
-		t.Fatalf("handoff=%q folder=%q", handoffReason, pausedFolder)
+	if handoffReason != "authentication" || paused == "" || paused != rt.WorkerSessionID("task-bank") {
+		t.Fatalf("handoff=%q checkpoint=%q worker session=%q", handoffReason, paused, rt.WorkerSessionID("task-bank"))
 	}
 	if !runtimeModelCallContains(m.messages[0], "device_battery: 88%") {
 		t.Fatalf("GUI worker missed state hook injection: %+v", m.messages[0])
 	}
-	dir := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "gui-worker", pausedFolder)
-	if _, err := os.Stat(filepath.Join(dir, guiOwnerPaused)); err != nil {
-		t.Fatalf("paused GUI conversation is not marked as owned by the task: %v", err)
-	}
 
-	resumed, err := rt.Run(context.Background(), RunRequest{
+	resumed, err := rt.RunWorker(context.Background(), "task-bank", RunRequest{
 		Input:              "user finished sign-in",
-		TaskConversationID: pausedFolder,
+		TaskConversationID: paused,
 		Worker:             req.Worker,
 	})
 	if err != nil || resumed.Output != "sign-in finished" {
@@ -299,8 +297,8 @@ func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T
 	if !runtimeModelCallContains(m.messages[1], "open the banking app") || !runtimeModelCallContains(m.messages[1], "user finished sign-in") {
 		t.Fatalf("resumed GUI run lost prior conversation: %+v", m.messages[1])
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatalf("completed GUI conversation folder was not cleaned up: %v", err)
+	if err := rt.ValidateWorkerContext("task-bank", paused); err != nil {
+		t.Fatalf("paused checkpoint no longer validates: %v", err)
 	}
 }
 
@@ -477,5 +475,47 @@ func TestPinnedGenerationCopiesOnlyLoadedProviderMetadata(t *testing.T) {
 	root.providerSpecFetchStarted = true
 	if gen := root.generation(); gen.providerSpecFetchStarted || gen.providerSpecLoaded {
 		t.Fatalf("pinned generation copied a pending fetch: started=%t loaded=%t", gen.providerSpecFetchStarted, gen.providerSpecLoaded)
+	}
+}
+
+// Queued work never waits for foreground admission: a memory recap runs while
+// the user agent is busy with a request.
+func TestRecapDoesNotWaitForTheUserAgent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	busy, release := make(chan struct{}), make(chan struct{})
+	runtime.userController = useragent.New[RunRequest, RunResult](useragent.Classic)
+	runtime.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](func(context.Context, RunRequest) (RunResult, error) {
+		close(busy)
+		<-release
+		return RunResult{}, nil
+	}))
+	defer close(release)
+	go func() { _, _ = runtime.Run(context.Background(), RunRequest{Input: "hello", WaitForIdle: true}) }()
+	<-busy
+	result, err := runtime.Run(ctx, RunRequest{Input: "consolidate", Worker: &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Recap.", Prompt: "consolidate"}})
+	if err != nil || result.Output != "DONE" {
+		t.Fatalf("recap behind a busy user agent: result=%+v err=%v", result, err)
+	}
+}
+
+// Recap and background workers do not take the Worker lane, which serializes
+// device work, so they run while a GUI task holds it.
+func TestInMemoryWorkersDoNotWaitForTheGUILane(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	unlock, err := runtime.lockWorkerExecution(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	for _, kind := range []agenttask.Kind{agenttask.KindRecap, agenttask.KindBackground} {
+		if _, err := runtime.RunWorker(ctx, "task-"+string(kind), RunRequest{Input: "work", Worker: &agenttask.Request{Kind: kind, SystemPrompt: "Work.", Prompt: "work"}}); err != nil {
+			t.Fatalf("%s waited for the GUI lane: %v", kind, err)
+		}
 	}
 }

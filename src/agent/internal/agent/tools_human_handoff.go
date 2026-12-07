@@ -49,10 +49,6 @@ type HumanHandoffRequest struct {
 
 	// SuggestedAction optionally suggests what the human should do
 	SuggestedAction string `json:"suggested_action,omitempty"`
-
-	// ConversationID names the GUI worker conversation that paused. The
-	// runtime sets it; the model never supplies it.
-	ConversationID string `json:"-"`
 }
 
 // HandoffReason defines common categories for human handoff requests

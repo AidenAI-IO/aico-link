@@ -117,38 +117,3 @@ func TestQueueDirectorySyncFailurePreventsOverwriteFromOldSnapshot(t *testing.T)
 		t.Fatalf("reopen did not preserve installed transaction: %+v", pending)
 	}
 }
-
-// The owner clears its queue in place, so its memory cannot later write the
-// cleared events back.
-func TestQueueResetClearsOwnerStateAndFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "events.json")
-	q, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := q.PublishWithCheckpoint(Event{ID: "a", Kind: "test", Version: 1, Payload: []byte(`{}`)}, "task", []byte(`{}`)); err != nil {
-		t.Fatal(err)
-	}
-	changed := q.Subscribe()
-	if err := q.Reset(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-changed:
-	default:
-		t.Fatal("reset did not notify subscribers")
-	}
-	if len(q.ListPending()) != 0 || len(q.Checkpoints()) != 0 {
-		t.Fatalf("owner kept state: pending=%v checkpoints=%v", q.ListPending(), q.Checkpoints())
-	}
-	if err := q.Publish(Event{ID: "b", Kind: "test", Version: 1, Payload: []byte(`{}`)}); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pending := reopened.ListPending(); len(pending) != 1 || pending[0].ID != "b" || len(reopened.Checkpoints()) != 0 {
-		t.Fatalf("file after reset = %+v checkpoints=%v", pending, reopened.Checkpoints())
-	}
-}

@@ -30,33 +30,15 @@ type MCU interface {
 }
 
 type Routine struct {
-	ID        string     `json:"id"`
-	Task      string     `json:"task"`
-	SessionID string     `json:"session_id"`
-	GUI       *GUIOrigin `json:"gui,omitempty"`
-	RunAt     time.Time  `json:"run_at"`
-	IntervalS int64      `json:"interval_s"`
-	Status    string     `json:"status"`
-	LastRunAt time.Time  `json:"last_run_at,omitempty"`
-	Result    string     `json:"result,omitempty"`
-	Error     string     `json:"error,omitempty"`
-}
-
-// GUIOrigin identifies an isolated worker conversation and its registered
-// tools. Older schedules use the shared backend conversation.
-type GUIOrigin struct {
-	Folder        string   `json:"folder"`
-	Tools         []string `json:"tools"`
-	ModelIdentity string   `json:"model_identity"`
-}
-
-func (r Routine) clone() Routine {
-	if r.GUI != nil {
-		origin := *r.GUI
-		origin.Tools = slices.Clone(origin.Tools)
-		r.GUI = &origin
-	}
-	return r
+	ID        string    `json:"id"`
+	Task      string    `json:"task"`
+	SessionID string    `json:"session_id"`
+	RunAt     time.Time `json:"run_at"`
+	IntervalS int64     `json:"interval_s"`
+	Status    string    `json:"status"`
+	LastRunAt time.Time `json:"last_run_at,omitempty"`
+	Result    string    `json:"result,omitempty"`
+	Error     string    `json:"error,omitempty"`
 }
 
 type State struct {
@@ -85,7 +67,6 @@ type Manager struct {
 	wg         sync.WaitGroup
 	activeID   string
 	activeStop context.CancelFunc
-	onRetire   func(Routine)
 }
 
 func Open(path string, client MCU, run Runner) (*Manager, error) {
@@ -139,11 +120,7 @@ func (m *Manager) Close() {
 func (m *Manager) List() ([]Routine, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	items := slices.Clone(m.state.Routines)
-	for i := range items {
-		items[i] = items[i].clone()
-	}
-	return items, m.timerErr
+	return slices.Clone(m.state.Routines), m.timerErr
 }
 
 func (m *Manager) OwnsTimer() bool {
@@ -193,7 +170,6 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 			return Routine{}, errors.New("wait for the running routine to stop before updating it")
 		}
 		r.SessionID = next.Routines[index].SessionID
-		r.GUI = next.Routines[index].GUI
 	} else {
 		if len(next.Routines) >= 1000 {
 			return Routine{}, errors.New("routine storage is full")
@@ -213,7 +189,7 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	r.RunAt, r.Status = r.RunAt.UTC(), "scheduled"
 	next.OwnsTimer = true
 	if index < 0 {
-		next.Routines = append(next.Routines, r.clone())
+		next.Routines = append(next.Routines, r)
 	} else {
 		next.Routines[index] = r
 	}
@@ -224,59 +200,22 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	// routine visible for reconciliation, with a separate timer_error in List.
 	m.reconcileLocked(ctx)
 	m.signal(m.changed)
-	return r.clone(), nil
-}
-
-// SetOnRetire registers a callback invoked after a routine leaves the active
-// set (completed one-shot, failed, cancelled, or cleared) and no remaining
-// active routine references the same GUI conversation folder.
-func (m *Manager) SetOnRetire(fn func(Routine)) {
-	m.mu.Lock()
-	m.onRetire = fn
-	m.mu.Unlock()
-}
-
-func routineActiveStatus(status string) bool {
-	return status == "scheduled" || status == "queued" || status == "running"
-}
-
-func (m *Manager) collectRetireLocked(candidates ...Routine) (func(Routine), []Routine) {
-	if m.onRetire == nil || len(candidates) == 0 {
-		return nil, nil
-	}
-	activeFolders := map[string]bool{}
-	for _, r := range m.state.Routines {
-		if r.GUI != nil && r.GUI.Folder != "" && routineActiveStatus(r.Status) {
-			activeFolders[r.GUI.Folder] = true
-		}
-	}
-	var retired []Routine
-	seen := map[string]bool{}
-	for _, r := range candidates {
-		if r.GUI == nil || r.GUI.Folder == "" || activeFolders[r.GUI.Folder] || seen[r.GUI.Folder] {
-			continue
-		}
-		seen[r.GUI.Folder] = true
-		retired = append(retired, r.clone())
-	}
-	return m.onRetire, retired
+	return r, nil
 }
 
 func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := m.ctx.Err(); err != nil {
-		m.mu.Unlock()
 		return Routine{}, err
 	}
 	next := m.snapshot()
 	i := slices.IndexFunc(next.Routines, func(r Routine) bool { return r.ID == id })
 	if i < 0 {
-		m.mu.Unlock()
 		return Routine{}, errors.New("routine not found")
 	}
 	next.Routines[i].Status = "cancelled"
 	if err := m.commit(next); err != nil {
-		m.mu.Unlock()
 		return Routine{}, err
 	}
 	if m.activeID == id && m.activeStop != nil {
@@ -284,13 +223,7 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 	}
 	m.reconcileLocked(ctx)
 	m.signal(m.changed)
-	cancelled := m.state.Routines[i].clone()
-	onRetire, retired := m.collectRetireLocked(cancelled)
-	m.mu.Unlock()
-	for _, r := range retired {
-		onRetire(r)
-	}
-	return cancelled, nil
+	return m.state.Routines[i], nil
 }
 
 // Clear removes every routine, releases the MCU wakeup timer when owned, and
@@ -298,27 +231,24 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 // reconciliation does not replay old MCU events after a handoff reset.
 func (m *Manager) Clear(ctx context.Context) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := m.ctx.Err(); err != nil {
-		m.mu.Unlock()
 		return err
 	}
 	if m.activeStop != nil {
 		m.activeStop()
 	}
-	previous := slices.Clone(m.state.Routines)
 	owned := m.state.OwnsTimer
 	next := m.snapshot()
 	next.Routines = nil
 	// Keep OwnsTimer so reconcile can cancel an active MCU timer before the
 	// durable empty state drops ownership.
 	if err := m.commit(next); err != nil {
-		m.mu.Unlock()
 		return err
 	}
 	if owned {
 		m.reconcileLocked(ctx)
 		if m.timerErr != "" {
-			m.mu.Unlock()
 			return fmt.Errorf("clear routines: %s", m.timerErr)
 		}
 	}
@@ -328,16 +258,10 @@ func (m *Manager) Clear(ctx context.Context) error {
 		cleared.OwnsTimer = false
 		cleared.TimerDue = time.Time{}
 		if err := m.commit(cleared); err != nil {
-			m.mu.Unlock()
 			return err
 		}
 	}
 	m.signal(m.changed)
-	onRetire, retired := m.collectRetireLocked(previous...)
-	m.mu.Unlock()
-	for _, r := range retired {
-		onRetire(r)
-	}
 	return nil
 }
 
@@ -607,7 +531,7 @@ func (m *Manager) worker() {
 			ctx, stop := context.WithCancel(m.ctx)
 			m.activeID, m.activeStop = r.ID, stop
 			m.mu.Unlock()
-			result, err := m.run(ctx, r.clone())
+			result, err := m.run(ctx, r)
 			shutdown := m.ctx.Err() != nil
 			if ctx.Err() != nil && err == nil {
 				err = ctx.Err()
@@ -634,16 +558,15 @@ func (m *Manager) worker() {
 
 func (m *Manager) finish(id string, result string, runErr error, shutdown bool) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.activeID, m.activeStop = "", nil
 	next := m.snapshot()
 	i := slices.IndexFunc(next.Routines, func(r Routine) bool { return r.ID == id })
 	if i < 0 {
-		m.mu.Unlock()
 		return nil
 	}
 	current := &next.Routines[i]
 	if current.Status != "running" {
-		m.mu.Unlock()
 		return nil
 	}
 	current.Result, current.Error, current.Status = limitText(result), "", "completed"
@@ -660,17 +583,7 @@ func (m *Manager) finish(id string, result string, runErr error, shutdown bool) 
 	}
 	if err := m.commit(next); err != nil {
 		m.timerErr = err.Error()
-		m.mu.Unlock()
 		return err
-	}
-	var onRetire func(Routine)
-	var retired []Routine
-	if !routineActiveStatus(current.Status) {
-		onRetire, retired = m.collectRetireLocked(*current)
-	}
-	m.mu.Unlock()
-	for _, r := range retired {
-		onRetire(r)
 	}
 	return nil
 }

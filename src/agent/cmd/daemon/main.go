@@ -209,7 +209,7 @@ func main() {
 		return
 	}
 
-	runtime, err := agent.NewRuntime(cfg)
+	runtime, err := agent.NewUserAgent(cfg)
 	if err != nil {
 		_ = logging.LogEvent(logging.Error, "agent", "startup", "runtime_create_failed",
 			logging.Field{Key: "error", Value: err},
@@ -248,17 +248,6 @@ func main() {
 	}
 	defer server.Close()
 	inputs := newInputLifecycle(runtime, server)
-	if tasks := newAgentTaskManager(runtime, server.BackgroundTaskActivity()); tasks != nil {
-		if recorder := server.CollaborationRecorder(); recorder != nil {
-			tasks.SetEventSink(recorder)
-		}
-		// One queue owner for the process. A realtime session retries the
-		// attach if it fails here.
-		if err := attachDeliveryQueue(tasks, runtime.ConfigSnapshot().ConfigDir); err != nil {
-			logging.Errorf("agent", "tasks", "%v", err)
-		}
-		inputs.tasks = tasks
-	}
 	if !*classicVoice {
 		inputs.classicVoiceDisabled = true
 		logging.Infof("agent", "startup", "Classic voice disabled by -classic-voice=false: the stt input mode is text only; realtime is unaffected")

@@ -156,32 +156,19 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		}
 	}
 	if needsDevice {
-		// Device-bound registered operations borrow the device runtime and can
-		// be preempted by an interactive foreground request.
-		unlock, err := r.lockRun(ctx)
+		// Device-bound registered tools share the Worker lane with GUI work,
+		// and a hardware reload waits for them, as for any Worker.
+		unlock, err := r.lockWorkerExecution(ctx)
 		if err != nil {
 			return RunResult{}, err
 		}
 		defer unlock()
+		r.workerOperations.RLock()
+		defer r.workerOperations.RUnlock()
+		ctx = context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
 		r.configOperations.RLock()
-		defer r.configOperations.RUnlock()
-		runCtx, runCancel := context.WithCancelCause(ctx)
-		r.preemptMu.Lock()
-		if r.pendingSessionClears > 0 {
-			r.preemptMu.Unlock()
-			runCancel(nil)
-			return RunResult{}, context.Canceled
-		}
-		r.activeCancel = runCancel
-		r.preemptMu.Unlock()
-		defer func() {
-			r.preemptMu.Lock()
-			r.activeCancel = nil
-			r.preemptMu.Unlock()
-			runCancel(nil)
-		}()
-		ctx = context.WithValue(runCtx, deviceCLIRuntimeKey{}, r)
 		registered = r.availableTools()
+		r.configOperations.RUnlock()
 	} else if needsRegistered {
 		r.configOperations.RLock()
 		registered = r.availableTools()
