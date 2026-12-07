@@ -45,7 +45,7 @@ Useful options of the entry point:
 | `--download-url URL` | Wi-Fi download speed with curl, e.g. a large file served from a LAN computer |
 | `--ble-connect` / `--ble-pair` | BLE: wait for a phone to connect; `--ble-pair` opens the pairing window first (with `--interactive`) |
 | `--suspend` | Sleep: run the suspend cycles. USB network and SSH stop while the board sleeps, so run from the debug UART |
-| `--deep` | Sleep: add the deep-sleep cycles (boards with the MCU-to-RV wake line only) |
+| `--deep` | Sleep: add the deep-sleep cycles |
 | `--sleep-cycles s2idle:timer,deep:timer` | Sleep: the cycles to run instead of the default list |
 | `--config FILE` | Settings for every suite, see [Configuration and extension](#configuration-and-extension) |
 | `--artifact-dir DIR`, `--report PATH` | Where captures, screenshots and the report are written (default `/tmp`) |
@@ -159,9 +159,7 @@ it, each cycle suspends the board once through `aico-power`. A cycle is
 `touch` (the operator touches the key, with `--interactive`) or `external`
 (EXT_WAKE_IN, driven by the SMT test station, `smt-test/`).
 The default list is `s2idle:timer`, plus `deep:timer` with `--deep`, plus the
-touch cycles with `--interactive`. Deep cycles need a board with the
-MCU-to-RV wake line (SCH V2): without it a board in deep sleep
-does not wake up again.
+touch cycles with `--interactive`.
 
 | Check | Pass condition |
 | --- | --- |

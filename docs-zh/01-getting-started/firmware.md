@@ -86,11 +86,10 @@ Debian 开发板配置包含 `rv1106-pm.config`，以及 Aico Link 开发板 DTS
 
 ```bash
 aico-power sleep       # Coordinated s2idle suspend
-aico-power deep-sleep  # Reports unsupported on this board
-aico-power deep-sleep --wake-line  # Deep sleep, on SCH V2 boards with the wake line
+aico-power deep-sleep  # Coordinated suspend-to-RAM (deep sleep)
 ```
 
-该命令会启动 `aico-suspend.service` 并等待其结果。工作进程独立于发起调用的 SSH 会话运行。
+`sleep` 会启动 `aico-suspend.service`，`deep-sleep` 会启动 `aico-suspend-deep.service`；命令会等待其结果。工作进程独立于发起调用的 SSH 会话运行。
 它会验证挂起模式，对 `s2idle` 还会验证已启用的 `rv1106_idle` 计时回调，同步文件系统，并选择 `/sys/power/mem_sleep`。
 它会通过 wpa_supplicant 暂时断开处于已连接或正在连接状态的 `wlan0`，然后通过本地服务获取 MCU 的挂起许可，
 接着读取 `/sys/power/wakeup_count`，并在把该计数和 `mem` 写入 `/sys/power/state` 之前确认许可仍然有效。
@@ -119,19 +118,18 @@ cat /sys/power/state
 cat /sys/power/mem_sleep
 ```
 
-`mem_sleep` 中可能同时出现 `s2idle` 和 `deep`；方括号表示当前选中的模式。开发板命令只启用 `s2idle`。
-深度睡眠会保留 RAM 和 RV 电源保持信号；它不会让 RV1106 断电。RK628 驱动会在系统挂起期间关闭其使能 GPIO，
+`mem_sleep` 中可能同时出现 `s2idle` 和 `deep`；方括号表示当前选中的模式。
+深度睡眠会保留 RAM，不会让 RV1106 断电。RK628 驱动会在系统挂起期间关闭其使能 GPIO，
 并在恢复时重新打开。此命令不会更改 ASRPRO 和 Wi-Fi/蓝牙的电源控制。如果某个外设驱动拒绝挂起，
 请求就会失败；该命令不会通过解绑驱动来绕过这个错误。
 
 UART5 仍是 MCU 链路的唤醒源，因此周期性的 MCU 通信可能会立即唤醒 `s2idle`。MCU 在批准挂起请求后会暂停周期性探测。
 深度睡眠恢复需要合适的 PMU bank GPIO 唤醒源及其内核配置；UART5 不是深度睡眠的唤醒路径。
-SCH v1 没有把 MCU 输出连接到 PMU bank 上的 RV 唤醒引脚。SCH V2 把 MCU PA12 连接到 GPIO0_A4，作为深度睡眠唤醒线：
+SCH V2 把 MCU PA12 连接到 GPIO0_A4，作为深度睡眠唤醒线：
 MCU 每次唤醒都会在这条线上输出脉冲，生产 DTS 将其安装为可唤醒的 `mcu-wake` 按键。
-`aico-power` 无法区分两个版本，而 SCH v1 开发板进入深度睡眠后不会再被唤醒，因此单独执行 `deep-sleep` 会返回错误而不改变电源状态。
-`deep-sleep --wake-line` 表示开发板有唤醒线，并通过 `aico-suspend-deep.service` 以深度睡眠模式执行同样的协调挂起流程。
+SCH v1 没有这条线，进入深度睡眠后不会再被唤醒，因此不要在 SCH v1 上运行 `deep-sleep`。
 [开发板硬件测试](../03-hardware/board-hardware-tests.md#休眠board_hw_sleepsh)的休眠套件和
-贴片测试工位（`smt-test/`）会使用它。
+贴片测试工位（`smt-test/`）会运行深度睡眠轮次。
 硬件测试中使用的临时
 J2-13/GPIO0_A6 唤醒按键不会由生产 DTS 安装。挂起期间 shell 和网络访问会暂停。
 

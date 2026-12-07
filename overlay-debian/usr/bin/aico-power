@@ -26,8 +26,6 @@ WIFI_INTERFACE = Path("/sys/class/net/wlan0")
 RECOVERY_STATE = Path("/run/aico-suspend/state.json")
 BOOT_RECOVERED = Path("/run/aico-suspend/boot-recovered")
 SUSPEND_UNITS = {"s2idle": "aico-suspend.service", "deep": "aico-suspend-deep.service"}
-NO_WAKE_LINE = ("deep sleep needs the MCU-to-RV PMU wake line (SCH V2); "
-                "pass --wake-line on such a board")
 CPU_IDLE_DRIVER = Path("/sys/devices/system/cpu/cpuidle/current_driver")
 CPU_IDLE_DISABLED = Path("/sys/devices/system/cpu/cpu0/cpuidle/state1/disable")
 MCU_UART_WAKEUP = Path("/sys/class/tty/ttyS5/device/power/wakeup")
@@ -196,13 +194,11 @@ def read_wakeup_count(path):
         signal.signal(signal.SIGALRM, previous)
 
 
-def suspend(mode, wake_line=False):
+def suspend(mode):
     # Hold the lock until resume so concurrent commands cannot change the mode
     # between selecting it and requesting suspend. A short wait lets a
     # recovery run finish instead of failing the suspend.
     with power_lock(LOCK_WAIT_S):
-        if mode == "deep" and not wake_line:
-            raise RuntimeError(NO_WAKE_LINE)
         if mode not in ("s2idle", "deep"):
             raise RuntimeError("unknown suspend mode: " + mode)
 
@@ -247,9 +243,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Suspend the board using coordinated s2idle or deep sleep.")
     parser.add_argument("command", choices=MODES, nargs="?",
-                        help="sleep: s2idle; deep-sleep: suspend-to-RAM, only with --wake-line")
-    parser.add_argument("--wake-line", action="store_true",
-                        help="the board has the MCU-to-RV deep-sleep wake line (SCH V2)")
+                        help="sleep: s2idle; deep-sleep: suspend-to-RAM")
     internal = parser.add_mutually_exclusive_group()
     internal.add_argument("--execute", action="store_true", help=argparse.SUPPRESS)
     internal.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
@@ -270,10 +264,8 @@ def main(argv=None):
             parser.error("specify sleep or deep-sleep")
         else:
             mode = MODES[args.command]
-            if mode == "deep" and not args.wake_line:
-                raise RuntimeError(NO_WAKE_LINE)
             if args.execute:
-                suspend(mode, args.wake_line)
+                suspend(mode)
             else:
                 # PID 1 owns the worker: disconnecting the invoking SSH session
                 # cannot kill it, and ExecStopPost recovers even after SIGKILL.

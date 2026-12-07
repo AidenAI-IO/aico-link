@@ -271,8 +271,8 @@ journalctl -u aico-mcu-event.service -f
 ```
 
 Stop the service before using the MCU repository's direct serial peer.
-`RV_HOLD` remains unused; SCH V2 no longer wires it. The retained service name lets existing package
-lifecycle handling stop/start the replacement without a competing logger.
+The retained service name lets existing package lifecycle handling stop/start
+the replacement without a competing logger.
 
 ## After flashing: executable checks
 

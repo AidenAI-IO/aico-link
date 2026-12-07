@@ -106,21 +106,10 @@ class AicoPowerTests(unittest.TestCase):
                          [mock.call("suspend_prepare"), mock.call("get_state"),
                           mock.call("suspend_resume")])
 
-    def test_deep_sleep_is_disabled_without_hardware_wake_line(self):
-        for execute in (True, False):
-            with self.subTest(execute=execute), mock.patch.object(CLI.subprocess, "run") as run, \
-                    contextlib.redirect_stderr(io.StringIO()) as errors:
-                result = CLI.main(["deep-sleep", "--execute"] if execute else ["deep-sleep"])
-            self.assertEqual(result, 1)
-            self.assertIn("PMU wake line", errors.getvalue())
-            run.assert_not_called()
-        self.assert_untouched()
-        self.mcu.assert_not_called()
-
-    def test_deep_sleep_with_wake_line_uses_the_same_grant_transaction(self):
+    def test_deep_sleep_uses_the_same_grant_transaction(self):
         # The s2idle idle-driver requirement does not apply to deep sleep.
         CLI.CPU_IDLE_DRIVER.write_text("none\n")
-        result, errors = self.run_command("deep-sleep", "--wake-line")
+        result, errors = self.run_command("deep-sleep")
         self.assertEqual(result, 0, errors)
         self.assertEqual(self.mem_sleep.read_text(), "deep\n")
         self.assertEqual(self.state.read_text(), "mem\n")
@@ -340,16 +329,15 @@ class AicoPowerTests(unittest.TestCase):
 
     def test_public_command_runs_under_systemd(self):
         for argv, unit_name in ((["sleep"], "aico-suspend.service"),
-                                (["deep-sleep", "--wake-line"], "aico-suspend-deep.service")):
+                                (["deep-sleep"], "aico-suspend-deep.service")):
             with self.subTest(unit=unit_name), mock.patch.object(CLI.subprocess, "run") as run:
                 run.return_value.returncode = 0
                 self.assertEqual(CLI.main(argv), 0)
             run.assert_called_once_with(["systemctl", "start", unit_name], check=False)
-            # The unit runs the worker with the same mode and wake-line flag.
+            # The unit runs the worker with the same mode.
             unit = (ROOT / "overlay-debian/etc/systemd/system" / unit_name).read_text()
             execute = [line for line in unit.splitlines() if line.startswith("ExecStart=")][0]
             self.assertEqual(execute.split()[1:3], [argv[0], "--execute"])
-            self.assertEqual("--wake-line" in execute, "--wake-line" in argv)
             self.assertIn("ExecStopPost=/usr/bin/aico-power --recover", unit)
             self.assertIn("TimeoutStartSec=infinity", unit)
         self.assert_untouched()
@@ -394,8 +382,7 @@ class AicoPowerTests(unittest.TestCase):
     def test_only_deep_sleep_takes_the_mcu_uart_out_of_wakeup(self):
         # A wakeup-enabled port is not restored after deep sleep, and s2idle
         # still needs it to wake the RV1106.
-        for command, extra, during in (("sleep", (), "enabled\n"),
-                                       ("deep-sleep", ("--wake-line",), "disabled\n")):
+        for command, during in (("sleep", "enabled\n"), ("deep-sleep", "disabled\n")):
             seen = []
             write_power = CLI.write_power
             self.mem_sleep.write_text("[s2idle] deep\n")  # the previous run selected a mode
@@ -406,7 +393,7 @@ class AicoPowerTests(unittest.TestCase):
                 return write_power(path, value)
 
             with self.subTest(command=command), mock.patch.object(CLI, "write_power", record):
-                result, errors = self.run_command(command, *extra)
+                result, errors = self.run_command(command)
                 self.assertEqual(result, 0, errors)
                 self.assertEqual(seen, [during])
                 self.assertEqual(self.uart_wakeup.read_text(), "enabled\n")

@@ -774,14 +774,24 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
         return report.exit_code()
     cursor, generation = first.get("last_id", "0"), first.get("generation", "")
 
-    # The installed aico-power may predate the deep-sleep verification path;
-    # the station uploads the checkout's copy next to this script.
+    # An older image may lack the deep-sleep unit, or have an aico-power that
+    # refuses deep sleep without --wake-line; the station uploads the
+    # checkout's copy next to this script for those.
     command = [args.aico_power, "sleep" if args.mode == "s2idle" else "deep-sleep"]
-    if args.mode == "deep":
-        command.append("--wake-line")
-        if not os.path.exists(DEEP_UNIT) and args.fallback_power and os.path.exists(args.fallback_power):
-            report.warn(f"{DEEP_UNIT} is not installed; running {args.fallback_power} directly")
-            command = [sys.executable, args.fallback_power, "deep-sleep", "--execute", "--wake-line"]
+    if args.mode == "deep" and args.fallback_power and os.path.exists(args.fallback_power):
+        reason = ""
+        if not os.path.exists(DEEP_UNIT):
+            reason = f"{DEEP_UNIT} is not installed"
+        else:
+            try:
+                with open(args.aico_power, encoding="utf-8", errors="replace") as installed:
+                    if "--wake-line" in installed.read():
+                        reason = f"{args.aico_power} predates plain deep-sleep"
+            except OSError:
+                pass
+        if reason:
+            report.warn(f"{reason}; running {args.fallback_power} directly")
+            command = [sys.executable, args.fallback_power, "deep-sleep", "--execute"]
 
     fallback_s = args.hold_s if args.wake == "timer" else args.hold_s + args.timeout_s
     stats_before = read_int(SUSPEND_STATS)

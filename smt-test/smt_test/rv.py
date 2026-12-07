@@ -21,7 +21,7 @@ from .console import Console, ConsoleClosed, SerialTransport
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BOARD_SCRIPTS = os.path.join(REPO_ROOT, "scripts", "board")
 # Uploaded with the scripts: the sleep suite runs this copy when the image's
-# aico-power predates the deep-sleep verification path.
+# aico-power predates plain deep-sleep.
 AICO_POWER = os.path.join(REPO_ROOT, "overlay-debian", "usr", "bin", "aico-power")
 REMOTE_DIR = "/tmp/aico-smt"
 UPLOAD_CHUNK = 700  # base64 characters per command; the FIQ console buffers 1 KiB

@@ -187,7 +187,7 @@ systemctl status aico-mcu-event.service
 journalctl -u aico-mcu-event.service -f
 ```
 
-在使用 MCU 仓库中的直连串口对端之前，请先停止该服务。`RV_HOLD` 仍未使用；SCH V2 已不再连接该信号。保留原服务名称，
+在使用 MCU 仓库中的直连串口对端之前，请先停止该服务。保留原服务名称，
 可以让现有的软件包生命周期处理逻辑启停替换后的服务，而不会出现与之竞争的日志程序。
 
 ## 烧录后：可执行的检查

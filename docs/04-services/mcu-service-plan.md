@@ -140,7 +140,7 @@ unambiguous detection of every MCU reset cannot be promised.
 RV protocol states are BOOTING (`0x01`), READY (`0x02`) and SHUTTING_DOWN
 (`0x03`). They describe communication/lifecycle readiness, not whether every
 application has finished loading. The MCU owns switch races, power rails,
-queued restart decisions and the mandatory off gap; RV does not toggle RV_HOLD.
+queued restart decisions and the mandatory off gap.
 
 For a valid MCU `SHUTDOWN_REQUEST` (`0x09`, payload `01 00 00 00`):
 

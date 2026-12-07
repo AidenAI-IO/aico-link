@@ -103,11 +103,11 @@ Run either command as root:
 
 ```bash
 aico-power sleep       # Coordinated s2idle suspend
-aico-power deep-sleep  # Reports unsupported on this board
-aico-power deep-sleep --wake-line  # Deep sleep, on SCH V2 boards with the wake line
+aico-power deep-sleep  # Coordinated suspend-to-RAM (deep sleep)
 ```
 
-The command starts `aico-suspend.service` and waits for its result. The worker
+`sleep` starts `aico-suspend.service` and `deep-sleep` starts
+`aico-suspend-deep.service`; the command waits for its result. The worker
 runs independently of the invoking SSH session. It verifies the suspend
 mode and, for `s2idle`, the enabled `rv1106_idle` timekeeping callback, syncs filesystems,
 and selects `/sys/power/mem_sleep`. It temporarily disconnects connected or
@@ -151,27 +151,23 @@ cat /sys/power/mem_sleep
 ```
 
 Both `s2idle` and `deep` may appear in `mem_sleep`; brackets indicate the
-currently selected mode. Only `s2idle` is enabled by the board command.
-Deep sleep retains RAM and the RV power-hold signal; it does not power off the
-RV1106. The RK628 driver powers down its enable GPIO during system suspend and
-restores it on resume. ASRPRO and Wi-Fi/Bluetooth supply controls are not changed
-by this command. A peripheral driver that refuses suspend causes the request
-to fail; the command does not detach drivers to bypass that error.
+currently selected mode.
+Deep sleep retains RAM; it does not power off the RV1106. The RK628 driver
+powers down its enable GPIO during system suspend and restores it on resume.
+ASRPRO and Wi-Fi/Bluetooth supply controls are not changed by this command. A
+peripheral driver that refuses suspend causes the request to fail; the command
+does not detach drivers to bypass that error.
 
 UART5 remains a wake source for the MCU link, so periodic MCU traffic can wake
 `s2idle` immediately. The MCU suspends periodic probes after granting a suspend
 request. Deep resume requires a suitable PMU-bank GPIO wake source and its kernel
-configuration; UART5 is not a deep-sleep wake path. SCH v1 does not connect
-an MCU output to a PMU-bank RV wake pin. SCH V2 connects MCU PA12 to
-GPIO0_A4 as the deep-sleep wake line: the MCU pulses it with every wake, and
-the production DTS installs it as the wake-capable `mcu-wake` key.
-`aico-power` cannot tell the revisions apart, and an SCH v1 board in deep sleep
-does not wake up again, so `deep-sleep` alone returns an error without changing
-the power state. `deep-sleep --wake-line` states that the board has the wake
-line and runs the same coordinated transaction in deep mode through
-`aico-suspend-deep.service`. The sleep suite of the
+configuration; UART5 is not a deep-sleep wake path. SCH V2 connects MCU PA12
+to GPIO0_A4 as the deep-sleep wake line: the MCU pulses it with every wake,
+and the production DTS installs it as the wake-capable `mcu-wake` key. SCH v1
+has no such line, so an SCH v1 board in deep sleep does not wake up again; do
+not run `deep-sleep` there. The sleep suite of the
 [board hardware tests](../03-hardware/board-hardware-tests.md#sleep-board_hw_sleepsh)
-and the SMT test station (`smt-test/`) use it.
+and the SMT test station (`smt-test/`) run deep-sleep cycles.
 The temporary
 J2-13/GPIO0_A6 wake key used in hardware testing is not installed by the
 production DTS. Shell and network access pause while suspended.

@@ -113,8 +113,9 @@ idle_driver="$(cat /sys/devices/system/cpu/cpuidle/current_driver 2>/dev/null)"
     || fail "cpuidle driver '${idle_driver:-none}' (s2idle needs rv1106_idle)"
 if [ -x /usr/bin/aico-power ]; then
     pass "aico-power installed"
-    grep -q -- '--wake-line' /usr/bin/aico-power \
-        || warn "installed aico-power has no deep-sleep verification path; deep cycles run the uploaded copy"
+    if grep -q -- '--wake-line' /usr/bin/aico-power; then
+        warn "installed aico-power predates plain deep-sleep; deep cycles run the uploaded copy"
+    fi
 else
     fail "aico-power missing: /usr/bin/aico-power"
 fi
