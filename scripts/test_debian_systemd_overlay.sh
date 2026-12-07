@@ -681,7 +681,7 @@ grep -Fq -- '--lan-guard' "${UNIT_DIR}/aico-config-web.service" \
     || fail "Config Web does not enable the LAN guard"
 grep -qx 'enable aico-lan-access.service' \
     "${OVERLAY}/etc/systemd/system-preset/90-aico.preset"
-grep -qx 'Before=ssh.service aico-ttyd.service' \
+grep -qx 'Before=ssh.service aico-ttyd.service getty-pre.target' \
     "${UNIT_DIR}/aico-lan-access.service"
 grep -qx 'Requires=aico-lan-access.service' \
     "${UNIT_DIR}/ssh.service.d/20-aico.conf" \
