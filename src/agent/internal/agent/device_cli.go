@@ -364,7 +364,11 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 				input["region"] = []int{region.Min.X, region.Min.Y, region.Max.X, region.Max.Y}
 			}
 			// The frame is captured at shell exit; the evidence stays failed
-			// unless finishShell captures it.
+			// unless finishShell captures it. Show the screen read now rather
+			// than leaving the Live Activity on the generic shell step.
+			if report, ok := ctx.Value(deviceCLIActivityKey{}).(func(RunEvent)); ok {
+				report(RunEvent{Type: runEventToolCall, ToolName: "screenshot", Timestamp: time.Now()})
+			}
 			capture.lookEvidence = append(capture.lookEvidence, len(capture.calls))
 			capture.calls = append(capture.calls, deviceCLIToolEvidence{Tool: "screenshot", Input: input, IsError: true})
 			return ToolInvokeResponse{}, nil

@@ -97,9 +97,9 @@ func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 		manager.UpdateFromRunEvent("request", event)
 	}}
 	input, _ := json.Marshal(map[string]string{"command": `cli() { curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d "$1" "$AICO_DEVICE_CLI_URL/command"; }
- cli '["open","Settings"]' && cli '["tap","200","400"]' && cli '["swipe","500","800","500","300"]' && cli '["type","hello"]' && false && cli '["tap","0","0"]'`})
+ cli '["open","Settings"]' && cli '["tap","200","400"]' && cli '["swipe","500","800","500","300"]' && cli '["type","hello"]' && cli '["look"]' && false && cli '["tap","0","0"]'`})
 	got := executeToolCall(ctx, ToolCallExecution{Specs: NewToolSpecs([]langtools.Tool{&ShellTool{}}), Action: schema.AgentAction{Tool: "shell", ToolInput: string(input)}, Callback: callback}).Result
-	if !got.IsError() || len(got.deviceCalls) != 4 || got.deviceCalls[3].Input["text"] != "hello" {
+	if !got.IsError() || len(got.deviceCalls) != 5 || got.deviceCalls[3].Input["text"] != "hello" {
 		t.Fatalf("expected only the operations before the error: %+v", got.deviceCalls)
 	}
 	var started []string
@@ -111,7 +111,7 @@ func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 			t.Fatal("typed text leaked into Live Activity")
 		}
 	}
-	if !reflect.DeepEqual(started, []string{toolOpenApp, "touch_gesture", "touch_gesture", "enter_text"}) {
+	if !reflect.DeepEqual(started, []string{toolOpenApp, "touch_gesture", "touch_gesture", "enter_text", "screenshot"}) {
 		t.Fatalf("unexpected Live Activity actions: %v", started)
 	}
 	if len(outer) != 2 || outer[0].ToolName != "shell" || outer[1].ToolName != "shell" {
