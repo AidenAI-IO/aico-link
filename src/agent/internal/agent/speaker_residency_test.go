@@ -36,7 +36,7 @@ printf '%s\n' "$count" > "$2"
 	}
 	defer helper.close()
 	for _, want := range [][]byte{[]byte("1"), []byte("2")} {
-		got, err := helper.infer([]byte("ping\n"), len(want))
+		got, err := helper.infer(t.Context(), []byte("ping\n"), len(want))
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("infer = %q, %v, want %q", got, err, want)
 		}
@@ -98,6 +98,71 @@ func TestSpeakerResidencyCloseInterruptsPreload(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "eres2net_tail.f32")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("tail started during shutdown: %v", err)
+	}
+}
+
+func TestSpeakerResidencyCloseInterruptsInference(t *testing.T) {
+	for _, stage := range []string{"fbank", "write", "read"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := t.TempDir()
+			marker := filepath.Join(dir, "stalled")
+			t.Setenv("SPEAKER_TEST_MARKER", marker)
+			stall := "touch \"$SPEAKER_TEST_MARKER\"\nexec sleep 60\n"
+			fbank := "dd if=/dev/zero of=\"$2\" bs=64000 count=1 2>/dev/null\n"
+			tail := "printf 'READY\\n'\n"
+			switch stage {
+			case "fbank":
+				fbank = stall
+				tail += "exec cat >/dev/null\n"
+			case "write":
+				tail += "head -c 1 >/dev/null\n" + stall
+			case "read":
+				tail += "head -c 512001 >/dev/null\n" + stall
+			}
+			writeSpeakerTestTool(t, dir, "speaker_verify_fbank", fbank)
+			writeSpeakerTestTool(t, dir, "speaker_verify_rknn", "printf 'READY\\n'\nhead -c 64001 >/dev/null\ndd if=/dev/zero bs=512000 count=1 2>/dev/null\nexec cat >/dev/null\n")
+			writeSpeakerTestTool(t, dir, "speaker_verify_tail", tail)
+
+			runtime := &Runtime{}
+			models := &runtime.speakerModels
+			t.Cleanup(runtime.StopSpeakerModels)
+			if err := models.lock(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			embedder := NewNativeSpeakerEmbedder(dir, dir)
+			if !models.helpers.warm(models.stopping, embedder) {
+				models.unlock()
+				t.Fatal("could not start speaker test helpers")
+			}
+			backbone, tailHelper := models.helpers.backbone, models.helpers.tail
+			inference := make(chan error, 1)
+			go func() {
+				defer models.unlock()
+				_, err := embedder.embed(t.Context(), models.stopping, []int16{32767}, &models.helpers)
+				inference <- err
+			}()
+			waitForSpeakerTestFile(t, marker)
+			closed := make(chan struct{})
+			go func() {
+				runtime.StopSpeakerModels()
+				close(closed)
+			}()
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Fatal("shutdown waited for stalled speaker inference")
+			}
+			if err := <-inference; !errors.Is(err, context.Canceled) {
+				t.Fatalf("inference returned %v, want context cancellation", err)
+			}
+			for _, helper := range []*speakerHelper{backbone, tailHelper} {
+				select {
+				case <-helper.done:
+				default:
+					t.Fatal("shutdown returned before reaping the helper")
+				}
+			}
+		})
 	}
 }
 

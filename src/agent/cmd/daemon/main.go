@@ -258,7 +258,12 @@ func main() {
 		return
 	}
 	runtime.SetClassicSpeakerAvailable(*classicVoice)
-	defer func() { inputs.StopForShutdown(); runtime.StopConfigReloads(); inputs.Close() }()
+	defer func() {
+		inputs.StopForShutdown()
+		runtime.StopSpeakerModels()
+		runtime.StopConfigReloads()
+		inputs.Close()
+	}()
 	// Config Web restarts Agent after handoff. Drain the event producers and
 	// consumer before the reset removes their shared storage.
 	server.SetHandoffReset(inputs.handoffReset)

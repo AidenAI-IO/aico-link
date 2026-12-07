@@ -3237,8 +3237,8 @@ func (r *Runtime) Close() error {
 		r.routines.Close()
 	}
 	defer removeShellScreenshotExports()
+	r.StopSpeakerModels()
 	r.StopConfigReloads()
-	r.speakerModels.close()
 	setUIGroundingResident(false)
 	if r.phoneBridge != nil {
 		r.phoneBridge.Close()

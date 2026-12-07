@@ -44,7 +44,8 @@ driver hang. Resets before any frames arrive leave the preloaded encoder intact.
 With Classic enabled, `voice_speaker_gate_enabled = true` and an enrolled owner,
 the packaged ERes2Net helpers keep their RKNN context and CPU projection weights
 loaded. Disabling the gate, removing the owner, or leaving Classic releases the
-helpers after in-flight use. Enrollment can also run on demand. Upload and
+helpers after in-flight use. Agent shutdown interrupts in-flight inference and
+reaps the helpers. Enrollment can also run on demand. Upload and
 microphone enrollment share one slot. If an enrollment is already pending or
 running, the next request receives HTTP 409 and can retry. Canceling a request
 while it waits for the model frees the slot. If the resident helpers fail to

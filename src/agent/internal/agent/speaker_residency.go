@@ -85,7 +85,10 @@ func startSpeakerHelper(ctx context.Context, path, model string) (*speakerHelper
 	return helper, nil
 }
 
-func (h *speakerHelper) infer(input []byte, outputSize int) ([]byte, error) {
+func (h *speakerHelper) infer(ctx context.Context, input []byte, outputSize int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	deadline := time.Now().Add(speakerEmbedTimeout)
 	if err := h.input.SetWriteDeadline(deadline); err != nil {
 		return nil, err
@@ -93,6 +96,12 @@ func (h *speakerHelper) infer(input []byte, outputSize int) ([]byte, error) {
 	if err := h.output.SetReadDeadline(deadline); err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, func() {
+		now := time.Now()
+		_ = h.input.SetWriteDeadline(now)
+		_ = h.output.SetReadDeadline(now)
+	})
+	defer stop()
 	if _, err := h.input.Write([]byte{'I'}); err != nil {
 		return nil, err
 	}
@@ -167,25 +176,32 @@ func (m *speakerHelpers) warm(ctx context.Context, e *nativeSpeakerEmbedder) boo
 	return true
 }
 
-func (m *speakerHelpers) infer(features []byte) ([]byte, error) {
+func (m *speakerHelpers) infer(ctx context.Context, features []byte) ([]byte, error) {
 	if len(features) != speakerFeatureBytes {
 		return nil, fmt.Errorf("speaker embed: unexpected feature size %d", len(features))
 	}
-	frames, err := m.backbone.infer(features, speakerFrameBytes)
+	frames, err := m.backbone.infer(ctx, features, speakerFrameBytes)
 	if err == nil {
 		var embedding []byte
-		embedding, err = m.tail.infer(frames, speakerEmbeddingDim*4)
+		embedding, err = m.tail.infer(ctx, frames, speakerEmbeddingDim*4)
 		if err == nil {
 			return embedding, nil
 		}
+	}
+	if ctx.Err() != nil {
+		// An interrupted request can leave either pipe mid-message. Kill
+		// both helpers before waiting for them, since one may be stalled.
+		_ = m.backbone.cmd.Process.Kill()
+		_ = m.tail.cmd.Process.Kill()
+		err = ctx.Err()
 	}
 	m.close()
 	return nil, fmt.Errorf("speaker inference: %w", err)
 }
 
 // One runtime owns the lifetimes for both enrollment and verification.
-// A request can cancel while waiting for the models. Once it starts inference,
-// it owns the model until that inference finishes.
+// Requests can cancel while waiting. In-flight inference holds the models
+// until it finishes or runtime shutdown interrupts it.
 type speakerResidency struct {
 	classicAvailable atomic.Bool
 	initOnce         sync.Once
@@ -284,6 +300,12 @@ func (m *speakerResidency) close() {
 	})
 }
 
+// StopSpeakerModels interrupts inference before daemon shutdown joins voice
+// sessions or waits for configuration reloads that are draining them.
+func (r *Runtime) StopSpeakerModels() {
+	r.speakerModels.close()
+}
+
 type runtimeSpeakerEmbedder struct {
 	runtime  *Runtime
 	fallback *nativeSpeakerEmbedder
@@ -310,13 +332,13 @@ func (e runtimeSpeakerEmbedder) embedContext(ctx context.Context, pcm []int16) (
 		if err := m.check(ctx); err != nil {
 			return nil, err
 		}
-		return active.embed(workCtx, pcm, &m.helpers)
+		return active.embed(workCtx, m.stopping, pcm, &m.helpers)
 	}
 	m.unlock()
 	if err := m.check(ctx); err != nil {
 		return nil, err
 	}
-	return e.fallback.embedContext(workCtx, pcm)
+	return e.fallback.embed(workCtx, m.stopping, pcm, nil)
 }
 
 func (r *Runtime) NewSpeakerGate(cfg Config) *SpeakerGate {
