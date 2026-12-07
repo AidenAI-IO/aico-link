@@ -40,6 +40,22 @@ type actionCheckpoint struct {
 	SessionID      string `json:"backend_session_id,omitempty"`
 	ResumePrompt   string `json:"resume_prompt,omitempty"`
 	ResumeRevision uint64 `json:"resume_revision,omitempty"`
+	// Definition keeps the parts of an explicit task definition that the
+	// public task view omits. A task without one uses the current defaults.
+	Definition *taskDefinition `json:"definition,omitempty"`
+}
+
+type taskDefinition struct {
+	SystemPrompt  string `json:"system_prompt,omitempty"`
+	MaxIterations int    `json:"max_iterations,omitempty"`
+	MaxTokens     int    `json:"max_tokens,omitempty"`
+}
+
+func definitionOf(req Request) *taskDefinition {
+	if req.SystemPrompt == "" && req.MaxIterations == 0 && req.MaxTokens == 0 {
+		return nil
+	}
+	return &taskDefinition{SystemPrompt: req.SystemPrompt, MaxIterations: req.MaxIterations, MaxTokens: req.MaxTokens}
 }
 
 type ActionDelivery uint8
@@ -63,9 +79,22 @@ func (m *Manager) restoreActionsLocked() error {
 		if key != actionCheckpointPrefix+cp.Task.ID || cp.ActionID == "" || cp.Task.PendingUserAction == nil || cp.Revision == 0 {
 			return fmt.Errorf("invalid action checkpoint %s", key)
 		}
+		// A checkpoint restores a task this manager no longer holds. A live
+		// entry, which a long-lived manager can keep across queue reattach,
+		// is already current.
+		if _, live := m.tasks[cp.Task.ID]; live {
+			continue
+		}
 		revision := max(cp.Revision, cp.ResumeRevision)
 		cp.Task.GoalRevision = revision
+		if d := cp.Definition; d != nil {
+			cp.Task.SystemPrompt, cp.Task.MaxIterations, cp.Task.MaxTokens = d.SystemPrompt, d.MaxIterations, d.MaxTokens
+		}
 		item := &entry{task: cp.Task, goalRevision: revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
+		if done, ok := m.releasedWaits[item.task.ID]; ok {
+			item.done = done
+			delete(m.releasedWaits, item.task.ID)
+		}
 		m.tasks[item.task.ID] = item
 		if cp.Started {
 			// The continuation may have changed device state before the crash.
@@ -97,7 +126,7 @@ func (m *Manager) publishActionLocked(item *entry, action UserAction) error {
 	task.PendingUserAction = &action
 	task.UpdatedAt = m.now().UTC()
 	payload := UserActionEvent{Task: task, ActionID: action.ID, Revision: task.GoalRevision}
-	cp := actionCheckpoint{UserActionEvent: payload, SessionID: action.BackendSessionID}
+	cp := actionCheckpoint{UserActionEvent: payload, SessionID: action.BackendSessionID, Definition: definitionOf(task.Request)}
 	err := m.deliveryQueue.PublishWithCheckpoint(eventqueue.Event{
 		ID: action.ID, Kind: EventUserAction, Version: 1, Priority: eventqueue.High,
 		OccurredAt: task.UpdatedAt, Payload: encodeEvent(payload),
@@ -152,6 +181,11 @@ func (m *Manager) MarkActionPrompted(taskID, actionID string) error {
 }
 
 func (m *Manager) saveActionLocked(item *entry, next *actionCheckpoint) error {
+	if m.deliveryQueue == nil {
+		// Detached: the action survives only in memory.
+		item.action = next
+		return nil
+	}
 	var data json.RawMessage
 	if next != nil {
 		data = encodeEvent(next)

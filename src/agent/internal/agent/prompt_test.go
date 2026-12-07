@@ -231,7 +231,7 @@ func TestStateHookDoesNotInjectResponseLocale(t *testing.T) {
 	runtime := NewRuntimeWithDeps(Config{Locale: "en-US"}, nil, nil, nil, NewSkillIndex())
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
 	}
@@ -266,7 +266,7 @@ func TestStateHookAttachesFreshScreenshotToUserTurn(t *testing.T) {
 	}}, NewSkillIndex())
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
@@ -311,7 +311,7 @@ func TestStateHookSkipsFreshScreenshotWhenUserProvidesImage(t *testing.T) {
 	runtime.stateManager.SetState("device", "connected")
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 
 	message := userMessageFromInput(manager, "analyze this", []InputAttachment{{
 		Kind:     AttachmentKindImage,
@@ -350,7 +350,7 @@ func TestStateHookStillAttachesFreshScreenshotForNonImageAttachment(t *testing.T
 	}}, NewSkillIndex())
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 
 	message := userMessageFromInput(manager, "listen to this", []InputAttachment{{
 		Kind:     AttachmentKindAudio,
@@ -385,7 +385,7 @@ func TestStateHookKeepsTextStateWhenScreenshotFails(t *testing.T) {
 	runtime.stateManager.SetState("device", "connected")
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
@@ -409,7 +409,7 @@ func TestStateHookOmitsEmptyStateValues(t *testing.T) {
 	runtime.stateManager.SetState("app_platform", "")
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
 		t.Fatalf("AppendMessage() error = %v", err)
@@ -540,7 +540,7 @@ func TestStateHookInjectsUTGLandmarksOnlyAtConversationStart(t *testing.T) {
 	}
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "Open settings"}); err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestStateHookDoesNotInjectUTGLandmarksInStandaloneRealtime(t *testing.T) {
 	}
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "Hello"}); err != nil {
 		t.Fatal(err)
 	}

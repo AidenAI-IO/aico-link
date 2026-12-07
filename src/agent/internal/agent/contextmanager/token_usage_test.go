@@ -182,3 +182,27 @@ func TestLegacySessionWithoutMetadataReconstructsUsage(t *testing.T) {
 		t.Fatalf("legacy occupancy = %+v", manager.TokenSnapshot())
 	}
 }
+
+// A pruned in-memory revision does not report the provider usage of a message
+// it retained, which measured the larger transcript before pruning.
+func TestInMemoryRevisionIgnoresInheritedUsage(t *testing.T) {
+	parent := NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: "system"}})
+	retained := []messages.Message{
+		{Role: messages.MessageRoleSystem, Content: "system"},
+		{Role: messages.MessageRoleAssistant, Content: "call", Usage: &messages.Usage{InputTokens: 7200, TotalTokens: 7300}},
+	}
+	revision, err := NewContextManagerRevisionFromMessageListAtVersion(parent, retained, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := revision.TokenSnapshot()
+	if state.HasTokenUsage || state.TokenCount >= 7200 {
+		t.Fatalf("revision reports inherited usage: %+v", state)
+	}
+	if err := revision.AppendMessage(messages.Message{Role: messages.MessageRoleAssistant, Content: "next", Usage: &messages.Usage{InputTokens: 900, TotalTokens: 950}}); err != nil {
+		t.Fatal(err)
+	}
+	if state := revision.TokenSnapshot(); !state.HasTokenUsage || state.TokenCount != 950 {
+		t.Fatalf("new provider usage was not accepted: %+v", state)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/ble"
 )
 
@@ -30,11 +31,14 @@ type FilesystemMemoryPlane struct {
 	longTerm              *LongTermMemoryStore
 	logger                *Logger
 	memoryWorkerMu        sync.RWMutex
+	tasks                 *agenttask.Manager
+	ownsTasks             bool
 	episodeProcessor      *episodeMemoryProcessor
 	episodeIdleDelay      time.Duration
 	notificationContext   *NotificationContext
 	notificationProcessor *NotificationMemoryProcessor
 	memoryWorker          *MemoryWorker
+	docsProcessor         *memoryDocsProcessor
 	storageWriteGate      StorageWriteGate
 	// afterNotificationMemory runs after notifications are processed on
 	// request, so derived memory can follow without waiting for idle.
@@ -182,7 +186,7 @@ func (p *FilesystemMemoryPlane) StartMemoryWorker(models model.Model) error {
 	}
 	notificationContext.SetStorageWriteGate(p.storageWriteGate)
 	episodeProcessor := newEpisodeMemoryProcessor(p, models)
-	notificationProcessor := NewNotificationMemoryProcessor(notificationContext, p.memoryDir, p.longTerm, models)
+	notificationProcessor := NewNotificationMemoryProcessor(notificationContext, p.memoryDir, p.longTerm, p.notificationTasksLocked(models))
 	notificationProcessor.logger = p.logger
 	worker := newMemoryWorkerWithProcessors(nil, p.episodeIdleDelay)
 	if err := worker.AddProcessor(episodeProcessor); err != nil {
@@ -252,6 +256,19 @@ func (p *FilesystemMemoryPlane) StopEpisodeMemory() {
 	}
 }
 
+// A standalone memory plane owns its worker queue. A runtime supplies its
+// shared manager before starting the plane.
+func (p *FilesystemMemoryPlane) notificationTasksLocked(m model.Model) *agenttask.Manager {
+	if m == nil {
+		return nil
+	}
+	if p.tasks == nil {
+		p.tasks = agenttask.NewManager(runtimeWorker{&Runtime{models: m, logger: p.logger}})
+		p.ownsTasks = true
+	}
+	return p.tasks
+}
+
 func (p *FilesystemMemoryPlane) StartNotificationMemory(models model.Model) error {
 	if p == nil || strings.TrimSpace(p.memoryDir) == "" {
 		return nil
@@ -266,7 +283,7 @@ func (p *FilesystemMemoryPlane) StartNotificationMemory(models model.Model) erro
 		return err
 	}
 	ctx.SetStorageWriteGate(p.storageWriteGate)
-	processor := NewNotificationMemoryProcessor(ctx, p.memoryDir, p.longTerm, models)
+	processor := NewNotificationMemoryProcessor(ctx, p.memoryDir, p.longTerm, p.notificationTasksLocked(models))
 	processor.logger = p.logger
 	if p.memoryWorker == nil {
 		p.memoryWorker = newMemoryWorkerWithProcessors(nil, p.episodeIdleDelay)
@@ -293,6 +310,11 @@ func (p *FilesystemMemoryPlane) StopNotificationMemory() {
 	processor := p.notificationProcessor
 	p.notificationProcessor = nil
 	p.notificationContext = nil
+	if p.ownsTasks {
+		defer p.tasks.Close()
+		p.tasks = nil
+		p.ownsTasks = false
+	}
 	p.memoryWorkerMu.Unlock()
 	if worker == nil || processor == nil {
 		return
@@ -481,7 +503,6 @@ func (p *FilesystemMemoryPlane) processNotificationMemoryNow(ctx context.Context
 	for _, record := range pendingBefore {
 		seededContextIDs[record.ContextID] = struct{}{}
 	}
-	var last MemoryBatchResult
 	busy := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -498,7 +519,6 @@ func (p *FilesystemMemoryPlane) processNotificationMemoryNow(ctx context.Context
 			continue
 		}
 		busy = false
-		last = result
 		pending, readErr := processor.context.ReadPending(ctx, notificationMemoryBatchLimit)
 		if readErr != nil {
 			return "", nil, readErr
@@ -518,14 +538,12 @@ func (p *FilesystemMemoryPlane) processNotificationMemoryNow(ctx context.Context
 	if busy {
 		return "", nil, errMemoryWorkerBusy
 	}
-	if last.HasPending {
-		pending, err := processor.context.ReadPending(ctx, notificationMemoryBatchLimit)
-		if err != nil {
-			return "", nil, err
-		}
-		if len(pending) > 0 {
-			return "", nil, fmt.Errorf("notification memory benchmark did not drain durable pending records")
-		}
+	pending, err := processor.context.ReadPending(ctx, notificationMemoryBatchLimit)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(pending) > 0 {
+		return "", nil, fmt.Errorf("notification memory benchmark did not drain durable pending records")
 	}
 	state := processor.context.State()
 	ids := make([]string, 0)

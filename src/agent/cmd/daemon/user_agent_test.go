@@ -17,7 +17,7 @@ import (
 
 type userAgentRunnerFunc func(context.Context, string) (string, error)
 
-func (f userAgentRunnerFunc) Run(ctx context.Context, input string) (string, error) {
+func (f userAgentRunnerFunc) Run(ctx context.Context, _ agenttask.Task, input string) (string, error) {
 	return f(ctx, input)
 }
 
@@ -269,8 +269,9 @@ func TestUserAgentTaskDeliveryRecoversAfterReopenFailure(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("input did not recover automatically")
 			}
+			// The process-lifetime manager is rebound with a reopened queue.
 			c.mu.Lock()
-			recovered := c.tasks != nil && c.tasks != old && r.WorkerTasks() == c.tasks
+			recovered := c.tasks == old && c.tasks.DeliveryQueue() != nil && r.WorkerTasks() == c.tasks
 			c.mu.Unlock()
 			if !recovered {
 				t.Fatal("task service was not rebound")
@@ -351,5 +352,142 @@ func TestClassicTaskReportRetriesAckWithoutDuplicatingNotice(t *testing.T) {
 	}
 	if len(q.ListPending()) != 0 {
 		t.Fatal("ACK retry did not settle event")
+	}
+}
+
+// Clearing history suspends and reattaches the process-lifetime task manager
+// that memory maintenance shares, instead of closing it.
+func TestHistoryClearKeepsTheSharedTaskManagerOpen(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "realtime"
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.QuickCapture.Enabled = new(bool)
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := agent.NewServer(r, ":0")
+	defer s.Close()
+	c := newInputLifecycle(r, s)
+	c.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
+	c.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, _ <-chan struct{}) { <-shutdown }
+	if err := c.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.tasks != r.TaskManager() {
+		t.Fatal("the daemon does not use the runtime's shared task manager")
+	}
+	if err := c.clearHistory(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	tasks := c.tasks
+	c.mu.Unlock()
+	if tasks != r.TaskManager() || tasks.DeliveryQueue() == nil {
+		t.Fatal("history clear did not reattach the shared manager")
+	}
+	if _, err := r.TaskManager().Submit(agenttask.Request{Kind: agenttask.KindRecap, Prompt: "recap", Silent: true}); err != nil {
+		t.Fatalf("shared manager rejects memory recaps after a history clear: %v", err)
+	}
+}
+
+// History clear reattaches the same manager to a reopened queue; the classic
+// report loop must read the new queue, not the detached one.
+func TestClassicReportsFollowTheQueueAfterHistoryClear(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "stt"
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.QuickCapture.Enabled = new(bool)
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := agent.NewServer(r, ":0")
+	defer s.Close()
+	c := newInputLifecycle(r, s)
+	c.classicVoiceDisabled = true
+	if err := c.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// Let the report loop (500 ms ticks) bind to the first queue.
+	time.Sleep(1200 * time.Millisecond)
+	if err := c.clearHistory(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	tasks := c.tasks
+	c.mu.Unlock()
+	tasks.SetRunner(staticTaskRunner{result: "report after clear"})
+	if _, err := tasks.Create("work"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		c.mu.Lock()
+		reported := false
+		for _, message := range r.UserContextDump().Messages {
+			if message.Role == "notice" && strings.Contains(message.Content, "report after clear") {
+				reported = true
+			}
+		}
+		c.mu.Unlock()
+		if reported {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("result finished after a history clear was never reported")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A notice already committed to the conversation but not yet acknowledged
+// stays suppressed when the reader follows a reopened queue that still holds
+// its event, as after a failed handoff reset, and the reader then settles it.
+func TestReaderKeepsOwedAcksAcrossAReopenedQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	first, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "report"})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(first); err != nil {
+		t.Fatal(err)
+	}
+	changed := first.Subscribe()
+	task, err := tasks.Create("report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("task did not finish")
+	}
+	reader := newRealtimeTaskEvents(tasks)
+	// The notice was committed, but its ACK is still owed.
+	reader.acking = map[string]struct{}{agenttask.FinishedEventID(task.ID): {}}
+	tasks.Suspend()
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	next := followDeliveryQueue(reader, tasks)
+	if pending := next.pending(); len(pending) != 0 {
+		t.Fatalf("a committed notice is offered again: %+v", pending)
+	}
+	next.reconcile()
+	if pending := reopened.ListPending(); len(pending) != 0 {
+		t.Fatalf("the owed ACK was not settled: %+v", pending)
 	}
 }
