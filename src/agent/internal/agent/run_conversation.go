@@ -152,7 +152,12 @@ func (r *Runtime) openGUIWorkerConversation(ctx context.Context, req RunRequest,
 		}
 	}
 	manager.AddAppendMessageHook(r.workerStateHook(manager))
+	resumed := origin.Folder != ""
 	origin.Folder = filepath.Base(manager.GetSessionFolder())
+	if r.logger != nil {
+		r.logger.Info("worker run: task=%s kind=%s conversation=%s resumed=%t scheduled=%t tools=%d",
+			req.StreamScope.TaskID, req.Worker.Kind, origin.Folder, resumed, req.guiOrigin != nil, len(req.Worker.Tools))
+	}
 	var userActionRequested atomic.Bool
 	return runConversation{
 		manager: manager,

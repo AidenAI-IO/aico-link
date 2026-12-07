@@ -269,6 +269,34 @@ func TestGUIWorkerPromptStaysStableWhenMemoryChanges(t *testing.T) {
 	}
 }
 
+// Each worker run logs its task, kind and conversation, so a log shows which
+// execution path a task took.
+func TestWorkerRunsLogTheirPath(t *testing.T) {
+	ctx := context.Background()
+	var output bytes.Buffer
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Opened."), contentResponse("Summarized.")}}
+	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	runtime.logger = &Logger{logger: log.New(&output, "", 0)}
+	t.Cleanup(func() { _ = runtime.Close() })
+	gui := guiWorkerTestRequest("Open settings.")
+	gui.StreamScope.TaskID = "task_gui"
+	if _, err := runtime.Run(ctx, gui); err != nil {
+		t.Fatal(err)
+	}
+	background := RunRequest{Input: "Summarize.", Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Summarize.", Prompt: "Summarize."}}
+	background.StreamScope.TaskID = "task_bg"
+	if _, err := runtime.Run(ctx, background); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	for _, want := range []string{"worker run: task=task_gui kind=gui conversation=s_", "resumed=false", "worker run: task=task_bg kind=background conversation=in-memory"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("log lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // While a GUI task runs, readers of the shared conversation, such as the Web
 // UI context view, still see the foreground conversation.
 func TestGUIWorkerLeavesTheSharedConversationInPlace(t *testing.T) {

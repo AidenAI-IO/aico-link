@@ -189,6 +189,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	var logf func(string, ...any)
 	if r.logger != nil {
 		logf = r.logger.Info
+		logf("worker run: task=%s kind=%s conversation=in-memory tools=%d device=%t", req.StreamScope.TaskID, task.Kind, len(tools), needsDevice)
 	}
 	if req.UserActionHandler != nil {
 		ctx = WithUserActionHandler(ctx, req.UserActionHandler)
