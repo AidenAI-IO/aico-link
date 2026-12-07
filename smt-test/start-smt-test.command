@@ -9,7 +9,7 @@ finish() {
     status=$?
     if [ "$status" -ne 0 ]; then
         echo
-        echo "测试程序异常退出（$status）。按回车键关闭窗口。"
+        echo "测试程序异常退出（${status}）。按回车键关闭窗口。"
         read -r _
     fi
 }
@@ -28,7 +28,7 @@ pick_python() {
 
 if [ ! -x .venv/bin/python ]; then
     python=$(pick_python) || { echo "需要 Python 3.10 或更新版本（python3）。"; exit 1; }
-    echo "创建 Python 环境（$python）…"
+    echo "创建 Python 环境（${python}）…"
     "$python" -m venv .venv || exit 1
 fi
 wanted=$(.venv/bin/python -c 'import hashlib; print(hashlib.sha256(open("requirements.txt", "rb").read()).hexdigest())')
