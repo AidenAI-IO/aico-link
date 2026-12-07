@@ -161,6 +161,11 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 			c.logf("[memory-docs] forget record %s failed; retrying on the next run: %v", id, err)
 		}
 	}
+	// Persist failed removals before the caller consumes the request. If
+	// that fails, the request stays queued and the run is retried.
+	if err := c.persistPendingForget(result.pendingForget); err != nil {
+		return result, err
+	}
 	c.logf("[memory-docs] agent run edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
 		run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
 		len(input.NewUserMessages), len(input.SavedRecords), time.Since(started).Round(time.Millisecond))

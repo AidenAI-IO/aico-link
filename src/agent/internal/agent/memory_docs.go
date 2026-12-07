@@ -352,6 +352,9 @@ type memoryDocsConsolidator struct {
 	location       *time.Location
 	now            func() time.Time
 	logger         *Logger
+	// beforeConsume, when set, runs under the store lock just before queued
+	// material is consumed. Tests use it to observe what is durable by then.
+	beforeConsume func()
 }
 
 type memoryDocsInput struct {
@@ -531,6 +534,9 @@ func (c *memoryDocsConsolidator) ConsolidateIfStale(ctx context.Context) error {
 	// The queue may have grown while the model worked, including the same
 	// session messages queued again by a history clear, so exactly the
 	// processed entries are removed rather than a count from the front.
+	if c.beforeConsume != nil {
+		c.beforeConsume()
+	}
 	queueRemaining, err := c.store.consumeMaterialLocked(material)
 	if err != nil {
 		return err
@@ -605,6 +611,20 @@ func (c *memoryDocsConsolidator) retryPendingForget(ctx context.Context, pending
 			}
 		}
 	}
+	return c.store.writeStateLocked(state)
+}
+
+// persistPendingForget records forgotten records whose removal failed. It
+// runs before the request that forgot them is consumed, so the deletion stays
+// durable even if the run stops before its final state write.
+func (c *memoryDocsConsolidator) persistPendingForget(pending map[string]int) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	state := c.store.readStateLocked()
+	state.PendingForget = mergePendingForget(state.PendingForget, pending)
 	return c.store.writeStateLocked(state)
 }
 

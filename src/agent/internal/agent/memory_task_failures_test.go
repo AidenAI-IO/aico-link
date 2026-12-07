@@ -400,6 +400,9 @@ func TestMemoryDocsRetriesAForgetWhoseRecordRemovalFailed(t *testing.T) {
 		`{"actions": [{"tool": "forget", "record_ids": ["employer"]}], "done": true}`,
 	}}
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
+	// Capture the durable state at the moment the queued request is consumed.
+	var forgetPersistedBeforeConsume map[string]int
+	consolidator.beforeConsume = func() { forgetPersistedBeforeConsume = store.readStateLocked().PendingForget }
 	recordDir := filepath.Dir(longTerm.memoryPath("employer"))
 	if err := os.Chmod(recordDir, 0o500); err != nil {
 		t.Fatal(err)
@@ -416,6 +419,9 @@ func TestMemoryDocsRetriesAForgetWhoseRecordRemovalFailed(t *testing.T) {
 	}
 	if pending := store.readStateForTest().PendingForget; pending["employer"] == 0 {
 		t.Fatalf("failed forget was not kept for retry: %+v", pending)
+	}
+	if pending := forgetPersistedBeforeConsume; pending["employer"] == 0 {
+		t.Fatalf("the pending forget was not durable before the request was consumed: %+v", pending)
 	}
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
 		t.Fatal(err)

@@ -223,8 +223,10 @@ the task's system prompt, its tools and this run's user message, and they do
 not take the Worker lane. A GUI task runs in a Worker execution session: a
 child Runtime with its own conversation under `sessions/workers/<task_id>/`,
 serialized with other device work on the Worker lane. Neither touches the user
-conversation. The system prompt and device tools are the ones stored on the
-task. The GUI system prompt depends only on configuration, skills, and tools,
+conversation. A task that carries its own system prompt and tools runs with
+them; a foreground GUI task carries neither, and its worker builds both from
+the current configuration and tool catalog each time it runs, including after
+a pause. The GUI system prompt depends only on configuration, skills, and tools,
 so GUI tasks share a cacheable prefix; the user profile current when a GUI
 conversation starts arrives in its first state message instead. A GUI task
 paused on `request_user_action` keeps its execution session. Its pending user
