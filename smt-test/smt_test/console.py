@@ -284,10 +284,11 @@ class SerialTransport:
         return self._serial.read(size)
 
     def write(self, data):
-        self._serial.write(data)
-        # Wait for the bytes to leave, like flush(), but within the same 2 s:
-        # flush() drains through tcdrain() on POSIX, which has no timeout.
+        # Writing and draining share one 2 s budget. Wait for the bytes to
+        # leave like flush() does, but polled: flush() drains through
+        # tcdrain() on POSIX, which has no timeout.
         deadline = time.monotonic() + WRITE_TIMEOUT_S
+        self._serial.write(data)
         while self._serial.out_waiting:
             if time.monotonic() > deadline:
                 raise self._timeout_error(f"serial output not drained within {WRITE_TIMEOUT_S} s")
