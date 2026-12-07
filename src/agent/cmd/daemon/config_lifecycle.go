@@ -440,6 +440,9 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 		case <-ctx.Done():
 			c.shutdownVoice()
 			<-c.done
+		}
+		// Either channel can win when the drain and cancellation coincide.
+		if err := ctx.Err(); err != nil {
 			if !c.quiescing.Load() {
 				// Timeout rollback: the runtime keeps serving, so the drained
 				// loop must resume. During shutdown the loop stays stopped and
@@ -448,7 +451,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 			}
 			serverFinish(false)
 			c.mu.Unlock()
-			return nil, ctx.Err()
+			return nil, err
 		}
 	}
 	var dialog *agent.AudioDialog
