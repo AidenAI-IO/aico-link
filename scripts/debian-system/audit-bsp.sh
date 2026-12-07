@@ -27,7 +27,7 @@ readonly -a EXPECTED_SERIAL_CONTRACTS=(
     '1:/serial@ff4b0000:disabled'
     '2:/serial@ff4c0000:disabled'
     '3:/serial@ff4d0000:disabled'
-    '4:/serial@ff4e0000:okay'
+    '4:/serial@ff4e0000:disabled'
     '5:/serial@ff4f0000:okay'
 )
 readonly PARTITION_LAYOUT='32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)'
