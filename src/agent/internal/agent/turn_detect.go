@@ -195,7 +195,14 @@ func (d *helperTurnDetector) ensureStarted() error {
 		return errors.New("smart turn helper is closed")
 	}
 	if d.cmd != nil {
-		return nil
+		select {
+		case <-d.waitErr:
+			// Wait already reaped the helper. Discard its handles before
+			// warming a detector reused by a config reload.
+			d.clearHelper()
+		default:
+			return nil
+		}
 	}
 	if d.startDone != nil {
 		return errSmartTurnStarting
@@ -334,12 +341,16 @@ func (d *helperTurnDetector) closeLocked() error {
 		return nil
 	}
 	started := &startedTurnHelper{cmd: d.cmd, stdin: d.stdin, waitErr: d.waitErr}
-	cancel := d.cancelHelper
-	d.cmd, d.stdin, d.stdout, d.waitErr, d.cancelHelper = nil, nil, nil, nil, nil
-	if cancel != nil {
-		defer cancel()
-	}
+	defer d.clearHelper()
 	return closeStartedTurnHelper(started)
+}
+
+func (d *helperTurnDetector) clearHelper() {
+	if d.cancelHelper != nil {
+		d.cancelHelper()
+	}
+	d.cmd, d.stdin, d.stdout, d.waitErr, d.cancelHelper = nil, nil, nil, nil, nil
+	d.windowSamples = 0
 }
 
 func logTurnHelperStderr(stderr io.Reader) {
