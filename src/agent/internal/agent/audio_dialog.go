@@ -353,16 +353,15 @@ func (d *AudioDialog) WarmInput() {
 	}()
 }
 
-// PrepareInputReplacement stages a new VAD only when its backend or model
-// changed. Otherwise the old dialog keeps ownership until commit. Segmentation
-// settings and buffers always belong to the new dialog.
+// PrepareInputReplacement stages a new VAD when its backend or model changed
+// or the old helper exited. Otherwise the old dialog owns it until commit.
 func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), error) {
 	if d == nil || d.vad == nil || previous == nil || previous == d || previous.vad == nil {
 		return nil, d.PrepareInput()
 	}
 	nextScorer, _ := d.vad.scorer.(*helperVADScorer)
 	oldScorer, _ := previous.vad.scorer.(*helperVADScorer)
-	reuseScorer := nextScorer.sameModel(oldScorer)
+	reuseScorer := nextScorer.sameModel(oldScorer) && !oldScorer.hasExited()
 	nextTurn, _ := d.vad.turnDetector.(*helperTurnDetector)
 	oldTurn, _ := previous.vad.turnDetector.(*helperTurnDetector)
 	reuseTurn := nextTurn != nil && oldTurn != nil &&

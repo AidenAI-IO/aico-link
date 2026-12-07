@@ -47,8 +47,9 @@ loaded. Disabling the gate, removing the owner, or leaving Classic releases the
 helpers after in-flight use. Enrollment can also run on demand. Upload and
 microphone enrollment share one slot. If an enrollment is already pending or
 running, the next request receives HTTP 409 and can retry. Canceling a request
-while it waits for the model frees the slot. Custom speaker tool directories
-keep the file-based helper interface.
+while it waits for the model frees the slot. If the resident helpers fail to
+start, verification uses the file-based helpers and retries residency after a
+short delay. Custom speaker tool directories use the file-based interface.
 
 ## Input Modes
 

@@ -59,12 +59,19 @@ func NewNativeSpeakerEmbedder(toolsDir, modelDir string) *nativeSpeakerEmbedder 
 }
 
 func (e *nativeSpeakerEmbedder) Embed(pcm []int16) ([]float32, error) {
-	return e.embed(pcm, nil)
+	return e.embedContext(context.Background(), pcm)
 }
 
-func (e *nativeSpeakerEmbedder) embed(pcm []int16, models *speakerHelpers) ([]float32, error) {
+func (e *nativeSpeakerEmbedder) embedContext(ctx context.Context, pcm []int16) ([]float32, error) {
+	return e.embed(ctx, pcm, nil)
+}
+
+func (e *nativeSpeakerEmbedder) embed(ctx context.Context, pcm []int16, models *speakerHelpers) ([]float32, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	window := fitSpeakerWindow(pcm)
 	if speakerRMS(window) < speakerMinRMS {
@@ -98,6 +105,9 @@ func (e *nativeSpeakerEmbedder) embed(pcm []int16, models *speakerHelpers) ([]fl
 		)
 	}
 	for _, argv := range commands {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Env = env
 		cmd.Stdout = nil
@@ -113,7 +123,10 @@ func (e *nativeSpeakerEmbedder) embed(pcm []int16, models *speakerHelpers) ([]fl
 		if readErr != nil {
 			return nil, readErr
 		}
-		raw, err = models.infer(e, features)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		raw, err = models.infer(features)
 	} else {
 		raw, err = os.ReadFile(embedPath)
 	}

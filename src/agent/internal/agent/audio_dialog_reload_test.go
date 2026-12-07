@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestAudioDialogInputReplacementSeparatesVADModelAndSettings(t *testing.T) {
@@ -64,5 +66,58 @@ func TestAudioDialogInputReplacementSeparatesVADModelAndSettings(t *testing.T) {
 				t.Fatal("commit lost the replacement's segmentation settings")
 			}
 		})
+	}
+}
+
+func TestAudioDialogInputReplacementRestartsExitedVAD(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vad")
+	script := `#!/bin/sh
+printf 'READY\n'
+while command=$(dd bs=1 count=1 2>/dev/null) && [ -n "$command" ]; do
+    case "$command" in
+        F) head -c 1024 >/dev/null; printf 'P 0.1\n' ;;
+        R) printf 'OK\n' ;;
+        Q) exit 0 ;;
+        X) exit 1 ;;
+    esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	newDialog := func(threshold float64) *AudioDialog {
+		t.Helper()
+		vad, err := NewAudioVAD(AudioVADConfig{HelperPath: path, SpeechThreshold: threshold})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &AudioDialog{vad: vad}
+		t.Cleanup(func() { _ = d.Close() })
+		return d
+	}
+	previous := newDialog(.5)
+	old := previous.vad.scorer.(*helperVADScorer)
+	if err := old.warm(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.stdin.Write([]byte{'X'}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-old.exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("old helper did not exit")
+	}
+	next := newDialog(.7)
+	commit, err := next.PrepareInputReplacement(previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit()
+	if next.vad.scorer == old {
+		t.Fatal("reload transferred an exited helper")
+	}
+	if err := next.vad.Reset(); err != nil {
+		t.Fatalf("reset after reload: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ printf '%s\n' "$count" > "$2"
 		t.Fatal(err)
 	}
 	result := filepath.Join(dir, "completed")
-	helper, err := startSpeakerHelper(exe, result)
+	helper, err := startSpeakerHelper(t.Context(), exe, result)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +44,140 @@ printf '%s\n' "$count" > "$2"
 	helper.close()
 	if count, err := os.ReadFile(result); err != nil || string(count) != "2\n" {
 		t.Fatalf("helper did not finish both requests before exit: %q, %v", count, err)
+	}
+}
+
+func writeSpeakerTestTool(t *testing.T, dir, name, script string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func waitForSpeakerTestFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("helper did not create %s", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestSpeakerResidencyCloseInterruptsPreload(t *testing.T) {
+	dir := t.TempDir()
+	writeSpeakerTestTool(t, dir, "speaker_verify_rknn", "touch \"$2\"\nexec cat\n")
+	writeSpeakerTestTool(t, dir, "speaker_verify_tail", "touch \"$2\"\nexit 1\n")
+	var models speakerResidency
+	t.Cleanup(models.close)
+	if err := models.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan bool, 1)
+	go func() {
+		defer models.unlock()
+		started <- models.helpers.warm(models.stopping, NewNativeSpeakerEmbedder(dir, dir))
+	}()
+	waitForSpeakerTestFile(t, filepath.Join(dir, "eres2net_backbone_rv1106_mmse.rknn"))
+	closed := make(chan struct{})
+	go func() {
+		models.close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown waited for the helper readiness timeout")
+	}
+	if <-started {
+		t.Fatal("canceled preload succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "eres2net_tail.f32")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("tail started during shutdown: %v", err)
+	}
+}
+
+func TestSpeakerVerificationFallsBackWhenServingTailCannotStart(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SPEAKER_TEST_DIR", dir)
+	writeSpeakerTestTool(t, dir, "speaker_verify_fbank", "touch \"$2\"\n")
+	writeSpeakerTestTool(t, dir, "speaker_verify_rknn", `if [ "$1" = --serve ]; then
+    echo attempt >> "$SPEAKER_TEST_DIR/starts"
+    printf 'READY\n'
+    cat >/dev/null
+    touch "$SPEAKER_TEST_DIR/released"
+else
+    [ -f "$SPEAKER_TEST_DIR/released" ] || exit 1
+    touch "$3"
+fi
+`)
+	writeSpeakerTestTool(t, dir, "speaker_verify_tail", `if [ "$1" = --serve ]; then exit 1; fi
+{ printf '\000\000\200\077'; dd if=/dev/zero bs=2044 count=1 2>/dev/null; } > "$3"
+`)
+	enabled := true
+	cfg := Config{InputMode: "stt", VoiceSpeakerGateEnabled: &enabled, VoiceSpeakerModelDir: dir, VoiceSpeakerStoreDir: dir}
+	r := &Runtime{config: cfg}
+	t.Cleanup(r.speakerModels.close)
+	r.speakerModels.classicAvailable.Store(true)
+	// Use fixture binaries for the active packaged helper pair.
+	embedder := NewNativeSpeakerEmbedder(dir, dir)
+	r.speakerModels.embedder = embedder
+	gate := r.NewSpeakerGate(cfg)
+	gate.Embedder = runtimeSpeakerEmbedder{runtime: r, fallback: embedder}
+	owner := make([]float32, speakerEmbeddingDim)
+	owner[0] = 1
+	if err := gate.Store.Save(speakerOwnerProfileID, owner); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if decision := gate.AllowUtterance([]int16{32767}); decision.Reason != "matched" {
+			t.Fatalf("one-shot verification %d: %#v", i+1, decision)
+		}
+	}
+	if starts, err := os.ReadFile(filepath.Join(dir, "starts")); err != nil || string(starts) != "attempt\n" {
+		t.Fatalf("startup retried before backoff elapsed: %q, %v", starts, err)
+	}
+}
+
+func TestSpeakerOneShotEnrollmentStopsAfterCanceledStage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("SPEAKER_TEST_DIR", dir)
+	writeSpeakerTestTool(t, dir, "speaker_verify_fbank", `touch "$SPEAKER_TEST_DIR/fbank-started"
+while [ ! -e "$SPEAKER_TEST_DIR/fbank-finish" ]; do sleep 0.02; done
+`)
+	writeSpeakerTestTool(t, dir, "speaker_verify_rknn", "touch \"$SPEAKER_TEST_DIR/rknn-started\"\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := filepath.Join(dir, "fbank-finish")
+	defer func() { _ = os.WriteFile(release, nil, 0600) }()
+	pcm := make([]int16, speakerWindowSamples)
+	for i := range pcm {
+		pcm[i] = 4096
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewNativeSpeakerEmbedder(dir, dir).embedContext(ctx, pcm)
+		done <- err
+	}()
+	waitForSpeakerTestFile(t, filepath.Join(dir, "fbank-started"))
+	cancel()
+	if err := os.WriteFile(release, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("enrollment returned %v, want context cancellation", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled enrollment did not finish")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "rknn-started")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("RKNN started for a canceled enrollment: %v", err)
 	}
 }
 

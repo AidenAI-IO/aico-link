@@ -391,6 +391,7 @@ type helperVADScorer struct {
 	startMu     sync.Mutex
 	closed      bool
 	cancelStart context.CancelFunc
+	exited      chan struct{} // closed by the wait goroutine for the last helper
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
@@ -463,7 +464,7 @@ func (s *helperVADScorer) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.cmd == nil {
+	if s.cmd == nil || s.clearExitedLocked() {
 		return nil
 	}
 	if _, err := s.stdin.Write([]byte{'R'}); err != nil {
@@ -509,6 +510,28 @@ func (s *helperVADScorer) sameModel(other *helperVADScorer) bool {
 		(s.backend == "cpu" || s.modelPath == other.modelPath)
 }
 
+// hasExited checks reuse eligibility without waiting for an in-progress preload.
+func (s *helperVADScorer) hasExited() bool {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	select {
+	case <-s.exited:
+		return true
+	default:
+		return s.closed
+	}
+}
+
+func (s *helperVADScorer) clearExitedLocked() bool {
+	select {
+	case <-s.exited:
+		s.cmd, s.stdin, s.stdout, s.waitErr = nil, nil, nil, nil
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *helperVADScorer) warm() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -521,7 +544,7 @@ func (s *helperVADScorer) ensureStarted() error {
 		s.startMu.Unlock()
 		return context.Canceled
 	}
-	if s.cmd != nil {
+	if s.cmd != nil && !s.clearExitedLocked() {
 		s.startMu.Unlock()
 		return nil
 	}
@@ -591,11 +614,16 @@ func (s *helperVADScorer) ensureStarted() error {
 	s.stdin = stdin
 	s.stdout = reader
 	waitErr := make(chan error, 1)
+	exited := make(chan struct{})
 	s.waitErr = waitErr
+	s.startMu.Lock()
+	s.exited = exited
+	s.startMu.Unlock()
 	installed = true
 	go func() {
 		err := cmd.Wait()
 		cancel()
+		close(exited)
 		waitErr <- err
 	}()
 	return nil

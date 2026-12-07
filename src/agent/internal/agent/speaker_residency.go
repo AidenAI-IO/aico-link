@@ -21,6 +21,7 @@ var errSpeakerModelsClosed = errors.New("speaker model service is closed")
 const (
 	speakerFeatureBytes = 80 * 200 * 4
 	speakerFrameBytes   = 512 * 10 * 25 * 4
+	speakerStartupRetry = 30 * time.Second
 )
 
 type speakerHelper struct {
@@ -31,7 +32,10 @@ type speakerHelper struct {
 	done   chan struct{}
 }
 
-func startSpeakerHelper(path, model string) (*speakerHelper, error) {
+func startSpeakerHelper(ctx context.Context, path, model string) (*speakerHelper, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(path, "--serve", model)
 	cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Dir(path)+speakerLDPathSuffix())
 	cmd.Stderr = os.Stderr
@@ -59,7 +63,18 @@ func startSpeakerHelper(path, model string) (*speakerHelper, error) {
 		helper.close()
 		return nil, err
 	}
+	// Cancel the readiness read only. A serving process that made it to READY
+	// must survive the startup context and any later canceled enrollment.
+	stop := context.AfterFunc(ctx, func() {
+		_ = helper.output.SetReadDeadline(time.Now())
+	})
 	ready, err := helper.reader.ReadSlice('\n')
+	stop()
+	if ctx.Err() != nil {
+		_ = cmd.Process.Kill()
+		helper.close()
+		return nil, ctx.Err()
+	}
 	if err != nil || string(ready) != "READY\n" {
 		helper.close()
 		if err == nil {
@@ -107,6 +122,7 @@ func (h *speakerHelper) close() {
 type speakerHelpers struct {
 	backbone *speakerHelper
 	tail     *speakerHelper
+	retryAt  time.Time
 }
 
 func (m *speakerHelpers) close() {
@@ -115,7 +131,12 @@ func (m *speakerHelpers) close() {
 	m.backbone, m.tail = nil, nil
 }
 
-func (m *speakerHelpers) warm(e *nativeSpeakerEmbedder) error {
+// warm reports whether the resident pair can serve the request. On startup
+// failure, use the lower-memory one-shot commands until the next retry.
+func (m *speakerHelpers) warm(ctx context.Context, e *nativeSpeakerEmbedder) bool {
+	if ctx.Err() != nil || time.Now().Before(m.retryAt) {
+		return false
+	}
 	for _, h := range []*speakerHelper{m.backbone, m.tail} {
 		if h != nil {
 			select {
@@ -126,28 +147,29 @@ func (m *speakerHelpers) warm(e *nativeSpeakerEmbedder) error {
 		}
 	}
 	if m.backbone != nil {
-		return nil
+		return true
 	}
 	var err error
-	m.backbone, err = startSpeakerHelper(filepath.Join(e.toolsDir, "speaker_verify_rknn"),
+	m.backbone, err = startSpeakerHelper(ctx, filepath.Join(e.toolsDir, "speaker_verify_rknn"),
 		filepath.Join(e.modelDir, "eres2net_backbone_rv1106_mmse.rknn"))
-	if err != nil {
-		return err
+	if err == nil {
+		m.tail, err = startSpeakerHelper(ctx, filepath.Join(e.toolsDir, "speaker_verify_tail"),
+			filepath.Join(e.modelDir, "eres2net_tail.f32"))
 	}
-	m.tail, err = startSpeakerHelper(filepath.Join(e.toolsDir, "speaker_verify_tail"),
-		filepath.Join(e.modelDir, "eres2net_tail.f32"))
 	if err != nil {
 		m.close()
+		if ctx.Err() == nil {
+			m.retryAt = time.Now().Add(speakerStartupRetry)
+			logging.Warnf("agent", "speaker", "preload speaker model: %v; using one-shot inference", err)
+		}
+		return false
 	}
-	return err
+	return true
 }
 
-func (m *speakerHelpers) infer(e *nativeSpeakerEmbedder, features []byte) ([]byte, error) {
+func (m *speakerHelpers) infer(features []byte) ([]byte, error) {
 	if len(features) != speakerFeatureBytes {
 		return nil, fmt.Errorf("speaker embed: unexpected feature size %d", len(features))
-	}
-	if err := m.warm(e); err != nil {
-		return nil, err
 	}
 	frames, err := m.backbone.infer(features, speakerFrameBytes)
 	if err == nil {
@@ -169,7 +191,8 @@ type speakerResidency struct {
 	initOnce         sync.Once
 	closeOnce        sync.Once
 	inUse            chan struct{}
-	stopping         chan struct{}
+	stopping         context.Context
+	stop             context.CancelFunc
 	embedder         *nativeSpeakerEmbedder
 	helpers          speakerHelpers
 }
@@ -177,7 +200,7 @@ type speakerResidency struct {
 func (m *speakerResidency) init() {
 	m.initOnce.Do(func() {
 		m.inUse = make(chan struct{}, 1)
-		m.stopping = make(chan struct{})
+		m.stopping, m.stop = context.WithCancel(context.Background())
 	})
 }
 
@@ -187,7 +210,7 @@ func (m *speakerResidency) lock(ctx context.Context) error {
 	case m.inUse <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-m.stopping:
+	case <-m.stopping.Done():
 		return errSpeakerModelsClosed
 	}
 	// A ready slot can win the select even after cancellation or shutdown.
@@ -199,12 +222,10 @@ func (m *speakerResidency) lock(ctx context.Context) error {
 }
 
 func (m *speakerResidency) check(ctx context.Context) error {
-	select {
-	case <-m.stopping:
+	if m.stopping.Err() != nil {
 		return errSpeakerModelsClosed
-	default:
-		return ctx.Err()
 	}
+	return ctx.Err()
 }
 
 func (m *speakerResidency) unlock() { <-m.inUse }
@@ -222,12 +243,7 @@ func (r *Runtime) refreshSpeakerModels() {
 		}
 		defer m.unlock()
 		if e := m.reconcile(r.ConfigSnapshot()); e != nil {
-			if m.check(context.Background()) != nil {
-				return
-			}
-			if err := m.helpers.warm(e); err != nil {
-				logging.Warnf("agent", "speaker", "preload speaker model: %v", err)
-			}
+			m.helpers.warm(m.stopping, e)
 		}
 	}()
 }
@@ -246,6 +262,7 @@ func (m *speakerResidency) reconcile(cfg Config) *nativeSpeakerEmbedder {
 					return m.embedder
 				}
 				m.helpers.close()
+				m.helpers.retryAt = time.Time{}
 				m.embedder = e
 				return e
 			}
@@ -259,7 +276,7 @@ func (m *speakerResidency) reconcile(cfg Config) *nativeSpeakerEmbedder {
 func (m *speakerResidency) close() {
 	m.closeOnce.Do(func() {
 		m.init()
-		close(m.stopping)
+		m.stop()
 		m.inUse <- struct{}{}
 		defer m.unlock()
 		m.helpers.close()
@@ -281,17 +298,25 @@ func (e runtimeSpeakerEmbedder) embedContext(ctx context.Context, pcm []int16) (
 	if err := m.lock(ctx); err != nil {
 		return nil, err
 	}
+	workCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(m.stopping, cancel)
+	defer cancel()
+	defer stop()
+
 	active := m.reconcile(e.runtime.ConfigSnapshot())
-	if err := m.check(ctx); err != nil {
-		m.unlock()
-		return nil, err
-	}
-	if active != nil && active.toolsDir == e.fallback.toolsDir && active.modelDir == e.fallback.modelDir {
+	if active != nil && active.toolsDir == e.fallback.toolsDir && active.modelDir == e.fallback.modelDir &&
+		m.helpers.warm(workCtx, active) {
 		defer m.unlock()
-		return active.embed(pcm, &m.helpers)
+		if err := m.check(ctx); err != nil {
+			return nil, err
+		}
+		return active.embed(workCtx, pcm, &m.helpers)
 	}
 	m.unlock()
-	return e.fallback.Embed(pcm)
+	if err := m.check(ctx); err != nil {
+		return nil, err
+	}
+	return e.fallback.embedContext(workCtx, pcm)
 }
 
 func (r *Runtime) NewSpeakerGate(cfg Config) *SpeakerGate {
