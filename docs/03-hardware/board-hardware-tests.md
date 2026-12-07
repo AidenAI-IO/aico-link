@@ -164,8 +164,8 @@ touch cycles with `--interactive`.
 | Check | Pass condition |
 | --- | --- |
 | Suspend support | `mem` in `/sys/power/state`; `s2idle` and `deep` in `mem_sleep`; cpuidle driver `rv1106_idle`; `aico-power` installed |
-| Wake line | `mcu-wake` (GPIO0_A4) in `/proc/interrupts`; gpio-keys enabled as a wakeup source (warning) |
-| Each cycle | No wake-up timer was active (otherwise skipped). `aico-power` suspends and returns; `suspend_stats` success counts the suspend; time asleep (boot clock minus monotonic clock) at least 1 s, and for a timer wake not more than 2 s short of `--hold-s`; the MCU reports the expected wake source (`rtc_timer`, `touch_key`, `external_input`); a wake by the fallback timer fails an external or touch cycle; the `mcu-wake` interrupt counts (required in deep sleep, warning in s2idle); RV state `ready` and no pending suspend recovery afterwards |
+| Wake line | `mcu-wake` (GPIO0_A4) in `/proc/interrupts` (without it deep cycles are skipped, and a warning only when no deep cycle is listed); gpio-keys enabled as a wakeup source (warning) |
+| Each cycle | The wake-up timer state reads back (otherwise a failure) and no timer was active (otherwise skipped). `aico-power` suspends and returns; `suspend_stats` success counts the suspend; time asleep (boot clock minus monotonic clock) at least 1 s, and for a timer wake not more than 2 s short of what was left of the timer when the kernel suspended; the first wake event the MCU reports after the suspend entry is the expected source (`rtc_timer`, `touch_key`, `external_input`), and events from before it are ignored; a wake by the fallback timer fails an external or touch cycle; the `mcu-wake` interrupt counts (required in deep sleep, warning in s2idle); RV state `ready` and no pending suspend recovery afterwards |
 
 External and touch cycles arm the wake-up timer as a fallback,
 `--timeout-s` (default 45 s) after `--hold-s` (default 10 s), so a missing

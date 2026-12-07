@@ -43,8 +43,14 @@ def main():
                         help="output folder (default: smt-test/dist)")
     args = parser.parse_args()
 
-    names = [name for name in git("ls-files", "-z", "--", *PATHS).decode().split("\0")
-             if name and not name.startswith(SKIP)]
+    # "<mode> <object> <stage>\t<name>": the index mode, not the host's file
+    # metadata, decides which files are executable (Windows has no exec bit).
+    modes = {}
+    for entry in git("ls-files", "-s", "-z", "--", *PATHS).decode().split("\0"):
+        if entry:
+            meta, name = entry.split("\t", 1)
+            modes[name] = meta.split()[0]
+    names = [name for name in modes if not name.startswith(SKIP)]
     for path in PATHS:
         if not any(name == path or name.startswith(path + "/") for name in names):
             sys.exit(f"{path} is not tracked in this checkout")
@@ -56,7 +62,12 @@ def main():
             path = os.path.join(REPO_DIR, name)
             if not os.path.isfile(path):
                 sys.exit(f"{name} is tracked but missing from the working tree")
-            archive.write(path, f"{ROOT}/{name}")
+            info = zipfile.ZipInfo.from_file(path, f"{ROOT}/{name}")
+            info.create_system = 3  # Unix, so unzip applies the permission bits below
+            info.external_attr = (0o100755 if modes[name] == "100755" else 0o100644) << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            with open(path, "rb") as handle:
+                archive.writestr(info, handle.read())
     print(f"{target} ({len(names)} files, {os.path.getsize(target) / 1e6:.1f} MB)")
 
 

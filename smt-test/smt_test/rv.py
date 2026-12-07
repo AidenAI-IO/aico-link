@@ -70,7 +70,8 @@ def suite_command(suite, ctx, run_id):
     if ctx.get("interactive"):
         words.append("--interactive")
     if suite == "sleep":
-        external = getattr(ctx.get("mcu"), "session", None) is not None
+        # Drive EXT_WAKE_IN only through an MCU that passed its identity checks.
+        external = getattr(ctx.get("mcu"), "validated", False)
         words += ["--suspend", "--sleep-cycles", sleep_cycles(external, ctx.get("interactive"))]
     words += ["--artifact-dir", f"{REMOTE_DIR}/evidence", "--run-id", run_id]
     # stdin is closed: the suites read operator answers from /dev/tty, which
@@ -197,7 +198,7 @@ def step_console(ctx, rep):
 
     timeout = ctx.get("boot_timeout", 150)
     started = time.monotonic()
-    since = console.mark()
+    since = 0  # the reader started with the console: count the boots it has already seen
     last_enter = started
     enters = 0
     state = "other"
@@ -262,9 +263,10 @@ def step_login(ctx, rep):
         console.write("exit\r")
         console.wait_quiet(1.5, 8)
     if classify_tail(console.tail(300)) != "login":
+        since = console.mark()
         console.write("\r")
         try:
-            console.wait_for(r"login:[ \t]*$", console.mark(), 10)
+            console.wait_for(r"login:[ \t]*$", since, 10)
         except TimeoutError:
             rep.fail("没有得到登录提示")
             return
@@ -290,6 +292,22 @@ def step_login(ctx, rep):
         if time.monotonic() > deadline:
             rep.fail("登录后没有出现 shell 提示符")
             return
+    ctx["rv_shells"] = 1  # shells to leave at the end: the login shell, then the root shell
+
+    def logout():
+        if ctx.get("printk_level", "").isdigit():
+            try:
+                console.run(f"dmesg -n {ctx['printk_level']}", timeout=10)
+            except Exception:
+                pass
+        try:
+            for _ in range(ctx["rv_shells"]):
+                console.write("stty echo; exit\r")
+                console.wait_quiet(1.0, 5)
+        except Exception:
+            pass
+
+    ctx.setdefault("cleanup", []).append(logout)
     if not _setup_shell(console, "$"):
         rep.fail("无法初始化登录后的 shell")
         return
@@ -308,6 +326,7 @@ def step_login(ctx, rep):
         console.write("\x03")
         rep.fail("sudo 密码不对，无法获得 root 权限")
         return
+    ctx["rv_shells"] = 2
     if not _setup_shell(console, "#"):
         rep.fail("无法初始化 root shell")
         return
@@ -318,19 +337,6 @@ def step_login(ctx, rep):
     rc, level = console.run("cut -f1 /proc/sys/kernel/printk; dmesg -n 1", timeout=10)
     ctx["printk_level"] = level.strip().split("\n")[0] if rc == 0 else ""
     rep.passed("已获得 root 权限，测试期间关闭内核日志刷屏")
-
-    def logout():
-        try:
-            if ctx.get("printk_level", "").isdigit():
-                console.run(f"dmesg -n {ctx['printk_level']}", timeout=10)
-            console.write("stty echo; exit\r")
-            console.wait_quiet(1.0, 5)
-            console.write("stty echo; exit\r")
-            console.wait_quiet(1.0, 5)
-        except Exception:
-            pass
-
-    ctx.setdefault("cleanup", []).append(logout)
 
 
 INFO_SCRIPT = (
@@ -399,7 +405,8 @@ def step_upload(ctx, rep):
     data, digest = board_archive()
     encoded = base64.b64encode(data).decode("ascii")
     rep.detail(f"上传板端检测脚本（{len(data) // 1024} KiB）")
-    rc, _ = console.run(f"rm -rf {REMOTE_DIR} && mkdir -p {REMOTE_DIR}", timeout=15)
+    # Without -p, mkdir fails if anything took the path after rm: the directory is ours.
+    rc, _ = console.run(f"rm -rf {REMOTE_DIR} && mkdir {REMOTE_DIR}", timeout=15)
     if rc != 0:
         rep.fail(f"无法创建 {REMOTE_DIR}")
         return

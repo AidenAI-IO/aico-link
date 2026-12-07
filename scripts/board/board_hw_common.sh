@@ -205,14 +205,15 @@ hw_finish() {
 # The output streams while the helper runs: prompts and progress lines must
 # reach the operator (and the test station) before the helper exits.
 hw_tool() {
-    hw_tool_out="$(mktemp "${TMPDIR:-/tmp}/aico_hw_tool.XXXXXX")" || {
+    # A private directory: the exit status is written as root next to the log.
+    hw_tool_dir="$(mktemp -d "${TMPDIR:-/tmp}/aico_hw_tool.XXXXXX")" || {
         fail "cannot create temporary log"
         return 1
     }
-    { python3 -u "$HW_TOOLS" "$@" 2>&1; echo "$?" >"$hw_tool_out.rc"; } | tee "$hw_tool_out"
-    hw_tool_rc="$(cat "$hw_tool_out.rc" 2>/dev/null)"
+    hw_tool_out="$hw_tool_dir/out"
+    { python3 -u "$HW_TOOLS" "$@" 2>&1; echo "$?" >"$hw_tool_dir/rc"; } | tee "$hw_tool_out"
+    hw_tool_rc="$(cat "$hw_tool_dir/rc" 2>/dev/null)"
     [ -n "$hw_tool_rc" ] || hw_tool_rc=1
-    rm -f "$hw_tool_out.rc"
     hw_tool_fails="$(grep -c '^\[FAIL\]' "$hw_tool_out" 2>/dev/null)"
     hw_tool_warns="$(grep -c '^\[WARN\]' "$hw_tool_out" 2>/dev/null)"
     FAILS=$((FAILS + ${hw_tool_fails:-0}))
@@ -225,7 +226,7 @@ hw_tool() {
     if [ "$hw_tool_rc" -ne 0 ] && [ "${hw_tool_fails:-0}" -eq 0 ]; then
         fail "board_hw_tools.py $1 exited with rc=$hw_tool_rc"
     fi
-    rm -f "$hw_tool_out"
+    rm -rf "$hw_tool_dir"
     return "$hw_tool_rc"
 }
 

@@ -193,7 +193,7 @@ class Station:
             raise ValueError("烧录 MCU 或 GX8002 需要选择 MCU SWD 串口")
         if "gx8002" in targets and gx_port is None:
             raise ValueError("烧录 GX8002 需要选择 GX8002 串口")
-        if "rv1106" in targets and not request.get("confirm_erase"):
+        if "rv1106" in targets and request.get("confirm_erase") is not True:
             raise ValueError("RV1106 全量烧录会清空 userdata，请勾选确认")
         rv_image = request.get("rv_image") or "production"
         if rv_image not in flash.RV_IMAGES:
@@ -211,6 +211,12 @@ class Station:
             if self.busy():
                 raise RuntimeError("正在运行中")
             report_dir = plan.report_dir_for(label)
+            # The run thread opens its log here; fail the start request, not the thread.
+            try:
+                with open(os.path.join(report_dir, "run.log"), "a", encoding="utf-8"):
+                    pass
+            except OSError as exc:
+                raise RuntimeError(f"无法创建报告目录 {report_dir}：{exc}") from None
             context["run_id"] = "smt-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
             context["public_settings"] = public
             self.bus.reset()
@@ -262,13 +268,19 @@ def make_handler(station, shutdown, picker=None):
                 raise ValueError("request too large")
             return json.loads(self.rfile.read(length) or b"{}")
 
+        def _local_host(self):
+            # A Host other than this loopback endpoint means DNS rebinding or a proxy.
+            port = self.server.server_address[1]
+            return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
         def _local_origin(self):
             # Reject requests a web page on another site could send to localhost.
             origin = self.headers.get("Origin")
-            host = self.headers.get("Host", "")
-            return origin is None or origin == f"http://{host}"
+            return self._local_host() and (origin is None or origin == f"http://{self.headers['Host']}")
 
         def do_GET(self):
+            if not self._local_host():
+                return self.send_error(HTTPStatus.FORBIDDEN)
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
                 return self._static("index.html")

@@ -6,6 +6,7 @@ whose prerequisites did not pass is skipped. Everything that happens is also
 published as an event, which the web page renders live.
 """
 import datetime
+import itertools
 import json
 import os
 import threading
@@ -14,6 +15,9 @@ import traceback
 
 RESULTS = ("PASS", "WARN", "FAIL", "SKIP")
 RANK = {"pass": 0, "skip": 1, "warn": 2, "fail": 3}
+# Station-wide, so an answer from a page that has not seen a new run start
+# cannot match one of that run's prompts.
+PROMPT_IDS = itertools.count(1)
 
 
 class StepFailed(Exception):
@@ -170,7 +174,6 @@ class Run:
         self.verdict = None
         self._log_file = None
         self._prompt_cond = threading.Condition()
-        self._prompt_id = 0
         self._prompt_open = None
         self._answer = None
 
@@ -200,8 +203,7 @@ class Run:
 
     def ask(self, step, kind, text):
         with self._prompt_cond:
-            self._prompt_id += 1
-            prompt_id = self._prompt_open = self._prompt_id
+            prompt_id = self._prompt_open = next(PROMPT_IDS)
             self._answer = None
         self.log("host", f"operator prompt: {text}")
         self.bus.publish({"type": "prompt", "step": step.id, "kind": kind, "text": text, "id": prompt_id})
@@ -214,11 +216,11 @@ class Run:
         return answer
 
     def answer(self, prompt_id, value):
-        """Answer the open prompt; False when it is not open (already answered)."""
+        """Answer the open prompt; False when it is not open or already answered."""
         if value not in ("", "y", "n"):
             raise ValueError("invalid answer")
         with self._prompt_cond:
-            if self._prompt_open is None or prompt_id != self._prompt_open:
+            if self._prompt_open is None or prompt_id != self._prompt_open or self._answer is not None:
                 return False
             self._answer = value
             self._prompt_cond.notify_all()
@@ -271,9 +273,16 @@ class Run:
                     self.log("host", f"cleanup failed: {exc}")
             self.finished = time.time()
             summary = self.summary()
-            self._write_report(summary)
+            try:
+                self._write_report(summary)
+            except OSError as exc:  # e.g. a full disk: the run still has to end on the page
+                summary["report_error"] = f"报告没有保存：{exc}"
+                self.bus.publish({"type": "log", "stream": "host", "line": f"report not saved: {exc}"})
             self.bus.publish({"type": "done", **summary})
-            self._log_file.close()
+            try:
+                self._log_file.close()
+            except OSError:
+                pass
             self._log_file = None
 
     def _finish_step(self, step):
@@ -325,8 +334,7 @@ class Run:
             **summary,
             "steps": [{**step.public(), "items": step.items} for step in self.steps],
         }
-        with open(os.path.join(self.report_dir, "report.json"), "w", encoding="utf-8") as handle:
-            json.dump(report, handle, ensure_ascii=False, indent=2)
+        self._write_file("report.json", json.dumps(report, ensure_ascii=False, indent=2))
         lines = [
             f"Aico Link SMT test  {report['started']} -> {report['finished']}  ({summary['duration_s']} s)",
             f"label: {settings.get('label') or '-'}",
@@ -338,5 +346,11 @@ class Run:
             lines.append(f"[{step.status.upper():4}] {step.title}")
             for item in step.items:
                 lines.append(f"    [{item['result']}] {item['message']}")
-        with open(os.path.join(self.report_dir, "summary.txt"), "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
+        self._write_file("summary.txt", "\n".join(lines) + "\n")
+
+    def _write_file(self, name, text):
+        """Write a report file whole or not at all: a partial one is left as .tmp."""
+        path = os.path.join(self.report_dir, name)
+        with open(path + ".tmp", "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(path + ".tmp", path)

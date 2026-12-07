@@ -62,6 +62,7 @@ GX_FLASH_SIZE = 0x100000
 GX_TRIM_OFFSET = 0xFF000
 GX_TRIM_MAGIC = b"SURG"  # "GRUS" as a little-endian word
 GX_IMAGE_LIMIT = 512 * 1024  # app/aico_wakeup/tools/check_image.py
+GX_ERASE_BLOCK = 0x10000  # bootx download may erase whole 64 KiB blocks
 GX_LOG_BAUD = 115200
 GPIOA, GPIOB = 0x48000000, 0x48000400
 GPIO_CTL, GPIO_OCTL, GPIO_BOP, GPIO_BC = 0x00, 0x14, 0x18, 0x28
@@ -203,8 +204,8 @@ def step_bundle(ctx, rep):
 
     if "gx8002" in files:
         size = os.path.getsize(files["gx8002"])
-        if size > GX_IMAGE_LIMIT:
-            rep.fail(f"GX8002 固件 {size} 字节，超过 {GX_IMAGE_LIMIT} 字节上限")
+        if not 0 < size <= GX_IMAGE_LIMIT:
+            rep.fail(f"GX8002 固件 {size} 字节，不在 1..{GX_IMAGE_LIMIT} 之间")
             files.pop("gx8002")
         bootx = find_file(bundle, "bootx", ("gx8002", "tools"))
         if bootx is None:
@@ -235,12 +236,20 @@ def docker_ok(ctx, rep):
     if subprocess.run(["docker", "info"], capture_output=True, timeout=30).returncode != 0:
         rep.fail("Docker 没有运行：请先启动 Docker Desktop")
         return False
-    if subprocess.run(["docker", "image", "inspect", BOOTX_IMAGE], capture_output=True, timeout=30).returncode != 0:
+    # Start the linux/amd64 variant that run_bootx uses, without pulling: inspecting the
+    # tag alone would accept a cached variant for the host's architecture.
+    probe = ["docker", "run", "--rm", "--pull", "never", "--platform", "linux/amd64", BOOTX_IMAGE,
+             "python3", "-c", ""]
+    if subprocess.run(probe, capture_output=True, timeout=120).returncode != 0:
         rep.detail(f"下载 bootx 运行环境 {BOOTX_IMAGE}（仅首次，需要联网）")
         pulled = subprocess.run(["docker", "pull", "--platform", "linux/amd64", BOOTX_IMAGE],
                                 capture_output=True, text=True, timeout=900)
         if pulled.returncode != 0:
             rep.fail(f"无法下载 {BOOTX_IMAGE}：{pulled.stderr.strip()[-200:]}")
+            return False
+        checked = subprocess.run(probe, capture_output=True, text=True, timeout=120)
+        if checked.returncode != 0:
+            rep.fail(f"无法以 linux/amd64 运行 {BOOTX_IMAGE}：{checked.stderr.strip()[-200:]}")
             return False
     ctx["docker"] = True
     rep.passed(f"Docker 可用（bootx 运行在 {BOOTX_IMAGE} linux/amd64）")
@@ -318,6 +327,9 @@ def step_mcu_flash(ctx, rep):
     if session is None:
         rep.fail(f"无法通过 SWD 连接 MCU：{error}")
         return
+    # Halted with its flash unchanged: resume on the way out, also on a failed backup.
+    # Once programming starts, a failure leaves the MCU halted.
+    resume_on_exit = False
     try:
         target = session.target
         cpuid, product = target.read32(0xE000ED00), target.read32(0x40022100)
@@ -331,9 +343,9 @@ def step_mcu_flash(ctx, rep):
 
         rep.detail("备份当前 Flash（读取两遍并比对）")
         target.halt()
+        resume_on_exit = True
         original = read_mcu_flash(target, rep, 0.0, 0.15)
         if read_mcu_flash(target, rep, 0.15, 0.15) != original:
-            target.resume()
             rep.fail("两次读取的 Flash 内容不一致，已中止烧录")
             return
         options = bytes(target.read_memory_block8(0x1FFFF800, 16))
@@ -347,10 +359,13 @@ def step_mcu_flash(ctx, rep):
 
         expected = image + original[len(image):]
         if original == expected:
-            target.resume()
             rep.passed("MCU 已是该固件，未重新烧录")
             return
+        if rep.cancelled():
+            rep.skip("已停止：MCU Flash 未改动")
+            return
         rep.detail("写入固件")
+        resume_on_exit = False
         prepare_for_programming(target)
         loader = MemoryLoader(session, progress=lambda f: rep.progress(0.3 + 0.4 * f), chip_erase="sector",
                               smart_flash=True, trust_crc=False, keep_unwritten=True, no_reset=True)
@@ -367,6 +382,11 @@ def step_mcu_flash(ctx, rep):
         rep.passed(f"固件已写入并回读校验一致（{len(image)} 字节）")
         target.reset(Target.ResetType.SYSRESETREQ)
     finally:
+        if resume_on_exit:
+            try:
+                session.target.resume()
+            except Exception:
+                pass
         try:
             session.close()
         except Exception:
@@ -721,7 +741,8 @@ def step_gx_flash(ctx, rep):
         image = handle.read()
     workdir = os.path.join(ctx["report_dir"], "gx8002")
     os.makedirs(workdir, exist_ok=True)
-    shutil.copyfile(ctx["files"]["gx8002"], os.path.join(workdir, "mcu_nor.bin"))
+    with open(os.path.join(workdir, "mcu_nor.bin"), "wb") as handle:
+        handle.write(image)  # bootx writes the same bytes that the checks compare against
     try:
         saved = gx_swd(ctx, gx_rails)
     except RuntimeError as exc:
@@ -748,6 +769,10 @@ def step_gx_flash(ctx, rep):
         rep.passed(f"振荡器校准记录存在（{trim:#x}：{backup[trim:trim + 16].hex(' ')}）")
         if backup[:len(image)] == image:
             rep.passed("GX8002 已是该固件，未重新烧录")
+            return
+        erase_end = -(-len(image) // GX_ERASE_BLOCK) * GX_ERASE_BLOCK
+        if trim < erase_end:
+            rep.fail(f"GX8002 固件（{len(image)} 字节）的擦写范围 0x0..{erase_end:#x} 覆盖校准记录 {trim:#x}：已停止，不写入")
             return
 
         rep.detail("写入 GX8002 固件")
@@ -793,6 +818,7 @@ def step_gx_flash(ctx, rep):
 
 # ---------------------------------------------------------------- RV1106
 
+RV_USB_ID = ("0x2207", "0x110c")  # Rockchip RV1106, in Maskrom and in Loader mode
 RV_DEVICE = re.compile(r"DevNo=\d+\s+Vid=(0x[0-9a-fA-F]+),Pid=(0x[0-9a-fA-F]+).*?Mode=(\w+)")
 
 
@@ -895,6 +921,11 @@ def step_rv_flash(ctx, rep):
         time.sleep(2)
     if len(devices) > 1:
         rep.fail(f"检测到 {len(devices)} 个 Rockchip USB 设备，一次只能烧录一块板")
+        return
+    device = devices[0]
+    if (device["vid"].lower(), device["pid"].lower()) != RV_USB_ID or device["mode"] not in ("Maskrom", "Loader"):
+        rep.fail(f"检测到的 USB 设备不是 Maskrom/Loader 模式的 RV1106"
+                 f"（{device['vid']}:{device['pid']}，{device['mode']} 模式），未烧录")
         return
     rep.passed(f"RV1106 已进入 {devices[0]['mode']} 模式（{devices[0]['vid']}:{devices[0]['pid']}）")
 

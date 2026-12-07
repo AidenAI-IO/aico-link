@@ -20,11 +20,12 @@ from smt_test.runner import EventBus, Reporter, Run, Step  # noqa: E402
 class ScriptedTransport:
     """Serial transport fake: plays queued output; a shell answers commands."""
 
-    def __init__(self, chunks=(), shell=None):
+    def __init__(self, chunks=(), shell=None, echo=True):
         self.incoming = queue.Queue()
         for chunk in chunks:
             self.incoming.put(chunk)
         self.shell = shell
+        self.echo = echo  # False: the shell after stty -echo
         self.typed = b""
         self.closed = False
 
@@ -40,7 +41,8 @@ class ScriptedTransport:
         self.typed += data
         while b"\r" in self.typed:
             line, self.typed = self.typed.split(b"\r", 1)
-            self.incoming.put(line + b"\r\n")  # the terminal echoes the command
+            if self.echo:
+                self.incoming.put(line + b"\r\n")  # the terminal echoes the command
             if self.shell:
                 self.incoming.put(self.shell(line.decode()))
 
@@ -261,11 +263,11 @@ class RVTest(unittest.TestCase):
                 shell.number = number
                 return (f"SMTB_{number}\r\n== LEDs ==\r\n>>> Look at the red LED\r\n"
                         "??? Is the red LED on? [y/n] ").encode()
-            if command == "y":  # the station's shell does not echo the answer
+            if command == "y":  # not echoed: the result follows the prompt on its line
                 return f"[PASS] red LED on (confirmed by operator)\r\nSMTE_{shell.number}_0\r\n$ ".encode()
             return b""
 
-        transport = ScriptedTransport(shell=shell)
+        transport = ScriptedTransport(shell=shell, echo=False)
         con = console.Console(transport)
         rep = FakeReporter(answers=["y"])
         try:
@@ -386,6 +388,7 @@ class RunTest(unittest.TestCase):
                 _, events = bus.after(bus_generation(bus), 0, 0.1)
                 prompt = next((e for e in events if e["type"] == "prompt" and e["kind"] == "yesno"), None)
             self.assertTrue(run.answer(prompt["id"], "n"))
+            self.assertFalse(run.answer(prompt["id"], "y"))  # the first answer counts
             asker.join(5)
             self.assertFalse(run.answer(prompt["id"], "y"))  # answered already
             asker = threading.Thread(target=lambda: answers.append(Reporter(run, step).ask("enter", "go")))
@@ -451,6 +454,9 @@ class WakeTest(unittest.TestCase):
         probe = mcu.MCUContext()
         probe.session = session
         ctx = {"mcu": probe}
+        # An MCU that failed its identity checks never drives EXT_WAKE_IN.
+        self.assertNotIn("external", rv.suite_command("sleep", ctx, "t"))
+        probe.validated = True
         self.assertIn("deep:external", rv.suite_command("sleep", ctx, "t"))
         self.assertNotIn("external", rv.suite_command("sleep", {}, "t"))
         rep = FakeReporter()
@@ -538,6 +544,43 @@ class FlashTest(unittest.TestCase):
                     self.assertIn("Download Image Fail", failed.items[-1][1])
         finally:
             flash.USE_PTY = original
+
+
+class ServerOriginTest(unittest.TestCase):
+    def test_only_this_loopback_endpoint_is_served(self):
+        import http.client
+        from http.server import ThreadingHTTPServer
+
+        from smt_test import server as station_server
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), station_server.make_handler(None, lambda: None))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port = httpd.server_address[1]
+        local = f"127.0.0.1:{port}"
+        rebound = f"attacker.example:{port}"  # DNS rebinding: Origin matches Host
+
+        def status(method, host, origin=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.putrequest(method, "/api/missing", skip_host=True)
+                conn.putheader("Host", host)
+                if origin:
+                    conn.putheader("Origin", origin)
+                conn.putheader("Content-Length", "0")
+                conn.endheaders()
+                return conn.getresponse().status
+            finally:
+                conn.close()
+
+        try:
+            self.assertEqual(status("GET", local), 404)
+            self.assertEqual(status("POST", local, f"http://{local}"), 404)
+            self.assertEqual(status("GET", rebound), 403)
+            self.assertEqual(status("POST", rebound, f"http://{rebound}"), 403)
+            self.assertEqual(status("POST", local, "http://attacker.example"), 403)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 def bus_generation(bus):

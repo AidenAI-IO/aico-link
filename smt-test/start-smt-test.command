@@ -32,9 +32,9 @@ if [ ! -x .venv/bin/python ]; then
     "$python" -m venv .venv || exit 1
 fi
 wanted=$(.venv/bin/python -c 'import hashlib; print(hashlib.sha256(open("requirements.txt", "rb").read()).hexdigest())')
-if [ "$(cat .deps-installed 2>/dev/null)" != "$wanted" ]; then
+if [ "$(cat .venv/.deps-installed 2>/dev/null)" != "$wanted" ]; then
     echo "安装依赖（首次启动需要联网）…"
     .venv/bin/python -m pip install --disable-pip-version-check -q -r requirements.txt || exit 1
-    echo "$wanted" >.deps-installed
+    echo "$wanted" >.venv/.deps-installed
 fi
 .venv/bin/python -m smt_test "$@"

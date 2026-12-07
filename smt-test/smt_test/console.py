@@ -58,6 +58,7 @@ class Console:
         self._closed = False
         self._error = None
         self._command_id = 0
+        self.line_end = None  # see run_stream
         self.last_rx = time.monotonic()
         self.rx_bytes = 0
         self._reader = threading.Thread(target=self._read_loop, name="rv-console", daemon=True)
@@ -163,6 +164,9 @@ class Console:
                    on_prompt=None):
         """Run a command, calling on_line for each output line as it arrives.
 
+        While on_line runs, line_end is the text position just after its line
+        (text received later may already follow it).
+
         on_silence, if given, is called about once a second with the seconds
         since the last received byte while the command runs.
 
@@ -194,10 +198,12 @@ class Console:
                 text = self._text
                 complete = text.rfind("\n", position) + 1
                 chunk = text[position:complete] if complete > position else ""
+                line_end = position
                 if chunk:
                     position = complete
                 error = self._error
             for line in chunk.split("\n")[:-1] if chunk else []:
+                line_end += len(line) + 1
                 if not inside:
                     inside = bool(begin.search(line))
                     continue
@@ -210,6 +216,7 @@ class Console:
                     on_line("")  # a blank line is passed on once it is not the last one
                 lines.append(line)
                 if on_line and line:
+                    self.line_end = line_end
                     on_line(line)
             if error is not None:
                 raise ConsoleClosed(f"serial port error: {error}")
@@ -264,6 +271,7 @@ class SerialTransport:
         self._serial.port = port
         self._serial.baudrate = baudrate
         self._serial.timeout = 0.2
+        self._serial.write_timeout = 2  # a hung adapter raises instead of blocking the run
         self._serial.dtr = False
         self._serial.rts = False
         self._serial.open()

@@ -129,7 +129,11 @@ if [ -n "$wake_irq" ]; then
     [ "$wake_ok" = "1" ] && pass "gpio-keys is enabled as a wakeup source" \
         || warn "gpio-keys wakeup state not found or disabled"
 else
-    fail "mcu-wake key not found in /proc/interrupts (device tree without the wake line?)"
+    # The MCU pulses this line to wake deep sleep; s2idle also wakes on its UART.
+    case ",$SUSPEND_CYCLES," in
+        *,deep:*) fail "mcu-wake key not found in /proc/interrupts (device tree without the wake line?); deep cycles cannot run" ;;
+        *) warn "mcu-wake key not found in /proc/interrupts (device tree without the wake line?); deep sleep needs it" ;;
+    esac
 fi
 check_socket "MCU service" "$MCU_SOCKET" || hw_finish
 
@@ -145,6 +149,10 @@ for cycle in $(printf '%s' "$SUSPEND_CYCLES" | tr ',' ' '); do
     mode="${cycle%%:*}"
     wake="${cycle#*:}"
     section "$mode sleep, $wake wake"
+    if [ "$mode" = "deep" ] && [ -z "$wake_irq" ]; then
+        skip "$mode sleep, $wake wake: no mcu-wake key, the board would not wake up"
+        continue
+    fi
     if [ "$wake" = "touch" ] && ! interactive_or_skip "$mode sleep woken by the touch key"; then
         continue
     fi

@@ -10,7 +10,9 @@ set PYTHONUTF8=1
 if exist .venv\Scripts\python.exe goto venv_ready
 set PYTHON=
 for %%V in (3.13 3.12 3.11 3.10) do (
-    if not defined PYTHON py -%%V -c "import sys" >nul 2>&1 && set PYTHON=py -%%V
+    if not defined PYTHON (
+        py -%%V -c "import sys" >nul 2>&1 && set PYTHON=py -%%V
+    )
 )
 if not defined PYTHON (
     python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1 && set PYTHON=python
@@ -25,11 +27,11 @@ echo Creating the Python environment with %PYTHON% ...
 :venv_ready
 for /f "usebackq delims=" %%H in (`.venv\Scripts\python.exe -c "import hashlib; print(hashlib.sha256(open('requirements.txt', 'rb').read()).hexdigest())"`) do set WANTED=%%H
 set INSTALLED=
-if exist .deps-installed set /p INSTALLED=<.deps-installed
+if exist .venv\.deps-installed set /p INSTALLED=<.venv\.deps-installed
 if not "%INSTALLED%"=="%WANTED%" (
     echo Installing the Python packages, which needs network access once ...
     .venv\Scripts\python.exe -m pip install --disable-pip-version-check -q -r requirements.txt || goto failed
-    >.deps-installed echo %WANTED%
+    >.venv\.deps-installed echo %WANTED%
 )
 .venv\Scripts\python.exe -m smt_test %*
 if errorlevel 1 goto failed

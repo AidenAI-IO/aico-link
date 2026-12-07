@@ -158,13 +158,13 @@ input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 3px
 .wiring-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
 .wiring-head span { font-size: 12px; color: var(--muted); }
 .pins { --row: 29px; position: relative; list-style: none; margin: 0; padding: 0 0 0 22px; }
-.pin { height: var(--row); display: grid; grid-template-columns: 22px 26px minmax(0, 1fr); align-items: center; gap: 4px; }
+.pin { position: relative; min-height: var(--row); padding: 3px 0; display: grid; grid-template-columns: 22px 26px minmax(0, 1fr); align-items: center; gap: 4px; }
 .pin-num { font: 12px var(--mono); color: var(--muted); text-align: right; padding-right: 6px; }
 .pad { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid #c3c8ce; background: var(--panel); justify-self: center; }
 .pin:first-child .pad { border-radius: 2px; }
 .pin-text { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 13px; color: var(--muted); }
 .pin-text b { font-weight: 500; white-space: nowrap; }
-.pin-text small { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pin-text small { font-size: 12px; line-height: 1.4; min-width: 0; }
 .pin.used .pad { border-color: var(--pad); background: var(--pad); box-shadow: inset 0 0 0 3px var(--pad-bg); }
 .pin.used .pin-num { color: var(--ink); font-weight: 600; }
 .pin.used .pin-text { color: var(--ink); }
@@ -172,9 +172,12 @@ input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 3px
 .pin.used .pin-text small { color: var(--ink-2); }
 .pin.keep-off .pad { border-style: dashed; border-color: var(--fail); }
 .pin.keep-off .pin-text small { color: var(--fail); }
-/* MODE jumper between two pads, drawn to the left of the strip. */
-.jumper { position: absolute; left: 4px; width: 22px; border: 2px solid var(--pad); border-right: 0; border-radius: 6px 0 0 6px;
-  top: calc(var(--row) * (var(--from) - 1) + var(--row) / 2); height: calc(var(--row) * (var(--to) - var(--from))); }
+/* MODE jumper between two pads, drawn to the left of the strip one row at a time so it
+   follows rows that grow when a note wraps. */
+.pin[class*="jumper-"]::before { content: ""; position: absolute; left: -18px; width: 22px; top: 0; bottom: 0;
+  border: 0 solid var(--pad); border-left-width: 2px; }
+.pin.jumper-start::before { top: 50%; border-top-width: 2px; border-top-left-radius: 6px; }
+.pin.jumper-end::before { bottom: 50%; border-bottom-width: 2px; border-bottom-left-radius: 6px; }
 .wiring-notes { margin: 16px 0 0; padding: 12px 0 0; border-top: 1px solid var(--hair); list-style: none; font-size: 12.5px; color: var(--ink-2); }
 .wiring-notes li { padding-left: 14px; position: relative; margin-top: 6px; }
 .wiring-notes li::before { content: ""; position: absolute; left: 0; top: .6em; width: 6px; height: 6px; background: var(--line); border-radius: 1px; }
@@ -253,6 +256,8 @@ input[type=checkbox], input[type=radio] { width: 16px; height: 16px; margin: 3px
 .prompt-buttons { display: flex; gap: 10px; margin-top: 14px; }
 .prompt-buttons:empty { display: none; }
 .prompt-buttons button { flex: 1; min-width: 0; }
+#prompt-error { margin: 10px 0 0; }
+#prompt-error:empty { display: none; }
 
 .summary { padding: 0 !important; overflow: hidden; }
 .verdict { padding: 26px 20px 22px; color: #fff; font-size: 40px; font-weight: 800; line-height: 1.1; letter-spacing: .04em; }

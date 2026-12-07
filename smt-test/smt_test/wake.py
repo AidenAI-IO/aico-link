@@ -67,8 +67,10 @@ def pulse_ext_wake(target, pulse_s=PULSE_S, hold_s=HOLD_S, watch_s=WATCH_S):
             highs += bool(pins & (1 << PA8_EXT_WAKE))
             seen = seen or bool(pins & (1 << PA12_RV_WAKE))
     finally:
-        target.write32(GPIOA + GPIO_CTL, (target.read32(GPIOA + GPIO_CTL) & ~(3 << shift)) | saved)
-        target.write32(GPIOA + GPIO_BC, 1 << PA8_EXT_WAKE)
+        try:
+            target.write32(GPIOA + GPIO_CTL, (target.read32(GPIOA + GPIO_CTL) & ~(3 << shift)) | saved)
+        finally:  # drive PA8 low even if its mode could not be restored
+            target.write32(GPIOA + GPIO_BC, 1 << PA8_EXT_WAKE)
     released = time.monotonic()
     while not seen and time.monotonic() - released < watch_s:
         seen = bool(target.read32(GPIOA + GPIO_ISTAT) & (1 << PA12_RV_WAKE))
@@ -116,11 +118,14 @@ def handle_marker(ctx, rep, console, line, prefix=""):
     fallback_s = int(match.group(4) or hold_s)
     if mode != "deep" and wake != "external":
         return True
-    session = getattr(ctx.get("mcu"), "session", None)
-    if wake == "external" and session is None:
-        rep.fail(f"{prefix}外部唤醒需要 MCU 的 SWD 连接，但 SWD 未连接；等待板端的备用定时器唤醒")
+    mcu = ctx.get("mcu")
+    session = getattr(mcu, "session", None)
+    if wake == "external" and (session is None or not getattr(mcu, "validated", False)):
+        rep.fail(f"{prefix}外部唤醒需要已通过型号校验的 MCU SWD 连接；等待板端的备用定时器唤醒")
         wake = "fallback"
-    since = console.mark()
+    # Look from the end of the marker line: the entry marker may already have
+    # been received behind it.
+    since = console.line_end if console.line_end is not None else console.mark()
     armed = time.monotonic()
     # External: wake hold_s after the marker (s2idle) or shortly after the
     # deep-sleep entry marker. Otherwise only watch, up to the fallback timer.
@@ -135,6 +140,7 @@ def handle_marker(ctx, rep, console, line, prefix=""):
         if mode == "deep" and entered is None and DEEP_ENTRY in console.text(since):
             entered = now
             trigger_at = now + DEEP_SETTLE_S
+            give_up = max(give_up, trigger_at)
             if wake != "external":
                 break
         if wake == "external" and now >= trigger_at and (mode != "deep" or entered is not None):
@@ -144,9 +150,9 @@ def handle_marker(ctx, rep, console, line, prefix=""):
         time.sleep(0.1)
     if mode == "deep":
         if entered is None:
+            # Not woken from here either: the board's fallback timer ends the cycle.
             rep.fail(f"{prefix}没有看到深度睡眠入口标记（{DEEP_ENTRY}）：RV1106 没有进入深度睡眠")
-            if wake != "external":
-                return True
+            return True
         else:
             rep.passed(f"{prefix}RV1106 进入深度睡眠（{entered - armed:.1f} 秒后出现 {DEEP_ENTRY}）")
     if wake == "external":

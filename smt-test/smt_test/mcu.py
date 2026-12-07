@@ -198,6 +198,7 @@ class MCUContext:
     def __init__(self):
         self.session = None
         self.frequency = None
+        self.validated = False  # CPUID and density match the GD32L235KB
 
     @property
     def target(self):
@@ -257,12 +258,14 @@ def step_connect(ctx, rep):
     if mcu.session is None:
         rep.fail(f"无法通过 SWD 连接 MCU：{error}（检查 MCU 焊接、供电与 SWD 接线）")
         return
-    if cpuid == CPUID_CORTEX_M23:
+    core_ok = cpuid == CPUID_CORTEX_M23
+    if core_ok:
         rep.passed(f"MCU 内核 Cortex-M23（CPUID {cpuid:#010x}），SWD {mcu.frequency // 1000} kHz")
     else:
         rep.fail(f"CPUID {cpuid:#010x} 不是 Cortex-M23（期望 {CPUID_CORTEX_M23:#010x}）")
     flash_kib, sram_kib = parse_signature(mcu.target.read32(SIGNATURE_ADDR))
     if (flash_kib, sram_kib) == (FLASH_KIB, SRAM_KIB):
+        mcu.validated = core_ok
         rep.passed(f"器件容量 {flash_kib} KiB Flash / {sram_kib} KiB SRAM（GD32L235KB）")
     else:
         rep.fail(f"器件容量 {flash_kib} KiB Flash / {sram_kib} KiB SRAM，与 GD32L235KB 不符")
@@ -293,6 +296,9 @@ def step_firmware(ctx, rep):
             image = handle.read()
     except OSError as exc:
         rep.fail(f"无法读取参考固件 {reference}：{exc}")
+        return
+    if not 0 < len(image) <= FLASH_KIB * 1024:
+        rep.fail(f"参考固件 {reference} 大小 {len(image)} 字节，不在 1..{FLASH_KIB * 1024} 之间")
         return
     rep.detail(f"比对 Flash 与参考固件（{len(image)} 字节）")
     data = bytearray()
@@ -329,9 +335,15 @@ def step_runtime(ctx, rep):
         rep.detail("等待固件写日志（确认固件在运行）")
         rep.progress(1 - (deadline - time.monotonic()) / LIVENESS_WAIT_S)
         time.sleep(0.5)
-    sram = read_sram(target)
-    later = struct.unpack_from("<I", sram, offset + 12)[0]
-    if later != count:
+    first, sram = sram, read_sram(target)
+    again = find_log(sram)
+    later = again[2] if again is not None and again[0] == offset else None
+    if later is None or later < count:
+        # The log header vanished, moved or restarted: the MCU reset while we waited.
+        rep.warn("等待期间 MCU 固件日志消失、移动或被重新初始化（可能发生了复位），无法确认运行状态")
+        if later is None:
+            sram = first
+    elif later != count:
         rep.passed(f"MCU 固件运行中（{LIVENESS_WAIT_S:.0f} 秒内日志新增 {(later - count) & 0xFFFFFFFF} 字节）")
     else:
         rep.fail(f"MCU 固件日志 {LIVENESS_WAIT_S:.0f} 秒内没有更新（固件未运行）")

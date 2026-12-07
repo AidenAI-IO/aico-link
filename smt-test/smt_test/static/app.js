@@ -43,23 +43,46 @@ function fillPorts(select, ports, preferred, fallback) {
   else if (fallback) select.value = fallback;
 }
 
+function showStateError(error) {
+  for (const id of ["state-error", "flash-state-error"]) {
+    $(id).hidden = !error;
+    $(id).textContent = error || "";
+  }
+}
+
+// `preferred` maps each port select to the device to keep selected when it still exists.
+function fillAllPorts(ports, preferred) {
+  const swd = ports.find((p) => p.swd_probe);
+  fillPorts($("mcu-port"), ports, preferred["mcu-port"], swd && swd.device);
+  // The debugger's own serial port usually carries the RV1106 debug UART.
+  fillPorts($("rv-port"), ports, preferred["rv-port"], swd && swd.device);
+  fillPorts($("flash-mcu-port"), ports, preferred["flash-mcu-port"], swd && swd.device);
+  fillPorts($("gx-port"), ports, preferred["gx-port"], null);
+}
+
+// Refresh only the serial port lists; every other field keeps what the operator set.
+async function refreshPorts() {
+  const fresh = await api("/api/state");
+  showStateError(fresh.error);
+  const current = {};
+  for (const id of ["mcu-port", "rv-port", "flash-mcu-port", "gx-port"]) current[id] = $(id).value;
+  fillAllPorts(fresh.ports, current);
+}
+
 async function loadState() {
   state = await api("/api/state");
   const settings = state.settings || {};
   const defaults = state.defaults || {};
-  $("state-error").hidden = !state.error;
-  $("state-error").textContent = state.error || "";
-  const swd = state.ports.find((p) => p.swd_probe);
-  fillPorts($("mcu-port"), state.ports, settings.mcu_port, swd && swd.device);
-  // The debugger's own serial port usually carries the RV1106 debug UART.
-  fillPorts($("rv-port"), state.ports, settings.rv_port, swd && swd.device);
+  showStateError(state.error);
+  fillAllPorts(state.ports, {
+    "mcu-port": settings.mcu_port, "rv-port": settings.rv_port,
+    "flash-mcu-port": settings.flash_mcu_port || settings.mcu_port, "gx-port": settings.gx_port,
+  });
   $("user").value = settings.user || defaults.user || "aico";
   if (!$("password").value) $("password").value = defaults.password || "";
   $("mcu-reference").value = settings.mcu_reference !== undefined ? settings.mcu_reference : (defaults.mcu_reference || "");
   $("boot-timeout").value = settings.boot_timeout || defaults.boot_timeout || 150;
   const chosen = settings.suites || state.suites.map((s) => s.id);
-  fillPorts($("flash-mcu-port"), state.ports, settings.flash_mcu_port || settings.mcu_port, swd && swd.device);
-  fillPorts($("gx-port"), state.ports, settings.gx_port, null);
   showBundle(state.bundle || { path: settings.bundle || defaults.bundle || "" });
   if (settings.targets) {
     document.querySelectorAll(".targets input").forEach((i) => { i.checked = settings.targets.includes(i.value); });
@@ -67,8 +90,6 @@ async function loadState() {
   if (settings.rv_image) {
     document.querySelectorAll('input[name="rv-image"]').forEach((i) => { i.checked = i.value === settings.rv_image; });
   }
-  $("flash-state-error").hidden = !state.error;
-  $("flash-state-error").textContent = state.error || "";
   $("suites").innerHTML = state.suites.map((s) => `
     <label class="check"><input type="checkbox" value="${s.id}" ${chosen.includes(s.id) ? "checked" : ""}>
       <span><b>${escapeHtml(s.title)}</b><small>${escapeHtml(s.description)}</small></span></label>`).join("");
@@ -127,15 +148,19 @@ const WIRING = {
 function renderWiring() {
   const wiring = WIRING;
   const pins = $("pins");
+  // The MODE jumper is drawn row by row so it stays on its pads when a long note wraps.
+  const [from, to] = Object.keys(MODE_JUMPER).map(Number);
   pins.innerHTML = J17.map((net, index) => {
     const number = index + 1;
     const used = wiring.pins[number];
     const off = KEEP_OFF[number];
     const [name, note] = used || off || [net, ""];
     const kind = used ? "used" : off ? "keep-off" : "";
-    return `<li class="pin ${kind}"><span class="pin-num">${number}</span><span class="pad"></span>` +
+    const bridge = number === from ? "jumper-start" : number === to ? "jumper-end"
+      : number > from && number < to ? "jumper-mid" : "";
+    return `<li class="pin ${kind} ${bridge}"><span class="pin-num">${number}</span><span class="pad"></span>` +
       `<span class="pin-text"><b>${escapeHtml(name)}</b><small>${escapeHtml(note)}</small></span></li>`;
-  }).join("") + '<span class="jumper" style="--from: 8; --to: 15" aria-hidden="true"></span>';
+  }).join("");
   $("wiring-notes").innerHTML = wiring.notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("");
 }
 
@@ -232,6 +257,7 @@ function setStatus(kind, text) {
 
 function renderPlan(event) {
   setMode((event.settings && event.settings.mode) || "test");
+  openPrompt = null;
   $("prompt").hidden = true;
   steps = new Map();
   $("steps").innerHTML = "";
@@ -339,15 +365,21 @@ function addLog(event) {
 
 const COUNT_NAMES = [["PASS", "通过"], ["WARN", "警告"], ["FAIL", "失败"], ["SKIP", "跳过"]];
 
+let openPrompt = null;
+
 const PROMPT_BUTTONS = { enter: [["", "继续", "primary"]], yesno: [["y", "是", "primary"], ["n", "否", "danger"]] };
 
 function showPrompt(event) {
   const box = $("prompt");
   if (event.kind === "none") {
+    openPrompt = null;
     box.hidden = true;
     return;
   }
+  const isNew = openPrompt !== event.id;
+  openPrompt = event.id;
   box.hidden = false;
+  $("prompt-error").textContent = "";
   box.className = `prompt ${event.kind}`;
   $("prompt-label").textContent = event.kind === "info" ? "请按提示操作" : "需要操作员确认";
   $("prompt-text").textContent = event.text;
@@ -357,16 +389,26 @@ function showPrompt(event) {
     const button = document.createElement("button");
     button.className = style;
     button.textContent = label;
+    button.setAttribute("aria-describedby", "prompt-label prompt-text");
     button.addEventListener("click", async () => {
       buttons.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-      await api("/api/answer", { id: event.id, answer }).catch(() => {});
+      try {
+        await api("/api/answer", { id: event.id, answer });
+      } catch (error) {
+        // Only the prompt that is still open may be answered again.
+        if (openPrompt !== event.id || box.hidden) return;
+        $("prompt-error").textContent = `提交失败：${error.message}`;
+        buttons.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+      }
     });
     buttons.appendChild(button);
   }
   box.scrollIntoView({ block: "nearest" });
+  if (isNew && buttons.firstElementChild) buttons.firstElementChild.focus({ preventScroll: true });
 }
 
 function renderSummary(event) {
+  openPrompt = null;
   $("prompt").hidden = true;
   clearInterval(elapsedTimer);
   setProgress(1);
@@ -385,7 +427,8 @@ function renderSummary(event) {
     entries.map((e) => `<li><b>${escapeHtml(e.step)}</b>${escapeHtml(e.message)}</li>`).join("") + "</ul></div>" : "";
   $("failures").innerHTML = list("fails", `失败项 ${event.failures.length}`, event.failures) +
     list("warns", `警告 ${event.warnings.length}`, event.warnings);
-  $("report-dir").textContent = event.report_dir;
+  $("report-dir").textContent = event.report_error
+    ? `${event.report_dir}（${event.report_error}）` : event.report_dir;
   $("current").textContent = flashing ? "烧录结束" : "检测完成";
   const pass = flashing ? "成功" : "合格";
   const fail = flashing ? "失败" : "不合格";
@@ -421,16 +464,24 @@ $("label").addEventListener("keydown", (event) => {
 $("flash-start").addEventListener("click", startFlash);
 $("choose-bundle").addEventListener("click", chooseBundle);
 document.querySelectorAll(".refresh").forEach((button) => button.addEventListener("click",
-  () => loadState().catch((e) => { $("start-error").textContent = e.message; })));
+  () => refreshPorts().catch((e) => { $(mode === "flash" ? "flash-start-error" : "start-error").textContent = e.message; })));
 document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => {
   if ($("tabs").classList.contains("locked")) return;
   setMode(tab.dataset.mode);
   show("setup");
 }));
 $("stop").addEventListener("click", async () => {
+  const run = runStarted;
   $("stop").disabled = true;
-  await api("/api/stop", {}).catch(() => {});
-  $("current").textContent = "正在停止…";
+  try {
+    await api("/api/stop", {});
+    $("current").textContent = "正在停止…";
+  } catch (error) {
+    // Offer Stop again only while the same run is still in progress.
+    if (runStarted !== run || $("progress-block").hidden) return;
+    $("current").textContent = `停止失败：${error.message}`;
+    $("stop").disabled = false;
+  }
 });
 $("again").addEventListener("click", async () => {
   $("label").value = "";

@@ -142,8 +142,8 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 | 检查项 | 通过条件 |
 | --- | --- |
 | 挂起支持 | `/sys/power/state` 中有 `mem`；`mem_sleep` 中有 `s2idle` 和 `deep`；cpuidle 驱动为 `rv1106_idle`；已安装 `aico-power` |
-| 唤醒线 | `/proc/interrupts` 中有 `mcu-wake`（GPIO0_A4）；gpio-keys 已启用为唤醒源（警告） |
-| 每一轮 | 之前没有已激活的唤醒定时器（否则跳过）。`aico-power` 挂起并返回；`suspend_stats` 的 success 计入这次挂起；睡眠时长（boot 时钟减 monotonic 时钟）至少 1 秒，定时器唤醒时比 `--hold-s` 短不超过 2 秒；MCU 报告预期的唤醒源（`rtc_timer`、`touch_key`、`external_input`）；外部或触摸轮次若由备用定时器唤醒则判为失败；`mcu-wake` 中断计数增加（深度睡眠必需，s2idle 为警告）；之后 RV 状态为 `ready`，且没有待处理的挂起恢复 |
+| 唤醒线 | `/proc/interrupts` 中有 `mcu-wake`（GPIO0_A4）（缺少时跳过深度睡眠轮次；列表中没有深度睡眠轮次时仅为警告）；gpio-keys 已启用为唤醒源（警告） |
+| 每一轮 | 能读回唤醒定时器状态（否则判为失败），且之前没有已激活的定时器（否则跳过）。`aico-power` 挂起并返回；`suspend_stats` 的 success 计入这次挂起；睡眠时长（boot 时钟减 monotonic 时钟）至少 1 秒，定时器唤醒时比内核挂起时定时器的剩余时间短不超过 2 秒；进入挂起后 MCU 报告的第一个唤醒事件是预期的唤醒源（`rtc_timer`、`touch_key`、`external_input`），挂起前的事件被忽略；外部或触摸轮次若由备用定时器唤醒则判为失败；`mcu-wake` 中断计数增加（深度睡眠必需，s2idle 为警告）；之后 RV 状态为 `ready`，且没有待处理的挂起恢复 |
 
 外部和触摸轮次会把唤醒定时器设为备用，在 `--hold-s`（默认 10 秒）之后再过 `--timeout-s`（默认 45 秒）触发，
 所以唤醒缺失时该轮判为失败，而不会让开发板一直睡下去。每一轮结束后测试都会取消定时器。

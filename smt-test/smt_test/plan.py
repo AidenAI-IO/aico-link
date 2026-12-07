@@ -28,11 +28,23 @@ def safe_label(label):
 
 
 def report_dir_for(label, now=None):
+    """Create and return a new report directory named after the time and label."""
     now = now or datetime.datetime.now()
     name = now.strftime("%Y%m%d-%H%M%S")
     if safe_label(label):
         name += "-" + safe_label(label)
-    return os.path.join(REPORTS_DIR, name)
+    path = os.path.join(REPORTS_DIR, name)
+    try:
+        os.makedirs(REPORTS_DIR, exist_ok=True)
+        for number in range(2, 1000):
+            try:
+                os.mkdir(path)  # atomic: two runs in the same second get different directories
+                return path
+            except FileExistsError:
+                path = os.path.join(REPORTS_DIR, f"{name}-{number}")
+    except OSError as exc:
+        raise RuntimeError(f"无法创建报告目录 {path}：{exc}") from exc
+    raise RuntimeError(f"无法创建报告目录 {path}：同名目录过多")
 
 
 def build(settings):

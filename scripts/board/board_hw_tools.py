@@ -27,6 +27,7 @@ calibrate against a known-good board, not product limits.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import math
 import os
@@ -726,9 +727,40 @@ def read_int(path: str) -> int | None:
         return None
 
 
-def sleep_verdict(mode: str, wake: str, hold_s: int, fallback_s: int, slept_s: float,
+def watch_suspend(stop: threading.Event, entry: dict) -> None:
+    """Keep ENTRY at the last wall and monotonic time before the system suspends.
+
+    The boot clock runs on through a suspend and the monotonic clock does not:
+    once their difference jumps, the previous sample is the suspend entry.
+    """
+    base = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    while not stop.is_set():
+        wall, mono = time.time(), time.monotonic()
+        if time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic() - base > 0.5:
+            entry["suspended"] = True
+            return
+        entry["wall"], entry["mono"] = wall, mono
+        stop.wait(0.1)
+
+
+def received_after(event: dict, wall: float | None) -> bool:
+    """Whether the MCU service received EVENT after the wall-clock time WALL."""
+    if wall is None:
+        return True
+    try:
+        return datetime.datetime.fromisoformat(event.get("received_at") or "").timestamp() > wall
+    except ValueError:
+        return True
+
+
+def sleep_verdict(mode: str, wake: str, timer_s: float, fallback_s: int, slept_s: float,
                   sources: list[str], stats_delta: int | None, irq_delta: int | None) -> list[tuple[str, str]]:
-    """Checks of one suspend cycle as (level, message), level pass/warn/fail."""
+    """Checks of one suspend cycle as (level, message), level pass/warn/fail.
+
+    TIMER_S is what was left of the wake-up timer at the suspend entry, and
+    SOURCES the wake sources reported after it in order: the first one woke
+    the board.
+    """
     expected = {"timer": "rtc_timer", "external": "external_input", "touch": "touch_key"}[wake]
     checks = []
     if stats_delta is not None:
@@ -736,23 +768,34 @@ def sleep_verdict(mode: str, wake: str, hold_s: int, fallback_s: int, slept_s: f
                        f"kernel counted the suspend (suspend_stats success +{stats_delta})"))
     checks.append(("pass" if slept_s >= 1.0 else "fail", f"asleep for {slept_s:.1f} s (boot clock minus monotonic clock)"))
     if wake == "timer" and slept_s >= 1.0:
-        early = slept_s < hold_s - 2
+        early = slept_s < timer_s - 2
         checks.append(("fail" if early else "pass",
-                       f"the timer woke the board after {slept_s:.1f} s of {hold_s} s" + (" (woke early)" if early else "")))
-    if expected in sources:
+                       f"the timer woke the board after {slept_s:.1f} s of the {timer_s:.1f} s left at suspend"
+                       + (" (woke early)" if early else "")))
+    cause = sources[0] if sources else None
+    if cause == expected:
         checks.append(("pass", f"MCU reported the {expected} wake"))
-    elif "rtc_timer" in sources and wake != "timer":
+    elif cause == "rtc_timer" and wake != "timer":
         checks.append(("fail", f"no {expected} wake: the fallback timer woke the board after {fallback_s} s"))
     else:
         seen = ", ".join(sources) if sources else "none"
-        checks.append(("fail", f"MCU did not report the {expected} wake (wake events: {seen})"))
+        checks.append(("fail", f"MCU did not report the {expected} wake first (wake events: {seen})"))
     if irq_delta is None:
-        checks.append(("warn", "mcu-wake interrupt not found in /proc/interrupts"))
+        checks.append(("fail" if mode == "deep" else "warn", "mcu-wake interrupt not found in /proc/interrupts"))
     else:
         message = f"mcu-wake interrupt (GPIO0_A4) fired {irq_delta} time(s)"
         level = "pass" if irq_delta >= 1 else ("fail" if mode == "deep" else "warn")
         checks.append((level, message))
     return checks
+
+
+def cancel_test_timer(sock: str, report: Report) -> None:
+    try:
+        cancelled = mcu_write(sock, "cancel_wakeup_timer")
+        if cancelled.get("status") != "OK":
+            report.warn(f"cancel_wakeup_timer: {cancelled}")
+    except OSError as exc:
+        report.warn(f"cancel_wakeup_timer: {exc}")
 
 
 def cmd_sleep_cycle(args: argparse.Namespace) -> int:
@@ -769,8 +812,16 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
     if str(state.get("rv_state")).lower() not in ("ready", "2"):
         report.fail(f"MCU reports RV state '{state.get('rv_state')}', not ready; not suspending")
         return report.exit_code()
-    if (timer.get("timer") or {}).get("active"):
-        report.skip(f"a wake-up timer is already active; not suspending ({json.dumps(timer.get('timer'))})")
+    if timer.get("status") != "OK" or not isinstance(timer.get("timer"), dict):
+        report.fail(f"wake-up timer state unknown; not suspending ({json.dumps(timer, sort_keys=True)})")
+        return report.exit_code()
+    if timer["timer"].get("active"):
+        report.skip(f"a wake-up timer is already active; not suspending ({json.dumps(timer['timer'])})")
+        return report.exit_code()
+    irq_before = irq_count(args.irq_name)
+    if args.mode == "deep" and irq_before is None:
+        report.fail(f"{args.irq_name} interrupt not found in /proc/interrupts; "
+                    "without that wake line the board does not wake from deep sleep: not suspending")
         return report.exit_code()
     cursor, generation = first.get("last_id", "0"), first.get("generation", "")
 
@@ -795,14 +846,16 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
 
     fallback_s = args.hold_s if args.wake == "timer" else args.hold_s + args.timeout_s
     stats_before = read_int(SUSPEND_STATS)
-    irq_before = irq_count(args.irq_name)
     try:
         armed = mcu_write(sock, "set_wakeup_timer", delay_s=fallback_s)
     except OSError as exc:
-        report.fail(f"set_wakeup_timer: {exc}")
-        return report.exit_code()
+        armed = {"status": "CLIENT_ERROR", "error": str(exc)}
+    armed_at = time.monotonic()
     if armed.get("status") != "OK":
         report.fail(f"set_wakeup_timer failed: {armed}")
+        # A lost reply can leave the timer armed. No timer was active before,
+        # so any timer now is this one.
+        cancel_test_timer(sock, report)
         return report.exit_code()
     report.info(f"wake-up timer armed for {fallback_s} s" + ("" if args.wake == "timer" else " (fallback)"))
     if args.wake == "touch":
@@ -811,12 +864,22 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
     time.sleep(0.5)  # let the console drain before the UART suspends
 
     boot0, mono0 = time.clock_gettime(time.CLOCK_BOOTTIME), time.monotonic()
+    entry = {"wall": time.time(), "mono": mono0}
+    stop = threading.Event()
+    watcher = threading.Thread(target=watch_suspend, args=(stop, entry), daemon=True)
+    watcher.start()
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=fallback_s + 120)
         rc, output = result.returncode, (result.stdout + result.stderr).strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
         rc, output = -1, str(exc)
     slept = (time.clock_gettime(time.CLOCK_BOOTTIME) - boot0) - (time.monotonic() - mono0)
+    stop.set()
+    watcher.join(1)
+    # Events the MCU service received before the suspend entry (a touch while
+    # aico-power prepared) did not wake the board.
+    suspended_at = entry["wall"] if entry.get("suspended") else None
+    timer_s = fallback_s - (entry["mono"] - armed_at)
 
     sources: list[str] = []
     try:
@@ -825,21 +888,21 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
             page = uds_request(sock, {"op": "events_since", "since": cursor, "generation": generation,
                                       "limit": 50, "wait_ms": 1000}, timeout=15)
             for event in page.get("events") or []:
-                if event.get("type") == "wakeup":
+                if event.get("type") != "wakeup":
+                    continue
+                note = ""
+                if received_after(event, suspended_at):
                     sources.append(event.get("source") or "unknown")
-                    report.info(f"event {event.get('id')}: {json.dumps(event, sort_keys=True)}")
+                else:
+                    note = " (before the suspend, ignored)"
+                report.info(f"event {event.get('id')}: {json.dumps(event, sort_keys=True)}{note}")
             cursor = page.get("next_id", cursor)
             if sources:
                 break
     except OSError as exc:
         report.warn(f"MCU events_since after resume: {exc}")
     finally:
-        try:
-            cancelled = mcu_write(sock, "cancel_wakeup_timer")
-            if cancelled.get("status") != "OK":
-                report.warn(f"cancel_wakeup_timer: {cancelled}")
-        except OSError as exc:
-            report.warn(f"cancel_wakeup_timer: {exc}")
+        cancel_test_timer(sock, report)
 
     command_text = " ".join(command)
     if rc != 0:
@@ -852,7 +915,7 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
     irq_after = irq_count(args.irq_name)
     stats_delta = None if stats_before is None or stats_after is None else stats_after - stats_before
     irq_delta = None if irq_before is None or irq_after is None else irq_after - irq_before
-    for level, message in sleep_verdict(args.mode, args.wake, args.hold_s, fallback_s, slept,
+    for level, message in sleep_verdict(args.mode, args.wake, timer_s, fallback_s, slept,
                                         sources, stats_delta, irq_delta):
         {"pass": report.pass_, "warn": report.warn, "fail": report.fail}[level](message)
     wakeup_irq = read_text("/sys/power/pm_wakeup_irq").strip()
@@ -1263,6 +1326,12 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
     checks = sleep_verdict("deep", "timer", 10, 10, 3.0, ["rtc_timer"], 1, 0)
     expect([lvl for lvl, m in checks if "early" in m or "interrupt" in m] == ["fail", "fail"],
            f"early timer wake and missing deep wake interrupt fail, got {checks}")
+    checks = sleep_verdict("s2idle", "touch", 10, 55, 54.0, ["rtc_timer", "touch_key"], 1, 1)
+    expect(any(lvl == "fail" and "fallback timer" in m for lvl, m in checks),
+           f"a touch after the fallback timer wake fails, got {checks}")
+    expect(not received_after({"received_at": "2026-01-01T00:00:00.5Z"}, 1767225601.0)
+           and received_after({"received_at": "2026-01-01T00:00:01.123456789Z"}, 1767225601.0),
+           "wake events split at the suspend entry")
     checks = sleep_verdict("s2idle", "timer", 10, 10, 0.0, [], 0, 0)
     expect([lvl for lvl, _ in checks] == ["fail", "fail", "fail", "warn"], f"no suspend fails, got {checks}")
 
