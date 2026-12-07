@@ -84,8 +84,8 @@ def public_url(url):
     after that may end a password holding an unencoded "/", "?" or "#",
     so such a remote is withheld rather than guessed at."""
     scheme, sep, rest = url.partition("://")
-    if not sep or scheme.lower() == "file":
-        return url  # scp-style git@host:path and local paths carry no secret
+    if not sep or (scheme.lower() == "file" and rest.startswith("/")):
+        return url  # scp-style git@host:path and file:///path carry no secret
     cut = min((rest.find(c) for c in "/?#" if c in rest), default=len(rest))
     public = f"{scheme}://{rest[:cut].rpartition('@')[2]}{rest[cut:]}"
     return "withheld (the URL may hold credentials)" if "@" in public else public
