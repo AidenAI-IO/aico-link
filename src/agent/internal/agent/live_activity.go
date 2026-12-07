@@ -52,13 +52,15 @@ type LiveActivityState struct {
 
 // MarshalJSON adds stop_display while the task can be stopped, so the phone's
 // feedback for a stop tap shows the same words as the canceling stage that
-// follows it.
+// follows it. voice_display always comes along: the phone may start voice or
+// play a reply between snapshots.
 func (s LiveActivityState) MarshalJSON() ([]byte, error) {
 	type wire LiveActivityState
 	out := struct {
 		wire
-		StopDisplay *LiveActivityDisplay `json:"stop_display,omitempty"`
-	}{wire: wire(s)}
+		StopDisplay  *LiveActivityDisplay     `json:"stop_display,omitempty"`
+		VoiceDisplay LiveActivityVoiceDisplay `json:"voice_display"`
+	}{wire: wire(s), VoiceDisplay: liveActivityVoiceDisplayIn(s.Locale)}
 	if s.CanStop {
 		display := liveActivityCancelingDisplay(s.Locale)
 		out.StopDisplay = &display
@@ -87,6 +89,26 @@ type LiveActivityDisplay struct {
 	ToolLabel string `json:"tool_label,omitempty"`
 	// TimerStartedAt starts the elapsed timer; nil shows no timer.
 	TimerStartedAt *time.Time `json:"timer_started_at,omitempty"`
+}
+
+// LiveActivityVoiceDisplay holds the words for the phone's own voice session.
+// The board cannot tell when the phone is playing a reply, so the phone
+// decides when to show them; the board only writes them.
+type LiveActivityVoiceDisplay struct {
+	// SpeakingTitle and SpeakingShort replace standby while a reply plays.
+	SpeakingTitle string `json:"speaking_title"`
+	SpeakingShort string `json:"speaking_short"`
+	// ActiveTitle describes a voice session while nothing plays.
+	ActiveTitle string `json:"active_title"`
+}
+
+func liveActivityVoiceDisplayIn(locale string) LiveActivityVoiceDisplay {
+	locale = liveActivityLocale(locale)
+	return LiveActivityVoiceDisplay{
+		SpeakingTitle: liveActivityVoiceSpeaking.title.in(locale),
+		SpeakingShort: liveActivityVoiceSpeaking.short.in(locale),
+		ActiveTitle:   liveActivityVoiceActive.in(locale),
+	}
 }
 
 type LiveActivityManager struct {

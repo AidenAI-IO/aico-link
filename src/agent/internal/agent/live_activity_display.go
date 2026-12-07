@@ -68,6 +68,13 @@ var liveActivityStages = map[string]liveActivityStageCopy{
 	LiveActivityStageStandby:     {title: liveActivityCopy{"Aico", "Aico"}, short: liveActivityCopy{"待命", "Ready"}},
 }
 
+// The phone's voice session is not a stage: the phone draws these over the
+// board's state while its own session runs or a reply plays.
+var (
+	liveActivityVoiceSpeaking = liveActivityStageCopy{title: liveActivityCopy{"正在播报", "Speaking"}, short: liveActivityCopy{"播报中", "Speaking"}}
+	liveActivityVoiceActive   = liveActivityCopy{"语音会话进行中", "Voice conversation active"}
+)
+
 // liveActivityTool is how one tool appears on the phone: its name in the chat
 // and the Live Activity, the compact word, and the step while it runs and
 // after it succeeds.

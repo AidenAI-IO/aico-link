@@ -87,8 +87,8 @@ Only an authoritative board snapshot can replace task content with standby.
 Voice is independent of task progress. `voice_active` adds a small phone badge
 to the cat while a voice conversation is starting or running. When replies play
 on the phone, native playback state changes the badge to a speaker in both
-Realtime and Classic modes. Only `standby` temporarily displays “播报中” /
-“Speaking”; task steps, retained outcomes, handoff, and connection states keep
+Realtime and Classic modes. Only `standby` temporarily displays the board's
+`voice_display.speaking_short` (“播报中” / “Speaking”); task steps, retained outcomes, handoff, and connection states keep
 their own text. Playback does not change the task's `stage`, ID, timer, or stop
 control. On playback end or interruption, the widget shows the latest underlying
 state. The optional `voice_playing` flag belongs to the App's Activity content,
@@ -171,9 +171,10 @@ characters.
 
 The board owns task semantics and copy. The App and widget lay the words out
 and never translate tool names, progress keys, or stages themselves. The App
-writes only what the board cannot know: its USB connection states, its local
-playback indicator, and the pending feedback of its voice button before the
-board answers. A pending task stop uses the board's `stop_display`.
+writes only what the board cannot know: its USB connection states, when its
+own voice session is active or playing, and the pending feedback of its voice
+button before the board answers. The words for voice come from the board's
+`voice_display`, and a pending task stop uses the board's `stop_display`.
 
 After the manager accepts a cancellation, the task shows `canceling` with
 “正在结束当前操作” / “Finishing the current operation” until the executor stops.
@@ -228,6 +229,12 @@ finishes. `can_stop` only controls the displayed task's stop button. While it is
 true, the snapshot also carries `stop_display`: the `canceling` display the task
 will show once its cancellation is accepted. The App shows those words as soon as
 the stop button is tapped, before the board answers.
+
+Every snapshot also carries `voice_display`, the words for the phone's own voice
+session: `speaking_short` and `speaking_title` while a reply plays, and
+`active_title` while the session is open with nothing playing. The board cannot
+tell when the phone plays audio, so the App decides when each applies. Without
+these words the widget keeps the board's state and shows only the badge.
 
 `status` is the task lifecycle:
 
@@ -312,7 +319,7 @@ When no matching active or retained task exists, the endpoint returns standby
 with the independent voice indicator:
 
 ```json
-{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""}}}
+{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"voice_display":{"speaking_title":"Speaking","speaking_short":"Speaking","active_title":"Voice conversation active"}}}
 ```
 
 `GET /api/chat/result?request_id=<id>&offset=<n>` also includes a

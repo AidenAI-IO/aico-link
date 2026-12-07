@@ -271,6 +271,7 @@ func TestLiveActivityCatalogWordsFitThePhone(t *testing.T) {
 		}
 		checkLiveActivityWords(t, "tool "+name, tool.label, tool.step, tool.short)
 	}
+	checkLiveActivityWords(t, "voice", liveActivityVoiceActive, liveActivityVoiceSpeaking.title, liveActivityVoiceSpeaking.short)
 	checkLiveActivityWords(t, "unknown tool", liveActivityUnknownTool.label, liveActivityUnknownTool.step, liveActivityUnknownTool.short)
 	for key, step := range liveActivityProgressSteps {
 		if !stages[step.stage] {
@@ -660,15 +661,25 @@ func TestServerLiveActivityCurrentEmpty(t *testing.T) {
 		req := liveActivityLoopbackRequest("/api/live-activity/current?phone_id=phone-id")
 		rec := httptest.NewRecorder()
 		server.handleLiveActivityCurrent(rec, req)
+		body := rec.Body.Bytes()
 		var resp struct {
 			Status string            `json:"status"`
 			State  LiveActivityState `json:"live_activity"`
 		}
-		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-			t.Fatal(err)
+		// The phone's voice words come with standby, in the Agent language.
+		var voice struct {
+			State struct {
+				VoiceDisplay LiveActivityVoiceDisplay `json:"voice_display"`
+			} `json:"live_activity"`
+		}
+		if err := json.Unmarshal(body, &resp); err != nil || json.Unmarshal(body, &voice) != nil {
+			t.Fatalf("decode %s: %v", body, err)
 		}
 		if rec.Code != http.StatusOK || resp.Status != "ok" || resp.State.Status != LiveActivityStatusReady || resp.State.CanStop || resp.State.VoiceActive != active || resp.State.PhoneID != "phone-id" {
 			t.Fatalf("voice=%t standby snapshot = %+v", active, resp)
+		}
+		if voice.State.VoiceDisplay != liveActivityVoiceDisplayIn("en-US") || voice.State.VoiceDisplay.SpeakingShort == "" {
+			t.Fatalf("voice_display = %+v", voice.State.VoiceDisplay)
 		}
 	}
 }
