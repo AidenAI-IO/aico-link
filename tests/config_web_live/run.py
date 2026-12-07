@@ -32,7 +32,7 @@ import backup_cases
 import pc_cases
 import preflight
 import voice
-from common import Container, Results, secrets_in
+from common import MIN_SECRET_LEN, Container, Results, secrets_in
 
 REPO = Path(__file__).resolve().parents[2]
 PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?::-([^}]*))?\}")
@@ -145,7 +145,7 @@ def main() -> int:
     # Scrub every saved credential plus the exact secret values the template
     # was filled with, whatever their length or field name.
     filled = {os.environ[n].encode() for n in placeholder_names(source) if args.seed_template
-              and SECRET_NAME.search(n) and len(os.environ.get(n, "")) >= 4}
+              and SECRET_NAME.search(n) and len(os.environ.get(n, "")) >= MIN_SECRET_LEN}
     rec = Results(KNOWN_ISSUES, preflight.CASE_NEEDS, secrets_in(seed) | filled)
     setup_failed = False
     started = time.time()
@@ -180,9 +180,9 @@ def main() -> int:
             a.start()
             b.start()
             guarded("D", backup_cases.run_cases, a, b, rec, pc_cases.ALT_MODEL)
-    except Exception:
+    except Exception as exc:
         setup_failed = True
-        rec.error("setup", traceback.format_exc(limit=3))
+        rec.error("setup", traceback.format_exc(limit=3), getattr(exc, "logs", ""))
     finally:
         # Agent logs are not kept: they may carry provider responses, and the
         # artifacts of this public repository are world-readable.

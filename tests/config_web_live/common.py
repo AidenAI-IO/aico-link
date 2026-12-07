@@ -20,9 +20,23 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = "/userdata/agent/agent.toml"
+# Shortest credential value that is scrubbed and checked for leaks. One
+# threshold for both, so nothing is scrubbed that the leak check ignores. A
+# shorter value would also match ordinary words in logs.
+MIN_SECRET_LEN = 4
 # Values of credential fields (names ending in key, secret, token or
-# secret_id), 6+ characters, excluding ${...} placeholders.
-SECRET_PATTERN = re.compile(rb'(?m)^\s*\w*(?:key|secret|token|secret_id)\s*=\s*"([^"$][^"]{5,})"', re.IGNORECASE)
+# secret_id), MIN_SECRET_LEN+ characters, excluding ${...} placeholders.
+SECRET_PATTERN = re.compile(
+    rb'(?m)^\s*\w*(?:key|secret|token|secret_id)\s*=\s*"([^"$][^"]{%d,})"' % (MIN_SECRET_LEN - 1), re.IGNORECASE)
+
+
+class ContainerStartError(RuntimeError):
+    """A container did not become ready. The message is the result detail; the
+    Docker log excerpt is kept apart so it never reaches results.json."""
+
+    def __init__(self, message: str, logs: str):
+        super().__init__(message)
+        self.logs = logs
 
 
 def run(*args: str, input: bytes | None = None, check: bool = False, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -85,7 +99,7 @@ class Container:
                 return self
             time.sleep(2)
         logs = run("docker", "logs", "--tail", "30", self.name).stdout.decode(errors="replace")
-        raise RuntimeError(f"{self.name} Config Web/Agent not ready after {ready_timeout:.0f}s\n{logs}")
+        raise ContainerStartError(f"{self.name} Config Web/Agent not ready after {ready_timeout:.0f}s", logs)
 
     def remove(self) -> None:
         run("docker", "rm", "-f", self.name)
@@ -227,7 +241,9 @@ class Results:
     def scrub(self, text: str) -> str:
         """Never let a credential, or the masked tail some providers echo, reach
         the log, the artifact or the PR comment."""
-        for secret in self.secrets:
+        # Longest first: a shorter credential can be a prefix of a longer one,
+        # and replacing it first would leave the rest of the longer one.
+        for secret in sorted(self.secrets, key=len, reverse=True):
             text = text.replace(secret, "***")
         return re.sub(r"\*{2,}[A-Za-z0-9_-]{1,12}", "***", text)
 
@@ -260,9 +276,13 @@ class Results:
         if tag == "FAIL":  # the rest is in the summary and results.json
             print(f"{tag:4} {case_id} {name}: {detail}", flush=True)
 
-    def error(self, group: str, trace: str) -> None:
+    def error(self, group: str, trace: str, logs: str = "") -> None:
+        """Record a crashed group. The trace and any container log excerpt go
+        to stderr only; the detail is the exception line."""
         trace = self.scrub(trace)
         print(trace, file=sys.stderr, flush=True)
+        if logs:
+            print(self.scrub(logs), file=sys.stderr, flush=True)
         message = (trace.strip().splitlines() or ["unknown error"])[-1][:300]  # the exception itself
         self.rows.append({"id": group, "result": "FAIL", "name": "case group crashed", "detail": message})
         print(f"FAIL {group} case group crashed: {message}", flush=True)
