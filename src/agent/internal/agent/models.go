@@ -217,6 +217,13 @@ func (m *ModelManager) Spec() model.ModelSpec {
 	if next := m.replacement.Load(); next != nil {
 		return next.Spec()
 	}
+	return m.ownSpec()
+}
+
+// ownSpec is the spec of this manager's own configuration, without following
+// a reload. A model built here keeps it, so its request limits match the
+// configuration it was built from.
+func (m *ModelManager) ownSpec() model.ModelSpec {
 	spec, _ := LookupModelSpec(m.config.Provider, m.config.Model)
 
 	explicitContextWindow := m.config.ContextWindow > 0
@@ -401,7 +408,7 @@ func (m *ModelManager) buildContext() ModelBuildContext {
 		RawHTTPLogger:     logger,
 		SessionIDProvider: m.bindings().CurrentSessionID,
 		PromptCachePolicy: m.cachedOpenRouterPromptCachePolicy(),
-		ModelSpec:         m.Spec,
+		ModelSpec:         m.ownSpec,
 	}
 }
 
@@ -594,8 +601,12 @@ func (m *ModelManager) cloneGeneration() *ModelManager {
 	m.modelMu.Lock()
 	next.model = m.model
 	m.modelMu.Unlock()
+	// A fetch still pending on the root delivers only to the root; the clone
+	// starts its own, which reads the metadata cache first.
 	m.specMu.Lock()
-	next.providerSpec, next.providerSpecLoaded, next.providerSpecFetchStarted = m.providerSpec, m.providerSpecLoaded, m.providerSpecFetchStarted
+	if m.providerSpecLoaded {
+		next.providerSpec, next.providerSpecLoaded, next.providerSpecFetchStarted = m.providerSpec, true, true
+	}
 	m.specMu.Unlock()
 	return next
 }

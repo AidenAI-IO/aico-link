@@ -309,6 +309,9 @@ func TestClearDeliveryCancelsVisibleWorkAndEmptiesTheQueue(t *testing.T) {
 // A result whose persistence is being retried settles in memory once the
 // queue is detached, instead of writing through a missing queue.
 func TestFinishRetryAfterQueueDetach(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the write fail")
+	}
 	dir := t.TempDir()
 	queue, err := eventqueue.Open(filepath.Join(dir, "events.json"))
 	if err != nil {

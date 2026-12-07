@@ -190,15 +190,13 @@ func (w *SessionChunkWriter) finishGUIArchive(ctx context.Context, cm *contextma
 		// The old flat layout has no schedules bound to it.
 		return os.Remove(filepath.Join(dir, ".current_session"))
 	}
-	owned, err := guiConversationOwned(dir)
-	if err != nil {
-		return err
-	}
 	if err := os.Remove(filepath.Join(w.sessionFolder, "gui-worker", ".pending-archive.json")); err != nil {
 		return err
 	}
-	if owned {
-		return nil
+	// Read the owners after the pending record is gone: an owner released
+	// before this point no longer finds the record, so it left removal here.
+	if owned, err := guiConversationOwned(dir); err != nil || owned {
+		return err
 	}
 	return removeGUITranscript(dir)
 }
@@ -210,18 +208,20 @@ func (w *SessionChunkWriter) cleanupGUIConversation(folder, owner string) error 
 		return nil
 	}
 	base := filepath.Join(w.sessionFolder, "gui-worker")
+	dir := filepath.Join(base, folder)
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	// Release the hold first. A transcript whose archive is still pending is
+	// removed by that archive once it succeeds and no owner remains.
+	if err := releaseGUIConversation(dir, owner); err != nil {
+		return err
+	}
 	if data, err := os.ReadFile(filepath.Join(base, ".pending-archive.json")); err == nil {
 		var pending guiArchive
 		if json.Unmarshal(data, &pending) == nil && pending.Folder == folder {
 			return nil
 		}
-	}
-	dir := filepath.Join(base, folder)
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		return nil
-	}
-	if err := releaseGUIConversation(dir, owner); err != nil {
-		return err
 	}
 	if owned, err := guiConversationOwned(dir); err != nil || owned {
 		return err

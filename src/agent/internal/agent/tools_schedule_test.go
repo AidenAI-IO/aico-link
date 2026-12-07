@@ -325,3 +325,51 @@ func TestUpdatingARetiredGUIRoutineNeedsItsConversation(t *testing.T) {
 		t.Fatalf("update of a cleaned-up GUI routine: %v", err)
 	}
 }
+
+// A rejected update of a stopped GUI routine leaves no schedule hold on its
+// conversation.
+func TestRejectedGUIRoutineUpdateReleasesItsHold(t *testing.T) {
+	ctx := context.Background()
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, InputMode: "realtime", VoiceModel: VoiceModelConfig{UseBackendAgent: true}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("schedule-1", "schedule", `{"action":"create","task":"read the result","delay_s":3600}`),
+		contentResponse("scheduled"),
+		contentResponse("hello"),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	manager, err := routines.Open(filepath.Join(cfg.ConfigDir, "routines", "state.json"), &scheduleTestMCU{}, rt.runScheduledRoutine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	manager.SetOnRetire(func(routine routines.Routine) {
+		_ = rt.sessionChunkWriter().cleanupGUIConversation(routine.GUI.Folder, guiOwnerScheduled)
+	})
+	rt.routines = manager
+	tool := &ScheduleTool{manager: manager, runtime: rt, now: time.Now}
+	rt.tools.tools["schedule"] = tool
+	if _, err := rt.Run(ctx, RunRequest{Input: "schedule a check", Worker: &agenttask.Request{
+		Kind: agenttask.KindGUI, SystemPrompt: "Use this private GUI conversation.", Tools: agenttask.NamedTools("schedule"),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := manager.List()
+	dir := filepath.Join(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), "gui-worker", items[0].GUI.Folder)
+	// A paused task still holds the conversation after the routine stops.
+	if err := markGUIConversation(dir, guiOwnerPaused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Cancel(ctx, items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.Run(ctx, RunRequest{Input: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tool.Call(ctx, fmt.Sprintf(`{"action":"update","id":%q,"task":"read the result","delay_s":60,"interval_s":999999}`, items[0].ID)); err == nil {
+		t.Fatal("invalid update was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, guiOwnerScheduled)); !os.IsNotExist(err) {
+		t.Fatalf("rejected update left a schedule hold: %v", err)
+	}
+}

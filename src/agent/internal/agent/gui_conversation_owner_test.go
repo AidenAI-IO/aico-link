@@ -76,3 +76,29 @@ func TestGUIArchiveRecoveryKeepsAPausedTranscript(t *testing.T) {
 		t.Fatalf("paused transcript cannot be resumed: %v", err)
 	}
 }
+
+// Cancelling a paused task while its archive is pending releases the task's
+// hold at once; the retried archive then removes the transcript.
+func TestReleasingAPausedTranscriptWhileItsArchiveIsPending(t *testing.T) {
+	writer := NewSessionChunkWriter(t.TempDir())
+	dir, _ := openTestGUIConversation(t, writer)
+	if err := markGUIConversation(dir, guiOwnerPaused); err != nil {
+		t.Fatal(err)
+	}
+	// The archive at pause time failed, so the pending record still names it.
+	if err := writer.cleanupGUIConversation(filepath.Base(dir), guiOwnerPaused); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, guiOwnerPaused)); !os.IsNotExist(err) {
+		t.Fatalf("cancelled task still holds its transcript: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".current_session")); err != nil {
+		t.Fatalf("transcript removed before its archive: %v", err)
+	}
+	if _, err := writer.openGUIConversation(context.Background(), "Operate the phone.", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("archived transcript without owners survived: %v", err)
+	}
+}

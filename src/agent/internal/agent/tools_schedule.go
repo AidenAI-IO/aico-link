@@ -69,22 +69,30 @@ type guiScheduleContext struct {
 
 // reclaimGUIConversation lets an updated GUI routine keep running in its private
 // conversation. A stopped routine released that conversation; if it was
-// removed meanwhile, the update fails now rather than at expiry.
-func (t *ScheduleTool) reclaimGUIConversation(id string) error {
+// removed meanwhile, the update fails now rather than at expiry. When this
+// call creates the schedule hold, it returns a function that withdraws it if
+// the update is rejected; a hold the routine already had is left alone.
+func (t *ScheduleTool) reclaimGUIConversation(id string) (func(), error) {
 	items, _ := t.manager.List()
 	i := slices.IndexFunc(items, func(r routines.Routine) bool { return r.ID == id })
 	if i < 0 || items[i].GUI == nil {
-		return nil
+		return nil, nil
 	}
 	writer := t.runtime.sessionChunkWriter()
 	if writer == nil || !safeRunSessionID(items[i].GUI.Folder) {
-		return errGUIScheduleGone
+		return nil, errGUIScheduleGone
 	}
 	dir := filepath.Join(writer.sessionFolder, "gui-worker", items[i].GUI.Folder)
 	if current, err := contextmanager.ReadCurrentSessionID(dir); err != nil || current == "" {
-		return errGUIScheduleGone
+		return nil, errGUIScheduleGone
 	}
-	return markGUIConversation(dir, guiOwnerScheduled)
+	if _, err := os.Stat(filepath.Join(dir, guiOwnerScheduled)); err == nil {
+		return nil, nil
+	}
+	if err := markGUIConversation(dir, guiOwnerScheduled); err != nil {
+		return nil, err
+	}
+	return func() { _ = releaseGUIConversation(dir, guiOwnerScheduled) }, nil
 }
 
 var errGUIScheduleGone = errors.New("the conversation of this schedule was cleaned up after it stopped; create a new schedule instead")
@@ -173,13 +181,18 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 		} else {
 			spec.SessionID = contextmanager.CurrentSessionID(agentpath.ContextManagerSessionFolder(cfg.ConfigDir))
 		}
+		var reclaimed func()
 		if args.Action == "update" {
-			if err := t.reclaimGUIConversation(args.ID); err != nil {
+			var err error
+			if reclaimed, err = t.reclaimGUIConversation(args.ID); err != nil {
 				return "", err
 			}
 		}
 		r, err := t.manager.Save(ctx, spec)
 		if err != nil {
+			if reclaimed != nil {
+				reclaimed()
+			}
 			return "", err
 		}
 		result = r

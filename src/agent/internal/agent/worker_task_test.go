@@ -455,3 +455,27 @@ func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
 		t.Fatalf("a later run did not use the reloaded model: calls=%d", len(second.messages))
 	}
 }
+
+// A built model belongs to the configuration it was built from. Its spec
+// callback does not follow the root manager to a later reload.
+func TestBuiltModelSpecStaysWithItsGeneration(t *testing.T) {
+	root := NewModelManager(ModelConfig{Provider: "fake", Model: "first", ModelMaxOutputTokens: 4096}, ProxyConfig{})
+	build := root.buildContext()
+	root.replaceConfig(ModelConfig{Provider: "fake", Model: "second", ModelMaxOutputTokens: 8192}, t.TempDir())
+	if got := build.ModelSpec().MaxOutput; got != 4096 {
+		t.Fatalf("built model spec followed the reload: max output %d", got)
+	}
+	if got := root.Spec().MaxOutput; got != 8192 {
+		t.Fatalf("root spec = %d, want the reloaded 8192", got)
+	}
+}
+
+// A pinned generation copies only provider metadata that finished loading,
+// so it fetches its own instead of waiting on the root's pending fetch.
+func TestPinnedGenerationCopiesOnlyLoadedProviderMetadata(t *testing.T) {
+	root := NewModelManager(ModelConfig{Provider: "fake", Model: "first"}, ProxyConfig{})
+	root.providerSpecFetchStarted = true
+	if gen := root.generation(); gen.providerSpecFetchStarted || gen.providerSpecLoaded {
+		t.Fatalf("pinned generation copied a pending fetch: started=%t loaded=%t", gen.providerSpecFetchStarted, gen.providerSpecLoaded)
+	}
+}
