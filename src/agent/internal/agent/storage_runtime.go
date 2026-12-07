@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 
 	"aico-agent/internal/agent/agentpath"
@@ -41,7 +43,7 @@ func withMinimumStorageLevel(cleaner StorageCleaner, level StorageLevel) Storage
 // runtimeStorageMonitorParts derives the monitor configuration and cleaners
 // from a runtime config. Reconfiguring an existing monitor reuses these parts
 // without allocating a replacement monitor object.
-func runtimeStorageMonitorParts(cfg Config) (StorageMonitorConfig, []StorageCleaner) {
+func runtimeStorageMonitorParts(cfg Config, executionFolder ...func() string) (StorageMonitorConfig, []StorageCleaner) {
 	storageConfig := cfg.Storage.MonitorConfig()
 	storageConfig.Cleanup.NotificationContextRetentionDays = notificationContextRetentionStages(
 		cfg.VoiceNotifications.RetentionDaysOrDefault(),
@@ -53,7 +55,7 @@ func runtimeStorageMonitorParts(cfg Config) (StorageMonitorConfig, []StorageClea
 	priority++
 	cleaners = append(cleaners, withMinimumStorageLevel(pythonCleaner, StorageLevelNormal))
 	if cfg.ConfigDir != "" {
-		artifactCleaner := contextmanager.NewArtifactStoreCleaner(agentpath.ContextManagerSessionFolder(cfg.ConfigDir), priority)
+		artifactCleaner := &conversationArtifactCleaner{configDir: cfg.ConfigDir, priority: priority}
 		priority++
 		cleaners = append(cleaners, withMinimumStorageLevel(artifactCleaner, StorageLevelNormal))
 	}
@@ -64,7 +66,11 @@ func runtimeStorageMonitorParts(cfg Config) (StorageMonitorConfig, []StorageClea
 		if cfg.ConfigDir == "" {
 			return "", nil
 		}
-		return contextmanager.CurrentSessionID(agentpath.ContextManagerSessionFolder(cfg.ConfigDir)), nil
+		folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
+		if len(executionFolder) > 0 && executionFolder[0] != nil {
+			folder = executionFolder[0]()
+		}
+		return contextmanager.CurrentSessionID(folder), nil
 	}
 	logDir := ""
 	// memory/session_archive/ is no longer written: conversation history now lives
@@ -196,8 +202,8 @@ func notificationContextRetentionStages(base int, fallbacks []int) []int {
 	return stages
 }
 
-func newRuntimeStorageMonitor(cfg Config, logger *Logger) *StorageMonitor {
-	storageConfig, cleaners := runtimeStorageMonitorParts(cfg)
+func newRuntimeStorageMonitor(cfg Config, logger *Logger, executionFolder ...func() string) *StorageMonitor {
+	storageConfig, cleaners := runtimeStorageMonitorParts(cfg, executionFolder...)
 	monitor := NewStorageMonitor(storageConfig, nil, logger, cleaners, nil)
 	monitor.SetLevelStatePath("/run/agent/storage_level")
 	if logger != nil {
@@ -238,4 +244,47 @@ func (r *Runtime) SetVoiceNotificationSink(sink VoiceNotificationSink) {
 	if r != nil && r.storageMonitor != nil {
 		r.storageMonitor.SetVoiceNotificationSink(sink)
 	}
+}
+
+// Discover Worker roots at cleanup time: tasks can create them after startup.
+// Each root uses the existing artifact retention and reference protection rules.
+type conversationArtifactCleaner struct {
+	configDir string
+	priority  int
+}
+
+func (c *conversationArtifactCleaner) Name() string  { return "tool_result_artifacts" }
+func (c *conversationArtifactCleaner) Priority() int { return c.priority }
+func (c *conversationArtifactCleaner) EstimateReclaimable(ctx context.Context) (uint64, error) {
+	return c.reclaim(ctx, false)
+}
+func (c *conversationArtifactCleaner) Clean(ctx context.Context) (uint64, error) {
+	return c.reclaim(ctx, true)
+}
+func (c *conversationArtifactCleaner) reclaim(ctx context.Context, remove bool) (uint64, error) {
+	root := filepath.Join(c.configDir, "sessions")
+	folders := []string{filepath.Join(root, "backend"), filepath.Join(root, "user")}
+	entries, err := os.ReadDir(filepath.Join(root, "workers"))
+	if err != nil && !os.IsNotExist(err) {
+		return 0, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			folders = append(folders, filepath.Join(root, "workers", entry.Name()))
+		}
+	}
+	var reclaimed uint64
+	var errs []error
+	for _, folder := range folders {
+		cleaner := contextmanager.NewArtifactStoreCleaner(folder, c.priority)
+		var size uint64
+		if remove {
+			size, err = cleaner.Clean(ctx)
+		} else {
+			size, err = cleaner.EstimateReclaimable(ctx)
+		}
+		reclaimed += size
+		errs = append(errs, err)
+	}
+	return reclaimed, errors.Join(errs...)
 }

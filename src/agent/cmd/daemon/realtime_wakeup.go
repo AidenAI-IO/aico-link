@@ -862,7 +862,7 @@ func realtimeProviderSessionConfig(cfg agent.Config, runtime *agent.Runtime) rea
 // configuration. textOnly asks for text replies, for a session that has no
 // speaker to play speech on.
 func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Runtime, runtimeTools []langtools.Tool, textOnly bool) realtimevoice.SessionConfig {
-	usesBackendAgent := cfg.UseBackendAgentEffective()
+	usesBackendAgent := cfg.UseBackendAgentEffective() || runtime != nil && runtime.WorkerTasks() != nil
 	voice := cfg.VoiceModel.Voice
 	inputFormat := cfg.VoiceModel.InputAudioFormat
 	if inputFormat == "" {
@@ -1091,7 +1091,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 			map[string]any{"type": "object", "properties": map[string]any{}},
 		),
 	}
-	usesBackendAgent := cfg.UseBackendAgentEffective()
+	usesBackendAgent := cfg.UseBackendAgentEffective() || runtime != nil && runtime.WorkerTasks() != nil
 	if !usesBackendAgent {
 		if runtime != nil {
 			if runtimeTools == nil {
@@ -1167,6 +1167,11 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		)
 	}
 
+	if runtime != nil && runtime.WorkerTasks() != nil {
+		if schedule, ok := runtime.Tool("schedule"); ok {
+			tools = append(tools, realtimeDelegatedVoiceToolDefinition(schedule, schedule.Description()))
+		}
+	}
 	return tools
 }
 
@@ -1212,7 +1217,9 @@ func newRealtimeVoiceToolExecutor(runtime *agent.Runtime, tasks *agenttask.Manag
 		available = availableTools[0]
 	} else {
 		available = make([]langtools.Tool, 0, len(realtimeDelegatedTools))
-		for _, name := range realtimeDelegatedTools {
+		names := append([]string(nil), realtimeDelegatedTools...)
+		names = append(names, "schedule")
+		for _, name := range names {
 			if tool, ok := runtime.Tool(name); ok {
 				available = append(available, tool)
 			}
@@ -1636,7 +1643,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}()
 	}
 	var runtimeTools []langtools.Tool
-	if !cfg.UseBackendAgentEffective() && runtime != nil {
+	if !cfg.UseBackendAgentEffective() && runtime != nil && runtime.WorkerTasks() == nil {
 		runtimeTools = runtime.AvailableTools()
 	}
 	// A text session, started by a typed chat request alone, opens no
@@ -1716,6 +1723,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	voice.MarkReady()
 	info := session.Info()
 	semanticEmitter := newRealtimeSemanticEmitter(sink)
+	if semanticEmitter != nil && runtime != nil && runtime.WorkerTasks() != nil {
+		semanticEmitter.conversationID, _ = runtime.UserAgentStreamIdentity()
+		semanticEmitter.sessionEpoch = runtime.NextUserAgentEngineEpoch()
+	}
 	if semanticEmitter != nil {
 		// Open returns only after the managed session has negotiated its media
 		// contract, so publish readiness even for providers that do not expose a

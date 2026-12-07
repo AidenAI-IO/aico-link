@@ -209,7 +209,7 @@ func main() {
 		return
 	}
 
-	runtime, err := agent.NewRuntime(cfg)
+	runtime, err := agent.NewUserAgent(cfg)
 	if err != nil {
 		_ = logging.LogEvent(logging.Error, "agent", "startup", "runtime_create_failed",
 			logging.Field{Key: "error", Value: err},
