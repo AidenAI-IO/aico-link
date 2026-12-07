@@ -465,7 +465,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | Fraction of the usable model input budget that triggers deterministic cleanup of stale state snapshots and older tool exchanges, including while one long-running tool loop is still executing. It cleans down to 6/7 of the trigger (so the default cleans from 50% to ~43%). Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.5`. The effective value is capped at `context_compaction_threshold`, so this cheap deterministic pass always gets a chance to free tokens before the LLM summary runs. A value of `1` or greater is rejected, as are `nan` and `inf`; a legacy absolute token count (for example `12000`) is detected on load, logged, and replaced by the default. |
 | `context_prune_state_limit` | `6`                       | Runs the stale-state cleanup once more `<state>` messages than this carry a screenshot, keeping the latest state of the current turn; does not compact tool results. Must be `0` or greater; `0` uses `6` |
 | `context_compaction_threshold` | `0.8`                    | Fraction of the usable model input budget at which the conversation is summarized into a compaction message. Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.8`. Values of `1` or greater, `nan`, and `inf` are rejected. Compaction itself has no token target: the transcript is reduced structurally by retaining head and tail messages and replacing the middle with one LLM summary, so the post-compaction size follows from the summary rather than from a budget. |
-| `input_mode`                | unset / `stt` / `realtime`   | Voice mode: unset leaves voice unconfigured (HTTP/Web UI only), `stt` runs the STT/TTS voice loop, `realtime` uses a realtime voice model. `stt` requires `[voice_settings.classic.stt]` and `[...tts]`; `realtime` requires a realtime credential |
+| `input_mode`                | unset / `stt` / `realtime`   | Voice mode: `stt` runs the STT/TTS voice loop, `realtime` uses a realtime voice model. `stt` requires `[voice_settings.classic.stt]` and `[...tts]`; `realtime` requires a realtime credential. When unset, the mode is inferred: `stt` when both an STT and a TTS provider are configured, otherwise `realtime` when the selected `voice_model` provider has an `api_key` (a key stored for another, unselected realtime provider does not count), otherwise voice is unavailable and only HTTP/Web UI reaches the Agent. Any other value (including the removed `text` and `audio` modes) is rejected |
 
 Before each model request, the Agent prunes stale state and older completed
 tool-call/result pairs, normally protecting the latest three exchanges.
@@ -560,13 +560,13 @@ parse_failure_limit = 3
 
 | Field                        | Default | Description                                                                                                 |
 | ---------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `enabled`                    | `true`  | Enable tiered loop detection and graceful termination                                                       |
+| `enabled`                    | `true`  | Enable loop notices and policy checks for execution budgets and parse failures                                                       |
 | `max_seconds`                | `0`     | Wall-clock budget per instruction; `0` disables the time budget, and a consumed steer starts a fresh budget |
-| `repeat_action_limit`        | `3`     | Stop after this many identical tool calls with identical results, including the same UI action on an identical screen |
+| `repeat_action_limit`        | `3`     | Repeated call threshold for the stronger notice on non-UI loops |
 | `same_result_limit`          | `3`     | Number of repeated identical results considered stalled                                                     |
 | `soft_notice_stall_score`    | `2`     | Stall score that injects a one-shot strategy-change notice                                                  |
-| `restrict_tools_stall_score` | `4`     | Stall score that adds a final warning before the run ends                                                   |
-| `terminate_stall_score`      | `6`     | Stall score that ends the run gracefully                                                                    |
+| `restrict_tools_stall_score` | `4`     | Stall score that adds a stronger strategy-change notice                                                   |
+| `terminate_stall_score`      | `6`     | Legacy setting retained for config compatibility. It does not stop the run.                                                                    |
 | `parse_failure_limit`        | `3`     | Stop after this many consecutive unparseable model outputs                                                  |
 
 The three stall-score thresholds must satisfy
@@ -577,19 +577,16 @@ model to judge from its screenshot. A UI action (tap, swipe, key press, text
 entry, app launch) counts toward a loop only when it repeats the previous UI
 action exactly and leaves the screen identical to what that action left, with
 no progress-grid block changed. Tools called in between, such as `screenshot`
-or `shell`, neither hide nor reset that count. The identical UI action that
-reaches `repeat_action_limit` (the third, by default) ends the run; when the
-limit is greater than 2, the second identical UI action first adds a notice
-telling the model not to repeat it again. A different action on an unchanged screen, or a repeated action
-that keeps changing the screen, is never counted, and the guard never blocks a
-tool; a loop on a screen that keeps moving is left to `max_iterations` and
-`max_seconds`.
+or `shell`, neither hide nor reset that count. The second identical UI action
+adds one notice for the streak. A different action on an unchanged screen or a
+repeated action that changes the screen starts a new streak.
 
-The stall score covers everything else: repeating the same non-UI call adds 1,
-and getting the same result again adds 2, with identical screenshots treated
-as the same result. A new result resets the score. The notice tiers add a
-warning at `soft_notice_stall_score`, a final warning at
-`restrict_tools_stall_score`, and end the run at `terminate_stall_score`.
+For other tools, repeating the same call adds 1 to the stall score and getting
+the same result again adds 2. Identical screenshots count as the same result.
+A new result resets the score. The guard adds notices at
+`soft_notice_stall_score` and `restrict_tools_stall_score`. Repeated actions
+and stalls only produce notices. Iteration limits, configured time budgets,
+cancellation, and repeated parse failures can still stop the run.
 
 ## `[model_settings.providers.<name>]`
 
@@ -850,8 +847,8 @@ Official references: [model capabilities and limits](https://api-docs.deepseek.c
 An optional decision model that answers fixed-choice questions (choice, yes/no,
 box in an image) inside deterministic workflows. It is separate from the main
 model: it returns typed answers without planning or user-facing text. It is off
-by default; turning it on requires `api_key`. When it is off every decision
-stays with the main model.
+by default; turning it on requires `api_key`. When it is off, workflows with a
+main-model decision keep using it.
 One provider is active at a time; its key is independent of the main model key.
 The following providers are supported:
 
@@ -900,16 +897,23 @@ api_key = "sk-or-..."
 # base_url = "https://openrouter.ai/api/alpha"
 ```
 
-Each decision below asks both models at once. A decision-model answer that
+The decisions below ask both models at once when the decision model is enabled,
+except screen analysis with `req.InsertionBefore` set: that path compares two
+frames on the main model and bypasses the decision model. For racing decisions, a decision-model answer that
 reaches `min_confidence` is used as soon as it arrives and the main-model call
 is canceled; otherwise the main model's answer is used, so an unsure decision
-model adds no latency.
+model adds no latency. When the main-model call fails, the decision model is
+still awaited and its confident answer is used. `screen_analysis` merges answers
+instead: after the main model succeeds, it waits at most two seconds for the
+decision model. A timeout, failure, or low confidence leaves the main-model answer
+unchanged. If the main-model call fails, it returns that error without waiting
+for or using the decision-model answer.
 
 | Op in the log           | Decision                                          | What the decision model may decide       |
 | ----------------------- | ------------------------------------------------- | ---------------------------------------- |
 | `ime_probe`             | Input method state after typing the probe letter  | The state                                |
 | `probe_cleanup`         | Whether the probe letter is still in the field    | Whether to delete it                     |
-| `screen_analysis`       | Whether the entered text matched and composition is pending | Only the match and pending flags; both models are awaited and the field text always comes from the main model |
+| `screen_analysis`       | Whether the entered text matched and composition is pending | Only confident match and pending flags merge; wait at most two seconds after the main model succeeds. Field text always comes from the main model; `req.InsertionBefore` bypasses the decision model |
 | `app_search`            | Direct app result on the search page, and its tap point | Only a confident "found" with a confident tap box; "not found" always goes to the main model |
 | `app_open_confirmation` | Whether the app opened                            | Only a confident "opened"; otherwise the main model decides |
 | `android_search_entry`  | Whether Android launcher search opened            | The answer and the search field position |
@@ -980,6 +984,15 @@ still finds them, and any memory not recalled automatically, by topic. An unsure
 request recalls nothing. The memory texts offered are sent to the decision
 model provider.
 
+When the user speaks over a background-task result in a realtime session,
+their words are judged once they are transcribed (`interrupted_report`): do
+they still want the rest of the result? Like the decisions in the table, both
+models are asked and a confident decision-model answer wins; without a
+decision model the main model answers alone, bounded at 8 seconds. The answer
+is "wanted", "unwanted", or "unsure", and a failed request counts as unsure.
+The result text and the user's words are sent to the model providers. See
+[Realtime Voice](realtime-voice.md) for what each answer does.
+
 The TypeSafe API is region-restricted (HTTP 451 outside supported regions);
 the Agent reaches every decision provider through the same proxy environment it
 uses for other model providers.
@@ -1041,7 +1054,7 @@ base instruction; it does not replace it.
 | Field | Default | Description |
 | ----- | ------- | ----------- |
 | `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss` values remain accepted for compatibility. |
-| `enable_speech_emotion` | `true` | Enable realtime speech emotion. |
+| `enable_speech_emotion` | `true` | Enable realtime speech emotion (sent to Qwen). When omitted, the daemon sends `true`; set `false` to disable it. |
 | `input_audio_format` / `output_audio_format` | `pcm` | Audio formats accepted by the realtime API. |
 
 Legacy Qwen `turn_detection*` fields under this section are migrated to the selected Qwen provider record when the configuration is loaded or next saved.
@@ -1503,23 +1516,14 @@ bypass value.
 
 ## `memory/extraction.yaml`
 
-Optional. Place `memory/extraction.yaml` under the config directory to control session-memory compaction and chunk extraction. Missing files and invalid fields fall back to defaults. See [session-memory.md](./session-memory.md) for the full flow.
+Optional. Place `memory/extraction.yaml` under the config directory to tune the memory planes that live outside the conversation transcript. Missing files and invalid YAML fall back to defaults, and unknown keys (such as the session-compaction keys written by older builds) are ignored. Conversation compaction is not configured here; see `context_compaction_threshold` and `context_prune_threshold` under [Grouped runtime fields](#grouped-runtime-fields) and [Context Lifecycle](./context-lifecycle.md).
 
-| Field                                | Default                 | Description                                                                                                                                                                                                                          |
-| ------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `reserve_tokens`                     | `8192`                  | Token headroom reserved below the active model context window. Compaction triggers when `prompt_tokens >= context_window - reserve_tokens`. The value is clamped to at most half of the window so small-window models remain usable. |
-| `keep_recent_tokens`                 | `20000`                 | Approximate token budget for the hot window retained by token-based cut-point selection. It is clamped together with `reserve_tokens` to fit the active window.                                                                      |
-| `hot_window_events`                  | `30`                    | Target number of recent events retained by the count fallback. Used only when prompt-token data is unavailable.                                                                                                                      |
-| `count_compress_after_events`        | `hot_window_events * 2` | Event-count trigger used only when prompt-token data is unavailable. If omitted, it is derived from the normalized `hot_window_events`; explicit values must be greater than `hot_window_events`.                                    |
-| `context_window`                     | `32000`                 | Fallback context window for compaction when the active model is not present in `model_specs`. Runtime normally derives this from `ModelResolver.Spec()`; this value is only used for unknown models.                                 |
-| `compress_at_percent`                | `50`                    | Percentage trigger: compaction starts when `prompt_tokens / context_window >= compress_at_percent%`.                                                                                                                                 |
-| `summary_max_chunks`                 | `10`                    | Number of chunk summaries kept in the Recent Chunks section of `summary.md`. Older entries move to the archive and are folded into the Rolling Summary.                                                                              |
-| `session_boundary_enabled`           | `true`                  | Classify each new user turn as continuing the current session or starting a new one. A `new` boundary archives the current `memory/session/` directory and recreates an empty active session.                                        |
-| `session_boundary_short_gap_seconds` | `300`                   | Gap below which a turn is treated as continuation regardless of lexical signals.                                                                                                                                                     |
-| `session_boundary_long_gap_seconds`  | `1800`                  | Gap above which a turn is treated as a fresh session regardless of lexical signals.                                                                                                                                                  |
-| `episode_memory_idle_delay_seconds`  | `300`                   | Idle time before eligible completed Episodes are consolidated into Device Memory in the background. Foreground tasks cancel or defer consolidation.                                                                                  |
-| `tag_candidates`                     | see defaults            | Candidate keywords matched when tagging chunk summaries.                                                                                                                                                                             |
-| `entity_suffixes`                    | `["App","app","APP"]`   | Suffixes recognized during entity extraction.                                                                                                                                                                                        |
+| Field                               | Default                 | Description                                                                                                                                       |
+| ----------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `context_window`                    | `32000`                 | Fallback context window in tokens, used only when the active model is not present in `model_specs`. Runtime normally derives the window from `ModelResolver.Spec()`. |
+| `episode_memory_idle_delay_seconds` | `300`                   | Idle time before eligible completed Episodes are consolidated into Device Memory in the background. Foreground tasks cancel or defer consolidation. |
+| `tag_candidates`                    | see defaults            | Candidate keywords matched when tagging recorded Episodes and compacted conversation chunks for recall.                                          |
+| `entity_suffixes`                   | `["App","app","APP"]`   | Suffixes recognized during entity extraction for Episodes and conversation chunks.                                                                |
 
 ## Known limitations
 

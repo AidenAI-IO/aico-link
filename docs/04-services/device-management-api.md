@@ -26,9 +26,11 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Configuration | `POST /api/config/test` | Validate configuration and the device environment without saving |
 | Configuration | `GET /api/config/backup` | Download the persisted grouped `agent.toml` backup |
 | Configuration | `PUT /api/config/backup` | Validate, atomically restore, and apply a grouped TOML backup |
-| Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent |
+| Configuration | `POST /api/config/reset` | Queue a durable board factory reset and reboot; the legacy confirmation retains the limited Agent configuration reset |
+| Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent; a host-launched local Agent is not restarted and starts a new session instead (`agent_restart_scheduled: false`) |
 | Conversation | `POST /api/conversation/reset` | Clear the current conversation history only; memory is kept and the Agent keeps running |
-| Models | `GET /api/models?provider=...&locale=...` | Return the localized model catalog; `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
+| Models | `GET /api/models?provider=...&record=...&locale=...` | List models using the selected saved provider record. `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
+| Models | `POST /api/models?locale=...` | List models using unsaved settings. Send `provider`, optional `api_key`, optional saved `record`, and optional Ollama `base_url` as JSON |
 | STT test | `POST /api/config-test/stt/start` | Start a microphone recording test using the submitted unsaved settings |
 | STT test | `POST /api/config-test/stt/stop` | Stop recording and return the transcription result |
 | Storage | `GET /api/storage/status` | Read SD/eMMC state and formatting tasks |
@@ -69,10 +71,34 @@ test, or storage-management handlers on port 8080.
 
 The endpoints that restart or reset something from a plain POST (`POST
 /api/agent/restart`, `/api/device/reboot`, `/api/memory/reset`,
-`/api/conversation/reset`) and `POST /api/config/plan` refuse cross-site
-requests with `403`: a browser request whose `Sec-Fetch-Site` is `cross-site`,
-or whose `Origin` names another host. Requests without an `Origin` (curl, the
-companion app's native code) are accepted.
+`/api/conversation/reset`, `/api/config/reset`) and `POST /api/config/plan`
+refuse cross-site requests with `403`: a browser request whose
+`Sec-Fetch-Site` is `cross-site`, or whose `Origin` names another host.
+Requests without an `Origin` (curl, the companion app's native code) are
+accepted.
+
+`POST /api/config/reset` with `{"confirm":"factory-reset"}` queues a board-only
+factory reset. HTTP 202 means the request is durably accepted; cleanup runs
+after reboot, before user-data services start. It erases user configuration and
+Agent data, Wi-Fi/proxy settings, the device password, authorizations, and the
+managed `aico/` subtree on the inserted SD card. Device identity, installed
+firmware, and other SD files remain. See [Config Web](config-web.md#pc-profiles)
+for reset scope and recovery behavior.
+
+`GET /api/device/factory-reset` is available on the board's USB link. It returns
+`board_id` (an opaque board identifier), `generation` (empty before the first
+completed reset), `setup_required` (the fresh reset configuration is still in
+place), and optional `warnings` for custom data that may remain. The generation
+changes only on factory reset completion. HTTP 423 means a reset is pending.
+
+The legacy body `{"confirm":"reset-config"}` performs the limited configuration
+reset. It restores `agent.toml` to an unset setup state
+while preserving device identity, storage, and frame-service tables; clears
+conversation/memory, task episodes, schedules/routines, and Agent sidecar files
+such as `mcp-servers.json`; strips credential variables from
+`/userdata/system/env` while keeping proxy settings; and restarts the Agent.
+Wi-Fi profiles, the device password, OTA identity, and MCP access tokens are
+kept. This is not a full factory flash and is not the same as backup restore.
 
 Paths under the settings sections (`/wifi`, `/basic`, `/conversation`,
 `/model`, `/voice`, `/memory`, `/storage`, `/advanced`, `/firmware`, and
@@ -121,6 +147,27 @@ built-in defaults, the page renders those defaults, and saving creates the file.
 eMMC to SD and uses the same status values. A card can be present without being
 mounted, so clients must use `card.present` and `card.mounted` independently
 when enabling the format and eject actions.
+
+## Main Model Catalog
+
+Pass the saved provider record name in `record` to use that record's Key and
+Base URL. For a Key entered in onboarding, use POST. The board does not save
+or return draft credentials. A draft can refer to a saved `record` to use its
+endpoint with the new Key. A successful list returns `source: "provider"`
+and marks matching recommendations. When the list is unavailable, the board
+returns `source: "fallback"` and only recommendations for that provider.
+`status` distinguishes `missing_key`, `auth_failed`, `access_denied`, and
+`unavailable`. A provider with no matching recommendation returns an empty list.
+Known models include their built-in capability `spec`. The catalog's
+`default` is returned when configured and may be outside the returned list.
+
+OpenRouter lists public models without a Key and applies account preferences
+when a Key is supplied. Its live catalog includes models that accept text
+and images, produce text, support tool calls, and serve Chat Completions.
+Ollama lists the models installed at its configured address.
+Custom OpenAI and Anthropic relays return
+`source: "manual"`. Users can enter a model ID directly in every case.
+Saving a model and testing its inference connection are separate operations.
 
 ## Configuration Save Response
 
@@ -337,8 +384,7 @@ on-board included, sends an [MCP access token](#mcp-access-tokens).
 SSH and the web terminal log in to the `aico` account with the device password.
 Without one the account's password is locked, so nobody can log in to a shell
 over USB or the LAN, not even with the image's former factory password; set a
-device password first (it may be `luckfox` if you choose). `root` stays
-key-only. sshd accepts sources outside `192.168.42.0/24`, `127.0.0.0/8`, and
+device password first. `root` stays key-only. sshd accepts sources outside `192.168.42.0/24`, `127.0.0.0/8`, and
 `::1` only while LAN access is on **and** a device password is applied;
 otherwise it refuses them for every account including `root`.
 

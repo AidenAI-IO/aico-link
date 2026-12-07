@@ -23,9 +23,11 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `POST /api/config/test` | 校验配置和设备环境，但不保存 |
 | 配置 | `GET /api/config/backup` | 下载已持久化的分组 `agent.toml` 备份 |
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
-| 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent |
+| 配置 | `POST /api/config/reset` | 持久化板端恢复出厂请求并重启；旧版确认值仍执行有限的 Agent 配置重置 |
+| 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent；在主机上独立启动的本地 Agent 不会重启，而是开始新会话（`agent_restart_scheduled: false`） |
 | 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
-| 模型 | `GET /api/models?provider=...&locale=...` | 返回本地化的模型目录；`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
+| 模型 | `GET /api/models?provider=...&record=...&locale=...` | 使用选中的已保存提供商记录列出模型。`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
+| 模型 | `POST /api/models?locale=...` | 使用未保存的设置列出模型。通过 JSON 发送 `provider`、可选的 `api_key`、可选的已保存 `record` 和 Ollama 可选的 `base_url` |
 | STT 测试 | `POST /api/config-test/stt/start` | 使用提交的未保存设置开始一次麦克风录音测试 |
 | STT 测试 | `POST /api/config-test/stt/stop` | 停止录音并返回转写结果 |
 | 存储 | `GET /api/storage/status` | 读取 SD/eMMC 状态和格式化任务 |
@@ -64,9 +66,28 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 
 通过普通 POST 即可重启或重置某些内容的端点（`POST
 /api/agent/restart`、`/api/device/reboot`、`/api/memory/reset`、
-`/api/conversation/reset`）以及 `POST /api/config/plan` 会以 `403` 拒绝跨站请求：
-即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，或 `Origin` 指向其他主机的请求。
-不带 `Origin` 的请求（curl、配套 App 的原生代码）会被接受。
+`/api/conversation/reset`、`/api/config/reset`）以及 `POST /api/config/plan`
+会以 `403` 拒绝跨站请求：即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，
+或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）
+会被接受。
+
+`POST /api/config/reset` 使用 `{"confirm":"factory-reset"}` 时，会排队执行仅限板端的
+恢复出厂操作。HTTP 202 表示请求已持久化接受；清理在重启后、用户数据服务启动前执行。
+它会清除用户配置与 Agent 数据、Wi-Fi/代理设置、设备密码、授权，以及已插入 SD 卡中
+受管理的 `aico/` 子目录。设备身份、已安装固件和其他 SD 文件会保留。重置范围与恢复行为
+见 [Config Web](config-web.md#pc-配置档)。
+
+`GET /api/device/factory-reset` 可通过板端 USB 连接访问。它返回不透明设备标识
+`board_id`、重置编号 `generation`（首次完成重置前为空）、`setup_required`
+（仍处于刚重置的配置状态），以及可选的自定义数据残留提示 `warnings`。
+只有完成恢复出厂时才会更新编号。HTTP 423 表示重置仍在等待执行。
+
+旧版请求体 `{"confirm":"reset-config"}` 仍执行有限配置重置。它会把
+`agent.toml` 恢复为未设置状态，同时保留设备身份、存储和 frame-service 表；清除
+对话/记忆、任务 episodes、schedules/routines，以及 `mcp-servers.json` 等 Agent
+旁路文件；从 `/userdata/system/env` 去掉凭证类变量并保留代理设置；然后重启
+Agent。Wi-Fi 配置、设备密码、OTA 身份和 MCP 访问令牌会保留。这不是整机刷机，
+也不同于备份还原。
 
 设置分区下的路径（`/wifi`、`/basic`、`/conversation`、`/model`、`/voice`、`/memory`、`/storage`、
 `/advanced`、`/firmware` 及其下的任意路径）会返回设置页面，以便页面可以被重新加载或直接链接；
@@ -105,6 +126,24 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 `format_job` 是异步的，其状态可以是 `idle`、`running`、`success` 或 `failed`。
 `migration` 表示从 eMMC 到 SD 的后台迁移，使用相同的状态值。卡可能存在但未挂载，
 因此客户端在启用格式化和弹出操作时，必须分别使用 `card.present` 和 `card.mounted` 判断。
+
+## 主模型目录
+
+通过 `record` 传入已保存的提供商记录名，即可使用该记录的 Key 和 Base URL。
+首次配置时输入的新 Key 通过 POST 提交。板端不会保存或返回临时凭据。
+临时配置可通过 `record` 使用已保存的地址和新 Key。
+列表拉取成功时，板端返回 `source: "provider"` 并标记命中的推荐项。
+列表不可用时，板端返回 `source: "fallback"` 和仅属于该提供商的推荐项。
+`status` 区分 `missing_key`、`auth_failed`、`access_denied` 和 `unavailable`。
+该提供商没有匹配的推荐项时返回空列表。
+已知模型携带内置的能力信息 `spec`。如果目录配置了 `default`，也会返回该字段，
+其值可能不在返回的模型列表中。
+
+OpenRouter 无 Key 时列出公开模型，有 Key 时应用账号偏好。其实时目录只列出支持
+文本和图像输入、文本输出、工具调用和 Chat Completions 的模型。
+Ollama 列出配置地址上已安装的模型。
+自定义 OpenAI 和 Anthropic 中转返回 `source: "manual"`。所有情况下都可直接输入模型 ID。
+保存模型和测试推理连接是两项独立操作。
 
 ## 配置保存响应
 
@@ -270,7 +309,7 @@ USB 客户端无需密码即可配对，因为只有设备所有者才握有那�
 | 开启 | 已设置 | 需要会话（配对） | 需要会话（登录） |
 
 SSH 和 Web 终端使用设备密码登录 `aico` 账户。未设置密码时，该账户的密码处于锁定状态，因此任何人都无法通过
-USB 或局域网登录 shell，即使使用镜像以前的出厂密码也不行；请先设置设备密码（如果你愿意，可以设为 `luckfox`）。
+USB 或局域网登录 shell，即使使用镜像以前的出厂密码也不行；请先设置设备密码。
 `root` 仍然只允许密钥登录。只有在 LAN 访问开启**并且**已应用设备密码时，sshd 才接受来自
 `192.168.42.0/24`、`127.0.0.0/8` 和 `::1` 以外的来源；否则它会对所有账户（包括 `root`）拒绝这些来源。
 

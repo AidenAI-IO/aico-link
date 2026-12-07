@@ -126,6 +126,7 @@ locale = "en-US"
 [memory_settings.notification]
 enabled = true
 max_pending = 8
+retention_days = 14
 
 [memory_settings.notification.response_tail]
 enabled = true
@@ -141,7 +142,7 @@ storage = 900
 
 `0` for `default_ttl_seconds` disables automatic expiration. Per-code TTL values override it; active heartbeats renew the lease. Expiration is only a producer-failure fallback and does not replace an explicit `resolved` event.
 
-The Config Web service preserves these sections when saving other settings. The current page does not render dedicated voice-notification controls, so edit them directly in `agent.toml`.
+`retention_days` (default `14`) is how many days processed notification memory is kept during normal storage cleanup; storage pressure can apply shorter fallback windows (see [Notification Memory Stages](storage-manager.md#notification-memory-stages)). Config Web shows it as **Notification memory retention (days)**. It is the only voice-notification field Config Web renders; edit the other fields directly in `agent.toml`. Config Web preserves them when saving other settings.
 
 ## Current limitations
 

@@ -47,7 +47,10 @@ func (s *MultiSessionChunkStore) RecallChunks(ctx context.Context, query ChunkRe
 	}
 
 	var allResults []ChunkRecallResult
-	for _, chunk := range index.Chunks {
+	// The index is append-only. Visit newest entries first so same-second
+	// archives keep their actual write order when applying the recall limit.
+	for i := len(index.Chunks) - 1; i >= 0; i-- {
+		chunk := index.Chunks[i]
 		if matchesChunkQuery(chunk, query) {
 			result := ChunkRecallResult{
 				ChunkID:   chunk.ID,
@@ -63,7 +66,7 @@ func (s *MultiSessionChunkStore) RecallChunks(ctx context.Context, query ChunkRe
 	}
 
 	// Sort by created_at descending (newest first)
-	sort.Slice(allResults, func(i, j int) bool {
+	sort.SliceStable(allResults, func(i, j int) bool {
 		iCreatedAt := chunkCreatedAt[allResults[i].ChunkID]
 		jCreatedAt := chunkCreatedAt[allResults[j].ChunkID]
 		// Descending order: newer timestamps come first

@@ -73,6 +73,8 @@ type Server struct {
 	usbListenStops          []chan struct{}
 	lanAccess               *lanaccess.State
 	agentTasks              agentTaskRegistry
+	handoffInputs           func(context.Context, func(context.Context) error) error
+	clearInputsAndHistory   func(context.Context, func(context.Context) error) error
 	usbIngress              USBIngress
 	runtime                 *Runtime
 	addr                    string
@@ -642,9 +644,13 @@ func (s *Server) Handler() http.Handler {
 	}
 	mux.HandleFunc("/api/clear", s.handleClear)
 	mux.HandleFunc("/api/clear-all", s.handleClearAll)
+	mux.HandleFunc("/api/handoff-reset", s.handleHandoffReset)
 	mux.HandleFunc("/api/skills/reload", s.handleSkillsReload)
 	mux.HandleFunc("/api/tools", s.handleTools)
 	mux.HandleFunc("/api/tools/", s.handleTools)
+	mux.HandleFunc("/api/device-cli/drag", s.handleDeviceCLIDrag)
+	mux.HandleFunc("/api/device-cli/app", s.handleDeviceCLIApp)
+	mux.HandleFunc("/api/device-cli/type", s.handleDeviceCLIType)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/api/providers/screenshot", s.handleProviderScreenshot)
 	mux.HandleFunc("/api/providers/mnk", s.handleProviderMNK)
@@ -683,10 +689,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/diagnostics/incident-log", s.handleServiceIncidentLog)
 	mux.HandleFunc("/api/storage/cleanup", s.handleStorageCleanup)
 
-	// Coordinate debug tool. Live frames come from POST /api/providers/screenshot.
-	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap)
-	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebug)
-	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebug)
+	// Debug workspace. Live frames come from POST /api/providers/screenshot.
+	mux.HandleFunc("/debug", s.handleDebug)
+	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
+	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
+	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
 	mux.HandleFunc("/keyboard-tap-android-keys", s.handleKeyboardTapAndroidKeys)
 
 	mux.HandleFunc("/user_files", s.handleUserFiles)
@@ -707,7 +714,7 @@ func (s *Server) Handler() http.Handler {
 		// /mcp is intentionally omitted: long support_bundle/device_status calls must
 		// not hold configOperations for the whole request. Runtime tool paths take
 		// the lock inside mcpServerBackend.CallRuntimeTool / DescribeRuntimeTool.
-		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/tap") {
+		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || strings.HasPrefix(r.URL.Path, "/api/device-cli/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/tap" || r.URL.Path == "/api/debug/coordinate/tap") {
 			s.runtime.configOperations.RLock()
 			defer s.runtime.configOperations.RUnlock()
 		}
@@ -839,7 +846,7 @@ func (s *Server) Start() error {
 			if s.lanAccess != nil {
 				shareHandler = lanaccess.Guard(s.lanAccess, shareHandler)
 			}
-			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: 5 * time.Minute, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
+			s.shareServer = &http.Server{Addr: addr, Handler: shareHandler, ReadHeaderTimeout: agentHTTPReadHeaderTimeout, ReadTimeout: sharedUploadTimeout, IdleTimeout: agentHTTPIdleTimeout, ConnContext: lanaccess.ConnContext}
 		}
 	}
 	shareServer := s.shareServer
@@ -1825,13 +1832,16 @@ func (s *Server) beginChatRun(req ChatRequest, input TurnInput, userMessage Mess
 
 func (s *Server) newChatRunRequest(run *chatRunSession, input TurnInput, episodeID, requestID string, handler func(RunEvent)) RunRequest {
 	return RunRequest{
-		Input:                   input.InputText,
-		Attachments:             input.Attachments,
-		Turn:                    input,
-		EpisodeID:               episodeID,
-		RequestID:               requestID,
-		DeviceEnvironment:       s.bridgeEnvironment(),
-		EventHandler:            handler,
+		Input:             input.InputText,
+		Attachments:       input.Attachments,
+		Turn:              input,
+		EpisodeID:         episodeID,
+		RequestID:         requestID,
+		DeviceEnvironment: s.bridgeEnvironment(),
+		EventHandler:      handler,
+		LiveActivityEventHandler: func(event RunEvent) {
+			s.liveActivity.UpdateFromRunEvent(requestID, event)
+		},
 		StreamSink:              s.semanticEvents,
 		StreamScope:             streamcontract.EventScope{ConversationID: "agent", SessionEpoch: 1, TurnID: requestID, RunID: requestID},
 		AsyncEpisodeMaintenance: true,
@@ -3905,7 +3915,7 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear memory failed: %v", err)
 		}
@@ -3927,7 +3937,7 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cancelAllActiveRuns()
-	if err := s.runtime.ClearAllMemory(r.Context()); err != nil {
+	if err := s.clearHistory(r.Context(), s.runtime.ClearAllMemory); err != nil {
 		if s.logger != nil {
 			s.logger.Error("Clear all memory failed: %v", err)
 		}
@@ -3937,6 +3947,59 @@ func (s *Server) handleClearAll(w http.ResponseWriter, r *http.Request) {
 
 	if s.logger != nil {
 		s.logger.Info("All memory cleared")
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+// SetHistoryClear installs the input lifecycle's history-clear coordination
+// before serving HTTP.
+func (s *Server) SetHistoryClear(clear func(context.Context, func(context.Context) error) error) {
+	s.clearInputsAndHistory = clear
+}
+
+func (s *Server) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	if s.clearInputsAndHistory != nil {
+		return s.clearInputsAndHistory(ctx, clear)
+	}
+	return clear(ctx)
+}
+
+// SetHandoffReset installs the input lifecycle's handoff coordination before
+// serving HTTP.
+func (s *Server) SetHandoffReset(reset func(context.Context, func(context.Context) error) error) {
+	s.handoffInputs = reset
+}
+
+// handleHandoffReset clears memory, task history, schedules/routines, and
+// Agent sidecar configuration files for a Config Web configuration reset.
+func (s *Server) handleHandoffReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.cancelAllActiveRuns()
+	reset := func(ctx context.Context) error {
+		return s.quickCapture.withCapturePaused(ctx, s.runtime.ClearHandoffData)
+	}
+	var err error
+	if s.handoffInputs != nil {
+		err = s.handoffInputs(r.Context(), reset)
+	} else {
+		err = reset(r.Context())
+	}
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("Handoff reset failed: %v", err)
+		}
+		http.Error(w, fmt.Sprintf("Handoff reset failed: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if s.logger != nil {
+		s.logger.Info("Handoff reset cleared memory, routines, and sidecars")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -4071,6 +4134,17 @@ func (s *Server) handleToolInvoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Context().Value(deviceCLICaptureKey{}) != nil {
+		// Scripted benchmark fixtures must see CLI actions as well as direct tools.
+		cfg := s.runtime.ConfigSnapshot()
+		tools := benchmarkHeadlessTools(cfg, benchmarkMockTools(cfg, []langtools.Tool{spec.Tool}))
+		if len(tools) == 0 {
+			http.Error(w, fmt.Sprintf("Unknown tool: %s", toolName), http.StatusNotFound)
+			return
+		}
+		spec.Tool = tools[0]
+	}
+
 	rawInput, err := decodeToolInvokeInput(r.Body)
 	if err != nil {
 		http.Error(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
@@ -4080,7 +4154,10 @@ func (s *Server) handleToolInvoke(w http.ResponseWriter, r *http.Request) {
 	startedAt := time.Now()
 	executionCtx := r.Context()
 	cancelExecution := context.CancelFunc(func() {})
-	if httpToolExecutionSurvivesClientDisconnect(toolName) {
+	// A drag_start is not safe to leave held when the caller has already
+	// disconnected. Release operations still finish independently of the client.
+	startingDrag := toolName == "touch_gesture" && dragStartRecoveredPoint(rawInput) != nil
+	if !startingDrag && r.Context().Value(deviceCLICaptureKey{}) == nil && httpToolExecutionSurvivesClientDisconnect(toolName) {
 		executionCtx, cancelExecution = detachedHTTPToolExecutionContext(r.Context())
 	}
 	defer cancelExecution()

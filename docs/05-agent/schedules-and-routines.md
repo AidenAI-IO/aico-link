@@ -71,8 +71,14 @@ Session identity survives Agent restarts, including restarts on a later date.
 The generated prompt date is refreshed as appended state without replacing the
 conversation. Context compaction creates revisions;
 scheduled execution follows that lineage rather than reopening an obsolete
-transcript. Clearing history or a configuration change that replaces the
-conversation with a new root makes the old schedule fail explicitly. It never
+transcript. Task boundaries keep a separate conversation identity in session
+metadata. When another background task has run meanwhile, scheduled execution
+archives that task and restores the latest activated revision of its own
+conversation, including compaction and earlier scheduled results. The persisted
+revision chain resolves the latest version after restart too; speculative,
+unactivated revisions are excluded. Clearing history or a configuration change
+that replaces the conversation with a new root makes the old schedule fail
+explicitly. It never
 recreates cleared history or silently executes in an unrelated conversation.
 Create a new schedule in the new conversation to continue there.
 
@@ -85,14 +91,22 @@ speech. The scheduled task can use the existing execution tools as usual.
 State is stored atomically in `<config_dir>/routines/state.json`, including the
 event cursor, pending work, schedule/session mapping, and latest result. The
 normal configuration directory is `/userdata/agent`. State files have mode
-`0600`. No model credentials are stored in them.
+`0600`. No model credentials are stored in them. Config Web configuration reset
+cancels every routine, releases the MCU wakeup timer when owned, and persists an
+empty routine list while keeping the event cursor.
 
 If loading or recovering the routine state fails, the daemon logs the error and
 continues serving HTTP and voice requests without the `schedule` tool. It keeps
-the state file intact for inspection and recovery. Fix the reported state or
-storage problem and restart the Agent to re-enable scheduling. Loading unchanged
-state does not rewrite it; persisting recovered interrupted work still requires
-writable storage.
+the state file intact for inspection and recovery during normal operation. Fix
+the reported state or storage problem and restart the Agent to re-enable
+scheduling. Loading unchanged state does not rewrite it; persisting recovered
+interrupted work still requires writable storage. A Config Web handoff reset is
+different: when the routines manager never started but `state.json` still
+exists, reset clears the previous user's schedules on disk (preserving the event
+cursor and timer ownership when the file is still parseable; rewriting an
+unreadable file as an empty unowned state so independently programmed MCU
+timers are not cancelled) so a successful reset cannot leave their tasks
+visible after restart.
 
 The normal lifecycle is:
 

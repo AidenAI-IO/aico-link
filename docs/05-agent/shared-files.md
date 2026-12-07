@@ -47,7 +47,7 @@ No device flashing or deployment is performed by the development workflow.
 
 ## Upload and attach
 
-Upload exactly one multipart field named `file` per request, up to 100 MiB:
+Upload exactly one multipart field named `file` per request, up to 1 GiB:
 
 ```bash
 curl -F 'file=@report.csv' http://192.168.42.1:8080/api/files
@@ -100,6 +100,25 @@ next to the image, and the history entry carries its `download_url`. A failed
 save is logged and does not stop the turn. Turns sent while a realtime voice
 session handles chat refuse attachments and save nothing.
 
+`GET /api/files` advertises `max_upload_bytes`, `available_upload_bytes` (free
+space after a 128 MiB reserve), and `reserved_storage_bytes`. The App checks
+these values before starting each upload. Older App and Web versions may retain
+a smaller local limit. Clients that know the file size should send
+`X-Aico-File-Size` with the raw file length, excluding multipart headers. The
+server verifies the declared length and rechecks free space on bounded writes;
+it returns `507` when the reserve would be consumed. Each upload has a 30-minute
+time limit. There is no resumable upload session; retry sends the entire file.
+
+The App uses native disk-based upload transports. iOS assembles a multipart
+body in a temporary file using a 256 KiB buffer, then uploads it with URLSession;
+this requires space for the imported original plus the multipart staging copy
+and a 128 MiB phone reserve. Android streams the selected URI through a 256 KiB
+buffer on the USB-bound connection. File bytes do not pass through JavaScript
+FormData. Both reject redirects, use the current board session, and retry once
+after a `401 login_required` response. Network failures keep incoming copies for
+manual retry. An acknowledgement lost after the server publishes a file can
+produce a duplicate on retry.
+
 Uploads stream to a hidden temporary file and become visible only after the
 complete request is persisted. A duplicate filename receives a random suffix;
 existing files are never overwritten. Failed uploads remove temporary files.
@@ -117,17 +136,20 @@ through `shell` and Python. An attached file reaches the model as its absolute
 path in the user message.
 
 To look at an image file, the Agent calls `read_image` with its path. The tool
-reads PNG, JPEG, or GIF (first frame) files below `/share` only, with the same
-rules as downloads: hidden entries, symbolic links, and paths outside the root
-are refused. Every image is fully decoded first, so a truncated file is
-refused rather than sent. A GIF's first frame is placed on its full canvas.
+reads PNG, JPEG, or GIF (first frame) from regular files under `/tmp` or the
+configured shared directory (`/share` by default). Path resolution stays within
+its selected directory, and shared files follow the existing hidden-file and
+symlink rules. Every image is fully
+decoded first, so a truncated file is refused rather than sent. A GIF's first
+frame is placed on its full canvas.
 Images whose longer side exceeds 1568 px are scaled down and sent
 as JPEG, with transparency flattened onto white; files over 25 MiB or 40
 megapixels are refused. The image is attached to the next model request with a
 caption naming the file and stating that it is not the connected display, so
 its coordinates are not used for `touch_gesture`; it is also not recorded as
 the latest display screenshot. The transcript keeps only the
-path, size, and format. `read_image` is a backend tool: the realtime foreground does not receive it.
+path, size, and format. `read_image` is available only to the backend Agent, not through Tools HTTP,
+MCP, or the standalone realtime foreground.
 
 Each user turn's state message also carries a `shared_files` entry that lists
 the 20 most recently modified files below `/share`, newest first, with size,

@@ -152,6 +152,10 @@ func (s *Server) handleOTAUpdate(w http.ResponseWriter, _ *http.Request) {
 	}
 	defer lock.Close()
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	// Recheck under the queue lock in case reset was accepted after dispatch.
+	if s.blockWorkDuringFactoryReset(w) {
+		return
+	}
 	if _, err := os.Stat(s.options.HybridUpdateMarkerPath); err == nil {
 		writeJSONError(w, http.StatusConflict, "ota update already running")
 		return

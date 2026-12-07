@@ -288,24 +288,44 @@ recorded, so 0-1000 bounds apply to every model. Set
 `"first_attempt": true` on a `required_tool_calls` entry when only the next call
 to that tool counts, so a later retry cannot satisfy a missed first attempt.
 
+For Agent runs using `device-cli`, the shell's episode result records ordered
+`metadata.device_cli_calls`. Scoring matches those controller calls using the
+same tool names and inputs as direct-tool runs. It does not infer execution from
+command text: actions omitted after a failed `&&` step do not appear, and
+rejected actions do not satisfy successful-call requirements. Mock suites route
+CLI actions to the same fixture responses as direct tools. Shell calls remain
+one model-facing tool invocation each; device-action metrics count underlying
+attempts but exclude observations, internal fallback captures, cleanup, and
+CLI requests explicitly marked not dispatched. Archived CLI attempts without
+controller evidence need a fresh run for deterministic action scoring;
+`rejudge` preserves the recorded execution gates.
+
 A task may leave `rubric` empty when `hard_assertions.required_tool_calls`
 fully decides it. Such a task is scored without the judge. The perception suite
 uses this to check the first tap's normalized coordinates against the target's
 bounds; later calls on the static frame do not affect the score.
 
-`enter_text` has its own internal decision chain in the real Go tool:
+`device-cli type` and `type --at` select the route like `enter_text` without
+`route`: native insertion when the environment provides it (for example
+ADBKeyBoard on the ADB bridge), otherwise the companion app clipboard when it
+is usable, otherwise HID/IME. Expect clipboard writes from `type` when a
+companion route is available and the environment has no native insertion.
+`device-cli app type` uses only the companion app clipboard route and can be
+attempted when `app_connected`, `app_fgs_enabled`, or `app_pip_enabled` is
+true. Both clipboard routes verify the field. The clipboard route in the real
+Go tool works as follows:
 
 1. Prepare or reuse the clipboard through the connected/background Phone Bridge
    route.
-2. Focus the visible field.
-3. Try `quick_action` paste (`Meta+V` on iOS, `Ctrl+V` on Android).
-4. If that action reports an error, call `keyboard_tap` with the paste shortcut.
-5. Observe and verify the field.
-6. If the shortcut had no visible effect and the field is still empty, long-press
-   the field and tap the visible Paste/粘贴 menu action.
+2. Use the currently focused field (or apply the optional legacy focus hint).
+3. Try `quick_action` paste (`Meta+V` on iOS, `Ctrl+V` on Android). Try a direct
+   keyboard paste only if the first shortcut was rejected before dispatch.
+4. Verify the insertion. If a paste may have reached the field but cannot be
+   verified, report uncertainty without pasting again or typing via HID/IME.
+   With automatic selection (`type`), local HID/IME fallback remains available
+   if Bridge failed before dispatch.
 
-The clipboard/paste sub-path does not fall back to typing the target text itself.
-The top-level `enter_text` tool owns the HID/IME typing fallback. Because mock suites route
+Because mock suites route
 `enter_text` through the scripted environment, they validate the Agent's
 tool selection but not this internal fallback implementation. The Go unit tests
 cover those branches; a real-phone smoke test is still needed for platform paste
@@ -404,15 +424,36 @@ Common fields:
 | `aico_app` | Optional simulated Aico App for MobileGym tasks: connection, app state, permissions, and injected faults for Phone Bridge tools. Requires `environment_bridge_types: ["mobilegym"]`; see [Simulated Aico App](mobilegym/README.md#simulated-aico-app) |
 | `initial_state` | Optional MobileGym data applied after reset: `apps` and/or `os` patches for `window.__SIM__.setState` (calendar events, contacts, notes, and other app data), and `files`, a list of `{path, content, mime_type}` text files written under `/sdcard/` (for example `/sdcard/Download/contacts.txt`). Requires `environment_bridge_types: ["mobilegym"]` |
 | `environment_assertions` | Optional dotted-path checks against the environment's final state and route (for example `apps.scroll_lab.selectedItemId` or `route.path`). A scalar value must match exactly; an object whose keys are a subset of `min`/`max` is an inclusive numeric band (for example `{"min": 4, "max": 10}`); an object whose keys are a subset of `$length`/`$exactly_once` checks a list in any order: `$length` is the exact item count and each `$exactly_once` matcher must match exactly one item, using the nested subset syntax of `required_tool_calls` plus `{"$digits": "14155550132"}`, which compares only the digits of a string such as a phone number |
-| `memory_assertions` | Optional post-task `recall_memory` observation with `query`, `expected_count`, `expected`, and/or `absent_ids`; uses the same checks as `assert_memory` setup |
+| `memory_assertions` | Optional post-task `recall_memory` observation with `query`, `expected_count`, `expected`, `absent_ids`, `absent_content`, and/or `documents`; uses the same checks as `assert_memory` setup |
 | `rubric` | The judge model's scoring items. An optional `scope: "precondition"` evaluates a starting-state check against the pre-screenshot separately from Agent outcomes. The default scope is `outcome`; at least one outcome check is required. |
 | `hard_assertions` | Deterministic checks, e.g. tool-call counts, timeout, required/forbidden tools |
 | `hard_assertions.required_tool_calls` | Requires a tool call whose input contains a specified nested subset |
+| `hard_assertions.allow_device_cli` | Allow the `shell` transport in Device CLI-compatible cases even if `shell` is in the legacy `forbidden_tools` list. Nested device actions are still checked; shell text alone is never evidence of device execution. |
 | `repeats` | Number of times a single task is repeated |
 | `input_screenshot` | Static image input, suitable for perception tasks |
 | `expected_answer` | Direct answer for multiple-choice/fixed-answer tasks |
 | `trace_observations` | Checks on specific behaviors in the trace, e.g. whether a given skill was read |
 | `mock_environment` | Suite-level default or task-level scripted Phone Bridge state, tool responses, and mock screen |
+
+For CLI-compatible cases, use `required_tool_calls` to assert ordered device
+operations across shell batches. For `min_tool_calls`, a completed shell batch
+counts as the greater of one call or its recorded successful, dispatched CLI
+operations. `max_tool_calls` still caps outer model calls. Shell text alone does
+not count as a nested operation. The runner recovers redacted Bridge arguments
+from literal CLI commands only when their operation sequence matches the episode.
+Simple output diagnostics such as `echo` and file redirection are supported.
+For injected failures, assert the bridge's
+recorded failure and the final outcome rather than requiring the failed action
+to succeed.
+
+When ConAct folds a subtask, the runner recovers tool exchanges from the
+request-scoped episode for tool metrics and assertions. If the history's tool
+events match the episode in order and one final execution is missing or lacks
+its result, the runner completes that exchange from the episode. The fold marker
+and assistant reply text are excluded from tool counts.
+
+Use `$one_of` in an input matcher for equivalent values, such as an app name
+and its canonical package ID.
 
 For tasks with a required starting screen, mark pre-screenshot-only rubric items
 `scope: "precondition"`. The runner checks those items against the pre-screenshot
@@ -457,6 +498,10 @@ recipe error as `device_prepare_fallback` and sets `setup_path` to
 confirmed one. For `camera_photo` with `then: "home"`, preparation resets Home
 and waits for launcher text before returning. `wait_for_text` can override the
 launcher labels for the target image; sending a Home key alone is insufficient.
+For `maps_directions`, `wait_for_all_text` requires every configured label to
+appear in the same UI hierarchy. The walking route fixtures check both endpoints
+and the Steps button on the overview. If confirmation times out, the recipe
+reopens Maps once and waits up to 20 more seconds before falling back.
 Subpage, notification-panel, and `home` recipes require non-empty
 `wait_for_text` confirmation labels and validate them before device actions.
 A configured recipe without an environment URL also reports an explicit
@@ -584,6 +629,16 @@ content spellings (for example, a Chinese or English city name) in one record.
 Reference entries may
 match `type`, `id`, and `event_ids_contains`, which lets suites verify evidence
 preservation without adding scenario-specific runner logic.
+When the Agent keeps memory as documents (`AICO_MEMORY_CONSOLIDATION`), saved
+records are merged into document entries and topics, which `recall_memory`
+returns with `memory_scope` `document` or `topic`, and record ids, types and
+counts no longer exist. An `assert_memory` step or `memory_assertions` block
+may add a `documents` object holding its own `expected`, `expected_count`,
+`absent_ids` and/or `absent_content`; when any recalled result is a document
+entry or topic, those replace the record expectations. Without `documents`,
+the record expectations apply unchanged. `absent_content` lists strings that
+no recalled result's content may contain, case-insensitively, which checks a
+forgotten or replaced value when entries have no stable ids.
 
 ```bash
 cd benchmark
@@ -1286,28 +1341,40 @@ At the end of a run, the runner tries to upload the report to the agent board's
 ### Cross-run dashboard and weekly report
 
 The daily benchmark workflow generates `dashboard.html` and
-`dashboard-data.json` for each run using history from its own branch.
+`dashboard-data.json` for each run using history from its own branch. Scheduled
+and manually dispatched runs upload these two files to
+`oss://firmware-agent/benchmark/daily/<run-id>-<run-attempt>/` and link the
+dashboard from the Actions summary using `BENCHMARK_REPORT_BASE_URL`. The
+14-day GitHub Actions diagnostic artifact includes the per-suite reports and
+raw evidence.
+
+Daily OSS objects follow the bucket's existing lifecycle configuration. The
+Actions OSS key needs `oss:PutObject` on `benchmark/daily/*`. An upload failure
+appears in the Actions step log and leaves the benchmark verdict intact.
+
 A separate `benchmark-weekly-report.yml`
 workflow runs every Thursday at 01:07 UTC (09:07 Asia/Shanghai). It reads
 history from the workflow's branch in Langfuse by default, writes `weekly-report.md`
-to the step summary, keeps the HTML and JSON artifacts for 90 days, and sends a
+to the step summary, keeps the GitHub Actions artifacts for 90 days, and sends a
 Lark card when `BENCHMARK_REPORT_LARK_WEBHOOK_URL` and
 `BENCHMARK_REPORT_LARK_WEBHOOK_SECRET` are configured. The card shows effective
 pass@1 and evaluation coverage side by side, with their changes from the
 previous seven days and counts of evaluation errors, environment errors, and
-skips. Expand a test area to see each dataset's pass@1, change, and coverage.
+skips. Beside them, it shows the latest workflow run's overall pass@1, time,
+and agent models. The dashboard's **Last 7 days** view opens with the same
+summary. Expand a test area to see each dataset's pass@1, change, and coverage.
 A dataset with no usable first attempts can display its most recent usable
 result and date from the fetched history. The historical result is excluded
 from the current window's totals and changes. A suite measured in multiple
 execution environments appears once per environment, for example
-`adb_android_text_editing [adb_aidenbridge]`.
+`adb_android_text_editing [adb_aidenbridge]`. The dashboard uses the same
+names, so each environment has its own results, trends, and failure details.
 
 The card's headline and test-area changes compare each window's own totals.
-It also shows a pass@1 change restricted to datasets with a usable rate in
-both windows. Positive and negative changes indicate direction. Coverage and
-configuration changes help interpret differences between the two windows.
-The card links to the run dashboard and the workflow summary, which lists
-the distinct configuration values for each dataset.
+Positive and negative changes indicate direction. Coverage helps interpret
+differences between the two windows. The dashboard and the workflow summary
+also show the pass@1 change restricted to datasets with a usable rate in both
+windows and the configuration changes for each dataset. The card links to both.
 Historical data comes
 from Langfuse v4 experiments and scores. Only suites present in the current
 CI catalog are included, so retired or renamed suite names do not appear as
@@ -1319,7 +1386,8 @@ repository Actions variable `BENCHMARK_REPORT_BASE_URL` to that origin, for
 example `https://reports.example.com`. The workflow appends
 `/benchmark/weekly/<run-number>-<run-attempt>/dashboard.html`. Without
 `BENCHMARK_REPORT_BASE_URL`, files are still uploaded but notifications are
-skipped with a configuration warning.
+skipped with a configuration warning. The lifecycle rules on the bucket
+govern retention of the `benchmark/weekly/` objects.
 
 Completed current-run metrics supplement Langfuse while publication is delayed
 or fails. API failures, missing measurements, and unreadable local runs appear
@@ -1332,12 +1400,16 @@ retains the usable first attempts in partially evaluated runs. Missing or
 invalid result counts remain unavailable.
 
 The dashboard focuses on individual datasets (each published benchmark suite
-maps to a Langfuse dataset). The default **Latest results** tab shows one
+maps to a Langfuse dataset). A switch at the top selects the period for both
+the summary and the detail below it. **Last 7 days**, the default, shows the
+weekly summary followed by **Dataset trends**: the selected dataset's pass@1 /
+pass@k trends and performance charts. **Latest run** summarizes the newest
+workflow run against the run before it, followed by **Latest results**: one
 overview table with highlighted changes, mean tool and LLM calls per eligible
-attempt, and p50 task execution time, followed by task-level failure details.
-**Weekly trends** contains the selected dataset's pass@1 / pass@k trends and
-performance charts. Clicking a dataset in an overview row opens its Weekly
-trends tab. The displayed window is the seven days before report generation. The
+attempt, and p50 task execution time, then task-level failure details. Append
+`#latest` to the dashboard URL to open the Latest run view. Clicking a dataset
+in the overview opens its trends; clicking a dataset in the summary opens its
+trends or, in the Latest run view, its failure details. The displayed window is the seven days before report generation. The
 most recently run dataset is selected initially. Each chart point represents one
 dataset run; hover over points for commit, branch, model, k and eligible task
 counts.
@@ -1347,14 +1419,14 @@ pass@k, and pass^k, highlighting increases and decreases. Changed datasets
 appear first. Missing scores or a missing previous run show as unavailable.
 The comparison always uses the previous run, even when its configuration
 differs. Dataset rows focus on scores and changes. Select a dataset and expand
-**Run details** in Weekly trends to compare the latest two runs' agent model,
+**Run details** in Dataset trends to compare the latest two runs' agent model,
 judge model and prompt version, attempts per task, task and attempt counts,
 environment, and skills, with changed values highlighted. Branch and commit
 identify each run. A changed suite file includes a source comparison link when
 both commits are known; raw fingerprints are kept in the report data rather
 than displayed. Run history also shows each run's agent model and judge.
 
-Weekly trends also includes charts for task execution latency (p50 and p90),
+Dataset trends also includes charts for task execution latency (p50 and p90),
 mean tool/device/LLM calls per attempt, recorded timing components (p50), token
 distributions, explicitly measured monetary cost, and tool errors. Each chart
 shows the latest value and sample count over eligible attempts; tooltips expose
@@ -1362,7 +1434,7 @@ the same coverage for historical points. Distributions include measured eligible
 attempts, including failures. Zero samples produce missing points; measured
 zeros remain zero.
 
-Latest results and Weekly trends share **test area** filters with the weekly
+Latest results and Dataset trends share **test area** filters with the weekly
 notification card. Areas describe the primary test objective, not whether tools
 were called or which environment executed the task:
 
@@ -1410,8 +1482,8 @@ inferred from suite names. A suite can appear in the same area across different
 execution environments.
 
 The selected area filters the
-overview, failure details, and trends dataset selector, and persists across tab
-changes. Selecting an area retains
+overview, failure details, and trends dataset selector, and persists across
+period changes. Selecting an area retains
 the current dataset if it matches, otherwise selects the most recently run
 dataset in that area. Select All to show every dataset. Per-dataset score
 changes remain visible in the overview.

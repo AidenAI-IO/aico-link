@@ -14,7 +14,7 @@ OTA manifest schema version 2.
 
 ## Scope
 
-- Target hardware: Luckfox Pico Zero / RV1106 + eMMC.
+- Target hardware: Aico Link SCH v1 / RV1106 + eMMC.
 - Distribution: dev GitHub Releases published automatically by the hourly
   scheduled build when `main` changes, manually triggered dev/staging/prod
   GitHub Releases, local build artifacts, or a manually hosted HTTP(S) directory. Channel releases select a

@@ -100,7 +100,7 @@ CIF 启动可能在启用其帧完成 tasklet 之前就失败，例如接收器�
    请使用 `media-ctl -p` 找到实际的子设备。
 4. `/sys/kernel/debug/rk628/4-0050/hdmirx/status` 显示时钟和全部三个 HDMI 数据通道均已锁定。
 5. `frame_service_cli --socket /run/frame_service/frame_service.sock
-   screenshot --out /tmp/capture.jpg` 返回一张真实图像，并且当主机画面变化时，连续采集的结果也随之变化。
+   screenshot --out /tmp/capture.bmp` 返回一张真实图像，并且当主机画面变化时，连续采集的结果也随之变化。
 6. 软件重启后重复上述检查，并验证 Wi-Fi 恢复以及 `systemctl --failed`。
 
 仅凭主机显示器枚举只能验证 HPD/DDC，而不能验证像素传输。处于睡眠状态的主机可能保持显示器已枚举，却不发送任何视频时钟。

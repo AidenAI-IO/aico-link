@@ -1,0 +1,8 @@
+[Unit]
+Description=Reboot to perform an accepted factory reset
+ConditionPathExists=/userdata/system/factory-reset.pending
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sleep 3
+ExecStart=/usr/bin/systemctl --no-block reboot

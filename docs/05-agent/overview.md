@@ -81,7 +81,7 @@ The HTTP server and Web UI start in every input mode. `input_mode` controls whet
 
 | Mode   | Behavior                                                                    |
 | ------ | --------------------------------------------------------------------------- |
-| `text` | HTTP server and Web UI only                                                  |
+| unset  | Inferred from the configured providers (`stt`, then `realtime`); with no voice providers, HTTP server and Web UI only |
 | `stt`  | HTTP server and Web UI plus device recording → VAD → STT → LLM → TTS loop    |
 | `realtime` | HTTP server and Web UI plus the configured realtime voice model session |
 
@@ -96,15 +96,6 @@ at the tool boundary; explicit stream resets discard the active draft.
 History loads, background tabs, and reduced-motion preferences show text without
 animation.
 
-## Proposed Architecture Work
-
-The [Streaming-First Agent Refactor Plan](streaming-first-refactor-plan.md)
-compares current voice-agent frameworks with Aico's existing implementation and
-proposes a staged migration for LLM, STT, TTS, realtime, playback, and client
-streaming within the existing Go/C++ runtime. The proposed voice-input source is
-exclusively the board microphone; browser and phone live voice are excluded.
-It is a research/design proposal, not a description of shipped behavior.
-
 ## Startup
 
 Local development:
@@ -117,7 +108,7 @@ go run ./cmd/daemon -dir ./config -addr :8080
 Device service:
 
 ```bash
-/usr/lib/aico/aico-managed-env-run /usr/lib/aico/agent -dir /userdata/agent -addr :8080
+/usr/lib/aico/aico-managed-env-run /usr/lib/aico/agent -dir /userdata/agent -addr 0.0.0.0:8080 -https-addr 0.0.0.0:8443 -lan-guard
 ```
 
 ## Built-in Tools

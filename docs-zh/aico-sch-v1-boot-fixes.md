@@ -18,7 +18,7 @@
 | 扬声器使能 | 引脚 22，GPIO4_C1，codec pa-ctl | GPIO3_C0 是 CSI 时钟；simple-card 未使用 spk-con |
 | RV_HOLD | 引脚 87，GPIO1_D1 | 错误的 GPIO0_A3；与 UART3 M1 冲突 |
 | MCU UART | 引脚 86/85，UART5 M1 | 错误的 UART3 M1 |
-| ASRPro UART | 引脚 91/90，UART4 M1 | UART2 M1 属于调试控制台 |
+| ASR UART | 引脚 91/90，UART4 M1 | UART2 M1 属于调试控制台 |
 
 充电器和 BQ27220 位于配套 MCU 的 I2C 总线上。移除虚构的 RV1106 I2C1 电量计节点；
 I2C1 M1 会占用蓝牙 UART0 的 RX/TX。BT_WAKE_MCU 连到 MCU，不是 Linux 主机 IRQ。
@@ -125,7 +125,7 @@ TF 设置位于 SDK 开发板 DTS 中，JTAG 修复位于内核 pinctrl 驱动�
 应保留异步图以进行正常绑定，并允许 RGA、MPP、NPU、codec 和 Rockit 在没有桥接芯片时加载。
 同时在内核中拒绝空的 CIF 输入格式。缺失桥接芯片的加载器测试覆盖了这种失败模式以及幂等的重复初始化。
 
-在型号为 Aico Link SCH v1 的设备上，Agent 会禁用 Pico Zero 的 GPIO32/33 唤醒监视器。
+在型号为 Aico Link SCH v1 的设备上，Agent 会禁用 GPIO32/33 唤醒监视器。
 这些引脚现在专用于 RK628 的电源/复位。这并没有实现 MCU 按键/语音唤醒协议支持。
 
 ## CPU 稳压器
@@ -142,7 +142,7 @@ SY8892 的反馈电压为 0.6V。R82=56k、R84=100k、R85=24k、R86=150k、R87=1
 
 ## 烧录后验证
 
-重启进入匹配的 boot/OEM/rootfs 构建：之前的 Oops 会让运行中的内核处于 tainted 状态，
+重启进入匹配的 boot/rootfs 构建：之前的 Oops 会让运行中的内核处于 tainted 状态，
 因此重启其服务并不是一次干净的内核测试。
 
 - 检查 systemctl --failed、本次启动的内核日志、/sys/kernel/debug/gpio 和 /sys/kernel/debug/pwm。

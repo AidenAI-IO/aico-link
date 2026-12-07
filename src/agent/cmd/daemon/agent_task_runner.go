@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/stream"
 )
@@ -29,6 +32,22 @@ func newRealtimeAgentTaskManager(cfg agent.Config, runtime *agent.Runtime, activ
 	return manager
 }
 
+func (r runtimeAgentTaskRunner) backendSessionFolder() string {
+	return agentpath.ContextManagerSessionFolder(r.runtime.ConfigSnapshot().ConfigDir)
+}
+
+func (r runtimeAgentTaskRunner) ValidateBackendContext(sessionID string) error {
+	if sessionID != "" {
+		manager, err := contextmanager.LoadContextManagerFromCurrentSession(r.backendSessionFolder())
+		if err == nil {
+			if matches, err := manager.HasSessionAncestor(sessionID); matches && err == nil {
+				return nil
+			}
+		}
+	}
+	return errors.New("the conversation for this task was cleared or replaced; start the task again")
+}
+
 func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
 	// Run events advance the task's Live Activity step; the manager's
 	// lifecycle observer starts and settles it.
@@ -37,18 +56,22 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 		taskID = observation.Task.ID
 	}
 	var actionHandler agent.UserActionHandler
-	if handler := agenttask.UserActionHandlerFromContext(ctx); handler != nil {
+	if handler := agenttask.UserActionPublisherFromContext(ctx); handler != nil {
 		actionHandler = func(_ context.Context, req agent.HumanHandoffRequest) error {
-			handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction})
-			return nil
+			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: contextmanager.CurrentSessionID(r.backendSessionFolder())})
 		}
 	}
+	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
 	request := agent.RunRequest{
 		WaitForIdle:             true,
 		Input:                   prompt,
 		Turn:                    agent.NewTextTurnInput(prompt, nil),
 		AsyncEpisodeMaintenance: true,
 		UserActionHandler:       actionHandler,
+		// Each task starts clean; the foreground writes self-contained tasks.
+		FreshConversation:          agenttask.FirstRunFromContext(ctx),
+		TaskConversationID:         conversationID,
+		OnTaskConversationComplete: recordConversation,
 	}
 	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
 		request.StreamScope = stream.EventScope{TaskID: observation.Task.ID}
@@ -113,6 +136,7 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 			}
 		}
 	}
+	request.LiveActivityEventHandler = func(event agent.RunEvent) { r.activity.Event(taskID, event) }
 	request.SteerInterrupt = agenttask.SteerInterruptFromContext(ctx)
 	result, err := r.runtime.Run(ctx, request)
 	if err != nil && ctx.Err() != nil {

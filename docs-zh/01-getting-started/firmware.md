@@ -36,10 +36,10 @@ sidebar_position: 4
   `ENABLE_BLE_SERVICE=1`），并在 `/dev/ttyS0` 上挂载控制器；
 - 内核构建 Rockchip RK628 HDMI 转 CSI 的 V4L2 驱动，并禁用未贴装的 Toshiba TC358743 路径；
 - Aico Link SCH v1 的 DTS 将 RK628F 声明在 100 kHz 的 I2C4 上、地址为 `0x50`，
-  使用 GPIO1_B0 作为复位、GPIO1_B1 作为中断，并配置四条连续时钟的 CSI 通道；
+  使用 GPIO1_A0 作为电源使能、GPIO1_A1 作为复位、GPIO1_B1 作为中断，并配置四条连续时钟的 CSI 通道；
 - RK628F 保留驱动提供的 1080p60 EDID；
-- USB-C 端口在启动时配置为复合 gadget：键盘 HID、指针/触控 HID，以及 CDC ECM 网络
-  （`usb0`，默认 `192.168.42.1`）；
+- USB-C 端口在启动时配置为复合 gadget：指针/触控 HID、辅助控制 HID（`hidg2`），以及 CDC ECM 网络
+  （`usb0`，默认 `192.168.42.1`）；在默认的触控板模式下，键盘 HID 按需挂载；
 - 从 `overlay-debian/`、BSP 模块和库以及已安装的 `aico-business` 软件包构建 Debian 13 rootfs。
   不会创建 OEM 分区或 `/oem` 目录。
 
@@ -120,7 +120,7 @@ cat /sys/power/mem_sleep
 
 `mem_sleep` 中可能同时出现 `s2idle` 和 `deep`；方括号表示当前选中的模式。
 深度睡眠会保留 RAM，不会让 RV1106 断电。RK628 驱动会在系统挂起期间关闭其使能 GPIO，
-并在恢复时重新打开。此命令不会更改 ASRPRO 和 Wi-Fi/蓝牙的电源控制。如果某个外设驱动拒绝挂起，
+并在恢复时重新打开。此命令不会更改 ASR 模块和 Wi-Fi/蓝牙的电源控制。如果某个外设驱动拒绝挂起，
 请求就会失败；该命令不会通过解绑驱动来绕过这个错误。
 
 UART5 仍是 MCU 链路的唤醒源，因此周期性的 MCU 通信可能会立即唤醒 `s2idle`。MCU 在批准挂起请求后会暂停周期性探测。
@@ -163,7 +163,7 @@ Wi-Fi 已恢复，并且一张新截图完好。使用公开命令进行这项�
 
 ## 烧录固件
 
-> 你需要将 Luckfox Pico Zero 板载的 USB-C 端口连接到电脑。烧录方法有多种；完整说明请参阅 [Luckfox Pico Zero 官方烧录指南](https://wiki.luckfox.com/zh/Luckfox-Pico-Zero/Flash-image/)。
+> 烧录前请将开发板的 Type-C 接口连接到电脑。
 
 ### 1. 进入 Maskrom / Loader 模式
 

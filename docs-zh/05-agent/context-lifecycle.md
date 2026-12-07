@@ -16,11 +16,11 @@ sidebar_position: 7
 | 运行时默认值 | 内置提示词规则、主机运行时信息 | Agent | 不持久化 |
 | 轮次状态 | 每个用户轮次之前的状态消息：设备类型、`controller_time`、`controller_timezone`、`shared_files`、截图 | Agent | 对话历史 |
 | Skill | Skill 索引加上已激活的 `SKILL.md` 内容 | Agent | Skill 文件和 Skill 状态 |
-| 运行时上下文 | `RunRequest.RuntimeContext`，例如手机桥接状态 | Agent | 不持久化 |
+| 运行时上下文 | `RunRequest.RuntimeContext`，例如语音打断说明 | Agent | 对话记录 |
 | 工具目录 | 解析后的内置工具加上 Skill 工具 | Agent 可调用 | 不在记忆中持久化 |
-| 会话摘要和用户画像 | 会话文件和长期画像文件 | Agent 系统提示词；用户画像也会放在实时指令的末尾 | 文件系统记忆 |
+| 用户画像 | 长期记忆中已保存的画像、偏好和规则记忆 | Agent 系统提示词的最后一节；也会放在实时指令的末尾 | 文件系统记忆 |
 | 召回的设备记忆 | `recall_device_memory` 工具结果 | Agent 工具上下文 | 文件系统记忆 |
-| 对话历史 | 热窗口记忆，可选的压缩历史标记 | Agent | 文件系统记忆 |
+| 对话历史 | 当前会话的对话记录，被压缩的消息由一条压缩摘要代替 | Agent | 会话对话记录 |
 | 输入附件 | `RunRequest.Attachments` | Agent 用户消息 | 仅当前运行 |
 
 ## Agent 执行循环
@@ -56,19 +56,21 @@ Run ends
 
 1. 角色身份；
 2. 基础指令；
-3. 内置默认行为；
-4. 可用 Skill 摘要；
-5. 已激活 Skill 的指令；
-6. 请求级运行时上下文（如果提供）；
+3. 设备记忆证据指引；
+4. 环境说明和内置默认行为；
+5. 屏幕信息持久化规则；
+6. 可用 Skill 摘要；
 7. 角色规则；
-8. 可用工具信息；
-9. 会话摘要和长期画像（如果有）。
+8. 响应语言指引；
+9. 用户画像一节（如果用户保存了画像、偏好或规则记忆）。
 
-每次调用的用户消息根据当前循环状态构建，包括原始请求、对话历史、世界状态以及之前的所有工具结果。
+系统提示词是会话对话记录中的第一条消息。自上一个任务以来保存的提示词设置（例如语言区域或时区）会在下一次运行时改写它；用户画像变化时会写入对话记录的一个新修订版本，因此画像不变时提供商的提示词缓存得以保留。工具以工具 schema 的形式发送，而不是提示词文本；完整的 Skill 指令通过 `skill_read` 的结果进入上下文。
+
+每次模型请求都把对话记录作为原生聊天消息发送：系统提示词、之前的轮次（被压缩的轮次由一条压缩摘要代替），以及当前轮次的运行时上下文、`<state>` 消息、用户消息和工具交互。
 
 ## 记忆召回
 
-当前会话摘要和合成的长期画像可以进入 Agent 系统提示词。设备记忆（Device Memory）的内容不会注入每次运行。
+用户画像一节是唯一注入 Agent 系统提示词的记忆。它列出已保存的画像、偏好和规则记忆，长度约限制在 1,500 个字符以内；事实和敏感记忆从不列出，需通过 `recall_memory` 获取。系统提示词中没有会话摘要：被压缩移出的对话通过 `recall_session_chunks` 按需召回。
 
 设备记忆内容不会在执行前注入。当任务实质上依赖已保存的设备或 UI 知识时，模型可以按需调用 `recall_device_memory`。运行时不会在执行前运行相关性路由器，不会强制第一次工具调用，也不会改写模型的查询；该工具会把它实际返回的 ID 记录到 Episode 上。
 
@@ -88,22 +90,19 @@ normalize input and activate requested skills
 resolve model, context window, tools, and memory handle
   |
   v
-begin session: detect/rotate boundary and append current user input
-  |
-  v
 start EpisodeRecorder
   |
   v
-build role profile and agent memory
+build role profile; load or rotate the session transcript and refresh its system prompt
   |
   v
-agent execution loop
+append runtime context, turn state, and user message to the transcript
   |
   v
-commit session: append assistant output and save snapshot
+agent execution loop, pruning and compacting the transcript as needed
   |
   v
-request session-memory maintenance
+commit run: request a debounced user-profile rebuild
   |
   v
 commit task Episode and notify background consolidation
@@ -115,56 +114,47 @@ commit task Episode and notify background consolidation
 
 ### 运行时上下文
 
-运行时上下文按请求提供，不会写回记忆。目前它的主要来源是手机桥接（Phone Bridge）。手机桥接维护连接状态、平台、心跳时间、App 前台/后台状态、返回入口状态、PiP Bridge 状态以及最新的手机环境。每次运行只接收紧凑的状态事实：连接状态、系统类型和版本、区域设置/时区、屏幕尺寸、返回入口是否可见、PiP Bridge 状态，以及已确认可启动的第三方 App 候选项。桥接断开时，过期的环境数据会被清除。
+`RunRequest.RuntimeContext` 携带来自语音路径的请求级事实。存在时，它会作为一条助手消息追加到对话记录中，位于本轮的 `<state>` 消息和用户消息之前；它从不写入长期记忆或设备记忆。手机状态则通过 `<state>` 消息到达模型。手机桥接（Phone Bridge）维护连接状态、平台、心跳时间、App 前台/后台状态、返回入口状态、PiP Bridge 状态以及最新的手机环境。每次运行在 `<state>` 块中接收紧凑的状态事实：`app_connected`、`app_state`、`app_platform`、`app_pip_enabled`、`app_fgs_enabled`、`app_connected_apps`（用户在配套 App 中连接的手机数据）以及 `app_time_zone`（手机时区）。桥接断开时，过期的环境数据会被清除，但会保留最后一次的已连接应用和手机时区，因为处于后台的 iOS App 仍会执行数据命令。实时语音模型不接收 `<state>`；它的会话指令中包含同样的已连接应用和手机时区，会话时间也按手机时区计算。
 
-工具可用性与面向模型的运行时上下文文本分开评估。在每次对话运行之前，Agent 会根据同一份实时的 Phone Bridge 和 BLE 能力，过滤仅限 App 的工具及其支持的操作。`open_app` 始终保留，因为它可以选择 BridgeOpenApp，或回退到 SearchLaunchApp。当为 HTTP(S) URL 配置了可见浏览器回退时，`open_url` 也会保留。只有当前台 Phone Bridge、灵动岛恢复、PiP/FGS 轮询、iOS BLE Wake 或直接 BLE 通知查询路径能够执行相应操作时，才会暴露 `bridge_clipboard`、`bridge_calendar`、`bridge_contacts` 和 `bridge_notification`。在仅有 iOS BLE Wake 的状态下，剪贴板操作和联系人更新会被省略；联系人查询/创建以及通知发送/查询则各自独立过滤。
+工具可用性与面向模型的运行时上下文文本分开评估。在每次对话运行之前，Agent 会根据同一份实时的 Phone Bridge 和 BLE 能力，过滤仅限 App 的工具及其支持的操作。`open_app` 始终保留，因为它可以选择 BridgeOpenApp，或回退到 SearchLaunchApp。当为 HTTP(S) URL 配置了可见浏览器回退时，`open_url` 也会保留。只有当前台 Phone Bridge、灵动岛恢复、PiP/FGS 轮询、iOS BLE Wake 或直接 BLE 通知查询路径能够执行相应操作时，才会暴露 `bridge_notification`。`bridge_clipboard`、`bridge_calendar`、`bridge_contacts`、`bridge_location` 和 `bridge_health` 仍保持注册，但每次运行都会从模型的工具目录中移除；模型通过 `device-cli app ...` 命令使用它们（参见 [device-cli](device-cli.md)）。
 
-外部运行时信号可以向运行时上下文添加面向模型的事实，但不会覆盖会话边界检测。例如，当物理唤醒按键打断一个进行中的语音轮次时，下一次语音输入会收到描述该打断的运行时上下文。会话是否延续仍遵循正常的边界规则，例如短间隔延续规则。在上一轮已经结束后进行的普通唤醒，也走同样的自动检测。这些信号事实不会作为会话事件关系标签持久化。
+外部运行时信号就是通过这种方式添加面向模型的事实。例如，当物理唤醒按键打断一个进行中的语音轮次时，下一次语音输入会收到描述该打断的运行时上下文。
 
-### 会话热窗口
+### 会话对话记录
 
-在运行开始时，会话管理会检测输入是否开启一个新会话，并把当前用户输入追加到 `memory/session/events.jsonl`。在运行提交时，它会追加助手输出，通过 `SaveSnapshot` 持久化当前快照，并通过 `RequestMaintenance` 安排文件系统维护。
-
-热窗口位于：
+对话是每个会话一份只追加的对话记录。后端 Agent 把它的会话保存在配置目录下的 `sessions/backend/` 中，实时语音对话则把自己的会话保存在 `sessions/user/` 中：
 
 ```text
-memory/session/events.jsonl
+sessions/backend/.current_session        # ID of the live session
+sessions/backend/<session_id>.jsonl      # transcript, one message per line
+sessions/backend/<session_id>.meta.json  # parent session and token usage
+sessions/backend/<session_id>/           # attachments/ and tool-results/
 ```
 
-在构建提示词时，保留的热窗口事件会被转换为原生聊天消息，插入到系统提示词和当前任务消息之间。提示词构建不会把它们渲染进 `Conversation history:` 文本块，也不会添加热窗口标签或边界标记。
+每次运行都会在发生时把运行时上下文、`<state>` 消息、用户消息、工具交互和助手输出追加到当前对话记录中，每次追加都会同步到磁盘。构建提示词时，这些消息作为原生聊天消息发送；不会把它们渲染进 `Conversation history:` 文本块，也不会添加边界标记。
 
-当会话边界检测把某个用户轮次判定为新会话时，运行时会把整个活跃的 `memory/session/` 目录归档到 `memory/session_archive/<closed_session_id>/`，重新创建一个空的 `memory/session/events.jsonl`，并清空内存中的对话窗口。归档的会话仅作为日志保留：它们不会被恢复、列出、切换回去、注入提示词，也不会被 `recall_session_chunks` 搜索。
+不存在会话边界检测：每次运行都延续当前的对话记录。只有在对话记录被改写或重置时，会话才会轮换：
+
+- 压缩、裁剪或用户画像变化会把改写后的消息列表写成一个新修订版本，其 `.meta.json` 记录父会话；
+- 更换模型或提供商时，会在下一个任务边界开始新的对话；
+- 清空历史会删除会话文件，并开始一个空会话。
+
+激活某个会话时，会把它的 ID 记录到 `.current_session`。之前的对话记录仍保留在磁盘上，但不会被加载进提示词。
 
 ### 会话压缩
 
-会话压缩由 `MemoryManager.maintainFilesystemMemory` 处理。它读取活跃的 `events.jsonl`，判断是否需要压缩，写入压缩后的分块，更新活跃的 `summary.md`，并用保留的热窗口替换 `events.jsonl`。
+压缩在执行循环内部、针对模型可用的输入预算进行，而不是在运行结束后作为维护任务执行。在每次模型请求之前，Agent 会先裁剪过期的 `<state>` 快照和较早的工具交互（`context_prune_threshold`、`context_prune_state_limit`）。当上下文达到 `context_compaction_threshold` 时，压缩器保留最前面两条和最后三条消息（并扩展到覆盖整个当前轮次以及完整的工具调用对），把中间部分替换为一条 LLM 摘要消息。阈值参见 [配置](configuration.md#分组的运行时字段)。
 
-压缩可由以下条件触发：
+当前上下文窗口在可用时来自 `ModelResolver.Spec()`。未知模型回退到 `memory/extraction.yaml` 中的 `context_window`。
 
-- 提示词 token 用量相对于当前模型上下文窗口的比例；
-- 预留的 token 余量；
-- 配置的百分比阈值；
-- 无法获得提示词 token 数据时，按事件数量回退。
-
-当前上下文窗口在可用时来自 `ModelResolver.Spec()`。未知模型回退到 `memory/extraction.yaml`。
-
-压缩通过以下方式保留上下文：
-
-- 把切分点对齐到合法的事件边界；
-- 保留相邻的前导 `system_event` 和 `screen_context` 事件；
-- 必要时固定根用户输入；
-- 对被切分轮次的前缀生成摘要，并注入一个合成的热窗口事件；
-- 在持久化之前清除截图 base64 负载；
-- 压缩后把 `lastPromptTokens` 重置为保留热窗口的估算值。
-
-压缩产物位于：
+被压缩的消息会写成一个分块：
 
 ```text
-memory/session/summary.md
-memory/session/summary_archive.md
-memory/session/chunks/index.yaml
-memory/session/chunks/<chunk_id>.jsonl
+sessions/backend/chunks/index.yaml
+sessions/backend/chunks/<chunk_id>.jsonl
 ```
+
+索引记录每个分块的会话、摘要、标签和实体，`recall_session_chunks` 会跨所有会话搜索它们。未能持久化的分块无法召回；失败情形参见[会话记忆](session-memory.md#会话-chunk)。
 
 ### 长期记忆和画像
 
@@ -242,36 +232,38 @@ Agent 可以主动开口。`POST /api/proactive` 携带 `{"content": "..."}`，�
 ## 存储布局
 
 ```text
-/userdata/agent/memory/
-|-- session/
-|   |-- events.jsonl             # hot window
-|   |-- summary.md               # compressed session summary
-|   |-- summary_archive.md
-|   `-- chunks/
-|-- session_archive/             # closed session logs, not active context
-|   `-- <closed_session_id>/
-|-- long_term/
-|   |-- profile.md               # synthesized profile
-|   |-- index.yaml
-|   `-- memories/
-|-- device/
-|   |-- profile.yaml
-|   |-- apps/
-|   |-- procedures/
-|   |-- navigation/
-|   |-- calibration/
-|   `-- failures/
-|-- episodes/
-|   |-- index.yaml
-|   `-- <yyyy>/<episode_id>/
-`-- lifecycle/
+/userdata/agent/
+|-- sessions/
+|   |-- backend/
+|   |   |-- .current_session     # live session ID
+|   |   |-- <session_id>.jsonl   # transcript
+|   |   |-- <session_id>.meta.json
+|   |   |-- <session_id>/        # attachments and tool results
+|   |   `-- chunks/              # compacted messages and index.yaml
+|   `-- user/                    # realtime voice conversation
+`-- memory/
+    |-- long_term/
+    |   |-- profile.md           # synthesized profile
+    |   |-- index.yaml
+    |   `-- memories/
+    |-- device/
+    |   |-- profile.yaml
+    |   |-- apps/
+    |   |-- procedures/
+    |   |-- navigation/
+    |   |-- calibration/
+    |   `-- failures/
+    |-- episodes/
+    |   |-- index.yaml
+    |   `-- <yyyy>/<episode_id>/
+    `-- lifecycle/
 ```
 
 ## 不变式
 
-- 运行时上下文是请求级的；不要把它当作持久记忆使用。
-- 活跃会话摘要在当前会话内是持久的；已归档的会话摘要只是日志，不作为提示词或召回上下文。
-- 热窗口标签或边界标记不会注入提示词或持久记忆。
+- 运行时上下文属于本次请求及其对话记录；不要把它当作持久记忆使用。
+- 改写对话记录会开始一个新的会话修订版本；之前的对话记录保留在磁盘上，但从不加载进提示词。
+- 被压缩的消息通过 `recall_session_chunks` 按需召回；系统提示词中不会注入会话摘要或边界标记。
 - Agent 能看到检索到的经验记忆，并自行管理执行策略。
 - 工具结果和截图是当前运行的证据；可复用的经验只会在 Episode 提交之后或显式调用记忆工具时写入。
 - 设备操作必须基于当前的工具观察结果或截图，而不能只依赖记忆中可能已过期的状态。

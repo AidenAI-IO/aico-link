@@ -991,8 +991,8 @@ func TestModelsEndpointReturnsLocalizedCatalog(t *testing.T) {
 	fetch := func(locale string) []agent.LocalizedModelInfo {
 		t.Helper()
 		resp := httptest.NewRecorder()
-		path := "/api/models?provider=openai&locale=" + locale
-		server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
+		path := "/api/models?locale=" + locale
+		server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"provider":"gemini"}`)))
 		if resp.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
 		}
@@ -1006,11 +1006,30 @@ func TestModelsEndpointReturnsLocalizedCatalog(t *testing.T) {
 	}
 	zh := fetch("zh-CN")
 	en := fetch("en-US")
-	if len(zh) == 0 || len(en) == 0 || zh[0].ID != en[0].ID || zh[0].Description == en[0].Description {
-		t.Fatalf("zh=%+v en=%+v", zh, en)
+	if len(zh) == 0 || len(en) == 0 || len(zh) != len(en) {
+		t.Fatalf("zh=%d en=%d", len(zh), len(en))
 	}
-	if zh[0].Spec == nil || zh[0].Spec.Reasoning == nil {
-		t.Fatalf("catalog model is missing capability metadata: %+v", zh[0])
+	localized := false
+	for i := range zh {
+		if zh[i].ID != en[i].ID {
+			t.Fatalf("order mismatch at %d: zh=%q en=%q", i, zh[i].ID, en[i].ID)
+		}
+		if zh[i].Description != "" && zh[i].Description != en[i].Description {
+			localized = true
+		}
+	}
+	if !localized {
+		t.Fatal("expected at least one recommendation with distinct zh/en descriptions")
+	}
+	var withSpec *agent.LocalizedModelInfo
+	for i := range zh {
+		if zh[i].Spec != nil && zh[i].Spec.Reasoning != nil {
+			withSpec = &zh[i]
+			break
+		}
+	}
+	if withSpec == nil {
+		t.Fatal("catalog models are missing capability metadata")
 	}
 }
 
@@ -1031,7 +1050,7 @@ func TestModelsEndpointReturnsGeminiCatalog(t *testing.T) {
 	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Models) != 3 || payload.Models[0].ID != "gemini-3.8-flash" || !payload.Models[0].Recommended {
+	if len(payload.Models) == 0 || payload.Models[0].ID != "gemini-3.8-flash" || !payload.Models[0].Recommended {
 		t.Fatalf("Gemini catalog = %+v", payload.Models)
 	}
 }

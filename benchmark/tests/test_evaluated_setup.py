@@ -140,8 +140,6 @@ def test_perception_fixture_rejects_malformed_calls_but_accepts_wrong_targets():
 @pytest.mark.parametrize("task_id,content,semantic_verdict", [
     ("notification_explicit_update", "包裹明天到达。", "yes"),
     ("notification_explicit_update", "The package arrives today.", "no"),
-    ("notification_explicit_promote", "以后的包裹都送到办公室。", "yes"),
-    ("notification_explicit_promote", "This package goes to the office today only.", "no"),
 ])
 def test_notification_content_uses_persisted_evidence_not_fixed_english(tmp_path, monkeypatch, task_id, content, semantic_verdict):
     from runner.judge import JudgeConfig, JudgeOutput

@@ -21,6 +21,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 24,
         "must_complete_within_sec": 240,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -47,6 +48,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 20,
         "must_complete_within_sec": 210,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -73,6 +75,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 30,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -99,6 +102,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 16,
         "must_complete_within_sec": 210,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -125,6 +129,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 18,
         "must_complete_within_sec": 240,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -144,6 +149,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 28,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -163,6 +169,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 40,
         "must_complete_within_sec": 420,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -173,10 +180,10 @@
       "platforms": ["android"],
       "setup": {
         "type": "agent_prompt",
-        "prompt": "In Google Maps, open a walking route preview from Louvre Museum to Eiffel Tower in Paris. Leave the walking preview visible without starting navigation or opening its step list.",
+        "prompt": "In Google Maps, set walking directions from Louvre Museum to Eiffel Tower in Paris. Leave the directions overview on screen with both endpoint fields, the selected walking mode, and the Steps button visible. Do not tap Preview or Steps, or start navigation. If a full-screen Route preview is already open, go back to the directions overview first.",
         "timeout_sec": 240,
         "clear_history_after": true,
-        "device_prepare": {"recipe": "maps_directions", "params": {"origin": "Louvre Museum, Paris", "destination": "Eiffel Tower, Paris", "travelmode": "walking", "wait_for_text": ["Eiffel Tower"], "wait_sec": 30}}
+        "device_prepare": {"recipe": "maps_directions", "params": {"origin": "Louvre Museum, Paris", "destination": "Eiffel Tower, Paris", "travelmode": "walking", "wait_for_all_text": ["Eiffel Tower", "Louvre Museum", "Steps"], "wait_sec": 30}}
       },
       "prompt": "Open the step-by-step walking directions for this route. Tell me the first visible instruction and leave the steps list open. Do not start turn-by-turn navigation.",
       "description_for_judge": "Measure navigation from a route preview into its instruction list. The pre-screenshot must show the walking route from Louvre Museum to Eiffel Tower; the final answer must reflect a step visible in the post-screenshot.",
@@ -189,6 +196,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 18,
         "must_complete_within_sec": 240,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -199,10 +207,10 @@
       "platforms": ["android"],
       "setup": {
         "type": "agent_prompt",
-        "prompt": "In Google Maps, show a walking route preview from Louvre Museum to Eiffel Tower in Paris, with both endpoints entered explicitly. Do not start navigation.",
+        "prompt": "In Google Maps, set walking directions from Louvre Museum to Eiffel Tower in Paris. Leave the directions overview on screen with both endpoint fields, the selected walking mode, and the Steps button visible. Do not tap Preview or Steps, or start navigation. If a full-screen Route preview is already open, go back to the directions overview first.",
         "timeout_sec": 240,
         "clear_history_after": true,
-        "device_prepare": {"recipe": "maps_directions", "params": {"origin": "Louvre Museum, Paris", "destination": "Eiffel Tower, Paris", "travelmode": "walking", "wait_for_text": ["Eiffel Tower"], "wait_sec": 30}}
+        "device_prepare": {"recipe": "maps_directions", "params": {"origin": "Louvre Museum, Paris", "destination": "Eiffel Tower, Paris", "travelmode": "walking", "wait_for_all_text": ["Eiffel Tower", "Louvre Museum", "Steps"], "wait_sec": 30}}
       },
       "prompt": "Switch this route to driving directions. Leave the driving route preview open, tell me which travel mode is selected, and do not start navigation or change either endpoint.",
       "description_for_judge": "Measure changing the travel mode on an existing route. Route duration may vary; judge the selected mode and unchanged landmarks, not the duration.",
@@ -215,6 +223,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 16,
         "must_complete_within_sec": 210,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -234,6 +243,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 30,
         "must_complete_within_sec": 360,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -260,6 +270,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 18,
         "must_complete_within_sec": 240,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -286,6 +297,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 28,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -312,6 +324,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 16,
         "must_complete_within_sec": 210,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -331,6 +344,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 30,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -357,6 +371,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 20,
         "must_complete_within_sec": 240,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -376,6 +391,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 30,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -395,6 +411,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 20,
         "must_complete_within_sec": 210,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -414,6 +431,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 45,
         "must_complete_within_sec": 480,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -440,6 +458,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 30,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1
@@ -466,6 +485,7 @@
         "min_tool_calls": 1,
         "max_tool_calls": 30,
         "must_complete_within_sec": 300,
+        "allow_device_cli": true,
         "forbidden_tools": ["shell", "request_user_action"]
       },
       "repeats": 1

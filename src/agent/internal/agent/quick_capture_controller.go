@@ -22,9 +22,11 @@ type QuickCaptureController struct {
 	capturer quickCapturer
 	logger   *Logger
 
-	mu      sync.Mutex
-	running bool
-	spawn   func(func())
+	mu     sync.Mutex
+	pauses int
+	done   chan struct{}
+	cancel context.CancelFunc
+	spawn  func(func())
 }
 
 func NewQuickCaptureController(capturer quickCapturer, logger *Logger) *QuickCaptureController {
@@ -43,30 +45,70 @@ func (c *QuickCaptureController) Trigger() error {
 	}
 
 	c.mu.Lock()
-	if c.running {
+	if c.pauses != 0 {
+		c.mu.Unlock()
+		return ErrQuickCaptureUnavailable
+	}
+	if c.done != nil {
 		c.mu.Unlock()
 		return ErrQuickCaptureBusy
 	}
-	c.running = true
+	ctx, cancel := context.WithTimeout(context.Background(), quickCaptureTimeout)
+	c.cancel = cancel
+	c.done = make(chan struct{})
 	spawn := c.spawn
 	if spawn == nil {
 		spawn = func(run func()) { go run() }
 	}
 	c.mu.Unlock()
 
-	spawn(c.runCapture)
+	spawn(func() { c.runCapture(ctx) })
 	return nil
 }
 
-func (c *QuickCaptureController) runCapture() {
-	ctx, cancel := context.WithTimeout(context.Background(), quickCaptureTimeout)
-	defer cancel()
-
-	memoryID, err := c.capturer.Capture(ctx)
-
+// withCapturePaused cancels the current capture and holds off new triggers
+// until the operation has completed. A timeout leaves the operation unstarted.
+func (c *QuickCaptureController) withCapturePaused(ctx context.Context, operation func(context.Context) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c == nil {
+		return operation(ctx)
+	}
 	c.mu.Lock()
-	c.running = false
+	c.pauses++
+	done := c.done
+	if c.cancel != nil {
+		c.cancel()
+	}
 	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.pauses--
+		c.mu.Unlock()
+	}()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return operation(ctx)
+}
+
+func (c *QuickCaptureController) runCapture(ctx context.Context) {
+	defer func() {
+		c.mu.Lock()
+		c.cancel()
+		close(c.done)
+		c.cancel, c.done = nil, nil
+		c.mu.Unlock()
+	}()
+	memoryID, err := c.capturer.Capture(ctx)
 
 	if c.logger == nil {
 		return

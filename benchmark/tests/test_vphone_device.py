@@ -1,3 +1,4 @@
+import io
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,7 +103,11 @@ def test_launch_app_falls_back_to_ssh_uiopen_for_legacy_host(monkeypatch):
     assert "UserKnownHostsFile=/dev/null" in options
 
 
-def test_screenshot_uses_private_random_file_and_removes_it(device):
+@pytest.mark.parametrize(
+    ("source_size", "expected_size"),
+    [((1290, 2796), (498, 1080)), ((2796, 1290), (900, 415)), ((480, 960), (480, 960))],
+)
+def test_screenshot_fits_bounds_and_removes_capture_file(device, source_size, expected_size):
     paths: list[Path] = []
 
     class ScreenshotClient:
@@ -110,14 +115,17 @@ def test_screenshot_uses_private_random_file_and_removes_it(device):
             del timeout_sec
             path = Path(payload["path"])
             paths.append(path)
-            Image.new("RGB", (1290, 2796), color=(20, 80, 140)).save(path, format="PNG")
+            Image.new("RGB", source_size, color=(20, 80, 140)).save(path, format="PNG")
             return {"ok": True, "path": str(path)}
 
     device.client = ScreenshotClient()
     jpeg, width, height, source_width, source_height = device.screenshot_jpeg()
-    assert jpeg.startswith(b"\xff\xd8")
-    assert (source_width, source_height) == (1290, 2796)
-    assert width == 900 and height == round(2796 * 900 / 1290)
+    with Image.open(io.BytesIO(jpeg)) as encoded:
+        assert encoded.format == "JPEG"
+        assert encoded.size == expected_size
+    assert (width, height) == expected_size
+    assert (source_width, source_height) == source_size
+    assert device.screen_size() == source_size
     assert len(paths) == 1
     assert paths[0].parent == Path(device._tempdir.name)
     assert not paths[0].exists()

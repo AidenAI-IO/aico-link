@@ -22,7 +22,7 @@ from runner.platform import TargetPlatform, resolve_environment_platform
 from . import BENCHMARK_ROOT, validation
 from . import pyenv
 from .docker import Docker
-from .system import System
+from .system import ProcessQueryError, System
 
 if TYPE_CHECKING:  # pragma: no cover
     from .bridges import HostFacts
@@ -436,7 +436,10 @@ class HostProcessBridge(BridgeType):
         return ""
 
     def has_leftovers(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> bool:
-        return self._alive(runtime, system)
+        try:
+            return self._alive(runtime, system)
+        except ProcessQueryError:
+            return True  # Keep the runtime and device claim until exit is confirmed.
 
     def renew(self, instance_id: str, runtime: dict[str, Any], system: System) -> str:
         """Claim the route again through POST /api/setup.

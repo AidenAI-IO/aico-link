@@ -126,6 +126,7 @@ locale = "en-US"
 [memory_settings.notification]
 enabled = true
 max_pending = 8
+retention_days = 14
 
 [memory_settings.notification.response_tail]
 enabled = true
@@ -141,7 +142,7 @@ storage = 900
 
 `default_ttl_seconds` 为 `0` 时禁用自动过期。按代码设置的 TTL 会覆盖它；活跃心跳会续租。过期只是生产者失效时的兜底，不能替代显式的 `resolved` 事件。
 
-Config Web 服务在保存其他设置时会保留这些配置段。当前页面没有提供专门的语音通知控件，因此请直接在 `agent.toml` 中编辑。
+`retention_days`（默认 `14`）是常规存储清理中已处理通知记忆的保留天数；存储压力下可能使用更短的回退窗口（参见[通知记忆阶段](storage-manager.md#通知记忆阶段)）。Config Web 将其显示为 **Notification memory retention (days)**。这是 Config Web 唯一渲染的语音通知字段；其他字段请直接在 `agent.toml` 中编辑。Config Web 在保存其他设置时会保留它们。
 
 ## 当前限制
 

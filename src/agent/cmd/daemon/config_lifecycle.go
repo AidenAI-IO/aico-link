@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcu"
 )
@@ -313,10 +315,19 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			tasks := newRealtimeAgentTaskManager(cfg, c.runtime, activity)
 			if tasks != nil {
 				defer tasks.Close()
-				if recorder := c.server.CollaborationRecorder(); recorder != nil {
-					tasks.SetEventSink(recorder)
+				queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
+				if err != nil {
+					logging.Errorf("agent", "realtime", "Open event queue: %v", err)
+					return
+				}
+				if err := tasks.SetDeliveryQueue(queue); err != nil {
+					logging.Errorf("agent", "realtime", "Restore waiting actions: %v", err)
+					return
 				}
 				if c.server != nil {
+					if recorder := c.server.CollaborationRecorder(); recorder != nil {
+						tasks.SetEventSink(recorder)
+					}
 					c.server.SetAgentTasks(tasks)
 					defer c.server.SetAgentTasks(nil)
 				}
@@ -338,16 +349,20 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 	if err != nil {
 		return err
 	}
-	var quick wakeupWatcher
-	if !cfg.Benchmark.RealtimeText {
-		quick, err = startQuickCaptureGPIOWatcher(cfg, c.server, c.newWatcher)
+	c.startQuickCapture(cfg)
+	c.startVoice(cfg, dialog)
+	return nil
+}
+
+func (c *inputLifecycle) startQuickCapture(cfg agent.Config) {
+	if cfg.Benchmark.RealtimeText {
+		return
 	}
+	quick, err := startQuickCaptureGPIOWatcher(cfg, c.server, c.newWatcher)
 	if err != nil {
 		logging.Warnf("agent", "quick_capture", "GPIO trigger disabled: %v", err)
 	}
 	c.quick = quick
-	c.startVoice(cfg, dialog)
-	return nil
 }
 
 func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bool), error) {
@@ -456,6 +471,68 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	}, nil
 }
 
+// clearHistory drains the realtime consumer and joins its task manager before
+// replacing queue state. Keep the loop stopped until the history clear ends.
+func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Context) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.quiescing.Load() {
+		return fmt.Errorf("input controller is closing")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cfg := c.cfg
+	if cfg.InputModeOrDefault() == "realtime" && c.shutdown != nil {
+		c.shutdownVoice()
+		<-c.done
+		defer func() {
+			if !c.quiescing.Load() {
+				c.startVoice(cfg, c.dialog)
+			}
+		}()
+	}
+	path := agentpath.RealtimeEventQueueFile(cfg.ConfigDir)
+	if _, err := os.Stat(path); err == nil {
+		if err := eventqueue.ResetFile(path); err != nil {
+			return fmt.Errorf("clear realtime event queue: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect realtime event queue: %w", err)
+	}
+	return clear(ctx)
+}
+
+// handoffReset stops inputs while the old user's data is cleared. Config Web
+// restarts the daemon on success. On failure the current input loop can resume.
+func (c *inputLifecycle) handoffReset(ctx context.Context, reset func(context.Context) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed {
+		return reset(ctx)
+	}
+	if c.quick != nil {
+		c.quick.Stop()
+		c.quick = nil
+	}
+	if c.shutdown != nil {
+		c.shutdownVoice()
+		<-c.done
+	}
+	if err := reset(ctx); err != nil {
+		if !c.quiescing.Load() {
+			c.startQuickCapture(c.cfg)
+			c.startVoice(c.cfg, c.dialog)
+		}
+		return err
+	}
+	c.closeLocked()
+	return nil
+}
+
 // StopForShutdown marks the lifecycle as closing so a configuration
 // preparation cancelled by Runtime.StopConfigReloads leaves the drained voice
 // loop stopped instead of restarting it. Call before StopConfigReloads.
@@ -466,6 +543,10 @@ func (c *inputLifecycle) StopForShutdown() {
 func (c *inputLifecycle) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closeLocked()
+}
+
+func (c *inputLifecycle) closeLocked() {
 	if c.closed {
 		return
 	}
