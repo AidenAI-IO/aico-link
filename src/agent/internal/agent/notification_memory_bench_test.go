@@ -86,7 +86,7 @@ func BenchmarkNotificationMemoryProcessBatch(b *testing.B) {
 			b.Fatal(err)
 		}
 		model := &episodeMemoryScriptedModel{responses: []string{notificationIgnoreBatchResponse(events)}}
-		processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
+		processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(b, nativeFixture(model), nil))
 		processor.context.setConsumeDisabledForBenchmark(true)
 		b.StartTimer()
 		if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {

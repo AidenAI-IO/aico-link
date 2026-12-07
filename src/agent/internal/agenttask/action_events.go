@@ -63,6 +63,12 @@ func (m *Manager) restoreActionsLocked() error {
 		if key != actionCheckpointPrefix+cp.Task.ID || cp.ActionID == "" || cp.Task.PendingUserAction == nil || cp.Revision == 0 {
 			return fmt.Errorf("invalid action checkpoint %s", key)
 		}
+		// A checkpoint restores a task this manager no longer holds. A live
+		// entry, which a long-lived manager can keep across queue reattach,
+		// is already current.
+		if _, live := m.tasks[cp.Task.ID]; live {
+			continue
+		}
 		revision := max(cp.Revision, cp.ResumeRevision)
 		cp.Task.GoalRevision = revision
 		item := &entry{task: cp.Task, goalRevision: revision, appliedRevision: cp.Revision, action: &cp, conversationID: cp.SessionID}
@@ -152,6 +158,11 @@ func (m *Manager) MarkActionPrompted(taskID, actionID string) error {
 }
 
 func (m *Manager) saveActionLocked(item *entry, next *actionCheckpoint) error {
+	if m.deliveryQueue == nil {
+		// Detached: the action survives only in memory.
+		item.action = next
+		return nil
+	}
 	var data json.RawMessage
 	if next != nil {
 		data = encodeEvent(next)

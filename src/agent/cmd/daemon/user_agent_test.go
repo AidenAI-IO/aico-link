@@ -17,7 +17,7 @@ import (
 
 type userAgentRunnerFunc func(context.Context, string) (string, error)
 
-func (f userAgentRunnerFunc) Run(ctx context.Context, input string) (string, error) {
+func (f userAgentRunnerFunc) Run(ctx context.Context, _ agenttask.Task, input string) (string, error) {
 	return f(ctx, input)
 }
 
@@ -269,8 +269,9 @@ func TestUserAgentTaskDeliveryRecoversAfterReopenFailure(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("input did not recover automatically")
 			}
+			// The process-lifetime manager is rebound with a reopened queue.
 			c.mu.Lock()
-			recovered := c.tasks != nil && c.tasks != old && r.WorkerTasks() == c.tasks
+			recovered := c.tasks == old && c.tasks.DeliveryQueue() != nil && r.WorkerTasks() == c.tasks
 			c.mu.Unlock()
 			if !recovered {
 				t.Fatal("task service was not rebound")
@@ -351,5 +352,44 @@ func TestClassicTaskReportRetriesAckWithoutDuplicatingNotice(t *testing.T) {
 	}
 	if len(q.ListPending()) != 0 {
 		t.Fatal("ACK retry did not settle event")
+	}
+}
+
+// Clearing history suspends and reattaches the process-lifetime task manager
+// that memory maintenance shares, instead of closing it.
+func TestHistoryClearKeepsTheSharedTaskManagerOpen(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "realtime"
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.QuickCapture.Enabled = new(bool)
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := agent.NewServer(r, ":0")
+	defer s.Close()
+	c := newInputLifecycle(r, s)
+	c.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
+	c.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, _ <-chan struct{}) { <-shutdown }
+	if err := c.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.tasks != r.TaskManager() {
+		t.Fatal("the daemon does not use the runtime's shared task manager")
+	}
+	if err := c.clearHistory(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	tasks := c.tasks
+	c.mu.Unlock()
+	if tasks != r.TaskManager() || tasks.DeliveryQueue() == nil {
+		t.Fatal("history clear did not reattach the shared manager")
+	}
+	if _, err := r.TaskManager().Submit(agenttask.Request{Kind: agenttask.KindRecap, Prompt: "recap", Silent: true}); err != nil {
+		t.Fatalf("shared manager rejects memory recaps after a history clear: %v", err)
 	}
 }

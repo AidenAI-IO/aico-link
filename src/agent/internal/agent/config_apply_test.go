@@ -19,6 +19,7 @@ import (
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/useragent"
 
 	langtools "github.com/tmc/langchaingo/tools"
@@ -493,7 +494,7 @@ func TestConfigApplyPromptSettingKeepsConversation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configDir := ensureTestConfigDir(t, t.TempDir())
-			llmModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("first answer"), contentResponse("second answer")}}
+			llmModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("first answer"), contentResponse("GUI answer"), contentResponse("second answer")}}
 			cfg := Config{
 				ConfigDir:     configDir,
 				Model:         ModelConfig{Provider: "fake", Model: "test-model"},
@@ -514,6 +515,9 @@ func TestConfigApplyPromptSettingKeepsConversation(t *testing.T) {
 			tc.change(&next)
 			if err := runtime.ApplyConfigSnapshot(next); err != nil {
 				t.Fatalf("ApplyConfigSnapshot() error = %v", err)
+			}
+			if _, err := runtime.Run(context.Background(), RunRequest{Input: "separate task", Worker: &agenttask.Request{Kind: agenttask.KindGUI}}); err != nil {
+				t.Fatalf("GUI Run() error = %v", err)
 			}
 			if _, err := runtime.Run(context.Background(), RunRequest{Input: "second question"}); err != nil {
 				t.Fatalf("second Run() error = %v", err)

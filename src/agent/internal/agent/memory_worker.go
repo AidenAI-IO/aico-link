@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"aico-agent/internal/agenttask"
 )
 
 const defaultMemoryWorkerIdleDelay = 5 * time.Minute
@@ -432,6 +434,7 @@ func (w *MemoryWorker) finishBatch(result MemoryBatchResult, err error) {
 		w.currentDone = nil
 	}
 	w.running = false
+	wokeWhileRunning := w.pending
 	if result.HasPending {
 		w.pending = true
 	}
@@ -440,6 +443,12 @@ func (w *MemoryWorker) finishBatch(result MemoryBatchResult, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, agenttask.ErrKindBusy):
+		if wokeWhileRunning {
+			w.scheduleLocked(w.delayFor(time.Now()))
+		} else {
+			w.scheduleLocked(w.idleDelay)
+		}
 	case err != nil:
 		w.scheduleLocked(w.idleDelay)
 	case continuePending:
@@ -500,7 +509,16 @@ func (w *MemoryWorker) runBatch() {
 	batchCtx, batchCancel := w.startBatchLocked(w.ctx)
 	w.mu.Unlock()
 
+	// Idle producers yield an occupied kind to its current task.
+	batchCtx = context.WithValue(batchCtx, memoryIdleContextKey{}, true)
 	_, _ = w.executeBatch(batchCtx, batchCancel)
+}
+
+type memoryIdleContextKey struct{}
+
+func memoryMaintenanceIdle(ctx context.Context) bool {
+	idle, _ := ctx.Value(memoryIdleContextKey{}).(bool)
+	return idle
 }
 
 func (w *MemoryWorker) delayFor(due time.Time) time.Duration {

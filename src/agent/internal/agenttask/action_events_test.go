@@ -3,6 +3,7 @@ package agenttask
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ type checkpointActionRunner struct {
 	resumed chan string
 }
 
-func (r checkpointActionRunner) Run(ctx context.Context, prompt string) (string, error) {
+func (r checkpointActionRunner) Run(ctx context.Context, _ Task, prompt string) (string, error) {
 	id, record := ConversationFromContext(ctx)
 	if prompt == "open the app" {
 		err := UserActionPublisherFromContext(ctx)(UserAction{Reason: "authentication", BackendSessionID: "before-compaction"})
@@ -134,7 +135,7 @@ func TestWaitingActionRejectsConfirmationAfterContextReplacement(t *testing.T) {
 
 type durableActionTestRunner func(context.Context, string) (string, error)
 
-func (r durableActionTestRunner) Run(ctx context.Context, prompt string) (string, error) {
+func (r durableActionTestRunner) Run(ctx context.Context, _ Task, prompt string) (string, error) {
 	return r(ctx, prompt)
 }
 
@@ -257,5 +258,125 @@ func TestShutdownPreservesConfirmedActionWhileOriginalRunFinishes(t *testing.T) 
 				t.Fatal("confirmed task did not resume after restart")
 			}
 		})
+	}
+}
+
+// Suspending the shared manager does what closing a per-session manager did,
+// while the manager and its silent work keep running: a waiting action stays
+// in its checkpoint for the next queue, and other visible work is cancelled
+// with its outcome recorded before the queue is released.
+func TestSuspendReleasesTheQueueAndKeepsWaitingActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	queue, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := checkpointActionRunner{resumed: make(chan string, 1)}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	changed := queue.Subscribe()
+	paused, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("action was not published")
+	}
+	blocking := &fakeRunner{started: make(chan string, 1), release: make(chan struct{})}
+	m.SetRunner(blocking)
+	running, err := m.Submit(Request{Kind: KindBackground, Prompt: "long work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-blocking.started
+	recap, err := m.Submit(Request{Kind: KindRecap, Prompt: "recap", Silent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-blocking.started
+
+	m.Suspend()
+	if m.DeliveryQueue() != nil {
+		t.Fatal("queue still attached")
+	}
+	if task, _ := m.Query(running.ID); task.Status != StatusCancelled {
+		t.Fatalf("visible work after suspend = %s", task.Status)
+	}
+	if _, ok := m.Query(paused.ID); ok {
+		t.Fatal("a waiting action stayed in memory instead of its checkpoint")
+	}
+	if task, _ := m.Query(recap.ID); task.Status != StatusRunning {
+		t.Fatalf("silent work after suspend = %s", task.Status)
+	}
+	close(blocking.release)
+	if _, err := m.Create("still accepting work"); err != nil {
+		t.Fatalf("suspended manager rejected work: %v", err)
+	}
+
+	reopened, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancelledRecorded bool
+	for _, event := range reopened.ListPending() {
+		if task, ok := DecodeFinished(event.Event); ok && task.ID == running.ID && task.Status == StatusCancelled {
+			cancelledRecorded = true
+		}
+	}
+	if !cancelledRecorded {
+		t.Fatal("the cancelled outcome was not recorded before the queue was released")
+	}
+	m.SetRunner(runner)
+	if err := m.SetDeliveryQueue(reopened); err != nil {
+		t.Fatal(err)
+	}
+	if task, ok := m.Query(paused.ID); !ok || task.PendingUserAction == nil {
+		t.Fatalf("waiting action was not restored: %+v ok=%t", task, ok)
+	}
+}
+
+// A result whose persistence is being retried settles in memory once the
+// queue is detached, instead of writing through a missing queue.
+func TestFinishRetryAfterQueueDetach(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory permission that makes the write fail")
+	}
+	dir := t.TempDir()
+	queue, err := eventqueue.Open(filepath.Join(dir, "events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{started: make(chan string, 1), release: make(chan struct{}), result: "done"}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Create("open the app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	// Writes fail from now on, so the finish enters its retry loop.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	close(runner.release)
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := m.Query(task.ID); got.Status.terminal() {
+		t.Fatalf("finish was not retried: %+v", got)
+	}
+	if err := m.SetDeliveryQueue(nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, m, task.ID, StatusCompleted)
+	if terminal := m.DrainTerminalTasks(); len(terminal) != 1 || terminal[0].Result != "done" {
+		t.Fatalf("terminal = %+v", terminal)
 	}
 }

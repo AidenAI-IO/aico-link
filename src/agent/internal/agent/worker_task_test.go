@@ -1,0 +1,657 @@
+package agent
+
+import (
+	"aico-agent/internal/agent/compactor"
+	"aico-agent/internal/agent/contextmanager"
+	"context"
+	"errors"
+	"fmt"
+	"github.com/tmc/langchaingo/chains"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/stream"
+	"aico-agent/internal/useragent"
+	"github.com/tmc/langchaingo/llms"
+	langtools "github.com/tmc/langchaingo/tools"
+)
+
+func testWorkerTasks(t testing.TB, m model.Model, logger *Logger) *agenttask.Manager {
+	rt := &Runtime{models: m, logger: logger}
+	manager := rt.TaskManager()
+	t.Cleanup(manager.Close)
+	return manager
+}
+
+func TestWorkerCommitsMemoryWhileDeviceRuntimeIsBusy(t *testing.T) {
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("edit-coffee", "edit", `{"file":"user.md","op":"add","line":"- 用户喝无糖咖啡"}`),
+		contentResponse("DONE"),
+	}}
+	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
+		memoryPlane: NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)}
+	runtime.initRunGate()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	unlock, err := runtime.lockRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	manager := runtime.TaskManager()
+	defer manager.Close()
+	processor := &memoryDocsProcessor{runtime: runtime}
+	store := runtime.memoryDocStore()
+	if err := store.AppendMaterial([]string{"以后咖啡都喝无糖"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := processor.ProcessBatch(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[0], "以后咖啡都喝无糖") || !runtimeModelCallContains(model.messages[0], "Consolidate pending user memory.") {
+		t.Fatalf("worker did not run on current material: %v", model.messages)
+	}
+	for _, tools := range model.tools {
+		if len(tools) != len(documentTools) {
+			t.Fatalf("worker received tools %+v", tools)
+		}
+	}
+	docs, err := store.Read()
+	if err != nil || docs.User != "- 用户喝无糖咖啡" {
+		t.Fatalf("user.md = %q, err = %v", docs.User, err)
+	}
+	if _, err := processor.ProcessBatch(ctx, nil); err != nil || model.callCount != 2 {
+		t.Fatalf("consumed material executed again: calls=%d err=%v", model.callCount, err)
+	}
+}
+
+func TestIdleMemoryDocsDoesNotEnqueueWhenNothingIsPending(t *testing.T) {
+	runtime := &Runtime{}
+	manager := runtime.TaskManager()
+	defer manager.Close()
+	processor := &memoryDocsProcessor{runtime: runtime}
+	ctx := context.WithValue(context.Background(), memoryIdleContextKey{}, true)
+	if _, err := processor.ProcessBatch(ctx, nil); err != nil || len(manager.Outstanding()) != 0 {
+		t.Fatalf("err=%v outstanding=%v", err, manager.Outstanding())
+	}
+}
+
+func TestWorkerUserMessageKeepsAFollowUpWithItsGoal(t *testing.T) {
+	if got := WorkerUserMessage("open the app", "open the app"); got != "open the app" {
+		t.Fatalf("first run = %q", got)
+	}
+	got := WorkerUserMessage("open the app", "The user finished signing in.")
+	if !strings.Contains(got, "open the app") || !strings.Contains(got, "finished signing in") {
+		t.Fatalf("follow-up = %q", got)
+	}
+	updated := "The task goal has been updated. Replace the previous goal with this complete new goal:\nopen settings"
+	if got := WorkerUserMessage("open settings", updated); got != updated {
+		t.Fatalf("goal update was wrapped again: %q", got)
+	}
+}
+
+// The producing transaction must retain its material when it cannot run
+// its own task, even if some other task finishes successfully.
+func TestIdleMemoryRetriesAfterQueueContention(t *testing.T) {
+	for _, blockedKind := range []agenttask.Kind{agenttask.KindRecap, agenttask.KindGUI} {
+		t.Run(string(blockedKind), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			idle := context.WithValue(ctx, memoryIdleContextKey{}, true)
+			store := newMemoryDocStore(t.TempDir())
+			if err := store.AppendMaterial([]string{"remember coffee"}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
+			manager := agenttask.NewManager(runner)
+			defer manager.Close()
+			blocked, err := manager.Submit(agenttask.Request{Kind: blockedKind, Prompt: "occupied"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inFlight := runner.next(t)
+			consolidator := &memoryDocsConsolidator{store: store, tasks: manager, location: time.UTC, now: time.Now}
+			if blockedKind == agenttask.KindGUI {
+				var queued []string
+				for {
+					task, err := manager.Submit(agenttask.Request{Kind: blockedKind, Prompt: "queued"})
+					if err != nil {
+						break
+					}
+					queued = append(queued, task.ID)
+				}
+				if err := consolidator.ConsolidateIfStale(idle); err == nil {
+					t.Fatal("full queue accepted memory task")
+				}
+				for _, id := range queued {
+					if _, _, err := manager.Cancel(id); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else if err := consolidator.ConsolidateIfStale(idle); !errors.Is(err, agenttask.ErrKindBusy) {
+				t.Fatalf("busy recap: %v", err)
+			}
+			inFlight.done <- "DONE"
+			if _, err := manager.Wait(ctx, blocked.ID); err != nil {
+				t.Fatal(err)
+			}
+			m := &scriptedModel{responses: []*llms.ContentResponse{
+				toolCallResponse("retry", "edit", `{"file":"user.md","op":"add","line":"- coffee"}`), contentResponse("DONE"),
+			}}
+			manager.SetRunner(runtimeWorker{&Runtime{models: &testModelResolver{model: m}}})
+			if err := consolidator.ConsolidateIfStale(idle); err != nil {
+				t.Fatal(err)
+			}
+			docs, err := store.Read()
+			if err != nil || docs.User != "- coffee" || !runtimeModelCallContains(m.messages[0], "remember coffee") {
+				t.Fatalf("retry docs=%+v err=%v", docs, err)
+			}
+		})
+	}
+}
+
+func TestWorkerCancellationKeepsUncommittedMemory(t *testing.T) {
+	store := newMemoryDocStore(t.TempDir())
+	if err := store.AppendMaterial([]string{"keep this input"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
+	manager := agenttask.NewManager(runner)
+	defer manager.Close()
+	producer := &memoryDocsConsolidator{store: store, tasks: manager, now: time.Now, location: time.UTC}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- producer.ConsolidateIfStale(ctx) }()
+	run := runner.next(t)
+	cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting producer returned %v", err)
+	}
+	select {
+	case <-run.ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("worker kept running after producer cancellation")
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	material, err := store.readMaterialLocked()
+	if err != nil || len(material) != 1 {
+		t.Fatalf("retry material=%v err=%v", material, err)
+	}
+}
+
+type workerReplayModel struct {
+	*scriptedModel
+	history []messages.Message
+}
+
+func (m *workerReplayModel) GenerateContentFromMessageList(ctx context.Context, list []messages.Message, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	m.history = list
+	return m.GenerateContent(ctx, messages.ConvertMessageList(list), opts...)
+}
+
+func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lookup := toolCallResponse("lookup", "lookup", `{}`)
+	lookup.Choices[0].ReasoningContent = "provider reasoning for lookup"
+	model := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{lookup, contentResponse("ready")}}}
+	manager := testWorkerTasks(t, model, nil)
+	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Check the release.", Prompt: "Get the status.", Tools: []agenttask.Tool{agenttask.Bind(memoryTool{
+		name: "lookup", description: "Look up the release", schema: objectArgsSchema(nil),
+		call: func(string) (string, error) { return "release-available", nil },
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.Wait(ctx, task.ID)
+	if err != nil || result.Result != "ready" || len(model.messages) != 2 || !runtimeModelCallToolResponseContains(model.messages[1], "release-available") {
+		t.Fatalf("background task=%+v calls=%d err=%v", result, len(model.messages), err)
+	}
+	for _, msg := range model.history {
+		if msg.ReasoningContent == lookup.Choices[0].ReasoningContent {
+			return
+		}
+	}
+	t.Fatal("second tool turn lost the provider's reasoning content")
+}
+
+// A goal update reaches the running worker as a steer in its own transcript,
+// so the run keeps what it already did instead of starting over.
+func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("old goal done"), contentResponse("new goal done")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	var delivered bool
+	result, err := runtime.Run(ctx, RunRequest{
+		Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "old goal"},
+		Input:  "old goal",
+		FinalSteerProvider: func(context.Context) (RunSteerMessage, bool) {
+			if delivered {
+				return RunSteerMessage{}, false
+			}
+			delivered = true
+			return RunSteerMessage{ID: "goal_2", Content: "The goal changed. Now complete new goal.", Timestamp: time.Now()}, true
+		},
+	})
+	if err != nil || result.Output != "new goal done" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "old goal done") || !runtimeModelCallContains(model.messages[1], "Now complete new goal.") {
+		t.Fatalf("second call lacks the earlier turn or the steer: %v", model.messages)
+	}
+}
+
+func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("handoff-1", "request_user_action", `{"reason":"authentication","details":"approve sign-in on phone"}`),
+		contentResponse("sign-in finished"),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	rt.stateManager.SetState("device_battery", "88%")
+
+	var paused string
+	var handoffReason string
+	req := RunRequest{
+		Input: "open the banking app",
+		Worker: &agenttask.Request{
+			Kind:         agenttask.KindGUI,
+			SystemPrompt: "Operate the banking app.",
+			Tools:        agenttask.NamedTools("request_user_action"),
+		},
+		UserActionHandler: func(_ context.Context, h HumanHandoffRequest) error {
+			handoffReason = h.Reason
+			return nil
+		},
+		FreshConversation:          true,
+		OnTaskConversationComplete: func(id string) { paused = id },
+	}
+	if _, err := rt.RunWorker(context.Background(), "task-bank", req); err != nil {
+		t.Fatalf("first GUI run error = %v", err)
+	}
+	if handoffReason != "authentication" || paused == "" || paused != rt.WorkerSessionID("task-bank") {
+		t.Fatalf("handoff=%q checkpoint=%q worker session=%q", handoffReason, paused, rt.WorkerSessionID("task-bank"))
+	}
+	if !runtimeModelCallContains(m.messages[0], "device_battery: 88%") {
+		t.Fatalf("GUI worker missed state hook injection: %+v", m.messages[0])
+	}
+
+	resumed, err := rt.RunWorker(context.Background(), "task-bank", RunRequest{
+		Input:              "user finished sign-in",
+		TaskConversationID: paused,
+		Worker:             req.Worker,
+	})
+	if err != nil || resumed.Output != "sign-in finished" {
+		t.Fatalf("resumed run = %+v, err = %v", resumed, err)
+	}
+	if !runtimeModelCallContains(m.messages[1], "open the banking app") || !runtimeModelCallContains(m.messages[1], "user finished sign-in") {
+		t.Fatalf("resumed GUI run lost prior conversation: %+v", m.messages[1])
+	}
+	if err := rt.ValidateWorkerContext("task-bank", paused); err != nil {
+		t.Fatalf("paused checkpoint no longer validates: %v", err)
+	}
+}
+
+func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("w1", "weather", `{"city":"Hangzhou"}`),
+		contentResponse("Sunny 22C"),
+	}}
+	weatherTool := memoryTool{
+		name: "weather", description: "Check weather", schema: objectArgsSchema(map[string]any{"city": stringArgSchema("City")}),
+		call: func(string) (string, error) { return "22C sunny", nil },
+	}
+	rt := &Runtime{
+		config: Config{ConfigDir: t.TempDir()},
+		models: &testModelResolver{model: m, spec: model.ModelSpec{Provider: "anthropic", Name: "claude-sonnet-4", ContextWindow: 100000}},
+		tools:  &ToolSet{tools: map[string]langtools.Tool{"weather": weatherTool}},
+	}
+	rt.initRunGate()
+	unlock, err := rt.lockRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	manager := rt.TaskManager()
+	defer manager.Close()
+	task, err := manager.Submit(agenttask.Request{
+		Kind:         agenttask.KindBackground,
+		SystemPrompt: "Report the weather.",
+		Prompt:       "How is Hangzhou?",
+		Tools:        agenttask.NamedTools("weather"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := manager.Wait(ctx, task.ID)
+	if err != nil || got.Status != agenttask.StatusCompleted || got.Result != "Sunny 22C" {
+		t.Fatalf("background task = %+v, err = %v", got, err)
+	}
+	if runtimeModelCallContains(m.messages[0], visualCoordinateInstruction) {
+		t.Fatalf("non-visual Anthropic worker received visual coordinate prompt: %+v", m.messages[0])
+	}
+}
+
+type workerStreamSink struct {
+	events []stream.Event
+}
+
+func (s *workerStreamSink) Emit(_ context.Context, event stream.Event) error {
+	s.events = append(s.events, event)
+	return nil
+}
+
+func TestWorkerEmitsStreamEventsAndPrunesInMemoryContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	largeOutput := strings.Repeat("alpha beta gamma delta ", 120)
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("f1", "fetch", `{"q":"1"}`),
+		toolCallResponse("f2", "fetch", `{"q":"2"}`),
+		toolCallResponse("f3", "fetch", `{"q":"3"}`),
+		contentResponse("all summarized"),
+	}}
+	fetchTool := agenttask.Bind(memoryTool{
+		name: "fetch", description: "Fetch a long page", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
+		call: func(string) (string, error) { return largeOutput, nil },
+	})
+	configDir := t.TempDir()
+	rt := &Runtime{
+		config: Config{ConfigDir: configDir},
+		models: &testModelResolver{model: m, spec: model.ModelSpec{Provider: "openai", Name: "gpt-test", ContextWindow: 4000}},
+	}
+	sink := &workerStreamSink{}
+	result, err := rt.Run(ctx, RunRequest{
+		Input:       "Summarize pages",
+		StreamSink:  sink,
+		StreamScope: stream.EventScope{TaskID: "task_bg_1"},
+		Worker: &agenttask.Request{
+			Kind:         agenttask.KindBackground,
+			SystemPrompt: "Summarize fetched pages.",
+			Prompt:       "Summarize pages",
+			Tools:        []agenttask.Tool{fetchTool},
+			MaxTokens:    1000,
+		},
+	})
+	if err != nil || result.Output != "all summarized" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	var sawStarted, sawToolCall, sawToolDone, sawTerminal bool
+	for _, ev := range sink.events {
+		switch ev.Kind {
+		case stream.EventRunStarted:
+			sawStarted = true
+		case stream.EventToolCallReady:
+			sawToolCall = true
+		case stream.EventToolCompleted:
+			sawToolDone = true
+		case stream.EventRunTerminal:
+			sawTerminal = true
+		}
+	}
+	if !sawStarted || !sawToolCall || !sawToolDone || !sawTerminal {
+		t.Fatalf("missing stream events: started=%t tool=%t done=%t terminal=%t events=%d", sawStarted, sawToolCall, sawToolDone, sawTerminal, len(sink.events))
+	}
+	// Ephemeral worker budget pruning/compaction must never write backend chunks.
+	if _, err := os.Stat(filepath.Join(agentpath.ContextManagerSessionFolder(configDir), "chunks")); !os.IsNotExist(err) {
+		t.Fatalf("in-memory worker wrote backend chunks: %v", err)
+	}
+	// Silent recap tasks must not emit stream events.
+	silentSink := &workerStreamSink{}
+	silentModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
+	silentRT := &Runtime{models: &testModelResolver{model: silentModel, spec: model.ModelSpec{ContextWindow: 4000}}}
+	if _, err := silentRT.Run(ctx, RunRequest{
+		Input:      "Recap",
+		StreamSink: silentSink,
+		Worker:     &agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Recap", Silent: true},
+	}); err != nil {
+		t.Fatalf("silent recap error = %v", err)
+	}
+	if len(silentSink.events) != 0 {
+		t.Fatalf("silent recap emitted %d stream events", len(silentSink.events))
+	}
+}
+
+// A model reload during a worker run applies to later runs. The active run
+// keeps the generation, spec and options it started with.
+func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	first := &scriptedModel{responses: []*llms.ContentResponse{toolCallResponse("swap", "swap", `{}`), contentResponse("DONE")}}
+	second := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
+	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first"}}
+	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second"}}
+	runtime := &Runtime{models: manager}
+	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(string) (string, error) {
+		manager.replacement.Store(next)
+		return "reloaded", nil
+	}})
+	request := RunRequest{Input: "work", Worker: &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{swap}}}
+	if _, err := runtime.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.messages) != 2 || len(second.messages) != 0 {
+		t.Fatalf("calls first=%d second=%d, want the whole run on the first generation", len(first.messages), len(second.messages))
+	}
+	if _, err := runtime.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.messages) != 1 {
+		t.Fatalf("a later run did not use the reloaded model: calls=%d", len(second.messages))
+	}
+}
+
+// A built model belongs to the configuration it was built from. Its spec
+// callback does not follow the root manager to a later reload.
+func TestBuiltModelSpecStaysWithItsGeneration(t *testing.T) {
+	root := NewModelManager(ModelConfig{Provider: "fake", Model: "first", ModelMaxOutputTokens: 4096}, ProxyConfig{})
+	build := root.buildContext()
+	root.replaceConfig(ModelConfig{Provider: "fake", Model: "second", ModelMaxOutputTokens: 8192}, t.TempDir())
+	if got := build.ModelSpec().MaxOutput; got != 4096 {
+		t.Fatalf("built model spec followed the reload: max output %d", got)
+	}
+	if got := root.Spec().MaxOutput; got != 8192 {
+		t.Fatalf("root spec = %d, want the reloaded 8192", got)
+	}
+}
+
+// A pinned generation copies only provider metadata that finished loading,
+// so it fetches its own instead of waiting on the root's pending fetch.
+func TestPinnedGenerationCopiesOnlyLoadedProviderMetadata(t *testing.T) {
+	root := NewModelManager(ModelConfig{Provider: "fake", Model: "first"}, ProxyConfig{})
+	root.providerSpecFetchStarted = true
+	if gen := root.generation(); gen.providerSpecFetchStarted || gen.providerSpecLoaded {
+		t.Fatalf("pinned generation copied a pending fetch: started=%t loaded=%t", gen.providerSpecFetchStarted, gen.providerSpecLoaded)
+	}
+}
+
+// Queued work never waits for foreground admission: a memory recap runs while
+// the user agent is busy with a request.
+func TestRecapDoesNotWaitForTheUserAgent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	busy, release := make(chan struct{}), make(chan struct{})
+	runtime.userController = useragent.New[RunRequest, RunResult](useragent.Classic)
+	runtime.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](func(context.Context, RunRequest) (RunResult, error) {
+		close(busy)
+		<-release
+		return RunResult{}, nil
+	}))
+	defer close(release)
+	go func() { _, _ = runtime.Run(context.Background(), RunRequest{Input: "hello", WaitForIdle: true}) }()
+	<-busy
+	result, err := runtime.Run(ctx, RunRequest{Input: "consolidate", Worker: &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Recap.", Prompt: "consolidate"}})
+	if err != nil || result.Output != "DONE" {
+		t.Fatalf("recap behind a busy user agent: result=%+v err=%v", result, err)
+	}
+}
+
+// Recap and background workers do not take the Worker lane, which serializes
+// device work, so they run while a GUI task holds it.
+func TestInMemoryWorkersDoNotWaitForTheGUILane(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
+	runtime := &Runtime{models: &testModelResolver{model: model}}
+	unlock, err := runtime.lockWorkerExecution(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	for _, kind := range []agenttask.Kind{agenttask.KindRecap, agenttask.KindBackground} {
+		if _, err := runtime.RunWorker(ctx, "task-"+string(kind), RunRequest{Input: "work", Worker: &agenttask.Request{Kind: kind, SystemPrompt: "Work.", Prompt: "work"}}); err != nil {
+			t.Fatalf("%s waited for the GUI lane: %v", kind, err)
+		}
+	}
+}
+
+// The output reservation comes from the pinned generation's configuration,
+// not from a configuration reloaded after the worker started.
+func TestWorkerOutputReservationFollowsThePinnedGeneration(t *testing.T) {
+	root := NewModelManager(ModelConfig{Provider: "fake", Model: "first", MaxResponseTokens: 4096}, ProxyConfig{})
+	pinned := root.generation()
+	root.replaceConfig(ModelConfig{Provider: "fake", Model: "second", MaxResponseTokens: 512}, t.TempDir())
+	live := Config{Model: ModelConfig{Provider: "fake", Model: "second", MaxResponseTokens: 512}}
+	if got := workerOutputReservation(pinned, live, 0); got != 4096 {
+		t.Fatalf("reservation = %d, want the pinned generation's 4096", got)
+	}
+	if got := workerOutputReservation(pinned, live, 1000); got != 1000 {
+		t.Fatalf("task budget = %d, want 1000", got)
+	}
+}
+
+// Threshold and overflow compaction of an in-memory worker keep the summary
+// in memory: no chunk reaches the root Runtime's searchable history.
+func TestEphemeralCompactionWritesNoChunk(t *testing.T) {
+	configDir := ensureTestConfigDir(t, t.TempDir())
+	rt := &Runtime{config: Config{ConfigDir: configDir}}
+	summarizer := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary of the earlier turns")}}
+	list := []messages.Message{{Role: messages.MessageRoleSystem, Content: "Work."}}
+	for i := 0; i < 12; i++ {
+		list = append(list,
+			messages.Message{Role: messages.MessageRoleUser, Content: fmt.Sprintf("private step %d", i), Timestamp: time.Now()},
+			messages.Message{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("done %d", i), Timestamp: time.Now()})
+	}
+	budget := &runContextBudget{runtime: rt, compactor: compactor.NewCompactor(compactor.DefaultProtectRule, summarizer), ephemeral: true}
+	if _, compacted, err := budget.compact(context.Background(), contextmanager.NewInMemory(list), "test"); err != nil || !compacted {
+		t.Fatalf("fixture did not compact: compacted=%t err=%v", compacted, err)
+	}
+	if _, err := os.Stat(filepath.Join(agentpath.ContextManagerSessionFolder(configDir), "chunks")); !os.IsNotExist(err) {
+		t.Fatalf("an in-memory worker wrote a chunk to the shared history: %v", err)
+	}
+}
+
+// A GUI task dispatched without its own tool list uses the catalog current
+// when it runs, so a tool that disappeared while it waited does not fail it.
+func TestGUIWorkerWithoutAToolListUsesTheCurrentCatalog(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Opened.")}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	request := RunRequest{Input: "open settings", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Prompt: "open settings"}}
+	if _, err := rt.RunWorker(context.Background(), "task-catalog", request); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range model.tools[0] {
+		names = append(names, tool.Function.Name)
+	}
+	if !slices.Contains(names, "request_user_action") {
+		t.Fatalf("worker tools = %v, want the current catalog", names)
+	}
+	if !runtimeModelCallContains(model.messages[0], rt.WorkerSystemPrompt()) {
+		t.Fatal("worker did not use the current GUI system prompt")
+	}
+}
+
+// ConAct tools a task names explicitly are unavailable while ConAct is off,
+// like any other missing tool, instead of being dropped silently.
+func TestGUIWorkerRejectsConActToolsWhileConActIsOff(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly.", Benchmark: BenchmarkConfig{Headless: true}})
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{}}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	if rt.ConfigSnapshot().supportsConact() {
+		t.Fatal("fixture: ConAct is on")
+	}
+	request := RunRequest{Input: "fold", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Prompt: "fold", Tools: agenttask.NamedTools(conactFold)}}
+	if _, err := rt.RunWorker(context.Background(), "task-conact", request); err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("err = %v, want the ConAct tool reported unavailable", err)
+	}
+}
+
+type windowedTruncatingModel struct {
+	window     int
+	prompt     int
+	maxTokens  []int
+	truncateAt int
+}
+
+func (m *windowedTruncatingModel) GenerateContent(_ context.Context, _ []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	var options llms.CallOptions
+	for _, opt := range opts {
+		opt(&options)
+	}
+	m.maxTokens = append(m.maxTokens, options.MaxTokens)
+	reason := "stop"
+	if len(m.maxTokens) <= m.truncateAt {
+		reason = "length"
+	}
+	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "DONE", StopReason: reason, GenerationInfo: map[string]any{"prompt_tokens": m.prompt}}}}, nil
+}
+func (m *windowedTruncatingModel) Call(context.Context, string, ...llms.CallOption) (string, error) {
+	return "", nil
+}
+func (m *windowedTruncatingModel) CallOptions() []chains.ChainCallOption { return nil }
+func (m *windowedTruncatingModel) Spec() model.ModelSpec {
+	return model.ModelSpec{ContextWindow: m.window}
+}
+
+// A truncated reply is retried with more room only as far as the context
+// window allows after the prompt the provider reported.
+func TestWorkerTruncationRetryStaysInsideTheContextWindow(t *testing.T) {
+	capped := &windowedTruncatingModel{window: 16384, prompt: 10000, truncateAt: 1}
+	tracked := &workerModel{Model: capped, maxTokens: 4000}
+	if _, err := tracked.GenerateContent(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(capped.maxTokens) != 2 || capped.maxTokens[0] != 4000 || capped.maxTokens[1] != 6384 {
+		t.Fatalf("max tokens per attempt = %v, want [4000 6384]", capped.maxTokens)
+	}
+	full := &windowedTruncatingModel{window: 16384, prompt: 12384, truncateAt: 1}
+	tracked = &workerModel{Model: full, maxTokens: 4000}
+	if _, err := tracked.GenerateContent(context.Background(), nil); !errors.Is(err, errModelOutputTruncated) || len(full.maxTokens) != 1 {
+		t.Fatalf("err=%v attempts=%v, want truncation without a retry that cannot fit", err, full.maxTokens)
+	}
+}
+
+// With a known context window but no reported prompt usage, the room left is
+// unknown, so a truncated reply fails instead of retrying past the window.
+func TestWorkerTruncationWithoutPromptUsageDoesNotRetry(t *testing.T) {
+	unreported := &windowedTruncatingModel{window: 16384, truncateAt: 1}
+	tracked := &workerModel{Model: unreported, maxTokens: 4000}
+	prompt := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, "summarize")}
+	if _, err := tracked.GenerateContent(context.Background(), prompt); !errors.Is(err, errModelOutputTruncated) || len(unreported.maxTokens) != 1 {
+		t.Fatalf("err=%v attempts=%v, want truncation without a retry", err, unreported.maxTokens)
+	}
+}

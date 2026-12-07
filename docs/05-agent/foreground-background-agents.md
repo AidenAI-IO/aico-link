@@ -8,8 +8,8 @@ Realtime voice mode uses two cooperating agents:
 
 - The realtime voice model is the foreground agent. It owns the live
   conversation and must not wait for device operations or long-running work.
-- The legacy agent loop is the background agent. It executes queued tasks one
-  at a time with the existing runtime tools, memory, and episode recording.
+- The legacy agent loop is the background agent. It executes queued tasks with
+  the existing runtime tools, memory, and episode recording.
 
 The orchestration layer lives in `internal/agenttask`. It owns task data,
 state transitions, queueing, cancellation, and terminal notifications without
@@ -129,8 +129,9 @@ change: it gets its own task through `create_agent_task`, even while other work
 is running, because folding it into running work interrupts that work. Queued
 work reads the replacement goal when it starts. Running work receives the
 replacement as an in-context steer: the current model or tool call is
-interrupted, the updated goal is added to the backend conversation as a user
-message, and the agent loop resumes with the same task ID and backend context.
+interrupted, the updated goal is added to that worker's own conversation as a
+user message, and the agent loop resumes with the same task ID, keeping what
+the run has already done.
 
 `create_agent_task` always starts new work; the code does not check for
 duplicates. The foreground decides from its conversation whether a request
@@ -189,6 +190,12 @@ created -> queued -> running -> completed
                  -> cancelled
 ```
 
+Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the current configuration and tool catalog each time it runs. HTTP task responses expose tool names for the Web UI. Realtime task tools return only the task id, goal, status, outcome, timestamps and any pending user action; the kind, tools, system prompt and input material stay private to execution. Each worker run logs its task id, kind, conversation and tool count.
+
+The manager schedules by `kind`. GUI work uses an isolated device session with state hooks (initial screenshot, device state, and turn memory recall). Background and recap work use a fresh in-memory conversation. All three run the same multi-turn `AgentLoop`. A task that names tools exposes only those. A GUI task that names none, such as one created by the foreground, exposes the current tool catalog; a background or recap task that names none runs without tools. Tasks that borrow device-bound registered tools wait for the shared device runtime and remain preemptible; concurrent-safe registered tools (such as memory, skill, or web lookups) run without holding the device lock. All recap tasks share a single execution slot.
+
+During idle maintenance the memory module reads its fixed sources, snapshots new material, and binds its tools before submitting a recap. An empty batch skips model execution. Active realtime voice sessions and foreground runs pause idle memory maintenance via `MemoryTaskStarted` / `MemoryTaskFinished`. If a recap is already outstanding or the queue is full, the material stays pending and resumes once the occupying recap finishes. History-clear consolidation and explicit notification drains can queue their own recap. Each producer waits for its own task ID, checks completion, validates the staged changes, then writes the documents or facts and advances its cursor. A recap is complete when its final answer is `DONE` on its own (case, Markdown emphasis and closing punctuation are ignored); any other answer, such as a question or a refusal, commits nothing. When a completed run had an edit rejected, its accepted edits are committed, but the batch's saved records are kept and marked integrated instead of deleted, since a rejected entry may not have reached the documents. A run that ends unconfirmed, exhausts its step budget, truncates its output, or has its staged edits rejected counts as a failure of that exact material. Material that joins later starts a new count. After three consecutive failures of the same material, document consolidation drops those messages and marks the batch's records as merged without deleting them, and notification memory advances its cursor past that batch without saving memory. Records the user asked to forget are deleted once the documents are committed, even if the run's deadline expires. A removal that fails is kept in the document state and retried at the start of each later run until the record is gone or has been edited since. While one is pending, the memory worker schedules a retry every five minutes, including after a restart, so it does not wait for new material. Provider outages, cancellation, and queue contention are not counted. A fact review that fails settles without annotations until the facts or `now.md` change. Before publishing memory documents, recap checks the revisions of the source records it read. If one was changed or forgotten, it discards the staged edits and retries from current records. Material arriving after the snapshot is processed on a later pass. Cancelling a producer waiting for a recap cancels its task. Memory recaps run silently and are excluded from foreground `Outstanding()`, Web UI task lists, reorder lists, and `CancelAll()`. Saved notification facts can also annotate an existing matching entry in `now.md` through a task exposing only `annotate_now`. Changes to existing matters or saved facts trigger another review. The worker validates the source facts before publishing an annotation.
+
 Queued cancellation is immediate. Running cancellation first publishes
 `cancelling`; it becomes `cancelled` after the legacy runtime returns from
 context cancellation. Cancellation cannot undo side effects, so a cancelled run
@@ -200,43 +207,43 @@ Task updates follow these state rules:
 
 - `created` or `queued`: replace the stored goal before execution.
 - `running`: replace the stored goal and publish a latest-wins steer to the
-  active backend run.
+  active worker.
 - `running` while waiting for user action: invalidate the old action request
   and resume the task with the replacement goal.
 - `cancelling` or terminal: reject the update.
 
-Every goal has a revision. Persisting a steer in the backend context advances
-the applied revision. If the backend run returns after an update but before
+Every goal has a revision. Persisting a steer in the worker's conversation
+advances the applied revision. If the run returns after an update but before
 persisting it, the manager discards that stale result and immediately runs the
 latest complete goal again. This closes the race between a direct final answer
 and an update arriving after the agent loop's last steer check.
 
-Each task starts in a fresh backend conversation that keeps only the system
-prompt, so earlier tasks' turns and screenshots do not grow its prompt. The
-foreground therefore writes each task as a self-contained description,
-preserving the user's intent, constraints, scope, and relevant known information
-without inventing missing information. The
-manager records the task's latest conversation revision after each run,
-including compaction. Reruns after a goal update or a user action restore that
-task's transcript before adding the new input. If another task ran while it was
-paused, restoration creates a revision of the current conversation containing
-the paused task's messages and the current system prompt. It archives the
-intervening task and preserves its lineage without mixing its turns into the
-resumed task. The previous transcript stays on disk and revisions link to it, so a
-schedule created during an earlier task still resumes; clearing history still
-breaks that link and prevents an old task checkpoint from restoring cleared
-history. The manager keeps the latest revision in memory and persists it with
-any pending user action so that it can resume after a restart.
+Recap and background tasks run in an in-memory conversation that holds only
+the task's system prompt, its tools and this run's user message, and they do
+not take the Worker lane. A GUI task runs in a Worker execution session: a
+child Runtime with its own conversation under `sessions/workers/<task_id>/`,
+serialized with other device work on the Worker lane. Neither touches the user
+conversation. A task that carries its own system prompt and tools runs with
+them; a foreground GUI task carries neither, and its worker builds both from
+the current configuration and tool catalog each time it runs, including after
+a pause. The GUI system prompt depends only on configuration, skills, and tools,
+so GUI tasks share a cacheable prefix; the user profile current when a GUI
+conversation starts arrives in its first state message instead. A GUI task
+paused on `request_user_action` keeps its execution session. Its pending user
+action is persisted with the session's current conversation ID, so the task
+can resume after a restart; clearing history removes the worker conversations,
+and a recovered or confirmed action then fails instead of restoring cleared
+history. For fresh follow-ups, the user message keeps the task goal when the
+new instruction does not already contain it. The foreground therefore writes
+each task as a self-contained description, preserving the user's intent,
+constraints, scope, and relevant known information without inventing missing
+information. The recap worker uses the task’s system prompt and tools against
+the bound batch.
 
-Before starting the fresh conversation, the runtime archives the removed turns
-through the same session chunk writer used by compaction. The searchable
-summary keeps the recorded instructions, replies, and interruption notices,
-with their timestamps; tool traces and screenshots remain in the chunk file.
-This needs no additional model call. An archive failure stops the transition
-and preserves the previous conversation. When a task refers to an earlier
-result without its concrete value, the backend can recover it with
-`recall_session_chunks` instead of repeating the lookup. Recalled text is
-historical evidence, not a new instruction or verification of current state.
+Worker conversations are not archived into the user conversation's chunks, so
+`recall_session_chunks` from the user agent or another task does not find a
+finished GUI task's turns. Recalled text is historical evidence, not a new
+instruction or verification of current state.
 
 An opt-in evaluation checks this with the configured real model, synthetic
 historical values, and a stubbed device shell. It compares recall with and
@@ -257,10 +264,18 @@ go test -v -count=1 -timeout=12m ./internal/agent -run '^TestTaskConversationMem
 
 ## Queue order and the Web UI
 
-Waiting tasks run one at a time in queue order. A task resumed after a user
-action, or after a goal update reaches it while it waits, joins the end of the
-queue. The queue holds at most 64 waiting tasks; `create_agent_task` reports a
-full queue as an error.
+The scheduler starts the earliest queued task whose kind can run alongside
+work that already holds a slot. A `gui` task blocks other `gui` tasks, including
+while it waits for the user. A `recap` task blocks other `recap` tasks.
+`background` blocks nothing. Tasks of the same kind still start in queue order.
+A task resumed after a user action joins the front of the queue so waiting GUI
+work does not preempt the handoff the user just completed; a paused task that
+receives a goal update joins the end of the queue. Its current runner must exit
+before the next GUI run starts. Cancelling a paused GUI task wakes the scheduler
+so the next queued task can start. The queue holds at most 64 waiting tasks;
+`create_agent_task` reports a full queue as an error. Finished tasks are pruned
+after delivery once they pass the retention window so the process-lifetime
+manager does not grow unboundedly.
 
 The Web UI inspector lists unfinished background tasks and can cancel,
 reorder, and inspect them through these endpoints:
@@ -291,7 +306,8 @@ delivery retain their own lifecycle.
 | Cancel a running task, cancel a legacy chat request, STT wakeup cancellation, or service shutdown | `Interrupt [canceled]`; completion is not confirmed. |
 | Another `Runtime.Run` takes over | `Interrupt [preempted]`. Creating a queued backend task does not preempt its predecessor. |
 | Execution deadline expires | `Interrupt [deadline_exceeded]`. |
-| Update a running task or submit chat steer | `Interrupt [steer]` immediately before the replacement user instruction; the same run continues. |
+| Submit chat steer | `Interrupt [steer]` immediately before the replacement user instruction; the same run continues. |
+| Update a running task | `Interrupt [steer]` immediately before the replacement goal in the worker's conversation; the same run continues. |
 | A model/tool call was interrupted but its steer was withdrawn or yielded no text | `Interrupt [steer_resumed]`; continue the original task from its last confirmed state. |
 | Unrecovered model request failure | `Interrupt [model_error]`. |
 | Model reached its output token limit, usually while reasoning, before a reply or tool call | `Interrupt [output_truncated]`. The empty model turn is not stored, so the next request can resume the conversation. |
@@ -344,8 +360,12 @@ take precedence.
 Text delivery is acknowledged after the reply is saved to the conversation
 history. Voice delivery waits for playback to drain. Unacknowledged events
 remain pending across provider and process restarts. The queue retains the last
-100 settled IDs for publish deduplication. Clearing conversation history also
-clears pending task events and their checkpoints. A failure while recording
+100 settled IDs for publish deduplication. The daemon attaches the queue to the runtime's process-lifetime task manager,
+which memory maintenance also uses for its recaps. Clearing history or a
+handoff reset suspends that manager instead of closing it: a task waiting for a
+user action stays in its checkpoint, other visible work is cancelled with its
+outcome recorded, and the queue is released before its file is reset and
+reopened. Silent recaps keep running. A failure while recording
 an acknowledgement can cause a repeat after restarting the process. The
 foreground can also settle an interrupted voice result if the user does not
 want to hear the rest. See [Event and history lifecycle](realtime-voice.md#event-and-history-lifecycle).

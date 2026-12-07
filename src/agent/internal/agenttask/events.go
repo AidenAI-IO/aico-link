@@ -1,6 +1,7 @@
 package agenttask
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -29,6 +30,50 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 	return m.restoreActionsLocked()
 }
 
+// Suspend releases the delivery queue so its storage can be reset or
+// reopened, as closing a per-session manager did, while the manager and its
+// silent work keep running. A task waiting for a user action leaves memory and
+// is restored from its checkpoint when a queue is attached again. Other
+// visible work is cancelled, and its outcome is recorded before the queue is
+// released.
+func (m *Manager) Suspend() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	var stops []context.CancelFunc
+	var stopping []string
+	for id, item := range m.tasks {
+		if item.task.Silent || item.task.Status.terminal() {
+			continue
+		}
+		if item.hasResumableAction() && m.deliveryQueue != nil {
+			m.dequeueLocked(id)
+			delete(m.tasks, id)
+			delete(m.timelines, id)
+			continue
+		}
+		if stop := m.cancelLocked(item); stop != nil {
+			stops = append(stops, stop)
+			stopping = append(stopping, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, stop := range stops {
+		stop()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), suspendTimeout)
+	defer cancel()
+	for _, id := range stopping {
+		_, _ = m.Wait(ctx, id)
+	}
+	_ = m.SetDeliveryQueue(nil)
+}
+
+// suspendTimeout bounds how long Suspend waits for cancelled runs to record
+// their outcome. A run that has not stopped by then settles in memory.
+const suspendTimeout = 10 * time.Second
+
 func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 	if m == nil {
 		return nil
@@ -48,6 +93,11 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 		OccurredAt: task.UpdatedAt, Payload: payload,
 	}
 	persist := func() error {
+		// A detached queue has no store left to write; the outcome stays in
+		// memory, as it does for a manager without a queue.
+		if m.deliveryQueue == nil {
+			return nil
+		}
 		if item.silent {
 			return m.saveActionLocked(item, nil)
 		}
