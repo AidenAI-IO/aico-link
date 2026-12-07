@@ -1527,7 +1527,7 @@ func (m *Manager) CommitTaskUpdate(task Task, commit func() error) (bool, error)
 	defer m.mu.Unlock()
 	if action := task.PendingUserAction; action != nil {
 		item := m.tasks[task.ID]
-		if item == nil || item.finishing || item.task.PendingUserAction == nil || item.task.PendingUserAction.ID != action.ID || item.task.GoalRevision != task.GoalRevision {
+		if item == nil || item.finishing || item.task.Status != StatusRunning || item.task.PendingUserAction == nil || item.task.PendingUserAction.ID != action.ID || item.task.GoalRevision != task.GoalRevision {
 			return false, nil
 		}
 	} else if _, pending := m.pendingFinishes()[task.ID]; !pending {

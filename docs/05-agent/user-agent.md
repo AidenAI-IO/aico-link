@@ -20,7 +20,8 @@ Bridge, schedules, and telemetry. Each task stores its execution context under
 `sessions/workers/<task_id>/`; device work stays serialized. Replacing the
 foreground engine does not cancel a Worker or give it the user's conversation.
 Hardware configuration changes wait for active Worker execution before replacing
-the shared devices.
+the shared devices. Schedule creation and archive recall use the executing
+conversation; Worker interaction controls cannot end the foreground session.
 
 ## Existing task and delivery contracts
 
@@ -37,7 +38,8 @@ channel. It uses the same queue and action checkpoints, including context
 validation before continuation. There is no second inbox or delivery ledger.
 
 Schedules keep the existing routines manager and tools. Due work uses the
-serialized Worker execution lane and its recorded conversation anchor.
+serialized Worker execution lane and its recorded conversation anchor. Context
+copies are installed only after the complete copy is durable.
 
 ## Conversation storage
 
@@ -45,12 +47,23 @@ The canonical foreground conversation is `sessions/user/`. On first Classic
 startup, an existing backend conversation is copied only if the user folder has
 no conversation. Its transcript attachment paths are remapped; the source is
 left intact. An existing user conversation is always retained. There is no old
-engine rollback/export mechanism.
+engine rollback/export mechanism. Interrupted imports resume cursor transfer
+before memory consumers start, and abandoned import copies are removed on
+startup or history clear. Identity metadata from a realtime startup without a
+transcript is retained when Classic imports history.
 
 Classic and Realtime keep portable messages and tool results when switching
 models. Provider-specific continuation fields are removed in a new context
 revision. Clearing history drains the input consumer, closes the task manager,
 clears the existing queue and conversation stores, and opens a fresh manager.
+A transient queue reopen failure removes the closed manager from service and
+retries automatically before restarting drained input listeners. Classic keeps
+pending acknowledgements between delivery attempts to avoid repeating a notice
+when its queue acknowledgement temporarily fails.
+
+Artifact cleanup reuses the existing retention rules for backend, user, and
+Worker contexts, discovering new Worker folders at cleanup time. Raw HTTP log
+cleanup protects the active conversation of the Runtime that owns the monitor.
 
 The refactor reuses the provider, audio, task, schedule, and storage capabilities
 already present on main. Provider fixes, new event classes, proactive producers,

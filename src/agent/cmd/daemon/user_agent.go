@@ -54,6 +54,7 @@ func configureClassicUserAgent(runtime *agent.Runtime, cfg agent.Config, tasks *
 func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	var delivery *realtimeTaskEvents
 	for {
 		select {
 		case <-ctx.Done():
@@ -63,11 +64,27 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 		if !c.mu.TryLock() {
 			continue
 		}
-		if c.cfg.InputModeOrDefault() == "realtime" || c.server.RealtimeVoiceStatus().State != "idle" {
+		if c.tasks == nil && !c.closed && !c.quiescing.Load() {
+			if err := c.startTasks(c.cfg); err != nil {
+				c.mu.Unlock()
+				continue
+			}
+			if c.taskRecoveryQuick {
+				c.taskRecoveryQuick = false
+				c.startQuickCapture(c.cfg)
+			}
+			if c.taskRecoveryVoice {
+				c.taskRecoveryVoice = false
+				c.startVoice(c.cfg, c.dialog)
+			}
+		}
+		if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" || c.server.RealtimeVoiceStatus().State != "idle" {
 			c.mu.Unlock()
 			continue
 		}
-		delivery := newRealtimeTaskEvents(c.tasks)
+		if delivery == nil || delivery.tasks != c.tasks {
+			delivery = newRealtimeTaskEvents(c.tasks)
+		}
 		delivery.reconcile()
 		for _, task := range delivery.pending() {
 			commitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

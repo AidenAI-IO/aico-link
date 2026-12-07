@@ -322,7 +322,7 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 		}
 	}
 	if r.storageMonitor != nil && (!reflect.DeepEqual(current.Storage, cfg.Storage) || current.AudioArchive != cfg.AudioArchive || !reflect.DeepEqual(current.VoiceNotifications, cfg.VoiceNotifications)) {
-		monitorConfig, cleaners := runtimeStorageMonitorParts(cfg)
+		monitorConfig, cleaners := runtimeStorageMonitorParts(cfg, r.executionSessionFolder)
 		r.storageMonitor.Reconfigure(monitorConfig, cleaners)
 	}
 	if r.storage != nil {

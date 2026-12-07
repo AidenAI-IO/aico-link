@@ -623,7 +623,7 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 	toolSet.RegisterMemoryTools(cfg.ConfigDir, memoryDir, longTermStore)
 	toolSet.RegisterEnterTextTool(modelManager, nil) // deviceTypeFn set after runtime construction
 
-	rt := NewRuntimeWithDeps(cfg, modelManager, NewMemoryManager(memoryDir, WithExtractionConfig(extractionCfg), WithProfileFn(profileFn), WithMemoryProfileDebouncer(debouncer), WithLongTermMemoryStore(longTermStore), WithMemoryLogger(logger)), toolSet, skillIndex)
+	rt := newRuntimeWithDeps(cfg, modelManager, NewMemoryManager(memoryDir, WithExtractionConfig(extractionCfg), WithProfileFn(profileFn), WithMemoryProfileDebouncer(debouncer), WithLongTermMemoryStore(longTermStore), WithMemoryLogger(logger)), toolSet, skillIndex)
 
 	// Register skill tools after the runtime exists so skill_manage can mark the
 	// skill index dirty. The updated index is reloaded at the start of the next run.
@@ -635,7 +635,7 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 	rt.logger = logger
 	rt.profileDebouncer = debouncer
 	rt.waitForWakeup = waitForWakeupController
-	rt.storageMonitor = newRuntimeStorageMonitor(cfg, logger)
+	rt.storageMonitor = newRuntimeStorageMonitor(cfg, logger, rt.executionSessionFolder)
 	rt.SetVoiceNotificationSink(rt.VoiceNotificationSink())
 	modelManager.SetStorageMonitor(rt.storageMonitor)
 	if rt.memories != nil {
@@ -752,6 +752,13 @@ func (r *Runtime) ttsProviderManager() *tts.ProviderManager {
 }
 
 func NewRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager, tools *ToolSet, skillIndex *SkillIndex) *Runtime {
+	rt := newRuntimeWithDeps(cfg, models, memories, tools, skillIndex)
+	rt.startMemoryWorker(nil)
+	return rt
+}
+
+// Construct shared services without starting consumers before foreground setup.
+func newRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager, tools *ToolSet, skillIndex *SkillIndex) *Runtime {
 	waitForWakeupController := NewWaitForWakeupController()
 	if tools != nil {
 		if tool, ok := tools.Get(toolWaitForWakeup); ok {
@@ -820,7 +827,6 @@ func NewRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager,
 	if cfg.ConfigDir != "" {
 		rt.memoryPlane = NewFilesystemMemoryPlane(memoryDir, LoadMemoryExtractionConfig(cfg.ConfigDir), nil, WithMemoryPlaneLongTermStore(longTermStore))
 		rt.markInterruptedEpisodesBestEffort()
-		rt.startMemoryWorker(nil)
 	}
 	rt.stateManager.RegisterUpdater(&deviceStateUpdater{snapshot: rt.ConfigSnapshot})
 	rt.stateManager.RegisterUpdater(&sharedFilesStateUpdater{snapshot: rt.ConfigSnapshot})
@@ -1937,6 +1943,9 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err := r.prepareMemoryDocsForClear(); err != nil {
 		return fmt.Errorf("keep unconsolidated memory messages before clear: %w", err)
 	}
+	if err := clearUserImportFiles(r.ConfigSnapshot().ConfigDir); err != nil {
+		return err
+	}
 	if err := r.clearWorkerConversations(); err != nil {
 		return err
 	}
@@ -2055,6 +2064,9 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	// Clear session transcripts before ClearAll acquires the memory
 	// consolidation lock, so any consolidation queued behind ClearAll cannot
 	// re-read old session messages after the cursor state is deleted.
+	if err := clearUserImportFiles(r.ConfigSnapshot().ConfigDir); err != nil {
+		return err
+	}
 	if err := r.clearWorkerConversations(); err != nil {
 		return err
 	}

@@ -21,26 +21,28 @@ import (
 // inputLifecycle owns the input listeners and voice loop, independently of the
 // HTTP server. A reload drains the current session before replacing the loop.
 type inputLifecycle struct {
-	mu              sync.Mutex
-	dialogMu        sync.Mutex
-	dialog          *agent.AudioDialog
-	runtime         *agent.Runtime
-	server          *agent.Server
-	tasks           *agenttask.Manager
-	taskReportsStop context.CancelFunc
-	taskReportsDone chan struct{}
-	cfg             agent.Config
-	stop            chan struct{}
-	shutdown        chan os.Signal
-	done            chan struct{}
-	quick           wakeupWatcher
-	closed          bool
-	shutdownClosed  bool
-	quiescing       atomic.Bool
-	newDialog       func(agent.Config) (*agent.AudioDialog, error)
-	runVoice        func(agent.Config, *agent.AudioDialog, chan os.Signal, <-chan struct{})
-	newWatcher      wakeupWatcherFactory
-	newVoiceWatcher voiceWakeupWatcherFactory
+	mu                sync.Mutex
+	dialogMu          sync.Mutex
+	dialog            *agent.AudioDialog
+	runtime           *agent.Runtime
+	server            *agent.Server
+	tasks             *agenttask.Manager
+	taskRecoveryVoice bool
+	taskRecoveryQuick bool
+	taskReportsStop   context.CancelFunc
+	taskReportsDone   chan struct{}
+	cfg               agent.Config
+	stop              chan struct{}
+	shutdown          chan os.Signal
+	done              chan struct{}
+	quick             wakeupWatcher
+	closed            bool
+	shutdownClosed    bool
+	quiescing         atomic.Bool
+	newDialog         func(agent.Config) (*agent.AudioDialog, error)
+	runVoice          func(agent.Config, *agent.AudioDialog, chan os.Signal, <-chan struct{})
+	newWatcher        wakeupWatcherFactory
+	newVoiceWatcher   voiceWakeupWatcherFactory
 	// classicVoiceDisabled turns the stt input mode into text only: no
 	// AudioDialog (and so no VAD or Smart Turn helper) is built and no voice
 	// conversation can start from a wakeup or a browser. Typed chat does not
@@ -368,10 +370,22 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 	c.tasks = tasks
 	c.runtime.SetWorkerTasks(tasks)
 	c.server.SetAgentTasks(tasks)
+	configureClassicUserAgent(c.runtime, cfg, tasks)
 	if recorder := c.server.CollaborationRecorder(); recorder != nil {
 		tasks.SetEventSink(recorder)
 	}
 	return nil
+}
+
+// Remove all references before retrying a failed queue reopen. Call with mu held.
+func (c *inputLifecycle) stopTasks() {
+	if c.tasks != nil {
+		c.tasks.Close()
+	}
+	c.tasks = nil
+	c.runtime.SetWorkerTasks(nil)
+	c.server.SetAgentTasks(nil)
+	configureClassicUserAgent(c.runtime, c.cfg, nil)
 }
 
 func (c *inputLifecycle) startQuickCapture(cfg agent.Config) {
@@ -390,6 +404,10 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	if c.closed {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("input controller is closing")
+	}
+	if c.tasks == nil && c.taskReportsStop != nil {
+		c.mu.Unlock()
+		return nil, errors.New("task delivery is recovering; retry the configuration change shortly")
 	}
 	serverFinish, err := c.server.PrepareConfig(ctx, cfg)
 	if err != nil {
@@ -516,22 +534,22 @@ func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Co
 		return err
 	}
 	cfg := c.cfg
-	if cfg.InputModeOrDefault() == "realtime" && c.shutdown != nil {
+	voiceStopped := cfg.InputModeOrDefault() == "realtime" && c.shutdown != nil
+	if voiceStopped {
 		c.shutdownVoice()
 		<-c.done
-		defer func() {
-			if !c.quiescing.Load() {
-				c.startVoice(cfg, c.dialog)
-			}
-		}()
 	}
 	if c.tasks != nil {
-		c.tasks.Close()
+		c.stopTasks()
 		defer func() {
+			if c.quiescing.Load() {
+				return
+			}
 			if err := c.startTasks(cfg); err != nil {
+				c.taskRecoveryVoice = voiceStopped
 				clearErr = errors.Join(clearErr, fmt.Errorf("reopen task delivery after history clear: %w", err))
-			} else {
-				configureClassicUserAgent(c.runtime, cfg, c.tasks)
+			} else if voiceStopped {
+				c.startVoice(cfg, c.dialog)
 			}
 		}()
 	}
@@ -565,13 +583,12 @@ func (c *inputLifecycle) handoffReset(ctx context.Context, reset func(context.Co
 		c.shutdownVoice()
 		<-c.done
 	}
-	if c.tasks != nil {
-		c.tasks.Close()
-	}
+	c.stopTasks()
 	if err := reset(ctx); err != nil {
 		if !c.quiescing.Load() {
 			if restartErr := c.startTasks(c.cfg); restartErr != nil {
-				return restartErr
+				c.taskRecoveryQuick, c.taskRecoveryVoice = true, true
+				return errors.Join(err, fmt.Errorf("reopen task delivery after failed reset: %w", restartErr))
 			}
 			c.startQuickCapture(c.cfg)
 			c.startVoice(c.cfg, c.dialog)
@@ -618,10 +635,7 @@ func (c *inputLifecycle) closeLocked() {
 	if dialog != nil {
 		_ = dialog.Close()
 	}
-	if c.tasks != nil {
-		c.tasks.Close()
-		c.server.SetAgentTasks(nil)
-	}
+	c.stopTasks()
 }
 
 func reloadStop(channels []<-chan struct{}) <-chan struct{} {

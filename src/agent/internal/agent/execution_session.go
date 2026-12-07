@@ -76,6 +76,7 @@ func (r *Runtime) initializeUserAgent() error {
 	r.contextManager = nil
 	r.userController = useragent.New[RunRequest, RunResult](userAgentMode(r.ConfigSnapshot()))
 	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](r.runOwned))
+	r.tools = r.executionTools(r.tools)
 	return nil
 }
 
@@ -218,7 +219,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 	}
 	// Hardware reload waits for active Workers. A paused task may retain its
 	// model/context, but must never resume through closed device backends.
-	worker.tools = r.toolSnapshot()
+	worker.tools = worker.executionTools(r.toolSnapshot())
 	live := r.ConfigSnapshot()
 	worker.configMu.Lock()
 	worker.config.HID, worker.config.Device, worker.config.Audio, worker.config.Search = live.HID, live.Device, live.Audio, live.Search
@@ -257,6 +258,9 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	}
 	folders = append(folders, workers...)
 	for _, folder := range folders {
+		if strings.HasPrefix(filepath.Base(folder), ".") {
+			continue
+		}
 		if contextmanager.CurrentSessionID(folder) == "" {
 			continue
 		}
@@ -281,7 +285,7 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 		return RunResult{}, err
 	}
 	if contextmanager.CurrentSessionID(worker.executionFolder) == "" {
-		if err := copyConversationTree(source, worker.executionFolder); err != nil {
+		if err := installConversationCopy(source, worker.executionFolder); err != nil {
 			return RunResult{}, err
 		}
 	}
@@ -325,6 +329,7 @@ func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
 		runtimeID:     r.runtimeID, telemetrySessionID: uuid.NewString(),
 		executionFolder: folder, executionIdentity: "worker:" + taskID,
 	}
+	worker.tools = worker.executionTools(worker.tools)
 	worker.initRunGate()
 	return worker, nil
 }
@@ -366,4 +371,29 @@ func (r *Runtime) clearWorkerConversations() error {
 	r.workerSessions = nil
 	r.workerSessionsMu.Unlock()
 	return nil
+}
+
+// Bind only tools that own execution state. Device and memory services remain shared.
+func (r *Runtime) executionTools(shared *ToolSet) *ToolSet {
+	if shared == nil {
+		return nil
+	}
+	local := *shared
+	local.tools = make(map[string]langtools.Tool, len(shared.tools))
+	for name, tool := range shared.tools {
+		local.tools[name] = tool
+	}
+	if _, ok := local.tools[toolWaitForWakeup]; ok {
+		local.tools[toolWaitForWakeup] = NewWaitForWakeupTool(r.waitForWakeup)
+	}
+	if tool, ok := local.tools["schedule"].(*ScheduleTool); ok {
+		bound := *tool
+		bound.runtime = r
+		local.tools["schedule"] = &bound
+	}
+	if _, ok := local.tools["recall_session_chunks"]; ok {
+		local.tools["recall_session_chunks"] = NewRecallSessionChunksTool(NewMultiSessionChunkStore(
+			r.executionSessionFolder(), agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)))
+	}
+	return &local
 }

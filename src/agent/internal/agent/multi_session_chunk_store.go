@@ -8,60 +8,48 @@ import (
 	"sort"
 )
 
-// MultiSessionChunkStore searches for chunks across all sessions in a session folder.
+// MultiSessionChunkStore searches conversation archives in the supplied session roots.
 type MultiSessionChunkStore struct {
-	sessionFolder string
+	sessionFolders []string
 }
 
 // NewMultiSessionChunkStore creates a store that can search chunks from all sessions.
-func NewMultiSessionChunkStore(sessionFolder string) *MultiSessionChunkStore {
-	return &MultiSessionChunkStore{sessionFolder: sessionFolder}
+func NewMultiSessionChunkStore(sessionFolders ...string) *MultiSessionChunkStore {
+	return &MultiSessionChunkStore{sessionFolders: sessionFolders}
 }
 
-// RecallChunks searches for chunks in the global flat index.
+// RecallChunks merges the flat indexes before applying the global recall limit.
 func (s *MultiSessionChunkStore) RecallChunks(ctx context.Context, query ChunkRecallQuery) ([]ChunkRecallResult, error) {
-	if s.sessionFolder == "" {
-		return nil, nil
-	}
-
-	// Load the global index from the flat chunks directory
-	chunksDir := filepath.Join(s.sessionFolder, "chunks")
-	indexPath := filepath.Join(chunksDir, "index.yaml")
-
-	// Skip if no chunks directory or index
-	if _, err := os.Stat(indexPath); os.IsNotExist(err) {
-		return nil, nil
-	}
-
-	// Load the global index
-	index, err := loadChunkIndexFromPath(indexPath)
-	if err != nil {
-		logging.Warnf("agent", "chunk_store", "failed to load global chunk index: %v", err)
-		return nil, nil
-	}
-
-	// Build a map of chunk ID to created_at for efficient sorting
-	chunkCreatedAt := make(map[string]string, len(index.Chunks))
-	for _, chunk := range index.Chunks {
-		chunkCreatedAt[chunk.ID] = chunk.CreatedAt
-	}
-
 	var allResults []ChunkRecallResult
-	// The index is append-only. Visit newest entries first so same-second
-	// archives keep their actual write order when applying the recall limit.
-	for i := len(index.Chunks) - 1; i >= 0; i-- {
-		chunk := index.Chunks[i]
-		if matchesChunkQuery(chunk, query) {
-			result := ChunkRecallResult{
-				ChunkID:   chunk.ID,
-				Source:    "session_" + chunk.SessionID,
-				SessionID: chunk.SessionID,
-				Summary:   chunk.Summary,
+	chunkCreatedAt := make(map[string]string)
+	seenFolders := make(map[string]bool)
+	seenChunks := make(map[string]bool)
+	for _, folder := range s.sessionFolders {
+		if folder == "" || seenFolders[folder] {
+			continue
+		}
+		seenFolders[folder] = true
+		indexPath := filepath.Join(folder, "chunks", "index.yaml")
+		if _, err := os.Stat(indexPath); os.IsNotExist(err) {
+			continue
+		}
+		index, err := loadChunkIndexFromPath(indexPath)
+		if err != nil {
+			logging.Warnf("agent", "chunk_store", "failed to load global chunk index: %v", err)
+			continue
+		}
+		// Visit newest entries first to preserve write order for equal timestamps.
+		for i := len(index.Chunks) - 1; i >= 0; i-- {
+			chunk := index.Chunks[i]
+			if seenChunks[chunk.ID] || !matchesChunkQuery(chunk, query) {
+				continue
 			}
-			if chunk.Structured != nil {
-				result.Structured = chunk.Structured
-			}
-			allResults = append(allResults, result)
+			seenChunks[chunk.ID] = true
+			chunkCreatedAt[chunk.ID] = chunk.CreatedAt
+			allResults = append(allResults, ChunkRecallResult{
+				ChunkID: chunk.ID, Source: "session_" + chunk.SessionID,
+				SessionID: chunk.SessionID, Summary: chunk.Summary, Structured: chunk.Structured,
+			})
 		}
 	}
 
