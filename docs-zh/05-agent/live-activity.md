@@ -216,7 +216,7 @@ iOS App 可以选择设置 `LIVE_ACTIVITY_PHONE_ID`。为空时，原生层会�
 
 1. 将 iPhone 与开发板配对，并通过 `/api/bluetooth/status` 确认 `wake_subscriber=true`。
 2. 通过 USB 连接手机，确认它可以访问 `http://192.168.42.1:8080/api/live-activity/current`。
-3. 将 App 切到后台，确认已存在待命实时活动（`Aico`、`待命`）。
+3. 将 App 切到后台，确认已存在待命实时活动：标题为 `Aico`，短词随 Agent 语言为 `待命` 或 `Ready`。
 4. 从 Agent Web UI 启动一个任务，确认卡片在不重新打开 App 的情况下变为 `running`。
 5. 触发 `request_user_action`，确认卡片只提醒一次、显示建议操作，并在 Agent 轮次停止后保持在转交状态。
 6. 确认完成和失败的文本保持可见并只提醒一次；普通的进度和工具更新不得触发提醒。

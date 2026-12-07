@@ -351,8 +351,9 @@ board snapshot.
    `/api/bluetooth/status`.
 2. Connect the phone over USB and confirm it can reach
    `http://192.168.42.1:8080/api/live-activity/current`.
-3. Background the app and confirm a standby Live Activity (`Aico`, `Ready`)
-   already exists.
+3. Background the app and confirm a standby Live Activity already exists,
+   titled `Aico` with the compact word in the Agent language (`待命` or
+   `Ready`).
 4. Start a task from Agent Web UI and confirm the card changes to `running`
    without reopening the app.
 5. Trigger `request_user_action` and confirm the card alerts once, displays
