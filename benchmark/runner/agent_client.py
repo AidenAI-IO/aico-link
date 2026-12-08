@@ -425,7 +425,7 @@ class AgentClient:
                     detail = self.get_agent_task(tid, timeout=min(5.0, remaining))
                 except AgentTimeoutError:
                     all_settled = False
-                    break
+                    continue
                 except AgentRequestError as exc:
                     if exc.status_code is not None and 400 <= exc.status_code < 500:
                         _mark_unfinished_and_cancel()
@@ -433,7 +433,7 @@ class AgentClient:
                         exc.task_snapshots = [snapshots[t] for t in ordered_ids if t in snapshots]
                         raise
                     all_settled = False
-                    break
+                    continue
                 snapshots[tid] = detail
                 if not _agent_task_settled(detail.get("task")):
                     all_settled = False
@@ -506,8 +506,12 @@ class AgentClient:
                     page_truncated = True
                 else:
                     collected = []
-            entries = collected
-            truncated = page_truncated
+            if collected or not entries:
+                entries = collected
+                truncated = page_truncated
+            else:
+                # Preserve last usable partial page when a later retry fails on page 1.
+                truncated = True
             if (
                 entries
                 and not page_truncated
@@ -524,10 +528,13 @@ class AgentClient:
             if not ep_id:
                 continue
             try:
-                episodes.append(self.get_episode(ep_id))
+                ep = self.get_episode(ep_id)
             except (AgentTimeoutError, AgentRequestError):
                 truncated = True
                 continue
+            if str(ep.get("status") or "").strip().lower() == "running":
+                truncated = True
+            episodes.append(ep)
         if truncated:
             self._incomplete_episode_task_ids.add(task_id)
         else:

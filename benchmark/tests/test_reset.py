@@ -1287,3 +1287,34 @@ def test_setup_sequence_preserves_seed_episode_consolidation_when_followed_by_se
     assert result["consolidation"]["memory_ids"] == ["devmem-1"]
     assert result["consolidations_by_type"]["seed_episode"]["memory_ids"] == ["devmem-1"]
     assert result["consolidations_by_type"]["seed_notification"]["memory_ids"] == ["tmp_notification_1"]
+
+    # An explicit consolidation_expectation on episode A must not be overwritten by a later episode B.
+    class MultiEpisodeClient(RecordingSetupClient):
+        def process_episode_memory(self, episode_id, timeout=90):
+            return {"episode_id": episode_id, "status": "done", "memory_ids": [f"devmem-{episode_id}"]}
+
+    multi = per_task_setup(
+        MultiEpisodeClient(),
+        [
+            {
+                "type": "seed_episode",
+                "episode": {"id": "ep_A", "user_goal": "A", "events": []},
+                "consolidate": True,
+                "consolidation_expectation": {"min_memory_ids": 1},
+            },
+            {
+                "type": "seed_episode",
+                "episode": {"id": "ep_B", "user_goal": "B", "events": []},
+                "consolidate": True,
+            },
+            {
+                "type": "seed_notification",
+                "events": [{"title": "Package", "message": "Tomorrow"}],
+                "consolidate": True,
+                "expected_memory_count": 1,
+            },
+        ],
+    )
+    assert multi["consolidation"]["memory_ids"] == ["devmem-ep_A"]
+    assert multi["consolidations_by_type"]["seed_episode"]["memory_ids"] == ["devmem-ep_A"]
+    assert multi["consolidations_by_type"]["seed_notification"]["memory_ids"] == ["tmp_notification_1"]

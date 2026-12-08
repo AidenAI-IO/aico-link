@@ -960,14 +960,14 @@ func memoryDocsRecords(ctx context.Context, store *LongTermMemoryStore, limit in
 	if store == nil {
 		return nil, nil
 	}
-	results, err := store.Search(ctx, MemoryQuery{Limit: limit})
+	results, err := store.Search(ctx, MemoryQuery{Limit: limit, excludeScreenSnapshot: true})
 	if err != nil {
 		return nil, err
 	}
 	records := make([]memoryDocsRecord, 0, len(results))
 	for _, result := range results {
 		content := strings.Join(strings.Fields(result.Content), " ")
-		if content == "" || result.Sensitive {
+		if content == "" || result.Sensitive || result.Type == MemoryTypeScreenSnapshot {
 			continue
 		}
 		records = append(records, memoryDocsRecord{ID: result.ID, Type: result.Type, Content: content, ExpiresAt: result.ExpiresAt, revision: result.Revision, createdAt: result.CreatedAt})

@@ -370,6 +370,18 @@ def evaluate_task_history(
         _set_outcome_metrics(base, success=None, eligible=False, failure_class="evaluation", stage="evaluation")
         base.finished_at = now_iso()
         return base
+    events_incomplete = isinstance(episode, dict) and episode.get("events_incomplete") is True
+    if events_incomplete and not execution_error and not timed_out and outcome.all_passed:
+        if base.hard_assertions is not None and base.hard_assertions.max_tool_calls is True:
+            base.hard_assertions.max_tool_calls = None
+        base.status = "judge_error"
+        base.metrics["judge_error"] = (
+            "Delegated Worker episode evidence is incomplete; tool-call limits could not be verified."
+        )
+        base.metrics["quality_score"] = None
+        _set_outcome_metrics(base, success=None, eligible=False, failure_class="evaluation", stage="evaluation")
+        base.finished_at = now_iso()
+        return base
     if execution_error or not outcome.all_passed:
         base.status = "timeout" if timed_out else "failed"
         execution_started = (
@@ -761,7 +773,6 @@ def run_one_task(
     timed_out = False
     episode = None
     episode_id = None
-    episode_fetched = False
     delegated_task_ids: list[str] = []
     delegated_task_details: list[dict[str, Any]] = []
     delegated_worker_episodes: list[dict[str, Any]] = []
@@ -787,19 +798,10 @@ def run_one_task(
         # The client resolves request-scoped evidence. Context history may refer
         # to an earlier task, so never replace a missing request ID with it.
         episode_id = chat.episode_id
-        if episode_id is not None:
-            base.metrics["episode_id"] = episode_id
-            episode_fetched = True
-            try:
-                episode = client.get_episode(episode_id)
-            except Exception as e:
-                base.metrics["episode_error"] = str(e)[:300]
+        # Wait for history-visible Workers BEFORE fetching the foreground
+        # episode so foreground episode I/O never consumes Worker budget.
         if effective_task.execution_target != "worker":
             delegated_task_ids = created_agent_task_ids(chat.history)
-            if episode is not None:
-                for tid in created_agent_task_ids(episode_tool_messages(episode)):
-                    if tid not in delegated_task_ids:
-                        delegated_task_ids.append(tid)
         if delegated_task_ids:
             remaining_sec = task.hard_assertions.must_complete_within_sec - (
                 time.monotonic() - task_started_mono
@@ -853,14 +855,44 @@ def run_one_task(
                 if delegated_task_ids and isinstance(pending_tasks, set):
                     pending_tasks.update(delegated_task_ids)
         base.metrics["agent_error"] = str(e)[:300]
-    if not episode_fetched and episode_id is not None:
+        # Recover accepted chats or delegated Workers before capturing post-state
+        # so an active Worker cannot continue mutating device state.
+        has_pending_work = bool(
+            getattr(client, "_pending_chat_request_ids", None)
+            or getattr(client, "_pending_agent_task_ids", None)
+        )
+        if has_pending_work:
+            base.metrics["recovery_attempted"] = True
+            recovery_succeeded = recover_agent_after_timeout(client)
+            base.metrics["recovery_succeeded"] = recovery_succeeded
+            if not recovery_succeeded:
+                base.metrics["recovery_failed"] = True
+    if episode_id is not None:
         base.metrics["episode_id"] = episode_id
-        episode_fetched = True
-        try:
-            episode = client.get_episode(episode_id)
-            base.metrics.pop("episode_error", None)
-        except Exception as e:
-            base.metrics["episode_error"] = str(e)[:300]
+        max_attempts = (
+            2
+            if not timed_out
+            and not base.metrics.get("agent_error")
+            and effective_task.execution_target != "worker"
+            else 1
+        )
+        for attempt_idx in range(max_attempts):
+            try:
+                episode = client.get_episode(episode_id)
+                base.metrics.pop("episode_error", None)
+                break
+            except (AgentTimeoutError, AgentRequestError) as e:
+                base.metrics["episode_error"] = str(e)[:300]
+                if attempt_idx + 1 >= max_attempts:
+                    break
+                remaining_sec = task.hard_assertions.must_complete_within_sec - (
+                    time.monotonic() - task_started_mono
+                )
+                if remaining_sec <= 0:
+                    break
+            except Exception as e:
+                base.metrics["episode_error"] = str(e)[:300]
+                break
     if effective_task.execution_target != "worker" and episode is not None:
         new_episode_task_ids = [
             tid

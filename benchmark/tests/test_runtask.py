@@ -2421,3 +2421,112 @@ def test_run_one_task_selects_episode_or_notification_consolidation_matching_rec
     )
     assert result.status == "passed"
     assert result.metrics["expected_recalled_memory_ids"] == [expected_id]
+
+
+def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_calls(tmp_path):
+    from runner.agent_client import ChatResponse
+
+    class IncompleteWorkerClient:
+        def __init__(self):
+            self._incomplete_episode_task_ids = {"task-inc"}
+        def health(self): return True
+        def recover_after_timeout(self, timeout_sec=30, poll_sec=3.0): return True
+        def clear_history(self, timeout=30): pass
+        def chat(self, prompt, timeout_sec=None, attachments=None):
+            return ChatResponse(
+                response="I'm on it.",
+                history=[
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": prompt})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-inc", "status": "queued"})},
+                    {"type": "assistant", "content": "I'm on it."},
+                ],
+                episode_id="ep-fg-inc",
+            )
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=60):
+            return [{"task": {"id": "task-inc", "status": "completed", "result": "Done"}, "timeline": {"steps": []}}]
+        def get_episode(self, ep_id):
+            return {
+                "id": ep_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Do work"})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-inc", "status": "queued"})},
+                ],
+            }
+        def fetch_task_episodes(self, task_id, wait_sec=3.0):
+            return [{
+                "id": "ep-w-1",
+                "task_id": task_id,
+                "status": "active",
+                "events": [
+                    {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+                    {"type": "tool_result", "tool_name": "screenshot", "content": "ok"},
+                ],
+            }]
+
+    # Observed calls fit max_tool_calls=1, but missing Worker episodes could exceed it -> judge_error.
+    task_within = TaskSpec(
+        id="inc_within", category="single_step", prompt="Do work", description_for_judge="Work",
+        rubric=[], hard_assertions=HardAssertions(min_tool_calls=1, max_tool_calls=1),
+    )
+    suite = Suite(name="test", tasks=[task_within], global_reset={}, sha256="sha", source_path=tmp_path / "suite.json")
+    res_within = runtask_mod.run_one_task(
+        IncompleteWorkerClient(), suite, task_within, attempt=1, artifact_dir=tmp_path / "art1",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert res_within.status == "judge_error"
+    assert res_within.hard_assertions.max_tool_calls is None
+
+    # Observed calls ALREADY violate max_tool_calls=0 -> keep failed violation.
+    task_over = TaskSpec(
+        id="inc_over", category="single_step", prompt="Do work", description_for_judge="Work",
+        rubric=[], hard_assertions=HardAssertions(min_tool_calls=0, max_tool_calls=0),
+    )
+    res_over = runtask_mod.run_one_task(
+        IncompleteWorkerClient(), suite, task_over, attempt=1, artifact_dir=tmp_path / "art2",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert res_over.status == "failed"
+    assert res_over.hard_assertions.max_tool_calls is False
+
+
+def test_run_one_task_recovers_delegated_worker_after_result_read_connection_error(tmp_path):
+    from runner.agent_client import AgentRequestError
+
+    recoveries: list[int] = []
+
+    class ConnDropClient:
+        def __init__(self):
+            self._pending_chat_request_ids: set[str] = set()
+            self._pending_agent_task_ids: set[str] = set()
+        def health(self): return True
+        def clear_history(self, timeout=30): pass
+        def recover_after_timeout(self, timeout_sec=90, poll_sec=3.0):
+            recoveries.append(timeout_sec)
+            self._pending_chat_request_ids.clear()
+            self._pending_agent_task_ids.clear()
+            return True
+        def chat(self, prompt, timeout_sec=None, attachments=None):
+            self._pending_chat_request_ids.add("req-drop")
+            raise AgentRequestError("connection reset", request_id="req-drop")
+        def chat_result_messages(self, request_id):
+            return [
+                {"type": "tool_result", "request_id": request_id, "tool_name": "create_agent_task", "content": json.dumps({"id": "task-live-drop", "status": "queued"})},
+            ]
+        def chat_episode_id(self, request_id): return None
+        def get_history(self): return []
+        def fetch_task_episodes(self, task_id, wait_sec=3.0): return []
+
+    task = TaskSpec(
+        id="conn_drop", category="single_step", prompt="Tap", description_for_judge="Tap",
+        rubric=[], hard_assertions=HardAssertions(),
+    )
+    suite = Suite(name="test", tasks=[task], global_reset={}, sha256="sha", source_path=tmp_path / "suite.json")
+    result = runtask_mod.run_one_task(
+        ConnDropClient(), suite, task, attempt=1, artifact_dir=tmp_path / "art",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert result.status == "failed"
+    assert "connection reset" in str(result.metrics.get("agent_error") or "")
+    assert result.metrics["recovery_attempted"] is True
+    assert result.metrics["recovery_succeeded"] is True
+    assert len(recoveries) == 2  # initial isolation + error recovery

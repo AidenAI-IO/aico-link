@@ -69,8 +69,11 @@ func TestHandleEpisodesTaskIDFilterReturnsChronologicalEntries(t *testing.T) {
 	if resp.Episodes[0].TaskID != "task-a" || resp.Episodes[1].TaskID != "task-a" {
 		t.Fatalf("task_ids=%q,%q want task-a", resp.Episodes[0].TaskID, resp.Episodes[1].TaskID)
 	}
-	if resp.HasMore {
-		t.Fatal("expected has_more=false when all task episodes fit in limit")
+	if resp.HasMore == nil || *resp.HasMore {
+		t.Fatalf("expected explicit has_more=false when all task episodes fit in limit, got %v", resp.HasMore)
+	}
+	if !strings.Contains(rec.Body.String(), `"has_more":false`) {
+		t.Fatalf("expected JSON to explicitly include has_more:false, got %s", rec.Body.String())
 	}
 
 	// Verify pagination with limit & offset reports has_more accurately.
@@ -84,7 +87,7 @@ func TestHandleEpisodesTaskIDFilterReturnsChronologicalEntries(t *testing.T) {
 	if err := json.Unmarshal(page1Rec.Body.Bytes(), &page1); err != nil {
 		t.Fatalf("decode page1: %v", err)
 	}
-	if len(page1.Episodes) != 1 || page1.Episodes[0].ID != "ep_task_a_1" || !page1.HasMore {
+	if len(page1.Episodes) != 1 || page1.Episodes[0].ID != "ep_task_a_1" || page1.HasMore == nil || !*page1.HasMore {
 		t.Fatalf("unexpected page1: %+v", page1)
 	}
 
@@ -98,8 +101,11 @@ func TestHandleEpisodesTaskIDFilterReturnsChronologicalEntries(t *testing.T) {
 	if err := json.Unmarshal(page2Rec.Body.Bytes(), &page2); err != nil {
 		t.Fatalf("decode page2: %v", err)
 	}
-	if len(page2.Episodes) != 1 || page2.Episodes[0].ID != "ep_task_a_2" || page2.HasMore {
+	if len(page2.Episodes) != 1 || page2.Episodes[0].ID != "ep_task_a_2" || page2.HasMore == nil || *page2.HasMore {
 		t.Fatalf("unexpected page2: %+v", page2)
+	}
+	if !strings.Contains(page2Rec.Body.String(), `"has_more":false`) {
+		t.Fatalf("expected final page JSON to explicitly include has_more:false, got %s", page2Rec.Body.String())
 	}
 }
 

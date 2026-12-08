@@ -292,6 +292,7 @@ def _per_task_setup(
             expectation_index = seed_episode_indexes[0]
         result: dict[str, Any] | None = None
         consolidations_by_type: dict[str, dict[str, Any]] = {}
+        expectation_type: str | None = None
         for index, item in enumerate(setup):
             if not isinstance(item, dict):
                 raise ResetError(f"setup[{index}] must be an object")
@@ -311,7 +312,11 @@ def _per_task_setup(
                 if item_result is not None:
                     item_type = str(item_result.get("type") or "").strip()
                     if item_type and item_result.get("consolidation") is not None:
-                        consolidations_by_type[item_type] = item_result["consolidation"]
+                        if index == expectation_index:
+                            expectation_type = item_type
+                            consolidations_by_type[item_type] = item_result["consolidation"]
+                        elif item_type != expectation_type:
+                            consolidations_by_type[item_type] = item_result["consolidation"]
                     existing_is_episode_consolidation = (
                         result is not None
                         and result.get("type") == "seed_episode"

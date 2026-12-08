@@ -618,6 +618,24 @@ def test_wait_for_agent_tasks_retries_transient_read_errors_and_enforces_deadlin
     assert late_timeouts == [pytest.approx(0.1)]
     assert exc_info.value.task_snapshots[0]["task"]["id"] == "t-late"
 
+    # Case 3: retryable 500 on task A must still poll completed task B and not cancel B.
+    now["t"] = 0.0
+    cancelled_ab: list[str] = []
+
+    def fake_get_ab(tid, timeout=5.0):
+        now["t"] += 0.2
+        if tid == "task-a":
+            raise AgentRequestError("HTTP 500", status_code=500)
+        return {"task": {"id": "task-b", "status": "completed", "result": "B done"}}
+
+    client3 = AgentClient(base_url="http://test")
+    client3.get_agent_task = fake_get_ab
+    client3.cancel_agent_task = lambda tid, timeout=10: (cancelled_ab.append(tid), {})[1]
+    with pytest.raises(AgentTimeoutError) as exc_ab:
+        client3.wait_for_agent_tasks(["task-a", "task-b"], timeout_sec=0.5, poll_sec=0.05)
+    assert [s["task"]["id"] for s in exc_ab.value.task_snapshots] == ["task-b"]
+    assert cancelled_ab == ["task-a"]
+
 
 def test_recover_after_timeout_requires_terminal_status_not_pending_user_action():
     polls = iter([
@@ -684,3 +702,19 @@ def test_fetch_task_episodes_paginates_all_pages_and_flags_incomplete_fetches():
     partial = client.fetch_task_episodes("t-many", wait_sec=0.02, poll_sec=0.01)
     assert len(partial) == 50
     assert "t-many" in client._incomplete_episode_task_ids
+
+    # Partial page 1 must be preserved when a later retry fails on page 1, and running details mark incomplete.
+    calls = {"n": 0}
+    client2 = AgentClient(base_url="http://test")
+
+    def fake_get_partial(path, timeout=5):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return 200, json.dumps({"episodes": [{"id": "ep-p1", "task_id": "t-partial", "status": "active"}], "has_more": True}).encode()
+        raise AgentTimeoutError("page timeout")
+
+    client2._get = fake_get_partial
+    client2.get_episode = lambda ep_id: {"id": ep_id, "task_id": "t-partial", "status": "running", "events": []}
+    retained = client2.fetch_task_episodes("t-partial", wait_sec=0.06, poll_sec=0.02)
+    assert [e["id"] for e in retained] == ["ep-p1"]
+    assert "t-partial" in client2._incomplete_episode_task_ids

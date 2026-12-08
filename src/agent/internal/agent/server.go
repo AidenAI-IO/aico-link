@@ -489,7 +489,7 @@ type EpisodeListEntry struct {
 
 type EpisodeListResponse struct {
 	Episodes []EpisodeListEntry `json:"episodes"`
-	HasMore  bool               `json:"has_more,omitempty"`
+	HasMore  *bool              `json:"has_more,omitempty"`
 }
 
 type MemoryDebugListResponse struct {
@@ -3364,7 +3364,12 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 				Entities:  append([]string(nil), entry.Entities...),
 			})
 		}
-		json.NewEncoder(w).Encode(EpisodeListResponse{Episodes: episodes, HasMore: hasMore})
+		resp := EpisodeListResponse{Episodes: episodes}
+		if taskID != "" {
+			hasMoreFlag := hasMore
+			resp.HasMore = &hasMoreFlag
+		}
+		json.NewEncoder(w).Encode(resp)
 		return
 	}
 	episode, err := store.Get(r.Context(), id)
