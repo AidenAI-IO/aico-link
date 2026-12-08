@@ -3,6 +3,7 @@ package screenprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"path/filepath"
@@ -73,6 +74,9 @@ func TestFrameVideoSubscription(t *testing.T) {
 			})
 			if err == nil {
 				t.Fatal("expected subscription to end")
+			}
+			if terminal := scenario == "invalid JPEG" || scenario == "size mismatch"; errors.Is(err, ErrInvalidVideoFrame) != terminal {
+				t.Fatalf("unexpected terminal error classification: scenario=%s error=%v", scenario, err)
 			}
 			if want := scenario == "cancel"; (frames == 1) != want {
 				t.Fatalf("invalid frame reached consumer: scenario=%s frames=%d", scenario, frames)

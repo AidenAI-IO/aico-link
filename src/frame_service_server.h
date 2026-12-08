@@ -35,6 +35,7 @@ public:
     void set_capture_handler(const CaptureHandler& handler);
     // The handler must only signal the capture worker, without calling back
     // into this server. It is invoked under mutex_ to order subscriptions.
+    // Replacements apply when the next subscription group starts.
     void set_stream_handler(const std::function<void(bool)>& handler);
     void publish_stream_frame(const FrameMetadata& metadata, std::vector<uint8_t>&& data,
                                std::shared_ptr<const FrameImage> image = {});
@@ -48,7 +49,6 @@ private:
                                             const std::shared_ptr<const FrameBufferFrame>& frame,
                                             bool stale, cJSON* request);
     bool is_recovering() const;
-    uint64_t frame_age_ms() const;
     void record_serve_latency(uint64_t started_ns);
     void record_capture_copy_latency(uint64_t started_ns);
     double avg_frame_serve_latency_ms() const;
@@ -67,6 +67,7 @@ private:
     std::condition_variable payload_cv_;
     CaptureHandler capture_handler_;
     std::function<void(bool)> stream_handler_;
+    std::function<void(bool)> active_stream_handler_;
     uint32_t active_video_streams_;
     std::shared_ptr<const FrameBufferFrame> stream_frame_;
     std::function<void()> restart_handler_;

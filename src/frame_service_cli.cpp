@@ -1,15 +1,45 @@
 #include "frame_processing.h"
 #include "frame_service_client.h"
+#include <algorithm>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
 #include <chrono>
 #include <string.h>
+#include <unistd.h>
 
 namespace {
 
 volatile sig_atomic_t stop_stream = 0;
 void stop_stream_handler(int) { stop_stream = 1; }
+
+enum class StreamWriteStatus { COMPLETE, STOPPED, ERROR };
+
+StreamWriteStatus write_video_frame(int fd, const std::vector<uint8_t>& bytes,
+                                   std::chrono::steady_clock::time_point deadline) {
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (stop_stream || remaining <= 0) return StreamWriteStatus::STOPPED;
+        struct pollfd output = {fd, POLLOUT, 0};
+        const int ready = ::poll(&output, 1, static_cast<int>(std::min<int64_t>(remaining, 100)));
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            return StreamWriteStatus::ERROR;
+        }
+        if (ready == 0) continue;
+        if (!(output.revents & POLLOUT)) return StreamWriteStatus::ERROR;
+        const ssize_t written = ::write(fd, bytes.data() + offset, bytes.size() - offset);
+        if (written < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (written <= 0) return StreamWriteStatus::ERROR;
+        offset += static_cast<size_t>(written);
+    }
+    return StreamWriteStatus::COMPLETE;
+}
 
 bool parse_number(const char* text, uint32_t maximum, uint32_t* out) {
     char* end = nullptr;
@@ -113,18 +143,29 @@ int main(int argc, char** argv) {
         signal(SIGINT, stop_stream_handler);
         signal(SIGTERM, stop_stream_handler);
         signal(SIGPIPE, SIG_IGN);
+        const int output_fd = fileno(output);
+        const int output_flags = ::fcntl(output_fd, F_GETFL);
+        if (output_flags < 0 || ::fcntl(output_fd, F_SETFL, output_flags | O_NONBLOCK) < 0) {
+            status = aico::FrameServiceStatus::TRANSPORT_ERROR;
+        }
         const auto started = std::chrono::steady_clock::now();
-        while (!stop_stream) {
-            if (seconds > 0 && std::chrono::steady_clock::now() - started >= std::chrono::seconds(seconds)) break;
+        const auto deadline = seconds > 0 ? started + std::chrono::seconds(seconds)
+                                          : std::chrono::steady_clock::time_point::max();
+        while (!stop_stream && status == aico::FrameServiceStatus::OK) {
+            if (std::chrono::steady_clock::now() >= deadline) break;
             aico::FrameResult frame;
             status = stream.read_frame(&frame);
             if (status != aico::FrameServiceStatus::OK) break;
-            if (fwrite(frame.data.data(), 1, frame.data.size(), output) != frame.data.size()) {
+            const auto written = write_video_frame(output_fd, frame.data, deadline);
+            if (written == StreamWriteStatus::STOPPED) break;
+            if (written == StreamWriteStatus::ERROR) {
                 status = aico::FrameServiceStatus::TRANSPORT_ERROR;
                 break;
             }
         }
         stream.close();
+        if (!out_path && output_flags >= 0 && ::fcntl(output_fd, F_SETFL, output_flags) < 0)
+            status = aico::FrameServiceStatus::TRANSPORT_ERROR;
         if ((out_path ? fclose(output) : fflush(output)) != 0) status = aico::FrameServiceStatus::TRANSPORT_ERROR;
         if (status != aico::FrameServiceStatus::OK) {
             fprintf(stderr, "video-stream failed: %s\n", aico::frame_service_status_to_string(status));

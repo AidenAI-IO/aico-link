@@ -121,10 +121,12 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             quality = std::max(1, std::min(99, quality));
             if (quality_ != quality || jpeg_.empty()) {
+                std::vector<uint8_t> encoded;
                 if (!encode_nv12_dma_to_jpeg(state_->slots[index_].block,
                                               state_->width, state_->height,
                                               state_->virtual_width, state_->virtual_height,
-                                              pts_, quality, &jpeg_)) return false;
+                                              pts_, quality, &encoded)) return false;
+                jpeg_.swap(encoded);
                 quality_ = quality;
             }
             *output = jpeg_;

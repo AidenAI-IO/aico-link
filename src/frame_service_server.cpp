@@ -7,6 +7,8 @@
 #include "uds_message.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <errno.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,10 +172,20 @@ static uint64_t json_u64(cJSON* object, const char* key) {
     cJSON* item = cJSON_GetObjectItem(object, key);
     if (!item) return 0;
     if (item->type == cJSON_String && item->valuestring) {
-        return strtoull(item->valuestring, nullptr, 10);
+        const char* value = item->valuestring;
+        if (*value == '\0' || *value == '-') return 0;
+        errno = 0;
+        char* end = nullptr;
+        const unsigned long long parsed = strtoull(value, &end, 10);
+        if (errno == ERANGE || end == value || *end != '\0') return 0;
+        return static_cast<uint64_t>(parsed);
     }
     if (item->type == cJSON_Number) {
-        return static_cast<uint64_t>(item->valuedouble);
+        const double value = item->valuedouble;
+        // 2^64 is exactly representable as double; UINT64_MAX rounds up to it.
+        if (!(value >= 0.0 && value < std::ldexp(1.0, 64)) ||
+            std::floor(value) != value) return 0;
+        return static_cast<uint64_t>(value);
     }
     return 0;
 }
@@ -306,35 +318,6 @@ bool FrameServiceServer::is_recovering() const {
     return state_ == "RECOVERING";
 }
 
-uint64_t FrameServiceServer::frame_age_ms() const {
-    uint64_t on_demand_capture_ts_ns = 0;
-    bool on_demand = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        on_demand = static_cast<bool>(capture_handler_);
-        on_demand_capture_ts_ns = on_demand_capture_ts_ns_;
-    }
-    if (on_demand) {
-        if (on_demand_capture_ts_ns == 0) {
-            return 0;
-        }
-        const uint64_t now = monotonic_ns();
-        return now > on_demand_capture_ts_ns
-            ? (now - on_demand_capture_ts_ns) / 1000000ULL
-            : 0;
-    }
-
-    std::shared_ptr<const FrameBufferFrame> frame;
-    if (ring_.latest_frame_ref(0, &frame) != FrameServiceStatus::OK || frame->metadata.capture_ts_ns == 0) {
-        return 0;
-    }
-    uint64_t now = monotonic_ns();
-    if (now <= frame->metadata.capture_ts_ns) {
-        return 0;
-    }
-    return (now - frame->metadata.capture_ts_ns) / 1000000ULL;
-}
-
 void FrameServiceServer::record_serve_latency(uint64_t started_ns) {
     uint64_t elapsed_ns = monotonic_ns() - started_ns;
     double elapsed_ms = static_cast<double>(elapsed_ns) / 1000000.0;
@@ -407,14 +390,15 @@ FrameServiceStatus FrameServiceServer::write_payload_message(int fd,
 FrameServiceStatus FrameServiceServer::write_frame_response(
     int fd, const char* method, const std::shared_ptr<const FrameBufferFrame>& frame,
     bool stale, cJSON* request) {
-    std::string format = json_string(request, "format");
+    const bool original_frame = strcmp(method, "get_frame") == 0;
+    std::string format = original_frame ? "raw" : json_string(request, "format");
     if (format.empty()) format = "raw";
-    int quality = static_cast<int>(json_u32(request, "quality"));
+    int quality = original_frame ? 0 : static_cast<int>(json_u32(request, "quality"));
     if (quality <= 0) quality = kDefaultScreenshotJpegQuality;
-    bool crop_black = json_bool(request, "crop_black");
-    uint64_t requested_minimal_width = json_u64(request, "minimal_width");
-    uint64_t requested_screen_width = json_u64(request, "screen_width");
-    uint64_t requested_screen_height = json_u64(request, "screen_height");
+    bool crop_black = !original_frame && json_bool(request, "crop_black");
+    uint64_t requested_minimal_width = original_frame ? 0 : json_u64(request, "minimal_width");
+    uint64_t requested_screen_width = original_frame ? 0 : json_u64(request, "screen_width");
+    uint64_t requested_screen_height = original_frame ? 0 : json_u64(request, "screen_height");
     uint64_t started_ns = monotonic_ns();
     FrameMetadata metadata = frame->metadata;
     if (stale) {
@@ -629,13 +613,14 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_ || !stream_handler_ || active_video_streams_ >= 8) {
+        if (!running_ || (!stream_handler_ && active_video_streams_ == 0) || active_video_streams_ >= 8) {
             write_uds_message(fd, status_response("video_stream", FrameServiceStatus::SERVICE_RECOVERING), {});
             return;
         }
         if (++active_video_streams_ == 1) {
             stream_frame_.reset();
-            stream_handler_(true);
+            active_stream_handler_ = stream_handler_;
+            active_stream_handler_(true);
         }
     }
 
@@ -687,7 +672,8 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (--active_video_streams_ == 0) {
-            stream_handler_(false);
+            active_stream_handler_(false);
+            active_stream_handler_ = {};
             stream_frame_.reset();
         }
     }
@@ -711,6 +697,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         std::string last_error;
         uint64_t last_recovery_ts = 0;
         uint64_t latest_seq = 0;
+        uint64_t capture_ts_ns = 0;
         bool on_demand = false;
         uint32_t active_video_streams = 0;
         double avg_capture_copy_latency_ms = 0.0;
@@ -722,15 +709,27 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             last_error = last_error_;
             last_recovery_ts = last_recovery_ts_;
             on_demand = static_cast<bool>(capture_handler_);
-            latest_seq = on_demand ? on_demand_latest_seq_ : ring_.latest_seq();
+            if (on_demand) {
+                latest_seq = on_demand_latest_seq_;
+                capture_ts_ns = on_demand_capture_ts_ns_;
+            } else {
+                std::shared_ptr<const FrameBufferFrame> frame;
+                if (ring_.latest_frame_ref(0, &frame) == FrameServiceStatus::OK) {
+                    latest_seq = frame->metadata.seq;
+                    capture_ts_ns = frame->metadata.capture_ts_ns;
+                }
+            }
             avg_capture_copy_latency_ms = avg_capture_copy_latency_ms_;
         }
+        const uint64_t now = monotonic_ns();
+        const uint64_t frame_age_ms = capture_ts_ns != 0 && now > capture_ts_ns
+            ? (now - capture_ts_ns) / 1000000ULL : 0;
         std::string header = "{\"type\":\"response\",\"method\":\"health\",\"status\":\"OK\"";
         header += ",\"state\":\"" + escape_json(state) + "\"";
         header += ",\"capture_mode\":\"" + std::string(on_demand ? "on_demand" : "buffered") + "\"";
         header += ",\"active_video_streams\":" + std::to_string(active_video_streams);
         header += ",\"latest_seq\":" + std::to_string(latest_seq);
-        header += ",\"frame_age_ms\":" + std::to_string(frame_age_ms());
+        header += ",\"frame_age_ms\":" + std::to_string(frame_age_ms);
         header += ",\"ring_buffer_size\":" + std::to_string(on_demand ? 0 : ring_.capacity());
         header += ",\"ring_buffer_used\":" + std::to_string(on_demand ? 0 : ring_.size());
         header += ",\"consecutive_failures\":" + std::to_string(consecutive_failures);
@@ -879,8 +878,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             status = ring_.get_frame_ref(seq, &frame);
         }
         if (status == FrameServiceStatus::OK) {
-            // get_frame retains its compact raw wire format for DMA images.
-            cJSON_DeleteItemFromObject(root, "format");
+            // get_frame always returns the original compact raw image.
             status = write_frame_response(fd, "get_frame", frame, false, root);
             if (status != FrameServiceStatus::OK && status != FrameServiceStatus::TRANSPORT_ERROR) {
                 write_uds_message(fd, status_response("get_frame", status), {});

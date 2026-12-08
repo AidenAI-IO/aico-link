@@ -81,3 +81,32 @@ func TestCoordinateDebugVideoReportsRecoveryBeforeStartingHTTPStream(t *testing.
 		t.Fatal("canceled request should not write an error response")
 	}
 }
+
+func TestCoordinateDebugVideoRejectsInvalidFirstFrameWithoutRetryableStatus(t *testing.T) {
+	const valid = `{"method":"video_stream","status":"OK","frame":{"width":1920,"height":1080,"pixel_format":"jpeg","bytes":"4"}}`
+	for _, scenario := range []string{"invalid JPEG", "size mismatch", "unexpected method", "invalid JSON"} {
+		t.Run(scenario, func(t *testing.T) {
+			socket := startFakeFrameServiceSocket(t, func(map[string]any) (string, []byte) {
+				header := valid
+				jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+				switch scenario {
+				case "invalid JPEG":
+					jpeg[0] = 0
+				case "size mismatch":
+					header = strings.Replace(header, `"bytes":"4"`, `"bytes":"5"`, 1)
+				case "unexpected method":
+					header = strings.Replace(header, "video_stream", "latest_frame", 1)
+				case "invalid JSON":
+					header = "{"
+				}
+				return header, jpeg
+			})
+			server := &Server{runtime: &Runtime{config: Config{HID: HIDConfig{FrameSocket: socket}}}}
+			recorder := httptest.NewRecorder()
+			server.handleCoordinateDebugVideo(recorder, httptest.NewRequest(http.MethodGet, "/api/coordinate-debug/video", nil))
+			if recorder.Code != http.StatusUnprocessableEntity || recorder.Flushed {
+				t.Fatalf("invalid frame must stop playback before starting the stream: status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+		})
+	}
+}

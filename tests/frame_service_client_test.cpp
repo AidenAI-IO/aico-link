@@ -4,6 +4,8 @@
 #include "uds_server.h"
 #include <atomic>
 #include <chrono>
+#include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <string>
@@ -288,5 +290,58 @@ TEST_CASE("video-stream CLI writes only JPEG payloads and stops after its durati
     }
     CHECK(sent.load() < 30);
     fclose(output);
+    server.stop();
+}
+
+TEST_CASE("video-stream CLI observes duration and stop signals while stdout is stalled") {
+    bool terminate = false;
+    SUBCASE("duration expires") {}
+    SUBCASE("SIGTERM stops a blocked frame write") { terminate = true; }
+    TempSocketPath path;
+    std::vector<uint8_t> frame(512 * 1024, 128);
+    frame[0] = frame[frame.size() - 2] = 0xff;
+    frame[1] = 0xd8;
+    frame.back() = 0xd9;
+    aico::UdsServer server(path.path.c_str(), [&](const aico::UdsMessage&, int fd) {
+        aico::write_uds_message(fd,
+            R"({"type":"response","method":"video_stream","status":"OK","frame":{"seq":"1","pixel_format":"jpeg","bytes":"524288"}})",
+            frame);
+    });
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    int output[2];
+    REQUIRE(::pipe(output) == 0);
+    posix_spawn_file_actions_t actions;
+    REQUIRE(posix_spawn_file_actions_init(&actions) == 0);
+    REQUIRE(posix_spawn_file_actions_adddup2(&actions, output[1], STDOUT_FILENO) == 0);
+    REQUIRE(posix_spawn_file_actions_addclose(&actions, output[0]) == 0);
+    REQUIRE(posix_spawn_file_actions_addclose(&actions, output[1]) == 0);
+    const char* args[] = {AICO_FRAME_CLI_PATH, "--socket", path.path.c_str(),
+                          "video-stream", "--seconds", terminate ? "10" : "1", nullptr};
+    pid_t pid;
+    const int result = posix_spawn(&pid, args[0], &actions, nullptr,
+                                   const_cast<char**>(args), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    ::close(output[1]);
+    REQUIRE(result == 0);
+    struct pollfd reader = {output[0], POLLIN, 0};
+    CHECK(::poll(&reader, 1, 1500) == 1);
+    CHECK((reader.revents & POLLIN) != 0);
+    if (terminate) CHECK(::kill(pid, SIGTERM) == 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    int status = 0;
+    pid_t exited;
+    do {
+        exited = ::waitpid(pid, &status, WNOHANG);
+        if (exited != 0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while (std::chrono::steady_clock::now() < deadline);
+    if (exited == 0) {
+        ::kill(pid, SIGKILL);
+        ::waitpid(pid, &status, 0);
+    }
+    ::close(output[0]);
+    CHECK(exited == pid);
+    CHECK(WIFEXITED(status));
+    if (WIFEXITED(status)) CHECK(WEXITSTATUS(status) == 0);
     server.stop();
 }

@@ -3,10 +3,14 @@ package screenprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"time"
 )
+
+// ErrInvalidVideoFrame marks a terminal protocol or frame-validation failure.
+var ErrInvalidVideoFrame = errors.New("invalid JPEG video frame")
 
 // StreamJPEG retains one subscription until cancellation, a transport error or
 // a consumer error. A slow consumer applies backpressure only to its own socket.
@@ -44,16 +48,19 @@ func (c *FrameService) StreamJPEG(ctx context.Context, fps, quality int, consume
 			frameResponse
 		}
 		if err := json.Unmarshal(header, &response); err != nil {
-			return fmt.Errorf("parse video frame: %w", err)
+			return fmt.Errorf("%w: parse video frame: %v", ErrInvalidVideoFrame, err)
 		}
-		if response.Method != "video_stream" || response.Status != "OK" {
+		if response.Method != "video_stream" {
+			return fmt.Errorf("%w: unexpected method %q", ErrInvalidVideoFrame, response.Method)
+		}
+		if response.Status != "OK" {
 			return fmt.Errorf("frame service video: %s", response.Status)
 		}
 		meta := &response.Frame
 		if meta.PixelFormat != "jpeg" || meta.Width == 0 || meta.Height == 0 ||
 			meta.Stale || meta.Bytes != uint64(len(jpeg)) || len(jpeg) < 4 ||
 			jpeg[0] != 0xff || jpeg[1] != 0xd8 || jpeg[len(jpeg)-2] != 0xff || jpeg[len(jpeg)-1] != 0xd9 {
-			return fmt.Errorf("invalid JPEG video frame")
+			return ErrInvalidVideoFrame
 		}
 		if err := ctx.Err(); err != nil {
 			return err

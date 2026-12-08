@@ -256,6 +256,61 @@ TEST_CASE("FrameServiceServer health reports frame age and serve latency") {
     server.stop();
 }
 
+TEST_CASE("FrameServiceServer health keeps frame sequence and age consistent during capture") {
+    bool on_demand = false;
+    SUBCASE("buffered capture") {}
+    SUBCASE("on-demand capture") { on_demand = true; }
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 4);
+    const uint64_t future_ts = monotonic_ns() + 60000000000ULL;
+    uint64_t captures = 0;
+    if (on_demand) {
+        server.set_capture_handler([&](uint32_t, FrameMetadata* meta, std::vector<uint8_t>* data) {
+            *meta = metadata(1, 1, "uyvy", ++captures % 2 ? future_ts : 1);
+            *data = payload({1, 2});
+            return FrameServiceStatus::OK;
+        });
+    }
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    std::atomic<bool> running(true), capture_failed(false);
+    std::thread publisher([&]() {
+        FrameServiceClient client(socket_path.path.c_str());
+        const auto data = payload({1, 2});
+        while (running) {
+            FrameServiceStatus status;
+            if (on_demand) {
+                FrameResult frame;
+                status = client.latest_frame(0, 0, &frame);
+            } else {
+                status = server.append_frame(metadata(1, 1, "uyvy", ++captures % 2 ? future_ts : 1),
+                                               data.data(), data.size(), nullptr);
+            }
+            if (status != FrameServiceStatus::OK) {
+                capture_failed = true;
+                break;
+            }
+            std::this_thread::yield();
+        }
+    });
+    FrameServiceClient client(socket_path.path.c_str());
+    for (int i = 0; i < 200; ++i) {
+        HealthResult health;
+        const auto status = client.health(&health);
+        CHECK(status == FrameServiceStatus::OK);
+        if (status != FrameServiceStatus::OK) break;
+        if (health.latest_seq == 0) continue;
+        const bool matches = health.latest_seq % 2 ? health.frame_age_ms == 0
+                                                  : health.frame_age_ms > 0;
+        CHECK(matches);
+        if (!matches) break;
+    }
+    running = false;
+    publisher.join();
+    CHECK_FALSE(capture_failed.load());
+    CHECK(captures > 0);
+    server.stop();
+}
+
 TEST_CASE("FrameServiceServer health emits numeric counters and string recovery timestamp") {
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 4);
@@ -379,18 +434,51 @@ TEST_CASE("FrameServiceServer clamps oversized raw minimal width to source width
     REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 99), data.data(), data.size(), &seq) == FrameServiceStatus::OK);
 
     int fd = connect_raw_client(socket_path.path);
-    REQUIRE(aico::write_frame_message(
-                fd,
-                "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"0\",\"timeout_ms\":0,\"format\":\"raw\",\"crop_black\":true,\"minimal_width\":4294967296}",
-                std::vector<uint8_t>()) == FrameServiceStatus::OK);
-    std::vector<uint8_t> cropped;
-    const std::string header = read_response(fd, &cropped);
+    for (const char* width : {"4294967296", "\"4294967296\"", "18446744073709549568",
+                              "\"18446744073709551615\""}) {
+        CAPTURE(width);
+        const std::string request =
+            "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"0\",\"timeout_ms\":0,\"format\":\"raw\",\"crop_black\":true,\"minimal_width\":" +
+            std::string(width) + "}";
+        REQUIRE(aico::write_frame_message(fd, request, {}) == FrameServiceStatus::OK);
+        std::vector<uint8_t> cropped;
+        const std::string header = read_response(fd, &cropped);
 
-    CHECK(header.find("\"width\":8") != std::string::npos);
-    CHECK(header.find("\"crop_x\":0") != std::string::npos);
-    CHECK(header.find("\"crop_width\":8") != std::string::npos);
-    CHECK(cropped == data);
+        CHECK(header.find("\"width\":8") != std::string::npos);
+        CHECK(header.find("\"crop_x\":0") != std::string::npos);
+        CHECK(header.find("\"crop_width\":8") != std::string::npos);
+        CHECK(cropped == data);
+    }
 
+    ::close(fd);
+    server.stop();
+}
+
+TEST_CASE("FrameServiceServer ignores invalid numeric crop dimensions before integer conversion") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 4);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    const auto data = payload({128, 16, 128, 16, 128, 235, 128, 235,
+                               128, 235, 128, 235, 128, 16, 128, 16});
+    REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 99), data.data(), data.size(), nullptr) == FrameServiceStatus::OK);
+    const int fd = connect_raw_client(socket_path.path);
+    for (const char* dimension : {"minimal_width", "screen_width", "screen_height"}) {
+        for (const char* value : {"1e20", "18446744073709551616", "1e999", "-4", "4.5"}) {
+            CAPTURE(dimension);
+            CAPTURE(value);
+            const std::string request =
+                "{\"type\":\"request\",\"method\":\"latest_frame\",\"format\":\"raw\",\"crop_black\":true," +
+                std::string(std::string(dimension) == "screen_width" ? "\"screen_height\":2," :
+                            std::string(dimension) == "screen_height" ? "\"screen_width\":8," : "") + "\"" +
+                std::string(dimension) + "\":" + value + "}";
+            REQUIRE(aico::write_frame_message(fd, request, {}) == FrameServiceStatus::OK);
+            std::vector<uint8_t> cropped;
+            const std::string header = read_response(fd, &cropped);
+            CHECK(header.find("\"status\":\"OK\"") != std::string::npos);
+            CHECK(header.find("\"width\":4") != std::string::npos);
+            CHECK(cropped == payload({128, 235, 128, 235, 128, 235, 128, 235}));
+        }
+    }
     ::close(fd);
     server.stop();
 }
@@ -409,21 +497,23 @@ TEST_CASE("FrameServiceServer uses centered raw aspect crop for known screen wid
     REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 99), data.data(), data.size(), &seq) == FrameServiceStatus::OK);
 
     int fd = connect_raw_client(socket_path.path);
-    REQUIRE(aico::write_frame_message(
-                fd,
-                "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"0\",\"timeout_ms\":0,\"format\":\"raw\",\"crop_black\":true,\"minimal_width\":4}",
-                std::vector<uint8_t>()) == FrameServiceStatus::OK);
-    std::vector<uint8_t> cropped;
-    const std::string header = read_response(fd, &cropped);
+    for (const char* width : {"4", "\"4\""}) {
+        const std::string request =
+            "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"0\",\"timeout_ms\":0,\"format\":\"raw\",\"crop_black\":true,\"minimal_width\":" +
+            std::string(width) + "}";
+        REQUIRE(aico::write_frame_message(fd, request, {}) == FrameServiceStatus::OK);
+        std::vector<uint8_t> cropped;
+        const std::string header = read_response(fd, &cropped);
 
-    CHECK(header.find("\"width\":4") != std::string::npos);
-    CHECK(header.find("\"source_width\":8") != std::string::npos);
-    CHECK(header.find("\"crop_x\":2") != std::string::npos);
-    CHECK(header.find("\"crop_width\":4") != std::string::npos);
-    CHECK(cropped == std::vector<uint8_t>{
-        128, 80, 128, 80,
-        128, 110, 128, 110,
-    });
+        CHECK(header.find("\"width\":4") != std::string::npos);
+        CHECK(header.find("\"source_width\":8") != std::string::npos);
+        CHECK(header.find("\"crop_x\":2") != std::string::npos);
+        CHECK(header.find("\"crop_width\":4") != std::string::npos);
+        CHECK(cropped == std::vector<uint8_t>{
+            128, 80, 128, 80,
+            128, 110, 128, 110,
+        });
+    }
 
     ::close(fd);
     server.stop();
@@ -630,17 +720,35 @@ TEST_CASE("FrameServiceServer supports get_frame and list_frames") {
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 2);
     REQUIRE(server.start() == FrameServiceStatus::OK);
-    std::vector<uint8_t> one = payload({1});
-    std::vector<uint8_t> two = payload({2});
+    std::vector<uint8_t> one = payload({128, 16, 128, 16, 128, 235, 128, 235,
+                                       128, 235, 128, 235, 128, 16, 128, 16});
+    std::vector<uint8_t> two(16, 128);
     uint64_t seq1 = 0;
     uint64_t seq2 = 0;
-    REQUIRE(server.append_frame(metadata(1, 1, "uyvy", 10), one.data(), one.size(), &seq1) == FrameServiceStatus::OK);
-    REQUIRE(server.append_frame(metadata(1, 1, "uyvy", 20), two.data(), two.size(), &seq2) == FrameServiceStatus::OK);
+    REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 10), one.data(), one.size(), &seq1) == FrameServiceStatus::OK);
+    REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 20), two.data(), two.size(), &seq2) == FrameServiceStatus::OK);
 
     FrameServiceClient client(socket_path.path.c_str());
     FrameResult frame;
     REQUIRE(client.get_frame(seq1, &frame) == FrameServiceStatus::OK);
     CHECK(frame.data == one);
+
+    const int fd = connect_raw_client(socket_path.path);
+    for (const char* options : {"\"format\":\"jpeg\"", "\"crop_black\":true",
+                                "\"crop_black\":true,\"minimal_width\":4",
+                                "\"crop_black\":true,\"screen_width\":2,\"screen_height\":1"}) {
+        CAPTURE(options);
+        const std::string request = "{\"type\":\"request\",\"method\":\"get_frame\",\"seq\":\"" +
+                                    std::to_string(seq1) + "\"," + options + "}";
+        REQUIRE(aico::write_frame_message(fd, request, {}) == FrameServiceStatus::OK);
+        std::vector<uint8_t> raw;
+        const std::string header = read_response(fd, &raw);
+        CHECK(header.find("\"status\":\"OK\"") != std::string::npos);
+        CHECK(header.find("\"width\":8") != std::string::npos);
+        CHECK(header.find("\"pixel_format\":\"uyvy\"") != std::string::npos);
+        CHECK(raw == one);
+    }
+    ::close(fd);
 
     aico::FrameListResult list;
     REQUIRE(client.list_frames(2, &list) == FrameServiceStatus::OK);
@@ -648,6 +756,61 @@ TEST_CASE("FrameServiceServer supports get_frame and list_frames") {
     CHECK(list.frames[0].seq == seq1);
     CHECK(list.frames[1].seq == seq2);
 
+    server.stop();
+}
+
+TEST_CASE("FrameServiceServer get_frame ignores frame transformation options") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 2);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    const std::vector<uint8_t> original = {
+        128, 16, 128, 16,
+        128, 235, 128, 235,
+        128, 235, 128, 235,
+        128, 16, 128, 16,
+    };
+    uint64_t seq = 0;
+    REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 10), original.data(), original.size(), &seq) == FrameServiceStatus::OK);
+
+    const int fd = connect_raw_client(socket_path.path);
+    REQUIRE(aico::write_frame_message(fd,
+        "{\"type\":\"request\",\"method\":\"get_frame\",\"seq\":\"1\",\"format\":\"jpeg\",\"crop_black\":true,\"minimal_width\":4,\"screen_width\":2,\"screen_height\":1}",
+        {}) == FrameServiceStatus::OK);
+    std::vector<uint8_t> response;
+    const std::string header = read_response(fd, &response);
+    ::close(fd);
+
+    CHECK(header.find("\"width\":8") != std::string::npos);
+    CHECK(header.find("\"pixel_format\":\"uyvy\"") != std::string::npos);
+    CHECK(header.find("\"crop_width\"") == std::string::npos);
+    CHECK(response == original);
+    server.stop();
+}
+
+TEST_CASE("FrameServiceServer rejects out-of-range numeric crop widths before conversion") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 2);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    const std::vector<uint8_t> original = {
+        128, 16, 128, 16,
+        128, 235, 128, 235,
+        128, 235, 128, 235,
+        128, 16, 128, 16,
+    };
+    uint64_t seq = 0;
+    REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 10), original.data(), original.size(), &seq) == FrameServiceStatus::OK);
+
+    for (const std::string& oversized : {"1e20", "\"18446744073709551616\""}) {
+        const int fd = connect_raw_client(socket_path.path);
+        const std::string request =
+            "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"0\",\"timeout_ms\":0,\"format\":\"raw\",\"crop_black\":true,\"minimal_width\":" + oversized + "}";
+        REQUIRE(aico::write_frame_message(fd, request, {}) == FrameServiceStatus::OK);
+        std::vector<uint8_t> cropped;
+        const std::string header = read_response(fd, &cropped);
+        ::close(fd);
+        CHECK(header.find("\"width\":4") != std::string::npos);
+        CHECK(cropped == std::vector<uint8_t>{128, 235, 128, 235, 128, 235, 128, 235});
+    }
     server.stop();
 }
 
@@ -830,6 +993,17 @@ TEST_CASE("DMA JPEG crop preserves source coordinates and the uncropped stream f
     REQUIRE(client.get_frame(video.metadata.seq, &original) == FrameServiceStatus::OK);
     CHECK(original.metadata.width == 8);
     CHECK(original.data == image->raw);
+    const int lookup_fd = connect_raw_client(socket_path.path);
+    const std::string lookup_request =
+        "{\"type\":\"request\",\"method\":\"get_frame\",\"seq\":\"" + std::to_string(video.metadata.seq) +
+        "\",\"format\":\"jpeg\",\"crop_black\":true,\"minimal_width\":4}";
+    REQUIRE(aico::write_frame_message(lookup_fd, lookup_request, {}) == FrameServiceStatus::OK);
+    std::vector<uint8_t> raw;
+    const std::string lookup_header = read_response(lookup_fd, &raw);
+    ::close(lookup_fd);
+    CHECK(lookup_header.find("\"width\":8") != std::string::npos);
+    CHECK(lookup_header.find("\"pixel_format\":\"nv12\"") != std::string::npos);
+    CHECK(raw == image->raw);
     stream.close();
     server.stop();
 }
@@ -857,6 +1031,42 @@ TEST_CASE("video timeout and service stop release subscriptions without a first 
     CHECK(stream.read_frame(&frame) == (stop ? FrameServiceStatus::SERVICE_RECOVERING : FrameServiceStatus::TIMEOUT));
     CHECK_FALSE(active.load());
     CHECK(stream.read_frame(&frame) == FrameServiceStatus::TRANSPORT_ERROR);
+    server.stop();
+}
+
+TEST_CASE("video subscription groups retain the handler that started capture") {
+    bool clear = false;
+    SUBCASE("replace the configured handler") {}
+    SUBCASE("clear the configured handler") { clear = true; }
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    std::atomic<int> first_starts(0), first_stops(0), next_starts(0), next_stops(0);
+    server.set_stream_handler([&](bool enabled) { enabled ? ++first_starts : ++first_stops; });
+    server.set_state("RUNNING");
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    aico::FrameVideoStream stream;
+    aico::VideoStreamOptions options;
+    options.timeout_ms = 200;
+    REQUIRE(stream.open(socket_path.path.c_str(), options) == FrameServiceStatus::OK);
+    for (int i = 0; i < 100 && first_starts == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(first_starts == 1);
+    std::function<void(bool)> replacement;
+    if (!clear) replacement = [&](bool enabled) { enabled ? ++next_starts : ++next_stops; };
+    server.set_stream_handler(replacement);
+    FrameResult frame;
+    REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::TIMEOUT);
+    CHECK(first_stops == 1);
+    CHECK(next_starts == 0);
+    CHECK(next_stops == 0);
+    REQUIRE(stream.open(socket_path.path.c_str(), options) == FrameServiceStatus::OK);
+    CHECK(stream.read_frame(&frame) == (clear ? FrameServiceStatus::SERVICE_RECOVERING
+                                             : FrameServiceStatus::TIMEOUT));
+    CHECK(first_starts == 1);
+    CHECK(first_stops == 1);
+    CHECK(next_starts == (clear ? 0 : 1));
+    CHECK(next_stops == (clear ? 0 : 1));
     server.stop();
 }
 

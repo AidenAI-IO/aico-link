@@ -5,9 +5,9 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../src/agent/internal/agent/web_ui/scripts/coordinate-video.js', import.meta.url), 'utf8');
 
-function preview(chunks, following = []) {
+function preview(chunks, following = [], byteArray = Uint8Array) {
     const nodes = new Map();
-    let draws = 0, releases = 0, canceled = false, requests = 0;
+    let draws = 0, releases = 0, canceled = false, requests = 0, bytesRead = 0;
     const connections = [chunks, ...following];
     const timers = new Map();
     let timerID = 0;
@@ -22,7 +22,7 @@ function preview(chunks, following = []) {
     const window = { listeners: {}, addEventListener(event, callback) { this.listeners[event] = callback; } };
     let now = 0;
     vm.runInNewContext(source, {
-        document, window, AbortController, TextDecoder, Uint8Array, Blob, TypeError,
+        document, window, AbortController, TextDecoder, Uint8Array: byteArray, Blob, TypeError,
         setTimeout(callback, delay) { timers.set(++timerID, { callback, delay }); return timerID; },
         clearTimeout(id) { timers.delete(id); },
         performance: { now: () => now += 1000 },
@@ -38,7 +38,11 @@ function preview(chunks, following = []) {
             return { ok: true, headers: new Map([['content-type', 'multipart/x-mixed-replace; boundary=aico-frame']]),
                 body: { getReader() { return {
                     async read() {
-                        if (connection.length) return { value: connection.shift(), done: false };
+                        if (connection.length) {
+                            const value = connection.shift();
+                            bytesRead += value.byteLength;
+                            return { value, done: false };
+                        }
                         if (options.signal.aborted) throw new Error('aborted');
                         return { done: true };
                     },
@@ -49,6 +53,7 @@ function preview(chunks, following = []) {
     return { nodes, document, window, timers,
         get draws() { return draws; }, get releases() { return releases; },
         get canceled() { return canceled; }, get requests() { return requests; },
+        get bytesRead() { return bytesRead; },
         retry() {
             assert.equal(timers.size, 1);
             const [id, timer] = timers.entries().next().value;
@@ -83,8 +88,21 @@ test('video preview handles fragmented multipart data and releases decoded frame
 });
 
 test('video preview rejects oversized frames before allocating or decoding them', async () => {
-    const app = preview([part(1, 100 * 1024 * 1024)]);
+    const size = 100 * 1024 * 1024;
+    const bytes = part(1, size);
+    const headerEnd = bytes.indexOf('\r\n\r\n') + 4;
+    const allocations = [];
+    const byteArray = new Proxy(Uint8Array, {
+        construct(target, args) {
+            allocations.push(args[0]);
+            // Record a forbidden allocation without actually consuming 100 MiB.
+            return new target(args[0] === size ? 0 : args[0]);
+        }
+    });
+    const app = preview([bytes.subarray(0, headerEnd), bytes.subarray(headerEnd)], [], byteArray);
     await app.nodes.get('videoToggle').listeners.click();
+    assert.equal(app.bytesRead, headerEnd);
+    assert.equal(allocations.includes(size), false);
     assert.equal(app.draws, 0);
     assert.match(app.nodes.get('videoStatus').textContent, /Invalid video frame/);
     assert.equal(app.canceled, true);

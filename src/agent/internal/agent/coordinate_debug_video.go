@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -95,6 +96,10 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if !started && r.Context().Err() == nil {
-		http.Error(w, fmt.Sprintf("Video preview unavailable: %v", err), http.StatusServiceUnavailable)
+		status := http.StatusServiceUnavailable
+		if errors.Is(err, screenprovider.ErrInvalidVideoFrame) {
+			status = http.StatusUnprocessableEntity
+		}
+		http.Error(w, fmt.Sprintf("Video preview unavailable: %v", err), status)
 	}
 }
