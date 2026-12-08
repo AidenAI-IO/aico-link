@@ -159,6 +159,16 @@ bool FrameCameraCaptureSource::open() {
     output_format_ = downsample_nv16_ ? "nv12" : mode;
     const std::string bridge_sysfs_device =
         subdev_sysfs_device_path(subdev_device_);
+    std::string signal_directory;
+    if (bridge_name.find("rk628-csi") != std::string::npos && !bridge_sysfs_device.empty()) {
+        signal_directory = "/sys/kernel/debug/regmap/" +
+            bridge_sysfs_device.substr(bridge_sysfs_device.find_last_of('/') + 1) + "-hdmirx";
+    }
+    if (signal_directory != signal_regmap_directory_) {
+        signal_baseline_ = Rk628SignalSnapshot();
+        signal_baseline_valid_ = false;
+        signal_regmap_directory_ = signal_directory;
+    }
     AICO_LOG_INFO("camera_source", "bridge_selected",
                    "attempt=%llu subdev=%s bridge_name=%s sysfs_device=%s",
                    static_cast<unsigned long long>(open_attempt),
@@ -316,11 +326,13 @@ bool FrameCameraCaptureSource::open() {
         lock_fd_ = -1;
     }
     if (opened) {
+        log_signal_snapshot("open", 0);
         AICO_LOG_INFO("camera_source", "open_completed",
                        "attempt=%llu ok=1 phase=ready elapsed_ms=%llu lock_fd=%d",
                        static_cast<unsigned long long>(open_attempt),
                        static_cast<unsigned long long>(elapsed_ms), lock_fd_);
     } else {
+        log_signal_snapshot("open_failed", init_errno);
         AICO_LOG_WARN("camera_source", "open_completed",
                        "attempt=%llu ok=0 phase=camera_init elapsed_ms=%llu errno=%d error=%s",
                        static_cast<unsigned long long>(open_attempt),
@@ -348,6 +360,7 @@ bool FrameCameraCaptureSource::capture(CapturedFrame* frame) {
     VideoFrame video_frame{};
     std::vector<uint8_t> buffer;
     if (!camera_.capture_frame_timeout(video_frame, buffer, 500, downsample_nv16_)) {
+        log_signal_snapshot("capture_failed", errno);
         return false;
     }
 
@@ -360,7 +373,10 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
     if (!frame || output_format_ != "nv12" || !frame_dma_capture_enabled())
         return capture(frame);
     VideoFrame video_frame{};
-    if (!camera_.get_frame_timeout(video_frame, 500)) return false;
+    if (!camera_.get_frame_timeout(video_frame, 500)) {
+        log_signal_snapshot("capture_failed", errno);
+        return false;
+    }
     frame->image = dma_pool_.copy_frame(video_frame, camera_.frame_dma_fd(), downsample_nv16_);
     bool ok = true;
     if (!frame->image) {
@@ -373,6 +389,37 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
     const uint64_t bytes = static_cast<uint64_t>(video_frame.width) * video_frame.height * 3U / 2U;
     return ok && bytes <= std::numeric_limits<size_t>::max() &&
            fill_metadata(video_frame, static_cast<size_t>(bytes), frame);
+}
+
+void FrameCameraCaptureSource::log_signal_snapshot(const char* phase, int capture_errno) {
+    const int saved_errno = errno;
+    if (!signal_regmap_directory_.empty()) {
+        Rk628SignalSnapshot signal;
+        const int error = read_rk628_signal_snapshot(signal_regmap_directory_, &signal);
+        if (error) {
+            AICO_LOG_WARN("hdmi", "signal_snapshot_unavailable",
+                          "attempt=%llu phase=%s capture_errno=%d errno=%d error=%s",
+                          static_cast<unsigned long long>(open_attempts_), phase,
+                          capture_errno, error, strerror(error));
+        } else {
+            AICO_LOG_INFO("hdmi", "signal_snapshot",
+                          "attempt=%llu phase=%s capture_errno=%d scdc_before=0x%x scdc_after=0x%x clock_lock=%u ch0_lock=%u ch1_lock=%u ch2_lock=%u measured_width=%u measured_height=%u htotal=%u vtotal=%u clock_count=%u avi_vic=%u baseline_valid=%d baseline_scdc=0x%x baseline_width=%u baseline_height=%u baseline_htotal=%u baseline_vtotal=%u baseline_clock_count=%u baseline_avi_vic=%u",
+                          static_cast<unsigned long long>(open_attempts_), phase, capture_errno,
+                          signal.scdc_before, signal.scdc_after,
+                          (signal.scdc_after >> 8) & 1U, (signal.scdc_after >> 9) & 1U,
+                          (signal.scdc_after >> 10) & 1U, (signal.scdc_after >> 11) & 1U,
+                          signal.width, signal.height, signal.htotal, signal.vtotal,
+                          signal.clock_count, signal.avi_vic, signal_baseline_valid_ ? 1 : 0,
+                          signal_baseline_.scdc_after, signal_baseline_.width,
+                          signal_baseline_.height, signal_baseline_.htotal, signal_baseline_.vtotal,
+                          signal_baseline_.clock_count, signal_baseline_.avi_vic);
+            if (strcmp(phase, "open") == 0) {
+                signal_baseline_ = signal;
+                signal_baseline_valid_ = true;
+            }
+        }
+    }
+    errno = saved_errno;
 }
 
 bool FrameCameraCaptureSource::fill_metadata(const VideoFrame& video_frame, size_t bytes,

@@ -295,11 +295,27 @@ Service build with `video_stream` support and uses the configured
 `hid.frame_socket`. It previews the full HDMI frame independently of the
 screenshot provider's ADB fallback and crop settings.
 
-The endpoint uses the Agent's existing access controls. Closing the page,
-stopping playback, or hiding the tab releases its subscription. A slow viewer
-has a bounded HTTP write timeout and its own Frame Service connection. HDMI
-recovery or an unavailable service stops playback with an error; select
-**Start video preview** again after the source is ready.
+The endpoint uses the Agent's existing access controls. Closing or leaving the
+page, or stopping playback, releases its subscription. Hiding the page or
+switching tabs keeps playback active; browser or OS suspension can still
+interrupt the connection. A slow viewer has a bounded HTTP write timeout and
+its own Frame Service connection. On HDMI recovery, an ended stream, or a
+temporary network/server failure, the preview keeps the last image and retries
+after 0.5, 1, 2, 4, then 5 seconds until frames return. Receiving a frame resets
+the delay. **Stop preview**, closing the page, or leaving it cancels both the
+connection and pending retries. Invalid frames and authorization failures stop
+playback with an error instead of retrying. The Agent logs interruptions with
+the delivered frame count, last sequence, duration, and transport/service error.
+
+For RK628 sources, Frame Service records `hdmi signal_snapshot` after opening
+capture and before recovering from a failed frame wait. It reads only selected
+status registers through Linux regmap debugfs: clock/data locks before and after
+the sample, measured active dimensions and totals, raw clock count, and AVI VIC.
+The last successful open snapshot is included as a comparison baseline. These
+are sequential observations after the failure, not an atomic record of the
+initial signal loss. AVI metadata alone does not prove valid pixel transport.
+Missing, unreadable, or incompatible debugfs produces
+`signal_snapshot_unavailable` and never blocks normal capture/recovery decisions.
 
 ## Resource and Power Boundary
 

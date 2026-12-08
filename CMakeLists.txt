@@ -102,6 +102,7 @@ add_library(aico STATIC
     src/frame_camera_capture_source.cpp
     src/frame_dma_buffer.cpp
     src/rk628_hdmi_mode.cpp
+    src/rk628_signal_diagnostics.cpp
     src/frame_layout.cpp
     src/frame_processing.cpp
     src/frame_ring_buffer.cpp

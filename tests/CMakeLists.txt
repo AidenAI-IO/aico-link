@@ -139,6 +139,8 @@ add_executable(aico_tests
     frame_service_protocol_test.cpp
     frame_service_defaults_test.cpp
     rk628_hdmi_mode_test.cpp
+    rk628_signal_diagnostics_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/rk628_signal_diagnostics.cpp
     uds_message_test.cpp
     uds_client_server_test.cpp
     frame_ring_buffer_test.cpp

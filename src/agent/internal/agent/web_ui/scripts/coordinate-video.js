@@ -10,6 +10,21 @@
     const context = canvas.getContext('2d', { alpha: false });
     let active = null;
 
+    class RetryableVideoError extends Error {}
+
+    function reconnectDelay(session, milliseconds) {
+        return new Promise(resolve => {
+            const finish = () => {
+                clearTimeout(timer);
+                session.signal.removeEventListener('abort', finish);
+                resolve();
+            };
+            const timer = setTimeout(finish, milliseconds);
+            session.signal.addEventListener('abort', finish, { once: true });
+            if (session.signal.aborted) finish();
+        });
+    }
+
     // Consume each multipart frame before reading the next. Neither decoded
     // images nor network chunks accumulate when rendering is slower than input.
     function multipartReader(reader) {
@@ -18,8 +33,13 @@
         const decoder = new TextDecoder();
         async function refill() {
             if (offset < chunk.length) return;
-            const result = await reader.read();
-            if (result.done) throw new Error('Video stream ended. Start preview to reconnect.');
+            let result;
+            try {
+                result = await reader.read();
+            } catch (error) {
+                throw new RetryableVideoError(error.message);
+            }
+            if (result.done) throw new RetryableVideoError('Video stream ended.');
             chunk = result.value;
             offset = 0;
         }
@@ -95,49 +115,70 @@
         panel.hidden = false;
         status.textContent = 'Connecting…';
         stats.textContent = 'Waiting for frames…';
-        let reader;
+        let retryDelay = 500, total = 0;
         try {
-            const response = await fetch('/api/coordinate-debug/video?fps=' + requestedFPS + '&quality=' + requestedQuality, {
-                signal: session.signal, cache: 'no-store'
-            });
-            if (!response.ok) throw new Error((await response.text()).trim() || response.statusText);
-            if (!response.body || !response.headers.get('content-type')?.startsWith('multipart/x-mixed-replace')) {
-                throw new Error('Video streaming is unavailable in this browser.');
-            }
-            reader = response.body.getReader();
-            const next = multipartReader(reader);
-            let windowStart = performance.now();
-            let frames = 0, bytes = 0, total = 0;
             while (active === session) {
-                const frame = await next();
-                if (active !== session) break;
-                const bitmap = await createImageBitmap(new Blob([frame.bytes], { type: 'image/jpeg' }));
+                let reader;
+                let retry = false;
                 try {
-                    if (active !== session) break;
-                    if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-                        canvas.width = bitmap.width;
-                        canvas.height = bitmap.height;
+                    const response = await fetch('/api/coordinate-debug/video?fps=' + requestedFPS + '&quality=' + requestedQuality, {
+                        signal: session.signal, cache: 'no-store'
+                    }).catch(error => { throw new RetryableVideoError(error.message); });
+                    if (!response.ok) {
+                        const message = (await response.text()).trim() || response.statusText;
+                        if (response.status === 408 || response.status === 429 || response.status >= 500) {
+                            throw new RetryableVideoError(message);
+                        }
+                        throw new Error(message);
                     }
-                    context.drawImage(bitmap, 0, 0);
+                    if (!response.body || !response.headers.get('content-type')?.startsWith('multipart/x-mixed-replace')) {
+                        throw new Error('Video streaming is unavailable in this browser.');
+                    }
+                    reader = response.body.getReader();
+                    const next = multipartReader(reader);
+                    let windowStart = performance.now();
+                    let frames = 0, bytes = 0;
+                    while (active === session) {
+                        const frame = await next();
+                        if (active !== session) break;
+                        const bitmap = await createImageBitmap(new Blob([frame.bytes], { type: 'image/jpeg' }));
+                        try {
+                            if (active !== session) break;
+                            if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+                                canvas.width = bitmap.width;
+                                canvas.height = bitmap.height;
+                            }
+                            context.drawImage(bitmap, 0, 0);
+                        } finally {
+                            bitmap.close();
+                        }
+                        frames++;
+                        total++;
+                        retryDelay = 500;
+                        bytes += frame.bytes.length;
+                        status.textContent = 'Playing · requested ' + requestedFPS + ' FPS';
+                        const elapsed = (performance.now() - windowStart) / 1000;
+                        if (elapsed >= 1 || total === 1) {
+                            stats.textContent = canvas.width + ' × ' + canvas.height + ' · ' +
+                                (elapsed >= 1 ? (frames / elapsed).toFixed(1) + ' FPS · ' + (bytes * 8 / elapsed / 1e6).toFixed(1) + ' Mbps · ' : '') +
+                                total + ' frames · sequence ' + frame.sequence;
+                            if (elapsed >= 1) { windowStart = performance.now(); frames = bytes = 0; }
+                        }
+                    }
+                } catch (error) {
+                    if (active !== session) break;
+                    retry = error instanceof RetryableVideoError;
+                    status.textContent = retry
+                        ? 'Reconnecting in ' + (retryDelay / 1000) + 's · ' + error.message
+                        : 'Preview stopped: ' + error.message;
                 } finally {
-                    bitmap.close();
+                    if (reader) await reader.cancel().catch(() => {});
                 }
-                frames++;
-                total++;
-                bytes += frame.bytes.length;
-                status.textContent = 'Playing · requested ' + requestedFPS + ' FPS';
-                const elapsed = (performance.now() - windowStart) / 1000;
-                if (elapsed >= 1 || total === 1) {
-                    stats.textContent = canvas.width + ' × ' + canvas.height + ' · ' +
-                        (elapsed >= 1 ? (frames / elapsed).toFixed(1) + ' FPS · ' + (bytes * 8 / elapsed / 1e6).toFixed(1) + ' Mbps · ' : '') +
-                        total + ' frames · sequence ' + frame.sequence;
-                    if (elapsed >= 1) { windowStart = performance.now(); frames = bytes = 0; }
-                }
+                if (!retry || active !== session) break;
+                await reconnectDelay(session, retryDelay);
+                retryDelay = Math.min(retryDelay * 2, 5000);
             }
-        } catch (error) {
-            if (active === session) status.textContent = 'Preview stopped: ' + error.message;
         } finally {
-            if (reader) await reader.cancel().catch(() => {});
             session.abort();
             if (active === session) { active = null; setControls(false); }
         }
@@ -145,7 +186,4 @@
 
     toggle.addEventListener('click', () => active ? stop() : start());
     window.addEventListener('pagehide', () => stop());
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden) stop('Paused while the page is hidden. Start preview to resume.');
-    });
 })();

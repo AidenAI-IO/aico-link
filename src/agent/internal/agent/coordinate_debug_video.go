@@ -55,6 +55,8 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 	_ = writer.SetBoundary("aico-frame")
 	controller := http.NewResponseController(w)
 	started := false
+	streamStarted := time.Now()
+	var frames, lastSeq uint64
 	err := screenprovider.NewFrameService(socket).StreamJPEG(r.Context(), fps, quality,
 		func(meta *screenprovider.FrameMetadata, jpeg []byte) error {
 			_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -78,8 +80,20 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 			if _, err := part.Write(jpeg); err != nil {
 				return err
 			}
-			return controller.Flush()
+			if err := controller.Flush(); err != nil {
+				return err
+			}
+			frames++
+			lastSeq = meta.Seq
+			return nil
 		})
+	if s.logger != nil {
+		if r.Context().Err() != nil {
+			s.logger.Info("Video preview disconnected: fps=%d quality=%d frames=%d last_seq=%d elapsed_ms=%d", fps, quality, frames, lastSeq, time.Since(streamStarted).Milliseconds())
+		} else {
+			s.logger.Warn("Video preview interrupted: fps=%d quality=%d frames=%d last_seq=%d elapsed_ms=%d error=%v", fps, quality, frames, lastSeq, time.Since(streamStarted).Milliseconds(), err)
+		}
+	}
 	if !started && r.Context().Err() == nil {
 		http.Error(w, fmt.Sprintf("Video preview unavailable: %v", err), http.StatusServiceUnavailable)
 	}

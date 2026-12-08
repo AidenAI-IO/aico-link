@@ -144,6 +144,20 @@ Frame Service records the complete request-to-driver boundary:
   `video_set_format`, `video_stream_on`, and `video_stream_off`;
 - `recovery_started` / `recovery_backoff_completed`: recovery reason and the
   effective retry delay.
+- `hdmi signal_snapshot`: RK628 SCDC lock bits before/after sampling, measured
+  width/height and totals, raw clock count, AVI VIC, and the previous successful
+  open baseline. `phase=capture_failed` includes the capture errno and is sampled
+  before userspace closes the camera. Kernel receiver recovery may already have
+  changed these registers, so compare with kernel messages at the same time.
+  Only selected status registers are read through regmap debugfs; CED counters,
+  equalizer controls, and EDID remain untouched. If debugfs is unavailable or its
+  layout cannot be validated, `signal_snapshot_unavailable` records that limit.
+
+The Agent also logs `Video preview interrupted` with the error, frame count,
+last sequence, and duration, or `Video preview disconnected` for a canceled HTTP
+request. The latter alone cannot distinguish manual stop, navigation, and a
+client network disconnect. Temporary interruptions trigger browser reconnects;
+the service can be ready again before the next retry arrives.
 
 An `ioctl_started` line without its matching `ioctl_completed` line identifies
 the userspace thread currently blocked in the kernel. A completion with
