@@ -290,10 +290,65 @@ linked from the preview page.
 The Agent bridges `GET /api/coordinate-debug/video?fps=30&quality=80` to one
 Frame Service `video_stream` subscription and returns
 `multipart/x-mixed-replace` JPEG frames. Each part includes `Content-Length`,
-`X-Frame-Seq`, `X-Frame-Width`, and `X-Frame-Height`. This requires a Frame
+`X-Frame-Seq`, `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Source-Width`,
+`X-Frame-Source-Height`, and `X-Frame-Crop-{X,Y,Width,Height}`. This requires a Frame
 Service build with `video_stream` support and uses the configured
 `hid.frame_socket`. It previews the full HDMI frame independently of the
 screenshot provider's ADB fallback and crop settings.
+
+### Remote control from the preview
+
+Select **Enable remote control** before starting playback. The video canvas then
+accepts a single pointer: click/tap, hold for at least 500 ms to long-press, or
+move to swipe. The gesture selector also offers **Double tap**, **Long press**,
+and **Long press and drag**. A drag holds for 600 ms before traversing the recorded
+path. All gestures run after pointer release; this is buffered interaction,
+so a held pointer does not immediately press the phone. Escape, loss of pointer
+capture/focus, hiding the page, reconnection, or a geometry change cancels an
+unsubmitted gesture. Video playback itself continues when the page is hidden.
+
+Control subscriptions add `control=1` to the video URL. Only these subscriptions
+analyze a JPEG for the phone's activity region, at most once per second (and
+immediately on source/crop size changes). They reuse the screenshot detector and
+reported phone aspect ratio, leaving ordinary preview performance unchanged.
+Parts include `X-Frame-Active-{X,Y,Width,Height}` in source-frame pixels, plus
+`X-Frame-Touchpad-Turn` when the selected input provider is an iOS touchpad.
+The browser maps CSS-scaled canvas pixels through the crop into this activity
+region, excludes black bars, and converts to the MNK 0–1000 scale. Activity-region
+detection can take up to a second to follow a rotation; black content without
+known phone dimensions remains subject to the screenshot detector's limitations.
+
+The page submits one bounded request to `POST /api/coordinate-debug/control`:
+
+```json
+{
+  "frame_seq": "42",
+  "mapping": {
+    "source_width": 1920,
+    "source_height": 1080,
+    "active_area": {"x": 656, "y": 0, "width": 608, "height": 1080, "valid": true}
+  },
+  "gesture": {"operation": "click", "click": {"x": 500, "y": 500, "hold_ms": 0}}
+}
+```
+
+This endpoint accepts only `click`, `double_click`, and complete `swipe`
+operations. Holds are limited to two seconds, swipe movement to five seconds,
+and paths to 64 points. It reuses the existing MNK dispatcher and access guard,
+returns the MNK success/error response, and echoes the submitted sequence in
+`X-Control-Frame-Seq`. HID input pins the supplied mapping for the entire operation
+without replacing shared screenshot calibration. Touchpad input preserves its
+existing direction transform and rejects a changed direction; calibrate a
+landscape iPhone in coordinate debug first.
+
+The browser permits one request at a time and never automatically retries input.
+It cancels recordings when the last displayed frame is more than two seconds
+old, limits recordings to five seconds, and cancels an in-flight request on stop
+or after ten seconds. A canceled/failed request may already have reached the
+phone; inspect the stream before repeating it. The status reports request duration
+and time since the last decoded frame, not end-to-end capture latency. Slow Wi-Fi
+can still delay what the viewer sees. Multi-touch, live per-pointer-move input,
+and keyboard forwarding are not part of this page.
 
 The endpoint uses the Agent's existing access controls. Closing or leaving the
 page, or stopping playback, releases its subscription. Hiding the page or

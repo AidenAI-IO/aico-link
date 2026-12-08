@@ -133,16 +133,19 @@ func (p *HIDProvider) Click(ctx context.Context, x, y float64, button string, ho
 		return err
 	}
 	return runPointerGate(p.gate, ctx, func() error {
-		return p.clickLocked(x, y, button, holdMs)
+		return p.clickLocked(ctx, x, y, button, holdMs)
 	})
 }
 
-func (p *HIDProvider) clickLocked(x, y float64, button string, holdMs int) error {
+func (p *HIDProvider) clickLocked(ctx context.Context, x, y float64, button string, holdMs int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := p.validateCoordinate(x, y); err != nil {
 		return err
 	}
 
-	absX, absY, err := p.normalizedToAbsolute(x, y)
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 	if err != nil {
 		return err
 	}
@@ -166,11 +169,13 @@ func (p *HIDProvider) clickLocked(x, y float64, button string, holdMs int) error
 		return err
 	}
 
-	// Hold
-	time.Sleep(time.Duration(holdMs) * time.Millisecond)
-
-	// Release with repetition for touchscreen mode
-	return p.releasePointerRepeated(absX, absY)
+	// Canceling a remote hold must still lift the contact before returning.
+	holdErr := waitForContext(ctx, time.Duration(holdMs)*time.Millisecond)
+	releaseErr := p.releasePointerRepeated(absX, absY)
+	if holdErr != nil {
+		return holdErr
+	}
+	return releaseErr
 }
 
 // DoubleClick performs two clicks in rapid succession.
@@ -179,11 +184,13 @@ func (p *HIDProvider) DoubleClick(ctx context.Context, x, y float64, button stri
 		return err
 	}
 	return runPointerGate(p.gate, ctx, func() error {
-		if err := p.clickLocked(x, y, button, 0); err != nil {
+		if err := p.clickLocked(ctx, x, y, button, 0); err != nil {
 			return err
 		}
-		time.Sleep(time.Duration(defaultDoubleClickPauseMs) * time.Millisecond)
-		return p.clickLocked(x, y, button, 0)
+		if err := waitForContext(ctx, time.Duration(defaultDoubleClickPauseMs)*time.Millisecond); err != nil {
+			return err
+		}
+		return p.clickLocked(ctx, x, y, button, 0)
 	})
 }
 
@@ -223,11 +230,11 @@ func (p *HIDProvider) DragStart(ctx context.Context, x, y float64, button string
 	}
 	start := Point{X: x, Y: y}
 	activation := dragActivationPoint(start)
-	startX, startY, err := p.normalizedToAbsolute(start.X, start.Y)
+	startX, startY, err := p.normalizedToAbsoluteInContext(ctx, start.X, start.Y)
 	if err != nil {
 		return err
 	}
-	activationX, activationY, err := p.normalizedToAbsolute(activation.X, activation.Y)
+	activationX, activationY, err := p.normalizedToAbsoluteInContext(ctx, activation.X, activation.Y)
 	if err != nil {
 		return err
 	}
@@ -291,7 +298,7 @@ func (p *HIDProvider) DragRelease(ctx context.Context, x, y float64) error {
 	if err := p.validateCoordinate(x, y); err != nil {
 		return err
 	}
-	targetX, targetY, err := p.normalizedToAbsolute(x, y)
+	targetX, targetY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 	if err != nil {
 		return err
 	}
@@ -384,7 +391,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 				if action.Point == nil {
 					return releaseOnError(InvalidArgumentsf("touch action %d move_to requires point", index))
 				}
-				absX, absY, err := p.normalizedToAbsolute(action.Point.X, action.Point.Y)
+				absX, absY, err := p.normalizedToAbsoluteInContext(ctx, action.Point.X, action.Point.Y)
 				if err != nil {
 					return releaseOnError(InvalidArgumentsf("touch action %d: %v", index, err))
 				}
@@ -409,7 +416,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 				absX, absY := currentX, currentY
 				if action.Point != nil {
 					var err error
-					absX, absY, err = p.normalizedToAbsolute(action.Point.X, action.Point.Y)
+					absX, absY, err = p.normalizedToAbsoluteInContext(ctx, action.Point.X, action.Point.Y)
 					if err != nil {
 						return releaseOnError(InvalidArgumentsf("touch action %d: %v", index, err))
 					}
@@ -431,7 +438,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 					return releaseOnError(InvalidArgumentsf("touch action %d touch_up without an active contact", index))
 				}
 				if action.Point != nil {
-					absX, absY, err := p.normalizedToAbsolute(action.Point.X, action.Point.Y)
+					absX, absY, err := p.normalizedToAbsoluteInContext(ctx, action.Point.X, action.Point.Y)
 					if err != nil {
 						return releaseOnError(InvalidArgumentsf("touch action %d: %v", index, err))
 					}
@@ -554,7 +561,7 @@ func (p *HIDProvider) swipeLockedWithOptions(ctx context.Context, path [][2]floa
 	// Convert path to absolute coordinates
 	absPath := make([][2]int, len(path))
 	for i, point := range path {
-		absX, absY, err := p.normalizedToAbsolute(point[0], point[1])
+		absX, absY, err := p.normalizedToAbsoluteInContext(ctx, point[0], point[1])
 		if err != nil {
 			return InvalidArgumentsf("failed to convert point %d: %v", i, err)
 		}
@@ -593,7 +600,7 @@ func (p *HIDProvider) swipeLockedWithOptions(ctx context.Context, path [][2]floa
 			previous--
 		}
 		tailStart := releaseTailStart(Point{path[previous][0], path[previous][1]}, Point{path[last][0], path[last][1]})
-		x, y, convertErr := p.normalizedToAbsolute(tailStart.X, tailStart.Y)
+		x, y, convertErr := p.normalizedToAbsoluteInContext(ctx, tailStart.X, tailStart.Y)
 		if convertErr != nil {
 			_ = p.releasePointerRepeated(absPath[0][0], absPath[0][1])
 			return convertErr
@@ -757,7 +764,7 @@ func (p *HIDProvider) Move(ctx context.Context, x, y float64) error {
 			return InvalidArguments("move is unsupported in direct-touch mode (touchscreen or touchpad have no hover); use touch_gesture")
 		}
 
-		absX, absY, err := p.normalizedToAbsolute(x, y)
+		absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 		if err != nil {
 			return err
 		}
@@ -805,6 +812,10 @@ func (p *HIDProvider) validateCoordinate(x, y float64) error {
 }
 
 func (p *HIDProvider) normalizedToAbsolute(x, y float64) (int, int, error) {
+	return p.normalizedToAbsoluteInContext(context.Background(), x, y)
+}
+
+func (p *HIDProvider) normalizedToAbsoluteInContext(ctx context.Context, x, y float64) (int, int, error) {
 	// Handles active_area for de-blackbarring and touchscreen vs absolute mode
 	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) {
 		return 0, 0, InvalidArguments("coordinates must be finite")
@@ -815,31 +826,44 @@ func (p *HIDProvider) normalizedToAbsolute(x, y float64) (int, int, error) {
 
 	// The touchpad's logical range covers the phone screen itself, not the
 	// HDMI frame, so black bars around the mirrored phone do not matter.
+	mapping, pinned := ctx.Value(coordinateMappingKey{}).(CoordinateMapping)
 	if p.touchpad {
-		px, py := p.TouchpadTurn().ToPanel(x, y)
+		turn := p.TouchpadTurn()
+		if pinned && mapping.TouchpadTurn != nil {
+			turn = *mapping.TouchpadTurn
+		}
+		px, py := turn.ToPanel(x, y)
 		return TouchpadPoint(px, py)
 	}
 
-	// Try to use active_area from screen state
-	if p.screenState != nil {
-		if width, height, active, age, ok := p.screenState.ActiveAreaWithAge(); ok && age < screenDimensionsStaleAfter && active.Valid {
-			activePixelX := (clampFloat(x, 0, 1000) / 1000.0) * float64(active.Width-1)
-			activePixelY := (clampFloat(y, 0, 1000) / 1000.0) * float64(active.Height-1)
+	// A remote gesture uses its displayed frame throughout, even if a
+	// concurrent screenshot replaces the shared calibration during a hold.
+	width, height, active := mapping.Width, mapping.Height, mapping.Active
+	if !pinned && p.screenState != nil {
+		var age time.Duration
+		var ok bool
+		width, height, active, age, ok = p.screenState.ActiveAreaWithAge()
+		if !ok || age >= screenDimensionsStaleAfter {
+			active.Valid = false
+		}
+	}
+	if active.Valid && width > 0 && height > 0 {
+		activePixelX := (clampFloat(x, 0, 1000) / 1000.0) * float64(active.Width-1)
+		activePixelY := (clampFloat(y, 0, 1000) / 1000.0) * float64(active.Height-1)
 
-			if p.touchscreen {
-				// Touchscreen mode: project to active_area, then scale against full frame
-				fullFramePixelX := float64(active.X) + activePixelX
-				fullFramePixelY := float64(active.Y) + activePixelY
-				absX := scalePixelToAbsolute(fullFramePixelX, width)
-				absY := scalePixelToAbsolute(fullFramePixelY, height)
-				return absX, absY, nil
-			}
-
-			// Absolute mouse mode: scale within active_area coordinate system
-			absX := activeLocalAxisToAbsolute(activePixelX, active.X, active.Width, width)
-			absY := activeLocalAxisToAbsolute(activePixelY, active.Y, active.Height, height)
+		if p.touchscreen {
+			// Touchscreen mode: project to active_area, then scale against full frame
+			fullFramePixelX := float64(active.X) + activePixelX
+			fullFramePixelY := float64(active.Y) + activePixelY
+			absX := scalePixelToAbsolute(fullFramePixelX, width)
+			absY := scalePixelToAbsolute(fullFramePixelY, height)
 			return absX, absY, nil
 		}
+
+		// Absolute mouse mode: scale within active_area coordinate system
+		absX := activeLocalAxisToAbsolute(activePixelX, active.X, active.Width, width)
+		absY := activeLocalAxisToAbsolute(activePixelY, active.Y, active.Height, height)
+		return absX, absY, nil
 	}
 
 	// Fallback: simple linear mapping
@@ -1062,6 +1086,10 @@ func (p *HIDProvider) TouchpadTurn() TouchpadTurn {
 	return p.touchpadTurn
 }
 
+// IsTouchpad reports whether this HID provider uses the iOS touchpad profile.
+// Ordinary mouse/touchscreen providers also expose the direction methods.
+func (p *HIDProvider) IsTouchpad() bool { return p.touchpad }
+
 // TouchpadTurnProvider is implemented by providers whose pointer is the iOS
 // touchpad.
 type TouchpadTurnProvider interface {
@@ -1081,7 +1109,7 @@ func (p *HIDProvider) HoldTouch(ctx context.Context, x, y float64, during func()
 	if err := p.validateCoordinate(x, y); err != nil {
 		return err
 	}
-	absX, absY, err := p.normalizedToAbsolute(x, y)
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 	if err != nil {
 		return err
 	}

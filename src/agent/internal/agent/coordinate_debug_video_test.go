@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/jpeg"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -10,6 +15,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"aico-agent/internal/agent/mnk"
+	"aico-agent/internal/agent/screen"
 )
 
 func TestCoordinateDebugVideoOptionsAndUnavailableService(t *testing.T) {
@@ -24,6 +32,8 @@ func TestCoordinateDebugVideoOptionsAndUnavailableService(t *testing.T) {
 		{http.MethodGet, "?fps=abc", http.StatusBadRequest},
 		{http.MethodGet, "?quality=101", http.StatusBadRequest},
 		{http.MethodGet, "?fps=15&fps=30", http.StatusBadRequest},
+		{http.MethodGet, "?control=yes", http.StatusBadRequest},
+		{http.MethodGet, "?control=1&control=0", http.StatusBadRequest},
 		{http.MethodGet, "", http.StatusServiceUnavailable},
 	} {
 		recorder := httptest.NewRecorder()
@@ -31,6 +41,47 @@ func TestCoordinateDebugVideoOptionsAndUnavailableService(t *testing.T) {
 		if recorder.Code != test.status {
 			t.Errorf("%s %s: got %d, want %d", test.method, test.query, recorder.Code, test.status)
 		}
+	}
+}
+
+func TestCoordinateDebugVideoControlCarriesDetectedPhoneGeometry(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 128, 72))
+	draw.Draw(img, image.Rect(44, 0, 84, 72), image.NewUniform(color.White), image.Point{}, draw.Src)
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatal(err)
+	}
+	socket := startFakeFrameServiceSocket(t, func(map[string]any) (string, []byte) {
+		body, _ := json.Marshal(map[string]any{"method": "video_stream", "status": "OK", "frame": map[string]any{
+			"seq": "42", "width": 128, "height": 72, "source_width": 128, "source_height": 72,
+			"crop_width": 128, "crop_height": 72, "pixel_format": "jpeg", "bytes": encoded.Len(),
+		}})
+		return string(body), encoded.Bytes()
+	})
+	state := &screen.ScreenState{}
+	width, height := 400, 720
+	state.UpdatePhoneScreenInfo(screen.PhoneScreenInfo{WidthPixels: &width, HeightPixels: &height})
+	state.Update(640, 480)
+	touchpad := mnk.NewTouchpadHIDProvider(nil, nil, nil, state, "qwerty", nil)
+	touchpad.SetTouchpadTurn(mnk.TouchpadTurnedLeft)
+	turn := &touchpadTurnCorrector{provider: touchpad, landscapeTurn: mnk.TouchpadTurnedLeft}
+	server := &Server{runtime: &Runtime{config: Config{HID: HIDConfig{FrameSocket: socket}},
+		tools: &ToolSet{screen: state, mnkProvider: touchpad, touchpadTurn: turn}}}
+	w := httptest.NewRecorder()
+	server.handleCoordinateDebugVideo(w, httptest.NewRequest(http.MethodGet, "/api/coordinate-debug/video?control=1", nil))
+	part, err := multipart.NewReader(w.Body, "aico-frame").NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if part.Header.Get("X-Frame-Active-X") != "44" || part.Header.Get("X-Frame-Active-Width") != "40" ||
+		part.Header.Get("X-Frame-Source-Width") != "128" || part.Header.Get("X-Frame-Crop-Width") != "128" {
+		t.Fatalf("wrong frame geometry: %v", part.Header)
+	}
+	if part.Header.Get("X-Frame-Touchpad-Turn") != "0" || touchpad.TouchpadTurn() != mnk.TouchpadUpright {
+		t.Fatalf("portrait video must clear landscape calibration: %v", part.Header)
+	}
+	if width, height, _ := state.Dimensions(); width != 640 || height != 480 {
+		t.Fatalf("video must not overwrite screenshot calibration: %dx%d", width, height)
 	}
 }
 

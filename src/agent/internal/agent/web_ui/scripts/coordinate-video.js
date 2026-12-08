@@ -8,6 +8,7 @@
     const panel = document.getElementById('videoPanel');
     const canvas = document.getElementById('videoCanvas');
     const context = canvas.getContext('2d', { alpha: false });
+    const remote = window.AicoVideoControl?.(canvas);
     let active = null;
 
     class RetryableVideoError extends Error {}
@@ -84,13 +85,14 @@
             if (headers['content-type'] !== 'image/jpeg' || !Number.isSafeInteger(length) || length < 4 || length > 64 * 1024 * 1024) {
                 throw new Error('Invalid video frame');
             }
-            return { bytes: await exact(length), sequence: headers['x-frame-seq'] };
+            return { bytes: await exact(length), sequence: headers['x-frame-seq'], headers };
         };
     }
 
     function setControls(playing) {
         toggle.textContent = playing ? 'Stop preview' : 'Start video preview';
         fps.disabled = quality.disabled = playing;
+        remote?.playing(playing);
     }
 
     function stop(message = 'Stopped') {
@@ -121,7 +123,7 @@
                 let reader;
                 let retry = false;
                 try {
-                    const response = await fetch('/api/coordinate-debug/video?fps=' + requestedFPS + '&quality=' + requestedQuality, {
+                    const response = await fetch('/api/coordinate-debug/video?fps=' + requestedFPS + '&quality=' + requestedQuality + (remote?.enabled() ? '&control=1' : ''), {
                         signal: session.signal, cache: 'no-store'
                     }).catch(error => { throw new RetryableVideoError(error.message); });
                     if (!response.ok) {
@@ -149,6 +151,7 @@
                                 canvas.height = bitmap.height;
                             }
                             context.drawImage(bitmap, 0, 0);
+                            remote?.frame({ headers: frame.headers, width: bitmap.width, height: bitmap.height });
                         } finally {
                             bitmap.close();
                         }
@@ -167,6 +170,7 @@
                     }
                 } catch (error) {
                     if (active !== session) break;
+                    remote?.disconnected();
                     retry = error instanceof RetryableVideoError;
                     status.textContent = retry
                         ? 'Reconnecting in ' + (retryDelay / 1000) + 's · ' + error.message
