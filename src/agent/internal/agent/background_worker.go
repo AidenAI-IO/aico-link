@@ -2,7 +2,6 @@ package agent
 
 import (
 	"slices"
-	"strings"
 
 	"aico-agent/internal/agenttask"
 )
@@ -31,15 +30,14 @@ const backgroundWorkerSystemPrompt = `You are a Worker of Aico, the AI agent run
 - Report what you found and where it came from. Do not fill gaps with guesses; say what you could not confirm.
 - Write the result plainly and concisely, in the language of the task.`
 
-// backgroundWorkerRequest gives background work created without a definition,
-// as the foreground creates it, the built-in lookup definition. Like the GUI
-// definition, it is built when the work runs: a producer's prompt and tools
-// are not stored with the task, and the registered tools follow the current
-// configuration. Tools that are not registered now are left out rather than
-// failing the work. A producer's own definition is kept.
-func (r *Runtime) backgroundWorkerRequest(task *agenttask.Request) *agenttask.Request {
-	if task == nil || task.Kind != agenttask.KindBackground || task.SystemPrompt != "" || len(task.Tools) != 0 {
-		return task
+// BackgroundWorkerRequest assembles the complete definition of background
+// lookup work the foreground submits: the lookup system prompt, the lookup
+// tools registered now, and the current local time as task material. Tools
+// are named, so the queued task resolves their implementations when it runs.
+func (r *Runtime) BackgroundWorkerRequest(prompt string) agenttask.Request {
+	req := agenttask.Request{Kind: agenttask.KindBackground, Prompt: prompt, SystemPrompt: backgroundWorkerSystemPrompt}
+	if r == nil {
+		return req
 	}
 	r.configOperations.RLock()
 	registered := toolNamesFromTools(r.availableTools())
@@ -50,10 +48,7 @@ func (r *Runtime) backgroundWorkerRequest(task *agenttask.Request) *agenttask.Re
 			names = append(names, name)
 		}
 	}
-	definition := *task
-	definition.SystemPrompt = backgroundWorkerSystemPrompt
-	definition.Tools = agenttask.NamedTools(names...)
-	cfg := r.ConfigSnapshot()
-	definition.Material = strings.TrimSpace(taskInput(definition.Material, "Current local time: "+ControllerTimeState(promptNow(), cfg.TimezoneOrDefault())))
-	return &definition
+	req.Tools = agenttask.NamedTools(names...)
+	req.Material = "Current local time: " + ControllerTimeState(promptNow(), r.ConfigSnapshot().TimezoneOrDefault())
+	return req
 }

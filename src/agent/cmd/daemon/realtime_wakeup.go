@@ -1348,14 +1348,15 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		if e.tasks == nil {
 			return realtimeToolJSON(map[string]any{"error": "background agent is unavailable"})
 		}
-		// The worker definition, its system prompt and tools, is built from
-		// the kind when the task runs, so a queued or paused task follows the
-		// current configuration and tools.
-		task, err := e.tasks.Submit(agenttask.Request{
-			Kind:   kind,
-			Prompt: input.Task,
-			Cause:  agenttask.CauseFromContext(ctx),
-		})
+		// Background work is queued with its complete definition. A GUI task
+		// carries none: its worker builds the GUI definition when it runs, from
+		// the device connected and the tool catalog at that time.
+		request := agenttask.Request{Kind: kind, Prompt: input.Task}
+		if kind == agenttask.KindBackground {
+			request = e.runtime.BackgroundWorkerRequest(input.Task)
+		}
+		request.Cause = agenttask.CauseFromContext(ctx)
+		task, err := e.tasks.Submit(request)
 
 		if err != nil {
 			return realtimeToolJSON(map[string]any{"error": err.Error()})

@@ -29,10 +29,10 @@ func modelToolNames(tools []llms.Tool) []string {
 	return names
 }
 
-// Background work created by the foreground carries no definition. Its worker
-// gets the built-in lookup definition: only device-free lookup and recall
-// tools, no user channel, and the current local time in its task message.
-func TestForegroundBackgroundTaskUsesTheBuiltInDefinition(t *testing.T) {
+// Background work the foreground submits is queued with its complete
+// definition: the lookup prompt, only the registered lookup tools, and the
+// current local time. The queued task runs with exactly that definition.
+func TestBackgroundWorkerRequestAssemblesTheLookupDefinition(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
 	m := &scriptedModel{responses: []*llms.ContentResponse{
 		toolCallResponse("search-1", "web_search", `{}`),
@@ -48,36 +48,46 @@ func TestForegroundBackgroundTaskUsesTheBuiltInDefinition(t *testing.T) {
 	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: registered}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
 
-	worker := &agenttask.Request{Kind: agenttask.KindBackground, Prompt: "Find today's weather in Hangzhou."}
-	result, err := rt.RunWorker(context.Background(), "task-weather", RunRequest{Input: worker.Prompt, Worker: worker})
+	req := rt.BackgroundWorkerRequest("Find today's weather in Hangzhou.")
+	if req.Kind != agenttask.KindBackground || req.Prompt != "Find today's weather in Hangzhou." || req.SystemPrompt != backgroundWorkerSystemPrompt {
+		t.Fatalf("request = %+v", req)
+	}
+	if !strings.HasPrefix(req.Material, "Current local time: ") {
+		t.Fatalf("material = %q, want the current local time", req.Material)
+	}
+	var names []string
+	for _, tool := range req.Tools {
+		names = append(names, tool.Name())
+	}
+	if !slices.Contains(names, "web_search") || !slices.Contains(names, "recall_memory") {
+		t.Fatalf("tools = %v, want the registered lookup tools", names)
+	}
+	for _, name := range names {
+		if !slices.Contains(backgroundWorkerToolNames, name) {
+			t.Fatalf("tools = %v, %q is not a lookup tool", names, name)
+		}
+	}
+
+	result, err := rt.RunWorker(context.Background(), "task-weather", RunRequest{Input: req.Prompt, Worker: &req})
 	if err != nil || result.Output != "Hangzhou is sunny today." {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
-	got := modelToolNames(m.tools[0])
-	if !slices.Contains(got, "web_search") || !slices.Contains(got, "recall_memory") {
-		t.Fatalf("background tools = %v, want the registered lookup tools", got)
+	if got := modelToolNames(m.tools[0]); !slices.Equal(got, names) {
+		t.Fatalf("model saw tools %v, want the queued %v", got, names)
 	}
-	for _, name := range got {
-		if !slices.Contains(backgroundWorkerToolNames, name) {
-			t.Fatalf("background tools = %v, %q is not a lookup tool", got, name)
-		}
-	}
-	if !runtimeModelCallContains(m.messages[0], "cannot see or operate the phone") {
-		t.Fatalf("background worker missed its system prompt: %+v", m.messages[0])
-	}
-	if !runtimeModelCallContains(m.messages[0], "Find today's weather in Hangzhou.") || !runtimeModelCallContains(m.messages[0], "Current local time: ") {
-		t.Fatalf("background task message lacks the goal or the current time: %+v", m.messages[0])
+	if !runtimeModelCallContains(m.messages[0], "cannot see or operate the phone") ||
+		!runtimeModelCallContains(m.messages[0], "Find today's weather in Hangzhou.") ||
+		!runtimeModelCallContains(m.messages[0], "Current local time: ") {
+		t.Fatalf("first call lacks the prompt, goal or time: %+v", m.messages[0])
 	}
 	if !runtimeModelCallToolResponseContains(m.messages[1], "sunny, 18C") {
 		t.Fatalf("lookup result did not reach the model: %+v", m.messages[1])
 	}
-	if worker.SystemPrompt != "" || len(worker.Tools) != 0 {
-		t.Fatalf("the stored task definition changed: %+v", worker)
-	}
 }
 
-// A producer that defines its own background worker keeps that definition.
-func TestProducerBackgroundTaskKeepsItsDefinition(t *testing.T) {
+// A background task submitted without a definition is not given one when it
+// runs: every producer, the foreground included, defines its worker.
+func TestBackgroundTaskWithoutADefinitionRunsWithoutTools(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
 	m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary")}}
 	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
@@ -88,8 +98,8 @@ func TestProducerBackgroundTaskKeepsItsDefinition(t *testing.T) {
 	if _, err := rt.RunWorker(context.Background(), "task-summary", RunRequest{Input: worker.Prompt, Worker: worker}); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.tools[0]) != 0 || !runtimeModelCallContains(m.messages[0], "Summarize the notes.") || runtimeModelCallContains(m.messages[0], "cannot see or operate the phone") {
-		t.Fatalf("producer definition was replaced: tools=%v messages=%+v", modelToolNames(m.tools[0]), m.messages[0])
+	if len(m.tools[0]) != 0 || runtimeModelCallContains(m.messages[0], "cannot see or operate the phone") {
+		t.Fatalf("the run added a definition: tools=%v messages=%+v", modelToolNames(m.tools[0]), m.messages[0])
 	}
 }
 

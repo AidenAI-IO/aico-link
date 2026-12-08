@@ -1409,8 +1409,14 @@ func TestRealtimeCreateTaskSubmitsTheRequestedKind(t *testing.T) {
 		if err := json.Unmarshal([]byte(output), &created); err != nil || created.ID == "" {
 			t.Fatalf("%s: create output = %s (err=%v)", tc.arguments, output, err)
 		}
-		if task, ok := manager.Query(created.ID); !ok || task.Kind != tc.want {
+		task, ok := manager.Query(created.ID)
+		if !ok || task.Kind != tc.want {
 			t.Fatalf("%s: task = %+v, want kind %q", tc.arguments, task, tc.want)
+		}
+		// Background work is queued with its definition; GUI work builds its
+		// definition when it runs.
+		if hasDefinition := task.SystemPrompt != ""; hasDefinition != (tc.want == agenttask.KindBackground) {
+			t.Fatalf("%s: queued system prompt = %q", tc.arguments, task.SystemPrompt)
 		}
 	}
 
