@@ -489,6 +489,7 @@ type EpisodeListEntry struct {
 
 type EpisodeListResponse struct {
 	Episodes []EpisodeListEntry `json:"episodes"`
+	HasMore  bool               `json:"has_more,omitempty"`
 }
 
 type MemoryDebugListResponse struct {
@@ -3324,13 +3325,23 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 			}
 			limit = parsed
 		}
+		offset := 0
+		if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 0 {
+				http.Error(w, "Invalid offset", http.StatusBadRequest)
+				return
+			}
+			offset = parsed
+		}
 		taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
 		var (
 			entries []episodeIndexEntry
+			hasMore bool
 			err     error
 		)
 		if taskID != "" {
-			entries, err = store.ListByTaskID(r.Context(), taskID, limit)
+			entries, hasMore, err = store.ListByTaskIDPage(r.Context(), taskID, offset, limit)
 		} else {
 			entries, err = store.ListRecent(r.Context(), limit)
 		}
@@ -3353,7 +3364,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 				Entities:  append([]string(nil), entry.Entities...),
 			})
 		}
-		json.NewEncoder(w).Encode(EpisodeListResponse{Episodes: episodes})
+		json.NewEncoder(w).Encode(EpisodeListResponse{Episodes: episodes, HasMore: hasMore})
 		return
 	}
 	episode, err := store.Get(r.Context(), id)

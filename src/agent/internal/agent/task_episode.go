@@ -806,14 +806,25 @@ func (s *TaskEpisodeStore) ListRecent(ctx context.Context, limit int) ([]episode
 // ListByTaskID returns chronological (oldest-first) index summaries for a
 // specific background task ID without loading full event payloads.
 func (s *TaskEpisodeStore) ListByTaskID(ctx context.Context, taskID string, limit int) ([]episodeIndexEntry, error) {
+	entries, _, err := s.ListByTaskIDPage(ctx, taskID, 0, limit)
+	return entries, err
+}
+
+// ListByTaskIDPage returns a chronological (oldest-first) page of index
+// summaries for a specific background task ID along with whether more entries
+// remain beyond offset+len(entries).
+func (s *TaskEpisodeStore) ListByTaskIDPage(ctx context.Context, taskID string, offset, limit int) ([]episodeIndexEntry, bool, error) {
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	default:
 	}
 	taskID = strings.TrimSpace(taskID)
 	if s == nil || s.rootDir == "" || taskID == "" {
-		return nil, nil
+		return nil, false, nil
+	}
+	if offset < 0 {
+		offset = 0
 	}
 	if limit <= 0 {
 		limit = 20
@@ -823,7 +834,7 @@ func (s *TaskEpisodeStore) ListByTaskID(ctx context.Context, taskID string, limi
 	}
 	index, err := s.loadIndex()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	entries := make([]episodeIndexEntry, 0)
 	for _, entry := range index.Episodes {
@@ -834,10 +845,17 @@ func (s *TaskEpisodeStore) ListByTaskID(ctx context.Context, taskID string, limi
 	sort.SliceStable(entries, func(i, j int) bool {
 		return episodeStartedAtNewer(entries[j], entries[i])
 	})
-	if len(entries) > limit {
-		entries = entries[:limit]
+	if offset >= len(entries) {
+		return []episodeIndexEntry{}, false, nil
 	}
-	return entries, nil
+	end := offset + limit
+	hasMore := false
+	if end < len(entries) {
+		hasMore = true
+	} else {
+		end = len(entries)
+	}
+	return entries[offset:end], hasMore, nil
 }
 
 // parseEpisodeTimestamp parses episode index timestamps. Invalid values sort as

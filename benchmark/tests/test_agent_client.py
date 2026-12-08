@@ -570,3 +570,117 @@ def test_fetch_task_episodes_waits_for_settled_episode():
     episodes = client.fetch_task_episodes("task-1", wait_sec=2.0, poll_sec=0.01)
     assert list_calls["n"] == 2
     assert [ep["id"] for ep in episodes] == ["ep-1"]
+
+
+def test_wait_for_agent_tasks_retries_transient_read_errors_and_enforces_deadline(monkeypatch):
+    import runner.agent_client as ac
+
+    now = {"t": 0.0}
+    monkeypatch.setattr(ac.time, "monotonic", lambda: now["t"])
+    monkeypatch.setattr(ac.time, "sleep", lambda dt: now.__setitem__("t", now["t"] + dt))
+
+    # Case 1: transient timeout + connection error succeed within deadline.
+    calls = {"n": 0}
+    seen_timeouts: list[float] = []
+
+    def fake_get_retry(tid, timeout=5.0):
+        calls["n"] += 1
+        seen_timeouts.append(timeout)
+        now["t"] += 0.5
+        if calls["n"] == 1:
+            raise AgentTimeoutError("read timed out")
+        if calls["n"] == 2:
+            raise AgentRequestError("connection reset")
+        return {"task": {"id": tid, "status": "completed", "result": "ok"}}
+
+    client = AgentClient(base_url="http://test")
+    client.get_agent_task = fake_get_retry
+    details = client.wait_for_agent_tasks(["t-retry"], timeout_sec=5.0, poll_sec=0.1)
+    assert details[0]["task"]["status"] == "completed"
+    assert calls["n"] == 3
+    assert all(t <= 5.0 for t in seen_timeouts)
+
+    # Case 2: final read caps timeout to remaining budget and rejects completion after deadline.
+    now["t"] = 0.0
+    late_timeouts: list[float] = []
+    cancelled: list[str] = []
+
+    def fake_get_late(tid, timeout=5.0):
+        late_timeouts.append(timeout)
+        now["t"] += 0.4  # exceeds 0.1s budget
+        return {"task": {"id": tid, "status": "completed", "result": "too late"}}
+
+    client2 = AgentClient(base_url="http://test")
+    client2.get_agent_task = fake_get_late
+    client2.cancel_agent_task = lambda tid, timeout=10: (cancelled.append(tid), {})[1]
+    with pytest.raises(AgentTimeoutError) as exc_info:
+        client2.wait_for_agent_tasks(["t-late"], timeout_sec=0.1, poll_sec=0.05)
+    assert late_timeouts == [pytest.approx(0.1)]
+    assert exc_info.value.task_snapshots[0]["task"]["id"] == "t-late"
+
+
+def test_recover_after_timeout_requires_terminal_status_not_pending_user_action():
+    polls = iter([
+        {
+            "task": {
+                "id": "task-paused",
+                "status": "cancelling",
+                "pending_user_action": {"reason": "Unlock phone"},
+            }
+        },
+        {"task": {"id": "task-paused", "status": "cancelled"}},
+    ])
+    cancelled: list[str] = []
+    cleared: list[int] = []
+    poll_count = {"n": 0}
+
+    client = AgentClient(base_url="http://test")
+    client._pending_agent_task_ids.add("task-paused")
+    client.cancel_agent_task = lambda tid, timeout=10: (cancelled.append(tid), {})[1]
+
+    def fake_get(tid, timeout=5):
+        poll_count["n"] += 1
+        return next(polls)
+
+    client.get_agent_task = fake_get
+    client.clear_history = lambda timeout=15: cleared.append(timeout)
+
+    assert client.recover_after_timeout(timeout_sec=5, poll_sec=0.01) is True
+    assert poll_count["n"] == 2
+    assert cancelled == ["task-paused"]
+    assert "task-paused" not in client._pending_agent_task_ids
+    assert len(cleared) == 1
+
+
+def test_fetch_task_episodes_paginates_all_pages_and_flags_incomplete_fetches():
+    client = AgentClient(base_url="http://test")
+    requests: list[str] = []
+
+    def fake_get(path, timeout=5):
+        requests.append(path)
+        if "offset=50" in path:
+            body = {"episodes": [{"id": "ep-51", "task_id": "t-many", "status": "active"}], "has_more": False}
+        else:
+            eps = [{"id": f"ep-{i}", "task_id": "t-many", "status": "active"} for i in range(1, 51)]
+            body = {"episodes": eps, "has_more": True}
+        return 200, json.dumps(body).encode("utf-8")
+
+    client._get = fake_get
+    client.get_episode = lambda ep_id: {"id": ep_id, "task_id": "t-many", "events": []}
+
+    episodes = client.fetch_task_episodes("t-many", wait_sec=1.0, poll_sec=0.01)
+    assert len(episodes) == 51
+    assert episodes[-1]["id"] == "ep-51"
+    assert "t-many" not in client._incomplete_episode_task_ids
+    assert any("offset=50" in p for p in requests)
+
+    # If a single get_episode fails, mark task incomplete instead of silently dropping it.
+    def flaky_get_episode(ep_id):
+        if ep_id == "ep-51":
+            raise AgentRequestError("HTTP 500", status_code=500)
+        return {"id": ep_id, "task_id": "t-many", "events": []}
+
+    client.get_episode = flaky_get_episode
+    partial = client.fetch_task_episodes("t-many", wait_sec=0.02, poll_sec=0.01)
+    assert len(partial) == 50
+    assert "t-many" in client._incomplete_episode_task_ids

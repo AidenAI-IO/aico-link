@@ -87,11 +87,17 @@ class ToolInvokeResult:
 _TERMINAL_AGENT_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
-def _agent_task_settled(task: Any) -> bool:
+def _agent_task_terminal(task: Any) -> bool:
     if not isinstance(task, dict):
         return False
     status = str(task.get("status") or "").strip().lower()
-    return status in _TERMINAL_AGENT_TASK_STATUSES or task.get("pending_user_action") is not None
+    return status in _TERMINAL_AGENT_TASK_STATUSES
+
+
+def _agent_task_settled(task: Any) -> bool:
+    if not isinstance(task, dict):
+        return False
+    return _agent_task_terminal(task) or task.get("pending_user_action") is not None
 
 
 class AgentClient:
@@ -106,6 +112,9 @@ class AgentClient:
         self._benchmark_token = str(benchmark_token or "").strip()
         self._pending_chat_request_ids: set[str] = set()
         self._pending_agent_task_ids: set[str] = set()
+        self._incomplete_episode_task_ids: set[str] = set()
+        self._last_episodes_has_more: bool = False
+        self._last_episodes_has_more_known: bool = False
 
     def _post(
         self,
@@ -146,7 +155,7 @@ class AgentClient:
         except (ConnectionResetError, ConnectionError, OSError) as e:
             raise AgentRequestError(str(e)) from e
 
-    def _get(self, path: str, timeout: int = 5) -> tuple[int, bytes]:
+    def _get(self, path: str, timeout: float = 5) -> tuple[int, bytes]:
         req = urllib.request.Request(f"{self.base_url}{path}", method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -326,20 +335,30 @@ class AgentClient:
         *,
         task_id: str | None = None,
         limit: int = 20,
-        timeout: int = 5,
+        offset: int = 0,
+        timeout: float = 5,
     ) -> list[dict[str, Any]]:
         params: dict[str, str] = {"limit": str(max(1, int(limit)))}
         if task_id is not None and str(task_id).strip():
             params["task_id"] = str(task_id).strip()
+        if offset > 0:
+            params["offset"] = str(int(offset))
         query = urllib.parse.urlencode(params)
         status, body_bytes = self._get(f"/api/episodes?{query}", timeout=timeout)
         if status != 200:
             raise AgentRequestError(f"episodes returned {status}")
         body = _parse_json_response(body_bytes, "episodes")
-        episodes = body.get("episodes") if isinstance(body, dict) else None
+        if isinstance(body, dict):
+            self._last_episodes_has_more = bool(body.get("has_more"))
+            self._last_episodes_has_more_known = "has_more" in body
+            episodes = body.get("episodes")
+        else:
+            self._last_episodes_has_more = False
+            self._last_episodes_has_more_known = False
+            episodes = None
         return [item for item in episodes if isinstance(item, dict)] if isinstance(episodes, list) else []
 
-    def list_agent_tasks(self, timeout: int = 5) -> list[dict[str, Any]]:
+    def list_agent_tasks(self, timeout: float = 5) -> list[dict[str, Any]]:
         status, body_bytes = self._get("/api/agent-tasks", timeout=timeout)
         if status != 200:
             raise AgentRequestError(f"agent-tasks returned {status}")
@@ -347,11 +366,11 @@ class AgentClient:
         tasks = body.get("tasks") if isinstance(body, dict) else None
         return [item for item in tasks if isinstance(item, dict)] if isinstance(tasks, list) else []
 
-    def get_agent_task(self, task_id: str, timeout: int = 5) -> dict[str, Any]:
+    def get_agent_task(self, task_id: str, timeout: float = 5) -> dict[str, Any]:
         encoded_id = urllib.parse.quote(str(task_id), safe="")
         status, body_bytes = self._get(f"/api/agent-tasks/{encoded_id}", timeout=timeout)
         if status != 200:
-            raise AgentRequestError(f"agent-task returned {status}")
+            raise AgentRequestError(f"agent-task returned {status}", status_code=status)
         body = _parse_json_response(body_bytes, "agent-task")
         if not isinstance(body, dict) or not isinstance(body.get("task"), dict):
             raise AgentRequestError("agent-task response did not contain a task object")
@@ -361,7 +380,7 @@ class AgentClient:
         encoded_id = urllib.parse.quote(str(task_id), safe="")
         status, body_bytes = self._delete(f"/api/agent-tasks/{encoded_id}", timeout=timeout)
         if status != 200:
-            raise AgentRequestError(f"cancel agent-task returned {status}")
+            raise AgentRequestError(f"cancel agent-task returned {status}", status_code=status)
         body = _parse_json_response(body_bytes, "cancel agent-task")
         return body if isinstance(body, dict) else {}
 
@@ -378,6 +397,20 @@ class AgentClient:
             return []
         deadline = time.monotonic() + max(0.0, float(timeout_sec))
         snapshots: dict[str, dict[str, Any]] = {}
+
+        def _mark_unfinished_and_cancel() -> list[str]:
+            unfinished = [
+                tid for tid in ordered_ids
+                if tid not in snapshots or not _agent_task_settled(snapshots[tid].get("task"))
+            ]
+            for tid in unfinished:
+                self._pending_agent_task_ids.add(tid)
+                try:
+                    self.cancel_agent_task(tid, timeout=5)
+                except (AgentTimeoutError, AgentRequestError):
+                    pass
+            return unfinished
+
         while True:
             all_settled = True
             for tid in ordered_ids:
@@ -388,28 +421,32 @@ class AgentClient:
                 if remaining <= 0:
                     all_settled = False
                     break
-                detail = self.get_agent_task(tid, timeout=min(5, max(1, int(remaining) + 1)))
+                try:
+                    detail = self.get_agent_task(tid, timeout=min(5.0, remaining))
+                except AgentTimeoutError:
+                    all_settled = False
+                    break
+                except AgentRequestError as exc:
+                    if exc.status_code is not None and 400 <= exc.status_code < 500:
+                        _mark_unfinished_and_cancel()
+                        exc.task_ids = ordered_ids
+                        exc.task_snapshots = [snapshots[t] for t in ordered_ids if t in snapshots]
+                        raise
+                    all_settled = False
+                    break
                 snapshots[tid] = detail
                 if not _agent_task_settled(detail.get("task")):
                     all_settled = False
-            if all_settled:
+            now = time.monotonic()
+            if all_settled and now <= deadline:
                 for tid in ordered_ids:
                     self._pending_agent_task_ids.discard(tid)
                 return [snapshots[tid] for tid in ordered_ids if tid in snapshots]
-            now = time.monotonic()
             if now >= deadline:
-                unfinished = [
-                    tid for tid in ordered_ids
-                    if tid not in snapshots or not _agent_task_settled(snapshots[tid].get("task"))
-                ]
-                for tid in unfinished:
-                    self._pending_agent_task_ids.add(tid)
-                    try:
-                        self.cancel_agent_task(tid, timeout=5)
-                    except (AgentTimeoutError, AgentRequestError):
-                        pass
+                unfinished = _mark_unfinished_and_cancel()
+                summary_ids = unfinished or ordered_ids
                 exc = AgentTimeoutError(
-                    f"delegated agent task(s) did not complete within {timeout_sec:.1f}s: {', '.join(unfinished)}"
+                    f"delegated agent task(s) did not complete within {timeout_sec:.1f}s: {', '.join(summary_ids)}"
                 )
                 exc.task_ids = ordered_ids
                 exc.task_snapshots = [snapshots[tid] for tid in ordered_ids if tid in snapshots]
@@ -423,15 +460,59 @@ class AgentClient:
         wait_sec: float = 3.0,
         poll_sec: float = 0.2,
     ) -> list[dict[str, Any]]:
-        """Read committed episodes for a background task, allowing a short flush wait."""
+        """Read committed episodes for a background task, paginating all pages."""
+        page_limit = 50
+        max_pages = 20
         deadline = time.monotonic() + max(0.0, float(wait_sec))
         entries: list[dict[str, Any]] = []
+        truncated = False
         while True:
+            collected: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            page_truncated = False
+            offset = 0
             try:
-                entries = self.list_episodes(task_id=task_id, limit=20, timeout=5)
+                for page_num in range(max_pages):
+                    self._last_episodes_has_more = False
+                    self._last_episodes_has_more_known = False
+                    if offset == 0:
+                        page = self.list_episodes(task_id=task_id, limit=page_limit, timeout=5)
+                    else:
+                        page = self.list_episodes(
+                            task_id=task_id, limit=page_limit, offset=offset, timeout=5
+                        )
+                    added = 0
+                    for item in page:
+                        ep_id = str(item.get("id") or "").strip()
+                        if ep_id and ep_id in seen_ids:
+                            continue
+                        if ep_id:
+                            seen_ids.add(ep_id)
+                        collected.append(item)
+                        added += 1
+                    if self._last_episodes_has_more_known:
+                        if not self._last_episodes_has_more:
+                            break
+                        if added == 0 or page_num + 1 >= max_pages:
+                            page_truncated = True
+                            break
+                        offset += len(page)
+                    else:
+                        if len(page) >= page_limit:
+                            page_truncated = True
+                        break
             except (AgentTimeoutError, AgentRequestError):
-                entries = []
-            if entries and all(str(item.get("status") or "").strip().lower() != "running" for item in entries):
+                if collected:
+                    page_truncated = True
+                else:
+                    collected = []
+            entries = collected
+            truncated = page_truncated
+            if (
+                entries
+                and not page_truncated
+                and all(str(item.get("status") or "").strip().lower() != "running" for item in entries)
+            ):
                 break
             now = time.monotonic()
             if now >= deadline:
@@ -445,7 +526,12 @@ class AgentClient:
             try:
                 episodes.append(self.get_episode(ep_id))
             except (AgentTimeoutError, AgentRequestError):
+                truncated = True
                 continue
+        if truncated:
+            self._incomplete_episode_task_ids.add(task_id)
+        else:
+            self._incomplete_episode_task_ids.discard(task_id)
         return episodes
 
     def worker_chat(
@@ -627,6 +713,21 @@ class AgentClient:
         body = _parse_json_response(payload, "chat/result", request_id=request_id)
         return _chat_episode_id(body) if isinstance(body, dict) else None
 
+    def chat_result_messages(self, request_id: str, timeout: float = 5) -> list[dict[str, Any]]:
+        """Read request-scoped messages recorded so far, including for a timed-out request."""
+        encoded_id = urllib.parse.quote(request_id, safe="")
+        status, payload = self._get(f"/api/chat/result?request_id={encoded_id}", timeout=timeout)
+        if status != 200:
+            raise AgentRequestError(f"chat/result returned {status}", request_id=request_id)
+        body = _parse_json_response(payload, "chat/result", request_id=request_id)
+        if not isinstance(body, dict):
+            return []
+        for field in ("messages", "history"):
+            msgs = body.get(field)
+            if isinstance(msgs, list) and msgs:
+                return [m for m in msgs if isinstance(m, dict)]
+        return []
+
     def cancel_chat(self, request_id: str, timeout: int = 15) -> str:
         status, body_bytes = self._post(
             "/api/chat/cancel",
@@ -764,7 +865,7 @@ class AgentClient:
                         return False
                     time.sleep(min(poll_sec, max(0, deadline - time.monotonic())))
                     continue
-                if _agent_task_settled(detail.get("task")):
+                if _agent_task_terminal(detail.get("task")):
                     self._pending_agent_task_ids.discard(task_id)
                     break
                 if time.monotonic() >= deadline:

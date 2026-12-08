@@ -67,6 +67,11 @@ def tool_execution_history(
     history: list[dict[str, Any]], episode: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """Recover recorded executions missing from the public history snapshot."""
+    if isinstance(episode, dict) and episode.get("events_incomplete") is True:
+        # Partial delegated episodes cannot safely reconstruct/replace the full
+        # merged history (e.g. a Worker-only conact_fold would drop foreground
+        # or sibling Worker calls).
+        return history
     events = episode.get("events") if isinstance(episode, dict) else None
     if not isinstance(events, list):
         return history
@@ -541,7 +546,9 @@ def _pending_user_action_text(action: Any) -> str:
 def _completed_episode_answer(episodes: list[dict[str, Any]]) -> str:
     for ep in reversed(episodes):
         status = str(ep.get("status") or "").strip().lower()
-        if status and status != "completed":
+        # Finished episodes persisted by the daemon carry status="active";
+        # reject running/interrupted/failed/cancelled entries.
+        if status and status not in {"active", "completed"}:
             continue
         outcome = ep.get("outcome")
         if isinstance(outcome, dict):
@@ -760,6 +767,7 @@ def merge_delegated_episode(
     worker_episodes: list[dict[str, Any]],
     *,
     expected_task_ids: list[str] | None = None,
+    incomplete_task_ids: set[str] | list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Merge foreground and Worker episodes into one coherent episode for evaluation."""
     valid_workers = [ep for ep in worker_episodes if isinstance(ep, dict)]
@@ -787,11 +795,17 @@ def merge_delegated_episode(
         for ep in valid_workers
         if str(ep.get("task_id") or "").strip()
     }
+    incomplete_ids = {
+        str(tid or "").strip()
+        for tid in (incomplete_task_ids or ())
+        if str(tid or "").strip()
+    }
     missing_foreground = not isinstance(fg_episode, dict)
     missing_task_ids = [tid for tid in expected_ids if tid not in worker_task_ids]
     all_participants_present = (
         not missing_foreground
         and not missing_task_ids
+        and not incomplete_ids
         and bool(valid_workers)
     )
 
@@ -874,6 +888,12 @@ def merge_delegated_episode(
     base["events"] = events
     base["retrieved_memory_refs"] = retrieved_refs
     base["extra"] = merged_extra
+    if not all_participants_present:
+        base["events_incomplete"] = True
+    else:
+        base.pop("events_incomplete", None)
+    # Never inherit the foreground interim acknowledgement as the task outcome.
+    base.pop("outcome", None)
     if outcome:
         base["outcome"] = outcome
     if expected_ids:

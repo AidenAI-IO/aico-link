@@ -2265,16 +2265,22 @@ def test_run_one_task_foreground_timeout_collects_request_correlated_delegated_w
             raise exc
         def chat_episode_id(self, request_id):
             return "ep-fg-timeout" if request_id == "req-current" else None
+        def chat_result_messages(self, request_id):
+            if request_id != "req-current":
+                return []
+            return [
+                {"type": "tool_call", "request_id": "req-current", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Current"})},
+                {"type": "tool_result", "request_id": "req-current", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-live", "status": "queued"})},
+            ]
         def get_history(self):
             if self.history_cleared:
                 return []
+            # Production /api/history uses synthetic context-* IDs and omits episode_id.
             return [
-                # Prior request's dispatch must NOT be collected.
-                {"type": "tool_call", "request_id": "req-stale", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Old"})},
-                {"type": "tool_result", "request_id": "req-stale", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-stale", "status": "queued"})},
-                # Current request's dispatch before foreground timed out.
-                {"type": "tool_call", "request_id": "req-current", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Current"})},
-                {"type": "tool_result", "request_id": "req-current", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-live", "status": "queued"})},
+                {"type": "tool_call", "request_id": "context-1", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Old"})},
+                {"type": "tool_result", "request_id": "context-1", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-stale", "status": "queued"})},
+                {"type": "tool_call", "request_id": "context-2", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Current"})},
+                {"type": "tool_result", "request_id": "context-2", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-live", "status": "queued"})},
             ]
         def get_episode(self, ep_id):
             return {
@@ -2312,3 +2318,106 @@ def test_run_one_task_foreground_timeout_collects_request_correlated_delegated_w
     assert result.metrics["delegated_episode_ids"] == ["ep-w-live"]
     trace_saved = json.loads((tmp_path / "art" / "trace.json").read_text(encoding="utf-8"))
     assert "screenshot" in [tc["tool"] for tc in trace_saved["tool_calls"]]
+
+
+def test_run_one_task_waits_for_worker_discovered_only_in_foreground_episode(tmp_path):
+    from runner.agent_client import ChatResponse
+
+    waited: list[list[str]] = []
+
+    class EpisodeOnlyDispatchClient:
+        def health(self): return True
+        def recover_after_timeout(self, timeout_sec=30, poll_sec=3.0): return True
+        def clear_history(self, timeout=30): pass
+        def chat(self, prompt, timeout_sec=None, attachments=None):
+            # Foreground public history omits the create_agent_task tool result.
+            return ChatResponse(
+                response="I'm on it.",
+                history=[{"type": "user", "content": prompt}, {"type": "assistant", "content": "I'm on it."}],
+                episode_id="ep-fg-only",
+            )
+        def get_episode(self, ep_id):
+            return {
+                "id": ep_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Check"})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-ep-only", "status": "queued"})},
+                ],
+            }
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=60):
+            waited.append(list(task_ids))
+            return [{"task": {"id": "task-ep-only", "status": "failed", "error": "worker crashed"}, "timeline": {"steps": []}}]
+        def fetch_task_episodes(self, task_id, wait_sec=3.0):
+            return [{
+                "id": "ep-w-only",
+                "task_id": task_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+                    {"type": "tool_result", "tool_name": "screenshot", "content": "ok"},
+                ],
+            }]
+
+    task = TaskSpec(
+        id="ep_only_worker", category="single_step", prompt="Check", description_for_judge="Check",
+        rubric=[], hard_assertions=HardAssertions(min_tool_calls=1, required_tools=["screenshot"]),
+    )
+    suite = Suite(name="test", tasks=[task], global_reset={}, sha256="sha", source_path=tmp_path / "suite.json")
+    result = runtask_mod.run_one_task(
+        EpisodeOnlyDispatchClient(), suite, task, attempt=1, artifact_dir=tmp_path / "art",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert waited == [["task-ep-only"]]
+    assert result.status == "failed"
+    assert "worker crashed" in str(result.metrics.get("agent_error") or "")
+
+
+@pytest.mark.parametrize("recall_tool, expected_id", [
+    ("recall_device_memory", "devmem_ep_1"),
+    ("recall_memory", "tmp_notif_1"),
+])
+def test_run_one_task_selects_episode_or_notification_consolidation_matching_recall_tool(
+    tmp_path, recall_tool, expected_id
+):
+    from runner.agent_client import ChatResponse
+
+    class DualConsolidationClient:
+        def health(self): return True
+        def recover_after_timeout(self, timeout_sec=30, poll_sec=3.0): return True
+        def clear_history(self, timeout=30): pass
+        def seed_episode(self, ep, timeout=90): return {"id": ep["id"]}
+        def process_episode_memory(self, ep_id, timeout=90): return {"episode_id": ep_id, "status": "done", "memory_ids": ["devmem_ep_1"]}
+        def seed_notification(self, events, timeout=90): return {"context_ids": ["1"]}
+        def process_notification_memory(self, timeout=90): return {"memory_cursor": "1", "memory_ids": ["tmp_notif_1"]}
+        def _reply(self):
+            return ChatResponse(
+                response="ok",
+                history=[
+                    {"type": "tool_call", "tool_name": recall_tool, "tool_input": "{}"},
+                    {"type": "tool_result", "tool_name": recall_tool, "content": json.dumps({"results": [{"id": expected_id}]})},
+                    {"type": "assistant", "content": "ok"},
+                ],
+                episode_id="ep-dual",
+            )
+        def chat(self, prompt, timeout_sec=None, attachments=None): return self._reply()
+        def worker_chat(self, prompt, timeout_sec=None, attachments=None): return self._reply()
+        def get_episode(self, ep_id):
+            return {"id": ep_id, "events": [{"type": "tool_result", "tool_name": recall_tool, "content": json.dumps({"results": [{"id": expected_id}]})}]}
+
+    task = TaskSpec(
+        id="dual_consolidation", category="memory", prompt="Recall memory", description_for_judge="Recall",
+        rubric=[], expected_recall_from_consolidation=True,
+        expected_recalled_memory_tool=recall_tool,
+        execution_target="worker" if recall_tool == "recall_device_memory" else "user_agent",
+        setup=[
+            {"type": "seed_episode", "episode": {"id": "ep_1", "user_goal": "g", "events": []}, "consolidate": True},
+            {"type": "seed_notification", "events": [{"title": "T", "message": "M"}], "consolidate": True, "expected_memory_count": 1},
+        ],
+        hard_assertions=HardAssertions(min_tool_calls=1, required_tools=[recall_tool]),
+    )
+    suite = Suite(name="test", tasks=[task], global_reset={}, sha256="sha", source_path=tmp_path / "suite.json")
+    result = runtask_mod.run_one_task(
+        DualConsolidationClient(), suite, task, attempt=1, artifact_dir=tmp_path / "art",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert result.status == "passed"
+    assert result.metrics["expected_recalled_memory_ids"] == [expected_id]

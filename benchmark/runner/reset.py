@@ -291,6 +291,7 @@ def _per_task_setup(
                 )
             expectation_index = seed_episode_indexes[0]
         result: dict[str, Any] | None = None
+        consolidations_by_type: dict[str, dict[str, Any]] = {}
         for index, item in enumerate(setup):
             if not isinstance(item, dict):
                 raise ResetError(f"setup[{index}] must be an object")
@@ -307,19 +308,31 @@ def _per_task_setup(
                     environment_url=environment_url,
                     benchmark_task_id=benchmark_task_id,
                 )
-                if item_result is not None and (
-                    result is None
-                    or index == expectation_index
-                    or (
-                        expectation_index is None
-                        and item_result.get("consolidation") is not None
+                if item_result is not None:
+                    item_type = str(item_result.get("type") or "").strip()
+                    if item_type and item_result.get("consolidation") is not None:
+                        consolidations_by_type[item_type] = item_result["consolidation"]
+                    existing_is_episode_consolidation = (
+                        result is not None
+                        and result.get("type") == "seed_episode"
+                        and result.get("consolidation") is not None
                     )
-                ):
-                    result = item_result
+                    if (
+                        result is None
+                        or index == expectation_index
+                        or (
+                            expectation_index is None
+                            and item_result.get("consolidation") is not None
+                            and not (existing_is_episode_consolidation and item_type != "seed_episode")
+                        )
+                    ):
+                        result = item_result
             except ResetError as e:
                 # Preserve classification and captured evidence through sequences.
                 e.args = (f"setup[{index}] failed: {e}",)
                 raise
+        if result is not None and len(consolidations_by_type) > 1:
+            result = {**result, "consolidations_by_type": consolidations_by_type}
         return result
     if not isinstance(setup, dict):
         raise ResetError(f"setup must be an object or an array: {setup!r}")

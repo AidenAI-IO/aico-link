@@ -598,15 +598,69 @@ def test_delegated_task_response_text_prefers_full_completed_episode_over_trunca
     full_answer = prefix + "\n<final_answer>(b)</final_answer>"
     truncated_result = prefix + "…"
     task_details = [{"task": {"id": "task-1", "status": "completed", "result": truncated_result}, "timeline": {"steps": []}}]
+    # Finished episodes persisted by the daemon carry status="active".
     worker_episodes = [{
         "id": "ep-w1",
         "task_id": "task-1",
-        "status": "completed",
+        "status": "active",
         "outcome": {"success": True, "final_answer": full_answer},
     }]
     assert delegated_task_response_text(task_details, worker_episodes) == full_answer
+    # Running or interrupted episodes must NOT override task.result.
+    in_progress = [{
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "status": "running",
+        "outcome": {"success": True, "final_answer": full_answer},
+    }]
+    assert delegated_task_response_text(task_details, in_progress) == truncated_result
     # Without a completed episode answer, fall back to task.result.
     assert delegated_task_response_text(task_details, []) == truncated_result
+
+
+def test_partial_worker_fold_does_not_drop_foreground_calls_and_empty_worker_clears_fg_outcome():
+    from runner.trace import merge_delegated_episode, merge_delegated_history, tool_execution_history
+
+    fg_history = [
+        {"type": "tool_call", "tool_name": "recall_memory", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "recall_memory", "content": json.dumps({"results": []})},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "assistant", "content": "I'm on it."},
+    ]
+    worker_episode = {
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "status": "active",
+        "events": [
+            {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+            {"type": "tool_result", "tool_name": "screenshot", "content": "ok"},
+            {"type": "conact_fold", "tool_name": "fold_subtask"},
+            {"type": "tool_call", "tool_name": "touch_gesture", "tool_input": "{}"},
+            {"type": "tool_result", "tool_name": "touch_gesture", "content": json.dumps({"ok": True})},
+        ],
+        "outcome": {"success": True, "final_answer": "Done."},
+    }
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": "Done."}, "timeline": {"steps": []}}]
+
+    # Foreground episode missing + Worker has conact_fold: foreground calls must stay intact.
+    merged_history = merge_delegated_history(fg_history, task_details, [worker_episode])
+    merged_episode = merge_delegated_episode(None, task_details, [worker_episode], expected_task_ids=["task-1"])
+    assert merged_episode["events_incomplete"] is True
+    reconstructed = tool_execution_history(merged_history, merged_episode)
+    assert [tc.tool for tc in extract_trace(reconstructed).tool_calls] == [
+        "recall_memory", "create_agent_task", "screenshot", "touch_gesture"
+    ]
+
+    # Empty Worker result + missing Worker episode must drop copied foreground outcome ("I'm on it.").
+    fg_episode_with_ack = {
+        "id": "ep-fg",
+        "events": [],
+        "outcome": {"success": True, "final_answer": "I'm on it."},
+    }
+    empty_details = [{"task": {"id": "task-1", "status": "completed", "result": ""}, "timeline": {"steps": []}}]
+    merged_empty = merge_delegated_episode(fg_episode_with_ack, empty_details, [], expected_task_ids=["task-1"])
+    assert "outcome" not in merged_empty
 
 
 def test_merge_delegated_episode_marks_incomplete_metrics_when_participant_missing():

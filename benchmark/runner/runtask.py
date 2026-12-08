@@ -669,7 +669,18 @@ def run_one_task(
                 base.metrics["setup_path"] = "agent_fallback"
     effective_task = task
     if task.expected_recall_from_consolidation:
-        consolidation = setup_result.get("consolidation") if isinstance(setup_result, dict) else None
+        consolidation = None
+        if isinstance(setup_result, dict):
+            by_type = setup_result.get("consolidations_by_type")
+            if isinstance(by_type, dict):
+                preferred_type = (
+                    "seed_episode"
+                    if task.expected_recalled_memory_tool == "recall_device_memory"
+                    else "seed_notification"
+                )
+                consolidation = by_type.get(preferred_type)
+            if consolidation is None:
+                consolidation = setup_result.get("consolidation")
         memory_ids = consolidation.get("memory_ids") if isinstance(consolidation, dict) else None
         if not isinstance(memory_ids, list) or not memory_ids:
             base.status = "failed"
@@ -750,6 +761,7 @@ def run_one_task(
     timed_out = False
     episode = None
     episode_id = None
+    episode_fetched = False
     delegated_task_ids: list[str] = []
     delegated_task_details: list[dict[str, Any]] = []
     delegated_worker_episodes: list[dict[str, Any]] = []
@@ -775,8 +787,19 @@ def run_one_task(
         # The client resolves request-scoped evidence. Context history may refer
         # to an earlier task, so never replace a missing request ID with it.
         episode_id = chat.episode_id
+        if episode_id is not None:
+            base.metrics["episode_id"] = episode_id
+            episode_fetched = True
+            try:
+                episode = client.get_episode(episode_id)
+            except Exception as e:
+                base.metrics["episode_error"] = str(e)[:300]
         if effective_task.execution_target != "worker":
             delegated_task_ids = created_agent_task_ids(chat.history)
+            if episode is not None:
+                for tid in created_agent_task_ids(episode_tool_messages(episode)):
+                    if tid not in delegated_task_ids:
+                        delegated_task_ids.append(tid)
         if delegated_task_ids:
             remaining_sec = task.hard_assertions.must_complete_within_sec - (
                 time.monotonic() - task_started_mono
@@ -785,16 +808,7 @@ def run_one_task(
                 delegated_task_ids,
                 timeout_sec=max(0.0, remaining_sec),
             )
-            for detail in delegated_task_details:
-                task_obj = detail.get("task") if isinstance(detail, dict) else None
-                if not isinstance(task_obj, dict):
-                    continue
-                status = str(task_obj.get("status") or "").strip().lower()
-                if status in {"failed", "cancelled"}:
-                    tid = str(task_obj.get("id") or "").strip()
-                    err_msg = str(task_obj.get("error") or status).strip()
-                    base.metrics["agent_error"] = f"delegated task {tid} {status}: {err_msg}"[:300]
-                    break
+            _record_delegated_task_error(delegated_task_details, base.metrics)
         base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
     except AgentTimeoutError as exc:
         base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
@@ -807,8 +821,9 @@ def run_one_task(
             episode_id = _request_episode_id(client, exc)
             if effective_task.execution_target != "worker":
                 delegated_task_ids = _request_delegated_task_ids(
+                    client,
+                    exc,
                     history,
-                    request_id=getattr(exc, "request_id", None),
                     episode_id=episode_id,
                 )
                 pending_tasks = getattr(client, "_pending_agent_task_ids", None)
@@ -823,32 +838,72 @@ def run_one_task(
         base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
         if fg_history is not None:
             history = fg_history
+            delegated_task_details = list(getattr(e, "task_snapshots", None) or [])
         else:
             history = client_history_or_empty(client)
             episode_id = _request_episode_id(client, e)
             if effective_task.execution_target != "worker":
                 delegated_task_ids = _request_delegated_task_ids(
+                    client,
+                    e,
                     history,
-                    request_id=getattr(e, "request_id", None),
                     episode_id=episode_id,
                 )
+                pending_tasks = getattr(client, "_pending_agent_task_ids", None)
+                if delegated_task_ids and isinstance(pending_tasks, set):
+                    pending_tasks.update(delegated_task_ids)
         base.metrics["agent_error"] = str(e)[:300]
-    if episode_id is not None:
+    if not episode_fetched and episode_id is not None:
         base.metrics["episode_id"] = episode_id
+        episode_fetched = True
         try:
             episode = client.get_episode(episode_id)
+            base.metrics.pop("episode_error", None)
         except Exception as e:
             base.metrics["episode_error"] = str(e)[:300]
-    if not delegated_task_ids and effective_task.execution_target != "worker" and episode is not None:
-        delegated_task_ids = created_agent_task_ids(episode_tool_messages(episode))
+    if effective_task.execution_target != "worker" and episode is not None:
+        new_episode_task_ids = [
+            tid
+            for tid in created_agent_task_ids(episode_tool_messages(episode))
+            if tid not in delegated_task_ids
+        ]
+        if new_episode_task_ids:
+            delegated_task_ids.extend(new_episode_task_ids)
+            if not timed_out and not base.metrics.get("agent_error"):
+                remaining_sec = task.hard_assertions.must_complete_within_sec - (
+                    time.monotonic() - task_started_mono
+                )
+                try:
+                    extra_details = client.wait_for_agent_tasks(
+                        new_episode_task_ids,
+                        timeout_sec=max(0.0, remaining_sec),
+                    )
+                    delegated_task_details.extend(extra_details)
+                    _record_delegated_task_error(extra_details, base.metrics)
+                except AgentTimeoutError as exc:
+                    timed_out = True
+                    delegated_task_details.extend(list(getattr(exc, "task_snapshots", None) or []))
+                    base.metrics["recovery_attempted"] = True
+                    recovery_succeeded = recover_agent_after_timeout(client)
+                    base.metrics["recovery_succeeded"] = recovery_succeeded
+                    if not recovery_succeeded:
+                        base.metrics["recovery_failed"] = True
+                except Exception as exc:
+                    delegated_task_details.extend(list(getattr(exc, "task_snapshots", None) or []))
+                    base.metrics["agent_error"] = str(exc)[:300]
+                base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
     if delegated_task_ids:
         wait_sec = 1.0 if timed_out else 3.0
+        incomplete_task_ids: set[str] = set()
         for tid in delegated_task_ids:
             try:
                 delegated_worker_episodes.extend(
                     client.fetch_task_episodes(tid, wait_sec=wait_sec)
                 )
+                if tid in getattr(client, "_incomplete_episode_task_ids", set()):
+                    incomplete_task_ids.add(tid)
             except Exception as e:
+                incomplete_task_ids.add(tid)
                 base.metrics.setdefault("episode_error", str(e)[:300])
         base.metrics["delegated_task_ids"] = list(delegated_task_ids)
         worker_ep_ids = [
@@ -869,12 +924,14 @@ def run_one_task(
                 json.dumps(all_episodes, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-        history = merge_delegated_history(history, delegated_task_details, delegated_worker_episodes)
+        fg_reconstructed = tool_execution_history(history, episode)
+        history = merge_delegated_history(fg_reconstructed, delegated_task_details, delegated_worker_episodes)
         episode = merge_delegated_episode(
             episode,
             delegated_task_details,
             delegated_worker_episodes,
             expected_task_ids=delegated_task_ids,
+            incomplete_task_ids=incomplete_task_ids,
         )
     # Capture the final device state directly from the environment screen API.
     # The agent history no longer embeds base64 image data, so the post-screenshot
@@ -1024,14 +1081,40 @@ def _format_csv(items: list[str]) -> str:
     return ", ".join(items) if items else "none"
 
 
+def _record_delegated_task_error(
+    task_details: list[dict[str, Any]],
+    metrics: dict[str, Any],
+) -> None:
+    if metrics.get("agent_error"):
+        return
+    for detail in task_details:
+        task_obj = detail.get("task") if isinstance(detail, dict) else None
+        if not isinstance(task_obj, dict):
+            continue
+        status = str(task_obj.get("status") or "").strip().lower()
+        if status in {"failed", "cancelled"}:
+            tid = str(task_obj.get("id") or "").strip()
+            err_msg = str(task_obj.get("error") or status).strip()
+            metrics["agent_error"] = f"delegated task {tid} {status}: {err_msg}"[:300]
+            return
+
+
 def _request_delegated_task_ids(
+    client: AgentClient,
+    error: Exception,
     history: list[dict[str, Any]],
     *,
-    request_id: str | None = None,
     episode_id: str | None = None,
 ) -> list[str]:
     """Extract create_agent_task IDs scoped to the timed-out or failed request."""
-    req_id = str(request_id or "").strip()
+    req_id = str(getattr(error, "request_id", None) or "").strip()
+    if req_id and hasattr(client, "chat_result_messages"):
+        try:
+            req_messages = client.chat_result_messages(req_id)
+        except Exception:
+            req_messages = []
+        if req_messages:
+            return created_agent_task_ids(req_messages)
     ep_id = str(episode_id or "").strip()
     scoped: list[dict[str, Any]] = []
     for msg in history:

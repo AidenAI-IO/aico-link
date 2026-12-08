@@ -1259,3 +1259,31 @@ def test_seed_notification_consolidate_returns_consolidation_memory_ids():
     assert result["type"] == "seed_notification"
     assert result["consolidated"] is True
     assert result["consolidation"]["memory_ids"] == ["tmp_notification_1"]
+
+
+def test_setup_sequence_preserves_seed_episode_consolidation_when_followed_by_seed_notification():
+    client = RecordingSetupClient()
+    result = per_task_setup(
+        client,
+        [
+            {
+                "type": "seed_episode",
+                "episode": {
+                    "id": "ep_combo_1",
+                    "user_goal": "Save note",
+                    "events": [{"type": "tool_call", "tool_name": "touch_gesture"}],
+                },
+                "consolidate": True,
+            },
+            {
+                "type": "seed_notification",
+                "events": [{"title": "Package", "message": "Tomorrow"}],
+                "consolidate": True,
+                "expected_memory_count": 1,
+            },
+        ],
+    )
+    assert result["type"] == "seed_episode"
+    assert result["consolidation"]["memory_ids"] == ["devmem-1"]
+    assert result["consolidations_by_type"]["seed_episode"]["memory_ids"] == ["devmem-1"]
+    assert result["consolidations_by_type"]["seed_notification"]["memory_ids"] == ["tmp_notification_1"]

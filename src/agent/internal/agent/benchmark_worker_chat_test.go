@@ -69,6 +69,38 @@ func TestHandleEpisodesTaskIDFilterReturnsChronologicalEntries(t *testing.T) {
 	if resp.Episodes[0].TaskID != "task-a" || resp.Episodes[1].TaskID != "task-a" {
 		t.Fatalf("task_ids=%q,%q want task-a", resp.Episodes[0].TaskID, resp.Episodes[1].TaskID)
 	}
+	if resp.HasMore {
+		t.Fatal("expected has_more=false when all task episodes fit in limit")
+	}
+
+	// Verify pagination with limit & offset reports has_more accurately.
+	page1Req := httptest.NewRequest(http.MethodGet, "/api/episodes?task_id=task-a&limit=1&offset=0", nil)
+	page1Rec := httptest.NewRecorder()
+	server.handleEpisodes(page1Rec, page1Req)
+	if page1Rec.Code != http.StatusOK {
+		t.Fatalf("page1 status=%d body=%s", page1Rec.Code, page1Rec.Body.String())
+	}
+	var page1 EpisodeListResponse
+	if err := json.Unmarshal(page1Rec.Body.Bytes(), &page1); err != nil {
+		t.Fatalf("decode page1: %v", err)
+	}
+	if len(page1.Episodes) != 1 || page1.Episodes[0].ID != "ep_task_a_1" || !page1.HasMore {
+		t.Fatalf("unexpected page1: %+v", page1)
+	}
+
+	page2Req := httptest.NewRequest(http.MethodGet, "/api/episodes?task_id=task-a&limit=1&offset=1", nil)
+	page2Rec := httptest.NewRecorder()
+	server.handleEpisodes(page2Rec, page2Req)
+	if page2Rec.Code != http.StatusOK {
+		t.Fatalf("page2 status=%d body=%s", page2Rec.Code, page2Rec.Body.String())
+	}
+	var page2 EpisodeListResponse
+	if err := json.Unmarshal(page2Rec.Body.Bytes(), &page2); err != nil {
+		t.Fatalf("decode page2: %v", err)
+	}
+	if len(page2.Episodes) != 1 || page2.Episodes[0].ID != "ep_task_a_2" || page2.HasMore {
+		t.Fatalf("unexpected page2: %+v", page2)
+	}
 }
 
 func TestHandleBenchmarkWorkerChatRequiresAuthAndRunsWorkerTools(t *testing.T) {
