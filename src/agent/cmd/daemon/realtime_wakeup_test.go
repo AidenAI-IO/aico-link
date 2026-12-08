@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1383,4 +1384,71 @@ func TestRealtimeTaskToolsReturnOnlyForegroundFields(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The foreground picks the worker kind: work that needs no device can run as
+// background work beside GUI work. GUI stays the default.
+func TestRealtimeCreateTaskSubmitsTheRequestedKind(t *testing.T) {
+	manager := agenttask.NewManager(staticTaskRunner{result: "done"})
+	defer manager.Close()
+	executor := realtimeVoiceToolExecutor{now: time.Now, tasks: manager}
+
+	for _, tc := range []struct {
+		arguments string
+		want      agenttask.Kind
+	}{
+		{`{"task":"open the settings app"}`, agenttask.KindGUI},
+		{`{"task":"open the settings app","kind":"gui"}`, agenttask.KindGUI},
+		{`{"task":"find today's weather in Hangzhou","kind":"background"}`, agenttask.KindBackground},
+	} {
+		output := executor.call(context.Background(), realtimeCreateTaskTool, tc.arguments)
+		var created struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(output), &created); err != nil || created.ID == "" {
+			t.Fatalf("%s: create output = %s (err=%v)", tc.arguments, output, err)
+		}
+		if task, ok := manager.Query(created.ID); !ok || task.Kind != tc.want {
+			t.Fatalf("%s: task = %+v, want kind %q", tc.arguments, task, tc.want)
+		}
+	}
+
+	// Recap is internal maintenance; the foreground cannot request it.
+	for _, arguments := range []string{`{"task":"tidy memory","kind":"recap"}`, `{"task":"x","kind":"phone"}`} {
+		var rejected struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		}
+		output := executor.call(context.Background(), realtimeCreateTaskTool, arguments)
+		if err := json.Unmarshal([]byte(output), &rejected); err != nil || rejected.ID != "" || rejected.Error == "" {
+			t.Fatalf("%s: create output = %s, want an error", arguments, output)
+		}
+	}
+}
+
+func TestRealtimeCreateTaskToolOffersGUIAndBackgroundKinds(t *testing.T) {
+	cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true}}
+	for _, tool := range realtimeVoiceToolDefinitions(cfg, nil) {
+		if tool.Name != realtimeCreateTaskTool {
+			continue
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(tool.Parameters, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if got := schema.Properties["kind"].Enum; !slices.Equal(got, []string{"gui", "background"}) {
+			t.Fatalf("kind enum = %v", got)
+		}
+		if slices.Contains(schema.Required, "kind") {
+			t.Fatal("kind must stay optional so GUI remains the default")
+		}
+		return
+	}
+	t.Fatal("create_agent_task is missing")
 }

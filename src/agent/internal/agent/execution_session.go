@@ -197,6 +197,7 @@ func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
 // the Worker lane, which serializes device work. Only GUI work, or a request
 // without a Worker definition, gets an execution session.
 func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (RunResult, error) {
+	req.Worker = r.backgroundWorkerRequest(req.Worker)
 	if task := req.Worker; task != nil && (task.Kind == agenttask.KindRecap || task.Kind == agenttask.KindBackground) {
 		req.Input = taskInput(req.Input, task.Material)
 		req.Turn = NewTextTurnInput(req.Input, nil)
