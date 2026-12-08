@@ -78,7 +78,7 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 | `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
 | `completed` | 任务完成 / Task completed | 完成 / Done |
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
-| `canceled` | 已停止 / Stopped | 停止 / Stopped |
+| `canceled` | 已停止 / Stopped | 已停止 / Stopped |
 | `standby` | Aico | 待命 / Ready |
 | `connecting` | 正在连接 Aico App / Connecting to Aico App | 连接中 / Linking |
 | `connected` | Aico App 已连接 / Aico App connected | 已连接 / Linked |

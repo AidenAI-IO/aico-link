@@ -68,7 +68,7 @@ var liveActivityStages = map[string]liveActivityStageCopy{
 	LiveActivityStageWaitingUser:  {title: liveActivityCopy{"请你接管", "Your turn"}, short: liveActivityCopy{"请求接管", "Take over"}},
 	LiveActivityStageCompleted:    {title: liveActivityCopy{"任务完成", "Task completed"}, short: liveActivityCopy{"完成", "Done"}},
 	LiveActivityStageFailed:       {title: liveActivityCopy{"任务失败", "Task failed"}, short: liveActivityCopy{"失败", "Failed"}},
-	LiveActivityStageCanceled:     {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"停止", "Stopped"}},
+	LiveActivityStageCanceled:     {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"已停止", "Stopped"}},
 	LiveActivityStageCanceling:    {title: liveActivityCopy{"正在停止任务", "Stopping task"}, short: liveActivityCopy{"停止中", "Stopping"}},
 	LiveActivityStageStandby:      {title: liveActivityCopy{"Aico", "Aico"}, short: liveActivityCopy{"待命", "Ready"}},
 	LiveActivityStageConnecting:   {title: liveActivityCopy{"正在连接 Aico App", "Connecting to Aico App"}, short: liveActivityCopy{"连接中", "Linking"}},
