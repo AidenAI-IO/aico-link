@@ -306,13 +306,6 @@ func NewAudioDialogWithConfig(runtime *Runtime, cfg Config) (*AudioDialog, error
 		audioArchive:       NewAudioArchiveManager(cfg.AudioArchive),
 		connWarmer:         connWarmer,
 	}
-	// Warm Smart Turn off the capture path so the first analyze window does
-	// not block on helper spawn + RKNN load. WarmAsync never holds the
-	// detector mutex during readiness wait, so Predict can fail fast and
-	// silence fallback remains available while warmup is still in flight.
-	if helper, ok := turnDetector.(*helperTurnDetector); ok {
-		helper.WarmAsync()
-	}
 	return dialog, nil
 }
 
@@ -342,57 +335,51 @@ func (d *AudioDialog) PrepareInput() error {
 	return d.vad.Reset()
 }
 
-// PrepareInputReplacement stages input after the previous voice loop has
-// drained. Unchanged VAD belongs to the previous dialog until commit, so a
-// provider switch neither opens the NPU again nor destroys rollback state.
-// The caller must serialize commit with preemption and close the old dialog
-// only after calling the returned function. On rollback, close only d.
-func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), error) {
-	if d != nil && previous != nil && d != previous && d.vad != nil && previous.vad != nil &&
-		d.vadConfig() == previous.vadConfig() {
-		return func() {
-			_ = d.vad.Close() // The staged helper has not been started.
-			d.vad, previous.vad = previous.vad, nil
-		}, nil
+// WarmInput starts the active dialog's VAD first, then Smart Turn. Staged
+// dialogs wait until commit so they cannot start a redundant Smart Turn helper.
+func (d *AudioDialog) WarmInput() {
+	if d == nil || d.vad == nil {
+		return
 	}
-	return nil, d.PrepareInput()
+	scorer, _ := d.vad.scorer.(*helperVADScorer)
+	turn, _ := d.vad.turnDetector.(*helperTurnDetector)
+	go func() {
+		if scorer != nil {
+			if err := scorer.warm(); err != nil && !errors.Is(err, context.Canceled) {
+				logging.Warnf("agent", "vad", "preload VAD: %v", err)
+			}
+		}
+		turn.WarmAsync()
+	}()
 }
 
-func (d *AudioDialog) vadConfig() AudioVADConfig {
-	backend := d.config.VADBackendOrDefault()
-	modelPath := strings.TrimSpace(d.config.VADModelPath)
-	if modelPath == "" {
-		modelPath = defaultVADModelPath
+// PrepareInputReplacement stages a new VAD when its backend or model changed
+// or the old helper exited. Otherwise the old dialog owns it until commit.
+func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), error) {
+	if d == nil || d.vad == nil || previous == nil || previous == d || previous.vad == nil {
+		return nil, d.PrepareInput()
 	}
-	helperPath := ResolveVADHelperPath(backend, d.config.VADHelperPath)
-	silenceMs := d.config.SilenceMs
-	if silenceMs <= 0 {
-		silenceMs = defaultSilenceMs
+	nextScorer, _ := d.vad.scorer.(*helperVADScorer)
+	oldScorer, _ := previous.vad.scorer.(*helperVADScorer)
+	reuseScorer := nextScorer.sameModel(oldScorer) && !oldScorer.hasExited()
+	nextTurn, _ := d.vad.turnDetector.(*helperTurnDetector)
+	oldTurn, _ := previous.vad.turnDetector.(*helperTurnDetector)
+	reuseTurn := nextTurn != nil && oldTurn != nil &&
+		nextTurn.modelPath == oldTurn.modelPath && nextTurn.helperPath == oldTurn.helperPath
+	if !reuseScorer {
+		if err := d.PrepareInput(); err != nil {
+			return nil, err
+		}
 	}
-	minSpeechMs := d.config.MinSpeechMs
-	if minSpeechMs <= 0 {
-		minSpeechMs = defaultMinSpeechMs
-	}
-	threshold := d.config.VADSpeechThreshold
-	if threshold <= 0 {
-		threshold = defaultVADSpeechThreshold
-	}
-	turnModelPath := strings.TrimSpace(d.config.TurnDetectionModelPath)
-	turnHelperPath := strings.TrimSpace(d.config.TurnDetectionHelperPath)
-	return AudioVADConfig{
-		SampleRate:        d.config.Audio.SampleRateOrDefault(),
-		SilenceMs:         silenceMs,
-		MinSpeechMs:       minSpeechMs,
-		Backend:           backend,
-		ModelPath:         modelPath,
-		HelperPath:        helperPath,
-		SpeechThreshold:   threshold,
-		TurnModelPath:     turnModelPath,
-		TurnHelperPath:    turnHelperPath,
-		TurnThreshold:     d.config.TurnDetectionThresholdOrDefault(),
-		AnalyzeSilenceMs:  d.config.TurnDetectionAnalyzeSilenceMsOrDefault(),
-		FallbackSilenceMs: d.config.TurnDetectionSilenceFallbackMsOrDefault(),
-	}
+	return func() {
+		if reuseScorer {
+			d.vad.scorer, previous.vad.scorer = previous.vad.scorer, nil
+		}
+		if reuseTurn {
+			_ = nextTurn.Close()
+			d.vad.turnDetector, previous.vad.turnDetector = previous.vad.turnDetector, nil
+		}
+	}, nil
 }
 
 // Close releases resources owned by the dialog. The TTS provider manager is

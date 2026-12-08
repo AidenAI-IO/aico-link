@@ -97,6 +97,8 @@ type Server struct {
 	recordMu                sync.Mutex
 	sttConfigTestSession    *sttConfigTestLiveSession
 	speakerCaptureActive    bool
+	speakerEnrollMu         sync.Mutex
+	speakerEnrollCancel     context.CancelFunc
 	bridge                  *PhoneBridge
 	bleSocketPath           string
 	mcuRequest              func(context.Context, mcu.Request) (mcu.Response, error)
@@ -138,6 +140,24 @@ type Server struct {
 // RealtimeEventSink returns the semantic v2 sink used by the HTTP observer
 // path. The realtime daemon uses this narrow interface to publish provider
 // events without reaching into Server's broadcaster implementation.
+// observeSemanticEvent records conversation events. A Realtime user
+// transcript is a user turn.
+func (s *Server) observeSemanticEvent(event streamcontract.Event) {
+	s.rawConversation().observe(event)
+	if event.Kind == streamcontract.EventTranscriptFinal && transcriptEventHasText(event) {
+		s.liveActivity.ReleaseSettled()
+	}
+}
+
+// noteUserTurn releases retained task outcomes when the user says or types
+// something: a new turn is new activity, from any entry point (typed chat,
+// Classic voice, or a Realtime transcript).
+func (s *Server) noteUserTurn(message Message) {
+	if message.Type == "user" {
+		s.liveActivity.ReleaseSettled()
+	}
+}
+
 func (s *Server) RealtimeEventSink() streamcontract.EventSink {
 	if s == nil {
 		return nil
@@ -177,6 +197,7 @@ type Message struct {
 	Usage            *messages.Usage     `json:"usage,omitempty"`
 	SpeechEligible   bool                `json:"speech_eligible,omitempty"`
 	ToolName         string              `json:"tool_name,omitempty"`
+	ToolLabel        string              `json:"tool_label,omitempty"`
 	ToolCallID       string              `json:"tool_call_id,omitempty"`
 	ToolInput        string              `json:"tool_input,omitempty"`
 	ToolError        *ToolError          `json:"tool_error,omitempty"`
@@ -534,7 +555,7 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
-	s.semanticEvents.observe = s.rawConversation().observe
+	s.semanticEvents.observe = s.observeSemanticEvent
 	if s.bridge != nil {
 		s.bridge.SetConfiguredPlatform(runtime.devicePlatformFromState())
 	}
@@ -925,6 +946,11 @@ func (s *Server) Close() {
 	}
 	s.closing.Store(true)
 	s.closeOnce.Do(func() {
+		s.speakerEnrollMu.Lock()
+		if s.speakerEnrollCancel != nil {
+			s.speakerEnrollCancel()
+		}
+		s.speakerEnrollMu.Unlock()
 		s.httpMu.Lock()
 		srv := s.httpServer
 		shareServer := s.shareServer
@@ -2071,7 +2097,7 @@ func (s *Server) handleChatAsync(
 					pending.messages = append(pending.messages, errorMsg)
 				}
 				if s.liveActivity != nil {
-					s.liveActivity.FailTask(requestID, err.Error())
+					s.liveActivity.FailTask(requestID)
 				}
 				pending.err = err.Error()
 			}
@@ -2357,7 +2383,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	s.logger.Info("Appending history")
 	if err := s.confirmWebChatDelivery(r.Context(), r, req.RequestID); err != nil {
 		if s.liveActivity != nil {
-			s.liveActivity.FailTask(req.RequestID, "Message acceptance could not be persisted")
+			s.liveActivity.FailTask(req.RequestID)
 		}
 		http.Error(w, "Message acceptance could not be persisted", http.StatusServiceUnavailable)
 		return
@@ -2441,7 +2467,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			if canceled {
 				s.liveActivity.CancelTask(req.RequestID)
 			} else {
-				s.liveActivity.FailTask(req.RequestID, err.Error())
+				s.liveActivity.FailTask(req.RequestID)
 			}
 		}
 		if canceled {
@@ -4376,7 +4402,9 @@ func (s *Server) publishMessage(message Message) (Message, bool) {
 	if !ok {
 		return Message{}, false
 	}
+	message = s.withToolLabel(message)
 	s.rawConversation().appendMessage(message)
+	s.noteUserTurn(message)
 	// Streaming reasoning is delivered through the request's NDJSON/polling
 	// channel. It is not persisted and should not cause every SSE subscriber to
 	// reload the full history for each token.
@@ -4393,16 +4421,32 @@ func (s *Server) BroadcastMessage(msg Message) {
 	if !ok {
 		return
 	}
+	msg = s.withToolLabel(msg)
 	// Streaming voice text/reasoning is already recorded by the semantic
 	// sink. The public callback supplies only completed metadata here.
 	if msg.Status != "streaming" {
 		s.rawConversation().appendMessage(msg)
+		s.noteUserTurn(msg)
 	}
 	// Voice/STT runs have no request-scoped NDJSON connection, so their
 	// transient reasoning updates must use the shared SSE channel.
 	if (msg.Status != "streaming" || msg.Source == "voice") && s.eventBroadcaster != nil {
 		s.eventBroadcaster.Broadcast(msg)
 	}
+}
+
+// withToolLabel names the message's tool in the Agent language, so clients
+// never show a raw tool identifier.
+func (s *Server) withToolLabel(message Message) Message {
+	if message.ToolName != "" {
+		// Chat labels follow the Agent even when Live Activity is disabled.
+		locale := s.liveActivity.currentLocale()
+		if s.runtime != nil {
+			locale = s.runtime.ConfigSnapshot().LocaleOrDefault()
+		}
+		message.ToolLabel = liveActivityToolLabel(message.ToolName, locale)
+	}
+	return message
 }
 
 func (s *Server) webHistorySnapshot() []Message {
@@ -4428,6 +4472,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	for i, item := range window.Messages {
 		message, ok := webMessageFromContextMessage(item, role)
 		if ok {
+			message = s.withToolLabel(message)
 			message.RequestID = fmt.Sprintf("context-%s-%d", role, window.Start+i)
 			result = append(result, message)
 		}
@@ -4745,10 +4790,7 @@ func (s *Server) handleLiveActivityCurrent(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	phoneID := strings.TrimSpace(r.URL.Query().Get("phone_id"))
-	state := s.liveActivity.SnapshotActive()
-	if phoneID != "" {
-		state = s.liveActivity.SnapshotActiveForPhone(phoneID)
-	}
+	state := s.liveActivity.SnapshotCurrentForPhone(phoneID)
 	w.Header().Set("Content-Type", "application/json")
 	if state == nil {
 		json.NewEncoder(w).Encode(map[string]string{"status": "not_found"})

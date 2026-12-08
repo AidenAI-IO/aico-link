@@ -45,7 +45,7 @@ func turnDecisionHookRuntime(t *testing.T, enabled bool, serverURL string, memor
 		t.Fatal(err)
 	}
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.getStateHook())
+	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 	return runtime, manager
 }
 
@@ -280,7 +280,7 @@ func TestStartTurnDecisionKeepsResultFinishedBeforeWait(t *testing.T) {
 	// Scoped to this runtime, so workers left by other tests never signal it.
 	runtime.turnDecisionWorkerDone = func() { workerDone <- struct{}{} }
 	for i := 0; i < 20; i++ {
-		turn := runtime.startTurnDecision("what is my daughter's name")
+		turn := runtime.startTurnDecision(runtime.contextManager, "what is my daughter's name")
 		<-server.requested // drain the server's bounded notice channel
 		<-workerDone       // the result is buffered and the context is cancelled
 		if got := turn().Recalled; len(got) != 1 {

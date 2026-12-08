@@ -7,7 +7,7 @@
  * embedding.f32: 512 floats, not unit normalized.
  *
  * Usage: eres2net_tail tail.f32 frames.f32 embedding.f32
- * Only one 40 KiB weight row is resident, never the entire 20 MiB matrix.
+ * The file-based CLI streams weights. --serve caches the weights for reuse.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -104,8 +105,10 @@ static int write_output(const char *path, const float *data,
 
 int main(int argc, char **argv)
 {
-    if (argc != 4) {
+    const int serve = argc == 3 && strcmp(argv[1], "--serve") == 0;
+    if (!serve && argc != 4) {
         fprintf(stderr, "usage: %s tail.f32 frames.f32 embedding.f32\n", argv[0]);
+        fprintf(stderr, "       %s --serve tail.f32\n", argv[0]);
         return EXIT_FAILURE;
     }
     const uint32_t endian = 1;
@@ -118,59 +121,85 @@ int main(int argc, char **argv)
     FILE *tail = NULL, *input = NULL;
     struct stat tail_info, frame_info;
     float *frames = malloc(FRAME_COUNT * sizeof(*frames));
-    float *row = malloc(FEATURES * sizeof(*row));
+    float *row = serve ? NULL : malloc(FEATURES * sizeof(*row));
+    float *cached = serve ? malloc(TAIL_COUNT * sizeof(*cached)) : NULL;
     float pooled[FEATURES], bias[EMBEDDING], embedding[EMBEDDING];
     double projection[EMBEDDING];
-    if (!frames || !row) FAIL("could not allocate frame or weight-row buffer");
-    tail = open_input(argv[1], TAIL_COUNT, &tail_info);
-    input = open_input(argv[2], FRAME_COUNT, &frame_info);
-    if (!tail || !input) goto cleanup;
-    if (read_finite(input, frames, FRAME_COUNT) != 0 || !at_end(input)) goto cleanup;
+    if (!frames || (serve ? !cached : !row)) FAIL("could not allocate frame or weight buffer");
+    tail = open_input(argv[serve ? 2 : 1], TAIL_COUNT, &tail_info);
+    if (!tail) goto cleanup;
+    if (serve) {
+        if (read_finite(tail, cached, TAIL_COUNT) != 0 || !at_end(tail)) goto cleanup;
+        int close_error = fclose(tail);
+        tail = NULL;
+        if (close_error != 0) goto cleanup;
+        if (fputs("READY\n", stdout) == EOF || fflush(stdout) != 0) goto cleanup;
+    } else {
+        input = open_input(argv[2], FRAME_COUNT, &frame_info);
+        if (!input) goto cleanup;
+    }
 
-    /* Process CPU time includes streaming/validation work, not I/O wait. */
-    clock_t start = clock();
-    if (start == (clock_t)-1) FAIL("CPU clock unavailable");
-    for (size_t c = 0; c < CELLS; ++c) {
-        double sum = 0;
-        for (size_t t = 0; t < TIME_STEPS; ++t)
-            sum += frames[c * TIME_STEPS + t];
-        double mean = sum / TIME_STEPS, squared = 0;
-        for (size_t t = 0; t < TIME_STEPS; ++t) {
-            double delta = (double)frames[c * TIME_STEPS + t] - mean;
-            squared += delta * delta;
+    do {
+        if (serve) {
+            int command = fgetc(stdin);
+            if (command == EOF && feof(stdin)) break;
+            if (command != 'I' || read_finite(stdin, frames, FRAME_COUNT) != 0)
+                FAIL("incomplete speaker tail request");
+        } else if (read_finite(input, frames, FRAME_COUNT) != 0 || !at_end(input)) goto cleanup;
+
+        clock_t start = clock();
+        if (start == (clock_t)-1) FAIL("CPU clock unavailable");
+        for (size_t c = 0; c < CELLS; ++c) {
+            double sum = 0;
+            for (size_t t = 0; t < TIME_STEPS; ++t)
+                sum += frames[c * TIME_STEPS + t];
+            double mean = sum / TIME_STEPS, squared = 0;
+            for (size_t t = 0; t < TIME_STEPS; ++t) {
+                double delta = (double)frames[c * TIME_STEPS + t] - mean;
+                squared += delta * delta;
+            }
+            double std = sqrt(squared / (TIME_STEPS - 1) + 1e-8);
+            if (!isfinite(mean) || fabs(mean) > FLT_MAX || !isfinite(std) || std > FLT_MAX)
+                FAIL("statistics pooling produced invalid float32 features");
+            pooled[c] = (float)mean;
+            pooled[CELLS + c] = (float)std;
         }
-        double std = sqrt(squared / (TIME_STEPS - 1) + 1e-8);
-        if (!isfinite(mean) || fabs(mean) > FLT_MAX || !isfinite(std) || std > FLT_MAX)
-            FAIL("statistics pooling produced invalid float32 features");
-        pooled[c] = (float)mean;
-        pooled[CELLS + c] = (float)std;
-    }
-    for (size_t j = 0; j < EMBEDDING; ++j) {
-        if (read_finite(tail, row, FEATURES) != 0) goto cleanup;
-        double sum = 0;
-        for (size_t k = 0; k < FEATURES; ++k)
-            sum += (double)row[k] * pooled[k];
-        projection[j] = sum;
-    }
-    if (read_finite(tail, bias, EMBEDDING) != 0 || !at_end(tail)) goto cleanup;
-    int nonzero = 0;
-    for (size_t j = 0; j < EMBEDDING; ++j) {
-        double value = projection[j] + bias[j];
-        if (!isfinite(value) || fabs(value) > FLT_MAX)
-            FAIL("projection produced invalid float32 embedding at %zu", j);
-        embedding[j] = (float)value;
-        nonzero |= embedding[j] != 0;
-    }
-    if (!nonzero) FAIL("tail produced a zero embedding");
-    clock_t end = clock();
-    if (end == (clock_t)-1 || end < start) FAIL("CPU clock unavailable or wrapped");
-    if (write_output(argv[3], embedding, &tail_info, &frame_info) != 0) goto cleanup;
-    printf("CPU tail (stats pooling + streamed projection): %.3f ms\n",
-           1000.0 * (double)(end - start) / CLOCKS_PER_SEC);
+        for (size_t j = 0; j < EMBEDDING; ++j) {
+            const float *weights = cached ? cached + j * FEATURES : row;
+            if (!cached && read_finite(tail, row, FEATURES) != 0) goto cleanup;
+            double sum = 0;
+            for (size_t k = 0; k < FEATURES; ++k)
+                sum += (double)weights[k] * pooled[k];
+            projection[j] = sum;
+        }
+        const float *biases = cached ? cached + EMBEDDING * FEATURES : bias;
+        if (!cached && (read_finite(tail, bias, EMBEDDING) != 0 || !at_end(tail))) goto cleanup;
+        int nonzero = 0;
+        for (size_t j = 0; j < EMBEDDING; ++j) {
+            double value = projection[j] + biases[j];
+            if (!isfinite(value) || fabs(value) > FLT_MAX)
+                FAIL("projection produced invalid float32 embedding at %zu", j);
+            embedding[j] = (float)value;
+            nonzero |= embedding[j] != 0;
+        }
+        if (!nonzero) FAIL("tail produced a zero embedding");
+        if (serve) {
+            if (fwrite(embedding, sizeof(*embedding), EMBEDDING, stdout) != EMBEDDING ||
+                fflush(stdout) != 0)
+                FAIL("cannot write speaker embedding");
+        } else {
+            clock_t end = clock();
+            if (end == (clock_t)-1 || end < start) FAIL("CPU clock unavailable or wrapped");
+            if (write_output(argv[3], embedding, &tail_info, &frame_info) != 0) goto cleanup;
+            printf("CPU tail (stats pooling + streamed projection): %.3f ms\n",
+                   1000.0 * (double)(end - start) / CLOCKS_PER_SEC);
+        }
+    } while (serve);
     status = EXIT_SUCCESS;
 cleanup:
     if (tail && fclose(tail) != 0) status = EXIT_FAILURE;
     if (input && fclose(input) != 0) status = EXIT_FAILURE;
+    free(cached);
     free(row);
     free(frames);
     return status;

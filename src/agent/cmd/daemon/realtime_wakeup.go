@@ -1323,12 +1323,19 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		if e.tasks == nil {
 			return realtimeToolJSON(map[string]any{"error": "background agent is unavailable"})
 		}
-		task, err := e.tasks.CreateWithCause(input.Task, agenttask.CauseFromContext(ctx))
+		// The GUI worker definition, its system prompt and tool catalog, is
+		// built when the task runs, so a queued or paused task follows the
+		// current configuration and tools.
+		task, err := e.tasks.Submit(agenttask.Request{
+			Kind:   agenttask.KindGUI,
+			Prompt: input.Task,
+			Cause:  agenttask.CauseFromContext(ctx),
+		})
 
 		if err != nil {
 			return realtimeToolJSON(map[string]any{"error": err.Error()})
 		}
-		return realtimeToolJSON(task)
+		return realtimeToolJSON(newRealtimeTask(task))
 	case realtimeUpdateTaskTool:
 		var input struct {
 			TaskID string `json:"task_id"`
@@ -1345,7 +1352,7 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		if err != nil {
 			return realtimeToolJSON(map[string]any{"error": err.Error()})
 		}
-		return realtimeToolJSON(task)
+		return realtimeToolJSON(newRealtimeTask(task))
 	case realtimeCancelTaskTool, realtimeQueryTaskTool:
 		var input struct {
 			TaskID string `json:"task_id"`
@@ -1394,7 +1401,7 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 			return realtimeToolJSON(map[string]any{"error": err.Error()})
 		}
 
-		return realtimeToolJSON(task)
+		return realtimeToolJSON(newRealtimeTask(task))
 	default:
 		if tool := e.delegated[name]; tool != nil {
 			spec := agent.NewToolSpec(tool)
@@ -1416,19 +1423,41 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 // the requested task, or every outstanding task when no task_id was given. An
 // empty list is encoded as [] rather than null so the model reads it as a list.
 func realtimeTaskListJSON(tasks []agenttask.Task) string {
-	type taskView struct {
-		agenttask.Task
-		ActionGoalRevision uint64 `json:"goal_revision,omitempty"`
-	}
-	views := make([]taskView, 0, len(tasks))
+	views := make([]realtimeTask, 0, len(tasks))
 	for _, task := range tasks {
-		view := taskView{Task: task}
-		if task.PendingUserAction != nil && task.PendingUserAction.ID != "" {
-			view.ActionGoalRevision = task.GoalRevision
-		}
-		views = append(views, view)
+		views = append(views, newRealtimeTask(task))
 	}
 	return realtimeToolJSON(map[string]any{"tasks": views})
+}
+
+// realtimeTask is the task as the foreground model sees it. The worker's kind,
+// system prompt and tools are execution details the foreground cannot act on.
+type realtimeTask struct {
+	ID                string                `json:"id"`
+	Prompt            string                `json:"prompt"`
+	Status            agenttask.Status      `json:"status"`
+	Result            string                `json:"result,omitempty"`
+	Error             string                `json:"error,omitempty"`
+	CreatedAt         time.Time             `json:"created_at"`
+	UpdatedAt         time.Time             `json:"updated_at"`
+	StartedAt         *time.Time            `json:"started_at,omitempty"`
+	CompletedAt       *time.Time            `json:"completed_at,omitempty"`
+	PendingUserAction *agenttask.UserAction `json:"pending_user_action,omitempty"`
+	// ActionGoalRevision identifies the goal a pending action belongs to, so
+	// the foreground can answer that action and not a later one.
+	ActionGoalRevision uint64 `json:"goal_revision,omitempty"`
+}
+
+func newRealtimeTask(task agenttask.Task) realtimeTask {
+	view := realtimeTask{
+		ID: task.ID, Prompt: task.Prompt, Status: task.Status, Result: task.Result, Error: task.Error,
+		CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt, StartedAt: task.StartedAt, CompletedAt: task.CompletedAt,
+		PendingUserAction: task.PendingUserAction,
+	}
+	if task.PendingUserAction != nil && task.PendingUserAction.ID != "" {
+		view.ActionGoalRevision = task.GoalRevision
+	}
+	return view
 }
 
 func realtimeToolJSON(value any) string {
@@ -1652,6 +1681,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	sessionConfig := realtimeProviderSessionConfigWithTools(cfg, runtime, runtimeTools, textOnly)
 	var foregroundToolCalls sync.WaitGroup
 	if runtime != nil {
+		runtime.MemoryTaskStarted()
+		defer runtime.MemoryTaskFinished()
 		sessionDone := make(chan struct{})
 		unregisterReset, err := runtime.RegisterUserContextResetHook(func(clearCtx context.Context) error {
 			cancel()
@@ -3050,6 +3081,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					} else if responseTranscript.Len() == 0 {
 						responseTranscript.WriteString(event.Text)
 					}
+					if !responseSuppressed && !responseDiscarded && !playback.suppressDeltas {
+						agent.SetPlaybackPreview(playbackAudio.backend, responseTranscript.String())
+					}
 					if turnState.responseActive || turnState.responseTerminalPending {
 						final := event
 						deferredAssistantFinal = &final
@@ -3128,6 +3162,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// Ignore any late deltas from the interrupted response until the
 				// server explicitly starts the next one. The speaker session stays
 				// open across responses.
+				agent.SetPlaybackPreview(playbackAudio.backend, "")
 				if err := playback.beginResponse(playbackAudio, outputFormat); err != nil {
 					return fmt.Errorf("begin realtime playback response: %w", err)
 				}
@@ -3176,6 +3211,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 							sendRealtimeChatEvent(*chat, agent.RealtimeChatEvent{Type: agent.RealtimeChatEventDelta, Delta: event.Text})
 						}
 					}
+				}
+				if !responseSuppressed && !responseDiscarded && !playback.suppressDeltas && event.TextSource != "text" {
+					agent.SetPlaybackPreview(playbackAudio.backend, responseTranscript.String())
 				}
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)
@@ -3960,6 +3998,11 @@ func ensureImplicitRealtimeResponse(
 	*assistantPersisted = false
 	responseText.Reset()
 	responseTranscript.Reset()
+	// A reply started by its audio has no response-start event to clear the
+	// previous reply's preview.
+	if adapter, ok := audio.(realtimePlaybackAudioAdapter); ok {
+		agent.SetPlaybackPreview(adapter.backend, "")
+	}
 	if err := playback.beginResponse(audio, format); err != nil {
 		return err
 	}

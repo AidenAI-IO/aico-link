@@ -166,10 +166,15 @@ warning. The source experiment met its offline 8 ms hop budget with NEON and
 FIFO priority 10, but live end-to-end latency and sustained concurrent load
 must be measured on the device.
 
+When enabled, the audio service preloads DTLN on startup and reuses the
+loaded model across eligible recording sessions. A successful model load logs
+`dtln_loaded`, while each recording using it logs `dtln_enabled`. Restarting
+the service with `AUDIO_SERVICE_DENOISE=0` releases the model.
+
 Initialization failure logs `dtln_unavailable` and preserves VQE-only capture.
 Inference failure logs `dtln_failed`, returns buffered original audio and
 bypasses DTLN for the rest of that session. The next recording session retries
-initialization. Successful initialization logs `dtln_enabled`.
+initialization.
 
 To compare with VQE-only capture, set `AUDIO_SERVICE_DENOISE=0`, restart, and
 repeat the recording CLI example above. Check service logs for `dtln_enabled`

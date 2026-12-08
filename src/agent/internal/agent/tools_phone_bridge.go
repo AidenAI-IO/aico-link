@@ -312,10 +312,7 @@ func bridgeOpenResultMechanism(responseMethod string) string {
 
 func sendBridgeOpenCommand(ctx context.Context, bridge *PhoneBridge, restorer *PhoneBridgeRestorer, cmd BridgeCommand, method, target string) (string, error) {
 	if bridge != nil && !phoneBridgeReadyForCommand(bridge.getStatus(), cmd.Type) {
-		reportToolProgress(ctx, ToolProgress{
-			Status:  "preparing",
-			Content: "Preparing to switch apps; restoring the companion app",
-		})
+		reportToolProgress(ctx, ToolProgress{Key: toolProgressRestoreCompanionApp})
 	}
 	restored, err := ensurePhoneBridgeReadyForCommand(ctx, bridge, restorer, "open_app")
 	if err != nil {
@@ -331,10 +328,7 @@ func sendBridgeOpenCommand(ctx context.Context, bridge *PhoneBridge, restorer *P
 		return toolErrorString(te), nil
 	}
 
-	reportToolProgress(ctx, ToolProgress{
-		Status:  "running",
-		Content: "Preparing to switch apps; opening the target app",
-	})
+	reportToolProgress(ctx, ToolProgress{Key: toolProgressOpenTargetApp})
 	resp, err := bridge.SendCommand(ctx, cmd)
 	if err != nil {
 		status := bridge.getStatus()

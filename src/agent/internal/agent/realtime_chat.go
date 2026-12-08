@@ -109,7 +109,7 @@ func (s *Server) handleRealtimeChatAsync(w http.ResponseWriter, req ChatRequest,
 			pending.done = true
 			pending.mu.Unlock()
 			if s.liveActivity != nil {
-				s.liveActivity.FailTask(requestID, message)
+				s.liveActivity.FailTask(requestID)
 			}
 		}
 
@@ -197,7 +197,7 @@ func (s *Server) handleRealtimeChatStream(w http.ResponseWriter, r *http.Request
 		}
 		// FailTaskUnlessSettled keeps a task the cancel endpoint already settled as
 		// canceled, and publishes no second terminal update.
-		s.liveActivity.FailTaskUnlessSettled(req.RequestID, text)
+		s.liveActivity.FailTaskUnlessSettled(req.RequestID)
 	}
 
 	handler := s.realtimeChatHandlerSnapshot()

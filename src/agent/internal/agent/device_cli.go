@@ -158,6 +158,7 @@ func (c *deviceCLICapture) trackFocus(call devicecli.Call, result ToolInvokeResp
 // settleForTyping waits for focus effects such as a keyboard animation after
 // the tap at tappedAt, within deviceCLITypeSettleCap of that tap.
 func (c *deviceCLICapture) settleForTyping(ctx context.Context, s *Server) {
+	c.reportScreenWait(ctx)
 	tappedAt := c.focusTappedAt
 	c.focusTappedAt = time.Time{}
 	waitCtx, cancel := context.WithDeadline(ctx, tappedAt.Add(deviceCLITypeSettleCap))
@@ -327,6 +328,7 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 		if len(capture.calls) >= maxDeviceCLIActions {
 			return ToolInvokeResponse{}, fmt.Errorf("device-cli action limit per shell reached; continue in a new shell call")
 		}
+		capture.reportScreenWait(ctx)
 		if err := sleepWithContext(ctx, delay); err != nil {
 			return ToolInvokeResponse{}, err
 		}
@@ -362,7 +364,11 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 				input["region"] = []int{region.Min.X, region.Min.Y, region.Max.X, region.Max.Y}
 			}
 			// The frame is captured at shell exit; the evidence stays failed
-			// unless finishShell captures it.
+			// unless finishShell captures it. Show the screen read now rather
+			// than leaving the Live Activity on the generic shell step.
+			if report, ok := ctx.Value(deviceCLIActivityKey{}).(func(RunEvent)); ok {
+				report(RunEvent{Type: runEventToolCall, ToolName: "screenshot", Timestamp: time.Now()})
+			}
 			capture.lookEvidence = append(capture.lookEvidence, len(capture.calls))
 			capture.calls = append(capture.calls, deviceCLIToolEvidence{Tool: "screenshot", Input: input, IsError: true})
 			return ToolInvokeResponse{}, nil
@@ -474,6 +480,7 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 			return result, err
 		}
 		if call.Tool == "touch_gesture" && call.Input["type"] == "tap" {
+			c.reportScreenWait(ctx)
 			if err := sleepWithContext(ctx, devicecli.TapSettleDelay); err != nil {
 				return result, err
 			}
@@ -485,6 +492,18 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 		}
 	}
 	return result, ctx.Err()
+}
+
+// reportScreenWait shows the settle step after an action this shell sent. A
+// wait before any action has nothing to settle, so the shell keeps its own
+// result.
+func (c *deviceCLICapture) reportScreenWait(ctx context.Context) {
+	if !c.activityReported {
+		return
+	}
+	if report, ok := ctx.Value(deviceCLIActivityKey{}).(func(RunEvent)); ok {
+		report(RunEvent{Type: runEventToolProgress, ProgressKey: toolProgressWaitStableScreen})
+	}
 }
 
 // Finalize only after the shell and all in-flight CLI requests have stopped.
@@ -512,7 +531,7 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		shotCtx = withToolProgressReporter(shotCtx, func(ToolProgress) {})
 		if c.activitySucceeded {
 			report := ctx.Value(deviceCLIActivityKey{}).(func(RunEvent))
-			report(RunEvent{Type: runEventToolProgress, ToolStatus: "verifying", Content: "Reading the screen after the action"})
+			report(RunEvent{Type: runEventToolProgress, ProgressKey: toolProgressReadScreen})
 		}
 	}
 	result, err := invokeDeviceHTTP(shotCtx, s, devicecli.Call{Tool: "screenshot", Input: map[string]any{}})
@@ -565,10 +584,7 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 		c.activityReported = true
 		report(RunEvent{Type: runEventToolCall, ToolName: call.Tool, ToolInput: deviceCLIActivityInput(call), Timestamp: time.Now()})
 		ctx = withToolProgressReporter(ctx, func(progress ToolProgress) {
-			switch progress.Status {
-			case "running", "preparing", "verifying", "waiting_app":
-				report(RunEvent{Type: runEventToolProgress, ToolName: call.Tool, ToolStatus: progress.Status})
-			}
+			report(RunEvent{Type: runEventToolProgress, ToolName: call.Tool, ProgressKey: progress.Key})
 		})
 	}
 	result, err := invokeDeviceHTTP(ctx, s, call)
@@ -589,7 +605,7 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 			(liveActivityToolRequiresApp(call.Tool) || (call.Tool == "enter_text" && call.Input["route"] == "app")) {
 			switch result.ToolError.Code {
 			case CodeBridgeNotConnected, CodeAppBackgrounded:
-				event.ToolStatus = "waiting_app"
+				event.ToolStatus = LiveActivityStageWaitingApp
 			}
 		}
 		report(event)
@@ -599,6 +615,13 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 
 // Keep only operation names used by Live Activity's localized labels.
 func deviceCLIActivityInput(call devicecli.Call) string {
+	if call.Tool == "touch_gesture" {
+		kind, _ := call.Input["type"].(string)
+		switch kind {
+		case "tap", "tap_sequence", "long_press", "swipe":
+			return jsonString(map[string]any{"type": kind})
+		}
+	}
 	if input := deviceCLIOperationInput(call.Tool, call.Input); len(input) != 0 {
 		return jsonString(input)
 	}

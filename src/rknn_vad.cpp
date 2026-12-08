@@ -1280,16 +1280,20 @@ int main(int argc, char** argv) {
             return 0;
         }
         std::cout << "READY" << std::endl;
+        bool encoder_used = false;
         while (true) {
             char command = 0;
             if (!read_exact(std::cin, &command, 1)) return 0;
             if (command == 'Q') return 0;
             if (command == 'R') {
-                if (!vad.reset_runtime(&err)) {
+                // Initialization and the previous reset already leave a
+                // clean encoder until it has processed an audio frame.
+                if (encoder_used && !vad.reset_runtime(&err)) {
                     protocol_error(err);
                     // Encoder was released; further F frames would null-deref.
                     return 1;
                 }
+                encoder_used = false;
                 std::cout << "OK" << std::endl;
                 continue;
             }
@@ -1297,6 +1301,7 @@ int main(int argc, char** argv) {
             if (!read_exact(std::cin, reinterpret_cast<char*>(frame.data()), frame.size() * sizeof(int16_t)))
                 return 0;
             float probability = 0.0f;
+            encoder_used = true;
             if (!vad.infer(frame.data(), &probability, &err)) {
                 protocol_error(err);
                 continue;

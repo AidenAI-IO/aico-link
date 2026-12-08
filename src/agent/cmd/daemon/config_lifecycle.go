@@ -290,6 +290,7 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 		}
 		configureClassicUserAgent(c.runtime, cfg, c.tasks)
 	}
+	dialog.WarmInput()
 	cfg.Benchmark = c.runtime.ConfigSnapshot().Benchmark
 	c.cfg = cfg
 	c.stop = make(chan struct{})
@@ -357,14 +358,12 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 }
 
 // The daemon owns one existing task manager and queue across engine changes.
+// The manager is the runtime's process-lifetime one, shared with memory
+// maintenance, so it is attached and suspended here but never closed.
 func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 	tasks := newAgentTaskManager(c.runtime, c.server.BackgroundTaskActivity())
-	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
-	if err == nil {
-		err = tasks.SetDeliveryQueue(queue)
-	}
-	if err != nil {
-		tasks.Close()
+	if err := attachDeliveryQueue(tasks, cfg.ConfigDir); err != nil {
+		tasks.Suspend()
 		return err
 	}
 	c.tasks = tasks
@@ -380,7 +379,7 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 // Remove all references before retrying a failed queue reopen. Call with mu held.
 func (c *inputLifecycle) stopTasks() {
 	if c.tasks != nil {
-		c.tasks.Close()
+		c.tasks.Suspend()
 	}
 	c.tasks = nil
 	c.runtime.SetWorkerTasks(nil)
@@ -440,6 +439,9 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 		case <-ctx.Done():
 			c.shutdownVoice()
 			<-c.done
+		}
+		// Either channel can win when the drain and cancellation coincide.
+		if err := ctx.Err(); err != nil {
 			if !c.quiescing.Load() {
 				// Timeout rollback: the runtime keeps serving, so the drained
 				// loop must resume. During shutdown the loop stays stopped and
@@ -448,7 +450,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 			}
 			serverFinish(false)
 			c.mu.Unlock()
-			return nil, ctx.Err()
+			return nil, err
 		}
 	}
 	var dialog *agent.AudioDialog

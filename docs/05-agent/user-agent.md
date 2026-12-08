@@ -54,9 +54,9 @@ transcript is retained when Classic imports history.
 
 Classic and Realtime keep portable messages and tool results when switching
 models. Provider-specific continuation fields are removed in a new context
-revision. Clearing history drains the input consumer, closes the task manager,
-clears the existing queue and conversation stores, and opens a fresh manager.
-A transient queue reopen failure removes the closed manager from service and
+revision. Clearing history drains the input consumer, suspends the shared task manager,
+clears the existing queue and conversation stores, and reattaches a reopened
+queue. A transient queue reopen failure keeps the suspended manager paused and
 retries automatically before restarting drained input listeners. Classic keeps
 pending acknowledgements between delivery attempts to avoid repeating a notice
 when its queue acknowledgement temporarily fails.

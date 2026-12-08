@@ -32,12 +32,11 @@ func TestScheduleRuntimeRestoresTaskAcrossSwitches(t *testing.T) {
 				runtime := makeRuntime()
 				t.Cleanup(func() { _ = runtime.Close() })
 				ctx := context.Background()
-				var origin string
-				if _, err := runtime.Run(ctx, RunRequest{Input: "Check shipment BLUE-4821 later.", FreshConversation: true,
-					OnTaskConversationComplete: func(id string) { origin = id },
-				}); err != nil {
+				if _, err := runtime.Run(ctx, RunRequest{Input: "Check shipment BLUE-4821 later."}); err != nil {
 					t.Fatal(err)
 				}
+				// The schedule records the foreground conversation it was created in.
+				origin := runtime.contextManager.GetSessionID()
 				if compact {
 					// The schedule still holds the pre-compaction ID. Only the new
 					// revision knows this progress, so reopening origin is incorrect.
@@ -52,7 +51,8 @@ func TestScheduleRuntimeRestoresTaskAcrossSwitches(t *testing.T) {
 					}
 				}
 				for occurrence := 0; occurrence < 2; occurrence++ {
-					if _, err := runtime.Run(ctx, RunRequest{Input: "Unrelated task: read battery level.", FreshConversation: true}); err != nil {
+					// An intervening task runs in its own worker conversation.
+					if _, err := runtime.Run(ctx, guiWorkerTestRequest("Unrelated task: read battery level.")); err != nil {
 						t.Fatal(err)
 					}
 					if restart {

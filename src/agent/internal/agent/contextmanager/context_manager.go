@@ -112,6 +112,11 @@ func LoadContextManagerFromCurrentSession(sessionFolder string) (*ContextManager
 	return LoadContextManagerFromSessionID(sessionFolder, sessionID)
 }
 
+// NewInMemory creates an isolated transcript for a single worker run.
+func NewInMemory(initial []messages.Message) *ContextManager {
+	return &ContextManager{currentSession: session.New(newSessionID(), "", initial)}
+}
+
 // NewContextManager creates a new context manager and saves the session ID to the session folder as current session.
 func NewContextManager(sessionFolder string, systemPrompt string) (*ContextManager, error) {
 	manager, err := NewContextManagerCandidate(sessionFolder, systemPrompt)
@@ -212,6 +217,17 @@ func newRevisionAtVersion(parent *ContextManager, messageList []messages.Message
 }
 
 func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, activationParentID, conversationSessionID string, parentVersion uint64, messageList []messages.Message) (*ContextManager, error) {
+	if sessionFolder == "" {
+		// An in-memory worker transcript has no persisted lineage. As for a
+		// persisted revision, usage on retained messages measured the
+		// transcript before the rewrite and is not current.
+		return &ContextManager{
+			currentSession:     session.NewWithTokenPersistence(newSessionID(), parentSessionID, messageList, nil, nil, nil, len(messageList), nil),
+			activationParentID: activationParentID,
+			parentVersion:      parentVersion,
+			parentVersionSet:   true,
+		}, nil
+	}
 	conversationID := ""
 	if conversationSessionID != "" {
 		var err error
@@ -386,8 +402,11 @@ func (c *ContextManager) Activate(candidate *ContextManager) error {
 	if candidate == nil {
 		return fmt.Errorf("candidate context manager is nil")
 	}
-	if filepath.Clean(candidate.GetSessionFolder()) != filepath.Clean(c.GetSessionFolder()) {
-		return fmt.Errorf("candidate session folder differs from context manager")
+	inMemory := c.sessionFolder == "" && candidate.sessionFolder == ""
+	if !inMemory {
+		if c.sessionFolder == "" || candidate.sessionFolder == "" || filepath.Clean(candidate.GetSessionFolder()) != filepath.Clean(c.GetSessionFolder()) {
+			return fmt.Errorf("candidate session folder differs from context manager")
+		}
 	}
 	candidate.operationMu.Lock()
 	candidateSession := candidate.currentSession
@@ -404,7 +423,7 @@ func (c *ContextManager) Activate(candidate *ContextManager) error {
 	if candidateSession == nil || candidateSession.SessionID() == "" {
 		return fmt.Errorf("candidate session is unavailable")
 	}
-	if !sessionFilesExist(c.sessionFolder, candidateSession.SessionID()) {
+	if !inMemory && !sessionFilesExist(c.sessionFolder, candidateSession.SessionID()) {
 		return fmt.Errorf("candidate session %q does not exist", candidateSession.SessionID())
 	}
 
@@ -417,8 +436,10 @@ func (c *ContextManager) Activate(candidate *ContextManager) error {
 			return fmt.Errorf("candidate session is based on a stale parent session")
 		}
 	}
-	if err := saveCurrentSession(c.sessionFolder, candidateSession.SessionID()); err != nil {
-		return err
+	if !inMemory {
+		if err := saveCurrentSession(c.sessionFolder, candidateSession.SessionID()); err != nil {
+			return err
+		}
 	}
 	c.currentSession = candidateSession
 	return nil

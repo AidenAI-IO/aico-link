@@ -575,6 +575,19 @@ func eventString(payload map[string]json.RawMessage, names ...string) string {
 	return ""
 }
 
+// transcriptEventHasText reports whether a final user transcript carries speech.
+func transcriptEventHasText(event stream.Event) bool {
+	data, err := json.Marshal(event.Payload)
+	if err != nil {
+		return false
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(data, &payload) != nil {
+		return false
+	}
+	return strings.TrimSpace(eventString(payload, "text", "Text", "content", "Content")) != ""
+}
+
 func (s *conversationStore) observe(event stream.Event) {
 	data, err := json.Marshal(event.Payload)
 	if err != nil {

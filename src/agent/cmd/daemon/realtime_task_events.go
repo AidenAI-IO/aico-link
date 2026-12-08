@@ -21,6 +21,18 @@ func newRealtimeTaskEvents(tasks *agenttask.Manager) *realtimeTaskEvents {
 	return &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
 }
 
+// followDeliveryQueue returns a reader for the manager's current queue. ACKs
+// still owed for notices already committed carry over: a reopened queue that
+// kept those events settles them instead of offering them again, and a reset
+// queue no longer holds them, so acknowledging them does nothing.
+func followDeliveryQueue(previous *realtimeTaskEvents, tasks *agenttask.Manager) *realtimeTaskEvents {
+	next := newRealtimeTaskEvents(tasks)
+	if previous != nil && len(previous.acking) > 0 {
+		next.acking = previous.acking
+	}
+	return next
+}
+
 func (e *realtimeTaskEvents) subscribe() <-chan struct{} {
 	if e.queue == nil {
 		return nil

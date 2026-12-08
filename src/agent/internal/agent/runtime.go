@@ -92,6 +92,8 @@ type Runtime struct {
 	configMu                sync.RWMutex
 	models                  model.Model
 	memories                *MemoryManager
+	taskManagerMu           sync.Mutex
+	taskManager             *agenttask.Manager
 	tools                   *ToolSet
 	mcpClients              *mcpclient.Manager
 	skills                  *SkillManager
@@ -124,6 +126,7 @@ type Runtime struct {
 	storageMonitor          *StorageMonitor
 	ttsManager              *tts.ProviderManager
 	ttsManagerOnce          sync.Once
+	speakerModels           speakerResidency
 	episodeMaintenance      asyncRuntimeWork
 	utgReflectionRunning    atomic.Bool
 	telemetryExports        asyncRuntimeWork
@@ -202,6 +205,8 @@ type RunRequest struct {
 	// lesson extraction and referenced-memory maintenance off the response path.
 	AsyncEpisodeMaintenance bool
 	UserActionHandler       UserActionHandler
+	// Worker supplies the complete definition of an isolated queued task.
+	Worker *agenttask.Request `json:"-"`
 	// FreshConversation starts the run in a conversation that keeps only the
 	// system message, so a background task does not carry earlier tasks.
 	FreshConversation bool
@@ -355,6 +360,9 @@ const (
 	runEventReasoningDelta         = "reasoning_delta"
 	runEventReasoningReset         = "reasoning_reset"
 	runEventToolProgress           = "tool_progress"
+	// runEventModelTurnStart marks a model request starting; it only drives
+	// the Live Activity and is not a public chat message.
+	runEventModelTurnStart = "model_turn_start"
 )
 
 func historicalPruneEvent(stats compactor.HistoricalPruneStats, changed bool, err error, reason string) TaskEpisodeEvent {
@@ -396,6 +404,8 @@ type RunEvent struct {
 	ToolName         string          `json:"tool_name,omitempty"`
 	ToolInput        string          `json:"tool_input,omitempty"`
 	ToolStatus       string          `json:"tool_status,omitempty"`
+	ProgressKey      string          `json:"progress_key,omitempty"`
+	ObservingScreen  bool            `json:"observing_screen,omitempty"`
 	Content          string          `json:"content,omitempty"`
 	ReasoningContent string          `json:"reasoning_content,omitempty"`
 	SpeechEligible   bool            `json:"speech_eligible,omitempty"`
@@ -662,7 +672,7 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 	if plane, ok := rt.memoryPlane.(*FilesystemMemoryPlane); ok && plane != nil {
 		plane.logger = logger
 	} else {
-		rt.memoryPlane = NewFilesystemMemoryPlane(memoryDir, extractionCfg, logger, WithMemoryPlaneLongTermStore(longTermStore))
+		rt.installMemoryPlane(NewFilesystemMemoryPlane(memoryDir, extractionCfg, logger, WithMemoryPlaneLongTermStore(longTermStore)))
 		rt.markInterruptedEpisodesBestEffort()
 	}
 	if plane, ok := rt.memoryPlane.(*FilesystemMemoryPlane); ok && plane != nil {
@@ -826,7 +836,7 @@ func newRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager,
 		})
 	}
 	if cfg.ConfigDir != "" {
-		rt.memoryPlane = NewFilesystemMemoryPlane(memoryDir, LoadMemoryExtractionConfig(cfg.ConfigDir), nil, WithMemoryPlaneLongTermStore(longTermStore))
+		rt.installMemoryPlane(NewFilesystemMemoryPlane(memoryDir, LoadMemoryExtractionConfig(cfg.ConfigDir), nil, WithMemoryPlaneLongTermStore(longTermStore)))
 		rt.markInterruptedEpisodesBestEffort()
 	}
 	rt.stateManager.RegisterUpdater(&deviceStateUpdater{snapshot: rt.ConfigSnapshot})
@@ -857,6 +867,9 @@ func (r *Runtime) startMemoryWorker(runtimeLogger *Logger) {
 	if runtimeLogger != nil {
 		plane.logger = runtimeLogger
 	}
+	plane.memoryWorkerMu.Lock()
+	plane.tasks = r.TaskManager()
+	plane.memoryWorkerMu.Unlock()
 	err := plane.StartMemoryWorker(r.models)
 	r.episodeMemoryInitErr = err
 	if err == nil {
@@ -1048,6 +1061,14 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// Queued work runs as a Worker, never as a foreground request.
+	if req.Worker != nil {
+		taskID := req.StreamScope.TaskID
+		if taskID == "" {
+			taskID = "worker-" + uuid.NewString()
+		}
+		return r.RunWorker(ctx, taskID, req)
+	}
 	if r.userController != nil {
 		return r.userController.Submit(ctx, req, req.WaitForIdle)
 	}
@@ -1063,6 +1084,14 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 	}()
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return RunResult{}, err
+	}
+	if task := req.Worker; task != nil {
+		req.Input = taskInput(req.Input, task.Material)
+		req.Turn = NewTextTurnInput(req.Input, nil)
+		req.MaxTokens = task.MaxTokens
 	}
 	if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok {
 		plane.MemoryTaskStarted()
@@ -1286,11 +1315,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		DurationMs: &sessionBeginDuration,
 	}
 
-	availableTools = r.availableTools()
-	if r.userController != nil {
-		r.userConfigMu.RLock()
-		availableTools = append([]langtools.Tool{}, r.foregroundTools...)
-		r.userConfigMu.RUnlock()
+	availableTools, conactTools, err := r.runTools(req.Worker)
+	if err != nil {
+		return RunResult{}, err
 	}
 	availableTools = wrapSessionRecallTelemetry(availableTools, chunkRecalls)
 	retrieveReq := MemoryRetrieveRequest{
@@ -1323,6 +1350,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 
 	maxIterations := effectiveMaxIterations(cfg.MaxIterations)
+	if req.Worker != nil && req.Worker.MaxIterations > 0 {
+		maxIterations = req.Worker.MaxIterations
+	}
 
 	// Record tool count in metrics for observability
 	metrics.ToolCount = len(availableTools)
@@ -1359,12 +1389,25 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		executorHandler = streamCallbackHandler
 	}
 	// Read the user profile once per run: new sessions start with it and the
-	// refresh below brings an existing session up to date.
-	userProfile, profileErr := r.runUserProfilePrompt(ctx, cfg, m)
-	if profileErr != nil {
-		r.memories.warnProfileReadFailure(profileErr)
+	// refresh below brings an existing session up to date. A worker that
+	// already carries its system prompt skips the redundant disk read.
+	var userProfile string
+	var profileErr error
+	var profile RoleProfile
+	if req.Worker != nil {
+		// A scheduled occurrence carries no prompt and builds the same one.
+		systemPrompt := strings.TrimSpace(req.Worker.SystemPrompt)
+		if systemPrompt == "" {
+			systemPrompt = r.WorkerSystemPrompt()
+		}
+		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools}
+	} else {
+		userProfile, profileErr = r.runUserProfilePrompt(ctx, cfg, m)
+		if profileErr != nil {
+			r.memories.warnProfileReadFailure(profileErr)
+		}
+		profile = r.buildAgentProfile(r.skills, availableTools, userProfile)
 	}
-	profile := r.buildAgentProfile(r.skills, availableTools, userProfile)
 	var steerStatus steerConversationStatus
 	var steerRecorder steerConversationRecorder
 	if req.SteerProvider != nil {
@@ -1373,100 +1416,25 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		steerRecorder = tracker
 	}
 
-	// At startup, settle an offline model change before interrupted-run
-	// recovery loads the previous conversation. Recovery then sees the new
-	// conversation as current and only marks the interruption in the old
-	// transcript, as it does after history is cleared.
-	startup := r.contextManager == nil
-	if startup {
-		if r.userController != nil {
-			if err := portableUserContext(r.executionSessionFolder()); err != nil {
-				return RunResult{}, err
-			}
-		}
-		if err := startConversationForIdentity(r.executionSessionFolder(), r.conversationIdentity(), profile.SystemPrompt); err != nil {
-			return RunResult{}, err
-		}
-	}
-	if recoveredManager, err := recoverPendingBackendRunManager(r.executionSessionFolder(), r.contextManager); err != nil {
-		return RunResult{}, err
-	} else if recoveredManager != nil {
-		if recoveredManager != r.contextManager {
-			recoveredManager.AddAppendMessageHook(r.getStateHook())
-		}
-		r.contextManager = recoveredManager
-	}
-
-	// A model or provider change starts a new conversation at the next task
-	// boundary, preserving the complete old transcript and its
-	// provider-specific continuation metadata.
-	// setup context manager if not initialized
-	hadContextManager := r.contextManager != nil
-	if r.contextManager == nil {
-		r.contextManager, err = r.initializeContextManager(cfg, profile.SystemPrompt)
-		if err != nil {
-			return RunResult{}, err
-		}
-	}
-	if r.configContextRotate.Load() && hadContextManager {
-		candidate, resetErr := contextmanager.NewContextManagerCandidate(r.executionSessionFolder(), profile.SystemPrompt)
-		if resetErr != nil {
-			return RunResult{}, resetErr
-		}
-		if resetErr = r.contextManager.Activate(candidate); resetErr != nil {
-			return RunResult{}, resetErr
-		}
-	} else if (r.configPromptRefresh.Load() || startup) && hadContextManager {
-		// A prompt setting saved since the last task, such as the response
-		// locale or time zone, rewrites the system message and keeps the
-		// conversation. At startup, a conversation supplied by interrupted-run
-		// recovery skipped InitializeContextManager, and no live flag reports a
-		// change saved while the Agent was stopped, so compare it here.
-		if err := syncSessionSystemPrompt(r.contextManager, profile.SystemPrompt); err != nil {
-			return RunResult{}, fmt.Errorf("refresh session system prompt: %w", err)
-		}
-	}
-	if r.configContextRotate.Load() {
-		r.configContextRotate.Store(false)
-	}
-	if req.ResumeSessionID != "" {
-		if err := restoreTaskConversation(ctx, r.contextManager, req.ResumeSessionID, r.sessionChunkWriter()); err != nil {
-			return RunResult{}, fmt.Errorf("restore scheduled task conversation: %w", err)
-		}
-	} else if req.TaskConversationID != "" {
-		if err := restoreTaskConversation(ctx, r.contextManager, req.TaskConversationID, r.sessionChunkWriter()); err != nil {
-			return RunResult{}, fmt.Errorf("restore task conversation: %w", err)
-		}
-	} else if req.FreshConversation {
-		if err := startTaskConversation(ctx, r.contextManager, r.sessionChunkWriter()); err != nil {
-			return RunResult{}, fmt.Errorf("start task conversation: %w", err)
-		}
-	}
-	if req.OnTaskConversationComplete != nil {
-		defer func() { req.OnTaskConversationComplete(r.contextManager.GetSessionID()) }()
-	}
-	if err := recordConversationIdentity(r.executionSessionFolder(), r.conversationIdentity()); err != nil {
+	conversation, err := r.openExecutionConversation(ctx, req, cfg, profile.SystemPrompt, userProfile, profileErr)
+	if err != nil {
 		return RunResult{}, err
 	}
-	if r.configPromptRefresh.Load() {
-		r.configPromptRefresh.Store(false)
-	}
-	// The profile only enriches the prompt, so a read or refresh failure keeps
-	// the section the session already carries instead of failing the run.
-	if profileErr == nil {
-		if err := r.applyMemoryDocsProfile(userProfile); err != nil {
-			r.logger.Warn("[memory] refresh user profile section failed: %v", err)
+	defer func() {
+		if err := conversation.finish(runErr); err != nil {
+			runErr = errors.Join(runErr, err)
 		}
-	}
+	}()
+	cm := conversation.manager
 	if episodeRecorder != nil {
 		// Benchmark fixtures check original arguments even after a context fold.
 		episodeRecorder.benchmarkToolEvidence = cfg.Benchmark.Token != ""
 	}
 	// A request to keep a secret may come a turn before the secret itself.
-	episodeRecorder.setPriorUserTexts(recentUserTexts(r.contextManager, priorUserTurnsForMemoryRequests))
+	episodeRecorder.setPriorUserTexts(recentUserTexts(cm, priorUserTurnsForMemoryRequests))
 	// append runtime context as assistant message if present (e.g., voice interruption notification)
 	if runtimeContext := strings.TrimSpace(req.RuntimeContext); runtimeContext != "" {
-		if err := r.contextManager.AppendMessage(messages.Message{
+		if err := cm.AppendMessage(messages.Message{
 			Role:    messages.MessageRoleAssistant,
 			Content: runtimeContext,
 		}); err != nil {
@@ -1474,8 +1442,8 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		}
 	}
 	// append user message to context manager
-	userMessage := userMessageFromInput(r.contextManager, turnInput.InputText, turnInput.Attachments)
-	appended, err := r.contextManager.AppendMessagesWithResult([]messages.Message{userMessage})
+	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
+	appended, err := cm.AppendMessagesWithResult([]messages.Message{userMessage})
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -1493,7 +1461,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		)
 	}
 
-	notices, err := startRunNotices(func() *contextmanager.ContextManager { return r.contextManager }, runID)
+	notices, err := startRunNotices(func() *contextmanager.ContextManager { return cm }, runID)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -1522,21 +1490,17 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	contextBudgetOptions := chains.GetLLMCallOptions(callOptions...)
 	contextBudgetOptions = append(contextBudgetOptions, llms.WithTools((&FunctionAgent{Tools: profile.Tools}).toolsAsLLM()))
 	contextBudget := newRunContextBudget(r, cfg, contextCompactor, episodeRecorder, usableInputBudget, contextWindow)
-	if err := contextBudget.prepare(ctx, r.contextManager, contextBudgetOptions); err != nil {
+	if err := contextBudget.prepare(ctx, cm, contextBudgetOptions); err != nil {
 		return RunResult{}, err
 	}
 
 	conactEnabled := cfg.supportsConact()
 
-	agentLoop := NewAgentLoop(m, profile, maxIterations, executorHandler, episodeRecorder, r.contextManager)
+	agentLoop := AgentLoop{Model: m, Profile: profile, MaxIterations: maxIterations, CallbacksHandler: executorHandler, Recorder: episodeRecorder, contextManager: cm}
 	agentLoop.notices = notices
 	agentLoop.ScreenState = r.screenState
 	agentLoop.SteerRecorder = steerRecorder
 	agentLoop.ToolResultObserver = newScreenToolResultObserver(r.screenState)
-	agentLoop.SteerInterrupt = req.SteerInterrupt
-	agentLoop.SteerProvider = req.SteerProvider
-	agentLoop.FinalSteerProvider = req.FinalSteerProvider
-	agentLoop.SteerWaiter = req.SteerWaiter
 	agentLoop.TerminationPolicy = NewTerminationPolicy(cfg.TerminationPolicy)
 	agentLoop.DevicePlatform = r.devicePlatformFromState()
 	agentLoop.PointerMode = r.devicePointerModeFromState()
@@ -1553,8 +1517,10 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if conactEnabled {
 		agentLoop.conact = newConactRun(r)
+		agentLoop.conactToolNames = conactTools
 	}
-	output, err = agentLoop.Run(loopCtx, normalizedInput, callOptions...)
+	var completed bool
+	output, completed, err = req.runAgentSession(loopCtx, agentLoop, normalizedInput, callOptions...)
 	// If the agent couldn't parse the LLM output format, extract the raw
 	// text and return it as the response instead of failing.
 	if errors.Is(err, agents.ErrUnableToParseOutput) {
@@ -1563,7 +1529,13 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		if idx := strings.Index(raw, prefix); idx >= 0 {
 			output = strings.TrimSpace(raw[idx+len(prefix):])
 			err = nil
+			completed = true
 		}
+	}
+	// A worker stopped by a loop guard before its final answer did not finish
+	// the task, the same as an in-memory worker.
+	if req.Worker != nil && err == nil && !completed {
+		err = fmt.Errorf("%w: %s", errWorkerIncomplete, output)
 	}
 	// End execution tracking before session bookkeeping and TTS. Canceling
 	// playback after a completed loop must not mark its task interrupted.
@@ -1676,11 +1648,11 @@ func (r *Runtime) sessionChunkWriter() *SessionChunkWriter {
 	return NewSessionChunkWriter(r.executionSessionFolder(), extraction)
 }
 
-func (r *Runtime) hasPriorUserMessage() bool {
-	if r.contextManager == nil {
+func hasPriorUserMessage(manager *contextmanager.ContextManager) bool {
+	if manager == nil {
 		return false
 	}
-	for _, message := range r.contextManager.CloneMessageList() {
+	for _, message := range manager.CloneMessageList() {
 		if message.Role == messages.MessageRoleUser {
 			return true
 		}
@@ -1688,7 +1660,31 @@ func (r *Runtime) hasPriorUserMessage() bool {
 	return false
 }
 
-func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
+// stateHookFor picks the state hook for a conversation of this Runtime: a
+// Worker execution session gets the worker hook, any other the foreground one.
+func (r *Runtime) stateHookFor(manager *contextmanager.ContextManager) contextmanager.AppendMessageHook {
+	if r.executionFolder != "" {
+		return r.workerStateHook(manager)
+	}
+	return r.foregroundStateHook(manager)
+}
+
+// foregroundStateHook builds the state message for a user turn in the shared
+// backend conversation, including memory document changes since that
+// conversation's system message was written.
+func (r *Runtime) foregroundStateHook(manager *contextmanager.ContextManager) contextmanager.AppendMessageHook {
+	return r.stateHook(manager, true)
+}
+
+// workerStateHook builds the state message for a user turn in a worker's own
+// conversation. Memory document changes stay pending for the foreground.
+func (r *Runtime) workerStateHook(manager *contextmanager.ContextManager) contextmanager.AppendMessageHook {
+	return r.stateHook(manager, false)
+}
+
+// stateHook reads and stores only through manager, the conversation the hook
+// is attached to.
+func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUpdates bool) contextmanager.AppendMessageHook {
 	return func(message messages.Message) contextmanager.AppendMessageHookResult {
 		if r.userController != nil {
 			return contextmanager.AppendMessageHookResult{Message: &message}
@@ -1703,14 +1699,14 @@ func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
 		// captured, so it only adds latency when it is the slower of the two.
 		// A turn with the user's own image takes no screenshot but still gets
 		// the memory recall from the same request.
-		turn := r.startTurnDecision(message.Content)
+		turn := r.startTurnDecision(manager, message.Content)
 		// A user turn carries a fresh screenshot, grounded when UI Grounding
 		// is on, unless the user attached an image of their own or the
 		// decision model is sure the screen is not needed.
 		var attachment *messages.Attachment
 		var grounding *screenshotGrounding
 		if !messageHasImageAttachment(message) {
-			attachment, grounding = r.captureStateScreenshot(func() bool {
+			attachment, grounding = r.captureStateScreenshot(manager, func() bool {
 				return !turn().SkipScreenshot
 			})
 		}
@@ -1732,8 +1728,21 @@ func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
 			formated.WriteString(caption + "\n")
 		}
 		formated.WriteString(recalled)
-		formated.WriteString(r.takeMemoryDocsUpdate())
-		if !r.hasPriorUserMessage() {
+		if memoryDocsUpdates {
+			formated.WriteString(r.takeMemoryDocsUpdate())
+		}
+		firstTurn := !hasPriorUserMessage(manager)
+		if firstTurn && !memoryDocsUpdates {
+			// A worker's system prompt has no profile section, so the profile
+			// current when its conversation starts arrives here.
+			if profile := r.workerUserProfile(); profile != "" {
+				if formated.Len() != 0 {
+					formated.WriteByte('\n')
+				}
+				formated.WriteString(profile)
+			}
+		}
+		if firstTurn {
 			if hint := r.conactLandmarkHint(); hint != "" {
 				if formated.Len() != 0 {
 					formated.WriteByte('\n')
@@ -1760,6 +1769,20 @@ func (r *Runtime) getStateHook() contextmanager.AppendMessageHook {
 			After:   []messages.Message{},
 		}
 	}
+}
+
+// workerUserProfile is the user profile section for a worker's first turn, or
+// "" when the user has none or it cannot be read.
+func (r *Runtime) workerUserProfile() string {
+	profile, err := r.storedUserProfilePrompt(context.Background())
+	if err != nil {
+		r.memories.warnProfileReadFailure(err)
+		return ""
+	}
+	if profile = strings.TrimSpace(profile); profile == "" {
+		return ""
+	}
+	return strings.TrimSpace(currentUserProfileSectionHeader()) + "\n" + profile + "\n"
 }
 
 // emitAppendedStateEvents publishes hook-inserted state after the append commits.
@@ -1806,9 +1829,9 @@ func (r *Runtime) uiGroundingEnabled() bool {
 //
 // keep, when set, is asked after the capture and before the screenshot is
 // stored; returning false discards it.
-func (r *Runtime) captureStateScreenshot(keep func() bool) (*messages.Attachment, *screenshotGrounding) {
+func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager, keep func() bool) (*messages.Attachment, *screenshotGrounding) {
 	tools := r.toolSnapshot()
-	if r == nil || tools == nil || r.contextManager == nil {
+	if r == nil || tools == nil || manager == nil {
 		return nil, nil
 	}
 	screenshotTool, ok := tools.Get("screenshot")
@@ -1843,7 +1866,7 @@ func (r *Runtime) captureStateScreenshot(keep func() bool) (*messages.Attachment
 	if keep != nil && !keep() {
 		return nil, nil
 	}
-	attachment, err := r.contextManager.StoreAttachment(observation.MIMEType, observation.ImageBytes)
+	attachment, err := manager.StoreAttachment(observation.MIMEType, observation.ImageBytes)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] failed to store screenshot attachment: %v", err)
@@ -2207,7 +2230,12 @@ func (r *Runtime) initializeContextManager(cfg Config, systemPrompt string) (*co
 	if err := startConversationForIdentity(folder, r.conversationIdentity(), systemPrompt); err != nil {
 		return nil, err
 	}
-	return InitializeContextManager(systemPrompt, folder, []contextmanager.AppendMessageHook{r.getStateHook()})
+	manager, err := InitializeContextManager(systemPrompt, folder, nil)
+	if err != nil {
+		return nil, err
+	}
+	manager.AddAppendMessageHook(r.stateHookFor(manager))
+	return manager, nil
 }
 
 func (r *Runtime) rotateContext() error {
@@ -2265,6 +2293,48 @@ func (r *Runtime) AvailableTools() []langtools.Tool {
 	return r.availableTools()
 }
 
+// installMemoryPlane keeps memoryPlane a true nil interface when no memory
+// directory is configured, so nil checks on the interface hold.
+func (r *Runtime) installMemoryPlane(plane *FilesystemMemoryPlane) {
+	if plane == nil {
+		r.memoryPlane = nil
+		return
+	}
+	r.memoryPlane = plane
+}
+
+// WorkerSystemPrompt is the system prompt of a GUI worker. It depends
+// only on configuration, skills and tools, so GUI tasks share a cacheable
+// prefix. The user profile reaches the worker in its first state message.
+func (r *Runtime) WorkerSystemPrompt() string {
+	if r == nil {
+		return ""
+	}
+	return r.buildAgentProfile(r.skills, r.availableTools(), "").SystemPrompt
+}
+
+// MemoryTaskStarted pauses idle memory maintenance while a foreground
+// interaction (such as a live realtime voice session) is active.
+func (r *Runtime) MemoryTaskStarted() {
+	if r == nil {
+		return
+	}
+	if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok && plane != nil {
+		plane.MemoryTaskStarted()
+	}
+}
+
+// MemoryTaskFinished resumes the idle memory maintenance window once a
+// foreground interaction ends.
+func (r *Runtime) MemoryTaskFinished() {
+	if r == nil {
+		return
+	}
+	if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok && plane != nil {
+		plane.MemoryTaskFinished()
+	}
+}
+
 // Tool returns a registered runtime tool by name. Realtime voice uses this to
 // reuse the same recall_memory implementation and long-term store as the
 // legacy agent while exposing its own smaller model-facing tool catalog.
@@ -2308,6 +2378,22 @@ func (r *Runtime) filterPhoneBridgeAgentTools(tools []langtools.Tool) []langtool
 			tool = newNotificationCapabilityTool(tool, false, true)
 		}
 		filtered = append(filtered, tool)
+	}
+	return filtered
+}
+
+func filterNamedTools(tools []langtools.Tool, names []string) []langtools.Tool {
+	allowed := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" {
+			allowed[name] = true
+		}
+	}
+	filtered := make([]langtools.Tool, 0, len(names))
+	for _, tool := range tools {
+		if tool != nil && allowed[tool.Name()] {
+			filtered = append(filtered, tool)
+		}
 	}
 	return filtered
 }
@@ -2645,6 +2731,11 @@ func (h *runtimeCallbackHandler) HandleLLMGenerateContentStart(ctx context.Conte
 	h.mu.Unlock()
 }
 
+// HandleModelTurnStart reports that the agent loop is waiting on the model.
+func (h *runtimeCallbackHandler) HandleModelTurnStart(ctx context.Context, observingScreen bool) {
+	h.emitRunEvent(RunEvent{Type: runEventModelTurnStart, EpisodeID: h.episodeID, ObservingScreen: observingScreen, Timestamp: time.Now()})
+}
+
 func (h *runtimeCallbackHandler) HandleLLMGenerateContentEnd(ctx context.Context, res *llms.ContentResponse) {
 	recordUsageMetrics(h.metrics, res)
 	if res != nil && len(res.Choices) > 0 && res.Choices[0] != nil {
@@ -2905,14 +2996,13 @@ func (h *runtimeCallbackHandler) HandleToolProgress(ctx context.Context, call To
 		return
 	}
 	h.emitRunEvent(RunEvent{
-		Type:       runEventToolProgress,
-		EpisodeID:  h.episodeID,
-		ToolCallID: call.Action.ToolID,
-		ToolName:   call.Spec.Name,
-		ToolInput:  call.Input,
-		ToolStatus: progress.Status,
-		Content:    progress.Content,
-		Timestamp:  time.Now(),
+		Type:        runEventToolProgress,
+		EpisodeID:   h.episodeID,
+		ToolCallID:  call.Action.ToolID,
+		ToolName:    call.Spec.Name,
+		ToolInput:   call.Input,
+		ProgressKey: progress.Key,
+		Timestamp:   time.Now(),
 	})
 }
 
@@ -3345,6 +3435,7 @@ func (r *Runtime) Close() error {
 		r.routines.Close()
 	}
 	defer removeShellScreenshotExports()
+	r.StopSpeakerModels()
 	r.StopConfigReloads()
 	setUIGroundingResident(false)
 	if r.phoneBridge != nil {
@@ -3366,8 +3457,22 @@ func (r *Runtime) Close() error {
 		telemetryCancel()
 	}
 	if plane, ok := r.memoryPlane.(*FilesystemMemoryPlane); ok {
+		plane.memoryWorkerMu.Lock()
+		worker, docs := plane.memoryWorker, plane.docsProcessor
+		plane.docsProcessor = nil
+		plane.afterNotificationMemory = nil
+		plane.memoryWorkerMu.Unlock()
+		if worker != nil && docs != nil {
+			worker.RemoveProcessor(docs)
+		}
 		plane.StopEpisodeMemory()
 		plane.StopNotificationMemory()
+	}
+	r.taskManagerMu.Lock()
+	tasks := r.taskManager
+	r.taskManagerMu.Unlock()
+	if tasks != nil {
+		tasks.Close()
 	}
 	if r.storageMonitor != nil {
 		r.storageMonitor.Stop()

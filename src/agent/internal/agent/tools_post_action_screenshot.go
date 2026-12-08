@@ -271,10 +271,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 		return actionOutput, nil
 	}
 
-	reportToolProgress(ctx, ToolProgress{
-		Status:  "verifying",
-		Content: "Action sent; waiting for the screen to stabilize",
-	})
+	reportToolProgress(ctx, ToolProgress{Key: toolProgressWaitStableScreen})
 	var waitResult waitStableScreenResult
 	waitStable := t.waitStable != nil && !turnPending
 	delay := t.delay
@@ -342,10 +339,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	}
 
 	touchscreenRCALogf("post_action screenshot start inner=%q", t.inner.Name())
-	reportToolProgress(ctx, ToolProgress{
-		Status:  "verifying",
-		Content: "Reading the screen after the action",
-	})
+	reportToolProgress(ctx, ToolProgress{Key: toolProgressReadScreen})
 	timing.mark(nil)
 	screenshotOutput, err := t.screenshot.Call(ctx, "{}")
 	timing.mark(&timing.finalMs)
@@ -393,7 +387,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	// Ground after the comparison, which needs the plain image, and before
 	// the touch markers, so they are drawn on top and not detected.
 	if grounder, ok := t.screenshot.(screenshotResultGrounder); ok && t.groundingEnabled() && !turnPending {
-		reportToolProgress(ctx, ToolProgress{Status: "verifying", Content: "Marking interface components on the screen"})
+		reportToolProgress(ctx, ToolProgress{Key: toolProgressMarkScreen})
 		grounder.groundResult(ctx, &payload.screenshotResult)
 		timing.mark(&timing.groundMs)
 	}

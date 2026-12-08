@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -58,8 +59,21 @@ func NewNativeSpeakerEmbedder(toolsDir, modelDir string) *nativeSpeakerEmbedder 
 }
 
 func (e *nativeSpeakerEmbedder) Embed(pcm []int16) ([]float32, error) {
+	return e.embedContext(context.Background(), pcm)
+}
+
+func (e *nativeSpeakerEmbedder) embedContext(ctx context.Context, pcm []int16) ([]float32, error) {
+	return e.embed(ctx, context.Background(), pcm, nil)
+}
+
+// Request cancellation is checked between stages. Runtime shutdown can also
+// interrupt a stage that is already running.
+func (e *nativeSpeakerEmbedder) embed(ctx, shutdown context.Context, pcm []int16, models *speakerHelpers) ([]float32, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	window := fitSpeakerWindow(pcm)
 	if speakerRMS(window) < speakerMinRMS {
@@ -85,22 +99,42 @@ func (e *nativeSpeakerEmbedder) Embed(pcm []int16) ([]float32, error) {
 
 	backbone := filepath.Join(e.modelDir, "eres2net_backbone_rv1106_mmse.rknn")
 	tailWeights := filepath.Join(e.modelDir, "eres2net_tail.f32")
-	commands := [][]string{
-		{filepath.Join(e.toolsDir, "speaker_verify_fbank"), wavPath, featPath},
-		{filepath.Join(e.toolsDir, "speaker_verify_rknn"), backbone, featPath, framesPath, "1"},
-		{filepath.Join(e.toolsDir, "speaker_verify_tail"), tailWeights, framesPath, embedPath},
+	commands := [][]string{{filepath.Join(e.toolsDir, "speaker_verify_fbank"), wavPath, featPath}}
+	if models == nil {
+		commands = append(commands,
+			[]string{filepath.Join(e.toolsDir, "speaker_verify_rknn"), backbone, featPath, framesPath, "1"},
+			[]string{filepath.Join(e.toolsDir, "speaker_verify_tail"), tailWeights, framesPath, embedPath},
+		)
 	}
 	for _, argv := range commands {
-		cmd := exec.Command(argv[0], argv[1:]...)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(shutdown, argv[0], argv[1:]...)
 		cmd.Env = env
 		cmd.Stdout = nil
 		cmd.Stderr = nil
 		if err := runSpeakerCommand(cmd, speakerEmbedTimeout); err != nil {
+			if shutdown.Err() != nil {
+				return nil, shutdown.Err()
+			}
 			return nil, fmt.Errorf("%s: %w", filepath.Base(argv[0]), err)
 		}
 	}
 
-	raw, err := os.ReadFile(embedPath)
+	var raw []byte
+	if models != nil {
+		features, readErr := os.ReadFile(featPath)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		raw, err = models.infer(shutdown, features)
+	} else {
+		raw, err = os.ReadFile(embedPath)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -235,14 +269,23 @@ func enrollmentWindows(pcm []int16) [][]int16 {
 	return windows
 }
 
-func enrollSpeakerEmbedding(embedder SpeakerEmbedder, pcm []int16) ([]float32, error) {
+func enrollSpeakerEmbedding(ctx context.Context, embedder SpeakerEmbedder, pcm []int16) ([]float32, error) {
+	embed := func(_ context.Context, pcm []int16) ([]float32, error) { return embedder.Embed(pcm) }
+	if contextual, ok := embedder.(interface {
+		embedContext(context.Context, []int16) ([]float32, error)
+	}); ok {
+		embed = contextual.embedContext
+	}
 	windows := enrollmentWindows(pcm)
 	if len(windows) == 0 {
 		return nil, fmt.Errorf("enrollment too quiet; record again")
 	}
 	acc := make([]float64, speakerEmbeddingDim)
 	for _, window := range windows {
-		vec, err := embedder.Embed(window)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		vec, err := embed(ctx, window)
 		if err != nil {
 			return nil, err
 		}

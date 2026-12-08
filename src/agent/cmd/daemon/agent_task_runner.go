@@ -2,44 +2,99 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/stream"
 )
+
+// attachDeliveryQueue opens the persisted realtime event queue for tasks and
+// restores actions that were waiting for the user when the process stopped.
+func attachDeliveryQueue(tasks *agenttask.Manager, configDir string) error {
+	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(configDir))
+	if err != nil {
+		return fmt.Errorf("open event queue: %w", err)
+	}
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		return fmt.Errorf("restore waiting actions: %w", err)
+	}
+	return nil
+}
+
+// workerRuntime executes each dequeued task as a Worker.
+type workerRuntime interface {
+	RunWorker(context.Context, string, agent.RunRequest) (agent.RunResult, error)
+	WorkerSessionID(taskID string) string
+	ValidateWorkerContext(taskID, sessionID string) error
+}
 
 // runtimeAgentTaskRunner adapts Worker execution to the narrow
 // orchestration boundary owned by internal/agenttask.
 type runtimeAgentTaskRunner struct {
-	runtime *agent.Runtime
+	runtime workerRuntime
 	// activity shows each task's steps on the phone's Live Activity; nil
 	// leaves it alone.
 	activity *agent.BackgroundTaskActivity
 }
 
+// newAgentTaskManager attaches the daemon's Worker execution and activity
+// reporting to the runtime's process-lifetime task manager, which memory
+// maintenance also uses for its recap tasks. It is never replaced or closed
+// while the runtime lives.
 func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
-	manager := agenttask.NewManager(runtimeAgentTaskRunner{runtime: runtime, activity: activity})
+	var worker workerRuntime
+	if runtime != nil {
+		worker = runtime
+	}
+	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity}
+	var manager *agenttask.Manager
+	if runtime == nil {
+		manager = agenttask.NewManager(runner)
+	} else {
+		manager = runtime.TaskManager()
+		manager.SetRunner(runner)
+	}
 	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
 		if activity != nil {
 			activity.Observe(task, phase)
 		}
 		if runtime != nil && phase == "terminal" {
 			runtime.FinishWorker(task.ID)
+			if task.Kind == agenttask.KindRecap {
+				runtime.WakeMemoryMaintenance()
+			}
 		}
 	})
 	return manager
 }
 
 func (r runtimeAgentTaskRunner) ValidateBackendContext(taskID, sessionID string) error {
+	if r.runtime == nil {
+		return errors.New("worker runtime is unavailable")
+	}
 	return r.runtime.ValidateWorkerContext(taskID, sessionID)
 }
 
-func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string, error) {
+func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, input string) (string, error) {
+	if r.runtime == nil {
+		return "", errors.New("worker runtime is unavailable")
+	}
+	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
+	// A rerun of a GUI task continues its conversation, which already holds
+	// the goal; a fresh run states the goal with the new input.
+	prompt := agent.WorkerUserMessage(task.Prompt, input)
+	if task.Kind == agenttask.KindGUI && conversationID != "" {
+		prompt = input
+	}
 	// Run events advance the task's Live Activity step; the manager's
 	// lifecycle observer starts and settles it.
-	taskID := ""
-	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
+	taskID := task.ID
+	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok && observation.Task.ID != "" {
 		taskID = observation.Task.ID
 	}
 	var actionHandler agent.UserActionHandler
@@ -48,17 +103,18 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, prompt string) (string,
 			return handler(agenttask.UserAction{Reason: req.Reason, Details: req.Details, SuggestedAction: req.SuggestedAction, BackendSessionID: r.runtime.WorkerSessionID(taskID)})
 		}
 	}
-	conversationID, recordConversation := agenttask.ConversationFromContext(ctx)
 	request := agent.RunRequest{
 		WaitForIdle:             true,
 		Input:                   prompt,
 		Turn:                    agent.NewTextTurnInput(prompt, nil),
 		AsyncEpisodeMaintenance: true,
 		UserActionHandler:       actionHandler,
-		// Each task starts clean; the foreground writes self-contained tasks.
+		// The Worker's conversation starts clean on the first run and is
+		// restored on a rerun. The user conversation is never touched.
 		FreshConversation:          agenttask.FirstRunFromContext(ctx),
 		TaskConversationID:         conversationID,
 		OnTaskConversationComplete: recordConversation,
+		Worker:                     &task.Request,
 	}
 	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
 		request.StreamScope = stream.EventScope{TaskID: observation.Task.ID}

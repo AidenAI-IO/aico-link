@@ -108,13 +108,17 @@ func (s *Server) handleAgentTasks(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			task, ok := tasks.Query(rest)
-			if !ok {
+			if !ok || task.Silent {
 				http.NotFound(w, r)
 				return
 			}
 			timeline, _ := tasks.Timeline(rest)
 			writeJSON(w, agentTaskDetailResponse{Task: task, Timeline: timeline})
 		case http.MethodDelete:
+			if existing, ok := tasks.Query(rest); !ok || existing.Silent {
+				http.NotFound(w, r)
+				return
+			}
 			task, _, err := tasks.Cancel(rest)
 			if err != nil {
 				http.NotFound(w, r)
@@ -195,11 +199,13 @@ func (s *Server) BackgroundTaskActivity() *BackgroundTaskActivity {
 // starts on the first "running" and settles only on "terminal", including for
 // a task cancelled while it waits for the user and no run is active.
 func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
-	if a == nil || task.ID == "" {
+	if a == nil || task.ID == "" || task.Kind == agenttask.KindRecap {
 		return
 	}
 	live := a.server.liveActivity
 	switch phase {
+	case "cancelling":
+		live.MarkTaskCanceling(task.ID)
 	case "running":
 		if state := live.Snapshot(task.ID); state != nil && state.EndedAt == nil {
 			return
@@ -212,7 +218,7 @@ func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
 		case agenttask.StatusCancelled:
 			live.CancelTask(task.ID)
 		case agenttask.StatusFailed:
-			live.FailTask(task.ID, task.Error)
+			live.FailTask(task.ID)
 		}
 	}
 }

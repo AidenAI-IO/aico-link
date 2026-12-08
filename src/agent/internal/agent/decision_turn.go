@@ -158,7 +158,7 @@ func recalledMemoriesText(memories []MemoryResult) string {
 // startTurnDecision starts decideTurn for a user utterance and returns a
 // function that waits for its result; calling it again returns the same
 // result. Without a decision model the result is immediate and empty.
-func (r *Runtime) startTurnDecision(utterance string) func() turnDecision {
+func (r *Runtime) startTurnDecision(manager *contextmanager.ContextManager, utterance string) func() turnDecision {
 	tools := r.toolSnapshot()
 	var decider *decisionAdvisor
 	if tools != nil {
@@ -168,7 +168,7 @@ func (r *Runtime) startTurnDecision(utterance string) func() turnDecision {
 		return func() turnDecision { return turnDecision{} }
 	}
 	store := r.longTermMemoryStore()
-	previous := previousTurnText(r.contextManager)
+	previous := previousTurnText(manager)
 	done := make(chan turnDecision, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), turnDecisionTimeout)
 	workerDone := r.turnDecisionWorkerDone

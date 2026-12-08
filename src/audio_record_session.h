@@ -28,7 +28,7 @@ public:
     uint64_t id() const { return session_id_; }
 
     // Start capturing. Returns false if AudioCapture init fails.
-    bool start();
+    bool start(std::shared_ptr<AudioDenoiser> denoiser = {});
 
     // Block until a PCM chunk is available or timeout_ms elapses.
     // Returns OK with data, TIMEOUT if no data arrived, or OK with
@@ -55,7 +55,7 @@ private:
     int hw_channels_    = 2;      // actual hardware channel count
     uint64_t prev_timestamp_us_ = 0;
     AudioCapture capture_;
-    std::unique_ptr<AudioDenoiser> denoiser_;
+    std::shared_ptr<AudioDenoiser> denoiser_;
     bool denoise_failure_logged_ = false;
     std::atomic<bool> capture_done_{true};
     std::thread capture_thread_;

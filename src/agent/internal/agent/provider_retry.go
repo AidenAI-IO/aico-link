@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,19 @@ type providerRetryPolicy struct {
 	maxRetries     int
 	retryDelayBase time.Duration
 	requestTimeout time.Duration
+}
+
+// errProviderOutage wraps a caller deadline that expired while withProviderRetry
+// was already retrying provider failures, so callers can distinguish a provider
+// outage from work that ran out of time while the model kept responding.
+var errProviderOutage = errors.New("provider outage exhausted request deadline")
+
+func providerRetryContextErr(ctx context.Context, lastRetryableErr error) error {
+	err := ctx.Err()
+	if lastRetryableErr != nil && errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", errProviderOutage, err)
+	}
+	return err
 }
 
 func defaultProviderRetryPolicy() providerRetryPolicy {
@@ -70,8 +84,9 @@ func withProviderRetry[T any](ctx context.Context, policy providerRetryPolicy, o
 			return err
 		}))
 	}
+	var lastRetryableErr error
 	for attempt := 0; ; attempt++ {
-		if err := ctx.Err(); err != nil {
+		if err := providerRetryContextErr(ctx, lastRetryableErr); err != nil {
 			return zero, err
 		}
 		state := &providerRetryAttempt{}
@@ -88,18 +103,22 @@ func withProviderRetry[T any](ctx context.Context, policy providerRetryPolicy, o
 		if err == nil {
 			return result, nil
 		}
-		if ctx.Err() != nil {
-			return zero, ctx.Err()
+		if ctxErr := providerRetryContextErr(ctx, lastRetryableErr); ctxErr != nil {
+			return zero, ctxErr
 		}
 		if attempt >= policy.maxRetries || outputDelivered.Load() || !isRetryableProviderError(err, state.statusCode) {
 			return result, err
 		}
+		lastRetryableErr = err
 		delay := time.Duration(attempt+1) * policy.retryDelayBase
 		if state.retryAfter > delay {
 			delay = state.retryAfter
 		}
 		logging.Warnf("agent", "provider_retry", "request failed on attempt %d/%d; retrying after %v: %v", attempt+1, policy.maxRetries+1, delay, err)
 		if err := sleepWithContext(ctx, delay); err != nil {
+			if ctxErr := providerRetryContextErr(ctx, lastRetryableErr); ctxErr != nil {
+				return zero, ctxErr
+			}
 			return zero, err
 		}
 	}

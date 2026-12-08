@@ -19,6 +19,7 @@ import (
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/useragent"
 
 	langtools "github.com/tmc/langchaingo/tools"
@@ -493,7 +494,7 @@ func TestConfigApplyPromptSettingKeepsConversation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configDir := ensureTestConfigDir(t, t.TempDir())
-			llmModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("first answer"), contentResponse("second answer")}}
+			llmModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("first answer"), contentResponse("GUI answer"), contentResponse("second answer")}}
 			cfg := Config{
 				ConfigDir:     configDir,
 				Model:         ModelConfig{Provider: "fake", Model: "test-model"},
@@ -514,6 +515,9 @@ func TestConfigApplyPromptSettingKeepsConversation(t *testing.T) {
 			tc.change(&next)
 			if err := runtime.ApplyConfigSnapshot(next); err != nil {
 				t.Fatalf("ApplyConfigSnapshot() error = %v", err)
+			}
+			if _, err := runtime.Run(context.Background(), RunRequest{Input: "separate task", Worker: &agenttask.Request{Kind: agenttask.KindGUI}}); err != nil {
+				t.Fatalf("GUI Run() error = %v", err)
 			}
 			if _, err := runtime.Run(context.Background(), RunRequest{Input: "second question"}); err != nil {
 				t.Fatalf("second Run() error = %v", err)
@@ -694,5 +698,50 @@ func TestConfigApplyCancellationWhileWaitingForWorkerPreservesDevices(t *testing
 	}
 	if r.ConfigSnapshot().Audio != cfg.Audio {
 		t.Fatal("cancelled reload replaced audio configuration")
+	}
+}
+
+// A background worker can use device tools without a user agent, so a
+// hardware reload waits for workers in that mode too before closing the old
+// devices.
+func TestHardwareReloadWaitsForWorkersWithoutAUserAgent(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	r := &Runtime{config: cfg}
+	defer r.Close()
+	r.workerOperations.RLock()
+	next := cfg
+	next.Audio.SampleRate = cfg.Audio.SampleRateOrDefault() + 1000
+	done := make(chan error, 1)
+	go func() { done <- r.applyConfig(context.Background(), next) }()
+	deadline := time.After(time.Second)
+	for {
+		// A pending writer blocks new readers, which shows the reload is
+		// waiting for the Worker lock.
+		if !r.workerOperations.TryRLock() {
+			break
+		}
+		r.workerOperations.RUnlock()
+		select {
+		case err := <-done:
+			r.workerOperations.RUnlock()
+			t.Fatalf("reload replaced devices while a worker held them: %v", err)
+		case <-deadline:
+			r.workerOperations.RUnlock()
+			t.Fatal("reload did not reach the Worker wait")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	r.workerOperations.RUnlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reload failed after worker released devices: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reload did not finish after the worker released its devices")
+	}
+	if r.ConfigSnapshot().Audio != next.Audio {
+		t.Fatalf("reload did not apply audio config: got %+v, want %+v", r.ConfigSnapshot().Audio, next.Audio)
 	}
 }
