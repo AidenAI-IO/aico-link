@@ -65,8 +65,8 @@ ships).
 | --- | --- | --- |
 | `mcu/aico-power-hub.bin` | GD32L235 power-hub firmware, flashed over SWD | `aico-mcu` |
 | `mcu/GigaDevice.GD32L23x_DFP.2.3.0.pack` | pyOCD target pack for the GD32L235 (fixed SHA-256) | `aico-mcu`, `third_party/packs/` |
-| `gx8002/mcu_nor.bin` | GX8002 wake-word firmware, at most 512 KiB | `gx8002-lvp-tws` |
-| `gx8002/bootx` | NationalChip download tool, Linux x86-64, run in Docker (fixed SHA-256) | `gx8002-lvp-tws`, `tools/bootx/` |
+| `gx8002/mcu_nor.bin` | GX8002 wake-word firmware, at most 512 KiB | `aico-kws` |
+| `gx8002/bootx` | NationalChip download tool, Linux x86-64, run in Docker (fixed SHA-256) | `aico-kws`, `tools/bootx/` |
 | `rv1106/update.img` | RV1106 production Debian image | this repository |
 | `rv1106/update-factory-test.img` | Same image with the station's default `aico` password, for the SMT checks | this repository |
 | `SHA256SUMS` | SHA-256 of the images; the station checks each image against it | `make_bundle.py` |
@@ -80,7 +80,7 @@ with the source repository, branch and commit; the station ignores those.
 Build each target from the branch that matches the board (`hw-v2` for SCH V2):
 
 - MCU, in `aico-mcu`: `scripts/build.sh`. Output in `build/firmware/`.
-- GX8002, in `gx8002-lvp-tws`, with the C-SKY toolchain (Linux x86-64, or a
+- GX8002, in `aico-kws`, with the C-SKY toolchain (Linux x86-64, or a
   `linux/amd64` Docker container):
 
   ```bash
@@ -108,7 +108,7 @@ Then assemble the bundle; the folder must not exist yet:
 
 ```bash
 python3 smt-test/make_bundle.py ~/aico-bundle-hw-v2 \
-  --mcu ../aico-mcu --gx8002 ../gx8002-lvp-tws --rv1106 .
+  --mcu ../aico-mcu --gx8002 ../aico-kws --rv1106 .
 ```
 
 Each `--target` takes the checkout that built it or any folder holding the

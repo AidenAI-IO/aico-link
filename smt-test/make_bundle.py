@@ -56,7 +56,7 @@ PINNED = {"mcu/" + flash.PACK_NAME: flash.PACK_SHA256, "gx8002/bootx": flash.BOO
 DESCRIPTION = {
     "rv1106": "RV1106 Debian image (aico-link, debian_build.sh)",
     "mcu": "GD32L235 power-hub firmware (aico-mcu, scripts/build.sh)",
-    "gx8002": "GX8002 wake-word firmware (gx8002-lvp-tws, aico_link_sch_v2 preset)",
+    "gx8002": "GX8002 wake-word firmware (aico-kws, aico_link_sch_v2 preset)",
 }
 GX_PRESET = "configs/aico_link_sch_v2.config"
 

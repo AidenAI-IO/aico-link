@@ -209,7 +209,7 @@ def step_bundle(ctx, rep):
             files.pop("gx8002")
         bootx = find_file(bundle, "bootx", ("gx8002", "tools"))
         if bootx is None:
-            rep.fail("缺少 NationalChip bootx（gx8002-lvp-tws 的 tools/bootx/bootx，放在固件目录的 gx8002/ 或 tools/ 下）")
+            rep.fail("缺少 NationalChip bootx（aico-kws 的 tools/bootx/bootx，放在固件目录的 gx8002/ 或 tools/ 下）")
         elif sha256_file(bootx) != BOOTX_SHA256:
             rep.fail("bootx 的 SHA-256 与已验证的 v1.12.15 版本不符")
         else:
