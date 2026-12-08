@@ -371,17 +371,29 @@ def evaluate_task_history(
         base.finished_at = now_iso()
         return base
     events_incomplete = isinstance(episode, dict) and episode.get("events_incomplete") is True
-    if events_incomplete and not execution_error and not timed_out and outcome.all_passed:
-        if base.hard_assertions is not None and base.hard_assertions.max_tool_calls is True:
-            base.hard_assertions.max_tool_calls = None
-        base.status = "judge_error"
-        base.metrics["judge_error"] = (
-            "Delegated Worker episode evidence is incomplete; tool-call limits could not be verified."
-        )
-        base.metrics["quality_score"] = None
-        _set_outcome_metrics(base, success=None, eligible=False, failure_class="evaluation", stage="evaluation")
-        base.finished_at = now_iso()
-        return base
+    if events_incomplete:
+        base.metrics["events_incomplete"] = True
+    if events_incomplete and not execution_error and not timed_out:
+        missing_evidence_ids = frozenset({"min_tool_calls", "required_tools", "required_tool_calls"})
+        definitive_failures = [
+            f for f in base.hard_assertion_failures if f.id not in missing_evidence_ids
+        ]
+        if not definitive_failures:
+            if base.hard_assertions is not None:
+                if base.hard_assertions.max_tool_calls is True:
+                    base.hard_assertions.max_tool_calls = None
+                for field_name in ("min_tool_calls", "required_tools", "required_tool_calls"):
+                    if getattr(base.hard_assertions, field_name) is False:
+                        setattr(base.hard_assertions, field_name, None)
+            base.hard_assertion_failures = []
+            base.status = "judge_error"
+            base.metrics["judge_error"] = (
+                "Delegated Worker episode evidence is incomplete; tool-call assertions could not be verified."
+            )
+            base.metrics["quality_score"] = None
+            _set_outcome_metrics(base, success=None, eligible=False, failure_class="evaluation", stage="evaluation")
+            base.finished_at = now_iso()
+            return base
     if execution_error or not outcome.all_passed:
         base.status = "timeout" if timed_out else "failed"
         execution_started = (

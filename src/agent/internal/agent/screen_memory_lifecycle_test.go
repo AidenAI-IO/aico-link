@@ -125,9 +125,12 @@ func TestScreenSnapshotExcludedFromMemoryDocsConsolidation(t *testing.T) {
 	if len(records) != 1 || records[0].ID != "mem_fact_theme" {
 		t.Fatalf("memoryDocsRecords(limit=1) = %+v, want only mem_fact_theme", records)
 	}
-	// The screen_snapshot remains intact for explicit recall_memory queries.
+	// The screen_snapshot remains intact for explicit recall_memory queries and explicit replacements.
 	recalled, err := longTerm.Search(ctx, MemoryQuery{Types: []string{MemoryTypeScreenSnapshot}, Limit: 5})
 	if err != nil || len(recalled) != 1 || recalled[0].ID != "mem_qc_shipping" {
 		t.Fatalf("explicit screen_snapshot search = %+v, err = %v", recalled, err)
+	}
+	if matched := matchingRecordID(ctx, longTerm, "mem_qc_shipping"); matched != "mem_qc_shipping" {
+		t.Fatalf("matchingRecordID(screen_snapshot) = %q, want mem_qc_shipping", matched)
 	}
 }

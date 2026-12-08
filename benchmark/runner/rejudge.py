@@ -48,6 +48,8 @@ def execution_gate_blocks_rejudge(row: dict) -> bool:
         or metrics.get("first_failure_stage") == "setup"
         # Unreadable final state is unverified, not a passed state assertion.
         or metrics.get("environment_state_error")
+        # Incomplete Worker evidence cannot be recovered by rejudging.
+        or metrics.get("events_incomplete")
     )
 
 

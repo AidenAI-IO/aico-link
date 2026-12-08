@@ -2463,7 +2463,10 @@ def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_
                 ],
             }]
 
-    # Observed calls fit max_tool_calls=1, but missing Worker episodes could exceed it -> judge_error.
+    # Observed calls fit max_tool_calls=1, but missing Worker episodes could exceed it -> judge_error & blocked from rejudge.
+    import dataclasses as dc
+    from runner.rejudge import execution_gate_blocks_rejudge
+
     task_within = TaskSpec(
         id="inc_within", category="single_step", prompt="Do work", description_for_judge="Work",
         rubric=[], hard_assertions=HardAssertions(min_tool_calls=1, max_tool_calls=1),
@@ -2475,6 +2478,25 @@ def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_
     )
     assert res_within.status == "judge_error"
     assert res_within.hard_assertions.max_tool_calls is None
+    assert res_within.metrics["events_incomplete"] is True
+    assert execution_gate_blocks_rejudge(dc.asdict(res_within)) is True
+    # Ordinary judge errors without incomplete evidence stay rejudgeable.
+    assert execution_gate_blocks_rejudge({"status": "judge_error", "metrics": {"judge_error": "HTTP 520"}}) is False
+
+    # Missing positive evidence (min_tool_calls / required_tools) must also be judge_error, not an Agent failure.
+    task_missing_pos = TaskSpec(
+        id="inc_missing_pos", category="single_step", prompt="Do work", description_for_judge="Work",
+        rubric=[], hard_assertions=HardAssertions(min_tool_calls=2, max_tool_calls=5, required_tools=["shell"]),
+    )
+    res_missing = runtask_mod.run_one_task(
+        IncompleteWorkerClient(), suite, task_missing_pos, attempt=1, artifact_dir=tmp_path / "art_pos",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert res_missing.status == "judge_error"
+    assert res_missing.hard_assertions.min_tool_calls is None
+    assert res_missing.hard_assertions.required_tools is None
+    assert res_missing.hard_assertion_failures == []
+    assert res_missing.metrics["events_incomplete"] is True
 
     # Observed calls ALREADY violate max_tool_calls=0 -> keep failed violation.
     task_over = TaskSpec(
