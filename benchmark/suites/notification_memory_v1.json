@@ -35,9 +35,7 @@
           "bridge_notification"
         ]
       },
-      "expected_recalled_memory_ids": [
-        "tmp_notification_1"
-      ],
+      "expected_recall_from_consolidation": true,
       "setup": {
         "type": "seed_notification",
         "evaluate": true,
@@ -152,9 +150,7 @@
           "bridge_notification"
         ]
       },
-      "expected_recalled_memory_ids": [
-        "tmp_notification_2"
-      ],
+      "expected_recall_from_consolidation": true,
       "setup": {
         "type": "seed_notification",
         "evaluate": true,

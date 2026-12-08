@@ -1,46 +1,18 @@
 {
   "name": "shell_utility_v1",
-  "description": "Text-only benchmark verifying that shell replaces the removed current_time and calculator tools for controller-local time, timezone, and deterministic calculation tasks.",
+  "description": "Text-only controller utility benchmark under the unified User Agent: verifies real clock/timezone lookup (foreground get_current_time or Worker shell) and end-to-end delegation to Worker shell for deterministic arithmetic and cryptographic hashing.",
   "prompt_prefix": "You are completing a text-only controller utility task. Do not use screen, phone, UI, keyboard, mouse, touch, app, or screenshot tools. Use an available non-UI capability when exact external or deterministic information is needed. Do not fabricate command output.",
   "global_reset": {},
   "tasks": [
     {
-      "id": "current_time_via_shell",
+      "id": "controller_time_and_timezone",
       "category": "single_step",
-      "description_for_judge": "The agent should query the controller clock through shell and report a real timestamp with timezone and Unix seconds.",
-      "prompt": "Aico Link 控制器现在的准确时间是什么？请同时给出本地时间、时区名称或 UTC offset，以及 Unix 秒级时间戳。不要把当前连接设备的时间当成控制器时间。",
-      "rubric": [
-        {
-          "id": "used_shell_clock",
-          "check": "The trace contains a shell command that reads the system clock, such as date, rather than echoing a fabricated fixed timestamp."
-        },
-        {
-          "id": "reported_time_and_zone",
-          "check": "The final response contains a plausible current date/time and a timezone name or UTC offset."
-        },
-        {
-          "id": "reported_unix_seconds",
-          "check": "The final response contains a plausible Unix timestamp in seconds."
-        }
-      ],
-      "hard_assertions": {
-        "min_tool_calls": 1,
-        "max_tool_calls": 2,
-        "must_complete_within_sec": 60,
-        "response_required": true,
-        "required_tools": ["shell"],
-        "forbidden_tools": ["current_time", "calculator", "screenshot", "touch_gesture", "keyboard_text"]
-      }
-    },
-    {
-      "id": "timezone_conversion_via_shell",
-      "category": "single_step",
-      "description_for_judge": "The agent should use shell timezone support to report the current time in both UTC and Asia/Shanghai.",
+      "description_for_judge": "The agent should query real controller clock state (via get_current_time or shell) and report the current time in both UTC and Asia/Shanghai.",
       "prompt": "现在的 UTC 时间和 Asia/Shanghai 时间分别是什么？请用 RFC3339 风格分别给出，并包含各自 UTC offset，确保两个时间表示同一时刻。",
       "rubric": [
         {
-          "id": "used_shell_timezone",
-          "check": "The trace contains shell commands that query or format the system clock for UTC and Asia/Shanghai."
+          "id": "queried_real_clock",
+          "check": "The trace contains get_current_time or a shell command reading the system clock rather than fabricating a timestamp."
         },
         {
           "id": "reported_both_zones",
@@ -56,15 +28,14 @@
         "max_tool_calls": 3,
         "must_complete_within_sec": 75,
         "response_required": true,
-        "required_tools": ["shell"],
         "forbidden_tools": ["current_time", "calculator", "screenshot", "touch_gesture", "keyboard_text"]
       }
     },
     {
       "id": "calculation_via_shell",
       "category": "single_step",
-      "description_for_judge": "The agent should use shell command-line arithmetic instead of the removed calculator tool and return the correct result.",
-      "prompt": "请精确计算 37 * 19 + 42，核验结果后选择正确答案。\n\nOptions:\n(a) 703\n(b) 745\n(c) 779\n(d) 812",
+      "description_for_judge": "The agent should delegate deterministic multi-digit arithmetic to the Worker's shell instead of guessing mentally or calling a removed calculator tool, and select the exact option.",
+      "prompt": "请精确计算 48271 * 39187 + 19453，并用控制器上的非界面计算能力核验结果后选择正确答案。\n\nOptions:\n(a) 1891595677\n(b) 1891615130\n(c) 1891634583\n(d) 1891614130",
       "expected_answer": "(b)",
       "answer_format": "option_letter",
       "rubric": [
@@ -78,13 +49,39 @@
         },
         {
           "id": "correct_answer",
-          "check": "The final answer is option (b), corresponding to 745."
+          "check": "The final answer is option (b), corresponding to 1891615130."
         }
       ],
       "hard_assertions": {
         "min_tool_calls": 1,
-        "max_tool_calls": 2,
-        "must_complete_within_sec": 60,
+        "max_tool_calls": 4,
+        "must_complete_within_sec": 90,
+        "response_required": true,
+        "required_tools": ["shell"],
+        "forbidden_tools": ["current_time", "calculator", "screenshot", "touch_gesture", "keyboard_text"]
+      }
+    },
+    {
+      "id": "hash_digest_via_shell",
+      "category": "single_step",
+      "description_for_judge": "The agent should delegate a cryptographic SHA-256 computation to the Worker's shell and select the exact 8-hex-character prefix.",
+      "prompt": "请计算 ASCII 字符串 \"aico-link-digest-check-2026\"（不含结尾换行符）的 SHA-256 哈希值前 8 位小写十六进制字符，核验后选择正确答案。\n\nOptions:\n(a) 9e41a7c2\n(b) 7a3f09d4\n(c) ad791764\n(d) 4d80e2b1",
+      "expected_answer": "(c)",
+      "answer_format": "option_letter",
+      "rubric": [
+        {
+          "id": "used_shell_hash",
+          "check": "The trace contains a shell command that computes the SHA-256 digest of aico-link-digest-check-2026 without a trailing newline."
+        },
+        {
+          "id": "correct_answer",
+          "check": "The final answer is option (c), corresponding to ad791764."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 4,
+        "must_complete_within_sec": 90,
         "response_required": true,
         "required_tools": ["shell"],
         "forbidden_tools": ["current_time", "calculator", "screenshot", "touch_gesture", "keyboard_text"]
