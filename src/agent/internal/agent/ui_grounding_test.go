@@ -495,7 +495,7 @@ func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
 				t.Fatal(err)
 			}
 			runtime.contextManager = manager
-			manager.AddAppendMessageHook(runtime.getStateHook())
+			manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
 			if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
 				t.Fatalf("AppendMessage() error = %v", err)
 			}

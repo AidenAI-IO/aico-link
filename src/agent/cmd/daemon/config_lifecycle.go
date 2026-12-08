@@ -358,14 +358,12 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 }
 
 // The daemon owns one existing task manager and queue across engine changes.
+// The manager is the runtime's process-lifetime one, shared with memory
+// maintenance, so it is attached and suspended here but never closed.
 func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 	tasks := newAgentTaskManager(c.runtime, c.server.BackgroundTaskActivity())
-	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
-	if err == nil {
-		err = tasks.SetDeliveryQueue(queue)
-	}
-	if err != nil {
-		tasks.Close()
+	if err := attachDeliveryQueue(tasks, cfg.ConfigDir); err != nil {
+		tasks.Suspend()
 		return err
 	}
 	c.tasks = tasks
@@ -381,7 +379,7 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 // Remove all references before retrying a failed queue reopen. Call with mu held.
 func (c *inputLifecycle) stopTasks() {
 	if c.tasks != nil {
-		c.tasks.Close()
+		c.tasks.Suspend()
 	}
 	c.tasks = nil
 	c.runtime.SetWorkerTasks(nil)

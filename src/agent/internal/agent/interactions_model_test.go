@@ -400,7 +400,7 @@ func TestInteractionsStatefulAnswersEveryCallOfTheTurn(t *testing.T) {
 	}
 	if err := appendToolExecutionMessages(llmExecutor, nil, toolCallMessage, schema.AgentStep{
 		Action: schema.AgentAction{ToolID: executed.ID, Tool: "first"},
-	}, PreparedToolResult{Content: "ok", Complete: true}); err != nil {
+	}, PreparedToolResult{Content: "ok", Complete: true}, 0); err != nil {
 		t.Fatalf("appendToolExecutionMessages: %v", err)
 	}
 	stored := contextManager.CloneMessageList()

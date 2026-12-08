@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -19,7 +20,7 @@ func TestMemoryAgentEditsEntriesAndForgetsRecords(t *testing.T) {
 	ctx := context.Background()
 	memoryDir := t.TempDir()
 	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
-	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+
 	store := newMemoryDocStore(memoryDir)
 	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "employer", Type: "profile", Content: "用户在星河科技上班。", EvidenceExcerpts: []string{"e"}}); err != nil {
 		t.Fatal(err)
@@ -31,7 +32,7 @@ func TestMemoryAgentEditsEntriesAndForgetsRecords(t *testing.T) {
 		`{"actions": [{"tool": "search", "query": "星河科技"}, {"tool": "edit", "file": "user.md", "op": "delete", "old": "- 不存在的条目"}], "done": false}`,
 		`{"actions": [{"tool": "forget", "file": "user.md", "lines": ["- 用户在星河科技上班"], "record_ids": ["employer"]}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝咖啡不加糖"}], "done": true}`,
 	}}
-	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
 
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
 		t.Fatal(err)
@@ -93,11 +94,11 @@ func TestMemoryAgentMovesDetailsIntoTopics(t *testing.T) {
 			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 朵朵在西湖小学"},
 			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 朵朵喜欢乐高"},
 			{"tool": "edit", "file": "user.md", "op": "delete", "old": "- 用户喝咖啡不加糖"}
-		], "done": true}`,
+		], "done": false}`,
 		// The deleted entry is reported back once; the agent confirms it.
 		`{"actions": [], "done": true}`,
 	}}
-	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")), model: scripted, location: time.UTC, now: time.Now}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
 	if err := store.AppendMaterial([]string{"整理一下我女儿的信息"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestMemoryAgentRetriesATruncatedStep(t *testing.T) {
 	model := &memoryDocsTruncatingModel{memoryDocsScriptedModel: memoryDocsScriptedModel{responses: []string{
 		`{"actions": [{"tool": "edit", "file": "now.md", "op": "add", "line": "- 2027-03-10 飞北京"}], "done": true}`,
 	}}}
-	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")), model: model, location: time.UTC, now: time.Now}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")), tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
 	if err := store.AppendMaterial([]string{"3月10日我飞北京"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestMemoryAgentCapsRecordBatchAndRejectsUnfinishedRuns(t *testing.T) {
 	ctx := context.Background()
 	memoryDir := t.TempDir()
 	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
-	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+
 	store := newMemoryDocStore(memoryDir)
 	total := memoryAgentRecordBatchMax + 3
 	for i := 0; i < total; i++ {
@@ -210,10 +211,10 @@ func TestMemoryAgentCapsRecordBatchAndRejectsUnfinishedRuns(t *testing.T) {
 	// Second run finishes cleanly: only the first batch is purged, leaving the rest pending.
 	responses = append(responses, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 批次完成"}], "done": true}`)
 	scripted := &memoryDocsScriptedModel{responses: responses}
-	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
 
-	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
-		t.Fatal(err)
+	if err := consolidator.ConsolidateIfStale(ctx); err == nil {
+		t.Fatal("unfinished worker reported success")
 	}
 	if n := strings.Count(scripted.inputs[0], `"id":"rec_`); n != memoryAgentRecordBatchMax {
 		t.Fatalf("first agent batch held %d records, want %d", n, memoryAgentRecordBatchMax)
@@ -258,14 +259,14 @@ func TestMemoryDocsSkipsEmptyInitialConsolidation(t *testing.T) {
 	ctx := context.Background()
 	memoryDir := t.TempDir()
 	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
-	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+
 	// Simulate a fresh install whose empty index already exists on disk.
 	if _, err := longTerm.Search(ctx, MemoryQuery{Limit: 1}); err != nil {
 		t.Fatal(err)
 	}
 	store := newMemoryDocStore(memoryDir)
 	scripted := &memoryDocsScriptedModel{responses: []string{`{"actions": [], "done": true}`}}
-	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, temporary: temporary, model: scripted, location: time.UTC, now: time.Now}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
 
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
 		t.Fatal(err)
@@ -297,7 +298,7 @@ func TestMemoryAgentLogsStepsAndTokenUsage(t *testing.T) {
 	ctx := context.Background()
 	memoryDir := t.TempDir()
 	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
-	temporary := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"))
+
 	if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "rec_1", Type: "preference", Content: "用户喜欢喝黑咖啡", EvidenceExcerpts: []string{"黑咖啡"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestMemoryAgentLogsStepsAndTokenUsage(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := &Logger{logger: log.New(&logBuf, "", 0), minimumLevel: configuredLoggingLevel("info")}
 	consolidator := &memoryDocsConsolidator{
-		store: store, longTerm: longTerm, temporary: temporary, model: usageModel,
+		store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(usageModel), logger),
 		location: time.UTC, now: time.Now, logger: logger,
 	}
 	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
@@ -333,12 +334,131 @@ func TestMemoryAgentLogsStepsAndTokenUsage(t *testing.T) {
 	}
 	joined := logBuf.String()
 	for _, want := range []string{
-		"[memory-docs] agent step=1 actions=[search:hits] done=false review=false tokens=in:1000/cached:400/out:50",
-		"[memory-docs] agent step=2 actions=[edit.add(user.md):ok] done=true review=false tokens=in:1200/cached:900/out:80",
+		"step=1 tokens=in:1000/cached:400/out:50",
+		"step=2 tokens=in:1200/cached:900/out:80",
 		"tokens=in:2200/cached:1300/out:130",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("logs missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+// A run that had an edit rejected may have lost a new record's content, so it
+// commits its other edits but keeps the batch's records, marked integrated so
+// they are not consolidated again.
+func TestMemoryAgentKeepsRecordsWhenAnEditWasRejected(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	ctx := context.Background()
+	memoryDir := t.TempDir()
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	store := newMemoryDocStore(memoryDir)
+	for id, content := range map[string]string{"coffee": "用户喝咖啡不加糖。", "allergy": "用户对花生过敏。"} {
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: id, Type: "profile", Content: content, EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scripted := &memoryDocsScriptedModel{responses: []string{
+		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝咖啡不加糖"}, {"tool": "edit", "file": "user.md", "op": "replace", "old": "- 不存在的条目", "line": "- 用户对花生过敏"}], "done": true}`,
+	}}
+	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(scripted), nil), location: time.UTC, now: time.Now}
+
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if docs, err := store.Read(); err != nil || docs.User != "- 用户喝咖啡不加糖" {
+		t.Fatalf("accepted edits were not committed: user.md = %q, err = %v", docs.User, err)
+	}
+	for _, id := range []string{"coffee", "allergy"} {
+		if _, err := os.Stat(longTerm.memoryPath(id)); err != nil {
+			t.Fatalf("record %s was deleted after a rejected edit: %v", id, err)
+		}
+	}
+	if err := consolidator.ConsolidateIfStale(ctx); err != nil || scripted.calls != 1 {
+		t.Fatalf("kept records were consolidated again: calls=%d err=%v", scripted.calls, err)
+	}
+}
+
+// An edit whose arguments cannot be decoded (whether invalid JSON caught by
+// ValidateInput or valid JSON with wrong field types) never ran, so it counts
+// as a rejected edit and the batch keeps its records.
+func TestMemoryAgentKeepsRecordsWhenEditArgumentsAreMalformed(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "wrong_type", args: `{"file":"user.md","op":"add","line":["- 用户对花生过敏"]}`},
+		{name: "invalid_json", args: `{"file":"user.md","op":"add","line":"- 用户对花生过敏"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			memoryDir := t.TempDir()
+			longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+			store := newMemoryDocStore(memoryDir)
+			if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: "allergy", Type: "profile", Content: "用户对花生过敏。", EvidenceExcerpts: []string{"e"}}); err != nil {
+				t.Fatal(err)
+			}
+			badEdit := &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{
+				{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "edit", Arguments: tc.args}},
+			}}}}
+			model := &scriptedModel{responses: []*llms.ContentResponse{badEdit, contentResponse("DONE")}}
+			consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, model, nil), location: time.UTC, now: time.Now}
+			if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(longTerm.memoryPath("allergy")); err != nil {
+				t.Fatalf("record was deleted after a malformed edit: %v", err)
+			}
+		})
+	}
+}
+
+// A response that asks for two edits runs one. If the model then replies
+// DONE without resending the other, the batch keeps its records — including
+// on native Interactions where all calls stay in the transcript.
+func TestMemoryAgentKeepsRecordsWhenACallDidNotRun(t *testing.T) {
+	t.Setenv(memoryDocsEnvVar, "agent")
+	for _, tc := range []struct {
+		name         string
+		interactions bool
+	}{
+		{name: "responses"},
+		{name: "interactions", interactions: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			memoryDir := t.TempDir()
+			longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+			store := newMemoryDocStore(memoryDir)
+			for id, content := range map[string]string{"coffee": "用户喝咖啡不加糖。", "allergy": "用户对花生过敏。"} {
+				if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: id, Type: "profile", Content: content, EvidenceExcerpts: []string{"e"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			choice := &llms.ContentChoice{ToolCalls: []llms.ToolCall{
+				{ID: "call_1", Type: "function", FunctionCall: &llms.FunctionCall{Name: "edit", Arguments: `{"file":"user.md","op":"add","line":"- 用户喝咖啡不加糖"}`}},
+				{ID: "call_2", Type: "function", FunctionCall: &llms.FunctionCall{Name: "edit", Arguments: `{"file":"user.md","op":"add","line":"- 用户对花生过敏"}`}},
+			}}
+			if tc.interactions {
+				choice.GenerationInfo = map[string]any{
+					"interactions_steps": []json.RawMessage{
+						json.RawMessage(`{"type":"function_call","id":"call_1","name":"edit"}`),
+						json.RawMessage(`{"type":"function_call","id":"call_2","name":"edit"}`),
+					},
+				}
+			}
+			twoEdits := &llms.ContentResponse{Choices: []*llms.ContentChoice{choice}}
+			model := &scriptedModel{responses: []*llms.ContentResponse{twoEdits, contentResponse("DONE")}}
+			consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, model, nil), location: time.UTC, now: time.Now}
+			if err := consolidator.ConsolidateIfStale(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"coffee", "allergy"} {
+				if _, err := os.Stat(longTerm.memoryPath(id)); err != nil {
+					t.Fatalf("record %s was deleted although an edit did not run: %v", id, err)
+				}
+			}
+		})
 	}
 }

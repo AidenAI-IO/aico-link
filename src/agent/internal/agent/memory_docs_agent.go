@@ -5,36 +5,29 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	agentmessages "aico-agent/internal/agent/messages"
-	"aico-agent/internal/agent/model"
-
-	"github.com/tmc/langchaingo/llms"
+	"aico-agent/internal/agenttask"
+	"github.com/google/uuid"
 )
 
-// The memory agent maintains the user documents in several steps instead of
-// one rewrite. Each step it returns JSON actions; code runs them against a
-// working copy and returns the results. Edits change single entries, so the
-// documents are never regenerated wholesale, and every edit is checked when
-// it is made. The working copy is committed only after the whole run passes
-// the same validation as a single rewrite. The protocol is plain JSON rather
-// than provider tool calling so every model behaves the same.
+// Document tools stage single-entry edits for validation and atomic conflict checks.
 const (
-	memoryAgentMaxSteps   = 6
+	memoryAgentMaxSteps   = memoryAgentMaxActions + 1
 	memoryAgentMaxActions = 24
 	// A model that reasons by default spends output tokens before it
 	// answers, so a step has room for that and one retry with twice as much.
 	memoryAgentStepMaxTokens = 4000
-	memoryAgentTimeout       = 90 * time.Second
+	memoryAgentTimeout       = memoryAgentMaxSteps * recapStepTimeout
 	memoryAgentSearchResults = 8
 )
 
-const memoryAgentInstructions = `You maintain two short memory documents about the user of a personal assistant, using tools. You see the documents, the user's new messages and new saved records. Work in steps. In each step return JSON {"actions": [...], "done": false}; you receive the results, then continue. When finished return {"actions": [], "done": true}.
+const memoryAgentInstructions = `You maintain two short memory documents about the user of a personal assistant, using tools. You see the documents, the user's new messages and new saved records.
 
 Documents:
 - user.md: stable facts about the user: identity, how to address them, preferences, rules, addresses, people in their life, work, health constraints such as allergies.
@@ -43,14 +36,7 @@ Documents:
 Keep what the user may ask about next in user.md and now.md: an ongoing or upcoming matter stays in now.md with its date, place, times, bookings and people, even when a topic holds more about it. Move a matter into a topic once it is finished, or move background details when space is short.
 Each entry is one line starting with "- ", written as a statement about the user in the user's language, such as "- 用户希望回复尽量简短".
 
-Tools (each action is an object with "tool" and its fields):
-- {"tool": "view", "file": "user.md" | "now.md" | "topics/<slug>.md"}: show a document.
-- {"tool": "search", "query": "words"}: search the documents, topics and saved records for related entries; returns record ids.
-- {"tool": "edit", "file": "user.md" | "now.md" | "topics/<slug>.md", "op": "add", "line": "- ..."}: add an entry. Adding to a topic that does not exist creates it.
-- {"tool": "topic", "file": "topics/<slug>.md", "summary": "one line", "until": "YYYY-MM-DD" (optional end date of a time-bound matter), "state": "active" | "archived" (optional)}: set a topic's summary, end date or state. Every new topic needs a summary. Slugs use lowercase letters, digits and hyphens.
-- {"tool": "edit", "file": ..., "op": "replace", "old": "- exact existing line", "line": "- new line"}: change an entry.
-- {"tool": "edit", "file": ..., "op": "delete", "old": "- exact existing line"}: remove an entry.
-- {"tool": "forget", "file": "user.md" | "now.md", "lines": ["- exact existing line"], "record_ids": ["id"]}: when the user asks to forget something, delete it everywhere: the entries and the saved records that state it. Use only record ids returned by search or listed in the input. Also use record_ids alone for records that state something the user corrected.
+Use view and search to inspect existing documents and records. Use edit to add, replace or delete a single entry. Use topic to maintain summaries and lifecycle metadata. Use forget for requested deletions and corrected records.
 
 Rules:
 - Only the user's own words in new_user_messages and new_records may add or change entries. Assistant replies are not evidence.
@@ -59,11 +45,10 @@ Rules:
 - When the user corrects something, replace the old entry and forget the records that state the old version. When the user asks to forget something, use forget.
 - Remove now.md entries whose date has passed.
 - Do not record small talk, passing remarks without lasting value, one-off requests, questions to the assistant, or secrets such as passwords and codes.
-- Change nothing the input does not support. If nothing needs to change, return done immediately.
+- Change nothing the input does not support. If nothing needs to change, finish immediately.
 - user.md must stay under 2000 characters, now.md under 1500 and each topic under 3000. When space is short, move details into a topic rather than dropping them. Keep the topic index to about 30 topics by merging or archiving topics that no longer matter.`
 
 type memoryAgentAction struct {
-	Tool      string   `json:"tool"`
 	File      string   `json:"file"`
 	Op        string   `json:"op"`
 	Line      string   `json:"line"`
@@ -76,29 +61,52 @@ type memoryAgentAction struct {
 	State     string   `json:"state"`
 }
 
-type memoryAgentStep struct {
-	Actions []memoryAgentAction `json:"actions"`
-	Done    bool                `json:"done"`
+type memoryAgentRun struct {
+	initialDocs memoryDocs
+	docs        memoryDocs
+	records     []memoryDocsRecord
+	deletable   map[string]int
+	seenIDs     map[string]bool
+	forget      []string
+	forgotten   []string
+	edits       int
+	// rejected reports an edit that failed, whose content may be missing
+	// from the documents even if the run later finishes.
+	rejected bool
+	// forgetRejected reports a forget call that failed to decode or validate
+	// before running, cleared if a later forget call applies in the same run.
+	forgetRejected bool
+	topics         map[string]memoryTopic
+	original       map[string]memoryTopic
+	used           map[string]bool
 }
 
-// memoryAgentRun holds the working copy and what the run may touch.
-type memoryAgentRun struct {
-	docs      memoryDocs
-	records   []memoryDocsRecord
-	deletable map[string]int
-	seenIDs   map[string]bool
-	forget    []string
-	forgotten []string
-	edits     int
-	topics    map[string]memoryTopic
-	original  map[string]memoryTopic
-	used      map[string]bool
+// recordRejectedCall marks the run when an edit, forget, or a call the loop
+// dropped could not run at all.
+func (r *memoryAgentRun) recordRejectedCall(tool string) {
+	if tool == "edit" || tool == "" {
+		r.rejected = true
+	}
+	if tool == "forget" {
+		r.forgetRejected = true
+	}
+}
+
+func memoryAgentOpening(current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, topicIndex string) string {
+	opening, _ := json.Marshal(map[string]any{
+		"current_time":       input.CurrentTime,
+		"user_md":            current.User,
+		"now_md":             current.Now,
+		"new_user_messages":  input.NewUserMessages,
+		"new_records":        input.SavedRecords,
+		"saved_record_count": len(records),
+		"topic_index":        topicIndex,
+	})
+	return string(opening)
 }
 
 func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memoryDocs, input memoryDocsInput, records []memoryDocsRecord, now time.Time, deletable map[string]int) (memoryDocsRewriteResult, error) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, memoryAgentTimeout)
-	defer cancel()
 
 	c.store.mu.Lock()
 	topics, err := c.store.readTopicsLocked()
@@ -111,119 +119,23 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	for slug, topic := range topics {
 		original[slug] = topic
 	}
-	run := &memoryAgentRun{docs: current, records: records, deletable: deletable, seenIDs: map[string]bool{}, topics: topics, original: original, used: map[string]bool{}}
+	run := &memoryAgentRun{initialDocs: current, docs: current, records: records, deletable: deletable, seenIDs: map[string]bool{}, topics: topics, original: original, used: map[string]bool{}}
 	// The consolidator already limits new records to one batch that fits the
 	// input and action budgets; later batches arrive in later runs.
 	newRecords := input.SavedRecords
 	for _, record := range newRecords {
 		run.seenIDs[record.ID] = true
 	}
-	opening, _ := json.Marshal(map[string]any{
-		"current_time":       input.CurrentTime,
-		"user_md":            current.User,
-		"now_md":             current.Now,
-		"new_user_messages":  input.NewUserMessages,
-		"new_records":        newRecords,
-		"saved_record_count": len(records),
-		"topic_index":        topicIndex,
+	userMessage := memoryAgentOpening(current, input, records, topicIndex)
+	err = submitMemoryTask(ctx, c.tasks, agenttask.Request{
+		Prompt: "Consolidate pending user memory.", SystemPrompt: memoryAgentInstructions, Material: userMessage, Tools: documentTools.bind(run),
+		MaxIterations: memoryAgentMaxSteps, MaxTokens: memoryAgentStepMaxTokens, Timeout: memoryAgentTimeout,
 	})
-	messages := []llms.MessageContent{
-		llms.TextParts(llms.ChatMessageTypeSystem, memoryAgentInstructions),
-		llms.TextParts(llms.ChatMessageTypeHuman, string(opening)),
+	if err != nil {
+		return memoryDocsRewriteResult{docs: current}, err
 	}
-	actions, steps := 0, 0
-	var totalUsage memoryAgentUsage
-	completed, reviewed := false, false
-	// review asks the agent once, when it first reports done, about entries
-	// it removed whose details appear nowhere in the documents or topics, so
-	// a merge cannot silently drop a hotel or a time. It reports whether the
-	// run should stop.
-	review := func(content string, results []string) bool {
-		if reviewed || steps >= memoryAgentMaxSteps {
-			return true
-		}
-		reviewed = true
-		dropped := run.droppedLines(current)
-		if len(dropped) == 0 {
-			return true
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"results": results,
-			"check":   "These entries were removed and their details no longer appear in any document or topic. If each is finished, no longer true, forgotten or corrected, return {\"actions\": [], \"done\": true}. Otherwise restore the missing details, for example by replacing the merged line with one that keeps them.",
-			"removed": dropped,
-		})
-		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
-			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
-		return false
-	}
-	for steps < memoryAgentMaxSteps && actions < memoryAgentMaxActions {
-		steps++
-		stepStarted := time.Now()
-		content, stepUsage, err := c.generateMemoryJSON(ctx, messages, memoryAgentStepMaxTokens)
-		totalUsage.add(stepUsage)
-		if err != nil {
-			return memoryDocsRewriteResult{docs: current}, fmt.Errorf("memory agent step %d: %w", steps, err)
-		}
-		var step memoryAgentStep
-		if err := json.Unmarshal([]byte(extractJSONObject(content)), &step); err != nil {
-			c.logf("[memory-docs] agent step=%d invalid_json tokens=in:%d/cached:%d/out:%d in %s",
-				steps, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
-			messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
-				llms.TextParts(llms.ChatMessageTypeHuman, "Invalid JSON. Return {\"actions\": [...], \"done\": false} or {\"actions\": [], \"done\": true}."))
-			continue
-		}
-		if len(step.Actions) == 0 {
-			stop := review(content, nil)
-			c.logf("[memory-docs] agent step=%d actions=[] done=%t review=%t tokens=in:%d/cached:%d/out:%d in %s",
-				steps, step.Done, !stop, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
-			if stop {
-				completed = true
-				break
-			}
-			continue
-		}
-		budgetExhausted := false
-		results := make([]string, 0, len(step.Actions))
-		summaries := make([]string, 0, len(step.Actions))
-		for _, action := range step.Actions {
-			if actions >= memoryAgentMaxActions {
-				budgetExhausted = true
-				results = append(results, "action budget exhausted")
-				summaries = append(summaries, "budget_exhausted")
-				break
-			}
-			actions++
-			res := run.do(action)
-			results = append(results, res)
-			summaries = append(summaries, memoryAgentActionSummary(action, res))
-		}
-		if step.Done {
-			if budgetExhausted {
-				c.logf("[memory-docs] agent step=%d actions=[%s] done=true review=false budget_exhausted=true tokens=in:%d/cached:%d/out:%d in %s",
-					steps, strings.Join(summaries, ", "), stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
-				break
-			}
-			stop := review(content, results)
-			c.logf("[memory-docs] agent step=%d actions=[%s] done=true review=%t tokens=in:%d/cached:%d/out:%d in %s",
-				steps, strings.Join(summaries, ", "), !stop, stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
-			if stop {
-				completed = true
-				break
-			}
-			continue
-		}
-		c.logf("[memory-docs] agent step=%d actions=[%s] done=false review=false tokens=in:%d/cached:%d/out:%d in %s",
-			steps, strings.Join(summaries, ", "), stepUsage.input, stepUsage.cached, stepUsage.output, time.Since(stepStarted).Round(time.Millisecond))
-		payload, _ := json.Marshal(map[string]any{"results": results})
-		messages = append(messages, llms.TextParts(llms.ChatMessageTypeAI, content),
-			llms.TextParts(llms.ChatMessageTypeHuman, string(payload)))
-	}
-	// A run that ran out of steps or actions stopped partway through its
-	// records; committing half of it and resending the batch would duplicate
-	// entries, so it counts as a rejected run and the batch is retried whole.
-	if !completed {
-		c.logf("[memory-docs] rejected agent run after %d steps: did not finish within %d steps and %d actions", steps, memoryAgentMaxSteps, memoryAgentMaxActions)
-		return memoryDocsRewriteResult{docs: current}, nil
+	if run.forgetRejected {
+		return memoryDocsRewriteResult{docs: current}, fmt.Errorf("%w: forget call could not run", errMemoryEditsRejected)
 	}
 	proposed := run.docs
 	moved := map[string]bool{}
@@ -238,37 +150,124 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		reason = run.validateTopics()
 	}
 	if reason != "" {
-		c.logf("[memory-docs] rejected agent run after %d steps: %s", steps, reason)
+		c.logf("[memory-docs] rejected agent run: %s", reason)
 		return memoryDocsRewriteResult{docs: current}, nil
 	}
 
+	result, err := c.commitMemoryAgentRun(ctx, run, input, now)
+	if err != nil || result.conflict {
+		return result, err
+	}
+	result.keepRecords = run.rejected
+	// The documents no longer state what the user asked to forget, so the
+	// records go too, even if the run's deadline expires meanwhile. Each
+	// forget was recorded before the documents were published; a removal
+	// that fails stays recorded and is retried by later runs.
+	purgeCtx := context.WithoutCancel(ctx)
+	deleted := 0
+	if result.forget.ID != "" {
+		// The run published and redacted its ledger, so only records that
+		// failed to go are still owed.
+		next := forgetIntent{ID: result.forget.ID, Records: make(map[string]pendingForget)}
+		for id, record := range result.forget.Records {
+			switch err := c.longTerm.purgeRecord(purgeCtx, id, record.Revision, record.CreatedAt); {
+			case err == nil:
+				deleted++
+			case errors.Is(err, errMemoryRevisionChanged):
+				// Edited since it was read: the new revision is not what
+				// the user asked to forget.
+			default:
+				next.Records[id] = record
+				c.logf("[memory-docs] forget record %s failed; retrying on the next run: %v", id, err)
+			}
+		}
+		if err := c.settleForgetIntents(map[string]forgetIntent{next.ID: next}); err != nil {
+			// The intent stays as recorded; a later run completes it.
+			c.logf("[memory-docs] settle forget failed: %v", err)
+		}
+	}
+	c.logf("[memory-docs] agent run edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d in %s",
+		run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
+		len(input.NewUserMessages), len(input.SavedRecords), time.Since(started).Round(time.Millisecond))
+	return result, nil
+}
+
+func (c *memoryDocsConsolidator) commitMemoryAgentRun(ctx context.Context, run *memoryAgentRun, input memoryDocsInput, now time.Time) (memoryDocsRewriteResult, error) {
+	current, proposed := run.initialDocs, run.docs
 	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
 	liveDocs, err := c.store.readLocked()
 	if err != nil {
-		c.store.mu.Unlock()
 		return memoryDocsRewriteResult{docs: current}, err
 	}
 	liveTopics, err := c.store.readTopicsLocked()
 	if err != nil {
-		c.store.mu.Unlock()
 		return memoryDocsRewriteResult{docs: current}, err
 	}
 	if liveDocs != current {
-		c.store.mu.Unlock()
 		return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
 	}
 	for slug, topic := range run.topics {
 		before, existed := run.original[slug]
 		if !existed || before != topic {
 			if liveTopic, liveOK := liveTopics[slug]; liveOK != existed || liveTopic != before {
-				c.store.mu.Unlock()
 				return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
 			}
 		}
 	}
+	// Validate every record the model saw (including search hits) and keep
+	// record mutations serialized with publication of the staged documents.
+	forgotten := make(map[string]bool, len(run.forget))
+	for _, id := range run.forget {
+		forgotten[id] = true
+	}
+	observed := make(map[string]string, len(run.records))
+	for _, record := range run.records {
+		observed[record.ID] = record.createdAt
+	}
+	forgets := make(map[string]pendingForget, len(forgotten))
+	if len(run.seenIDs) > 0 {
+		c.longTerm.writeMu.Lock()
+		defer c.longTerm.writeMu.Unlock()
+		for id := range run.seenIDs {
+			record, err := readMemoryMarkdown(c.longTerm.memoryPath(id))
+			if errors.Is(err, os.ErrNotExist) {
+				return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
+			}
+			if err != nil {
+				return memoryDocsRewriteResult{docs: current}, err
+			}
+			// A record replaced under the same id starts again at revision
+			// 1, so its creation time tells it apart.
+			if record.Item.ID != id || record.Item.Status != "active" || effectiveMemoryRevision(record.Item) != run.deletable[id] ||
+				(observed[id] != "" && record.Item.CreatedAt != observed[id]) {
+				return memoryDocsRewriteResult{docs: liveDocs, conflict: true}, nil
+			}
+			if forgotten[id] {
+				forgets[id] = pendingForget{Revision: run.deletable[id], CreatedAt: record.Item.CreatedAt}
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return memoryDocsRewriteResult{docs: current}, err
+	}
+	// Record the forget before the documents stop stating its records, so an
+	// interrupted run resumes the removal instead of asking the model to find
+	// the records again in documents that no longer mention them. Lines covers
+	// every document line removed or replaced by this run: if all of them are
+	// still on disk on retry, the run never published and the intent is dropped;
+	// see forgetIntent.
+	forget := forgetIntent{Records: forgets, Lines: removedDocLines(current, proposed, run.original, run.topics), Redact: run.forgotten}
+	if forget.pending() {
+		forget.ID = uuid.NewString()
+		state := c.store.readStateLocked()
+		state.PendingForgets = append(state.PendingForgets, forget)
+		if err := c.store.writeStateLocked(state); err != nil {
+			return memoryDocsRewriteResult{docs: current}, fmt.Errorf("record forgotten records: %w", err)
+		}
+	}
 	if proposed != current {
 		if err := c.store.writeLocked(current, proposed, now, "memory_agent", memoryDocsSources(input)); err != nil {
-			c.store.mu.Unlock()
 			return memoryDocsRewriteResult{docs: current}, err
 		}
 	}
@@ -276,8 +275,7 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 	for slug, topic := range run.topics {
 		if before, ok := run.original[slug]; !ok || before != topic {
 			if err := c.store.writeTopicLocked(before, topic, now, "memory_agent", memoryDocsSources(input)); err != nil {
-				c.store.mu.Unlock()
-				return memoryDocsRewriteResult{docs: proposed, accepted: true}, err
+				return memoryDocsRewriteResult{docs: proposed, accepted: true, forget: forget}, err
 			}
 		}
 	}
@@ -288,49 +286,89 @@ func (c *memoryDocsConsolidator) agentRewrite(ctx context.Context, current memor
 		c.logf("[memory-docs] record topic use failed: %v", err)
 	}
 	if err := c.store.redactLedgerLocked(run.forgotten); err != nil {
-		c.store.mu.Unlock()
-		return memoryDocsRewriteResult{docs: proposed, accepted: true}, err
+		return memoryDocsRewriteResult{docs: proposed, accepted: true, forget: forget}, err
 	}
-	c.store.mu.Unlock()
-
-	deleted := 0
-	for _, id := range run.forget {
-		if c.longTerm != nil && c.longTerm.Purge(ctx, id) == nil {
-			deleted++
-		}
-	}
-	c.logf("[memory-docs] agent run steps=%d actions=%d edits=%d deleted_records=%d user=%d now=%d runes material=%d records=%d tokens=in:%d/cached:%d/out:%d in %s",
-		steps, actions, run.edits, deleted, utf8.RuneCountInString(proposed.User), utf8.RuneCountInString(proposed.Now),
-		len(input.NewUserMessages), len(input.SavedRecords), totalUsage.input, totalUsage.cached, totalUsage.output, time.Since(started).Round(time.Millisecond))
-	return memoryDocsRewriteResult{docs: proposed, accepted: true}, nil
+	return memoryDocsRewriteResult{docs: proposed, accepted: true, forget: forget}, nil
 }
 
-// do runs one action against the working copy and describes the result.
-func (r *memoryAgentRun) do(action memoryAgentAction) string {
-	switch action.Tool {
-	case "view":
-		text, ok := r.file(action.File)
-		if !ok {
-			return "view: unknown file " + action.File
-		}
-		if slug := topicSlugFromFile(action.File); slug != "" {
-			r.used[slug] = true
-		}
-		if text == "" {
-			return action.File + " is empty"
-		}
-		return action.File + ":\n" + text
-	case "search":
-		return r.search(action.Query)
-	case "edit":
-		return r.edit(action)
-	case "forget":
-		return r.forgetContent(action)
-	case "topic":
-		return r.setTopic(action)
-	default:
-		return "unknown tool " + action.Tool
+// removedDocLines returns every normalized document line removed or replaced
+// between the start of the run and its proposed state.
+func removedDocLines(beforeDocs, afterDocs memoryDocs, beforeTopics, afterTopics map[string]memoryTopic) []forgottenLine {
+	var removed []forgottenLine
+	for _, line := range lineDifference(memoryDocLines(beforeDocs.User), memoryDocLines(afterDocs.User)) {
+		removed = append(removed, forgottenLine{File: "user.md", Line: line})
 	}
+	for _, line := range lineDifference(memoryDocLines(beforeDocs.Now), memoryDocLines(afterDocs.Now)) {
+		removed = append(removed, forgottenLine{File: "now.md", Line: line})
+	}
+	slugs := make([]string, 0, len(beforeTopics))
+	for slug := range beforeTopics {
+		slugs = append(slugs, slug)
+	}
+	sort.Strings(slugs)
+	for _, slug := range slugs {
+		after := afterTopics[slug]
+		if beforeTopics[slug] == after {
+			continue
+		}
+		file := memoryTopicsDir + "/" + slug + ".md"
+		for _, line := range lineDifference(memoryDocLines(beforeTopics[slug].Body), memoryDocLines(after.Body)) {
+			removed = append(removed, forgottenLine{File: file, Line: line})
+		}
+	}
+	return removed
+}
+
+var documentTools = recapTools[memoryAgentRun, memoryAgentAction]{
+	"view": {"Show a document: user.md, now.md or topics/<slug>.md.",
+		objectArgsSchema(map[string]any{"file": stringArgSchema(`"user.md", "now.md" or "topics/<slug>.md"`)}, "file"), (*memoryAgentRun).view},
+	"search": {"Search the documents, topics and saved records for related entries; returns record ids.",
+		objectArgsSchema(map[string]any{"query": stringArgSchema("Words to search for")}, "query"), func(r *memoryAgentRun, a memoryAgentAction) string { return r.search(a.Query) }},
+	"edit": {`Add, change or remove one entry. op "add" adds line; adding to a topic that does not exist creates it. op "replace" changes the exact existing line old to line. op "delete" removes the exact existing line old.`,
+		objectArgsSchema(map[string]any{
+			"file": stringArgSchema(`"user.md", "now.md" or "topics/<slug>.md"`),
+			"op":   stringEnumArgSchema("add, replace or delete", "add", "replace", "delete"),
+			"line": stringArgSchema(`New entry, starting with "- "`),
+			"old":  stringArgSchema("Exact existing line, for replace and delete"),
+		}, "file", "op"), func(r *memoryAgentRun, action memoryAgentAction) string {
+			result := r.edit(action)
+			if !strings.HasSuffix(result, ": ok") && !strings.HasSuffix(result, ": entry already exists") {
+				r.rejected = true
+			}
+			if (action.Op == "delete" || action.Op == "replace") && strings.HasSuffix(result, ": ok") {
+				if lost := r.droppedLines(r.initialDocs); len(lost) > 0 {
+					return result + "\nRestore these missing details unless finished, forgotten or corrected:\n" + strings.Join(lost, "\n")
+				}
+			}
+			return result
+		}},
+	"forget": {"Only when the user asks to forget something, delete it everywhere: the entries and the saved records that state it. Use only record ids returned by search or listed in the input. Also use record_ids alone for records that state something the user corrected. Never forget a new record you were asked to integrate.",
+		objectArgsSchema(map[string]any{
+			"file":       stringArgSchema(`"user.md" or "now.md"`),
+			"lines":      stringArrayArgSchema("Exact existing lines to delete"),
+			"record_ids": stringArrayArgSchema("Ids of saved records that state the forgotten or corrected fact"),
+		}), (*memoryAgentRun).forgetContent},
+	"topic": {"Set a topic's summary, end date or state. Every new topic needs a summary. Slugs use lowercase letters, digits and hyphens.",
+		objectArgsSchema(map[string]any{
+			"file":    stringArgSchema("topics/<slug>.md"),
+			"summary": stringArgSchema("One-line summary shown in the topic index"),
+			"until":   stringArgSchema("Optional end date of a time-bound matter, YYYY-MM-DD"),
+			"state":   stringEnumArgSchema("Optional topic state", "active", "archived"),
+		}, "file"), (*memoryAgentRun).setTopic},
+}
+
+func (r *memoryAgentRun) view(action memoryAgentAction) string {
+	text, ok := r.file(action.File)
+	if !ok {
+		return "view: unknown file " + action.File
+	}
+	if slug := topicSlugFromFile(action.File); slug != "" {
+		r.used[slug] = true
+	}
+	if text == "" {
+		return action.File + " is empty"
+	}
+	return action.File + ":\n" + text
 }
 
 func (r *memoryAgentRun) file(name string) (string, bool) {
@@ -621,10 +659,12 @@ func (r *memoryAgentRun) search(query string) string {
 // both are redacted from the ledger when the run is committed.
 func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 	var results []string
+	applied := false
 	for _, line := range action.Lines {
 		result := r.edit(memoryAgentAction{File: action.File, Op: "delete", Old: line})
 		if strings.HasSuffix(result, ": ok") {
-			r.forgotten = append(r.forgotten, line)
+			r.forgotten = append(r.forgotten, normalizeMemoryDocList(line))
+			applied = true
 		}
 		results = append(results, result)
 	}
@@ -635,6 +675,7 @@ func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 			continue
 		}
 		r.forget = append(r.forget, id)
+		applied = true
 		for _, record := range r.records {
 			if record.ID == id {
 				r.forgotten = append(r.forgotten, record.Content)
@@ -642,122 +683,11 @@ func (r *memoryAgentRun) forgetContent(action memoryAgentAction) string {
 		}
 		results = append(results, "forget: record "+id+" will be deleted")
 	}
+	if applied {
+		r.forgetRejected = false
+	}
 	if len(results) == 0 {
 		return "forget: give lines or record_ids"
 	}
 	return strings.Join(results, "\n")
-}
-
-type memoryAgentUsage struct {
-	input  int
-	cached int
-	output int
-}
-
-func (u *memoryAgentUsage) add(other memoryAgentUsage) {
-	u.input += other.input
-	u.cached += other.cached
-	u.output += other.output
-}
-
-func memoryAgentUsageFromResponse(resp *llms.ContentResponse) memoryAgentUsage {
-	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0] == nil {
-		return memoryAgentUsage{}
-	}
-	info := resp.Choices[0].GenerationInfo
-	if len(info) == 0 {
-		return memoryAgentUsage{}
-	}
-	var u memoryAgentUsage
-	if parsed := agentmessages.UsageFromGenerationInfo(info); parsed != nil {
-		u.input = parsed.InputTokens
-		u.output = parsed.OutputTokens
-	}
-	for _, key := range []string{"cached_tokens", "cache_read_input_tokens", "cached_prompt_tokens"} {
-		if n, ok := memoryAgentUsageInt(info[key]); ok && n > 0 {
-			u.cached = n
-			break
-		}
-	}
-	return u
-}
-
-func memoryAgentUsageInt(value any) (int, bool) {
-	switch v := value.(type) {
-	case int:
-		return v, true
-	case int32:
-		return int(v), true
-	case int64:
-		return int(v), true
-	case float64:
-		return int(v), true
-	case float32:
-		return int(v), true
-	default:
-		return 0, false
-	}
-}
-
-func memoryAgentActionSummary(action memoryAgentAction, result string) string {
-	name := strings.TrimSpace(action.Tool)
-	if name == "" {
-		name = "unknown"
-	}
-	switch name {
-	case "edit":
-		if op := strings.TrimSpace(action.Op); op != "" {
-			name += "." + op
-		}
-		if f := strings.TrimSpace(action.File); f != "" {
-			name += "(" + f + ")"
-		}
-	case "view", "topic", "forget":
-		if f := strings.TrimSpace(action.File); f != "" {
-			name += "(" + f + ")"
-		}
-	}
-	status := "ok"
-	switch {
-	case strings.HasPrefix(result, "search: no matches"):
-		status = "empty"
-	case strings.HasPrefix(result, "search results:"):
-		status = "hits"
-	case strings.Contains(result, "unknown ") || strings.Contains(result, "is required") ||
-		strings.Contains(result, "not found") || strings.Contains(result, "is not a record") ||
-		strings.Contains(result, "exceeds") || strings.Contains(result, "invalid "):
-		status = "err"
-	}
-	return name + ":" + status
-}
-
-// generateMemoryJSON asks the model for a JSON answer. When reasoning uses up
-// the output budget before the answer, it retries once with twice the
-// budget and a request to answer directly.
-func (c *memoryDocsConsolidator) generateMemoryJSON(ctx context.Context, messages []llms.MessageContent, maxTokens int) (string, memoryAgentUsage, error) {
-	return generateMemoryJSON(ctx, c.model, messages, maxTokens, c.logf)
-}
-
-func generateMemoryJSON(ctx context.Context, m model.Model, messages []llms.MessageContent, maxTokens int, logf func(string, ...any)) (string, memoryAgentUsage, error) {
-	response, err := m.GenerateContent(ctx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
-	if err != nil {
-		return "", memoryAgentUsage{}, err
-	}
-	usage := memoryAgentUsageFromResponse(response)
-	content, err := memoryMergeResponseContent(response, maxTokens)
-	if !errors.Is(err, errMemoryMergeTruncated) {
-		return content, usage, err
-	}
-	if logf != nil {
-		logf("[memory-docs] output truncated at %d tokens; retrying with %d", maxTokens, maxTokens*2)
-	}
-	retry := append(append([]llms.MessageContent{}, messages...),
-		llms.TextParts(llms.ChatMessageTypeHuman, "Your previous answer ran out of output tokens before the JSON. Answer with the JSON only, without long reasoning."))
-	response, err = m.GenerateContent(ctx, retry, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens*2))
-	if err != nil {
-		return "", usage, err
-	}
-	usage.add(memoryAgentUsageFromResponse(response))
-	content, err = memoryMergeResponseContent(response, maxTokens*2)
-	return content, usage, err
 }

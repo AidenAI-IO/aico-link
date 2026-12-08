@@ -173,13 +173,17 @@ func (m *ModelManager) GenerateContentFromMessageList(ctx context.Context, messa
 		return nil, err
 	}
 	return withProviderRetry(ctx, defaultProviderRetryPolicy(), options, func(attemptCtx context.Context, attemptOptions []llms.CallOption) (*llms.ContentResponse, error) {
-		if contextModel, ok := model.(interface {
-			GenerateContentFromMessageList(context.Context, []messages.Message, ...llms.CallOption) (*llms.ContentResponse, error)
-		}); ok {
-			return contextModel.GenerateContentFromMessageList(attemptCtx, messageList, attemptOptions...)
-		}
-		return model.GenerateContent(attemptCtx, messages.ConvertMessageList(messageList), attemptOptions...)
+		return generateFromMessageList(attemptCtx, model, messageList, attemptOptions...)
 	})
+}
+
+func generateFromMessageList(ctx context.Context, m llms.Model, list []messages.Message, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	if provider, ok := m.(interface {
+		GenerateContentFromMessageList(context.Context, []messages.Message, ...llms.CallOption) (*llms.ContentResponse, error)
+	}); ok {
+		return provider.GenerateContentFromMessageList(ctx, list, opts...)
+	}
+	return m.GenerateContent(ctx, messages.ConvertMessageList(list), opts...)
 }
 
 func (m *ModelManager) Call(ctx context.Context, prompt string, options ...llms.CallOption) (string, error) {
@@ -213,6 +217,13 @@ func (m *ModelManager) Spec() model.ModelSpec {
 	if next := m.replacement.Load(); next != nil {
 		return next.Spec()
 	}
+	return m.ownSpec()
+}
+
+// ownSpec is the spec of this manager's own configuration, without following
+// a reload. A model built here keeps it, so its request limits match the
+// configuration it was built from.
+func (m *ModelManager) ownSpec() model.ModelSpec {
 	spec, _ := LookupModelSpec(m.config.Provider, m.config.Model)
 
 	explicitContextWindow := m.config.ContextWindow > 0
@@ -397,7 +408,7 @@ func (m *ModelManager) buildContext() ModelBuildContext {
 		RawHTTPLogger:     logger,
 		SessionIDProvider: m.bindings().CurrentSessionID,
 		PromptCachePolicy: m.cachedOpenRouterPromptCachePolicy(),
-		ModelSpec:         m.Spec,
+		ModelSpec:         m.ownSpec,
 	}
 }
 
@@ -565,6 +576,41 @@ func (m *ModelManager) replacementFor(cfg ModelConfig, configDir string) *ModelM
 	}
 	return next
 }
+
+// generation returns the manager that currently serves requests, pinned: a
+// reload stores its replacement on the root manager only, so the returned
+// generation never forwards elsewhere. A caller holding it keeps one model,
+// spec and set of call options for as long as it needs. Before the first
+// reload the root serves requests itself, so it is cloned into a generation
+// that the root then forwards to, which leaves its behavior unchanged.
+func (m *ModelManager) generation() *ModelManager {
+	if next := m.replacement.Load(); next != nil {
+		return next
+	}
+	if m.replacement.CompareAndSwap(nil, m.cloneGeneration()) {
+		return m.replacement.Load()
+	}
+	return m.replacement.Load()
+}
+
+func (m *ModelManager) cloneGeneration() *ModelManager {
+	next := NewModelManager(m.config, m.proxy, WithProviderModelMetadataCachePath(m.providerMetadataCachePath), WithModelsDevURL(m.modelsDevURL))
+	next.runtimeBindings = m.bindings()
+	next.metadataHTTPClient = m.metadataHTTPClient
+	next.rawHTTPLogDir = m.rawHTTPLogDir
+	m.modelMu.Lock()
+	next.model = m.model
+	m.modelMu.Unlock()
+	// A fetch still pending on the root delivers only to the root; the clone
+	// starts its own, which reads the metadata cache first.
+	m.specMu.Lock()
+	if m.providerSpecLoaded {
+		next.providerSpec, next.providerSpecLoaded, next.providerSpecFetchStarted = m.providerSpec, true, true
+	}
+	m.specMu.Unlock()
+	return next
+}
+
 func (m *ModelManager) prepareReplacement(cfg ModelConfig, configDir string) (func(), error) {
 	next := m.replacementFor(cfg, configDir)
 	if _, err := next.get(); err != nil {

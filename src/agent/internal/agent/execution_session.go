@@ -192,7 +192,17 @@ func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
 // RunWorker isolates task history and cancellation without constructing a
 // second service container. A paused task keeps its execution session; an
 // unrelated task never inherits it. The scheduler still owns serialization.
+//
+// Recap and background work run in an in-memory conversation and do not take
+// the Worker lane, which serializes device work. Only GUI work, or a request
+// without a Worker definition, gets an execution session.
 func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (RunResult, error) {
+	if task := req.Worker; task != nil && (task.Kind == agenttask.KindRecap || task.Kind == agenttask.KindBackground) {
+		req.Input = taskInput(req.Input, task.Material)
+		req.Turn = NewTextTurnInput(req.Input, nil)
+		req.MaxTokens = task.MaxTokens
+		return r.runWorker(ctx, req)
+	}
 	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
 		return RunResult{}, errors.New("invalid Worker task ID")
 	}
@@ -208,6 +218,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		r.workerSessions = make(map[string]*Runtime)
 	}
 	worker := r.workerSessions[taskID]
+	resumed := worker != nil || req.TaskConversationID != ""
 	if worker == nil {
 		var err error
 		worker, err = r.newWorkerExecution(taskID)
@@ -225,6 +236,10 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 	worker.config.HID, worker.config.Device, worker.config.Audio, worker.config.Search = live.HID, live.Device, live.Audio, live.Search
 	worker.configMu.Unlock()
 	r.workerSessionsMu.Unlock()
+	if r.logger != nil && req.Worker != nil {
+		r.logger.Info("worker run: task=%s kind=%s conversation=%s resumed=%t tools=%d",
+			taskID, req.Worker.Kind, filepath.Base(worker.executionFolder), resumed, len(req.Worker.Tools))
+	}
 	result, err := worker.runOwned(ctx, req)
 	return result, err
 }

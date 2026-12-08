@@ -14,7 +14,6 @@ import (
 
 	"aico-agent/internal/ble"
 	"aico-agent/internal/logging"
-	"github.com/tmc/langchaingo/llms"
 )
 
 func TestNotificationMemoryProcessorFiltersNoiseAndWritesTemporaryMemory(t *testing.T) {
@@ -30,7 +29,7 @@ func TestNotificationMemoryProcessorFiltersNoiseAndWritesTemporaryMemory(t *test
 		t.Fatal(err)
 	}
 	model := &episodeMemoryScriptedModel{responses: []string{`{"actions":[{"tool":"save_fact","content":"包裹明天送达","expires_at":"2099-01-01T00:00:00Z","source_ids":["2"]}],"done":true}`}}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
 	_, err = processor.ProcessBatch(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +170,7 @@ func TestNotificationMemoryProcessorRetainsUserBillAndIgnoresPublicProductNews(t
 		t.Fatal(err)
 	}
 	model := &episodeMemoryScriptedModel{responses: []string{`{"actions":[{"tool":"save_fact","content":"携程金融应还 291.50 元，还款日 09月02日","source_ids":["2"]}],"done":true}`}}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
 	if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessBatch() error = %v", err)
 	}
@@ -196,7 +195,7 @@ func TestNotificationMemoryProcessorBatchesUsefulNotificationsIntoOneModelCall(t
 		t.Fatal(err)
 	}
 	model := &episodeMemoryScriptedModel{responses: []string{`{"actions":[],"done":true}`}}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
 	if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessBatch() error = %v", err)
 	}
@@ -212,7 +211,7 @@ func TestNotificationMemoryBenchmarkPathSeedsProcessesAndExposesDerivedMemory(t 
 	root := filepath.Join(t.TempDir(), "memory")
 	model := &episodeMemoryScriptedModel{responses: []string{`{"actions":[{"tool":"save_fact","content":"包裹明天送达","source_ids":["1"]}],"done":true}`}}
 	plane := NewFilesystemMemoryPlane(root, DefaultMemoryExtractionConfig(), nil)
-	if err := plane.StartMemoryWorker(model); err != nil {
+	if err := plane.StartMemoryWorker(nativeFixture(model)); err != nil {
 		t.Fatalf("StartMemoryWorker() error = %v", err)
 	}
 	defer plane.StopEpisodeMemory()
@@ -275,7 +274,7 @@ func TestNotificationMemoryBenchmarkPathDrainsMultipleBatches(t *testing.T) {
 		`{"actions":[],"done":true}`,
 	}}
 	plane := NewFilesystemMemoryPlane(root, DefaultMemoryExtractionConfig(), nil)
-	if err := plane.StartMemoryWorker(model); err != nil {
+	if err := plane.StartMemoryWorker(nativeFixture(model)); err != nil {
 		t.Fatalf("StartMemoryWorker() error = %v", err)
 	}
 	defer plane.StopEpisodeMemory()
@@ -313,7 +312,7 @@ func TestNotificationMemoryBenchmarkPathTracksProvenanceBeyondFirstHundredPendin
 	responses = append(responses, `{"actions":[{"tool":"save_fact","content":"Backlog item 101","source_ids":["101"]}],"done":true}`)
 	model := &episodeMemoryScriptedModel{responses: responses}
 	plane := NewFilesystemMemoryPlane(root, DefaultMemoryExtractionConfig(), nil)
-	if err := plane.StartMemoryWorker(model); err != nil {
+	if err := plane.StartMemoryWorker(nativeFixture(model)); err != nil {
 		t.Fatalf("StartMemoryWorker() error = %v", err)
 	}
 	defer plane.StopEpisodeMemory()
@@ -330,6 +329,23 @@ func TestNotificationMemoryBenchmarkPathTracksProvenanceBeyondFirstHundredPendin
 	}
 }
 
+func TestNotificationDrainRequiresDurableProgress(t *testing.T) {
+	ctx := context.Background()
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	if err := plane.StartNotificationMemory(nil); err != nil {
+		t.Fatal(err)
+	}
+	defer plane.StopNotificationMemory()
+	if _, err := plane.SeedNotificationMemoryForBenchmark(ctx, []ble.NotificationEvent{{
+		Source: "android", SourceEventID: "pending", Event: "added",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plane.processNotificationMemoryNow(ctx, 1, 0); err == nil {
+		t.Fatal("drain reported success with an unprocessed notification")
+	}
+}
+
 func TestProcessNotificationMemoryNowReturnsBusyAfterRetryExhaustion(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "memory")
 	model := &episodeMemoryBlockingModel{
@@ -338,7 +354,7 @@ func TestProcessNotificationMemoryNowReturnsBusyAfterRetryExhaustion(t *testing.
 		release: make(chan struct{}),
 	}
 	plane := NewFilesystemMemoryPlane(root, DefaultMemoryExtractionConfig(), nil)
-	if err := plane.StartNotificationMemory(model); err != nil {
+	if err := plane.StartNotificationMemory(nativeFixture(model)); err != nil {
 		t.Fatalf("StartNotificationMemory() error = %v", err)
 	}
 	defer plane.StopNotificationMemory()
@@ -392,7 +408,7 @@ func TestNotificationMemoryProcessorUsesTenRecordBatches(t *testing.T) {
 		return `{"actions":[],"done":true}`
 	}
 	model := &episodeMemoryScriptedModel{responses: []string{response(1, 10), response(11, 11)}}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
 
 	result, err := processor.ProcessBatch(context.Background(), nil)
 	if err != nil {
@@ -418,7 +434,7 @@ func TestNotificationMemoryProcessorSkipsInvalidSingleProposalAndAdvancesCursor(
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, &episodeMemoryScriptedModel{responses: []string{`{"actions":[{"tool":"not-a-real-action"}],"done":true}`}})
+	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(&episodeMemoryScriptedModel{responses: []string{`{"actions":[{"tool":"not-a-real-action"}],"done":true}`}}), nil))
 	if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessBatch() error=%v, want invalid record isolation", err)
 	}
@@ -427,7 +443,7 @@ func TestNotificationMemoryProcessorSkipsInvalidSingleProposalAndAdvancesCursor(
 	}
 }
 
-func TestNotificationMemoryProcessorRetriesMalformedJSONAndAdvancesCursor(t *testing.T) {
+func TestNotificationMemoryProcessorRequiresCompletionBeforeAdvancingCursor(t *testing.T) {
 	tests := []struct {
 		name      string
 		malformed string
@@ -451,50 +467,15 @@ func TestNotificationMemoryProcessorRetriesMalformedJSONAndAdvancesCursor(t *tes
 				tt.malformed,
 				`{"actions":[],"done":true}`,
 			}}
-			processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
+			processor := NewNotificationMemoryProcessor(ctxStore, root, nil, testWorkerTasks(t, nativeFixture(model), nil))
 
-			if _, err := processor.ProcessBatch(context.Background(), nil); err != nil {
-				t.Fatalf("ProcessBatch() error=%v, want malformed JSON recovery", err)
+			if _, err := processor.ProcessBatch(context.Background(), nil); err == nil || ctxStore.State().MemoryCursor != "" {
+				t.Fatalf("unconfirmed batch: error=%v cursor=%q", err, ctxStore.State().MemoryCursor)
 			}
-			if got := model.callCount(); got != 2 {
-				t.Fatalf("model calls=%d, want one correction retry", got)
-			}
-			if got := ctxStore.State().MemoryCursor; got != "1" {
-				t.Fatalf("MemoryCursor=%q, want corrected batch committed", got)
-			}
-			model.mu.Lock()
-			retryMessages := append([]llms.MessageContent(nil), model.calls[1]...)
-			model.mu.Unlock()
-			if !episodeMemoryMessagesContain(retryMessages, "Invalid JSON") {
-				t.Fatal("correction retry did not explain the JSON failure")
+			if _, err := processor.ProcessBatch(context.Background(), nil); err != nil || ctxStore.State().MemoryCursor != "1" {
+				t.Fatalf("second batch: error=%v cursor=%q", err, ctxStore.State().MemoryCursor)
 			}
 		})
-	}
-}
-
-func TestNotificationMemoryProcessorMalformedJSONRetryExhaustionKeepsCursor(t *testing.T) {
-	root := t.TempDir()
-	ctxStore, err := NewNotificationContext(root, func(context.Context, string, string, int) (ble.EventPage, error) {
-		return ble.EventPage{Generation: "g", Events: []ble.NotificationEvent{{
-			ID: "1", Source: "android", SourceID: "n1", NotificationUID: 1, SourceEventID: "evt-1",
-			AppIdentifier: "com.mail", Title: "会议", Message: "明天开会", Event: "added", ReceivedAt: "2026-08-21T00:00:00Z",
-		}}}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	model := &episodeMemoryScriptedModel{responses: []string{`I cannot produce JSON.`, `{"results":[]A}`, `still not json`, `bad`}}
-	processor := NewNotificationMemoryProcessor(ctxStore, root, nil, model)
-
-	_, err = processor.ProcessBatch(context.Background(), nil)
-	if err == nil || !strings.Contains(err.Error(), "did not finish") {
-		t.Fatalf("ProcessBatch() error=%v, want unfinished notification agent error", err)
-	}
-	if got := model.callCount(); got != notificationAgentMaxSteps {
-		t.Fatalf("model calls=%d, want %d", got, notificationAgentMaxSteps)
-	}
-	if got := ctxStore.State().MemoryCursor; got != "" {
-		t.Fatalf("MemoryCursor=%q advanced after retry exhaustion", got)
 	}
 }
 

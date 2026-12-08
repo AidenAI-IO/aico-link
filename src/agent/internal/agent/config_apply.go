@@ -224,6 +224,19 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer unlock()
+	hardwareChanged := !reflect.DeepEqual(current.HID, cfg.HID) || current.Device != cfg.Device || current.Audio != cfg.Audio || current.Search != cfg.Search || current.ScreenStableDefaults() != cfg.ScreenStableDefaults()
+	// Lock order: configReloadMu -> runGate -> workerOperations -> configOperations.
+	// Workers, including background ones without a user agent, hold
+	// workerOperations while running and may call back into HTTP tool endpoints
+	// that take configOperations.RLock, so hardware reloads wait for active
+	// workers before taking configOperations.Lock.
+	if hardwareChanged {
+		r.workerOperations.Lock()
+		defer r.workerOperations.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	r.configOperations.Lock()
 	defer r.configOperations.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -251,14 +264,6 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	}
 	oldTools := r.toolSnapshot()
 	tools := oldTools
-	hardwareChanged := !reflect.DeepEqual(current.HID, cfg.HID) || current.Device != cfg.Device || current.Audio != cfg.Audio || current.Search != cfg.Search || current.ScreenStableDefaults() != cfg.ScreenStableDefaults()
-	if hardwareChanged && r.userController != nil {
-		r.workerOperations.Lock()
-		defer r.workerOperations.Unlock()
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
 	if hardwareChanged && oldTools != nil {
 		tools = NewBuiltinToolSetFromConfig(cfg, ProxyConfigFromEnvironment(), WithScreenState(r.screenState), WithWaitForWakeupController(r.waitForWakeup), WithScreenStableDefaults(cfg.ScreenStableDefaults()), WithShellTemporaryDirectory(managedPythonTmp))
 		defer func() {

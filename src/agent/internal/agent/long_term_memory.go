@@ -410,9 +410,41 @@ func (s *LongTermMemoryStore) forgetLocked(ctx context.Context, id string, reaso
 // Purge deletes a memory file outright, without keeping a deleted copy or a
 // tombstone, and rebuilds the index. Memory documents use it to forget.
 func (s *LongTermMemoryStore) Purge(ctx context.Context, id string) error {
+	return s.purge(ctx, id, 0)
+}
+
+// A queued memory task may only remove the revision included in its input.
+func (s *LongTermMemoryStore) purge(ctx context.Context, id string, expectedRevision int) error {
+	return s.purgeRecord(ctx, id, expectedRevision, "")
+}
+
+// purgeRecord removes the record only if it is still the one observed: the
+// same revision and, when given, the same creation time. A record saved later
+// under the same id starts again at revision 1 but has a new creation time.
+func (s *LongTermMemoryStore) purgeRecord(ctx context.Context, id string, expectedRevision int, expectedCreatedAt string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	return s.purgeRecordLocked(ctx, id, expectedRevision, expectedCreatedAt)
+}
+
+func (s *LongTermMemoryStore) purgeRecordLocked(ctx context.Context, id string, expectedRevision int, expectedCreatedAt string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	path := s.memoryPath(id)
+	if expectedRevision > 0 {
+		current, err := readMemoryMarkdown(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return s.rebuildIndexLocked(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		if current.Item.ID != id || effectiveMemoryRevision(current.Item) != expectedRevision ||
+			(expectedCreatedAt != "" && current.Item.CreatedAt != expectedCreatedAt) {
+			return errMemoryRevisionChanged
+		}
+	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("purge memory %q: %w", id, err)
 	}

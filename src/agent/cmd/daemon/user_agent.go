@@ -82,8 +82,10 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 			c.mu.Unlock()
 			continue
 		}
-		if delivery == nil || delivery.tasks != c.tasks {
-			delivery = newRealtimeTaskEvents(c.tasks)
+		// History clear and a failed handoff reset reattach the same manager
+		// to a reopened queue, so the reader follows the queue too.
+		if delivery == nil || delivery.tasks != c.tasks || delivery.queue != c.tasks.DeliveryQueue() {
+			delivery = followDeliveryQueue(delivery, c.tasks)
 		}
 		delivery.reconcile()
 		for _, task := range delivery.pending() {

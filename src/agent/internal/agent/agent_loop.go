@@ -115,10 +115,12 @@ const (
 	iterationContinue iterationOutcome = iota
 	iterationDone
 	iterationRestartBudget
-	iterationMemoryTool
+	iterationUncharged
 )
 
 type AgentLoop struct {
+	// True when the model supplied a final answer within the run budget.
+	modelCompleted   bool
 	Model            model.Model
 	Profile          RoleProfile
 	SteerRecorder    steerConversationRecorder
@@ -144,6 +146,7 @@ type AgentLoop struct {
 	ContextBudgetGuard         ContextBudgetGuard
 	ContextOverflowRecovery    func(context.Context, *contextmanager.ContextManager) (*contextmanager.ContextManager, bool, error)
 	toolExecutionHookFactory   func() toolExecutionHookHandler
+	conactToolNames            []string // nil exposes all run-local ConAct tools.
 	conact                     *conactRun
 	contextManager             *contextmanager.ContextManager
 	notices                    *runNotices
@@ -171,7 +174,20 @@ func NewAgentLoop(
 	}
 }
 
+// runAgentSession starts a fresh loop with the task's control hooks. The
+// caller supplies the model, transcript, and tools bound to this session.
+func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, input string, options ...chains.ChainCallOption) (string, bool, error) {
+	loop.ToolResultPolicy = NewToolResultPolicy()
+	loop.SteerInterrupt = req.SteerInterrupt
+	loop.SteerProvider = req.SteerProvider
+	loop.FinalSteerProvider = req.FinalSteerProvider
+	loop.SteerWaiter = req.SteerWaiter
+	answer, err := loop.Run(ctx, input, options...)
+	return answer, loop.modelCompleted, err
+}
+
 func (l *AgentLoop) Run(ctx context.Context, input string, options ...chains.ChainCallOption) (answer string, runErr error) {
+	l.modelCompleted = false
 	if l.notices == nil {
 		l.notices = &runNotices{manager: func() *contextmanager.ContextManager { return l.contextManager }}
 		defer func() { l.notices = nil }()
@@ -179,7 +195,7 @@ func (l *AgentLoop) Run(ctx context.Context, input string, options ...chains.Cha
 	}
 	agentTools := l.Profile.Tools
 	var transforms []executor.OutboundMessageTransform
-	if ctx.Value(deviceCLIRuntimeKey{}) == nil && IsAnthropicModel(l.Model.Spec().Provider, l.Model.Spec().Name) {
+	if ctx.Value(deviceCLIRuntimeKey{}) == nil && hasVisualTools(agentTools) && IsAnthropicModel(l.Model.Spec().Provider, l.Model.Spec().Name) {
 		frames := newVisualCoordinates(l.ScreenState)
 		transforms = append(transforms, frames)
 		agentTools = frames.wrap(agentTools)
@@ -187,7 +203,11 @@ func (l *AgentLoop) Run(ctx context.Context, input string, options ...chains.Cha
 	llmExecutor := executor.NewLLMExecutor(l.Model, l.contextManager, transforms...)
 	if l.conact != nil {
 		l.conact.rebase(l.contextManager)
-		agentTools = append(append([]langtools.Tool(nil), agentTools...), l.conact.tools(llmExecutor)...)
+		extraTools := l.conact.tools(llmExecutor)
+		if l.conactToolNames != nil {
+			extraTools = filterNamedTools(extraTools, l.conactToolNames)
+		}
+		agentTools = append(append([]langtools.Tool(nil), agentTools...), extraTools...)
 	}
 	toolSpecs := NewToolSpecs(agentTools)
 	parser := &FunctionAgent{
@@ -209,44 +229,40 @@ func (l *AgentLoop) Run(ctx context.Context, input string, options ...chains.Cha
 	state := &runIterationState{}
 
 	iteration := 0
-restartBudget:
-	for {
-		for used := 0; used < l.MaxIterations; {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			if decision := policy.CheckBeforeIteration(ctx, used+1, l.MaxIterations); decision.Stop {
-				answer, done, err := l.stopWithSteerCheck(ctx, llmExecutor, policy, decision)
-				if err != nil {
-					return "", err
-				}
-				if done {
-					return answer, nil
-				}
-				continue restartBudget
-			}
-			iteration++
-			answer, outcome, err := l.runIteration(ctx, iteration, callOptions, llmExecutor, parser, toolSpecs, toolExecutionHooks, policy, state)
-			if err != nil {
-				return "", err
-			}
-			if outcome != iterationMemoryTool {
-				used++
-			}
-			if outcome == iterationDone {
-				return answer, nil
-			}
-			if outcome == iterationRestartBudget {
-				continue restartBudget
-			}
+	return runAgentTurns(ctx, l.MaxIterations, func(used int) (string, iterationOutcome, error) {
+		if decision := policy.CheckBeforeIteration(ctx, used+1, l.MaxIterations); decision.Stop {
+			return l.stopWithSteerCheck(ctx, llmExecutor, policy, decision)
 		}
+		iteration++
+		return l.runIteration(ctx, iteration, callOptions, llmExecutor, parser, toolSpecs, toolExecutionHooks, policy, state)
+	}, func() (string, iterationOutcome, error) {
+		return l.stopWithSteerCheck(ctx, llmExecutor, policy, policy.BudgetExhausted("max_iterations budget exhausted"))
+	})
+}
 
-		answer, done, err := l.stopWithSteerCheck(ctx, llmExecutor, policy, policy.BudgetExhausted("max_iterations budget exhausted"))
-		if err != nil {
+// runAgentTurns drives model/tool turns for any worker. A turn owns the wire
+// protocol and its scoped tools. The driver owns cancellation and the budget.
+func runAgentTurns(ctx context.Context, limit int, turn func(int) (string, iterationOutcome, error), exhausted func() (string, iterationOutcome, error)) (string, error) {
+	for used := 0; ; {
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if done {
-			return answer, nil
+		var answer string
+		var outcome iterationOutcome
+		var err error
+		if used >= limit {
+			answer, outcome, err = exhausted()
+		} else {
+			answer, outcome, err = turn(used)
+		}
+		if err != nil || outcome == iterationDone {
+			return answer, err
+		}
+		switch outcome {
+		case iterationRestartBudget:
+			used = 0
+		case iterationContinue:
+			used++
 		}
 	}
 }
@@ -258,21 +274,18 @@ func (l *AgentLoop) loopGuardPolicy() *TerminationPolicy {
 	return NewTerminationPolicy(DefaultTerminationPolicyConfig())
 }
 
-// stopWithSteerCheck checks for pending steer before terminating, giving steer priority.
-// The done result is false when a steer was consumed and the caller should restart
-// the iteration budget so the new instruction can be processed.
-func (l *AgentLoop) stopWithSteerCheck(ctx context.Context, executor *executor.LLMExecutor, policy *TerminationPolicy, decision TerminationDecision) (string, bool, error) {
+func (l *AgentLoop) stopWithSteerCheck(ctx context.Context, executor *executor.LLMExecutor, policy *TerminationPolicy, decision TerminationDecision) (string, iterationOutcome, error) {
 	// Check for pending steer before terminating (except for external cancellation)
 	if decision.Reason != StopReasonExternal {
 		if _, hasPending, err := l.consumeAndPersistFinalSteer(ctx, executor); err != nil {
-			return "", false, err
+			return "", iterationContinue, err
 		} else if hasPending {
 			policy.ResetForSteer()
-			return "", false, nil
+			return "", iterationRestartBudget, nil
 		}
 	}
 	answer, err := l.stopWithDecision(ctx, policy, decision)
-	return answer, true, err
+	return answer, iterationDone, err
 }
 
 func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions []llms.CallOption, llmExecutor *executor.LLMExecutor, parser *FunctionAgent, toolSpecs *ToolSpecs, toolExecutionHooks toolExecutionHookHandler, policy *TerminationPolicy, state *runIterationState) (string, iterationOutcome, error) {
@@ -359,6 +372,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	if err != nil {
 		l.abortStreamingResponse(ctx)
 		if ctx.Err() != nil {
+			if errors.Is(err, ctx.Err()) {
+				return "", iterationContinue, err
+			}
 			return "", iterationContinue, ctx.Err()
 		}
 		if !state.contextOverflowRecoveryUsed && isProviderContextExceededError(err) && l.ContextOverflowRecovery != nil {
@@ -509,6 +525,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
 			return "", iterationRestartBudget, err
 		}
+		l.modelCompleted = true
 		if l.Recorder != nil {
 			l.Recorder.RecordDefaultFinish(answer)
 		}
@@ -541,7 +558,13 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return toolExecutionHooks.AfterToolCall(ctx, call, result)
 		}
 	}
-	toolCtx := WithEpisodeRecorder(ctx, l.Recorder)
+	validCalls := len(validToolCalls(contentResp.Choices[0]))
+	transcriptUnexecuted := validCalls - len(toolCallMessage.ToolCalls)
+	// This turn runs one action, so every other valid call in the response did
+	// not run, even on transports such as native Interactions that retain all
+	// calls in the transcript.
+	unexecuted := max(0, validCalls-1)
+	toolCtx := withUnexecutedToolCalls(WithEpisodeRecorder(ctx, l.Recorder), unexecuted)
 	toolExecution := l.executeToolCall(toolCtx, ToolCallExecution{
 		Specs:  toolSpecs,
 		Action: action,
@@ -634,7 +657,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 				followup[0].Parts = append(followup[0].Parts, llms.TextPart(fmt.Sprintf("%s%d (after) [%s]", conactEvidencePrefix, stepID, l.conact.evidenceTag)))
 			}
 		}
-		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, followup...)
+		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, transcriptUnexecuted, followup...)
 	}
 	if err := ctx.Err(); err != nil {
 		if appendErr != nil {
@@ -747,6 +770,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return "", iterationContinue, err
 		}
 		answer := runPausingToolFinalAnswer(&toolExecution.Step)
+		l.modelCompleted = true
 		if l.Recorder != nil {
 			l.Recorder.RecordDefaultFinish(answer)
 		}
@@ -758,7 +782,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	}
 	l.applyLoopGuardDecision(decision)
 	if memoryTurn {
-		return "", iterationMemoryTool, nil
+		return "", iterationUncharged, nil
 	}
 	return "", iterationContinue, nil
 }
@@ -816,21 +840,7 @@ func (l *AgentLoop) compactContextBeforeLLM(ctx context.Context, llmExecutor *ex
 }
 
 func (l *AgentLoop) finishStopDecision(ctx context.Context, policy *TerminationPolicy, decision TerminationDecision) (string, iterationOutcome, error) {
-	// Problem 5: When terminating with pending steer, inject steer as new user message
-	// instead of wrapping it as final answer. Apply to all termination reasons except
-	// external cancellation (where the context is already done and steer is irrelevant).
-	if decision.Reason != StopReasonExternal {
-		// Note: executor is not available here, but persistSteer handles nil executor
-		if _, hasPending, err := l.consumeAndPersistFinalSteer(ctx, nil); err != nil {
-			return "", iterationContinue, err
-		} else if hasPending {
-			policy.ResetForSteer()
-			// Don't terminate; restart the iteration budget for the new instruction.
-			return "", iterationRestartBudget, nil
-		}
-	}
-	answer, err := l.stopWithDecision(ctx, policy, decision)
-	return answer, iterationDone, err
+	return l.stopWithSteerCheck(ctx, nil, policy, decision)
 }
 
 func (l *AgentLoop) applyLoopGuardDecision(decision TerminationDecision) {
@@ -1153,7 +1163,9 @@ func responsesGenerationInfoForToolCall(info map[string]any, toolID string) map[
 	return cloned
 }
 
-func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *FunctionAgent, toolCall messages.Message, step schema.AgentStep, prepared PreparedToolResult, extra ...llms.MessageContent) error {
+// unexecuted counts the calls of the same response that this turn dropped
+// from the transcript without running them.
+func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *FunctionAgent, toolCall messages.Message, step schema.AgentStep, prepared PreparedToolResult, unexecuted int, extra ...llms.MessageContent) error {
 	if llmExecutor == nil {
 		return fmt.Errorf("llm executor is nil")
 	}
@@ -1168,6 +1180,9 @@ func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *Func
 		}
 	}
 	prepared.Content = toolContent
+	if unexecuted > 0 {
+		prepared.Content += fmt.Sprintf(unexecutedToolCallsNote, unexecuted)
+	}
 
 	contextMessages := []messages.Message{toolCall, toolResultMessage(
 		step.Action.ToolID,
@@ -1190,6 +1205,42 @@ func appendToolExecutionMessages(llmExecutor *executor.LLMExecutor, parser *Func
 // unexecutedInteractionToolResult answers a native Interactions function call the
 // iteration did not run.
 const unexecutedInteractionToolResult = "Not executed: this runtime runs one tool call per turn. Call it again if it is still needed."
+
+// unexecutedToolCallsNote follows the result of the one call a turn ran when
+// the response asked for more. Transports other than native Interactions drop
+// the other calls from the transcript, so without it the model would assume
+// they ran.
+const unexecutedToolCallsNote = "\n\nNot executed: the same response also asked for %d other tool call(s). This runtime runs one tool call per turn; call each again in its own turn if it is still needed."
+
+type unexecutedToolCallsKey struct{}
+
+// withUnexecutedToolCalls tells the tool a turn runs how many other calls of
+// the same response it dropped, so a tool that stages work can tell that some
+// of it never ran.
+func withUnexecutedToolCalls(ctx context.Context, n int) context.Context {
+	if n <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, unexecutedToolCallsKey{}, n)
+}
+
+func unexecutedToolCalls(ctx context.Context) int {
+	n, _ := ctx.Value(unexecutedToolCallsKey{}).(int)
+	return n
+}
+
+func validToolCalls(choice *llms.ContentChoice) []llms.ToolCall {
+	if choice == nil {
+		return nil
+	}
+	var calls []llms.ToolCall
+	for _, call := range choice.ToolCalls {
+		if call.FunctionCall != nil {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
 
 // unexecutedInteractionToolResults answers the native Interactions function calls
 // the iteration did not execute. Aico runs one tool call per iteration so that

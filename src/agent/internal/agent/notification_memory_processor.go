@@ -11,10 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/ble"
 	"aico-agent/internal/logging"
-	"github.com/tmc/langchaingo/llms"
 )
 
 const (
@@ -24,6 +23,8 @@ const (
 	notificationMemoryTTL         = 7 * 24 * time.Hour
 	notificationLongTermTTL       = 90 * 24 * time.Hour
 	notificationDefaultConfidence = 0.7
+	// Consecutive definitive failures of one batch before it is skipped.
+	notificationMemoryMaxFailures = 3
 )
 
 // NotificationMemoryProcessor is the notification-specific input and policy
@@ -36,30 +37,25 @@ type NotificationMemoryProcessor struct {
 	temporary *LongTermMemoryStore
 	longTerm  *LongTermMemoryStore
 	docStore  *MemoryDocStore
-	model     model.Model
-	merge     *MemoryMergeEngine
-	logger    *Logger
-	now       func() time.Time
+
+	logger *Logger
+	now    func() time.Time
+	tasks  *agenttask.Manager
 }
 
 var _ MemoryProcessor = (*NotificationMemoryProcessor)(nil)
 
-func NewNotificationMemoryProcessor(notificationContext *NotificationContext, memoryDir string, longTermStore *LongTermMemoryStore, models model.Model) *NotificationMemoryProcessor {
+func NewNotificationMemoryProcessor(notificationContext *NotificationContext, memoryDir string, longTermStore *LongTermMemoryStore, tasks *agenttask.Manager) *NotificationMemoryProcessor {
 	if longTermStore == nil {
 		longTermStore = NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
 	}
-	var merge *MemoryMergeEngine
-	if models != nil {
-		merge = NewMemoryMergeEngine(models)
-	}
 	return &NotificationMemoryProcessor{
-		context:   notificationContext,
+		context: notificationContext, tasks: tasks,
 		temporary: NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary")),
 		longTerm:  longTermStore,
 		docStore:  newMemoryDocStore(memoryDir),
-		model:     models,
-		merge:     merge,
-		now:       func() time.Time { return time.Now().UTC() },
+
+		now: func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -89,15 +85,22 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 		if err != nil {
 			return MemoryBatchResult{}, err
 		}
-	} else if len(pending) == 0 {
-		// There is no durable work to process while BLE is unavailable.
-		// Keep the worker alive, but surface the error for retry/backoff.
-		return MemoryBatchResult{HasPending: true}, consumeErr
 	}
 	if len(pending) == 0 {
-		return MemoryBatchResult{}, nil
+		if p.tasks != nil {
+			handled, err := p.maintainNotificationFacts(ctx)
+			if err != nil {
+				return MemoryBatchResult{HasPending: true}, err
+			}
+			if handled {
+				// Retry if ingestion failed or if the review skipped publishing
+				// its marker due to a concurrent fact expiry/change.
+				return MemoryBatchResult{HasPending: consumeErr != nil || p.savedFactReviewPending()}, consumeErr
+			}
+		}
+		return MemoryBatchResult{HasPending: consumeErr != nil}, consumeErr
 	}
-	if p.merge == nil {
+	if p.tasks == nil {
 		// Keep raw context available for a later run with a configured model.
 		// Source ingestion can still drain in bounded pages, but semantic memory
 		// is not guessed and MemoryCursor is not advanced.
@@ -128,8 +131,20 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 	if stopped {
 		return MemoryBatchResult{HasPending: true}, nil
 	}
-	if err := p.resolveRecords(ctx, batch); err != nil {
-		return MemoryBatchResult{HasPending: true}, err
+	if err := p.processNotificationRecords(ctx, batch); err != nil {
+		if !memoryTaskFailedDefinitively(err) {
+			return MemoryBatchResult{HasPending: true}, err
+		}
+		failures, stateErr := p.context.RecordMemoryFailure(ctx, notificationBatchFailureKey(batch, processed))
+		if stateErr != nil {
+			return MemoryBatchResult{HasPending: true}, errors.Join(err, stateErr)
+		}
+		if failures < notificationMemoryMaxFailures {
+			p.logf("[notification-agent] batch failed %d/%d, keeping it for retry: %v", failures, notificationMemoryMaxFailures, err)
+			return MemoryBatchResult{HasPending: true}, err
+		}
+		// Committing below advances the cursor past the batch without memory.
+		p.logf("[notification-agent] skipped %d notifications after %d failed runs: %v", len(batch), failures, err)
 	}
 	for _, record := range removed {
 		if err := p.removeTemporary(ctx, record); err != nil {
@@ -148,7 +163,25 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 	if consumeErr != nil {
 		return MemoryBatchResult{HasPending: true}, consumeErr
 	}
-	return MemoryBatchResult{HasPending: len(remaining) > 0 || len(consumed) >= limit}, nil
+	hasPending := len(remaining) > 0 || len(consumed) >= limit
+	if !hasPending && p.tasks != nil && p.savedFactReviewPending() {
+		hasPending = true
+	}
+	return MemoryBatchResult{HasPending: hasPending}, nil
+}
+
+// notificationBatchFailureKey identifies the eligible notifications the recap
+// actually received, so newly arrived ignored/blank records do not reset the
+// failure counter for an unchanged failing batch.
+func notificationBatchFailureKey(batch, processed []NotificationRecord) string {
+	if len(batch) == 0 {
+		return processed[len(processed)-1].ContextID
+	}
+	ids := make([]string, len(batch))
+	for i, record := range batch {
+		ids[i] = record.ContextID
+	}
+	return strings.Join(ids, ",")
 }
 
 type notificationMemoryProposal struct {
@@ -228,98 +261,6 @@ type validatedNotificationResult struct {
 	record   NotificationRecord
 	proposal notificationMemoryProposal
 	refs     []MemoryMergeReference
-}
-
-func (p *NotificationMemoryProcessor) resolveRecords(ctx context.Context, records []NotificationRecord) error {
-	if len(records) == 0 {
-		return nil
-	}
-	if memoryDocsAgentEnabled() && p.model != nil {
-		return p.resolveRecordsWithAgent(ctx, records)
-	}
-	if p.merge == nil {
-		return nil
-	}
-	var response notificationMemoryBatchResponse
-	refsByContext := make(map[string][]MemoryMergeReference, len(records))
-	var correction string
-	for attempt := 1; attempt <= notificationJSONMaxAttempts; attempt++ {
-		_, raw, err := p.merge.Extract(ctx, MemoryMergeRequest{
-			Search: func(ctx context.Context) ([]MemoryMergeReference, error) {
-				all := make([]MemoryMergeReference, 0, len(records)*8)
-				for _, record := range records {
-					related, err := p.searchRelatedNotificationMemories(ctx, record)
-					if err != nil {
-						return nil, err
-					}
-					refsByContext[record.ContextID] = related
-					all = append(all, related...)
-				}
-				return all, nil
-			},
-			BuildMessages: func(_ []MemoryMergeReference) ([]llms.MessageContent, error) {
-				prompt := buildNotificationMemoryBatchPrompt(records, refsByContext)
-				if correction != "" {
-					prompt += "\n\nThe previous response was invalid JSON (" + correction + "). Return exactly one complete JSON object matching the requested schema, with no prose or markdown."
-				}
-				return []llms.MessageContent{
-					llms.TextParts(llms.ChatMessageTypeSystem, "You consolidate a batch of notifications into user memory. Output JSON only."),
-					llms.TextParts(llms.ChatMessageTypeHuman, prompt),
-				}, nil
-			},
-			MaxTokens: min(1400*len(records), notificationBatchMaxTokens),
-			Timeout:   45 * time.Second,
-		})
-		if err != nil {
-			return err
-		}
-		response, err = parseNotificationMemoryBatchResponse(raw, records)
-		if err == nil {
-			break
-		}
-		p.logNotificationMemoryResponseFailure("batch proposal parse failed", raw, err, attempt)
-		if attempt == notificationJSONMaxAttempts {
-			return wrapNotificationProposalError(err)
-		}
-		correction = err.Error()
-	}
-	if len(response.Results) != len(records) {
-		return wrapNotificationProposalError(fmt.Errorf("notification memory batch returned %d results for %d notifications", len(response.Results), len(records)))
-	}
-	recordsByContext := make(map[string]NotificationRecord, len(records))
-	for _, record := range records {
-		recordsByContext[record.ContextID] = record
-	}
-	seen := make(map[string]bool, len(response.Results))
-	proposalsByContext := make(map[string]validatedNotificationResult, len(response.Results))
-	for _, result := range response.Results {
-		record, ok := recordsByContext[strings.TrimSpace(result.ContextID)]
-		if !ok {
-			return wrapNotificationProposalError(fmt.Errorf("notification memory batch returned unknown context_id %q", result.ContextID))
-		}
-		if seen[record.ContextID] {
-			return wrapNotificationProposalError(fmt.Errorf("notification memory batch returned duplicate context_id %q", record.ContextID))
-		}
-		seen[record.ContextID] = true
-		proposal, err := normalizeNotificationProposalShape(result.Proposal)
-		if err != nil {
-			p.logInvalidNotificationProposal(record, err)
-			continue
-		}
-		proposalsByContext[record.ContextID] = validatedNotificationResult{record: record, proposal: proposal, refs: refsByContext[record.ContextID]}
-	}
-	ordered := make([]validatedNotificationResult, 0, len(records))
-	for _, record := range records {
-		if result, ok := proposalsByContext[record.ContextID]; ok {
-			ordered = append(ordered, result)
-		}
-	}
-	for _, result := range p.validateNotificationBatch(ctx, ordered) {
-		if err := p.applyNotificationProposal(ctx, result.record, result.proposal, result.refs); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func parseNotificationMemoryBatchResponse(raw string, records []NotificationRecord) (notificationMemoryBatchResponse, error) {
@@ -987,7 +928,7 @@ func notificationMemoryStableIdentityIDs(event ble.NotificationEvent) []string {
 }
 
 func (p *NotificationMemoryProcessor) logBatchError(err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, agenttask.ErrKindBusy) {
 		return
 	}
 	if p != nil && p.logger != nil {

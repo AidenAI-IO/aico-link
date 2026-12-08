@@ -45,15 +45,20 @@ type NotificationRecord struct {
 // strings on disk so the file is safe for clients that cannot represent uint64
 // precisely in JSON numbers.
 type NotificationContextState struct {
-	Version       int               `json:"version"`
-	Generation    string            `json:"generation,omitempty"`
-	SourceCursor  string            `json:"source_cursor,omitempty"`
-	MemoryCursor  string            `json:"memory_cursor,omitempty"`
-	StoredCursor  string            `json:"stored_cursor,omitempty"`
-	OldestEventID string            `json:"oldest_event_id,omitempty"`
-	GapCount      int               `json:"gap_count,omitempty"`
-	Gaps          []NotificationGap `json:"gaps,omitempty"`
-	UpdatedAt     string            `json:"updated_at"`
+	Version      int    `json:"version"`
+	Generation   string `json:"generation,omitempty"`
+	SourceCursor string `json:"source_cursor,omitempty"`
+	MemoryCursor string `json:"memory_cursor,omitempty"`
+	// MemoryFailures counts consecutive definitive failures of the batch that
+	// ends at MemoryFailedThrough. A batch with another end starts a new count;
+	// advancing the cursor resets it.
+	MemoryFailures      int               `json:"memory_failures,omitempty"`
+	MemoryFailedThrough string            `json:"memory_failed_through,omitempty"`
+	StoredCursor        string            `json:"stored_cursor,omitempty"`
+	OldestEventID       string            `json:"oldest_event_id,omitempty"`
+	GapCount            int               `json:"gap_count,omitempty"`
+	Gaps                []NotificationGap `json:"gaps,omitempty"`
+	UpdatedAt           string            `json:"updated_at"`
 }
 
 type NotificationGap struct {
@@ -375,8 +380,35 @@ func (c *NotificationContext) CommitProcessed(ctx context.Context, events []Noti
 		return nil
 	}
 	c.state.MemoryCursor = strconv.FormatUint(current, 10)
+	c.state.MemoryFailures, c.state.MemoryFailedThrough = 0, ""
 	c.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	return c.persistLocked()
+}
+
+// RecordMemoryFailure counts a definitive failure of the batch after
+// MemoryCursor that ends at through, and returns how many consecutive runs
+// failed on that same batch.
+func (c *NotificationContext) RecordMemoryFailure(ctx context.Context, through string) (int, error) {
+	if c == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if err := c.ensureLoadedLocked(); err != nil {
+		return 0, err
+	}
+	if c.state.MemoryFailedThrough != through {
+		c.state.MemoryFailures, c.state.MemoryFailedThrough = 0, through
+	}
+	c.state.MemoryFailures++
+	c.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	return c.state.MemoryFailures, c.persistLocked()
 }
 
 // CleanupProcessedBefore removes only complete date shards whose records are
