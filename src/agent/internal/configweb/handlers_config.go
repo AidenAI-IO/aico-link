@@ -1,6 +1,8 @@
 package configweb
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -289,14 +291,16 @@ func (s *Server) handleProviderConfigTest(w http.ResponseWriter, _ *http.Request
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	result := runCommand(60*time.Second, env, body, s.options.AgentBinary, "config-test", "--format=json", "--stdin", "--section="+section, "--config="+s.options.AgentConfigPath)
+	var stderr bytes.Buffer
+	result := runCommandWithStderr(context.Background(), 60*time.Second, env, body, &stderr, s.options.AgentBinary,
+		"config-test", "--format=json", "--stdin", "--section="+section, "--config="+s.options.AgentConfigPath)
 	if result.TimedOut {
 		writeJSONError(w, http.StatusServiceUnavailable, "agent config-test timed out")
 		return
 	}
 	var response map[string]any
 	if err := json.Unmarshal(result.Output, &response); err != nil || response == nil {
-		message := strings.TrimSpace(string(result.Output))
+		message := strings.TrimSpace(stderr.String() + "\n" + string(result.Output))
 		if message == "" {
 			message = "agent config-test returned an unexpected response"
 		}
