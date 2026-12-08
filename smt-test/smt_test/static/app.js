@@ -51,9 +51,17 @@ function showStateError(error) {
 }
 
 // `preferred` maps each port select to the device to keep selected when it still exists.
-function fillAllPorts(ports, preferred) {
+function fillAllPorts(ports, preferred, hostSystem = state && state.host_system) {
   const swd = ports.find((p) => p.swd_probe);
   fillPorts($("mcu-port"), ports, preferred["mcu-port"], swd && swd.device);
+  const swdNote = $("swd-port-note");
+  swdNote.hidden = Boolean(swd);
+  if (!swd) {
+    const serial = ports.find((p) => /CH340/i.test(p.description || ""));
+    const detected = serial ? `当前只识别到 ${serial.description}（${serial.device}）：它可用于 RV1106 调试串口，但不提供 MCU 的 SWD。` : "未检测到 CMSIS-DAP 调试器。普通 USB 转串口只能用于串口控制台，不能替代 MCU 的 SWD。";
+    const driver = hostSystem === "Windows" ? "若调试器已连接，请在设备管理器确认其 USB 接口和驱动已正常枚举。" : "若调试器已连接，请确认系统已正常枚举其 USB 接口。";
+    swdNote.textContent = `${detected}请另外连接 CMSIS-DAP 调试器；${driver}然后刷新串口列表。`;
+  }
   // The debugger's own serial port usually carries the RV1106 debug UART.
   fillPorts($("rv-port"), ports, preferred["rv-port"], swd && swd.device);
   fillPorts($("flash-mcu-port"), ports, preferred["flash-mcu-port"], swd && swd.device);
@@ -66,7 +74,7 @@ async function refreshPorts() {
   showStateError(fresh.error);
   const current = {};
   for (const id of ["mcu-port", "rv-port", "flash-mcu-port", "gx-port"]) current[id] = $(id).value;
-  fillAllPorts(fresh.ports, current);
+  fillAllPorts(fresh.ports, current, fresh.host_system);
 }
 
 async function loadState() {
@@ -77,7 +85,7 @@ async function loadState() {
   fillAllPorts(state.ports, {
     "mcu-port": settings.mcu_port, "rv-port": settings.rv_port,
     "flash-mcu-port": settings.flash_mcu_port || settings.mcu_port, "gx-port": settings.gx_port,
-  });
+  }, state.host_system);
   $("user").value = settings.user || defaults.user || "aico";
   if (!$("password").value) $("password").value = defaults.password || "";
   $("mcu-reference").value = settings.mcu_reference !== undefined ? settings.mcu_reference : (defaults.mcu_reference || "");
