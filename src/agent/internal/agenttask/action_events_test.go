@@ -94,7 +94,7 @@ type contextBoundActionRunner struct {
 	session string
 }
 
-func (r *contextBoundActionRunner) ValidateBackendContext(sessionID string) error {
+func (r *contextBoundActionRunner) ValidateBackendContext(_ string, sessionID string) error {
 	if sessionID == r.session {
 		return nil
 	}

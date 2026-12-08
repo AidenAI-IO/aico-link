@@ -31,6 +31,27 @@ The Go Agent supports device-side voice interaction, primarily consisting of `in
 | Dialog manager | `audio_dialog.go` | Orchestrates continuous-mic session recording, VAD (optional Smart Turn), STT rotate, LLM/TTS, and barge-in |
 | Voice notifications | `voice_notification.go`, `tts_fallback.go` | Adds a persistent response tail or final-turn failure replacement before TTS, with bundled local WAV fallback when final TTS is unavailable |
 
+## Board model lifetime
+
+Classic (`stt`) preloads the selected Silero VAD backend. Smart Turn preloads
+after VAD if either `turn_detection_model_path` or `turn_detection_helper_path`
+is set. A missing path uses its default. Switching to Realtime releases both
+Classic helpers. Changing detection thresholds or silence timings reuses the
+existing helpers when their model and executable paths still match. The split
+RKNN VAD reinitializes its encoder when resetting after inference to avoid a
+driver hang. Resets before any frames arrive leave the preloaded encoder intact.
+
+With Classic enabled, `voice_speaker_gate_enabled = true` and an enrolled owner,
+the packaged ERes2Net helpers keep their RKNN context and CPU projection weights
+loaded. Disabling the gate, removing the owner, or leaving Classic releases the
+helpers after in-flight use. Agent shutdown interrupts in-flight inference and
+reaps the helpers. Enrollment can also run on demand. Upload and
+microphone enrollment share one slot. If an enrollment is already pending or
+running, the next request receives HTTP 409 and can retry. Canceling a request
+while it waits for the model frees the slot. If the resident helpers fail to
+start, verification uses the file-based helpers and retries residency after a
+short delay. Custom speaker tool directories use the file-based interface.
+
 ## Input Modes
 
 ### `input_mode = "stt"`
@@ -346,7 +367,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - `audio_service` must be running when `audio.backend = "audio_service"`;
 - the local recording backend uses SoX `rec` or `ffmpeg` (AVFoundation) on macOS and `pw-record`, `parec`, `arecord`, SoX `rec`, or `ffmpeg` (PulseAudio) on Linux. Playback uses `afplay`/`ffplay` on macOS, `pw-play`/`paplay`/`aplay`/`ffplay` on Linux, and PowerShell on Windows. The first available command is selected. Local recording is not currently available on Windows;
 - `rknn_vad` / `cpu_vad` helper must be executable; when `vad_backend="rknn"`, `vad_model_path` points to a converted encoder RKNN; when `vad_backend="cpu"`, helper defaults to `/usr/lib/aico/cpu_vad`;
-- when Classic Smart Turn is enabled, `smart_turn_helper` must be executable and `turn_detection_model_path` / `turn_detection_helper_path` must be set; leave both empty to keep silence-only Silero endpointing;
+- when Classic Smart Turn is enabled, `smart_turn_helper` must be executable and at least one of `turn_detection_model_path` and `turn_detection_helper_path` must be set; leave both empty to keep silence-only Silero endpointing;
 - cloud STT/TTS require external API keys; local Ekho requires its executable and voice data;
 - STT mode normally uses the hardware tap button to start a continuous voice session; set `tap_wakeup_enabled = false` to ignore that button only (Realtime `/api/chat` activation is unchanged).
 

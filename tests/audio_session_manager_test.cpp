@@ -76,6 +76,37 @@ TEST_CASE("AudioSessionManager keeps a stopped record session readable until EOF
           aico::AicoServiceStatus::SESSION_NOT_FOUND);
 }
 
+TEST_CASE("AudioSessionManager reuses DTLN across compatible captures") {
+    class CountingDenoiseHop : public aico::DenoiseHop {
+    public:
+        void process(const float*, float*) override {}
+        void reset() override { ++resets; }
+        std::atomic<int> resets{0};
+    };
+
+    aico::AudioSessionManager manager;
+    auto* model = new CountingDenoiseHop;
+    auto denoiser = std::make_shared<aico::AudioDenoiser>(
+        std::unique_ptr<aico::DenoiseHop>(model));
+    manager.denoise_model_dir_ = "/unused";
+    manager.denoiser_ = denoiser;
+
+    aico::AudioFormat fmt;
+    fmt.sample_rate = 16000;
+    fmt.channels = 1;
+    fmt.bit_width = 16;
+    aico::RecordStartResult first;
+    REQUIRE(manager.start_recording(fmt, &first) == aico::AicoServiceStatus::OK);
+    const auto first_session = manager.record_sessions_.at(first.session_id);
+    CHECK(first_session->denoiser_.get() == denoiser.get());
+    aico::RecordStartResult second;
+    REQUIRE(manager.start_recording(fmt, &second) == aico::AicoServiceStatus::OK);
+    CHECK(first_session->is_stopped());
+    CHECK(manager.record_sessions_.at(second.session_id)->denoiser_.get() == denoiser.get());
+    // Reset before each session plus the old session's final flush.
+    CHECK(model->resets.load() >= 3);
+}
+
 TEST_CASE("AudioSessionManager rejects new playback while another session is draining") {
     aico::AudioSessionManager manager;
 

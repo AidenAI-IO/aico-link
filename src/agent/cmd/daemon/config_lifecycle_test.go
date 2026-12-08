@@ -248,7 +248,13 @@ func TestInputLifecycleTimeoutCancelRestartsVoiceLoop(t *testing.T) {
 	next.InputMode = "realtime"
 	ctx, cancel := context.WithCancel(context.Background())
 	prepared := make(chan error, 1)
-	go func() { _, err := controller.Prepare(ctx, next); prepared <- err }()
+	go func() {
+		finish, err := controller.Prepare(ctx, next)
+		if finish != nil {
+			finish(false)
+		}
+		prepared <- err
+	}()
 	<-stopped
 	// A plain cancellation (for example the apply timeout) must roll back to
 	// the old voice loop so the runtime keeps serving.
@@ -292,11 +298,14 @@ func TestInputLifecycleShutdownCancelStopsVoiceWithoutRestart(t *testing.T) {
 	stopped := make(chan struct{})
 	sessionDone := make(chan struct{})
 	controller.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
-	controller.runVoice = func(_ agent.Config, _ *agent.AudioDialog, _ chan os.Signal, stop <-chan struct{}) {
+	controller.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, stop <-chan struct{}) {
 		started <- "text"
-		<-stop
-		close(stopped)
-		<-sessionDone
+		select {
+		case <-stop:
+			close(stopped)
+			<-sessionDone
+		case <-shutdown:
+		}
 	}
 	if err := controller.Start(cfg); err != nil {
 		t.Fatal(err)
@@ -306,8 +315,15 @@ func TestInputLifecycleShutdownCancelStopsVoiceWithoutRestart(t *testing.T) {
 	next := cfg
 	next.InputMode = "realtime"
 	ctx, cancel := context.WithCancel(context.Background())
+	done := controller.done
 	prepared := make(chan error, 1)
-	go func() { _, err := controller.Prepare(ctx, next); prepared <- err }()
+	go func() {
+		finish, err := controller.Prepare(ctx, next)
+		if finish != nil {
+			finish(false)
+		}
+		prepared <- err
+	}()
 	<-stopped
 	// Mirror the daemon shutdown order: quiesce, cancel the reload worker,
 	// then close the lifecycle.
@@ -322,14 +338,11 @@ func TestInputLifecycleShutdownCancelStopsVoiceWithoutRestart(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("shutdown cancel did not return")
 	}
-	select {
-	case mode := <-started:
-		t.Fatalf("voice loop restarted during shutdown: %s", mode)
-	case <-time.After(50 * time.Millisecond):
+	if controller.done != done {
+		t.Fatal("voice loop restarted during shutdown")
 	}
-	controller.Close()
 	select {
-	case <-controller.done:
+	case <-done:
 	default:
 		t.Fatal("voice loop was left running")
 	}

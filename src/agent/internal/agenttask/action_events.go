@@ -70,7 +70,7 @@ func (m *Manager) restoreActionsLocked() error {
 		if cp.Started {
 			// The continuation may have changed device state before the crash.
 			m.finishLocked(item, StatusFailed, "", "The program stopped while continuing this task. Check the device before retrying.")
-		} else if err := m.validateActionContext(cp.SessionID); err != nil {
+		} else if err := m.validateActionContext(cp.Task.ID, cp.SessionID); err != nil {
 			m.finishLocked(item, StatusFailed, "", err.Error())
 		} else if cp.Reply != "" {
 			item.task.PendingUserAction = nil
@@ -168,7 +168,7 @@ func (m *Manager) confirmActionLocked(item *entry, actionID string, revision uin
 	if cp == nil || cp.ActionID != actionID || cp.Revision != revision {
 		return errors.New("user action is no longer current")
 	}
-	if err := m.validateActionContext(cp.SessionID); err != nil {
+	if err := m.validateActionContext(cp.Task.ID, cp.SessionID); err != nil {
 		return err
 	}
 	next := *cp
@@ -179,12 +179,12 @@ func (m *Manager) confirmActionLocked(item *entry, actionID string, revision uin
 // BackendContextValidator binds a resumed task to the conversation that
 // requested the action. Runners that have no conversation can omit it.
 type BackendContextValidator interface {
-	ValidateBackendContext(sessionID string) error
+	ValidateBackendContext(taskID, sessionID string) error
 }
 
-func (m *Manager) validateActionContext(sessionID string) error {
+func (m *Manager) validateActionContext(taskID, sessionID string) error {
 	if validator, ok := m.runner.(BackendContextValidator); ok {
-		return validator.ValidateBackendContext(sessionID)
+		return validator.ValidateBackendContext(taskID, sessionID)
 	}
 	return nil
 }
