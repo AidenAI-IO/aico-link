@@ -2483,6 +2483,28 @@ def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_
     # Ordinary judge errors without incomplete evidence stay rejudgeable.
     assert execution_gate_blocks_rejudge({"status": "judge_error", "metrics": {"judge_error": "HTTP 520"}}) is False
 
+    # Precondition judge_error early return must also persist events_incomplete and block rejudge.
+    from runner.suite import RubricItem
+    task_precond = TaskSpec(
+        id="inc_precond", category="single_step", prompt="Do work", description_for_judge="Work",
+        rubric=[RubricItem(id="pre", check="Home screen visible", scope="precondition")],
+        hard_assertions=HardAssertions(min_tool_calls=1, max_tool_calls=1),
+    )
+    res_precond = runtask_mod.evaluate_task_history(
+        suite=suite,
+        task=task_precond,
+        history=[{"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"}, {"type": "tool_result", "tool_name": "screenshot", "content": "ok"}, {"type": "assistant", "content": "Done"}],
+        attempt=1,
+        artifact_dir=tmp_path / "art_precond",
+        judge_cfg=None,
+        judge_cache_dir=None,
+        run_id="run-1",
+        timed_out=False,
+        episode={"id": "ep-inc", "events": [], "events_incomplete": True},
+    )
+    assert res_precond.metrics["events_incomplete"] is True
+    assert execution_gate_blocks_rejudge(dc.asdict(res_precond)) is True
+
     # Missing positive evidence (min_tool_calls / required_tools) must also be judge_error, not an Agent failure.
     task_missing_pos = TaskSpec(
         id="inc_missing_pos", category="single_step", prompt="Do work", description_for_judge="Work",

@@ -190,6 +190,9 @@ def evaluate_task_history(
     trace = extract_trace(execution_history)
     episode_evidence_applied = apply_episode_tool_evidence(trace, episode)
     base.metrics["episode_tool_evidence"] = "applied" if episode_evidence_applied else "unavailable"
+    events_incomplete = isinstance(episode, dict) and episode.get("events_incomplete") is True
+    if events_incomplete:
+        base.metrics["events_incomplete"] = True
     handoff = human_handoff_requested(execution_history)
     base.metrics["human_handoff_requested"] = handoff
     if episode and isinstance(episode.get("outcome"), dict):
@@ -370,9 +373,6 @@ def evaluate_task_history(
         _set_outcome_metrics(base, success=None, eligible=False, failure_class="evaluation", stage="evaluation")
         base.finished_at = now_iso()
         return base
-    events_incomplete = isinstance(episode, dict) and episode.get("events_incomplete") is True
-    if events_incomplete:
-        base.metrics["events_incomplete"] = True
     if events_incomplete and not execution_error and not timed_out:
         missing_evidence_ids = frozenset({"min_tool_calls", "required_tools", "required_tool_calls"})
         definitive_failures = [
