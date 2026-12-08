@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,6 +114,11 @@ func TestWebRealtimeVoiceSessionCarriesBrowserAudio(t *testing.T) {
 	if got := readWebVoiceControl(t, ctx, conn)["type"]; got != "playback_start" {
 		t.Fatalf("message = %v, want playback_start", got)
 	}
+	SetPlaybackPreview(playback, "A spoken reply")
+	preview := readWebVoiceControl(t, ctx, conn)
+	if preview["type"] != "playback_text" || preview["text"] != "A spoken reply" {
+		t.Fatalf("reply preview = %v", preview)
+	}
 	if err := playback.WritePlayChunk(id, []byte{5, 6}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +154,72 @@ func TestWebRealtimeVoiceSessionCarriesBrowserAudio(t *testing.T) {
 	s.EndRealtimeVoiceSession(voice, "")
 	if status := s.RealtimeVoiceStatus(); status.State != "idle" {
 		t.Fatalf("status = %+v, want idle", status)
+	}
+}
+
+func TestWebRealtimePlaybackPreviewIsBoundedAndDroppedOnInterruption(t *testing.T) {
+	web := newWebRealtimeAudio(true)
+	playback := voiceSessionPlayback{AudioServiceBackend: web.Playback()}
+	// Classic's incremental TTS writer must forward text through the voice
+	// wrapper without changing the text accepted by the synthesis provider.
+	stream := &streamSessionWriter{session: &failingStreamSession{}, playback: playback}
+	for _, text := range []string{"你好", strings.Repeat("世界", 100)} {
+		if n, err := stream.Write([]byte(text)); n != len(text) || err != nil {
+			t.Fatalf("synthesis write = %d, %v", n, err)
+		}
+	}
+	if len(web.out) != 1 || len([]rune(web.queuedPreview)) != 160 || !strings.HasPrefix(web.queuedPreview, "你好") {
+		t.Fatalf("incremental preview was not bounded: frames=%d text=%q", len(web.out), web.queuedPreview)
+	}
+	SetPlaybackPreview(playback, stream.preview+"不会改变预览")
+	if len(web.out) != 1 {
+		t.Fatal("unchanged preview queued another frame")
+	}
+	// Transcript deltas outnumber the send queue; only the latest waits.
+	for i := 0; i <= webRealtimeSendQueue; i++ {
+		SetPlaybackPreview(playback, fmt.Sprintf("delta %d", i))
+	}
+	if web.closed() || len(web.out) != 1 {
+		t.Fatalf("previews filled the send queue: closed=%v frames=%d", web.closed(), len(web.out))
+	}
+	if err := web.Playback().WritePlayChunk(1, []byte{1, 2}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := web.Playback().StopPlayback(1); err != nil {
+		t.Fatal(err)
+	}
+	if len(web.out) != 1 || web.out[0].preview != nil || web.unsent != 0 || web.queuedPreview != "" || web.sentPreview != "" {
+		t.Fatalf("interruption retained old preview or speech: %+v", web)
+	}
+	SetPlaybackPreview(playback, "Next reply")
+	if web.queuedPreview != "Next reply" {
+		t.Fatal("interruption prevented the next reply preview")
+	}
+
+	// Held speech keeps the preview queued before it; a later reply's
+	// preview does not replace it.
+	if err := web.Playback().WritePlayChunk(1, []byte{1, 2}, false); err != nil {
+		t.Fatal(err)
+	}
+	SetPlaybackPreview(playback, "Third reply")
+	var previews []string
+	for _, frame := range web.out {
+		if frame.preview != nil {
+			previews = append(previews, *frame.preview)
+		}
+	}
+	if strings.Join(previews, "|") != "Next reply|Third reply" {
+		t.Fatalf("queued previews = %q, want each held reply's own", previews)
+	}
+
+	// Clearing a stream's unplayed preview leaves a newer one alone.
+	ClearPlaybackPreview(playback, "Next reply")
+	if web.queuedPreview != "Third reply" {
+		t.Fatalf("stale clear removed the newer preview: %q", web.queuedPreview)
+	}
+	ClearPlaybackPreview(playback, "Third reply")
+	if last := web.out[len(web.out)-1]; web.queuedPreview != "" || last.preview == nil || *last.preview != "" {
+		t.Fatalf("clear did not queue an empty preview: queued=%q", web.queuedPreview)
 	}
 }
 
@@ -408,6 +480,10 @@ func TestResumableWebRealtimeVoiceSurvivesDroppedConnection(t *testing.T) {
 	}
 	readWebVoiceControl(t, ctx, first) // capture_start
 	readWebVoiceControl(t, ctx, first) // playback_start
+	SetPlaybackPreview(playback, "Before disconnect")
+	if preview := readWebVoiceControl(t, ctx, first); preview["text"] != "Before disconnect" {
+		t.Fatalf("initial preview = %v", preview)
+	}
 
 	// The link drops without a close frame, as a USB re-enumeration does.
 	first.CloseRead(ctx)
@@ -421,6 +497,7 @@ func TestResumableWebRealtimeVoiceSurvivesDroppedConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	SetPlaybackPreview(playback, "Next response")
 	if err := playback.WritePlayChunk(next, []byte{9, 9}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -444,12 +521,18 @@ func TestResumableWebRealtimeVoiceSurvivesDroppedConnection(t *testing.T) {
 	if got := readWebVoiceControl(t, ctx, second); got["type"] != "playback_start" || playbackRate(got) != float64(24000) {
 		t.Fatalf("resumed second message = %v, want playback_start at 24 kHz", got)
 	}
+	if preview := readWebVoiceControl(t, ctx, second); preview["text"] != "Before disconnect" {
+		t.Fatalf("resumed preview did not match the held speech: %v", preview)
+	}
 	kind, data, err := second.Read(ctx)
 	if err != nil || kind != websocket.MessageBinary || string(data) != string([]byte{7, 8}) {
 		t.Fatalf("held speech = %v %v, %v", kind, data, err)
 	}
 	if got := readWebVoiceControl(t, ctx, second); got["type"] != "playback_start" || playbackRate(got) != float64(16000) {
 		t.Fatalf("after the first held speech = %v, want playback_start at 16 kHz", got)
+	}
+	if preview := readWebVoiceControl(t, ctx, second); preview["text"] != "Next response" {
+		t.Fatalf("replacement preview = %v", preview)
 	}
 	if kind, data, err := second.Read(ctx); err != nil || kind != websocket.MessageBinary || string(data) != string([]byte{9, 9}) {
 		t.Fatalf("second held speech = %v %v, %v", kind, data, err)

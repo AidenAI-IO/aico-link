@@ -3081,6 +3081,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					} else if responseTranscript.Len() == 0 {
 						responseTranscript.WriteString(event.Text)
 					}
+					if !responseSuppressed && !responseDiscarded && !playback.suppressDeltas {
+						agent.SetPlaybackPreview(playbackAudio.backend, responseTranscript.String())
+					}
 					if turnState.responseActive || turnState.responseTerminalPending {
 						final := event
 						deferredAssistantFinal = &final
@@ -3159,6 +3162,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// Ignore any late deltas from the interrupted response until the
 				// server explicitly starts the next one. The speaker session stays
 				// open across responses.
+				agent.SetPlaybackPreview(playbackAudio.backend, "")
 				if err := playback.beginResponse(playbackAudio, outputFormat); err != nil {
 					return fmt.Errorf("begin realtime playback response: %w", err)
 				}
@@ -3207,6 +3211,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 							sendRealtimeChatEvent(*chat, agent.RealtimeChatEvent{Type: agent.RealtimeChatEventDelta, Delta: event.Text})
 						}
 					}
+				}
+				if !responseSuppressed && !responseDiscarded && !playback.suppressDeltas && event.TextSource != "text" {
+					agent.SetPlaybackPreview(playbackAudio.backend, responseTranscript.String())
 				}
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)
@@ -3991,6 +3998,11 @@ func ensureImplicitRealtimeResponse(
 	*assistantPersisted = false
 	responseText.Reset()
 	responseTranscript.Reset()
+	// A reply started by its audio has no response-start event to clear the
+	// previous reply's preview.
+	if adapter, ok := audio.(realtimePlaybackAudioAdapter); ok {
+		agent.SetPlaybackPreview(adapter.backend, "")
+	}
 	if err := playback.beginResponse(audio, format); err != nil {
 		return err
 	}

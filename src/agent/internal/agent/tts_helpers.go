@@ -211,7 +211,7 @@ func beginManagedTTSStream(ctx context.Context, manager *tts.ProviderManager, pl
 	if err != nil {
 		return nil, err
 	}
-	return &streamSessionWriter{session: session, sink: targetSink}, nil
+	return &streamSessionWriter{session: session, sink: targetSink, playback: playback}, nil
 }
 
 type ttsStreamObserver func(*streamSessionWriter) func()
@@ -317,6 +317,8 @@ type streamSessionWriter struct {
 	mu           sync.Mutex
 	session      tts.StreamSession
 	sink         *tts.AudioServiceSink
+	playback     tts.AudioServiceBackend
+	preview      string
 	cancel       context.CancelFunc
 	spoke        bool
 	lastErr      error
@@ -351,6 +353,15 @@ func (w *streamSessionWriter) Write(p []byte) (int, error) {
 	}
 	session := w.session
 	w.textWritten = true
+	// Keep only the preview prefix; it is not a second transcript archive.
+	if len([]rune(w.preview)) < 160 {
+		runes := []rune(w.preview + string(p))
+		if len(runes) > 160 {
+			runes = runes[:160]
+		}
+		w.preview = string(runes)
+	}
+	SetPlaybackPreview(w.playback, w.preview)
 	w.mu.Unlock()
 
 	if err := session.WriteText(string(p)); err != nil {
@@ -424,10 +435,23 @@ func (w *streamSessionWriter) interrupt() {
 	if sink != nil {
 		_ = sink.Stop()
 	}
+	w.clearUnplayedPreview()
 	if cancel != nil {
 		cancel()
 	}
 	_ = w.terminateSession(true)
+}
+
+// clearUnplayedPreview removes this stream's preview when none of its speech
+// played; once audio has played, stopping playback clears it.
+func (w *streamSessionWriter) clearUnplayedPreview() {
+	w.mu.Lock()
+	preview := w.preview
+	played := w.sink != nil && w.sink.PCMBytes() > 0
+	w.mu.Unlock()
+	if !played {
+		ClearPlaybackPreview(w.playback, preview)
+	}
 }
 
 func (w *streamSessionWriter) spokeSuccessfully() bool {
@@ -478,22 +502,27 @@ func (w *streamSessionWriter) closeAndWait() error {
 	closeErr := w.terminateSession(!textWritten)
 
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.interrupted {
 		w.spoke = false
+		w.mu.Unlock()
 		return nil
 	}
-	if w.lastErr != nil {
-		return w.lastErr
-	}
-	if finishErr != nil {
-		return finishErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if w.sink == nil || w.sink.PCMBytes() > 0 {
+	err := firstError(w.lastErr, finishErr, closeErr)
+	if err == nil && (w.sink == nil || w.sink.PCMBytes() > 0) {
 		w.spoke = true
+	}
+	w.mu.Unlock()
+	if err != nil {
+		w.clearUnplayedPreview()
+	}
+	return err
+}
+
+func firstError(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

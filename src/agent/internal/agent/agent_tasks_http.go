@@ -204,6 +204,8 @@ func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
 	}
 	live := a.server.liveActivity
 	switch phase {
+	case "cancelling":
+		live.MarkTaskCanceling(task.ID)
 	case "running":
 		if state := live.Snapshot(task.ID); state != nil && state.EndedAt == nil {
 			return
@@ -216,7 +218,7 @@ func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
 		case agenttask.StatusCancelled:
 			live.CancelTask(task.ID)
 		case agenttask.StatusFailed:
-			live.FailTask(task.ID, task.Error)
+			live.FailTask(task.ID)
 		}
 	}
 }

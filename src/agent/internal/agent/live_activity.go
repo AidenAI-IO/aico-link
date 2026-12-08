@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,46 +22,116 @@ const (
 	LiveActivityStatusFailed    = "failed"
 	LiveActivityStatusCanceled  = "canceled"
 
-	LiveActivityPhasePlanning    = "planning"
-	LiveActivityPhaseObserving   = "observing"
-	LiveActivityPhaseActing      = "acting"
-	LiveActivityPhasePhoneBridge = "phone_bridge"
-	LiveActivityPhaseWaitingApp  = "waiting_app"
-	LiveActivityPhaseWaitingUser = "waiting_user"
-	LiveActivityPhaseVerifying   = "verifying"
-	LiveActivityPhaseAnswering   = "answering"
-
 	liveActivityFinalStateRetention = 5 * time.Minute
+	liveActivityCompletedRetention  = 30 * time.Second
 	liveActivityLocalNotifyInterval = 750 * time.Millisecond
 	liveActivityLocalNotifyTimeout  = time.Second
 )
 
+// LiveActivityState is one request's snapshot for the phone. Status is the
+// task lifecycle; Display is everything the phone shows, already in the Agent
+// language.
 type LiveActivityState struct {
-	RequestID     string     `json:"request_id"`
-	PhoneID       string     `json:"phone_id,omitempty"`
-	Locale        string     `json:"locale,omitempty"`
-	Status        string     `json:"status"`
-	Phase         string     `json:"phase,omitempty"`
-	TaskTitle     string     `json:"task_title"`
-	CurrentStep   string     `json:"current_step"`
-	CurrentAction string     `json:"current_action,omitempty"`
-	CurrentTarget string     `json:"current_target,omitempty"`
-	CurrentApp    string     `json:"current_app,omitempty"`
-	LastToolName  string     `json:"last_tool_name,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
-	ToolStatus    string     `json:"tool_status,omitempty"`
-	ToolStartedAt *time.Time `json:"tool_started_at,omitempty"`
-	Progress      float64    `json:"progress,omitempty"`
-	ShowsProgress bool       `json:"shows_progress"`
-	CanStop       bool       `json:"can_stop"`
-	RequiresApp   bool       `json:"requires_app,omitempty"`
-	StartedAt     time.Time  `json:"started_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	EndedAt       *time.Time `json:"ended_at,omitempty"`
+	RequestID     string              `json:"request_id"`
+	PhoneID       string              `json:"phone_id,omitempty"`
+	Locale        string              `json:"locale"`
+	Status        string              `json:"status"`
+	TaskTitle     string              `json:"task_title"`
+	Display       LiveActivityDisplay `json:"display"`
+	Progress      float64             `json:"progress,omitempty"`
+	ShowsProgress bool                `json:"shows_progress"`
+	CanStop       bool                `json:"can_stop"`
+	// Voice is independent of task progress, including while no task runs.
+	VoiceActive bool       `json:"voice_active"`
+	StartedAt   time.Time  `json:"started_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	EndedAt     *time.Time `json:"ended_at,omitempty"`
+
+	// handoff marks a request_user_action that the task's end must keep visible.
+	handoff         bool
+	observingScreen bool
+}
+
+// MarshalJSON adds local_display to every snapshot: the words for what the
+// phone shows on its own, which it keeps for when the board is unreachable.
+func (s LiveActivityState) MarshalJSON() ([]byte, error) {
+	type wire LiveActivityState
+	return json.Marshal(struct {
+		wire
+		LocalDisplay LiveActivityLocalDisplay `json:"local_display"`
+	}{wire: wire(s), LocalDisplay: liveActivityLocalDisplayIn(s.Locale)})
+}
+
+func liveActivityCancelingDisplay(locale string) LiveActivityDisplay {
+	var state LiveActivityState
+	state.show(locale, LiveActivityStageCanceling, nil, liveActivityFinishingOperation.in(locale), nil)
+	return state.Display
+}
+
+// LiveActivityDisplay is the phone's layout input. The phone draws these
+// fields as given and keys only colour, icon, and timer on Stage.
+type LiveActivityDisplay struct {
+	Stage string `json:"stage"`
+	// Title heads the expanded view and the lock screen.
+	Title string `json:"title"`
+	// Short is the compact Dynamic Island word, at most
+	// liveActivityShortMaxZH or liveActivityShortMaxEN characters.
+	Short string `json:"short"`
+	// Detail is the current step.
+	Detail string `json:"detail"`
+	// ToolLabel names the tool the step uses, if any.
+	ToolLabel string `json:"tool_label,omitempty"`
+	// TimerStartedAt starts the elapsed timer; nil shows no timer.
+	TimerStartedAt *time.Time `json:"timer_started_at,omitempty"`
+}
+
+// LiveActivityLocalDisplay holds the words for what the phone shows on its
+// own: standby and its USB connection states while it cannot ask the board,
+// a stop it is waiting on, its voice session, and its control buttons. The
+// board writes every word; the phone only decides when each applies.
+type LiveActivityLocalDisplay struct {
+	Standby      LiveActivityDisplay `json:"standby"`
+	Connecting   LiveActivityDisplay `json:"connecting"`
+	Connected    LiveActivityDisplay `json:"connected"`
+	Disconnected LiveActivityDisplay `json:"disconnected"`
+	// Stopping is the canceling display a stop tap shows before the board answers.
+	Stopping LiveActivityDisplay `json:"stopping"`
+	// SpeakingTitle and SpeakingShort replace standby while a reply plays.
+	SpeakingTitle string `json:"speaking_title"`
+	SpeakingShort string `json:"speaking_short"`
+	// VoiceActiveTitle describes a voice session while nothing plays.
+	VoiceActiveTitle string `json:"voice_active_title"`
+	// Control button labels.
+	EndVoice    string `json:"end_voice"`
+	EndingVoice string `json:"ending_voice"`
+	StopTask    string `json:"stop_task"`
+}
+
+func liveActivityLocalDisplayIn(locale string) LiveActivityLocalDisplay {
+	locale = liveActivityLocale(locale)
+	phoneState := func(stage string, detail liveActivityCopy) LiveActivityDisplay {
+		var state LiveActivityState
+		state.show(locale, stage, nil, detail.in(locale), nil)
+		return state.Display
+	}
+	return LiveActivityLocalDisplay{
+		Standby:          phoneState(LiveActivityStageStandby, liveActivityCopy{}),
+		Connecting:       phoneState(LiveActivityStageConnecting, liveActivityConnectingDetail),
+		Connected:        phoneState(LiveActivityStageConnected, liveActivityConnectedDetail),
+		Disconnected:     phoneState(LiveActivityStageDisconnected, liveActivityDisconnectedDetail),
+		Stopping:         liveActivityCancelingDisplay(locale),
+		SpeakingTitle:    liveActivityVoiceSpeaking.title.in(locale),
+		SpeakingShort:    liveActivityVoiceSpeaking.short.in(locale),
+		VoiceActiveTitle: liveActivityVoiceActive.in(locale),
+		EndVoice:         liveActivityEndVoice.in(locale),
+		EndingVoice:      liveActivityEndingVoice.in(locale),
+		StopTask:         liveActivityStopTask.in(locale),
+	}
 }
 
 type LiveActivityManager struct {
 	disabled           atomic.Bool
+	voiceActive        atomic.Bool
 	mu                 sync.Mutex
 	states             map[string]LiveActivityState
 	activeRequestID    string
@@ -69,78 +141,6 @@ type LiveActivityManager struct {
 	localNotifier      func(context.Context, string) error
 	localNotifyQueue   chan struct{}
 	localNotifyStarted bool
-}
-
-// liveActivityText defines localized strings for Live Activity display.
-type liveActivityText struct {
-	AicoTask                         string
-	ProcessingRequest                string
-	AnalyzingTask                    string
-	PlanningNextStep                 string
-	PleaseTakeOverOnPhone            string
-	OpenCompanionAppToContinue       string
-	LaunchRequestSentVerifyingScreen string
-	UpdatingPlanFromUserInput        string
-	Completed                        string
-	Failed                           string
-	Canceled                         string
-	OpeningApp                       string
-	OpeningAppWithTarget             string
-	CreatingCalendarEvent            string
-	CheckingCalendar                 string
-	DeletingCalendarEvent            string
-	UpdatingCalendar                 string
-	CheckingContacts                 string
-	CreatingContact                  string
-	UpdatingContact                  string
-	CheckingNotifications            string
-	SendingNotification              string
-	UsingClipboard                   string
-	ReadingClipboard                 string
-	WritingClipboard                 string
-	PreparingAnswer                  string
-	PlanningPrefix                   string
-	Browser                          string
-	Messages                         string
-	Using                            string
-	CheckingScreen                   string
-	WaitingForScreen                 string
-	OpeningLink                      string
-	ControllingPhone                 string
-	MovingPointer                    string
-	Scrolling                        string
-	TypingText                       string
-	PressingKeys                     string
-	UsingNotifications               string
-	CheckingLocation                 string
-	ReadingHealthData                string
-	Searching                        string
-	AdjustingAudio                   string
-	CheckingInformation              string
-	RecallingContext                 string
-	UpdatingMemory                   string
-	UsingSkills                      string
-	WaitingForUserInput              string
-	ScreenChecked                    string
-	ScreenReady                      string
-	AppOpened                        string
-	LinkOpened                       string
-	ActionSentCheckingResult         string
-	FinishedPrefix                   string
-	Finished                         string
-	ProblemWhilePrefix               string
-	ToolFailed                       string
-	OpeningPrefix                    string
-	OpeningWebpage                   string
-	OpeningMessageComposer           string
-	OpeningEmailComposer             string
-	OpeningPhone                     string
-	Mail                             string
-	Phone                            string
-	PreparingToSwitchApps            string
-	PreparingToOpenTargetApp         string
-	ActionSentWaitingScreenStable    string
-	ReadingScreenAfterAction         string
 }
 
 func NewLiveActivityManager(cfg LiveActivityConfig, locale string, logger *Logger) *LiveActivityManager {
@@ -155,196 +155,507 @@ func newReloadableLiveActivityManager(cfg LiveActivityConfig, locale string, log
 		states: make(map[string]LiveActivityState),
 		logger: logger,
 	}
-	manager.locale.Store(normalizeVoiceNotificationLocale(locale))
+	manager.locale.Store(liveActivityLocale(locale))
 	manager.disabled.Store(!cfg.EnabledOrDefault())
 	return manager
 }
 
-// currentLocale returns the manager's normalized locale ("" when unset), so the
-// phone can localize its own Live Activity labels to match the agent's setting.
+// currentLocale returns the language the snapshot's words are in.
 func (m *LiveActivityManager) currentLocale() string {
 	if m == nil {
-		return ""
+		return localeEnglishUS
 	}
 	locale, _ := m.locale.Load().(string)
-	return locale
+	return liveActivityLocale(locale)
 }
 
-// localizeToolProgressContent converts hardcoded English progress messages to localized text.
-func (m *LiveActivityManager) localizeToolProgressContent(content string) string {
-	if m == nil || content == "" {
-		return content
+func (m *LiveActivityManager) StartTask(requestID, title string, phoneIDs ...string) *LiveActivityState {
+	if m == nil || m.disabled.Load() || strings.TrimSpace(requestID) == "" {
+		return nil
 	}
-	text := m.getLiveActivityText()
-	switch content {
-	case "Preparing to switch apps; restoring the companion app":
-		return text.PreparingToSwitchApps
-	case "Preparing to switch apps; opening the target app":
-		return text.PreparingToOpenTargetApp
-	case "Action sent; waiting for the screen to stabilize":
-		return text.ActionSentWaitingScreenStable
-	case "Reading the screen after the action":
-		return text.ReadingScreenAfterAction
+	m.logger.Info("Starting live activity task: %s, %s", requestID, title)
+	phoneID := ""
+	if len(phoneIDs) > 0 {
+		phoneID = firstNonEmptyString(phoneIDs)
+	}
+	now := time.Now()
+	locale := m.currentLocale()
+	state := LiveActivityState{
+		RequestID:   strings.TrimSpace(requestID),
+		PhoneID:     strings.TrimSpace(phoneID),
+		Locale:      locale,
+		TaskTitle:   truncateLiveActivityText(firstNonEmptyString([]string{title, liveActivityDefaultTitle.in(locale)}), 80),
+		Progress:    0.05,
+		CanStop:     true,
+		VoiceActive: m.voiceActive.Load(),
+		StartedAt:   now,
+		UpdatedAt:   now,
+	}
+	state.show(locale, LiveActivityStageThinking, nil, liveActivityProcessingRequest.in(locale), &now)
+	m.mu.Lock()
+	m.states[state.RequestID] = state
+	m.activeRequestID = state.RequestID
+	m.mu.Unlock()
+	m.publish(state.RequestID, false)
+	return &state
+}
+
+func (m *LiveActivityManager) UpdateFromRunEvent(requestID string, event RunEvent) *LiveActivityState {
+	if m == nil || strings.TrimSpace(requestID) == "" {
+		return nil
+	}
+	m.mu.Lock()
+	requestID = strings.TrimSpace(requestID)
+	state, ok := m.states[requestID]
+	if !ok || state.EndedAt != nil || state.Display.Stage == LiveActivityStageCanceling {
+		m.mu.Unlock()
+		return nil
+	}
+	// A device CLI shell already reported its inner actions. Keep their state
+	// unless the shell reports a new failure.
+	if event.liveActivityHandled && ((!event.IsError && event.ToolError == nil) ||
+		state.waiting() || state.Display.Stage == LiveActivityStageRecovering) {
+		m.mu.Unlock()
+		return &state
+	}
+	locale := m.currentLocale()
+	state.Locale = locale
+	if !state.apply(event, locale) {
+		m.mu.Unlock()
+		return &state
+	}
+	state.UpdatedAt = time.Now()
+	m.states[requestID] = state
+	m.activeRequestID = requestID
+	m.mu.Unlock()
+	m.publish(requestID, false)
+	return &state
+}
+
+// apply moves the snapshot to what the event shows and reports whether the
+// display changed.
+func (s *LiveActivityState) apply(event RunEvent, locale string) bool {
+	now := event.Timestamp
+	if now.IsZero() {
+		now = time.Now()
+	}
+	switch event.Type {
+	case runEventModelTurnStart:
+		// A pending takeover or a closed Aico App stays on screen while the
+		// model decides what to do about it.
+		if s.waiting() {
+			return false
+		}
+		s.observingScreen = event.ObservingScreen
+		if s.observingScreen {
+			s.show(locale, LiveActivityStageObserving, nil, liveActivityAnalyzingScreen.in(locale), &now)
+		} else {
+			s.show(locale, LiveActivityStageThinking, nil, liveActivityAnalyzingTask.in(locale), &now)
+		}
+	case runEventReasoningDelta:
+		if strings.TrimSpace(event.ReasoningContent) == "" || s.waiting() || s.observingScreen || s.Display.Stage == LiveActivityStageThinking {
+			return false
+		}
+		// Raw reasoning is not a display summary; show fixed copy instead.
+		s.show(locale, LiveActivityStageThinking, nil, liveActivityAnalyzingTask.in(locale), &now)
+	case "role_output", "assistant_output":
+		if s.waiting() {
+			return false
+		}
+		if speech.ExtractText(event.Content) != "" {
+			// An answer shows what will be spoken, never its markup.
+			s.show(locale, LiveActivityStageAnswering, nil, liveActivityResultText(event.Content), nil)
+			break
+		}
+		detail := liveActivityStepFromRoleOutput(event, locale)
+		timer := s.Display.TimerStartedAt
+		if s.Display.Stage != LiveActivityStageThinking || timer == nil {
+			timer = &now
+		}
+		s.show(locale, LiveActivityStageThinking, nil, detail, timer)
+	case "steer":
+		s.handoff = false
+		s.observingScreen = false
+		s.show(locale, LiveActivityStageThinking, nil, liveActivityUpdatingPlan.in(locale), &now)
+	case runEventToolCall:
+		s.observingScreen = false
+		name := strings.ToLower(strings.TrimSpace(event.ToolName))
+		tool := liveActivityToolForCall(name, event.ToolInput)
+		// Only an accepted request (its tool_result) makes the task's end wait
+		// for the user; a rejected one must not.
+		s.handoff = false
+		timer := &now
+		if tool.stage == LiveActivityStageWaitingUser {
+			timer = nil
+		}
+		s.show(locale, tool.stage, &tool, liveActivityToolCallDetail(name, event.ToolInput, tool, locale), timer)
+		s.Progress = bumpLiveActivityProgress(s.Progress)
+	case runEventToolProgress:
+		step, ok := liveActivityProgressSteps[event.ProgressKey]
+		if !ok || s.waiting() {
+			return false
+		}
+		timer := s.Display.TimerStartedAt
+		if step.stage != s.Display.Stage || timer == nil {
+			timer = &now
+		}
+		label := s.Display.ToolLabel
+		s.show(locale, step.stage, nil, step.detail.in(locale), timer)
+		s.Display.Short = step.short.in(locale)
+		s.Display.ToolLabel = label
+	case "tool_result":
+		s.applyToolResult(event, locale)
 	default:
-		return content
+		return false
 	}
+	return true
 }
 
-// getLiveActivityText returns localized text based on the manager's locale.
-func (m *LiveActivityManager) getLiveActivityText() liveActivityText {
-	locale := ""
-	if m != nil {
-		locale, _ = m.locale.Load().(string)
+func (s *LiveActivityState) applyToolResult(event RunEvent, locale string) {
+	name := strings.ToLower(strings.TrimSpace(event.ToolName))
+	tool := liveActivityToolFor(name)
+	if !liveActivityEventHasError(event) {
+		switch name {
+		case toolUserActionStep:
+			s.handoff = true
+			s.show(locale, LiveActivityStageWaitingUser, nil, firstNonEmptyString([]string{
+				liveActivityHumanHandoffStep(event.Content),
+				liveActivityHumanHandoffStep(event.ToolInput),
+				s.Display.Detail,
+				tool.step.in(locale),
+			}), nil)
+		case toolOpenApp, toolOpenURL, toolBridgeOpenApp, toolSearchLaunchApp:
+			// An accepted launch does not prove the target app is on screen;
+			// the next screen observation does.
+			s.show(locale, LiveActivityStageObserving, &tool, liveActivityVerifyingLaunch.in(locale), nil)
+		default:
+			detail := tool.done.in(locale)
+			if detail == "" {
+				detail = liveActivityFinishedPrefix.in(locale) + tool.label.in(locale)
+			}
+			s.show(locale, tool.stage, &tool, detail, nil)
+		}
+		s.Progress = bumpLiveActivityProgress(s.Progress)
+		return
 	}
-	return getLiveActivityTextForLocale(locale)
+	if event.ToolStatus == LiveActivityStageWaitingApp || liveActivityResultNeedsApp(event, liveActivityEventErrorText(event)) {
+		s.show(locale, LiveActivityStageWaitingApp, nil, liveActivityOpenAicoApp.in(locale), nil)
+		return
+	}
+	// Errors stay off the phone: private tools can echo the user's data.
+	s.show(locale, LiveActivityStageRecovering, &tool, liveActivityProblemPrefix.in(locale)+tool.label.in(locale), nil)
 }
 
-// getLiveActivityTextForLocale returns localized text for a given locale.
-func getLiveActivityTextForLocale(locale string) liveActivityText {
-	if locale == "" || strings.HasPrefix(locale, "en") {
-		// English (default)
-		return liveActivityText{
-			AicoTask:                         "Aico task",
-			ProcessingRequest:                "Processing request",
-			AnalyzingTask:                    "Analyzing the task and preparing the next action",
-			PlanningNextStep:                 "Planning next step",
-			PleaseTakeOverOnPhone:            "Please take over on the phone",
-			OpenCompanionAppToContinue:       "Open the companion app to continue",
-			LaunchRequestSentVerifyingScreen: "Launch request sent; verifying the target screen",
-			UpdatingPlanFromUserInput:        "Updating plan from user input",
-			Completed:                        "Completed",
-			Failed:                           "Failed",
-			Canceled:                         "Canceled",
-			OpeningApp:                       "Opening app",
-			OpeningAppWithTarget:             "Opening %s",
-			CreatingCalendarEvent:            "Creating calendar event",
-			CheckingCalendar:                 "Checking calendar",
-			DeletingCalendarEvent:            "Deleting calendar event",
-			UpdatingCalendar:                 "Updating calendar",
-			CheckingContacts:                 "Checking contacts",
-			CreatingContact:                  "Creating contact",
-			UpdatingContact:                  "Updating contact",
-			CheckingNotifications:            "Checking notifications",
-			SendingNotification:              "Sending notification",
-			UsingClipboard:                   "Using clipboard",
-			ReadingClipboard:                 "Reading clipboard",
-			WritingClipboard:                 "Writing clipboard",
-			PreparingAnswer:                  "Preparing answer",
-			PlanningPrefix:                   "Planning: ",
-			Browser:                          "Browser",
-			Messages:                         "Messages",
-			Using:                            "Using",
-			CheckingScreen:                   "Checking the screen",
-			WaitingForScreen:                 "Waiting for the screen",
-			OpeningLink:                      "Opening link",
-			ControllingPhone:                 "Controlling the phone",
-			MovingPointer:                    "Moving pointer",
-			Scrolling:                        "Scrolling",
-			TypingText:                       "Typing text",
-			PressingKeys:                     "Pressing keys",
-			UsingNotifications:               "Using notifications",
-			CheckingLocation:                 "Checking location",
-			ReadingHealthData:                "Reading health data",
-			Searching:                        "Searching",
-			AdjustingAudio:                   "Adjusting audio",
-			CheckingInformation:              "Checking information",
-			RecallingContext:                 "Recalling context",
-			UpdatingMemory:                   "Updating memory",
-			UsingSkills:                      "Using skills",
-			WaitingForUserInput:              "Waiting for user input",
-			ScreenChecked:                    "Screen checked",
-			ScreenReady:                      "Screen is ready",
-			AppOpened:                        "App opened",
-			LinkOpened:                       "Link opened",
-			ActionSentCheckingResult:         "Action sent; checking result",
-			FinishedPrefix:                   "Finished: ",
-			Finished:                         "Finished",
-			ProblemWhilePrefix:               "Problem while ",
-			ToolFailed:                       "Tool failed",
-			OpeningPrefix:                    "Opening ",
-			OpeningWebpage:                   "Opening webpage",
-			OpeningMessageComposer:           "Opening message composer",
-			OpeningEmailComposer:             "Opening email composer",
-			OpeningPhone:                     "Opening phone",
-			Mail:                             "Mail",
-			Phone:                            "Phone",
-			PreparingToSwitchApps:            "Preparing to switch apps; restoring the companion app",
-			PreparingToOpenTargetApp:         "Preparing to switch apps; opening the target app",
-			ActionSentWaitingScreenStable:    "Action sent; waiting for the screen to stabilize",
-			ReadingScreenAfterAction:         "Reading the screen after the action",
+// show sets the display for a stage. A tool supplies its own compact word for
+// the stages it runs in and its label for the expanded view.
+func (s *LiveActivityState) show(locale, stage string, tool *liveActivityTool, detail string, timer *time.Time) {
+	words := liveActivityStages[stage]
+	display := LiveActivityDisplay{
+		Stage:          stage,
+		Title:          words.title.in(locale),
+		Short:          words.short.in(locale),
+		Detail:         truncateLiveActivityText(detail, 160),
+		TimerStartedAt: timer,
+	}
+	if tool != nil {
+		switch stage {
+		case LiveActivityStageActing, LiveActivityStageObserving:
+			if stage == tool.stage {
+				display.Short = tool.short.in(locale)
+			}
+			display.ToolLabel = tool.label.in(locale)
+		case LiveActivityStageRecovering:
+			display.ToolLabel = tool.label.in(locale)
 		}
 	}
-	// Simplified Chinese
-	return liveActivityText{
-		AicoTask:                         "Aico 任务",
-		ProcessingRequest:                "处理请求中",
-		AnalyzingTask:                    "正在分析任务并准备下一步操作",
-		PlanningNextStep:                 "规划下一步",
-		PleaseTakeOverOnPhone:            "请在手机上继续操作",
-		OpenCompanionAppToContinue:       "打开配套应用以继续",
-		LaunchRequestSentVerifyingScreen: "启动请求已发送；正在验证目标屏幕",
-		UpdatingPlanFromUserInput:        "根据用户输入更新计划",
-		Completed:                        "已完成",
-		Failed:                           "失败",
-		Canceled:                         "已取消",
-		OpeningApp:                       "打开应用",
-		OpeningAppWithTarget:             "正在打开%s",
-		CreatingCalendarEvent:            "创建日历事件",
-		CheckingCalendar:                 "查看日历",
-		DeletingCalendarEvent:            "删除日历事件",
-		UpdatingCalendar:                 "更新日历",
-		CheckingContacts:                 "查看联系人",
-		CreatingContact:                  "创建联系人",
-		UpdatingContact:                  "更新联系人",
-		CheckingNotifications:            "查看通知",
-		SendingNotification:              "发送通知",
-		UsingClipboard:                   "使用剪贴板",
-		ReadingClipboard:                 "读取剪贴板",
-		WritingClipboard:                 "写入剪贴板",
-		PreparingAnswer:                  "准备回答",
-		PlanningPrefix:                   "规划：",
-		Browser:                          "浏览器",
-		Messages:                         "信息",
-		Using:                            "使用",
-		CheckingScreen:                   "正在查看屏幕",
-		WaitingForScreen:                 "等待屏幕稳定",
-		OpeningLink:                      "打开链接",
-		ControllingPhone:                 "控制手机",
-		MovingPointer:                    "移动指针",
-		Scrolling:                        "滚动",
-		TypingText:                       "输入文本",
-		PressingKeys:                     "按键",
-		UsingNotifications:               "使用通知",
-		CheckingLocation:                 "查看位置",
-		ReadingHealthData:                "读取健康数据",
-		Searching:                        "搜索中",
-		AdjustingAudio:                   "调整音量",
-		CheckingInformation:              "查看信息",
-		RecallingContext:                 "回忆上下文",
-		UpdatingMemory:                   "更新记忆",
-		UsingSkills:                      "使用技能",
-		WaitingForUserInput:              "等待用户输入",
-		ScreenChecked:                    "已查看屏幕",
-		ScreenReady:                      "屏幕就绪",
-		AppOpened:                        "应用已打开",
-		LinkOpened:                       "链接已打开",
-		ActionSentCheckingResult:         "操作已发送；正在确认结果",
-		FinishedPrefix:                   "已完成：",
-		Finished:                         "已完成",
-		ProblemWhilePrefix:               "出现问题：",
-		ToolFailed:                       "工具失败",
-		OpeningPrefix:                    "正在打开",
-		OpeningWebpage:                   "正在打开网页",
-		OpeningMessageComposer:           "正在打开短信编辑",
-		OpeningEmailComposer:             "正在打开邮件编辑",
-		OpeningPhone:                     "正在打开拨号",
-		Mail:                             "邮件",
-		Phone:                            "电话",
-		PreparingToSwitchApps:            "即将跳转，正在尝试唤回配套应用",
-		PreparingToOpenTargetApp:         "即将跳转，正在打开目标应用",
-		ActionSentWaitingScreenStable:    "操作已发送，正在等待页面稳定",
-		ReadingScreenAfterAction:         "正在读取操作后的屏幕",
+	s.Display = display
+	switch stage {
+	case LiveActivityStageWaitingApp, LiveActivityStageWaitingUser:
+		s.Status = LiveActivityStatusNeedsApp
+		s.ShowsProgress = false
+	case LiveActivityStageCompleted:
+		s.Status = LiveActivityStatusCompleted
+		s.ShowsProgress = false
+	case LiveActivityStageFailed:
+		s.Status = LiveActivityStatusFailed
+		s.ShowsProgress = false
+	case LiveActivityStageCanceled:
+		s.Status = LiveActivityStatusCanceled
+		s.ShowsProgress = false
+	default:
+		s.Status = LiveActivityStatusRunning
+		s.ShowsProgress = true
 	}
+}
+
+// waiting reports whether the phone is asking the user to act.
+func (s *LiveActivityState) waiting() bool {
+	return s.Display.Stage == LiveActivityStageWaitingApp || s.Display.Stage == LiveActivityStageWaitingUser
+}
+
+func (m *LiveActivityManager) CompleteTask(requestID, output string) *LiveActivityState {
+	if state := m.pauseForHumanHandoff(requestID, output); state != nil {
+		return state
+	}
+	return m.completeTask(requestID, output)
+}
+
+// completeTask settles the task as completed without checking for a pending
+// human handoff.
+func (m *LiveActivityManager) completeTask(requestID, output string) *LiveActivityState {
+	return m.finishTask(requestID, LiveActivityStageCompleted, firstNonEmptyString([]string{
+		truncateLiveActivityText(liveActivityResultText(output), 120),
+		liveActivityCompleted.in(m.currentLocale()),
+	}), false)
+}
+
+func (m *LiveActivityManager) pauseForHumanHandoff(requestID, output string) *LiveActivityState {
+	if m == nil || strings.TrimSpace(requestID) == "" {
+		return nil
+	}
+	requestID = strings.TrimSpace(requestID)
+	locale := m.currentLocale()
+	m.mu.Lock()
+	state, ok := m.states[requestID]
+	if !ok || !state.handoff {
+		m.mu.Unlock()
+		return nil
+	}
+	state.Locale = locale
+	state.show(locale, LiveActivityStageWaitingUser, nil, truncateLiveActivityText(firstNonEmptyString([]string{
+		liveActivityResultText(output),
+		state.Display.Detail,
+		liveActivityToolFor(toolUserActionStep).step.in(locale),
+	}), 120), nil)
+	state.Progress = 0
+	state.CanStop = false
+	state.UpdatedAt = time.Now()
+	state.EndedAt = nil
+	m.states[requestID] = state
+	m.activeRequestID = requestID
+	m.mu.Unlock()
+	m.publish(requestID, false)
+	return &state
+}
+
+var liveActivityTTSTagPattern = regexp.MustCompile(`(?i)</?tts>|\[/?tts\]`)
+
+// liveActivityResultText is the reply's spoken summary when it has one: the
+// <tts> markup is not text for the phone, and the summary is the short form.
+// A reply whose speech block is empty shows its text without the markup.
+func liveActivityResultText(output string) string {
+	if spoken := speech.BuildText(output); spoken != "" {
+		return spoken
+	}
+	return strings.TrimSpace(liveActivityTTSTagPattern.ReplaceAllString(output, ""))
+}
+
+// FailTask ends a task as failed. The phone shows a fixed line, never the
+// error: private tools can echo the user's data in an error.
+func (m *LiveActivityManager) FailTask(requestID string) *LiveActivityState {
+	return m.finishTask(requestID, LiveActivityStageFailed, liveActivityFailedDetail.in(m.currentLocale()), false)
+}
+
+// FailTaskUnlessSettled fails a task only while it is still in a non-terminal
+// state. Cancellation settles the task through CancelTask, and a caller that
+// observes the cancellation afterwards must not overwrite that outcome with a
+// failure. The check and the transition share the manager lock so both terminal
+// updates cannot race.
+func (m *LiveActivityManager) FailTaskUnlessSettled(requestID string) *LiveActivityState {
+	return m.finishTask(requestID, LiveActivityStageFailed, liveActivityFailedDetail.in(m.currentLocale()), true)
+}
+
+func (m *LiveActivityManager) CancelTask(requestID string) *LiveActivityState {
+	return m.finishTask(requestID, LiveActivityStageCanceled, liveActivityCanceled.in(m.currentLocale()), false)
+}
+
+// MarkTaskCanceling reflects the manager's accepted cancellation while the
+// executor unwinds. Late model/tool events cannot revive this task's display.
+func (m *LiveActivityManager) MarkTaskCanceling(requestID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	state, ok := m.states[requestID]
+	if !ok || state.EndedAt != nil || state.Display.Stage == LiveActivityStageCanceling {
+		m.mu.Unlock()
+		return
+	}
+	locale := m.currentLocale()
+	state.Locale = locale
+	state.Display = liveActivityCancelingDisplay(locale)
+	state.Status = LiveActivityStatusRunning
+	state.CanStop = false
+	state.ShowsProgress = false
+	state.UpdatedAt = time.Now()
+	m.states[requestID] = state
+	m.mu.Unlock()
+	m.publish(requestID, false)
+}
+
+func (m *LiveActivityManager) finishTask(requestID, stage, detail string, onlyIfUnsettled bool) *LiveActivityState {
+	if m == nil || strings.TrimSpace(requestID) == "" {
+		return nil
+	}
+	now := time.Now()
+	locale := m.currentLocale()
+	m.mu.Lock()
+	state, ok := m.states[requestID]
+	// An outcome is final: a run that returns after its cancellation must not
+	// turn canceled into completed, nor restart the outcome's retention.
+	if ok && (state.EndedAt != nil || (onlyIfUnsettled && !isCancelableLiveActivityStatus(state.Status))) {
+		m.mu.Unlock()
+		return &state
+	}
+	if !ok {
+		m.mu.Unlock()
+		return nil
+	}
+	state.Locale = locale
+	state.show(locale, stage, nil, detail, nil)
+	state.handoff = false
+	state.Progress = 1
+	state.CanStop = false
+	state.UpdatedAt = now
+	state.EndedAt = &now
+	m.states[requestID] = state
+	m.activeRequestID = requestID
+	m.mu.Unlock()
+	m.publish(requestID, true)
+	retention := liveActivityFinalStateRetention
+	if stage == LiveActivityStageCompleted {
+		retention = liveActivityCompletedRetention
+	}
+	m.scheduleCleanup(requestID, now, retention)
+	return &state
+}
+
+func bumpLiveActivityProgress(current float64) float64 {
+	if current <= 0 {
+		return 0.1
+	}
+	next := current + 0.08
+	if next > 0.92 {
+		return 0.92
+	}
+	return next
+}
+
+// liveActivityToolCallDetail is the step for a tool call, specialized by the
+// call's own arguments where they say more than the tool's generic step.
+func liveActivityToolCallDetail(name, input string, tool liveActivityTool, locale string) string {
+	payload, _ := liveActivityJSONObject(input)
+	action := strings.ToLower(liveActivityString(payload, "action"))
+	switch name {
+	case toolOpenApp, toolBridgeOpenApp:
+		if target := firstNonEmptyString([]string{liveActivityString(payload, "app"), liveActivityString(payload, "name")}); target != "" {
+			return fmt.Sprintf(liveActivityOpeningTarget.in(locale), truncateLiveActivityText(target, 40))
+		}
+	case toolOpenURL:
+		return liveActivityOpenURLStep(liveActivityString(payload, "url"), tool, locale)
+	case toolBridgeClipboard:
+		switch action {
+		case "read":
+			return liveActivityReadingClipboard.in(locale)
+		case "write":
+			return liveActivityWritingClipboard.in(locale)
+		}
+	case toolBridgeCalendar:
+		switch action {
+		case "create":
+			return liveActivityCreatingEvent.in(locale)
+		case "query":
+			return liveActivityCheckingCalendar.in(locale)
+		case "delete":
+			return liveActivityDeletingEvent.in(locale)
+		}
+	case toolBridgeContacts:
+		switch action {
+		case "create":
+			return liveActivityCreatingContact.in(locale)
+		case "update":
+			return liveActivityUpdatingContact.in(locale)
+		}
+	case toolBridgeNotification:
+		if action == "query" {
+			return liveActivityCheckingNotices.in(locale)
+		}
+		return liveActivitySendingNotice.in(locale)
+	case toolUserActionStep:
+		if step := liveActivityHumanHandoffStep(input); step != "" {
+			return step
+		}
+	}
+	return tool.step.in(locale)
+}
+
+func liveActivityOpenURLStep(value string, tool liveActivityTool, locale string) string {
+	switch liveActivityOpenURLKind(value) {
+	case "web":
+		// Only the site: a path or query can carry tokens or the user's data,
+		// and the Activity shows on the Lock Screen.
+		if parsed, err := url.Parse(strings.TrimSpace(value)); err == nil && parsed.Hostname() != "" {
+			return fmt.Sprintf(liveActivityOpeningTarget.in(locale), parsed.Hostname())
+		}
+		return liveActivityOpeningWebpage.in(locale)
+	case "sms":
+		return liveActivityOpeningMessages.in(locale)
+	case "email":
+		return liveActivityOpeningMail.in(locale)
+	case "phone":
+		return liveActivityOpeningPhone.in(locale)
+	default:
+		return tool.step.in(locale)
+	}
+}
+
+func liveActivityHumanHandoffStep(input string) string {
+	payload, ok := liveActivityJSONObject(input)
+	if !ok {
+		return ""
+	}
+	return firstNonEmptyString([]string{
+		liveActivityString(payload, "suggested_action"),
+		liveActivityString(payload, "details"),
+		liveActivityString(payload, "message"),
+	})
+}
+
+func liveActivityStepFromRoleOutput(event RunEvent, locale string) string {
+	role := strings.ToLower(strings.TrimSpace(event.Role))
+	content := strings.TrimSpace(event.Content)
+	if strings.HasPrefix(content, "{") {
+		if step := liveActivityStepFromJSONRoleOutput(content, locale); step != "" {
+			return step
+		}
+	}
+	if role != "agent" && content != "" && !strings.HasPrefix(content, "{") && !strings.HasPrefix(content, "[") {
+		return content
+	}
+	return liveActivityProcessingRequest.in(locale)
+}
+
+func liveActivityStepFromJSONRoleOutput(content, locale string) string {
+	var payload map[string]interface{}
+	if err := json.Unmarshal([]byte(content), &payload); err != nil {
+		return ""
+	}
+	if _, ok := payload["final_answer"]; ok {
+		return liveActivityPreparingAnswer.in(locale)
+	}
+	for _, key := range []string{"current_step", "summary", "reason"} {
+		if value, ok := payload[key].(string); ok {
+			if value = strings.TrimSpace(value); value != "" {
+				return value
+			}
+		}
+	}
+	if plan, ok := payload["plan"].([]interface{}); ok && len(plan) > 0 {
+		if first, ok := plan[0].(string); ok && strings.TrimSpace(first) != "" {
+			return liveActivityPlanningPrefix.in(locale) + strings.TrimSpace(first)
+		}
+	}
+	return ""
 }
 
 func (m *LiveActivityManager) SetLocalUpdateNotifier(notifier func(context.Context, string) error) {
@@ -413,375 +724,6 @@ func (m *LiveActivityManager) runLocalUpdateNotifier(queue <-chan struct{}) {
 	}
 }
 
-func (m *LiveActivityManager) StartTask(requestID, title string, phoneIDs ...string) *LiveActivityState {
-	if m == nil || m.disabled.Load() || strings.TrimSpace(requestID) == "" {
-		return nil
-	}
-	m.logger.Info("Starting live activity task: %s, %s", requestID, title)
-	phoneID := ""
-	if len(phoneIDs) > 0 {
-		phoneID = firstNonEmptyString(phoneIDs)
-	}
-	phoneID = strings.TrimSpace(phoneID)
-	now := time.Now()
-	text := m.getLiveActivityText()
-	state := LiveActivityState{
-		RequestID:     strings.TrimSpace(requestID),
-		PhoneID:       phoneID,
-		Locale:        m.currentLocale(),
-		Status:        LiveActivityStatusRunning,
-		Phase:         LiveActivityPhasePlanning,
-		TaskTitle:     truncateLiveActivityText(firstNonEmptyString([]string{title, text.AicoTask}), 80),
-		CurrentStep:   text.ProcessingRequest,
-		CurrentAction: "process",
-		ToolStatus:    "processing",
-		Progress:      0.05,
-		ShowsProgress: true,
-		CanStop:       true,
-		StartedAt:     now,
-		UpdatedAt:     now,
-	}
-	m.mu.Lock()
-	m.states[state.RequestID] = state
-	m.activeRequestID = state.RequestID
-	m.mu.Unlock()
-	m.publish(state.RequestID, false)
-	return &state
-}
-
-func (m *LiveActivityManager) UpdateFromRunEvent(requestID string, event RunEvent) *LiveActivityState {
-	if m == nil || strings.TrimSpace(requestID) == "" {
-		return nil
-	}
-	m.mu.Lock()
-	requestID = strings.TrimSpace(requestID)
-	state, ok := m.states[requestID]
-	if !ok || state.EndedAt != nil {
-		m.mu.Unlock()
-		return nil
-	}
-	// Keep the inner action's state unless the shell reports a new failure.
-	if event.liveActivityHandled && ((!event.IsError && event.ToolError == nil) ||
-		state.Status == LiveActivityStatusNeedsApp || state.ToolStatus == "failed") {
-		m.mu.Unlock()
-		return &state
-	}
-	text := m.getLiveActivityText()
-	switch event.Type {
-	case "role_output", "assistant_output":
-		state.Status = LiveActivityStatusRunning
-		state.ShowsProgress = true
-		state.RequiresApp = false
-		state.LastError = ""
-		state.LastToolName = ""
-		state.ToolStatus = "processing"
-		state.CurrentAction = "process"
-		state.ToolStartedAt = nil
-		state.Phase = liveActivityPhaseFromRole(event.Content)
-		if step := truncateLiveActivityText(liveActivityStepFromRoleOutput(event, text), 120); step != "" {
-			state.CurrentStep = step
-		}
-	case runEventReasoningDelta:
-		if strings.TrimSpace(event.ReasoningContent) == "" {
-			m.mu.Unlock()
-			return &state
-		}
-		// Raw reasoning is not a display summary. Use a stage-level fallback
-		// rather than exposing the model's reasoning stream.
-		state.Status = LiveActivityStatusRunning
-		state.Phase = LiveActivityPhasePlanning
-		state.CurrentAction = "think"
-		state.ToolStatus = "thinking"
-		state.ToolStartedAt = nil
-		state.LastToolName = ""
-		state.LastError = ""
-		state.RequiresApp = false
-		state.CurrentStep = text.AnalyzingTask
-	case runEventReasoningReset:
-		state.Status = LiveActivityStatusRunning
-		state.Phase = LiveActivityPhasePlanning
-		state.CurrentAction = "process"
-		state.ToolStatus = "processing"
-		state.ToolStartedAt = nil
-		state.LastToolName = ""
-		state.LastError = ""
-		state.RequiresApp = false
-		state.CurrentStep = text.ProcessingRequest
-	case runEventToolProgress:
-		state.Status = LiveActivityStatusRunning
-		toolStatus := firstNonEmptyString([]string{event.ToolStatus, "running"})
-		if toolStatus == "running" {
-			if state.ToolStatus == "running" && state.ToolStartedAt != nil {
-				// Keep the timestamp from the initial tool call while progress
-				// updates continue for the same tool.
-			} else {
-				now := event.Timestamp
-				if now.IsZero() {
-					now = time.Now()
-				}
-				state.ToolStartedAt = &now
-			}
-		} else {
-			state.ToolStartedAt = nil
-		}
-		state.ToolStatus = toolStatus
-		localizedContent := m.localizeToolProgressContent(event.Content)
-		state.CurrentStep = truncateLiveActivityText(firstNonEmptyString([]string{
-			localizedContent,
-			state.CurrentStep,
-		}), 120)
-		state.RequiresApp = state.ToolStatus == "waiting_app"
-		if state.ToolStatus == "verifying" {
-			state.Phase = LiveActivityPhaseVerifying
-			state.CurrentAction = "verify_result"
-		} else if state.ToolStatus == "preparing" {
-			state.Phase = LiveActivityPhasePhoneBridge
-		} else if state.ToolStatus == "waiting_app" {
-			state.Status = LiveActivityStatusNeedsApp
-			state.Phase = LiveActivityPhaseWaitingApp
-			state.CurrentAction = "open_aico"
-			state.CurrentStep = text.OpenCompanionAppToContinue
-			state.ShowsProgress = false
-		}
-		state.LastError = ""
-	case runEventToolCall:
-		toolStatus := liveActivityToolCallStatus(event, text)
-		state.Status = firstNonEmptyString([]string{toolStatus.status, LiveActivityStatusRunning})
-		state.Phase = toolStatus.phase
-		state.CurrentAction = toolStatus.action
-		state.CurrentTarget = truncateLiveActivityText(toolStatus.target, 80)
-		state.RequiresApp = toolStatus.requiresApp
-		state.ShowsProgress = toolStatus.status != LiveActivityStatusNeedsApp
-		state.LastError = ""
-		state.LastToolName = strings.TrimSpace(event.ToolName)
-		state.ToolStatus = firstNonEmptyString([]string{toolStatus.status, "running"})
-		if toolStatus.phase == LiveActivityPhaseWaitingUser {
-			state.ToolStatus = "waiting_user"
-		}
-		startedAt := event.Timestamp
-		if startedAt.IsZero() {
-			startedAt = time.Now()
-		}
-		state.ToolStartedAt = &startedAt
-		if app := toolStatus.app; app != "" {
-			state.CurrentApp = truncateLiveActivityText(app, 40)
-		}
-		stepCandidates := []string{
-			event.Content,
-			toolStatus.step,
-			formatToolStep(text.Using, event.ToolName),
-		}
-		if toolStatus.status == LiveActivityStatusNeedsApp {
-			stepCandidates[0], stepCandidates[1] = stepCandidates[1], stepCandidates[0]
-		}
-		state.CurrentStep = truncateLiveActivityText(firstNonEmptyString(stepCandidates), 120)
-		state.Progress = bumpLiveActivityProgress(state.Progress)
-	case "tool_result":
-		hasError := liveActivityEventHasError(event)
-		state.LastToolName = strings.TrimSpace(event.ToolName)
-		resultAction := liveActivityToolCallStatus(event, text).action
-		if resultAction != "" {
-			state.CurrentAction = resultAction
-		}
-		if !hasError && strings.EqualFold(strings.TrimSpace(event.ToolName), toolUserActionStep) {
-			state.Status = LiveActivityStatusNeedsApp
-			state.Phase = LiveActivityPhaseWaitingUser
-			state.CurrentAction = "request_user_input"
-			state.CurrentTarget = ""
-			state.RequiresApp = false
-			state.ShowsProgress = false
-			state.LastError = ""
-			state.ToolStatus = "waiting_user"
-			state.ToolStartedAt = nil
-			state.CurrentStep = truncateLiveActivityText(firstNonEmptyString([]string{
-				liveActivityHumanHandoffStep(event.Content),
-				liveActivityHumanHandoffStep(event.ToolInput),
-				text.PleaseTakeOverOnPhone,
-			}), 120)
-		} else if hasError {
-			errText := liveActivityEventErrorText(event)
-			// Private tools (clipboard, contacts, ...) can echo their data in
-			// the error; the phone's lock screen must not show it.
-			state.LastError = ""
-			if event.ToolName != "shell" && !toolResultIsSensitive(event.ToolName) {
-				state.LastError = truncateLiveActivityText(errText, 160)
-			}
-			if event.ToolStatus == "waiting_app" || liveActivityResultNeedsApp(event, errText) {
-				state.Status = LiveActivityStatusNeedsApp
-				state.Phase = LiveActivityPhaseWaitingApp
-				state.CurrentAction = "open_aico"
-				state.CurrentStep = text.OpenCompanionAppToContinue
-				state.RequiresApp = true
-				state.ShowsProgress = false
-				state.ToolStatus = "waiting_app"
-				state.ToolStartedAt = nil
-			} else {
-				state.Status = LiveActivityStatusRunning
-				state.Phase = liveActivityToolResultPhase(event.ToolName)
-				state.CurrentAction = "recover"
-				state.CurrentStep = truncateLiveActivityText(liveActivityToolErrorStep(event.ToolName, text), 120)
-				state.RequiresApp = false
-				state.ShowsProgress = true
-				state.ToolStatus = "failed"
-				state.ToolStartedAt = nil
-			}
-		} else {
-			state.Status = LiveActivityStatusRunning
-			state.Phase = liveActivityToolResultPhase(event.ToolName)
-			state.CurrentAction = "verify_result"
-			state.RequiresApp = false
-			state.ShowsProgress = true
-			state.LastError = ""
-			state.ToolStatus = "succeeded"
-			state.ToolStartedAt = nil
-			state.CurrentStep = truncateLiveActivityText(liveActivityToolResultStep(event.ToolName, text), 120)
-			if event.ToolName == toolOpenApp || event.ToolName == toolOpenURL || event.ToolName == toolBridgeOpenApp {
-				// An accepted launch (even with a captured image) does not prove
-				// the target app is on screen. The next model observation does.
-				state.ToolStatus = "verifying"
-				state.CurrentStep = text.LaunchRequestSentVerifyingScreen
-			}
-			state.Progress = bumpLiveActivityProgress(state.Progress)
-		}
-	case "steer":
-		state.Status = LiveActivityStatusRunning
-		state.Phase = LiveActivityPhasePlanning
-		state.CurrentAction = "steer"
-		state.CurrentStep = text.UpdatingPlanFromUserInput
-		state.RequiresApp = false
-		state.ShowsProgress = true
-		state.LastError = ""
-		state.ToolStatus = "processing"
-		state.ToolStartedAt = nil
-	default:
-		m.mu.Unlock()
-		return &state
-	}
-	state.UpdatedAt = time.Now()
-	m.states[requestID] = state
-	m.activeRequestID = requestID
-	m.mu.Unlock()
-	m.publish(requestID, false)
-	return &state
-}
-
-func (m *LiveActivityManager) CompleteTask(requestID, output string) *LiveActivityState {
-	if state := m.pauseForHumanHandoff(requestID, output); state != nil {
-		return state
-	}
-	return m.completeTask(requestID, output)
-}
-
-// completeTask settles the task as completed without checking for a pending
-// human handoff.
-func (m *LiveActivityManager) completeTask(requestID, output string) *LiveActivityState {
-	text := m.getLiveActivityText()
-	return m.finishTask(requestID, LiveActivityStatusCompleted, firstNonEmptyString([]string{
-		truncateLiveActivityText(output, 120),
-		text.Completed,
-	}), "", false)
-}
-
-func (m *LiveActivityManager) pauseForHumanHandoff(requestID, output string) *LiveActivityState {
-	if m == nil || strings.TrimSpace(requestID) == "" {
-		return nil
-	}
-	requestID = strings.TrimSpace(requestID)
-	text := m.getLiveActivityText()
-	m.mu.Lock()
-	state, ok := m.states[requestID]
-	if !ok || (state.Phase != LiveActivityPhaseWaitingUser && !strings.EqualFold(state.LastToolName, toolUserActionStep)) {
-		m.mu.Unlock()
-		return nil
-	}
-	state.Status = LiveActivityStatusNeedsApp
-	state.Phase = LiveActivityPhaseWaitingUser
-	state.CurrentAction = "request_user_input"
-	state.CurrentTarget = ""
-	state.ToolStatus = "waiting_user"
-	state.ToolStartedAt = nil
-	state.CurrentStep = truncateLiveActivityText(firstNonEmptyString([]string{
-		output,
-		state.CurrentStep,
-		text.PleaseTakeOverOnPhone,
-	}), 120)
-	state.Progress = 0
-	state.ShowsProgress = false
-	state.CanStop = false
-	state.RequiresApp = false
-	state.UpdatedAt = time.Now()
-	state.EndedAt = nil
-	m.states[requestID] = state
-	m.activeRequestID = requestID
-	m.mu.Unlock()
-	m.publish(requestID, false)
-	return &state
-}
-
-func (m *LiveActivityManager) FailTask(requestID, message string) *LiveActivityState {
-	text := m.getLiveActivityText()
-	return m.finishTask(requestID, LiveActivityStatusFailed, text.Failed, truncateLiveActivityText(message, 160), false)
-}
-
-// FailTaskUnlessSettled fails a task only while it is still in a non-terminal
-// state. Cancellation settles the task through CancelTask, and a caller that
-// observes the cancellation afterwards must not overwrite that outcome with a
-// failure. The check and the transition share the manager lock so both terminal
-// updates cannot race.
-func (m *LiveActivityManager) FailTaskUnlessSettled(requestID, message string) *LiveActivityState {
-	text := m.getLiveActivityText()
-	return m.finishTask(requestID, LiveActivityStatusFailed, text.Failed, truncateLiveActivityText(message, 160), true)
-}
-
-func (m *LiveActivityManager) CancelTask(requestID string) *LiveActivityState {
-	text := m.getLiveActivityText()
-	return m.finishTask(requestID, LiveActivityStatusCanceled, text.Canceled, "", false)
-}
-
-func (m *LiveActivityManager) finishTask(requestID, status, step, errText string, onlyIfUnsettled bool) *LiveActivityState {
-	if m == nil || strings.TrimSpace(requestID) == "" {
-		return nil
-	}
-	now := time.Now()
-	m.mu.Lock()
-	state, ok := m.states[requestID]
-	if ok && onlyIfUnsettled && !isCancelableLiveActivityStatus(state.Status) {
-		m.mu.Unlock()
-		return &state
-	}
-	if !ok {
-		m.mu.Unlock()
-		return nil
-	}
-	state.Status = status
-	state.Phase = liveActivityFinalPhase(status)
-	state.CurrentStep = truncateLiveActivityText(step, 120)
-	state.CurrentAction = status
-	state.CurrentTarget = ""
-	state.LastError = errText
-	if status == LiveActivityStatusCompleted {
-		state.ToolStatus = "succeeded"
-	} else if status == LiveActivityStatusCanceled {
-		state.ToolStatus = ""
-	} else {
-		state.ToolStatus = status
-	}
-	state.ToolStartedAt = nil
-	state.Progress = 1
-	state.LastToolName = ""
-	state.ShowsProgress = false
-	state.CanStop = false
-	state.RequiresApp = false
-	state.UpdatedAt = now
-	state.EndedAt = &now
-	m.states[requestID] = state
-	m.activeRequestID = requestID
-	m.mu.Unlock()
-	m.publish(requestID, true)
-	m.scheduleCleanup(requestID, now, liveActivityFinalStateRetention)
-	return &state
-}
-
 func (m *LiveActivityManager) Snapshot(requestID string) *LiveActivityState {
 	if m == nil {
 		return nil
@@ -796,7 +738,38 @@ func (m *LiveActivityManager) Snapshot(requestID string) *LiveActivityState {
 	if !ok {
 		return nil
 	}
+	state.VoiceActive = m.voiceActive.Load()
 	return &state
+}
+
+// SetVoiceActive only updates the independent voice indicator. It must never
+// replace a task's stage or change whether that task can be canceled.
+func (m *LiveActivityManager) SetVoiceActive(active bool) {
+	if m != nil && m.voiceActive.Swap(active) != active {
+		m.enqueueLocalUpdate()
+	}
+}
+
+// SnapshotCurrentForPhone includes standby so voice changes also have a
+// snapshot when no task has run, or after the last result has expired.
+func (m *LiveActivityManager) SnapshotCurrentForPhone(phoneID string) *LiveActivityState {
+	if m == nil || m.disabled.Load() {
+		return nil
+	}
+	if state := m.SnapshotActiveForPhone(phoneID); state != nil {
+		return state
+	}
+	locale := m.currentLocale()
+	return &LiveActivityState{
+		RequestID: "aico_standby", PhoneID: strings.TrimSpace(phoneID),
+		Locale: locale, Status: LiveActivityStatusReady,
+		VoiceActive: m.voiceActive.Load(), UpdatedAt: time.Now(),
+		Display: LiveActivityDisplay{
+			Stage: LiveActivityStageStandby,
+			Title: liveActivityStages[LiveActivityStageStandby].title.in(locale),
+			Short: liveActivityStages[LiveActivityStageStandby].short.in(locale),
+		},
+	}
 }
 
 func (m *LiveActivityManager) SnapshotActive() *LiveActivityState {
@@ -850,6 +823,9 @@ func (m *LiveActivityManager) selectActiveLocked(match func(LiveActivityState) b
 			best = &candidate
 		}
 	}
+	if best != nil {
+		best.VoiceActive = m.voiceActive.Load()
+	}
 	return best
 }
 
@@ -869,16 +845,51 @@ func (m *LiveActivityManager) scheduleCleanup(requestID string, endedAt time.Tim
 	}
 	time.AfterFunc(after, func() {
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		state, ok := m.states[requestID]
 		if !ok || state.EndedAt == nil || !state.EndedAt.Equal(endedAt) {
+			m.mu.Unlock()
 			return
 		}
 		delete(m.states, requestID)
 		if m.activeRequestID == requestID {
 			m.activeRequestID = ""
 		}
+		m.mu.Unlock()
+		// Background phones need a wake to fetch standby (or the next task)
+		// when the retained result expires, even if no more run events occur.
+		m.enqueueLocalUpdate()
 	})
+}
+
+// ReleaseSettled drops retained completed, failed, and canceled outcomes. A
+// new user turn replaces them as a new task does: retention is only the
+// longest an outcome stays when nothing else happens. Running work and
+// unresolved handoffs stay.
+func (m *LiveActivityManager) ReleaseSettled() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	released := false
+	for requestID, state := range m.states {
+		if state.EndedAt == nil {
+			continue
+		}
+		switch state.Status {
+		case LiveActivityStatusCompleted, LiveActivityStatusFailed, LiveActivityStatusCanceled:
+		default:
+			continue
+		}
+		delete(m.states, requestID)
+		if m.activeRequestID == requestID {
+			m.activeRequestID = ""
+		}
+		released = true
+	}
+	m.mu.Unlock()
+	if released {
+		m.enqueueLocalUpdate()
+	}
 }
 
 func liveActivityStateMatchesPhoneID(state LiveActivityState, phoneID string) bool {
@@ -888,180 +899,6 @@ func liveActivityStateMatchesPhoneID(state LiveActivityState, phoneID string) bo
 	}
 	statePhoneID := strings.TrimSpace(state.PhoneID)
 	return statePhoneID == "" || statePhoneID == phoneID
-}
-
-func bumpLiveActivityProgress(current float64) float64 {
-	if current <= 0 {
-		return 0.1
-	}
-	next := current + 0.08
-	if next > 0.92 {
-		return 0.92
-	}
-	return next
-}
-
-func formatToolStep(prefix, tool string) string {
-	tool = strings.TrimSpace(tool)
-	if tool == "" {
-		return prefix
-	}
-	return prefix + " " + tool
-}
-
-type liveActivityToolStatus struct {
-	status      string
-	phase       string
-	action      string
-	step        string
-	app         string
-	target      string
-	requiresApp bool
-}
-
-func liveActivityPhaseFromRole(content string) string {
-	if speech.ExtractText(content) != "" {
-		return LiveActivityPhaseAnswering
-	}
-	return LiveActivityPhasePlanning
-}
-
-func liveActivityToolCallStatus(event RunEvent, text liveActivityText) liveActivityToolStatus {
-	tool := strings.ToLower(strings.TrimSpace(event.ToolName))
-	target := liveActivityTargetFromToolCall(event)
-	status := liveActivityToolStatus{
-		phase:  LiveActivityPhaseActing,
-		action: normalizedLiveActivityAction(tool),
-		step:   liveActivityToolCallStep(tool, text),
-		target: target,
-	}
-	switch tool {
-	case "screenshot":
-		status.phase = LiveActivityPhaseObserving
-		status.action = "observe_screen"
-	case "wait_for_stable_screen":
-		status.phase = LiveActivityPhaseObserving
-		status.action = "wait_for_screen"
-	case toolOpenApp:
-		status.action = "open_app"
-		status.app = liveActivityAppFromToolCall(event, text)
-		if status.step == "" {
-			status.step = text.OpeningApp
-		}
-		if target != "" {
-			status.step = fmt.Sprintf(text.OpeningAppWithTarget, target)
-		}
-	case toolOpenURL:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "open_url"
-		status.requiresApp = true
-		status.app = liveActivityOpenURLApp(target, text)
-		status.step = liveActivityOpenURLCallStep(target, text)
-	case toolBridgeOpenApp:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "open_app"
-		status.requiresApp = true
-		status.app = liveActivityAppFromToolCall(event, text)
-		status.step = text.OpeningApp
-	case toolBridgeClipboard:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "clipboard"
-		status.requiresApp = true
-		status.step = liveActivityClipboardStep(event.ToolInput, text)
-	case toolBridgeCalendar:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "calendar"
-		status.requiresApp = true
-		status.step = liveActivityActionStep(event.ToolInput, map[string]string{
-			"create": text.CreatingCalendarEvent,
-			"query":  text.CheckingCalendar,
-			"delete": text.DeletingCalendarEvent,
-		}, text.UpdatingCalendar)
-	case toolBridgeContacts:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "contacts"
-		status.requiresApp = true
-		status.step = liveActivityActionStep(event.ToolInput, map[string]string{
-			"query":  text.CheckingContacts,
-			"create": text.CreatingContact,
-			"update": text.UpdatingContact,
-		}, text.CheckingContacts)
-	case toolBridgeNotification:
-		payload, _ := liveActivityJSONObject(event.ToolInput)
-		if strings.EqualFold(liveActivityString(payload, "action"), "query") {
-			status.phase = LiveActivityPhaseVerifying
-			status.action = "notification"
-			status.step = text.CheckingNotifications
-		} else {
-			status.phase = LiveActivityPhasePhoneBridge
-			status.action = "notification"
-			status.requiresApp = true
-			status.step = text.SendingNotification
-		}
-	case toolBridgeLocation:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "location"
-		status.requiresApp = true
-		status.step = text.CheckingLocation
-	case toolBridgeHealth:
-		status.phase = LiveActivityPhasePhoneBridge
-		status.action = "health"
-		status.requiresApp = true
-		status.step = text.ReadingHealthData
-	case "request_user_action":
-		status.status = LiveActivityStatusNeedsApp
-		status.phase = LiveActivityPhaseWaitingUser
-		status.action = "request_user_input"
-		status.step = firstNonEmptyString([]string{
-			liveActivityHumanHandoffStep(event.ToolInput),
-			text.PleaseTakeOverOnPhone,
-		})
-	case "touch_gesture", "quick_action":
-		status.action = "control_phone"
-	case "mouse_move":
-		status.action = "move_pointer"
-	case "mouse_scroll":
-		status.action = "scroll"
-	case "keyboard_text", "enter_text":
-		status.action = "type_text"
-	case "keyboard_tap":
-		status.action = "press_keys"
-	case "web_search", "wikipedia", "web_scraper":
-		status.action = "search"
-	case "weather":
-		status.action = "check_information"
-	}
-	if status.step == "" {
-		status.step = formatToolStep(text.Using, tool)
-	}
-	return status
-}
-
-func liveActivityToolResultPhase(tool string) string {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "screenshot", "wait_for_stable_screen":
-		return LiveActivityPhaseVerifying
-	case toolOpenURL, toolBridgeOpenApp, toolBridgeClipboard, toolBridgeCalendar, toolBridgeContacts, toolBridgeNotification,
-		toolBridgeLocation, toolBridgeHealth:
-		return LiveActivityPhasePhoneBridge
-	case "request_user_action":
-		return LiveActivityPhaseWaitingUser
-	default:
-		return LiveActivityPhaseVerifying
-	}
-}
-
-func liveActivityFinalPhase(status string) string {
-	switch status {
-	case LiveActivityStatusCompleted:
-		return LiveActivityPhaseAnswering
-	case LiveActivityStatusFailed:
-		return "failed"
-	case LiveActivityStatusCanceled:
-		return "canceled"
-	default:
-		return ""
-	}
 }
 
 func liveActivityEventHasError(event RunEvent) bool {
@@ -1121,81 +958,6 @@ func liveActivityToolRequiresApp(tool string) bool {
 	}
 }
 
-func liveActivityClipboardStep(input string, text liveActivityText) string {
-	payload, ok := liveActivityJSONObject(input)
-	if !ok {
-		return text.UsingClipboard
-	}
-	switch strings.ToLower(strings.TrimSpace(liveActivityString(payload, "action"))) {
-	case "read":
-		return text.ReadingClipboard
-	case "write":
-		return text.WritingClipboard
-	default:
-		return text.UsingClipboard
-	}
-}
-
-func liveActivityActionStep(input string, labels map[string]string, fallback string) string {
-	payload, ok := liveActivityJSONObject(input)
-	if !ok {
-		return fallback
-	}
-	action := strings.ToLower(strings.TrimSpace(liveActivityString(payload, "action")))
-	if label := strings.TrimSpace(labels[action]); label != "" {
-		return label
-	}
-	return fallback
-}
-
-func liveActivityHumanHandoffStep(input string) string {
-	payload, ok := liveActivityJSONObject(input)
-	if !ok {
-		return ""
-	}
-	return firstNonEmptyString([]string{
-		liveActivityString(payload, "suggested_action"),
-		liveActivityString(payload, "details"),
-		liveActivityString(payload, "message"),
-	})
-}
-
-func liveActivityTargetFromToolCall(event RunEvent) string {
-	payload, ok := liveActivityJSONObject(event.ToolInput)
-	if !ok {
-		return ""
-	}
-	switch strings.ToLower(strings.TrimSpace(event.ToolName)) {
-	case toolOpenApp, toolBridgeOpenApp:
-		return firstNonEmptyString([]string{liveActivityString(payload, "app"), liveActivityString(payload, "name")})
-	case toolOpenURL:
-		return liveActivityString(payload, "url")
-	case toolBridgeCalendar:
-		return firstNonEmptyString([]string{
-			liveActivityString(payload, "title"),
-			liveActivityString(payload, "from"),
-			liveActivityString(payload, "event_id"),
-		})
-	case toolBridgeContacts:
-		return firstNonEmptyString([]string{
-			liveActivityString(payload, "name"),
-			liveActivityString(payload, "query"),
-			liveActivityString(payload, "contact_id"),
-		})
-	case toolBridgeNotification:
-		return liveActivityString(payload, "title")
-	case "weather":
-		return liveActivityString(payload, "location")
-	case "web_search", "wikipedia", "web_scraper":
-		return firstNonEmptyString([]string{
-			liveActivityString(payload, "query"),
-			liveActivityString(payload, "url"),
-		})
-	default:
-		return ""
-	}
-}
-
 func liveActivityJSONObject(input string) (map[string]interface{}, bool) {
 	input = strings.TrimSpace(input)
 	if input == "" || !strings.HasPrefix(input, "{") {
@@ -1215,68 +977,6 @@ func liveActivityString(payload map[string]interface{}, key string) string {
 	return ""
 }
 
-func normalizedLiveActivityAction(tool string) string {
-	tool = strings.ToLower(strings.TrimSpace(tool))
-	if tool == "" {
-		return "use_tool"
-	}
-	var builder strings.Builder
-	for _, r := range tool {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			builder.WriteRune(r)
-		case r == '_' || r == '-':
-			builder.WriteByte('_')
-		}
-	}
-	if builder.Len() == 0 {
-		return "use_tool"
-	}
-	return builder.String()
-}
-
-func liveActivityStepFromRoleOutput(event RunEvent, text liveActivityText) string {
-	role := strings.ToLower(strings.TrimSpace(event.Role))
-	content := strings.TrimSpace(event.Content)
-	if content != "" && strings.HasPrefix(content, "{") {
-		if step := liveActivityStepFromJSONRoleOutput(content, text); step != "" {
-			return step
-		}
-	}
-	switch role {
-	case "agent":
-		return text.ProcessingRequest
-	default:
-		if content != "" && !strings.HasPrefix(content, "{") && !strings.HasPrefix(content, "[") {
-			return content
-		}
-		return text.ProcessingRequest
-	}
-}
-
-func liveActivityStepFromJSONRoleOutput(content string, text liveActivityText) string {
-	var payload map[string]interface{}
-	if err := json.Unmarshal([]byte(content), &payload); err != nil {
-		return ""
-	}
-	if _, ok := payload["final_answer"]; ok {
-		return text.PreparingAnswer
-	}
-	for _, key := range []string{"current_step", "summary", "reason"} {
-		if value, ok := payload[key].(string); ok {
-			if value = strings.TrimSpace(value); value != "" {
-				return value
-			}
-		}
-	}
-	if plan, ok := payload["plan"].([]interface{}); ok && len(plan) > 0 {
-		if first, ok := plan[0].(string); ok && strings.TrimSpace(first) != "" {
-			return text.PlanningPrefix + strings.TrimSpace(first)
-		}
-	}
-	return ""
-}
-
 func liveActivityOpenURLKind(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch {
@@ -1291,144 +991,6 @@ func liveActivityOpenURLKind(value string) string {
 	default:
 		return "link"
 	}
-}
-
-func liveActivityOpenURLApp(value string, text liveActivityText) string {
-	switch liveActivityOpenURLKind(value) {
-	case "web":
-		return text.Browser
-	case "sms":
-		return text.Messages
-	case "email":
-		return text.Mail
-	case "phone":
-		return text.Phone
-	default:
-		return ""
-	}
-}
-
-func liveActivityOpenURLCallStep(value string, text liveActivityText) string {
-	switch liveActivityOpenURLKind(value) {
-	case "web":
-		if value = strings.TrimSpace(value); value != "" {
-			return text.OpeningPrefix + value
-		}
-		return text.OpeningWebpage
-	case "sms":
-		return text.OpeningMessageComposer
-	case "email":
-		return text.OpeningEmailComposer
-	case "phone":
-		return text.OpeningPhone
-	default:
-		return text.OpeningLink
-	}
-}
-
-func liveActivityToolCallStep(tool string, text liveActivityText) string {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "screenshot":
-		return text.CheckingScreen
-	case "wait_for_stable_screen":
-		return text.WaitingForScreen
-	case toolOpenApp:
-		return text.OpeningApp
-	case toolOpenURL:
-		return text.OpeningLink
-	case "touch_gesture", "quick_action":
-		return text.ControllingPhone
-	case "mouse_move":
-		return text.MovingPointer
-	case "mouse_scroll":
-		return text.Scrolling
-	case "keyboard_text", "enter_text":
-		return text.TypingText
-	case "keyboard_tap":
-		return text.PressingKeys
-	case toolBridgeClipboard:
-		return text.UsingClipboard
-	case toolBridgeCalendar:
-		return text.UpdatingCalendar
-	case toolBridgeContacts:
-		return text.CheckingContacts
-	case toolBridgeNotification:
-		return text.UsingNotifications
-	case toolBridgeLocation:
-		return text.CheckingLocation
-	case toolBridgeHealth:
-		return text.ReadingHealthData
-	case "web_search", "wikipedia", "web_scraper":
-		return text.Searching
-	case "audio_volume":
-		return text.AdjustingAudio
-	case "weather":
-		return text.CheckingInformation
-	case "recall_memory", "recall_session_chunks", "recall_device_memory", "inspect_episode":
-		return text.RecallingContext
-	case "save_memory", "forget_memory":
-		return text.UpdatingMemory
-	case "skill_list", "skill_read", "skill_manage", "skill_mark_used":
-		return text.UsingSkills
-	case "request_user_action":
-		return text.WaitingForUserInput
-	default:
-		return ""
-	}
-}
-
-func liveActivityToolResultStep(tool string, text liveActivityText) string {
-	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "screenshot":
-		return text.ScreenChecked
-	case "wait_for_stable_screen":
-		return text.ScreenReady
-	case toolOpenApp:
-		return text.AppOpened
-	case toolOpenURL:
-		return text.LinkOpened
-	case "touch_gesture", "quick_action", "mouse_move", "mouse_scroll", "keyboard_tap", "keyboard_text", "enter_text":
-		return text.ActionSentCheckingResult
-	case "request_user_action":
-		return text.WaitingForUserInput
-	default:
-		if step := liveActivityToolCallStep(tool, text); step != "" {
-			return text.FinishedPrefix + step
-		}
-		return formatToolStep(text.Finished, tool)
-	}
-}
-
-func liveActivityToolErrorStep(tool string, text liveActivityText) string {
-	if step := liveActivityToolCallStep(tool, text); step != "" {
-		return text.ProblemWhilePrefix + strings.ToLower(step)
-	}
-	return formatToolStep(text.ToolFailed, tool)
-}
-
-func liveActivityAppFromToolCall(event RunEvent, text liveActivityText) string {
-	tool := strings.ToLower(strings.TrimSpace(event.ToolName))
-	if tool != toolOpenApp && tool != toolOpenURL && tool != toolBridgeOpenApp {
-		return ""
-	}
-	var payload map[string]interface{}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(event.ToolInput)), &payload); err != nil {
-		return ""
-	}
-	if value, ok := payload["app"].(string); ok {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	if value, ok := payload["name"].(string); ok {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	if value, ok := payload["url"].(string); ok && strings.TrimSpace(value) != "" {
-		return liveActivityOpenURLApp(value, text)
-	}
-	return ""
 }
 
 func truncateLiveActivityText(s string, limit int) string {
@@ -1453,7 +1015,7 @@ func (m *LiveActivityManager) Reconfigure(cfg LiveActivityConfig, locale string)
 	if m == nil {
 		return
 	}
-	m.locale.Store(normalizeVoiceNotificationLocale(locale))
+	m.locale.Store(liveActivityLocale(locale))
 	m.disabled.Store(!cfg.EnabledOrDefault())
 	if !cfg.EnabledOrDefault() {
 		m.mu.Lock()

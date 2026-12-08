@@ -122,7 +122,8 @@ func TestTaskTimelineStepHidesPrivateToolOutput(t *testing.T) {
 // scriptedTaskRunner hands each run to the test, which drives it through its
 // context and decides when it returns.
 type scriptedTaskRunner struct {
-	runs chan scriptedRun
+	runs                chan scriptedRun
+	cancellationRelease <-chan struct{}
 }
 
 type scriptedRun struct {
@@ -138,6 +139,9 @@ func (r *scriptedTaskRunner) Run(ctx context.Context, _ agenttask.Task, prompt s
 	case result := <-run.done:
 		return result, nil
 	case <-ctx.Done():
+		if r.cancellationRelease != nil {
+			<-r.cancellationRelease
+		}
 		return "", ctx.Err()
 	}
 }
@@ -192,7 +196,7 @@ func TestBackgroundTaskActivity(t *testing.T) {
 	}
 	first := runner.next(t)
 	activity.Event(task.ID, RunEvent{Type: runEventToolCall, ToolName: "screenshot"})
-	if state := server.liveActivity.Snapshot(task.ID); state == nil || state.TaskTitle != "Order a fruit tea" || state.CurrentStep != "Checking the screen" {
+	if state := server.liveActivity.Snapshot(task.ID); state == nil || state.TaskTitle != "Order a fruit tea" || state.Display.Detail != "Checking the screen" {
 		t.Fatalf("running task = %#v", state)
 	}
 
@@ -227,6 +231,59 @@ func TestBackgroundTaskActivity(t *testing.T) {
 	}
 }
 
+// A slow device call keeps ownership until it returns. Cancellation must be
+// visible immediately, and late progress must not restore the previous step.
+func TestBackgroundTaskActivityCancelingUntilRunnerStops(t *testing.T) {
+	server := &Server{logger: newTestLogger()}
+	server.liveActivity = NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
+	activity := server.BackgroundTaskActivity()
+	release := make(chan struct{})
+	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1), cancellationRelease: release}
+	manager := agenttask.NewManager(runner)
+	defer manager.Close()
+	defer close(release)
+	manager.SetLifecycleObserver(activity.Observe)
+	server.SetAgentTasks(manager)
+	task, err := manager.Create("Open Settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := runner.next(t)
+	voice := server.ClaimRealtimeVoiceSession(Config{}, RealtimeAudioRouteDevice)
+	defer server.EndRealtimeVoiceSession(voice, "")
+	// The running snapshot carries the words the phone shows for a stop tap.
+	var running struct {
+		LocalDisplay LiveActivityLocalDisplay `json:"local_display"`
+	}
+	encoded, err := json.Marshal(server.liveActivity.Snapshot(task.ID))
+	if err != nil || json.Unmarshal(encoded, &running) != nil {
+		t.Fatalf("running snapshot = %s, %v", encoded, err)
+	}
+	recorder := httptest.NewRecorder()
+	server.handleChatCancel(recorder, httptest.NewRequest(http.MethodPost, "/api/chat/cancel", strings.NewReader(`{"request_id":"`+task.ID+`"}`)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("cancel status = %d", recorder.Code)
+	}
+	select {
+	case <-run.ctx.Done():
+	default:
+		t.Fatal("runner did not receive cancellation")
+	}
+	activity.Event(task.ID, RunEvent{Type: runEventModelTurnStart})
+	activity.Event(task.ID, RunEvent{Type: runEventToolCall, ToolName: "screenshot"})
+	state := server.liveActivity.Snapshot(task.ID)
+	if state == nil || state.Display.Stage != LiveActivityStageCanceling || state.EndedAt != nil || state.CanStop || state.Display.TimerStartedAt != nil || !state.VoiceActive {
+		t.Fatalf("canceling task = %#v", state)
+	}
+	if running.LocalDisplay.Stopping != state.Display {
+		t.Fatalf("local_display.stopping = %#v, canceling display = %#v", running.LocalDisplay.Stopping, state.Display)
+	}
+	release <- struct{}{}
+	waitLiveActivity(t, server, task.ID, func(s *LiveActivityState) bool {
+		return s.Status == LiveActivityStatusCanceled && s.EndedAt != nil && s.VoiceActive
+	})
+}
+
 // The Live Activity's stop button cancels a running background task. A
 // finished one is left alone so its result is still announced, and a chat run
 // registered under the same ID is cancelled instead of the task.
@@ -246,6 +303,8 @@ func TestChatCancelStopsBackgroundTask(t *testing.T) {
 		server := &Server{logger: newTestLogger()}
 		tasks := &fakeAgentTasks{tasks: []agenttask.Task{tc.task}}
 		server.SetAgentTasks(tasks)
+		voice := server.ClaimRealtimeVoiceSession(Config{}, RealtimeAudioRouteDevice)
+		defer server.EndRealtimeVoiceSession(voice, "")
 		runCancelled := false
 		if tc.chatRun {
 			server.activeRuns = map[string]context.CancelFunc{"task_1": func() { runCancelled = true }}
@@ -255,6 +314,9 @@ func TestChatCancelStopsBackgroundTask(t *testing.T) {
 		var resp ChatCancelResponse
 		if err := json.NewDecoder(recorder.Body).Decode(&resp); err != nil || recorder.Code != http.StatusOK {
 			t.Fatalf("%s: code=%d err=%v", tc.name, recorder.Code, err)
+		}
+		if server.RealtimeVoiceStatus().State == "idle" {
+			t.Fatalf("%s: task cancellation ended voice", tc.name)
 		}
 		if tasks.cancelled != tc.want || runCancelled != tc.chatRun || resp.Status != tc.status {
 			t.Fatalf("%s: task cancelled=%q run cancelled=%t status=%q", tc.name, tasks.cancelled, runCancelled, resp.Status)
@@ -272,11 +334,20 @@ func TestRealtimeVoiceStopCancelsBackgroundTasks(t *testing.T) {
 		{"/api/realtime/voice/stop", false},
 		{"/api/realtime/voice/stop?tasks=1", true},
 	} {
-		server := &Server{logger: newTestLogger()}
+		server := &Server{logger: newTestLogger(), liveActivity: NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())}
 		tasks := &fakeAgentTasks{tasks: []agenttask.Task{{ID: "task_1", Status: agenttask.StatusRunning}}}
 		server.SetAgentTasks(tasks)
+		server.liveActivity.StartTask("task_1", "Do a task")
+		voice := server.ClaimRealtimeVoiceSession(Config{}, RealtimeAudioRouteDevice)
+		defer server.EndRealtimeVoiceSession(voice, "")
+		if !server.liveActivity.Snapshot("task_1").VoiceActive {
+			t.Fatal("voice indicator missing during task")
+		}
 		recorder := httptest.NewRecorder()
 		server.handleRealtimeVoiceStop(recorder, httptest.NewRequest(http.MethodPost, tc.target, nil))
+		if !voice.Stopped() || server.liveActivity.Snapshot("task_1").VoiceActive {
+			t.Fatal("voice stop did not clear voice independently")
+		}
 		if recorder.Code != http.StatusOK || tasks.cancelledAll != tc.want {
 			t.Fatalf("%s: code=%d cancelledAll=%t, want %t", tc.target, recorder.Code, tasks.cancelledAll, tc.want)
 		}

@@ -78,7 +78,7 @@ func (f *openURLBrowserFallback) run(ctx context.Context, url, reason string) (s
 	if len(browsers) == 0 {
 		return f.fail(ctx, url, fmt.Sprintf("no browser fallback for platform %q", platform), nil), nil
 	}
-	reportToolProgress(ctx, ToolProgress{Status: "running", Content: "Opening the browser through system search"})
+	reportToolProgress(ctx, ToolProgress{Key: toolProgressBrowserSearch})
 	var steps []string
 	browser := ""
 	for _, name := range browsers {
@@ -105,7 +105,7 @@ func (f *openURLBrowserFallback) run(ctx context.Context, url, reason string) (s
 		return f.fail(ctx, url, "browser did not open through system search", steps), nil
 	}
 
-	reportToolProgress(ctx, ToolProgress{Status: "running", Content: "Entering the link in the address bar"})
+	reportToolProgress(ctx, ToolProgress{Key: toolProgressEnterAddress})
 	engine := newTextInputEngineWithSleep(*f.search.hw, f.search.vision, f.search.sleep)
 	// Tapping the address bar can move it, for example above the keyboard,
 	// so it is located again after it is focused.

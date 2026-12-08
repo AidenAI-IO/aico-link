@@ -31,15 +31,64 @@ Agent 会合并状态变化引起的 Wake 通知，最多大约每 750 ms 发送
 
 ## 行为
 
-- `ready` / `connected`：Aico 可用。App 在进入后台之前或进入后台期间创建这个待机实时活动，使灵动岛始终是返回 Aico 配套 App 的入口。
-- `running`：显示任务标题、当前步骤、阶段、进度、停止状态，以及（如有）详细的 `tool_status` 生命周期。
-- `needs_app`：当某个操作需要配套 App 位于前台时，请用户返回 Aico 配套 App。
-- `waiting_user` 且 `current_action=request_user_input`：在 `request_user_action` 之后保持转交说明可见，以便用户在手机上接手操作。
-- `completed` / `failed` / `canceled`：在现有实时活动中保留终态文本，而不是立即替换为待机状态。
+实时活动显示什么由开发板决定。每份快照都带有一个 `display` 对象，其中包含 `stage` 以及手机要显示的全部文字，语言与 Agent 设置一致（`zh-CN` 或 `en-US`）。iOS 小组件只负责排版：stage 决定图标、颜色，以及是否显示已用时间计时器。
+
+- `standby`：没有活动或保留任务。开发板返回该状态及其文案（“待命” / “Ready”）。App 在进入后台之前或进入后台期间创建待机实时活动，使灵动岛始终是返回 Aico 配套 App 的入口；显示时使用开发板 `local_display` 中的文案。
+- `connecting` / `connected` / `disconnected`：手机的 USB 连接状态。开发板无法描述自己不在其上的链路，因此由手机决定何时进入这些状态；文案来自开发板的 `local_display`。
+- `thinking`、`acting`、`observing`、`answering`：任务正在执行。`observing` 涵盖截图及读取新截图的模型请求。纯文本模型请求会立即进入 `thinking`，而不是停留在上一个工具上。Realtime 和 Classic 模式下，`answering` 都显示“整理结果” / “Preparing results”，表示后台正在整理任务结果，不表示语音已经开始播放。
+- `recovering`：某个工具失败，任务仍在继续。不会显示错误文本，因为私密工具可能在错误中回显用户数据。
+- `waiting_app`：某个操作需要配套 App 位于前台。短状态显示 `点我跳转` / `Open app`，点击实时活动即可打开 Aico。
+- `waiting_user`：在 `request_user_action` 之后，转交说明会一直保持可见，直到用户接手，即使 Agent 回合已结束也是如此。
+- `completed` / `failed` / `canceled`：在现有实时活动中保留终态文本，而不是立即替换为待机状态。任务失败时显示固定说明（“任务没有完成，详情见 App” / “The task didn't finish; see the app”），不显示错误内容，原因与 `recovering` 相同。
+
+完成结果保留 30 秒。到期后，开发板发送合并 BLE Wake，并返回待命或下一个符合条件的任务。失败和已取消的结果最多保留五分钟。这些都是上限：新的活动会立即替换保留的 `completed`、`failed` 或 `canceled` 结果：新任务，或者用户的任意一轮输入，包括打字以及 Realtime、Classic 模式下的语音。因此对这轮输入的回复会在待命状态上播放。尚未解决的接管请求不会过期。
+
+App 维护返回入口时读取开发板当前快照，不再根据本地没有跟踪中的聊天就假定待命。刷新失败时保留现有显示。本地仅用于连接维护的更新不能覆盖任务或保留结果；原生更新队列也执行此规则，即使 JavaScript 错过了更新的板端状态也不会覆盖。确认物理断连时仍显示未连接。只有权威板端快照能将任务内容替换为待命。
+
+语音与任务进度相互独立。语音会话正在连接或运行时，`voice_active` 会在猫旁叠加小电话标记。Realtime 和 Classic 模式下，回复在手机上播放时，原生播放状态会将标记改为喇叭。只有 `standby` 会临时显示开发板的 `local_display.speaking_short`（“播报中” / “Speaking”）；任务步骤、保留的结果、接管请求和连接状态继续显示各自的文本。播放不改变任务的 `stage`、ID、计时或停止按钮。播放结束或被打断后，小组件显示最新的底层状态。可选的 `voice_playing` 标记属于 App 的 Activity 内容，不属于板端 API。语音开始和结束使用与任务变化相同的合并 BLE Wake；本机播放变化直接更新 ActivityKit，不依赖 JavaScript。
+
+待命时播放语音，展开态和锁屏可以显示本次回复前 160 个字符中的最多两行，替代通用的播报描述。Realtime 使用助手语音转写；Classic 使用送入 TTS 的文本。这是回复预览，不是逐字同步字幕。可选的 `playback_text` 消息通过本地语音连接传输；App 合并文本更新，并仅在播放期间填入 `voice_preview`。播放停止或被打断后移除可见文本。任务细节和保留结果始终优先，即使喇叭标记仍在显示。
+
+收起态和展开态顶部始终在左侧显示猫、电话标记和计时，右侧显示 `display.short`。展开态使用系统的 leading / trailing 区域避开摄像头。任务标题和有用的结果或接管说明放在下方。不单独显示跳转提示或重复的状态标题。
+
+在 iOS 17 及以上，展开态和锁屏右下角会按各操作的独立运行状态显示 44 pt 图标按钮：
+
+- 电话按钮通过 `LiveActivityIntent` POST `/api/realtime/voice/stop`，不带 `tasks=1`；任务继续运行。
+- 停止按钮将当前显示的 `request_id` POST 到 `/api/chat/cancel`；语音继续运行，不会取消之后成为当前任务的其他任务。
+
+Intent 在 App 进程内使用原生 USB 链路检查与 Keychain 鉴权，不需要将 App 切到前台，也不依赖 JavaScript。在网络请求或音频操作之前，App 先提交静默的本机处理中状态：对应按钮显示沙漏，任务取消显示“停止中”，隐藏旧操作的计时器，并禁用重复点击。旧快照不会覆盖处理中状态，且状态只作用于对应控制与任务 ID，不会提前宣告结束。本机语音释放与开发板请求并行执行。请求被接受后，App 获取开发板的权威组合快照；后台任务以 `canceling` 保持停止中，直到执行器真正退出，迟到的进度不会让它恢复执行状态。网络错误仅释放对应按钮的处理中状态，不会宣告成功。原生日志分别记录更新提交与请求接受的耗时；实际渲染时机由 iOS 决定。手机锁定时，iOS 可能要求先认证才能执行按钮。
 
 App 只在高价值的状态转换时请求一次性系统提醒：首次建立 USB ECM 连接、人工转交、恢复配套 App 到前台、完成和失败。普通的工具调用、进度变化和重复快照会静默更新。提醒按请求和状态转换去重；一个明确的新 USB 连接会话会获得新的连接事件 ID。
 
 在 App、Agent Web UI 或其他本地 Agent 入口启动的任务使用相同的快照和本地更新路径。
+
+## 显示状态
+
+`status` 仍表示任务生命周期。`display.stage` 描述当前呈现，不会给任务管理器新增状态。各 stage 的文案由开发板目录 `live_activity_display.go` 定义：
+
+| Stage | 标题（中文 / 英文） | 收起态短词（中文 / 英文） |
+| --- | --- | --- |
+| `thinking` | 思考中 / Thinking | 思考 / Think |
+| `acting` | 操作中 / Working | 工具专属短词，例如 打开应用 / Open app、点击 / Tap、长按 / Hold、滑动 / Swipe、输入 / Type |
+| `observing` | 查看屏幕 / Checking screen | 看屏幕 / Screen；等待页面稳定时为 等页面 / Wait |
+| `recovering` | 操作受阻 / Action blocked | 受阻 / Blocked |
+| `answering` | 整理结果 / Preparing results | 整理结果 / Summarize |
+| `waiting_app` | 打开 Aico App / Open Aico App | 点我跳转 / Open app |
+| `waiting_user` | 请你接管 / Your turn | 请求接管 / Take over |
+| `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
+| `completed` | 任务完成 / Task completed | 完成 / Done |
+| `failed` | 任务失败 / Task failed | 失败 / Failed |
+| `canceled` | 已停止 / Stopped | 已停止 / Stopped |
+| `standby` | Aico | 待命 / Ready |
+| `connecting` | 正在连接 Aico App / Connecting to Aico App | 连接中 / Linking |
+| `connected` | Aico App 已连接 / Aico App connected | 已连接 / Linked |
+| `disconnected` | 硬件已断开 / Hardware disconnected | 未连接 / Offline |
+
+多个中间步骤可以共用一个 stage。不同步骤即使 stage 不变，也会更新 `short` 和 `detail`；例如 Device CLI 批处理会在 `acting` 和 `observing` 中依次展示触屏、等待页面和读取屏幕。短词最多四个汉字或十个拉丁字符。
+
+任务语义以及实时活动显示的每一个文字都归开发板所有。App 和小组件只负责排版，不自行编写、翻译或保存文案。App 只决定开发板无法得知的内容：何时正在连接、已连接或离线，本机语音会话何时进行或播放，以及停止或挂断的点击正在处理中。这些状态的文案全部来自开发板的 `local_display`。
+
+管理器接受取消后，任务显示 `canceling`，说明为“正在结束当前操作” / “Finishing the current operation”，直到执行器停止。迟到的进度不能恢复执行状态，终态也不会被迟到的模型输出覆盖。
 
 ## 隐私与可用性边界
 
@@ -58,45 +107,60 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 ```json
 {
   "request_id": "chat_...",
+  "locale": "en-US",
   "status": "running",
-  "phase": "observing",
-  "task_title": "Open Settings",
-  "current_step": "Checking the current screen",
-  "current_action": "observe_screen",
-  "current_target": "",
-  "last_tool_name": "screenshot",
-  "tool_status": "running",
-  "tool_started_at": "2026-06-12T07:00:01Z",
+  "task_title": "Send the report",
+  "display": {
+    "stage": "observing",
+    "title": "Checking screen",
+    "short": "Screen",
+    "detail": "Reading the screen after the action",
+    "tool_label": "Touch",
+    "timer_started_at": "2026-06-12T07:00:01Z"
+  },
   "progress": 0.21,
   "shows_progress": true,
   "can_stop": true,
-  "requires_app": false,
+  "voice_active": true,
   "started_at": "2026-06-12T07:00:00Z",
   "updated_at": "2026-06-12T07:00:02Z"
 }
 ```
 
-状态值：
+`voice_active` 表示独立的语音会话，任务结束后仍然有效。`can_stop` 只控制当前任务的停止按钮。
 
+每份快照还带有 `local_display`，即手机自行显示的内容所用的文案，语言与 Agent 设置一致：
+
+- `standby`、`connecting`、`connected`、`disconnected`：手机无法询问开发板时进入的状态的完整显示内容。
+- `stopping`：点击停止后、开发板响应之前显示的 `canceling` 内容。
+- 回复在手机上播放时使用 `speaking_short` 和 `speaking_title`，语音会话进行但没有播放时使用 `voice_active_title`。
+- `end_voice`、`ending_voice`、`stop_task`：控制按钮的名称。
+
+App 按语言保留最新的 `local_display`，这是它唯一的一份文案。收到之前不会显示这些状态；开发板可访问时会先读取它的快照。
+
+`status` 表示任务生命周期：
+
+- `ready`：没有活动或保留任务，显示待命。
 - `running`：任务正在执行。
-- `needs_app`：用户必须返回配套 App。
-- `completed`：任务已完成。
-- `failed`：任务失败；`last_error` 可能包含一段可安全显示的摘要。
-- `canceled`：请求已被取消或中断。
+- `needs_app`：用户必须在手机上操作（`waiting_app` 或 `waiting_user`）。
+- `completed`、`failed`、`canceled`：任务已结束。
 
-结构化字段包括：
+`display` 是手机显示的内容：
 
-- `phase`：`planning`、`observing`、`acting`、`phone_bridge`、`waiting_app`、`waiting_user`、`verifying` 或 `answering`。
-- `current_action`：机器可读的操作，例如 `open_app`、`observe_screen`、`control_phone`、`clipboard` 或 `calendar`。
-- `current_target`：简短的显示目标。不应把敏感输入放入此字段。
-- `current_app`：已知时为当前目标 App。
-- `requires_app`：用户是否必须把配套 App 恢复到前台。
-- `tool_status`：详细的生命周期状态。当前取值为 `processing`、`thinking`、`running`、`preparing`、`verifying`、`succeeded`、`failed`、`retrying`、`waiting_app` 和 `waiting_user`。终态仍以任务级的 `status` 为准。
-- `tool_started_at`：当前正在计时的工具的可选开始时间。iOS 客户端用它在本地渲染已用时间，并在非计时状态和终态下清除计时器。
+- `stage`：取值见[显示状态](#显示状态)；仅当 `/api/live-activity/current` 没有可显示的任务时为 `standby`。
+- `title`：完整状态名称，供辅助功能和系统提醒使用。
+- `short`：灵动岛收起态的短词，最多四个汉字或十个拉丁字符，跳转提示为 `点我跳转`。
+- `detail`：当前步骤。
+- `tool_label`：当前步骤所用工具的名称（如有）。不在开发板目录中的工具显示为通用的“使用工具”，绝不显示其标识符。
+- `timer_started_at`：已用时间计时器的起点；缺省时不显示计时器。
 
-普通模型输出使用 `tool_status=processing`。只有非空的流式推理增量才会把它改为 `thinking`；实时活动使用安全的固定文案，不显示原始推理流。成功的 App 启动请求会一直使用 `verifying`，直到之后的屏幕观察能确认目标 App 已可见。
+每个工具的名称、短词和步骤文案都集中在开发板的一份目录中（`live_activity_display.go`）。工具在调用过程中通过 key 上报进度，由目录翻译，因此不会有未翻译的步骤到达手机。聊天中的 `tool_call` 和 `tool_result` 消息也带有相同的 `tool_label`。
 
-Device CLI 会在 shell 内执行每项设备操作时更新当前任务。一次批处理可以在一个 BLE 更新间隔内执行多项操作。卡片显示最新动作，并在 Bridge 操作需要时提示用户返回 Aico。CLI 进度使用本地化标签，省略原始命令、工具输出和私密参数。
+成功的 App 启动请求会进入 `observing`。截图及随后分析该截图的模型请求也使用 `observing`；上下文中保留的旧截图不会让之后的纯文本请求显示为看屏幕。不会显示原始模型推理。
+
+iOS 小组件在各 stage 中使用同一只分层黑猫，只改变眼睛、爪子、尾巴和小道具。素材与姿势定义保存在 App 扩展中，不随开发板数据传输。只有 stage 变化时才使用 1.2 秒的 SwiftUI 数据过渡动画。减少动态效果与全天候显示使用静态最终姿势，iOS 16 使用系统的过渡时长。参见 [Apple 动画指南](https://developer.apple.com/documentation/widgetkit/animating-data-updates-in-widgets-and-live-activities)。
+
+Device CLI 会在 shell 内执行每项设备操作时更新当前任务，包括等待页面稳定和最后读取屏幕。一次批处理可以在一个 BLE 更新间隔内执行多项操作。CLI 进度省略原始命令、工具输出和私密参数。
 
 `phone_app_state` 事件还会报告 `return_entry` 和 `return_entry_available`。当 iOS App 处于后台或非活动状态时，它可以报告 `return_entry="dynamic_island"`，让开发板端的恢复逻辑知道有一个可见的配套 App 入口可以把用户带回 App。
 
@@ -117,7 +181,7 @@ GET /api/live-activity/status?request_id=<id>
     "request_id": "chat_...",
     "status": "running",
     "task_title": "Open Settings",
-    "current_step": "Checking the current screen",
+    "display": {"stage": "observing", "title": "Checking screen", "short": "Screen", "detail": "Checking the screen", "tool_label": "Look at screen"},
     "progress": 0.21,
     "shows_progress": true,
     "can_stop": true
@@ -133,10 +197,10 @@ GET /api/live-activity/status?request_id=<id>
 GET /api/live-activity/current?phone_id=<stable-phone-id>
 ```
 
-当不存在匹配的活动任务或保留任务时：
+当不存在匹配的活动任务或保留任务时，接口返回带独立语音标记的待命状态：
 
 ```json
-{"status":"not_found"}
+{"status":"ok","live_activity":{"request_id":"aico_standby","status":"ready","voice_active":true,"can_stop":false,"display":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"local_display":{"standby":{"stage":"standby","title":"Aico","short":"Ready","detail":""},"connecting":{...},"connected":{...},"disconnected":{...},"stopping":{...},"speaking_title":"Speaking","speaking_short":"Speaking","voice_active_title":"Voice conversation active","end_voice":"End voice","ending_voice":"Ending voice","stop_task":"Stop task"}}}
 ```
 
 `GET /api/chat/result?request_id=<id>&offset=<n>` 也包含 `live_activity` 字段，因此前台聊天轮询可以通过同一个本地原生模块更新 ActivityKit。
@@ -164,7 +228,7 @@ iOS App 可以选择设置 `LIVE_ACTIVITY_PHONE_ID`。为空时，原生层会�
 
 1. 将 iPhone 与开发板配对，并通过 `/api/bluetooth/status` 确认 `wake_subscriber=true`。
 2. 通过 USB 连接手机，确认它可以访问 `http://192.168.42.1:8080/api/live-activity/current`。
-3. 将 App 切到后台，确认已存在一个 `Aiden Ready` 实时活动。
+3. 将 App 切到后台，确认已存在待命实时活动：标题为 `Aico`，短词随 Agent 语言为 `待命` 或 `Ready`。
 4. 从 Agent Web UI 启动一个任务，确认卡片在不重新打开 App 的情况下变为 `running`。
 5. 触发 `request_user_action`，确认卡片只提醒一次、显示建议操作，并在 Agent 轮次停止后保持在转交状态。
 6. 确认完成和失败的文本保持可见并只提醒一次；普通的进度和工具更新不得触发提醒。

@@ -62,9 +62,10 @@ type AfterToolCallHook func(context.Context, ToolCall, ToolResult) ToolResult
 // bridge. Observers may update local derived state but must not mutate results.
 type ToolResultObserver func(context.Context, ToolCall, ToolResult)
 
+// ToolProgress names a step inside a running tool. Key selects the step's
+// stage and words from liveActivityProgressSteps.
 type ToolProgress struct {
-	Status  string
-	Content string
+	Key string
 }
 
 type toolProgressContextKey struct{}
