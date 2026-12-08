@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -26,6 +27,11 @@ func runCommand(timeout time.Duration, env []string, input []byte, name string, 
 }
 
 func runCommandContext(parent context.Context, timeout time.Duration, env []string, input []byte, name string, args ...string) commandResult {
+	return runCommandWithStderr(parent, timeout, env, input, nil, name, args...)
+}
+
+// runCommandWithStderr captures stdout alone when stderr is routed to a writer.
+func runCommandWithStderr(parent context.Context, timeout time.Duration, env []string, input []byte, stderr io.Writer, name string, args ...string) commandResult {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -34,8 +40,14 @@ func runCommandContext(parent context.Context, timeout time.Duration, env []stri
 		cmd.Env = os.Environ()
 	}
 	cmd.Stdin = bytes.NewReader(input)
-	output, err := cmd.CombinedOutput()
-	result := commandResult{Output: output, ExitCode: 0}
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = &output
+	}
+	err := cmd.Run()
+	result := commandResult{Output: output.Bytes(), ExitCode: 0}
 	if ctx.Err() != nil {
 		result.TimedOut = true
 		result.ExitCode = -1
@@ -49,7 +61,7 @@ func runCommandContext(parent context.Context, timeout time.Duration, env []stri
 		result.ExitCode = exitErr.ExitCode()
 	} else {
 		result.ExitCode = 127
-		if len(output) == 0 {
+		if output.Len() == 0 {
 			result.Output = []byte(err.Error())
 		}
 	}
