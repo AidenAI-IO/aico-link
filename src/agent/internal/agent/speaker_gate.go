@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -73,11 +74,18 @@ func (g *SpeakerGate) Status() (enabled bool, count int, threshold float64, err 
 }
 
 func (g *SpeakerGate) Enroll(id string, pcm []int16) error {
+	return g.enroll(context.Background(), id, pcm)
+}
+
+func (g *SpeakerGate) enroll(ctx context.Context, id string, pcm []int16) error {
 	if g == nil || g.Embedder == nil || g.Store == nil {
 		return fmt.Errorf("speaker gate is not configured")
 	}
-	embedding, err := enrollSpeakerEmbedding(g.Embedder, pcm)
+	embedding, err := enrollSpeakerEmbedding(ctx, g.Embedder, pcm)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return g.Store.Save(NormalizeSpeakerProfileID(id), embedding)

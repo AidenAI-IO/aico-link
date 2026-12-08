@@ -135,9 +135,7 @@ func (g *helperUIGrounder) Detect(ctx context.Context, rgb []byte, width, height
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.idleTimer != nil {
-		g.idleTimer.Stop()
-	}
+	g.stopIdleCloseLocked()
 	defer g.scheduleIdleCloseLocked()
 	boxes, err := g.detectLocked(ctx, rgb, width, height)
 	if err != nil && g.cmd == nil && g.isResident() {
@@ -335,9 +333,7 @@ func (g *helperUIGrounder) releaseIfNotResident() {
 	if g.isResident() {
 		return
 	}
-	if g.idleTimer != nil {
-		g.idleTimer.Stop()
-	}
+	g.stopIdleCloseLocked()
 	_ = g.closeLocked()
 }
 
@@ -348,9 +344,7 @@ func (g *helperUIGrounder) warm() {
 	if !g.isResident() {
 		return
 	}
-	if g.idleTimer != nil {
-		g.idleTimer.Stop()
-	}
+	g.stopIdleCloseLocked()
 	if err := g.ensureStartedLocked(); err != nil {
 		logging.Warnf("agent", "ui_grounding", "preload grounding helper: %v", err)
 		return
@@ -367,15 +361,25 @@ func (g *helperUIGrounder) scheduleIdleCloseLocked() {
 	if g.cmd == nil || g.idleTimeout <= 0 || g.isResident() {
 		return
 	}
-	if g.idleTimer == nil {
-		g.idleTimer = time.AfterFunc(g.idleTimeout, func() {
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			g.closeLocked()
-		})
-		return
+	var timer *time.Timer
+	timer = time.AfterFunc(g.idleTimeout, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		// A stopped callback may still be waiting for mu when a new
+		// detection completes or residency is enabled.
+		if g.idleTimer == timer && !g.isResident() {
+			g.idleTimer = nil
+			_ = g.closeLocked()
+		}
+	})
+	g.idleTimer = timer
+}
+
+func (g *helperUIGrounder) stopIdleCloseLocked() {
+	if g.idleTimer != nil {
+		g.idleTimer.Stop()
+		g.idleTimer = nil
 	}
-	g.idleTimer.Reset(g.idleTimeout)
 }
 
 // Close stops the helper process, if running.
@@ -385,9 +389,7 @@ func (g *helperUIGrounder) Close() error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.idleTimer != nil {
-		g.idleTimer.Stop()
-	}
+	g.stopIdleCloseLocked()
 	return g.closeLocked()
 }
 

@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,33 +21,73 @@ func (s *Server) handleSpeakerAPI(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		path = "/"
 	}
-	gate := NewSpeakerGateFromConfig(s.runtime.ConfigSnapshot())
+	gate := s.runtime.NewSpeakerGate(s.runtime.ConfigSnapshot())
 
 	switch {
 	case path == "/status" && r.Method == http.MethodGet:
 		s.writeSpeakerStatus(w, gate)
 	case path == "/profiles" && r.Method == http.MethodGet:
 		s.writeSpeakerProfiles(w, gate)
-	case path == "/enroll" && r.Method == http.MethodPost:
-		s.handleSpeakerEnroll(w, r, gate)
-	case path == "/enroll/capture" && r.Method == http.MethodPost:
-		s.handleSpeakerEnrollCapture(w, r, gate)
+	case (path == "/enroll" || path == "/enroll/capture") && r.Method == http.MethodPost:
+		ctx, done, err := s.beginSpeakerEnrollment(r.Context())
+		if err != nil {
+			s.writeSpeakerEnrollError(w, err)
+			return
+		}
+		defer done()
+		r = r.WithContext(ctx)
+		if path == "/enroll/capture" {
+			s.handleSpeakerEnrollCapture(w, r, gate)
+		} else {
+			s.handleSpeakerEnroll(w, r, gate)
+		}
 	case strings.HasPrefix(path, "/profiles/") && r.Method == http.MethodDelete:
 		id := strings.TrimPrefix(path, "/profiles/")
 		if err := gate.Delete(id); err != nil {
 			writeSpeakerError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.runtime.refreshSpeakerModels()
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		writeSpeakerError(w, http.StatusNotFound, "not found")
 	}
 }
 
+var errSpeakerEnrollmentBusy = errors.New("speaker enrollment is busy, please try again")
+
+// Both enrollment endpoints share one slot, including while waiting for an
+// active speaker verification to finish.
+func (s *Server) beginSpeakerEnrollment(ctx context.Context) (context.Context, func(), error) {
+	s.speakerEnrollMu.Lock()
+	defer s.speakerEnrollMu.Unlock()
+	if s.closing.Load() {
+		return nil, nil, errSpeakerModelsClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if s.speakerEnrollCancel != nil {
+		return nil, nil, errSpeakerEnrollmentBusy
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.speakerEnrollCancel = cancel
+	return ctx, func() {
+		cancel()
+		s.speakerEnrollMu.Lock()
+		s.speakerEnrollCancel = nil
+		s.speakerEnrollMu.Unlock()
+	}, nil
+}
+
 func (s *Server) handleSpeakerEnrollCapture(w http.ResponseWriter, r *http.Request, gate *SpeakerGate) {
 	id := NormalizeSpeakerProfileID(r.URL.Query().Get("id"))
 	pcm, err := s.captureSpeakerEnrollmentPCM(r.Context())
 	if err != nil {
+		if r.Context().Err() != nil {
+			s.writeSpeakerEnrollError(w, r.Context().Err())
+			return
+		}
 		status := http.StatusBadRequest
 		if strings.Contains(err.Error(), "busy") {
 			status = http.StatusConflict
@@ -56,12 +98,13 @@ func (s *Server) handleSpeakerEnrollCapture(w http.ResponseWriter, r *http.Reque
 		writeSpeakerError(w, status, err.Error())
 		return
 	}
-	if err := gate.Enroll(id, pcm); err != nil {
+	if err := gate.enroll(r.Context(), id, pcm); err != nil {
 		logging.Warnf("agent", "speaker", "enroll embed failed id=%s: %v", id, err)
-		writeSpeakerError(w, http.StatusBadRequest, err.Error())
+		s.writeSpeakerEnrollError(w, err)
 		return
 	}
 	logging.Infof("agent", "speaker", "enrolled profile id=%s source=board_capture samples=%d", id, len(pcm))
+	s.runtime.refreshSpeakerModels()
 	writeJSON(w, map[string]any{"id": id, "status": "enrolled", "source": "board_capture"})
 }
 
@@ -125,11 +168,25 @@ func (s *Server) handleSpeakerEnroll(w http.ResponseWriter, r *http.Request, gat
 		writeSpeakerError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := gate.Enroll(id, pcm); err != nil {
-		writeSpeakerError(w, http.StatusBadRequest, err.Error())
+	if err := gate.enroll(r.Context(), id, pcm); err != nil {
+		s.writeSpeakerEnrollError(w, err)
 		return
 	}
+	s.runtime.refreshSpeakerModels()
 	writeJSON(w, map[string]any{"id": id, "status": "enrolled", "source": "upload"})
+}
+
+func (s *Server) writeSpeakerEnrollError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	switch {
+	case s.closing.Load() || errors.Is(err, errSpeakerModelsClosed):
+		status = http.StatusServiceUnavailable
+	case errors.Is(err, errSpeakerEnrollmentBusy):
+		status = http.StatusConflict
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		status = http.StatusRequestTimeout
+	}
+	writeSpeakerError(w, status, err.Error())
 }
 
 func writeSpeakerError(w http.ResponseWriter, status int, message string) {

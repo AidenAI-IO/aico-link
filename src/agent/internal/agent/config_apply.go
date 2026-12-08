@@ -348,6 +348,13 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	r.config = cfg
 	r.tools = tools
 	r.configMu.Unlock()
+	if current.InputModeOrDefault() != cfg.InputModeOrDefault() ||
+		current.VoiceSpeakerGateEnabledOrDefault() != cfg.VoiceSpeakerGateEnabledOrDefault() ||
+		current.VoiceSpeakerToolsDir != cfg.VoiceSpeakerToolsDir ||
+		current.VoiceSpeakerModelDir != cfg.VoiceSpeakerModelDir ||
+		current.VoiceSpeakerStoreDir != cfg.VoiceSpeakerStoreDir {
+		r.refreshSpeakerModels()
+	}
 	if current.UIGroundingEnabledOrDefault() != cfg.UIGroundingEnabledOrDefault() {
 		setUIGroundingResident(cfg.UIGroundingEnabledOrDefault())
 	}

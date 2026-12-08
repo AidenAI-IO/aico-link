@@ -290,6 +290,7 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 		}
 		configureClassicUserAgent(c.runtime, cfg, c.tasks)
 	}
+	dialog.WarmInput()
 	cfg.Benchmark = c.runtime.ConfigSnapshot().Benchmark
 	c.cfg = cfg
 	c.stop = make(chan struct{})

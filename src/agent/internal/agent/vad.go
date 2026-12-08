@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -352,7 +353,10 @@ func (v *AudioVAD) Close() error {
 	if v.turnDetector != nil {
 		turnErr = v.turnDetector.Close()
 	}
-	scorerErr := v.scorer.Close()
+	var scorerErr error
+	if v.scorer != nil {
+		scorerErr = v.scorer.Close()
+	}
 	if turnErr != nil {
 		return turnErr
 	}
@@ -383,6 +387,11 @@ type helperVADScorer struct {
 	modelPath   string
 	weightsPath string
 	helperPath  string
+
+	startMu     sync.Mutex
+	closed      bool
+	cancelStart context.CancelFunc
+	exited      chan struct{} // closed by the wait goroutine for the last helper
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
@@ -455,7 +464,7 @@ func (s *helperVADScorer) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.cmd == nil {
+	if s.cmd == nil || s.clearExitedLocked() {
 		return nil
 	}
 	if _, err := s.stdin.Write([]byte{'R'}); err != nil {
@@ -482,15 +491,76 @@ func (s *helperVADScorer) Reset() error {
 }
 
 func (s *helperVADScorer) Close() error {
+	// Cancel readiness before waiting for the inference lock, which the
+	// startup path holds until the helper has sent READY.
+	s.startMu.Lock()
+	s.closed = true
+	if s.cancelStart != nil {
+		s.cancelStart()
+	}
+	s.startMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.closeLocked()
 }
 
+func (s *helperVADScorer) sameModel(other *helperVADScorer) bool {
+	return s != nil && other != nil && s.backend == other.backend &&
+		s.helperPath == other.helperPath && s.weightsPath == other.weightsPath &&
+		(s.backend == "cpu" || s.modelPath == other.modelPath)
+}
+
+// hasExited checks reuse eligibility without waiting for an in-progress preload.
+func (s *helperVADScorer) hasExited() bool {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	select {
+	case <-s.exited:
+		return true
+	default:
+		return s.closed
+	}
+}
+
+func (s *helperVADScorer) clearExitedLocked() bool {
+	select {
+	case <-s.exited:
+		s.cmd, s.stdin, s.stdout, s.waitErr = nil, nil, nil, nil
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *helperVADScorer) warm() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ensureStarted()
+}
+
 func (s *helperVADScorer) ensureStarted() error {
-	if s.cmd != nil {
+	s.startMu.Lock()
+	if s.closed {
+		s.startMu.Unlock()
+		return context.Canceled
+	}
+	if s.cmd != nil && !s.clearExitedLocked() {
+		s.startMu.Unlock()
 		return nil
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancelStart = cancel
+	s.startMu.Unlock()
+
+	installed := false
+	defer func() {
+		s.startMu.Lock()
+		s.cancelStart = nil
+		s.startMu.Unlock()
+		if !installed {
+			cancel()
+		}
+	}()
 
 	args := []string{}
 	if s.backend != "cpu" {
@@ -499,7 +569,7 @@ func (s *helperVADScorer) ensureStarted() error {
 	if s.weightsPath != "" {
 		args = append(args, "--weights", s.weightsPath)
 	}
-	cmd := exec.Command(s.helperPath, args...)
+	cmd := exec.CommandContext(ctx, s.helperPath, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open VAD helper stdin: %w", err)
@@ -522,9 +592,12 @@ func (s *helperVADScorer) ensureStarted() error {
 	go logVADHelperStderr(s.backend, stderrPipe)
 
 	reader := bufio.NewReader(stdoutPipe)
-	line, err := readHelperLineWithTimeout(cmd, reader, "wait for VAD helper readiness", vadHelperReadinessTimeout)
+	line, err := readHelperLine(ctx, cmd, reader, "wait for VAD helper readiness", vadHelperReadinessTimeout)
 	if err != nil {
 		_ = terminateCommand(cmd)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("wait for VAD helper readiness: %w", err)
 	}
 	line = strings.TrimSpace(line)
@@ -540,9 +613,18 @@ func (s *helperVADScorer) ensureStarted() error {
 	s.cmd = cmd
 	s.stdin = stdin
 	s.stdout = reader
-	s.waitErr = make(chan error, 1)
+	waitErr := make(chan error, 1)
+	exited := make(chan struct{})
+	s.waitErr = waitErr
+	s.startMu.Lock()
+	s.exited = exited
+	s.startMu.Unlock()
+	installed = true
 	go func() {
-		s.waitErr <- cmd.Wait()
+		err := cmd.Wait()
+		cancel()
+		close(exited)
+		waitErr <- err
 	}()
 	return nil
 }
@@ -552,6 +634,10 @@ func (s *helperVADScorer) readLineWithTimeout(operation string) (string, error) 
 }
 
 func readHelperLineWithTimeout(cmd *exec.Cmd, reader *bufio.Reader, operation string, timeout time.Duration) (string, error) {
+	return readHelperLine(context.Background(), cmd, reader, operation, timeout)
+}
+
+func readHelperLine(ctx context.Context, cmd *exec.Cmd, reader *bufio.Reader, operation string, timeout time.Duration) (string, error) {
 	if reader == nil {
 		return "", fmt.Errorf("%s: VAD helper stdout is closed", operation)
 	}
@@ -567,6 +653,8 @@ func readHelperLineWithTimeout(cmd *exec.Cmd, reader *bufio.Reader, operation st
 	select {
 	case res := <-result:
 		return res.line, res.err
+	case <-ctx.Done():
+		return "", ctx.Err()
 	case <-timer.C:
 		if cmd != nil && cmd.Process != nil {
 			_ = cmd.Process.Kill()
