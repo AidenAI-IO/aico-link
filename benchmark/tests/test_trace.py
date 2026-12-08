@@ -616,6 +616,16 @@ def test_delegated_task_response_text_prefers_full_completed_episode_over_trunca
     assert delegated_task_response_text(task_details, in_progress) == truncated_result
     # Without a completed episode answer, fall back to task.result.
     assert delegated_task_response_text(task_details, []) == truncated_result
+    # Rejected/unsuccessful episodes must NOT supply final_answer when task.result is empty.
+    rejected_ep = [{
+        "id": "ep-w2",
+        "task_id": "task-1",
+        "status": "active",
+        "outcome": {"success": False, "final_answer": "unverified draft answer"},
+    }]
+    empty_with_error = [{"task": {"id": "task-1", "status": "failed", "result": "", "error": "verifier rejected"}, "timeline": {"steps": []}}]
+    assert delegated_task_response_text(empty_with_error, rejected_ep) == "verifier rejected"
+    assert delegated_task_response_text([], rejected_ep) == ""
 
 
 def test_partial_worker_fold_does_not_drop_foreground_calls_and_empty_worker_clears_fg_outcome():

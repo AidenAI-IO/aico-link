@@ -718,3 +718,58 @@ def test_fetch_task_episodes_paginates_all_pages_and_flags_incomplete_fetches():
     retained = client2.fetch_task_episodes("t-partial", wait_sec=0.06, poll_sec=0.02)
     assert [e["id"] for e in retained] == ["ep-p1"]
     assert "t-partial" in client2._incomplete_episode_task_ids
+
+    # Shorter partial retry must retain entries collected on an earlier sweep.
+    sweep_calls = {"n": 0}
+    client3 = AgentClient(base_url="http://test")
+
+    def fake_get_shorter_retry(path, timeout=5):
+        sweep_calls["n"] += 1
+        if sweep_calls["n"] == 1:
+            return 200, json.dumps({"episodes": [{"id": "ep-1", "task_id": "t-retry", "status": "active"}], "has_more": True}).encode()
+        if sweep_calls["n"] == 2:
+            return 200, json.dumps({"episodes": [{"id": "ep-2", "task_id": "t-retry", "status": "active"}], "has_more": True}).encode()
+        if sweep_calls["n"] == 3:
+            raise AgentTimeoutError("page 3 timeout")
+        if sweep_calls["n"] == 4:
+            return 200, json.dumps({"episodes": [{"id": "ep-1", "task_id": "t-retry", "status": "active"}], "has_more": True}).encode()
+        raise AgentTimeoutError("page 2 timeout")
+
+    client3._get = fake_get_shorter_retry
+    client3.get_episode = lambda ep_id: {"id": ep_id, "task_id": "t-retry", "status": "active", "events": []}
+    retained_multi = client3.fetch_task_episodes("t-retry", wait_sec=0.06, poll_sec=0.02)
+    assert [e["id"] for e in retained_multi] == ["ep-1", "ep-2"]
+    assert "t-retry" in client3._incomplete_episode_task_ids
+
+    # Unrelated episodes (e.g. older daemon ignoring ?task_id=) must be rejected and marked incomplete.
+    client4 = AgentClient(base_url="http://test")
+    client4._get = lambda path, timeout=5: (
+        200,
+        json.dumps({"episodes": [{"id": "ep-other", "status": "active"}, {"id": "ep-match", "status": "active"}]}).encode(),
+    )
+    client4.get_episode = lambda ep_id: (
+        {"id": ep_id, "task_id": "t-want", "status": "active", "events": []}
+        if ep_id == "ep-match"
+        else {"id": ep_id, "task_id": "t-other", "status": "active", "events": []}
+    )
+    filtered = client4.fetch_task_episodes("t-want", wait_sec=0.02, poll_sec=0.01)
+    assert [e["id"] for e in filtered] == ["ep-match"]
+    assert "t-want" in client4._incomplete_episode_task_ids
+
+
+def test_submit_worker_chat_tracks_request_id_on_incomplete_read(monkeypatch):
+    import http.client
+    import urllib.request
+
+    class TruncatedResponse:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): raise http.client.IncompleteRead(b'{"request_id":')
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: TruncatedResponse())
+    client = AgentClient(base_url="http://test", benchmark_token="tok")
+    with pytest.raises(AgentRequestError) as exc_info:
+        client.submit_worker_chat("quiz", timeout_sec=5)
+    assert exc_info.value.request_id
+    assert exc_info.value.request_id in client._pending_chat_request_ids

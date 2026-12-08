@@ -3594,7 +3594,7 @@ func (s *Server) handleBenchmarkWorkerChat(w http.ResponseWriter, r *http.Reques
 		)
 		if strings.TrimSpace(s.runtime.ConfigSnapshot().ConfigDir) != "" {
 			result, runErr = s.runtime.RunWorker(ctx, workerTaskID, runReq)
-			s.runtime.ReleaseWorker(workerTaskID)
+			s.runtime.FinishWorker(workerTaskID)
 		} else {
 			result, runErr = s.runtime.Run(ctx, runReq)
 		}

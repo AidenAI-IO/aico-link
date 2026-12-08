@@ -1230,6 +1230,10 @@ def test_agent_prompt_setup_raises_when_delegated_worker_does_not_complete(task_
     from runner.agent_client import ChatResponse
 
     class NonCompletingDelegatedClient(RecordingSetupClient):
+        def __init__(self):
+            super().__init__()
+            self._pending_agent_task_ids: set[str] = set()
+
         def chat(self, prompt, timeout_sec=90):
             return ChatResponse(
                 response="I'm on it.",
@@ -1241,8 +1245,13 @@ def test_agent_prompt_setup_raises_when_delegated_worker_does_not_complete(task_
         def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
             return [{"task": dict(task_payload), "timeline": {"steps": []}}]
 
+    client = NonCompletingDelegatedClient()
     with pytest.raises(ResetError, match=error_pattern):
-        per_task_setup(NonCompletingDelegatedClient(), {"type": "agent_prompt", "prompt": "Open Settings"})
+        per_task_setup(client, {"type": "agent_prompt", "prompt": "Open Settings"})
+    if task_payload.get("pending_user_action") is not None:
+        assert task_payload["id"] in client._pending_agent_task_ids
+    else:
+        assert task_payload["id"] not in client._pending_agent_task_ids
 
 
 def test_seed_notification_consolidate_returns_consolidation_memory_ids():

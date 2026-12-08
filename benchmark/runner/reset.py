@@ -465,18 +465,33 @@ def _per_task_setup_agent_prompt(client: AgentClient, setup: dict[str, Any], *, 
             raise ResetError(f"setup agent_prompt delegated task timed out: {e}") from e
         except AgentRequestError as e:
             raise ResetError(f"setup agent_prompt delegated task failed: {e}") from e
+        def _track_non_terminal_tasks() -> None:
+            pending_tasks = getattr(client, "_pending_agent_task_ids", None)
+            if not isinstance(pending_tasks, set):
+                return
+            for candidate in task_details:
+                c_task = candidate.get("task") if isinstance(candidate, dict) else None
+                if not isinstance(c_task, dict):
+                    continue
+                c_id = str(c_task.get("id") or "").strip()
+                c_status = str(c_task.get("status") or "").strip().lower()
+                if c_id and c_status not in {"completed", "failed", "cancelled"}:
+                    pending_tasks.add(c_id)
+
         for detail in task_details:
             task_obj = detail.get("task") if isinstance(detail, dict) else None
             if not isinstance(task_obj, dict):
                 continue
             status = str(task_obj.get("status") or "").strip().lower()
             if status in {"failed", "cancelled"}:
+                _track_non_terminal_tasks()
                 err_msg = str(task_obj.get("error") or status).strip()
                 raise ResetError(
                     f"setup agent_prompt delegated task {task_obj.get('id')!r} {status}: {err_msg}"
                 )
             pending_action = task_obj.get("pending_user_action")
             if pending_action is not None:
+                _track_non_terminal_tasks()
                 action_text = (
                     str(
                         pending_action.get("reason")

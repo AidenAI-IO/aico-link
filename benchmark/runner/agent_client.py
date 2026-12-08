@@ -1,5 +1,6 @@
 from __future__ import annotations
 import dataclasses as dc
+import http.client
 import json
 import socket
 import time
@@ -152,7 +153,7 @@ class AgentClient:
             if isinstance(e.reason, socket.timeout):
                 raise AgentTimeoutError(str(e)) from e
             raise AgentRequestError(str(e)) from e
-        except (ConnectionResetError, ConnectionError, OSError) as e:
+        except (ConnectionResetError, ConnectionError, OSError, http.client.HTTPException) as e:
             raise AgentRequestError(str(e)) from e
 
     def _get(self, path: str, timeout: float = 5) -> tuple[int, bytes]:
@@ -168,7 +169,7 @@ class AgentClient:
             if isinstance(e.reason, socket.timeout):
                 raise AgentTimeoutError(str(e)) from e
             raise AgentRequestError(str(e)) from e
-        except (ConnectionResetError, ConnectionError, OSError) as e:
+        except (ConnectionResetError, ConnectionError, OSError, http.client.HTTPException) as e:
             raise AgentRequestError(str(e)) from e
 
     def _delete(self, path: str, timeout: int = 10) -> tuple[int, bytes]:
@@ -184,7 +185,7 @@ class AgentClient:
             if isinstance(e.reason, socket.timeout):
                 raise AgentTimeoutError(str(e)) from e
             raise AgentRequestError(str(e)) from e
-        except (ConnectionResetError, ConnectionError, OSError) as e:
+        except (ConnectionResetError, ConnectionError, OSError, http.client.HTTPException) as e:
             raise AgentRequestError(str(e)) from e
 
     def health(self) -> bool:
@@ -483,6 +484,10 @@ class AgentClient:
                         )
                     added = 0
                     for item in page:
+                        item_task_id = str(item.get("task_id") or "").strip()
+                        if item_task_id and item_task_id != task_id:
+                            page_truncated = True
+                            continue
                         ep_id = str(item.get("id") or "").strip()
                         if ep_id and ep_id in seen_ids:
                             continue
@@ -502,15 +507,31 @@ class AgentClient:
                             page_truncated = True
                         break
             except (AgentTimeoutError, AgentRequestError):
-                if collected:
-                    page_truncated = True
-                else:
-                    collected = []
-            if collected or not entries:
+                page_truncated = True
+            if not page_truncated:
                 entries = collected
-                truncated = page_truncated
+                truncated = False
             else:
-                # Preserve last usable partial page when a later retry fails on page 1.
+                if not entries:
+                    entries = collected
+                elif collected:
+                    # Retain previously fetched pages when a partial retry stops
+                    # earlier, while refreshing matching IDs and adding new ones.
+                    merged_entries = list(entries)
+                    index_by_id = {
+                        str(item.get("id") or "").strip(): idx
+                        for idx, item in enumerate(merged_entries)
+                        if str(item.get("id") or "").strip()
+                    }
+                    for item in collected:
+                        ep_id = str(item.get("id") or "").strip()
+                        if ep_id and ep_id in index_by_id:
+                            merged_entries[index_by_id[ep_id]] = item
+                        else:
+                            if ep_id:
+                                index_by_id[ep_id] = len(merged_entries)
+                            merged_entries.append(item)
+                    entries = merged_entries
                 truncated = True
             if (
                 entries
@@ -530,6 +551,10 @@ class AgentClient:
             try:
                 ep = self.get_episode(ep_id)
             except (AgentTimeoutError, AgentRequestError):
+                truncated = True
+                continue
+            ep_task_id = str(ep.get("task_id") or "").strip()
+            if ep_task_id != task_id:
                 truncated = True
                 continue
             if str(ep.get("status") or "").strip().lower() == "running":

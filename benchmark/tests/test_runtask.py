@@ -2479,9 +2479,32 @@ def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_
     assert res_within.status == "judge_error"
     assert res_within.hard_assertions.max_tool_calls is None
     assert res_within.metrics["events_incomplete"] is True
+    assert res_within.metrics["device_execution_ms"] is None
+    assert res_within.metrics["tool_errors"] is None
+    assert res_within.metrics["device_actions"] is None
     assert execution_gate_blocks_rejudge(dc.asdict(res_within)) is True
     # Ordinary judge errors without incomplete evidence stay rejudgeable.
     assert execution_gate_blocks_rejudge({"status": "judge_error", "metrics": {"judge_error": "HTTP 520"}}) is False
+
+    # Missing BOTH foreground and Worker episodes must still mark events_incomplete and avoid scoring.
+    res_no_episodes = runtask_mod.evaluate_task_history(
+        suite=suite,
+        task=task_within,
+        history=[{"type": "assistant", "content": "Done"}],
+        attempt=1,
+        artifact_dir=tmp_path / "art_no_ep",
+        judge_cfg=None,
+        judge_cache_dir=None,
+        run_id="run-1",
+        timed_out=False,
+        metrics={"delegated_task_ids": ["task-missing-all"]},
+        episode=None,
+    )
+    assert res_no_episodes.status == "judge_error"
+    assert res_no_episodes.metrics["events_incomplete"] is True
+    assert res_no_episodes.metrics["device_execution_ms"] is None
+    assert res_no_episodes.metrics["tool_errors"] is None
+    assert res_no_episodes.metrics["device_actions"] is None
 
     # Precondition judge_error early return must also persist events_incomplete and block rejudge.
     from runner.suite import RubricItem
@@ -2520,10 +2543,11 @@ def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_
     assert res_missing.hard_assertion_failures == []
     assert res_missing.metrics["events_incomplete"] is True
 
-    # Observed calls ALREADY violate max_tool_calls=0 -> keep failed violation.
+    # Observed calls ALREADY violate max_tool_calls=0 -> keep failed violation,
+    # while still clearing unverified required_tools failure from the partial trace.
     task_over = TaskSpec(
         id="inc_over", category="single_step", prompt="Do work", description_for_judge="Work",
-        rubric=[], hard_assertions=HardAssertions(min_tool_calls=0, max_tool_calls=0),
+        rubric=[], hard_assertions=HardAssertions(min_tool_calls=0, max_tool_calls=0, required_tools=["shell"]),
     )
     res_over = runtask_mod.run_one_task(
         IncompleteWorkerClient(), suite, task_over, attempt=1, artifact_dir=tmp_path / "art2",
@@ -2531,10 +2555,12 @@ def test_run_one_task_incomplete_worker_episodes_prevent_false_pass_on_max_tool_
     )
     assert res_over.status == "failed"
     assert res_over.hard_assertions.max_tool_calls is False
+    assert res_over.hard_assertions.required_tools is None
+    assert [f.id for f in res_over.hard_assertion_failures] == ["max_tool_calls"]
 
 
 def test_run_one_task_recovers_delegated_worker_after_result_read_connection_error(tmp_path):
-    from runner.agent_client import AgentRequestError
+    from runner.agent_client import AgentRequestError, ChatResponse
 
     recoveries: list[int] = []
 
@@ -2574,3 +2600,40 @@ def test_run_one_task_recovers_delegated_worker_after_result_read_connection_err
     assert result.metrics["recovery_attempted"] is True
     assert result.metrics["recovery_succeeded"] is True
     assert len(recoveries) == 2  # initial isolation + error recovery
+
+    # Episode-only delegated task wait failure must also trigger pending-work recovery.
+    ep_recoveries: list[int] = []
+
+    class EpisodeWaitFailClient:
+        def __init__(self):
+            self._pending_chat_request_ids: set[str] = set()
+            self._pending_agent_task_ids: set[str] = set()
+        def health(self): return True
+        def clear_history(self, timeout=30): pass
+        def recover_after_timeout(self, timeout_sec=90, poll_sec=3.0):
+            ep_recoveries.append(timeout_sec)
+            self._pending_agent_task_ids.clear()
+            return True
+        def chat(self, prompt, timeout_sec=None, attachments=None):
+            return ChatResponse(response="I'm on it.", history=[], episode_id="ep-fg-waitfail")
+        def get_episode(self, episode_id):
+            return {
+                "id": episode_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap"})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-ep-fail", "status": "queued"})},
+                ],
+            }
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
+            self._pending_agent_task_ids.update(task_ids)
+            raise AgentRequestError("HTTP 400", status_code=400)
+        def fetch_task_episodes(self, task_id, wait_sec=3.0): return []
+
+    ep_res = runtask_mod.run_one_task(
+        EpisodeWaitFailClient(), suite, task, attempt=1, artifact_dir=tmp_path / "art_ep_fail",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert ep_res.status == "failed"
+    assert ep_res.metrics["recovery_attempted"] is True
+    assert ep_res.metrics["recovery_succeeded"] is True
+    assert len(ep_recoveries) == 2  # initial isolation + episode-wait error recovery

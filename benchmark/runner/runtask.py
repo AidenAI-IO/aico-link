@@ -190,7 +190,10 @@ def evaluate_task_history(
     trace = extract_trace(execution_history)
     episode_evidence_applied = apply_episode_tool_evidence(trace, episode)
     base.metrics["episode_tool_evidence"] = "applied" if episode_evidence_applied else "unavailable"
-    events_incomplete = isinstance(episode, dict) and episode.get("events_incomplete") is True
+    events_incomplete = (
+        (isinstance(episode, dict) and episode.get("events_incomplete") is True)
+        or (bool(base.metrics.get("delegated_task_ids")) and episode is None)
+    )
     if events_incomplete:
         base.metrics["events_incomplete"] = True
     handoff = human_handoff_requested(execution_history)
@@ -237,7 +240,7 @@ def evaluate_task_history(
     base.metrics.update(derive_episode_metrics(episode))
     if base.metrics.get("delegated_task_ids") and episode is None:
         # Delegated runs without any retrieved episode cannot report
-        # foreground-only public history usage/cost as complete totals.
+        # foreground-only public history usage/cost/event totals as complete.
         for key in (
             "input_tokens",
             "output_tokens",
@@ -250,6 +253,10 @@ def evaluate_task_history(
             "vision_llm_time_ms",
             "cost_usd",
             "cost_source",
+            "device_actions",
+            "device_execution_ms",
+            "tool_errors",
+            "replan_count",
         ):
             base.metrics[key] = None
     base.metrics.setdefault("cost_usd", None)
@@ -378,14 +385,14 @@ def evaluate_task_history(
         definitive_failures = [
             f for f in base.hard_assertion_failures if f.id not in missing_evidence_ids
         ]
+        if base.hard_assertions is not None:
+            if base.hard_assertions.max_tool_calls is True:
+                base.hard_assertions.max_tool_calls = None
+            for field_name in ("min_tool_calls", "required_tools", "required_tool_calls"):
+                if getattr(base.hard_assertions, field_name) is False:
+                    setattr(base.hard_assertions, field_name, None)
+        base.hard_assertion_failures = definitive_failures
         if not definitive_failures:
-            if base.hard_assertions is not None:
-                if base.hard_assertions.max_tool_calls is True:
-                    base.hard_assertions.max_tool_calls = None
-                for field_name in ("min_tool_calls", "required_tools", "required_tool_calls"):
-                    if getattr(base.hard_assertions, field_name) is False:
-                        setattr(base.hard_assertions, field_name, None)
-            base.hard_assertion_failures = []
             base.status = "judge_error"
             base.metrics["judge_error"] = (
                 "Delegated Worker episode evidence is incomplete; tool-call assertions could not be verified."
@@ -935,6 +942,16 @@ def run_one_task(
                 except Exception as exc:
                     delegated_task_details.extend(list(getattr(exc, "task_snapshots", None) or []))
                     base.metrics["agent_error"] = str(exc)[:300]
+                    has_pending_work = bool(
+                        getattr(client, "_pending_chat_request_ids", None)
+                        or getattr(client, "_pending_agent_task_ids", None)
+                    )
+                    if has_pending_work:
+                        base.metrics["recovery_attempted"] = True
+                        recovery_succeeded = recover_agent_after_timeout(client)
+                        base.metrics["recovery_succeeded"] = recovery_succeeded
+                        if not recovery_succeeded:
+                            base.metrics["recovery_failed"] = True
                 base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
     if delegated_task_ids:
         wait_sec = 1.0 if timed_out else 3.0

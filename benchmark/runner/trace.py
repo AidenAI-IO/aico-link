@@ -600,14 +600,6 @@ def delegated_task_response_text(
             )
         ):
             text = episode_answer
-        if not text and task_eps:
-            for ep in reversed(task_eps):
-                outcome = ep.get("outcome")
-                if isinstance(outcome, dict) and isinstance(outcome.get("final_answer"), str):
-                    candidate = outcome["final_answer"].strip()
-                    if candidate:
-                        text = candidate
-                        break
         if not text:
             text = _pending_user_action_text(task.get("pending_user_action"))
         if not text:
@@ -616,13 +608,7 @@ def delegated_task_response_text(
             parts.append(text)
     if parts:
         return "\n\n".join(parts)
-    for ep in reversed(worker_episodes):
-        outcome = ep.get("outcome") if isinstance(ep, dict) else None
-        if isinstance(outcome, dict) and isinstance(outcome.get("final_answer"), str):
-            candidate = outcome["final_answer"].strip()
-            if candidate:
-                return candidate
-    return ""
+    return _completed_episode_answer([ep for ep in worker_episodes if isinstance(ep, dict)])
 
 
 def episode_tool_messages(episode: Mapping[str, Any]) -> list[dict[str, Any]]:

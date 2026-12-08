@@ -307,17 +307,25 @@ def derive_episode_metrics(episode: Mapping[str, Any] | None) -> dict[str, Any]:
                 first_error_ref = f"episode.json#/events/{index}"
                 first_error_stage = ("device_execution" if is_device_action or any(c.is_error for c in cli_actions)
                                      else "unknown")
-    if cli_evidence_seen or fold_seen:
-        metrics["device_actions"] = direct_action_calls + cli_action_count
-    metrics["device_execution_ms"] = (
-        device_execution_ms
-        if events and device_actions_seen == device_durations_seen
-        else None
-    )
-    if events:
-        metrics["tool_errors"] = tool_errors
-    if replan_seen:
-        metrics["replan_count"] = replan_count
+    if episode.get("events_incomplete") is True:
+        # Partial event timelines cannot report complete totals; keep them unknown
+        # rather than undercounting device actions, latency, or tool errors.
+        metrics["device_actions"] = None
+        metrics["device_execution_ms"] = None
+        metrics["tool_errors"] = None
+        metrics["replan_count"] = None
+    else:
+        if cli_evidence_seen or fold_seen:
+            metrics["device_actions"] = direct_action_calls + cli_action_count
+        metrics["device_execution_ms"] = (
+            device_execution_ms
+            if events and device_actions_seen == device_durations_seen
+            else None
+        )
+        if events:
+            metrics["tool_errors"] = tool_errors
+        if replan_seen:
+            metrics["replan_count"] = replan_count
     if first_error_ref is not None:
         metrics["failure_event_ref"] = first_error_ref
         metrics["first_failure_stage"] = first_error_stage
