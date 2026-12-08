@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -436,13 +438,16 @@ func (m *LiveActivityManager) pauseForHumanHandoff(requestID, output string) *Li
 	return &state
 }
 
+var liveActivityTTSTagPattern = regexp.MustCompile(`(?i)</?tts>|\[/?tts\]`)
+
 // liveActivityResultText is the reply's spoken summary when it has one: the
 // <tts> markup is not text for the phone, and the summary is the short form.
+// A reply whose speech block is empty shows its text without the markup.
 func liveActivityResultText(output string) string {
 	if spoken := speech.BuildText(output); spoken != "" {
 		return spoken
 	}
-	return output
+	return strings.TrimSpace(liveActivityTTSTagPattern.ReplaceAllString(output, ""))
 }
 
 // FailTask ends a task as failed. The phone shows a fixed line, never the
@@ -496,7 +501,9 @@ func (m *LiveActivityManager) finishTask(requestID, stage, detail string, onlyIf
 	locale := m.currentLocale()
 	m.mu.Lock()
 	state, ok := m.states[requestID]
-	if ok && onlyIfUnsettled && !isCancelableLiveActivityStatus(state.Status) {
+	// An outcome is final: a run that returns after its cancellation must not
+	// turn canceled into completed, nor restart the outcome's retention.
+	if ok && (state.EndedAt != nil || (onlyIfUnsettled && !isCancelableLiveActivityStatus(state.Status))) {
 		m.mu.Unlock()
 		return &state
 	}
@@ -585,8 +592,10 @@ func liveActivityToolCallDetail(name, input string, tool liveActivityTool, local
 func liveActivityOpenURLStep(value string, tool liveActivityTool, locale string) string {
 	switch liveActivityOpenURLKind(value) {
 	case "web":
-		if value = strings.TrimSpace(value); value != "" {
-			return fmt.Sprintf(liveActivityOpeningTarget.in(locale), value)
+		// Only the site: a path or query can carry tokens or the user's data,
+		// and the Activity shows on the Lock Screen.
+		if parsed, err := url.Parse(strings.TrimSpace(value)); err == nil && parsed.Hostname() != "" {
+			return fmt.Sprintf(liveActivityOpeningTarget.in(locale), parsed.Hostname())
 		}
 		return liveActivityOpeningWebpage.in(locale)
 	case "sms":

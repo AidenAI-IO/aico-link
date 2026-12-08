@@ -105,7 +105,7 @@ func TestLiveActivityDisplayFollowsTheRun(t *testing.T) {
 		{
 			name:  "link",
 			event: RunEvent{Type: runEventToolCall, ToolName: toolOpenURL, ToolInput: `{"url":"https://example.com"}`, Timestamp: at(8)},
-			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Link", Detail: "Opening https://example.com", ToolLabel: "Open link"},
+			want:  LiveActivityDisplay{Stage: LiveActivityStageActing, Title: "Working", Short: "Link", Detail: "Opening example.com", ToolLabel: "Open link"},
 			timer: at(8),
 		},
 		{
@@ -205,7 +205,7 @@ func TestLiveActivityDisplayUsesTheAgentLanguage(t *testing.T) {
 
 func TestLiveActivityOpenURLDetailFollowsTheScheme(t *testing.T) {
 	tests := map[string]string{
-		"https://example.com":                     "Opening https://example.com",
+		"https://example.com/path?token=secret":   "Opening example.com",
 		"sms:+15551234567?body=hello":             "Opening message composer",
 		"mailto:user@example.com?subject=hello":   "Opening email composer",
 		"tel:+15551234567":                        "Opening phone",
@@ -875,5 +875,24 @@ func TestUserTurnReleasesRetainedOutcomes(t *testing.T) {
 	server.BroadcastMessage(Message{Type: "user", Content: "and tomorrow?", Source: "voice"})
 	if manager.Snapshot("failed") != nil {
 		t.Fatal("a Classic voice turn kept a retained outcome")
+	}
+}
+
+// A run that returns after its task settled cannot rewrite the outcome, and a
+// reply whose speech block is empty still reaches the phone without markup.
+func TestLiveActivitySettledOutcomeIsFinal(t *testing.T) {
+	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
+	manager.StartTask("stopped", "Check mail")
+	manager.CancelTask("stopped")
+	manager.CompleteTask("stopped", "<tts>Done</tts>")
+	manager.FailTask("stopped")
+	if state := manager.Snapshot("stopped"); state == nil || state.Display.Stage != LiveActivityStageCanceled {
+		t.Fatalf("late outcome replaced canceled: %#v", state)
+	}
+
+	manager.StartTask("empty", "Check mail")
+	state := manager.CompleteTask("empty", "Three new emails <tts> </tts>")
+	if state == nil || state.Display.Detail != "Three new emails" {
+		t.Fatalf("completed detail = %#v", state)
 	}
 }
