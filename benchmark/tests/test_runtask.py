@@ -2179,3 +2179,136 @@ def test_run_one_task_delegated_worker_timeout_recovers_and_keeps_partial_worker
     trace_saved = json.loads((tmp_path / "art" / "trace.json").read_text(encoding="utf-8"))
     assert [tc["tool"] for tc in trace_saved["tool_calls"]] == ["create_agent_task", "screenshot"]
     assert trace_saved["final_response"] == ""
+
+
+@pytest.mark.parametrize("worker_status", ["failed", "cancelled"])
+def test_run_one_task_marks_failed_or_cancelled_delegated_worker_as_failed(tmp_path, worker_status):
+    from runner.agent_client import ChatResponse
+
+    class FailingWorkerClient:
+        def health(self): return True
+        def recover_after_timeout(self, timeout_sec=30, poll_sec=3.0): return True
+        def clear_history(self, timeout=30): pass
+        def chat(self, prompt, timeout_sec=None, attachments=None):
+            return ChatResponse(
+                response="I'm on it.",
+                history=[
+                    {"type": "user", "content": prompt},
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": prompt})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-err", "status": "queued"})},
+                    {"type": "assistant", "content": "I'm on it."},
+                ],
+                episode_id="ep-fg-err",
+            )
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=60):
+            return [{"task": {"id": "task-err", "status": worker_status, "error": "upstream 502"}, "timeline": {"steps": []}}]
+        def get_episode(self, ep_id):
+            return {
+                "id": ep_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Read clipboard"})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-err", "status": "queued"})},
+                ],
+            }
+        def fetch_task_episodes(self, task_id, wait_sec=3.0):
+            return [{
+                "id": "ep-w-err",
+                "task_id": "task-err",
+                "events": [
+                    {"type": "tool_call", "tool_name": "bridge_clipboard", "tool_input": json.dumps({"action": "read"})},
+                    {"type": "tool_result", "tool_name": "bridge_clipboard", "content": json.dumps({"ok": True, "text": "Maple"})},
+                ],
+            }]
+
+    task = TaskSpec(
+        id="delegated_fail", category="single_step", prompt="Read clipboard", description_for_judge="Read clipboard",
+        rubric=[],
+        hard_assertions=HardAssertions(
+            min_tool_calls=1, max_tool_calls=2,
+            required_tools=["bridge_clipboard"],
+            required_tool_calls=[RequiredToolCallSpec("bridge_clipboard", {"action": "read"})],
+        ),
+    )
+    suite = Suite(name="test", tasks=[task], global_reset={}, sha256="sha", source_path=tmp_path / "suite.json")
+    result = runtask_mod.run_one_task(
+        FailingWorkerClient(), suite, task, attempt=1, artifact_dir=tmp_path / "art",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert result.status == "failed"
+    assert worker_status in str(result.metrics.get("agent_error") or "")
+    assert result.metrics["delegated_task_ids"] == ["task-err"]
+    assert result.metrics["delegated_episode_ids"] == ["ep-w-err"]
+    assert (tmp_path / "art" / "agent_tasks.json").exists()
+    assert (tmp_path / "art" / "episodes.json").exists()
+    trace_saved = json.loads((tmp_path / "art" / "trace.json").read_text(encoding="utf-8"))
+    assert [tc["tool"] for tc in trace_saved["tool_calls"]] == ["create_agent_task", "bridge_clipboard"]
+
+
+def test_run_one_task_foreground_timeout_collects_request_correlated_delegated_worker_episodes(tmp_path):
+    from runner.agent_client import AgentTimeoutError
+
+    fetched: list[str] = []
+
+    class ForegroundTimeoutDelegatingClient:
+        def __init__(self):
+            self.history_cleared = False
+            self._pending_agent_task_ids: set[str] = set()
+        def health(self): return True
+        def clear_history(self, timeout=30): self.history_cleared = True
+        def recover_after_timeout(self, timeout_sec=90, poll_sec=3.0):
+            self.history_cleared = True
+            return True
+        def chat(self, prompt, timeout_sec=None, attachments=None):
+            self.history_cleared = False
+            exc = AgentTimeoutError("foreground chat timed out")
+            exc.request_id = "req-current"
+            raise exc
+        def chat_episode_id(self, request_id):
+            return "ep-fg-timeout" if request_id == "req-current" else None
+        def get_history(self):
+            if self.history_cleared:
+                return []
+            return [
+                # Prior request's dispatch must NOT be collected.
+                {"type": "tool_call", "request_id": "req-stale", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Old"})},
+                {"type": "tool_result", "request_id": "req-stale", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-stale", "status": "queued"})},
+                # Current request's dispatch before foreground timed out.
+                {"type": "tool_call", "request_id": "req-current", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Current"})},
+                {"type": "tool_result", "request_id": "req-current", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-live", "status": "queued"})},
+            ]
+        def get_episode(self, ep_id):
+            return {
+                "id": ep_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Current"})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-live", "status": "queued"})},
+                ],
+            }
+        def fetch_task_episodes(self, task_id, wait_sec=1.0):
+            fetched.append(task_id)
+            return [{
+                "id": "ep-w-live",
+                "task_id": task_id,
+                "events": [
+                    {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+                    {"type": "tool_result", "tool_name": "screenshot", "content": "ok"},
+                ],
+            }]
+
+    client = ForegroundTimeoutDelegatingClient()
+    task = TaskSpec(
+        id="fg_timeout_delegated", category="single_step", prompt="Current", description_for_judge="Current",
+        rubric=[], hard_assertions=HardAssertions(min_tool_calls=1, must_complete_within_sec=30),
+    )
+    suite = Suite(name="test", tasks=[task], global_reset={}, sha256="sha", source_path=tmp_path / "suite.json")
+    result = runtask_mod.run_one_task(
+        client, suite, task, attempt=1, artifact_dir=tmp_path / "art",
+        judge_cfg=None, judge_cache_dir=None, run_id="run-1",
+    )
+    assert result.status == "timeout"
+    assert fetched == ["task-live"]
+    assert "task-live" in client._pending_agent_task_ids
+    assert result.metrics["delegated_task_ids"] == ["task-live"]
+    assert result.metrics["delegated_episode_ids"] == ["ep-w-live"]
+    trace_saved = json.loads((tmp_path / "art" / "trace.json").read_text(encoding="utf-8"))
+    assert "screenshot" in [tc["tool"] for tc in trace_saved["tool_calls"]]

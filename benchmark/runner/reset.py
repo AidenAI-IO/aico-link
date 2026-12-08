@@ -457,6 +457,21 @@ def _per_task_setup_agent_prompt(client: AgentClient, setup: dict[str, Any], *, 
                 raise ResetError(
                     f"setup agent_prompt delegated task {task_obj.get('id')!r} {status}: {err_msg}"
                 )
+            pending_action = task_obj.get("pending_user_action")
+            if pending_action is not None:
+                action_text = (
+                    str(
+                        pending_action.get("reason")
+                        or pending_action.get("details")
+                        or pending_action.get("suggested_action")
+                        or pending_action
+                    ).strip()
+                    if isinstance(pending_action, dict)
+                    else str(pending_action).strip()
+                )
+                raise ResetError(
+                    f"setup agent_prompt delegated task {task_obj.get('id')!r} requires user action: {action_text}"
+                )
         actual_response = delegated_task_response_text(task_details, []).strip()
     expected_response = setup.get("expected_response")
     if expected_response is not None:

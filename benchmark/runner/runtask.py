@@ -28,6 +28,7 @@ from runner.suite import Suite, TaskSpec, effective_mock_environment
 from runner.trace import (
     apply_episode_tool_evidence,
     created_agent_task_ids,
+    episode_tool_messages,
     extract_trace,
     human_handoff_requested,
     merge_delegated_episode,
@@ -231,6 +232,23 @@ def evaluate_task_history(
     last_shot_path = post_screenshot if post_screenshot is not None and post_screenshot.exists() else None
     base.metrics.update(derive_history_metrics(history))
     base.metrics.update(derive_episode_metrics(episode))
+    if base.metrics.get("delegated_task_ids") and episode is None:
+        # Delegated runs without any retrieved episode cannot report
+        # foreground-only public history usage/cost as complete totals.
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "cached_input_tokens",
+            "reasoning_tokens",
+            "llm_calls",
+            "llm_time_ms",
+            "vision_llm_calls",
+            "vision_llm_time_ms",
+            "cost_usd",
+            "cost_source",
+        ):
+            base.metrics[key] = None
     base.metrics.setdefault("cost_usd", None)
     base.metrics.setdefault("cost_source", None)
     base.metrics.setdefault("time_to_first_token_ms", None)
@@ -767,6 +785,16 @@ def run_one_task(
                 delegated_task_ids,
                 timeout_sec=max(0.0, remaining_sec),
             )
+            for detail in delegated_task_details:
+                task_obj = detail.get("task") if isinstance(detail, dict) else None
+                if not isinstance(task_obj, dict):
+                    continue
+                status = str(task_obj.get("status") or "").strip().lower()
+                if status in {"failed", "cancelled"}:
+                    tid = str(task_obj.get("id") or "").strip()
+                    err_msg = str(task_obj.get("error") or status).strip()
+                    base.metrics["agent_error"] = f"delegated task {tid} {status}: {err_msg}"[:300]
+                    break
         base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
     except AgentTimeoutError as exc:
         base.metrics["task_wall_ms"] = int((time.monotonic() - task_started_mono) * 1000)
@@ -777,6 +805,15 @@ def run_one_task(
         else:
             history = client_history_or_empty(client)
             episode_id = _request_episode_id(client, exc)
+            if effective_task.execution_target != "worker":
+                delegated_task_ids = _request_delegated_task_ids(
+                    history,
+                    request_id=getattr(exc, "request_id", None),
+                    episode_id=episode_id,
+                )
+                pending_tasks = getattr(client, "_pending_agent_task_ids", None)
+                if delegated_task_ids and isinstance(pending_tasks, set):
+                    pending_tasks.update(delegated_task_ids)
         base.metrics["recovery_attempted"] = True
         recovery_succeeded = recover_agent_after_timeout(client)
         base.metrics["recovery_succeeded"] = recovery_succeeded
@@ -789,6 +826,12 @@ def run_one_task(
         else:
             history = client_history_or_empty(client)
             episode_id = _request_episode_id(client, e)
+            if effective_task.execution_target != "worker":
+                delegated_task_ids = _request_delegated_task_ids(
+                    history,
+                    request_id=getattr(e, "request_id", None),
+                    episode_id=episode_id,
+                )
         base.metrics["agent_error"] = str(e)[:300]
     if episode_id is not None:
         base.metrics["episode_id"] = episode_id
@@ -796,6 +839,8 @@ def run_one_task(
             episode = client.get_episode(episode_id)
         except Exception as e:
             base.metrics["episode_error"] = str(e)[:300]
+    if not delegated_task_ids and effective_task.execution_target != "worker" and episode is not None:
+        delegated_task_ids = created_agent_task_ids(episode_tool_messages(episode))
     if delegated_task_ids:
         wait_sec = 1.0 if timed_out else 3.0
         for tid in delegated_task_ids:
@@ -825,7 +870,12 @@ def run_one_task(
                 encoding="utf-8",
             )
         history = merge_delegated_history(history, delegated_task_details, delegated_worker_episodes)
-        episode = merge_delegated_episode(episode, delegated_task_details, delegated_worker_episodes)
+        episode = merge_delegated_episode(
+            episode,
+            delegated_task_details,
+            delegated_worker_episodes,
+            expected_task_ids=delegated_task_ids,
+        )
     # Capture the final device state directly from the environment screen API.
     # The agent history no longer embeds base64 image data, so the post-screenshot
     # must be grabbed live rather than extracted from history.
@@ -972,6 +1022,33 @@ def client_history_or_empty(client: AgentClient) -> list[dict]:
 
 def _format_csv(items: list[str]) -> str:
     return ", ".join(items) if items else "none"
+
+
+def _request_delegated_task_ids(
+    history: list[dict[str, Any]],
+    *,
+    request_id: str | None = None,
+    episode_id: str | None = None,
+) -> list[str]:
+    """Extract create_agent_task IDs scoped to the timed-out or failed request."""
+    req_id = str(request_id or "").strip()
+    ep_id = str(episode_id or "").strip()
+    scoped: list[dict[str, Any]] = []
+    for msg in history:
+        if not isinstance(msg, dict):
+            continue
+        msg_req = str(msg.get("request_id") or "").strip()
+        msg_ep = str(msg.get("episode_id") or "").strip()
+        if req_id and msg_req:
+            if msg_req != req_id:
+                continue
+        elif ep_id and msg_ep:
+            if msg_ep != ep_id:
+                continue
+        elif (req_id or ep_id) and (msg_req or msg_ep):
+            continue
+        scoped.append(msg)
+    return created_agent_task_ids(scoped)
 
 
 def _request_episode_id(client: AgentClient, error: Exception) -> str | None:

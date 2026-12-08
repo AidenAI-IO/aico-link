@@ -3513,7 +3513,7 @@ func (s *Server) handleBenchmarkWorkerChat(w http.ResponseWriter, r *http.Reques
 	s.pendingResultsMu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	if !s.registerActiveRun(req.RequestID, cancel) {
+	if !s.registerActiveRunWithoutSteers(req.RequestID, cancel) {
 		cancel()
 		s.pendingResultsMu.Lock()
 		delete(s.pendingResults, req.RequestID)
@@ -3566,7 +3566,6 @@ func (s *Server) handleBenchmarkWorkerChat(w http.ResponseWriter, r *http.Reques
 			RequestID:               requestID,
 			DeviceEnvironment:       s.bridgeEnvironment(),
 			EventHandler:            eventHandler,
-			StreamSink:              s.semanticEvents,
 			StreamScope:             streamcontract.EventScope{ConversationID: "agent", SessionEpoch: 1, TurnID: requestID, RunID: requestID, TaskID: workerTaskID},
 			WaitForIdle:             true,
 			FreshConversation:       true,

@@ -589,3 +589,77 @@ def test_merge_delegated_history_does_not_leak_interim_ack_when_worker_result_em
     task_details = [{"task": {"id": "task-1", "status": "completed", "result": ""}, "timeline": {"steps": []}}]
     merged = merge_delegated_history(fg_history, task_details, [])
     assert extract_trace(merged).final_response == ""
+
+
+def test_delegated_task_response_text_prefers_full_completed_episode_over_truncated_task_result():
+    from runner.trace import delegated_task_response_text
+
+    prefix = "Analysis: " + ("x" * 200)
+    full_answer = prefix + "\n<final_answer>(b)</final_answer>"
+    truncated_result = prefix + "…"
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": truncated_result}, "timeline": {"steps": []}}]
+    worker_episodes = [{
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "status": "completed",
+        "outcome": {"success": True, "final_answer": full_answer},
+    }]
+    assert delegated_task_response_text(task_details, worker_episodes) == full_answer
+    # Without a completed episode answer, fall back to task.result.
+    assert delegated_task_response_text(task_details, []) == truncated_result
+
+
+def test_merge_delegated_episode_marks_incomplete_metrics_when_participant_missing():
+    from runner.metrics import derive_episode_metrics, derive_history_metrics
+    from runner.trace import merge_delegated_episode
+
+    fg_history = [
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": "{}", "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+    ]
+    fg_episode = {
+        "id": "ep-fg",
+        "events": [],
+        "extra": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25, "llm_calls": 1, "cost_usd": 0.001, "cost_reported_calls": 1},
+    }
+    worker_episode = {
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "events": [],
+        "extra": {"prompt_tokens": 80, "completion_tokens": 15, "total_tokens": 95, "llm_calls": 2, "cost_usd": 0.004, "cost_reported_calls": 2},
+    }
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": "ok"}}]
+
+    # Missing foreground episode must not emit worker-only 95 tokens or keep foreground-only 25 tokens.
+    merged_no_fg = merge_delegated_episode(None, task_details, [worker_episode], expected_task_ids=["task-1"])
+    assert "total_tokens" not in merged_no_fg["extra"]
+    assert "cost_usd" not in merged_no_fg["extra"]
+    combined = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_no_fg)}
+    assert combined["total_tokens"] is None
+    assert combined["cost_usd"] is None
+    assert combined["llm_calls"] is None
+
+    # Missing one of two expected worker episodes must also keep aggregate metrics unknown.
+    merged_missing_worker = merge_delegated_episode(
+        fg_episode,
+        task_details,
+        [worker_episode],
+        expected_task_ids=["task-1", "task-2"],
+    )
+    assert "total_tokens" not in merged_missing_worker["extra"]
+    combined_missing = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_missing_worker)}
+    assert combined_missing["total_tokens"] is None
+    assert combined_missing["cost_usd"] is None
+
+    # Missing all worker episodes while foreground exists must not emit foreground-only totals.
+    merged_fg_only = merge_delegated_episode(fg_episode, task_details, [], expected_task_ids=["task-1"])
+    combined_fg_only = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_fg_only)}
+    assert combined_fg_only["total_tokens"] is None
+    assert combined_fg_only["cost_usd"] is None
+
+    # With all participants present, preserve exact summed totals.
+    merged_complete = merge_delegated_episode(fg_episode, task_details, [worker_episode], expected_task_ids=["task-1"])
+    combined_complete = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_complete)}
+    assert combined_complete["total_tokens"] == 120
+    assert combined_complete["llm_calls"] == 3
+    assert combined_complete["cost_usd"] == pytest.approx(0.005)

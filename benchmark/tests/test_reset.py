@@ -1214,23 +1214,35 @@ def test_agent_prompt_setup_waits_for_delegated_worker_before_clearing():
     ]
 
 
-def test_agent_prompt_setup_raises_when_delegated_worker_fails():
+@pytest.mark.parametrize("task_payload, error_pattern", [
+    ({"id": "task-fail", "status": "failed", "error": "bridge offline"}, "task-fail.*failed"),
+    ({"id": "task-cancel", "status": "cancelled", "error": "stopped"}, "task-cancel.*cancelled"),
+    (
+        {
+            "id": "task-unlock",
+            "status": "running",
+            "pending_user_action": {"reason": "Phone is locked", "suggested_action": "Unlock the screen"},
+        },
+        "task-unlock.*requires user action.*Phone is locked",
+    ),
+])
+def test_agent_prompt_setup_raises_when_delegated_worker_does_not_complete(task_payload, error_pattern):
     from runner.agent_client import ChatResponse
 
-    class FailingDelegatedClient(RecordingSetupClient):
+    class NonCompletingDelegatedClient(RecordingSetupClient):
         def chat(self, prompt, timeout_sec=90):
             return ChatResponse(
                 response="I'm on it.",
                 history=[
-                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-fail", "status": "queued"})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": task_payload["id"], "status": "queued"})},
                 ],
             )
 
         def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
-            return [{"task": {"id": "task-fail", "status": "failed", "error": "bridge offline"}, "timeline": {"steps": []}}]
+            return [{"task": dict(task_payload), "timeline": {"steps": []}}]
 
-    with pytest.raises(ResetError, match="task-fail.*failed"):
-        per_task_setup(FailingDelegatedClient(), {"type": "agent_prompt", "prompt": "Open Settings"})
+    with pytest.raises(ResetError, match=error_pattern):
+        per_task_setup(NonCompletingDelegatedClient(), {"type": "agent_prompt", "prompt": "Open Settings"})
 
 
 def test_seed_notification_consolidate_returns_consolidation_memory_ids():

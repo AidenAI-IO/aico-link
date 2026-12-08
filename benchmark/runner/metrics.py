@@ -233,6 +233,26 @@ def derive_episode_metrics(episode: Mapping[str, Any] | None) -> dict[str, Any]:
             and math.isfinite(cost) and cost >= 0 and complete_billing):
         metrics["cost_usd"] = cost
         metrics["cost_source"] = extra.get("cost_source") or "episode_reported"
+    if extra.get("metrics_incomplete") is True or "delegated_task_ids" in episode:
+        # Delegated runs cannot fall back to foreground-only public history
+        # usage/cost; keep missing or incomplete aggregate fields unknown.
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "cached_input_tokens",
+            "reasoning_tokens",
+            "llm_calls",
+            "llm_time_ms",
+            "vision_llm_calls",
+            "vision_llm_time_ms",
+            "cost_usd",
+            "cost_source",
+        ):
+            if extra.get("metrics_incomplete") is True:
+                metrics[key] = None
+            else:
+                metrics.setdefault(key, None)
     events = episode.get("events") if isinstance(episode.get("events"), list) else []
     device_execution_ms = 0
     device_actions_seen = 0

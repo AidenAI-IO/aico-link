@@ -177,7 +177,12 @@ def evaluate_hard_assertions(trace: Trace, spec: HardAssertions, timed_out: bool
     delegation_required = "create_agent_task" in spec.required_tools or any(
         req.tool == "create_agent_task" for req in spec.required_tool_calls
     )
-    delegation_calls = (
+    all_delegation_calls = (
+        0
+        if delegation_required
+        else sum(1 for tc in trace.tool_calls if tc.tool == "create_agent_task")
+    )
+    successful_delegation_calls = (
         0
         if delegation_required
         else sum(
@@ -188,7 +193,7 @@ def evaluate_hard_assertions(trace: Trace, spec: HardAssertions, timed_out: bool
     )
     minimum_count = max(
         0,
-        trace.total_tool_calls - delegation_calls
+        trace.total_tool_calls - all_delegation_calls
         + sum(
             max(0, sum(call.has_result and not call.is_error and not call.not_dispatched
                        for call in outer.device_cli_calls) - 1)
@@ -196,7 +201,7 @@ def evaluate_hard_assertions(trace: Trace, spec: HardAssertions, timed_out: bool
         ),
     )
     maximum_count = trace.total_tool_calls - (
-        min(1, delegation_calls) if spec.max_tool_calls > 0 else 0
+        min(1, successful_delegation_calls) if spec.max_tool_calls > 0 else 0
     )
     tools_used = [tc.tool for tc in calls]
     forbidden = [tc for tc in calls if tc.tool in spec.forbidden_tools

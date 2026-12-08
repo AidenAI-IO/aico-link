@@ -168,10 +168,118 @@ func TestHandleBenchmarkWorkerChatRequiresAuthAndRunsWorkerTools(t *testing.T) {
 	if !sawWorkerTool {
 		t.Fatalf("worker tool result missing from history: %+v", resultResp.History)
 	}
-	// Worker probe must not pollute the foreground user conversation.
+	// Worker probe must not pollute the foreground user conversation or raw conversation store.
 	for _, msg := range r.UserContextDump().Messages {
 		if strings.Contains(msg.Content, "Choose the verified sequence.") {
 			t.Fatal("benchmark worker_chat leaked into user conversation")
 		}
+	}
+	if page := rawPage(t, server, ""); len(page.Messages) != 0 {
+		t.Fatalf("benchmark worker_chat leaked into /api/conversation: %+v", page.Messages)
+	}
+}
+
+type blockingStreamModel struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (m *blockingStreamModel) GenerateContent(ctx context.Context, _ []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
+	var callOpts llms.CallOptions
+	for _, opt := range options {
+		opt(&callOpts)
+	}
+	select {
+	case <-m.started:
+	default:
+		close(m.started)
+	}
+	select {
+	case <-m.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if callOpts.StreamingReasoningFunc != nil {
+		_ = callOpts.StreamingReasoningFunc(ctx, []byte("worker reasoning"), nil)
+	}
+	if callOpts.StreamingFunc != nil {
+		_ = callOpts.StreamingFunc(ctx, []byte("worker answer"))
+	}
+	return &llms.ContentResponse{
+		Choices: []*llms.ContentChoice{{
+			Content:          "worker answer",
+			ReasoningContent: "worker reasoning",
+		}},
+	}, nil
+}
+
+func (m *blockingStreamModel) Call(context.Context, string, ...llms.CallOption) (string, error) {
+	return "", nil
+}
+
+func TestHandleBenchmarkWorkerChatRejectsSteersAndSkipsForegroundConversation(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{
+		Model:     ModelConfig{Provider: "fake"},
+		Benchmark: BenchmarkConfig{Token: "secret-bench-token"},
+	})
+	model := &blockingStreamModel{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	resolver := &testModelResolver{model: model}
+	tools := NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{})
+	r := NewRuntimeWithDeps(cfg, resolver, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(r, ":0")
+	defer server.Close()
+
+	body, _ := json.Marshal(ChatRequest{RequestID: "bench-worker-steer-test", Message: "run isolated worker"})
+	req := httptest.NewRequest(http.MethodPost, "/api/benchmark/worker_chat", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret-bench-token")
+	rec := httptest.NewRecorder()
+	server.handleBenchmarkWorkerChat(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("worker_chat status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case <-model.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker model did not start")
+	}
+
+	// Steers must be rejected while the benchmark worker run is active.
+	steerBody, _ := json.Marshal(ChatSteerRequest{RequestID: "bench-worker-steer-test", Message: "redirect"})
+	steerReq := httptest.NewRequest(http.MethodPost, "/api/chat/steer", bytes.NewReader(steerBody))
+	steerRec := httptest.NewRecorder()
+	server.handleChatSteer(steerRec, steerReq)
+	if steerRec.Code != http.StatusConflict {
+		close(model.release)
+		t.Fatalf("steer status=%d want 409 Conflict; body=%s", steerRec.Code, steerRec.Body.String())
+	}
+
+	close(model.release)
+
+	resultReq := httptest.NewRequest(http.MethodGet, "/api/chat/result?request_id=bench-worker-steer-test&wait=true", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resultReq = resultReq.WithContext(ctx)
+	resultRec := httptest.NewRecorder()
+	server.handleChatResult(resultRec, resultReq)
+	if resultRec.Code != http.StatusOK {
+		t.Fatalf("chat/result status=%d body=%s", resultRec.Code, resultRec.Body.String())
+	}
+	var resultResp ChatResultResponse
+	if err := json.Unmarshal(resultRec.Body.Bytes(), &resultResp); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if resultResp.Status != "complete" || resultResp.Response != "worker answer" {
+		t.Fatalf("unexpected result: status=%q response=%q err=%q", resultResp.Status, resultResp.Response, resultResp.Error)
+	}
+	if page := rawPage(t, server, ""); len(page.Messages) != 0 {
+		t.Fatalf("worker stream leaked into foreground /api/conversation: %+v", page.Messages)
 	}
 }
