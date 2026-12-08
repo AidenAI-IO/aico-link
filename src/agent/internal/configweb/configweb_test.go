@@ -788,6 +788,74 @@ func TestConfigBackupImportRejectsFlatAndUnknownGroupedTables(t *testing.T) {
 	}
 }
 
+func TestConfigTestTTSSeparatesJSONFromLogs(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stdout     string
+		stderr     string
+		exitCode   int
+		wantStatus int
+		wantOK     bool
+		wantDetail string
+		wantError  string
+	}{
+		{
+			name:       "playback succeeds with a log",
+			stdout:     `{"ok":true,"results":[{"check":"tts_playback","passed":true,"detail":"played test audio"}]}`,
+			stderr:     "minimax-cn: synthesized 11 chars",
+			wantStatus: http.StatusOK,
+			wantOK:     true,
+			wantDetail: "played test audio",
+		},
+		{
+			name:       "playback fails with a log",
+			stdout:     `{"ok":false,"results":[{"check":"tts_playback","passed":false,"detail":"playback unavailable"}]}`,
+			stderr:     "minimax-cn: connected",
+			exitCode:   1,
+			wantStatus: http.StatusOK,
+			wantDetail: "playback unavailable",
+		},
+		{
+			name:       "command fails before writing JSON",
+			stderr:     "config-test could not start",
+			exitCode:   1,
+			wantStatus: http.StatusServiceUnavailable,
+			wantError:  "config-test could not start",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := testOptions(t)
+			options.AgentBinary = filepath.Join(t.TempDir(), "agent")
+			script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' '%s' >&2\nprintf '%%s\\n' '%s'\nexit %d\n", tc.stderr, tc.stdout, tc.exitCode)
+			if err := os.WriteFile(options.AgentBinary, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			server := &Server{options: options}
+			request := `{"section":"tts","values":{"provider":"minimax-cn"}}`
+			resp := httptest.NewRecorder()
+			server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/test", strings.NewReader(request)))
+			var payload struct {
+				OK      bool   `json:"ok"`
+				Error   string `json:"error"`
+				Results []struct {
+					Passed bool   `json:"passed"`
+					Detail string `json:"detail"`
+				} `json:"results"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Code != tc.wantStatus || payload.OK != tc.wantOK || payload.Error != tc.wantError {
+				t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+			}
+			if tc.wantDetail != "" && (len(payload.Results) != 1 ||
+				payload.Results[0].Passed != tc.wantOK || payload.Results[0].Detail != tc.wantDetail) {
+				t.Fatalf("unexpected test results: %+v", payload.Results)
+			}
+		})
+	}
+}
+
 func TestConfigTestAcceptsRealtimeInputMode(t *testing.T) {
 	options := testOptions(t)
 	server, err := NewServer(options)
