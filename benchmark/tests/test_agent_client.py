@@ -455,3 +455,118 @@ def test_health_returns_true_when_tools_endpoint_ok():
         assert client.health() is True
     assert seen["url"].endswith("/api/tools")
     assert seen["method"] == "GET"
+
+
+def test_worker_chat_posts_to_benchmark_worker_endpoint_and_waits():
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append({
+            "url": req.full_url,
+            "method": req.get_method(),
+            "headers": {k.lower(): v for k, v in req.header_items()},
+            "body": req.data.decode("utf-8") if req.data else None,
+        })
+        if req.full_url.endswith("/api/benchmark/worker_chat"):
+            payload = {"request_id": "worker-req-1"}
+        else:
+            payload = {
+                "status": "complete",
+                "response": "<final_answer>(b)</final_answer>",
+                "history": [{"type": "assistant", "content": "<final_answer>(b)</final_answer>", "episode_id": "ep-w1"}],
+            }
+
+        class FakeResp:
+            status = 200
+            def read(self): return json.dumps(payload).encode("utf-8")
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        return FakeResp()
+
+    client = AgentClient(base_url="http://test", benchmark_token="bench-tok")
+    with patch("urllib.request.urlopen", fake_urlopen):
+        resp = client.worker_chat("Choose option")
+
+    assert calls[0]["url"] == "http://test/api/benchmark/worker_chat"
+    assert calls[0]["headers"]["authorization"] == "Bearer bench-tok"
+    assert "/api/chat/result?request_id=worker-req-1&wait=true" in calls[1]["url"]
+    assert resp.response == "<final_answer>(b)</final_answer>"
+    assert resp.episode_id == "ep-w1"
+
+
+def test_wait_for_agent_tasks_settles_on_terminal_and_pending_user_action():
+    responses = iter([
+        {"task": {"id": "t1", "status": "running"}, "timeline": {"steps": []}},
+        {"task": {"id": "t2", "status": "queued"}, "timeline": {"steps": []}},
+        {"task": {"id": "t1", "status": "completed", "result": "Opened Settings"}, "timeline": {"steps": []}},
+        {
+            "task": {
+                "id": "t2",
+                "status": "running",
+                "pending_user_action": {"action_id": "a1", "reason": "Unlock phone", "details": "Enter PIN"},
+            },
+            "timeline": {"steps": []},
+        },
+    ])
+
+    def fake_get_agent_task(task_id, timeout=5):
+        return next(responses)
+
+    client = AgentClient(base_url="http://test")
+    client.get_agent_task = fake_get_agent_task
+    details = client.wait_for_agent_tasks(["t1", "t2"], timeout_sec=5, poll_sec=0.01)
+
+    assert [d["task"]["id"] for d in details] == ["t1", "t2"]
+    assert details[0]["task"]["status"] == "completed"
+    assert details[1]["task"]["pending_user_action"]["reason"] == "Unlock phone"
+
+
+def test_wait_for_agent_tasks_timeout_cancels_and_recovers():
+    cancelled = []
+    status_calls = {"count": 0}
+    cleared = []
+
+    client = AgentClient(base_url="http://test")
+    client.get_agent_task = lambda tid, timeout=5: (
+        {"task": {"id": tid, "status": "cancelled"}, "timeline": {"steps": []}}
+        if status_calls["count"] > 0 and cancelled
+        else {"task": {"id": tid, "status": "running"}, "timeline": {"steps": []}}
+    )
+
+    def fake_cancel(tid, timeout=10):
+        cancelled.append(tid)
+        status_calls["count"] += 1
+        return {"id": tid, "status": "cancelling"}
+
+    client.cancel_agent_task = fake_cancel
+    client.clear_history = lambda timeout=15: cleared.append(timeout)
+
+    with pytest.raises(AgentTimeoutError) as exc_info:
+        client.wait_for_agent_tasks(["task-stuck"], timeout_sec=0.02, poll_sec=0.01)
+
+    assert exc_info.value.task_ids == ["task-stuck"]
+    assert cancelled == ["task-stuck"]
+    assert "task-stuck" in client._pending_agent_task_ids
+    assert client.recover_after_timeout(timeout_sec=5, poll_sec=0.01) is True
+    assert "task-stuck" not in client._pending_agent_task_ids
+    assert len(cleared) == 1
+
+
+def test_fetch_task_episodes_waits_for_settled_episode():
+    list_calls = {"n": 0}
+    client = AgentClient(base_url="http://test")
+
+    def fake_list(*, task_id=None, limit=20, timeout=5):
+        list_calls["n"] += 1
+        assert task_id == "task-1"
+        if list_calls["n"] == 1:
+            return [{"id": "ep-1", "task_id": "task-1", "status": "running"}]
+        return [{"id": "ep-1", "task_id": "task-1", "status": "completed"}]
+
+    client.list_episodes = fake_list
+    client.get_episode = lambda ep_id: {"id": ep_id, "task_id": "task-1", "events": []}
+
+    episodes = client.fetch_task_episodes("task-1", wait_sec=2.0, poll_sec=0.01)
+    assert list_calls["n"] == 2
+    assert [ep["id"] for ep in episodes] == ["ep-1"]

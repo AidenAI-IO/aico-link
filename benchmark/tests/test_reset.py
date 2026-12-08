@@ -1177,3 +1177,73 @@ def test_consolidation_checks_ordered_procedure_steps_not_prose(steps, accepted)
     else:
         with pytest.raises(SetupAssertionError, match="no single memory matching"):
             per_task_setup(ProcedureClient(), setup)
+
+
+def test_agent_prompt_setup_waits_for_delegated_worker_before_clearing():
+    from runner.agent_client import ChatResponse
+
+    events = []
+
+    class DelegatingSetupClient(RecordingSetupClient):
+        def chat(self, prompt, timeout_sec=90):
+            events.append(("chat", prompt))
+            return ChatResponse(
+                response="I'm on it.",
+                history=[
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": prompt})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-setup-1", "status": "queued"})},
+                    {"type": "assistant", "content": "I'm on it."},
+                ],
+            )
+
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
+            events.append(("wait_for_agent_tasks", list(task_ids)))
+            return [{"task": {"id": "task-setup-1", "status": "completed", "result": "READY"}, "timeline": {"steps": []}}]
+
+        def clear_history(self, timeout=30):
+            events.append(("clear_history",))
+
+    per_task_setup(
+        DelegatingSetupClient(),
+        {"type": "agent_prompt", "prompt": "Open Settings", "expected_response": "READY"},
+    )
+    assert events == [
+        ("chat", "Open Settings"),
+        ("wait_for_agent_tasks", ["task-setup-1"]),
+        ("clear_history",),
+    ]
+
+
+def test_agent_prompt_setup_raises_when_delegated_worker_fails():
+    from runner.agent_client import ChatResponse
+
+    class FailingDelegatedClient(RecordingSetupClient):
+        def chat(self, prompt, timeout_sec=90):
+            return ChatResponse(
+                response="I'm on it.",
+                history=[
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-fail", "status": "queued"})},
+                ],
+            )
+
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
+            return [{"task": {"id": "task-fail", "status": "failed", "error": "bridge offline"}, "timeline": {"steps": []}}]
+
+    with pytest.raises(ResetError, match="task-fail.*failed"):
+        per_task_setup(FailingDelegatedClient(), {"type": "agent_prompt", "prompt": "Open Settings"})
+
+
+def test_seed_notification_consolidate_returns_consolidation_memory_ids():
+    client = RecordingSetupClient()
+    result = per_task_setup(
+        client,
+        {
+            "type": "seed_notification",
+            "events": [{"title": "Package", "message": "Tomorrow"}],
+            "consolidate": True,
+            "expected_memory_count": 1,
+        },
+    )
+    assert result["type"] == "seed_notification"
+    assert result["consolidated"] is True
+    assert result["consolidation"]["memory_ids"] == ["tmp_notification_1"]

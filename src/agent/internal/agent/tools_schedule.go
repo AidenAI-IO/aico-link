@@ -56,7 +56,7 @@ type ScheduleTool struct {
 func (t *ScheduleTool) Name() string { return "schedule" }
 
 func (t *ScheduleTool) Description() string {
-	return "Create, list, update, or cancel scheduled tasks and repeating routines. The MCU wakes the device and the task resumes in this same conversation. Use create with a complete task and either delay_s or run_at (RFC3339 with timezone). interval_s=0 runs once; a positive interval repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run."
+	return "Create, list, update, or cancel controller-scheduled tasks and repeating routines (up to 7 days ahead). The MCU wakes the Aico Link controller and the task resumes in this same conversation. Do not use this to schedule a local notification on the user's phone; use phone notification capabilities for that. Use create with a complete task and either delay_s or run_at (RFC3339 with timezone). interval_s=0 runs once; a positive interval repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run."
 }
 
 func (t *ScheduleTool) ArgsSchema() map[string]any {

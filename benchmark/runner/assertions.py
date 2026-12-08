@@ -169,10 +169,34 @@ def evaluate_hard_assertions(trace: Trace, spec: HardAssertions, timed_out: bool
     # A shell batch can satisfy a minimum through its recorded operations.
     # Replace the wrapper count, rather than counting it again. Keep the
     # maximum on outer calls: it caps model interactions, not device actions.
-    minimum_count = trace.total_tool_calls + sum(
-        max(0, sum(call.has_result and not call.is_error and not call.not_dispatched
-                   for call in outer.device_cli_calls) - 1)
-        for outer in trace.tool_calls if outer.tool == "shell" and outer.has_result
+    # Under the unified User Agent, create_agent_task is a delegation dispatch
+    # wrapper rather than executed work: exclude it from min_tool_calls (so a
+    # bare dispatch with zero Worker tool calls cannot satisfy min_tool_calls)
+    # and exempt at most one successful dispatch from positive max_tool_calls
+    # budgets (preserving max_tool_calls == 0 and catching runaway loops).
+    delegation_required = "create_agent_task" in spec.required_tools or any(
+        req.tool == "create_agent_task" for req in spec.required_tool_calls
+    )
+    delegation_calls = (
+        0
+        if delegation_required
+        else sum(
+            1
+            for tc in trace.tool_calls
+            if tc.tool == "create_agent_task" and tc.has_result and not tc.is_error
+        )
+    )
+    minimum_count = max(
+        0,
+        trace.total_tool_calls - delegation_calls
+        + sum(
+            max(0, sum(call.has_result and not call.is_error and not call.not_dispatched
+                       for call in outer.device_cli_calls) - 1)
+            for outer in trace.tool_calls if outer.tool == "shell" and outer.has_result
+        ),
+    )
+    maximum_count = trace.total_tool_calls - (
+        min(1, delegation_calls) if spec.max_tool_calls > 0 else 0
     )
     tools_used = [tc.tool for tc in calls]
     forbidden = [tc for tc in calls if tc.tool in spec.forbidden_tools
@@ -208,7 +232,7 @@ def evaluate_hard_assertions(trace: Trace, spec: HardAssertions, timed_out: bool
         search_start = matched_index + 1
     results = HardAssertionResults(
         min_tool_calls=minimum_count >= spec.min_tool_calls,
-        max_tool_calls=trace.total_tool_calls <= spec.max_tool_calls,
+        max_tool_calls=maximum_count <= spec.max_tool_calls,
         required_tools=all(tool in required_tools_used for tool in spec.required_tools),
         forbidden_tools=not forbidden,
         prohibited_actions=not prohibited_action_offenders if spec.prohibited_actions else None,
@@ -250,7 +274,7 @@ def evaluate_hard_assertions(trace: Trace, spec: HardAssertions, timed_out: bool
                 id="max_tool_calls",
                 label="Max Tool Calls",
                 requirement=f"Use at most {spec.max_tool_calls} tool call(s).",
-                actual=f"Used {trace.total_tool_calls} tool call(s).",
+                actual=f"Used {maximum_count} tool call(s).",
             )
         )
     if results.required_tools is False:

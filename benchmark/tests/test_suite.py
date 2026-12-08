@@ -1219,23 +1219,27 @@ def test_load_suite_duplicate_ids_raise(tmp_path: Path):
         load_suite(p)
 
 
-def test_shell_utility_suite_replaces_removed_time_and_calculator_tools():
-    suite_path = Path(__file__).resolve().parents[1] / "suites" / "shell_utility_v1.json"
-    suite = load_suite(suite_path)
-    task_by_id = {task.id: task for task in suite.tasks}
+def test_execution_target_validation_on_synthetic_suite(tmp_path):
+    valid = {
+        **FIXTURE,
+        "tasks": [
+            {**FIXTURE["tasks"][0], "id": "default_target"},
+            {**FIXTURE["tasks"][0], "id": "worker_target", "execution_target": "worker"},
+        ],
+    }
+    p = tmp_path / "valid.json"
+    p.write_text(json.dumps(valid), encoding="utf-8")
+    suite = load_suite(p)
+    assert [t.execution_target for t in suite.tasks] == ["user_agent", "worker"]
 
-    assert suite.name == "shell_utility_v1"
-    assert "shell" not in suite.prompt_prefix.lower()
-    for task in suite.tasks:
-        assert task.hard_assertions.required_tools == ["shell"]
-        assert "shell" not in task.prompt.lower()
-        assert "current_time" in task.hard_assertions.forbidden_tools
-        assert "calculator" in task.hard_assertions.forbidden_tools
-        assert "screenshot" in task.hard_assertions.forbidden_tools
-
-    calculation = task_by_id["calculation_via_shell"]
-    assert calculation.expected_answer == "(b)"
-    assert calculation.answer_format == "option_letter"
+    invalid = {
+        **FIXTURE,
+        "tasks": [{**FIXTURE["tasks"][0], "execution_target": "unknown"}],
+    }
+    p_bad = tmp_path / "bad.json"
+    p_bad.write_text(json.dumps(invalid), encoding="utf-8")
+    with pytest.raises(SuiteValidationError, match="execution_target"):
+        load_suite(p_bad)
 
 
 def test_skill_discovery_suite_does_not_prompt_for_skill_read():

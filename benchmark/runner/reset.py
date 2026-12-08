@@ -14,6 +14,7 @@ from runner.agent_client import (
 from runner.environment_endpoint import EnvironmentEndpoint
 from runner.environment_state import read_environment_state
 from runner.assertions import evaluate_environment_state_assertions
+from runner.trace import created_agent_task_ids, delegated_task_response_text
 from runner.suite import (
     SETUP_KEYS,
     SuiteValidationError,
@@ -307,7 +308,12 @@ def _per_task_setup(
                     benchmark_task_id=benchmark_task_id,
                 )
                 if item_result is not None and (
-                    result is None or index == expectation_index
+                    result is None
+                    or index == expectation_index
+                    or (
+                        expectation_index is None
+                        and item_result.get("consolidation") is not None
+                    )
                 ):
                     result = item_result
             except ResetError as e:
@@ -358,8 +364,7 @@ def _per_task_setup(
         _per_task_setup_seed_session_chunk(client, setup)
         return
     if setup_type == "seed_notification":
-        _per_task_setup_seed_notification(client, setup)
-        return
+        return _per_task_setup_seed_notification(client, setup)
     if setup_type == "assert_memory":
         _per_task_setup_assert_memory(client, setup)
         return
@@ -425,17 +430,38 @@ def _per_task_setup_agent_prompt(client: AgentClient, setup: dict[str, Any], *, 
         timeout = int(setup.get("timeout_sec", 90))
     except (ValueError, TypeError) as e:
         raise ResetError(f"invalid timeout_sec: {setup.get('timeout_sec')!r}") from e
+    started_mono = time.monotonic()
     try:
         result = client.chat(prompt, timeout_sec=timeout)
     except AgentTimeoutError as e:
         raise ResetError(f"setup agent_prompt timed out: {e}") from e
     except AgentRequestError as e:
         raise ResetError(f"setup agent_prompt failed: {e}") from e
+    actual_response = str(getattr(result, "response", "") or "").strip()
+    task_ids = created_agent_task_ids(getattr(result, "history", None) or [])
+    if task_ids:
+        remaining = max(0.0, timeout - (time.monotonic() - started_mono))
+        try:
+            task_details = client.wait_for_agent_tasks(task_ids, timeout_sec=remaining)
+        except AgentTimeoutError as e:
+            raise ResetError(f"setup agent_prompt delegated task timed out: {e}") from e
+        except AgentRequestError as e:
+            raise ResetError(f"setup agent_prompt delegated task failed: {e}") from e
+        for detail in task_details:
+            task_obj = detail.get("task") if isinstance(detail, dict) else None
+            if not isinstance(task_obj, dict):
+                continue
+            status = str(task_obj.get("status") or "").strip().lower()
+            if status in {"failed", "cancelled"}:
+                err_msg = str(task_obj.get("error") or status).strip()
+                raise ResetError(
+                    f"setup agent_prompt delegated task {task_obj.get('id')!r} {status}: {err_msg}"
+                )
+        actual_response = delegated_task_response_text(task_details, []).strip()
     expected_response = setup.get("expected_response")
     if expected_response is not None:
         if not isinstance(expected_response, str) or not expected_response:
             raise ResetError(f"expected_response must be a non-empty string: {expected_response!r}")
-        actual_response = str(getattr(result, "response", "") or "").strip()
         if actual_response != expected_response:
             raise ResetError(
                 f"setup agent_prompt response mismatch: expected {expected_response!r}, got {actual_response!r}"
@@ -737,7 +763,7 @@ def _validate_consolidated_memory_content(
         fail(f"episode memory consolidation for {episode_id!r} produced no single memory matching required type/content/scope/steps")
 
 
-def _per_task_setup_seed_notification(client: AgentClient, setup: dict[str, Any]) -> None:
+def _per_task_setup_seed_notification(client: AgentClient, setup: dict[str, Any]) -> dict[str, Any] | None:
     events = setup.get("events")
     if not isinstance(events, list) or not events or len(events) > 100:
         raise ResetError("seed_notification setup requires 1 to 100 events")
@@ -784,6 +810,11 @@ def _per_task_setup_seed_notification(client: AgentClient, setup: dict[str, Any]
     except SetupAssertionError as e:
         e.consolidation = result
         raise
+    return {
+        "type": "seed_notification",
+        "consolidated": True,
+        "consolidation": result,
+    }
 
 
 def _validate_notification_consolidation(

@@ -491,3 +491,21 @@ func TestReaderKeepsOwedAcksAcrossAReopenedQueue(t *testing.T) {
 		t.Fatalf("the owed ACK was not settled: %+v", pending)
 	}
 }
+
+func TestUserAgentRecallMemoryDescriptionIncludesNotificationsAndScreenSnapshots(t *testing.T) {
+	definitions := realtimeVoiceToolDefinitions(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: true}}, nil)
+	var recallDesc string
+	for _, def := range definitions {
+		if def.Name == "recall_memory" {
+			recallDesc = def.Description
+			break
+		}
+	}
+	if recallDesc == "" {
+		t.Fatal("recall_memory definition missing from User Agent tools")
+	}
+	want := agent.NewRecallMemoryTool(nil).Description()
+	if recallDesc != want {
+		t.Fatalf("recall_memory description drifted from RecallMemoryTool:\ngot:  %q\nwant: %q", recallDesc, want)
+	}
+}

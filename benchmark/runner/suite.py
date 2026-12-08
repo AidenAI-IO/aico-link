@@ -17,6 +17,7 @@ from runner.platform import (
 )
 
 VALID_CATEGORIES = {"diagnostic", "single_step", "multi_step", "memory", "perception", "device_operation"}
+VALID_EXECUTION_TARGETS = {"user_agent", "worker"}
 SETUP_KEYS = {
     "agent_prompt": {"type", "prompt", "timeout_sec", "clear_history_after", "expected_response", "device_prepare"},
     "environment_tools": {"type", "tools", "expected_state"},
@@ -153,6 +154,7 @@ class TaskSpec:
     memory_assertions: dict[str, Any] | None = None
     consolidation_expectation: ConsolidationExpectation | None = None
     scenario: ScenarioSpec | None = None
+    execution_target: str = "user_agent"
 
 @dc.dataclass
 class Suite:
@@ -305,6 +307,15 @@ def load_suite(path: Path) -> Suite:
         if not isinstance(expected_recall_from_consolidation, bool):
             raise SuiteValidationError(
                 f"task {tid}: expected_recall_from_consolidation must be boolean"
+            )
+        execution_target = raw.get("execution_target", "user_agent")
+        if not isinstance(execution_target, str) or execution_target not in VALID_EXECUTION_TARGETS:
+            raise SuiteValidationError(
+                f"task {tid}: execution_target must be one of {sorted(VALID_EXECUTION_TARGETS)}"
+            )
+        if scenario is not None and execution_target != "user_agent":
+            raise SuiteValidationError(
+                f"task {tid}: scenario tasks cannot set execution_target={execution_target!r}"
             )
         raw_app_ids = raw.get("app_ids", [])
         if not isinstance(raw_app_ids, list) or not all(
@@ -471,6 +482,7 @@ def load_suite(path: Path) -> Suite:
             memory_assertions=memory_assertions,
             consolidation_expectation=consolidation_expectation,
             scenario=scenario,
+            execution_target=execution_target,
         ))
     prompt_prefix = data.get("prompt_prefix", "")
     if not isinstance(prompt_prefix, str):

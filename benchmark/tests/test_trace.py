@@ -501,3 +501,91 @@ def test_short_circuited_cli_chain_recovers_only_recorded_prefix(failed, recover
     write, query = trace.tool_calls[0].device_cli_calls
     assert write.input == ({"action": "write", "text": "A"} if recovered else {"action": "write"})
     assert query.is_error == failed
+
+
+@pytest.mark.parametrize("with_fold", [False, True])
+def test_merge_delegated_execution_preserves_episode_evidence_and_metrics(with_fold):
+    from runner.trace import (
+        apply_episode_tool_evidence,
+        created_agent_task_ids,
+        merge_delegated_episode,
+        merge_delegated_history,
+        tool_execution_history,
+    )
+
+    fg_history = [
+        {"type": "user", "content": "Tap Settings"},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap Settings"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "assistant", "content": "I'm on it."},
+    ]
+    assert created_agent_task_ids(fg_history) == ["task-1"]
+
+    fg_episode = {
+        "id": "ep-fg",
+        "events": [
+            {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap Settings"})},
+            {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        ],
+        "retrieved_memory_refs": ["mem-fg"],
+        "extra": {
+            "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
+            "llm_calls": 2, "llm_time_ms": 300, "cost_usd": 0.001, "cost_reported_calls": 2,
+            "cost_source": "openrouter", "first_token_time_ms": 120,
+        },
+    }
+    worker_events = [
+        {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "screenshot", "content": "ok", "screenshot_ref": "shots/1.jpg"},
+    ]
+    if with_fold:
+        worker_events.append({"type": "conact_fold", "tool_name": "fold_subtask"})
+    worker_events.extend([
+        {
+            "type": "visual_coordinate_mapping",
+            "metadata": {"tool": "touch_gesture", "normalized_input": {"type": "tap", "point": {"x": 800, "y": 500}}},
+        },
+        {"type": "tool_call", "tool_name": "touch_gesture", "tool_input": json.dumps({"type": "tap", "point": {"x": 320, "y": 200}})},
+        {"type": "tool_result", "tool_name": "touch_gesture", "content": json.dumps({"ok": True}), "duration_ms": 45},
+    ])
+    worker_episode = {
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "events": worker_events,
+        "retrieved_memory_refs": ["mem-w1"],
+        "outcome": {"success": True, "final_answer": "Settings is now open."},
+        "extra": {
+            "prompt_tokens": 400, "completion_tokens": 40, "total_tokens": 440,
+            "llm_calls": 3, "llm_time_ms": 900, "cost_usd": 0.004, "cost_reported_calls": 3,
+            "cost_source": "openrouter",
+        },
+    }
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": "Settings is now open."}, "timeline": {"steps": []}}]
+
+    merged_history = merge_delegated_history(fg_history, task_details, [worker_episode])
+    merged_episode = merge_delegated_episode(fg_episode, task_details, [worker_episode])
+
+    trace = extract_trace(tool_execution_history(merged_history, merged_episode))
+    assert apply_episode_tool_evidence(trace, merged_episode) is True
+    assert trace.final_response == "Settings is now open."
+    assert [tc.tool for tc in trace.tool_calls] == ["create_agent_task", "screenshot", "touch_gesture"]
+    assert trace.tool_calls[1].has_screenshot is True
+    assert trace.tool_calls[2].input == {"type": "tap", "point": {"x": 800, "y": 500}}
+    assert merged_episode["retrieved_memory_refs"] == ["mem-fg", "mem-w1"]
+    assert merged_episode["extra"]["total_tokens"] == 550
+    assert merged_episode["extra"]["llm_calls"] == 5
+    assert merged_episode["extra"]["cost_usd"] == pytest.approx(0.005)
+
+
+def test_merge_delegated_history_does_not_leak_interim_ack_when_worker_result_empty():
+    from runner.trace import merge_delegated_history
+
+    fg_history = [
+        {"type": "user", "content": "Open Clock"},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Open Clock"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "assistant", "content": "I'm on it."},
+    ]
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": ""}, "timeline": {"steps": []}}]
+    merged = merge_delegated_history(fg_history, task_details, [])
+    assert extract_trace(merged).final_response == ""

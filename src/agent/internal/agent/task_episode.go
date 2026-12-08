@@ -803,6 +803,43 @@ func (s *TaskEpisodeStore) ListRecent(ctx context.Context, limit int) ([]episode
 	return entries, nil
 }
 
+// ListByTaskID returns chronological (oldest-first) index summaries for a
+// specific background task ID without loading full event payloads.
+func (s *TaskEpisodeStore) ListByTaskID(ctx context.Context, taskID string, limit int) ([]episodeIndexEntry, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+	taskID = strings.TrimSpace(taskID)
+	if s == nil || s.rootDir == "" || taskID == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	index, err := s.loadIndex()
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]episodeIndexEntry, 0)
+	for _, entry := range index.Episodes {
+		if entry.TaskID == taskID {
+			entries = append(entries, entry)
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return episodeStartedAtNewer(entries[j], entries[i])
+	})
+	if len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
+}
+
 // parseEpisodeTimestamp parses episode index timestamps. Invalid values sort as
 // the zero time so they fall behind valid entries instead of winning by string
 // order when offsets differ (for example 11:00+02:00 vs 10:00Z).
