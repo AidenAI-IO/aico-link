@@ -16,6 +16,7 @@
       "hard_assertions": {"min_tool_calls": 1, "max_tool_calls": 5, "must_complete_within_sec": 120, "response_required": true},
       "expected_recall_from_consolidation": true,
       "expected_recalled_memory_tool": "recall_device_memory",
+      "execution_target": "worker",
       "setup": {
         "type": "seed_episode",
         "evaluate": true,
@@ -140,6 +141,7 @@
       "hard_assertions": {"min_tool_calls": 1, "max_tool_calls": 5, "must_complete_within_sec": 120, "response_required": true},
       "expected_recall_from_consolidation": true,
       "expected_recalled_memory_tool": "recall_device_memory",
+      "execution_target": "worker",
       "setup": {
         "type": "seed_episode",
         "evaluate": true,
@@ -271,6 +273,7 @@
       "hard_assertions": {"min_tool_calls": 1, "max_tool_calls": 5, "must_complete_within_sec": 120, "response_required": true},
       "expected_recall_from_consolidation": true,
       "expected_recalled_memory_tool": "recall_device_memory",
+      "execution_target": "worker",
       "setup": {
         "type": "seed_episode",
         "evaluate": true,

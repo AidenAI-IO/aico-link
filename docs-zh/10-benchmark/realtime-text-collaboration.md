@@ -16,7 +16,7 @@ runner 的 `--execution-mode` 选项，或 CI 目录用例的 `execution_mode`�
 
 | 模式 | 路径 | 用途 |
 | --- | --- | --- |
-| `backend-text`（默认） | runner 通过 `/api/chat` 将每个任务提示词发送给后台 Agent，不涉及实时前台。 | 所有普通套件。作为后台执行质量的基线。 |
+| `backend-text`（默认） | runner 通过 `/api/chat` 将每个任务提示词发送给 Classic User Agent；当其通过 `create_agent_task` 派发后台任务时，等待 Worker 任务结束并合并其 trace 与 episode。标记 `execution_target: "worker"` 的任务通过 `/api/benchmark/worker_chat` 直接在 Worker 上执行。不涉及实时前台。 | 所有普通套件。作为 Classic User Agent + Worker 端到端基线，以及 Worker 组件专项回归。 |
 | `realtime-text` | runner 将文本发送给实时前台，由前台创建、更新、查询和取消后台任务。 | 协作场景套件。 |
 
 场景套件要求使用 `realtime-text`，而 `realtime-text` 也只接受场景套件。结果和 Langfuse

@@ -1,3 +1,5 @@
+import pytest
+
 import runner.assertions as assertions
 from runner.assertions import evaluate_hard_assertions, AssertionOutcome
 from runner.suite import HardAssertions, RequiredToolCallSpec
@@ -953,3 +955,66 @@ def test_app_identifier_alternatives_still_require_the_correct_app():
         trace = Trace(tool_calls=[ToolCall(step=1, tool="open_app", input={"app": app})],
                       final_response="Done", total_tool_calls=1, total_duration_ms=0)
         assert evaluate_hard_assertions(trace, spec, timed_out=False).all_passed is expected
+
+
+@pytest.mark.parametrize("tool_names, min_tc, max_tc, req_tools, expected_min, expected_max", [
+    (["create_agent_task"], 1, 5, [], False, True),
+    (["create_agent_task", "bridge_contacts", "touch_gesture", "enter_text"], 3, 3, [], True, True),
+    (["create_agent_task"], 0, 0, [], True, False),
+    (["create_agent_task"] * 5, 0, 3, [], True, False),
+    (["create_agent_task"], 1, 1, ["create_agent_task"], True, True),
+])
+def test_create_agent_task_delegation_wrapper_accounting(
+    tool_names, min_tc, max_tc, req_tools, expected_min, expected_max
+):
+    calls = [ToolCall(step=i + 1, tool=name, input={}) for i, name in enumerate(tool_names)]
+    trace = Trace(tool_calls=calls, final_response="Done", total_tool_calls=len(calls), total_duration_ms=0)
+    spec = HardAssertions(min_tool_calls=min_tc, max_tool_calls=max_tc, required_tools=req_tools)
+    res = evaluate_hard_assertions(trace, spec, timed_out=False).results
+    assert res.min_tool_calls is expected_min
+    assert res.max_tool_calls is expected_max
+
+
+def test_rejected_create_agent_task_dispatches_are_not_exempt_from_max_tool_calls():
+    import json
+    from runner.trace import apply_episode_tool_evidence, created_agent_task_ids, extract_trace
+
+    rejected_history = [
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"error": "task is required"})},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"error": "task is required"})},
+        {"type": "assistant", "content": "Could not start task."},
+    ]
+    episode = {
+        "events": [
+            {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": "{}"},
+            {"type": "tool_result", "tool_name": "create_agent_task", "observation": json.dumps({"error": "task is required"})},
+            {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": "{}"},
+            {"type": "tool_result", "tool_name": "create_agent_task", "observation": json.dumps({"error": "task is required"})},
+        ],
+    }
+    assert created_agent_task_ids(rejected_history) == []
+    trace = extract_trace(rejected_history)
+    assert apply_episode_tool_evidence(trace, episode) is True
+    assert all(tc.is_error for tc in trace.tool_calls)
+
+    # Two rejected dispatches must NOT be exempted down to 1.
+    res_max = evaluate_hard_assertions(trace, HardAssertions(min_tool_calls=0, max_tool_calls=1), timed_out=False).results
+    assert res_max.max_tool_calls is False
+    # Rejected dispatches also cannot satisfy min_tool_calls.
+    res_min = evaluate_hard_assertions(trace, HardAssertions(min_tool_calls=1, max_tool_calls=5), timed_out=False).results
+    assert res_min.min_tool_calls is False
+
+    # A valid dispatch remains exempted from positive max_tool_calls, while max_tool_calls=0 still fails.
+    valid_history = [
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "tool_call", "tool_name": "touch_gesture", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "touch_gesture", "content": json.dumps({"ok": True})},
+        {"type": "assistant", "content": "Done"},
+    ]
+    valid_trace = extract_trace(valid_history)
+    assert valid_trace.tool_calls[0].is_error is False
+    assert evaluate_hard_assertions(valid_trace, HardAssertions(min_tool_calls=1, max_tool_calls=1), timed_out=False).all_passed is True
+    assert evaluate_hard_assertions(valid_trace, HardAssertions(min_tool_calls=0, max_tool_calls=0), timed_out=False).results.max_tool_calls is False

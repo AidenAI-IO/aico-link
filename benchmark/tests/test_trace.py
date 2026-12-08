@@ -501,3 +501,219 @@ def test_short_circuited_cli_chain_recovers_only_recorded_prefix(failed, recover
     write, query = trace.tool_calls[0].device_cli_calls
     assert write.input == ({"action": "write", "text": "A"} if recovered else {"action": "write"})
     assert query.is_error == failed
+
+
+@pytest.mark.parametrize("with_fold", [False, True])
+def test_merge_delegated_execution_preserves_episode_evidence_and_metrics(with_fold):
+    from runner.trace import (
+        apply_episode_tool_evidence,
+        created_agent_task_ids,
+        merge_delegated_episode,
+        merge_delegated_history,
+        tool_execution_history,
+    )
+
+    fg_history = [
+        {"type": "user", "content": "Tap Settings"},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap Settings"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "assistant", "content": "I'm on it."},
+    ]
+    assert created_agent_task_ids(fg_history) == ["task-1"]
+
+    fg_episode = {
+        "id": "ep-fg",
+        "events": [
+            {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap Settings"})},
+            {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        ],
+        "retrieved_memory_refs": ["mem-fg"],
+        "extra": {
+            "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
+            "llm_calls": 2, "llm_time_ms": 300, "cost_usd": 0.001, "cost_reported_calls": 2,
+            "cost_source": "openrouter", "first_token_time_ms": 120,
+        },
+    }
+    worker_events = [
+        {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "screenshot", "content": "ok", "screenshot_ref": "shots/1.jpg"},
+    ]
+    if with_fold:
+        worker_events.append({"type": "conact_fold", "tool_name": "fold_subtask"})
+    worker_events.extend([
+        {
+            "type": "visual_coordinate_mapping",
+            "metadata": {"tool": "touch_gesture", "normalized_input": {"type": "tap", "point": {"x": 800, "y": 500}}},
+        },
+        {"type": "tool_call", "tool_name": "touch_gesture", "tool_input": json.dumps({"type": "tap", "point": {"x": 320, "y": 200}})},
+        {"type": "tool_result", "tool_name": "touch_gesture", "content": json.dumps({"ok": True}), "duration_ms": 45},
+    ])
+    worker_episode = {
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "events": worker_events,
+        "retrieved_memory_refs": ["mem-w1"],
+        "outcome": {"success": True, "final_answer": "Settings is now open."},
+        "extra": {
+            "prompt_tokens": 400, "completion_tokens": 40, "total_tokens": 440,
+            "llm_calls": 3, "llm_time_ms": 900, "cost_usd": 0.004, "cost_reported_calls": 3,
+            "cost_source": "openrouter",
+        },
+    }
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": "Settings is now open."}, "timeline": {"steps": []}}]
+
+    merged_history = merge_delegated_history(fg_history, task_details, [worker_episode])
+    merged_episode = merge_delegated_episode(fg_episode, task_details, [worker_episode])
+
+    trace = extract_trace(tool_execution_history(merged_history, merged_episode))
+    assert apply_episode_tool_evidence(trace, merged_episode) is True
+    assert trace.final_response == "Settings is now open."
+    assert [tc.tool for tc in trace.tool_calls] == ["create_agent_task", "screenshot", "touch_gesture"]
+    assert trace.tool_calls[1].has_screenshot is True
+    assert trace.tool_calls[2].input == {"type": "tap", "point": {"x": 800, "y": 500}}
+    assert merged_episode["retrieved_memory_refs"] == ["mem-fg", "mem-w1"]
+    assert merged_episode["extra"]["total_tokens"] == 550
+    assert merged_episode["extra"]["llm_calls"] == 5
+    assert merged_episode["extra"]["cost_usd"] == pytest.approx(0.005)
+
+
+def test_merge_delegated_history_does_not_leak_interim_ack_when_worker_result_empty():
+    from runner.trace import merge_delegated_history
+
+    fg_history = [
+        {"type": "user", "content": "Open Clock"},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Open Clock"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "assistant", "content": "I'm on it."},
+    ]
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": ""}, "timeline": {"steps": []}}]
+    merged = merge_delegated_history(fg_history, task_details, [])
+    assert extract_trace(merged).final_response == ""
+
+
+def test_delegated_task_response_text_prefers_full_completed_episode_over_truncated_task_result():
+    from runner.trace import delegated_task_response_text
+
+    prefix = "Analysis: " + ("x" * 200)
+    full_answer = prefix + "\n<final_answer>(b)</final_answer>"
+    truncated_result = prefix + "…"
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": truncated_result}, "timeline": {"steps": []}}]
+    # Finished episodes persisted by the daemon carry status="active".
+    worker_episodes = [{
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "status": "active",
+        "outcome": {"success": True, "final_answer": full_answer},
+    }]
+    assert delegated_task_response_text(task_details, worker_episodes) == full_answer
+    # Running or interrupted episodes must NOT override task.result.
+    in_progress = [{
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "status": "running",
+        "outcome": {"success": True, "final_answer": full_answer},
+    }]
+    assert delegated_task_response_text(task_details, in_progress) == truncated_result
+    # Without a completed episode answer, fall back to task.result.
+    assert delegated_task_response_text(task_details, []) == truncated_result
+
+
+def test_partial_worker_fold_does_not_drop_foreground_calls_and_empty_worker_clears_fg_outcome():
+    from runner.trace import merge_delegated_episode, merge_delegated_history, tool_execution_history
+
+    fg_history = [
+        {"type": "tool_call", "tool_name": "recall_memory", "tool_input": "{}"},
+        {"type": "tool_result", "tool_name": "recall_memory", "content": json.dumps({"results": []})},
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": "Tap"})},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+        {"type": "assistant", "content": "I'm on it."},
+    ]
+    worker_episode = {
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "status": "active",
+        "events": [
+            {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
+            {"type": "tool_result", "tool_name": "screenshot", "content": "ok"},
+            {"type": "conact_fold", "tool_name": "fold_subtask"},
+            {"type": "tool_call", "tool_name": "touch_gesture", "tool_input": "{}"},
+            {"type": "tool_result", "tool_name": "touch_gesture", "content": json.dumps({"ok": True})},
+        ],
+        "outcome": {"success": True, "final_answer": "Done."},
+    }
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": "Done."}, "timeline": {"steps": []}}]
+
+    # Foreground episode missing + Worker has conact_fold: foreground calls must stay intact.
+    merged_history = merge_delegated_history(fg_history, task_details, [worker_episode])
+    merged_episode = merge_delegated_episode(None, task_details, [worker_episode], expected_task_ids=["task-1"])
+    assert merged_episode["events_incomplete"] is True
+    reconstructed = tool_execution_history(merged_history, merged_episode)
+    assert [tc.tool for tc in extract_trace(reconstructed).tool_calls] == [
+        "recall_memory", "create_agent_task", "screenshot", "touch_gesture"
+    ]
+
+    # Empty Worker result + missing Worker episode must drop copied foreground outcome ("I'm on it.").
+    fg_episode_with_ack = {
+        "id": "ep-fg",
+        "events": [],
+        "outcome": {"success": True, "final_answer": "I'm on it."},
+    }
+    empty_details = [{"task": {"id": "task-1", "status": "completed", "result": ""}, "timeline": {"steps": []}}]
+    merged_empty = merge_delegated_episode(fg_episode_with_ack, empty_details, [], expected_task_ids=["task-1"])
+    assert "outcome" not in merged_empty
+
+
+def test_merge_delegated_episode_marks_incomplete_metrics_when_participant_missing():
+    from runner.metrics import derive_episode_metrics, derive_history_metrics
+    from runner.trace import merge_delegated_episode
+
+    fg_history = [
+        {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": "{}", "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}},
+        {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-1", "status": "queued"})},
+    ]
+    fg_episode = {
+        "id": "ep-fg",
+        "events": [],
+        "extra": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25, "llm_calls": 1, "cost_usd": 0.001, "cost_reported_calls": 1},
+    }
+    worker_episode = {
+        "id": "ep-w1",
+        "task_id": "task-1",
+        "events": [],
+        "extra": {"prompt_tokens": 80, "completion_tokens": 15, "total_tokens": 95, "llm_calls": 2, "cost_usd": 0.004, "cost_reported_calls": 2},
+    }
+    task_details = [{"task": {"id": "task-1", "status": "completed", "result": "ok"}}]
+
+    # Missing foreground episode must not emit worker-only 95 tokens or keep foreground-only 25 tokens.
+    merged_no_fg = merge_delegated_episode(None, task_details, [worker_episode], expected_task_ids=["task-1"])
+    assert "total_tokens" not in merged_no_fg["extra"]
+    assert "cost_usd" not in merged_no_fg["extra"]
+    combined = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_no_fg)}
+    assert combined["total_tokens"] is None
+    assert combined["cost_usd"] is None
+    assert combined["llm_calls"] is None
+
+    # Missing one of two expected worker episodes must also keep aggregate metrics unknown.
+    merged_missing_worker = merge_delegated_episode(
+        fg_episode,
+        task_details,
+        [worker_episode],
+        expected_task_ids=["task-1", "task-2"],
+    )
+    assert "total_tokens" not in merged_missing_worker["extra"]
+    combined_missing = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_missing_worker)}
+    assert combined_missing["total_tokens"] is None
+    assert combined_missing["cost_usd"] is None
+
+    # Missing all worker episodes while foreground exists must not emit foreground-only totals.
+    merged_fg_only = merge_delegated_episode(fg_episode, task_details, [], expected_task_ids=["task-1"])
+    combined_fg_only = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_fg_only)}
+    assert combined_fg_only["total_tokens"] is None
+    assert combined_fg_only["cost_usd"] is None
+
+    # With all participants present, preserve exact summed totals.
+    merged_complete = merge_delegated_episode(fg_episode, task_details, [worker_episode], expected_task_ids=["task-1"])
+    combined_complete = {**derive_history_metrics(fg_history), **derive_episode_metrics(merged_complete)}
+    assert combined_complete["total_tokens"] == 120
+    assert combined_complete["llm_calls"] == 3
+    assert combined_complete["cost_usd"] == pytest.approx(0.005)

@@ -957,17 +957,21 @@ func validateMemoryDocsMoves(current, proposed memoryDocs, notificationOnly bool
 }
 
 func memoryDocsRecords(ctx context.Context, store *LongTermMemoryStore, limit int) ([]memoryDocsRecord, error) {
+	return loadMemoryDocsRecords(ctx, store, limit, true)
+}
+
+func loadMemoryDocsRecords(ctx context.Context, store *LongTermMemoryStore, limit int, excludeScreenSnapshots bool) ([]memoryDocsRecord, error) {
 	if store == nil {
 		return nil, nil
 	}
-	results, err := store.Search(ctx, MemoryQuery{Limit: limit})
+	results, err := store.Search(ctx, MemoryQuery{Limit: limit, excludeScreenSnapshot: excludeScreenSnapshots})
 	if err != nil {
 		return nil, err
 	}
 	records := make([]memoryDocsRecord, 0, len(results))
 	for _, result := range results {
 		content := strings.Join(strings.Fields(result.Content), " ")
-		if content == "" || result.Sensitive {
+		if content == "" || result.Sensitive || (excludeScreenSnapshots && result.Type == MemoryTypeScreenSnapshot) {
 			continue
 		}
 		records = append(records, memoryDocsRecord{ID: result.ID, Type: result.Type, Content: content, ExpiresAt: result.ExpiresAt, revision: result.Revision, createdAt: result.CreatedAt})

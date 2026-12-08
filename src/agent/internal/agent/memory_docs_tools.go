@@ -375,9 +375,10 @@ func memoryDocMatchKey(text string) string {
 }
 
 // matchingRecordID returns the saved record that target names by id or by
-// its text, among records not marked sensitive.
+// its text, among records not marked sensitive (including screen snapshots so
+// explicit save_memory replacements can remove superseded snapshots).
 func matchingRecordID(ctx context.Context, store *LongTermMemoryStore, target string) string {
-	records, err := memoryDocsRecords(ctx, store, memoryDocsRecordLimit)
+	records, err := loadMemoryDocsRecords(ctx, store, memoryDocsRecordLimit, false)
 	if err != nil {
 		return ""
 	}

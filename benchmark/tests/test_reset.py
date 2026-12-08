@@ -1177,3 +1177,144 @@ def test_consolidation_checks_ordered_procedure_steps_not_prose(steps, accepted)
     else:
         with pytest.raises(SetupAssertionError, match="no single memory matching"):
             per_task_setup(ProcedureClient(), setup)
+
+
+def test_agent_prompt_setup_waits_for_delegated_worker_before_clearing():
+    from runner.agent_client import ChatResponse
+
+    events = []
+
+    class DelegatingSetupClient(RecordingSetupClient):
+        def chat(self, prompt, timeout_sec=90):
+            events.append(("chat", prompt))
+            return ChatResponse(
+                response="I'm on it.",
+                history=[
+                    {"type": "tool_call", "tool_name": "create_agent_task", "tool_input": json.dumps({"task": prompt})},
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": "task-setup-1", "status": "queued"})},
+                    {"type": "assistant", "content": "I'm on it."},
+                ],
+            )
+
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
+            events.append(("wait_for_agent_tasks", list(task_ids)))
+            return [{"task": {"id": "task-setup-1", "status": "completed", "result": "READY"}, "timeline": {"steps": []}}]
+
+        def clear_history(self, timeout=30):
+            events.append(("clear_history",))
+
+    per_task_setup(
+        DelegatingSetupClient(),
+        {"type": "agent_prompt", "prompt": "Open Settings", "expected_response": "READY"},
+    )
+    assert events == [
+        ("chat", "Open Settings"),
+        ("wait_for_agent_tasks", ["task-setup-1"]),
+        ("clear_history",),
+    ]
+
+
+@pytest.mark.parametrize("task_payload, error_pattern", [
+    ({"id": "task-fail", "status": "failed", "error": "bridge offline"}, "task-fail.*failed"),
+    ({"id": "task-cancel", "status": "cancelled", "error": "stopped"}, "task-cancel.*cancelled"),
+    (
+        {
+            "id": "task-unlock",
+            "status": "running",
+            "pending_user_action": {"reason": "Phone is locked", "suggested_action": "Unlock the screen"},
+        },
+        "task-unlock.*requires user action.*Phone is locked",
+    ),
+])
+def test_agent_prompt_setup_raises_when_delegated_worker_does_not_complete(task_payload, error_pattern):
+    from runner.agent_client import ChatResponse
+
+    class NonCompletingDelegatedClient(RecordingSetupClient):
+        def chat(self, prompt, timeout_sec=90):
+            return ChatResponse(
+                response="I'm on it.",
+                history=[
+                    {"type": "tool_result", "tool_name": "create_agent_task", "content": json.dumps({"id": task_payload["id"], "status": "queued"})},
+                ],
+            )
+
+        def wait_for_agent_tasks(self, task_ids, timeout_sec=90):
+            return [{"task": dict(task_payload), "timeline": {"steps": []}}]
+
+    with pytest.raises(ResetError, match=error_pattern):
+        per_task_setup(NonCompletingDelegatedClient(), {"type": "agent_prompt", "prompt": "Open Settings"})
+
+
+def test_seed_notification_consolidate_returns_consolidation_memory_ids():
+    client = RecordingSetupClient()
+    result = per_task_setup(
+        client,
+        {
+            "type": "seed_notification",
+            "events": [{"title": "Package", "message": "Tomorrow"}],
+            "consolidate": True,
+            "expected_memory_count": 1,
+        },
+    )
+    assert result["type"] == "seed_notification"
+    assert result["consolidated"] is True
+    assert result["consolidation"]["memory_ids"] == ["tmp_notification_1"]
+
+
+def test_setup_sequence_preserves_seed_episode_consolidation_when_followed_by_seed_notification():
+    client = RecordingSetupClient()
+    result = per_task_setup(
+        client,
+        [
+            {
+                "type": "seed_episode",
+                "episode": {
+                    "id": "ep_combo_1",
+                    "user_goal": "Save note",
+                    "events": [{"type": "tool_call", "tool_name": "touch_gesture"}],
+                },
+                "consolidate": True,
+            },
+            {
+                "type": "seed_notification",
+                "events": [{"title": "Package", "message": "Tomorrow"}],
+                "consolidate": True,
+                "expected_memory_count": 1,
+            },
+        ],
+    )
+    assert result["type"] == "seed_episode"
+    assert result["consolidation"]["memory_ids"] == ["devmem-1"]
+    assert result["consolidations_by_type"]["seed_episode"]["memory_ids"] == ["devmem-1"]
+    assert result["consolidations_by_type"]["seed_notification"]["memory_ids"] == ["tmp_notification_1"]
+
+    # An explicit consolidation_expectation on episode A must not be overwritten by a later episode B.
+    class MultiEpisodeClient(RecordingSetupClient):
+        def process_episode_memory(self, episode_id, timeout=90):
+            return {"episode_id": episode_id, "status": "done", "memory_ids": [f"devmem-{episode_id}"]}
+
+    multi = per_task_setup(
+        MultiEpisodeClient(),
+        [
+            {
+                "type": "seed_episode",
+                "episode": {"id": "ep_A", "user_goal": "A", "events": []},
+                "consolidate": True,
+                "consolidation_expectation": {"min_memory_ids": 1},
+            },
+            {
+                "type": "seed_episode",
+                "episode": {"id": "ep_B", "user_goal": "B", "events": []},
+                "consolidate": True,
+            },
+            {
+                "type": "seed_notification",
+                "events": [{"title": "Package", "message": "Tomorrow"}],
+                "consolidate": True,
+                "expected_memory_count": 1,
+            },
+        ],
+    )
+    assert multi["consolidation"]["memory_ids"] == ["devmem-ep_A"]
+    assert multi["consolidations_by_type"]["seed_episode"]["memory_ids"] == ["devmem-ep_A"]
+    assert multi["consolidations_by_type"]["seed_notification"]["memory_ids"] == ["tmp_notification_1"]
