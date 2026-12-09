@@ -157,9 +157,12 @@ def test_sanitize_preserves_dotted_assertion_paths_and_redacts_jwts():
         ],
     }
 
-    sanitized = sanitize({**evidence, "log": f"Received {_make_test_jwt()}."})
+    jwt = _make_test_jwt()
+    sanitized = sanitize({**evidence, "log": f"Received {jwt}.", "final_response": f"Received v1.{jwt}."})
 
-    assert sanitized == {**evidence, "log": "Received [REDACTED_JWT]."}
+    assert sanitized == {
+        **evidence, "log": "Received [REDACTED_JWT].", "final_response": "Received v1.[REDACTED_JWT].",
+    }
 
 
 def test_redact_removes_benchmark_api_key_assignments_from_captured_logs(monkeypatch):
