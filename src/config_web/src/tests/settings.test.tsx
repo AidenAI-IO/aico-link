@@ -876,13 +876,21 @@ it('traps dialog focus and restores its opener on close', () => {
   expect(screen.queryByRole('dialog')).toBe(null);
   expect(document.activeElement).toBe(opener);
 });
-function sheetPointer(target: Element, type: string, y: number, x = 10, id = 1) {
+function sheetPointer(
+  target: Element,
+  type: string,
+  y: number,
+  x = 10,
+  id = 1,
+  pointerType = 'mouse',
+  buttons = type === 'pointerup' || type === 'pointercancel' ? 0 : 1,
+) {
   fireEvent(
     target,
-    Object.assign(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }), {
-      pointerId: id,
-      isPrimary: true,
-    }),
+    Object.assign(
+      new MouseEvent(type, { bubbles: true, button: 0, buttons, clientX: x, clientY: y }),
+      { pointerId: id, pointerType, isPrimary: true },
+    ),
   );
 }
 it.each(['.ds-sheet__grabber', '.ds-sheet__title', '.ds-sheet__body'])(
@@ -993,6 +1001,69 @@ it.each(['pointercancel', 'lostpointercapture'])(
     expect(close).not.toHaveBeenCalled();
   },
 );
+it('resets a mouse gesture when its button was released outside the panel', () => {
+  const close = vi.fn();
+  render(
+    <Modal title="Sheet" onClose={close}>
+      Content
+    </Modal>,
+  );
+  const dialog = screen.getByRole('dialog');
+  const panel = dialog.querySelector<HTMLElement>('.ds-sheet__panel')!;
+  const handle = dialog.querySelector('.ds-sheet__grabber')!;
+  sheetPointer(handle, 'pointerdown', 10);
+  // The pointerup bubbles through the dialog but never reaches the panel handler.
+  sheetPointer(dialog, 'pointerup', 10);
+  sheetPointer(panel, 'pointermove', 120, 10, 1, 'mouse', 0);
+  expect(panel.style.transform).toBe('');
+  sheetPointer(panel, 'pointermove', 140);
+  expect(panel.style.transform).toBe('');
+  sheetPointer(handle, 'pointerdown', 10);
+  sheetPointer(panel, 'pointermove', 130);
+  expect(panel.style.transform).toBe('translateY(120px)');
+  sheetPointer(panel, 'pointercancel', 130);
+  expect(panel.style.transform).toBe('');
+  expect(close).not.toHaveBeenCalled();
+});
+it('ignores descendant capture loss while transferring pointer capture to the panel', () => {
+  const close = vi.fn();
+  render(
+    <Modal title="Sheet" onClose={close}>
+      Content
+    </Modal>,
+  );
+  const dialog = screen.getByRole('dialog');
+  const panel = dialog.querySelector<HTMLElement>('.ds-sheet__panel')!;
+  const handle = dialog.querySelector('.ds-sheet__grabber')!;
+  Object.defineProperty(panel, 'setPointerCapture', { value: vi.fn() });
+  Object.defineProperty(panel, 'offsetHeight', { value: 400 });
+  sheetPointer(handle, 'pointerdown', 10, 10, 2, 'touch');
+  sheetPointer(handle, 'pointermove', 210, 10, 2, 'touch');
+  expect(panel.setPointerCapture).toHaveBeenCalledWith(2);
+  expect(panel.style.transform).toBe('translateY(200px)');
+  // Native capture transfer dispatches lostpointercapture on the former target.
+  sheetPointer(handle, 'lostpointercapture', 210, 10, 2, 'touch');
+  expect(panel.style.transform).toBe('translateY(200px)');
+  sheetPointer(panel, 'pointerup', 210, 10, 2, 'touch');
+  expect(panel.style.transform).toBe('translateY(100%)');
+  expect(close).not.toHaveBeenCalled();
+});
+it('still cancels a drag when pointercancel bubbles from a descendant', () => {
+  const close = vi.fn();
+  render(
+    <Modal title="Sheet" onClose={close}>
+      Content
+    </Modal>,
+  );
+  const dialog = screen.getByRole('dialog');
+  const panel = dialog.querySelector<HTMLElement>('.ds-sheet__panel')!;
+  const handle = dialog.querySelector('.ds-sheet__grabber')!;
+  sheetPointer(handle, 'pointerdown', 10, 10, 3, 'touch');
+  sheetPointer(handle, 'pointermove', 210, 10, 3, 'touch');
+  sheetPointer(handle, 'pointercancel', 210, 10, 3, 'touch');
+  expect(panel.style.transform).toBe('');
+  expect(close).not.toHaveBeenCalled();
+});
 it('blocks dismissal while busy, including when a write starts during a closing animation', () => {
   vi.useFakeTimers();
   try {

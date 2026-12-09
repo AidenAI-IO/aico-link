@@ -12,6 +12,7 @@ export function useSheetDrag(
 ) {
   const drag = useRef<{
     id: number;
+    pointerType: string;
     x: number;
     y: number;
     offset: number;
@@ -64,6 +65,7 @@ export function useSheetDrag(
       if (!header && event.currentTarget.scrollTop > 0) return;
       drag.current = {
         id: event.pointerId,
+        pointerType: event.pointerType,
         x: event.clientX,
         y: event.clientY,
         offset: 0,
@@ -74,6 +76,10 @@ export function useSheetDrag(
     onPointerMove(event: PointerEvent<HTMLDivElement>) {
       const pointer = drag.current;
       if (!pointer || pointer.id !== event.pointerId) return;
+      if (pointer.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+        reset();
+        return;
+      }
       if (!current.current.enabled || (!pointer.header && event.currentTarget.scrollTop > 0)) {
         reset();
         return;
@@ -109,7 +115,9 @@ export function useSheetDrag(
       timer.current = setTimeout(finishClose, 400);
     },
     onPointerCancel: cancel,
-    onLostPointerCapture: cancel,
+    onLostPointerCapture(event: PointerEvent<HTMLDivElement>) {
+      if (event.target === event.currentTarget) cancel(event);
+    },
     onTransitionEnd(event: TransitionEvent<HTMLDivElement>) {
       if (event.target === event.currentTarget && event.propertyName === 'transform') finishClose();
     },
