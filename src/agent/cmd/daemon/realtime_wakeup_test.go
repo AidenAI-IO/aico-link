@@ -1389,8 +1389,12 @@ func TestRealtimeTaskToolsReturnOnlyForegroundFields(t *testing.T) {
 // The foreground picks the worker kind: work that needs no device can run as
 // background work beside GUI work. GUI stays the default.
 func TestRealtimeCreateTaskSubmitsTheRequestedKind(t *testing.T) {
-	manager := agenttask.NewManager(staticTaskRunner{result: "done"})
+	// Runs block until the test ends: a finished task drops its definition, so
+	// the queued definition is inspected while the task is still outstanding.
+	runner := &fakeBackgroundTaskRunner{started: make(chan string, 4), release: make(chan struct{})}
+	manager := agenttask.NewManager(runner)
 	defer manager.Close()
+	defer close(runner.release)
 	executor := realtimeVoiceToolExecutor{now: time.Now, tasks: manager}
 
 	for _, tc := range []struct {
