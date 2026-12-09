@@ -1496,6 +1496,11 @@ loopback or the LAN, and the proxy is responsible for refusing private,
 loopback, and link-local destinations if that protection is needed. The local
 proxy at `127.0.0.1:18080` and its upstreams do not filter destinations.
 
+A long page is returned in parts of about 6,000 bytes, each ending with the
+byte offset of the next part. Calling `web_scraper` again with the same `url`
+and that `offset` reads on, so every worker can read the whole page without
+shell access or saved tool-result files.
+
 Per-Wi-Fi policies are configured in the Config Web connection dialog and
 stored in `/userdata/system/wifi-proxies.json` with mode `0600`. Setting
 `AICO_WIFI_PROXY_ENABLED=0` in the system environment is an emergency bypass

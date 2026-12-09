@@ -3,13 +3,16 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 type fakeSearchBackend struct {
@@ -271,5 +274,126 @@ func TestCanonicalProxyAddrMatchesNetHTTPDialAddress(t *testing.T) {
 		if got := canonicalProxyAddr(u); got != want {
 			t.Errorf("canonicalProxyAddr(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+func stubPublicScrapeLookup(t *testing.T) {
+	t.Helper()
+	original := lookupScrapeHostIPs
+	lookupScrapeHostIPs = func(string) ([]net.IP, error) { return []net.IP{net.ParseIP("93.184.216.34")}, nil }
+	t.Cleanup(func() { lookupScrapeHostIPs = original })
+}
+
+func scrapedLines(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "Line %s #%04d\n", strings.Repeat("x", 60), i)
+	}
+	return b.String()
+}
+
+// A long page is returned in windows that stay inline in the model context,
+// and following next_offset reads the whole page without gaps or overlaps.
+func TestWebScraperPagesLongPages(t *testing.T) {
+	stubPublicScrapeLookup(t)
+	page := scrapedLines(400) // ~27 KB, beyond any single inline result
+	tool := NewWebScraperTool(ProxyConfig{})
+	tool.fetch = func(context.Context, string) (string, error) { return page, nil }
+
+	var read strings.Builder
+	offset := 0
+	for calls := 0; ; calls++ {
+		if calls > 20 {
+			t.Fatal("paging did not terminate")
+		}
+		out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+strconv.Itoa(offset)+`}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out) > toolResultInlineMaxBytes {
+			t.Fatalf("window of %d bytes would be cut by the result policy", len(out))
+		}
+		body, footer, _ := strings.Cut(out, "\n\n[web_scraper: ")
+		read.WriteString(body)
+		next := strings.Index(footer, "offset=")
+		if next < 0 {
+			if !strings.Contains(footer, "end of page") {
+				t.Fatalf("last window footer = %q", footer)
+			}
+			break
+		}
+		rest := footer[next+len("offset="):]
+		n, err := strconv.Atoi(rest[:strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })])
+		if err != nil {
+			t.Fatalf("footer = %q: %v", footer, err)
+		}
+		if n <= offset {
+			t.Fatalf("next offset %d does not advance from %d", n, offset)
+		}
+		offset = n
+	}
+	if read.String() != page {
+		t.Fatalf("paged text differs from the page: got %d bytes, want %d", read.Len(), len(page))
+	}
+}
+
+func TestWebScraperShortPageIsUnchanged(t *testing.T) {
+	stubPublicScrapeLookup(t)
+	tool := NewWebScraperTool(ProxyConfig{})
+	tool.fetch = func(context.Context, string) (string, error) { return "Page Title: Short\nContent:\nhello", nil }
+	out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc"}`)
+	if err != nil || out != "Page Title: Short\nContent:\nhello" {
+		t.Fatalf("output = %q, err = %v", out, err)
+	}
+}
+
+func TestWebScraperRejectsAnOffsetPastThePage(t *testing.T) {
+	stubPublicScrapeLookup(t)
+	tool := NewWebScraperTool(ProxyConfig{})
+	tool.fetch = func(context.Context, string) (string, error) { return "short page", nil }
+	for _, input := range []string{`{"url":"https://public.example/doc","offset":99}`, `{"url":"https://public.example/doc","offset":-1}`} {
+		ctx, _ := WithToolError(context.Background())
+		if _, err := tool.Call(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+		if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments {
+			t.Fatalf("%s: ToolError = %+v, want invalid_arguments", input, got)
+		}
+	}
+}
+
+func TestWebScraperWindowsSplitOnRuneBoundaries(t *testing.T) {
+	stubPublicScrapeLookup(t)
+	page := strings.Repeat("天气预报", 2000) // multibyte text without newlines
+	tool := NewWebScraperTool(ProxyConfig{})
+	tool.fetch = func(context.Context, string) (string, error) { return page, nil }
+	out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _, _ := strings.Cut(out, "\n\n[web_scraper: ")
+	if !utf8.ValidString(body) || !strings.HasPrefix(page, body) {
+		t.Fatalf("window is not a valid prefix of the page (%d bytes)", len(body))
+	}
+}
+
+// Reading on from an offset reuses the page fetched for the earlier part
+// instead of scraping it again.
+func TestWebScraperPagingFetchesThePageOnce(t *testing.T) {
+	stubPublicScrapeLookup(t)
+	page := scrapedLines(200)
+	fetches := 0
+	tool := NewWebScraperTool(ProxyConfig{})
+	tool.fetch = func(context.Context, string) (string, error) { fetches++; return page, nil }
+	for _, offset := range []string{"0", "6000", "12000", "0"} {
+		if _, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+offset+`}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fetches != 1 {
+		t.Fatalf("fetches = %d, want 1", fetches)
+	}
+	if _, err := tool.Call(context.Background(), `{"url":"https://public.example/other"}`); err != nil || fetches != 2 {
+		t.Fatalf("a different url fetches = %d, err = %v", fetches, err)
 	}
 }
