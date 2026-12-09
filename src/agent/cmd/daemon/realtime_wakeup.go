@@ -1139,7 +1139,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 							"type": "string",
 							"enum": []string{string(agenttask.KindGUI), string(agenttask.KindBackground)},
 							"description": "gui (the default): anything that needs the phone or another device, including the screen, apps, device state, the user's phone data, sending messages, or any other external action. " +
-								"background: only looking information up without any device, such as a web search, the weather, an encyclopedia entry, or something from memory or earlier conversations; it runs alongside device work. " +
+								"background: only work that needs no device, such as a web search, the weather, an encyclopedia entry, a calculation, or something from memory or earlier conversations; it runs alongside device work. " +
 								"When unsure, use gui.",
 						},
 					},

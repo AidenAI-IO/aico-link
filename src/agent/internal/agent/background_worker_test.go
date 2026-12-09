@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"aico-agent/internal/agenttask"
 
@@ -113,5 +115,91 @@ func TestBackgroundWorkerToolsNeedNoDevice(t *testing.T) {
 		if strings.Contains(name, "user_action") {
 			t.Errorf("background tool %q would pause an in-memory conversation", name)
 		}
+	}
+}
+
+func backgroundShellFrom(t *testing.T, req agenttask.Request) *ShellTool {
+	t.Helper()
+	for _, tool := range req.Tools {
+		if tool.Name() != "shell" {
+			continue
+		}
+		shell, ok := tool.Implementation.(*ShellTool)
+		if !ok {
+			t.Fatalf("background shell is %T, want a bound *ShellTool", tool.Implementation)
+		}
+		return shell
+	}
+	t.Fatal("background request has no shell")
+	return nil
+}
+
+// Background work gets its own shell: bound to the task so it never waits for
+// the device lane, with device-cli disabled, no screenshot export, and
+// one-shot commands only, so it cannot interfere with GUI work.
+func TestBackgroundWorkerShellCannotOperateDevices(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: &scriptedModel{}}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+
+	shell := backgroundShellFrom(t, rt.BackgroundWorkerRequest("Compute 37*24."))
+	description := shell.Description()
+	if strings.Contains(description, "device-cli swipe") || strings.Contains(description, "AICO_SCREENSHOT") || strings.Contains(description, `set "background"`) {
+		t.Fatalf("background shell description offers device or session features: %s", description)
+	}
+	if props, _ := shell.ArgsSchema()["properties"].(map[string]any); props["background"] != nil || props["action"] != nil {
+		t.Fatalf("background shell schema offers sessions: %v", props)
+	}
+
+	out, err := shell.Call(context.Background(), `{"command":"env"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "AICO_DEVICE_CLI_DISABLED=") || strings.Contains(out, "AICO_DEVICE_CLI_URL=") || strings.Contains(out, "AICO_SCREENSHOT_") {
+		t.Fatalf("background shell environment = %s", out)
+	}
+
+	ctx, _ := WithToolError(context.Background())
+	if _, err := shell.Call(ctx, `{"command":"sleep 60","background":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments {
+		t.Fatalf("background session: ToolError = %+v, want invalid_arguments", got)
+	}
+}
+
+// Background shell work runs while GUI work holds the device lane.
+func TestBackgroundShellRunsWhileGUIHoldsTheDeviceLane(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("shell-1", "shell", `{"command":"echo $((37*24))"}`),
+		contentResponse("888"),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
+		&ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+
+	unlock, err := rt.lockWorkerExecution(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := rt.BackgroundWorkerRequest("Compute 37*24.")
+	result, err := rt.RunWorker(ctx, "task-math", RunRequest{Input: req.Prompt, Worker: &req})
+	if err != nil || result.Output != "888" {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if !runtimeModelCallToolResponseContains(m.messages[1], "888") {
+		t.Fatalf("shell output did not reach the model: %+v", m.messages[1])
 	}
 }
