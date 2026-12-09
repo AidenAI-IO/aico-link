@@ -2,52 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 	"time"
 
 	"aico-agent/internal/agent"
-	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
-	langtools "github.com/tmc/langchaingo/tools"
 )
-
-// Classic uses the provider-neutral schemas and executor already exposed by
-// Realtime. Neither foreground engine can acquire unrestricted device tools.
-type userAgentTool struct {
-	definition realtimevoice.Tool
-	executor   realtimeVoiceToolExecutor
-	runtime    *agent.Runtime
-}
-
-func (t userAgentTool) Name() string        { return t.definition.Name }
-func (t userAgentTool) Description() string { return t.definition.Description }
-func (t userAgentTool) ArgsSchema() map[string]any {
-	var schema map[string]any
-	_ = json.Unmarshal(t.definition.Parameters, &schema)
-	return schema
-}
-func (t userAgentTool) Call(ctx context.Context, input string) (string, error) {
-	if t.Name() == realtimeEndConversationTool {
-		t.runtime.EndUserInteraction()
-	}
-	return t.executor.call(ctx, t.Name(), input), nil
-}
-
-func configureClassicUserAgent(runtime *agent.Runtime, cfg agent.Config, tasks *agenttask.Manager) {
-	executor := newRealtimeVoiceToolExecutor(runtime, tasks)
-	cfg.VoiceModel.UseBackendAgent = true
-	definitions := realtimeVoiceToolDefinitions(cfg, runtime)
-	tools := make([]langtools.Tool, 0, len(definitions))
-	for _, definition := range definitions {
-		tools = append(tools, userAgentTool{definition: definition, executor: executor, runtime: runtime})
-	}
-	// Realtime language guidance is provider-independent. The foreground must
-	// describe acceptance honestly and await Worker results before claiming done.
-	prompt := strings.Join([]string{agent.DefaultRealtimeVoiceInstructions, cfg.Prompt, agent.RealtimeResponseLanguageGuidance(cfg.LocaleOrDefault())}, "\n\n")
-	runtime.ConfigureUserAgent(tools, prompt)
-}
 
 // Classic consumes the same persisted task events as Realtime. The input
 // lifecycle serializes mode replacement with this local text projection.

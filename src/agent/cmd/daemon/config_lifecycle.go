@@ -288,7 +288,6 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 		if cfg.InputModeOrDefault() != "realtime" {
 			c.server.SetRealtimeChatHandler(nil)
 		}
-		configureClassicUserAgent(c.runtime, cfg, c.tasks)
 	}
 	dialog.WarmInput()
 	cfg.Benchmark = c.runtime.ConfigSnapshot().Benchmark
@@ -369,7 +368,6 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 	c.tasks = tasks
 	c.runtime.SetWorkerTasks(tasks)
 	c.server.SetAgentTasks(tasks)
-	configureClassicUserAgent(c.runtime, cfg, tasks)
 	if recorder := c.server.CollaborationRecorder(); recorder != nil {
 		tasks.SetEventSink(recorder)
 	}
@@ -384,7 +382,6 @@ func (c *inputLifecycle) stopTasks() {
 	c.tasks = nil
 	c.runtime.SetWorkerTasks(nil)
 	c.server.SetAgentTasks(nil)
-	configureClassicUserAgent(c.runtime, c.cfg, nil)
 }
 
 func (c *inputLifecycle) startQuickCapture(cfg agent.Config) {

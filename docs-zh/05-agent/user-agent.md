@@ -2,7 +2,7 @@
 
 守护进程拥有一个统一的 User Agent，提供 Classic 和 Realtime 两种引擎适配器。
 `input_mode = "stt"` 选择 Classic，`input_mode = "realtime"` 选择 Realtime，没有灰度开关或第二套前台实现。
-两种适配器共用 `sessions/user/` 作为展示对话，并暴露现有的任务工具来执行设备工作。Realtime 需要服务商支持文本/上下文注入；当前 Moss 适配器不支持该契约。
+两种适配器共用 `sessions/user/` 作为展示对话。Classic 使用主模型和完整的运行时过滤 Agent 工具目录。Realtime 使用单独的、面向服务商的语音工具目录；backend 模式暴露任务协调工具，直接工具模式则将支持的运行时工具转移到 realtime 会话中。Realtime 需要服务商支持文本/上下文注入；当前 Moss 适配器不支持该契约。
 
 ## 归属关系
 
@@ -10,9 +10,16 @@
 
 守护进程在引擎切换期间复用同一个 `agenttask.Manager`。Worker 复用现有的 Runtime 执行引擎、工具实现、记忆服务、Phone Bridge、定时任务和遥测能力。每个任务将其执行上下文存放在 `sessions/workers/<task_id>/` 下；设备工作保持串行。替换前台引擎不会取消正在执行的 Worker，也不会把用户对话交给它。硬件配置变更会等待活跃的 Worker 执行完成后再替换共享设备。定时任务创建和归档召回使用当前执行会话；Worker 的交互控制不能结束前台会话。
 
+## 前台工具面
+
+统一控制器不会让两种引擎拥有完全相同的工具列表。
+Classic 保留重构前 backend agent 的工具面：每次运行都会解析完整的、按运行时过滤的工具目录，包括当前设备平台可用的设备控制、shell、搜索、MCP、记忆、调度和配置工具。该目录由 `Runtime.runTools()` 解析，因此硬件和 Bridge 变化会在下一次运行时生效。
+
+Realtime 使用面向服务商的语音工具 schema，因为 realtime 服务商有不同的工具调用和媒体协议。backend 模式暴露精简的记忆、对话控制和任务协调工具；直接工具模式会加入服务商能够执行的运行时工具，并排除无法通过 realtime 协议传递结果的工具。因此，两种模式在适用时共享任务执行契约，但前台工具列表并不相同。
+
 ## 现有任务与投递契约
 
-Classic 与 Realtime 暴露相同的任务 schema 和执行器。两者均使用 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。续跑使用现有的 `action_id` 和 `goal_revision`，没有独立的确认令牌协议。
+Realtime backend 模式暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。续跑使用现有的 `action_id` 和 `goal_revision`，没有独立的确认令牌协议。Classic 直接执行普通请求，而不暴露这些任务工具。
 
 现有的 EventQueue（`realtime-events.json`）负责任务结果、待确认操作、确认回执、持久化和恢复。Realtime 保留原有的合批和播报规则。当 Classic 空闲时，其适配器会将待处理的更新记录为 notice 消息，并通过现有聊天通道广播。它使用同一个队列和动作 checkpoint，包括续跑前的上下文校验，不存在第二个收件箱或投递账本。
 

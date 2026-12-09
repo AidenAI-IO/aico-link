@@ -177,18 +177,6 @@ func (r *Runtime) WorkerTasks() *agenttask.Manager {
 	return r.workerTasks
 }
 
-func (r *Runtime) EndUserInteraction() { r.waitForWakeup.Request("user ended the conversation") }
-
-// ConfigureUserAgent supplies the same focused tools and instructions to the
-// Classic engine that the realtime engine receives. Call at an idle boundary.
-func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
-	r.userConfigMu.Lock()
-	defer r.userConfigMu.Unlock()
-	r.foregroundTools = append([]langtools.Tool{}, tools...)
-	r.foregroundPrompt = prompt
-	r.configPromptRefresh.Store(true)
-}
-
 // RunWorker isolates task history and cancellation without constructing a
 // second service container. A paused task keeps its execution session; an
 // unrelated task never inherits it. The scheduler still owns serialization.

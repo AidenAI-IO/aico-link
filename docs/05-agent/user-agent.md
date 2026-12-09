@@ -3,9 +3,12 @@
 The daemon has one User Agent with Classic and Realtime engine adapters.
 `input_mode = "stt"` selects Classic and `input_mode = "realtime"` selects
 Realtime. There is no rollout flag or alternate foreground implementation.
-Both adapters use `sessions/user/` for the displayed conversation and expose
-the existing task tools for device work. Realtime requires provider support for
-text/context injection; the current Moss adapter does not support that contract.
+Both adapters use `sessions/user/` for the displayed conversation. Classic runs
+with the main model and the complete runtime-filtered agent tool catalog. Realtime
+uses a separate provider-facing voice catalog; in backend mode it exposes task
+coordination tools, while direct-tool mode transfers the supported runtime tools
+into the realtime session. Realtime requires provider support for text/context
+injection; the current Moss adapter does not support that contract.
 
 ## Ownership
 
@@ -23,12 +26,29 @@ Hardware configuration changes wait for active Worker execution before replacing
 the shared devices. Schedule creation and archive recall use the executing
 conversation; Worker interaction controls cannot end the foreground session.
 
+## Foreground tool surfaces
+
+The unified controller does not make the two engine tool lists identical.
+Classic keeps the pre-refactor backend agent surface: each run resolves the
+complete runtime-filtered catalog, including device control, shell, search,
+MCP, memory, scheduling, and configuration tools that are available on the
+current platform. This catalog is resolved by `Runtime.runTools()` so hardware
+and bridge changes are reflected at the next run.
+
+Realtime uses provider-neutral voice schemas because realtime providers have a
+different tool-call and media contract. Backend mode exposes the compact memory,
+conversation-control, and task-coordination set. Direct-tool mode adds the
+runtime tools that the provider can execute and excludes tools that cannot carry
+their results through the realtime protocol. The two modes therefore share task
+execution contracts where applicable, but do not share an identical foreground
+tool list.
+
 ## Existing task and delivery contracts
 
-Classic exposes the same task schemas and executor as Realtime. Both use
-`create_agent_task`, `update_agent_task`, `query_agent_task`, `cancel_agent_task`,
-and `response_user_action`. Continuation uses the existing `action_id` and
-`goal_revision`; there is no separate confirmation-token protocol.
+Realtime backend mode exposes `create_agent_task`, `update_agent_task`, `query_agent_task`,
+`cancel_agent_task`, and `response_user_action`. Continuation uses the existing
+`action_id` and `goal_revision`; there is no separate confirmation-token protocol.
+Classic executes ordinary requests directly rather than exposing these task tools.
 
 The existing EventQueue (`realtime-events.json`) owns task outcomes, waiting
 actions, acknowledgement, persistence, and recovery. Realtime retains its

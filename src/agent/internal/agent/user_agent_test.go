@@ -17,6 +17,27 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
+func TestUserAgentClassicCanEndTurnWithRuntimeTool(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "stt", Instruction: defaultInstruction, Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("standby", toolWaitForWakeup, `{"reason":"user asked"}`),
+	}}
+	tools := NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}, WithWaitForWakeupController(NewWaitForWakeupController()))
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := r.Run(context.Background(), RunRequest{Input: "Go to standby"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.WaitForWakeupRequested || result.WaitForWakeupReason != "user asked" {
+		t.Fatalf("Classic standby tool did not end the turn: requested=%t, reason=%q", result.WaitForWakeupRequested, result.WaitForWakeupReason)
+	}
+}
+
 func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
 	resolver := &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("user answer"), contentResponse("worker answer")}}}
@@ -25,7 +46,6 @@ func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	r.ConfigureUserAgent(nil, "Answer conversationally. Delegate device work.")
 	if _, err := r.Run(context.Background(), RunRequest{Input: "user topic"}); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +302,6 @@ func TestUserAgentFirstClassicTurnRetainsImportedHistory(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	r.ConfigureUserAgent(nil, "continue conversation")
 	if _, err := r.Run(context.Background(), RunRequest{Input: "next topic"}); err != nil {
 		t.Fatal(err)
 	}

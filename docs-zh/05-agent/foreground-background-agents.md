@@ -1,5 +1,7 @@
 # 前台 Agent 与后台 Agent
 
+[User Agent](user-agent.md) 在 Classic 和 Realtime 模式下拥有展示对话。Classic 使用运行时工具直接执行普通请求。Realtime 将设备工作委托给守护进程的任务管理器；任务管理器和投递队列在模式切换期间保持不变。
+
 实时语音模式使用两个相互协作的 Agent：
 
 - 实时语音模型是前台 Agent。它负责实时对话，不能等待设备操作或长时间运行的工作。

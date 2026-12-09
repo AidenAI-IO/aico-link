@@ -62,8 +62,6 @@ type Runtime struct {
 	executionFolder         string
 	executionIdentity       string
 	userController          *useragent.Controller[RunRequest, RunResult]
-	foregroundTools         []langtools.Tool
-	foregroundPrompt        string
 	workerOperations        sync.RWMutex
 	workerRunGateInit       sync.Once
 	workerRunGate           chan struct{}
@@ -2665,12 +2663,6 @@ func (r *Runtime) exportEpisodeBestEffort(episode TaskEpisode, promptCapture *te
 
 func (r *Runtime) buildAgentProfile(skills *SkillManager, availableTools []langtools.Tool, userProfile string) RoleProfile {
 	cfg := r.ConfigSnapshot()
-	if r.userController != nil {
-		r.userConfigMu.RLock()
-		prompt := r.foregroundPrompt
-		r.userConfigMu.RUnlock()
-		return RoleProfile{SystemPrompt: withUserProfileSection(prompt, userProfile), Skills: skills, Tools: availableTools}
-	}
 	rules := deviceCLIRoleRules()
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)
