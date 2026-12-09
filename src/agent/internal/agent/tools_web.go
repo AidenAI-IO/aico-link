@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,10 +12,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"aico-agent/internal/agent/tokencounter"
 
 	"github.com/gocolly/colly"
 	"github.com/tmc/langchaingo/tools/duckduckgo"
@@ -342,7 +348,36 @@ func (t *WikipediaTool) Call(ctx context.Context, input string) (string, error) 
 
 type WebScraperTool struct {
 	proxy ProxyConfig
+	// fetch extracts a page's text; nil scrapes it. Tests replace it.
+	fetch func(context.Context, string) (string, error)
+
+	// pages keeps recently fetched page text, so reading on from an offset
+	// does not scrape the page again.
+	pagesMu sync.Mutex
+	pages   []scrapedPage
 }
+
+type scrapedPage struct {
+	url       string
+	text      string
+	fetchedAt time.Time
+}
+
+const (
+	webScraperCachedPages   = 4
+	webScraperCacheTTL      = 5 * time.Minute
+	webScraperCacheMaxBytes = 1 << 20
+)
+
+// webScraperWindowBytes and webScraperWindowTokens bound the page text one
+// call returns, so a window and its paging note stay within the tool result
+// policy's inline limits instead of being previewed by it, whose recovery
+// needs an artifact store and shell access that not every worker has. Tokens
+// matter for CJK text, which the policy counts at about one per character.
+const (
+	webScraperWindowBytes  = 6_000
+	webScraperWindowTokens = 1_500
+)
 
 func NewWebScraperTool(proxy ProxyConfig) *WebScraperTool {
 	return &WebScraperTool{proxy: proxy}
@@ -353,12 +388,15 @@ func (t *WebScraperTool) Name() string { return "web_scraper" }
 func (t *WebScraperTool) Description() string {
 	return `Fetch and extract the text content of a web page. ` +
 		`Returns page title, headers, paragraphs, and links. ` +
-		`Use when you need the full content of a specific page rather than search snippets.`
+		`Use when you need the full content of a specific page rather than search snippets. ` +
+		`A long page is returned in parts: the result then ends with the offset of the next part and a page value; call again with the same url, that offset and that page to read on.`
 }
 
 func (t *WebScraperTool) ArgsSchema() map[string]any {
 	return objectArgsSchema(map[string]any{
-		"url": stringArgSchema("HTTP or HTTPS URL to fetch."),
+		"url":    stringArgSchema("HTTP or HTTPS URL to fetch."),
+		"offset": integerArgSchema("Byte offset in the page text to continue from, as given at the end of the previous part. Omit for the start of the page.", 6000),
+		"page":   stringArgSchema("The page value given with the offset at the end of the previous part. Required with an offset."),
 	}, "url")
 }
 
@@ -368,13 +406,23 @@ func (t *WebScraperTool) Call(ctx context.Context, input string) (string, error)
 		return toolErrorResultString(ctx, CodeInvalidArguments, "url is required"), nil
 	}
 
+	offset, version := 0, ""
 	if strings.HasPrefix(rawURL, "{") {
 		var args struct {
-			URL string `json:"url"`
+			URL    string `json:"url"`
+			Offset int    `json:"offset"`
+			Page   string `json:"page"`
 		}
 		if err := json.Unmarshal([]byte(rawURL), &args); err == nil && strings.TrimSpace(args.URL) != "" {
 			rawURL = strings.TrimSpace(args.URL)
+			offset, version = args.Offset, strings.TrimSpace(args.Page)
 		}
+	}
+	if offset < 0 {
+		return toolErrorResultString(ctx, CodeInvalidArguments, "offset must not be negative"), nil
+	}
+	if offset > 0 && version == "" {
+		return toolErrorResultString(ctx, CodeInvalidArguments, "an offset needs the page value given with it at the end of the previous part"), nil
 	}
 
 	if err := validateScrapeURL(rawURL); err != nil {
@@ -384,14 +432,105 @@ func (t *WebScraperTool) Call(ctx context.Context, input string) (string, error)
 	callCtx, cancel := contextWithDefaultTimeout(ctx)
 	defer cancel()
 
-	result, err := t.scrape(callCtx, rawURL)
-	if err != nil {
-		if contextErr := contextError(callCtx, err); contextErr != nil {
-			return "", contextErr
-		}
-		return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
+	// An offset is only meaningful on the page text it was computed on. A
+	// cached page of another version is fetched again, and a page whose
+	// current text differs from that version is not read from the old offset.
+	result, cached := t.cachedPage(rawURL)
+	if cached && offset > 0 && webScraperPageVersion(result) != version {
+		cached = false
 	}
-	return truncateToolOutput(result), nil
+	if !cached {
+		fetch := t.fetch
+		if fetch == nil {
+			fetch = t.scrape
+		}
+		var err error
+		result, err = fetch(callCtx, rawURL)
+		if err != nil {
+			if contextErr := contextError(callCtx, err); contextErr != nil {
+				return "", contextErr
+			}
+			return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
+		}
+		t.cachePage(rawURL, result)
+	}
+	if offset > 0 && webScraperPageVersion(result) != version {
+		return toolErrorResultString(ctx, CodeInvalidArguments, "the page changed since the previous part was read; read it again from the start without an offset"), nil
+	}
+	window, ok := webScraperWindow(result, offset)
+	if !ok {
+		return toolErrorResultf(ctx, CodeInvalidArguments, "offset %d is past the end of the page (%d bytes)", offset, len(result)), nil
+	}
+	return window, nil
+}
+
+func (t *WebScraperTool) cachedPage(url string) (string, bool) {
+	t.pagesMu.Lock()
+	defer t.pagesMu.Unlock()
+	for _, page := range t.pages {
+		if page.url == url && time.Since(page.fetchedAt) < webScraperCacheTTL {
+			return page.text, true
+		}
+	}
+	return "", false
+}
+
+func (t *WebScraperTool) cachePage(url, text string) {
+	if len(text) > webScraperCacheMaxBytes {
+		return
+	}
+	t.pagesMu.Lock()
+	defer t.pagesMu.Unlock()
+	pages := slices.DeleteFunc(t.pages, func(page scrapedPage) bool {
+		return page.url == url || time.Since(page.fetchedAt) >= webScraperCacheTTL
+	})
+	if len(pages) >= webScraperCachedPages {
+		pages = pages[1:]
+	}
+	t.pages = append(pages, scrapedPage{url: url, text: text, fetchedAt: time.Now()})
+}
+
+// webScraperWindow returns the part of the page text that starts at offset,
+// ending at a line break when one is near the window limit and always on a
+// UTF-8 boundary, followed by a note with the next offset. A page that fits
+// in one window is returned unchanged.
+func webScraperWindow(page string, offset int) (string, bool) {
+	fits := func(text string) bool {
+		return len(text) <= webScraperWindowBytes && tokencounter.EstimateTextTokens(text) <= webScraperWindowTokens
+	}
+	if offset == 0 && fits(page) {
+		return page, true
+	}
+	if offset > len(page) {
+		return "", false
+	}
+	if fits(page[offset:]) {
+		return page[offset:] + fmt.Sprintf("\n\n[web_scraper: bytes %d-%d of %d, end of page]", offset, len(page), len(page)), true
+	}
+	// The longest prefix within both limits; the token estimate only grows
+	// with length, so a binary search over byte positions finds it.
+	end := offset + sort.Search(min(webScraperWindowBytes, len(page)-offset)+1, func(n int) bool {
+		return !fits(page[offset : offset+n])
+	}) - 1
+	for end > offset && !utf8.RuneStart(page[end]) {
+		end--
+	}
+	if end == offset {
+		// A single character always fits; never return an empty window.
+		_, size := utf8.DecodeRuneInString(page[offset:])
+		end = offset + size
+	}
+	if newline := strings.LastIndexByte(page[offset:end], '\n'); newline >= (end-offset)/2 {
+		end = offset + newline + 1
+	}
+	return page[offset:end] + fmt.Sprintf("\n\n[web_scraper: bytes %d-%d of %d; call again with the same url, offset=%d and page=%s for the rest]", offset, end, len(page), end, webScraperPageVersion(page)), true
+}
+
+// webScraperPageVersion identifies page text, binding a continuation offset to
+// the text it was computed on.
+func webScraperPageVersion(page string) string {
+	sum := sha256.Sum256([]byte(page))
+	return hex.EncodeToString(sum[:6])
 }
 
 func (t *WebScraperTool) scrape(ctx context.Context, targetURL string) (string, error) {
