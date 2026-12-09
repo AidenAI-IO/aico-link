@@ -197,9 +197,9 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		add("max_iterations", ok && value >= -1, fmt.Sprintf("must be >= -1, got %s", formatNumber(value)))
 	case "search":
 		provider, _ := stringValue("provider")
-		allowed := map[string]bool{"duckduckgo": true, "brave": true, "brave-free": true, "tavily": true}
+		allowed := map[string]bool{"duckduckgo": true, "brave": true, "brave-free": true, "tavily": true, "keenable": true}
 		providerOK := provider != "" && allowed[provider]
-		providerDetail := "unknown provider '" + provider + "', known: duckduckgo/brave/brave-free/tavily"
+		providerDetail := "unknown provider '" + provider + "', known: duckduckgo/brave/brave-free/tavily/keenable"
 		if provider == "" {
 			providerDetail = "provider is empty"
 		}
@@ -212,7 +212,7 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		if raw, exists := values["has_api_key"]; exists {
 			_ = json.Unmarshal(raw, &hasKey)
 		}
-		if provider == "brave" || provider == "brave-free" || provider == "tavily" {
+		if provider == "brave" || provider == "brave-free" || provider == "tavily" || provider == "keenable" {
 			add("api_key", strings.TrimSpace(apiKey) != "" || hasKey, "required for "+provider)
 		} else {
 			add("api_key", true, "not required for "+provider)
