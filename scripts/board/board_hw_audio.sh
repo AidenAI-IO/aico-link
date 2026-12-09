@@ -190,8 +190,14 @@ if [ "$CHANNELS" = "auto" ]; then
     CHANNELS=1
     if command -v arecord >/dev/null 2>&1; then
         probe_file="$(hw_artifact_path probe.pcm)"
-        if arecord -q -D "$CAPTURE_DEVICE" -t raw -f S16_LE -r "$RATE" -c 2 -d 1 "$probe_file" >/dev/null 2>&1 && [ -s "$probe_file" ]; then
-            CHANNELS=2
+        probe_ready=1
+        if [ "$INTERACTIVE" = "1" ]; then
+            prompt_enter "Ready to probe whether both microphone channels are available. Recording starts after you press Continue." || probe_ready=0
+        fi
+        if [ "$probe_ready" = "1" ]; then
+            if arecord -q -D "$CAPTURE_DEVICE" -t raw -f S16_LE -r "$RATE" -c 2 -d 1 "$probe_file" >/dev/null 2>&1 && [ -s "$probe_file" ]; then
+                CHANNELS=2
+            fi
         fi
         rm -f "$probe_file"
     fi
@@ -200,9 +206,14 @@ pass "capturing $CHANNELS channel(s) at $RATE Hz from '$CAPTURE_DEVICE'"
 
 section "microphone noise floor"
 if command -v arecord >/dev/null 2>&1; then
-    [ "$INTERACTIVE" = "1" ] && prompt_enter "Keep the room quiet for $NOISE_SECONDS seconds (no speech, no music)."
+    noise_ready=1
+    if [ "$INTERACTIVE" = "1" ]; then
+        prompt_enter "Keep the room quiet for $NOISE_SECONDS seconds (no speech, no music). Recording starts after you press Continue." || noise_ready=0
+    fi
     noise_file="$(hw_artifact_path mic_noise.pcm)"
-    if arecord -q -D "$CAPTURE_DEVICE" -t raw -f S16_LE -r "$RATE" -c "$CHANNELS" -d "$NOISE_SECONDS" "$noise_file" 2>"$noise_file.err"; then
+    if [ "$noise_ready" = "0" ]; then
+        skip "noise floor (no operator input)"
+    elif arecord -q -D "$CAPTURE_DEVICE" -t raw -f S16_LE -r "$RATE" -c "$CHANNELS" -d "$NOISE_SECONDS" "$noise_file" 2>"$noise_file.err"; then
         hw_tool audio-stats "$noise_file" --rate "$RATE" --channels "$CHANNELS" --label "quiet room" \
             --expect quiet --max-noise-dbfs "$MAX_NOISE_DBFS"
         print_artifact "noise" "$noise_file"
@@ -283,18 +294,32 @@ fi
 
 section "voice capture"
 if interactive_or_skip "spoken-voice capture"; then
-    voice_file="$(hw_artifact_path voice.pcm)"
-    if ! prompt_enter "After Enter, speak normally toward the board for $VOICE_SECONDS seconds from about 1 m away."; then
-        skip "spoken-voice capture (no operator input)"
-    elif arecord -q -D "$CAPTURE_DEVICE" -t raw -f S16_LE -r "$RATE" -c "$CHANNELS" -d "$VOICE_SECONDS" "$voice_file" 2>/dev/null; then
-        hw_tool audio-stats "$voice_file" --rate "$RATE" --channels "$CHANNELS" --label "voice" --expect voice
-        printf '    playing the capture back...\n'
-        aplay -q -D "$PLAYBACK_DEVICE" -t raw -f S16_LE -r "$RATE" -c "$CHANNELS" "$voice_file" >/dev/null 2>&1
-        confirm_check "voice playback intelligible" "Was your voice clear, without crackle, dropouts or hum?"
-        print_artifact "voice" "$voice_file"
-    else
-        fail "voice capture failed"
-    fi
+    channel=0
+    while [ "$channel" -lt "$CHANNELS" ] && [ "$channel" -lt 2 ]; do
+        if ! prompt_enter "Ready to test microphone ch$channel. After pressing Continue, speak normally toward the board for $VOICE_SECONDS seconds from about 1 m away."; then
+            skip "voice ch$channel (no operator input)"
+            break
+        fi
+        capture_file="$(hw_artifact_path "voice_ch${channel}_capture.pcm")"
+        voice_file="$(hw_artifact_path "voice_ch${channel}.pcm")"
+        if arecord -q -D "$CAPTURE_DEVICE" -t raw -f S16_LE -r "$RATE" -c "$CHANNELS" -d "$VOICE_SECONDS" "$capture_file" 2>/dev/null; then
+            if [ "$CHANNELS" = "1" ]; then
+                cp "$capture_file" "$voice_file"
+            else
+                python3 -c 'import sys; data=open(sys.argv[1], "rb").read(); open(sys.argv[2], "wb").write(b"".join(data[i:i+2] for i in range(2*int(sys.argv[3]), len(data)-1, 4)))' \
+                    "$capture_file" "$voice_file" "$channel"
+            fi
+            hw_tool audio-stats "$voice_file" --rate "$RATE" --channels 1 --label "voice ch$channel" --expect voice
+            printf '    playing ch%s capture back...\n' "$channel"
+            aplay -q -D "$PLAYBACK_DEVICE" -t raw -f S16_LE -r "$RATE" -c 1 "$voice_file" >/dev/null 2>&1
+            confirm_check "voice ch$channel playback intelligible" "Was microphone ch$channel clear, without crackle, dropouts or hum?"
+            print_artifact "voice ch$channel" "$voice_file"
+        else
+            fail "voice ch$channel capture failed"
+        fi
+        channel=$((channel + 1))
+    done
+    [ "$CHANNELS" -lt 2 ] && skip "voice ch1 (capture device supports one channel)"
 fi
 
 restore

@@ -306,7 +306,7 @@ def cmd_audio_stats(args: argparse.Namespace) -> int:
         if entry["constant"] and index > 0:
             # audio_service uses the left channel only: a right channel that
             # never changes (zero or a rail value) has no microphone.
-            report.info(f"{name}: constant {channels[index][0]} (no microphone on this input); not analyzed")
+            report.skip(f"{name}: constant {channels[index][0]} (no microphone on this input); not analyzed")
             continue
         if entry["all_zero"]:
             report.fail(f"{name}: every sample is zero (dead input or muted path)")
@@ -432,7 +432,7 @@ def _audio_loopback(args: argparse.Namespace, workdir: str) -> int:
         if index > 0 and min(samples) == max(samples):
             # audio_service uses the left channel only; a constant right
             # channel means no microphone on that ADC input.
-            report.info(f"{name}: constant {samples[0]} for the whole capture (no microphone on this input); not analyzed")
+            report.skip(f"{name}: constant {samples[0]} for the whole capture (no microphone on this input); not analyzed")
             continue
         onset = align_tone_plan(samples, args.rate, parts, min_rise_db=args.min_snr_db / 2)
         if onset is None:

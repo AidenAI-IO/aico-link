@@ -91,7 +91,7 @@ New tests plug in without editing existing scripts:
 | Same loopback through audio_service | As above, through the product playback path and speaker amplifier enable |
 | Volume curve | 1 kHz level rises by more than 1 dB at each audio_service volume step (30, 60, 90) |
 | audio_service recording | 2 s of processed (VQE/DTLN) audio, not empty and not all zero |
-| Voice (interactive) | Speech rises 15 dB above the quietest window; operator confirms the playback is clear |
+| Voice (interactive) | The operator starts each recording after a prompt. Ch0 and ch1 are captured and played back separately when stereo capture is available; speech rises 15 dB above the quietest window on each channel, and the operator confirms each playback is clear. Ch1 is skipped when capture supports only one channel |
 
 The loopback plays from the board speaker and records with the board
 microphone in the same room, so keep the room quiet. The ALSA capture runs

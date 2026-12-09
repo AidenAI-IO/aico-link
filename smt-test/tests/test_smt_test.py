@@ -280,6 +280,11 @@ class RVTest(unittest.TestCase):
         self.assertEqual(rep.asked, [("yesno", "Is the red LED on?")])
         self.assertEqual(rep.items, [("PASS", "LEDs：red LED on (confirmed by operator)")])
 
+    def test_audio_always_uses_operator_prompts(self):
+        self.assertTrue(rv.suite_interactive("audio", {"interactive": False}))
+        self.assertIn("--interactive", rv.suite_command("audio", {"interactive": False}, "t"))
+        self.assertFalse(rv.suite_interactive("mcu", {"interactive": False}))
+
     def run_console_step(self, chunks, boot_timeout=30):
         transport = ScriptedTransport(chunks)
         original = rv.SerialTransport

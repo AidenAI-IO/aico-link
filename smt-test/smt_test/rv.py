@@ -65,9 +65,13 @@ def sleep_cycles(external, interactive):
     return ",".join(cycles)
 
 
+def suite_interactive(suite, ctx):
+    return bool(ctx.get("interactive") or suite == "audio")
+
+
 def suite_command(suite, ctx, run_id):
     words = ["sh", "board_hw_test.sh", "--only", suite]
-    if ctx.get("interactive"):
+    if suite_interactive(suite, ctx):
         words.append("--interactive")
     if suite == "sleep":
         # Drive EXT_WAKE_IN only through an MCU that passed its identity checks.
@@ -482,7 +486,7 @@ def make_suite_step(suite):
         try:
             rc, _ = console.run_stream(command, on_line, inactivity_s, ctx.get("suite_timeout_s", 1500),
                                        rep.cancelled, on_silence,
-                                       on_prompt if ctx.get("interactive") else None)
+                                       on_prompt if suite_interactive(suite, ctx) else None)
         except TimeoutError as exc:
             where = f"「{state['section']}」小节" if state["section"] else "检测脚本"
             after = f"，最后输出：{last_line['text'][:80]}" if last_line["text"] else ""
