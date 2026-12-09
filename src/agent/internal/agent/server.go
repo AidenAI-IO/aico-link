@@ -476,6 +476,7 @@ type EpisodeResponse struct {
 // It intentionally omits on-disk paths from the episode index.
 type EpisodeListEntry struct {
 	ID        string   `json:"id"`
+	TaskID    string   `json:"task_id,omitempty"`
 	Status    string   `json:"status"`
 	UserGoal  string   `json:"user_goal"`
 	Summary   string   `json:"summary"`
@@ -488,6 +489,7 @@ type EpisodeListEntry struct {
 
 type EpisodeListResponse struct {
 	Episodes []EpisodeListEntry `json:"episodes"`
+	HasMore  *bool              `json:"has_more,omitempty"`
 }
 
 type MemoryDebugListResponse struct {
@@ -673,6 +675,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("/api/benchmark/seed_notification", s.handleBenchmarkSeedNotification)
 		mux.HandleFunc("/api/benchmark/notification-memory/process", s.handleBenchmarkProcessNotificationMemory)
 		mux.HandleFunc("/api/benchmark/phone_bridge_state", s.handleBenchmarkPhoneBridgeState)
+		mux.HandleFunc("/api/benchmark/worker_chat", s.handleBenchmarkWorkerChat)
 		mux.HandleFunc("/api/benchmark/collaboration", s.handleCollaboration)
 		mux.HandleFunc("/api/benchmark/collaboration/events", s.handleCollaboration)
 	}
@@ -3322,7 +3325,26 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 			}
 			limit = parsed
 		}
-		entries, err := store.ListRecent(r.Context(), limit)
+		offset := 0
+		if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 0 {
+				http.Error(w, "Invalid offset", http.StatusBadRequest)
+				return
+			}
+			offset = parsed
+		}
+		taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+		var (
+			entries []episodeIndexEntry
+			hasMore bool
+			err     error
+		)
+		if taskID != "" {
+			entries, hasMore, err = store.ListByTaskIDPage(r.Context(), taskID, offset, limit)
+		} else {
+			entries, err = store.ListRecent(r.Context(), limit)
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -3331,6 +3353,7 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 		for _, entry := range entries {
 			episodes = append(episodes, EpisodeListEntry{
 				ID:        entry.ID,
+				TaskID:    entry.TaskID,
 				Status:    entry.Status,
 				UserGoal:  entry.UserGoal,
 				Summary:   entry.Summary,
@@ -3341,7 +3364,12 @@ func (s *Server) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 				Entities:  append([]string(nil), entry.Entities...),
 			})
 		}
-		json.NewEncoder(w).Encode(EpisodeListResponse{Episodes: episodes})
+		resp := EpisodeListResponse{Episodes: episodes}
+		if taskID != "" {
+			hasMoreFlag := hasMore
+			resp.HasMore = &hasMoreFlag
+		}
+		json.NewEncoder(w).Encode(resp)
 		return
 	}
 	episode, err := store.Get(r.Context(), id)
@@ -3460,6 +3488,165 @@ type benchmarkSeedSessionChunkRequest struct {
 	SessionID string             `json:"session_id"`
 	Summary   string             `json:"summary"`
 	Messages  []messages.Message `json:"messages"`
+}
+
+func (s *Server) handleBenchmarkWorkerChat(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeBenchmarkRequest(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req ChatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+	req.RequestID = strings.TrimSpace(req.RequestID)
+	if req.RequestID == "" {
+		req.RequestID = createRequestID()
+	}
+	turnInput, historyAttachments, err := s.resolveRequestInput(req)
+	if err != nil {
+		http.Error(w, "Invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	episodeID := s.runtime.NewEpisodeID()
+	userMsg := messageFromTurnInput(turnInput, episodeID, req.RequestID, historyAttachments, time.Now())
+	pending := &chatPendingResult{
+		messages: make([]Message, 0),
+		history:  []Message{userMsg},
+	}
+	s.pendingResultsMu.Lock()
+	if _, exists := s.pendingResults[req.RequestID]; exists {
+		s.pendingResultsMu.Unlock()
+		http.Error(w, "request_id already in use", http.StatusConflict)
+		return
+	}
+	s.pendingResults[req.RequestID] = pending
+	s.pendingResultsMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	if !s.registerActiveRunWithoutSteers(req.RequestID, cancel) {
+		cancel()
+		s.pendingResultsMu.Lock()
+		delete(s.pendingResults, req.RequestID)
+		s.pendingResultsMu.Unlock()
+		http.Error(w, "request_id already in use", http.StatusConflict)
+		return
+	}
+	requestID := req.RequestID
+	workerTaskID := "benchmark-" + episodeID
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"request_id": requestID})
+
+	go func() {
+		defer func() {
+			s.unregisterActiveRun(requestID)
+			cancel()
+			time.AfterFunc(60*time.Second, func() {
+				s.pendingResultsMu.Lock()
+				delete(s.pendingResults, requestID)
+				s.pendingResultsMu.Unlock()
+			})
+		}()
+
+		eventHandler := func(event RunEvent) {
+			if event.Type == runEventReasoningDelta || event.Type == runEventReasoningReset {
+				msg := pollingMessageFromReasoningEvent(event, episodeID, requestID)
+				pending.mu.Lock()
+				pending.history = append(pending.history, msg)
+				pending.messages = append(pending.messages, msg)
+				pending.mu.Unlock()
+				return
+			}
+			msg := messageFromRunEvent(event, episodeID, requestID)
+			if msg.Type == "" {
+				return
+			}
+			pending.mu.Lock()
+			pending.history = append(pending.history, msg)
+			pending.messages = append(pending.messages, msg)
+			pending.mu.Unlock()
+		}
+
+		runReq := RunRequest{
+			Input:                   turnInput.InputText,
+			Attachments:             turnInput.Attachments,
+			Turn:                    turnInput,
+			EpisodeID:               episodeID,
+			RequestID:               requestID,
+			DeviceEnvironment:       s.bridgeEnvironment(),
+			EventHandler:            eventHandler,
+			StreamScope:             streamcontract.EventScope{ConversationID: "agent", SessionEpoch: 1, TurnID: requestID, RunID: requestID, TaskID: workerTaskID},
+			WaitForIdle:             true,
+			FreshConversation:       true,
+			AsyncEpisodeMaintenance: true,
+		}
+
+		var (
+			result RunResult
+			runErr error
+		)
+		if strings.TrimSpace(s.runtime.ConfigSnapshot().ConfigDir) != "" {
+			result, runErr = s.runtime.RunWorker(ctx, workerTaskID, runReq)
+			s.runtime.FinishWorker(workerTaskID)
+		} else {
+			result, runErr = s.runtime.Run(ctx, runReq)
+		}
+		s.settleActiveRun(requestID)
+
+		pending.mu.Lock()
+		if runErr != nil {
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(runErr, context.Canceled) {
+				pending.err = "request canceled"
+			} else {
+				errorMsg := Message{
+					Type:      "episode_status",
+					EpisodeID: episodeID,
+					RequestID: requestID,
+					Status:    "failed",
+					Content:   "Agent error: " + runErr.Error(),
+					Timestamp: time.Now(),
+					IsError:   true,
+				}
+				pending.history = append(pending.history, errorMsg)
+				pending.messages = append(pending.messages, errorMsg)
+				pending.err = runErr.Error()
+			}
+			pending.turn = append([]Message(nil), pending.history...)
+			pending.done = true
+			pending.mu.Unlock()
+			return
+		}
+		if strings.TrimSpace(result.Output) != "" {
+			hasFinal := false
+			for i := len(pending.history) - 1; i >= 0; i-- {
+				if pending.history[i].Type == "assistant" {
+					hasFinal = strings.TrimSpace(pending.history[i].Content) != ""
+					break
+				}
+			}
+			if !hasFinal {
+				finalMsg := Message{
+					Type:      "assistant",
+					EpisodeID: episodeID,
+					RequestID: requestID,
+					Content:   result.Output,
+					Timestamp: time.Now(),
+				}
+				pending.history = append(pending.history, finalMsg)
+				pending.messages = append(pending.messages, finalMsg)
+			}
+		}
+		pending.turn = append([]Message(nil), pending.history...)
+		pending.done = true
+		pending.mu.Unlock()
+	}()
 }
 
 func (s *Server) handleBenchmarkSeedEpisode(w http.ResponseWriter, r *http.Request) {

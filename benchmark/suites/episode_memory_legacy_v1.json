@@ -58,7 +58,8 @@
         ]
       },
       "expected_recalled_memory_ids": ["legacy_qa_notes_title_save_procedure"],
-      "expected_recalled_memory_tool": "recall_device_memory"
+      "expected_recalled_memory_tool": "recall_device_memory",
+      "execution_target": "worker"
     },
     {
       "id": "settings_ethernet_ipv4_from_episode",

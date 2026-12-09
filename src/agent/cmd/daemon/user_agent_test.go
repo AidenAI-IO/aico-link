@@ -491,3 +491,33 @@ func TestReaderKeepsOwedAcksAcrossAReopenedQueue(t *testing.T) {
 		t.Fatalf("the owed ACK was not settled: %+v", pending)
 	}
 }
+
+func TestUserAgentRecallMemoryDescriptionIncludesNotificationsAndScreenSnapshots(t *testing.T) {
+	findRecallDesc := func(cfg agent.Config) string {
+		for _, def := range realtimeVoiceToolDefinitions(cfg, nil) {
+			if def.Name == "recall_memory" {
+				return def.Description
+			}
+		}
+		return ""
+	}
+
+	backendDesc := findRecallDesc(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: true}})
+	if backendDesc == "" {
+		t.Fatal("recall_memory definition missing from User Agent tools")
+	}
+	if want := agent.RecallMemoryDescription(false); backendDesc != want {
+		t.Fatalf("backend-mode recall_memory description mismatch:\ngot:  %q\nwant: %q", backendDesc, want)
+	}
+	if strings.Contains(backendDesc, "use shell") {
+		t.Fatalf("backend-mode recall_memory description should not tell foreground to use shell: %q", backendDesc)
+	}
+	if !strings.Contains(backendDesc, "create_agent_task") || !strings.Contains(backendDesc, "memory_scope=temporary") || !strings.Contains(backendDesc, "screen_snapshot") {
+		t.Fatalf("backend-mode recall_memory description missing expected guidance: %q", backendDesc)
+	}
+
+	directDesc := findRecallDesc(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: false}})
+	if want := agent.NewRecallMemoryTool(nil).Description(); directDesc != want {
+		t.Fatalf("non-backend recall_memory description drifted from RecallMemoryTool:\ngot:  %q\nwant: %q", directDesc, want)
+	}
+}

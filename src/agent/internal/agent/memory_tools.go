@@ -118,6 +118,18 @@ func (t *RecallMemoryTool) SetRerankModel(model llms.Model) {
 func (t *RecallMemoryTool) Name() string { return "recall_memory" }
 
 func (t *RecallMemoryTool) Description() string {
+	return RecallMemoryDescription(true)
+}
+
+// RecallMemoryDescription builds the recall_memory tool description tailored
+// to whether the caller has direct shell access (Worker / legacy runtime) or
+// must delegate raw notification record lookups through create_agent_task
+// (foreground User Agent).
+func RecallMemoryDescription(directShell bool) string {
+	notificationLine := "Notification-derived temporary memories are included automatically. Use this tool for remembered notification conclusions; when the exact original notification record is required, use shell to read `/userdata/agent/memory/notifications/events/*.jsonl` without modifying it."
+	if !directShell {
+		notificationLine = "Notification-derived temporary memories are included automatically. Use this tool for remembered notification conclusions; when the exact original notification record is required, delegate via create_agent_task to read `/userdata/agent/memory/notifications/events/*.jsonl` without modifying it."
+	}
 	return strings.Join([]string{
 		"Recall temporary and long-term memories by tags, entities, or types. Leave arrays empty to match all.",
 		"Temporary memories are short-lived notification-derived conclusions and are returned with memory_scope=temporary; long-term memories are returned with memory_scope=long_term.",
@@ -126,7 +138,7 @@ func (t *RecallMemoryTool) Description() string {
 		"Screen content the user saved belongs here even when they phrase it as something recent (\"the tracking number I just saved\"); use types [\"screen_snapshot\"] for those. What earlier conversation or background tasks found or reported, including values read from screens during a task, is session history in recall_session_chunks, not here.",
 		"When no screen_snapshot matches, say that nothing matching was saved; conversation history and other sources are not records of saved screens.",
 		"A screen_snapshot is a past observation: a status read from it holds only at its capture time (created_at, or a time recorded in its content), so report that time and do not present the status as current.",
-		"Notification-derived temporary memories are included automatically. Use this tool for remembered notification conclusions; when the exact original notification record is required, use shell to read `/userdata/agent/memory/notifications/events/*.jsonl` without modifying it.",
+		notificationLine,
 		"Sensitive memories (secrets the user asked to keep) are returned only when tags or entities name their topic, never by a browse with empty arrays.",
 		"Returns matching memories with id, revision, created_at, type, title, content, summary.",
 	}, " ")

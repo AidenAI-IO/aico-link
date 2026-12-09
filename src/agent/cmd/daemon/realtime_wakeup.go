@@ -1059,6 +1059,7 @@ func realtimeVoiceToolDefinitions(cfg agent.Config, runtime *agent.Runtime) []re
 }
 
 func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runtime, runtimeTools []langtools.Tool) []realtimevoice.Tool {
+	usesBackendAgent := cfg.UseBackendAgentEffective() || runtime != nil && runtime.WorkerTasks() != nil
 	tools := []realtimevoice.Tool{
 		realtimeVoiceToolDefinition(
 			realtimeCurrentTimeTool,
@@ -1067,7 +1068,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		),
 		realtimeDelegatedVoiceToolDefinition(
 			agent.NewRecallMemoryTool(nil),
-			"Recall saved long-term user preferences, rules, facts, procedures, or profile information.",
+			agent.RecallMemoryDescription(!usesBackendAgent),
 		),
 		realtimeDelegatedVoiceToolDefinition(
 			agent.NewSaveMemoryTool(nil),
@@ -1091,7 +1092,6 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 			map[string]any{"type": "object", "properties": map[string]any{}},
 		),
 	}
-	usesBackendAgent := cfg.UseBackendAgentEffective() || runtime != nil && runtime.WorkerTasks() != nil
 	if !usesBackendAgent {
 		if runtime != nil {
 			if runtimeTools == nil {

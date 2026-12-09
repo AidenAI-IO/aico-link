@@ -144,6 +144,10 @@ type MemoryQuery struct {
 	// Automatic recall sets it: third parties control that text, so it reaches
 	// the main model only through an explicit recall_memory call.
 	excludeNotification bool
+	// excludeScreenSnapshot omits Quick Capture screen_snapshot observations so
+	// memory-docs consolidation never copies raw screen captures into user.md
+	// or now.md (they remain retrievable on demand via recall_memory).
+	excludeScreenSnapshot bool
 }
 
 type MemoryResult struct {
@@ -284,6 +288,9 @@ func (s *LongTermMemoryStore) searchLocked(ctx context.Context, query MemoryQuer
 		// Failure lessons are now owned by Episode Memory consolidation.
 		// Keep legacy long-term files for traceability, but do not recall them.
 		if entry.Type == "failure" {
+			continue
+		}
+		if query.excludeScreenSnapshot && entry.Type == MemoryTypeScreenSnapshot {
 			continue
 		}
 		// A secret is returned only when the query names its topic, never by a
