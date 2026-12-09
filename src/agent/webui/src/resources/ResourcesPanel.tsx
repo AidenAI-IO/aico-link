@@ -119,18 +119,12 @@ export function ResourcesPanel() {
         </span>
       </summary>
       <div className="resource-panel-body">
-        {state.status === "loading" && !Object.keys(current).length ? (
+        {state.status === "loading" ? (
           <Loading label="Loading hardware resources" lines={7} />
         ) : (
           <>
             <div className="resource-status" role="status">
-              {state.status === "live" ? (
-                "Live · 1s"
-              ) : state.status === "offline" ? (
-                "Offline · retrying"
-              ) : (
-                <Loading label="Refreshing hardware resources" variant="line" />
-              )}
+              {state.status === "live" ? "Live · 1s" : "Offline · retrying"}
             </div>
             <div className="resource-network">
               <div className="resource-reading">
