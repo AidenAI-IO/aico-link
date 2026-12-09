@@ -317,12 +317,12 @@ func TestWebScraperPagesLongPages(t *testing.T) {
 			tool := NewWebScraperTool(ProxyConfig{})
 			tool.fetch = func(context.Context, string) (string, error) { return page, nil }
 			var read strings.Builder
-			offset := 0
+			offset, version := 0, ""
 			for calls := 0; ; calls++ {
 				if calls > 100 {
 					t.Fatal("paging did not terminate")
 				}
-				out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+strconv.Itoa(offset)+`}`)
+				out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+strconv.Itoa(offset)+`,"page":"`+version+`"}`)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -349,7 +349,7 @@ func TestWebScraperPagesLongPages(t *testing.T) {
 				if n <= offset {
 					t.Fatalf("next offset %d does not advance from %d", n, offset)
 				}
-				offset = n
+				offset, version = n, scraperNoteField(t, footer, "page=")
 			}
 			if read.String() != page {
 				t.Fatalf("paged text differs from the page: got %d bytes, want %d", read.Len(), len(page))
@@ -383,6 +383,23 @@ func TestWebScraperRejectsAnOffsetPastThePage(t *testing.T) {
 	}
 }
 
+func scraperNoteField(t *testing.T, note, key string) string {
+	t.Helper()
+	i := strings.Index(note, key)
+	if i < 0 {
+		t.Fatalf("note %q has no %s", note, key)
+	}
+	rest := note[i+len(key):]
+	if end := strings.IndexAny(rest, " ]"); end >= 0 {
+		rest = rest[:end]
+	}
+	return rest
+}
+
+func continuation(url string, offset int, version string) string {
+	return `{"url":"` + url + `","offset":` + strconv.Itoa(offset) + `,"page":"` + version + `"}`
+}
+
 // Reading on from an offset reuses the page fetched for the earlier part
 // instead of scraping it again.
 func TestWebScraperPagingFetchesThePageOnce(t *testing.T) {
@@ -391,8 +408,14 @@ func TestWebScraperPagingFetchesThePageOnce(t *testing.T) {
 	fetches := 0
 	tool := NewWebScraperTool(ProxyConfig{})
 	tool.fetch = func(context.Context, string) (string, error) { fetches++; return page, nil }
-	for _, offset := range []string{"0", "6000", "12000", "0"} {
-		if _, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+offset+`}`); err != nil {
+	version := webScraperPageVersion(page)
+	for _, input := range []string{
+		`{"url":"https://public.example/doc"}`,
+		continuation("https://public.example/doc", 6000, version),
+		continuation("https://public.example/doc", 12000, version),
+		`{"url":"https://public.example/doc"}`,
+	} {
+		if _, err := tool.Call(context.Background(), input); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -401,5 +424,52 @@ func TestWebScraperPagingFetchesThePageOnce(t *testing.T) {
 	}
 	if _, err := tool.Call(context.Background(), `{"url":"https://public.example/other"}`); err != nil || fetches != 2 {
 		t.Fatalf("a different url fetches = %d, err = %v", fetches, err)
+	}
+}
+
+// A continuation is bound to the page text its offset was computed on. When
+// that text is no longer cached, the page is fetched again: an unchanged page
+// continues, and a changed one asks the model to start over instead of
+// applying the old offset to new text.
+func TestWebScraperContinuationIsBoundToThePageVersion(t *testing.T) {
+	stubPublicScrapeLookup(t)
+	original := scrapedLines(200)
+	current := original
+	tool := NewWebScraperTool(ProxyConfig{})
+	tool.fetch = func(context.Context, string) (string, error) { return current, nil }
+
+	first, err := tool.Call(context.Background(), `{"url":"https://public.example/doc"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offset, _ := strconv.Atoi(scraperNoteField(t, first, "offset="))
+	version := scraperNoteField(t, first, "page=")
+
+	// Evicted but unchanged: the refetched page has the same version.
+	tool.pages = nil
+	out, err := tool.Call(context.Background(), continuation("https://public.example/doc", offset, version))
+	if err != nil || !strings.HasPrefix(original[offset:], strings.SplitN(out, "\n\n[web_scraper: ", 2)[0]) {
+		t.Fatalf("unchanged page did not continue: err=%v out=%.80q", err, out)
+	}
+
+	// Evicted and changed: 100 bytes were removed before the offset.
+	tool.pages = nil
+	current = original[100:]
+	ctx, _ := WithToolError(context.Background())
+	out, err = tool.Call(ctx, continuation("https://public.example/doc", offset, version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments || !strings.Contains(out, "changed") {
+		t.Fatalf("changed page continued: ToolError=%+v out=%.120q", got, out)
+	}
+
+	// A continuation without a page version is rejected.
+	ctx, _ = WithToolError(context.Background())
+	if _, err := tool.Call(ctx, `{"url":"https://public.example/doc","offset":`+strconv.Itoa(offset)+`}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments {
+		t.Fatalf("continuation without page: ToolError=%+v", got)
 	}
 }

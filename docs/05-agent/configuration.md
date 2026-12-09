@@ -1496,10 +1496,14 @@ loopback or the LAN, and the proxy is responsible for refusing private,
 loopback, and link-local destinations if that protection is needed. The local
 proxy at `127.0.0.1:18080` and its upstreams do not filter destinations.
 
-A long page is returned in parts of about 6,000 bytes, each ending with the
-byte offset of the next part. Calling `web_scraper` again with the same `url`
-and that `offset` reads on, so every worker can read the whole page without
-shell access or saved tool-result files.
+A long page is returned in parts of at most about 6,000 bytes and 1,500
+estimated tokens, each ending with the byte offset of the next part and a
+`page` value that identifies the page text. Calling `web_scraper` again with
+the same `url`, `offset` and `page` reads on, so every worker can read the
+whole page without shell access or saved tool-result files. Recently fetched
+pages are reused for continuations. If the page has to be fetched again and
+its text no longer matches `page`, the call fails and asks for a fresh read
+from the start instead of applying the old offset to different text.
 
 Per-Wi-Fi policies are configured in the Config Web connection dialog and
 stored in `/userdata/system/wifi-proxies.json` with mode `0600`. Setting
