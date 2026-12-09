@@ -366,7 +366,7 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 		return err
 	}
 	c.tasks = tasks
-	c.runtime.SetWorkerTasks(tasks)
+	c.runtime.SetWorkerTasks(tasks, classicTaskTools(c.runtime, tasks)...)
 	c.server.SetAgentTasks(tasks)
 	if recorder := c.server.CollaborationRecorder(); recorder != nil {
 		tasks.SetEventSink(recorder)

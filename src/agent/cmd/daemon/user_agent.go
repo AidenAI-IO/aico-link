@@ -2,12 +2,41 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
+	langtools "github.com/tmc/langchaingo/tools"
 )
+
+type classicTaskTool struct {
+	definition realtimevoice.Tool
+	executor   realtimeVoiceToolExecutor
+}
+
+func (t classicTaskTool) Name() string        { return t.definition.Name }
+func (t classicTaskTool) Description() string { return t.definition.Description }
+func (t classicTaskTool) ArgsSchema() map[string]any {
+	var schema map[string]any
+	_ = json.Unmarshal(t.definition.Parameters, &schema)
+	return schema
+}
+func (t classicTaskTool) Call(ctx context.Context, input string) (string, error) {
+	return t.executor.call(ctx, t.Name(), input), nil
+}
+
+// Classic shares the task protocol, not the voice catalog or its delegation policy.
+func classicTaskTools(runtime *agent.Runtime, tasks *agenttask.Manager) []langtools.Tool {
+	executor := realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks}
+	var tools []langtools.Tool
+	for _, definition := range agentTaskToolDefinitions(true) {
+		tools = append(tools, classicTaskTool{definition: definition, executor: executor})
+	}
+	return tools
+}
 
 // Classic consumes the same persisted task events as Realtime. The input
 // lifecycle serializes mode replacement with this local text projection.

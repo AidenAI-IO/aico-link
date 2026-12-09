@@ -163,10 +163,15 @@ func (r *Runtime) FinishWorker(taskID string) {
 	go func() { defer r.workerCleanup.Done(); r.ReleaseWorker(taskID) }()
 }
 
-func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager) {
+// SetWorkerTasks attaches the manager and its Classic foreground adapters.
+func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager, classicTools ...langtools.Tool) {
 	r.userConfigMu.Lock()
 	defer r.userConfigMu.Unlock()
 	r.workerTasks = tasks
+	r.classicTaskTools = nil
+	if tasks != nil {
+		r.classicTaskTools = append([]langtools.Tool(nil), classicTools...)
+	}
 }
 func (r *Runtime) WorkerTasks() *agenttask.Manager {
 	if r == nil {

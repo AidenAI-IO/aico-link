@@ -133,7 +133,13 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 // ConAct tools. A named ConAct tool is unavailable while ConAct is off.
 func (r *Runtime) runTools(worker *agenttask.Request) ([]langtools.Tool, []string, error) {
 	if worker == nil || len(worker.Tools) == 0 {
-		return r.availableTools(), nil, nil
+		tools := r.availableTools()
+		if worker == nil && r.userController != nil {
+			r.userConfigMu.RLock()
+			tools = append(tools, r.classicTaskTools...)
+			r.userConfigMu.RUnlock()
+		}
+		return tools, nil, nil
 	}
 	var defs []agenttask.Tool
 	conact := []string{}

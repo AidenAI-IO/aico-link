@@ -45,10 +45,13 @@ tool list.
 
 ## Existing task and delivery contracts
 
-Realtime backend mode exposes `create_agent_task`, `update_agent_task`, `query_agent_task`,
-`cancel_agent_task`, and `response_user_action`. Continuation uses the existing
-`action_id` and `goal_revision`; there is no separate confirmation-token protocol.
-Classic executes ordinary requests directly rather than exposing these task tools.
+Classic and Realtime backend mode expose `create_agent_task`,
+`update_agent_task`, `query_agent_task`, `cancel_agent_task`, and
+`response_user_action`. Classic executes ordinary requests directly and only
+creates a task for work that should continue outside the current turn, such as
+an explicitly requested background lookup. Realtime backend mode delegates
+ordinary device work and lookups as well. In either mode, acceptance is not
+completion, and continuation uses the existing `action_id` and `goal_revision`.
 
 The existing EventQueue (`realtime-events.json`) owns task outcomes, waiting
 actions, acknowledgement, persistence, and recovery. Realtime retains its

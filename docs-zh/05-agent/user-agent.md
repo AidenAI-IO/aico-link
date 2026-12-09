@@ -19,7 +19,7 @@ Realtime 使用面向服务商的语音工具 schema，因为 realtime 服务商
 
 ## 现有任务与投递契约
 
-Realtime backend 模式暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。续跑使用现有的 `action_id` 和 `goal_revision`，没有独立的确认令牌协议。Classic 直接执行普通请求，而不暴露这些任务工具。
+Classic 和 Realtime backend 模式都暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。Classic 默认直接执行普通请求，只为需要在当前轮次之外继续的工作创建任务，例如用户明确要求放到后台的查找。Realtime backend 模式还会委托普通的设备操作和查找。两种模式下，任务被接受都不代表已经完成，续跑均使用现有的 `action_id` 和 `goal_revision`。
 
 现有的 EventQueue（`realtime-events.json`）负责任务结果、待确认操作、确认回执、持久化和恢复。Realtime 保留原有的合批和播报规则。当 Classic 空闲时，其适配器会将待处理的更新记录为 notice 消息，并通过现有聊天通道广播。它使用同一个队列和动作 checkpoint，包括续跑前的上下文校验，不存在第二个收件箱或投递账本。
 

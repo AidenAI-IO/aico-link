@@ -69,6 +69,7 @@ type Runtime struct {
 	workerSessions          map[string]*Runtime
 	workerCleanup           sync.WaitGroup
 	workerTasks             *agenttask.Manager
+	classicTaskTools        []langtools.Tool
 	userConfigMu            sync.RWMutex
 	userConversationID      string
 	userEngineEpoch         atomic.Uint64
@@ -2664,6 +2665,9 @@ func (r *Runtime) exportEpisodeBestEffort(episode TaskEpisode, promptCapture *te
 func (r *Runtime) buildAgentProfile(skills *SkillManager, availableTools []langtools.Tool, userProfile string) RoleProfile {
 	cfg := r.ConfigSnapshot()
 	rules := deviceCLIRoleRules()
+	if r.userController != nil {
+		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. Do not duplicate work already underway; use the task coordination tools to check, update, cancel, or resume delegated work. Acceptance or a running status is not completion; report the outcome only once a terminal result is available.")
+	}
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)
 	}

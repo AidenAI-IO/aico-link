@@ -2,8 +2,9 @@
 
 The [User Agent](user-agent.md) owns the displayed conversation across Classic
 and Realtime. Classic executes ordinary requests directly using the runtime
-tools. Realtime delegates device work to the daemon-owned task manager; the
-manager and delivery queue persist across mode changes.
+tools and delegates only work that should continue independently of the turn.
+Realtime backend mode also delegates ordinary device work to the daemon-owned
+task manager. The manager and delivery queue persist across mode changes.
 
 Realtime voice mode uses two cooperating agents:
 

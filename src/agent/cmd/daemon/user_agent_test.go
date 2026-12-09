@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -177,24 +179,25 @@ func TestUserAgentUsesExistingQueueAndActionSchemaInBothModes(t *testing.T) {
 	if queue == nil {
 		t.Fatal("daemon did not reuse the existing EventQueue")
 	}
-	for _, mode := range []string{"stt", "realtime"} {
-		next := cfg
-		next.InputMode = mode
-		next.VoiceModel.UseBackendAgent = false
-		definitions := realtimeVoiceToolDefinitions(next, runtime)
-		var action bool
-		for _, definition := range definitions {
-			if definition.Name != realtimeResponseUserActionTool {
-				continue
-			}
-			action = true
-			if !strings.Contains(string(definition.Parameters), "action_id") || !strings.Contains(string(definition.Parameters), "goal_revision") {
-				t.Fatalf("%s created a different confirmation protocol: %s", mode, definition.Parameters)
+	var classicAction map[string]any
+	for _, tool := range classicTaskTools(runtime, tasks) {
+		if tool.Name() == realtimeResponseUserActionTool {
+			classicAction = tool.(classicTaskTool).ArgsSchema()
+		}
+	}
+	next := cfg
+	next.InputMode = "realtime"
+	next.VoiceModel.UseBackendAgent = false
+	var realtimeAction map[string]any
+	for _, definition := range realtimeVoiceToolDefinitions(next, runtime) {
+		if definition.Name == realtimeResponseUserActionTool {
+			if err := json.Unmarshal(definition.Parameters, &realtimeAction); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if !action {
-			t.Fatalf("%s foreground omitted the existing task tools", mode)
-		}
+	}
+	if classicAction == nil || !reflect.DeepEqual(classicAction, realtimeAction) {
+		t.Fatalf("Classic and Realtime must share the same Worker continuation schema, got %v and %v", classicAction, realtimeAction)
 	}
 	if lifecycle.tasks != tasks || tasks.DeliveryQueue() != queue {
 		t.Fatal("engine selection replaced the task queue")
