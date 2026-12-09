@@ -63,6 +63,8 @@ systemctl reboot --reboot-argument=loader
 
 烧录完成且设备启动后，通过 USB-C 将设备连接到电脑，并在浏览器中打开设备配置页面：
 
+> 在 Windows 上，这一步要求系统镜像的内核支持网桥（`CONFIG_BRIDGE`）。旧镜像只提供 CDC ECM，而 Windows 没有对应驱动，因此 Windows 电脑无法通过 USB 打开此页面。
+
 ```text
 http://192.168.42.1
 ```

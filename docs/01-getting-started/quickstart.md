@@ -66,6 +66,8 @@ to enter flashing mode. Prebuilt firmware, local build paths, `upgrade_tool` usa
 
 After flashing and the device boots, connect it to a computer over USB-C and open the device config page in a browser:
 
+> On Windows this requires a system image whose kernel supports bridging (`CONFIG_BRIDGE`). Older images expose only CDC ECM, which Windows has no driver for, so a Windows computer cannot open this page over USB.
+
 ```text
 http://192.168.42.1
 ```
