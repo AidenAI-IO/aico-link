@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"aico-agent/internal/agent/tokencounter"
 )
 
 type fakeSearchBackend struct {
@@ -292,48 +294,67 @@ func scrapedLines(n int) string {
 	return b.String()
 }
 
+func scrapedChineseLines(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "第%04d行：今天杭州有小雨，气温八到十二度，西北风三级，湿度百分之九十三。\n", i)
+	}
+	return b.String()
+}
+
 // A long page is returned in windows that stay inline in the model context,
-// and following next_offset reads the whole page without gaps or overlaps.
+// by bytes and by estimated tokens, and following the next offset reads the
+// whole page without gaps or overlaps.
 func TestWebScraperPagesLongPages(t *testing.T) {
 	stubPublicScrapeLookup(t)
-	page := scrapedLines(400) // ~27 KB, beyond any single inline result
-	tool := NewWebScraperTool(ProxyConfig{})
-	tool.fetch = func(context.Context, string) (string, error) { return page, nil }
-
-	var read strings.Builder
-	offset := 0
-	for calls := 0; ; calls++ {
-		if calls > 20 {
-			t.Fatal("paging did not terminate")
-		}
-		out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+strconv.Itoa(offset)+`}`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(out) > toolResultInlineMaxBytes {
-			t.Fatalf("window of %d bytes would be cut by the result policy", len(out))
-		}
-		body, footer, _ := strings.Cut(out, "\n\n[web_scraper: ")
-		read.WriteString(body)
-		next := strings.Index(footer, "offset=")
-		if next < 0 {
-			if !strings.Contains(footer, "end of page") {
-				t.Fatalf("last window footer = %q", footer)
+	for name, page := range map[string]string{
+		"latin":          scrapedLines(400),            // ~27 KB
+		"cjk":            scrapedChineseLines(400),     // ~43 KB, about one token per character
+		"cjk-unbroken":   strings.Repeat("天气预报", 3000), // no line breaks
+		"mixed-unbroken": strings.Repeat("Hangzhou 杭州 rain 小雨 ", 1500),
+	} {
+		t.Run(name, func(t *testing.T) {
+			tool := NewWebScraperTool(ProxyConfig{})
+			tool.fetch = func(context.Context, string) (string, error) { return page, nil }
+			var read strings.Builder
+			offset := 0
+			for calls := 0; ; calls++ {
+				if calls > 100 {
+					t.Fatal("paging did not terminate")
+				}
+				out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc","offset":`+strconv.Itoa(offset)+`}`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(out) > toolResultInlineMaxBytes || tokencounter.EstimateTextTokens(out) > toolResultInlineMaxTokens {
+					t.Fatalf("window of %d bytes / %d tokens would be previewed by the result policy", len(out), tokencounter.EstimateTextTokens(out))
+				}
+				body, footer, _ := strings.Cut(out, "\n\n[web_scraper: ")
+				if !utf8.ValidString(body) {
+					t.Fatalf("window at offset %d splits a character", offset)
+				}
+				read.WriteString(body)
+				next := strings.Index(footer, "offset=")
+				if next < 0 {
+					if !strings.Contains(footer, "end of page") {
+						t.Fatalf("last window footer = %q", footer)
+					}
+					break
+				}
+				rest := footer[next+len("offset="):]
+				n, err := strconv.Atoi(rest[:strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })])
+				if err != nil {
+					t.Fatalf("footer = %q: %v", footer, err)
+				}
+				if n <= offset {
+					t.Fatalf("next offset %d does not advance from %d", n, offset)
+				}
+				offset = n
 			}
-			break
-		}
-		rest := footer[next+len("offset="):]
-		n, err := strconv.Atoi(rest[:strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' })])
-		if err != nil {
-			t.Fatalf("footer = %q: %v", footer, err)
-		}
-		if n <= offset {
-			t.Fatalf("next offset %d does not advance from %d", n, offset)
-		}
-		offset = n
-	}
-	if read.String() != page {
-		t.Fatalf("paged text differs from the page: got %d bytes, want %d", read.Len(), len(page))
+			if read.String() != page {
+				t.Fatalf("paged text differs from the page: got %d bytes, want %d", read.Len(), len(page))
+			}
+		})
 	}
 }
 
@@ -359,21 +380,6 @@ func TestWebScraperRejectsAnOffsetPastThePage(t *testing.T) {
 		if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments {
 			t.Fatalf("%s: ToolError = %+v, want invalid_arguments", input, got)
 		}
-	}
-}
-
-func TestWebScraperWindowsSplitOnRuneBoundaries(t *testing.T) {
-	stubPublicScrapeLookup(t)
-	page := strings.Repeat("天气预报", 2000) // multibyte text without newlines
-	tool := NewWebScraperTool(ProxyConfig{})
-	tool.fetch = func(context.Context, string) (string, error) { return page, nil }
-	out, err := tool.Call(context.Background(), `{"url":"https://public.example/doc"}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _, _ := strings.Cut(out, "\n\n[web_scraper: ")
-	if !utf8.ValidString(body) || !strings.HasPrefix(page, body) {
-		t.Fatalf("window is not a valid prefix of the page (%d bytes)", len(body))
 	}
 }
 

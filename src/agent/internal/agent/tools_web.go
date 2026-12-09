@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"aico-agent/internal/agent/tokencounter"
 
 	"github.com/gocolly/colly"
 	"github.com/tmc/langchaingo/tools/duckduckgo"
@@ -364,11 +367,15 @@ const (
 	webScraperCacheMaxBytes = 1 << 20
 )
 
-// webScraperWindowBytes bounds the page text one call returns, so a window
-// and its paging note stay inline in the model context instead of being
-// previewed by the tool result policy, whose recovery needs an artifact store
-// and shell access that not every worker has.
-const webScraperWindowBytes = 6_000
+// webScraperWindowBytes and webScraperWindowTokens bound the page text one
+// call returns, so a window and its paging note stay within the tool result
+// policy's inline limits instead of being previewed by it, whose recovery
+// needs an artifact store and shell access that not every worker has. Tokens
+// matter for CJK text, which the policy counts at about one per character.
+const (
+	webScraperWindowBytes  = 6_000
+	webScraperWindowTokens = 1_500
+)
 
 func NewWebScraperTool(proxy ProxyConfig) *WebScraperTool {
 	return &WebScraperTool{proxy: proxy}
@@ -472,20 +479,32 @@ func (t *WebScraperTool) cachePage(url, text string) {
 // UTF-8 boundary, followed by a note with the next offset. A page that fits
 // in one window is returned unchanged.
 func webScraperWindow(page string, offset int) (string, bool) {
-	if offset == 0 && len(page) <= webScraperWindowBytes {
+	fits := func(text string) bool {
+		return len(text) <= webScraperWindowBytes && tokencounter.EstimateTextTokens(text) <= webScraperWindowTokens
+	}
+	if offset == 0 && fits(page) {
 		return page, true
 	}
 	if offset > len(page) {
 		return "", false
 	}
-	end := offset + webScraperWindowBytes
-	if end >= len(page) {
+	if fits(page[offset:]) {
 		return page[offset:] + fmt.Sprintf("\n\n[web_scraper: bytes %d-%d of %d, end of page]", offset, len(page), len(page)), true
 	}
+	// The longest prefix within both limits; the token estimate only grows
+	// with length, so a binary search over byte positions finds it.
+	end := offset + sort.Search(min(webScraperWindowBytes, len(page)-offset)+1, func(n int) bool {
+		return !fits(page[offset : offset+n])
+	}) - 1
 	for end > offset && !utf8.RuneStart(page[end]) {
 		end--
 	}
-	if newline := strings.LastIndexByte(page[offset:end], '\n'); newline >= webScraperWindowBytes/2 {
+	if end == offset {
+		// A single character always fits; never return an empty window.
+		_, size := utf8.DecodeRuneInString(page[offset:])
+		end = offset + size
+	}
+	if newline := strings.LastIndexByte(page[offset:end], '\n'); newline >= (end-offset)/2 {
 		end = offset + newline + 1
 	}
 	return page[offset:end] + fmt.Sprintf("\n\n[web_scraper: bytes %d-%d of %d; call again with the same url and offset=%d for the rest]", offset, end, len(page), end), true
