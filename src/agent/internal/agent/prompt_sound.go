@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -25,6 +26,11 @@ const (
 	promptSoundSettleDelay  = 450 * time.Millisecond
 	promptSoundRetryDelay   = 150 * time.Millisecond
 )
+
+// Wakeup cue in 16 kHz mono s16le.
+//
+//go:embed wakeup.pcm
+var wakeupPromptPCM []byte
 
 func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind, wait bool) error {
 	if audio == nil {
@@ -128,10 +134,10 @@ func startPromptPlayback(audio tts.AudioServiceBackend, format tts.AudioFormat, 
 }
 
 func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend) error {
-	if service, ok := unwrapVoiceSessionPlayback(audio).(*audioBackend); ok && service.c != nil {
+	if drainer, ok := unwrapVoiceSessionPlayback(audio).(interface{ WaitForPlaybackDrain(context.Context) error }); ok {
 		waitCtx, cancel := context.WithTimeout(ctx, promptSoundDrainTimeout)
 		defer cancel()
-		if err := waitForPlaybackDrain(waitCtx, service.c, promptSoundDrainTimeout); err != nil {
+		if err := drainer.WaitForPlaybackDrain(waitCtx); err != nil {
 			return err
 		}
 	}
@@ -161,11 +167,7 @@ func promptSoundPCM(kind promptSoundKind) []byte {
 			{frequency: 980, duration: 70 * time.Millisecond},
 		})
 	default:
-		return synthPromptPCM([]promptTone{
-			{frequency: 980, duration: 70 * time.Millisecond},
-			{frequency: 0, duration: 18 * time.Millisecond},
-			{frequency: 1240, duration: 70 * time.Millisecond},
-		})
+		return wakeupPromptPCM
 	}
 }
 
