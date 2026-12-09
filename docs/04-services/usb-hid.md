@@ -262,10 +262,13 @@ packed little endian. Only finger 1 is used.
 iOS hides its software keyboard while a hardware keyboard is attached, so the
 iOS composite idles without one:
 
-| Profile | Interfaces | PID |
-| --- | --- | --- |
-| detached (boot) | RNDIS -> Consumer Control (`hid.usb2`) -> touchpad (`hid.usb1`) -> ECM | `0x0182` |
-| attached | RNDIS -> keyboard (`hid.usb0`) -> Consumer Control -> touchpad -> ECM | `0x0183` |
+| Profile | Interfaces | PID (bridge) | PID (ECM only) |
+| --- | --- | --- | --- |
+| detached (boot) | [RNDIS ->] Consumer Control (`hid.usb2`) -> touchpad (`hid.usb1`) -> ECM | `0x0182` | `0x0180` |
+| attached | [RNDIS ->] keyboard (`hid.usb0`) -> Consumer Control -> touchpad -> ECM | `0x0183` | `0x0181` |
+
+RNDIS is linked first only when the kernel can create the `usb0` bridge.
+Without bridge support the gadget is ECM-only and keeps the original PIDs.
 
 Every HID stays before ECM: a HID after the ECM IAD makes iOS reset the bus.
 Each profile has its own product ID and serial number so iOS never reuses

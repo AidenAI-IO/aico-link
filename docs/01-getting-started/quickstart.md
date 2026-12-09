@@ -70,7 +70,7 @@ After flashing and the device boots, connect it to a computer over USB-C and ope
 http://192.168.42.1
 ```
 
-`192.168.42.1` is the gateway address for both USB network interfaces, including RNDIS on Windows. When the device has no password yet, open Security in Config Web to set the first password over the USB cable. The config page is served by the Go Agent's `config-web` subcommand on the device (default port 80).
+`192.168.42.1` is the gateway address for both USB network interfaces, including RNDIS on Windows. When the device has no password yet, open Advanced → Device password in Config Web to set the first password over the USB cable. The config page is served by the Go Agent's `config-web` subcommand on the device (default port 80).
 
 On the page, configure Wi-Fi first:
 
