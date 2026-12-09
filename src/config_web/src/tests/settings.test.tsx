@@ -61,6 +61,7 @@ it('keeps invalid inline values associated with their field', () => {
   fireEvent.blur(input);
   const error = screen.getByRole('alert');
   expect(error.textContent).toBe('Enter a valid value.');
+  expect(input.getAttribute('aria-invalid')).toBe('true');
   expect(input.getAttribute('aria-describedby')).toBe(error.id);
   expect(input.closest('.ds-row--editable')?.parentElement?.parentElement).toBe(
     error.parentElement,
@@ -68,6 +69,7 @@ it('keeps invalid inline values associated with their field', () => {
   expect(commit).not.toHaveBeenCalled();
   fireEvent.change(input, { target: { value: '0' } });
   expect(screen.queryByRole('alert')).toBeNull();
+  expect(input.getAttribute('aria-invalid')).toBe('false');
   expect(input.hasAttribute('aria-describedby')).toBe(false);
 });
 

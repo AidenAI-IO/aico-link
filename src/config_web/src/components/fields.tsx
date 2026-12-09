@@ -217,6 +217,7 @@ export function ValueField({
       void commit();
     },
     placeholder,
+    'aria-invalid': !!error,
     'aria-describedby':
       [status && `${id}-status`, error && `${id}-error`].filter(Boolean).join(' ') || undefined,
     autoComplete: 'off',
