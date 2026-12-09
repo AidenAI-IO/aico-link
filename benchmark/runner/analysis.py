@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import dataclasses as dc
 import json
 import os
@@ -64,7 +65,36 @@ SECRET_NAME_RE = re.compile(
 BASIC_AUTH_RE = re.compile(r"(?i)authorization\s*:\s*basic\s+[A-Za-z0-9._~+/=-]{8,}")
 BEARER_RE = re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{12,}")
 SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9._-]{8,}\b")
-JWTISH_RE = re.compile(r"\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+JWTISH_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?P<label>(?i:jwt)\s+)?"
+    r"(?P<segments>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,})"
+)
+
+
+def _is_jwt_header(header_segment: str) -> bool:
+    padded_header = header_segment + "=" * (-len(header_segment) % 4)
+    try:
+        header = json.loads(base64.b64decode(padded_header, altchars=b"-_", validate=True))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(header, dict) and isinstance(header.get("alg"), str)
+
+
+def _redact_jwt(match: re.Match[str]) -> str:
+    if match["label"]:
+        return match["label"] + "[REDACTED_JWT]"
+    segments = match["segments"].split(".")
+    redacted = []
+    index = 0
+    while index + 2 < len(segments):
+        if _is_jwt_header(segments[index]):
+            redacted.append("[REDACTED_JWT]")
+            index += 3
+        else:
+            redacted.append(segments[index])
+            index += 1
+    redacted.extend(segments[index:])
+    return ".".join(redacted)
 
 
 def _int_env(name: str, default: int) -> int:
@@ -133,7 +163,7 @@ def redact_text(text: str, cfg: AnalysisConfig) -> str:
         redacted,
     )
     redacted = SK_KEY_RE.sub("[REDACTED_SK_KEY]", redacted)
-    redacted = JWTISH_RE.sub("[REDACTED_JWT]", redacted)
+    redacted = JWTISH_RE.sub(_redact_jwt, redacted)
     names = [cfg.api_key_env] if cfg.api_key_env else []
     names.extend(
         [
