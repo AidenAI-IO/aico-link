@@ -21,11 +21,17 @@ export function queryAtom<T>(
     refresh() {},
   });
   query.onMount = (set) => {
-    set((state) => ({ ...state, loading: true, error: "" }));
+    // Polling queries keep their last result (including empty and error
+    // states) visible while a new request is in flight.
+    const pending =
+      interval === null
+        ? () => set((state) => ({ ...state, loading: true, error: "" }))
+        : undefined;
+    pending?.();
     const stop = startPolling({
       interval,
       read,
-      pending: () => set((state) => ({ ...state, loading: true, error: "" })),
+      pending,
       sample: (data) =>
         set((state) => ({ ...state, data, loading: false, error: "" })),
       failed: (error) =>
@@ -38,7 +44,7 @@ export function queryAtom<T>(
     set((state) => ({
       ...state,
       refresh() {
-        set((current) => ({ ...current, loading: true, error: "" }));
+        pending?.();
         stop.refresh();
       },
     }));
