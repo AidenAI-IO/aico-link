@@ -112,9 +112,8 @@ func (s *Server) handleLANAccessUpdate(w http.ResponseWriter, r *http.Request) {
 
 // handleClearPassword removes the device password, as if none had ever been
 // set: every session is revoked and the aico login is locked again. The LAN
-// access switch and MCP access tokens are kept. It needs the current
-// password. A forgotten one is removed on the board itself (delete the
-// password file and run aico-lan-access-sync), for example by the Agent.
+// access switch and MCP access tokens are kept. Only clients outside the USB
+// connection need the current password.
 func (s *Server) handleClearPassword(w http.ResponseWriter, r *http.Request) {
 	if !s.securityManager(r) {
 		writeJSONError(w, http.StatusForbidden, "sign in to clear the device password")
@@ -146,10 +145,14 @@ func (s *Server) handleClearPassword(w http.ResponseWriter, r *http.Request) {
 
 // passwordOwner reports whether the current password allows replacing or
 // clearing the device password, and writes the refusal when it does not.
-// Every client needs it, the app included, so a stolen session cannot lock
-// the owner out or remove the password; wrong guesses share sign-in's
-// per-client lockout. With no password set there is nothing to protect.
+// Holding the USB cable proves ownership and allows recovering a forgotten
+// password. Other clients need the current password so a stolen session
+// cannot lock the owner out; wrong guesses share sign-in's per-client lockout.
+// With no password set there is nothing to protect.
 func (s *Server) passwordOwner(w http.ResponseWriter, r *http.Request, current string) bool {
+	if s.lanAccessRequestFromUSB(r) || lanaccess.IsUSB(r) {
+		return true
+	}
 	ok, err := s.lanAccess.VerifyCurrentPassword(r, current)
 	var limited lanaccess.ErrTooManyAttempts
 	switch {

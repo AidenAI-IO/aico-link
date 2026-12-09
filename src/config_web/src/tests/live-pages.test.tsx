@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { App } from '../app/App';
 import { applyLocale } from '../lib/data';
 import { AgentLogsPage } from '../pages/Advanced';
 import { VoicePage } from '../pages/Voice';
+import { SecurityPage } from '../pages/Security';
 import { useSchema } from '../hooks/query';
 import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
@@ -148,6 +149,55 @@ afterEach(() => {
 });
 
 describe('live React views', () => {
+  it.each([
+    { usb: true, clear: false },
+    { usb: true, clear: true },
+    { usb: false, clear: false },
+    { usb: false, clear: true },
+  ])(
+    'requires the current password only outside USB (USB=$usb, clear=$clear)',
+    async ({ usb, clear }) => {
+      const status = { enabled: true, password_set: true, via_usb: usb, min_length: 6 };
+      const send = vi.fn(async () => ({ ...status, password_set: !clear }));
+      const value = model(send);
+      value.resources.lan.publish(status);
+      mount(value, <SecurityPage model={value} password />);
+      fireEvent.click(screen.getByRole('button', { name: clear ? '清除密码' : /修改密码/ }));
+      const dialog = within(screen.getByRole('dialog'));
+      const current = dialog.queryByLabelText('当前密码');
+      if (usb) expect(current).toBe(null);
+      else expect(current).toBeTruthy();
+      if (!clear) {
+        fireEvent.change(dialog.getByLabelText('输入新密码'), {
+          target: { value: 'new-password' },
+        });
+        fireEvent.change(dialog.getByLabelText('再次输入密码'), {
+          target: { value: 'new-password' },
+        });
+      }
+      const submit = dialog.getByRole('button', { name: clear ? '清除密码' : '保存' });
+      if (current) {
+        fireEvent.click(submit);
+        await act(flush);
+        expect(send).not.toHaveBeenCalled();
+        fireEvent.change(current, { target: { value: 'old-password' } });
+      }
+      fireEvent.click(submit);
+      await act(flush);
+      expect(send).toHaveBeenCalledWith(
+        clear ? '/api/security/password' : '/api/security/lan-access',
+        expect.objectContaining({
+          method: clear ? 'DELETE' : 'PUT',
+          body: JSON.stringify({
+            ...(!clear ? { password: 'new-password' } : {}),
+            ...(!usb ? { current_password: 'old-password' } : {}),
+          }),
+        }),
+      );
+      expect(screen.queryByRole('dialog')).toBe(null);
+    },
+  );
+
   it('keeps delete reachable by keyboard while retaining swipe presentation', () => {
     const remove = vi.fn();
     const open = vi.fn();

@@ -121,7 +121,8 @@ export function SecurityPage({
       {sheet && (
         <PasswordDialog
           clear={sheet === 'clear'}
-          askCurrent={!!data?.password_set}
+          askCurrent={!!data?.password_set && !data.via_usb}
+          lanEnabled={!!data?.enabled}
           minLength={data?.min_length || 6}
           onClose={() => setSheet(null)}
           onSubmit={write}
@@ -150,12 +151,14 @@ export function SecurityPage({
 function PasswordDialog({
   clear,
   askCurrent,
+  lanEnabled,
   minLength,
   onClose,
   onSubmit,
 }: {
   clear: boolean;
   askCurrent: boolean;
+  lanEnabled: boolean;
   minLength: number;
   onClose: () => void;
   onSubmit: (body: Record<string, unknown>, clear: boolean) => Promise<void>;
@@ -205,6 +208,11 @@ function PasswordDialog({
           void submit();
         }}
       >
+        {clear && (
+          <p className="ds-group__note">
+            <Text value={msg(lanEnabled ? 'lan.clear_help_lan_on' : 'lan.clear_help')} />
+          </p>
+        )}
         {askCurrent && (
           <FieldInput
             label={msg('lan.password_current', '当前密码')}
@@ -213,7 +221,7 @@ function PasswordDialog({
             secret
             disabled={busy}
           />
-        )}{' '}
+        )}
         {!clear && (
           <>
             <FieldInput
@@ -232,21 +240,27 @@ function PasswordDialog({
             />
           </>
         )}
-        {error && (
-          <p role="alert" className="ds-field__error">
-            {error}
-          </p>
-        )}
-        <Button
-          type="submit"
-          disabled={busy}
-          action="lan-password-submit"
-          variant={clear ? 'danger' : 'primary'}
-        >
-          <Text
-            value={clear ? msg('lan.clear_password', '清除密码') : msg('action.save', '保存')}
-          />
-        </Button>
+        <div className="page__footer page__footer--stack">
+          {error && (
+            <p role="alert" className="ds-field__error">
+              {error}
+            </p>
+          )}
+          <Button block variant="quiet" disabled={busy} onClick={onClose}>
+            <Text value={msg('action.cancel', '取消')} />
+          </Button>
+          <Button
+            block
+            type="submit"
+            disabled={busy}
+            action="lan-password-submit"
+            variant={clear ? 'danger' : 'primary'}
+          >
+            <Text
+              value={clear ? msg('lan.clear_password', '清除密码') : msg('action.save', '保存')}
+            />
+          </Button>
+        </div>
       </form>
     </Modal>
   );

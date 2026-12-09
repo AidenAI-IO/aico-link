@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func newLANAccessServer(t *testing.T) (*Server, string) {
@@ -101,20 +102,15 @@ func TestLANAccessSwitchAndPasswordAreIndependent(t *testing.T) {
 	}
 }
 
-// Clearing the password needs the current one from every client, USB
-// included, and leaves LAN access alone.
-func TestClearPasswordNeedsCurrentPasswordAndKeepsSwitch(t *testing.T) {
+// Holding the USB cable allows recovery without the forgotten password and
+// leaves LAN access alone.
+func TestUSBClearPasswordNeedsNoCurrentPasswordAndKeepsSwitch(t *testing.T) {
 	server, marker := newLANAccessServer(t)
 	if code, _ := callLANAccess(t, server, http.MethodPut, `{"enabled":true,"password":"aicolink"}`, true); code != http.StatusOK {
 		t.Fatalf("setup: %d", code)
 	}
 	_ = os.Remove(marker)
-	for _, body := range []string{`{}`, `{"current_password":"wrong"}`} {
-		if code, _ := callClearPassword(t, server, body, true); code != http.StatusForbidden || !server.lanAccess.PasswordSet() {
-			t.Fatalf("clear with %s: %d", body, code)
-		}
-	}
-	code, body := callClearPassword(t, server, `{"current_password":"aicolink"}`, true)
+	code, body := callClearPassword(t, server, `{}`, true)
 	if code != http.StatusOK || body["enabled"] != true || body["password_set"] != false || body["system_synced"] != true {
 		t.Fatalf("clear: %d %v", code, body)
 	}
@@ -126,19 +122,27 @@ func TestClearPasswordNeedsCurrentPasswordAndKeepsSwitch(t *testing.T) {
 // Wrong current passwords count against the same lockout as sign-in, so a
 // session cannot be used to guess the password.
 func TestCurrentPasswordGuessesAreThrottled(t *testing.T) {
-	server, _ := newLANAccessServer(t)
-	if code, _ := callLANAccess(t, server, http.MethodPut, `{"password":"aicolink"}`, true); code != http.StatusOK {
-		t.Fatalf("setup: %d", code)
+	server := newGuardedServer(t)
+	if err := server.lanAccess.SetPassword("aicolink"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.lanAccess.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := server.lanAccess.IssueToken(time.Now())
+	if err != nil {
+		t.Fatal(err)
 	}
 	code := 0
 	for i := 0; i < 10 && code != http.StatusTooManyRequests; i++ {
-		code, _ = callClearPassword(t, server, `{"current_password":"wrong"}`, true)
+		code = guardedCall(server, http.MethodDelete, "/api/security/password", `{"current_password":"wrong"}`, token, false, nil).Code
 	}
 	if code != http.StatusTooManyRequests {
 		t.Fatalf("repeated wrong current passwords were never throttled: %d", code)
 	}
-	if code, _ := callClearPassword(t, server, `{"current_password":"aicolink"}`, true); code != http.StatusTooManyRequests || !server.lanAccess.PasswordSet() {
-		t.Fatalf("the right password must also wait out the lockout: %d", code)
+	response := guardedCall(server, http.MethodDelete, "/api/security/password", `{"current_password":"aicolink"}`, token, false, nil)
+	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") == "" || !server.lanAccess.PasswordSet() {
+		t.Fatalf("the right password must also wait out the lockout: %d", response.Code)
 	}
 }
 
@@ -239,10 +243,16 @@ func TestLANGuardGatesConfigWeb(t *testing.T) {
 	if response := guardedCall(server, http.MethodGet, api, "", paired, false, nil); response.Code != http.StatusOK {
 		t.Fatalf("paired token over the LAN: %d", response.Code)
 	}
-	// Replacing the password needs the current one, from the paired app too.
-	for name, bearer := range map[string]string{"LAN": signedIn, "USB": paired} {
-		if response := guardedCall(server, http.MethodPut, api, `{"password":"another"}`, bearer, name == "USB", nil); response.Code != http.StatusForbidden {
-			t.Fatalf("%s password change without the current password: %d", name, response.Code)
+	// A paired token over Wi-Fi still needs the current password; the
+	// recovery exception depends on the current USB connection.
+	for name, bearer := range map[string]string{"signed in": signedIn, "paired": paired} {
+		for _, call := range []struct{ method, path, body string }{
+			{http.MethodPut, api, `{"password":"another"}`},
+			{http.MethodDelete, "/api/security/password", `{}`},
+		} {
+			if response := guardedCall(server, call.method, call.path, call.body, bearer, false, nil); response.Code != http.StatusForbidden {
+				t.Fatalf("%s LAN %s without the current password: %d", name, call.method, response.Code)
+			}
 		}
 	}
 	if !server.lanAccess.CheckPassword("aicolink") {
@@ -256,7 +266,23 @@ func TestLANGuardGatesConfigWeb(t *testing.T) {
 		t.Fatalf("paired token after a password change: %d", response.Code)
 	}
 	paired = tokenFrom(guardedCall(server, http.MethodPost, "/api/auth/pair", "", "", true, nil))
-	if response := guardedCall(server, http.MethodDelete, "/api/security/password", `{"current_password":"another"}`, paired, true, nil); response.Code != http.StatusOK {
+	// USB recovery still rejects requests made on behalf of another site.
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodPut, api, `{"password":"recovered"}`},
+		{http.MethodDelete, "/api/security/password", `{}`},
+	} {
+		if response := guardedCall(server, call.method, call.path, call.body, paired, true, map[string]string{"Origin": "https://evil.example"}); response.Code != http.StatusForbidden {
+			t.Fatalf("cross-origin USB %s: %d", call.method, response.Code)
+		}
+	}
+	if response := guardedCall(server, http.MethodPut, api, `{"password":"recovered"}`, paired, true, nil); response.Code != http.StatusOK || !server.lanAccess.CheckPassword("recovered") {
+		t.Fatalf("USB password change without the current password: %d %s", response.Code, response.Body.String())
+	}
+	if response := guardedCall(server, http.MethodGet, api, "", paired, true, nil); response.Code != http.StatusUnauthorized {
+		t.Fatalf("paired token after USB password recovery: %d", response.Code)
+	}
+	paired = tokenFrom(guardedCall(server, http.MethodPost, "/api/auth/pair", "", "", true, nil))
+	if response := guardedCall(server, http.MethodDelete, "/api/security/password", `{}`, paired, true, nil); response.Code != http.StatusOK {
 		t.Fatalf("clear from the paired app: %d %s", response.Code, response.Body.String())
 	}
 	if server.lanAccess.PasswordSet() || !server.lanAccess.Enabled() {

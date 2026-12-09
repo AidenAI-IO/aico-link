@@ -216,7 +216,7 @@ function JoinSheet({
               {error}
             </p>
           )}
-          <div className="page__footer">
+          <div className="page__footer page__footer--stack">
             <Button block variant="quiet" disabled={busy} onClick={onClose}>
               <Text value={msg('action.cancel', '取消')} />
             </Button>

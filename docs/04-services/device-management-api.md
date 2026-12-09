@@ -424,28 +424,32 @@ The body contains `enabled`, `password`, or both; the two are independent:
 {"enabled": true}                                         // turn on, with or without a password
 {"enabled": false}                                        // turn off; the password and sessions are kept
 {"password": "6 characters to 72 bytes"}                  // set the first password
+{"password": "new password"}                             // replace it over USB
 {"password": "new password", "current_password": "old"}  // replace it
 ```
 
-Replacing an existing password needs `current_password` from every client, the
-app included (`403 current_password_invalid` otherwise), so a stolen session
-cannot lock the owner out. Wrong current passwords count against the same
+Replacing an existing password over USB does not need `current_password`:
+holding the cable proves ownership. Outside the USB connection, every client,
+including an app paired earlier over USB, needs `current_password`
+(`403 current_password_invalid` otherwise), so a stolen session cannot lock the
+owner out. Wrong current passwords count against the same
 per-address lockout as sign-in (`429 too_many_attempts` with `Retry-After`). Setting or replacing the password signs every client
 out, the app included; the app pairs again over USB.
 
 `DELETE /api/security/password` clears the device password, as if none had
 ever been set: it revokes every session and locks the `aico` login again. LAN
 access and MCP access tokens are kept, so with LAN access on, the local network
-then reaches Config Web and the Agent without signing in (but no shell). It needs
-the current password from every client (`{"current_password": "old"}`; `403
-current_password_invalid` otherwise).
+then reaches Config Web and the Agent without signing in (but no shell). Over
+USB, send `{}` without the current password. Outside USB, it needs the current
+password (`{"current_password": "old"}`; `403 current_password_invalid` otherwise).
 
-A forgotten password is removed on the board itself, which needs root: delete
-`/userdata/system/device-password` and run `/usr/lib/aico/aico-lan-access-sync`
-(for example, ask the Agent to do it, or use the root SSH key). The Agent and
-Config Web read the file on every request, so the change applies at once; the
-helper locks the `aico` login again. Sessions signed before stay verifiable
-but are no longer needed, and the next password set revokes them. Both
+A forgotten password can be recovered from the login page's **Forgot password?**
+entry: connect Aico Link over USB and open
+[`http://192.168.42.1/advanced/password`](http://192.168.42.1/advanced/password).
+The browser pairs automatically over USB, then the owner can change or clear the
+password without entering the current one. The USB exception depends on the
+connection recorded by the server, not the requested URL or a previously paired
+token. Session authentication and same-origin checks still apply. Both
 endpoints respond with the status plus `system_synced`, which is `false` when SSH or the login account could not
 be updated. The HTTP services follow the stored state immediately either way.
 For SSH:
