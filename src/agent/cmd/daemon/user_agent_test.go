@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,6 +199,14 @@ func TestUserAgentUsesExistingQueueAndActionSchemaInBothModes(t *testing.T) {
 	}
 	if classicAction == nil || !reflect.DeepEqual(classicAction, realtimeAction) {
 		t.Fatalf("Classic and Realtime must share the same Worker continuation schema, got %v and %v", classicAction, realtimeAction)
+	}
+	// Equality alone would accept both adapters losing the same field.
+	properties, _ := classicAction["properties"].(map[string]any)
+	required, _ := classicAction["required"].([]any)
+	for _, field := range []string{"action_id", "goal_revision"} {
+		if _, ok := properties[field]; !ok || !slices.Contains(required, any(field)) {
+			t.Errorf("continuation requires %s", field)
+		}
 	}
 	if lifecycle.tasks != tasks || tasks.DeliveryQueue() != queue {
 		t.Fatal("engine selection replaced the task queue")

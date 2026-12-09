@@ -63,8 +63,7 @@ type Runtime struct {
 	executionIdentity       string
 	userController          *useragent.Controller[RunRequest, RunResult]
 	workerOperations        sync.RWMutex
-	workerRunGateInit       sync.Once
-	workerRunGate           chan struct{}
+	devicePermission        devicePermission
 	workerSessionsMu        sync.Mutex
 	workerSessions          map[string]*Runtime
 	workerCleanup           sync.WaitGroup
@@ -1511,6 +1510,11 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	agentLoop.ContextOverflowRecovery = contextBudget.recoverOverflow
 
 	loopCtx := context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
+	if r.userController != nil && req.Worker == nil {
+		lease := &classicDeviceLease{permission: &r.devicePermission}
+		defer lease.release()
+		loopCtx = context.WithValue(loopCtx, classicDeviceLeaseKey{}, lease)
+	}
 	if req.LiveActivityEventHandler != nil {
 		loopCtx = context.WithValue(loopCtx, deviceCLIActivityKey{}, req.LiveActivityEventHandler)
 	}
@@ -2666,7 +2670,7 @@ func (r *Runtime) buildAgentProfile(skills *SkillManager, availableTools []langt
 	cfg := r.ConfigSnapshot()
 	rules := deviceCLIRoleRules()
 	if r.userController != nil {
-		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. Do not duplicate work already underway; use the task coordination tools to check, update, cancel, or resume delegated work. Acceptance or a running status is not completion; report the outcome only once a terminal result is available.")
+		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update, cancel, or resume delegated work. Acceptance or a running status is not completion; report the outcome only once a terminal result is available.")
 	}
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)

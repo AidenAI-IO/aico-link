@@ -43,6 +43,13 @@ their results through the realtime protocol. The two modes therefore share task
 execution contracts where applicable, but do not share an identical foreground
 tool list.
 
+GUI Workers hold the shared device permission for each execution segment,
+including observation and subsequent actions. A paused Worker releases it and
+acquires it again when resumed. Classic tries to acquire the same permission on
+its first `device-cli` command and holds it until the turn finishes. If a Worker
+already holds it, the command returns `device_busy` with the owner's `task_id`
+and does not access the device. Conversation and non-device tools can continue.
+
 ## Existing task and delivery contracts
 
 Classic and Realtime backend mode expose `create_agent_task`,

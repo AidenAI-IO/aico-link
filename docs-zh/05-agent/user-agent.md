@@ -17,6 +17,8 @@ Classic 保留重构前 backend agent 的工具面：每次运行都会解析完
 
 Realtime 使用面向服务商的语音工具 schema，因为 realtime 服务商有不同的工具调用和媒体协议。backend 模式暴露精简的记忆、对话控制和任务协调工具；直接工具模式会加入服务商能够执行的运行时工具，并排除无法通过 realtime 协议传递结果的工具。因此，两种模式在适用时共享任务执行契约，但前台工具列表并不相同。
 
+GUI Worker 在每次执行期间持有共享设备权限，覆盖观察和后续操作。Worker 暂停时释放权限，续跑时重新获取。Classic 在第一次调用 `device-cli` 时尝试获取同一权限，并持有到当前轮结束。如果 Worker 已持有权限，命令不访问设备，而是返回 `device_busy` 和占用者的 `task_id`。对话和非设备工具可以继续使用。
+
 ## 现有任务与投递契约
 
 Classic 和 Realtime backend 模式都暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。Classic 默认直接执行普通请求，只为需要在当前轮次之外继续的工作创建任务，例如用户明确要求放到后台的查找。Realtime backend 模式还会委托普通的设备操作和查找。两种模式下，任务被接受都不代表已经完成，续跑均使用现有的 `action_id` 和 `goal_revision`。

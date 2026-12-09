@@ -184,7 +184,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if needsDevice {
 		// Device-bound registered tools share the Worker lane with GUI work,
 		// and a hardware reload waits for them, as for any Worker.
-		unlock, err := r.lockWorkerExecution(ctx)
+		unlock, err := r.devicePermission.acquire(ctx, req.StreamScope.TaskID)
 		if err != nil {
 			return RunResult{}, err
 		}
