@@ -42,7 +42,6 @@ deviceAtom.onMount = (set) => {
   let statusFailures = 0;
   let frameFailures = 0;
   const stopStatus = startPolling({
-    pending: () => set((current) => ({ ...current, statusLoading: true })),
     interval: 5000,
     read: (signal) =>
       readJSON<DeviceStatus>("/api/phone-bridge/status", signal),
@@ -68,7 +67,6 @@ deviceAtom.onMount = (set) => {
     },
   });
   const stopFrame = startPolling({
-    pending: () => set((current) => ({ ...current, frameLoading: true })),
     interval: 5000,
     async read(signal) {
       const response = await readJSON<{
