@@ -96,6 +96,9 @@ Generated design tokens are excluded from Prettier; regenerate them with
 - React owns every route, including provider forms, voice, password and token
   dialogs, full backup and restore, raw TOML recovery, and the LLM log viewer.
   Keyed rows preserve controls and focus. Dialogs use portals and trap focus.
+  Form sheets, including Wi-Fi, share a downward drag gesture that follows the
+  pointer and snaps back below the dismissal threshold. Controls and scrolling
+  keep their own input; pending writes block dismissal.
   A removed list control is refocused only when focus belonged to that list.
   Confirmations share the inset action sheet with a separate Cancel group and
   red destructive actions; restart progress uses a centered blocking panel.

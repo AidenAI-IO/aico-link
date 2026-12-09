@@ -493,15 +493,17 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
-  it('uses the system proxy by default and provides a close action in the join sheet', async () => {
+  it('uses the system proxy by default and restores focus when dismissing the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));
     const view = mount(value, <WiFiPage {...props(value, '/wifi')} />);
     await act(flush);
     const cafe = view.container.querySelector<HTMLElement>('[data-action="wifi-network-Cafe"]')!;
+    cafe.focus();
     fireEvent.click(cafe);
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBe(null);
+    expect(document.activeElement).toBe(cafe);
     const connect = vi
       .spyOn(wifiAPI, 'connect')
       .mockResolvedValue({ ok: true, failureReason: '', payload: {} });
