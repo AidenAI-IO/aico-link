@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"sync"
 	"testing"
 
@@ -63,6 +64,21 @@ func (scriptedWebAudio) Route() RealtimeAudioRoute           { return RealtimeAu
 func (a scriptedWebAudio) Recording() AudioRecordingBackend  { return a.recording }
 func (a scriptedWebAudio) Playback() tts.AudioServiceBackend { return a.playback }
 func (scriptedWebAudio) Close(string)                        {}
+
+func TestRealtimeWakeupPromptPlaysOncePerConversation(t *testing.T) {
+	playback := &recordedPlayback{}
+	voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
+	// A provider reconnect calls the startup path again on the same voice.
+	for range 2 {
+		if err := voice.PlayWakeupPrompt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	played := bytes.Join(playback.snapshot(), nil)
+	if len(played) == 0 || !bytes.Equal(played, promptSoundPCM(promptSoundRecordingStart)) {
+		t.Fatalf("played %d PCM bytes, want one Classic wakeup cue (%d bytes)", len(played), len(wakeupPromptPCM))
+	}
+}
 
 // A Classic dialog serving a browser conversation captures and plays through
 // the browser, never the device backend, and applies the conversation's mute

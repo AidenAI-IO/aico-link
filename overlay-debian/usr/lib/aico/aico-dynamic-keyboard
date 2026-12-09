@@ -78,7 +78,8 @@ unlink_functions() {
 	rm -f "$CONFIG_DIR"/hid.* "$CONFIG_DIR"/ecm.* 2>/dev/null || true
 }
 
-# Interface order: keyboard (when attached) -> media keys -> touchpad -> ECM.
+# Keep RNDIS linked first while rebuilding the keyboard, media keys, touchpad
+# and ECM links.
 # Every HID stays before ECM: a HID after the ECM IAD makes iOS reset the bus.
 link_profile() {
 	if [ "$1" = attached ]; then
@@ -93,19 +94,27 @@ set_identity() {
 	mode=$1
 	case "$mode" in
 		detached)
-			echo "$DYNAMIC_KEYBOARD_DETACHED_ID_PRODUCT" > "$GADGET_DIR/idProduct"
-			echo "$DYNAMIC_KEYBOARD_DETACHED_BCD_DEVICE" > "$GADGET_DIR/bcdDevice"
+			product=$DYNAMIC_KEYBOARD_DETACHED_ID_PRODUCT
+			revision=$DYNAMIC_KEYBOARD_DETACHED_BCD_DEVICE
+			rndis_id=${DYNAMIC_KEYBOARD_DETACHED_RNDIS_ID:-0x0182}
 			echo "$DYNAMIC_KEYBOARD_DETACHED_SERIAL" > "$GADGET_DIR/strings/0x409/serialnumber"
 			echo "$DYNAMIC_KEYBOARD_DETACHED_PRODUCT" > "$GADGET_DIR/strings/0x409/product"
 			;;
 		attached)
-			echo "$DYNAMIC_KEYBOARD_ATTACHED_ID_PRODUCT" > "$GADGET_DIR/idProduct"
-			echo "$DYNAMIC_KEYBOARD_ATTACHED_BCD_DEVICE" > "$GADGET_DIR/bcdDevice"
+			product=$DYNAMIC_KEYBOARD_ATTACHED_ID_PRODUCT
+			revision=$DYNAMIC_KEYBOARD_ATTACHED_BCD_DEVICE
+			rndis_id=${DYNAMIC_KEYBOARD_ATTACHED_RNDIS_ID:-0x0183}
 			echo "$DYNAMIC_KEYBOARD_ATTACHED_SERIAL" > "$GADGET_DIR/strings/0x409/serialnumber"
 			echo "$DYNAMIC_KEYBOARD_ATTACHED_PRODUCT" > "$GADGET_DIR/strings/0x409/product"
 			;;
 		*) die "unknown mode: $mode" ;;
 	esac
+	if [ -L "$CONFIG_DIR/rndis.usb0" ]; then
+		product=$rndis_id
+		revision=$rndis_id
+	fi
+	echo "$product" > "$GADGET_DIR/idProduct"
+	echo "$revision" > "$GADGET_DIR/bcdDevice"
 }
 
 restore_usb0() {

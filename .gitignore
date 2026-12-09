@@ -8,6 +8,7 @@
 .claude/
 CLAUDE.md
 *.pcm
+!/src/agent/internal/agent/wakeup.pcm
 .env
 
 # Cross-compiled agent binary

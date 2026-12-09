@@ -685,7 +685,11 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 	var voice *agent.RealtimeVoiceSession
 	endVoice := func(reason string) {
 		if voice != nil {
-			server.EndRealtimeVoiceSession(voice, reason)
+			if server != nil {
+				server.EndRealtimeVoiceSession(voice, reason)
+			} else {
+				voice.Audio().Close(reason)
+			}
 			voice = nil
 		}
 		activations.SetRunning(false)
@@ -756,6 +760,8 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 						logging.Infof("agent", "realtime", "Activation was withdrawn before the session began; staying in standby")
 						continue
 					}
+				} else if !cfg.Benchmark.RealtimeText && requested == agent.RealtimeAudioRouteDevice {
+					voice = agent.NewRealtimeVoiceSession(agent.NewDeviceRealtimeAudioIO(cfg))
 				}
 				if voice.Route() == agent.RealtimeAudioRouteText {
 					activations.SetTextSession(voice.RequestStop)
@@ -1850,6 +1856,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		recordingAudio := audioIO.Recording()
 		playbackAudio.backend = audioIO.Playback()
+		// Finish the cue before starting provider audio, so its VAD does not
+		// hear our own speaker and its playback does not cut the cue short.
+		if err := voice.PlayWakeupPrompt(ctx); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			logging.Warnf("agent", "audio", "Wakeup prompt failed: %v", err)
+		}
 		inputFormat := realtimeAgentAudioFormat(info.InputFormatOrDefault(16000))
 		recording, err := recordingAudio.StartRecording(inputFormat)
 		if err != nil {
