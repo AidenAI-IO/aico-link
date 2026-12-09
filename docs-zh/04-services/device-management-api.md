@@ -340,25 +340,29 @@ USB 的请求（否则返回 `403`），因此局域网客户端无法通过设�
 请求体包含 `enabled`、`password` 或两者；两者相互独立：
 
 ```jsonc
-{"enabled": true}                                         // turn on, with or without a password
-{"enabled": false}                                        // turn off; the password and sessions are kept
-{"password": "6 characters to 72 bytes"}                  // set the first password
-{"password": "new password", "current_password": "old"}  // replace it
+{"enabled": true}                                         // 开启，无论是否设置密码
+{"enabled": false}                                        // 关闭，保留密码和会话
+{"password": "6 characters to 72 bytes"}                  // 首次设置密码
+{"password": "new password"}                             // 通过 USB 替换密码
+{"password": "new password", "current_password": "old"}  // 替换密码
 ```
 
-替换已有密码时，所有客户端（包括 App）都需要提供 `current_password`（否则返回 `403 current_password_invalid`），
-这样被盗用的会话也无法把所有者锁在门外。错误的当前密码与登录共用同一个按地址计数的锁定机制
+通过 USB 替换已有密码时，无需提供 `current_password`：持有 USB 线缆即证明所有权。
+在 USB 连接以外，所有客户端（包括之前通过 USB 配对的 App）都需要提供 `current_password`
+（否则返回 `403 current_password_invalid`），这样被盗用的会话也无法把所有者锁在门外。
+错误的当前密码与登录共用同一个按地址计数的锁定机制
 （返回 `429 too_many_attempts` 并带 `Retry-After`）。设置或替换密码会让所有客户端（包括 App）退出登录；App 会通过 USB 重新配对。
 
 `DELETE /api/security/password` 会清除设备密码，效果如同从未设置过：它会撤销所有会话，并重新锁定 `aico` 登录。
 LAN 访问设置和 MCP 访问 token 会保留，因此在 LAN 访问开启时，局域网随后无需登录即可访问 Config Web 和 Agent（但无法获得 shell）。
-它要求所有客户端都提供当前密码（`{"current_password": "old"}`；否则返回 `403
-current_password_invalid`）。
+通过 USB 时，发送 `{}` 即可，无需当前密码。在 USB 连接以外，仍需提供当前密码
+（`{"current_password": "old"}`；否则返回 `403 current_password_invalid`）。
 
-忘记的密码需要在开发板本身上移除，这需要 root 权限：删除 `/userdata/system/device-password` 并运行
-`/usr/lib/aico/aico-lan-access-sync`（例如，让 Agent 来执行，或使用 root SSH 密钥）。Agent 和 Config Web
-每次请求都会读取该文件，因此改动会立即生效；辅助程序会重新锁定 `aico` 登录。之前签发的会话仍可验证，但已不再需要，
-下次设置密码时会撤销它们。两个端点都会返回状态以及 `system_synced`；当 SSH 或登录账户未能更新时，该值为 `false`。
+忘记密码时，可使用登录页的 **忘记密码？** 入口：通过 USB 连接 Aico Link，然后打开
+[`http://192.168.42.1/advanced/password`](http://192.168.42.1/advanced/password)。
+浏览器会通过 USB 自动配对，随后所有者即可修改或清除密码，无需输入原密码。
+USB 例外取决于服务端记录的当前连接，而不是请求的 URL 或之前配对得到的 token。
+会话认证和同源检查仍然适用。两个端点都会返回状态以及 `system_synced`；当 SSH 或登录账户未能更新时，该值为 `false`。
 无论哪种情况，HTTP 服务都会立即遵循已存储的状态。对于 SSH：
 
 - 如果设备密码未能应用，规则文件会让 SSH 只在 USB 链路上开放，即使开关已开启。
