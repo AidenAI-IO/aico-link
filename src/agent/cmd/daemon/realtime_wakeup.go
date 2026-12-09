@@ -1038,6 +1038,19 @@ const (
 	realtimeRequestUserActionTool  = "request_user_action"
 )
 
+// realtimeTaskKind maps the foreground's optional kind to a worker kind. GUI
+// is the default; recap is internal maintenance the foreground cannot request.
+func realtimeTaskKind(kind string) (agenttask.Kind, error) {
+	switch agenttask.Kind(strings.ToLower(strings.TrimSpace(kind))) {
+	case "", agenttask.KindGUI:
+		return agenttask.KindGUI, nil
+	case agenttask.KindBackground:
+		return agenttask.KindBackground, nil
+	default:
+		return "", fmt.Errorf("unsupported task kind %q; use gui or background", kind)
+	}
+}
+
 var realtimeDelegatedTools = []string{
 	realtimeRecallTool,
 	realtimeSaveMemoryTool,
@@ -1117,11 +1130,18 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		tools = append(tools,
 			realtimeVoiceToolDefinition(
 				realtimeCreateTaskTool,
-				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it.",
+				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it. If background work reports that it needs the phone or a device, create it again with kind gui.",
 				map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"task": map[string]any{"type": "string", "description": "A self-contained description of the work, preserving the user's intent, constraints, and scope. Include relevant information already established in the conversation; leave unknown information unknown."},
+						"kind": map[string]any{
+							"type": "string",
+							"enum": []string{string(agenttask.KindGUI), string(agenttask.KindBackground)},
+							"description": "gui (the default): anything that needs the phone or another device, including the screen, apps, device state, the user's phone data, sending messages, or any other external action. " +
+								"background: only looking information up without any device, such as a web search, the weather, an encyclopedia entry, or something from memory or earlier conversations; it runs alongside device work. " +
+								"When unsure, use gui.",
+						},
 					},
 					"required": []string{"task"},
 				},
@@ -1316,21 +1336,27 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 	case realtimeCreateTaskTool:
 		var input struct {
 			Task string `json:"task"`
+			Kind string `json:"kind"`
 		}
 		if err := json.Unmarshal([]byte(arguments), &input); err != nil {
 			return realtimeToolJSON(map[string]any{"error": "invalid task arguments"})
 		}
+		kind, err := realtimeTaskKind(input.Kind)
+		if err != nil {
+			return realtimeToolJSON(map[string]any{"error": err.Error()})
+		}
 		if e.tasks == nil {
 			return realtimeToolJSON(map[string]any{"error": "background agent is unavailable"})
 		}
-		// The GUI worker definition, its system prompt and tool catalog, is
-		// built when the task runs, so a queued or paused task follows the
-		// current configuration and tools.
-		task, err := e.tasks.Submit(agenttask.Request{
-			Kind:   agenttask.KindGUI,
-			Prompt: input.Task,
-			Cause:  agenttask.CauseFromContext(ctx),
-		})
+		// Background work is queued with its complete definition. A GUI task
+		// carries none: its worker builds the GUI definition when it runs, from
+		// the device connected and the tool catalog at that time.
+		request := agenttask.Request{Kind: kind, Prompt: input.Task}
+		if kind == agenttask.KindBackground {
+			request = e.runtime.BackgroundWorkerRequest(input.Task)
+		}
+		request.Cause = agenttask.CauseFromContext(ctx)
+		task, err := e.tasks.Submit(request)
 
 		if err != nil {
 			return realtimeToolJSON(map[string]any{"error": err.Error()})
