@@ -63,11 +63,13 @@ systemctl reboot --reboot-argument=loader
 
 烧录完成且设备启动后，通过 USB-C 将设备连接到电脑，并在浏览器中打开设备配置页面：
 
+> 在 Windows 上，这一步要求系统镜像的内核支持网桥（`CONFIG_BRIDGE`）。旧镜像只提供 CDC ECM，而 Windows 没有对应驱动，因此 Windows 电脑无法通过 USB 打开此页面。
+
 ```text
 http://192.168.42.1
 ```
 
-`192.168.42.1` 是 USB 网络的网关地址。配置页面由设备上 Go Agent 的 `config-web` 子命令提供（默认端口 80）。
+`192.168.42.1` 是两个 USB 网卡接口共用的网关地址，其中包括 Windows 使用的 RNDIS 接口。设备尚未设置密码时，通过 USB 数据线在 Config Web 的「高级设置 → 设备密码」中设置初始密码。配置页面由设备上 Go Agent 的 `config-web` 子命令提供（默认端口 80）。
 
 在页面上先配置 Wi-Fi：
 

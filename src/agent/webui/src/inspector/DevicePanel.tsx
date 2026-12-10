@@ -84,7 +84,7 @@ export function DevicePanel() {
             <div className="device-subtitle" id="deviceSubtitle">
               {statusLoading && !status ? (
                 <Loading label="Loading device status" variant="line" />
-              ) : statusStale && !statusLoading ? (
+              ) : statusStale ? (
                 "Connection status unavailable"
               ) : connected ? (
                 `Connected · ${[environment.system_name || status.platform, environment.system_version].filter(Boolean).join(" ") || "phone"}`

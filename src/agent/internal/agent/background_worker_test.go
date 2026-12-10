@@ -172,7 +172,7 @@ func TestBackgroundWorkerShellCannotOperateDevices(t *testing.T) {
 	}
 }
 
-// Background shell work runs while GUI work holds the device lane.
+// Background shell work runs while GUI work holds the device permission.
 func TestBackgroundShellRunsWhileGUIHoldsTheDeviceLane(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")
@@ -186,7 +186,7 @@ func TestBackgroundShellRunsWhileGUIHoldsTheDeviceLane(t *testing.T) {
 		&ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
 
-	unlock, err := rt.lockWorkerExecution(context.Background())
+	unlock, err := rt.devicePermission.acquire(context.Background(), "task-gui")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -148,7 +148,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 
 	execution := t.execution
 	var finishDeviceCLI func(bool) error
-	var cliKeyError *ToolError
+	var cliKeyError, cliPermissionError *ToolError
 	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
 			capture.deferObservation = true
@@ -159,6 +159,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 			finishDeviceCLI = func(succeeded bool) error {
 				closeScope()
 				cliKeyError = capture.keyError
+				cliPermissionError = capture.permissionError
 				return capture.finishShell(ctx, rt, succeeded && cliKeyError == nil)
 			}
 			execution.deviceCLIURL, execution.deviceCLIToken = u, token
@@ -182,6 +183,10 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	}
 	if errors.Is(commandContextErr, context.DeadlineExceeded) {
 		return toolErrorResultf(ctx, CodeDeadlineExceeded, "Error: command timed out after %.0f seconds", timeoutSecs), nil
+	}
+	if cliPermissionError != nil {
+		SetToolError(ctx, cliPermissionError)
+		return toolErrorString(cliPermissionError), nil
 	}
 	// A pipe or a later successful command can hide the CLI's nonzero exit.
 	// Report controller-side key failures independently of the shell status.

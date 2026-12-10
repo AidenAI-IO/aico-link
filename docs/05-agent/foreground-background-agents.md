@@ -1,8 +1,10 @@
 # Foreground and Background Agents
 
 The [User Agent](user-agent.md) owns the displayed conversation across Classic
-and Realtime. Both engines delegate device work to the same daemon-owned task
-manager and reuse the task/delivery contracts described below.
+and Realtime. Classic executes ordinary requests directly using the runtime
+tools and delegates only work that should continue independently of the turn.
+Realtime backend mode also delegates ordinary device work to the daemon-owned
+task manager. The manager and delivery queue persist across mode changes.
 
 Realtime voice mode uses two cooperating agents:
 
