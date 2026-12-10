@@ -62,6 +62,12 @@ type conversationStore struct {
 	syncDirectory     func(string) error
 	subscribers       map[chan conversationUpdate]struct{}
 	onError           func(error)
+	// A provider may start its reply before it finalizes the user's audio
+	// transcript, and the two carry different IDs. pendingInput is the last
+	// committed audio item without a reply yet; inputReplies maps an item to
+	// the response that answered it until its transcript arrives.
+	pendingInput string
+	inputReplies map[string]string
 }
 
 func newConversationStore(path string, onError func(error)) *conversationStore {
@@ -71,6 +77,7 @@ func newConversationStore(path string, onError func(error)) *conversationStore {
 		checkpoints: make(map[string]time.Time), subscribers: make(map[chan conversationUpdate]struct{}), onError: onError,
 		firstRevisions: make(map[string]uint64),
 		firstReplies:   make(map[string]string),
+		inputReplies:   make(map[string]string),
 		directorySyncs: make(map[string]struct{}),
 		syncDirectory:  syncConversationDirectory,
 	}
@@ -640,12 +647,36 @@ func (s *conversationStore) observe(event stream.Event) {
 		if json.Unmarshal(data, &message) == nil && (message.Type == "state" || message.Type == "notice") {
 			s.appendMessage(message)
 		}
-	case stream.EventTranscriptFinal:
-		if strings.TrimSpace(text) == "" {
+	case stream.EventTurnCommitted:
+		if event.ItemID == "" {
 			return
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.pendingInput = event.ItemID
+	case stream.EventResponseStarted:
+		if event.ResponseID == "" {
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.pendingInput != "" {
+			s.inputReplies[s.pendingInput] = event.ResponseID
+			s.pendingInput = ""
+		}
+	case stream.EventTranscriptFinal:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		reply := s.inputReplies[event.ItemID]
+		delete(s.inputReplies, event.ItemID)
+		if s.pendingInput == event.ItemID {
+			// The transcript arrived before any reply, so the next response
+			// is appended after it in order and needs no anchor.
+			s.pendingInput = ""
+		}
+		if strings.TrimSpace(text) == "" {
+			return
+		}
 		if _, ignored := s.ignored[requestID]; ignored {
 			return
 		}
@@ -658,6 +689,11 @@ func (s *conversationStore) observe(event stream.Event) {
 		// reply. Use the response ID when present to anchor the input above it.
 		if before == "" && event.ResponseID != "" {
 			before = s.firstReplies[event.ResponseID]
+		}
+		// Otherwise use the response that started after this audio item was
+		// committed (Qwen sends the transcript with the item ID only).
+		if before == "" && reply != "" {
+			before = s.firstReplies[reply]
 		}
 		s.publish(ConversationMessage{ID: "transcript:" + id, BeforeID: before, Message: Message{Type: "user", RequestID: requestID, Content: text, Source: "voice", Timestamp: event.ReceivedAt}}, true)
 	case stream.EventTextFinal:
@@ -681,6 +717,10 @@ func (s *conversationStore) observe(event stream.Event) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if event.Kind == stream.EventSessionClosed {
+			s.pendingInput = ""
+			s.inputReplies = make(map[string]string)
+		}
 		for request, id := range s.active {
 			if requestID != "" && request != requestID {
 				continue
