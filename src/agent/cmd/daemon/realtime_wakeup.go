@@ -2045,7 +2045,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	assistantPersisted := false
 	var realtimeResponseUsage messages.Usage
 	hasRealtimeResponseUsage := false
-	turnState := realtimeTurnState{}
+	turnState := realtimeTurnState{speechStopExpectsResponse: info.Capabilities.SpeechStopExpectsResponse}
 	watchdog := realtimeResponseWatchdog{timeout: idleTimeout}
 	defer watchdog.stop()
 	type foregroundTool struct {
@@ -3725,6 +3725,8 @@ func realtimeSessionTerminationError(errs <-chan error) error {
 }
 
 type realtimeTurnState struct {
+	speechStopExpectsResponse bool
+
 	responseActive          bool
 	responseTerminalPending bool
 	responseID              string
@@ -3790,10 +3792,12 @@ func (s *realtimeTurnState) speechStarted() {
 	s.inputTurnTranscriptSeen = false
 }
 
-// speechStopped releases input admission; an invalid turn also restores interrupted output.
+// Keep a valid speech turn pending if the provider will answer it automatically.
 func (s *realtimeTurnState) speechStopped(status string) {
 	s.inputSpeechActive = false
-	s.inputTurnPending = false
+	if !s.speechStopExpectsResponse || status == "turn_invalid" {
+		s.inputTurnPending = false
+	}
 	if status == "turn_invalid" {
 		// The provider rejected this speech as a turn, so roll back the
 		// sequence and leave any response that was interrupted eligible to
