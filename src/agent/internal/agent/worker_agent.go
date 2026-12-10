@@ -262,10 +262,11 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			}
 		}
 	}
-	if !task.Silent && (req.EventHandler != nil || runEmitter != nil) {
+	if !task.Silent && (episode != nil || req.EventHandler != nil || runEmitter != nil) {
 		loop.CallbacksHandler = &runtimeCallbackHandler{
 			eventHandler:  req.EventHandler,
 			streamEmitter: runEmitter,
+			episode:       episode,
 			episodeID:     episode.ID(),
 			startTime:     started,
 			metrics:       &RunMetrics{},

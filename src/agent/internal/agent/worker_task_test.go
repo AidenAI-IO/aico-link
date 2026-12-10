@@ -236,7 +236,9 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("old goal done"), contentResponse("new goal done")}}
-	runtime := &Runtime{models: &testModelResolver{model: model}}
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	runtime := &Runtime{models: &testModelResolver{model: model}, memoryPlane: plane}
+	const update = "The goal changed. Now complete new goal."
 	var delivered bool
 	result, err := runtime.Run(ctx, RunRequest{
 		Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "old goal"},
@@ -246,7 +248,7 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 				return RunSteerMessage{}, false
 			}
 			delivered = true
-			return RunSteerMessage{ID: "goal_2", Content: "The goal changed. Now complete new goal.", Timestamp: time.Now()}, true
+			return RunSteerMessage{ID: "goal_2", Content: update, Timestamp: time.Now()}, true
 		},
 	})
 	if err != nil || result.Output != "new goal done" {
@@ -255,6 +257,16 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "old goal done") || !runtimeModelCallContains(model.messages[1], "Now complete new goal.") {
 		t.Fatalf("second call lacks the earlier turn or the steer: %v", model.messages)
 	}
+	episode, err := plane.episodes.Get(ctx, result.EpisodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range episode.Events {
+		if event.Type == "steer" && event.Role == "user" && event.Content == update {
+			return
+		}
+	}
+	t.Fatal("persisted worker episode is missing the goal update")
 }
 
 func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T) {
