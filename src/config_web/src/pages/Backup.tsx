@@ -228,7 +228,7 @@ export function BackupPanel({ model }: { model: DeviceState }) {
                   value={backup.done}
                   max={backup.total}
                 />
-                <p className="ds-inline-status__detail" aria-hidden="true">
+                <p className="ds-inline-status__detail" role="status">
                   {transferred}
                 </p>
               </>
