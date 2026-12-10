@@ -246,9 +246,6 @@ function PasswordDialog({
               {error}
             </p>
           )}
-          <Button block variant="quiet" disabled={busy} onClick={onClose}>
-            <Text value={msg('action.cancel', '取消')} />
-          </Button>
           <Button
             block
             type="submit"
