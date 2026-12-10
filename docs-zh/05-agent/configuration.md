@@ -486,7 +486,7 @@ parse_failure_limit = 3
 
 | 字段 | 说明 |
 | --- | --- |
-| `type`      | 必填的提供商类型：`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
+| `type`      | 必填的提供商类型：`aico`、`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
 | `api_key`   | 字面量 API key，或用 `$VAR_NAME` 从环境变量读取 |
 | `base_url`  | 自定义端点；`openai`、`anthropic`、`gemini` 和 `ollama` 支持 |
 

@@ -290,6 +290,8 @@ type ModelProvider struct {
 }
 
 type Config struct {
+	ModelProviderDefaulted bool `toml:"-" json:"-"` // Set by the editor loader when no provider selection is saved.
+
 	DeviceTypeOverride  string                        `toml:"-" json:"-"`                // Process-local CLI override retained across reloads.
 	ModelProviders      map[string]ModelProvider      `toml:"model_providers,omitempty"` // Named model provider configurations
 	TTSProviders        map[string]TTSProvider        `toml:"tts_providers,omitempty"`   // Named TTS provider configurations
@@ -1048,6 +1050,8 @@ func LoadRuntimeConfig(path string) (Config, error) {
 		cfg.InputMode = defaultInputMode
 	}
 
+	applyWorkshopMainModelDefault(&cfg, metadata)
+
 	// Apply provider references to model configurations. This must run before
 	// the base_url whitelist below: until the reference is expanded, Provider
 	// still holds a [model_providers] section name rather than a provider type, so
@@ -1056,11 +1060,6 @@ func LoadRuntimeConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	applyBackendAgentDefault(&cfg, metadata)
-
-	if normalizedProviderName(cfg.Model.Provider) == workshop.Provider &&
-		(!metadata.IsDefined("model", "model") || strings.TrimSpace(cfg.Model.Model) == "") {
-		cfg.Model.Model = workshop.Main
-	}
 
 	// base_url belongs to [model_providers.*]. Drop provider-record values for
 	// provider types whose model builders pin their own endpoint.
@@ -1187,6 +1186,19 @@ func resolveModelProvider(cfg *Config, m *ModelConfig) error {
 
 	// Not a reference, treat as direct provider type (backward compatibility)
 	return nil
+}
+
+// Apply the same model default in the editor and runtime without changing the
+// saved provider reference.
+func applyWorkshopMainModelDefault(cfg *Config, metadata toml.MetaData) {
+	provider := strings.TrimSpace(cfg.Model.Provider)
+	if record, ok := cfg.ModelProviders[provider]; ok {
+		provider = record.Type
+	}
+	if normalizedProviderName(provider) == workshop.Provider &&
+		(!metadata.IsDefined("model", "model") || strings.TrimSpace(cfg.Model.Model) == "") {
+		cfg.Model.Model = workshop.Main
+	}
 }
 
 // applyProviderToModel applies a provider configuration to a model config.
@@ -1409,6 +1421,12 @@ func loadResolvedConfig(path string) (Config, error) {
 	// References are deliberately NOT resolved here. The page edits the
 	// reference, so it must come back as the name it wrote.
 	migrateLegacyVoiceProviders(&cfg, metadata)
+
+	provider := strings.TrimSpace(cfg.Model.Provider)
+	_, hasSelectedRecord := cfg.ModelProviders[provider]
+	cfg.ModelProviderDefaulted = provider == "" ||
+		(!metadata.IsDefined("model", "provider") && !hasSelectedRecord && strings.TrimSpace(cfg.Model.APIKey) == "")
+	applyWorkshopMainModelDefault(&cfg, metadata)
 
 	return cfg, nil
 }

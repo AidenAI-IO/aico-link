@@ -92,3 +92,23 @@ func TestWorkshopTTSUsesSelectedRecordOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkshopTTSPlaybackTestUsesExplicitCandidates(t *testing.T) {
+	cfg := Config{
+		TTS: TTSConfig{Provider: "active-workshop"},
+		TTSProviders: map[string]TTSProvider{
+			"active-workshop": {Type: workshop.Provider, APIKey: "active-key"},
+			"test-workshop":   {Type: workshop.Provider},
+		},
+	}
+	resolveTTSProvider(&cfg)
+	req := TTSPlaybackTestRequest{Provider: "test-workshop", APIKey: "candidate-key", Model: "example/model"}
+	applyTTSPlaybackTestRequest(&cfg, req)
+	got := buildTTSPlaybackTestProviderConfig(cfg, req)
+	if got.Provider != workshop.Provider || got.APIKey != req.APIKey || got.Extra["model"] != req.Model {
+		t.Fatal("playback test lost the candidate key or model")
+	}
+	if got := buildTTSPlaybackTestProviderConfig(cfg, TTSPlaybackTestRequest{}); got.APIKey != "" {
+		t.Fatal("playback test inherited a key without an explicit candidate")
+	}
+}

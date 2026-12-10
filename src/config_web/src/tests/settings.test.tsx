@@ -5,7 +5,14 @@ import { Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeviceState } from '../state/device';
 import type { Configuration, PageProps, Transport } from '../types';
-import { DecisionPage, ModelPicker, ProviderForm, recordLabel, selectModel } from '../pages/Models';
+import {
+  DecisionPage,
+  MainModelPage,
+  ModelPicker,
+  ProviderForm,
+  recordLabel,
+  selectModel,
+} from '../pages/Models';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -630,53 +637,102 @@ it('omits blank stored secrets and follows schema visibility in provider forms',
   ]);
   model.dispose();
 });
-it('configures the first workshop main model with only a key', async () => {
-  const writes: unknown[] = [];
-  const { model, props, mount } = setup(async (path, options) => {
-    if (path === '/api/config/schema') {
-      return {
-        sections: [{ name: 'model_providers', fields: [{ key: 'api_key', secret: true }] }],
-      };
-    }
-    if (path === '/api/config/plan') return { apply: 'live' };
-    if (path === '/api/config' && options?.method === 'PATCH') {
-      writes.push(JSON.parse(String(options.body)).config);
-      return {
-        apply: 'live',
-        config: {
-          model: { provider: 'aico', model: 'google/gemini-3.8-flash' },
-          model_providers: { aico: { type: 'aico', has_api_key: true } },
-        },
-      };
-    }
-    return {};
+it.each([
+  {
+    saved: false,
+    provider: 'openrouter',
+    label: 'Aico (muSZ Workshop)',
+    destination: '/model/providers/edit?type=aico',
+  },
+  {
+    saved: true,
+    provider: 'openai',
+    label: 'OpenAI',
+    destination: '/model/providers',
+  },
+])('displays the main provider and opens its settings (saved=$saved)', async (test) => {
+  const { model, props, mount } = setup(async () => ({ models: [] }), {
+    model: { provider: test.provider, has_saved_provider: test.saved, model: 'example' },
   });
-  const view = mount(
-    <ProviderForm
-      props={props}
-      recordSection="model_providers"
-      type="aico"
-      back="/model/providers"
-    />,
+  mount(<MainModelPage {...props} />);
+  await act(flush);
+  const row = screen.getByRole('button', { name: new RegExp(test.label.replace(/[()]/g, '.')) });
+  expect(row.querySelector('img')?.getAttribute('src')).toContain(
+    test.saved ? 'openai.svg' : 'aico.png',
   );
-  await act(flush);
-  const form = view.container.querySelector('form')!;
-  const key = screen.getByLabelText('API Key');
-  fireEvent.submit(form);
-  await act(flush);
-  expect(writes).toEqual([]);
-  fireEvent.change(key, { target: { value: 'workshop-key' } });
-  fireEvent.submit(form);
-  await act(flush);
-  expect(writes).toEqual([
-    {
-      model_providers: { aico: { type: 'aico', api_key: 'workshop-key' } },
-      model: { provider: 'aico', model: 'google/gemini-3.8-flash', api_mode: null },
-    },
-  ]);
-  expect(props.navigate).toHaveBeenCalledWith('/model/main', { replace: true });
+  fireEvent.click(row);
+  expect(props.navigate).toHaveBeenCalledWith(test.destination);
   model.dispose();
 });
+it.each([false, true])(
+  'saves a workshop key with the correct selection (saved=%s)',
+  async (saved) => {
+    const writes: unknown[] = [];
+    const current = {
+      provider: saved ? 'gemini' : 'openrouter',
+      has_saved_provider: saved,
+      model: 'example',
+      reasoning_effort: 'minimal',
+    };
+    const { model, props, mount } = setup(
+      async (path, options) => {
+        if (path === '/api/config/schema') {
+          return {
+            sections: [{ name: 'model_providers', fields: [{ key: 'api_key', secret: true }] }],
+          };
+        }
+        if (path === '/api/config/plan') return { apply: 'live' };
+        if (path === '/api/config' && options?.method === 'PATCH') {
+          writes.push(JSON.parse(String(options.body)).config);
+          return {
+            apply: 'live',
+            config: { model_providers: { aico: { type: 'aico', has_api_key: true } } },
+          };
+        }
+        return {};
+      },
+      { model: current },
+    );
+    const view = mount(
+      <ProviderForm
+        props={props}
+        recordSection="model_providers"
+        type="aico"
+        back="/model/providers"
+        afterSavePath={() => '/model/models?provider=aico'}
+      />,
+    );
+    await act(flush);
+    const form = view.container.querySelector('form')!;
+    const key = screen.getByLabelText('API Key');
+    fireEvent.submit(form);
+    await act(flush);
+    expect(writes).toEqual([]);
+    fireEvent.change(key, { target: { value: 'workshop-key' } });
+    fireEvent.submit(form);
+    await act(flush);
+    expect(writes).toEqual([
+      {
+        model_providers: { aico: { type: 'aico', api_key: 'workshop-key' } },
+        ...(saved
+          ? {}
+          : {
+              model: {
+                provider: 'aico',
+                model: 'google/gemini-3.8-flash',
+                api_mode: null,
+                reasoning_effort: '',
+              },
+            }),
+      },
+    ]);
+    expect(props.navigate).toHaveBeenCalledWith(
+      saved ? '/model/models?provider=aico' : '/model/main',
+      { replace: true },
+    );
+    model.dispose();
+  },
+);
 it('locks provider and schema choices while a provider save is pending', async () => {
   let rejectSave!: (error: Error) => void;
   let notifySave!: () => void;

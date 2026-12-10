@@ -11,7 +11,51 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/workshop"
 )
+
+func TestUpdateWorkshopMainModelWithImplicitDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	service := NewService()
+	fresh, err := agent.LoadResolvedConfig(path)
+	if err != nil || FromAgentConfig(fresh).Model.HasSavedProvider {
+		t.Fatalf("fresh config reports a saved model provider, load error = %v", err)
+	}
+	source := `[model_settings.model]
+provider = "workshop"
+
+[model_settings.providers.workshop]
+type = "aico"
+`
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := agent.LoadResolvedConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FromAgentConfig(initial).Model; got.Provider != "workshop" || got.Model != workshop.Main || !got.HasSavedProvider {
+		t.Fatalf("editor model = %+v", got)
+	}
+	runtime, err := agent.LoadRuntimeConfig(path)
+	if err != nil || runtime.Model.Model != workshop.Main {
+		t.Fatalf("runtime model = %q, load error = %v", runtime.Model.Model, err)
+	}
+
+	replacement := agent.DefaultConfig().Model.Model
+	patch := []byte(fmt.Sprintf(`{"config":{"model":{"model":%q}}}`, replacement))
+	result, err := service.Update(path, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Config.Model.Model != replacement || len(result.ChangedPaths) == 0 {
+		t.Fatalf("explicit model was not saved: %+v", result.Config.Model)
+	}
+	runtime, err = agent.LoadRuntimeConfig(path)
+	if err != nil || runtime.Model.Model != replacement {
+		t.Fatalf("runtime model = %q after update, load error = %v", runtime.Model.Model, err)
+	}
+}
 
 func TestUpdateConfigFilePreservesCommentsAndUnknownFields(t *testing.T) {
 	source := `[basic_settings.language_timezone]

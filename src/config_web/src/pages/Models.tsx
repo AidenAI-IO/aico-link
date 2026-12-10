@@ -17,7 +17,14 @@ import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { ReactNode } from 'react';
 import { SwipeRow } from '../components/SwipeRow';
-import type { ConfigPatch, JsonObject, PageProps, ProviderRecord, VoiceMode } from '../types';
+import type {
+  Configuration,
+  ConfigPatch,
+  JsonObject,
+  PageProps,
+  ProviderRecord,
+  VoiceMode,
+} from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
 import { matches, sectionFields, fieldLabel, optionsFor, placeholderFor } from '../lib/schema';
@@ -33,6 +40,11 @@ import { modelScope, withModelHistory } from '../state/model-history';
 export const WORKSHOP_PROVIDER = 'aico';
 export const WORKSHOP_LABEL = 'Aico (muSZ Workshop)';
 const WORKSHOP_DEFAULT_MODEL = 'google/gemini-3.8-flash';
+
+function savedMainProvider(model: Configuration['model']): string {
+  return model?.has_saved_provider === false ? '' : model?.provider?.trim() || '';
+}
+
 export const PROVIDER_TYPES = [
   WORKSHOP_PROVIDER,
   'openai',
@@ -242,9 +254,10 @@ export function ModelsPage(props: PageProps) {
 export function MainModelPage(props: PageProps) {
   const saver = useSettings(props, msg('model.main', '主模型'), '/model');
   const model = section(saver.config, 'model');
-  const record = saver.config.model_providers?.[String(model.provider || '')];
-  const type = record?.type || String(model.provider || '');
-  const recordName = record ? String(model.provider || '') : '';
+  const provider = savedMainProvider(saver.config.model);
+  const record = saver.config.model_providers?.[provider];
+  const type = record?.type || provider;
+  const recordName = record ? provider : '';
   const catalogue = useQuery(
     (signal) =>
       type && model.model
@@ -295,21 +308,27 @@ export function MainModelPage(props: PageProps) {
           chevron
           onPress={() =>
             props.navigate(
-              record ? '/model/providers' : `/model/providers/edit?type=${WORKSHOP_PROVIDER}`,
+              provider ? '/model/providers' : `/model/providers/edit?type=${WORKSHOP_PROVIDER}`,
             )
           }
         >
           <span className="ds-row__value-with-mark">
-            <ProviderMark type={record?.type || WORKSHOP_PROVIDER} />
+            <ProviderMark type={type || WORKSHOP_PROVIDER} />
             <Text
-              value={record ? recordLabel(String(model.provider), record) : WORKSHOP_LABEL}
+              value={
+                record ? recordLabel(provider, record) : providerLabel(type || WORKSHOP_PROVIDER)
+              }
               className="ds-row__value"
             />
           </span>
         </Row>
       </Group>
       <Group caption={msg('model.section_model', '模型配置')}>
-        <MainModelField props={props} saver={saver} model={model} type={type} />
+        {provider ? (
+          <MainModelField props={props} saver={saver} model={model} type={type} />
+        ) : (
+          <Row label={msg('model.model', '模型')} value={WORKSHOP_DEFAULT_MODEL} />
+        )}
       </Group>
       <Group caption={msg('model.section_parameters', '参数设置')}>
         {numberField(
@@ -477,9 +496,14 @@ export function ProviderForm({
       const activateWorkshop =
         recordSection === 'model_providers' &&
         providerType === WORKSHOP_PROVIDER &&
-        (!saver.config.model?.provider || !records[saver.config.model.provider]);
+        !savedMainProvider(saver.config.model);
       if (activateWorkshop) {
-        patch.model = { provider: name, model: WORKSHOP_DEFAULT_MODEL, api_mode: null };
+        patch.model = {
+          provider: name,
+          model: WORKSHOP_DEFAULT_MODEL,
+          api_mode: null,
+          reasoning_effort: '',
+        };
       }
       const outcome = await saver.apply(`${recordSection}.${name}`, patch);
       if (outcome === 'saved') {
