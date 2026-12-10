@@ -756,3 +756,97 @@ func TestWorkerReportsToolCallsThatDidNotRun(t *testing.T) {
 		t.Fatalf("the model was not told a call did not run: %+v", model.messages)
 	}
 }
+
+func TestRecapWorkerPersistsPrivateTrace(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		answer      string
+		toolErr     error
+		missingTool bool
+		wantStatus  string
+	}{
+		{name: "confirmed", answer: "**DONE!**", wantStatus: "confirmed"},
+		{name: "unconfirmed", answer: "private final answer", toolErr: errors.New("private tool error"), wantStatus: "unconfirmed"},
+		{name: "unavailable tool", missingTool: true, wantStatus: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			plane := NewFilesystemMemoryPlane(filepath.Join(dir, "memory"), DefaultMemoryExtractionConfig(), nil)
+			m := &scriptedModel{responses: []*llms.ContentResponse{
+				toolCallResponse("review", "inspect", `{"q":"private argument"}`), contentResponse(tc.answer),
+			}}
+			rt := &Runtime{config: Config{ConfigDir: dir}, memoryPlane: plane, models: &testModelResolver{model: m}}
+			manager := rt.TaskManager()
+			defer manager.Close()
+			tools := []agenttask.Tool{agenttask.Bind(memoryTool{name: "inspect", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
+				call: func(context.Context, string) (string, error) { return "private tool result", tc.toolErr },
+			})}
+			if tc.missingTool {
+				tools = agenttask.NamedTools("unavailable")
+			}
+			task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review pending notifications.", Material: "private material", Tools: tools})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if _, err := manager.Wait(ctx, task.ID); err != nil {
+				t.Fatal(err)
+			}
+			files, err := filepath.Glob(filepath.Join(dir, "log", "recap", "*-"+task.ID+"-*.jsonl"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("trace for %s: %v, %v", task.ID, files, err)
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil || strings.Contains(string(data), "private") {
+				t.Fatalf("could not read a redacted recap trace: %v, %s", err, data)
+			}
+			var events []recapTraceEvent
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var event recapTraceEvent
+				if err := json.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatal(err)
+				}
+				events = append(events, event)
+			}
+			first, last := events[0], events[len(events)-1]
+			if first.TaskID != task.ID || first.Purpose != task.Prompt || first.Status != "started" || last.Status != tc.wantStatus || last.At.Before(first.At) {
+				t.Fatalf("unexpected trace: %s", data)
+			}
+			if tc.missingTool {
+				if last.ErrorCode == "" {
+					t.Fatal("missing worker failure reason")
+				}
+			} else {
+				status, code := "tool_returned", ""
+				if tc.toolErr != nil {
+					status, code = "tool_failed", CodeToolExecutionFailed
+				}
+				if len(events) != 3 || events[1].Tool != "inspect" || events[1].Status != status || events[1].ErrorCode != code {
+					t.Fatalf("unexpected tool result: %s", data)
+				}
+			}
+
+			server := &Server{episodeStore: NewTaskEpisodeStore(plane.episodes.rootDir)}
+			server.SetAgentTasks(manager)
+			for _, path := range []string{"/api/agent-tasks/" + task.ID, "/api/agent-tasks/history/" + task.ID} {
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if strings.Contains(path, "/history/") {
+					server.handleTaskHistory(w, req)
+				} else {
+					server.handleAgentTasks(w, req)
+				}
+				if w.Code != http.StatusNotFound {
+					t.Fatalf("GET %s returned %d", path, w.Code)
+				}
+			}
+			w := httptest.NewRecorder()
+			server.handleAgentTasks(w, httptest.NewRequest(http.MethodGet, "/api/agent-tasks", nil))
+			var queue agentTaskListResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &queue); err != nil || len(queue.Tasks) != 0 || queue.HasHistory == nil || *queue.HasHistory {
+				t.Fatalf("recap visible in task queue or history: %s", w.Body)
+			}
+		})
+	}
+}

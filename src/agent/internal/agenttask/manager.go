@@ -533,6 +533,9 @@ func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
 	}
 	now := m.now().UTC()
 	req.Kind = kind
+	if kind == KindRecap {
+		req.Silent = true
+	}
 	req.SystemPrompt = strings.TrimSpace(req.SystemPrompt)
 	req.Prompt = prompt
 	req.Tools = slices.Clone(req.Tools)

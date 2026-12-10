@@ -143,9 +143,17 @@ func workerToolRequiresDevice(name string) bool {
 func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResult, runErr error) {
 	task := req.Worker
 	started := time.Now()
+	visible := !task.Silent && task.Kind != agenttask.KindRecap
+	var trace *recapTrace
+	if task.Kind == agenttask.KindRecap && (r.storageMonitor == nil || r.storageMonitor.AllowWrite(StorageCapabilityAgentLog)) {
+		trace = startRecapTrace(r.ConfigSnapshot().ConfigDir, req.StreamScope.TaskID, task.Prompt, started, r.logger)
+		if trace != nil {
+			defer func() { trace.finish(result.Output, runErr) }()
+		}
+	}
 	metrics := &RunMetrics{}
 	var episode *EpisodeRecorder
-	if task.Kind == agenttask.KindBackground && !task.Silent && r.memoryPlane != nil {
+	if task.Kind == agenttask.KindBackground && visible && r.memoryPlane != nil {
 		episode = r.memoryPlane.NewEpisodeRecorder(MemoryRetrieveRequest{
 			TaskID: req.StreamScope.TaskID, TaskCreatedAt: req.TaskCreatedAt, Input: task.Prompt,
 		}, MemoryContext{})
@@ -168,7 +176,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		m = manager.generation()
 	}
 	var runEmitter *streamEventEmitter
-	if !task.Silent && req.StreamSink != nil {
+	if visible && req.StreamSink != nil {
 		runID := "run_" + uuid.NewString()
 		runEmitter = newStreamEventEmitter(req.StreamSink, req.StreamScope, req.RequestID, runID, episode.ID())
 		runEmitter.emit(context.Background(), stream.EventRunStarted, stream.VisibilityInternal,
@@ -249,11 +257,17 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			break
 		}
 	}
-	if recorder != nil {
+	if recorder != nil || trace != nil {
 		// Observe pre-call rejections (such as invalid JSON caught by
 		// ValidateInput) and dropped sibling calls even when Tool.Call never
 		// runs.
 		loop.ToolResultObserver = func(callCtx context.Context, call ToolCall, result ToolResult) {
+			if trace != nil {
+				trace.toolResult(call, result)
+			}
+			if recorder == nil {
+				return
+			}
 			if unexecutedToolCalls(callCtx) > 0 {
 				recorder.recordRejectedCall("")
 			}
@@ -262,7 +276,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			}
 		}
 	}
-	if !task.Silent && (episode != nil || req.EventHandler != nil || runEmitter != nil) {
+	if visible && (episode != nil || req.EventHandler != nil || runEmitter != nil) {
 		loop.CallbacksHandler = &runtimeCallbackHandler{
 			eventHandler:  req.EventHandler,
 			streamEmitter: runEmitter,
