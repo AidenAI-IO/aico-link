@@ -630,6 +630,52 @@ it('omits blank stored secrets and follows schema visibility in provider forms',
   ]);
   model.dispose();
 });
+it.each([
+  ['', { use_new_api: false }],
+  ['https://other.example/v1', {}],
+])(
+  'only clears the saved OpenRouter STT gateway flag when clearing its URL (%j)',
+  async (url, flag) => {
+    const writes: unknown[] = [];
+    const base = {
+      type: 'openrouter',
+      base_url: 'https://relay.example/v1',
+      use_new_api: true,
+      has_api_key: true,
+    };
+    const { model, props, mount } = setup(
+      async (path, options) => {
+        if (path === '/api/config/schema') {
+          return { sections: [{ name: 'stt_providers', fields: [{ key: 'base_url' }] }] };
+        }
+        if (path === '/api/config/plan') return { apply: 'live' };
+        if (path === '/api/config' && options?.method === 'PATCH') {
+          writes.push(JSON.parse(String(options.body)).config);
+          return { config: { stt_providers: { speech: { ...base, base_url: url, ...flag } } } };
+        }
+        return {};
+      },
+      { stt_providers: { speech: base } },
+    );
+    const view = mount(
+      <ProviderForm
+        props={props}
+        recordSection="stt_providers"
+        type="openrouter"
+        existingName="speech"
+        back="/voice/providers?kind=stt"
+      />,
+    );
+    await act(flush);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: url } });
+    fireEvent.submit(view.container.querySelector('form')!);
+    await act(flush);
+    expect(writes).toEqual([
+      { stt_providers: { speech: { type: 'openrouter', base_url: url, ...flag } } },
+    ]);
+    model.dispose();
+  },
+);
 it('locks provider and schema choices while a provider save is pending', async () => {
   let rejectSave!: (error: Error) => void;
   let notifySave!: () => void;

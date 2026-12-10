@@ -59,9 +59,10 @@ func buildTTSProviderConfigFor(cfg Config, providerRef string) tts.ProviderConfi
 	if provider == "openrouter" {
 		endpoint = strings.TrimSpace(record.BaseURL)
 		if active, ok := cfg.TTSProviders[cfg.TTS.ActiveProviderRecord]; ok &&
-			strings.TrimRight(strings.TrimSpace(active.BaseURL), "/") != strings.TrimRight(endpoint, "/") {
+			(normalizeTTSProvider(active.Type) != provider ||
+				strings.TrimRight(strings.TrimSpace(active.BaseURL), "/") != strings.TrimRight(endpoint, "/")) {
 			// These values may have been resolved from the active record. Use
-			// the target's settings and adapter defaults when switching endpoints.
+			// the target's settings and defaults when the provider or URL changes.
 			apiKey, model, voice = "", "", ""
 		}
 	}

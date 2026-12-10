@@ -461,6 +461,15 @@ export function ProviderForm({
       if (value === undefined || (field.secret && value === '')) continue;
       record[field.key] = value;
     }
+    if (
+      recordSection === 'stt_providers' &&
+      providerType === 'openrouter' &&
+      existing?.use_new_api === true &&
+      typeof record.base_url === 'string' &&
+      record.base_url.trim() === ''
+    ) {
+      record.use_new_api = false;
+    }
     const name =
       existingName || newRecordName({ type: providerType, base_url: record.base_url }, records);
     setBusy(true);

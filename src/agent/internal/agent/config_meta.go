@@ -509,7 +509,7 @@ func ConfigMeta() ConfigMetadata {
 						SelectWhen:  all(eq("stt_providers.type", "openrouter"), eq("stt_providers.base_url", "")),
 						VisibleWhen: all(in("stt_providers.type", "openrouter"))},
 					{Key: "base_url", Label: "Provider Base URL", Widget: WidgetText,
-						Placeholder: "https://openrouter.ai/api/v1",
+						Placeholder: defaultOpenAIBaseURL,
 						PlaceholderWhen: []ConditionalPlaceholder{
 							placeholderWhen("https://example.com/v1", eq("stt_providers.type", "openrouter")),
 						},

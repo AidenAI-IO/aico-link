@@ -182,6 +182,32 @@ func TestRunSTTProviderTestUsesRuntimeDefaultEndpoint(t *testing.T) {
 	}
 }
 
+func TestOpenRouterSTTTestSelectsEndpointAfterGatewayResolution(t *testing.T) {
+	const gatewayURL = "https://relay.test/v1"
+	cfg := Config{
+		STT: STTConfig{Provider: "gateway"},
+		STTProviders: map[string]STTProvider{
+			"gateway": {Type: "openrouter", BaseURL: gatewayURL, APIKey: "relay-key", UseNewAPI: true},
+		},
+	}
+	resolveSTTProvider(&cfg)
+
+	official := cfg
+	applySTTTranscriptionTestRequest(&official, STTTranscriptionTestRequest{Provider: "openrouter"})
+	client, err := NewSTTClientFromConfig(official)
+	if err != nil {
+		t.Fatalf("official provider test could not build its client: %v", err)
+	}
+	if got, ok := client.(*OpenRouterSTT); !ok || got.baseURL != defaultOpenRouterSTTBaseURL || got.apiKey != "" {
+		t.Fatal("bare OpenRouter test did not use the official endpoint without the gateway credential")
+	}
+
+	applySTTTranscriptionTestRequest(&cfg, STTTranscriptionTestRequest{Provider: "gateway"})
+	if !cfg.STT.UseNewAPI || cfg.STT.BaseURL != gatewayURL || cfg.STT.APIKey != "relay-key" {
+		t.Fatal("named gateway test did not retain the gateway settings")
+	}
+}
+
 func TestRunSTTProviderTestAcceptsTencentWithoutAppID(t *testing.T) {
 	result, err := RunSTTProviderTest(context.Background(), Config{}, STTTranscriptionTestRequest{
 		Provider:  "tencent-asr",

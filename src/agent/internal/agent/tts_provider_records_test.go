@@ -54,6 +54,22 @@ func TestBuildTTSProviderConfigForAcceptsRecordName(t *testing.T) {
 	}
 }
 
+func TestBuildTTSProviderConfigForOpenRouterDoesNotReuseOtherProviderSettings(t *testing.T) {
+	cfg := Config{
+		TTS: TTSConfig{Provider: "minimax-main"},
+		TTSProviders: map[string]TTSProvider{
+			"minimax-main": {Type: "minimax", APIKey: "minimax-key", VoiceID: "minimax-voice", Model: "minimax-model"},
+			"official":     {Type: "openrouter"},
+		},
+	}
+	resolveTTSProvider(&cfg)
+
+	got := buildTTSProviderConfigFor(cfg, "official")
+	if got.Provider != "openrouter" || got.Endpoint != "" || got.APIKey != "" || got.Voice != "" || got.Extra["model"] != nil {
+		t.Fatal("switching to the official OpenRouter record reused settings from the active MiniMax record")
+	}
+}
+
 func TestBuildTTSProviderConfigForResolvesAPIKeyEnvironmentReference(t *testing.T) {
 	t.Setenv("AICO_TEST_SWITCH_KEY", "sk-env-switch")
 	cfg := Config{

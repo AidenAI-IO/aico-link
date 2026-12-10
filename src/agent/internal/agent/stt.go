@@ -122,7 +122,7 @@ type OpenAIWhisperSTT struct {
 // NewOpenAIWhisperSTT creates a new OpenAI Whisper STT client
 func NewOpenAIWhisperSTT(apiKey, model, baseURL, language string, httpClients ...*http.Client) *OpenAIWhisperSTT {
 	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
+		baseURL = defaultOpenAIBaseURL
 	}
 	if model == "" {
 		model = defaultSTTModel

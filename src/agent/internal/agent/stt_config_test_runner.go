@@ -85,6 +85,7 @@ func applySTTTranscriptionTestRequest(cfg *Config, req STTTranscriptionTestReque
 	if cfg == nil {
 		return
 	}
+	wasOpenRouterGateway := strings.EqualFold(strings.TrimSpace(cfg.STT.Provider), "openrouter") && openRouterSTTUsesGateway(cfg.STT)
 	if provider := strings.TrimSpace(req.Provider); provider != "" {
 		if _, isRecord := cfg.STTProviders[provider]; isRecord {
 			// Runtime config has already expanded the active provider record, so
@@ -102,12 +103,17 @@ func applySTTTranscriptionTestRequest(cfg *Config, req STTTranscriptionTestReque
 	if language := strings.TrimSpace(req.Language); language != "" {
 		cfg.STT.Language = language
 	}
+	if wasOpenRouterGateway && strings.TrimSpace(req.BaseURL) == "" {
+		// An official endpoint test may use a supplied key or a named record's key.
+		cfg.STT.APIKey = ""
+	}
 	if req.APIKey != "" {
 		cfg.STT.APIKey = req.APIKey
 	}
 	// Always apply these — empty means the field was hidden/cleared by the UI.
 	cfg.STT.Model = req.Model
 	cfg.STT.BaseURL = req.BaseURL
+	cfg.STT.UseNewAPI = false // A named record can restore this flag below.
 	cfg.STT.AppID = req.AppID
 	cfg.STT.SecretID = req.SecretID
 	cfg.STT.SecretKey = req.SecretKey
