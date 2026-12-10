@@ -137,3 +137,32 @@ func TestClipboardReadWritesOnlyVerbatimText(t *testing.T) {
 		})
 	}
 }
+
+// A shell that must not operate devices, such as a background lookup's,
+// disables device-cli: every command fails with the reason and reaches no
+// daemon, while help still works.
+func TestDisabledDeviceCLIReachesNoDaemon(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]string{"output": `{"ok":true}`})
+	}))
+	defer server.Close()
+	t.Setenv("AICO_DEVICE_CLI_DISABLED", "this shell cannot operate devices")
+	t.Setenv("AICO_DEVICE_CLI_URL", "")
+	t.Setenv("AICO_DEVICE_CLI_TOKEN", "")
+	for _, args := range [][]string{{"tap", "500", "500"}, {"look"}, {"wait", "0"}, {"app", "clipboard", "read"}, {"open", "Settings"}} {
+		var stdout strings.Builder
+		err := run(server.URL, args, &stdout)
+		if err == nil || !strings.Contains(err.Error(), "this shell cannot operate devices") {
+			t.Errorf("%v: error = %v, want the disabled reason", args, err)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("disabled device-cli sent %d requests", requests)
+	}
+	var stdout strings.Builder
+	if err := run(server.URL, []string{"tap", "--help"}, &stdout); err != nil || !strings.Contains(stdout.String(), "device-cli tap X Y") {
+		t.Fatalf("help: stdout = %q, error = %v", stdout.String(), err)
+	}
+}

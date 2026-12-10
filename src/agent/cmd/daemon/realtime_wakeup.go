@@ -1147,7 +1147,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 func agentTaskToolDefinitions(classic bool) []realtimevoice.Tool {
 	createDescription := "Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it. If background work reports that it needs the phone or a device, create it again with kind gui."
 	kindDescription := "gui (the default): anything that needs the phone or another device, including the screen, apps, device state, the user's phone data, sending messages, or any other external action. " +
-		"background: only looking information up without any device, such as a web search, the weather, an encyclopedia entry, or something from memory or earlier conversations; it runs alongside device work. " +
+		"background: only work that needs no device, such as a web search, the weather, an encyclopedia entry, a calculation, or something from memory or earlier conversations; it runs alongside device work. " +
 		"When unsure, use gui."
 	if classic {
 		createDescription = "Start work that should continue independently of this turn. Handle ordinary device operations and lookups yourself with the available tools. Include a self-contained goal. Acceptance is not completion; report the outcome only when a terminal result is available."

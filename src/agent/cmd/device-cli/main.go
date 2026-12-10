@@ -44,6 +44,11 @@ func run(base string, args []string, stdout io.Writer) error {
 		_, err := fmt.Fprintln(stdout, help)
 		return err
 	}
+	// The Agent disables device-cli in shells that must not operate devices,
+	// such as a background lookup's, so they cannot reach the daemon.
+	if reason := strings.TrimSpace(os.Getenv("AICO_DEVICE_CLI_DISABLED")); reason != "" {
+		return fmt.Errorf("device-cli is unavailable: %s", reason)
+	}
 	// Separate literal text from help options when the text itself is --help.
 	prefix := strings.Join(args[:max(0, len(args)-2)], " ")
 	if prefix == "type" || prefix == "app type" || prefix == "app clipboard write" ||
