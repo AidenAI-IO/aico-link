@@ -115,8 +115,11 @@ The realtime model receives this focused catalog:
 | `response_user_action`  | Resume a background task after the user completes the requested device action.   |
 | `end_conversation`      | Return to standby after the farewell finishes playing.                           |
 
-`create_agent_task` only enqueues work. The foreground response never waits for
-the background agent to start or finish. Until a result update or
+`create_agent_task` only enqueues work. Once the requested work is queued and
+only waiting remains, the foreground acknowledges it and finishes its reply.
+Results arrive automatically. The foreground queries current state when it
+needs that information to answer a progress question or choose its next action.
+Until a result update or
 `query_agent_task` reports the work's outcome, the foreground says it is
 working on it and never that it is done. A failed or cancelled outcome is
 reported as such, together with any steps the result lists as already
