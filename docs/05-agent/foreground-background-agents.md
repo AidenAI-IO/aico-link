@@ -151,9 +151,10 @@ In Classic and Realtime, `query_agent_task` summarizes only tasks selected by
 that call. With `task_id`, it considers only the specified task. Without
 `task_id`, it considers the outstanding tasks returned by the query. For each
 selected task with a retained Worker model request, it creates a fork. Each
-fork uses that Worker's model, conversation,
-and tool definitions to preserve the request prefix for KV cache reuse. It
-appends a user message asking for progress and makes a single model attempt.
+fork uses that Worker's model, current conversation, and tool definitions.
+The provider can reuse the shared request prefix for KV caching. Context
+pruning can shorten that prefix. The fork appends a user message asking for
+progress and makes a single model attempt.
 The result appears as `summary` or `summary_error` on that task. The fork never
 executes tools or writes to the Worker conversation. An empty list requires zero
 model requests. Tasks without a retained request, such as tasks that are still

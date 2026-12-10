@@ -112,6 +112,9 @@ func (r *Runtime) SummarizeWorkerProgress(ctx context.Context, task agenttask.Ta
 		return "", true, err
 	}
 	choice := response.Choices[0]
+	if isOutputTruncatedStopReason(choice.StopReason) {
+		return "", true, errModelOutputTruncated
+	}
 	if len(choice.ToolCalls) > 0 || choice.FuncCall != nil || strings.TrimSpace(choice.Content) == "" {
 		return "", true, errWorkerProgressNoText
 	}
@@ -129,6 +132,8 @@ func workerProgressFailureReason(err error) string {
 		return context.DeadlineExceeded.Error()
 	case errors.Is(err, context.Canceled):
 		return context.Canceled.Error()
+	case errors.Is(err, errModelOutputTruncated):
+		return "model output truncated"
 	case errors.Is(err, errWorkerProgressNoText):
 		return errWorkerProgressNoText.Error()
 	default:

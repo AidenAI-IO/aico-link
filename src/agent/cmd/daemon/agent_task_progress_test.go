@@ -24,7 +24,7 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 		Stream   bool              `json:"stream"`
 	}
 	var summaryCalls atomic.Int32
-	var failFirstSummary atomic.Bool
+	var failFirstSummary, truncateFirstSummary atomic.Bool
 	workerTurns := make(chan request, 2)
 	summaryTurns := make(chan request, 8)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,12 +47,15 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			label := "second summary"
+			label, finishReason := "second summary", "stop"
 			if first {
 				label = "first summary"
+				if truncateFirstSummary.Load() {
+					label, finishReason = "<think>unfinished reasoning", "length"
+				}
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, `data: {"choices":[{"index":0,"delta":{"content":%q},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", label)
+			fmt.Fprintf(w, `data: {"choices":[{"index":0,"delta":{"content":%q},"finish_reason":%q}]}`+"\n\ndata: [DONE]\n\n", label, finishReason)
 			return
 		}
 		if strings.Contains(last, `"role":"tool"`) {
@@ -138,6 +141,12 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 		}
 		assertFork(<-summaryTurns)
 	}
+	truncateFirstSummary.Store(true)
+	views := call(fmt.Sprintf(`{"task_id":%q}`, first), 1, 1)
+	if got := views[0]; got.Summary != "" || got.SummaryError == "" {
+		t.Fatalf("truncated output must return a summary error: %+v", got)
+	}
+	assertFork(<-summaryTurns)
 	failFirstSummary.Store(true)
 	for _, view := range call(`{}`, 2, 2) {
 		switch view.ID {
