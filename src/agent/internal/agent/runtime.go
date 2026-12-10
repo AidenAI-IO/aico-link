@@ -1045,8 +1045,7 @@ func (r *Runtime) exportInterruptedEpisodesBestEffort(episodes []TaskEpisode) {
 		return
 	}
 	for _, episode := range episodes {
-		enrichEpisodeTelemetry(&episode, r.ConfigSnapshot())
-		r.enrichEpisodeRuntimeTelemetry(&episode)
+		r.enrichEpisodeRuntimeTelemetry(&episode, nil)
 		if episode.Extra == nil {
 			episode.Extra = map[string]interface{}{}
 		}
@@ -1252,7 +1251,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 			return
 		}
 		episodeID = episodeRecorder.ID()
-		r.commitEpisodeBestEffort(episodeRecorder, normalizedInput, output, metrics, runErr, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
+		r.commitEpisodeBestEffort(episodeRecorder, nil, normalizedInput, output, metrics, runErr, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
 		episodeCommitted = true
 	}()
 
@@ -1582,7 +1581,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if streamCallbackHandler != nil {
 		streamCallbackHandler.HandleAssistantOutput(ctx, output)
 	}
-	r.commitEpisodeBestEffort(episodeRecorder, normalizedInput, output, metrics, nil, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
+	r.commitEpisodeBestEffort(episodeRecorder, nil, normalizedInput, output, metrics, nil, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
 	episodeCommitted = true
 
 	waitForWakeupRequested, waitForWakeupReason := false, ""
@@ -1905,8 +1904,12 @@ func (r *Runtime) effectiveContextWindow() int {
 	if r == nil {
 		return 0
 	}
-	if r.models != nil {
-		if spec := r.models.Spec(); spec.ContextWindow > 0 {
+	return r.contextWindowForModel(r.models)
+}
+
+func (r *Runtime) contextWindowForModel(m model.Model) int {
+	if m != nil {
+		if spec := m.Spec(); spec.ContextWindow > 0 {
 			return spec.ContextWindow
 		}
 	}
@@ -2487,7 +2490,7 @@ type episodeMaintenancePlane interface {
 	commitEpisodeMaintenance(ctx context.Context, episode TaskEpisode)
 }
 
-func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, input string, output string, metrics *RunMetrics, runErr error, promptCapture *telemetryPromptCapture, chunkRecalls *atomic.Int64, asyncMaintenance bool) {
+func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, runModel model.Model, input string, output string, metrics *RunMetrics, runErr error, promptCapture *telemetryPromptCapture, chunkRecalls *atomic.Int64, asyncMaintenance bool) {
 	if recorder == nil || r.memoryPlane == nil {
 		return
 	}
@@ -2500,8 +2503,7 @@ func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, input strin
 	tags := cfg.extractTagsFromText(input)
 	entities := cfg.extractEntitiesFromText(input)
 	episode := recorder.Finish(output, metrics, runErr, tags, entities)
-	enrichEpisodeTelemetry(&episode, r.ConfigSnapshot())
-	r.enrichEpisodeRuntimeTelemetry(&episode)
+	r.enrichEpisodeRuntimeTelemetry(&episode, runModel)
 	enrichEpisodeChunkRecallTelemetry(&episode, chunkRecalls)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -2586,23 +2588,28 @@ func enrichEpisodeChunkRecallTelemetry(episode *TaskEpisode, chunkRecalls *atomi
 	episode.Extra["session_chunks_recalled"] = chunkRecalls.Load()
 }
 
-func (r *Runtime) enrichEpisodeRuntimeTelemetry(episode *TaskEpisode) {
+func (r *Runtime) enrichEpisodeRuntimeTelemetry(episode *TaskEpisode, runModel model.Model) {
 	if r == nil || episode == nil {
 		return
 	}
-	if episode.Extra == nil {
-		episode.Extra = map[string]interface{}{}
+	cfg := r.ConfigSnapshot()
+	if manager, ok := runModel.(*ModelManager); ok {
+		cfg.Model = manager.config
 	}
+	if runModel == nil {
+		runModel = r.models
+	}
+	enrichEpisodeTelemetry(episode, cfg)
 	if extraString(episode.Extra, "runtime_id") == "" && r.runtimeID != "" {
 		episode.Extra["runtime_id"] = r.runtimeID
 	}
-	contextWindow := r.effectiveContextWindow()
+	contextWindow := r.contextWindowForModel(runModel)
 	if contextWindow > 0 {
 		episode.Extra["context_window"] = contextWindow
 	}
 	params, _ := episode.Extra["model_parameters"].(map[string]interface{})
 	if len(params) == 0 {
-		params = telemetryModelParametersFromModelConfig(r.ConfigSnapshot().Model)
+		params = telemetryModelParametersFromModelConfig(cfg.Model)
 	}
 	if contextWindow > 0 {
 		if params == nil {

@@ -141,22 +141,46 @@ func workerToolRequiresDevice(name string) bool {
 }
 
 func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResult, runErr error) {
-	m := r.models
-	if m == nil {
-		return RunResult{}, fmt.Errorf("worker model is unavailable")
+	task := req.Worker
+	started := time.Now()
+	visible := !task.Silent && task.Kind != agenttask.KindRecap
+	var trace *recapTrace
+	if task.Kind == agenttask.KindRecap && (r.storageMonitor == nil || r.storageMonitor.AllowWrite(StorageCapabilityAgentLog)) {
+		trace = startRecapTrace(r.ConfigSnapshot().ConfigDir, req.StreamScope.TaskID, task.Prompt, started, r.logger)
+		if trace != nil {
+			defer func() { trace.finish(result.Output, runErr) }()
+		}
 	}
+	m := r.models
 	// A config reload during the run applies to later runs; this one keeps a
 	// single model with its matching spec and call options.
 	if manager, ok := m.(*ModelManager); ok {
 		m = manager.generation()
 	}
-	task := req.Worker
+	metrics := &RunMetrics{}
+	var episode *EpisodeRecorder
+	if task.Kind == agenttask.KindBackground && visible && r.memoryPlane != nil {
+		episode = r.memoryPlane.NewEpisodeRecorder(MemoryRetrieveRequest{
+			TaskID: req.StreamScope.TaskID, TaskCreatedAt: req.TaskCreatedAt, Input: task.Prompt,
+		}, MemoryContext{})
+		if err := episode.Start(ctx); err != nil && r.logger != nil {
+			r.logger.Warn("start background task episode: %v", err)
+		}
+		defer func() {
+			metrics.TotalDuration = float64(time.Since(started).Milliseconds())
+			result.EpisodeID = episode.ID()
+			r.commitEpisodeBestEffort(episode, m, task.Prompt, result.Output, metrics, runErr, nil, nil, req.AsyncEpisodeMaintenance)
+		}()
+	}
+	if m == nil {
+		return RunResult{}, fmt.Errorf("worker model is unavailable")
+	}
 	var runEmitter *streamEventEmitter
-	if !task.Silent && req.StreamSink != nil {
+	if visible && req.StreamSink != nil {
 		runID := "run_" + uuid.NewString()
-		runEmitter = newStreamEventEmitter(req.StreamSink, req.StreamScope, req.RequestID, runID, "")
+		runEmitter = newStreamEventEmitter(req.StreamSink, req.StreamScope, req.RequestID, runID, episode.ID())
 		runEmitter.emit(context.Background(), stream.EventRunStarted, stream.VisibilityInternal,
-			map[string]string{"episode_id": ""}, nil)
+			map[string]string{"episode_id": episode.ID()}, nil)
 		defer func() {
 			state := stream.TerminalCompleted
 			if runErr != nil {
@@ -218,11 +242,14 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	input := req.Input
 	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: task.SystemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
 	tracked := &workerModel{Model: m, maxTokens: task.MaxTokens, logf: logf}
+	if episode != nil {
+		tracked.Model = &usageTrackingModel{inner: m, metrics: metrics}
+	}
 	iterations := task.MaxIterations
 	if iterations <= 0 {
 		iterations = cfg.MaxIterations
 	}
-	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: task.SystemPrompt, Tools: tools}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm}
+	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: task.SystemPrompt, Tools: tools}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
 	var recorder rejectionRecorder
 	for _, tool := range tools {
 		if r, ok := tool.(rejectionRecorder); ok {
@@ -230,11 +257,17 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			break
 		}
 	}
-	if recorder != nil {
+	if recorder != nil || trace != nil {
 		// Observe pre-call rejections (such as invalid JSON caught by
 		// ValidateInput) and dropped sibling calls even when Tool.Call never
 		// runs.
 		loop.ToolResultObserver = func(callCtx context.Context, call ToolCall, result ToolResult) {
+			if trace != nil {
+				trace.toolResult(call, result)
+			}
+			if recorder == nil {
+				return
+			}
 			if unexecutedToolCalls(callCtx) > 0 {
 				recorder.recordRejectedCall("")
 			}
@@ -243,11 +276,13 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			}
 		}
 	}
-	if !task.Silent && (req.EventHandler != nil || runEmitter != nil) {
+	if visible && (episode != nil || req.EventHandler != nil || runEmitter != nil) {
 		loop.CallbacksHandler = &runtimeCallbackHandler{
 			eventHandler:  req.EventHandler,
 			streamEmitter: runEmitter,
-			startTime:     time.Now(),
+			episode:       episode,
+			episodeID:     episode.ID(),
+			startTime:     started,
 			metrics:       &RunMetrics{},
 		}
 	}

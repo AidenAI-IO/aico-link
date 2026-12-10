@@ -42,7 +42,7 @@ func TestWorkerRunsSubmittedDefinitionForEveryKind(t *testing.T) {
 			t.Fatalf("%s result = %q", task.Kind, completed.Result)
 		}
 		run := <-runtime.requests
-		if run.Input != req.Prompt || !reflect.DeepEqual(run.Worker, &req) {
+		if run.Input != req.Prompt || !reflect.DeepEqual(run.Worker, &task.Request) {
 			t.Fatalf("%s run = %+v", task.Kind, run)
 		}
 	}

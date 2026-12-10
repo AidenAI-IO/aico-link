@@ -299,6 +299,17 @@ tools that read private phone data (clipboard, calendar, contacts,
 notifications, location, health) is left out. Timelines are kept in memory for unfinished tasks
 and the 16 most recently finished ones, and are lost when the daemon restarts.
 
+Task history shows completed runs of user-visible GUI and Background tasks. Open a task ID to inspect its goal, outcome, and tool steps after an Agent restart.
+
+For internal Recap diagnostics, the Agent keeps the latest 100 executions in `/userdata/agent/log/recap/`, one JSONL file per execution. To inspect a known task on the board, substitute its full ID below.
+
+```sh
+task_id=task_REPLACE_ME
+cat /userdata/agent/log/recap/*-"$task_id"-*.jsonl
+```
+
+Each trace records when the worker started, its purpose, tool names and outcomes, and its final status. `confirmed` means the model returned the required `DONE` acknowledgement. The trace ends at worker completion. The producer then validates the staged edits and commits them only if validation succeeds. The commit result is outside the trace. If the terminal entry is missing, the last event shows the last step successfully written to disk. The worker can continue after a trace write fails. The trace omits memory material, tool arguments, raw results, and model replies.
+
 ## Backend interruption context
 
 Backend execution writes persisted `notice` messages when a run stops early,

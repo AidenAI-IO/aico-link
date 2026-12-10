@@ -4,9 +4,12 @@ import (
 	"aico-agent/internal/agent/compactor"
 	"aico-agent/internal/agent/contextmanager"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/tmc/langchaingo/chains"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -233,7 +236,9 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("old goal done"), contentResponse("new goal done")}}
-	runtime := &Runtime{models: &testModelResolver{model: model}}
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	runtime := &Runtime{models: &testModelResolver{model: model}, memoryPlane: plane}
+	const update = "The goal changed. Now complete new goal."
 	var delivered bool
 	result, err := runtime.Run(ctx, RunRequest{
 		Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "old goal"},
@@ -243,7 +248,7 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 				return RunSteerMessage{}, false
 			}
 			delivered = true
-			return RunSteerMessage{ID: "goal_2", Content: "The goal changed. Now complete new goal.", Timestamp: time.Now()}, true
+			return RunSteerMessage{ID: "goal_2", Content: update, Timestamp: time.Now()}, true
 		},
 	})
 	if err != nil || result.Output != "new goal done" {
@@ -252,6 +257,16 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "old goal done") || !runtimeModelCallContains(model.messages[1], "Now complete new goal.") {
 		t.Fatalf("second call lacks the earlier turn or the steer: %v", model.messages)
 	}
+	episode, err := plane.episodes.Get(ctx, result.EpisodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range episode.Events {
+		if event.Type == "steer" && event.Role == "user" && event.Content == update {
+			return
+		}
+	}
+	t.Fatal("persisted worker episode is missing the goal update")
 }
 
 func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T) {
@@ -318,10 +333,12 @@ func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing
 		name: "weather", description: "Check weather", schema: objectArgsSchema(map[string]any{"city": stringArgSchema("City")}),
 		call: func(context.Context, string) (string, error) { return "22C sunny", nil },
 	}
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
 	rt := &Runtime{
-		config: Config{ConfigDir: t.TempDir()},
-		models: &testModelResolver{model: m, spec: model.ModelSpec{Provider: "anthropic", Name: "claude-sonnet-4", ContextWindow: 100000}},
-		tools:  &ToolSet{tools: map[string]langtools.Tool{"weather": weatherTool}},
+		memoryPlane: plane,
+		config:      Config{ConfigDir: t.TempDir()},
+		models:      &testModelResolver{model: m, spec: model.ModelSpec{Provider: "anthropic", Name: "claude-sonnet-4", ContextWindow: 100000}},
+		tools:       &ToolSet{tools: map[string]langtools.Tool{"weather": weatherTool}},
 	}
 	rt.initRunGate()
 	unlock, err := rt.lockRun(ctx)
@@ -347,6 +364,29 @@ func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing
 	}
 	if runtimeModelCallContains(m.messages[0], visualCoordinateInstruction) {
 		t.Fatalf("non-visual Anthropic worker received visual coordinate prompt: %+v", m.messages[0])
+	}
+	// A new history reader must find the task even after the manager is gone.
+	server := &Server{episodeStore: NewTaskEpisodeStore(plane.episodes.rootDir)}
+	read := func(path string, target any) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		server.handleTaskHistory(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %s", path, response.Body.String())
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var page taskHistoryPage
+	read("/api/agent-tasks/history", &page)
+	if len(page.Tasks) != 1 || page.Tasks[0].ID != task.ID || page.Tasks[0].Prompt != task.Prompt {
+		t.Fatalf("background task missing from history: %+v", page)
+	}
+	var detail taskHistoryDetail
+	read("/api/agent-tasks/history/"+task.ID, &detail)
+	if detail.Result != got.Result || detail.Status != "completed" || len(detail.Steps) != 1 || detail.Steps[0].Tool != "weather" {
+		t.Fatalf("unexpected background task history: %+v", detail)
 	}
 }
 
@@ -437,23 +477,37 @@ func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
 	defer cancel()
 	first := &scriptedModel{responses: []*llms.ContentResponse{toolCallResponse("swap", "swap", `{}`), contentResponse("DONE")}}
 	second := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
-	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first"}}
-	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second"}}
-	runtime := &Runtime{models: manager}
+	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first", BaseURL: "https://first.example/v1", ContextWindow: 8192}}
+	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second", BaseURL: "https://second.example/v1", ContextWindow: 16384}}
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	runtime := &Runtime{models: manager, config: Config{Model: manager.config}, memoryPlane: plane}
 	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		manager.replacement.Store(next)
+		runtime.configMu.Lock()
+		runtime.config.Model = next.config
+		runtime.configMu.Unlock()
 		return "reloaded", nil
 	}})
-	request := RunRequest{Input: "work", Worker: &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{swap}}}
-	if _, err := runtime.Run(ctx, request); err != nil {
-		t.Fatal(err)
+	request := RunRequest{Input: "work", Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{swap}}}
+	checkRun := func(want ModelConfig) {
+		t.Helper()
+		result, err := runtime.Run(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		episode, err := plane.episodes.Get(ctx, result.EpisodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if episode.Extra["model_name"] != want.Model || episode.Extra["model_provider_host"] != want.Model+".example" || episode.Extra["context_window"] != want.ContextWindow {
+			t.Fatalf("wrong model recorded for %s: %+v", want.Model, episode.Extra)
+		}
 	}
+	checkRun(manager.config)
 	if len(first.messages) != 2 || len(second.messages) != 0 {
 		t.Fatalf("calls first=%d second=%d, want the whole run on the first generation", len(first.messages), len(second.messages))
 	}
-	if _, err := runtime.Run(ctx, request); err != nil {
-		t.Fatal(err)
-	}
+	checkRun(next.config)
 	if len(second.messages) != 1 {
 		t.Fatalf("a later run did not use the reloaded model: calls=%d", len(second.messages))
 	}
@@ -714,5 +768,99 @@ func TestWorkerReportsToolCallsThatDidNotRun(t *testing.T) {
 	}
 	if !told {
 		t.Fatalf("the model was not told a call did not run: %+v", model.messages)
+	}
+}
+
+func TestRecapWorkerPersistsPrivateTrace(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		answer      string
+		toolErr     error
+		missingTool bool
+		wantStatus  string
+	}{
+		{name: "confirmed", answer: "**DONE!**", wantStatus: "confirmed"},
+		{name: "unconfirmed", answer: "private final answer", toolErr: errors.New("private tool error"), wantStatus: "unconfirmed"},
+		{name: "unavailable tool", missingTool: true, wantStatus: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			plane := NewFilesystemMemoryPlane(filepath.Join(dir, "memory"), DefaultMemoryExtractionConfig(), nil)
+			m := &scriptedModel{responses: []*llms.ContentResponse{
+				toolCallResponse("review", "inspect", `{"q":"private argument"}`), contentResponse(tc.answer),
+			}}
+			rt := &Runtime{config: Config{ConfigDir: dir}, memoryPlane: plane, models: &testModelResolver{model: m}}
+			manager := rt.TaskManager()
+			defer manager.Close()
+			tools := []agenttask.Tool{agenttask.Bind(memoryTool{name: "inspect", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
+				call: func(context.Context, string) (string, error) { return "private tool result", tc.toolErr },
+			})}
+			if tc.missingTool {
+				tools = agenttask.NamedTools("unavailable")
+			}
+			task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review pending notifications.", Material: "private material", Tools: tools})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if _, err := manager.Wait(ctx, task.ID); err != nil {
+				t.Fatal(err)
+			}
+			files, err := filepath.Glob(filepath.Join(dir, "log", "recap", "*-"+task.ID+"-*.jsonl"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("trace for %s: %v, %v", task.ID, files, err)
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil || strings.Contains(string(data), "private") {
+				t.Fatalf("could not read a redacted recap trace: %v, %s", err, data)
+			}
+			var events []recapTraceEvent
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var event recapTraceEvent
+				if err := json.Unmarshal([]byte(line), &event); err != nil {
+					t.Fatal(err)
+				}
+				events = append(events, event)
+			}
+			first, last := events[0], events[len(events)-1]
+			if first.TaskID != task.ID || first.Purpose != task.Prompt || first.Status != "started" || last.Status != tc.wantStatus || last.At.Before(first.At) {
+				t.Fatalf("unexpected trace: %s", data)
+			}
+			if tc.missingTool {
+				if last.ErrorCode == "" {
+					t.Fatal("missing worker failure reason")
+				}
+			} else {
+				status, code := "tool_returned", ""
+				if tc.toolErr != nil {
+					status, code = "tool_failed", CodeToolExecutionFailed
+				}
+				if len(events) != 3 || events[1].Tool != "inspect" || events[1].Status != status || events[1].ErrorCode != code {
+					t.Fatalf("unexpected tool result: %s", data)
+				}
+			}
+
+			server := &Server{episodeStore: NewTaskEpisodeStore(plane.episodes.rootDir)}
+			server.SetAgentTasks(manager)
+			for _, path := range []string{"/api/agent-tasks/" + task.ID, "/api/agent-tasks/history/" + task.ID} {
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if strings.Contains(path, "/history/") {
+					server.handleTaskHistory(w, req)
+				} else {
+					server.handleAgentTasks(w, req)
+				}
+				if w.Code != http.StatusNotFound {
+					t.Fatalf("GET %s returned %d", path, w.Code)
+				}
+			}
+			w := httptest.NewRecorder()
+			server.handleAgentTasks(w, httptest.NewRequest(http.MethodGet, "/api/agent-tasks", nil))
+			var queue agentTaskListResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &queue); err != nil || len(queue.Tasks) != 0 || queue.HasHistory == nil || *queue.HasHistory {
+				t.Fatalf("recap visible in task queue or history: %s", w.Body)
+			}
+		})
 	}
 }
