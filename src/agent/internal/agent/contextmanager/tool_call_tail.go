@@ -7,11 +7,19 @@ import (
 
 const interruptedToolResultContent = "Tool execution was interrupted before a result was recorded."
 
+// AppendSnapshotUserMessage appends a user turn to a detached transcript. A
+// pending tool result is represented as pending in the fork only.
+func AppendSnapshotUserMessage(snapshot []messages.Message, content string) []messages.Message {
+	incoming := []messages.Message{{Role: messages.MessageRoleUser, Content: content}}
+	return append(snapshot, repairToolCallTailBeforeAppend(snapshot, incoming,
+		"This tool call had no recorded result when the task was queried.")...)
+}
+
 // repairToolCallTailBeforeAppend enforces the tool-call protocol only at the
 // append boundary. If the last persisted message is a tool call, the first
 // incoming message must be its result. Otherwise an interrupted result is
 // persisted before the incoming batch closes the tool call.
-func repairToolCallTailBeforeAppend(existing, incoming []messages.Message) []messages.Message {
+func repairToolCallTailBeforeAppend(existing, incoming []messages.Message, missingResult string) []messages.Message {
 	if len(existing) == 0 || len(incoming) == 0 {
 		return incoming
 	}
@@ -33,7 +41,7 @@ func repairToolCallTailBeforeAppend(existing, incoming []messages.Message) []mes
 	}
 
 	result := make([]messages.Message, 0, len(incoming)+1)
-	result = append(result, interruptedToolResult(call))
+	result = append(result, placeholderToolResult(call, missingResult))
 	result = append(result, incoming...)
 	return result
 }
@@ -82,13 +90,13 @@ func normalizeMatchingToolResult(message messages.Message, call pendingToolCall)
 	return message, true
 }
 
-func interruptedToolResult(call pendingToolCall) messages.Message {
+func placeholderToolResult(call pendingToolCall, content string) messages.Message {
 	return messages.Message{
 		Role: messages.MessageRoleToolResult,
 		ToolResults: []messages.ToolResult{{
 			ToolCallID: call.id,
 			Name:       call.name,
-			Content:    interruptedToolResultContent,
+			Content:    content,
 		}},
 	}
 }

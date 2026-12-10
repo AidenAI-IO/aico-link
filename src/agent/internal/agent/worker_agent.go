@@ -307,7 +307,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if task.MaxTokens > 0 {
 		opts = append(opts, chains.WithMaxTokens(task.MaxTokens))
 	}
-	answer, completed, err := req.runAgentSession(ctx, loop, input, opts...)
+	answer, completed, err := req.runAgentSession(ctx, loop, m, input, opts...)
 	if logf != nil {
 		logf("worker steps=%d tokens=in:%d/cached:%d/out:%d", tracked.steps, tracked.usage.input, tracked.usage.cached, tracked.usage.output)
 	}

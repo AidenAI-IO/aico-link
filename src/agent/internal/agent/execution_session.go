@@ -131,12 +131,16 @@ func (r *Runtime) AppendUserTaskNotice(ctx context.Context, tasks *agenttask.Man
 	})
 }
 
+func validWorkerTaskID(taskID string) bool {
+	return taskID != "" && filepath.Base(taskID) == taskID && taskID != "." && taskID != ".." && !strings.ContainsAny(taskID, `/\`)
+}
+
 func (r *Runtime) WorkerSessionID(taskID string) string {
 	return contextmanager.CurrentSessionID(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID))
 }
 
 func (r *Runtime) ValidateWorkerContext(taskID, sessionID string) error {
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." {
+	if !validWorkerTaskID(taskID) {
 		return errors.New("invalid Worker task ID")
 	}
 	folder := filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID)
@@ -190,6 +194,10 @@ func (r *Runtime) WorkerTasks() *agenttask.Manager {
 // the Worker lane, which serializes device work. Only GUI work, or a request
 // without a Worker definition, gets an execution session.
 func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (RunResult, error) {
+	if req.Worker != nil && !req.Worker.Silent && req.Worker.Kind != agenttask.KindRecap {
+		req.onWorkerTurn = func(turn workerProgressTurn) { r.workerProgress.set(taskID, turn) }
+		defer r.workerProgress.retain(taskID)
+	}
 	if task := req.Worker; task != nil && (task.Kind == agenttask.KindRecap || task.Kind == agenttask.KindBackground) {
 		req.Input = taskInput(req.Input, task.Material)
 		req.Turn = NewTextTurnInput(req.Input, nil)
@@ -197,7 +205,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		req.StreamScope.TaskID = taskID
 		return r.runWorker(ctx, req)
 	}
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
+	if !validWorkerTaskID(taskID) {
 		return RunResult{}, errors.New("invalid Worker task ID")
 	}
 	unlock, err := r.devicePermission.acquire(ctx, taskID)
@@ -301,7 +309,7 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 }
 
 func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
+	if !validWorkerTaskID(taskID) {
 		return nil, errors.New("invalid Worker task ID")
 	}
 	cfg := r.ConfigSnapshot()
@@ -369,6 +377,7 @@ func (r *Runtime) clearWorkerConversations() error {
 	r.workerSessionsMu.Lock()
 	r.workerSessions = nil
 	r.workerSessionsMu.Unlock()
+	r.workerProgress.clear()
 	return nil
 }
 

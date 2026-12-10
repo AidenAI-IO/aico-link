@@ -111,7 +111,7 @@ The realtime model receives this focused catalog:
 | `create_agent_task`     | Queue `gui` or `background` work and return immediately with a task ID.          |
 | `cancel_agent_task`     | Cancel queued work or request cancellation of running work.                      |
 | `update_agent_task`     | Replace the complete goal of queued or running work.                              |
-| `query_agent_task`      | Read one task's state and result, or every outstanding task when no ID is given. |
+| `query_agent_task`      | Read task state, results, and a progress summary. Omit the ID to query all outstanding tasks. |
 | `response_user_action`  | Resume a background task after the user completes the requested device action.   |
 | `end_conversation`      | Return to standby after the farewell finishes playing.                           |
 
@@ -146,6 +146,18 @@ ID, `query_agent_task` returns the tasks still in flight plus the finished
 tasks whose result has not been delivered to the foreground yet. A request to
 retry work that already finished or failed creates new work. A misjudged
 repeat runs the work twice; a new request is never held back or dropped.
+
+In Classic and Realtime, `query_agent_task` summarizes only tasks selected by
+that call. With `task_id`, it considers only the specified task. Without
+`task_id`, it considers the outstanding tasks returned by the query. For each
+selected task with a retained Worker model request, it creates a fork. Each
+fork uses that Worker's model, conversation,
+and tool definitions to preserve the request prefix for KV cache reuse. It
+appends a user message asking for progress and makes a single model attempt.
+The result appears as `summary` or `summary_error` on that task. The fork never
+executes tools or writes to the Worker conversation. An empty list requires zero
+model requests. Tasks without a retained request, such as tasks that are still
+queued, return their structured status and result fields.
 
 The memory tools reuse the same registrations and stores as the background
 agent, so both agents read and write one memory plane. Their foreground
