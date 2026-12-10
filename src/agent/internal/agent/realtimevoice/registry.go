@@ -87,6 +87,10 @@ func DefaultProviderRegistry() *ProviderRegistry {
 	r.Register(ProviderOpenAI, func(c ProviderConfig) Provider {
 		return OpenAIProvider{Endpoint: c.Endpoint, RealtimeProtocol: c.RealtimeProtocol}
 	})
+	// The workshop token is scoped to the Aico relay. Always use its fixed GA endpoint.
+	r.Register(ProviderAicoWorkshop, func(ProviderConfig) Provider {
+		return OpenAIProvider{Endpoint: "wss://realtime.aico.link/v1/realtime"}
+	})
 	r.Register(ProviderGemini, func(c ProviderConfig) Provider {
 		return GeminiProvider{Endpoint: c.Endpoint, AuthMode: c.AuthMode, ProjectID: c.ProjectID, Location: c.Location}
 	})

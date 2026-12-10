@@ -739,6 +739,8 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 
 实时语音提供商记录遵循与 `[model_settings.providers.<name>]` 相同的具名记录模式。每种实时语音提供商的多个配置可以共存；`[voice_settings.realtime].provider` 按名称选择其中一个。
 
+在 Config Web 中选择 **Aico (muSZ Workshop)**，并在 **实时 API Key** 中填入活动令牌。提供商类型为 `aico-workshop`，默认模型为 `gpt-realtime`，WebSocket 地址已内置。
+
 ```toml
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"
