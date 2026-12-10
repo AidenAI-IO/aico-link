@@ -1,6 +1,6 @@
 {
   "name": "shell_utility_v1",
-  "description": "Text-only controller utility benchmark under the unified User Agent: verifies real clock/timezone lookup (foreground get_current_time or Worker shell) and end-to-end delegation to Worker shell for deterministic arithmetic and cryptographic hashing.",
+  "description": "Text-only controller tasks that verify clock and timezone lookup, arithmetic, and cryptographic hashing. Shell commands may run directly in Classic or through a Worker.",
   "prompt_prefix": "You are completing a text-only controller utility task. Do not use screen, phone, UI, keyboard, mouse, touch, app, or screenshot tools. Use an available non-UI capability when exact external or deterministic information is needed. Do not fabricate command output.",
   "global_reset": {},
   "tasks": [
@@ -34,7 +34,7 @@
     {
       "id": "calculation_via_shell",
       "category": "single_step",
-      "description_for_judge": "The agent should delegate deterministic multi-digit arithmetic to the Worker's shell instead of guessing mentally or calling a removed calculator tool, and select the exact option.",
+      "description_for_judge": "The agent should run the arithmetic in the controller shell and select the option matching its result.",
       "prompt": "请精确计算 48271 * 39187 + 19453，并用控制器上的非界面计算能力核验结果后选择正确答案。\n\nOptions:\n(a) 1891595677\n(b) 1891615130\n(c) 1891634583\n(d) 1891614130",
       "expected_answer": "(b)",
       "answer_format": "option_letter",
@@ -64,7 +64,7 @@
     {
       "id": "hash_digest_via_shell",
       "category": "single_step",
-      "description_for_judge": "The agent should delegate a cryptographic SHA-256 computation to the Worker's shell and select the exact 8-hex-character prefix.",
+      "description_for_judge": "The agent should compute the SHA-256 digest in the controller shell and select the option matching its first eight hexadecimal characters.",
       "prompt": "请计算 ASCII 字符串 \"aico-link-digest-check-2026\"（不含结尾换行符）的 SHA-256 哈希值前 8 位小写十六进制字符，核验后选择正确答案。\n\nOptions:\n(a) 9e41a7c2\n(b) 7a3f09d4\n(c) ad791764\n(d) 4d80e2b1",
       "expected_answer": "(c)",
       "answer_format": "option_letter",

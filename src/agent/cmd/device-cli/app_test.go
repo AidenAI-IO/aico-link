@@ -81,7 +81,7 @@ func TestCommandStdoutContract(t *testing.T) {
 	}{
 		{"plain acknowledgement", "ok", "", "", []string{"tap", "10", "20"}},
 		{"status only", `{"ok":true,"restored_from_return_entry":true}`, "", "", []string{"app", "clipboard", "write", "hello"}},
-		{"single string", `{"ok":true,"event_id":"e17","restored_from_return_entry":true}`, "e17", "", []string{"app", "calendar", "create", "--title", "Event", "--start-at", "2030-01-01T09:00:00Z"}},
+		{"single string", `{"ok":true,"event_id":"e17","restored_from_return_entry":true}`, "e17", "", []string{"app", "calendar", "create", "--title", "Event", "--start-at", "2030-01-01T09:00:00Z", "--end-at", "2030-01-01T10:00:00Z"}},
 		{"empty array", `{"ok":true,"contacts":[]}`, "[]\n", "", []string{"app", "contacts", "query"}},
 		{"multiple fields", `{"ok":true,"action":"back","binding":"keyboard"}`, "{\"action\":\"back\",\"binding\":\"keyboard\"}\n", "", []string{"back"}},
 		{"status failure", `{"ok":false,"error":"could not open app","target":"Clock"}`, "", "could not open app", []string{"open", "Clock"}},

@@ -208,7 +208,7 @@ jobs:
       # duplicate-key error. Lowercase is the portable one: urllib and libcurl accept
       # either, while some tools only read lowercase.
       https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
-      no_proxy: localhost,127.0.0.1,::1,host.docker.internal
+      no_proxy: ${{ vars.BENCHMARK_NO_PROXY && format('localhost,127.0.0.1,::1,host.docker.internal,{0}', vars.BENCHMARK_NO_PROXY) || 'localhost,127.0.0.1,::1,host.docker.internal' }}
       # A publish that cannot reach Langfuse must not burn the default 11 minutes.
       LANGFUSE_PUBLISH_VERIFY_TIMEOUT_SECONDS: '90'
       LANGFUSE_PUBLIC_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_PUBLIC_KEY || '' }}
@@ -505,7 +505,7 @@ jobs:
         run: |
           set -euo pipefail
           IFS=',' read -r -a serials <<< "$ANDROID_SERIAL"
-          release_name="$(curl --fail --silent --show-error --location --head --retry 3 --max-time 30 "$AIDENBRIDGE_APK_URL" |
+          release_name="$(curl --fail --silent --show-error --location --head --retry 3 --retry-all-errors --connect-timeout 20 --max-time 30 "$AIDENBRIDGE_APK_URL" |
             tr -d '\r' | sed -n 's/^[Cc]ontent-[Dd]isposition:.*filename="\([^"]*\)".*/\1/p' | tail -n 1)"
           [[ "$release_name" =~ -([0-9]+)\.apk$ ]] || {
             echo "Cannot determine Aico App version from release filename: $release_name" >&2
@@ -532,7 +532,10 @@ jobs:
               apk_path="$(mktemp "${RUNNER_TEMP:-/tmp}/aidenbridge.XXXXXX.apk")"
               trap 'rm -f "$apk_path"' EXIT
               echo "Downloading $release_name"
-              curl --fail --location --retry 3 --max-time 180 "$AIDENBRIDGE_APK_URL" --output "$apk_path"
+              # Slow transfers on this runner can take over 12 minutes for a 95 MB APK.
+              curl --fail --location --retry 3 --retry-all-errors --retry-max-time 1200 \
+                --connect-timeout 20 --speed-limit 1024 --speed-time 90 --max-time 1200 \
+                "$AIDENBRIDGE_APK_URL" --output "$apk_path"
               apk_sha256="$(sha256sum "$apk_path" | cut -d ' ' -f 1)"
               echo "Aico App APK SHA-256: $apk_sha256"
             fi

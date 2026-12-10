@@ -81,6 +81,8 @@ def _list_assertion_matches(actual: Any, spec: dict[str, Any]) -> bool:
         return False
     if "$length" in spec and len(actual) != spec["$length"]:
         return False
+    if "$contains" in spec and not value_matches(actual, {"$contains": spec["$contains"]}):
+        return False
     return all(
         sum(1 for item in actual if value_matches(item, matcher)) == 1
         for matcher in spec.get("$exactly_once", [])
