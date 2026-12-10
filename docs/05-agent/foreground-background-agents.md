@@ -308,7 +308,7 @@ task_id=task_REPLACE_ME
 cat /userdata/agent/log/recap/*-"$task_id"-*.jsonl
 ```
 
-Each trace records when the worker started, its purpose, tool names and outcomes, and its final status. `confirmed` means the model returned the required `DONE` acknowledgement. The trace ends at worker completion. The producer then validates the staged edits and commits them only if validation succeeds. The commit result is outside the trace. A trace that ends before a terminal entry shows how far the worker got. The trace omits memory material, tool arguments, raw results, and model replies.
+Each trace records when the worker started, its purpose, tool names and outcomes, and its final status. `confirmed` means the model returned the required `DONE` acknowledgement. The trace ends at worker completion. The producer then validates the staged edits and commits them only if validation succeeds. The commit result is outside the trace. If the terminal entry is missing, the last event shows the last step successfully written to disk. The worker can continue after a trace write fails. The trace omits memory material, tool arguments, raw results, and model replies.
 
 ## Backend interruption context
 
