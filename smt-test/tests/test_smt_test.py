@@ -1,8 +1,11 @@
 """Host tests for the SMT station logic; stdlib only, no probe or serial port."""
+import base64
+import hashlib
 import io
 import os
 import queue
 import re
+import shlex
 import struct
 import sys
 import tarfile
@@ -307,6 +310,44 @@ class RVTest(unittest.TestCase):
         self.assertEqual(items[0][0], "FAIL")
         self.assertIn("2 次", items[0][1])
         self.assertIn("电压抖动", items[0][1])
+
+
+class UploadTest(unittest.TestCase):
+    """The RV1106 FIQ debugger takes the console on the bytes "fiq"."""
+
+    def test_console_refuses_to_type_the_fiq_debugger_magic(self):
+        transport = ScriptedTransport()
+        con = console.Console(transport)
+        try:
+            with self.assertRaises(ValueError):
+                con.write("printf %s 'xfiqx'\r")
+        finally:
+            con.close()
+        self.assertNotIn(b"fiq", transport.typed)
+
+    def test_upload_splits_fiq_and_the_shell_rebuilds_the_archive(self):
+        data = b"\x00" * 5 + base64.b64decode("AAfiqAfiqA==") * 3  # base64 holds "fiq" several times
+        encoded = base64.b64encode(data).decode()
+        self.assertIn("fiq", encoded)
+        appended, commands = [], []
+
+        class Shell:
+            def run(self, command, timeout=30, cancelled=None):
+                commands.append(command)
+                if command.startswith("printf %s "):
+                    appended.append(shlex.split(command)[2])  # the word the shell passes to printf
+                    return 0, ""
+                if command.startswith("base64 -d"):
+                    return 0, hashlib.sha256(base64.b64decode("".join(appended))).hexdigest()
+                return 0, "3"
+
+        rep = FakeReporter()
+        with mock.patch.object(rv, "board_archive", return_value=(data, hashlib.sha256(data).hexdigest())), \
+                mock.patch.object(rv, "UPLOAD_CHUNK", 7):
+            rv.step_upload({"rv_console": Shell()}, rep)
+        self.assertEqual(rep.items[-1][0], "PASS", rep.items)
+        self.assertEqual("".join(appended), encoded)
+        self.assertFalse([c for c in commands if "fiq" in c])
 
 
 class BoardArchiveTest(unittest.TestCase):

@@ -21,6 +21,7 @@ import time
 
 BAUD = 115200
 WRITE_PIECE = 128
+FIQ_DEBUGGER_MAGIC = "fiq"
 WRITE_GAP_S = 0.004
 
 # What the board suites print when they wait for the operator
@@ -150,6 +151,12 @@ class Console:
     # ------------------------------------------------------------ sending
 
     def write(self, text):
+        # The RV1106 FIQ debugger watches the debug UART for these three
+        # bytes in a row (rk_fiq_debugger.c debug_getc) and then takes the
+        # console away from Linux; every later command would time out.
+        if FIQ_DEBUGGER_MAGIC in text:
+            raise ValueError(f"refusing to type {FIQ_DEBUGGER_MAGIC!r} on the RV1106 console: "
+                             "it switches the console into the FIQ debugger")
         data = text.encode("utf-8")
         for start in range(0, len(data), WRITE_PIECE):
             self._transport.write(data[start:start + WRITE_PIECE])

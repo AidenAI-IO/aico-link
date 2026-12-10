@@ -400,6 +400,14 @@ def step_info(ctx, rep):
         rep.passed("板上是正式镜像")
 
 
+def shell_quote_avoiding_fiq(text):
+    """Body of a single-quoted shell word for text, with every "fiq" split as
+    fi''q: the shell joins it back, but the serial line never carries the
+    three bytes that switch the RV1106 console into the FIQ debugger. Base64
+    produces them by chance, about once per 256 Ki encoded characters."""
+    return text.replace("fiq", "fi''q")
+
+
 def step_upload(ctx, rep):
     console = _console(ctx)
     data, digest = board_archive()
@@ -414,7 +422,8 @@ def step_upload(ctx, rep):
     for index, chunk in enumerate(chunks):
         if rep.cancelled():
             return
-        rc, _ = console.run(f"printf %s '{chunk}' >>{REMOTE_DIR}/board.b64", timeout=15)
+        rc, _ = console.run(f"printf %s '{shell_quote_avoiding_fiq(chunk)}' >>{REMOTE_DIR}/board.b64",
+                            timeout=15)
         if rc != 0:
             rep.fail(f"上传第 {index + 1}/{len(chunks)} 块失败")
             return
