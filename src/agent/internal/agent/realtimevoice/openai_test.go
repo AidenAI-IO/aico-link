@@ -517,6 +517,9 @@ func TestOpenAIResponseInProgressError(t *testing.T) {
 			if !ok || event.Kind != tc.want || event.Error == nil || event.Error.Error() != message {
 				t.Fatalf("event = %+v, ok=%t, want %s with provider message", event, ok, tc.want)
 			}
+			if tc.want == EventResponseRejected && event.ResponseID != "resp_speech" {
+				t.Fatalf("rejection has response ID %q, want resp_speech", event.ResponseID)
+			}
 		})
 	}
 }

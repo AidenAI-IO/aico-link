@@ -618,7 +618,7 @@ func translateOpenAIEvent(body []byte) (Event, bool) {
 			return Event{}, false
 		}
 		if isOpenAIResponseInProgressError(event.Error.Type, event.Error.Code, event.Error.Message) {
-			return Event{Kind: EventResponseRejected, Error: errors.New(event.Error.Message)}, true
+			return Event{Kind: EventResponseRejected, ResponseID: openAIResponseInProgressID(event.Error.Message), Error: errors.New(event.Error.Message)}, true
 		}
 		return Event{Kind: EventError, Error: providerServerError(body, event.Error.Message)}, true
 	default:
@@ -642,6 +642,19 @@ func isOpenAINoActiveResponseCancelError(errorType, code, message string) bool {
 	return normalized == "cancellation failed: no active response found"
 }
 
+const openAIResponseInProgressPrefix = "conversation already has an active response in progress:"
+
+func openAIResponseInProgressID(message string) string {
+	message = strings.TrimSpace(message)
+	if strings.HasPrefix(strings.ToLower(message), openAIResponseInProgressPrefix) {
+		fields := strings.Fields(message[len(openAIResponseInProgressPrefix):])
+		if len(fields) > 0 {
+			return strings.TrimSuffix(fields[0], ".")
+		}
+	}
+	return ""
+}
+
 // Relays may strip the code, so accept the documented message when no code is present.
 func isOpenAIResponseInProgressError(errorType, code, message string) bool {
 	if errorType = strings.TrimSpace(errorType); errorType != "" && !strings.EqualFold(errorType, "invalid_request_error") {
@@ -650,7 +663,7 @@ func isOpenAIResponseInProgressError(errorType, code, message string) bool {
 	if code = strings.TrimSpace(code); code != "" {
 		return strings.EqualFold(code, "conversation_already_has_active_response")
 	}
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(message)), "conversation already has an active response in progress:")
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(message)), openAIResponseInProgressPrefix)
 }
 
 var _ Provider = OpenAIProvider{}

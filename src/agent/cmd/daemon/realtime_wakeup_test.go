@@ -401,6 +401,24 @@ func TestRealtimeTurnStateAdmissionAfterSpeechStopped(t *testing.T) {
 	}
 }
 
+func TestRealtimeSupersededResponseKeepsNewerSpeechPending(t *testing.T) {
+	state := realtimeTurnState{speechStopExpectsResponse: true}
+	state.responseRequested()
+	state.speechStarted()
+	state.speechStopped("")
+	if state.responseStarted("automatic") {
+		t.Fatal("expected the automatic reply to look like a superseded request")
+	}
+	state.speechStarted()
+	state.speechStopped("")
+	if state.rejectSupersededResponse("different") || state.finishSupersededResponse("automatic") {
+		t.Fatal("an unrelated rejection settled the superseded reply")
+	}
+	if !state.rejectSupersededResponse("automatic") || state.canInjectResponse() || !state.inputTurnPending {
+		t.Fatal("settling an earlier reply cleared the newer speech turn")
+	}
+}
+
 func TestRealtimeTurnStateSuppressesBargedInOutputAfterSpeechStopped(t *testing.T) {
 	state := realtimeTurnState{}
 	state.responseStarted("old")
