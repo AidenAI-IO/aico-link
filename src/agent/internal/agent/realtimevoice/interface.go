@@ -27,6 +27,8 @@ type SessionConfig struct {
 	TurnDetection          string
 	TurnDetectionThresh    *float64
 	TurnDetectionSilenceMs int
+	// TurnDetectionEagerness tunes OpenAI semantic_vad (low/medium/high/auto).
+	TurnDetectionEagerness string
 	EnableSpeechEmotion    *bool
 	// ThinkingLevel sets thinkingConfig; only models that support thinking use it.
 	ThinkingLevel string
@@ -86,6 +88,9 @@ func turnDetectionConfig(cfg SessionConfig) map[string]any {
 	}
 	if cfg.TurnDetectionSilenceMs > 0 {
 		settings["silence_duration_ms"] = cfg.TurnDetectionSilenceMs
+	}
+	if cfg.TurnDetectionEagerness != "" {
+		settings["eagerness"] = cfg.TurnDetectionEagerness
 	}
 	return settings
 }
