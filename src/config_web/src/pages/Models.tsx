@@ -20,7 +20,14 @@ import { SwipeRow } from '../components/SwipeRow';
 import type { ConfigPatch, JsonObject, PageProps, ProviderRecord, VoiceMode } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
-import { matches, sectionFields, fieldLabel, optionsFor, placeholderFor } from '../lib/schema';
+import {
+  matches,
+  sectionFields,
+  fieldLabel,
+  optionLabel,
+  optionsFor,
+  placeholderFor,
+} from '../lib/schema';
 import type { Field } from '../lib/schema';
 import { apiError, json } from '../api/client';
 import { getActiveLocale, msg, resolve, t } from '../lib/i18n';
@@ -433,6 +440,21 @@ export function ProviderForm({
   const [busy, setBusy] = useState(false);
   const [providerType, setProviderType] = useState(type === 'custom' ? 'openai' : type);
   const schema = useSchema(props.model);
+  const voiceTypeOption =
+    recordSection === 'voice_model_providers'
+      ? sectionFields(schema.data, recordSection)
+          .find((field) => field.key === 'type')
+          ?.enum?.find((option) => option.value === type)
+      : undefined;
+  const label = voiceTypeOption
+    ? resolve(optionLabel(recordSection, 'type', voiceTypeOption))
+    : providerLabel(type);
+  const title =
+    existing && !voiceTypeOption
+      ? recordLabel(existingName || '', existing)
+      : existingName && existingName !== type
+        ? `${existingName} (${label})`
+        : label;
   const values = { ...existing, ...draft, type: providerType };
   const ctx = Object.fromEntries(
     Object.entries(values).map(([key, value]) => [`${recordSection}.${key}`, value]),
@@ -477,7 +499,7 @@ export function ProviderForm({
   }
   usePageHeader(
     props,
-    existing ? msg('model.edit_provider_title', '编辑提供商') : providerLabel(type),
+    existing ? msg('model.edit_provider_title', '编辑提供商') : label,
     touched && !busy,
     submit,
     'live',
@@ -495,10 +517,7 @@ export function ProviderForm({
         <Group joined>
           <div className="page__intro page__intro--in-card">
             <ProviderMark type={type} tile />
-            <Text
-              value={existing ? recordLabel(existingName || '', existing) : providerLabel(type)}
-              className="page__title"
-            />
+            <Text value={title} className="page__title" />
           </div>
           {type === 'custom' && (
             <div className="ds-form-card">

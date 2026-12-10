@@ -1065,6 +1065,11 @@ Realtime provider records follow the same named-record pattern as
 `[model_settings.providers.<name>]`. Multiple configurations of each realtime provider can coexist;
 `[voice_settings.realtime].provider` selects one by name.
 
+In Config Web, choose **Aico (muSZ Workshop)** to use the workshop relay and
+enter your workshop token in **Realtime API Key**. The provider type is
+`aico-workshop`, the default model is `gpt-realtime`, and the WebSocket endpoint
+is built in.
+
 ```toml
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"

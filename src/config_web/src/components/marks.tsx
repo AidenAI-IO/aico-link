@@ -1,5 +1,5 @@
 import { Icon } from './ui';
-const marks: Record<string, { file: string; dark?: boolean; full?: boolean }> = {
+const marks: Record<string, { file: string; format?: 'png'; dark?: boolean; full?: boolean }> = {
   openai: { file: 'openai', dark: true },
   anthropic: { file: 'anthropic', dark: false },
   openrouter: { file: 'openrouter', dark: true },
@@ -11,6 +11,7 @@ const marks: Record<string, { file: string; dark?: boolean; full?: boolean }> = 
   gemini: { file: 'gemini', dark: false },
   // Voice provider types (speech-to-text, text-to-speech, realtime).
   'openai-whisper': { file: 'openai', dark: true },
+  'aico-workshop': { file: 'aico-workshop', format: 'png', full: true },
   qwen: { file: 'qwen', dark: false },
   'qwen-asr': { file: 'qwen', dark: false },
   alicloud: { file: 'alibabacloud', dark: false },
@@ -45,7 +46,7 @@ export function ProviderMark({ type, tile = false }: { type: string; tile?: bool
     >
       <img
         className={`ds-mark__img ${mark.full ? 'ds-mark__img--full' : mark.dark ? 'ds-mark__img--inverted' : ''}`}
-        src={`/assets/icons/model/${mark.file}.svg`}
+        src={`/assets/icons/model/${mark.file}.${mark.format ?? 'svg'}`}
         alt=""
       />
     </span>
