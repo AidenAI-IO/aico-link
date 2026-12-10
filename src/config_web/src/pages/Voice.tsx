@@ -4,7 +4,14 @@ import type { Configuration, PageProps, VoiceMode } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import type { Settings } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
-import { matches, optionLabel, optionsFor, placeholderFor, sectionFields } from '../lib/schema';
+import {
+  displayDefault,
+  matches,
+  optionLabel,
+  optionsFor,
+  placeholderFor,
+  sectionFields,
+} from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
 import { apiError } from '../api/client';
 import { ConfigField, QueryError } from '../components/fields';
@@ -450,6 +457,11 @@ export function VoiceOptions(props: PageProps) {
     Object.entries(record || {}).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
   ctx['agent.input_mode'] = mode;
+  // Visibility rules follow what an unset select shows, so OpenAI's implicit
+  // server_vad reveals its tuning fields.
+  for (const field of sectionFields(schema.data, spec.records))
+    if (record && field.enum?.length && ctx[`${spec.records}.${field.key}`] == null)
+      ctx[`${spec.records}.${field.key}`] = displayDefault(field, String(record.type || ''));
   const modelOnly = props.route.path.endsWith('/model');
   const fields = sectionFields(schema.data, spec.records).filter(
     (field) =>

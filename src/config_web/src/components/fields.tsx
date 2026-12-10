@@ -10,6 +10,7 @@ import {
   optionsFor,
   optionLabel,
   placeholderFor,
+  displayDefault,
   rangeOptions,
 } from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
@@ -366,7 +367,12 @@ export function ConfigField({
     () => setDraft((current) => (Object.is(current, value) ? undefined : current)),
     [value],
   );
-  const shown = draft ?? value ?? field.default;
+  const options = field.range
+    ? rangeOptions(field)
+    : suggestions
+      ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
+      : optionsFor(field, type);
+  const shown = draft ?? value ?? displayDefault(field, type);
   async function choose(next: JsonValue) {
     if (busy) return;
     setDraft(next);
@@ -392,11 +398,6 @@ export function ConfigField({
         />
       </Row>
     );
-  const options = field.range
-    ? rangeOptions(field)
-    : suggestions
-      ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
-      : optionsFor(field, type);
   if (
     field.widget === 'select' ||
     field.range ||

@@ -33,6 +33,10 @@ func TestTurnDetectionConfigOmitsUnsetValues(t *testing.T) {
 	if len(got) != 3 || got["threshold"] != threshold || got["silence_duration_ms"] != 700 {
 		t.Fatalf("configured turn detection = %#v", got)
 	}
+	got = turnDetectionConfig(SessionConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "high"})
+	if len(got) != 2 || got["eagerness"] != "high" {
+		t.Fatalf("semantic turn detection = %#v", got)
+	}
 }
 
 func TestPCM16SessionInfoKeepsRatesAndFormatsInSync(t *testing.T) {

@@ -140,6 +140,7 @@ func TestCalendarQueryAliases(t *testing.T) {
 		{"query", "--start", from, "--end", to, "--to", to},
 		{"query", "--start", "tomorrow", "--end", to},
 		{"create", "--title", "Team sync", "--start", from},
+		{"create", "--title", "Team sync", "--start-at", from},
 	} {
 		if calls, err := Calls(append([]string{"app", "calendar"}, args...)); err == nil || len(calls) != 0 {
 			t.Errorf("calendar %q should be rejected: calls=%+v, err=%v", args, calls, err)
@@ -148,12 +149,12 @@ func TestCalendarQueryAliases(t *testing.T) {
 }
 
 func TestCalendarCreateFlags(t *testing.T) {
-	calls, err := Calls([]string{"app", "calendar", "create", "--title", "Team sync", "--start-at=2026-11-23T09:00:00+08:00", "--alarm-minutes-before", "10", "--all-day"})
+	calls, err := Calls([]string{"app", "calendar", "create", "--title", "Team sync", "--start-at=2026-11-23T09:00:00+08:00", "--end-at", "2026-11-24T09:00:00+08:00", "--alarm-minutes-before", "10", "--all-day"})
 	if err != nil || len(calls) != 1 {
 		t.Fatalf("create flags = %+v, %v", calls, err)
 	}
 	in := calls[0].Input
-	if in["action"] != "create" || in["title"] != "Team sync" || in["start_at"] != "2026-11-23T09:00:00+08:00" || in["alarm_minutes_before"] != 10 || in["all_day"] != true {
+	if in["action"] != "create" || in["title"] != "Team sync" || in["start_at"] != "2026-11-23T09:00:00+08:00" || in["end_at"] != "2026-11-24T09:00:00+08:00" || in["alarm_minutes_before"] != 10 || in["all_day"] != true {
 		t.Fatalf("unexpected bridge input: %+v", in)
 	}
 }

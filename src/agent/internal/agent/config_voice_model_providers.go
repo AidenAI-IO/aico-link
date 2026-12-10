@@ -32,6 +32,7 @@ type VoiceModelProvider struct {
 	TurnDetection          string   `toml:"turn_detection,omitempty"`
 	TurnDetectionThreshold *float64 `toml:"turn_detection_threshold,omitempty"`
 	TurnDetectionSilenceMs int      `toml:"turn_detection_silence_ms,omitempty"`
+	TurnDetectionEagerness string   `toml:"turn_detection_eagerness,omitempty"`
 }
 
 func normalizeVoiceModelProviderType(providerType string) string {
@@ -152,6 +153,7 @@ func clearVoiceModelProviderFields(config *VoiceModelConfig) {
 	config.TurnDetection = ""
 	config.TurnDetectionThreshold = nil
 	config.TurnDetectionSilenceMs = 0
+	config.TurnDetectionEagerness = ""
 }
 
 // resolveVoiceModelProvider expands the selected record into the legacy flat
@@ -219,10 +221,11 @@ func fillVoiceModelProviderFields(config *VoiceModelConfig, record VoiceModelPro
 	if config.Voice == "" {
 		config.Voice = record.Voice
 	}
-	if normalizeVoiceModelProviderType(record.Type) != realtimevoice.ProviderQwen {
+	if !supportsTurnDetectionSettings(normalizeVoiceModelProviderType(record.Type)) {
 		config.TurnDetection = ""
 		config.TurnDetectionThreshold = nil
 		config.TurnDetectionSilenceMs = 0
+		config.TurnDetectionEagerness = ""
 		return
 	}
 	if config.TurnDetection == "" {
@@ -233,6 +236,9 @@ func fillVoiceModelProviderFields(config *VoiceModelConfig, record VoiceModelPro
 	}
 	if config.TurnDetectionSilenceMs == 0 {
 		config.TurnDetectionSilenceMs = record.TurnDetectionSilenceMs
+	}
+	if config.TurnDetectionEagerness == "" {
+		config.TurnDetectionEagerness = record.TurnDetectionEagerness
 	}
 }
 
@@ -279,17 +285,58 @@ func validateVoiceModelProviderRecords(cfg Config) error {
 			return err
 		}
 		providerFieldPrefix := fmt.Sprintf("voice_model_providers.%s", ref)
-		if providerType == realtimevoice.ProviderQwen {
-			if err := validateQwenTurnDetection(record.TurnDetection, record.TurnDetectionThreshold, record.TurnDetectionSilenceMs, providerFieldPrefix); err != nil {
-				return err
-			}
-		} else if record.TurnDetection != "" || record.TurnDetectionThreshold != nil || record.TurnDetectionSilenceMs != 0 {
-			return fmt.Errorf("%s.turn_detection settings are only supported for provider=qwen", providerFieldPrefix)
-		}
-		return nil
+		return validateTurnDetection(providerType, record.TurnDetection, record.TurnDetectionThreshold,
+			record.TurnDetectionSilenceMs, record.TurnDetectionEagerness, providerFieldPrefix)
 	}
 	if !isKnownVoiceModelProviderType(ref) {
 		return fmt.Errorf("voice_model.provider %q is neither a [voice_model_providers] record nor a known realtime provider type", ref)
+	}
+	return nil
+}
+
+// supportsTurnDetectionSettings reports whether a realtime provider type takes
+// the turn_detection settings; other providers keep their service defaults.
+func supportsTurnDetectionSettings(providerType string) bool {
+	return providerType == realtimevoice.ProviderQwen || providerType == realtimevoice.ProviderOpenAI
+}
+
+func validateTurnDetection(providerType, turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
+	switch providerType {
+	case realtimevoice.ProviderQwen:
+		if eagerness != "" {
+			return fmt.Errorf("%s.turn_detection_eagerness is only supported for provider=openai", fieldPrefix)
+		}
+		return validateQwenTurnDetection(turnType, threshold, silenceMs, fieldPrefix)
+	case realtimevoice.ProviderOpenAI:
+		return validateOpenAITurnDetection(turnType, threshold, silenceMs, eagerness, fieldPrefix)
+	}
+	if turnType != "" || threshold != nil || silenceMs != 0 || eagerness != "" {
+		return fmt.Errorf("%s.turn_detection settings are only supported for provider=qwen or provider=openai", fieldPrefix)
+	}
+	return nil
+}
+
+// validateOpenAITurnDetection follows the OpenAI Realtime VAD guide: an empty
+// type keeps the service default (server_vad), threshold and silence tune
+// server_vad, and eagerness tunes semantic_vad. Settings for the other mode
+// stay stored so switching back restores them; the session sends only the
+// selected mode's settings.
+func validateOpenAITurnDetection(turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
+	switch turnType {
+	case "", "server_vad", "semantic_vad":
+	default:
+		return fmt.Errorf("%s.turn_detection: unsupported type %q", fieldPrefix, turnType)
+	}
+	if threshold != nil && (math.IsNaN(*threshold) || *threshold < 0 || *threshold > 1) {
+		return fmt.Errorf("%s.turn_detection_threshold must be between 0 and 1", fieldPrefix)
+	}
+	if silenceMs < 0 {
+		return fmt.Errorf("%s.turn_detection_silence_ms must be >= 0", fieldPrefix)
+	}
+	switch eagerness {
+	case "", "auto", "low", "medium", "high":
+	default:
+		return fmt.Errorf("%s.turn_detection_eagerness: unsupported value %q", fieldPrefix, eagerness)
 	}
 	return nil
 }

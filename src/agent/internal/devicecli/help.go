@@ -15,7 +15,7 @@ var commandUsage = []string{
 	"drag-start X Y", "drag-release X Y", "type [--at X Y] TEXT", "key KEY [KEY ...]",
 	"app type TEXT", "app clipboard read", "app clipboard write TEXT",
 	"app calendar query --from TIME --to TIME",
-	"app calendar create --title TITLE --start-at TIME [--end-at TIME] [--all-day] [--location TEXT] [--notes TEXT] [--alarm-minutes-before N]",
+	"app calendar create --title TITLE --start-at TIME --end-at TIME [--all-day] [--location TEXT] [--notes TEXT] [--alarm-minutes-before N]",
 	"app calendar delete --event-id ID",
 	"app contacts query [--query TEXT] [--limit N]",
 	"app contacts create --name NAME [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT]",

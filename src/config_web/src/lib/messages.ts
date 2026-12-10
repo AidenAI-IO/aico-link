@@ -764,14 +764,23 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.turn_detection.options.server_vad': 'Server VAD',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn': 'Smart Turn',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': 'Smart Turn v2',
+    'config.fields.voice_model_providers.turn_detection.options.semantic_vad': 'Semantic VAD',
     'config.fields.voice_model_providers.turn_detection_threshold.label':
       'Turn detection threshold',
     'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Optional Qwen turn detection threshold; lower is more sensitive. Leave empty to use the provider default.',
+      'Optional turn detection threshold; lower is more sensitive. Leave empty to use the provider default.',
     'config.fields.voice_model_providers.turn_detection_silence_ms.label':
       'Turn detection silence (ms)',
     'config.fields.voice_model_providers.turn_detection_silence_ms.help':
-      'Optional Qwen server_vad silence duration before completing a turn. Leave empty to use the provider default.',
+      'Optional server_vad silence duration before completing a turn. Leave empty to use the provider default.',
+    'config.fields.voice_model_providers.turn_detection_eagerness.label':
+      'Turn detection eagerness',
+    'config.fields.voice_model_providers.turn_detection_eagerness.help':
+      'How quickly semantic_vad ends a turn. Low lets the user take their time; high replies sooner.',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.auto': 'Auto',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.low': 'Low',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.medium': 'Medium',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.high': 'High',
     'config.fields.voice_model_providers.voice.label': 'Voice',
     'config.fields.audio_archive.enabled.help':
       'After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit.',
@@ -2089,12 +2098,20 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.turn_detection.options.server_vad': '服务端 VAD',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn': '智能回合检测',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': '智能回合检测 v2',
+    'config.fields.voice_model_providers.turn_detection.options.semantic_vad': '语义 VAD',
     'config.fields.voice_model_providers.turn_detection_threshold.label': '回合检测阈值',
     'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Qwen 回合检测的可选阈值，越低越灵敏；留空则使用服务端默认值。',
+      '回合检测的可选阈值，越低越灵敏；留空则使用服务端默认值。',
     'config.fields.voice_model_providers.turn_detection_silence_ms.label': '回合静音时长（毫秒）',
     'config.fields.voice_model_providers.turn_detection_silence_ms.help':
-      'Qwen server_vad 判断回合结束前的可选静音时长；留空则使用服务端默认值。',
+      'server_vad 判断回合结束前的可选静音时长；留空则使用服务端默认值。',
+    'config.fields.voice_model_providers.turn_detection_eagerness.label': '回合结束积极度',
+    'config.fields.voice_model_providers.turn_detection_eagerness.help':
+      '语义 VAD 结束回合的快慢。低：让用户慢慢说；高：更快回应。',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.auto': '自动',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.low': '低',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.medium': '中',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.high': '高',
     'config.fields.voice_model_providers.voice.label': '音色',
     'config.fields.audio_archive.enabled.help':
       '启用后保存 STT 语音录音 WAV，供 Web UI 回放；超过数量或容量限制时自动删除旧文件。',

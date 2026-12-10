@@ -99,7 +99,7 @@ func TestTaskHistoryBackfillPreservesUsageCoverage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			episode := NewEpisodeRecorder(MemoryRetrieveRequest{Input: "task"}, MemoryContext{}).
+			episode := NewEpisodeRecorder(MemoryRetrieveRequest{TaskID: "task_pricing", Input: "task"}, MemoryContext{}).
 				Finish("", tracked.metrics, nil, nil, nil)
 			episode.Extra["model_provider"] = "openai"
 			episode.Extra["model_name"] = "test-model"

@@ -145,6 +145,7 @@ def test_load_suite_parses_range_environment_assertions(tmp_path: Path):
         {"min": True, "max": 11},
         {"$length": -1},
         {"$length": True},
+        {"$contains": {"score": {"$gte": "1"}}},
         {"$exactly_once": []},
         {"$exactly_once": {"displayName": "Ada"}},
         {"$exactly_once": [{"score": {"$gte": "1"}}]},

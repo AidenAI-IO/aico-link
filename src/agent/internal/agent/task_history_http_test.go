@@ -32,6 +32,15 @@ func TestAgentTaskHistoryAvailabilityExcludesActiveTasks(t *testing.T) {
 			t.Fatalf("has_history should be %t, got %d %s", want, response.Code, response.Body)
 		}
 	}
+	for _, id := range []string{"", "benchmark-123"} {
+		_, err := store.AddEpisode(context.Background(), TaskEpisode{
+			ID: "ep_hidden_" + id, TaskID: id, UserGoal: "Non-task execution",
+			StartedAt: "2026-11-20T02:39:00Z", EndedAt: "2026-11-20T02:39:02Z",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	check(false)
 	episode := TaskEpisode{
 		ID: "ep_one", TaskID: tasks.tasks[0].ID, UserGoal: "Check the weather",
@@ -106,7 +115,7 @@ func TestAgentTaskHistoryGroupsExecutionsAndProjectsToolFailures(t *testing.T) {
 	}
 	var page taskHistoryPage
 	get("/api/agent-tasks/history", &page)
-	if len(page.Tasks) != 2 || page.Tasks[1].ID != legacy.ID || page.Tasks[1].Cost != nil {
+	if len(page.Tasks) != 1 {
 		t.Fatalf("unexpected history: %+v", page.Tasks)
 	}
 	row := page.Tasks[0]

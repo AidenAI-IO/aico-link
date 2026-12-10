@@ -177,8 +177,10 @@ func taskHistoryEntries(index episodeIndex, active map[string]bool) iter.Seq2[st
 	return func(yield func(string, episodeIndexEntry) bool) {
 		eligible := make(map[string]bool)
 		for _, entry := range index.Episodes {
-			id := firstNonEmptyString([]string{entry.TaskID, entry.ID})
-			if id == "" || active[id] {
+			// Only manager tasks own task_ IDs. Foreground episodes have no
+			// task ID and benchmark executions have a separate namespace.
+			id := entry.TaskID
+			if !strings.HasPrefix(id, "task_") || active[id] {
 				continue
 			}
 			visible, known := eligible[id]

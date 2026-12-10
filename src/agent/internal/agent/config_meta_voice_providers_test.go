@@ -117,19 +117,13 @@ func TestConfigMeta_VoiceProviderRulesKeyOnRecordType(t *testing.T) {
 	}
 }
 
-func TestConfigMeta_QwenTurnDetectionFieldsAreAdvancedAndProviderScoped(t *testing.T) {
+func TestConfigMeta_TurnDetectionFieldsAreAdvanced(t *testing.T) {
 	idx := fieldIndex(t)
-	wantQwenVisibility := VisibleRule{All: []Condition{
-		eq("voice_model_providers.type", "qwen"),
-	}}
-	wantServerVADVisibility := VisibleRule{All: []Condition{
-		eq("voice_model_providers.type", "qwen"),
-		eq("voice_model_providers.turn_detection", "server_vad"),
-	}}
 	for _, path := range []string{
 		"voice_model_providers.turn_detection",
 		"voice_model_providers.turn_detection_threshold",
 		"voice_model_providers.turn_detection_silence_ms",
+		"voice_model_providers.turn_detection_eagerness",
 	} {
 		field, ok := idx[path]
 		if !ok {
@@ -140,28 +134,12 @@ func TestConfigMeta_QwenTurnDetectionFieldsAreAdvancedAndProviderScoped(t *testi
 			t.Errorf("%s must be under Advanced Settings", path)
 		}
 	}
-
 	turn := idx["voice_model_providers.turn_detection"]
-	if turn.VisibleWhen == nil || !reflect.DeepEqual(*turn.VisibleWhen, wantQwenVisibility) {
-		t.Errorf("turn detection visibleWhen = %#v, want %#v", turn.VisibleWhen, wantQwenVisibility)
-	}
-	if turn.Widget != WidgetSelect {
-		t.Fatalf("turn detection metadata = %+v, want select", turn)
-	}
-	if turn.Default != DefaultConfig().VoiceModel.TurnDetection {
-		t.Errorf("turn detection default = %#v, want %#v", turn.Default, DefaultConfig().VoiceModel.TurnDetection)
+	if turn.Widget != WidgetSelect || turn.Default != DefaultConfig().VoiceModel.TurnDetection {
+		t.Errorf("turn detection metadata = %+v, want select defaulting to %q", turn, DefaultConfig().VoiceModel.TurnDetection)
 	}
 	if threshold := idx["voice_model_providers.turn_detection_threshold"]; threshold.Widget != WidgetNumber || !threshold.Nullable {
 		t.Errorf("turn detection threshold metadata = %+v, want nullable number", threshold)
-	}
-	for path, want := range map[string]VisibleRule{
-		"voice_model_providers.turn_detection_threshold":  wantQwenVisibility,
-		"voice_model_providers.turn_detection_silence_ms": wantServerVADVisibility,
-	} {
-		field := idx[path]
-		if field.VisibleWhen == nil || !reflect.DeepEqual(*field.VisibleWhen, want) {
-			t.Errorf("%s visibleWhen = %#v, want %#v", path, field.VisibleWhen, want)
-		}
 	}
 }
 

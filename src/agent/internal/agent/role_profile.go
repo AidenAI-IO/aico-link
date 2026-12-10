@@ -40,7 +40,7 @@ const deviceCLICommandReference = `Device CLI command reference (X and Y are nor
   home | back | quick ACTION (for example app_switch, dismiss_panel, notification_center, select_all, copy, paste) | open APP | url URL
   wait MS (fixed delay; wait 0 only requests a fresh screen) | look [--region X1 Y1 X2 Y2]
   app clipboard read | app clipboard write TEXT
-  app calendar query --from TIME --to TIME | app calendar create --title TITLE --start-at TIME [--end-at TIME] [--all-day] [--location TEXT] [--notes TEXT] [--alarm-minutes-before N] | app calendar delete --event-id ID
+  app calendar query --from TIME --to TIME | app calendar create --title TITLE --start-at TIME --end-at TIME [--all-day] [--location TEXT] [--notes TEXT] [--alarm-minutes-before N] | app calendar delete --event-id ID
   app contacts query --query TEXT [--limit N] | app contacts create --name NAME [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT] | app contacts update --contact-id ID [--name NAME] [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT] (repeat --phone-number or --email for several values)
   app notification send --title TITLE [--body TEXT] [--sound[=true|false]] [--schedule-at TIME] [--badge N]
   app location get [--accuracy precise|coarse] [--address[=true|false]] | app health query --metric NAME [--metric NAME ...] --from TIME --to TIME [--granularity hour|day|total]
