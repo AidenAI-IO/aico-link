@@ -594,3 +594,33 @@ func TestRawConversationResetClearsJournalBeforeInputsResume(t *testing.T) {
 		})
 	}
 }
+
+// Qwen starts its reply before it finalizes the user's audio transcript, and
+// the transcript carries only the audio item ID, never the response ID.
+func TestConversationAnchorsLateTranscriptAboveItsReply(t *testing.T) {
+	store := newConversationStore("", nil)
+	emit := func(kind stream.EventKind, itemID, responseID, text string) {
+		event := stream.NewEvent(stream.EventIdentity{EventID: "event", Sequence: 1, ConversationID: "test", SessionEpoch: 1, ItemID: itemID, ResponseID: responseID}, kind, map[string]string{"text": text})
+		event.Origin = "realtimevoice"
+		store.observe(event)
+	}
+	emit(stream.EventTurnCommitted, "item-1", "", "")
+	emit(stream.EventResponseStarted, "", "resp-1", "")
+	emit(stream.EventTextDelta, "", "resp-1", "first reply")
+	emit(stream.EventTranscriptFinal, "item-1", "", "first question")
+	emit(stream.EventResponseTerminal, "", "resp-1", "")
+	// A transcript that arrives before its reply keeps arrival order, and the
+	// next response must not be bound to that already-placed item.
+	emit(stream.EventTurnCommitted, "item-2", "", "")
+	emit(stream.EventTranscriptFinal, "item-2", "", "second question")
+	emit(stream.EventResponseStarted, "", "resp-2", "")
+	emit(stream.EventTextDelta, "", "resp-2", "second reply")
+	var got []string
+	for _, message := range store.messages {
+		got = append(got, message.Content)
+	}
+	want := []string{"first question", "first reply", "second question", "second reply"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("order = %q, want %q", got, want)
+	}
+}
