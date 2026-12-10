@@ -191,6 +191,33 @@ export function Group({
   );
 }
 
+export function InlineStatus({
+  message,
+  error = false,
+  action,
+  children,
+}: {
+  message: TextSpec;
+  error?: boolean;
+  action?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="ds-inline-status">
+      <div className="ds-inline-status__body">
+        <p
+          className={`ds-inline-status__message${error ? ' ds-inline-status__message--error' : ''}`}
+          role={error ? 'alert' : 'status'}
+        >
+          <Text value={message} />
+        </p>
+        {children}
+      </div>
+      {action}
+    </div>
+  );
+}
+
 export function Button({
   children,
   variant = 'primary',
