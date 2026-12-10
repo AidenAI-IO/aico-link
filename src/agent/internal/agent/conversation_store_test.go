@@ -278,6 +278,8 @@ func TestRawConversationRealtimeToolsCloseThePrecedingSegment(t *testing.T) {
 	prose := store.messages[0]
 	emit(stream.EventToolCallReady, "")
 	emit(stream.EventToolCompleted, "Sunny")
+	// The segment's final can arrive after the call that closed it.
+	emit(stream.EventTextFinal, "Checking")
 	emit(stream.EventTextDelta, "It is sunny")
 	emit(stream.EventTextFinal, "It is sunny")
 	store.appendMessage(Message{Type: "assistant", RequestID: "run", Content: "It is sunny", AudioFile: "answer.wav", Usage: &messages.Usage{TotalTokens: 7}})

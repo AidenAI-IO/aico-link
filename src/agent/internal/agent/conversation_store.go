@@ -545,6 +545,10 @@ func (s *conversationStore) appendMessage(message Message) {
 			draft.Status = ""
 			s.publish(draft, true)
 			delete(s.active, requestID)
+			// A provider may finalize the segment's text after the call:
+			// Qwen sends a reply's audio transcript when the response ends.
+			// That final completes this row instead of adding another.
+			s.completed[requestID] = draft.ID
 		}
 	}
 	if message.Type == "user" && s.active[requestID] != "" {
