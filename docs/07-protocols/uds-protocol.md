@@ -28,7 +28,7 @@ JSON header describes the request or response; large binary data (such as raw HD
 | File | Description |
 | --- | --- |
 | `src/uds_message.*` | Envelope read/write |
-| `src/uds_client.*` | Single request/response client |
+| `src/uds_client.*` | Socket connection helper and single request/response client |
 | `src/uds_server.*` | bind/listen/accept/thread lifecycle and dispatch to service handler |
 | `src/frame_ipc.*` | Frame service compatibility wrapper |
 

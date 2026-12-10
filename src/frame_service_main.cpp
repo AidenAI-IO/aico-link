@@ -206,6 +206,7 @@ int main(int argc, char** argv) {
             }
             return status;
         });
+    server.set_stream_handler([&manager](bool enabled) { manager.set_streaming(enabled); });
     server.set_restart_handler([&manager]() { manager.request_restart(); });
     if (!manager.start()) {
         AICO_LOG_ERROR("capture", "manager_start_failed", "device=%s",

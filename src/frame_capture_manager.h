@@ -12,6 +12,7 @@ namespace aico {
 struct CapturedFrame {
     FrameMetadata metadata;
     std::vector<uint8_t> data;
+    std::shared_ptr<const FrameImage> image;
 };
 
 class FrameCaptureSource {
@@ -23,6 +24,7 @@ public:
     // Resume capture DMA before an on-demand frame request.
     virtual bool resume() { return true; }
     virtual bool capture(CapturedFrame* frame) = 0;
+    virtual bool capture_stream(CapturedFrame* frame) { return capture(frame); }
     // Dequeue and release a warm-up frame without copying its payload.
     virtual bool discard() {
         CapturedFrame frame;
@@ -53,6 +55,7 @@ public:
     bool start();
     void stop();
     void request_restart();
+    void set_streaming(bool enabled);
     FrameServiceStatus capture(uint32_t timeout_ms, CapturedFrame* frame);
     bool is_running() const;
 
@@ -86,6 +89,7 @@ private:
     std::mutex mutex_;
     std::condition_variable work_cv_;
     std::condition_variable capture_cv_;
+    bool streaming_;
     uint64_t requested_generation_;
     uint64_t completed_generation_;
     FrameServiceStatus completed_status_;

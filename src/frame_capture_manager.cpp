@@ -21,6 +21,7 @@ FrameCaptureManager::FrameCaptureManager(FrameCaptureSource* source,
       have_jpeg_warmup_key_(false),
       jpeg_warmup_width_(0),
       jpeg_warmup_height_(0),
+      streaming_(false),
       requested_generation_(0),
       completed_generation_(0),
       completed_status_(FrameServiceStatus::SERVICE_RECOVERING) {}
@@ -93,8 +94,16 @@ void FrameCaptureManager::request_restart() {
     work_cv_.notify_all();
 }
 
+void FrameCaptureManager::set_streaming(bool enabled) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        streaming_ = enabled;
+    }
+    work_cv_.notify_all();
+}
+
 void FrameCaptureManager::maybe_start_jpeg_warmup(const CapturedFrame& frame) {
-    if (frame.metadata.pixel_format != "nv12" ||
+    if (frame.image || frame.metadata.pixel_format != "nv12" ||
         (have_jpeg_warmup_key_ && frame.metadata.width == jpeg_warmup_width_ &&
          frame.metadata.height == jpeg_warmup_height_)) {
         return;
@@ -355,18 +364,37 @@ void FrameCaptureManager::run() {
                        static_cast<unsigned long long>(idle_requested_generation),
                        static_cast<unsigned long long>(idle_completed_generation));
 
+        bool stream_active = options_.keep_streamon;
+        bool stream_warmed = false;
         while (running_) {
             uint64_t generation = 0;
+            bool streaming = false;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
+                // The worker alone owns STREAMON/OFF, including the transition
+                // back to idle after the last video subscriber disconnects.
+                if (!streaming_) stream_warmed = false;
+                if (!streaming_ && stream_active && !options_.keep_streamon) {
+                    lock.unlock();
+                    const bool paused = source_->pause();
+                    stream_active = false;
+                    stream_warmed = false;
+                    if (!paused) {
+                        recover(&backoff_ms, options_.recovery_max_backoff_ms,
+                                "pause failed", true);
+                        break;
+                    }
+                    lock.lock();
+                }
                 work_cv_.wait(lock, [&]() {
-                    return !running_ || restart_requested_ ||
+                    return !running_ || restart_requested_ || streaming_ ||
                            completed_generation_ < requested_generation_;
                 });
                 if (!running_) {
                     break;
                 }
-                if (!restart_requested_) {
+                streaming = streaming_;
+                if (!restart_requested_ && completed_generation_ < requested_generation_) {
                     generation = requested_generation_;
                 }
             }
@@ -387,7 +415,7 @@ void FrameCaptureManager::run() {
             CapturedFrame frame;
             const std::chrono::steady_clock::time_point cycle_started =
                 std::chrono::steady_clock::now();
-            AICO_LOG_INFO("capture", "cycle_started",
+            if (!streaming || !stream_warmed) AICO_LOG_INFO("capture", "cycle_started",
                            "generation=%llu keep_streamon=%d warmup_frames=%d",
                            static_cast<unsigned long long>(generation),
                            options_.keep_streamon ? 1 : 0, options_.warmup_frames);
@@ -397,7 +425,9 @@ void FrameCaptureManager::run() {
             uint64_t pause_elapsed_ms = 0;
             const std::chrono::steady_clock::time_point resume_started =
                 std::chrono::steady_clock::now();
-            const bool resumed = options_.keep_streamon || source_->resume();
+            const bool resumed = stream_active || source_->resume();
+            stream_active = resumed;
+            const int warmup_frames = streaming && stream_warmed ? 0 : options_.warmup_frames;
             resume_elapsed_ms = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - resume_started).count());
@@ -405,13 +435,13 @@ void FrameCaptureManager::run() {
             bool warmed_up = resumed;
             const std::chrono::steady_clock::time_point warmup_started =
                 std::chrono::steady_clock::now();
-            if (warmed_up && options_.warmup_frames > 0) {
+            if (warmed_up && warmup_frames > 0) {
                 AICO_LOG_INFO("capture", "warmup_started",
                                "generation=%llu frames=%d",
                                static_cast<unsigned long long>(generation),
                                options_.warmup_frames);
             }
-            for (int i = 0; warmed_up && i < options_.warmup_frames; ++i) {
+            for (int i = 0; warmed_up && i < warmup_frames; ++i) {
                 warmed_up = source_->discard();
             }
             warmup_elapsed_ms = static_cast<uint64_t>(
@@ -419,19 +449,21 @@ void FrameCaptureManager::run() {
                     std::chrono::steady_clock::now() - warmup_started).count());
             bool captured = false;
             if (warmed_up) {
-                AICO_LOG_INFO("capture", "frame_read_started",
+                if (!streaming || !stream_warmed) AICO_LOG_INFO("capture", "frame_read_started",
                                "generation=%llu",
                                static_cast<unsigned long long>(generation));
                 const std::chrono::steady_clock::time_point frame_started =
                     std::chrono::steady_clock::now();
-                captured = source_->capture(&frame);
+                captured = streaming ? source_->capture_stream(&frame) : source_->capture(&frame);
                 frame_elapsed_ms = static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - frame_started).count());
             }
             const std::chrono::steady_clock::time_point pause_started =
                 std::chrono::steady_clock::now();
-            const bool paused = options_.keep_streamon || source_->pause();
+            const bool paused = streaming || options_.keep_streamon || source_->pause();
+            stream_active = (streaming || options_.keep_streamon) && resumed;
+            stream_warmed = streaming && captured;
             pause_elapsed_ms = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - pause_started).count());
@@ -440,7 +472,7 @@ void FrameCaptureManager::run() {
                 std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - cycle_started).count());
             if (ok) {
-                AICO_LOG_INFO("capture", "cycle_completed",
+                if (!streaming) AICO_LOG_INFO("capture", "cycle_completed",
                                "generation=%llu ok=1 elapsed_ms=%llu resume_ms=%llu warmup_ms=%llu frame_read_ms=%llu pause_ms=%llu bytes=%zu width=%u height=%u format=%s",
                                static_cast<unsigned long long>(generation),
                                static_cast<unsigned long long>(cycle_elapsed_ms),
@@ -470,14 +502,25 @@ void FrameCaptureManager::run() {
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                completed_generation_ = generation;
-                completed_status_ = ok ? FrameServiceStatus::OK
-                                       : FrameServiceStatus::SERVICE_RECOVERING;
-                if (ok) {
-                    completed_frame_ = std::move(frame);
-                } else {
-                    completed_frame_ = CapturedFrame();
+                if (generation > 0) {
+                    completed_generation_ = generation;
+                    completed_status_ = ok ? FrameServiceStatus::OK
+                                           : FrameServiceStatus::SERVICE_RECOVERING;
+                    if (ok) {
+                        // A request queued before streaming started still needs
+                        // its result; the stream takes ownership below.
+                        completed_frame_ = streaming ? frame : std::move(frame);
+                        if (completed_frame_.image && completed_frame_.data.empty() &&
+                            !completed_frame_.image->copy_raw(&completed_frame_.data)) {
+                            completed_status_ = FrameServiceStatus::INTERNAL_ERROR;
+                        }
+                    } else {
+                        completed_frame_ = CapturedFrame();
+                    }
                 }
+            }
+            if (ok && streaming) {
+                server_->publish_stream_frame(frame.metadata, std::move(frame.data), std::move(frame.image));
             }
             capture_cv_.notify_all();
 
@@ -492,7 +535,7 @@ void FrameCaptureManager::run() {
             captured_since_open = true;
             backoff_ms = initial_backoff_ms();
             server_->set_state("RUNNING");
-            AICO_LOG_INFO("capture", "worker_idle",
+            if (!streaming) AICO_LOG_INFO("capture", "worker_idle",
                            "open_attempt=%llu stream_active=%d requested_generation=%llu completed_generation=%llu",
                            static_cast<unsigned long long>(open_attempt),
                            options_.keep_streamon ? 1 : 0,

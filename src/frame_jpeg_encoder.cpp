@@ -28,6 +28,46 @@ extern "C" {
 namespace aico {
 
 namespace {
+std::vector<VENC_CHN> venc_channel_candidates();
+
+struct JpegChannels {
+    std::mutex mutex;
+    bool used[VENC_MAX_CHN_NUM]{};
+};
+
+JpegChannels& jpeg_channels() {
+    // Outlive the static encoders that release their channels at shutdown.
+    static JpegChannels* channels = new JpegChannels();
+    return *channels;
+}
+
+RK_S32 create_jpeg_channel(VENC_CHN* channel, const VENC_CHN_ATTR_S& attribute) {
+    JpegChannels& channels = jpeg_channels();
+    std::lock_guard<std::mutex> lock(channels.mutex);
+    RK_S32 last_status = RK_ERR_VENC_BUSY;
+    for (VENC_CHN candidate : venc_channel_candidates()) {
+        // Some Rockit versions return success for CreateChn on a channel
+        // already owned by this process. Track ownership before calling MPI.
+        if (channels.used[candidate]) continue;
+        last_status = RK_MPI_VENC_CreateChn(candidate, &attribute);
+        if (last_status == RK_SUCCESS) {
+            channels.used[candidate] = true;
+            *channel = candidate;
+            return RK_SUCCESS;
+        }
+        if (last_status != RK_ERR_VENC_EXIST && last_status != RK_ERR_VENC_BUSY)
+            return last_status;
+    }
+    return last_status;
+}
+
+void destroy_jpeg_channel(VENC_CHN channel) {
+    JpegChannels& channels = jpeg_channels();
+    std::lock_guard<std::mutex> lock(channels.mutex);
+    RK_MPI_VENC_DestroyChn(channel);
+    channels.used[channel] = false;
+}
+
 void crop_black_bars_bgr(const cv::Mat& bgr, cv::Mat& dst,
                          uint32_t* out_crop_x = nullptr, uint32_t* out_crop_y = nullptr,
                          unsigned char threshold = 15, uint32_t minimal_width = 0,
@@ -238,7 +278,7 @@ private:
         attr.stRcAttr.stMjpegFixQp.fr32DstFrameRateDen = 1;
         attr.stRcAttr.stMjpegFixQp.u32Qfactor = static_cast<RK_U32>(quality);
 
-        RK_S32 ret = RK_MPI_VENC_CreateChn(channel_, &attr);
+        RK_S32 ret = create_jpeg_channel(&channel_, attr);
         if (ret != RK_SUCCESS) {
             if (ret == RK_ERR_VENC_NOT_SUPPORT) {
                 permanently_unavailable_ = true;
@@ -348,7 +388,7 @@ private:
             if (receiving_) {
                 RK_MPI_VENC_StopRecvFrame(channel_);
             }
-            RK_MPI_VENC_DestroyChn(channel_);
+            destroy_jpeg_channel(channel_);
             channel_created_ = false;
             receiving_ = false;
         }
@@ -515,11 +555,72 @@ public:
         return false;
     }
 
+    bool encode_dma(void* block, uint32_t width, uint32_t height,
+                    uint32_t virtual_width, uint32_t virtual_height,
+                    uint64_t pts, int quality, std::vector<uint8_t>* output,
+                    uint32_t crop_x, uint32_t crop_y,
+                    uint32_t crop_width, uint32_t crop_height) {
+        const auto started = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!block || !output || width == 0 || height == 0 ||
+            (width & 1U) || (height & 1U) || virtual_width < width ||
+            virtual_height < height || (virtual_height & 15U) ||
+            crop_width == 0 || crop_height == 0 ||
+            crop_width > width || crop_height > height ||
+            crop_x > width - crop_width || crop_y > height - crop_height ||
+            ((crop_x | crop_y | crop_width | crop_height) & 1U) ||
+            std::chrono::steady_clock::now() < retry_after_) return false;
+        if (ensure_channel_locked(width, height, true) &&
+            set_dma_crop_locked(crop_x, crop_y, crop_width, crop_height) &&
+            encode_block_locked(block, width, height, virtual_width, virtual_height,
+                                pts, quality, output)) {
+            if (++dma_encoded_frames_ == 1 || dma_encoded_frames_ % 300 == 0) {
+                AICO_LOG_INFO("jpeg", "venc_dma_encoded",
+                               "channel=%d width=%u height=%u frames=%llu elapsed_us=%lld",
+                               channel_, width, height,
+                               static_cast<unsigned long long>(dma_encoded_frames_),
+                               static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - started).count()));
+            }
+            return true;
+        }
+        reset_locked();
+        retry_after_ = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(kNv12VencRetryCooldownMs);
+        return false;
+    }
+
     void set_warmup_pending(bool pending) {
         warmup_pending_.store(pending);
     }
 
 private:
+    bool set_dma_crop_locked(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+        if (crop_configured_ && x == crop_x_ && y == crop_y_ &&
+            width == crop_width_ && height == crop_height_) return true;
+        VENC_CHN_PARAM_S parameter{};
+        if (RK_MPI_VENC_StopRecvFrame(channel_) != RK_SUCCESS ||
+            RK_MPI_VENC_GetChnParam(channel_, &parameter) != RK_SUCCESS) return false;
+        // Keep the source channel and DMA layout fixed when changing crop.
+        // Explicit full-frame crops also clear the RV1106's retained offset.
+        parameter.stCropCfg.enCropType = VENC_CROP_ONLY;
+        parameter.stCropCfg.stCropRect.s32X = static_cast<RK_S32>(x);
+        parameter.stCropCfg.stCropRect.s32Y = static_cast<RK_S32>(y);
+        parameter.stCropCfg.stCropRect.u32Width = width;
+        parameter.stCropCfg.stCropRect.u32Height = height;
+        const RK_S32 ret = RK_MPI_VENC_SetChnParam(channel_, &parameter);
+        if (ret != RK_SUCCESS) {
+            AICO_LOG_WARN("jpeg", "venc_dma_crop_failed", "channel=%d status=%#x", channel_, ret);
+            return false;
+        }
+        crop_x_ = x;
+        crop_y_ = y;
+        crop_width_ = width;
+        crop_height_ = height;
+        crop_configured_ = true;
+        return true;
+    }
+
     bool encode_once_locked(const std::vector<uint8_t>& nv12,
                             uint32_t width,
                             uint32_t height,
@@ -549,6 +650,13 @@ private:
             return false;
         }
 
+        return encode_block_locked(input_block_, width, height, virtual_width_,
+                                   virtual_height_, pts, quality, output);
+    }
+
+    bool encode_block_locked(MB_BLK input, uint32_t width, uint32_t height,
+                             uint32_t virtual_width, uint32_t virtual_height,
+                             uint64_t pts, int quality, std::vector<uint8_t>* output) {
         RK_S32 ret = RK_SUCCESS;
         const int qfactor = std::max(1, std::min(99, quality));
         if (qfactor != quality_) {
@@ -573,11 +681,11 @@ private:
         }
 
         VIDEO_FRAME_INFO_S input_frame{};
-        input_frame.stVFrame.pMbBlk = input_block_;
+        input_frame.stVFrame.pMbBlk = input;
         input_frame.stVFrame.u32Width = width;
         input_frame.stVFrame.u32Height = height;
-        input_frame.stVFrame.u32VirWidth = virtual_width_;
-        input_frame.stVFrame.u32VirHeight = virtual_height_;
+        input_frame.stVFrame.u32VirWidth = virtual_width;
+        input_frame.stVFrame.u32VirHeight = virtual_height;
         input_frame.stVFrame.enPixelFormat = RK_FMT_YUV420SP;
         input_frame.stVFrame.enCompressMode = COMPRESS_MODE_NONE;
         input_frame.stVFrame.u64PTS = pts;
@@ -641,7 +749,7 @@ private:
         return copied;
     }
 
-    bool ensure_channel_locked(uint32_t width, uint32_t height) {
+    bool ensure_channel_locked(uint32_t width, uint32_t height, bool external_input = false) {
         if (channel_ >= 0 && width_ == width && height_ == height) {
             return true;
         }
@@ -682,22 +790,25 @@ private:
             return false;
         }
 
-        MB_POOL_CONFIG_S pool_config{};
-        pool_config.u64MBSize = input_size_;
-        pool_config.u32MBCnt = 1;
-        pool_config.enAllocType = MB_ALLOC_TYPE_DMA;
-        pool_config.bPreAlloc = RK_TRUE;
-        input_pool_ = RK_MPI_MB_CreatePool(&pool_config);
-        if (input_pool_ == MB_INVALID_POOLID) {
-            AICO_LOG_ERROR("jpeg", "venc_input_pool_create_failed", "bytes=%u", input_size_);
-            reset_locked();
-            return false;
-        }
-        input_block_ = RK_MPI_MB_GetMB(input_pool_, input_size_, RK_TRUE);
-        if (!input_block_) {
-            AICO_LOG_ERROR("jpeg", "venc_input_alloc_failed", "bytes=%u", input_size_);
-            reset_locked();
-            return false;
+        if (!external_input) {
+            MB_POOL_CONFIG_S pool_config{};
+            pool_config.u64MBSize = input_size_;
+            pool_config.u32MBCnt = 1;
+            pool_config.enAllocType = MB_ALLOC_TYPE_DMA;
+            pool_config.enRemapMode = MB_REMAP_MODE_CACHED;
+            pool_config.bPreAlloc = RK_TRUE;
+            input_pool_ = RK_MPI_MB_CreatePool(&pool_config);
+            if (input_pool_ == MB_INVALID_POOLID) {
+                AICO_LOG_ERROR("jpeg", "venc_input_pool_create_failed", "bytes=%u", input_size_);
+                reset_locked();
+                return false;
+            }
+            input_block_ = RK_MPI_MB_GetMB(input_pool_, input_size_, RK_TRUE);
+            if (!input_block_) {
+                AICO_LOG_ERROR("jpeg", "venc_input_alloc_failed", "bytes=%u", input_size_);
+                reset_locked();
+                return false;
+            }
         }
 
         VENC_CHN_ATTR_S attribute{};
@@ -729,28 +840,10 @@ private:
         attribute.stRcAttr.stMjpegFixQp.fr32DstFrameRateDen = 1;
         attribute.stRcAttr.stMjpegFixQp.u32Qfactor = kDefaultScreenshotJpegQuality;
 
-        const std::vector<VENC_CHN> candidates = venc_channel_candidates();
-        RK_S32 last_collision = RK_SUCCESS;
-        for (size_t i = 0; i < candidates.size(); ++i) {
-            const VENC_CHN candidate = candidates[i];
-            ret = RK_MPI_VENC_CreateChn(candidate, &attribute);
-            if (ret == RK_SUCCESS) {
-                channel_ = candidate;
-                break;
-            }
-            if (ret == RK_ERR_VENC_EXIST || ret == RK_ERR_VENC_BUSY) {
-                last_collision = ret;
-                continue;
-            }
-            AICO_LOG_ERROR("jpeg", "venc_channel_create_failed",
-                            "channel=%d width=%u height=%u status=%#x",
-                            candidate, width, height, ret);
-            reset_locked();
-            return false;
-        }
-        if (channel_ < 0) {
+        ret = create_jpeg_channel(&channel_, attribute);
+        if (ret != RK_SUCCESS) {
             AICO_LOG_ERROR("jpeg", "venc_channels_unavailable",
-                            "candidates=%zu status=%#x", candidates.size(), last_collision);
+                            "width=%u height=%u status=%#x", width, height, ret);
             reset_locked();
             return false;
         }
@@ -780,7 +873,7 @@ private:
     void reset_locked() {
         if (channel_ >= 0) {
             RK_MPI_VENC_StopRecvFrame(channel_);
-            RK_MPI_VENC_DestroyChn(channel_);
+            destroy_jpeg_channel(channel_);
             channel_ = -1;
         }
         if (input_block_) {
@@ -802,6 +895,7 @@ private:
         horizontal_stride_ = 0;
         input_size_ = 0;
         quality_ = 0;
+        crop_configured_ = false;
     }
 
     std::mutex mutex_;
@@ -818,6 +912,9 @@ private:
     uint32_t horizontal_stride_ = 0;
     uint32_t input_size_ = 0;
     int quality_ = 0;
+    uint64_t dma_encoded_frames_ = 0;
+    uint32_t crop_x_ = 0, crop_y_ = 0, crop_width_ = 0, crop_height_ = 0;
+    bool crop_configured_ = false;
 };
 
 RockitNv12JpegEncoder& nv12_jpeg_encoder() {
@@ -1136,6 +1233,24 @@ bool encode_yuv_to_jpeg_hw(const std::vector<uint8_t>& yuv_data,
                                    encoded_metadata.height, quality, output,
                                    nullptr, nullptr, nullptr, nullptr,
                                    0, false, false);
+}
+
+bool frame_dma_capture_enabled() {
+    const char* mode = std::getenv("FRAME_SERVICE_DMA_CAPTURE");
+    return (!mode || std::strcmp(mode, "0") != 0) && hardware_jpeg_enabled();
+}
+
+bool encode_nv12_dma_to_jpeg(void* block, uint32_t width, uint32_t height,
+                             uint32_t virtual_width, uint32_t virtual_height,
+                             uint64_t pts, int quality, std::vector<uint8_t>* output,
+                             uint32_t crop_x, uint32_t crop_y,
+                             uint32_t crop_width, uint32_t crop_height) {
+    if (!hardware_jpeg_enabled()) return false;
+    static RockitNv12JpegEncoder encoder;
+    return encoder.encode_dma(block, width, height, virtual_width, virtual_height,
+                              pts, quality, output, crop_x, crop_y,
+                              crop_width ? crop_width : width,
+                              crop_height ? crop_height : height);
 }
 
 bool encode_yuv_to_jpeg_hw_with_crop(const std::vector<uint8_t>& yuv_data,

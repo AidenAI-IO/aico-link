@@ -100,7 +100,9 @@ add_library(aico STATIC
     src/frame_ipc.cpp
     src/frame_capture_manager.cpp
     src/frame_camera_capture_source.cpp
+    src/frame_dma_buffer.cpp
     src/rk628_hdmi_mode.cpp
+    src/rk628_signal_diagnostics.cpp
     src/frame_layout.cpp
     src/frame_processing.cpp
     src/frame_ring_buffer.cpp
@@ -124,6 +126,8 @@ target_include_directories(aico
         ${CMAKE_SOURCE_DIR}/src
         ${AICO_ROCKIT_INCLUDE_DIR}
         ${OpenCV_INCLUDE_DIRS}
+    PRIVATE
+        ${SDK_PATH}/media/rga/release_rga_rv1106_arm-rockchip830-linux-uclibcgnueabihf/include/rga
 )
 
 # DTLN's dense DSP stages must retain the tested ARM NEON acceleration.

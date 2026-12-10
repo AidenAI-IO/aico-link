@@ -2,6 +2,7 @@
 
 #include "frame_ring_buffer.h"
 #include "uds_server.h"
+#include "cJSON/cJSON.h"
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -32,13 +33,22 @@ public:
 
     void set_state(const std::string& state);
     void set_capture_handler(const CaptureHandler& handler);
+    // The handler must only signal the capture worker, without calling back
+    // into this server. It is invoked under mutex_ to order subscriptions.
+    // Replacements apply when the next subscription group starts.
+    void set_stream_handler(const std::function<void(bool)>& handler);
+    void publish_stream_frame(const FrameMetadata& metadata, std::vector<uint8_t>&& data,
+                               std::shared_ptr<const FrameImage> image = {});
     void set_restart_handler(const std::function<void()>& handler);
     void record_recovery(const std::string& error, bool count_failure);
 
 private:
     void handle_request(const UdsMessage& request, int fd);
+    void serve_video_stream(cJSON* request, int fd);
+    FrameServiceStatus write_frame_response(int fd, const char* method,
+                                            const std::shared_ptr<const FrameBufferFrame>& frame,
+                                            bool stale, cJSON* request);
     bool is_recovering() const;
-    uint64_t frame_age_ms() const;
     void record_serve_latency(uint64_t started_ns);
     void record_capture_copy_latency(uint64_t started_ns);
     double avg_frame_serve_latency_ms() const;
@@ -56,6 +66,10 @@ private:
     std::condition_variable frame_cv_;
     std::condition_variable payload_cv_;
     CaptureHandler capture_handler_;
+    std::function<void(bool)> stream_handler_;
+    std::function<void(bool)> active_stream_handler_;
+    uint32_t active_video_streams_;
+    std::shared_ptr<const FrameBufferFrame> stream_frame_;
     std::function<void()> restart_handler_;
     uint64_t on_demand_latest_seq_;
     uint64_t on_demand_capture_ts_ns_;

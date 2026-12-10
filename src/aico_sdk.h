@@ -185,6 +185,10 @@ public:
 
     // Get a single frame (blocking)
     bool get_frame(VideoFrame& frame);
+    // Holds the dequeued frame until release_frame(). The exported DMA fd is
+    // borrowed and remains valid until stop(); only zero-offset planes qualify.
+    bool get_frame_timeout(VideoFrame& frame, int timeout_ms);
+    int frame_dma_fd();
 
     // Get a single frame and copy it into a caller-owned buffer.
     bool capture_frame(VideoFrame& frame, std::vector<uint8_t>& buffer);

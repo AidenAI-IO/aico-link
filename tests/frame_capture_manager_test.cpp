@@ -3,6 +3,7 @@
 #include "frame_capture_manager.h"
 #include "frame_service_client.h"
 #include "frame_service_server.h"
+#include "uds_client.h"
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -212,6 +213,7 @@ bool wait_for_source_open(FakeCaptureSource* source) {
 }
 
 void connect_on_demand_capture(FrameServiceServer* server, FrameCaptureManager* manager) {
+    server->set_stream_handler([manager](bool enabled) { manager->set_streaming(enabled); });
     server->set_capture_handler(
         [manager](uint32_t timeout_ms, FrameMetadata* meta, std::vector<uint8_t>* data) {
             CapturedFrame frame;
@@ -672,6 +674,117 @@ TEST_CASE("FrameCaptureManager honors a bounded on-demand request timeout") {
     REQUIRE(client.latest_frame(0, 1000, &frame) == FrameServiceStatus::OK);
     CHECK(frame.metadata.capture_ts_ns == 50);
 
+    manager.stop();
+    server.stop();
+}
+
+TEST_CASE("video subscribers share continuous capture and screenshots then restore idle policy") {
+    bool keep_streamon = false;
+    SUBCASE("pause between captures") {}
+    SUBCASE("keep stream on between captures") { keep_streamon = true; }
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 4);
+    FakeCaptureSource source;
+    source.frames.push_back(nv12_frame(100, 4, 2));
+    source.repeat_last = true;
+    source.capture_delay_ms = 10;
+    FrameCaptureManagerOptions options;
+    options.keep_streamon = keep_streamon;
+    options.warmup_frames = 2;
+    FrameCaptureManager manager(&source, &server, options);
+    connect_on_demand_capture(&server, &manager);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    REQUIRE(manager.start());
+    REQUIRE(wait_for_source_open(&source));
+    aico::VideoStreamOptions stream_options;
+    stream_options.format = "raw";
+    stream_options.fps = 60;
+    aico::FrameVideoStream first;
+    REQUIRE(first.open(socket_path.path.c_str(), stream_options) == FrameServiceStatus::OK);
+    FrameResult frame;
+    REQUIRE(first.read_frame(&frame) == FrameServiceStatus::OK);
+    const uint64_t first_seq = frame.metadata.seq;
+    REQUIRE(first.read_frame(&frame) == FrameServiceStatus::OK);
+    CHECK(frame.metadata.seq > first_seq);
+    CHECK(frame.data == nv12_frame(100, 4, 2).data);
+
+    FrameServiceClient client(socket_path.path.c_str());
+    FrameResult screenshot;
+    REQUIRE(client.latest_frame(0, 1000, &screenshot) == FrameServiceStatus::OK);
+    CHECK(screenshot.metadata.seq >= frame.metadata.seq);
+    CHECK(screenshot.data == frame.data);
+    // Raw screenshots still support the existing crop parameters while video
+    // owns the capture channel.
+    aico::UdsMessage cropped;
+    REQUIRE(aico::uds_request_once(socket_path.path,
+        R"({"method":"latest_frame","format":"raw","crop_black":true,"minimal_width":2})",
+        {}, &cropped) == FrameServiceStatus::OK);
+    CHECK(cropped.payload.size() == 6);
+    CHECK(source.resumed_count() == (keep_streamon ? 0 : 1));
+    CHECK(source.paused_count() == (keep_streamon ? 0 : 1));
+    CHECK(source.discarded_count() == 2);
+
+    aico::FrameVideoStream second;
+    REQUIRE(second.open(socket_path.path.c_str(), stream_options) == FrameServiceStatus::OK);
+    REQUIRE(second.read_frame(&frame) == FrameServiceStatus::OK);
+    HealthResult health;
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.active_video_streams == 2);
+    first.close();
+    for (int i = 0; i < 100; ++i) {
+        REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+        if (health.active_video_streams == 1) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(health.active_video_streams == 1);
+    REQUIRE(second.read_frame(&frame) == FrameServiceStatus::OK);
+    second.close();
+    for (int i = 0; i < 100; ++i) {
+        REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+        if (health.active_video_streams == 0 &&
+            source.paused_count() == (keep_streamon ? 0 : 2)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(health.active_video_streams == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const int captures = source.capture_count();
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    CHECK(source.capture_count() == captures);
+    REQUIRE(client.latest_frame(0, 1000, &screenshot) == FrameServiceStatus::OK);
+    CHECK(screenshot.metadata.seq > frame.metadata.seq);
+    CHECK(source.resumed_count() == (keep_streamon ? 0 : 2));
+    CHECK(source.paused_count() == (keep_streamon ? 0 : 3));
+    manager.stop();
+    server.stop();
+}
+
+TEST_CASE("video capture failure ends subscriptions and allows fresh on-demand recovery") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    FakeCaptureSource source;
+    source.frames.push_back(nv12_frame(100, 4, 2));
+    source.repeat_last = true;
+    source.capture_delay_ms = 10;
+    source.fail_after = 1;
+    FrameCaptureManagerOptions options;
+    options.recovery_initial_backoff_ms = 200;
+    options.recovery_max_backoff_ms = 200;
+    FrameCaptureManager manager(&source, &server, options);
+    connect_on_demand_capture(&server, &manager);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    REQUIRE(manager.start());
+    REQUIRE(wait_for_source_ready(&source));
+    aico::VideoStreamOptions stream_options;
+    stream_options.format = "raw";
+    aico::FrameVideoStream stream;
+    REQUIRE(stream.open(socket_path.path.c_str(), stream_options) == FrameServiceStatus::OK);
+    FrameResult frame;
+    REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
+    CHECK(stream.read_frame(&frame) == FrameServiceStatus::SERVICE_RECOVERING);
+    CHECK(stream.read_frame(&frame) == FrameServiceStatus::TRANSPORT_ERROR);
+    FrameServiceClient client(socket_path.path.c_str());
+    REQUIRE(client.latest_frame(0, 1000, &frame) == FrameServiceStatus::OK);
+    CHECK(frame.data == nv12_frame(100, 4, 2).data);
     manager.stop();
     server.stop();
 }

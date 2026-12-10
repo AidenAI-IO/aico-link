@@ -50,17 +50,17 @@ func TestDebugUTGSnapshot(t *testing.T) {
 	}
 }
 
-func TestDebugRoutes(t *testing.T) {
+func TestCoordinateDebugRoutes(t *testing.T) {
 	handler := (&Server{}).Handler()
-	for _, path := range []string{"/debug", "/coordinate-debug", "/coordinate-debug.html"} {
+	for _, path := range []string{"/debug", "/video-preview", "/coordinate-debug", "/coordinate-debug.html"} {
 		r := httptest.NewRecorder()
 		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, path, nil))
-		if path == "/debug" {
+		if path == "/debug" || path == "/video-preview" {
 			if r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), "text/html") {
 				t.Fatalf("debug response: %d %v", r.Code, r.Header())
 			}
-		} else if r.Code != http.StatusNotFound || r.Header().Get("Location") != "" {
-			t.Fatalf("removed page %s: %d %v", path, r.Code, r.Header())
+		} else if r.Code != http.StatusTemporaryRedirect || r.Header().Get("Location") != "/debug#coordinate" {
+			t.Fatalf("coordinate redirect %s: %d %v", path, r.Code, r.Header())
 		}
 	}
 }

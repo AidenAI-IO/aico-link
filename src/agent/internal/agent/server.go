@@ -731,6 +731,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
 	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
+	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
+	mux.HandleFunc("/video-preview", s.handleVideoPreview)
+	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebugRedirect)
+	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebugRedirect)
 	mux.HandleFunc("/keyboard-tap-android-keys", s.handleKeyboardTapAndroidKeys)
 
 	mux.HandleFunc("/user_files", s.handleUserFiles)
