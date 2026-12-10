@@ -36,11 +36,36 @@ type shellExecutionConfig struct {
 	temporaryDirectory           string
 	screenshot                   *shellScreenshotExport
 	deviceCLIURL, deviceCLIToken string
+	// deviceCLIDisabled, when set, is the reason device-cli refuses to run in
+	// this shell. Such a shell runs one-shot commands only.
+	deviceCLIDisabled string
+}
+
+// shellNotificationRecordsHint tells the model where original phone
+// notification records live; every shell can read them.
+const shellNotificationRecordsHint = `Original phone-notification records are stored as date-sharded JSONL files under "/userdata/agent/memory/notifications/events/". Each UTC "YYYY-MM-DD.jsonl" file contains one record per line; inspect these files with normal read-only shell utilities and do not modify them. `
+
+// deviceFree returns a copy of t for work that must not touch devices and may
+// run alongside device work: device-cli refuses to run, no screenshot is
+// exported, and only one-shot commands run, so nothing outlives the command.
+func (t *ShellTool) deviceFree(reason string) *ShellTool {
+	execution := t.execution
+	execution.screenshot = nil
+	execution.deviceCLIURL, execution.deviceCLIToken = "", ""
+	execution.deviceCLIDisabled = reason
+	return &ShellTool{execution: execution}
 }
 
 func (t *ShellTool) Name() string { return "shell" }
 
 func (t *ShellTool) Description() string {
+	if t.execution.deviceCLIDisabled != "" {
+		return `Execute a one-shot shell command on the Aico Link hardware controller and read its output. ` +
+			`This shell cannot see or operate the phone or any other device, and device-cli is unavailable here. ` +
+			`Use it for precise time and timezone checks, deterministic calculations with available command-line utilities, reading files, and HTTP requests; proxy settings are already applied. Results describe the controller, not the user's phone. ` +
+			shellNotificationRecordsHint +
+			`Long-running or interactive sessions are not available; each command must finish within its timeout.`
+	}
 	device := ""
 	if t.deviceCLI {
 		device = ` To operate the target UI, call THIS shell tool in the foreground with a command such as {"command":"device-cli swipe 500 800 500 300"}; inspect the attached screenshot state. device-cli is not a tool name. Read phone data with these commands instead of opening an app: the user's current location is "device-cli app location get" (add --accuracy coarse for city or district); health data is "device-cli app health query --metric steps --metric sleep --from TIME --to TIME" (RFC3339, in the phone time zone from state app_time_zone); clipboard, calendar, contacts and notification commands are listed by "device-cli app --help". State app_connected_apps lists the phone data the user connected; if the app is not listed, ask the user to connect it in Aico App under Connected Apps instead of trying. `
@@ -49,11 +74,19 @@ func (t *ShellTool) Description() string {
 		device +
 		`For one-shot commands, pass "command" and read the returned output. Shell can also inspect the controller's precise clock or timezone and perform deterministic calculations with available command-line utilities; these results describe the controller, not the target device shown in screenshots. ` +
 		`When a screenshot has been taken, commands get the latest one the model saw: $AICO_SCREENSHOT_JPEG, and $AICO_SCREENSHOT_PPM as uncompressed binary PPM (header "P6\n<width> <height>\n255\n", then RGB bytes row by row from the top left; readable with the Python standard library), with $AICO_SCREENSHOT_WIDTH and $AICO_SCREENSHOT_HEIGHT. Their pixel coordinates are the screenshot's own: pass a measured point in the units the coordinate tool declares (pixels as measured, or normalized with this width and height). The export happens when a command or background session starts, so a running session's size variables can be stale and its files may already hold a later screen: read each new screenshot with a new one-shot command. ` +
-		`Original phone-notification records are stored as date-sharded JSONL files under "/userdata/agent/memory/notifications/events/". Each UTC "YYYY-MM-DD.jsonl" file contains one record per line; inspect these files with normal read-only shell utilities and do not modify them. ` +
+		shellNotificationRecordsHint +
 		`For interactive or long-running programs, set "background" (or an "action") to start a session that returns a session_id, then drive it with follow-up "action" calls ("poll", "write", "submit", "send_keys", "resize", "stop") carrying that session_id.`
 }
 
 func (t *ShellTool) ArgsSchema() map[string]any {
+	if t.execution.deviceCLIDisabled != "" {
+		return objectArgsSchema(map[string]any{
+			"command": stringArgSchema("Shell command to run."),
+			"timeout": numberArgSchema("Execution timeout in seconds (default 30; max 300)."),
+			"workdir": stringArgSchema("Working directory for the command (default: current directory)."),
+			"pty":     boolArgSchema("Run the command in a pseudo-terminal."),
+		}, "command")
+	}
 	return objectArgsSchema(map[string]any{
 		"command":    stringArgSchema("Shell command to run for foreground execution or background start. Required unless driving an existing session."),
 		"timeout":    numberArgSchema("Execution timeout in seconds (default 30, or 120 for device-cli commands; max 300)."),
@@ -80,6 +113,9 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	}
 
 	_, hasAction := arguments["action"]
+	if (shellBoolArg(arguments, "background") || hasAction) && t.execution.deviceCLIDisabled != "" {
+		return toolErrorResultString(ctx, CodeInvalidArguments, "shell sessions are not available here; run a one-shot command that finishes within its timeout"), nil
+	}
 	if shellBoolArg(arguments, "background") || hasAction {
 		out, err := shellExecuteBackground(ctx, arguments, t.execution)
 		if err != nil {
@@ -112,8 +148,8 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 
 	execution := t.execution
 	var finishDeviceCLI func(bool) error
-	var cliKeyError *ToolError
-	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok {
+	var cliKeyError, cliPermissionError *ToolError
+	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
 			capture.deferObservation = true
 			u, token, closeScope, err := openDeviceCLIScope(execCtx, rt, capture)
@@ -123,6 +159,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 			finishDeviceCLI = func(succeeded bool) error {
 				closeScope()
 				cliKeyError = capture.keyError
+				cliPermissionError = capture.permissionError
 				return capture.finishShell(ctx, rt, succeeded && cliKeyError == nil)
 			}
 			execution.deviceCLIURL, execution.deviceCLIToken = u, token
@@ -146,6 +183,10 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	}
 	if errors.Is(commandContextErr, context.DeadlineExceeded) {
 		return toolErrorResultf(ctx, CodeDeadlineExceeded, "Error: command timed out after %.0f seconds", timeoutSecs), nil
+	}
+	if cliPermissionError != nil {
+		SetToolError(ctx, cliPermissionError)
+		return toolErrorString(cliPermissionError), nil
 	}
 	// A pipe or a later successful command can hide the CLI's nonzero exit.
 	// Report controller-side key failures independently of the shell status.

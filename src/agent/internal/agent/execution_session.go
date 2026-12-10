@@ -163,10 +163,15 @@ func (r *Runtime) FinishWorker(taskID string) {
 	go func() { defer r.workerCleanup.Done(); r.ReleaseWorker(taskID) }()
 }
 
-func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager) {
+// SetWorkerTasks attaches the manager and its Classic foreground adapters.
+func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager, classicTools ...langtools.Tool) {
 	r.userConfigMu.Lock()
 	defer r.userConfigMu.Unlock()
 	r.workerTasks = tasks
+	r.classicTaskTools = nil
+	if tasks != nil {
+		r.classicTaskTools = append([]langtools.Tool(nil), classicTools...)
+	}
 }
 func (r *Runtime) WorkerTasks() *agenttask.Manager {
 	if r == nil {
@@ -175,18 +180,6 @@ func (r *Runtime) WorkerTasks() *agenttask.Manager {
 	r.userConfigMu.RLock()
 	defer r.userConfigMu.RUnlock()
 	return r.workerTasks
-}
-
-func (r *Runtime) EndUserInteraction() { r.waitForWakeup.Request("user ended the conversation") }
-
-// ConfigureUserAgent supplies the same focused tools and instructions to the
-// Classic engine that the realtime engine receives. Call at an idle boundary.
-func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
-	r.userConfigMu.Lock()
-	defer r.userConfigMu.Unlock()
-	r.foregroundTools = append([]langtools.Tool{}, tools...)
-	r.foregroundPrompt = prompt
-	r.configPromptRefresh.Store(true)
 }
 
 // RunWorker isolates task history and cancellation without constructing a
@@ -201,12 +194,13 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		req.Input = taskInput(req.Input, task.Material)
 		req.Turn = NewTextTurnInput(req.Input, nil)
 		req.MaxTokens = task.MaxTokens
+		req.StreamScope.TaskID = taskID
 		return r.runWorker(ctx, req)
 	}
 	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
 		return RunResult{}, errors.New("invalid Worker task ID")
 	}
-	unlock, err := r.lockWorkerExecution(ctx)
+	unlock, err := r.devicePermission.acquire(ctx, taskID)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -244,20 +238,10 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 	return result, err
 }
 
-func (r *Runtime) lockWorkerExecution(ctx context.Context) (func(), error) {
-	r.workerRunGateInit.Do(func() { r.workerRunGate = make(chan struct{}, 1); r.workerRunGate <- struct{}{} })
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-r.workerRunGate:
-	}
-	return func() { r.workerRunGate <- struct{}{} }, nil
-}
-
 // Scheduled execution shares the Worker lane, but retains an explicit context
 // anchor. A cleared/replaced source is an error, never a reason to start over.
 func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt string) (RunResult, error) {
-	unlock, err := r.lockWorkerExecution(ctx)
+	unlock, err := r.devicePermission.acquire(ctx, id)
 	if err != nil {
 		return RunResult{}, err
 	}

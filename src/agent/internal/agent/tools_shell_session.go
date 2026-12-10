@@ -426,6 +426,9 @@ func shellCommandEnv(usePTY bool, execution shellExecutionConfig) []string {
 	// and inherited from the parent environment. TMPDIR is injected command-scoped
 	// to use /userdata/tmp for agent shell commands, avoiding the small /tmp tmpfs (73 MB)
 	// while preventing storage wear from a global TMPDIR override.
+	if execution.deviceCLIDisabled != "" {
+		env = shellEnsureEnv(env, "AICO_DEVICE_CLI_DISABLED", execution.deviceCLIDisabled)
+	}
 	if execution.temporaryDirectory != "" {
 		env = shellEnsureEnv(env, "TMPDIR", execution.temporaryDirectory)
 	}

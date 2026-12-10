@@ -45,6 +45,34 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+it('keeps invalid inline values associated with their field', () => {
+  const commit = vi.fn();
+  render(
+    <ValueField
+      label="Context window"
+      saved={0}
+      parse={() => undefined}
+      onCommit={commit}
+      inline
+    />,
+  );
+  const input = screen.getByRole('textbox', { name: 'Context window' });
+  fireEvent.change(input, { target: { value: '-1' } });
+  fireEvent.blur(input);
+  const error = screen.getByRole('alert');
+  expect(error.textContent).toBe('Enter a valid value.');
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  expect(input.getAttribute('aria-describedby')).toBe(error.id);
+  expect(input.closest('.ds-row--editable')?.parentElement?.parentElement).toBe(
+    error.parentElement,
+  );
+  expect(commit).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: '0' } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(input.getAttribute('aria-invalid')).toBe('false');
+  expect(input.hasAttribute('aria-describedby')).toBe(false);
+});
+
 it('blocks open dropdown choices when disabled and allows them again when enabled', () => {
   const select = vi.fn();
   const picker = (disabled: boolean) => (

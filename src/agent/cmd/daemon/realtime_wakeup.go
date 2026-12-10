@@ -1133,64 +1133,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 	}
 
 	if usesBackendAgent {
-		tools = append(tools,
-			realtimeVoiceToolDefinition(
-				realtimeCreateTaskTool,
-				"Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it. If background work reports that it needs the phone or a device, create it again with kind gui.",
-				map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task": map[string]any{"type": "string", "description": "A self-contained description of the work, preserving the user's intent, constraints, and scope. Include relevant information already established in the conversation; leave unknown information unknown."},
-						"kind": map[string]any{
-							"type": "string",
-							"enum": []string{string(agenttask.KindGUI), string(agenttask.KindBackground)},
-							"description": "gui (the default): anything that needs the phone or another device, including the screen, apps, device state, the user's phone data, sending messages, or any other external action. " +
-								"background: only looking information up without any device, such as a web search, the weather, an encyclopedia entry, or something from memory or earlier conversations; it runs alongside device work. " +
-								"When unsure, use gui.",
-						},
-					},
-					"required": []string{"task"},
-				},
-			),
-			realtimeVoiceToolDefinition(
-				realtimeCancelTaskTool,
-				"Stop work the user wants stopped. If the work already finished but its result has not been told yet, this clears that result. Status cancelling means the stop is still in progress; confirm the stop only when a later result shows status cancelled.",
-				map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_id": map[string]any{"type": "string"},
-					},
-					"required": []string{"task_id"},
-				},
-			),
-			realtimeVoiceToolDefinition(
-				realtimeUpdateTaskTool,
-				"Replace the complete goal of queued, running, or waiting work when the user changes or corrects that same request. Do not use it to add an unrelated request; create a separate task for that. Accepting the new goal does not complete the work. If it returns an error, tell the user you could not update the work.",
-				map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_id": map[string]any{"type": "string"},
-						"task":    map[string]any{"type": "string", "description": "The complete updated goal, including all requirements that still apply."},
-					},
-					"required": []string{"task_id", "task"},
-				},
-			),
-			realtimeVoiceToolDefinition(
-				realtimeQueryTaskTool,
-				"Check the status and result of work you are handling. Pass the task_id you were given, or omit it to list every outstanding task: work still in flight, and finished work whose result you have not been told about yet.",
-				map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"task_id": map[string]any{"type": "string", "description": "Task to report. Omit to list every outstanding task."},
-					},
-				},
-			),
-			realtimeVoiceToolDefinition(
-				realtimeResponseUserActionTool,
-				"Continue work after the user did the device action you asked for. Only call after the user confirms completion. Pass the current action_id and goal_revision from the work update along with what the user did as user_message.",
-				map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}, "action_id": map[string]any{"type": "string"}, "goal_revision": map[string]any{"type": "integer"}}, "required": []string{"task_id", "action_id", "goal_revision", "user_message"}},
-			),
-		)
+		tools = append(tools, agentTaskToolDefinitions(false)...)
 	}
 
 	if runtime != nil && runtime.WorkerTasks() != nil {
@@ -1199,6 +1142,73 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		}
 	}
 	return tools
+}
+
+func agentTaskToolDefinitions(classic bool) []realtimevoice.Tool {
+	createDescription := "Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it. If background work reports that it needs the phone or a device, create it again with kind gui."
+	kindDescription := "gui (the default): anything that needs the phone or another device, including the screen, apps, device state, the user's phone data, sending messages, or any other external action. " +
+		"background: only work that needs no device, such as a web search, the weather, an encyclopedia entry, a calculation, or something from memory or earlier conversations; it runs alongside device work. " +
+		"When unsure, use gui."
+	if classic {
+		createDescription = "Start work that should continue independently of this turn. Handle ordinary device operations and lookups yourself with the available tools. Include a self-contained goal. Acceptance is not completion; report the outcome only when a terminal result is available."
+		kindDescription = "For delegated work only: use background for a device-free lookup, or gui (the default) if the work needs a device."
+	}
+	return []realtimevoice.Tool{
+		realtimeVoiceToolDefinition(
+			realtimeCreateTaskTool,
+			createDescription,
+			map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task": map[string]any{"type": "string", "description": "A self-contained description of the work, preserving the user's intent, constraints, and scope. Include relevant information already established in the conversation; leave unknown information unknown."},
+					"kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{string(agenttask.KindGUI), string(agenttask.KindBackground)},
+						"description": kindDescription,
+					},
+				},
+				"required": []string{"task"},
+			},
+		),
+		realtimeVoiceToolDefinition(
+			realtimeCancelTaskTool,
+			"Stop work the user wants stopped. If the work already finished but its result has not been told yet, this clears that result. Status cancelling means the stop is still in progress; confirm the stop only when a later result shows status cancelled.",
+			map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id": map[string]any{"type": "string"},
+				},
+				"required": []string{"task_id"},
+			},
+		),
+		realtimeVoiceToolDefinition(
+			realtimeUpdateTaskTool,
+			"Replace the complete goal of queued, running, or waiting work when the user changes or corrects that same request. Do not use it to add an unrelated request; create a separate task for that. Accepting the new goal does not complete the work. If it returns an error, tell the user you could not update the work.",
+			map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id": map[string]any{"type": "string"},
+					"task":    map[string]any{"type": "string", "description": "The complete updated goal, including all requirements that still apply."},
+				},
+				"required": []string{"task_id", "task"},
+			},
+		),
+		realtimeVoiceToolDefinition(
+			realtimeQueryTaskTool,
+			"Check the status and result of work you are handling. Pass the task_id you were given, or omit it to list every outstanding task: work still in flight, and finished work whose result you have not been told about yet.",
+			map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"task_id": map[string]any{"type": "string", "description": "Task to report. Omit to list every outstanding task."},
+				},
+			},
+		),
+		realtimeVoiceToolDefinition(
+			realtimeResponseUserActionTool,
+			"Continue work after the user did the device action you asked for. Only call after the user confirms completion. Pass the current action_id and goal_revision from the work update along with what the user did as user_message.",
+			map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "user_message": map[string]any{"type": "string"}, "action_id": map[string]any{"type": "string"}, "goal_revision": map[string]any{"type": "integer"}}, "required": []string{"task_id", "action_id", "goal_revision", "user_message"}},
+		),
+	}
 }
 
 func containsRealtimeVoiceTool(tools []realtimevoice.Tool, name string) bool {

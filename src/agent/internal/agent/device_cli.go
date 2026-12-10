@@ -106,6 +106,7 @@ type deviceCLICapture struct {
 	deferObservation  bool // foreground shell, not standalone HTTP
 	needsScreenshot   bool
 	keyError          *ToolError // first failed key request, even if shell masks its exit status
+	permissionError   *ToolError // permission denial must survive a masked shell exit
 	guardDimensions   [2]int     // screenshot orientation used for coordinates in this shell
 	frame             visualScreenshotObservation
 	drag              compositeDrag
@@ -238,9 +239,18 @@ func openDeviceCLIScope(ctx context.Context, r *Runtime, capture *deviceCLICaptu
 		defer stop()
 		stopOnDisconnect := context.AfterFunc(req.Context(), stop)
 		defer stopOnDisconnect()
-		response, err := executeDeviceCLI(callCtx, toolServer, args, capture)
-		if err != nil {
-			response = ToolInvokeResponse{IsError: true, Error: err.Error()}
+		var response ToolInvokeResponse
+		if lease, ok := callCtx.Value(classicDeviceLeaseKey{}).(*classicDeviceLease); ok && capture.permissionError == nil {
+			capture.permissionError = lease.enter()
+		}
+		if denied := capture.permissionError; denied != nil {
+			response = ToolInvokeResponse{IsError: true, Error: denied.Message, ToolError: denied}
+		} else {
+			result, err := executeDeviceCLI(callCtx, toolServer, args, capture)
+			response = result
+			if err != nil {
+				response = ToolInvokeResponse{IsError: true, Error: err.Error()}
+			}
 		}
 		if len(args) > 0 && args[0] == "key" && response.IsError && capture.keyError == nil {
 			capture.keyError = response.ToolError

@@ -63,6 +63,56 @@ func TestDeviceCLIShellCapturesRealRequestsNotText(t *testing.T) {
 	}
 }
 
+func TestUserAgentClassicDeviceCLISharesWorkerPermission(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl required")
+	}
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 8, 12)), nil); err != nil {
+		t.Fatal(err)
+	}
+	shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{
+		Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString(frame.Bytes()),
+	})}
+	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}}
+	workerDone, err := rt.devicePermission.acquire(context.Background(), "gui-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := &classicDeviceLease{permission: &rt.devicePermission}
+	defer lease.release()
+	ctx := context.WithValue(context.Background(), classicDeviceLeaseKey{}, lease)
+	ctx = context.WithValue(ctx, deviceCLIRuntimeKey{}, rt)
+	call := func(command string) ToolResult {
+		return executeToolCall(ctx, ToolCallExecution{
+			Specs:  NewToolSpecs([]langtools.Tool{&ShellTool{}}),
+			Action: schema.AgentAction{Tool: "shell", ToolInput: jsonString(map[string]string{"command": command})},
+		}).Result
+	}
+	if got := call(`printf local`); got.IsError() || got.Output != "local" {
+		t.Fatalf("Worker blocked a non-device command: %+v", got)
+	}
+	const look = `curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["look"]' "$AICO_DEVICE_CLI_URL/command"; true`
+	got := call(look)
+	if got.Error == nil || got.Error.Code != CodeDeviceBusy || got.Error.Details["task_id"] != "gui-123" || len(shot.inputs) != 0 {
+		t.Fatalf("busy call reached the device or lost the owner: %+v", got)
+	}
+	workerDone()
+	if got := call(look); got.IsError() || len(got.deviceFrame.ImageBytes) == 0 {
+		t.Fatalf("Classic could not observe the released device: %+v", got)
+	}
+	if release, _, _ := rt.devicePermission.tryAcquire("next-worker"); release != nil {
+		release()
+		t.Fatal("Worker acquired permission between Classic device commands")
+	}
+	lease.release()
+	if release, _, _ := rt.devicePermission.tryAcquire("next-worker"); release == nil {
+		t.Fatal("Classic kept permission after the turn ended")
+	} else {
+		release()
+	}
+}
+
 func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl required")

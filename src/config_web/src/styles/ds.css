@@ -395,6 +395,17 @@
   color: var(--color-danger);
 }
 
+.ds-value-field__error {
+  margin: 0;
+  line-height: var(--font-line-caption);
+  overflow-wrap: anywhere;
+}
+
+/* Match the grouped row's leading inset; form cards already provide their own padding. */
+.ds-value-field__error--inline {
+  padding: 0 var(--space-lg) var(--space-md);
+}
+
 /* ---- Switch -------------------------------------------------------------- */
 
 .ds-switch {

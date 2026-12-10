@@ -12,10 +12,49 @@ import (
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/routines"
 	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
 )
+
+func TestUserAgentClassicCombinesRuntimeAndTaskTools(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "stt", Instruction: defaultInstruction, Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("background", "create_agent_task", `{}`),
+		toolCallResponse("standby", toolWaitForWakeup, `{"reason":"user asked"}`),
+	}}
+	tools := NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}, WithWaitForWakeupController(NewWaitForWakeupController()))
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The runtime must present both catalogs to the same model turn.
+	r.SetWorkerTasks(&agenttask.Manager{}, &staticTool{name: "create_agent_task", output: "accepted"})
+
+	result, err := r.Run(context.Background(), RunRequest{Input: "Go to standby"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.WaitForWakeupRequested || result.WaitForWakeupReason != "user asked" {
+		t.Fatalf("Classic standby tool did not end the turn: requested=%t, reason=%q", result.WaitForWakeupRequested, result.WaitForWakeupReason)
+	}
+	if len(model.tools) < 2 {
+		t.Fatal("model did not continue after the task tool call")
+	}
+	var direct, background bool
+	for _, tool := range model.tools[0] {
+		if tool.Function != nil {
+			direct = direct || tool.Function.Name == toolWaitForWakeup
+			background = background || tool.Function.Name == "create_agent_task"
+		}
+	}
+	if !direct || !background {
+		t.Fatalf("first model turn missing tools: direct=%t task=%t", direct, background)
+	}
+}
 
 func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
@@ -25,7 +64,6 @@ func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	r.ConfigureUserAgent(nil, "Answer conversationally. Delegate device work.")
 	if _, err := r.Run(context.Background(), RunRequest{Input: "user topic"}); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +320,6 @@ func TestUserAgentFirstClassicTurnRetainsImportedHistory(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	r.ConfigureUserAgent(nil, "continue conversation")
 	if _, err := r.Run(context.Background(), RunRequest{Input: "next topic"}); err != nil {
 		t.Fatal(err)
 	}
