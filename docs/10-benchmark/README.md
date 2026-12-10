@@ -724,7 +724,7 @@ and installs the APK only when the versions differ. Every pooled device gets
 the App and the routing setup, because any of them may receive an Aico App case. The job summary records the
 release filename, installed `versionCode`, and whether installation was reused; when an APK is
 downloaded, it also records its SHA-256. A republished APK with the same
-`versionCode` is treated as the same release. Installation runs once per job. CI retries connection errors during release lookup and download. Each APK transfer can take up to 20 minutes and is retried if throughput stays below 1 KiB/s for 90 seconds. On runners with direct routes to specific services, the optional repository variable `BENCHMARK_NO_PROXY` adds comma-separated hosts to the proxy bypass list.
+`versionCode` is treated as the same release. Installation runs once per job.
 When installation or emulator routing fails, only the Aico App cases fail
 with `aidenbridge_setup_failed`; every other case still runs and publishes,
 and the job still fails.
