@@ -1029,6 +1029,66 @@ func TestRealtimeRejectedChatRetriesAfterSupersededAutomaticReply(t *testing.T) 
 	}
 }
 
+func TestRealtimeCancelRejectedChatWhileSupersededReplyEnds(t *testing.T) {
+	var interruptErr error
+	s, bridge, done := startBusyTestSessionWithCapabilities(t, 5*time.Second, false, &interruptErr, 100*time.Millisecond,
+		realtimevoice.Capabilities{EmitsSpeechEvents: true, SpeechStopExpectsResponse: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, err := bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "cancel-me", Message: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.created:
+	case <-time.After(time.Second):
+		t.Fatal("chat response not requested")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "automatic"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseRejected, ResponseID: "automatic"}
+	// A tool-result write acknowledges the preceding events in the daemon loop.
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "barrier-response", CallID: "barrier", Name: "unknown_tool", Arguments: "{}"}
+	select {
+	case <-s.toolResults:
+	case <-time.After(time.Second):
+		t.Fatal("refusal was not processed")
+	}
+	// Speech start interrupts the pending chat and the superseded start
+	// triggers a second cancel. Both happened before cancellation of the chat.
+	for range 2 {
+		select {
+		case <-s.interrupted:
+		case <-time.After(time.Second):
+			t.Fatal("missing provider interrupt")
+		}
+	}
+	cancel()
+	select {
+	case event, ok := <-events:
+		if ok {
+			t.Fatalf("canceled chat received an event: %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled chat was not closed")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "automatic"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "barrier-response", CallID: "terminal-barrier", Name: "unknown_tool", Arguments: "{}"}
+	select {
+	case <-s.toolResults:
+	case <-s.interrupted:
+		t.Fatal("canceling a refused chat sent another provider interrupt")
+	case err := <-done:
+		t.Fatalf("session ended: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("superseded terminal did not reopen admission")
+	}
+	next := busyTestRequest(t, s, bridge, done, "next-chat")
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+	requireBusyEvent(t, next, agent.RealtimeChatEventDone)
+}
+
 // Cancelling the chat whose request was refused drops the retry: nothing is
 // requested on its behalf after the user stopped it.
 func TestRealtimeRejectedResponseRetryEndsWithItsChat(t *testing.T) {

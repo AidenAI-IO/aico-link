@@ -2945,6 +2945,16 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			close(queuedChat.events)
 			queuedChat = nil
 		case <-chatCommandDone(activeChat):
+			if rejectedChat == activeChat && turnState.supersededResponse.refused {
+				// The provider refused the chat and the superseded response was
+				// already canceled. Drop the retry without issuing another cancel.
+				rejectedResponseRetry = false
+				rejectedChat = nil
+				requestOwner = nil
+				close(activeChat.events)
+				activeChat = nil
+				continue
+			}
 			if !canInterrupt {
 				return fmt.Errorf("realtime provider %s cannot cancel response; session closed: %w", providerName, context.Canceled)
 			}
