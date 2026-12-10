@@ -473,6 +473,7 @@ type VoiceModelConfig struct {
 	TurnDetection          string   `toml:"turn_detection,omitempty"`
 	TurnDetectionThreshold *float64 `toml:"turn_detection_threshold,omitempty"`
 	TurnDetectionSilenceMs int      `toml:"turn_detection_silence_ms,omitempty"`
+	TurnDetectionEagerness string   `toml:"turn_detection_eagerness,omitempty"`
 	// UseBackendAgent controls whether the realtime model can delegate work to
 	// the backend agent. When disabled, the runtime tools that the backend agent
 	// would otherwise use are exposed directly to the realtime model. Provider
@@ -569,8 +570,8 @@ func (c VoiceModelConfig) Validate() error {
 			return fmt.Errorf("voice_model.base_url: invalid HTTP URL %q", c.BaseURL)
 		}
 	}
-	if provider == realtimevoice.ProviderQwen {
-		if err := validateQwenTurnDetection(c.TurnDetection, c.TurnDetectionThreshold, c.TurnDetectionSilenceMs, "voice_model"); err != nil {
+	if supportsTurnDetectionSettings(provider) {
+		if err := validateTurnDetection(provider, c.TurnDetection, c.TurnDetectionThreshold, c.TurnDetectionSilenceMs, c.TurnDetectionEagerness, "voice_model"); err != nil {
 			return err
 		}
 	}

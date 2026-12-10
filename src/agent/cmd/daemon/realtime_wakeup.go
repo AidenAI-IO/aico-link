@@ -881,12 +881,23 @@ func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Run
 	turnType := cfg.VoiceModel.TurnDetection
 	turnThreshold := cfg.VoiceModel.TurnDetectionThreshold
 	turnSilenceMs := cfg.VoiceModel.TurnDetectionSilenceMs
-	if realtimeProviderType(cfg) != realtimevoice.ProviderQwen {
+	turnEagerness := cfg.VoiceModel.TurnDetectionEagerness
+	switch realtimeProviderType(cfg) {
+	case realtimevoice.ProviderQwen:
+		if turnType == "" {
+			turnType = "smart_turn_v2"
+		}
+	case realtimevoice.ProviderOpenAI:
+		// An empty type keeps the service default (server_vad); tuning values
+		// still need a type on the wire.
+		if turnType == "" && (turnThreshold != nil || turnSilenceMs > 0) {
+			turnType = "server_vad"
+		}
+	default:
 		turnType = ""
 		turnThreshold = nil
 		turnSilenceMs = 0
-	} else if turnType == "" {
-		turnType = "smart_turn_v2"
+		turnEagerness = ""
 	}
 	baseInstructions := agent.DefaultRealtimeToolExecutionInstructions
 	if usesBackendAgent {
@@ -914,7 +925,7 @@ func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Run
 	}
 	return realtimevoice.SessionConfig{APIKey: cfg.VoiceModel.APIKey, Model: cfg.VoiceModel.Model, Voice: voice, Instructions: instructions,
 		InputAudioFormat: inputFormat, OutputAudioFormat: outputFormat, MaxHistoryTurns: realtimeContextReplayTurns,
-		TurnDetection: turnType, TurnDetectionThresh: turnThreshold, TurnDetectionSilenceMs: turnSilenceMs,
+		TurnDetection: turnType, TurnDetectionThresh: turnThreshold, TurnDetectionSilenceMs: turnSilenceMs, TurnDetectionEagerness: turnEagerness,
 		EnableSpeechEmotion: enableEmotion, ThinkingLevel: cfg.VoiceModel.ThinkingLevel,
 		// realtime-text benchmarks score coordination, not speech, and a text
 		// session has no speaker; text replies avoid audio generation cost

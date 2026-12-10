@@ -186,6 +186,7 @@ type VoiceModelProvider struct {
 	TurnDetection          string   `json:"turn_detection,omitempty"`
 	TurnDetectionThreshold *float64 `json:"turn_detection_threshold,omitempty"`
 	TurnDetectionSilenceMs int      `json:"turn_detection_silence_ms,omitempty"`
+	TurnDetectionEagerness string   `json:"turn_detection_eagerness,omitempty"`
 }
 
 func (d *VoiceModelProvider) UnmarshalJSON(data []byte) error {
@@ -902,6 +903,7 @@ func voiceModelProvidersFromConfig(providers map[string]agent.VoiceModelProvider
 			TurnDetection:          provider.TurnDetection,
 			TurnDetectionThreshold: provider.TurnDetectionThreshold,
 			TurnDetectionSilenceMs: provider.TurnDetectionSilenceMs,
+			TurnDetectionEagerness: provider.TurnDetectionEagerness,
 		}
 	}
 	return result
@@ -932,6 +934,7 @@ func (d Config) voiceModelProvidersToAgentConfig() map[string]agent.VoiceModelPr
 			TurnDetection:          provider.TurnDetection,
 			TurnDetectionThreshold: provider.TurnDetectionThreshold,
 			TurnDetectionSilenceMs: provider.TurnDetectionSilenceMs,
+			TurnDetectionEagerness: provider.TurnDetectionEagerness,
 		}
 		if mapped.APIKey == "" && provider.HasAPIKey {
 			mapped.APIKey = hasAPIKeyPlaceholder

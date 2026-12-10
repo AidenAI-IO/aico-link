@@ -215,9 +215,9 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 	}
 }
 
-func TestRealtimeSessionConfigOnlyAppliesTurnDetectionToQwen(t *testing.T) {
+func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAI(t *testing.T) {
 	threshold := 0.2
-	for _, provider := range []string{"openai", "gemini", "xai", "speko"} {
+	for _, provider := range []string{"gemini", "xai", "speko"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{
 				Provider: provider, TurnDetection: "smart_turn",
@@ -233,6 +233,20 @@ func TestRealtimeSessionConfigOnlyAppliesTurnDetectionToQwen(t *testing.T) {
 	got := realtimeProviderSessionConfig(agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: realtimevoice.ProviderQwen}}, nil)
 	if got.TurnDetection != "smart_turn_v2" {
 		t.Fatalf("Qwen default turn detection = %q, want smart_turn_v2", got.TurnDetection)
+	}
+
+	openAI := func(voice agent.VoiceModelConfig) realtimevoice.SessionConfig {
+		voice.Provider = realtimevoice.ProviderOpenAI
+		return realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, nil)
+	}
+	if got := openAI(agent.VoiceModelConfig{}); got.TurnDetection != "" {
+		t.Fatalf("OpenAI without settings sent turn detection %q, want the service default", got.TurnDetection)
+	}
+	if got := openAI(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold}); got.TurnDetection != "server_vad" || got.TurnDetectionThresh == nil {
+		t.Fatalf("OpenAI threshold without a type = %+v, want server_vad with the threshold", got)
+	}
+	if got := openAI(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low"}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" {
+		t.Fatalf("OpenAI semantic VAD = %+v", got)
 	}
 }
 

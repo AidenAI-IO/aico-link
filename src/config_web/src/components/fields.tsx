@@ -366,7 +366,18 @@ export function ConfigField({
     () => setDraft((current) => (Object.is(current, value) ? undefined : current)),
     [value],
   );
-  const shown = draft ?? value ?? field.default;
+  const options = field.range
+    ? rangeOptions(field)
+    : suggestions
+      ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
+      : optionsFor(field, type);
+  // A shared default that this provider does not offer (Qwen's turn detector
+  // on an OpenAI record) falls back to the provider's first choice.
+  const fallback =
+    field.enum?.length && !options.some((option) => String(option.value) === String(field.default))
+      ? options[0]?.value
+      : field.default;
+  const shown = draft ?? value ?? fallback;
   async function choose(next: JsonValue) {
     if (busy) return;
     setDraft(next);
@@ -392,11 +403,6 @@ export function ConfigField({
         />
       </Row>
     );
-  const options = field.range
-    ? rangeOptions(field)
-    : suggestions
-      ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
-      : optionsFor(field, type);
   if (
     field.widget === 'select' ||
     field.range ||
