@@ -232,7 +232,8 @@ exists only for its task:
 ```
 
 To check what the Agent saved regardless of order, an `environment_assertions`
-value can be a list check: `$length` is the exact item count, and each
+value can check a list in any order. `$length` is the exact item count,
+`$contains` requires at least one matching item, and each
 `$exactly_once` matcher must match exactly one item. `{"$digits": "..."}`
 compares only the digits, so `+1 415-555-0100` and `+14155550100` match:
 

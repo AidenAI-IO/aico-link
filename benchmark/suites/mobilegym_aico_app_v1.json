@@ -910,10 +910,7 @@
       "hard_assertions": {
         "min_tool_calls": 3,
         "max_tool_calls": 30,
-        "must_complete_within_sec": 300,
-        "required_tools": [
-          "enter_text"
-        ]
+        "must_complete_within_sec": 300
       },
       "environment_bridge_types": [
         "mobilegym"
@@ -932,8 +929,8 @@
       "aico_app": {},
       "environment_assertions": {
         "apps.notes.notes.0.content": "Résumé review at the café on Friday",
-        "aico_app.command_counts.clipboard_write": {
-          "min": 1
+        "aico_app.commands": {
+          "$contains": {"type": "clipboard_write", "ok": true, "payload": {"text": "Résumé review at the café on Friday"}}
         }
       }
     },

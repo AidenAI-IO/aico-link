@@ -897,7 +897,7 @@ def _string_list_assertion(raw: Any, task_id: str, field: str) -> list[str]:
 
 
 RANGE_ASSERTION_KEYS = frozenset({"min", "max"})
-LIST_ASSERTION_KEYS = frozenset({"$length", "$exactly_once"})
+LIST_ASSERTION_KEYS = frozenset({"$length", "$contains", "$exactly_once"})
 
 
 def is_range_assertion(value: Any) -> bool:
@@ -917,7 +917,8 @@ def is_range_assertion(value: Any) -> bool:
 def is_list_assertion(value: Any) -> bool:
     """True when ``value`` checks a list regardless of item order.
 
-    ``$length`` is the exact item count. Each ``$exactly_once`` entry is a matcher
+    ``$length`` is the exact item count. ``$contains`` matches at least one item.
+    Each ``$exactly_once`` entry is a matcher
     (the same nested subset syntax as ``required_tool_calls``) that exactly one
     item must satisfy, so order does not matter and duplicates fail.
     """
@@ -940,6 +941,8 @@ def _validate_list_assertion(task_id: str, path: str, spec: dict[str, Any]) -> N
             f"task {task_id}: environment_assertions[{path!r}].$exactly_once must be a non-empty array"
         )
     # An invalid operand would raise during evaluation and drop the result.
+    if "$contains" in spec:
+        _validate_matcher_bounds(spec["$contains"], f"task {task_id}: environment_assertions[{path!r}].$contains")
     _validate_matcher_bounds(
         matchers or [], f"task {task_id}: environment_assertions[{path!r}].$exactly_once"
     )

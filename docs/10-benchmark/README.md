@@ -223,7 +223,7 @@ match those rows. Task-level `failed`, `skipped`, `timeout`, and `judge_error`
 remain visible in `summary.md` and `report.html` without automatically failing
 the workflow when all result artifacts are complete. A successful workflow means
 the benchmark produced complete artifacts, not that every task passed or every
-attempt was scored. Judge errors remain unscored evaluation errors; inspect
+attempt was scored. The Actions summary shows judge errors per case as a fraction of all attempts and emits a warning for each affected case. Judge errors remain unscored evaluation errors; inspect
 eligibility and coverage before interpreting the score. Recorded attempts can
 be inspected and rejudged without repeating device actions.
 
