@@ -7,7 +7,7 @@ import { useSettings } from '../hooks/settings';
 import { useQuery } from '../hooks/query';
 import { apiError, json } from '../api/client';
 import { msg, resolve } from '../lib/i18n';
-import { Button, Group, Row, Text } from '../components/ui';
+import { Button, Group, InlineStatus, Row, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError } from '../components/fields';
 import { Modal, confirmSheet, toast } from '../components/overlays';
 interface Token {
@@ -136,14 +136,12 @@ export function MCPTokensPanel(props: PageProps) {
           )}
         >
           {!endpoint && (
-            <p role="status">
-              <Text
-                value={msg(
-                  'mcp.https_unavailable',
-                  '设备尚未启用 HTTPS MCP 地址。请先配置 Config Web HTTPS，再创建令牌。',
-                )}
-              />
-            </p>
+            <InlineStatus
+              message={msg(
+                'mcp.https_unavailable',
+                '设备尚未启用 HTTPS MCP 地址。请先配置 Config Web HTTPS，再创建令牌。',
+              )}
+            />
           )}
           <QueryError {...query} />
           {isInitialLoading(query) && <Loading block />}

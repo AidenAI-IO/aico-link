@@ -55,6 +55,50 @@
   color: var(--color-ink-secondary);
 }
 
+/* An inset notice aligned with the surrounding settings rows. */
+.ds-inline-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: var(--size-row-compact);
+  margin: var(--space-sm) var(--space-lg);
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-field);
+  background-color: var(--color-canvas);
+}
+
+.ds-inline-status__body {
+  display: grid;
+  gap: var(--space-xs);
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-sm) 0;
+}
+
+.ds-inline-status__message {
+  font-size: var(--font-body-sm);
+  line-height: var(--font-line-body);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.ds-inline-status__message--error {
+  color: var(--color-danger);
+  color: color-mix(in srgb, var(--color-danger) 72%, var(--color-ink));
+}
+
+.ds-inline-status__progress {
+  width: 100%;
+  accent-color: var(--color-accent);
+}
+
+.ds-inline-status__detail {
+  color: var(--color-sheet-title);
+  font-size: var(--font-caption);
+  line-height: var(--font-line-caption);
+  font-variant-numeric: tabular-nums;
+}
+
 /* Platform instructions use the card's full width, including on narrow phones. */
 .ds-usb-internet-help {
   padding-top: 0;
@@ -486,6 +530,18 @@
   padding: 0;
   color: var(--color-accent);
   font-weight: var(--font-weight-regular);
+}
+
+.ds-btn--status {
+  min-height: var(--size-field-action);
+  padding: 0 var(--space-sm);
+  color: var(--color-action-sheet-tint);
+  color: color-mix(in srgb, var(--color-action-sheet-tint) 72%, var(--color-ink));
+  font-size: var(--font-body-sm);
+}
+
+.ds-btn--status:active {
+  background-color: var(--color-pressed);
 }
 
 .ds-btn[disabled] {

@@ -13,7 +13,16 @@ import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
-import { Button, Group, Icon, ResourceError, Row, Switch, Text } from '../components/ui';
+import {
+  Button,
+  Group,
+  Icon,
+  InlineStatus,
+  ResourceError,
+  Row,
+  Switch,
+  Text,
+} from '../components/ui';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 import { apiError } from '../api/client';
@@ -334,14 +343,13 @@ export function StoragePage({ model }: PageProps) {
           disabled={busy || formatting}
         />
         {formatting && (
-          <p role="status">
-            <Text value={msg('storage.format_in_progress', '正在格式化存储卡…')} />
-          </p>
+          <InlineStatus message={msg('storage.format_in_progress', '正在格式化存储卡…')} />
         )}
         {status.format_job?.status === 'failed' && (
-          <p role="alert" className="ds-field__error">
-            {status.format_job.error || resolve(msg('storage.format_failed', '格式化失败'))}
-          </p>
+          <InlineStatus
+            error
+            message={status.format_job.error || msg('storage.format_failed', '格式化失败')}
+          />
         )}
         <div className="ds-button-pair">
           <Button

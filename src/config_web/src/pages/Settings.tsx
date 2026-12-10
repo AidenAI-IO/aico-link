@@ -9,10 +9,9 @@ import { apiError, json } from '../api/client';
 import { ConfigField, QueryError, ValueField } from '../components/fields';
 import { ChoiceRow, Dropdown } from '../components/choices';
 import { IntroTile, SelectedCheck } from '../components/marks';
-import { Button, Group, Icon, Row, Switch, Text } from '../components/ui';
+import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { confirmSheet, toast } from '../components/overlays';
-const label = (key: string, fallback: string) => msg(key, fallback);
 export function BasicPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_basic', '基础设置'));
   const config = saver.config;
@@ -650,23 +649,24 @@ export function RequireConfig({
   children: React.ReactNode;
 }) {
   const resource = useAtomValue(props.model.resources.snapshot.view);
-  if (!resource.data && !resource.error)
+  if (!resource.data)
     return (
       <div className="ds-screen">
         <Group>
-          <Loading block />
+          {resource.error ? (
+            <InlineStatus
+              error
+              message={resource.error}
+              action={
+                <Button variant="status" onClick={() => props.model.resources.snapshot.refresh()}>
+                  <Text value={msg('ui.retry', '重试')} />
+                </Button>
+              }
+            />
+          ) : (
+            <Loading block />
+          )}
         </Group>
-      </div>
-    );
-  if (!resource.data)
-    return (
-      <div role="status">
-        {resource.error || resolve(label('status.loading', '正在读取设备配置…'))}
-        {resource.error && (
-          <Button onClick={() => props.model.resources.snapshot.refresh()}>
-            <Text value={msg('ui.retry', '重试')} />
-          </Button>
-        )}
       </div>
     );
   return children;
