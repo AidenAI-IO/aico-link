@@ -387,3 +387,13 @@ func TestQwenResponseDoneFailureIsError(t *testing.T) {
 		})
 	}
 }
+
+func TestQwenSessionUpdateSendsSilenceOnlyForServerVAD(t *testing.T) {
+	threshold := 0.3
+	for turnType, wantSilence := range map[string]int{"server_vad": 700, "smart_turn": 0, "smart_turn_v2": 0} {
+		got := buildQwenSessionUpdate(SessionConfig{TurnDetection: turnType, TurnDetectionThresh: &threshold, TurnDetectionSilenceMs: 700}).Session.TurnDetection
+		if got == nil || got.Type != turnType || got.Threshold == nil || *got.Threshold != threshold || got.SilenceDurationMS != wantSilence {
+			t.Errorf("%s turn detection = %+v, want threshold %v and silence %d", turnType, got, threshold, wantSilence)
+		}
+	}
+}

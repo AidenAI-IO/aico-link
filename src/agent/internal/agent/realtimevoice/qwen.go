@@ -166,9 +166,12 @@ func buildQwenSessionUpdate(cfg SessionConfig) qwenSessionUpdate {
 	}
 	if cfg.TurnDetection != "" {
 		settings.TurnDetection = &qwenTurnDetection{
-			Type:              cfg.TurnDetection,
-			Threshold:         cfg.TurnDetectionThresh,
-			SilenceDurationMS: cfg.TurnDetectionSilenceMs,
+			Type:      cfg.TurnDetection,
+			Threshold: cfg.TurnDetectionThresh,
+		}
+		// Only server_vad ends a turn on a fixed silence duration.
+		if cfg.TurnDetection == "server_vad" {
+			settings.TurnDetection.SilenceDurationMS = cfg.TurnDetectionSilenceMs
 		}
 	}
 	for _, tool := range cfg.Tools {

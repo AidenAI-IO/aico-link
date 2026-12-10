@@ -763,14 +763,13 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.turn_detection.label': 'Turn detection',
     'config.fields.voice_model_providers.turn_detection.options.server_vad': 'Server VAD',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn': 'Smart Turn',
+    'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': 'Smart Turn v2',
     'config.fields.voice_model_providers.turn_detection_threshold.label':
       'Turn detection threshold',
-    'config.fields.voice_model_providers.turn_detection_threshold.placeholder': 'Default: 0.5',
     'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Optional Qwen server_vad threshold. Leave empty to use the provider default.',
+      'Optional Qwen turn detection threshold; lower is more sensitive. Leave empty to use the provider default.',
     'config.fields.voice_model_providers.turn_detection_silence_ms.label':
       'Turn detection silence (ms)',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.placeholder': 'Default: 800',
     'config.fields.voice_model_providers.turn_detection_silence_ms.help':
       'Optional Qwen server_vad silence duration before completing a turn. Leave empty to use the provider default.',
     'config.fields.voice_model_providers.voice.label': 'Voice',
@@ -2089,12 +2088,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.turn_detection.label': '回合检测',
     'config.fields.voice_model_providers.turn_detection.options.server_vad': '服务端 VAD',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn': '智能回合检测',
+    'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': '智能回合检测 v2',
     'config.fields.voice_model_providers.turn_detection_threshold.label': '回合检测阈值',
-    'config.fields.voice_model_providers.turn_detection_threshold.placeholder': '默认值：0.5',
     'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Qwen server_vad 的可选阈值；留空则使用服务端默认值。',
+      'Qwen 回合检测的可选阈值，越低越灵敏；留空则使用服务端默认值。',
     'config.fields.voice_model_providers.turn_detection_silence_ms.label': '回合静音时长（毫秒）',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.placeholder': '默认值：800',
     'config.fields.voice_model_providers.turn_detection_silence_ms.help':
       'Qwen server_vad 判断回合结束前的可选静音时长；留空则使用服务端默认值。',
     'config.fields.voice_model_providers.voice.label': '音色',

@@ -746,9 +746,8 @@ api_key = "$DASHSCOPE_API_KEY"
 model = "qwen-audio-3.0-realtime-plus"
 region = "cn-beijing"
 voice = "longanqian"
-turn_detection = "server_vad"
+turn_detection = "smart_turn_v2"
 turn_detection_threshold = 0.5
-turn_detection_silence_ms = 800
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -789,9 +788,9 @@ provider = "speko-main"
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
 | `workspace_id` / `region` | Qwen | 可选的 DashScope 路由设置。 |
-| `turn_detection` | Qwen | Qwen 轮次检测器：`server_vad`（默认）或 `smart_turn`。Config Web 在该提供商的高级设置中暴露此项。 |
-| `turn_detection_threshold` | Qwen `server_vad` | 可选的 Qwen VAD 阈值；不设置则使用服务默认值。`smart_turn` 会忽略此项。 |
-| `turn_detection_silence_ms` | Qwen `server_vad` | 可选的 Qwen 结束一个轮次之前的静音时长；不设置则使用服务默认值。`smart_turn` 会忽略此项。 |
+| `turn_detection` | Qwen | Qwen 轮次检测器：`smart_turn_v2`（默认）、`smart_turn` 或 `server_vad`。`server_vad` 在固定静音时长后结束轮次；两种智能模式还会判断这句话在语义上是否完整，并忽略“嗯”“啊”等附和声，`smart_turn_v2` 额外结合对话上下文，过滤身边其他人的说话。Config Web 在该提供商的高级设置中暴露此项。 |
+| `turn_detection_threshold` | Qwen | 可选的 Qwen 检测阈值，取值 [-1, 1]，越低越灵敏；不设置则使用服务默认值。 |
+| `turn_detection_silence_ms` | Qwen `server_vad` | 可选的 Qwen 结束一个轮次之前的静音时长；不设置则使用服务默认值。智能模式下不会发送此项。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
