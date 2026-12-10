@@ -151,6 +151,12 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			defer func() { trace.finish(result.Output, runErr) }()
 		}
 	}
+	m := r.models
+	// A config reload during the run applies to later runs; this one keeps a
+	// single model with its matching spec and call options.
+	if manager, ok := m.(*ModelManager); ok {
+		m = manager.generation()
+	}
 	metrics := &RunMetrics{}
 	var episode *EpisodeRecorder
 	if task.Kind == agenttask.KindBackground && visible && r.memoryPlane != nil {
@@ -163,17 +169,11 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		defer func() {
 			metrics.TotalDuration = float64(time.Since(started).Milliseconds())
 			result.EpisodeID = episode.ID()
-			r.commitEpisodeBestEffort(episode, task.Prompt, result.Output, metrics, runErr, nil, nil, req.AsyncEpisodeMaintenance)
+			r.commitEpisodeBestEffort(episode, m, task.Prompt, result.Output, metrics, runErr, nil, nil, req.AsyncEpisodeMaintenance)
 		}()
 	}
-	m := r.models
 	if m == nil {
 		return RunResult{}, fmt.Errorf("worker model is unavailable")
-	}
-	// A config reload during the run applies to later runs; this one keeps a
-	// single model with its matching spec and call options.
-	if manager, ok := m.(*ModelManager); ok {
-		m = manager.generation()
 	}
 	var runEmitter *streamEventEmitter
 	if visible && req.StreamSink != nil {

@@ -477,23 +477,37 @@ func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
 	defer cancel()
 	first := &scriptedModel{responses: []*llms.ContentResponse{toolCallResponse("swap", "swap", `{}`), contentResponse("DONE")}}
 	second := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
-	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first"}}
-	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second"}}
-	runtime := &Runtime{models: manager}
+	manager := &ModelManager{model: first, config: ModelConfig{Provider: "fake", Model: "first", BaseURL: "https://first.example/v1", ContextWindow: 8192}}
+	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second", BaseURL: "https://second.example/v1", ContextWindow: 16384}}
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	runtime := &Runtime{models: manager, config: Config{Model: manager.config}, memoryPlane: plane}
 	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		manager.replacement.Store(next)
+		runtime.configMu.Lock()
+		runtime.config.Model = next.config
+		runtime.configMu.Unlock()
 		return "reloaded", nil
 	}})
-	request := RunRequest{Input: "work", Worker: &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{swap}}}
-	if _, err := runtime.Run(ctx, request); err != nil {
-		t.Fatal(err)
+	request := RunRequest{Input: "work", Worker: &agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{swap}}}
+	checkRun := func(want ModelConfig) {
+		t.Helper()
+		result, err := runtime.Run(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		episode, err := plane.episodes.Get(ctx, result.EpisodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if episode.Extra["model_name"] != want.Model || episode.Extra["model_provider_host"] != want.Model+".example" || episode.Extra["context_window"] != want.ContextWindow {
+			t.Fatalf("wrong model recorded for %s: %+v", want.Model, episode.Extra)
+		}
 	}
+	checkRun(manager.config)
 	if len(first.messages) != 2 || len(second.messages) != 0 {
 		t.Fatalf("calls first=%d second=%d, want the whole run on the first generation", len(first.messages), len(second.messages))
 	}
-	if _, err := runtime.Run(ctx, request); err != nil {
-		t.Fatal(err)
-	}
+	checkRun(next.config)
 	if len(second.messages) != 1 {
 		t.Fatalf("a later run did not use the reloaded model: calls=%d", len(second.messages))
 	}
