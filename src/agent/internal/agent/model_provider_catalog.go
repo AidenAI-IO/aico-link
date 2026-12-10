@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"aico-agent/internal/agent/workshop"
 )
 
 // SavedModelCatalogProvider resolves a named record without borrowing credentials
@@ -82,7 +84,7 @@ func ListProviderModels(ctx context.Context, client *http.Client, provider Model
 	}
 	baseURL := provider.BaseURL
 	switch kind {
-	case "openai", "anthropic", "openrouter", "kimi", "kimi-cn", "volcengine", "deepseek":
+	case "openai", "anthropic", "openrouter", "kimi", "kimi-cn", "volcengine", "deepseek", workshop.Provider:
 		baseURL = ""
 	case "gemini", "ollama":
 	default:
@@ -124,6 +126,13 @@ func ListProviderModels(ctx context.Context, client *http.Client, provider Model
 	case kind == "ollama":
 		listURL = endpoint.JoinPath("api", "tags")
 	}
+	var workshopModels map[string]bool
+	if kind == workshop.Provider {
+		workshopModels = make(map[string]bool)
+		for _, model := range GetDisplayModelsForProvider(kind) {
+			workshopModels[model.ID] = true
+		}
+	}
 	models := make([]LocalizedModelInfo, 0)
 	seen := make(map[string]bool)
 	for range 100 {
@@ -146,6 +155,7 @@ func ListProviderModels(ctx context.Context, client *http.Client, provider Model
 				id = strings.TrimSpace(entry.Name)
 			}
 			if seen[id] || !isMainModelCandidate(id, entry) ||
+				(workshopModels != nil && !workshopModels[id]) ||
 				(kind == "openrouter" && !entry.supportsOpenRouterMainModel()) {
 				continue
 			}

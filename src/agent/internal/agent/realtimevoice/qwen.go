@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	DefaultQwenRealtimeModel = "qwen-audio-3.0-realtime-plus"
+	DefaultQwenRealtimeModel = qwenOmni38RealtimeModel
 	DefaultQwenRealtimeVoice = "longanqian"
 	qwenOmni38RealtimeModel  = "qwen3.8-omni-flash-realtime"
 )

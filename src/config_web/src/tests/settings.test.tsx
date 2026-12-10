@@ -630,6 +630,53 @@ it('omits blank stored secrets and follows schema visibility in provider forms',
   ]);
   model.dispose();
 });
+it('configures the first workshop main model with only a key', async () => {
+  const writes: unknown[] = [];
+  const { model, props, mount } = setup(async (path, options) => {
+    if (path === '/api/config/schema') {
+      return {
+        sections: [{ name: 'model_providers', fields: [{ key: 'api_key', secret: true }] }],
+      };
+    }
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config' && options?.method === 'PATCH') {
+      writes.push(JSON.parse(String(options.body)).config);
+      return {
+        apply: 'live',
+        config: {
+          model: { provider: 'aico', model: 'google/gemini-3.8-flash' },
+          model_providers: { aico: { type: 'aico', has_api_key: true } },
+        },
+      };
+    }
+    return {};
+  });
+  const view = mount(
+    <ProviderForm
+      props={props}
+      recordSection="model_providers"
+      type="aico"
+      back="/model/providers"
+    />,
+  );
+  await act(flush);
+  const form = view.container.querySelector('form')!;
+  const key = screen.getByLabelText('API Key');
+  fireEvent.submit(form);
+  await act(flush);
+  expect(writes).toEqual([]);
+  fireEvent.change(key, { target: { value: 'workshop-key' } });
+  fireEvent.submit(form);
+  await act(flush);
+  expect(writes).toEqual([
+    {
+      model_providers: { aico: { type: 'aico', api_key: 'workshop-key' } },
+      model: { provider: 'aico', model: 'google/gemini-3.8-flash', api_mode: null },
+    },
+  ]);
+  expect(props.navigate).toHaveBeenCalledWith('/model/main', { replace: true });
+  model.dispose();
+});
 it('locks provider and schema choices while a provider save is pending', async () => {
   let rejectSave!: (error: Error) => void;
   let notifySave!: () => void;

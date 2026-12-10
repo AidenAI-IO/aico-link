@@ -13,6 +13,7 @@ import (
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agent/workshop"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/netproxy"
 
@@ -1054,6 +1055,11 @@ func LoadRuntimeConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	applyBackendAgentDefault(&cfg, metadata)
+
+	if normalizedProviderName(cfg.Model.Provider) == workshop.Provider &&
+		(!metadata.IsDefined("model", "model") || strings.TrimSpace(cfg.Model.Model) == "") {
+		cfg.Model.Model = workshop.Main
+	}
 
 	// base_url belongs to [model_providers.*]. Drop provider-record values for
 	// provider types whose model builders pin their own endpoint.

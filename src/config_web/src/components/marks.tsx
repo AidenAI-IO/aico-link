@@ -26,6 +26,16 @@ const marks: Record<string, { file: string; dark?: boolean; full?: boolean }> = 
 export function ProviderMark({ type, tile = false }: { type: string; tile?: boolean }) {
   const mark = marks[type];
   const size = tile ? 'ds-mark--tile' : 'ds-mark--row';
+  if (type === 'aico')
+    return (
+      <span className={`ds-mark ${size} ds-mark--full`} aria-hidden="true">
+        <img
+          className="ds-mark__img ds-mark__img--full"
+          src="/assets/icons/model/aico.png"
+          alt=""
+        />
+      </span>
+    );
   if (type === 'custom')
     return (
       <span className={`ds-mark ${size} ds-mark--others`} aria-hidden="true">

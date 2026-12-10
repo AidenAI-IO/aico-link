@@ -6,6 +6,7 @@ import (
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/workshop"
 )
 
 // This file is the single source of truth for config field metadata consumed
@@ -415,7 +416,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "type", Widget: WidgetSelect,
 						Enum: enumOptions(tts.AvailableProviders()...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
-						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", "google-cloud"))},
+						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", "google-cloud", workshop.Provider))},
 					{Key: "model", Widget: WidgetText,
 						Enum: []EnumOption{
 							{Value: "speech-2.8-hd", Label: "MiniMax speech-2.8-hd", Providers: []string{"minimax", "minimax-cn", "minimax-ws"}},
@@ -423,19 +424,19 @@ func ConfigMeta() ConfigMetadata {
 							{Value: "qwen-tts-realtime", Label: "Alibaba Cloud qwen-tts-realtime", Providers: []string{"alicloud"}},
 							{Value: "qwen3-tts-flash-realtime", Label: "Alibaba Cloud qwen3-tts-flash-realtime", Providers: []string{"alicloud"}},
 							{Value: "seed-tts-2.0", Label: "Volcengine seed-tts-2.0", Providers: []string{"volcengine"}},
-							{Value: "google/gemini-3.1-flash-tts-preview", Label: "Google Gemini TTS", Providers: []string{"openrouter"}},
-							{Value: "hexgrad/kokoro-82m", Label: "Hexgrad Kokoro", Providers: []string{"openrouter"}},
-							{Value: "microsoft/mai-voice-2", Label: "Microsoft MAI Voice 2", Providers: []string{"openrouter"}},
+							{Value: "google/gemini-3.1-flash-tts-preview", Label: "Google Gemini TTS", Providers: []string{"openrouter", workshop.Provider}},
+							{Value: "hexgrad/kokoro-82m", Label: "Hexgrad Kokoro", Providers: []string{"openrouter", workshop.Provider}},
+							{Value: "microsoft/mai-voice-2", Label: "Microsoft MAI Voice 2", Providers: []string{"openrouter", workshop.Provider}},
 						},
 						PlaceholderWhen: []ConditionalPlaceholder{
 							placeholderWhen("speech-2.8-hd", in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws")),
 							placeholderWhen("s2-pro", in("tts_providers.type", "fish-audio")),
 							placeholderWhen("qwen-tts-realtime", in("tts_providers.type", "alicloud")),
 							placeholderWhen("seed-tts-2.0", in("tts_providers.type", "volcengine")),
-							placeholderWhen("google/gemini-3.1-flash-tts-preview", in("tts_providers.type", "openrouter")),
+							placeholderWhen(workshop.TTS, in("tts_providers.type", "openrouter", workshop.Provider)),
 						},
-						SelectWhen:  all(in("tts_providers.type", "openrouter")),
-						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter"))},
+						SelectWhen:  all(in("tts_providers.type", "openrouter", workshop.Provider)),
+						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", workshop.Provider))},
 					{Key: "voice_id", Widget: WidgetText, Default: defaults.TTS.VoiceID,
 						PlaceholderWhen: []ConditionalPlaceholder{
 							placeholderWhen("Kore", eq("tts_providers.type", "openrouter"), eq("tts_providers.model", "google/gemini-3.1-flash-tts-preview")),
@@ -483,7 +484,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "type", Widget: WidgetSelect,
 						Enum: enumOptions(sttProviderTypes()...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
-						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter", "qwen-asr", "google-cloud"))},
+						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter", "qwen-asr", "google-cloud", workshop.Provider))},
 					{Key: "model", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "openai/whisper-large-v3-turbo", Label: "OpenAI Whisper v3 Turbo"},
@@ -497,8 +498,11 @@ func ConfigMeta() ConfigMetadata {
 							{Value: "qwen/qwen3-asr-flash-2026-02-10", Label: "Qwen3 ASR Flash"},
 							{Value: "google/chirp-3", Label: "Google Chirp 3"},
 						},
-						Default:     defaults.STT.Model,
-						VisibleWhen: all(in("stt_providers.type", "openrouter"))},
+						Default: defaults.STT.Model,
+						PlaceholderWhen: []ConditionalPlaceholder{
+							placeholderWhen(workshop.STT, eq("stt_providers.type", workshop.Provider)),
+						},
+						VisibleWhen: all(in("stt_providers.type", "openrouter", workshop.Provider))},
 					{Key: "base_url", Widget: WidgetText,
 						VisibleWhen: all(in("stt_providers.type", "openai-whisper"))},
 					{Key: "app_id", Widget: WidgetText, Default: "",

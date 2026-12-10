@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agent/workshop"
 	"github.com/tmc/langchaingo/llms"
 	fakellm "github.com/tmc/langchaingo/llms/fake"
 	"github.com/tmc/langchaingo/llms/ollama"
@@ -40,6 +41,16 @@ type modelProviderDefinition struct {
 }
 
 var modelProviderDefinitions = []modelProviderDefinition{
+	{
+		providerType: workshop.Provider,
+		build: func(ctx ModelBuildContext, cfg ModelConfig) (llms.Model, error) {
+			cfg.BaseURL = workshop.BaseURL
+			if strings.TrimSpace(cfg.Model) == "" {
+				cfg.Model = workshop.Main
+			}
+			return buildOpenAICompatibleModel(ctx, cfg, workshop.BaseURL, responsesDialectOpenAI), nil
+		},
+	},
 	{
 		providerType:      "openrouter",
 		supportsResponses: true,

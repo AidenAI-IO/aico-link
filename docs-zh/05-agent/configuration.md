@@ -480,6 +480,8 @@ parse_failure_limit = 3
 
 ## `[model_settings.providers.<name>]`
 
+展会版为主模型、Classic STT 和 Classic TTS 提供 **Aico (muSZ Workshop)**。每条提供商记录都需要 API Key，并使用 `https://gw.aico.link/v1`。可保留默认模型，也可以在界面中选择模型。Realtime 直连 Qwen，默认使用 `qwen3.8-omni-flash-realtime`。
+
 可选的具名提供商配置。每个小节保存一个端点的凭据，`[model_settings.model]` 通过在其 `provider` 字段中填写该名称来引用它。这样可以同时配置多个提供商，切换只需修改一行，而不必重新输入密钥。
 
 | 字段 | 说明 |

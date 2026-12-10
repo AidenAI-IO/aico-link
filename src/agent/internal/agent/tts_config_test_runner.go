@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/workshop"
 )
 
 const DefaultTTSPlaybackTestText = "test passed"
@@ -69,6 +70,13 @@ func applyTTSPlaybackTestRequest(cfg *Config, req TTSPlaybackTestRequest) {
 		return
 	}
 	if provider := strings.TrimSpace(req.Provider); provider != "" {
+		target, _ := lookupTTSProviderRecord(*cfg, provider)
+		if provider != cfg.TTS.ActiveProviderRecord && provider != cfg.TTS.Provider &&
+			(normalizeTTSProvider(cfg.TTS.Provider) == workshop.Provider ||
+				normalizeTTSProvider(provider) == workshop.Provider || normalizeTTSProvider(target.Type) == workshop.Provider) {
+			cfg.TTS.APIKey = ""
+			cfg.TTS.ActiveProviderRecord = ""
+		}
 		cfg.TTS.Provider = provider
 	}
 	// Always apply stdin values — they represent the user's current form state.

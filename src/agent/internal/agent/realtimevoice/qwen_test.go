@@ -15,7 +15,7 @@ import (
 )
 
 func TestQwenProviderPreservesDashScopeProtocol(t *testing.T) {
-	for _, model := range []string{DefaultQwenRealtimeModel, qwenOmni38RealtimeModel} {
+	for _, model := range []string{"qwen-audio-3.0-realtime-plus", qwenOmni38RealtimeModel} {
 		t.Run(model, func(t *testing.T) { testQwenProviderProtocol(t, model) })
 	}
 }

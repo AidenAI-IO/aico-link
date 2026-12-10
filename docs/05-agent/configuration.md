@@ -590,6 +590,8 @@ cancellation, and repeated parse failures can still stop the run.
 
 ## `[model_settings.providers.<name>]`
 
+The exhibition build offers **Aico (muSZ Workshop)** for the main model, Classic STT, and Classic TTS. Each provider record requires an API key and uses `https://gw.aico.link/v1`. You can keep the default model or choose a model in the interface. Realtime uses Qwen directly and defaults to `qwen3.8-omni-flash-realtime`.
+
 Optional named provider configurations. Each section holds the credentials for
 one endpoint, and `[model_settings.model]` references it by putting the name in its `provider`
 field. This lets several providers stay configured at once

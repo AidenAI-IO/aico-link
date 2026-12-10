@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/workshop"
 	"aico-agent/internal/decision"
 )
 
@@ -151,6 +152,12 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			markRecommendedModels(models, recommended)
 		} else {
 			models = recommended
+			if provider == workshop.Provider {
+				// Additional workshop models are only offered when the key can list them.
+				models = slices.DeleteFunc(models, func(model agent.LocalizedModelInfo) bool {
+					return model.ID != workshop.Main
+				})
+			}
 		}
 	}
 	response["models"] = models
