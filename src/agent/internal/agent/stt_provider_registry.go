@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"errors"
 	"net/http"
 	"strings"
+
+	"aico-agent/internal/agent/tts/adapters/openrouter"
 )
 
 type sttProviderFactory func(Config, ProxyConfig, *http.Client, string) (STTClient, error)
@@ -33,7 +36,21 @@ var sttProviderDefinitions = []sttProviderDefinition{
 	{
 		providerType: "openrouter",
 		build: func(cfg Config, _ ProxyConfig, httpClient *http.Client, language string) (STTClient, error) {
-			return NewOpenRouterSTT(cfg.STT.APIKey, cfg.STT.Model, cfg.STT.BaseURL, language, httpClient), nil
+			// Match TTS openrouter: a custom base_url means an OpenAI-compatible
+			// gateway (New API). Official OpenRouter keeps base_url empty and
+			// uses its JSON audio body. use_new_api remains a TOML/API alias.
+			if openRouterSTTUsesGateway(cfg.STT) {
+				baseURL, err := newAPITranscriptionBaseURL(cfg.STT.BaseURL)
+				if err != nil {
+					return nil, err
+				}
+				model := strings.TrimSpace(cfg.STT.Model)
+				if model == "" {
+					model = defaultOpenRouterSTTModel
+				}
+				return NewOpenAIWhisperSTT(cfg.STT.APIKey, model, baseURL, language, httpClient), nil
+			}
+			return NewOpenRouterSTT(cfg.STT.APIKey, cfg.STT.Model, "", language, httpClient), nil
 		},
 	},
 	{
@@ -50,6 +67,21 @@ var sttProviderDefinitions = []sttProviderDefinition{
 			return NewGoogleCloudSTT(cfg.STT.APIKey, cfg.STT.BaseURL, language, cfg.STT.Model, httpClient)
 		},
 	},
+}
+
+func openRouterSTTUsesGateway(cfg STTConfig) bool {
+	return cfg.UseNewAPI || strings.TrimSpace(cfg.BaseURL) != ""
+}
+
+func newAPITranscriptionBaseURL(raw string) (string, error) {
+	baseURL, err := openrouter.NormalizeBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	if baseURL == "" {
+		return "", errors.New("base URL is required for an OpenAI-compatible STT gateway")
+	}
+	return baseURL, nil
 }
 
 func lookupSTTProviderDefinition(providerType string) (sttProviderDefinition, bool) {

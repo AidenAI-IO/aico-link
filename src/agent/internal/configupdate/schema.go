@@ -128,6 +128,7 @@ type TTSProvider struct {
 	Type        string `json:"type"`
 	APIKey      string `json:"api_key,omitempty"`
 	HasAPIKey   bool   `json:"has_api_key,omitempty"`
+	BaseURL     string `json:"base_url,omitempty"`
 	Model       string `json:"model,omitempty"`
 	VoiceID     string `json:"voice_id,omitempty"`
 	Emotion     string `json:"emotion,omitempty"`
@@ -155,6 +156,7 @@ type STTProvider struct {
 	HasAPIKey       bool   `json:"has_api_key,omitempty"`
 	Model           string `json:"model,omitempty"`
 	BaseURL         string `json:"base_url,omitempty"`
+	UseNewAPI       bool   `json:"use_new_api,omitempty"`
 	AppID           string `json:"app_id,omitempty"`
 	SecretID        string `json:"secret_id,omitempty"`
 	HasSecretID     bool   `json:"has_secret_id,omitempty"`
@@ -794,6 +796,7 @@ func ttsProvidersFromConfig(providers map[string]agent.TTSProvider) map[string]T
 		result[name] = TTSProvider{
 			Type:        provider.Type,
 			HasAPIKey:   agent.ProviderAPIKeyConfigured(provider.APIKey),
+			BaseURL:     provider.BaseURL,
 			Model:       provider.Model,
 			VoiceID:     provider.VoiceID,
 			Emotion:     provider.Emotion,
@@ -812,6 +815,7 @@ func (d Config) ttsProvidersToAgentConfig() map[string]agent.TTSProvider {
 		mapped := agent.TTSProvider{
 			Type:        provider.Type,
 			APIKey:      provider.APIKey,
+			BaseURL:     provider.BaseURL,
 			Model:       provider.Model,
 			VoiceID:     provider.VoiceID,
 			Emotion:     provider.Emotion,
@@ -836,6 +840,7 @@ func sttProvidersFromConfig(providers map[string]agent.STTProvider) map[string]S
 			HasAPIKey:       agent.ProviderAPIKeyConfigured(provider.APIKey),
 			Model:           provider.Model,
 			BaseURL:         provider.BaseURL,
+			UseNewAPI:       provider.UseNewAPI,
 			AppID:           provider.AppID,
 			HasSecretID:     strings.TrimSpace(provider.SecretID) != "",
 			HasSecretKey:    strings.TrimSpace(provider.SecretKey) != "",
@@ -857,6 +862,7 @@ func (d Config) sttProvidersToAgentConfig() map[string]agent.STTProvider {
 			APIKey:          provider.APIKey,
 			Model:           provider.Model,
 			BaseURL:         provider.BaseURL,
+			UseNewAPI:       provider.UseNewAPI,
 			AppID:           provider.AppID,
 			SecretID:        provider.SecretID,
 			SecretKey:       provider.SecretKey,

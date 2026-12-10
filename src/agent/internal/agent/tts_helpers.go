@@ -21,11 +21,15 @@ func newTTSProviderManagerFromConfig(cfg Config, logger *Logger) (*tts.ProviderM
 }
 
 // buildTTSProviderConfig converts the agent-level Config into a tts.ProviderConfig.
-// If cfg.TTS.Credentials contains an entry for the resolved provider, those
-// per-provider values override the top-level [tts] fallbacks.
+// The active record name survives runtime resolution even if another record
+// is named after the provider type.
 func buildTTSProviderConfig(cfg Config) tts.ProviderConfig {
-	provider := cfg.TTS.Provider
-	return buildTTSProviderConfigFor(cfg, provider)
+	ref := cfg.TTS.Provider
+	name := cfg.TTS.ActiveProviderRecord
+	if record, ok := cfg.TTSProviders[name]; ok && normalizeTTSProvider(record.Type) == ref {
+		ref = name
+	}
+	return buildTTSProviderConfigFor(cfg, ref)
 }
 
 // buildTTSProviderConfigFor resolves the config for a specific provider, which
@@ -51,6 +55,16 @@ func buildTTSProviderConfigFor(cfg Config, providerRef string) tts.ProviderConfi
 	model := cfg.TTS.Model
 	speed := cfg.TTS.Speed
 	referenceID := cfg.TTS.ReferenceID
+	var endpoint string
+	if provider == "openrouter" {
+		endpoint = strings.TrimSpace(record.BaseURL)
+		if active, ok := cfg.TTSProviders[cfg.TTS.ActiveProviderRecord]; ok &&
+			strings.TrimRight(strings.TrimSpace(active.BaseURL), "/") != strings.TrimRight(endpoint, "/") {
+			// These values may have been resolved from the active record. Use
+			// the target's settings and adapter defaults when switching endpoints.
+			apiKey, model, voice = "", "", ""
+		}
+	}
 
 	// A [tts_providers] record wins. Without this, migration -- which clears the
 	// legacy Credentials map -- would make every switch fall back to the ACTIVE
@@ -130,6 +144,7 @@ func buildTTSProviderConfigFor(cfg Config, providerRef string) tts.ProviderConfi
 	return tts.ProviderConfig{
 		Provider:   provider,
 		APIKey:     apiKey,
+		Endpoint:   endpoint,
 		Voice:      voice,
 		SampleRate: cfg.Audio.SampleRateOrDefault(),
 		SpeedRatio: speed,

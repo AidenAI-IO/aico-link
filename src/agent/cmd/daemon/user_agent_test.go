@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +22,73 @@ type userAgentRunnerFunc func(context.Context, string) (string, error)
 
 func (f userAgentRunnerFunc) Run(ctx context.Context, _ agenttask.Task, input string) (string, error) {
 	return f(ctx, input)
+}
+
+func TestUserAgentClassicSendsSpeechProtocolToMainModel(t *testing.T) {
+	const transcript = "你在吗"
+	const spoken = "在的。"
+	const visible = "有什么需要我做的吗？"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Errorf("decode model request: %v", err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		output := visible
+		for _, message := range body.Messages {
+			if message.Role == "system" && strings.Contains(message.Content, "begin with exactly one <tts>...</tts> block") {
+				output = "<tts>" + spoken + "</tts>" + visible
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "test", "object": "chat.completion",
+			"choices": []any{map[string]any{
+				"index": 0, "finish_reason": "stop",
+				"message": map[string]any{"role": "assistant", "content": output},
+			}},
+		})
+	}))
+	defer provider.Close()
+
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode, cfg.Locale = "stt", "zh-CN"
+	cfg.Model = agent.ModelConfig{
+		Provider: "openai", Model: "test", APIKey: "test-key",
+		BaseURL: provider.URL + "/v1", APIMode: "chat_completions",
+		ContextWindow: 32768, ModelMaxOutputTokens: 1024,
+	}
+	runtime, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request := agent.RunRequest{Turn: agent.TurnInput{
+		Modality: agent.TurnModalitySTT, InputText: transcript, Transcript: transcript,
+	}}
+	// Simulate an existing conversation created before the Classic prompt fix.
+	runtime.ConfigureUserAgent(nil, agent.DefaultRealtimeVoiceInstructions)
+	if _, err := runtime.Run(ctx, request); err != nil {
+		t.Fatal(err)
+	}
+	configureClassicUserAgent(runtime, cfg, nil)
+	result, err := runtime.Run(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.SpokenTextForConfig(cfg); got != spoken {
+		t.Fatalf("Classic reply speech = %q, want only %q (wire reply %q)", got, spoken, result.Output)
+	}
 }
 
 func TestUserAgentModeSwitchPreservesRunningWorker(t *testing.T) {

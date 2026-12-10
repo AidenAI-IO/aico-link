@@ -1251,8 +1251,8 @@ changes; it stays on `[voice_settings.classic.tts]` / `[voice_settings.classic.s
 
 | | Record fields | Stays on the shared section |
 | ---- | ---- | ---- |
-| TTS | `type`, `api_key`, `model`, `voice_id`, `emotion`, `reference_id` | `provider` (reference), `speed` |
-| STT | `type`, `api_key`, `model`, `base_url`, `app_id`, `secret_id`, `secret_key`, `region`, `engine_model_type` | `provider` (reference), `language` |
+| TTS | `type`, `api_key`, `base_url`, `model`, `voice_id`, `emotion`, `reference_id` | `provider` (reference), `speed` |
+| STT | `type`, `api_key`, `model`, `base_url`, `use_new_api`, `app_id`, `secret_id`, `secret_key`, `region`, `engine_model_type` | `provider` (reference), `language` |
 
 `speed` is a listening preference and `language` a transcription preference:
 neither should change because the voice changed, so both stay global.
@@ -1285,7 +1285,7 @@ edits them in the provider dialog rather than on the `[voice_settings.classic.tt
 STT:
 
 - `provider = "openai-whisper"`: currently available;
-- `provider = "openrouter"`: currently available, default endpoint is `https://openrouter.ai/api/v1/audio/transcriptions`, request body uses base64 WAV;
+- `provider = "openrouter"`: defaults to `https://openrouter.ai/api/v1/audio/transcriptions` and sends WAV in JSON. For an OpenAI-compatible gateway such as New API, set `base_url` to the gateway root (for example `https://gateway.example/v1`) and use that gateway's key. A non-empty `base_url` switches to a multipart Whisper-compatible upload and defaults to `openai/whisper-large-v3` if no model is set. `use_new_api = true` remains an optional API/TOML alias that requires the same `base_url`;
 - `provider = "tencent-asr"`: Tencent Cloud Sentence Recognition (SentenceRecognition), uses `secret_id` / `secret_key`, no `base_url` needed; the legacy values `tencent` / `tencent_asr` are retained only as compatibility aliases;
 - `provider = "qwen-asr"`: Alibaba Cloud DashScope Realtime ASR over WebSocket, default model `qwen3-asr-flash-realtime`; supports streaming upload and accepts optional `model` / `base_url` overrides;
 - `provider = "google-cloud"`: Google Cloud Speech-to-Text REST API with API key authentication, default endpoint `https://speech.googleapis.com/v1/speech:recognize`; accepts optional `model` / `base_url` overrides and does not support streaming upload.
@@ -1307,6 +1307,7 @@ TTS configuration fields:
 | -------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `provider`     | `[voice_settings.classic.tts]`                          | Required reference to a named provider record; a bare provider type remains supported for backward compatibility        |
 | `api_key`      | `[voice_settings.classic.tts.providers.<name>]`         | Required for cloud providers; unused by local Ekho |
+| `base_url`     | `[voice_settings.classic.tts.providers.<name>]`         | Optional for `type = "openrouter"`. Use an absolute HTTP(S) base URL such as `https://gateway.example/v1` for New API. The adapter appends `/audio/speech` and expects 24 kHz raw PCM. Leave blank to use `https://openrouter.ai/api/v1`. |
 | `model`        | `[voice_settings.classic.tts.providers.<name>]`         | Optional Minimax model, Fish Audio model header, Alibaba Cloud Realtime model, Volcengine `X-Api-Resource-Id`, or OpenRouter model |
 | `voice_id`     | `[voice_settings.classic.tts.providers.<name>]`         | Optional Minimax, Alibaba Cloud, OpenRouter, or Google Cloud voice; Volcengine speaker. Not used by Fish Audio (see `reference_id`) |
 | `reference_id` | `[voice_settings.classic.tts.providers.<name>]`         | Optional Fish Audio reference id; defaults to the built-in demo voice shown by Config Web. Ignored by other providers    |

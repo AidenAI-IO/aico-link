@@ -32,6 +32,7 @@ func (p *TTSProvider) UnmarshalTOML(data any) error {
 	}
 	return providerRecordStrings(fields,
 		providerRecordField{"api_key", &p.APIKey},
+		providerRecordField{"base_url", &p.BaseURL},
 		providerRecordField{"model", &p.Model},
 		providerRecordField{"voice_id", &p.VoiceID},
 		providerRecordField{"emotion", &p.Emotion},
@@ -48,6 +49,14 @@ func (p *STTProvider) UnmarshalTOML(data any) error {
 	}
 	if p.Type, err = providerRecordType(fields); err != nil {
 		return err
+	}
+	p.UseNewAPI = false
+	if raw, exists := fields["use_new_api"]; exists {
+		var ok bool
+		p.UseNewAPI, ok = raw.(bool)
+		if !ok {
+			return fmt.Errorf("provider record field %q must be a boolean", "use_new_api")
+		}
 	}
 	return providerRecordStrings(fields,
 		providerRecordField{"api_key", &p.APIKey},

@@ -9,6 +9,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/tts/adapters/openrouter"
 )
 
 // TTSProvider is one [tts_providers.<name>] record: a provider type plus the
@@ -21,6 +22,7 @@ import (
 type TTSProvider struct {
 	Type        string `toml:"type"` // Provider type: minimax, fish-audio, ...
 	APIKey      string `toml:"api_key,omitempty"`
+	BaseURL     string `toml:"base_url,omitempty"`
 	Model       string `toml:"model,omitempty"`
 	VoiceID     string `toml:"voice_id,omitempty"`
 	Emotion     string `toml:"emotion,omitempty"`
@@ -34,6 +36,7 @@ type STTProvider struct {
 	APIKey          string `toml:"api_key,omitempty"`
 	Model           string `toml:"model,omitempty"`
 	BaseURL         string `toml:"base_url,omitempty"`
+	UseNewAPI       bool   `toml:"use_new_api,omitempty"`
 	AppID           string `toml:"app_id,omitempty"`
 	SecretID        string `toml:"secret_id,omitempty"`
 	SecretKey       string `toml:"secret_key,omitempty"`
@@ -133,6 +136,7 @@ func resolveSTTProvider(cfg *Config) {
 	}
 
 	cfg.STT.Provider = providerType
+	cfg.STT.UseNewAPI = record.UseNewAPI
 	if cfg.STT.APIKey == "" {
 		cfg.STT.APIKey = resolveProviderAPIKey(record.APIKey)
 	}
@@ -194,8 +198,8 @@ func providerAPIKeyEnv(apiKey string) (string, bool) {
 // a dangling reference silently loses voice on the next restart, so it must be
 // rejected while the user is still looking at the form.
 //
-// Only the referenced record is checked strictly. An unreferenced record is
-// user data parked for later and must not block unrelated config changes.
+// Provider type checks only apply to the selected records. New endpoint
+// overrides must be valid even when the record is not selected yet.
 func (c Config) ValidateVoiceProviders() error {
 	if err := validateVoiceModelProviderRecords(c); err != nil {
 		return err
@@ -209,6 +213,15 @@ func (c Config) ValidateVoiceProviders() error {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("tts_providers: record name cannot be empty")
 		}
+		record := c.TTSProviders[name]
+		if strings.TrimSpace(record.BaseURL) != "" {
+			if normalizeTTSProvider(record.Type) != openrouter.ProviderName {
+				return fmt.Errorf("tts_providers.%s.base_url: only supported for openrouter TTS", name)
+			}
+			if _, err := openrouter.NormalizeBaseURL(record.BaseURL); err != nil {
+				return fmt.Errorf("tts_providers.%s.base_url: %w", name, err)
+			}
+		}
 	}
 
 	sttNames := make([]string, 0, len(c.STTProviders))
@@ -219,6 +232,18 @@ func (c Config) ValidateVoiceProviders() error {
 	for _, name := range sttNames {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("stt_providers: record name cannot be empty")
+		}
+		record := c.STTProviders[name]
+		isOpenRouter := strings.EqualFold(strings.TrimSpace(record.Type), "openrouter")
+		if record.UseNewAPI && !isOpenRouter {
+			return fmt.Errorf("stt_providers.%s.use_new_api: only supported for openrouter STT", name)
+		}
+		// Same gate as TTS openrouter: any custom base_url must be a clean
+		// absolute HTTP(S) root. use_new_api without a URL is rejected here.
+		if isOpenRouter && (record.UseNewAPI || strings.TrimSpace(record.BaseURL) != "") {
+			if _, err := newAPITranscriptionBaseURL(record.BaseURL); err != nil {
+				return fmt.Errorf("stt_providers.%s.base_url: %w", name, err)
+			}
 		}
 	}
 

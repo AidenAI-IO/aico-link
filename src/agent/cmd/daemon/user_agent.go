@@ -43,9 +43,9 @@ func configureClassicUserAgent(runtime *agent.Runtime, cfg agent.Config, tasks *
 	for _, definition := range definitions {
 		tools = append(tools, userAgentTool{definition: definition, executor: executor, runtime: runtime})
 	}
-	// Realtime language guidance is provider-independent. The foreground must
-	// describe acceptance honestly and await Worker results before claiming done.
-	prompt := strings.Join([]string{agent.DefaultRealtimeVoiceInstructions, cfg.Prompt, agent.RealtimeResponseLanguageGuidance(cfg.LocaleOrDefault())}, "\n\n")
+	// The foreground shares Realtime's task instructions, but Classic's text
+	// model must mark the speech that the separate TTS provider should play.
+	prompt := strings.Join([]string{agent.DefaultRealtimeVoiceInstructions, cfg.Prompt, agent.ClassicResponseGuidance(cfg.LocaleOrDefault())}, "\n\n")
 	runtime.ConfigureUserAgent(tools, prompt)
 }
 

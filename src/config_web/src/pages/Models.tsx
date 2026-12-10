@@ -4,6 +4,7 @@ export const CONNECTION_KEYS = new Set([
   'secret_key',
   'app_id',
   'base_url',
+  'use_new_api',
   'endpoint',
   'auth_mode',
   'project_id',
@@ -26,7 +27,7 @@ import { apiError, json } from '../api/client';
 import { getActiveLocale, msg, resolve, t } from '../lib/i18n';
 import { ChoiceRow } from '../components/choices';
 import { ProviderMark, SelectedCheck } from '../components/marks';
-import { Button, Group, Row, Text } from '../components/ui';
+import { Button, Group, Row, Switch, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError, ValueField } from '../components/fields';
 import { confirmSheet, toast } from '../components/overlays';
 import { modelScope, withModelHistory } from '../state/model-history';
@@ -526,6 +527,21 @@ export function ProviderForm({
           )}
           {shown.map((field) => {
             const value = draft[field.key] ?? (field.secret ? '' : existing?.[field.key]) ?? '';
+            if (field.widget === 'boolean') {
+              const label = fieldLabel(recordSection, field);
+              return (
+                <Row key={field.key} label={label}>
+                  <Switch
+                    label={label}
+                    checked={value === true}
+                    disabled={busy}
+                    onChange={(value) =>
+                      setDraft((previous) => ({ ...previous, [field.key]: value }))
+                    }
+                  />
+                </Row>
+              );
+            }
             const options = optionsFor(field, providerType);
             return field.widget === 'select' ||
               (field.selectWhen && matches(field.selectWhen, ctx)) ? (

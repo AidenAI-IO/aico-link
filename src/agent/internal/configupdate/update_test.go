@@ -13,6 +13,75 @@ import (
 	"aico-agent/internal/agent"
 )
 
+func TestUpdateSTTNewAPIOption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	service := NewService()
+	_, err := service.Update(path, []byte(`{"config":{"stt_providers":{"speech":{"type":"openrouter","use_new_api":true}}}}`))
+	if err == nil || !strings.Contains(err.Error(), "stt_providers.speech.base_url") {
+		t.Fatalf("enabling New API without a base URL returned %v", err)
+	}
+	const baseURL = "https://relay.test/v1"
+	result, err := service.Update(path, []byte(`{"config":{"stt_providers":{"speech":{"type":"openrouter","base_url":"`+baseURL+`"}},"stt":{"provider":"speech"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.Config.STTProviders["speech"].BaseURL; got != baseURL {
+		t.Fatalf("gateway base_url = %q, want %q", got, baseURL)
+	}
+	runtime, err := agent.LoadRuntimeConfig(path)
+	if err != nil || runtime.STT.BaseURL != baseURL {
+		t.Fatalf("runtime STT base_url = %q, load error = %v", runtime.STT.BaseURL, err)
+	}
+	result, err = service.Update(path, []byte(`{"config":{"stt_providers":{"speech":{"use_new_api":true}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Config.STTProviders["speech"].UseNewAPI || result.Config.STTProviders["speech"].BaseURL != baseURL {
+		t.Fatal("use_new_api alias did not round trip while keeping the gateway URL")
+	}
+	result, err = service.Update(path, []byte(`{"config":{"stt_providers":{"speech":{"use_new_api":false}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record := result.Config.STTProviders["speech"]; record.UseNewAPI || record.BaseURL == "" {
+		t.Fatal("disabling use_new_api did not preserve the custom proxy")
+	}
+}
+
+func TestUpdateTTSBaseURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	if err := os.WriteFile(path, []byte("[model_settings.model]\nprovider = \"fake\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	const baseURL = "https://example.test/v1"
+	result, err := service.Update(path, []byte(`{"config":{"tts_providers":{"gateway":{"type":"openrouter","base_url":"`+baseURL+`","api_key":"relay-key"}},"tts":{"provider":"gateway"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := result.Config.TTSProviders["gateway"]
+	if record.BaseURL != baseURL || !record.HasAPIKey || record.APIKey != "" {
+		t.Fatalf("save result has base_url=%q, has_api_key=%t, exposed key=%t, changed paths=%v",
+			record.BaseURL, record.HasAPIKey, record.APIKey != "", result.ChangedPaths)
+	}
+	if got := result.Config.ToAgentConfig().TTSProviders["gateway"].BaseURL; got != baseURL {
+		t.Fatalf("endpoint converted from JSON config = %q, want %q", got, baseURL)
+	}
+	for _, bad := range []string{"/v1", "https:///v1", "ftp://example.test/v1", "https://example.test/v1?wrong=1"} {
+		_, err := service.Update(path, []byte(fmt.Sprintf(`{"config":{"tts_providers":{"unused":{"type":"openrouter","base_url":%q}}}}`, bad)))
+		if err == nil || !strings.Contains(err.Error(), "tts_providers.unused.base_url") {
+			t.Fatalf("saving %q on an inactive record returned %v", bad, err)
+		}
+	}
+	result, err = service.Update(path, []byte(`{"config":{"tts_providers":{"gateway":{"base_url":null}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record := result.Config.TTSProviders["gateway"]; record.BaseURL != "" || !record.HasAPIKey {
+		t.Fatal("clearing the endpoint did not restore the default while retaining the key")
+	}
+}
+
 func TestUpdateConfigFilePreservesCommentsAndUnknownFields(t *testing.T) {
 	source := `[basic_settings.language_timezone]
 locale = "en-US" # locale comment

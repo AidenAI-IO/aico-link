@@ -1193,11 +1193,12 @@ func TestConfigMeta_CoversConfigFields(t *testing.T) {
 	}
 
 	// The record types themselves must be fully described, or a field the
-	// backend reads would have no editor at all.
+	// backend reads would have no editor at all. Compatibility fields that
+	// users no longer need to edit are exempt.
 	recordSections := []sectionType{
 		{"model_providers", reflect.TypeOf(ModelProvider{}), nil},
 		{"tts_providers", reflect.TypeOf(TTSProvider{}), nil},
-		{"stt_providers", reflect.TypeOf(STTProvider{}), nil},
+		{"stt_providers", reflect.TypeOf(STTProvider{}), map[string]bool{"use_new_api": true}},
 		{"voice_model_providers", reflect.TypeOf(VoiceModelProvider{}), nil},
 	}
 	for _, s := range recordSections {

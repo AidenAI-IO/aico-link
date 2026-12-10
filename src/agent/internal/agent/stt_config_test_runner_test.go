@@ -2,12 +2,78 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestOpenRouterSTTSelectsUploadFormat(t *testing.T) {
+	const wav = "RIFF test audio"
+	for _, tc := range []struct {
+		name      string
+		baseURL   string
+		path      string
+		useNewAPI bool
+		gateway   bool
+	}{
+		{name: "official", path: defaultOpenRouterSTTBaseURL + "/audio/transcriptions"},
+		{name: "gateway by base_url", baseURL: "https://relay.test/v1", path: "https://relay.test/v1/audio/transcriptions", gateway: true},
+		{name: "gateway by flag", baseURL: " https://relay.test/v1/ ", path: "https://relay.test/v1/audio/transcriptions", useNewAPI: true, gateway: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodPost || r.URL.String() != tc.path || r.Header.Get("Authorization") != "Bearer test-key" {
+					t.Fatalf("unexpected request method, URL or authorization: %s %s", r.Method, r.URL)
+				}
+				if tc.gateway {
+					if err := r.ParseMultipartForm(1024); err != nil {
+						t.Fatal(err)
+					}
+					f, _, err := r.FormFile("file")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer f.Close()
+					body, err := io.ReadAll(f)
+					if err != nil || string(body) != wav || r.FormValue("model") != defaultOpenRouterSTTModel || r.FormValue("language") != "zh" {
+						t.Fatalf("unexpected multipart fields or recording: %q, %v", body, err)
+					}
+				} else {
+					var body openRouterSTTRequest
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					if r.Header.Get("Content-Type") != "application/json" || body.InputAudio.Data != base64.StdEncoding.EncodeToString([]byte(wav)) ||
+						body.InputAudio.Format != "wav" || body.Model != defaultOpenRouterSTTModel || body.Language != "zh" {
+						t.Fatalf("unexpected JSON transcription request: %+v", body)
+					}
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"text":"recognized"}`))}, nil
+			})}
+			cfg := Config{
+				STT: STTConfig{Provider: "speech"},
+				STTProviders: map[string]STTProvider{
+					"speech": {Type: "openrouter", APIKey: "test-key", BaseURL: tc.baseURL, UseNewAPI: tc.useNewAPI},
+				},
+			}
+			resolveSTTProvider(&cfg)
+			definition, _ := lookupSTTProviderDefinition(cfg.STT.Provider)
+			stt, err := definition.build(cfg, ProxyConfig{}, client, "zh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := stt.TranscribeWAV([]byte(wav)); err != nil || got != "recognized" {
+				t.Fatalf("TranscribeWAV = %q, %v", got, err)
+			}
+		})
+	}
+}
 
 func TestRunSTTTranscriptionTestUsesRequestOverrides(t *testing.T) {
 	errCh := make(chan error, 1)

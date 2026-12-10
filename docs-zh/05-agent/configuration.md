@@ -912,8 +912,8 @@ language = "zh"
 
 | | 记录字段 | 保留在共享小节上 |
 | ---- | ---- | ---- |
-| TTS | `type`、`api_key`、`model`、`voice_id`、`emotion`、`reference_id` | `provider`（引用）、`speed` |
-| STT | `type`、`api_key`、`model`、`base_url`、`app_id`、`secret_id`、`secret_key`、`region`、`engine_model_type` | `provider`（引用）、`language` |
+| TTS | `type`、`api_key`、`base_url`、`model`、`voice_id`、`emotion`、`reference_id` | `provider`（引用）、`speed` |
+| STT | `type`、`api_key`、`model`、`base_url`、`use_new_api`、`app_id`、`secret_id`、`secret_key`、`region`、`engine_model_type` | `provider`（引用）、`language` |
 
 `speed` 是收听偏好，`language` 是转写偏好：两者都不应因为音色改变而改变，因此都保持全局。
 
@@ -934,7 +934,7 @@ Config Web 的请求契约只接受标准的提供商记录。记录使用 `type
 STT：
 
 - `provider = "openai-whisper"`：当前可用；
-- `provider = "openrouter"`：当前可用，默认端点为 `https://openrouter.ai/api/v1/audio/transcriptions`，请求体使用 base64 WAV；
+- `provider = "openrouter"`：默认端点为 `https://openrouter.ai/api/v1/audio/transcriptions`，在 JSON 中发送 WAV。若使用 New API 等 OpenAI 兼容网关，请将 `base_url` 设为网关根地址（例如 `https://gateway.example/v1`）并填写该网关的密钥。只要 `base_url` 非空，就会改为 multipart Whisper 兼容上传，未设置模型时默认 `openai/whisper-large-v3`。`use_new_api = true` 仍可作为 API/TOML 别名，同样要求填写该 `base_url`；
 - `provider = "tencent-asr"`：腾讯云一句话识别（SentenceRecognition），使用 `secret_id` / `secret_key`，不需要 `base_url`；旧值 `tencent` / `tencent_asr` 仅作为兼容别名保留；
 - `provider = "qwen-asr"`：基于 WebSocket 的阿里云 DashScope 实时 ASR，默认模型 `qwen3-asr-flash-realtime`；支持流式上传，并接受可选的 `model` / `base_url` 覆盖；
 - `provider = "google-cloud"`：使用 API key 认证的 Google Cloud Speech-to-Text REST API，默认端点 `https://speech.googleapis.com/v1/speech:recognize`；接受可选的 `model` / `base_url` 覆盖，不支持流式上传。
@@ -956,6 +956,7 @@ TTS 配置字段：
 | --- | --- | --- |
 | `provider`     | `[voice_settings.classic.tts]`                          | 必填，引用一条具名提供商记录；为了向后兼容，仍支持裸提供商类型 |
 | `api_key`      | `[voice_settings.classic.tts.providers.<name>]`         | 云端提供商必填；本地 Ekho 不使用 |
+| `base_url`     | `[voice_settings.classic.tts.providers.<name>]`         | `type = "openrouter"` 时可选。使用 New API 时填写绝对 HTTP(S) 基础 URL，例如 `https://gateway.example/v1`。适配器会追加 `/audio/speech`，并期待 24 kHz 原始 PCM。留空则使用 `https://openrouter.ai/api/v1`。 |
 | `model`        | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Minimax 模型、Fish Audio 模型请求头、阿里云 Realtime 模型、火山引擎 `X-Api-Resource-Id` 或 OpenRouter 模型 |
 | `voice_id`     | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Minimax、阿里云、OpenRouter 或 Google Cloud 音色；火山引擎发音人。Fish Audio 不使用（参见 `reference_id`） |
 | `reference_id` | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Fish Audio reference id；默认为 Config Web 中显示的内置演示音色。其他提供商会忽略 |

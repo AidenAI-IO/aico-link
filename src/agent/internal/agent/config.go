@@ -433,6 +433,7 @@ type STTConfig struct {
 	APIKey          string `toml:"api_key,omitempty"`
 	Model           string `toml:"model,omitempty"`
 	BaseURL         string `toml:"base_url,omitempty"`
+	UseNewAPI       bool   `toml:"-"`                  // Resolved from the selected STT record.
 	Language        string `toml:"language,omitempty"` // "zh" (Chinese) or "en" (English)
 	AppID           string `toml:"app_id,omitempty"`
 	SecretID        string `toml:"secret_id,omitempty"`

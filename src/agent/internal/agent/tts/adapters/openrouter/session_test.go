@@ -14,6 +14,30 @@ import (
 	"aico-agent/internal/agent/tts"
 )
 
+func TestNewUsesOfficialEndpointWhenBaseURLIsEmpty(t *testing.T) {
+	provider, err := New(tts.ProviderConfig{APIKey: "test-key", Endpoint: " \t "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoint := provider.(*Adapter).endpoint; endpoint != "https://openrouter.ai/api/v1" {
+		t.Fatalf("endpoint = %q, want official OpenRouter endpoint", endpoint)
+	}
+}
+
+func TestNewPreservesCustomGatewayVoice(t *testing.T) {
+	provider, err := New(tts.ProviderConfig{
+		APIKey: "test-key", Endpoint: "https://relay.test/v1", Voice: "exhibition-voice",
+		Extra: map[string]any{"model": "google/gemini-3.1-flash-tts-preview"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := provider.(*Adapter)
+	if got.endpoint != "https://relay.test/v1" || got.voice != "exhibition-voice" {
+		t.Fatalf("gateway adapter = endpoint %q voice %q", got.endpoint, got.voice)
+	}
+}
+
 func TestLastSentenceBoundaryHandlesUTF8Punctuation(t *testing.T) {
 	tests := []struct {
 		name string

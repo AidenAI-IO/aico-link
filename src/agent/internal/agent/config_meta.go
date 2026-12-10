@@ -416,6 +416,9 @@ func ConfigMeta() ConfigMetadata {
 						Enum: enumOptions(tts.AvailableProviders()...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
 						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", "google-cloud"))},
+					{Key: "base_url", Label: "Provider Base URL", Widget: WidgetText,
+						Placeholder: "https://openrouter.ai/api/v1",
+						VisibleWhen: all(eq("tts_providers.type", "openrouter"))},
 					{Key: "model", Widget: WidgetText,
 						Enum: []EnumOption{
 							{Value: "speech-2.8-hd", Label: "MiniMax speech-2.8-hd", Providers: []string{"minimax", "minimax-cn", "minimax-ws"}},
@@ -434,7 +437,7 @@ func ConfigMeta() ConfigMetadata {
 							placeholderWhen("seed-tts-2.0", in("tts_providers.type", "volcengine")),
 							placeholderWhen("google/gemini-3.1-flash-tts-preview", in("tts_providers.type", "openrouter")),
 						},
-						SelectWhen:  all(in("tts_providers.type", "openrouter")),
+						SelectWhen:  all(eq("tts_providers.type", "openrouter"), eq("tts_providers.base_url", "")),
 						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter"))},
 					{Key: "voice_id", Widget: WidgetText, Default: defaults.TTS.VoiceID,
 						PlaceholderWhen: []ConditionalPlaceholder{
@@ -484,7 +487,7 @@ func ConfigMeta() ConfigMetadata {
 						Enum: enumOptions(sttProviderTypes()...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
 						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter", "qwen-asr", "google-cloud"))},
-					{Key: "model", Widget: WidgetSelect,
+					{Key: "model", Widget: WidgetText,
 						Enum: []EnumOption{
 							{Value: "openai/whisper-large-v3-turbo", Label: "OpenAI Whisper v3 Turbo"},
 							{Value: "openai/whisper-large-v3", Label: "OpenAI Whisper v3"},
@@ -497,10 +500,20 @@ func ConfigMeta() ConfigMetadata {
 							{Value: "qwen/qwen3-asr-flash-2026-02-10", Label: "Qwen3 ASR Flash"},
 							{Value: "google/chirp-3", Label: "Google Chirp 3"},
 						},
-						Default:     defaults.STT.Model,
+						Default: defaults.STT.Model,
+						PlaceholderWhen: []ConditionalPlaceholder{
+							placeholderWhen(defaultOpenRouterSTTModel, eq("stt_providers.type", "openrouter")),
+						},
+						// Match TTS openrouter: curated list only for the official
+						// endpoint; a custom base_url is a free-text gateway model.
+						SelectWhen:  all(eq("stt_providers.type", "openrouter"), eq("stt_providers.base_url", "")),
 						VisibleWhen: all(in("stt_providers.type", "openrouter"))},
-					{Key: "base_url", Widget: WidgetText,
-						VisibleWhen: all(in("stt_providers.type", "openai-whisper"))},
+					{Key: "base_url", Label: "Provider Base URL", Widget: WidgetText,
+						Placeholder: "https://openrouter.ai/api/v1",
+						PlaceholderWhen: []ConditionalPlaceholder{
+							placeholderWhen("https://example.com/v1", eq("stt_providers.type", "openrouter")),
+						},
+						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter"))},
 					{Key: "app_id", Widget: WidgetText, Default: "",
 						VisibleWhen: all(in("stt_providers.type", tencentSTTProviderNames...))},
 					{Key: "secret_id", Widget: WidgetText, Secret: true,

@@ -1,10 +1,101 @@
 package agent
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"aico-agent/internal/agent/tts"
 )
+
+func TestTTSProviderRecordSendsSpeechToConfiguredBaseURL(t *testing.T) {
+	const model = "google/gemini-3.1-flash-tts-preview"
+	pcm := []byte{1, 2, 3, 4}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/audio/speech" || r.Header.Get("Authorization") != "Bearer relay-key" {
+			t.Error("speech request did not use the configured path and credential")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["model"] != model ||
+			body["voice"] != "Kore" || body["response_format"] != "pcm" {
+			t.Errorf("invalid speech request: body=%v err=%v", body, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write(pcm)
+	}))
+	defer gateway.Close()
+
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := fmt.Sprintf(`
+[voice_settings.classic.tts.providers.openrouter]
+type = "openrouter"
+
+[voice_settings.classic.tts.providers.new-api]
+type = "openrouter"
+base_url = %q
+api_key = "relay-key"
+model = %q
+
+[voice_settings.classic.tts]
+provider = "new-api"
+`, " "+gateway.URL+"/v1/ ", model)
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadRuntimeConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerConfig := buildTTSProviderConfig(cfg)
+	// Fail before opening a stream if resolution would hit a public service.
+	if providerConfig.Endpoint != gateway.URL+"/v1/" {
+		t.Fatalf("configured endpoint = %q, want mock gateway", providerConfig.Endpoint)
+	}
+	official := buildTTSProviderConfigFor(cfg, "openrouter")
+	if official.Endpoint != "" || official.APIKey != "" {
+		t.Fatal("switching to a keyless official record reused the relay's endpoint or key")
+	}
+	provider, err := tts.New(providerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	sink := &recordingSpeechSink{}
+	stream, err := provider.BeginStream(context.Background(), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.WriteText("Hello."); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sink.Bytes(), pcm) {
+		t.Fatalf("playback PCM = %v, want %v", sink.Bytes(), pcm)
+	}
+}
+
+type recordingSpeechSink struct{ bytes.Buffer }
+
+func (*recordingSpeechSink) Format() tts.AudioFormat {
+	return tts.AudioFormat{SampleRate: 24000, Channels: 1, BitWidth: 16}
+}
+func (s *recordingSpeechSink) WritePCM(data []byte) error {
+	_, err := s.Write(data)
+	return err
+}
+func (*recordingSpeechSink) Drain(context.Context) error { return nil }
+func (*recordingSpeechSink) Stop() error                 { return nil }
 
 // Two records of the same type are the whole point of named records, and they
 // expose a seam between the two resolution steps: resolveTTSProvider (at load)

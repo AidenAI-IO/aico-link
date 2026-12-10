@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -44,12 +45,29 @@ type Adapter struct {
 
 var _ tts.TTSProvider = (*Adapter)(nil)
 
+// NormalizeBaseURL accepts an optional HTTP base URL for /audio/speech.
+func NormalizeBaseURL(raw string) (string, error) {
+	base := strings.TrimSpace(raw)
+	if base == "" {
+		return "", nil
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || strings.ContainsAny(base, "?#") {
+		return "", fmt.Errorf("expected an absolute HTTP(S) base URL without credentials, a query, or a fragment")
+	}
+	return strings.TrimRight(base, "/"), nil
+}
+
 // New constructs an OpenRouter TTS provider from the unified config.
 func New(cfg tts.ProviderConfig) (tts.TTSProvider, error) {
 	if cfg.APIKey == "" {
 		return nil, fmt.Errorf("openrouter: api_key is required")
 	}
-	endpoint := cfg.Endpoint
+	endpoint, err := NormalizeBaseURL(cfg.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("openrouter: base_url: %w", err)
+	}
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
@@ -58,7 +76,9 @@ func New(cfg tts.ProviderConfig) (tts.TTSProvider, error) {
 		model = m
 	}
 	voice := cfg.Voice
-	if voice == "" || !isValidOpenRouterVoice(voice) {
+	// Official OpenRouter rejects unknown voices; a custom gateway may accept
+	// whatever the upstream channel allows, so only rewrite on the default host.
+	if voice == "" || (endpoint == defaultEndpoint && !isValidOpenRouterVoice(voice)) {
 		voice = defaultVoiceForModel(model)
 	}
 	speed := cfg.SpeedRatio
