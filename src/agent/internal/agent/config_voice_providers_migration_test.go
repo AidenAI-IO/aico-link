@@ -135,10 +135,11 @@ func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
 		threshold *float64
 		silenceMs int
 	}{
-		{name: "omitted server VAD values"},
+		{name: "omitted values"},
 		{name: "server VAD lower bounds", turnType: "server_vad", threshold: floatPtr(-1), silenceMs: 200},
 		{name: "server VAD upper bounds", turnType: "server_vad", threshold: floatPtr(1), silenceMs: 6000},
-		{name: "smart turn ignores server VAD ranges", turnType: "smart_turn", threshold: floatPtr(2), silenceMs: 1},
+		{name: "smart turn ignores the server VAD silence range", turnType: "smart_turn", threshold: floatPtr(0.3), silenceMs: 1},
+		{name: "smart turn v2", turnType: "smart_turn_v2", threshold: floatPtr(-1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{
@@ -164,7 +165,8 @@ func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
 		{name: "unknown mode", record: VoiceModelProvider{Type: "qwen", TurnDetection: "semantic_vad"}, want: "unsupported type"},
 		{name: "negative silence", record: VoiceModelProvider{Type: "qwen", TurnDetectionSilenceMs: -1}, want: "must be >= 0"},
 		{name: "threshold below minimum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(-1.01)}, want: "between -1 and 1"},
-		{name: "default server VAD threshold above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetectionThreshold: floatPtr(1.01)}, want: "between -1 and 1"},
+		{name: "smart turn threshold above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "smart_turn_v2", TurnDetectionThreshold: floatPtr(1.5)}, want: "between -1 and 1"},
+		{name: "default threshold above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetectionThreshold: floatPtr(1.01)}, want: "between -1 and 1"},
 		{name: "threshold is NaN", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(math.NaN())}, want: "finite value"},
 		{name: "threshold is infinite", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(math.Inf(1))}, want: "finite value"},
 		{name: "silence below minimum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 199}, want: "between 200 and 6000"},

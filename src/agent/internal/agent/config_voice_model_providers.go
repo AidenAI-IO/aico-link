@@ -295,19 +295,19 @@ func validateVoiceModelProviderRecords(cfg Config) error {
 }
 
 func validateQwenTurnDetection(turnType string, threshold *float64, silenceMs int, fieldPrefix string) error {
-	if turnType != "" && turnType != "server_vad" && turnType != "smart_turn" {
+	switch turnType {
+	case "", "server_vad", "smart_turn", "smart_turn_v2":
+	default:
 		return fmt.Errorf("%s.turn_detection: unsupported type %q", fieldPrefix, turnType)
 	}
 	if silenceMs < 0 {
 		return fmt.Errorf("%s.turn_detection_silence_ms must be >= 0", fieldPrefix)
 	}
-	if turnType == "smart_turn" {
-		return nil
-	}
 	if threshold != nil && (math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < -1 || *threshold > 1) {
 		return fmt.Errorf("%s.turn_detection_threshold must be a finite value between -1 and 1", fieldPrefix)
 	}
-	if silenceMs != 0 && (silenceMs < 200 || silenceMs > 6000) {
+	// Qwen applies the silence duration to server_vad only.
+	if turnType == "server_vad" && silenceMs != 0 && (silenceMs < 200 || silenceMs > 6000) {
 		return fmt.Errorf("%s.turn_detection_silence_ms must be 0 or between 200 and 6000", fieldPrefix)
 	}
 	return nil

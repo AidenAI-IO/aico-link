@@ -886,7 +886,7 @@ func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Run
 		turnThreshold = nil
 		turnSilenceMs = 0
 	} else if turnType == "" {
-		turnType = "server_vad"
+		turnType = "smart_turn_v2"
 	}
 	baseInstructions := agent.DefaultRealtimeToolExecutionInstructions
 	if usesBackendAgent {

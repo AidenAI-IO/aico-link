@@ -231,8 +231,8 @@ func TestRealtimeSessionConfigOnlyAppliesTurnDetectionToQwen(t *testing.T) {
 	}
 
 	got := realtimeProviderSessionConfig(agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: realtimevoice.ProviderQwen}}, nil)
-	if got.TurnDetection != "server_vad" {
-		t.Fatalf("Qwen default turn detection = %q, want server_vad", got.TurnDetection)
+	if got.TurnDetection != "smart_turn_v2" {
+		t.Fatalf("Qwen default turn detection = %q, want smart_turn_v2", got.TurnDetection)
 	}
 }
 

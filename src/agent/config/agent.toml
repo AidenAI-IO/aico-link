@@ -242,7 +242,7 @@ input_mode = "stt"
 # region = "cn-beijing" # or "ap-southeast-1"
 # endpoint = ""         # optional ws/wss endpoint override
 # voice = "longanqian"
-# turn_detection = "server_vad" # or "smart_turn"
+# turn_detection = "smart_turn_v2" # or "smart_turn", "server_vad"
 # turn_detection_threshold = 0.5
 # turn_detection_silence_ms = 800
 #

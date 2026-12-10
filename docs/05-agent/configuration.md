@@ -1072,9 +1072,8 @@ api_key = "$DASHSCOPE_API_KEY"
 model = "qwen-audio-3.0-realtime-plus"
 region = "cn-beijing"
 voice = "longanqian"
-turn_detection = "server_vad"
+turn_detection = "smart_turn_v2"
 turn_detection_threshold = 0.5
-turn_detection_silence_ms = 800
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -1115,9 +1114,9 @@ provider = "speko-main"
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
 | `workspace_id` / `region` | Qwen | Optional DashScope routing settings. |
-| `turn_detection` | Qwen | Qwen turn detector: `server_vad` (default) or `smart_turn`. Config Web exposes this under the provider's Advanced Settings. |
-| `turn_detection_threshold` | Qwen `server_vad` | Optional Qwen VAD threshold; leave unset to use the service default. Ignored by `smart_turn`. |
-| `turn_detection_silence_ms` | Qwen `server_vad` | Optional silence duration before Qwen completes a turn; leave unset to use the service default. Ignored by `smart_turn`. |
+| `turn_detection` | Qwen | Qwen turn detector: `smart_turn_v2` (default), `smart_turn`, or `server_vad`. `server_vad` ends a turn after a fixed silence; the smart modes also judge whether the utterance is semantically complete and ignore fillers, and `smart_turn_v2` adds conversation context to reject speech from other people nearby. Config Web exposes this under the provider's Advanced Settings. |
+| `turn_detection_threshold` | Qwen | Optional Qwen detection threshold in [-1, 1]; lower is more sensitive. Leave unset to use the service default. |
+| `turn_detection_silence_ms` | Qwen `server_vad` | Optional silence duration before Qwen completes a turn; leave unset to use the service default. Not sent in the smart modes. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |

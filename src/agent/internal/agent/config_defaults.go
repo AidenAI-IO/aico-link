@@ -95,7 +95,7 @@ const (
 	defaultVoiceModelProvider      = realtimevoice.ProviderQwen
 	defaultVoiceModelModel         = realtimevoice.DefaultQwenRealtimeModel
 	defaultVoiceModelVoice         = realtimevoice.DefaultQwenRealtimeVoice
-	defaultVoiceModelTurnDetection = "server_vad"
+	defaultVoiceModelTurnDetection = "smart_turn_v2"
 	// defaultContextCompactionThreshold is the fraction of the usable model
 	// input budget at which conversation compaction summarizes the transcript.
 	defaultContextCompactionThreshold = 0.8
