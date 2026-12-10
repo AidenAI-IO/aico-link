@@ -245,8 +245,11 @@ func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAI(t *testing.T) 
 	if got := openAI(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold}); got.TurnDetection != "server_vad" || got.TurnDetectionThresh == nil {
 		t.Fatalf("OpenAI threshold without a type = %+v, want server_vad with the threshold", got)
 	}
-	if got := openAI(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low"}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" {
-		t.Fatalf("OpenAI semantic VAD = %+v", got)
+	if got := openAI(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
+		t.Fatalf("OpenAI semantic VAD = %+v, want eagerness only", got)
+	}
+	if got := openAI(agent.VoiceModelConfig{TurnDetection: "server_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold}); got.TurnDetectionEagerness != "" || got.TurnDetectionThresh == nil {
+		t.Fatalf("OpenAI server VAD = %+v, want threshold without eagerness", got)
 	}
 }
 

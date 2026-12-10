@@ -792,7 +792,7 @@ provider = "speko-main"
 | `turn_detection` | OpenAI | OpenAI 轮次检测器：`server_vad` 或 `semantic_vad`。不设置则保持服务默认值（`server_vad`）。`semantic_vad` 用轮次检测模型判断用户是否说完，结尾拖着“嗯……”时会多等一会儿。 |
 | `turn_detection_threshold` | Qwen、OpenAI `server_vad` | 可选的检测阈值，越低越灵敏。Qwen 取值 [-1, 1]，OpenAI 取值 [0, 1]。不设置则使用服务默认值。 |
 | `turn_detection_silence_ms` | Qwen `server_vad`、OpenAI `server_vad` | 可选的结束一个轮次之前的静音时长；不设置则使用服务默认值。Qwen 智能模式下不会发送此项。 |
-| `turn_detection_eagerness` | OpenAI `semantic_vad` | `auto`（默认，等同 `medium`）、`low`、`medium` 或 `high`。`low` 让用户慢慢说，`high` 更快结束轮次。 |
+| `turn_detection_eagerness` | OpenAI `semantic_vad` | `auto`（默认，等同 `medium`）、`low`、`medium` 或 `high`。`low` 让用户慢慢说，`high` 更快结束轮次。未选中模式的设置会保留，但不会发送。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |

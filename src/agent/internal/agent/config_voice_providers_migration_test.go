@@ -144,6 +144,7 @@ func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
 		{name: "smart turn v2", turnType: "smart_turn_v2", threshold: floatPtr(-1)},
 		{name: "OpenAI default server VAD tuning", providerType: "openai", threshold: floatPtr(0.8), silenceMs: 500},
 		{name: "OpenAI semantic VAD", providerType: "openai", turnType: "semantic_vad", eagerness: "low"},
+		{name: "OpenAI keeps the other mode's settings", providerType: "openai", turnType: "server_vad", threshold: floatPtr(0.6), eagerness: "high"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			providerType := tc.providerType
@@ -184,8 +185,6 @@ func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
 		{name: "Qwen eagerness", record: VoiceModelProvider{Type: "qwen", TurnDetectionEagerness: "low"}, want: "only supported for provider=openai"},
 		{name: "OpenAI Qwen mode", record: VoiceModelProvider{Type: "openai", TurnDetection: "smart_turn_v2"}, want: "unsupported type"},
 		{name: "OpenAI threshold above maximum", record: VoiceModelProvider{Type: "openai", TurnDetectionThreshold: floatPtr(1.1)}, want: "between 0 and 1"},
-		{name: "OpenAI eagerness without semantic VAD", record: VoiceModelProvider{Type: "openai", TurnDetectionEagerness: "high"}, want: "requires turn_detection"},
-		{name: "OpenAI semantic VAD with server VAD tuning", record: VoiceModelProvider{Type: "openai", TurnDetection: "semantic_vad", TurnDetectionSilenceMs: 500}, want: "server_vad only"},
 		{name: "OpenAI unknown eagerness", record: VoiceModelProvider{Type: "openai", TurnDetection: "semantic_vad", TurnDetectionEagerness: "eager"}, want: "unsupported value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

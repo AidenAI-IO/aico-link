@@ -318,30 +318,25 @@ func validateTurnDetection(providerType, turnType string, threshold *float64, si
 
 // validateOpenAITurnDetection follows the OpenAI Realtime VAD guide: an empty
 // type keeps the service default (server_vad), threshold and silence tune
-// server_vad, and eagerness tunes semantic_vad.
+// server_vad, and eagerness tunes semantic_vad. Settings for the other mode
+// stay stored so switching back restores them; the session sends only the
+// selected mode's settings.
 func validateOpenAITurnDetection(turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
 	switch turnType {
-	case "", "server_vad":
-		if eagerness != "" {
-			return fmt.Errorf("%s.turn_detection_eagerness requires turn_detection = \"semantic_vad\"", fieldPrefix)
-		}
-		if threshold != nil && (math.IsNaN(*threshold) || *threshold < 0 || *threshold > 1) {
-			return fmt.Errorf("%s.turn_detection_threshold must be between 0 and 1", fieldPrefix)
-		}
-		if silenceMs < 0 {
-			return fmt.Errorf("%s.turn_detection_silence_ms must be >= 0", fieldPrefix)
-		}
-	case "semantic_vad":
-		if threshold != nil || silenceMs != 0 {
-			return fmt.Errorf("%s.turn_detection_threshold and turn_detection_silence_ms apply to server_vad only", fieldPrefix)
-		}
-		switch eagerness {
-		case "", "auto", "low", "medium", "high":
-		default:
-			return fmt.Errorf("%s.turn_detection_eagerness: unsupported value %q", fieldPrefix, eagerness)
-		}
+	case "", "server_vad", "semantic_vad":
 	default:
 		return fmt.Errorf("%s.turn_detection: unsupported type %q", fieldPrefix, turnType)
+	}
+	if threshold != nil && (math.IsNaN(*threshold) || *threshold < 0 || *threshold > 1) {
+		return fmt.Errorf("%s.turn_detection_threshold must be between 0 and 1", fieldPrefix)
+	}
+	if silenceMs < 0 {
+		return fmt.Errorf("%s.turn_detection_silence_ms must be >= 0", fieldPrefix)
+	}
+	switch eagerness {
+	case "", "auto", "low", "medium", "high":
+	default:
+		return fmt.Errorf("%s.turn_detection_eagerness: unsupported value %q", fieldPrefix, eagerness)
 	}
 	return nil
 }

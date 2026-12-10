@@ -10,6 +10,7 @@ import {
   optionsFor,
   optionLabel,
   placeholderFor,
+  displayDefault,
   rangeOptions,
 } from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
@@ -371,13 +372,7 @@ export function ConfigField({
     : suggestions
       ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
       : optionsFor(field, type);
-  // A shared default that this provider does not offer (Qwen's turn detector
-  // on an OpenAI record) falls back to the provider's first choice.
-  const fallback =
-    field.enum?.length && !options.some((option) => String(option.value) === String(field.default))
-      ? options[0]?.value
-      : field.default;
-  const shown = draft ?? value ?? fallback;
+  const shown = draft ?? value ?? displayDefault(field, type);
   async function choose(next: JsonValue) {
     if (busy) return;
     setDraft(next);

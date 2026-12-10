@@ -884,14 +884,23 @@ func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Run
 	turnEagerness := cfg.VoiceModel.TurnDetectionEagerness
 	switch realtimeProviderType(cfg) {
 	case realtimevoice.ProviderQwen:
+		turnEagerness = ""
 		if turnType == "" {
 			turnType = "smart_turn_v2"
 		}
 	case realtimevoice.ProviderOpenAI:
-		// An empty type keeps the service default (server_vad); tuning values
-		// still need a type on the wire.
-		if turnType == "" && (turnThreshold != nil || turnSilenceMs > 0) {
-			turnType = "server_vad"
+		// Send only the selected mode's settings; the other mode's values stay
+		// stored for when the user switches back.
+		if turnType == "semantic_vad" {
+			turnThreshold = nil
+			turnSilenceMs = 0
+		} else {
+			turnEagerness = ""
+			// An empty type keeps the service default (server_vad); tuning
+			// values still need a type on the wire.
+			if turnType == "" && (turnThreshold != nil || turnSilenceMs > 0) {
+				turnType = "server_vad"
+			}
 		}
 	default:
 		turnType = ""
