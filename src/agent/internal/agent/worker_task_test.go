@@ -4,9 +4,12 @@ import (
 	"aico-agent/internal/agent/compactor"
 	"aico-agent/internal/agent/contextmanager"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/tmc/langchaingo/chains"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -318,10 +321,12 @@ func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing
 		name: "weather", description: "Check weather", schema: objectArgsSchema(map[string]any{"city": stringArgSchema("City")}),
 		call: func(context.Context, string) (string, error) { return "22C sunny", nil },
 	}
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
 	rt := &Runtime{
-		config: Config{ConfigDir: t.TempDir()},
-		models: &testModelResolver{model: m, spec: model.ModelSpec{Provider: "anthropic", Name: "claude-sonnet-4", ContextWindow: 100000}},
-		tools:  &ToolSet{tools: map[string]langtools.Tool{"weather": weatherTool}},
+		memoryPlane: plane,
+		config:      Config{ConfigDir: t.TempDir()},
+		models:      &testModelResolver{model: m, spec: model.ModelSpec{Provider: "anthropic", Name: "claude-sonnet-4", ContextWindow: 100000}},
+		tools:       &ToolSet{tools: map[string]langtools.Tool{"weather": weatherTool}},
 	}
 	rt.initRunGate()
 	unlock, err := rt.lockRun(ctx)
@@ -347,6 +352,29 @@ func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing
 	}
 	if runtimeModelCallContains(m.messages[0], visualCoordinateInstruction) {
 		t.Fatalf("non-visual Anthropic worker received visual coordinate prompt: %+v", m.messages[0])
+	}
+	// A new history reader must find the task even after the manager is gone.
+	server := &Server{episodeStore: NewTaskEpisodeStore(plane.episodes.rootDir)}
+	read := func(path string, target any) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		server.handleTaskHistory(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %s", path, response.Body.String())
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var page taskHistoryPage
+	read("/api/agent-tasks/history", &page)
+	if len(page.Tasks) != 1 || page.Tasks[0].ID != task.ID || page.Tasks[0].Prompt != task.Prompt {
+		t.Fatalf("background task missing from history: %+v", page)
+	}
+	var detail taskHistoryDetail
+	read("/api/agent-tasks/history/"+task.ID, &detail)
+	if detail.Result != got.Result || detail.Status != "completed" || len(detail.Steps) != 1 || detail.Steps[0].Tool != "weather" {
+		t.Fatalf("unexpected background task history: %+v", detail)
 	}
 }
 

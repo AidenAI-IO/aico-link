@@ -21,7 +21,10 @@ func (r *Runtime) TaskManager() *agenttask.Manager {
 type runtimeWorker struct{ runtime *Runtime }
 
 func (w runtimeWorker) Run(ctx context.Context, task agenttask.Task, input string) (string, error) {
-	result, err := w.runtime.Run(ctx, RunRequest{Worker: &task.Request, Input: WorkerUserMessage(task.Prompt, input), WaitForIdle: true})
+	result, err := w.runtime.RunWorker(ctx, task.ID, RunRequest{
+		Worker: &task.Request, Input: WorkerUserMessage(task.Prompt, input),
+		WaitForIdle: true, TaskCreatedAt: task.CreatedAt,
+	})
 	return result.Output, err
 }
 

@@ -141,6 +141,23 @@ func workerToolRequiresDevice(name string) bool {
 }
 
 func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResult, runErr error) {
+	task := req.Worker
+	started := time.Now()
+	metrics := &RunMetrics{}
+	var episode *EpisodeRecorder
+	if task.Kind == agenttask.KindBackground && !task.Silent && r.memoryPlane != nil {
+		episode = r.memoryPlane.NewEpisodeRecorder(MemoryRetrieveRequest{
+			TaskID: req.StreamScope.TaskID, TaskCreatedAt: req.TaskCreatedAt, Input: task.Prompt,
+		}, MemoryContext{})
+		if err := episode.Start(ctx); err != nil && r.logger != nil {
+			r.logger.Warn("start background task episode: %v", err)
+		}
+		defer func() {
+			metrics.TotalDuration = float64(time.Since(started).Milliseconds())
+			result.EpisodeID = episode.ID()
+			r.commitEpisodeBestEffort(episode, task.Prompt, result.Output, metrics, runErr, nil, nil, req.AsyncEpisodeMaintenance)
+		}()
+	}
 	m := r.models
 	if m == nil {
 		return RunResult{}, fmt.Errorf("worker model is unavailable")
@@ -150,13 +167,12 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if manager, ok := m.(*ModelManager); ok {
 		m = manager.generation()
 	}
-	task := req.Worker
 	var runEmitter *streamEventEmitter
 	if !task.Silent && req.StreamSink != nil {
 		runID := "run_" + uuid.NewString()
-		runEmitter = newStreamEventEmitter(req.StreamSink, req.StreamScope, req.RequestID, runID, "")
+		runEmitter = newStreamEventEmitter(req.StreamSink, req.StreamScope, req.RequestID, runID, episode.ID())
 		runEmitter.emit(context.Background(), stream.EventRunStarted, stream.VisibilityInternal,
-			map[string]string{"episode_id": ""}, nil)
+			map[string]string{"episode_id": episode.ID()}, nil)
 		defer func() {
 			state := stream.TerminalCompleted
 			if runErr != nil {
@@ -218,11 +234,14 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	input := req.Input
 	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: task.SystemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
 	tracked := &workerModel{Model: m, maxTokens: task.MaxTokens, logf: logf}
+	if episode != nil {
+		tracked.Model = &usageTrackingModel{inner: m, metrics: metrics}
+	}
 	iterations := task.MaxIterations
 	if iterations <= 0 {
 		iterations = cfg.MaxIterations
 	}
-	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: task.SystemPrompt, Tools: tools}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm}
+	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: task.SystemPrompt, Tools: tools}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
 	var recorder rejectionRecorder
 	for _, tool := range tools {
 		if r, ok := tool.(rejectionRecorder); ok {
@@ -247,7 +266,8 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		loop.CallbacksHandler = &runtimeCallbackHandler{
 			eventHandler:  req.EventHandler,
 			streamEmitter: runEmitter,
-			startTime:     time.Now(),
+			episodeID:     episode.ID(),
+			startTime:     started,
 			metrics:       &RunMetrics{},
 		}
 	}

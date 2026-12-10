@@ -299,6 +299,10 @@ tools that read private phone data (clipboard, calendar, contacts,
 notifications, location, health) is left out. Timelines are kept in memory for unfinished tasks
 and the 16 most recently finished ones, and are lost when the daemon restarts.
 
+After a visible background lookup finishes, Task history lists its goal, outcome,
+and tool steps under its task ID. These records survive an Agent restart. Silent
+memory recaps stay out of Task history.
+
 ## Backend interruption context
 
 Backend execution writes persisted `notice` messages when a run stops early,
