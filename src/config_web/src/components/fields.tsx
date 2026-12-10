@@ -191,7 +191,7 @@ export function ValueField({
         else setDraft((current) => (current === submitted ? null : current));
       }
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      if (sequence.current === id) setError(error instanceof Error ? error.message : String(error));
     } finally {
       pending.current--;
       if (submission.current === attempt) submission.current = null;
@@ -208,6 +208,7 @@ export function ValueField({
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       sequence.current++;
       setDraft(event.target.value);
+      setError('');
       setShowSuggestions(true);
       setActiveSuggestion(-1);
     },
@@ -216,7 +217,9 @@ export function ValueField({
       void commit();
     },
     placeholder,
-    'aria-describedby': status ? `${id}-status` : undefined,
+    'aria-invalid': !!error,
+    'aria-describedby':
+      [status && `${id}-status`, error && `${id}-error`].filter(Boolean).join(' ') || undefined,
     autoComplete: 'off',
     spellCheck: false,
     'data-action': action,
@@ -300,22 +303,25 @@ export function ValueField({
       <Text value={status} />
     </p>
   );
-  return inline ? (
-    <div
-      onClick={(event) => {
-        if (event.target !== input.current) input.current?.focus();
-      }}
+  const fieldError = error && (
+    <p
+      id={`${id}-error`}
+      role="alert"
+      className={`ds-field__error ds-value-field__error${inline ? ' ds-value-field__error--inline' : ''}`}
     >
-      <Row label={label} description={description} className="ds-row--editable">
-        {control}
-      </Row>
+      {error}
+    </p>
+  );
+  return inline ? (
+    <div>
+      <div onClick={() => input.current?.focus()}>
+        <Row label={label} description={description} className="ds-row--editable">
+          {control}
+        </Row>
+      </div>
       {options}
       {fieldStatus}
-      {error && (
-        <p role="alert" className="ds-field__error">
-          {error}
-        </p>
-      )}
+      {fieldError}
     </div>
   ) : (
     <div className="ds-form-card">
@@ -326,11 +332,7 @@ export function ValueField({
       {control}
       {options}
       {fieldStatus}
-      {error && (
-        <p role="alert" className="ds-field__error">
-          {error}
-        </p>
-      )}
+      {fieldError}
     </div>
   );
 }

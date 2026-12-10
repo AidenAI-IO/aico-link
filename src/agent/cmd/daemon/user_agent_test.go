@@ -8,12 +8,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/agent/contextmanager"
+	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
 )
@@ -28,6 +32,7 @@ func TestUserAgentClassicSendsSpeechProtocolToMainModel(t *testing.T) {
 	const transcript = "你在吗"
 	const spoken = "在的。"
 	const visible = "有什么需要我做的吗？"
+	const previousQuestion = "你好"
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
 			Messages []struct {
@@ -41,11 +46,17 @@ func TestUserAgentClassicSendsSpeechProtocolToMainModel(t *testing.T) {
 			return
 		}
 		output := visible
+		keptHistory := false
 		for _, message := range body.Messages {
 			if message.Role == "system" && strings.Contains(message.Content, "begin with exactly one <tts>...</tts> block") {
 				output = "<tts>" + spoken + "</tts>" + visible
-				break
 			}
+			if message.Role == "user" && message.Content == previousQuestion {
+				keptHistory = true
+			}
+		}
+		if !keptHistory {
+			t.Error("Classic request dropped the existing conversation")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -66,6 +77,18 @@ func TestUserAgentClassicSendsSpeechProtocolToMainModel(t *testing.T) {
 		BaseURL: provider.URL + "/v1", APIMode: "chat_completions",
 		ContextWindow: 32768, ModelMaxOutputTokens: 1024,
 	}
+	// A saved Classic conversation may still carry the old Realtime prompt.
+	folder := agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
+	manager, err := contextmanager.NewContextManager(folder, agent.DefaultRealtimeVoiceInstructions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.AppendMessages([]messages.Message{
+		{Role: messages.MessageRoleUser, Content: previousQuestion},
+		{Role: messages.MessageRoleAssistant, Content: "你好！"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	runtime, err := agent.NewUserAgent(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -73,16 +96,9 @@ func TestUserAgentClassicSendsSpeechProtocolToMainModel(t *testing.T) {
 	defer runtime.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	request := agent.RunRequest{Turn: agent.TurnInput{
+	result, err := runtime.Run(ctx, agent.RunRequest{Turn: agent.TurnInput{
 		Modality: agent.TurnModalitySTT, InputText: transcript, Transcript: transcript,
-	}}
-	// Simulate an existing conversation created before the Classic prompt fix.
-	runtime.ConfigureUserAgent(nil, agent.DefaultRealtimeVoiceInstructions)
-	if _, err := runtime.Run(ctx, request); err != nil {
-		t.Fatal(err)
-	}
-	configureClassicUserAgent(runtime, cfg, nil)
-	result, err := runtime.Run(ctx, request)
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,23 +263,32 @@ func TestUserAgentUsesExistingQueueAndActionSchemaInBothModes(t *testing.T) {
 	if queue == nil {
 		t.Fatal("daemon did not reuse the existing EventQueue")
 	}
-	for _, mode := range []string{"stt", "realtime"} {
-		next := cfg
-		next.InputMode = mode
-		next.VoiceModel.UseBackendAgent = false
-		definitions := realtimeVoiceToolDefinitions(next, runtime)
-		var action bool
-		for _, definition := range definitions {
-			if definition.Name != realtimeResponseUserActionTool {
-				continue
-			}
-			action = true
-			if !strings.Contains(string(definition.Parameters), "action_id") || !strings.Contains(string(definition.Parameters), "goal_revision") {
-				t.Fatalf("%s created a different confirmation protocol: %s", mode, definition.Parameters)
+	var classicAction map[string]any
+	for _, tool := range classicTaskTools(runtime, tasks) {
+		if tool.Name() == realtimeResponseUserActionTool {
+			classicAction = tool.(classicTaskTool).ArgsSchema()
+		}
+	}
+	next := cfg
+	next.InputMode = "realtime"
+	next.VoiceModel.UseBackendAgent = false
+	var realtimeAction map[string]any
+	for _, definition := range realtimeVoiceToolDefinitions(next, runtime) {
+		if definition.Name == realtimeResponseUserActionTool {
+			if err := json.Unmarshal(definition.Parameters, &realtimeAction); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if !action {
-			t.Fatalf("%s foreground omitted the existing task tools", mode)
+	}
+	if classicAction == nil || !reflect.DeepEqual(classicAction, realtimeAction) {
+		t.Fatalf("Classic and Realtime must share the same Worker continuation schema, got %v and %v", classicAction, realtimeAction)
+	}
+	// Equality alone would accept both adapters losing the same field.
+	properties, _ := classicAction["properties"].(map[string]any)
+	required, _ := classicAction["required"].([]any)
+	for _, field := range []string{"action_id", "goal_revision"} {
+		if _, ok := properties[field]; !ok || !slices.Contains(required, any(field)) {
+			t.Errorf("continuation requires %s", field)
 		}
 	}
 	if lifecycle.tasks != tasks || tasks.DeliveryQueue() != queue {

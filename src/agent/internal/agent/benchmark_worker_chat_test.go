@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/tmc/langchaingo/llms"
-	langtools "github.com/tmc/langchaingo/tools"
 )
 
 func TestHandleEpisodesTaskIDFilterReturnsChronologicalEntries(t *testing.T) {
@@ -138,8 +137,6 @@ func TestHandleBenchmarkWorkerChatRequiresAuthAndRunsWorkerTools(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	// Foreground User Agent intentionally has no worker-only device memory tool.
-	r.ConfigureUserAgent([]langtools.Tool{}, "Foreground prompt")
 
 	server := NewServer(r, ":0")
 	defer server.Close()

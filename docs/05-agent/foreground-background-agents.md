@@ -1,8 +1,10 @@
 # Foreground and Background Agents
 
 The [User Agent](user-agent.md) owns the displayed conversation across Classic
-and Realtime. Both engines delegate device work to the same daemon-owned task
-manager and reuse the task/delivery contracts described below.
+and Realtime. Classic executes ordinary requests directly using the runtime
+tools and delegates only work that should continue independently of the turn.
+Realtime backend mode also delegates ordinary device work to the daemon-owned
+task manager. The manager and delivery queue persist across mode changes.
 
 Realtime voice mode uses two cooperating agents:
 
@@ -113,8 +115,11 @@ The realtime model receives this focused catalog:
 | `response_user_action`  | Resume a background task after the user completes the requested device action.   |
 | `end_conversation`      | Return to standby after the farewell finishes playing.                           |
 
-`create_agent_task` only enqueues work. The foreground response never waits for
-the background agent to start or finish. Until a result update or
+`create_agent_task` only enqueues work. Once the requested work is queued and
+only waiting remains, the foreground acknowledges it and finishes its reply.
+Results arrive automatically. The foreground queries current state when it
+needs that information to answer a progress question or choose its next action.
+Until a result update or
 `query_agent_task` reports the work's outcome, the foreground says it is
 working on it and never that it is done. A failed or cancelled outcome is
 reported as such, together with any steps the result lists as already
@@ -190,7 +195,7 @@ created -> queued -> running -> completed
                  -> cancelled
 ```
 
-Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. The foreground chooses the kind through the optional `kind` argument of `create_agent_task`: `gui`, the default, for anything that needs the phone or another device, and `background` for lookups that need no device, such as a web search, the weather, or recalling memory. It cannot request `recap`. A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work is queued with its complete definition, like work from other producers: when `create_agent_task` receives `kind: background`, it submits the lookup system prompt, the lookup tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition exposes only the registered lookup and read-only recall tools (`web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`), so it never waits for the device and runs alongside GUI work. It has no `request_user_action`, because its in-memory conversation does not survive a pause. Its system prompt tells the worker that its final reply is the result and ends the work, so missing information or needed device work is reported in the result for the foreground to follow up. HTTP task responses expose tool names for the Web UI. Realtime task tools return only the task id, goal, status, outcome, timestamps and any pending user action; the kind, tools, system prompt and input material stay private to execution. Each worker run logs its task id, kind, conversation and tool count.
+Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. The foreground chooses the kind through the optional `kind` argument of `create_agent_task`: `gui`, the default, for anything that needs the phone or another device, and `background` for lookups that need no device, such as a web search, the weather, or recalling memory. It cannot request `recap`. A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work is queued with its complete definition, like work from other producers: when `create_agent_task` receives `kind: background`, it submits the lookup system prompt, the lookup tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition exposes only the registered lookup and read-only recall tools (`web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`), so it never waits for the device and runs alongside GUI work. It also gets its own `shell`, bound to the task rather than named: a copy of the registered shell that runs one-shot commands only, exports no screenshot, and sets `AICO_DEVICE_CLI_DISABLED`, so by default `device-cli` refuses to run before it sends any request. The variable is a default safeguard, not a security boundary: a command that unsets it, or calls the Agent's HTTP tool API directly, can still reach devices, because every component runs as root and the board trusts loopback requests. Its description offers precise time, calculations, file reads and HTTP requests and says it cannot reach any device. Because a bound tool is not a registered device tool, the shell does not take the Worker lane either. It has no `request_user_action`, because its in-memory conversation does not survive a pause. Its system prompt tells the worker that its final reply is the result and ends the work, so missing information or needed device work is reported in the result for the foreground to follow up. HTTP task responses expose tool names for the Web UI. Realtime task tools return only the task id, goal, status, outcome, timestamps and any pending user action; the kind, tools, system prompt and input material stay private to execution. Each worker run logs its task id, kind, conversation and tool count.
 
 The manager schedules by `kind`. GUI work uses an isolated device session with state hooks (initial screenshot, device state, and turn memory recall). Background and recap work use a fresh in-memory conversation. All three run the same multi-turn `AgentLoop`. A task that names tools exposes only those. A GUI task that names none, such as one created by the foreground, exposes the current tool catalog; a background or recap task that names none runs without tools. Tasks that borrow device-bound registered tools wait for the shared device runtime and remain preemptible; concurrent-safe registered tools (such as memory, skill, or web lookups) run without holding the device lock. All recap tasks share a single execution slot.
 

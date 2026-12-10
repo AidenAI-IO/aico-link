@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/stream"
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -328,32 +330,72 @@ func TestRealtimeChatStreamCancelKeepsCanceledState(t *testing.T) {
 }
 
 func TestRealtimeChatResultServesTheRequestTurn(t *testing.T) {
-	server := newHistoryPageTestServer(t, 1)
-	server.pendingResults = map[string]*chatPendingResult{}
-	server.SetRealtimeChatHandler(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
-		events := make(chan RealtimeChatEvent, 1)
-		events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "realtime answer"}
-		close(events)
-		return events, nil
-	})
+	for _, path := range []string{"async", "stream"} {
+		t.Run(path, func(t *testing.T) {
+			server := newHistoryPageTestServer(t, 1)
+			server.pendingResults = map[string]*chatPendingResult{}
+			requestID := "realtime-" + path
+			server.SetRealtimeChatHandler(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+				// The semantic stream presents the reply in two segments around a
+				// tool call before the turn completes with the whole text.
+				for _, item := range []struct {
+					kind stream.EventKind
+					text string
+				}{{stream.EventTextFinal, "realtime "}, {stream.EventToolCallReady, ""}, {stream.EventTextFinal, "answer"}} {
+					event := conversationEvent(item.kind, item.text)
+					event.TurnID, event.Origin, event.CallID = requestID, "realtimevoice", "call"
+					server.rawConversation().observe(event)
+				}
+				events := make(chan RealtimeChatEvent, 1)
+				events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "realtime answer"}
+				close(events)
+				return events, nil
+			})
 
-	const requestID = "realtime-1"
-	server.handleRealtimeChatAsync(httptest.NewRecorder(), ChatRequest{RequestID: requestID}, TurnInput{InputText: "realtime question"})
+			request := ChatRequest{RequestID: requestID}
+			input := TurnInput{InputText: "realtime question"}
+			if path == "stream" {
+				recorder := httptest.NewRecorder()
+				server.handleRealtimeChatStream(recorder, httptest.NewRequest(http.MethodPost, "/api/chat", nil), request, input)
+				var done ChatStreamEvent
+				for _, line := range strings.Split(recorder.Body.String(), "\n") {
+					var event ChatStreamEvent
+					if json.Unmarshal([]byte(line), &event) == nil && event.Type == "done" {
+						done = event
+					}
+				}
+				if done.Response != "realtime answer" {
+					t.Fatalf("stream done = %+v, want the whole reply", done)
+				}
+			} else {
+				server.handleRealtimeChatAsync(httptest.NewRecorder(), request, input)
+				var resp ChatResultResponse
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					rec := httptest.NewRecorder()
+					server.handleChatResult(rec, httptest.NewRequest(http.MethodGet, "/api/chat/result?request_id="+requestID, nil))
+					if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+						t.Fatalf("decode chat result: %v", err)
+					}
+					if resp.Status == "complete" {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if resp.Status != "complete" || resp.Response != "realtime answer" || len(resp.History) != 2 || resp.History[0].Content != "realtime question" {
+					t.Fatalf("realtime chat result = %+v, want the request's own turn", resp)
+				}
+			}
 
-	var resp ChatResultResponse
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		rec := httptest.NewRecorder()
-		server.handleChatResult(rec, httptest.NewRequest(http.MethodGet, "/api/chat/result?request_id="+requestID, nil))
-		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-			t.Fatalf("decode chat result: %v", err)
-		}
-		if resp.Status == "complete" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if resp.Status != "complete" || resp.Response != "realtime answer" || len(resp.History) != 2 || resp.History[0].Content != "realtime question" {
-		t.Fatalf("realtime chat result = %+v, want the request's own turn", resp)
+			var replies []string
+			for _, message := range rawPage(t, server, "").Messages {
+				if message.Type == "assistant" {
+					replies = append(replies, message.Content)
+				}
+			}
+			if !reflect.DeepEqual(replies, []string{"realtime ", "answer"}) {
+				t.Fatalf("conversation replies = %q, want the presented segments only", replies)
+			}
+		})
 	}
 }

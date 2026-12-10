@@ -513,7 +513,7 @@ func TestInMemoryWorkersDoNotWaitForTheGUILane(t *testing.T) {
 	defer cancel()
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE"), contentResponse("DONE")}}
 	runtime := &Runtime{models: &testModelResolver{model: model}}
-	unlock, err := runtime.lockWorkerExecution(ctx)
+	unlock, err := runtime.devicePermission.acquire(ctx, "gui-task")
 	if err != nil {
 		t.Fatal(err)
 	}

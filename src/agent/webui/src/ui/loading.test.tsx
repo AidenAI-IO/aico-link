@@ -5,7 +5,10 @@ import { FilesPanel } from "../files/FilesPanel";
 import { TasksPanel } from "../tasks/TasksPanel";
 import { DevicePanel } from "../inspector/DevicePanel";
 import { CoreServicesPanel } from "../inspector/CoreServicesPanel";
-import { coreServicesExpandedAtom } from "../inspector/services";
+import {
+  coreIncidentsExpandedAtom,
+  coreServicesExpandedAtom,
+} from "../inspector/services";
 import { ResourcesPanel } from "../resources/ResourcesPanel";
 import { ContextPage } from "../diagnostics/Context";
 import { MemoryPage } from "../diagnostics/Memory";
@@ -23,17 +26,17 @@ afterEach(() => {
 });
 
 it.each([
-  { name: "files", Component: FilesPanel },
-  { name: "tasks", Component: TasksPanel },
-  { name: "device", Component: DevicePanel },
-  { name: "services", Component: CoreServicesPanel },
-  { name: "resources", Component: ResourcesPanel },
+  { name: "files", Component: FilesPanel, poll: 5000 },
+  { name: "tasks", Component: TasksPanel, poll: 2000 },
+  { name: "device", Component: DevicePanel, poll: 5000 },
+  { name: "services", Component: CoreServicesPanel, poll: 5000 },
+  { name: "resources", Component: ResourcesPanel, poll: 1000 },
   { name: "context", Component: ContextPage },
   { name: "memory", Component: MemoryPage },
   { name: "UTG", Component: UTGPanel },
 ])(
-  "shows placeholders for delayed $name reads and retries, then exposes real failures",
-  async ({ name, Component }) => {
+  "handles delayed initial $name reads, failures, and refreshes",
+  async ({ name, Component, poll }) => {
     const pending: Array<(value: Response) => void> = [];
     vi.stubGlobal(
       "fetch",
@@ -41,6 +44,7 @@ it.each([
     );
     const store = createStore();
     store.set(coreServicesExpandedAtom, true);
+    store.set(coreIncidentsExpandedAtom, true);
     const view = render(
       <Provider store={store}>
         <Component />
@@ -59,8 +63,16 @@ it.each([
     });
     expect(view.container.textContent).toMatch(failure);
     act(() => document.dispatchEvent(new Event("visibilitychange")));
-    expect(view.container.textContent).not.toMatch(failure);
-    expect(view.container.querySelector(".loading-placeholder")).not.toBeNull();
+    expect(pending.length).toBeGreaterThan(0);
+    if (poll) {
+      expect(view.container.textContent).toMatch(failure);
+      expect(view.container.querySelector(".loading-placeholder")).toBeNull();
+    } else {
+      expect(view.container.textContent).not.toMatch(failure);
+      expect(
+        view.container.querySelector(".loading-placeholder"),
+      ).not.toBeNull();
+    }
     await act(async () => {
       for (const finish of pending.splice(0))
         finish(
@@ -90,12 +102,12 @@ it.each([
       expect(screen.getByText("No shared files.")).toBeTruthy();
     if (name === "tasks")
       expect(screen.getByText("No background tasks.")).toBeTruthy();
-    if (name === "files" || name === "tasks") {
-      act(() => document.dispatchEvent(new Event("visibilitychange")));
-      expect(screen.getByRole("status", { name: /^Loading/ })).toBeTruthy();
-      expect(view.container.textContent).not.toMatch(
-        /No shared files|No background tasks/,
-      );
+    if (poll) {
+      const settled = view.container.textContent;
+      await act(() => vi.advanceTimersByTimeAsync(poll));
+      expect(pending.length).toBeGreaterThan(0);
+      expect(view.container.querySelector(".loading-placeholder")).toBeNull();
+      expect(view.container.textContent).toBe(settled);
     }
   },
 );

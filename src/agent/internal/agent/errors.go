@@ -54,6 +54,7 @@ const (
 	CodeAppLaunchFailed        = "app_launch_failed"
 	CodeCanceled               = "canceled"
 	CodeDeadlineExceeded       = "deadline_exceeded"
+	CodeDeviceBusy             = "device_busy"
 
 	// internal — bug or protocol violation; record and surface
 	CodeCommandMarshalFailed      = "command_marshal_failed"
@@ -102,6 +103,7 @@ var codeRegistry = map[string]ToolErrorSpec{
 	CodeAppLaunchFailed:        {Category: CategoryTransient, Severity: "warning"},
 	CodeCanceled:               {Category: CategoryTransient, Severity: "info"},
 	CodeDeadlineExceeded:       {Category: CategoryTransient, Severity: "warning"},
+	CodeDeviceBusy:             {Category: CategoryTransient, Severity: "warning"},
 
 	// internal
 	CodeCommandMarshalFailed:      {Category: CategoryInternal, Severity: "error"},
