@@ -309,7 +309,7 @@ export function MainModelPage(props: PageProps) {
   );
   return (
     <div className="ds-screen">
-      <Group>
+      <Group caption={provider ? undefined : msg('model.recommended_setup', '推荐配置（未保存）')}>
         <Row
           label={msg('model.provider', '主模型提供商')}
           chevron
@@ -329,14 +329,13 @@ export function MainModelPage(props: PageProps) {
             />
           </span>
         </Row>
+        {!provider && <Row label={msg('model.model', '模型')} value={WORKSHOP_DEFAULT_MODEL} />}
       </Group>
-      <Group caption={msg('model.section_model', '模型配置')}>
-        {provider ? (
+      {provider && (
+        <Group caption={msg('model.section_model', '模型配置')}>
           <MainModelField props={props} saver={saver} model={model} type={type} />
-        ) : (
-          <Row label={msg('model.model', '模型')} value={WORKSHOP_DEFAULT_MODEL} />
-        )}
-      </Group>
+        </Group>
+      )}
       <Group caption={msg('model.section_parameters', '参数设置')}>
         {numberField(
           'temperature',
@@ -383,7 +382,7 @@ export function MainModelPage(props: PageProps) {
           msg('model.auto_help', '0 表示自动，使用提供商公布的数值'),
         )}
       </Group>
-      <ConnectionTest props={props} section="model" values={model} />
+      {provider && <ConnectionTest props={props} section="model" values={model} />}
     </div>
   );
 }

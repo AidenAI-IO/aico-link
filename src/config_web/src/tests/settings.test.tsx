@@ -650,10 +650,19 @@ it.each([
     label: 'OpenAI',
     destination: '/model/providers',
   },
-])('displays the main provider and opens its settings (saved=$saved)', async (test) => {
-  const { model, props, mount } = setup(async () => ({ models: [] }), {
-    model: { provider: test.provider, has_saved_provider: test.saved, model: 'example' },
-  });
+])('shows the main provider state and opens its settings (saved=$saved)', async (test) => {
+  const savedModel = { provider: test.provider, has_saved_provider: test.saved, model: 'example' };
+  const connectionTests = vi.fn();
+  const { model, props, mount } = setup(
+    async (path, options) => {
+      if (path === '/api/config/test') {
+        connectionTests(JSON.parse(String(options?.body)));
+        return { ok: true };
+      }
+      return { models: [] };
+    },
+    { model: savedModel },
+  );
   mount(<MainModelPage {...props} />);
   await act(flush);
   const row = screen.getByRole('button', { name: new RegExp(test.label.replace(/[()]/g, '.')) });
@@ -662,6 +671,17 @@ it.each([
   );
   fireEvent.click(row);
   expect(props.navigate).toHaveBeenCalledWith(test.destination);
+  const connectionTest = screen.queryByRole('button', { name: 'Test connection' });
+  if (test.saved) {
+    expect(connectionTest).not.toBeNull();
+    fireEvent.click(connectionTest!);
+    await act(flush);
+    expect(connectionTests).toHaveBeenCalledWith({ section: 'model', values: savedModel });
+  } else {
+    expect(screen.getByText('Recommended setup (not saved)')).toBeTruthy();
+    expect(screen.getByText('google/gemini-3.8-flash')).toBeTruthy();
+    expect(connectionTest).toBeNull();
+  }
   model.dispose();
 });
 it.each([false, true])(

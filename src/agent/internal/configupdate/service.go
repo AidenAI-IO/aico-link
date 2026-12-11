@@ -173,7 +173,7 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := preserveProviderCredentials(patch, current); err != nil {
 		return Result{}, invalidConfigUpdate(err)
 	}
-	patch = filterNoopObject(patch, currentValues)
+	patch = filterNoopConfigPatch(patch, currentValues)
 	if err := persistImplicitProviderTypes(patch, currentValues, original); err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
@@ -856,6 +856,22 @@ func persistImplicitProviderTypes(patch, current map[string]json.RawMessage, ori
 		}
 	}
 	return nil
+}
+
+func filterNoopConfigPatch(patch, current map[string]json.RawMessage) map[string]json.RawMessage {
+	filtered := filterNoopObject(patch, current)
+	var model map[string]json.RawMessage
+	if json.Unmarshal(filtered["model"], &model) != nil || model["provider"] == nil {
+		return filtered
+	}
+	// A model matching the current provider's default may need to be written
+	// explicitly to keep that selection under the next provider.
+	var requested map[string]json.RawMessage
+	if json.Unmarshal(patch["model"], &requested) == nil && requested["model"] != nil {
+		model["model"] = requested["model"]
+		filtered["model"], _ = json.Marshal(model)
+	}
+	return filtered
 }
 
 func filterNoopObject(patch, current map[string]json.RawMessage) map[string]json.RawMessage {
