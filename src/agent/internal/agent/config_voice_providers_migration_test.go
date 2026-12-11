@@ -181,9 +181,10 @@ func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
 		{name: "threshold is infinite", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(math.Inf(1))}, want: "finite value"},
 		{name: "silence below minimum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 199}, want: "between 200 and 6000"},
 		{name: "silence above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 6001}, want: "between 200 and 6000"},
-		{name: "unsupported provider", record: VoiceModelProvider{Type: "xai", TurnDetection: "server_vad"}, want: "only supported for provider=qwen or provider=openai"},
+		{name: "unsupported provider", record: VoiceModelProvider{Type: "xai", TurnDetection: "server_vad"}, want: "only supported for provider=qwen, provider=openai, or provider=aico-workshop"},
 		{name: "Qwen eagerness", record: VoiceModelProvider{Type: "qwen", TurnDetectionEagerness: "low"}, want: "only supported for provider=openai"},
 		{name: "OpenAI Qwen mode", record: VoiceModelProvider{Type: "openai", TurnDetection: "smart_turn_v2"}, want: "unsupported type"},
+		{name: "workshop Qwen mode", record: VoiceModelProvider{Type: "aico-workshop", TurnDetection: "smart_turn_v2"}, want: "unsupported type"},
 		{name: "OpenAI threshold above maximum", record: VoiceModelProvider{Type: "openai", TurnDetectionThreshold: floatPtr(1.1)}, want: "between 0 and 1"},
 		{name: "OpenAI unknown eagerness", record: VoiceModelProvider{Type: "openai", TurnDetection: "semantic_vad", TurnDetectionEagerness: "eager"}, want: "unsupported value"},
 	} {

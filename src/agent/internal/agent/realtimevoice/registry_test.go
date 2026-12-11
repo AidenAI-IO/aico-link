@@ -63,7 +63,7 @@ func TestWorkshopProviderUsesFixedRealtimeEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if endpoint != "wss://realtime.aico.link/v1/realtime?model=gpt-realtime" || openAI.RealtimeProtocol != "" {
+	if endpoint != "wss://realtime.aico.link/v1/realtime?model="+DefaultOpenAIRealtimeModel || openAI.RealtimeProtocol != "" {
 		t.Fatalf("workshop uses %q with protocol %q, want its fixed GA route", endpoint, openAI.RealtimeProtocol)
 	}
 }

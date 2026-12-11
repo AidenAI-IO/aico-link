@@ -215,7 +215,7 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 	}
 }
 
-func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAI(t *testing.T) {
+func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAITypes(t *testing.T) {
 	threshold := 0.2
 	for _, provider := range []string{"gemini", "xai", "speko"} {
 		t.Run(provider, func(t *testing.T) {
@@ -235,21 +235,22 @@ func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAI(t *testing.T) 
 		t.Fatalf("Qwen default turn detection = %q, want smart_turn_v2", got.TurnDetection)
 	}
 
-	openAI := func(voice agent.VoiceModelConfig) realtimevoice.SessionConfig {
-		voice.Provider = realtimevoice.ProviderOpenAI
-		return realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, nil)
-	}
-	if got := openAI(agent.VoiceModelConfig{}); got.TurnDetection != "" {
-		t.Fatalf("OpenAI without settings sent turn detection %q, want the service default", got.TurnDetection)
-	}
-	if got := openAI(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold}); got.TurnDetection != "server_vad" || got.TurnDetectionThresh == nil {
-		t.Fatalf("OpenAI threshold without a type = %+v, want server_vad with the threshold", got)
-	}
-	if got := openAI(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
-		t.Fatalf("OpenAI semantic VAD = %+v, want eagerness only", got)
-	}
-	if got := openAI(agent.VoiceModelConfig{TurnDetection: "server_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold}); got.TurnDetectionEagerness != "" || got.TurnDetectionThresh == nil {
-		t.Fatalf("OpenAI server VAD = %+v, want threshold without eagerness", got)
+	for _, provider := range []string{realtimevoice.ProviderOpenAI, realtimevoice.ProviderAicoWorkshop} {
+		t.Run(provider, func(t *testing.T) {
+			session := func(voice agent.VoiceModelConfig) realtimevoice.SessionConfig {
+				voice.Provider = provider
+				return realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, nil)
+			}
+			if got := session(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
+				t.Fatalf("default turn detection = %+v, want semantic_vad without server_vad tuning", got)
+			}
+			if got := session(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
+				t.Fatalf("semantic VAD = %+v, want eagerness only", got)
+			}
+			if got := session(agent.VoiceModelConfig{TurnDetection: "server_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold}); got.TurnDetectionEagerness != "" || got.TurnDetectionThresh == nil {
+				t.Fatalf("server VAD = %+v, want threshold without eagerness", got)
+			}
+		})
 	}
 }
 

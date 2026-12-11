@@ -18,7 +18,7 @@ import (
 
 const (
 	DefaultOpenAIRealtimeEndpoint        = "wss://api.openai.com/v1/realtime"
-	DefaultOpenAIRealtimeModel           = "gpt-realtime"
+	DefaultOpenAIRealtimeModel           = "gpt-realtime-2.1"
 	DefaultOpenAIInputTranscriptionModel = "gpt-4o-mini-transcribe"
 )
 

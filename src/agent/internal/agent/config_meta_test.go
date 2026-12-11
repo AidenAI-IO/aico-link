@@ -1084,7 +1084,7 @@ providerVisible:
 		value    interface{}
 	}{
 		{path: "voice_model_providers.model", provider: "qwen", value: DefaultConfig().VoiceModel.Model},
-		{path: "voice_model_providers.model", provider: "openai", value: "gpt-realtime"},
+		{path: "voice_model_providers.model", provider: "openai", value: realtimevoice.DefaultOpenAIRealtimeModel},
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},

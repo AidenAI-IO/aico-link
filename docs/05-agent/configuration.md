@@ -1069,8 +1069,8 @@ Realtime provider records follow the same named-record pattern as
 
 In Config Web, choose **Aico (muSZ Workshop)** to use the workshop relay and
 enter your workshop token in **Realtime API Key**. The provider type is
-`aico-workshop`, the default model is `gpt-realtime`, and the WebSocket endpoint
-is built in.
+`aico-workshop`, the default model is `gpt-realtime-2.1`, and the WebSocket endpoint
+is built in. It takes the same turn detection settings as `openai`.
 
 ```toml
 [voice_settings.realtime.providers.qwen-main]
@@ -1123,10 +1123,10 @@ provider = "speko-main"
 | `voice` | Qwen | The default voice is `Tina` for `qwen3.8-omni-flash-realtime` and `longanqian` for older models. |
 | `workspace_id` / `region` | Qwen | Optional DashScope routing settings. |
 | `turn_detection` | Qwen | Choose `smart_turn_v2` (default), `smart_turn`, or `server_vad` in the provider's Advanced Settings. On `qwen3.8-omni-flash-realtime`, both smart modes use `semantic_vad`. `server_vad` ends a turn after a fixed silence. On older models, the smart modes judge whether the utterance is semantically complete and ignore fillers. `smart_turn_v2` adds conversation context to filter nearby speech. |
-| `turn_detection` | OpenAI | OpenAI turn detector: `server_vad` or `semantic_vad`. Leave unset to keep the service default (`server_vad`). `semantic_vad` uses a turn detection model to judge whether the user has finished, so a trailing "uhm" waits longer. |
-| `turn_detection_threshold` | Qwen, OpenAI `server_vad` | Optional detection threshold; lower is more sensitive. Qwen accepts [-1, 1], OpenAI [0, 1]. Leave unset to use the service default. |
-| `turn_detection_silence_ms` | Qwen `server_vad`, OpenAI `server_vad` | Optional silence duration before the service completes a turn; leave unset to use the service default. Not sent in the Qwen smart modes. |
-| `turn_detection_eagerness` | OpenAI `semantic_vad` | `auto` (default, same as `medium`), `low`, `medium`, or `high`. `low` lets the user take their time; `high` ends turns sooner. Settings for the mode that is not selected stay stored but are not sent. |
+| `turn_detection` | OpenAI, Aico workshop | OpenAI turn detector: `semantic_vad` (default) or `server_vad`. `semantic_vad` uses a turn detection model to judge whether the user has finished, so a trailing "uhm" waits longer. |
+| `turn_detection_threshold` | Qwen, OpenAI, and Aico workshop `server_vad` | Optional detection threshold; lower is more sensitive. Qwen accepts [-1, 1], OpenAI [0, 1]. Leave unset to use the service default. |
+| `turn_detection_silence_ms` | Qwen, OpenAI, and Aico workshop `server_vad` | Optional silence duration before the service completes a turn; leave unset to use the service default. Not sent in the Qwen smart modes. |
+| `turn_detection_eagerness` | OpenAI and Aico workshop `semantic_vad` | `auto` (default, same as `medium`), `low`, `medium`, or `high`. `low` lets the user take their time; `high` ends turns sooner. Settings for the mode that is not selected stay stored but are not sent. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
