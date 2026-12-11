@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/workshop"
 )
 
 const (
@@ -30,10 +31,17 @@ const (
 
 func init() {
 	tts.Register(ProviderName, New)
+	tts.Register(workshop.Provider, func(cfg tts.ProviderConfig) (tts.TTSProvider, error) {
+		cfg.Provider = workshop.Provider
+		cfg.Endpoint = workshop.BaseURL
+		cfg.Voice = ""
+		return New(cfg)
+	})
 }
 
 // Adapter is the OpenRouter TTS provider.
 type Adapter struct {
+	provider   string
 	apiKey     string
 	model      string
 	voice      string
@@ -46,14 +54,21 @@ var _ tts.TTSProvider = (*Adapter)(nil)
 
 // New constructs an OpenRouter TTS provider from the unified config.
 func New(cfg tts.ProviderConfig) (tts.TTSProvider, error) {
+	provider := ProviderName
+	if cfg.Provider == workshop.Provider {
+		provider = workshop.Provider
+	}
 	if cfg.APIKey == "" {
-		return nil, fmt.Errorf("openrouter: api_key is required")
+		return nil, fmt.Errorf("%s: api_key is required", provider)
 	}
 	endpoint := cfg.Endpoint
 	if endpoint == "" {
 		endpoint = defaultEndpoint
 	}
 	model := defaultModel
+	if provider == workshop.Provider {
+		model = workshop.TTS
+	}
 	if m, ok := cfg.Extra["model"].(string); ok && m != "" {
 		model = m
 	}
@@ -67,6 +82,7 @@ func New(cfg tts.ProviderConfig) (tts.TTSProvider, error) {
 	}
 	httpClient := &http.Client{Transport: cfg.Proxy.Transport(), Timeout: requestTimeout}
 	return &Adapter{
+		provider:   provider,
 		apiKey:     cfg.APIKey,
 		model:      model,
 		voice:      voice,
@@ -76,7 +92,12 @@ func New(cfg tts.ProviderConfig) (tts.TTSProvider, error) {
 	}, nil
 }
 
-func (a *Adapter) Name() string { return ProviderName }
+func (a *Adapter) Name() string {
+	if a.provider == workshop.Provider {
+		return a.provider
+	}
+	return ProviderName
+}
 
 func (a *Adapter) Capabilities() tts.Capabilities {
 	return tts.Capabilities{

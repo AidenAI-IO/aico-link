@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent/mnk"
+	"aico-agent/internal/agent/realtimevoice"
 )
 
 // fieldIndex builds a section.key -> FieldMeta lookup for the metadata.
@@ -1086,7 +1087,6 @@ providerVisible:
 		{path: "voice_model_providers.model", provider: "openai", value: "gpt-realtime"},
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
-		{path: "voice_model_providers.voice", provider: "qwen", value: DefaultConfig().VoiceModel.Voice},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
 		{path: "voice_model_providers.voice", provider: "openai", value: "alloy"},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
@@ -1101,6 +1101,38 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
+	}
+}
+
+func TestConfigMeta_QwenVoicePlaceholderMatchesRuntime(t *testing.T) {
+	field := fieldIndex(t)["voice_model_providers.voice"]
+	for _, model := range []string{"", realtimevoice.DefaultQwenRealtimeModel, "qwen-audio-3.0-realtime-plus"} {
+		values := map[string]string{
+			"voice_model_providers.type":  realtimevoice.ProviderQwen,
+			"voice_model_providers.model": model,
+		}
+		var got any
+		for _, candidate := range field.PlaceholderWhen {
+			if slices.ContainsFunc(candidate.When.All, func(condition Condition) bool {
+				value := values[condition.Field]
+				switch condition.Op {
+				case "eq":
+					return value != condition.Value
+				case "in":
+					return !slices.Contains(condition.Values, value)
+				default:
+					t.Fatalf("unsupported voice placeholder condition: %+v", condition)
+					return true
+				}
+			}) {
+				continue
+			}
+			got = candidate.Value
+			break
+		}
+		if want := realtimevoice.QwenRealtimeDefaultVoice(model); got != want {
+			t.Errorf("model %q voice placeholder = %q, want runtime default %q", model, got, want)
+		}
 	}
 }
 

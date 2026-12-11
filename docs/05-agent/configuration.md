@@ -590,6 +590,8 @@ cancellation, and repeated parse failures can still stop the run.
 
 ## `[model_settings.providers.<name>]`
 
+The exhibition build offers **Aico (muSZ Workshop)** for the main model, Classic STT, and Classic TTS. Each provider record requires an API key and uses `https://gw.aico.link/v1`. You can keep the default model or choose a model in the interface. Realtime uses Qwen directly and defaults to `qwen3.8-omni-flash-realtime`.
+
 Optional named provider configurations. Each section holds the credentials for
 one endpoint, and `[model_settings.model]` references it by putting the name in its `provider`
 field. This lets several providers stay configured at once
@@ -597,7 +599,7 @@ so switching is a one-line change instead of a re-entry of keys.
 
 | Field       | Description                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------- |
-| `type`      | Required provider type: `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
+| `type`      | Required provider type: `aico`, `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
 | `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable                              |
 | `base_url`  | Custom endpoint; supported by `openai`, `anthropic`, `gemini`, and `ollama`                         |
 
@@ -1118,8 +1120,9 @@ provider = "speko-main"
 | `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
+| `voice` | Qwen | The default voice is `Tina` for `qwen3.8-omni-flash-realtime` and `longanqian` for older models. |
 | `workspace_id` / `region` | Qwen | Optional DashScope routing settings. |
-| `turn_detection` | Qwen | Qwen turn detector: `smart_turn_v2` (default), `smart_turn`, or `server_vad`. `server_vad` ends a turn after a fixed silence; the smart modes also judge whether the utterance is semantically complete and ignore fillers, and `smart_turn_v2` adds conversation context to reject speech from other people nearby. Config Web exposes this under the provider's Advanced Settings. |
+| `turn_detection` | Qwen | Choose `smart_turn_v2` (default), `smart_turn`, or `server_vad` in the provider's Advanced Settings. On `qwen3.8-omni-flash-realtime`, both smart modes use `semantic_vad`. `server_vad` ends a turn after a fixed silence. On older models, the smart modes judge whether the utterance is semantically complete and ignore fillers. `smart_turn_v2` adds conversation context to filter nearby speech. |
 | `turn_detection` | OpenAI | OpenAI turn detector: `server_vad` or `semantic_vad`. Leave unset to keep the service default (`server_vad`). `semantic_vad` uses a turn detection model to judge whether the user has finished, so a trailing "uhm" waits longer. |
 | `turn_detection_threshold` | Qwen, OpenAI `server_vad` | Optional detection threshold; lower is more sensitive. Qwen accepts [-1, 1], OpenAI [0, 1]. Leave unset to use the service default. |
 | `turn_detection_silence_ms` | Qwen `server_vad`, OpenAI `server_vad` | Optional silence duration before the service completes a turn; leave unset to use the service default. Not sent in the Qwen smart modes. |

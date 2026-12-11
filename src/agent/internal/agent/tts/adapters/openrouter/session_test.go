@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,60 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/workshop"
 )
+
+type speechRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f speechRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestWorkshopTTSUsesFixedEndpointAndModelVoice(t *testing.T) {
+	provider, err := tts.New(tts.ProviderConfig{
+		Provider: workshop.Provider,
+		APIKey:   "workshop-test-key",
+		Endpoint: "https://other.example",
+		Voice:    "alloy",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer provider.Close()
+	adapter := provider.(*Adapter)
+	if adapter.Name() != workshop.Provider {
+		t.Fatalf("provider name = %q", adapter.Name())
+	}
+	pcm := []byte{1, 2, 3, 4}
+	adapter.httpClient = &http.Client{Transport: speechRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != workshop.BaseURL+"/audio/speech" ||
+			req.Header.Get("Authorization") != "Bearer workshop-test-key" {
+			t.Fatal("speech request did not use the workshop endpoint and credential")
+		}
+		var body speechRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Model != workshop.TTS || body.Voice != "Kore" || body.ResponseFormat != "pcm" {
+			t.Fatalf("unexpected speech request: %+v", body)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(pcm))}, nil
+	})}
+	sink := &openRouterTestSink{}
+	stream, err := provider.BeginStream(context.Background(), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.WriteText("Hello."); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sink.pcm, pcm) {
+		t.Fatalf("playback PCM = %v, want %v", sink.pcm, pcm)
+	}
+}
 
 func TestLastSentenceBoundaryHandlesUTF8Punctuation(t *testing.T) {
 	tests := []struct {

@@ -59,6 +59,7 @@ func (d *Config) UnmarshalJSON(data []byte) error {
 
 type Model struct {
 	Provider                          string   `json:"provider"`
+	HasSavedProvider                  bool     `json:"has_saved_provider"`
 	APIKey                            string   `json:"api_key,omitempty"`
 	Model                             string   `json:"model"`
 	APIMode                           string   `json:"api_mode,omitempty"`
@@ -955,6 +956,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 		VoiceModelProviders: voiceModelProvidersFromConfig(cfg.VoiceModelProviders),
 		Model: Model{
 			Provider:                          cfg.Model.Provider,
+			HasSavedProvider:                  !cfg.ModelProviderDefaulted && strings.TrimSpace(cfg.Model.Provider) != "",
 			Model:                             cfg.Model.Model,
 			APIMode:                           cfg.Model.APIMode,
 			ResponsesContextManagement:        cfg.Model.ResponsesContextManagement,

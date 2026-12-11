@@ -135,6 +135,7 @@ func TestLoadResolvedConfigMigratesLegacyQwenTurnDetectionToProvider(t *testing.
 [voice_settings.realtime]
 provider = "qwen"
 api_key = "qwen-secret"
+model = "qwen-audio-3.0-realtime-plus"
 turn_detection = "smart_turn"
 turn_detection_threshold = 0.35
 turn_detection_silence_ms = 900
@@ -151,6 +152,9 @@ turn_detection_silence_ms = 900
 	if !ok {
 		t.Fatalf("Qwen provider record was not created: %+v", resolved.VoiceModelProviders)
 	}
+	if record.Voice != "longanqian" {
+		t.Fatalf("legacy model default voice = %q", record.Voice)
+	}
 	if record.TurnDetection != "smart_turn" || record.TurnDetectionThreshold == nil || *record.TurnDetectionThreshold != 0.35 || record.TurnDetectionSilenceMs != 900 {
 		t.Fatalf("Qwen turn detection was not migrated: %+v", record)
 	}
@@ -164,6 +168,9 @@ turn_detection_silence_ms = 900
 	}
 	if runtime.VoiceModel.Provider != "qwen" || runtime.VoiceModel.TurnDetection != "smart_turn" || runtime.VoiceModel.TurnDetectionThreshold == nil || *runtime.VoiceModel.TurnDetectionThreshold != 0.35 || runtime.VoiceModel.TurnDetectionSilenceMs != 900 {
 		t.Fatalf("runtime Qwen turn detection was not resolved: %+v", runtime.VoiceModel)
+	}
+	if runtime.VoiceModel.Voice != record.Voice {
+		t.Fatalf("runtime default voice = %q, want %q", runtime.VoiceModel.Voice, record.Voice)
 	}
 }
 

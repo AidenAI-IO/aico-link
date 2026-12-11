@@ -19,6 +19,7 @@ import (
 	"aico-agent/internal/logging"
 	"aico-agent/internal/providerretry"
 
+	"aico-agent/internal/agent/workshop"
 	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/llms"
 )
@@ -344,6 +345,9 @@ func (m *ModelManager) SpecForModel(ctx context.Context, provider, modelName str
 }
 
 func modelAPIEndpoint(provider, baseURL string) string {
+	if normalizedProviderName(provider) == workshop.Provider {
+		return workshop.BaseURL
+	}
 	if configured := strings.TrimRight(strings.TrimSpace(baseURL), "/"); configured != "" {
 		return configured
 	}

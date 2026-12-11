@@ -12,7 +12,43 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/workshop"
 )
+
+func TestWorkshopModelCatalogIntersectsGatewayInventory(t *testing.T) {
+	server, err := NewServer(testOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.mainModelsClient = &http.Client{Transport: decisionCatalogTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != workshop.BaseURL+"/models" ||
+			req.Header.Get("Authorization") != "Bearer workshop-key" {
+			t.Fatal("catalog request did not use the workshop endpoint and draft key")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(
+			`{"data":[{"id":"google/gemini-3.8-flash"},{"id":"openai/whisper-large-v3"},{"id":"unlisted/text-model"}]}`,
+		))}, nil
+	})}
+	resp := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/models",
+		strings.NewReader(`{"provider":"aico","api_key":"workshop-key"}`))
+	server.APIHandler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, response = %s", resp.Code, resp.Body)
+	}
+	var result struct {
+		Default string
+		Source  string
+		Models  []agent.LocalizedModelInfo
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Default != workshop.Main || result.Source != "provider" ||
+		len(result.Models) != 1 || result.Models[0].ID != workshop.Main {
+		t.Fatalf("unexpected workshop catalog: %+v", result)
+	}
+}
 
 func TestMainModelCatalogUsesSelectedRecordAndFallsBack(t *testing.T) {
 	options := testOptions(t)

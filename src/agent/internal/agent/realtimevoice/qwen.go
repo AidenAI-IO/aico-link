@@ -16,10 +16,21 @@ import (
 )
 
 const (
-	DefaultQwenRealtimeModel = "qwen-audio-3.0-realtime-plus"
-	DefaultQwenRealtimeVoice = "longanqian"
+	DefaultQwenRealtimeModel = qwenOmni38RealtimeModel
+	DefaultQwenRealtimeVoice = "Tina"
+	LegacyQwenRealtimeVoice  = "longanqian"
 	qwenOmni38RealtimeModel  = "qwen3.8-omni-flash-realtime"
 )
+
+// QwenRealtimeDefaultVoice selects a default from the model's voice catalog.
+func QwenRealtimeDefaultVoice(model string) string {
+	switch strings.TrimSpace(model) {
+	case "", qwenOmni38RealtimeModel:
+		return DefaultQwenRealtimeVoice
+	default:
+		return LegacyQwenRealtimeVoice
+	}
+}
 
 type QwenProvider struct {
 	WorkspaceID string
@@ -70,6 +81,7 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 		_ = session.Close()
 		return nil, err
 	}
+	cfg.Model = model
 	if err := session.writeJSON(ctx, buildQwenSessionUpdate(cfg)); err != nil {
 		_ = session.Close()
 		return nil, err
@@ -162,15 +174,22 @@ func buildQwenSessionUpdate(cfg SessionConfig) qwenSessionUpdate {
 		Tools:               make([]qwenTool, 0, len(cfg.Tools)),
 	}
 	if settings.Voice == "" {
-		settings.Voice = DefaultQwenRealtimeVoice
+		settings.Voice = QwenRealtimeDefaultVoice(cfg.Model)
 	}
 	if cfg.TurnDetection != "" {
+		turnType := cfg.TurnDetection
+		// Qwen3.8 Omni accepts only server_vad, semantic_vad and
+		// semantic_vad_ec. It silently ignores smart_turn and smart_turn_v2: the
+		// session opens, then no speech events ever arrive.
+		if cfg.Model == qwenOmni38RealtimeModel && (turnType == "smart_turn" || turnType == "smart_turn_v2") {
+			turnType = "semantic_vad"
+		}
 		settings.TurnDetection = &qwenTurnDetection{
-			Type:      cfg.TurnDetection,
+			Type:      turnType,
 			Threshold: cfg.TurnDetectionThresh,
 		}
 		// Only server_vad ends a turn on a fixed silence duration.
-		if cfg.TurnDetection == "server_vad" {
+		if turnType == "server_vad" {
 			settings.TurnDetection.SilenceDurationMS = cfg.TurnDetectionSilenceMs
 		}
 	}

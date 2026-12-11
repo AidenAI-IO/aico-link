@@ -480,11 +480,13 @@ parse_failure_limit = 3
 
 ## `[model_settings.providers.<name>]`
 
+展会版为主模型、Classic STT 和 Classic TTS 提供 **Aico (muSZ Workshop)**。每条提供商记录都需要 API Key，并使用 `https://gw.aico.link/v1`。可保留默认模型，也可以在界面中选择模型。Realtime 直连 Qwen，默认使用 `qwen3.8-omni-flash-realtime`。
+
 可选的具名提供商配置。每个小节保存一个端点的凭据，`[model_settings.model]` 通过在其 `provider` 字段中填写该名称来引用它。这样可以同时配置多个提供商，切换只需修改一行，而不必重新输入密钥。
 
 | 字段 | 说明 |
 | --- | --- |
-| `type`      | 必填的提供商类型：`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
+| `type`      | 必填的提供商类型：`aico`、`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
 | `api_key`   | 字面量 API key，或用 `$VAR_NAME` 从环境变量读取 |
 | `base_url`  | 自定义端点；`openai`、`anthropic`、`gemini` 和 `ollama` 支持 |
 
@@ -789,8 +791,9 @@ provider = "speko-main"
 | `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
+| `voice` | Qwen | `qwen3.8-omni-flash-realtime` 的默认音色为 `Tina`，旧模型的默认音色为 `longanqian`。 |
 | `workspace_id` / `region` | Qwen | 可选的 DashScope 路由设置。 |
-| `turn_detection` | Qwen | Qwen 轮次检测器：`smart_turn_v2`（默认）、`smart_turn` 或 `server_vad`。`server_vad` 在固定静音时长后结束轮次；两种智能模式还会判断这句话在语义上是否完整，并忽略“嗯”“啊”等附和声，`smart_turn_v2` 额外结合对话上下文，过滤身边其他人的说话。Config Web 在该提供商的高级设置中暴露此项。 |
+| `turn_detection` | Qwen | 在提供商的高级设置中选择 `smart_turn_v2`（默认）、`smart_turn` 或 `server_vad`。`qwen3.8-omni-flash-realtime` 的两种智能模式均使用 `semantic_vad`。`server_vad` 在固定静音时长后结束轮次。旧模型的智能模式会判断这句话在语义上是否完整，并忽略“嗯”“啊”等附和声。`smart_turn_v2` 额外结合对话上下文，过滤身边其他人的说话。 |
 | `turn_detection` | OpenAI | OpenAI 轮次检测器：`server_vad` 或 `semantic_vad`。不设置则保持服务默认值（`server_vad`）。`semantic_vad` 用轮次检测模型判断用户是否说完，结尾拖着“嗯……”时会多等一会儿。 |
 | `turn_detection_threshold` | Qwen、OpenAI `server_vad` | 可选的检测阈值，越低越灵敏。Qwen 取值 [-1, 1]，OpenAI 取值 [0, 1]。不设置则使用服务默认值。 |
 | `turn_detection_silence_ms` | Qwen `server_vad`、OpenAI `server_vad` | 可选的结束一个轮次之前的静音时长；不设置则使用服务默认值。Qwen 智能模式下不会发送此项。 |

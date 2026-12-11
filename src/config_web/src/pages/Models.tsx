@@ -17,7 +17,14 @@ import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { ReactNode } from 'react';
 import { SwipeRow } from '../components/SwipeRow';
-import type { ConfigPatch, JsonObject, PageProps, ProviderRecord, VoiceMode } from '../types';
+import type {
+  Configuration,
+  ConfigPatch,
+  JsonObject,
+  PageProps,
+  ProviderRecord,
+  VoiceMode,
+} from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
 import {
@@ -37,7 +44,16 @@ import { Button, Group, Row, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError, ValueField } from '../components/fields';
 import { confirmSheet, toast } from '../components/overlays';
 import { modelScope, withModelHistory } from '../state/model-history';
+export const WORKSHOP_PROVIDER = 'aico';
+export const WORKSHOP_LABEL = 'Aico (muSZ Workshop)';
+const WORKSHOP_DEFAULT_MODEL = 'google/gemini-3.8-flash';
+
+function savedMainProvider(model: Configuration['model']): string {
+  return model?.has_saved_provider === false ? '' : model?.provider?.trim() || '';
+}
+
 export const PROVIDER_TYPES = [
+  WORKSHOP_PROVIDER,
   'openai',
   'anthropic',
   'openrouter',
@@ -51,6 +67,7 @@ export const PROVIDER_TYPES = [
 export const providerLabel = (type: string) =>
   (
     ({
+      [WORKSHOP_PROVIDER]: WORKSHOP_LABEL,
       openai: 'OpenAI',
       anthropic: 'Anthropic',
       openrouter: 'OpenRouter',
@@ -244,9 +261,10 @@ export function ModelsPage(props: PageProps) {
 export function MainModelPage(props: PageProps) {
   const saver = useSettings(props, msg('model.main', '主模型'), '/model');
   const model = section(saver.config, 'model');
-  const record = saver.config.model_providers?.[String(model.provider || '')];
-  const type = record?.type || String(model.provider || '');
-  const recordName = record ? String(model.provider || '') : '';
+  const provider = savedMainProvider(saver.config.model);
+  const record = saver.config.model_providers?.[provider];
+  const type = record?.type || provider;
+  const recordName = record ? provider : '';
   const catalogue = useQuery(
     (signal) =>
       type && model.model
@@ -291,28 +309,33 @@ export function MainModelPage(props: PageProps) {
   );
   return (
     <div className="ds-screen">
-      <Group>
+      <Group caption={provider ? undefined : msg('model.recommended_setup', '推荐配置（未保存）')}>
         <Row
           label={msg('model.provider', '主模型提供商')}
           chevron
-          onPress={() => props.navigate('/model/providers')}
+          onPress={() =>
+            props.navigate(
+              provider ? '/model/providers' : `/model/providers/edit?type=${WORKSHOP_PROVIDER}`,
+            )
+          }
         >
           <span className="ds-row__value-with-mark">
-            {record && <ProviderMark type={record.type} />}
+            <ProviderMark type={type || WORKSHOP_PROVIDER} />
             <Text
               value={
-                model.provider
-                  ? recordLabel(String(model.provider), record)
-                  : msg('model.not_set', '未设置')
+                record ? recordLabel(provider, record) : providerLabel(type || WORKSHOP_PROVIDER)
               }
               className="ds-row__value"
             />
           </span>
         </Row>
+        {!provider && <Row label={msg('model.model', '模型')} value={WORKSHOP_DEFAULT_MODEL} />}
       </Group>
-      <Group caption={msg('model.section_model', '模型配置')}>
-        <MainModelField props={props} saver={saver} model={model} type={type} />
-      </Group>
+      {provider && (
+        <Group caption={msg('model.section_model', '模型配置')}>
+          <MainModelField props={props} saver={saver} model={model} type={type} />
+        </Group>
+      )}
       <Group caption={msg('model.section_parameters', '参数设置')}>
         {numberField(
           'temperature',
@@ -359,7 +382,7 @@ export function MainModelPage(props: PageProps) {
           msg('model.auto_help', '0 表示自动，使用提供商公布的数值'),
         )}
       </Group>
-      <ConnectionTest props={props} section="model" values={model} />
+      {provider && <ConnectionTest props={props} section="model" values={model} />}
     </div>
   );
 }
@@ -469,13 +492,17 @@ export function ProviderForm({
   );
   const fallback: Field[] = [{ key: 'api_key', secret: true }, { key: 'base_url' }];
   const shown = fields.length ? fields : recordSection === 'model_providers' ? fallback : [];
+  const hasWorkshopKey =
+    providerType !== WORKSHOP_PROVIDER ||
+    existing?.has_api_key ||
+    (typeof draft.api_key === 'string' && !!draft.api_key.trim());
   const touched =
     (!existing && recordSection === 'model_providers' && type !== 'custom') ||
     providerType !== (type === 'custom' ? 'openai' : type) ||
     Object.keys(draft).length > 1 ||
     (!existing && shown.length === 0 && !!schema.data);
   async function submit() {
-    if (busy || !schema.data) return;
+    if (busy || !schema.data || !hasWorkshopKey) return;
     const record: JsonObject = { type: providerType };
     for (const field of shown) {
       const value = draft[field.key];
@@ -486,12 +513,25 @@ export function ProviderForm({
       existingName || newRecordName({ type: providerType, base_url: record.base_url }, records);
     setBusy(true);
     try {
-      const outcome = await saver.apply(`${recordSection}.${name}`, {
-        [recordSection]: { [name]: record },
-      });
+      const patch: ConfigPatch = { [recordSection]: { [name]: record } };
+      const activateWorkshop =
+        recordSection === 'model_providers' &&
+        providerType === WORKSHOP_PROVIDER &&
+        !savedMainProvider(saver.config.model);
+      if (activateWorkshop) {
+        patch.model = {
+          provider: name,
+          model: WORKSHOP_DEFAULT_MODEL,
+          api_mode: null,
+          reasoning_effort: '',
+        };
+      }
+      const outcome = await saver.apply(`${recordSection}.${name}`, patch);
       if (outcome === 'saved') {
         await onSaved?.(name);
-        props.navigate(afterSavePath?.(name) || back, { replace: true });
+        props.navigate(activateWorkshop ? '/model/main' : afterSavePath?.(name) || back, {
+          replace: true,
+        });
       }
     } finally {
       setBusy(false);
@@ -500,7 +540,7 @@ export function ProviderForm({
   usePageHeader(
     props,
     existing ? msg('model.edit_provider_title', '编辑提供商') : label,
-    touched && !busy,
+    touched && !busy && !!hasWorkshopKey,
     submit,
     'live',
     back,
@@ -954,7 +994,7 @@ export function ProviderEditPage(props: PageProps) {
   );
   const existingName = props.route.query?.name;
   const record = saver.config.model_providers?.[existingName || ''];
-  const type = record?.type || props.route.query?.type || 'openai';
+  const type = record?.type || props.route.query?.type || WORKSHOP_PROVIDER;
   const modelPickerPath = (name: string) => `/model/models?provider=${encodeURIComponent(name)}`;
   return (
     <ProviderForm
