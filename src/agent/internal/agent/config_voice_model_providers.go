@@ -48,7 +48,6 @@ func defaultVoiceModelProviderRecord(providerType string) VoiceModelProvider {
 	record := VoiceModelProvider{Type: providerType}
 	if providerType == defaultVoiceModelProvider {
 		record.Model = defaultVoiceModelModel
-		record.Voice = defaultVoiceModelVoice
 		record.TurnDetection = defaultVoiceModelTurnDetection
 	}
 	return record
@@ -75,6 +74,9 @@ func migrateLegacyVoiceModelProvider(cfg *Config, metadata toml.MetaData) {
 		record = defaultVoiceModelProviderRecord(providerType)
 	}
 	copyDefinedLegacyVoiceModelFields(&record, cfg.VoiceModel, metadata)
+	if !exists && record.Type == defaultVoiceModelProvider && !metadata.IsDefined("voice_model", "voice") {
+		record.Voice = realtimevoice.QwenRealtimeDefaultVoice(record.Model)
+	}
 	if cfg.VoiceModelProviders == nil {
 		cfg.VoiceModelProviders = make(map[string]VoiceModelProvider)
 	}
@@ -250,7 +252,7 @@ func applyVoiceModelTypeDefaults(config *VoiceModelConfig) {
 		config.Model = defaultVoiceModelModel
 	}
 	if config.Voice == "" {
-		config.Voice = defaultVoiceModelVoice
+		config.Voice = realtimevoice.QwenRealtimeDefaultVoice(config.Model)
 	}
 	if config.TurnDetection == "" {
 		config.TurnDetection = defaultVoiceModelTurnDetection

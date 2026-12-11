@@ -77,16 +77,22 @@ func testQwenProviderProtocol(t *testing.T, model string) {
 
 	emotion := true
 	threshold := 0.25
+	requestedModel, turnType, wantTurn, wantVoice := model, "server_vad", "server_vad", "longanqian"
+	var wantSilence any = float64(650)
+	if model == qwenOmni38RealtimeModel {
+		requestedModel, turnType, wantTurn, wantVoice = "", "smart_turn_v2", "semantic_vad", "Tina"
+		wantSilence = nil
+	}
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
 	session, err := (QwenProvider{Endpoint: endpoint, WorkspaceID: "workspace-1"}).Open(context.Background(), SessionConfig{
 		APIKey:                 "qwen-key",
-		Model:                  model,
+		Model:                  requestedModel,
 		Instructions:           "be concise",
 		InputAudioFormat:       "pcm",
 		OutputAudioFormat:      "pcm",
 		MaxHistoryTurns:        12,
 		EnableSpeechEmotion:    &emotion,
-		TurnDetection:          "server_vad",
+		TurnDetection:          turnType,
 		TurnDetectionThresh:    &threshold,
 		TurnDetectionSilenceMs: 650,
 		Tools:                  []Tool{{Name: "clock", Description: "get time", Parameters: json.RawMessage(`{"type":"object"}`)}},
@@ -105,11 +111,11 @@ func testQwenProviderProtocol(t *testing.T, model string) {
 			t.Fatalf("session update = %#v", update)
 		}
 		settings := update["session"].(map[string]any)
-		if settings["voice"] != "longanqian" || settings["enable_speech_emotion"] != true || settings["max_history_turns"] != float64(12) {
+		if settings["voice"] != wantVoice || settings["enable_speech_emotion"] != true || settings["max_history_turns"] != float64(12) {
 			t.Fatalf("qwen settings = %#v", settings)
 		}
 		turnDetection := settings["turn_detection"].(map[string]any)
-		if turnDetection["type"] != "server_vad" || turnDetection["threshold"] != 0.25 || turnDetection["silence_duration_ms"] != float64(650) {
+		if turnDetection["type"] != wantTurn || turnDetection["threshold"] != 0.25 || turnDetection["silence_duration_ms"] != wantSilence {
 			t.Fatalf("turn detection = %#v", turnDetection)
 		}
 		tools := settings["tools"].([]any)
@@ -385,6 +391,20 @@ func TestQwenResponseDoneFailureIsError(t *testing.T) {
 				t.Fatalf("error = %v, want status %q", event.Error, status)
 			}
 		})
+	}
+}
+
+func TestQwenSessionUpdateMapsSmartTurnForOmni38(t *testing.T) {
+	for _, tc := range []struct{ model, turn, want string }{
+		{qwenOmni38RealtimeModel, "smart_turn_v2", "semantic_vad"},
+		{qwenOmni38RealtimeModel, "smart_turn", "semantic_vad"},
+		{qwenOmni38RealtimeModel, "server_vad", "server_vad"},
+		{"qwen-audio-3.0-realtime-plus", "smart_turn_v2", "smart_turn_v2"},
+	} {
+		got := buildQwenSessionUpdate(SessionConfig{Model: tc.model, TurnDetection: tc.turn}).Session.TurnDetection
+		if got == nil || got.Type != tc.want {
+			t.Errorf("%s %s turn detection = %+v, want type %s", tc.model, tc.turn, got, tc.want)
+		}
 	}
 }
 
