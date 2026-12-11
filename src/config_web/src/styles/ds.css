@@ -846,6 +846,10 @@
   text-align: right;
 }
 
+.ds-row__input[inputmode='numeric'] {
+  width: calc(10ch + 2 * var(--space-md));
+}
+
 .ds-row__input:focus {
   background-color: var(--color-canvas);
   color: var(--color-ink);
