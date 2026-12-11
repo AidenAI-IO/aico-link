@@ -299,28 +299,29 @@ func validateVoiceModelProviderRecords(cfg Config) error {
 // supportsTurnDetectionSettings reports whether a realtime provider type takes
 // the turn_detection settings; other providers keep their service defaults.
 func supportsTurnDetectionSettings(providerType string) bool {
-	return providerType == realtimevoice.ProviderQwen || providerType == realtimevoice.ProviderOpenAI
+	return providerType == realtimevoice.ProviderQwen || providerType == realtimevoice.ProviderOpenAI ||
+		providerType == realtimevoice.ProviderAicoWorkshop
 }
 
 func validateTurnDetection(providerType, turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
 	switch providerType {
 	case realtimevoice.ProviderQwen:
 		if eagerness != "" {
-			return fmt.Errorf("%s.turn_detection_eagerness is only supported for provider=openai", fieldPrefix)
+			return fmt.Errorf("%s.turn_detection_eagerness is only supported for provider=openai or provider=aico-workshop", fieldPrefix)
 		}
 		return validateQwenTurnDetection(turnType, threshold, silenceMs, fieldPrefix)
-	case realtimevoice.ProviderOpenAI:
+	case realtimevoice.ProviderOpenAI, realtimevoice.ProviderAicoWorkshop:
 		return validateOpenAITurnDetection(turnType, threshold, silenceMs, eagerness, fieldPrefix)
 	}
 	if turnType != "" || threshold != nil || silenceMs != 0 || eagerness != "" {
-		return fmt.Errorf("%s.turn_detection settings are only supported for provider=qwen or provider=openai", fieldPrefix)
+		return fmt.Errorf("%s.turn_detection settings are only supported for provider=qwen, provider=openai, or provider=aico-workshop", fieldPrefix)
 	}
 	return nil
 }
 
-// validateOpenAITurnDetection follows the OpenAI Realtime VAD guide: an empty
-// type keeps the service default (server_vad), threshold and silence tune
-// server_vad, and eagerness tunes semantic_vad. Settings for the other mode
+// validateOpenAITurnDetection follows the OpenAI Realtime VAD guide for OpenAI
+// and the Aico workshop relay: an empty type selects semantic_vad, threshold
+// and silence tune server_vad, and eagerness tunes semantic_vad. Settings for the other mode
 // stay stored so switching back restores them; the session sends only the
 // selected mode's settings.
 func validateOpenAITurnDetection(turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
