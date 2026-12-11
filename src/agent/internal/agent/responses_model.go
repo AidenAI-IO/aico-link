@@ -347,7 +347,7 @@ func (m *responsesModel) GenerateContentFromMessageList(ctx context.Context, con
 			return nil, err
 		}
 		response, err := m.generateContentWithInput(ctx, input, instructions, previousResponseID, options...)
-		if err == nil || previousResponseID == "" || !shouldRetryResponsesWithoutPreviousID(err) {
+		if err == nil || singleModelAttempt(ctx) || previousResponseID == "" || !shouldRetryResponsesWithoutPreviousID(err) {
 			return response, err
 		}
 		fallbackMessages := make([]messages.Message, 0, len(contextMessages))

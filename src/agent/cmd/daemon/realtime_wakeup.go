@@ -1215,7 +1215,7 @@ func agentTaskToolDefinitions(classic bool) []realtimevoice.Tool {
 		),
 		realtimeVoiceToolDefinition(
 			realtimeQueryTaskTool,
-			"Check the status and result of work you are handling. Pass the task_id you were given, or omit it to list every outstanding task: work still in flight, and finished work whose result you have not been told about yet.",
+			"Check the status, result, and progress summary of work you are handling. Pass the task_id you were given, or omit it to list every outstanding task: work still in flight, and finished work whose result you have not been told about yet.",
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1438,13 +1438,13 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		// No task_id asks for everything outstanding, which is how the foreground
 		// checks for work it already started before creating more.
 		if strings.TrimSpace(input.TaskID) == "" {
-			return realtimeTaskListJSON(e.tasks.Outstanding())
+			return e.queryTaskProgress(ctx, e.tasks.Outstanding())
 		}
 		task, ok := e.tasks.Query(input.TaskID)
 		if !ok {
 			return realtimeToolJSON(map[string]any{"error": "agent task not found"})
 		}
-		return realtimeTaskListJSON([]agenttask.Task{task})
+		return e.queryTaskProgress(ctx, []agenttask.Task{task})
 	case realtimeResponseUserActionTool:
 		var input struct {
 			TaskID      string `json:"task_id"`
@@ -1481,15 +1481,37 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 	}
 }
 
-// realtimeTaskListJSON answers query_agent_task with one shape for both modes:
-// the requested task, or every outstanding task when no task_id was given. An
-// empty list is encoded as [] rather than null so the model reads it as a list.
-func realtimeTaskListJSON(tasks []agenttask.Task) string {
+type realtimeTaskQuery struct {
+	Tasks []realtimeTask `json:"tasks"`
+}
+
+func (e realtimeVoiceToolExecutor) queryTaskProgress(ctx context.Context, tasks []agenttask.Task) string {
+	query := newRealtimeTaskQuery(tasks)
+	if e.runtime != nil && len(tasks) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, realtimeToolCallTimeout)
+		defer cancel()
+		var summaries sync.WaitGroup
+		for i, task := range tasks {
+			summaries.Go(func() {
+				summary, available, err := e.runtime.SummarizeWorkerProgress(ctx, task)
+				if err != nil {
+					query.Tasks[i].SummaryError = "Task progress summary is unavailable."
+				} else if available {
+					query.Tasks[i].Summary = summary
+				}
+			})
+		}
+		summaries.Wait()
+	}
+	return realtimeToolJSON(query)
+}
+
+func newRealtimeTaskQuery(tasks []agenttask.Task) realtimeTaskQuery {
 	views := make([]realtimeTask, 0, len(tasks))
 	for _, task := range tasks {
 		views = append(views, newRealtimeTask(task))
 	}
-	return realtimeToolJSON(map[string]any{"tasks": views})
+	return realtimeTaskQuery{Tasks: views}
 }
 
 // realtimeTask is the task as the foreground model sees it. The worker's kind,
@@ -1499,6 +1521,8 @@ type realtimeTask struct {
 	Prompt            string                `json:"prompt"`
 	Status            agenttask.Status      `json:"status"`
 	Result            string                `json:"result,omitempty"`
+	Summary           string                `json:"summary,omitempty"`
+	SummaryError      string                `json:"summary_error,omitempty"`
 	Error             string                `json:"error,omitempty"`
 	CreatedAt         time.Time             `json:"created_at"`
 	UpdatedAt         time.Time             `json:"updated_at"`

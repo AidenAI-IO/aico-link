@@ -577,7 +577,7 @@ func (c *ContextManager) appendToList(messagesToAppend []messages.Message) (Appe
 	result := AppendResult{SessionID: c.currentSession.SessionID()}
 	c.currentSession.ViewMessages(func(currentMessages []messages.Message) {
 		result.Start = len(currentMessages)
-		messagesToAppend = repairToolCallTailBeforeAppend(currentMessages, messagesToAppend)
+		messagesToAppend = repairToolCallTailBeforeAppend(currentMessages, messagesToAppend, interruptedToolResultContent)
 	})
 	if len(messagesToAppend) == 0 {
 		return result, nil

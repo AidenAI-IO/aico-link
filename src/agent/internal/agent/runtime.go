@@ -66,6 +66,7 @@ type Runtime struct {
 	devicePermission        devicePermission
 	workerSessionsMu        sync.Mutex
 	workerSessions          map[string]*Runtime
+	workerProgress          workerProgressStore
 	workerCleanup           sync.WaitGroup
 	workerTasks             *agenttask.Manager
 	classicTaskTools        []langtools.Tool
@@ -215,6 +216,7 @@ type RunRequest struct {
 	// OnTaskConversationComplete records the latest revision while this run
 	// still owns the runtime gate, including compaction and pause revisions.
 	OnTaskConversationComplete func(string)
+	onWorkerTurn               func(workerProgressTurn)
 }
 
 type RunResult struct {
@@ -1522,7 +1524,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		agentLoop.conactToolNames = conactTools
 	}
 	var completed bool
-	output, completed, err = req.runAgentSession(loopCtx, agentLoop, normalizedInput, callOptions...)
+	output, completed, err = req.runAgentSession(loopCtx, agentLoop, m.inner, normalizedInput, callOptions...)
 	// If the agent couldn't parse the LLM output format, extract the raw
 	// text and return it as the response instead of failing.
 	if errors.Is(err, agents.ErrUnableToParseOutput) {

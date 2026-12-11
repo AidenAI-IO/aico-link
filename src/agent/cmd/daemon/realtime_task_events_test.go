@@ -89,7 +89,7 @@ func TestRealtimeTaskQueryIncludesActionConfirmationFields(t *testing.T) {
 			Revision          uint64                `json:"goal_revision"`
 		} `json:"tasks"`
 	}
-	if err := json.Unmarshal([]byte(realtimeTaskListJSON([]agenttask.Task{task})), &reply); err != nil {
+	if err := json.Unmarshal([]byte(realtimeToolJSON(newRealtimeTaskQuery([]agenttask.Task{task}))), &reply); err != nil {
 		t.Fatal(err)
 	}
 	if len(reply.Tasks) != 1 || reply.Tasks[0].Revision != task.GoalRevision || reply.Tasks[0].PendingUserAction == nil || reply.Tasks[0].PendingUserAction.ID != task.PendingUserAction.ID {
