@@ -212,6 +212,17 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		if raw, exists := values["has_api_key"]; exists {
 			_ = json.Unmarshal(raw, &hasKey)
 		}
+		if provider == "keenable" && strings.TrimSpace(apiKey) == "" && !hasKey {
+			// Config.Validate and the web_search tool also accept KEENABLE_API_KEY
+			// from the Agent environment, so check that before reporting a failure.
+			if env, envErr := s.agentCommandEnvironment(); envErr == nil {
+				for _, item := range env {
+					if key, value, ok := strings.Cut(item, "="); ok && key == "KEENABLE_API_KEY" && strings.TrimSpace(value) != "" {
+						hasKey = true
+					}
+				}
+			}
+		}
 		if provider == "brave" || provider == "brave-free" || provider == "tavily" || provider == "keenable" {
 			add("api_key", strings.TrimSpace(apiKey) != "" || hasKey, "required for "+provider)
 		} else {
