@@ -212,10 +212,13 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		if raw, exists := values["has_api_key"]; exists {
 			_ = json.Unmarshal(raw, &hasKey)
 		}
+		var envKeyErr error
 		if provider == "keenable" && strings.TrimSpace(apiKey) == "" && !hasKey {
 			// Config.Validate and the web_search tool also accept KEENABLE_API_KEY
 			// from the Agent environment, so check that before reporting a failure.
-			if env, envErr := s.agentCommandEnvironment(); envErr == nil {
+			if env, envErr := s.agentCommandEnvironment(); envErr != nil {
+				envKeyErr = envErr
+			} else {
 				for _, item := range env {
 					if key, value, ok := strings.Cut(item, "="); ok && key == "KEENABLE_API_KEY" && strings.TrimSpace(value) != "" {
 						hasKey = true
@@ -223,7 +226,11 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if provider == "brave" || provider == "brave-free" || provider == "tavily" || provider == "keenable" {
+		if envKeyErr != nil {
+			// The environment could not be read, so we cannot tell whether
+			// KEENABLE_API_KEY is set there; report that instead of "missing key".
+			add("api_key", false, envKeyErr.Error())
+		} else if provider == "brave" || provider == "brave-free" || provider == "tavily" || provider == "keenable" {
 			add("api_key", strings.TrimSpace(apiKey) != "" || hasKey, "required for "+provider)
 		} else {
 			add("api_key", true, "not required for "+provider)
