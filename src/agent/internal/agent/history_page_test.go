@@ -45,7 +45,9 @@ func newHistoryPageTestServer(t *testing.T, turns int) *Server {
 		}
 	}
 	runtime.contextManager = manager
-	return &Server{logger: newTestLogger(), runtime: runtime}
+	server := &Server{logger: newTestLogger(), runtime: runtime}
+	t.Cleanup(server.Close)
+	return server
 }
 
 func getHistoryPage(t *testing.T, server *Server, query string) HistoryPage {

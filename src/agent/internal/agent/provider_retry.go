@@ -13,6 +13,12 @@ import (
 )
 
 type providerRetryContextKey struct{}
+type singleModelAttemptKey struct{}
+
+func singleModelAttempt(ctx context.Context) bool {
+	once, _ := ctx.Value(singleModelAttemptKey{}).(bool)
+	return once
+}
 
 type providerRetryAttempt struct {
 	statusCode        int
@@ -106,7 +112,7 @@ func withProviderRetry[T any](ctx context.Context, policy providerRetryPolicy, o
 		if ctxErr := providerRetryContextErr(ctx, lastRetryableErr); ctxErr != nil {
 			return zero, ctxErr
 		}
-		if attempt >= policy.maxRetries || outputDelivered.Load() || !isRetryableProviderError(err, state.statusCode) {
+		if singleModelAttempt(ctx) || attempt >= policy.maxRetries || outputDelivered.Load() || !isRetryableProviderError(err, state.statusCode) {
 			return result, err
 		}
 		lastRetryableErr = err

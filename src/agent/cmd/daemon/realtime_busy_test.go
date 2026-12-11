@@ -28,20 +28,20 @@ import (
 // Exercise the real daemon select loop, including its audio traffic and chat
 // admission. The base provider deliberately has no ResponseInterrupter.
 type busyTestSession struct {
-	events                   chan realtimevoice.Event
-	created                  chan struct{}
-	closed                   chan struct{}
-	toolResults              chan struct{}
-	interrupted              chan struct{}
-	blockCreate              bool
-	explicitToolContinuation bool
-	textMu                   sync.Mutex
-	texts                    []string
+	events       chan realtimevoice.Event
+	created      chan struct{}
+	closed       chan struct{}
+	toolResults  chan struct{}
+	interrupted  chan struct{}
+	blockCreate  bool
+	capabilities realtimevoice.Capabilities
+	textMu       sync.Mutex
+	texts        []string
 }
 
 func (s *busyTestSession) Info() realtimevoice.SessionInfo {
 	return realtimevoice.SessionInfo{InputSampleRate: 16000, OutputSampleRate: 16000,
-		Capabilities: realtimevoice.Capabilities{EmitsSpeechEvents: true, ExplicitToolContinuation: s.explicitToolContinuation}}
+		Capabilities: s.capabilities}
 }
 func (s *busyTestSession) Events() <-chan realtimevoice.Event      { return s.events }
 func (s *busyTestSession) Errors() <-chan error                    { return nil }
@@ -193,9 +193,16 @@ var busyTestConfigDir string
 
 func startBusyTestSessionConfigured(t *testing.T, timeout time.Duration, blockCreate bool, interruptErr *error, ackTimeout time.Duration, explicitTools bool, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
 	t.Helper()
+	return startBusyTestSessionWithCapabilities(t, timeout, blockCreate, interruptErr, ackTimeout, realtimevoice.Capabilities{
+		EmitsSpeechEvents: true, ExplicitToolContinuation: explicitTools,
+	}, bridges...)
+}
+
+func startBusyTestSessionWithCapabilities(t *testing.T, timeout time.Duration, blockCreate bool, interruptErr *error, ackTimeout time.Duration, capabilities realtimevoice.Capabilities, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
+	t.Helper()
 	s := &busyTestSession{events: make(chan realtimevoice.Event, 32), created: make(chan struct{}, 32), closed: make(chan struct{}), toolResults: make(chan struct{}, 32)}
 	s.blockCreate = blockCreate
-	s.explicitToolContinuation = explicitTools
+	s.capabilities = capabilities
 	s.interrupted = make(chan struct{}, 8)
 	var raw realtimevoice.Session = s
 	if interruptErr != nil {
@@ -985,6 +992,101 @@ func TestRealtimeRejectedResponseIsRetriedAfterProviderResponse(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the chat did not complete with its retried response")
 	}
+}
+
+func TestRealtimeRejectedChatRetriesAfterSupersededAutomaticReply(t *testing.T) {
+	for _, terminalFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("terminal first=%t", terminalFirst), func(t *testing.T) {
+			var interruptErr error
+			s, bridge, done := startBusyTestSessionWithCapabilities(t, 5*time.Second, false, &interruptErr, time.Second,
+				realtimevoice.Capabilities{EmitsSpeechEvents: true, SpeechStopExpectsResponse: true})
+			events := busyTestRequest(t, s, bridge, done, "chat-1")
+			// The daemon learns that speech was already in progress only after it
+			// has sent response.create. The automatic reply looks superseded.
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "automatic"}
+			refusal := realtimevoice.Event{Kind: realtimevoice.EventResponseRejected, ResponseID: "automatic"}
+			terminal := realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "automatic"}
+			if terminalFirst {
+				s.events <- terminal
+				s.events <- refusal
+			} else {
+				s.events <- refusal
+				s.events <- terminal
+			}
+			select {
+			case <-s.created:
+			case err := <-done:
+				t.Fatalf("session exited instead of retrying: %v", err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("the refused chat remained blocked by the superseded reply")
+			}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "retry"}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "retry", Status: "completed"}
+			requireBusyEvent(t, events, agent.RealtimeChatEventDone)
+		})
+	}
+}
+
+func TestRealtimeCancelRejectedChatWhileSupersededReplyEnds(t *testing.T) {
+	var interruptErr error
+	s, bridge, done := startBusyTestSessionWithCapabilities(t, 5*time.Second, false, &interruptErr, 100*time.Millisecond,
+		realtimevoice.Capabilities{EmitsSpeechEvents: true, SpeechStopExpectsResponse: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, err := bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "cancel-me", Message: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.created:
+	case <-time.After(time.Second):
+		t.Fatal("chat response not requested")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "automatic"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseRejected, ResponseID: "automatic"}
+	// A tool-result write acknowledges the preceding events in the daemon loop.
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "barrier-response", CallID: "barrier", Name: "unknown_tool", Arguments: "{}"}
+	select {
+	case <-s.toolResults:
+	case <-time.After(time.Second):
+		t.Fatal("refusal was not processed")
+	}
+	// Speech start interrupts the pending chat and the superseded start
+	// triggers a second cancel. Both happened before cancellation of the chat.
+	for range 2 {
+		select {
+		case <-s.interrupted:
+		case <-time.After(time.Second):
+			t.Fatal("missing provider interrupt")
+		}
+	}
+	cancel()
+	select {
+	case event, ok := <-events:
+		if ok {
+			t.Fatalf("canceled chat received an event: %+v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled chat was not closed")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "automatic"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "barrier-response", CallID: "terminal-barrier", Name: "unknown_tool", Arguments: "{}"}
+	select {
+	case <-s.toolResults:
+	case <-s.interrupted:
+		t.Fatal("canceling a refused chat sent another provider interrupt")
+	case err := <-done:
+		t.Fatalf("session ended: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("superseded terminal did not reopen admission")
+	}
+	next := busyTestRequest(t, s, bridge, done, "next-chat")
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+	requireBusyEvent(t, next, agent.RealtimeChatEventDone)
 }
 
 // Cancelling the chat whose request was refused drops the retry: nothing is

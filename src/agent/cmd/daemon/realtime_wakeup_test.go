@@ -366,25 +366,56 @@ func TestInterruptRealtimeResponseSkipsIdleResponse(t *testing.T) {
 	}
 }
 
-func TestRealtimeTurnStateReleasesAdmissionAfterSpeechStopped(t *testing.T) {
-	state := realtimeTurnState{}
-	state.responseStarted("response-old")
+func TestRealtimeTurnStateAdmissionAfterSpeechStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		autoResponse bool
+		wantIdle     bool
+	}{
+		{name: "no automatic response expected", wantIdle: true},
+		{name: "automatic response expected", autoResponse: true},
+		{name: "invalid turn", status: "turn_invalid", autoResponse: true, wantIdle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := realtimeTurnState{speechStopExpectsResponse: tc.autoResponse}
+			state.responseStarted("response-old")
+			state.speechStarted()
+			state.speechStopped(tc.status)
+
+			if !state.responseFinished("response-old") {
+				t.Fatal("old response terminal event was not accepted")
+			}
+			if got := state.canInjectResponse(); got != tc.wantIdle {
+				t.Fatalf("can inject after speech_stopped = %t, want %t", got, tc.wantIdle)
+			}
+			if tc.wantIdle {
+				return
+			}
+			if !state.responseStarted("speech-response") || state.inputTurnPending || state.canInjectResponse() {
+				t.Fatal("automatic response should consume the turn and keep admission closed")
+			}
+			if !state.responseFinished("speech-response") || !state.canInjectResponse() {
+				t.Fatal("admission did not reopen after the automatic response completed")
+			}
+		})
+	}
+}
+
+func TestRealtimeSupersededResponseKeepsNewerSpeechPending(t *testing.T) {
+	state := realtimeTurnState{speechStopExpectsResponse: true}
+	state.responseRequested()
 	state.speechStarted()
 	state.speechStopped("")
-
-	if !state.responseFinished("response-old") {
-		t.Fatal("old response terminal event was not accepted")
+	if state.responseStarted("automatic") {
+		t.Fatal("expected the automatic reply to look like a superseded request")
 	}
-	if !state.canInjectResponse() {
-		t.Fatal("task response remained blocked after speech_stopped")
+	state.speechStarted()
+	state.speechStopped("")
+	if state.rejectSupersededResponse("different") || state.finishSupersededResponse("automatic") {
+		t.Fatal("an unrelated rejection settled the superseded reply")
 	}
-
-	state.responseStarted("response-new")
-	if state.inputTurnPending {
-		t.Fatal("new response did not consume the pending user turn")
-	}
-	if !state.responseFinished("response-new") || !state.canInjectResponse() {
-		t.Fatal("turn state did not become idle after the new response completed")
+	if !state.rejectSupersededResponse("automatic") || state.canInjectResponse() || !state.inputTurnPending {
+		t.Fatal("settling an earlier reply cleared the newer speech turn")
 	}
 }
 

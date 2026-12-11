@@ -3030,6 +3030,14 @@ func TestServerServesEmbeddedWebUIAssets(t *testing.T) {
 			request(match[1], contentType)
 		}
 	}
+	// The bundle loads the capture worklet at runtime, so it has no HTML reference.
+	bundle := request("/web-ui/assets/app.js", "text/javascript")
+	worklet := regexp.MustCompile(`["'\x60](/[^"'\x60]+/capture-worklet-[A-Za-z0-9_-]+\.js)["'\x60]`).FindStringSubmatch(bundle)
+	if worklet == nil {
+		t.Fatal("missing capture worklet URL in the Web UI bundle")
+	}
+	request(worklet[1], "text/javascript")
+
 	if err := fs.WalkDir(webUIFiles, "assets", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err

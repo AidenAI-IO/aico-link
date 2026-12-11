@@ -485,13 +485,40 @@ func TestTranslateOpenAIIgnoresIdempotentCancelError(t *testing.T) {
 	}
 
 	for name, body := range map[string]string{
-		"other request error": `{"type":"error","error":{"type":"invalid_request_error","code":"conversation_already_has_active_response","message":"Conversation already has an active response in progress."}}`,
+		"other request error": `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_value","message":"Invalid parameter."}}`,
 		"server error":        `{"type":"error","error":{"type":"server_error","code":"response_cancel_not_active","message":"Cancellation failed: no active response found"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			event, ok := translateOpenAIEvent([]byte(body))
 			if !ok || event.Kind != EventError || event.Error == nil {
 				t.Fatalf("unrelated error was suppressed: %+v, ok=%t", event, ok)
+			}
+		})
+	}
+}
+
+func TestOpenAIResponseInProgressError(t *testing.T) {
+	const message = "Conversation already has an active response in progress: resp_speech. Wait until the response is finished before creating a new one."
+	for _, tc := range []struct {
+		name, errorType, code string
+		want                  EventKind
+	}{
+		{"openai", "invalid_request_error", "conversation_already_has_active_response", EventResponseRejected},
+		{"relay without code or type", "", "", EventResponseRejected},
+		{"unrelated error code", "invalid_request_error", "invalid_value", EventError},
+		{"server error", "server_error", "conversation_already_has_active_response", EventError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": tc.errorType, "code": tc.code, "message": message}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, ok := translateOpenAIEvent(body)
+			if !ok || event.Kind != tc.want || event.Error == nil || event.Error.Error() != message {
+				t.Fatalf("event = %+v, ok=%t, want %s with provider message", event, ok, tc.want)
+			}
+			if tc.want == EventResponseRejected && event.ResponseID != "resp_speech" {
+				t.Fatalf("rejection has response ID %q, want resp_speech", event.ResponseID)
 			}
 		})
 	}
