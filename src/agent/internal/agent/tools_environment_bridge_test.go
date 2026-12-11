@@ -327,3 +327,16 @@ func TestEnvironmentBridgeTextInputUsesRemoteKeyboard(t *testing.T) {
 		t.Fatalf("remote typing: output=%q err=%v text=%q", out, err, gotText)
 	}
 }
+
+// The runtime copies its ToolSet for execution before the server registers the
+// phone bridge; enter_text's clipboard route must still see that bridge.
+func TestEnterTextSeesPhoneBridgeRegisteredOnExecutionCopy(t *testing.T) {
+	shared := NewBuiltinToolSetFromConfig(Config{Device: DeviceConfig{DeviceType: "iOS"}}, ProxyConfig{})
+	shared.RegisterEnterTextTool(&testModelResolver{model: &scriptedModel{}}, func() string { return "iOS" })
+	execution := (&Runtime{}).executionTools(shared)
+	bridge := newTestPhoneBridge(t)
+	execution.RegisterPhoneBridge(bridge)
+	if got := registeredEnterTextTool(t, execution).bridgeTool.currentBridge(); got != bridge {
+		t.Fatalf("enter_text bridge = %p, want the registered bridge %p", got, bridge)
+	}
+}
