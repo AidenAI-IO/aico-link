@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,7 @@ type textInputBridge struct {
 	hw               *textInputHardwareDeps
 	vision           textInputVision
 	bridgeFn         func() *PhoneBridge
+	bridge           atomic.Pointer[PhoneBridge]
 	restorer         *PhoneBridgeRestorer
 	deviceTypeFn     func() string
 	clipboardWriteFn func(context.Context, *PhoneBridge, string) error
@@ -446,11 +448,21 @@ func (t *textInputBridge) sleepAfterMenuOpen(ctx context.Context) error {
 	return sleep(ctx, textViaBridgeMenuDelay)
 }
 
+// setBridge installs the live phone bridge used when bridgeFn is not set.
+func (t *textInputBridge) setBridge(bridge *PhoneBridge) {
+	if t != nil && bridge != nil {
+		t.bridge.Store(bridge)
+	}
+}
+
 func (t *textInputBridge) currentBridge() *PhoneBridge {
-	if t == nil || t.bridgeFn == nil {
+	if t == nil {
 		return nil
 	}
-	return t.bridgeFn()
+	if t.bridgeFn != nil {
+		return t.bridgeFn()
+	}
+	return t.bridge.Load()
 }
 
 func (t *textInputBridge) callQuickAction(ctx context.Context, action string) (string, error) {

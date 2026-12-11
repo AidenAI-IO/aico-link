@@ -35,7 +35,10 @@ type ToolSet struct {
 	// board's USB gadget profile, so bridge input bypasses local iOS isolation.
 	iosKeyboardIsolationOptional bool
 	searchOpenTool               *appSearchOpenTool
-	skillInstallClient           *http.Client
+	// enterTextBridge is shared by value copies of this ToolSet, so
+	// RegisterPhoneBridge on any copy reaches enter_text's clipboard route.
+	enterTextBridge    *textInputBridge
+	skillInstallClient *http.Client
 	// uiGrounding reports the live ui_grounding_enabled setting to every
 	// post-action screenshot tool, including ones registered later.
 	uiGrounding func() bool
@@ -315,9 +318,10 @@ func (s *ToolSet) RegisterEnterTextTool(models model.Model, deviceTypeFn func() 
 	bridgeTool := &textInputBridge{
 		hw:       s.textInputHW,
 		vision:   newDecidingTextInputVision(models, s.decider),
-		bridgeFn: func() *PhoneBridge { return s.phoneBridge },
 		restorer: s.phoneBridgeRestorer,
 	}
+	bridgeTool.setBridge(s.phoneBridge)
+	s.enterTextBridge = bridgeTool
 	entryTool := &EnterTextTool{
 		engine:                          engine,
 		bridgeTool:                      bridgeTool,
