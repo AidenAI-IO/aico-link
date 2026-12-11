@@ -950,6 +950,24 @@
   outline: none;
 }
 
+.ds-prompt-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ds-prompt-editor > .ds-textarea {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
+/* The hidden text sizes the grid as the prompt or available width changes. */
+.ds-prompt-editor > [aria-hidden] {
+  visibility: hidden;
+}
+
 /* ---- Main model ---------------------------------------------------------- */
 
 /* A provider mark: a logo on a disc, sized for a row or for a page tile. */
@@ -1220,6 +1238,41 @@
 
 .ds-row__input--wide {
   width: 160px;
+}
+
+.ds-row--model-name {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
+
+.ds-row--model-name .ds-row__accessory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: none;
+}
+
+/* Both occupy the same cell so focusing the editor keeps the row height stable. */
+.ds-row--model-name .ds-row__input,
+.ds-row__model-name {
+  grid-area: 1 / 1;
+  width: 100%;
+}
+
+.ds-row__model-name {
+  text-align: right;
+  overflow-wrap: anywhere;
+  font-size: var(--font-body);
+  line-height: var(--font-line-body);
+  color: var(--color-ink-secondary);
+  pointer-events: none;
+}
+
+.ds-row--model-name .ds-row__input:not(:focus) {
+  opacity: 0;
+}
+
+.ds-row--model-name .ds-row__input:focus + .ds-row__model-name {
+  visibility: hidden;
 }
 
 .ds-mark--full {

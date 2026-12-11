@@ -392,17 +392,22 @@ export function PromptPage(props: PageProps) {
             )}
             className="ds-form-card__help"
           />
-          <textarea
-            className="ds-textarea"
-            placeholder={resolve(
-              msg('conversation.prompt_placeholder', '例如：回答保持简洁；操作前先确认当前页面'),
-            )}
-            data-action="edit-prompt"
-            rows={6}
-            value={text}
-            disabled={busy}
-            onChange={(event) => setDraft(event.target.value)}
-          />
+          <span className="ds-prompt-editor">
+            <span className="ds-textarea" aria-hidden="true">
+              {text + ' '}
+            </span>
+            <textarea
+              className="ds-textarea"
+              placeholder={resolve(
+                msg('conversation.prompt_placeholder', '例如：回答保持简洁；操作前先确认当前页面'),
+              )}
+              data-action="edit-prompt"
+              rows={10}
+              value={text}
+              disabled={busy}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </span>
         </label>
       </form>
     </Group>

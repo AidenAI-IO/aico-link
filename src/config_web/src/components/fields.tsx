@@ -147,6 +147,7 @@ export function ValueField({
     });
   }, [confirmed]);
   const text = draft ?? confirmed;
+  const wrapModelName = inline && !!suggestions && !secret && !multiline;
   const query = showAllOnFocus && draft === null ? '' : text.trim().toLowerCase();
   const matches = (suggestions || []).filter((entry) =>
     `${entry.id} ${entry.name || ''} ${entry.description || ''}`.toLowerCase().includes(query),
@@ -316,8 +317,17 @@ export function ValueField({
   return inline ? (
     <div>
       <div onClick={() => input.current?.focus()}>
-        <Row label={label} description={description} className="ds-row--editable">
+        <Row
+          label={label}
+          description={description}
+          className={wrapModelName ? 'ds-row--editable ds-row--model-name' : 'ds-row--editable'}
+        >
           {control}
+          {wrapModelName && (
+            <span aria-hidden="true" className="ds-row__model-name">
+              {text || placeholder}
+            </span>
+          )}
         </Row>
       </div>
       {options}
