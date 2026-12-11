@@ -235,8 +235,10 @@ func TestWebScraperDialsLoopbackProxyForPublicTarget(t *testing.T) {
 	webScraperRequestDelay = 0
 	defer func() { webScraperRequestDelay = originalDelay }()
 
+	lookups := 0
 	original := lookupScrapeHostIPs
 	lookupScrapeHostIPs = func(host string) ([]net.IP, error) {
+		lookups++
 		return []net.IP{net.ParseIP("93.184.216.34")}, nil
 	}
 	defer func() { lookupScrapeHostIPs = original }()
@@ -245,12 +247,17 @@ func TestWebScraperDialsLoopbackProxyForPublicTarget(t *testing.T) {
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxiedURL = r.URL.String()
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, "<html><head><title>Proxied</title></head><body><p>hello</p></body></html>")
+		_, _ = io.WriteString(w, "<html><head><title>Proxied</title></head><body><p>hello</p>")
+		if r.URL.Path == "/links" {
+			_, _ = io.WriteString(w, `<a href="/related">Related page</a>`)
+		}
+		_, _ = io.WriteString(w, "</body></html>")
 	}))
 	defer proxy.Close()
 
 	ctx, _ := WithToolError(context.Background())
-	out, err := NewWebScraperTool(ProxyConfig{HTTPProxy: proxy.URL}).Call(ctx, `{"url":"http://public.example/"}`)
+	tool := NewWebScraperTool(ProxyConfig{HTTPProxy: proxy.URL})
+	out, err := tool.Call(ctx, `{"url":"http://public.example/"}`)
 	if err != nil {
 		t.Fatalf("Call returned error: %v", err)
 	}
@@ -259,6 +266,15 @@ func TestWebScraperDialsLoopbackProxyForPublicTarget(t *testing.T) {
 	}
 	if proxiedURL != "http://public.example/" || !strings.Contains(out, "Page Title: Proxied") {
 		t.Fatalf("proxied URL = %q, output = %q", proxiedURL, out)
+	}
+	baseline := lookups
+	lookups = 0
+	out, err = tool.Call(ctx, `{"url":"http://public.example/links"}`)
+	if err != nil || !strings.Contains(out, "Link: /related") {
+		t.Fatalf("linked page output = %q, err = %v", out, err)
+	}
+	if lookups != baseline {
+		t.Fatalf("lookups for a page with links = %d, without links = %d", lookups, baseline)
 	}
 }
 

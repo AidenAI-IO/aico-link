@@ -557,14 +557,7 @@ func (t *WebScraperTool) scrape(ctx context.Context, targetURL string) (string, 
 	}
 
 	var siteData strings.Builder
-	scrapedLinks := make(map[string]bool)
-	scrapedLinksMutex := sync.RWMutex{}
-	pageCount := 0
-	pageCountMutex := sync.Mutex{}
 	var requestErr error
-	const maxPages = 1
-
-	blacklist := []string{"login", "signup", "signin", "register", "logout", "download", "redirect"}
 
 	c.OnRequest(func(r *colly.Request) {
 		if ctx.Err() != nil {
@@ -574,28 +567,11 @@ func (t *WebScraperTool) scrape(ctx context.Context, targetURL string) (string, 
 		if err := validateScrapeURL(r.URL.String()); err != nil {
 			requestErr = err
 			r.Abort()
-			return
 		}
-		pageCountMutex.Lock()
-		if pageCount >= maxPages {
-			r.Abort()
-			pageCountMutex.Unlock()
-			return
-		}
-		pageCount++
-		pageCountMutex.Unlock()
 	})
 
 	c.OnHTML("html", func(e *colly.HTMLElement) {
 		currentURL := e.Request.URL.String()
-
-		scrapedLinksMutex.Lock()
-		if scrapedLinks[currentURL] {
-			scrapedLinksMutex.Unlock()
-			return
-		}
-		scrapedLinks[currentURL] = true
-		scrapedLinksMutex.Unlock()
 
 		siteData.WriteString("\n\nPage URL: ")
 		siteData.WriteString(currentURL)
@@ -632,28 +608,6 @@ func (t *WebScraperTool) scrape(ctx context.Context, targetURL string) (string, 
 		}
 	})
 
-	c.OnHTML("a[href]", func(e *colly.HTMLElement) {
-		link := e.Request.AbsoluteURL(e.Attr("href"))
-		u, err := url.Parse(link)
-		if err != nil || u.Hostname() != e.Request.URL.Hostname() {
-			return
-		}
-		for _, item := range blacklist {
-			if strings.Contains(u.Path, item) {
-				return
-			}
-		}
-		if u.Path == "/index.html" || u.Path == "" {
-			u.Path = "/"
-		}
-		scrapedLinksMutex.RLock()
-		visited := scrapedLinks[u.String()]
-		scrapedLinksMutex.RUnlock()
-		if !visited {
-			_ = c.Visit(u.String())
-		}
-	})
-
 	if err := c.Visit(targetURL); err != nil {
 		if requestErr != nil {
 			return "", requestErr
@@ -661,16 +615,8 @@ func (t *WebScraperTool) scrape(ctx context.Context, targetURL string) (string, 
 		return "", err
 	}
 
-	done := make(chan struct{})
-	go func() {
-		c.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case <-done:
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	if requestErr != nil {
 		return "", requestErr
