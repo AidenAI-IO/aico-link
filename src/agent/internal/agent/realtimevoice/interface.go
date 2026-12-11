@@ -107,6 +107,10 @@ type Capabilities struct {
 	// server VAD without exposing those boundaries, so callers may need a local
 	// activity gate for admission decisions.
 	EmitsSpeechEvents bool
+	// SpeechStopExpectsResponse means the server starts an automatic response
+	// for a valid speech turn. Keep admission closed between speech stop and
+	// response start so a manual response cannot race the automatic one.
+	SpeechStopExpectsResponse bool
 	// ClientSideTurnDetection means the caller must detect the end of an
 	// input turn and invoke TurnCommitter. Provider-side VAD remains the
 	// default.

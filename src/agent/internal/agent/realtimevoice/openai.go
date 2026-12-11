@@ -63,8 +63,10 @@ func (p OpenAIProvider) Open(ctx context.Context, cfg SessionConfig) (Session, e
 	}
 	transport := newJSONWebSocketTransport(conn, "openai realtime", p.EventBuffer)
 	s := &openAISession{
-		jsonRealtimeSession: newJSONRealtimeSession(transport, newPCM16SessionInfo(cfg.SessionID, inputRate, outputRate, Capabilities{EmitsSpeechEvents: true, ExplicitToolContinuation: true})),
-		realtimeProtocol:    p.RealtimeProtocol,
+		jsonRealtimeSession: newJSONRealtimeSession(transport, newPCM16SessionInfo(cfg.SessionID, inputRate, outputRate, Capabilities{
+			EmitsSpeechEvents: true, SpeechStopExpectsResponse: true, ExplicitToolContinuation: true,
+		})),
+		realtimeProtocol: p.RealtimeProtocol,
 	}
 	transport.start(func(body []byte) []Event {
 		event, ok := translateOpenAIEvent(body)
@@ -615,6 +617,9 @@ func translateOpenAIEvent(body []byte) (Event, bool) {
 		if isOpenAINoActiveResponseCancelError(event.Error.Type, event.Error.Code, event.Error.Message) {
 			return Event{}, false
 		}
+		if isOpenAIResponseInProgressError(event.Error.Type, event.Error.Code, event.Error.Message) {
+			return Event{Kind: EventResponseRejected, ResponseID: openAIResponseInProgressID(event.Error.Message), Error: errors.New(event.Error.Message)}, true
+		}
 		return Event{Kind: EventError, Error: providerServerError(body, event.Error.Message)}, true
 	default:
 		return Event{}, false
@@ -635,6 +640,30 @@ func isOpenAINoActiveResponseCancelError(errorType, code, message string) bool {
 	}
 	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(message)), ".")
 	return normalized == "cancellation failed: no active response found"
+}
+
+const openAIResponseInProgressPrefix = "conversation already has an active response in progress:"
+
+func openAIResponseInProgressID(message string) string {
+	message = strings.TrimSpace(message)
+	if strings.HasPrefix(strings.ToLower(message), openAIResponseInProgressPrefix) {
+		fields := strings.Fields(message[len(openAIResponseInProgressPrefix):])
+		if len(fields) > 0 {
+			return strings.TrimSuffix(fields[0], ".")
+		}
+	}
+	return ""
+}
+
+// Relays may strip the code, so accept the documented message when no code is present.
+func isOpenAIResponseInProgressError(errorType, code, message string) bool {
+	if errorType = strings.TrimSpace(errorType); errorType != "" && !strings.EqualFold(errorType, "invalid_request_error") {
+		return false
+	}
+	if code = strings.TrimSpace(code); code != "" {
+		return strings.EqualFold(code, "conversation_already_has_active_response")
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(message)), openAIResponseInProgressPrefix)
 }
 
 var _ Provider = OpenAIProvider{}

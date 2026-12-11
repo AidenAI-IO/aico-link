@@ -2069,7 +2069,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	assistantPersisted := false
 	var realtimeResponseUsage messages.Usage
 	hasRealtimeResponseUsage := false
-	turnState := realtimeTurnState{}
+	turnState := realtimeTurnState{speechStopExpectsResponse: info.Capabilities.SpeechStopExpectsResponse}
 	watchdog := realtimeResponseWatchdog{timeout: idleTimeout}
 	defer watchdog.stop()
 	type foregroundTool struct {
@@ -2969,6 +2969,16 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			close(queuedChat.events)
 			queuedChat = nil
 		case <-chatCommandDone(activeChat):
+			if rejectedChat == activeChat && turnState.supersededResponse.refused {
+				// The provider refused the chat and the superseded response was
+				// already canceled. Drop the retry without issuing another cancel.
+				rejectedResponseRetry = false
+				rejectedChat = nil
+				requestOwner = nil
+				close(activeChat.events)
+				activeChat = nil
+				continue
+			}
 			if !canInterrupt {
 				return fmt.Errorf("realtime provider %s cannot cancel response; session closed: %w", providerName, context.Canceled)
 			}
@@ -3415,6 +3425,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					semanticEmitter.emit(event)
 				}
 			case realtimevoice.EventResponseDone, realtimevoice.EventResponseCancelled:
+				if turnState.finishSupersededResponse(event.ResponseID) {
+					if err := tryInjectTaskUpdates(); err != nil {
+						return err
+					}
+					continue
+				}
 				if !turnState.responseFinished(event.ResponseID) {
 					logging.Warnf("agent", "realtime", "Ignoring stale terminal response event: response_id=%s active_response_id=%s", event.ResponseID, turnState.responseID)
 					continue
@@ -3698,6 +3714,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 				rejectedResponseRetry = true
 				rejectedChat = requestOwner
+				if turnState.rejectSupersededResponse(event.ResponseID) {
+					if err := tryInjectTaskUpdates(); err != nil {
+						return err
+					}
+				}
 			case realtimevoice.EventError:
 				if event.Error != nil {
 					if semanticEmitter != nil {
@@ -3748,7 +3769,19 @@ func realtimeSessionTerminationError(errs <-chan error) error {
 	return nil
 }
 
+// A response that arrived after a newer speech turn can be the manual request
+// we meant to supersede, or the automatic reply that won the race. Keep it
+// eligible to settle that turn if the provider confirms it refused our request.
+type supersededRealtimeResponse struct {
+	id                string
+	inputTurn         uint64
+	terminal, refused bool
+}
+
 type realtimeTurnState struct {
+	speechStopExpectsResponse bool
+	supersededResponse        supersededRealtimeResponse
+
 	responseActive          bool
 	responseTerminalPending bool
 	responseID              string
@@ -3789,6 +3822,7 @@ func (s *realtimeTurnState) ensureInputTurnSequence() uint64 {
 }
 
 func (s *realtimeTurnState) responseRequested() {
+	s.supersededResponse = supersededRealtimeResponse{}
 	s.responseTerminalPending = false
 	s.responseRequestPending = true
 	s.responseRequestTurn = s.inputTurnSequence
@@ -3814,10 +3848,12 @@ func (s *realtimeTurnState) speechStarted() {
 	s.inputTurnTranscriptSeen = false
 }
 
-// speechStopped releases input admission; an invalid turn also restores interrupted output.
+// Keep a valid speech turn pending if the provider will answer it automatically.
 func (s *realtimeTurnState) speechStopped(status string) {
 	s.inputSpeechActive = false
-	s.inputTurnPending = false
+	if !s.speechStopExpectsResponse || status == "turn_invalid" {
+		s.inputTurnPending = false
+	}
 	if status == "turn_invalid" {
 		// The provider rejected this speech as a turn, so roll back the
 		// sequence and leave any response that was interrupted eligible to
@@ -3878,6 +3914,9 @@ func (s *realtimeTurnState) responseStarted(responseID string) bool {
 	s.responseRequestPending = false
 	s.responseTerminalPending = false
 	if staleRequest {
+		if s.speechStopExpectsResponse && responseID != "" && s.inputTurnPending && !s.inputSpeechActive {
+			s.supersededResponse = supersededRealtimeResponse{id: responseID, inputTurn: s.inputTurnSequence}
+		}
 		s.retireResponseID(responseID)
 		s.anonymousResponseStale = responseID == ""
 		s.responseActive = false
@@ -3920,6 +3959,34 @@ func (s *realtimeTurnState) acceptsResponseEvent(responseID string) bool {
 	// text or the assistant transcript while playback is suppressed.
 	if s.responseID == responseID && s.inputTurnPending {
 		return false
+	}
+	return true
+}
+
+func (s *realtimeTurnState) finishSupersededResponse(responseID string) bool {
+	if responseID == "" || responseID != s.supersededResponse.id {
+		return false
+	}
+	s.supersededResponse.terminal = true
+	return s.settleSupersededResponse()
+}
+
+func (s *realtimeTurnState) rejectSupersededResponse(responseID string) bool {
+	if s.supersededResponse.id == "" || (responseID != "" && responseID != s.supersededResponse.id) {
+		return false
+	}
+	s.supersededResponse.refused = true
+	return s.settleSupersededResponse()
+}
+
+func (s *realtimeTurnState) settleSupersededResponse() bool {
+	response := s.supersededResponse
+	if !response.terminal || !response.refused {
+		return false
+	}
+	s.supersededResponse = supersededRealtimeResponse{}
+	if response.inputTurn == s.inputTurnSequence {
+		s.inputTurnPending = false
 	}
 	return true
 }
