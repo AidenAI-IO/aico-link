@@ -456,6 +456,8 @@ export function VoiceOptions(props: PageProps) {
   const ctx = Object.fromEntries(
     Object.entries(record || {}).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
+  if (kind === 'realtime' && typeof record?.model === 'string')
+    ctx['voice_model_providers.model'] = record.model.trim();
   ctx['agent.input_mode'] = mode;
   // Visibility rules follow what an unset select shows, so OpenAI's implicit
   // server_vad reveals its tuning fields.

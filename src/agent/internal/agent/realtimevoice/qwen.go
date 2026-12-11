@@ -18,6 +18,7 @@ import (
 const (
 	DefaultQwenRealtimeModel = qwenOmni38RealtimeModel
 	DefaultQwenRealtimeVoice = "Tina"
+	LegacyQwenRealtimeVoice  = "longanqian"
 	qwenOmni38RealtimeModel  = "qwen3.8-omni-flash-realtime"
 )
 
@@ -27,7 +28,7 @@ func QwenRealtimeDefaultVoice(model string) string {
 	case "", qwenOmni38RealtimeModel:
 		return DefaultQwenRealtimeVoice
 	default:
-		return "longanqian"
+		return LegacyQwenRealtimeVoice
 	}
 }
 

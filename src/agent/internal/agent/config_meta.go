@@ -68,17 +68,20 @@ func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	descriptors := realtimevoice.ProviderDescriptors()
 	placeholders := make([]ConditionalPlaceholder, 0, len(descriptors))
 	for _, descriptor := range descriptors {
+		provider := eq("voice_model_providers.type", descriptor.Name)
 		value := descriptor.ModelPlaceholder
 		if field == "voice" {
 			value = descriptor.VoicePlaceholder
+			if descriptor.Name == realtimevoice.ProviderQwen {
+				placeholders = append(placeholders, placeholderWhen(value, provider,
+					in("voice_model_providers.model", "", realtimevoice.DefaultQwenRealtimeModel)))
+				value = realtimevoice.LegacyQwenRealtimeVoice
+			}
 		}
 		if value == "" {
 			continue
 		}
-		placeholders = append(placeholders, ConditionalPlaceholder{
-			When:  VisibleRule{All: []Condition{eq("voice_model_providers.type", descriptor.Name)}},
-			Value: value,
-		})
+		placeholders = append(placeholders, placeholderWhen(value, provider))
 	}
 	return placeholders
 }
