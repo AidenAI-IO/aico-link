@@ -320,6 +320,7 @@ min_speech_ms = 300
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 tap_wakeup_enabled = true
+keyword_wakeup_enabled = true
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -409,7 +410,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 
 ### 语音与 VAD
 
-除非另有说明，这些字段适用于 `stt` 输入模式。`tap_wakeup_enabled` 也适用于 `realtime`：它在两种模式下都控制硬件触摸按键。
+除非另有说明，这些字段适用于 `stt` 输入模式。`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 也适用于 `realtime`。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -424,7 +425,8 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `turn_detection_threshold`      | `0.5`                                                       | 短暂静音后提交所需的 Smart Turn 概率（仅在启用 Smart Turn 时使用） |
 | `turn_detection_analyze_silence_ms` | `600`                                                   | 询问 Smart Turn 该轮是否结束之前的短暂静音时长（仅在启用 Smart Turn 时使用） |
 | `turn_detection_silence_fallback_ms` | `3000`                                               | 连续静音达到此时长后强制提交，即使 Smart Turn 判断未结束（仅在启用 Smart Turn 时使用） |
-| `tap_wakeup_enabled`            | `true`                                                      | 开启时，MCU 触摸按键事件可以在 Classic STT 和 Realtime 中唤醒 Aico。关闭后只禁用该按键路径——不影响 ASR 唤醒。Realtime 的 `/api/chat` 仍可激活会话 |
+| `tap_wakeup_enabled`            | `true`                                                      | 允许轻触设备按键唤醒 Aico。 |
+| `keyword_wakeup_enabled`        | `true`                                                      | 允许说出唤醒词唤醒 Aico（MCU ASR 事件）。 |
 | `voice_followup_enabled`        | `true`                                                      | 唤醒后的 Classic 连续语音会话（类似 Realtime 的外壳）。设置为 `false` 则每次唤醒只处理一句话 |
 | `voice_followup_timeout_ms`     | `5000`                                                      | Agent 回复后等待用户追问的时间窗口 |
 | `voice_first_turn_timeout_ms`   | `10000`                                                     | 唤醒后等待第一句话的时间窗口 |

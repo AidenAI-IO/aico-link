@@ -307,8 +307,9 @@ type Config struct {
 	VoiceSpeakerModelDir    string  `toml:"voice_speaker_model_dir,omitempty"`
 	VoiceSpeakerStoreDir    string  `toml:"voice_speaker_store_dir,omitempty"`
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
-	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"` // hardware tap-button wakeup; default true
-	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`        // Streamable HTTP /mcp; default true
+	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware tap-button wakeup; default true
+	KeywordWakeupEnabled    *bool   `toml:"keyword_wakeup_enabled,omitempty"` // MCU keyword wakeup; default true
+	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`            // Streamable HTTP /mcp; default true
 	// UIGroundingEnabled marks detected interface components on every
 	// screenshot the Agent takes for the model by itself: after input tools
 	// and with each user message. The screenshot tool grounds only when asked.
@@ -2383,6 +2384,10 @@ func (c Config) TapWakeupEnabledOrDefault() bool {
 		return *c.TapWakeupEnabled
 	}
 	return true
+}
+
+func (c Config) KeywordWakeupEnabledOrDefault() bool {
+	return c.KeywordWakeupEnabled == nil || *c.KeywordWakeupEnabled
 }
 
 // UIGroundingEnabledOrDefault reports ui_grounding_enabled, which defaults to

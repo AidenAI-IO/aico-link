@@ -392,6 +392,7 @@ min_speech_ms = 300
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 tap_wakeup_enabled = true
+keyword_wakeup_enabled = true
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -503,8 +504,7 @@ outgrows a small device's memory long before the token trigger fires.
 ### Voice & VAD
 
 Unless noted otherwise, these fields apply to the `stt` input mode.
-`tap_wakeup_enabled` also applies in `realtime`: it gates the hardware tap
-button in both modes.
+`tap_wakeup_enabled` and `keyword_wakeup_enabled` also apply in `realtime`.
 
 | Field                           | Default                                                     | Description                                                                                                                                                                            |
 | ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -519,7 +519,8 @@ button in both modes.
 | `turn_detection_threshold`      | `0.5`                                                       | Smart Turn probability required to commit after short silence (used only when Smart Turn is enabled)                                                                                   |
 | `turn_detection_analyze_silence_ms` | `600`                                                   | Short silence before asking Smart Turn whether the turn is complete (used only when Smart Turn is enabled)                                                                             |
 | `turn_detection_silence_fallback_ms` | `3000`                                               | Force-commit after this much continuous silence even if Smart Turn is incomplete (used only when Smart Turn is enabled)                                                                |
-| `tap_wakeup_enabled`            | `true`                                                      | When on, the MCU touch-key event can wake Aico in Classic STT and Realtime. Turning it off disables only that button path—not ASR wakeup. Realtime `/api/chat` can still activate a session |
+| `tap_wakeup_enabled`            | `true`                                                      | Tap the device button to wake Aico. |
+| `keyword_wakeup_enabled`        | `true`                                                      | Say the wake word to wake Aico (MCU ASR event). |
 | `voice_followup_enabled`        | `true`                                                      | Classic continuous voice session after wakeup (Realtime-like shell). Set `false` for one utterance per wakeup                                                                          |
 | `voice_followup_timeout_ms`     | `5000`                                                      | Window to wait for a user follow-up after the Agent replies                                                                                                                            |
 | `voice_first_turn_timeout_ms`   | `10000`                                                     | Window to wait for the first utterance after wakeup                                                                                                                                    |

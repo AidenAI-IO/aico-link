@@ -94,7 +94,8 @@ GET /api/mcu/events?since=0&limit=50&wait_ms=25000
 在 STT（单轮和追问）模式以及实时模式下，Agent 直接通过本地 UDS 消费这个事件流。`source: "asr"` 且
 `source_code: 6`，或 `source: "touch_key"` 且 `source_code: 3` 的 `wakeup` 事件取代了之前的
 GPIO32/GPIO33 语音触发。它们进入现有的录音、输出打断和对话逻辑，沿用现有的 500 ms 防抖和待处理事件合并。
-`tap_wakeup_enabled` 默认为 `true`；禁用它只会屏蔽触摸触发的语音，仍保留 MCU 的休眠唤醒。定时器、插拔和未知事件只推进游标，
+`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制轻触和关键词（ASR）唤醒，默认均为 `true`。
+关闭某一项后，Agent 仍会推进对应事件的游标，但不会激活语音。MCU 的休眠唤醒不受影响。定时器、插拔和未知事件只推进游标，
 不会激活语音。快速捕获所配置的 GPIO3 输入与此无关。文字模式不会启动该消费者。
 
 该消费者使用 `AICO_MCU_SERVICE_SOCKET`，或默认的服务 socket。它以 25 秒的等待时间进行长轮询，

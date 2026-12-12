@@ -126,8 +126,10 @@ stream directly over the local UDS. `wakeup` events with `source: "asr"` and
 `source_code: 6`, or `source: "touch_key"` and `source_code: 3`, replace the former
 GPIO32/GPIO33 voice trigger. They enter the existing recording, output
 interruption and conversation logic, with the existing 500 ms debounce and
-pending-event coalescing. `tap_wakeup_enabled` defaults to `true`; disabling it
-suppresses touch-triggered voice only and preserves MCU sleep wake-up. Timer,
+pending-event coalescing. `tap_wakeup_enabled` and `keyword_wakeup_enabled` control
+voice activation by touch and keyword (ASR), respectively. Both default to `true`.
+Disabled sources still advance the cursor without activating voice. Neither
+setting changes MCU wake from sleep. Timer,
 plug and unknown events advance the cursor without activating voice. Quick
 Capture's configured GPIO3 input is independent. Text mode does not start this
 consumer.
