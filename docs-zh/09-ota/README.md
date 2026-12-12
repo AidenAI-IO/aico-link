@@ -27,7 +27,7 @@ boot/rootfs A/B 槽位，每个 rootfs 槽位 1792 MiB，OTA 清单 schema 版�
 - [设备验收流程](device-acceptance.md)
 - [A/B 与 `abctl` 验证](verification.md)
 - [OTA 专用存储分区](no-space-plan.md)
-- [GitHub 代理配置](ota-github-proxy.md)
+- [OTA 网关配置](ota-gateway.md)
 - [外部开发者指南](ota-external-developers.md)
 - [分发快速示例](ota-quick-examples.md)
 - [发布通道策略](ota-release-channels.md)

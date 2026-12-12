@@ -1,6 +1,6 @@
 # GitHub APT 仓库
 
-业务软件包仓库：`https://aidenai-io.github.io/aico-link/apt`。
+设备默认通过 [OTA 网关](ota-gateway.md) `https://ota.aico.link/apt` 访问业务软件包源 `https://aidenai-io.github.io/aico-link/apt`。
 GitHub Pages 托管签名的 `InRelease`、`Release.gpg`、软件包索引和 `.deb` 文件。
 软件包只来自三个通道中已公开的 Release；未公开的 Actions 构建产物永远不会加入仓库。
 

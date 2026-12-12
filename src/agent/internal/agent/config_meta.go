@@ -721,9 +721,9 @@ func ConfigMeta() ConfigMetadata {
 			{
 				Name: "ota",
 				Fields: []FieldMeta{
-					{Key: "github_proxy_url", Label: "GitHub Proxy URL", Widget: WidgetText, Default: "",
-						Help:        "Optional proxy to accelerate GitHub downloads (e.g., https://gh-proxy.com/ or https://ghfast.top/)",
-						Placeholder: "Leave empty to disable",
+					{Key: "gateway_url", Label: "OTA Gateway", Widget: WidgetText, Default: defaults.OTA.GatewayURLOrDefault(),
+						Help:        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+						Placeholder: "https://ota.aico.link",
 						Layout:      "wide"},
 				},
 			},

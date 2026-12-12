@@ -9,7 +9,7 @@ import re
 import tempfile
 from urllib.parse import urlsplit
 
-DEFAULT_URL = "https://aidenai-io.github.io/aico-link/apt"
+DEFAULT_URL = "https://ota.aico.link/apt"
 KEY_PATH = "usr/share/keyrings/aico-archive-keyring.asc"
 SUPPORTED_PLATFORM_IDS = {"aico-rv1106", "luckfox-rv1106"}
 
@@ -32,6 +32,8 @@ def suite_for(platform):
 
 
 def write_atomic(path, content):
+    if path.is_file() and path.read_bytes() == content:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)

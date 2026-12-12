@@ -240,7 +240,7 @@ func TestOTASettingsAreWhitelistedAndCredentialPathsAreBounded(t *testing.T) {
 		t.Fatalf("OTA entries = %d, want 1", len(plan.Entries))
 	}
 	text := string(plan.Entries[0].Generated)
-	for _, forbidden := range []string{"factory_version", "factory_partition_hashes", "state_dir", "must-not-copy", tokenPath} {
+	for _, forbidden := range []string{"factory_version", "factory_partition_hashes", "state_dir", "must-not-copy", "github_proxy_url", tokenPath} {
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("OTA backup leaked %q: %s", forbidden, text)
 		}

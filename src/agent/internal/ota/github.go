@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-
-	"aico-agent/internal/logging"
 )
 
 type githubRelease struct {
@@ -21,19 +19,7 @@ type githubAsset struct {
 }
 
 func FetchLatestReleaseAssets(ctx context.Context, baseAPIURL string, bearerToken string) (map[string]string, error) {
-	return FetchLatestReleaseAssetsWithProxy(ctx, baseAPIURL, bearerToken, "")
-}
-
-func FetchLatestReleaseAssetsWithProxy(ctx context.Context, baseAPIURL string, bearerToken string, githubProxyURL string) (map[string]string, error) {
-	// Apply GitHub proxy if configured
-	apiURL := ApplyGitHubProxy(baseAPIURL, githubProxyURL)
-	if apiURL != baseAPIURL {
-		_ = logging.LogEvent(logging.Info, "ota", "github", "proxy_enabled",
-			logging.Field{Key: "request", Value: "release_api"},
-		)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseAPIURL, nil)
 	if err != nil {
 		return nil, err
 	}

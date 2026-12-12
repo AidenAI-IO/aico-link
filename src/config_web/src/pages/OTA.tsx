@@ -8,6 +8,8 @@ import { confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
 import { Button, Group, ResourceError, Row, Text, Icon } from '../components/ui';
+import { ValueField } from '../components/fields';
+import { section, useSettings } from '../hooks/settings';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 
@@ -39,7 +41,10 @@ const localTime = (value?: string) => {
     : '';
 };
 
-export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logOnly?: boolean }) {
+export function OTAPage(props: PageProps & { logOnly?: boolean }) {
+  const { model, navigate, logOnly = false } = props;
+  const saver = useSettings(props, msg('ui.nav_firmware', '固件更新'), '/', !logOnly);
+  const [gatewaySaves, setGatewaySaves] = useState(0);
   // Keep progress and its running flag from the same observation. Mixing a
   // new lightweight status with a previous update's log can imply a reboot.
   const resource = useAtomValue(model.resources.otaLogs.view);
@@ -103,7 +108,7 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
         title: msg('ota.confirm_title', '检查并安装更新？'),
         body: msg(
           'ota.confirm_body',
-          '检查 GitHub 固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
+          '检查固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
         ),
         confirmLabel: msg('ota.update', '检查并安装更新'),
         action: 'confirm-ota',
@@ -236,13 +241,37 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
           <Button
             block
             action="start-ota"
-            disabled={stale || running || status.data?.ota_update_running}
+            disabled={
+              stale || running || status.data?.ota_update_running || gatewaySaves > 0 || saver.dirty
+            }
             onClick={start}
           >
             <Text value={msg('ota.update', '检查并安装更新')} />
           </Button>
         </div>
       </Group>
+      {!running && !status.data?.ota_update_running && (
+        <Group>
+          <ValueField
+            label={msg('config.fields.ota.gateway_url.label', 'OTA 网关')}
+            inputMode="url"
+            placeholder="https://ota.aico.link"
+            description={msg(
+              'config.fields.ota.gateway_url.help',
+              '固件和业务包更新共用的 HTTPS 地址。留空使用 https://ota.aico.link。',
+            )}
+            saved={section(saver.config, 'ota').gateway_url}
+            onCommit={async (value) => {
+              setGatewaySaves((count) => count + 1);
+              try {
+                return await saver.change('ota.gateway_url', { ota: { gateway_url: value } });
+              } finally {
+                setGatewaySaves((count) => count - 1);
+              }
+            }}
+          />
+        </Group>
+      )}
       <Group caption={msg('ota.versions', '版本信息')}>
         {versionRow(msg('ota.row_firmware_version', '固件版本'), version)}
         {(firmware.current_build_time || firmware.build_time) && (

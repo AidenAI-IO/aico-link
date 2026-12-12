@@ -16,6 +16,7 @@ import (
 	"aico-agent/internal/agent/workshop"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/netproxy"
+	"aico-agent/internal/ota/gateway"
 
 	"github.com/BurntSushi/toml"
 )
@@ -241,46 +242,7 @@ func (c LogConfig) LevelOrDefault() string {
 	return level
 }
 
-// OTAConfig controls OTA update behavior.
-type OTAConfig struct {
-	GitHubProxyURL string `toml:"github_proxy_url,omitempty"`
-}
-
-// GitHubProxyURLOrDefault returns GitHubProxyURL if non-empty and valid, else empty string.
-func (c OTAConfig) GitHubProxyURLOrDefault() string {
-	return strings.TrimSpace(c.GitHubProxyURL)
-}
-
-// Validate checks if the GitHub proxy URL is valid when configured
-func (c OTAConfig) Validate() error {
-	proxyURL := strings.TrimSpace(c.GitHubProxyURL)
-	if proxyURL == "" {
-		return nil // Empty is valid (no proxy)
-	}
-
-	// Parse the URL
-	parsed, err := url.Parse(proxyURL)
-	if err != nil {
-		return fmt.Errorf("ota.github_proxy_url: invalid URL: %w", err)
-	}
-
-	// Must have a scheme
-	if parsed.Scheme == "" {
-		return fmt.Errorf("ota.github_proxy_url: must be an absolute URL with scheme (e.g., https://example.com/)")
-	}
-
-	// Must be HTTPS
-	if parsed.Scheme != "https" {
-		return fmt.Errorf("ota.github_proxy_url: must use https, got %s", parsed.Scheme)
-	}
-
-	// Must have a host
-	if parsed.Host == "" {
-		return fmt.Errorf("ota.github_proxy_url: missing host")
-	}
-
-	return nil
-}
+type OTAConfig = gateway.Config
 
 // ModelProvider defines a model service provider configuration.
 type ModelProvider struct {

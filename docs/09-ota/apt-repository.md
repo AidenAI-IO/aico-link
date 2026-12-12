@@ -1,6 +1,6 @@
 # GitHub APT Repository
 
-Business package repository: `https://aidenai-io.github.io/aico-link/apt`.
+Devices use the [OTA gateway](ota-gateway.md) at `https://ota.aico.link/apt` by default. The upstream repository is `https://aidenai-io.github.io/aico-link/apt`.
 GitHub Pages hosts the signed `InRelease`, `Release.gpg`, package indexes, and `.deb` files.
 Packages come only from published Releases in the three channels; unpublished Actions
 build artifacts are never added to the repository.

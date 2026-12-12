@@ -404,7 +404,7 @@ type Log struct {
 }
 
 type OTA struct {
-	GitHubProxyURL string `json:"github_proxy_url"`
+	GatewayURL string `json:"gateway_url"`
 }
 
 type HID struct {
@@ -658,7 +658,7 @@ func (d Config) ToAgentConfig() agent.Config {
 			Level:                d.Log.Level,
 		},
 		OTA: agent.OTAConfig{
-			GitHubProxyURL: d.OTA.GitHubProxyURL,
+			GatewayURL: d.OTA.GatewayURL,
 		},
 		HID: agent.HIDConfig{
 			KeyboardDevice:        d.HID.KeyboardDevice,
@@ -1086,7 +1086,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			Level:                cfg.Log.LevelOrDefault(),
 		},
 		OTA: OTA{
-			GitHubProxyURL: cfg.OTA.GitHubProxyURLOrDefault(),
+			GatewayURL: cfg.OTA.GatewayURLOrDefault(),
 		},
 		HID: HID{
 			KeyboardDevice:        cfg.HID.KeyboardDeviceOrDefault(),

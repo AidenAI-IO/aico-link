@@ -514,6 +514,41 @@ describe('live React views', () => {
     await act(flush);
     expect(connect).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'system' }));
   });
+  it('waits for overlapping gateway saves before enabling updates', async () => {
+    const plans: Array<() => void> = [];
+    const send = vi.fn(async (path: string, options?: RequestInit) => {
+      if (path === '/api/config/plan')
+        return new Promise((resolve) => plans.push(() => resolve({ apply: 'live' })));
+      if (options?.method === 'PATCH') return { apply: 'live' };
+      return { config: { ota: { gateway_url: 'https://mirror.example' } } };
+    });
+    const value = model(send);
+    value.store.set(value.config, { ota: { gateway_url: 'https://ota.aico.link' } });
+    value.resources.otaLogs.publish({ ota_update_running: false });
+    value.resources.ota.publish({ ota_update_running: false });
+    mount(value, <OTAPage {...props(value, '/firmware')} />);
+    const input = screen.getByDisplayValue('https://ota.aico.link');
+    fireEvent.change(input, { target: { value: 'https://first.example' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'https://mirror.example' } });
+    fireEvent.blur(input);
+    const start = screen.getByRole('button', { name: '检查并安装更新' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    await act(async () => {
+      plans[0]();
+      await flush();
+    });
+    expect(start.disabled).toBe(true);
+    await act(async () => {
+      plans[1]();
+      await flush();
+    });
+    const patch = send.mock.calls.find(([, options]) => options?.method === 'PATCH');
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({
+      config: { ota: { gateway_url: 'https://mirror.example' } },
+    });
+    expect(start.disabled).toBe(false);
+  });
   it('uses live OTA activity to block a duplicate start without interpreting an old log as current', () => {
     const value = model();
     value.resources.otaLogs.publish({ ota_update_running: false, ota_log: { log: '' } });
