@@ -44,9 +44,7 @@ export function DevicePanel() {
   }, [setExpanded]);
   const environment = status?.environment || {};
   const connected = status?.connected;
-  const loading =
-    !source &&
-    (statusLoading || (frameLoading && connected !== false && !statusStale));
+  const loading = !source && frameLoading;
   return (
     <section
       className="inspector-section device-card"

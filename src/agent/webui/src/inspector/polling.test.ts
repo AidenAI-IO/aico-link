@@ -147,9 +147,10 @@ describe("inspector request ownership", () => {
         expect(retained.frame?.stale).toBe(true);
       }
       await vi.advanceTimersByTimeAsync(5000);
-      expect(store.get(deviceAtom).frame).toBeNull();
-      if (endpoint === "status")
+      if (endpoint === "status") {
         expect(store.get(deviceAtom).status).toBeNull();
+        expect(store.get(deviceAtom).frame?.stale).toBe(false);
+      } else expect(store.get(deviceAtom).frame).toBeNull();
       unavailable = false;
       await vi.advanceTimersByTimeAsync(5000);
       expect(store.get(deviceAtom).status?.connected).toBe(true);
@@ -159,7 +160,7 @@ describe("inspector request ownership", () => {
     },
   );
 
-  it("clears the screen on explicit disconnect and rejects a concurrent screenshot until reconnected", async () => {
+  it("keeps the current frame and accepts new screenshots while the app is disconnected", async () => {
     let connected = true;
     let releaseFrame: ((value: Response) => void) | undefined;
     vi.stubGlobal(
@@ -176,17 +177,16 @@ describe("inspector request ownership", () => {
     const store = createStore();
     const stop = store.sub(deviceAtom, () => {});
     await vi.advanceTimersByTimeAsync(0);
-    expect(store.get(deviceAtom).frame).not.toBeNull();
+    const initial = store.get(deviceAtom).frame;
+    expect(initial?.blob.size).toBe(5);
     connected = false;
     await vi.advanceTimersByTimeAsync(5000);
-    expect(store.get(deviceAtom).frame).toBeNull();
+    expect(store.get(deviceAtom).status?.connected).toBe(false);
+    expect(store.get(deviceAtom).frame).toBe(initial);
     expect(releaseFrame).toBeTypeOf("function");
     releaseFrame!(response({ data: { image: "b2xk" } }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(store.get(deviceAtom).frame).toBeNull();
-    connected = true;
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(store.get(deviceAtom).frame).not.toBeNull();
+    expect(store.get(deviceAtom).frame?.blob.size).toBe(3);
     stop();
   });
 
