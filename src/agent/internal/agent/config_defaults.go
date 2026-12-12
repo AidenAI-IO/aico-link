@@ -278,6 +278,7 @@ func DefaultConfig() Config {
 		VoiceSpeakerStoreDir:       defaultSpeakerStoreDir,
 		VoiceSpeakerMaxProfiles:    defaultSpeakerMaxProfiles,
 		TapWakeupEnabled:           defaultBoolPtr(true),
+		KeywordWakeupEnabled:       defaultBoolPtr(true),
 		MCPEnabled:                 defaultBoolPtr(true),
 		UIGroundingEnabled:         defaultBoolPtr(true),
 		MCPShellEnabled:            defaultBoolPtr(false),

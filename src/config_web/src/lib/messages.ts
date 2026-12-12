@@ -566,8 +566,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.input_mode.options.stt': 'Classic',
     'config.fields.agent.input_mode.options.realtime': 'Realtime',
     'config.fields.agent.tap_wakeup_enabled.label': 'Tap wakeup',
-    'config.fields.agent.tap_wakeup_enabled.help':
-      'When on, the MCU touch key can wake Aico. Turning it off leaves ASR and other activation paths available.',
+    'config.fields.agent.tap_wakeup_enabled.help': 'Tap the button to wake Aico.',
+    'config.fields.agent.keyword_wakeup_enabled.label': 'Keyword wakeup',
+    'config.fields.agent.keyword_wakeup_enabled.help': 'Say the wake word to wake Aico.',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': 'When on, Agent tools can be used over MCP.',
     'config.fields.agent.ui_grounding_enabled.label': 'Mark tappable elements automatically',
@@ -1911,8 +1912,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.input_mode.options.stt': '经典模式',
     'config.fields.agent.input_mode.options.realtime': '实时模式',
     'config.fields.agent.tap_wakeup_enabled.label': '轻触唤醒',
-    'config.fields.agent.tap_wakeup_enabled.help':
-      '开启后，MCU 轻触按键可唤醒 Aico。关闭后不影响 ASR 等其它唤醒方式。',
+    'config.fields.agent.tap_wakeup_enabled.help': '轻触设备按键即可唤醒 Aico。',
+    'config.fields.agent.keyword_wakeup_enabled.label': '关键词唤醒',
+    'config.fields.agent.keyword_wakeup_enabled.help': '说出唤醒词即可唤醒 Aico。',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': '开启后可通过 MCP 调用 Agent 工具。',
     'config.fields.agent.ui_grounding_enabled.label': '自动标注可点击元素',

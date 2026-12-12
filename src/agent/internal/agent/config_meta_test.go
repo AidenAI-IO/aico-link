@@ -533,6 +533,7 @@ func TestConfigMeta_RuntimeDefaultsMatch(t *testing.T) {
 		{"agent.voice_speaker_store_dir", defaults.VoiceSpeakerStoreDir},
 		{"agent.voice_speaker_max_profiles", defaults.VoiceSpeakerMaxProfiles},
 		{"agent.tap_wakeup_enabled", defaults.TapWakeupEnabledOrDefault()},
+		{"agent.keyword_wakeup_enabled", defaults.KeywordWakeupEnabledOrDefault()},
 		{"agent.mcp_enabled", defaults.MCPEnabledOrDefault()},
 		{"agent.voice_streaming_tts_enabled", defaults.VoiceStreamingTTSEnabledOrDefault()},
 		{"agent.voice_tool_call_speech", defaults.VoiceToolCallSpeechOrDefault()},

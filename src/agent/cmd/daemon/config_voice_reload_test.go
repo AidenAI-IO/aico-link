@@ -11,13 +11,18 @@ import (
 	"aico-agent/internal/agent"
 )
 
-func TestActiveVoiceConfigTracksTapWakeupEnabled(t *testing.T) {
+func TestActiveVoiceConfigTracksWakeupSettings(t *testing.T) {
 	base := agent.DefaultConfig()
 	disabled := false
 	changed := base
 	changed.TapWakeupEnabled = &disabled
 	if reflect.DeepEqual(activeVoiceConfig(base), activeVoiceConfig(changed)) {
 		t.Fatal("tap_wakeup_enabled change did not change active voice lifecycle")
+	}
+	changed = base
+	changed.KeywordWakeupEnabled = &disabled
+	if reflect.DeepEqual(activeVoiceConfig(base), activeVoiceConfig(changed)) {
+		t.Fatal("keyword_wakeup_enabled change did not change active voice lifecycle")
 	}
 }
 

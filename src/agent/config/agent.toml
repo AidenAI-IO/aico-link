@@ -270,10 +270,9 @@ input_mode = "stt"
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 
-# Tap-button wakeup (Classic and Realtime). Default true.
-# Disabling this ignores the hardware tap button only; other activation
-# paths such as Realtime /api/chat still work.
+# MCU voice triggers (Classic and Realtime). Both default to true.
 # tap_wakeup_enabled = true
+# keyword_wakeup_enabled = true
 
 # Classic continuous voice session (Realtime-like shell). Default true.
 # Only used when input_mode = "stt"

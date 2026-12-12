@@ -57,21 +57,31 @@ export function BasicPage(props: PageProps) {
         />
       </Group>
       <Group>
-        <Row
-          label={msg('config.fields.agent.tap_wakeup_enabled.label', '轻触唤醒')}
-          description={msg(
-            'config.fields.agent.tap_wakeup_enabled.help',
-            '开启后，MCU 轻触按键可唤醒 Aico。关闭后不影响 ASR 等其它唤醒方式。',
-          )}
-        >
-          <ConfigToggle
-            saver={saver}
-            name="agent"
-            fieldKey="tap_wakeup_enabled"
-            value={config.agent?.tap_wakeup_enabled !== false}
-            label={msg('config.fields.agent.tap_wakeup_enabled.label', '轻触唤醒')}
-          />
-        </Row>
+        {[
+          {
+            key: 'tap_wakeup_enabled',
+            label: msg('config.fields.agent.tap_wakeup_enabled.label', '轻触唤醒'),
+            help: msg('config.fields.agent.tap_wakeup_enabled.help', '轻触设备按键即可唤醒 Aico。'),
+          },
+          {
+            key: 'keyword_wakeup_enabled',
+            label: msg('config.fields.agent.keyword_wakeup_enabled.label', '关键词唤醒'),
+            help: msg(
+              'config.fields.agent.keyword_wakeup_enabled.help',
+              '说出唤醒词即可唤醒 Aico。',
+            ),
+          },
+        ].map(({ key, label, help }) => (
+          <Row key={key} label={label} description={help}>
+            <ConfigToggle
+              saver={saver}
+              name="agent"
+              fieldKey={key}
+              value={config.agent?.[key] !== false}
+              label={label}
+            />
+          </Row>
+        ))}
       </Group>
     </div>
   );

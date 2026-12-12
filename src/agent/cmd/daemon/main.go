@@ -742,6 +742,12 @@ func wakeupReadyLabel(cfg agent.Config) string {
 	if usesLegacyGPIOVoiceWakeup() {
 		return "GPIO 33/32"
 	}
+	if !cfg.KeywordWakeupEnabledOrDefault() {
+		if cfg.TapWakeupEnabledOrDefault() {
+			return "MCU touch key"
+		}
+		return "MCU voice wakeup disabled"
+	}
 	if !mcuServiceSocketAvailable(resolveMCUServiceSocket()) {
 		return "MCU ASR (socket unavailable)"
 	}
