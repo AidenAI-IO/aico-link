@@ -134,6 +134,51 @@ func TestBraveSearchBackendSendsTokenAndFormatsResults(t *testing.T) {
 	}
 }
 
+func TestWebSearchConfiguresKeenableProviderFromEnv(t *testing.T) {
+	t.Setenv(keenableSearchAPIKeyEnv, "keen-env-token")
+
+	tool := NewWebSearchTool(SearchConfig{Provider: "Keenable"}, ProxyConfig{})
+	backend, ok := tool.backend.(*keenableBackend)
+	if tool.provider != searchProviderKeenable || !ok {
+		t.Fatalf("provider = %q, backend = %T, want keenable", tool.provider, tool.backend)
+	}
+	if backend.apiKey != "keen-env-token" {
+		t.Fatalf("apiKey = %q, want env token", backend.apiKey)
+	}
+}
+
+func TestKeenableSearchBackendSendsKeyAndFormatsResults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if got := r.Header.Get("X-API-Key"); got != "keen-token" {
+			t.Errorf("X-API-Key = %q, want keen-token", got)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), `"query":"golang testing"`) || !strings.Contains(string(body), `"max_results":5`) {
+			t.Errorf("body = %s", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"A","url":"https://a.example.com","description":"desc A","snippet":"long A"},{"title":"no url","url":""},{"title":"B","url":"https://b.example.com","description":"","snippet":"snippet B"}]}`))
+	}))
+	defer server.Close()
+
+	backend := &keenableBackend{apiKey: "keen-token", client: *server.Client(), endpoint: server.URL}
+	out, err := backend.Search(context.Background(), "golang testing")
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	for _, want := range []string{"[1] A", "https://a.example.com", "desc A", "[2] B", "snippet B"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output = %q, want substring %q", out, want)
+		}
+	}
+	if strings.Contains(out, "no url") {
+		t.Fatalf("output = %q, result without URL should be skipped", out)
+	}
+}
+
 func TestBraveSearchBackendReportsHTTPError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)

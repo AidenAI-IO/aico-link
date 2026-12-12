@@ -80,7 +80,8 @@
 
 
 # Web search tool configuration.
-# provider: "duckduckgo" (free, no key), "brave" (requires api_key), or "tavily" (requires api_key)
+# provider: "duckduckgo" (free, no key), "brave" (requires api_key), "tavily" (requires api_key),
+# or "keenable" (requires api_key or KEENABLE_API_KEY)
 [conversation_settings.search]
 # provider = "duckduckgo"
 # api_key = ""

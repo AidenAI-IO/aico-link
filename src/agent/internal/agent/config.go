@@ -45,8 +45,10 @@ const (
 	searchProviderDuckDuckGo = "duckduckgo"
 	searchProviderTavily     = "tavily"
 	searchProviderBrave      = "brave"
+	searchProviderKeenable   = "keenable"
 
-	braveSearchAPIKeyEnv = "BRAVE_SEARCH_API_KEY"
+	braveSearchAPIKeyEnv    = "BRAVE_SEARCH_API_KEY"
+	keenableSearchAPIKeyEnv = "KEENABLE_API_KEY"
 )
 
 func (s SearchConfig) ProviderOrDefault() string {
@@ -66,6 +68,8 @@ func normalizeSearchProvider(provider string) string {
 		return searchProviderTavily
 	case searchProviderBrave, "brave-search", "brave-free":
 		return searchProviderBrave
+	case searchProviderKeenable:
+		return searchProviderKeenable
 	}
 	return normalized
 }
@@ -1801,8 +1805,12 @@ func (c Config) Validate() error {
 		if searchAPIKeyOrEnv(c.Search.APIKey, braveSearchAPIKeyEnv) == "" {
 			return errors.New("search.api_key or BRAVE_SEARCH_API_KEY is required when search.provider=brave")
 		}
+	case searchProviderKeenable:
+		if searchAPIKeyOrEnv(c.Search.APIKey, keenableSearchAPIKeyEnv) == "" {
+			return errors.New("search.api_key or KEENABLE_API_KEY is required when search.provider=keenable")
+		}
 	default:
-		return fmt.Errorf("invalid search.provider: %s (expected duckduckgo, brave, or tavily)", c.Search.Provider)
+		return fmt.Errorf("invalid search.provider: %s (expected duckduckgo, brave, tavily, or keenable)", c.Search.Provider)
 	}
 	if err := c.Decision.validate(); err != nil {
 		return err
