@@ -127,10 +127,10 @@ func TestConfigMeta_Valid(t *testing.T) {
 
 func TestFieldMeta_DisplayFieldsJSONSchema(t *testing.T) {
 	payload, err := json.Marshal(FieldMeta{
-		Key:         "github_proxy_url",
-		Label:       "GitHub Proxy URL",
-		Help:        "Optional proxy for GitHub downloads.",
-		Placeholder: "Leave empty to disable",
+		Key:         "gateway_url",
+		Label:       "OTA Gateway",
+		Help:        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+		Placeholder: "https://ota.aico.link",
 		Layout:      "wide",
 		Widget:      WidgetText,
 		Advanced:    true,
@@ -144,10 +144,10 @@ func TestFieldMeta_DisplayFieldsJSONSchema(t *testing.T) {
 		t.Fatalf("unmarshal FieldMeta JSON: %v", err)
 	}
 	for key, want := range map[string]string{
-		"key":         "github_proxy_url",
-		"label":       "GitHub Proxy URL",
-		"help":        "Optional proxy for GitHub downloads.",
-		"placeholder": "Leave empty to disable",
+		"key":         "gateway_url",
+		"label":       "OTA Gateway",
+		"help":        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+		"placeholder": "https://ota.aico.link",
 		"layout":      "wide",
 		"widget":      string(WidgetText),
 	} {
@@ -267,10 +267,10 @@ func TestConfigMeta_PreservesExistingFormPresentation(t *testing.T) {
 		"audio_archive.enabled":                       {help: "After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit."},
 		"audio_archive.storage_path":                  {layout: "wide"},
 		"frame_service.keep_streamon":                 {help: "Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption."},
-		"ota.github_proxy_url": {
-			label:       "GitHub Proxy URL",
-			help:        "Optional proxy to accelerate GitHub downloads (e.g., https://gh-proxy.com/ or https://ghfast.top/)",
-			placeholder: "Leave empty to disable",
+		"ota.gateway_url": {
+			label:       "OTA Gateway",
+			help:        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+			placeholder: "https://ota.aico.link",
 			layout:      "wide",
 		},
 		"hid.keyboard_layout": {

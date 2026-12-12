@@ -446,6 +446,10 @@ provider = "ekho-local"
 [advanced_settings.hardware.frame_service]
 # keep_streamon = false
 
+[advanced_settings.runtime.ota]
+# HTTPS base for both firmware and business packages. Blank restores the default.
+# gateway_url = "https://ota.aico.link"
+
 # Live Activity / Dynamic Island.
 # State updates stay local: BLE carries only a wake hint and the iOS app reads
 # the current snapshot over USB ECM before updating ActivityKit.

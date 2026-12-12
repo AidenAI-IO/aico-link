@@ -43,9 +43,8 @@ OTA 由三层完成：`debian_build.sh` 编排 Debian 应用/系统镜像和签�
 ## 升级流程
 
 1. `ota` 读取 `/userdata/debian/ota/config.json` 和 `/usr/share/keyrings/aico-ota.pem`。
-2. 获取配置的 `manifest_url`，或从仓库的发布列表中为配置的 dev/staging/prod 通道找出最高的
-   OTA 版本。仅业务的发布会被跳过。较旧的出厂配置保留 `releases/latest` 回退；自定义静态源使用
-   显式的清单 URL。
+   官方固件和业务包更新共用 `agent.toml` 中的 [OTA 网关](ota-gateway.md)，默认使用 `https://ota.aico.link`。
+2. 网关选择 dev/staging/prod 通道的最高固件版本，跳过仅含业务包的发布。旧版通道由网关查询 GitHub Latest。显式指定的 `manifest_url` 和第三方仓库仍由设备直连。
 3. 下载 `manifest.json`，移除 `signature.value`，并校验其规范化 JSON 的 Ed25519 签名。受管通道还必须与签名中的通道和版本前缀一致，使用直接清单 URL 时也是如此。
 4. 拒绝 `build_time` 更旧，或构建时间相同但版本不同的降级。
 5. 选择非活动槽位，并从清单中解析对应槽位的资源。

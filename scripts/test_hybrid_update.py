@@ -32,7 +32,9 @@ if config.get("fail") == name or config.get("fail") in args:
     print("test command failure", file=sys.stderr)
     sys.exit(4)
 if name == "ota":
-    if "check" in args:
+    if "gateway" in args:
+        print(json.dumps(config.get("gateway", "https://ota.aico.link")))
+    elif "check" in args:
         print(json.dumps(config.get("response", {"available":config["ota"], "version":"dev-v0.0.2", "build_time":"2026-09-30T01:00:00Z"})))
     else:
         (root / "state.json").write_text(json.dumps({"phase":"pending-reboot"}))
@@ -47,7 +49,7 @@ class HybridUpdateTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for command in ("ota", "apt-get"):
+        for command in ("ota", "apt-get", "aico-apt-source"):
             file = self.root / command
             file.write_text(MOCK)
             file.chmod(0o755)
@@ -65,6 +67,7 @@ class HybridUpdateTests(unittest.TestCase):
                         AICO_BUSINESS_APT_SOURCE=str(self.root / "business.sources"),
                         AICO_MAINTENANCE_LOCK=str(self.root / "maintenance.lock"),
                         AICO_OTA_BIN=str(self.root / "ota"),
+                        AICO_APT_SOURCE_BIN=str(self.root / "aico-apt-source"),
                         AICO_APT_GET_BIN=str(self.root / "apt-get"))
         # Exercise real subprocess timeouts without waiting for the production
         # ten-minute budget or DHCP backoff in each failure test.
@@ -92,7 +95,7 @@ sys.exit(worker["main"]())
     def test_up_to_date_never_installs_or_reboots(self):
         log = self.run_worker()
         self.assertIn("hybrid: up-to-date", log)
-        self.assertEqual(len(self.events()), 3)  # metadata, apt index, apt simulation
+        self.assertEqual([e[-1] for e in self.events() if e[0] == "ota"], ["check", "gateway"])
         self.assertNotIn(["ota", "update"], self.events())
         self.assertFalse(any("-y" in event for event in self.events()))
         self.assertFalse(self.marker.exists())
@@ -102,10 +105,11 @@ sys.exit(worker["main"]())
         log = self.run_worker()
         self.assertIn("hybrid: completed", log)
         commands = self.events()
-        self.assertEqual(sum(event[0] == "ota" for event in commands), 1)
-        self.assertIn("Dir::Etc::sourcelist="+str(self.root / "business.sources"), commands[1])
-        self.assertIn("Dir::Etc::sourceparts=-", commands[1])
-        self.assertIn("APT::Get::List-Cleanup=0", commands[1])
+        self.assertIn(["aico-apt-source", "--repository-url", "https://ota.aico.link/apt"], commands)
+        refresh = next(event for event in commands if event[-1] == "update")
+        self.assertIn("Dir::Etc::sourcelist="+str(self.root / "business.sources"), refresh)
+        self.assertIn("Dir::Etc::sourceparts=-", refresh)
+        self.assertIn("APT::Get::List-Cleanup=0", refresh)
         self.assertIn("--only-upgrade", commands[-1])
         self.assertEqual(commands[-1][-2:], ["install", "aico-business"])
         self.assertFalse(self.marker.exists())
@@ -125,12 +129,13 @@ sys.exit(worker["main"]())
         # Starting the service again on the original boot must not run apt.
         self.run_worker()
         self.assertEqual(len(self.events()), 2)
+        self.scenario(ota=True, package=True, gateway="https://mirror.test/base")
         (self.root / "boot-id").write_text("boot-after")
         (self.root / "state.json").write_text(json.dumps({"phase":"committed", "current_version":"dev-v0.0.2", "current_build_time":"2026-09-30T01:00:00Z"}))
         log = self.run_worker()
         self.assertIn("hybrid: ota-committed", log)
         self.assertIn("hybrid: completed", log)
-        self.assertEqual(sum(event[0] == "ota" for event in self.events()), 2)
+        self.assertIn(["aico-apt-source", "--repository-url", "https://mirror.test/base/apt"], self.events())
         self.assertFalse(self.marker.exists())
 
     def test_rollback_or_wrong_commit_never_installs_packages(self):
@@ -143,7 +148,7 @@ sys.exit(worker["main"]())
                 self.assertFalse(self.marker.exists())
 
     def test_command_failures_are_not_reported_as_up_to_date(self):
-        for failure in ("ota", "update", "--simulate", "-y"):
+        for failure in ("ota", "aico-apt-source", "update", "--simulate", "-y"):
             with self.subTest(failure=failure):
                 self.marker.write_text('{"phase":"requested"}')
                 self.scenario(ota=False, package=True, fail=failure)

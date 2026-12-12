@@ -800,10 +800,10 @@ export const messages: Record<string, Record<string, string>> = {
       'Notification memory retention (days)',
     'config.fields.voice_notifications.retention_days.help':
       'Number of days to keep processed notification memory during normal cleanup. Storage pressure may use shorter fallback windows.',
-    'config.fields.ota.github_proxy_url.label': 'GitHub Proxy URL',
-    'config.fields.ota.github_proxy_url.placeholder': 'Leave empty to disable',
-    'config.fields.ota.github_proxy_url.help':
-      'Optional proxy to accelerate GitHub downloads (e.g., https://gh-proxy.com/ or https://ghfast.top/)',
+    'config.fields.ota.gateway_url.label': 'OTA Gateway',
+    'config.fields.ota.gateway_url.placeholder': 'https://ota.aico.link',
+    'config.fields.ota.gateway_url.help':
+      'HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.',
     'config.fields.hid.keyboard_layout.help':
       'How the phone interprets the USB keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.',
     'config.fields.agent.context_prune_threshold.label': 'Historical prune threshold (fraction)',
@@ -1076,7 +1076,7 @@ export const messages: Record<string, Record<string, string>> = {
     'ota.build_time': 'Built',
     'ota.checked_at': 'Checked {{time}}: up to date',
     'ota.confirm_body':
-      'Check GitHub firmware and aico-business updates. New firmware installs and restarts first; business packages are checked after boot health is confirmed. Package updates briefly restart affected services.',
+      'Check firmware and aico-business updates. New firmware installs and restarts first; business packages are checked after boot health is confirmed. Package updates briefly restart affected services.',
     'ota.confirm_title': 'Check for and install updates?',
     'ota.health': 'Boot status',
     'ota.health_failed': 'Failed',
@@ -2131,10 +2131,10 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_notifications.retention_days.label': '通知记忆保留天数',
     'config.fields.voice_notifications.retention_days.help':
       '正常清理时，已处理的通知记忆保留天数；存储空间不足时会使用更短的分级清理周期。',
-    'config.fields.ota.github_proxy_url.label': 'GitHub 代理 URL',
-    'config.fields.ota.github_proxy_url.placeholder': '留空则禁用',
-    'config.fields.ota.github_proxy_url.help':
-      '用于加速 GitHub 下载的可选代理（例如 https://gh-proxy.com/ 或 https://ghfast.top/）',
+    'config.fields.ota.gateway_url.label': 'OTA 网关',
+    'config.fields.ota.gateway_url.placeholder': 'https://ota.aico.link',
+    'config.fields.ota.gateway_url.help':
+      '固件和业务包更新共用的 HTTPS 地址。留空使用 https://ota.aico.link。',
     'config.fields.hid.keyboard_layout.help':
       '手机如何解释 USB 键盘。除非输入的文本出现错位，否则保持 qwerty；如出现错位，请先将手机输入语言切换为匹配的语言，再保存并重启板子。',
     'config.fields.agent.context_prune_threshold.label': '历史上下文清理阈值（比例）',
@@ -2391,7 +2391,7 @@ export const messages: Record<string, Record<string, string>> = {
     'ota.build_time': '构建时间',
     'ota.checked_at': '{{time}} 检查过，已是最新版本',
     'ota.confirm_body':
-      '检查 GitHub 固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
+      '检查固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
     'ota.confirm_title': '检查并安装更新？',
     'ota.health': '启动状态',
     'ota.health_failed': '失败',

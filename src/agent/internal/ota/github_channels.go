@@ -29,10 +29,14 @@ func releaseEndpoint(config UpdaterConfig) (string, error) {
 	if config.ReleaseURL != "" {
 		return config.ReleaseURL, nil
 	}
-	repo := config.Repo
-	if repo == "" {
-		repo = "AidenAI-IO/aico-link"
+	if config.usesGateway() {
+		channel := config.Channel
+		if !managedChannel(channel) {
+			channel = "latest"
+		}
+		return config.GatewayURL + firmwarePath + channel + "/manifest.json", nil
 	}
+	repo := config.Repo
 	if !releaseRepoPattern.MatchString(repo) {
 		return "", fmt.Errorf("invalid OTA repository %q", repo)
 	}
@@ -54,7 +58,7 @@ func requireManifestChannel(channel string, manifest Manifest) error {
 
 // Business releases share the channel timeline but carry no firmware manifest.
 // Scan the complete list, since publication order need not match version order.
-func FetchChannelReleaseAssets(ctx context.Context, endpoint, channel, token, proxy string) (map[string]string, error) {
+func FetchChannelReleaseAssets(ctx context.Context, endpoint, channel, token string) (map[string]string, error) {
 	if !managedChannel(channel) {
 		return nil, fmt.Errorf("unknown release channel %q", channel)
 	}
@@ -69,7 +73,7 @@ func FetchChannelReleaseAssets(ctx context.Context, endpoint, channel, token, pr
 		query.Set("per_page", "100")
 		query.Set("page", strconv.Itoa(page))
 		apiURL.RawQuery = query.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, ApplyGitHubProxy(apiURL.String(), proxy), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL.String(), nil)
 		if err != nil {
 			return nil, err
 		}
