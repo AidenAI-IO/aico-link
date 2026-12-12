@@ -44,7 +44,7 @@ const localTime = (value?: string) => {
 export function OTAPage(props: PageProps & { logOnly?: boolean }) {
   const { model, navigate, logOnly = false } = props;
   const saver = useSettings(props, msg('ui.nav_firmware', '固件更新'), '/', !logOnly);
-  const [savingGateway, setSavingGateway] = useState(false);
+  const [gatewaySaves, setGatewaySaves] = useState(0);
   // Keep progress and its running flag from the same observation. Mixing a
   // new lightweight status with a previous update's log can imply a reboot.
   const resource = useAtomValue(model.resources.otaLogs.view);
@@ -242,7 +242,7 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
             block
             action="start-ota"
             disabled={
-              stale || running || status.data?.ota_update_running || savingGateway || saver.dirty
+              stale || running || status.data?.ota_update_running || gatewaySaves > 0 || saver.dirty
             }
             onClick={start}
           >
@@ -262,11 +262,11 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
             )}
             saved={section(saver.config, 'ota').gateway_url}
             onCommit={async (value) => {
-              setSavingGateway(true);
+              setGatewaySaves((count) => count + 1);
               try {
                 return await saver.change('ota.gateway_url', { ota: { gateway_url: value } });
               } finally {
-                setSavingGateway(false);
+                setGatewaySaves((count) => count - 1);
               }
             }}
           />
