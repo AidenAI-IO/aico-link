@@ -97,8 +97,9 @@ late responses, and apply request timeouts without overlapping polls. React owns
 the device screen's object URL and releases it when the frame changes or the
 view unmounts. A transient failed screen poll retains the last frame with a
 stale label; three consecutive failures clear it. Status failures similarly
-retain device facts briefly with an unavailable label. An explicit disconnect
-clears the screen immediately and rejects concurrent screen responses.
+retain device facts briefly with an unavailable label. Phone Bridge status
+only affects device details. All previews depend on screenshot polling alone,
+regardless of whether the companion app is connected.
 Device enlargement is shared state and still supports Escape.
 
 Core services poll only while their panel is expanded. The collapsed summary
