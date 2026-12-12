@@ -232,6 +232,22 @@ export function StoragePage({ model }: PageProps) {
   const { data, stale, busy } = resource;
   const loading = isInitialLoading(resource);
   const [fs, setFS] = useState('fat32');
+  const [refreshing, setRefreshing] = useState(false);
+  async function refreshStorage() {
+    const storage = model.resources.storage;
+    setRefreshing(true);
+    try {
+      const request = storage.refresh();
+      const epoch = storage.epoch;
+      await request;
+      if (storage.epoch !== epoch) return;
+      const { error, stale } = model.store.get(storage.atom);
+      if (error) toast(error);
+      else if (!stale) toast(msg('storage.refreshed', '存储状态已刷新。'));
+    } finally {
+      setRefreshing(false);
+    }
+  }
   const status = data || {};
   const internal = status.internal || {};
   const card = status.card || {};
@@ -290,10 +306,17 @@ export function StoragePage({ model }: PageProps) {
             type="button"
             className="ds-caption-action"
             data-action="refresh-storage"
-            disabled={busy}
-            onClick={() => model.resources.storage.refresh()}
+            disabled={busy || refreshing}
+            aria-busy={refreshing}
+            onClick={refreshStorage}
           >
-            <Text value={msg('storage.refresh', '刷新状态')} />
+            <Text
+              value={
+                refreshing
+                  ? msg('storage.loading', '正在加载存储状态…')
+                  : msg('storage.refresh', '刷新状态')
+              }
+            />
           </button>
         }
       >
