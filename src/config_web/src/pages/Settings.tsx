@@ -3,7 +3,7 @@ import { useAtomValue } from 'jotai';
 import type { JsonValue, PageProps } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import { useSchema } from '../hooks/query';
-import { sectionFields } from '../lib/schema';
+import { optionLabel, sectionFields } from '../lib/schema';
 import { applyLocale, msg, resolve, t } from '../lib/i18n';
 import { apiError, json } from '../api/client';
 import { ConfigField, QueryError, ValueField } from '../components/fields';
@@ -240,6 +240,7 @@ export function LanguagePage(props: PageProps) {
 export function ConversationPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_conversation', '对话与工具'));
   const values = section(saver.config, 'agent');
+  const audio = section(saver.config, 'audio');
   const limits = [
     {
       key: 'max_iterations',
@@ -276,6 +277,28 @@ export function ConversationPage(props: PageProps) {
   ];
   return (
     <div className="ds-screen">
+      {!props.model.local && audio.has_board_mic === true && (
+        <Group
+          footnote={msg(
+            'config.fields.audio.mic_sensitivity.help',
+            '低档适合近距离说话，可减少远处人声干扰。下次开启设备麦克风时生效。',
+          )}
+        >
+          <ChoiceRow
+            label={msg('config.fields.audio.mic_sensitivity.label', '麦克风灵敏度')}
+            options={['low', 'medium', 'high'].map((value) => ({
+              value,
+              label: optionLabel('audio', 'mic_sensitivity', { value }),
+            }))}
+            action="open-audio.mic_sensitivity"
+            selected={String(audio.mic_sensitivity || 'low')}
+            layout="cards"
+            onSelect={(value) =>
+              saver.change('audio.mic_sensitivity', { audio: { mic_sensitivity: value } })
+            }
+          />
+        </Group>
+      )}
       <Group>
         <Row
           label={msg('conversation.prompt', '自定义提示词')}

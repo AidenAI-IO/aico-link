@@ -82,6 +82,7 @@ socket = "/run/audio_service/audio_service.sock"
 sample_rate = 16000
 channels = 1
 bit_width = 16
+mic_sensitivity = "low"
 ```
 
 In voice mode, the Agent uses the audio service to:
@@ -90,6 +91,21 @@ In voice mode, the Agent uses the audio service to:
 2. Read PCM chunks;
 3. Detect speech boundaries with RKNN Silero VAD;
 4. Start a playback session and write PCM when playback is needed.
+
+Each time capture opens or reinitializes, the service writes both RV1106 ADC ALC
+controls through ALSA and reads them back before enabling capture. A failed write
+or readback stops initialization rather than silently using the boot gain (`26`).
+Low, Medium and High use `14`, `18` and `22` respectively. Each control step adds 1.5 dB, so adjacent
+sensitivity levels differ by 6 dB. Low reduces input gain by 12 dB relative to High.
+This is not a distance filter: quiet nearby speech also gets quieter.
+
+To verify the selected level, look for `mic_gain_verified` in
+`/var/log/audio_service/audio_service.log` and check both controls during recording:
+
+```bash
+amixer -c rv1106acodec sget 'ADC ALC Left'
+amixer -c rv1106acodec sget 'ADC ALC Right'
+```
 
 ## Capture Voice Processing (VQE)
 

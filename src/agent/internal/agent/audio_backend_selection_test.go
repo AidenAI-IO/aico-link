@@ -30,3 +30,27 @@ func TestConfiguredAudioBackendsKeepAudioServiceOnBoard(t *testing.T) {
 		t.Fatalf("playback backend = %T, want audioBackend wrapping shared service", playback)
 	}
 }
+
+func TestBoardMicSensitivityIsBoundToRecording(t *testing.T) {
+	requests := make(chan audioRequest, 2)
+	socket := startFakeAudioServiceSocket(t, func(req audioRequest) (audioResponse, []byte) {
+		requests <- req
+		return audioResponse{Status: "OK", SessionID: 1}, nil
+	})
+	service := NewAudioServiceClient(socket)
+	cfg := Config{Audio: AudioConfig{Backend: AudioBackendAudioService}}
+	near := NewConfiguredAudioRecordingBackend(cfg, service, nil)
+	cfg.Audio.MicSensitivity = "high"
+	far := NewConfiguredAudioRecordingBackend(cfg, service, nil)
+	for _, tc := range []struct {
+		recorder AudioRecordingBackend
+		want     string
+	}{{far, "high"}, {near, "low"}} {
+		if _, err := tc.recorder.StartRecording(AudioFormat{SampleRate: 16000, Channels: 1, BitWidth: 16}); err != nil {
+			t.Fatal(err)
+		}
+		if req := <-requests; req.Op != "start_recording" || req.MicSensitivity != tc.want {
+			t.Fatalf("recording request = %+v, want %s sensitivity", req, tc.want)
+		}
+	}
+}

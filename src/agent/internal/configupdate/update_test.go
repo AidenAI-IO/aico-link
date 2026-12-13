@@ -14,6 +14,51 @@ import (
 	"aico-agent/internal/agent/workshop"
 )
 
+func TestBoardMicAvailabilityUsesResolvedAudioBackend(t *testing.T) {
+	for _, tc := range []struct {
+		backend, input string
+		want           bool
+	}{
+		{"auto", "hid", true},
+		{"auto", "adb", false},
+		{"audio-service", "adb", true},
+		{"pc", "hid", false},
+		{"desktop", "hid", false},
+	} {
+		cfg := agent.Config{Audio: agent.AudioConfig{Backend: tc.backend}, HID: agent.HIDConfig{InputBackend: tc.input}}
+		if got := FromAgentConfig(cfg).Audio.HasBoardMic; got != tc.want {
+			t.Errorf("backend=%s input=%s: has_board_mic = %t, want %t", tc.backend, tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestUpdateMicSensitivity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	service := NewService()
+	check := func(want string) {
+		t.Helper()
+		cfg, err := agent.LoadResolvedConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := FromAgentConfig(cfg).Audio.MicSensitivity; got != want {
+			t.Fatalf("mic sensitivity = %q, want %q", got, want)
+		}
+	}
+	check("low")
+	for _, level := range []string{"medium", "high", "low"} {
+		patch := []byte(fmt.Sprintf(`{"config":{"audio":{"mic_sensitivity":%q}}}`, level))
+		if _, err := service.Update(path, patch); err != nil {
+			t.Fatal(err)
+		}
+		check(level)
+	}
+	if _, err := service.Update(path, []byte(`{"config":{"audio":{"mic_sensitivity":"max"}}}`)); err == nil {
+		t.Fatal("invalid sensitivity accepted")
+	}
+	check("low")
+}
+
 func TestUpdateWorkshopMainModelWithImplicitDefault(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	service := NewService()

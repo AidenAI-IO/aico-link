@@ -82,7 +82,10 @@ void AudioServiceServer::handle_request(const UdsMessage& req, int fd) {
 
 void AudioServiceServer::handle_start_recording(const UdsMessage& req, int fd) {
     AudioFormat fmt;
-    audio_format_from_json(req.header_json.c_str(), &fmt);
+    if (!audio_format_from_json(req.header_json.c_str(), &fmt)) {
+        send_response(fd, AicoServiceStatus::INTERNAL_ERROR);
+        return;
+    }
 
     RecordStartResult result;
     AicoServiceStatus status = manager_.start_recording(fmt, &result);

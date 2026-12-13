@@ -523,6 +523,9 @@ func ConfigMeta() ConfigMetadata {
 			{
 				Name: "audio",
 				Fields: []FieldMeta{
+					{Key: "mic_sensitivity", Label: "Microphone sensitivity", Widget: WidgetSelect,
+						Enum:    enumOptions(micSensitivityLow, micSensitivityMedium, micSensitivityHigh),
+						Default: defaults.Audio.MicSensitivity},
 					{Key: "socket", Widget: WidgetText, Default: defaults.Audio.Socket, Layout: "wide"},
 					{Key: "sample_rate", Widget: WidgetNumber, Default: defaults.Audio.SampleRate},
 					{Key: "channels", Widget: WidgetNumber, Default: defaults.Audio.Channels},
