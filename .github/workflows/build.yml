@@ -11,10 +11,6 @@ name: Debian Build (reusable)
 on:
   workflow_call:
     inputs:
-      runner:
-        description: 'Runner to execute the build on (Aico runner alias or runs-on value)'
-        type: string
-        required: true
       dry_run:
         description: 'Preflight only: check the runner, secrets and toolchain, then stop before the firmware build'
         type: boolean
@@ -27,10 +23,6 @@ on:
         description: 'Optional channel plan artifact; empty builds local firmware artifacts only'
         type: string
         default: ''
-      free_disk_space:
-        description: 'Free up disk space before building (hosted runners only)'
-        type: boolean
-        default: false
       apt_cache_proxy:
         description: 'Optional HTTP cache proxy reachable from the rootfs container; defaults to repository variable DEBIAN_SYSTEM_APT_CACHE_PROXY'
         type: string
@@ -46,19 +38,13 @@ permissions:
 
 jobs:
   build:
-    # Every self-hosted runner this job can land on needs the repo-branch guard:
-    # never execute pull request code on one. scripts/test_github_actions_self_hosted_safety.sh
-    # enforces that a job with a dynamic runs-on carries this expression. The
-    # first arm keeps non-self-hosted (hosted) fallback runners running.
-    if: ${{ (inputs.runner != 'self-hosted' && !startsWith(inputs.runner, 'aico-hosted-') && !startsWith(inputs.runner, 'aiden-hosted-')) || (startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request' && github.event_name != 'pull_request_target') }}
-    # Keep canonical workflow inputs independent of the runners' external labels.
-    # Repository variables can switch registrations after the runners are renamed.
-    runs-on: ${{ inputs.runner == 'aico-hosted-01' && (vars.AICO_RUNNER_PRIMARY || 'aiden-hosted-01') || inputs.runner == 'aico-hosted-02' && (vars.AICO_RUNNER_BACKUP || 'aiden-hosted-02') || inputs.runner }}
+    # All firmware entry points share aico-builder. Never run PR jobs on it.
+    if: ${{ startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' }}
+    runs-on: aico-hosted-01
     timeout-minutes: 300
 
     steps:
     - name: Reclaim workspace ownership
-      if: ${{ inputs.runner == 'self-hosted' || startsWith(inputs.runner, 'aico-hosted-') || startsWith(inputs.runner, 'aiden-hosted-') }}
       # The system stage assembles images in privileged containers, so output/ and
       # pico-sdk build outputs can be owned by root. actions/checkout's clean phase
       # now cleans the tracked SDK tree too and would fail with EACCES,
@@ -88,7 +74,6 @@ jobs:
         done
 
     - name: Remove legacy pico-sdk Git metadata
-      if: ${{ inputs.runner == 'self-hosted' || startsWith(inputs.runner, 'aico-hosted-') || startsWith(inputs.runner, 'aiden-hosted-') }}
       # Runners may still have the former submodule checkout. Remove it before
       # checkout replaces the gitlink with the SDK files tracked in this repository.
       # An ordinary SDK directory has no nested Git metadata and is left for
@@ -167,27 +152,6 @@ jobs:
           done
         done
         exit "$status"
-
-    - name: Free hosted runner disk space
-      if: ${{ inputs.free_disk_space }}
-      shell: bash
-      run: |
-        df -h
-        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
-        sudo rm -rf /opt/hostedtoolcache/CodeQL
-        sudo apt-get clean
-        docker system prune -af || true
-        df -h
-
-    - name: Install hosted runner prerequisites
-      # The Debian build host preflight below requires these; the dedicated
-      # self-hosted runners already provide them.
-      if: ${{ inputs.runner != 'self-hosted' && !startsWith(inputs.runner, 'aico-hosted-') && !startsWith(inputs.runner, 'aiden-hosted-') }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends device-tree-compiler
 
     - name: Verify build host prerequisites
       # debian_build.sh's own list, plus what the system-stage host-side BSP audit
@@ -354,8 +318,7 @@ jobs:
         cache="$HOME/aico-ci"
         # Everything the apps stage caches defaults into the workspace, which
         # actions/checkout wipes with `git clean -ffdx` before every run. Point
-        # the caches at the runner's home so they actually survive. On a hosted
-        # runner the home is ephemeral and this is simply a cold cache.
+        # the caches at the runner's home so they survive between builds.
         mkdir -p \
           "$cache/apps-go-build" "$cache/apps-go-mod" "$cache/apps-opencv"
         {

@@ -93,7 +93,7 @@ ssh -t aico@<device-ip> 'sudo apt update && sudo apt upgrade'
 2. 将与已提交公钥对应的 ASCII armored OpenPGP 签名私钥保存到仓库 Actions secret
    `APT_SIGNING_PRIVATE_KEY` 中。请使用专用的 APT 密钥；不要复用 OTA Ed25519 PEM 密钥。
 3. 推送并合并此工作流，然后手动运行 **Aico Link APT Repository**，根据已发布版本构建索引。合并
-   之前，你也可以在 **Debian Build (backup / self-hosted-02)** 中选择功能分支，启用 `apt_only`
+   之前，你也可以在 **Debian Build (backup / aico-builder)** 中选择功能分支，启用 `apt_only`
    并保持 `dry_run=false`，从而只刷新 APT 索引，忽略构建和新发布参数。
 
 主发布和备用发布在成功公开 GitHub Release 之后都会调用此工作流。它不会重新构建业务软件包、分配

@@ -1,4 +1,4 @@
-name: Debian Build (fallback / hosted)
+name: Debian Build (artifacts only / aico-builder)
 
 on:
   workflow_dispatch:
@@ -15,7 +15,5 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      runner: ubuntu-latest
-      free_disk_space: true
       dry_run: ${{ inputs.dry_run }}
     secrets: inherit

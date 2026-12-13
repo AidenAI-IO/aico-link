@@ -3,8 +3,8 @@
 All production releases use **Aico Link Channel Release** (`.github/workflows/release.yml`),
 which can be triggered manually or called by the primary and backup build entry points.
 **Debian Build (scheduled / primary)** checks `main` hourly and automatically publishes
-runtime changes to `dev`. `staging` and `prod` remain manual; fallback and standalone
-business-package workflows only produce build artifacts.
+runtime changes to `dev`. `staging` and `prod` remain manual; the standalone firmware
+and business-package workflows only produce build artifacts.
 
 ## Release decisions
 
@@ -121,10 +121,9 @@ publication; if a later release step fails, the image tag may already exist in G
 Plan-only and build-only runs do not push an image.
 
 The primary **Debian Build (scheduled / primary)** (`build-scheduled.yml`) and backup
-**Debian Build (backup / self-hosted-02)** (`build-backup.yml`) expose the same
+**Debian Build (backup / aico-builder)** (`build-backup.yml`) expose the same
 `channel`, `source_ref`, `version`, `force_ota`, `plan_only`, and `publish` parameters.
-OTAs are fixed to `aico-hosted-01` and `aico-hosted-02`, respectively; business packages
-are still built on GitHub-hosted Ubuntu. Manual runs of both entry points default to
+The backup is a separate manual entry point, not a second machine. Both entry points default to
 `channel=dev`, `source_ref=main`, `plan_only=false`, `publish=true`, `dry_run=false`,
 and `apt_only=false`, which builds and publishes validated artifacts.
 Select `plan_only` to inspect a plan; clear `publish` to generate artifacts only.
@@ -159,16 +158,15 @@ jobs remain read-only. Repository Actions permissions must allow publication to 
 Releases and GHCR. Configuring approvers and allowed release
 branches for the `staging` and `prod` Environments is recommended.
 
-Firmware can use `aico-hosted-01`, `aico-hosted-02`, or `ubuntu-24.04`; business
-packages use GitHub-hosted Ubuntu. Firmware reuses `build.yml` SDK cleanup, toolchain,
-cache, signing, and final audit. The supplied source_ref is resolved once and all later
-steps pin that SHA; the commit must contain this release tooling.
+All OTA builds, preflights, and **Debian Build (artifacts only / aico-builder)**
+(`build-fallback.yml`) use `build.yml` on `aico-builder` (label `aico-hosted-01`).
+If it is offline, jobs queue rather than falling back to another host. Only this
+runner should carry the firmware label. Benchmark execution uses `self-hosted-02`
+(label `aiden-hosted-02`). Business packages still build on GitHub-hosted Ubuntu.
 
-The canonical runner inputs resolve through repository variables
-`AICO_RUNNER_PRIMARY` and `AICO_RUNNER_BACKUP`. Their defaults remain the existing
-GitHub registrations `aiden-hosted-01` and `aiden-hosted-02`; set the variables when
-those external registrations change. Benchmark jobs use the same primary variable but fall back to `aiden-hosted-02`
-when it is unset.
+`build.yml` handles SDK cleanup, toolchains, caches, signing, and the final audit.
+Channel releases resolve `source_ref` once and pin all later steps to that SHA;
+the commit must contain the release tooling.
 
 All channels share one workflow concurrency group, and release history is rechecked
 before publication. GitHub concurrency is not an unlimited queue: one running and one

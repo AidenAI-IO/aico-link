@@ -830,9 +830,9 @@ It does not claim coverage of iOS-only transports, BLE notification forwarding,
 or every permission/background failure mode. Scheduled notification delivery
 and optional calendar reminders also need separate device-side assertions.
 
-The benchmark job uses the `aiden-hosted-02` runner by default (override with
-`AICO_RUNNER_PRIMARY`) because the MobileGym and agent-daemon paths require
-Docker. One job performs checkout,
+Benchmark cases, auto-improve analysis, and agent experiments run on
+`self-hosted-02` (label `aiden-hosted-02`), separate from the firmware builder.
+The MobileGym and agent-daemon paths require Docker. One job performs checkout,
 dependency and Docker setup once, prepares the reusable images, and fans the
 selected cases out. `BENCHMARK_CI_MAX_PARALLEL` limits how many
 container-backed (isolated and MobileGym) cases run at once, and MobileGym
