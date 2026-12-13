@@ -116,12 +116,11 @@ AudioConfig AudioRecordSession::hardware_capture_config() const {
                           : static_cast<int>(fmt_.sample_rate);
     cfg.channels    = static_cast<int>(fmt_.channels);
     cfg.bit_width   = static_cast<int>(fmt_.bit_width);
-    // RV1106 ADC ALC has 1.5 dB steps. Reduce gain before VQE, not on
-    // the processed PCM that VAD, STT and realtime providers receive.
+    // Low keeps the SDK capture gain. Four RV1106 ADC ALC steps add 6 dB before VQE.
     switch (fmt_.mic_sensitivity) {
-    case MicSensitivity::Low:    cfg.mic_alc_volume -= 8; break;  // -12 dB
-    case MicSensitivity::Medium: cfg.mic_alc_volume -= 4; break;  // -6 dB
-    case MicSensitivity::High:   break;                           // original gain
+    case MicSensitivity::Low:    break;
+    case MicSensitivity::Medium: cfg.mic_alc_volume += 4; break;
+    case MicSensitivity::High:   cfg.mic_alc_volume += 8; break;
     }
     return cfg;
 }

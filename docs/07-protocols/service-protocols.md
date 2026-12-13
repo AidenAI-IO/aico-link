@@ -79,7 +79,7 @@ Default socket: `/run/audio_service/audio_service.sock`
 | op / CLI command | Description |
 | --- | --- |
 | `health` | Returns recording/playback session status |
-| `start_recording` | Creates recording session, returns `session_id`. Optional top-level `mic_sensitivity` accepts `low`, `medium` or `high`. The Agent sends `low` by default; omitting the field selects `high` (the legacy target). |
+| `start_recording` | Creates recording session, returns `session_id`. Optional top-level `mic_sensitivity` accepts `low`, `medium` or `high`. The Agent sends `low` by default. Omitting the field also selects `low`, preserving the legacy ADC gain (`22`). |
 | `read_record_chunk` | Long-polls to read PCM chunk |
 | `stop_recording` | Stops recording session |
 | `start_playback` | Creates playback session, returns `session_id` |

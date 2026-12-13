@@ -13,8 +13,8 @@ std::string audio_format_to_json(const AudioFormat& fmt) {
     std::string json = "\"sample_rate\":" + std::to_string(fmt.sample_rate) +
                        ",\"channels\":"   + std::to_string(fmt.channels) +
                        ",\"bit_width\":"  + std::to_string(fmt.bit_width);
-    if (fmt.mic_sensitivity == MicSensitivity::Low) json += R"(,"mic_sensitivity":"low")";
     if (fmt.mic_sensitivity == MicSensitivity::Medium) json += R"(,"mic_sensitivity":"medium")";
+    if (fmt.mic_sensitivity == MicSensitivity::High) json += R"(,"mic_sensitivity":"high")";
     return json;
 }
 

@@ -95,8 +95,9 @@ In voice mode, the Agent uses the audio service to:
 Each time capture opens or reinitializes, the service writes both RV1106 ADC ALC
 controls through ALSA and reads them back before enabling capture. A failed write
 or readback stops initialization rather than silently using the boot gain (`26`).
-Low, Medium and High use `14`, `18` and `22` respectively. Each control step adds 1.5 dB, so adjacent
-sensitivity levels differ by 6 dB. Low reduces input gain by 12 dB relative to High.
+Low, Medium and High use `22`, `26` and `30` respectively. Low matches the previous
+High and the gain for clients that omit `mic_sensitivity`. Each control step adds
+1.5 dB, so Medium and High add 6 dB and 12 dB relative to Low, before VQE.
 This is not a distance filter: quiet nearby speech also gets quieter.
 
 To verify the selected level, look for `mic_gain_verified` in
@@ -114,7 +115,7 @@ Every recording session enables the Rockchip VQE pipeline configured by
 (`overlay-debian/usr/share/aico/audio/config_aivqe.json`). AEC uses the
 digital loopback of the playback path as its reference. The other enabled
 stages are residual echo suppression (`aes`), noise reduction (`anr`),
-automatic gain control (`agc`), and dereverberation (`dereverb`).
+and dereverberation (`dereverb`).
 
 Several settings in this file are tuned for capture quality with the onboard
 microphone:
@@ -126,8 +127,10 @@ microphone:
 - `anr.fGmin` is `0.2` (about -14 dB) instead of `0.01`. The lower floor
   gated the background to digital silence and cut weak syllables and word
   endings.
-- `agc.max_gain` is `12` dB instead of `25` dB to avoid amplifying residual
-  noise.
+- Automatic gain control (`agc`) is disabled by default so VQE does not boost
+  background speech during pauses. Adjust `mic_sensitivity` to change the
+  fixed input gain. The VQE configuration ships with the base rootfs, so
+  updating only the business package leaves the device's AGC setting unchanged.
 
 When retuning, compare recordings of the same speech with the speaker silent
 and while playing, and check both the background between words and quiet

@@ -18,7 +18,7 @@ struct AudioFormat {
     uint32_t channels    = 1;
     uint32_t bit_width   = 16;  // bits per sample
     // Recording only. Legacy clients omit the field and retain their original gain.
-    MicSensitivity mic_sensitivity = MicSensitivity::High;
+    MicSensitivity mic_sensitivity = MicSensitivity::Low;
 };
 
 // -----------------------------------------------------------------------

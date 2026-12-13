@@ -31,9 +31,10 @@ TEST_CASE("Recording sensitivity changes hardware gain before realtime resamplin
     const int low = gain(R"({"mic_sensitivity":"low","sample_rate":24000})");
     const int medium = gain(R"({"mic_sensitivity":"medium"})");
     const int high = gain(R"({"mic_sensitivity":"high"})");
-    CHECK(low < medium);
-    CHECK(medium < high);
-    CHECK(high == gain("{}"));
+    CHECK(low == 22);
+    CHECK(medium == low + 4);
+    CHECK(high == medium + 4);
+    CHECK(gain("{}") == low);
 }
 
 TEST_CASE("AudioRecordSession waits for capture tail before reporting EOF") {
