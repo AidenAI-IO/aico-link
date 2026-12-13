@@ -48,9 +48,7 @@ transcript, marked as finished and for reference only, followed by the state
 message. The transcript holds the user and assistant text in full and each task
 outcome from work updates and task queries; tool calls are not restored. Replayed turns steer the model
 more strongly than its instructions, so an old topic, answer, or work update
-would otherwise carry on into a conversation resumed hours later. The
-transcript is kept rather than dropped because `recall_session_chunks` searches
-only compacted chunks and cannot return these recent turns.
+would otherwise carry on into a conversation resumed hours later. The transcript marks dates in the user’s timezone. The foreground can also query stored turns by date with `recall_session_chunks`.
 
 The backend also exposes [schedules and routines](./schedules-and-routines.md)
 through the `schedule` tool. MCU timer expiry resumes scheduled work in its
@@ -106,7 +104,7 @@ The realtime model receives this focused catalog:
 | `recall_memory`         | Recall long-term user preferences, facts, rules, and procedures.                 |
 | `save_memory`           | Save a long-term memory without waiting for a background task.                   |
 | `forget_memory`         | Delete a saved memory by the ID returned from `recall_memory`.                   |
-| `recall_session_chunks` | Recall compressed history older than the replayed window.                        |
+| `recall_session_chunks` | Search archived chunks or retrieve stored conversation turns by date.                        |
 | `audio_volume`          | Read or set the realtime playback volume.                                        |
 | `create_agent_task`     | Queue `gui` or `background` work and return immediately with a task ID.          |
 | `cancel_agent_task`     | Cancel queued work or request cancellation of running work.                      |

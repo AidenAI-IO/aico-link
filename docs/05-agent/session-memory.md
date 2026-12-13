@@ -124,7 +124,7 @@ session revisions and model changes until the history is cleared.
 
 ## Recall
 
-`recall_session_chunks` searches the chunk index through
+`recall_session_chunks` searches chat history and archived chunks through
 `MultiSessionChunkStore` (`multi_session_chunk_store.go`). It accepts:
 
 | Argument | Meaning |
@@ -132,13 +132,13 @@ session revisions and model changes until the history is cleared.
 | `chunk_ids` | Return exactly these chunks. Takes precedence over the other filters. |
 | `tags` | Topic keywords matched against chunk tags, entities, and summaries. |
 | `entities` | Named entities matched against chunk entities, tags, and summaries. |
-| `limit` | Maximum number of results. |
+| `start_time`, `end_time` | Search stored user turns by their start time. Use RFC3339 timestamps with offsets. The start is inclusive and the end is exclusive. |
+| `limit` | Page size, default 8 and maximum 200. |
+| `offset` | Number of matches to skip, default 0. |
 
-With no filters, all chunks match. Results are sorted newest first and each
-carries `chunk_id`, `session_id`, `source` (`session_<session_id>`), and
-`summary`. The tool searches chunks from every session in one call. It is
-meant for what was said in earlier conversation; saved preferences, facts, and
-screen snapshots are recalled with `recall_memory`.
+Foreground recall searches the chat journal (`conversation`), excluding the current request and streaming drafts. It reads older turns from activated session revisions (`user_transcript`) for history predating the journal. Date queries use the original user turn time and merge matching archived turns. Topic queries match indexed summaries and metadata and search the full conversation text before selecting an excerpt.
+
+Results are newest first. For a whole day, pass consecutive local midnights with their UTC offsets. When `has_more` is true, repeat the filters with `next_offset` as the new `offset`. A true `partial` flag means some history was unreadable. Saved preferences, facts, and screen snapshots remain available through `recall_memory`.
 
 ## Screenshot Data Scrubbing
 

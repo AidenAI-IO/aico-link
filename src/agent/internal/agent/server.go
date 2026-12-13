@@ -558,6 +558,11 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		storageMonitor:          runtime.storageMonitor,
 	}
 	s.semanticEvents.observe = s.observeSemanticEvent
+	if tool, ok := runtime.Tool("recall_session_chunks"); ok {
+		if history, ok := tool.(*RecallSessionChunksTool); ok && history.store != nil && history.store.transcriptFolder != "" {
+			history.store.journal.Store(s.rawConversation())
+		}
+	}
 	if s.bridge != nil {
 		s.bridge.SetConfiguredPlatform(runtime.devicePlatformFromState())
 	}

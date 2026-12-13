@@ -1097,6 +1097,7 @@ func realtimeVoiceToolDefinitions(cfg agent.Config, runtime *agent.Runtime) []re
 
 func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runtime, runtimeTools []langtools.Tool) []realtimevoice.Tool {
 	usesBackendAgent := cfg.UseBackendAgentEffective() || runtime != nil && runtime.WorkerTasks() != nil
+	historyTool := agent.NewRecallSessionChunksTool(nil)
 	tools := []realtimevoice.Tool{
 		realtimeVoiceToolDefinition(
 			realtimeCurrentTimeTool,
@@ -1116,8 +1117,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 			"Delete a saved memory when the user asks you to forget it. First call recall_memory to find the memory id, then pass that id here. Do not tell the user it was forgotten until this tool returns successfully. Never expose the id to the user.",
 		),
 		realtimeDelegatedVoiceToolDefinition(
-			agent.NewRecallSessionChunksTool(nil),
-			"Recall compressed history from earlier in this conversation and from prior conversations. Only the most recent turns stay in your visible context; older turns are compressed and invisible until recalled. Call this whenever the user refers to something discussed earlier that you cannot see, including when they claim something was or was not said. Pass known chunk ids as chunk_ids, topic keywords as tags, or empty tags for the most recent history. For saved preferences, rules, or facts, use recall_memory instead.",
+			historyTool, historyTool.Description(),
 		),
 		realtimeDelegatedVoiceToolDefinition(
 			agent.NewAudioVolumeTool(""),
@@ -2616,6 +2616,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	startChat := func(command realtimeChatCommand) error {
 		activeChat = &command
 		currentTurnID = command.request.RequestID
+		turnState.recall = realtimeRecallInput{before: time.Now()}
 		recordForeground(streamcontract.EventTurnCommitted, map[string]string{"text": command.request.Message}, "", nil)
 		watchdog.stop()
 		logging.Infof("agent", "realtime", "Chat started: request_id=%s", command.request.RequestID)
@@ -3119,6 +3120,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					transcript := strings.TrimSpace(event.Text)
 					logging.Infof("agent", "realtime", "User transcript: provider=%s session_id=%s item_id=%s sequence=%d status=completed transcript_len=%d", providerName, info.ID, event.ItemID, event.Sequence, len([]rune(transcript)))
 					judgeInterruptedTaskUpdates(transcript)
+					turnState.noteRecallTranscript(event.ItemID)
 					if semanticEmitter != nil {
 						semanticEmitter.emit(event)
 					}
@@ -3373,6 +3375,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 				logging.Infof("agent", "realtime", "Tool call: name=%s provider=%s session_id=%s request_id=%s response_id=%s item_id=%s call_id=%s", event.Name, providerName, info.ID, realtimeChatRequestID(activeChat), event.ResponseID, event.ItemID, event.CallID)
 				toolCtx, cancelTool := context.WithCancel(ctx)
+				if event.Name == realtimeRecallChunksTool {
+					toolCtx = agent.WithRecallBoundary(toolCtx, currentTurnID, turnState.recall.before, streamcontract.EventScope{ItemID: turnState.recall.itemID})
+				}
 				toolCtx = agenttask.WithCause(toolCtx, agenttask.Cause{TurnID: currentTurnID, ResponseID: event.ResponseID, CallID: event.CallID})
 				foregroundTools[event.CallID] = foregroundTool{responseID: event.ResponseID, turnID: currentTurnID, cancel: cancelTool}
 				watchdog.progress()
@@ -3586,6 +3591,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					activeChat = nil
 				}
 				currentTurnID = ""
+				turnState.finishRecallInput()
 				if semanticEmitter != nil {
 					// Speech before the next response belongs to no chat
 					// request; do not label it with the finished one.
@@ -3776,7 +3782,15 @@ type supersededRealtimeResponse struct {
 	terminal, refused bool
 }
 
+type realtimeRecallInput struct {
+	before time.Time
+	itemID string
+}
+
 type realtimeTurnState struct {
+	recall                    realtimeRecallInput
+	recallBeforeSpeech        realtimeRecallInput
+	responseInputTurn         uint64
 	speechStopExpectsResponse bool
 	supersededResponse        supersededRealtimeResponse
 
@@ -3795,6 +3809,25 @@ type realtimeTurnState struct {
 	bargedInAnonymous       bool
 	inputTurnSequence       uint64
 	inputTurnTranscriptSeen bool
+}
+
+func (s *realtimeTurnState) noteRecallTranscript(itemID string) {
+	if s.recall.before.IsZero() {
+		s.recall.before = time.Now()
+	}
+	if itemID != "" {
+		s.recall.itemID = itemID
+	}
+}
+
+// Called only after tool continuations have settled. An interrupted reply
+// can finish while the next input is pending, even after speech_stopped
+// cleared inputTurnPending on a client-managed endpoint.
+func (s *realtimeTurnState) finishRecallInput() {
+	s.recallBeforeSpeech = realtimeRecallInput{}
+	if !s.inputTurnPending && s.responseInputTurn == s.inputTurnSequence {
+		s.recall = realtimeRecallInput{}
+	}
 }
 
 func (s *realtimeTurnState) canInjectResponse() bool {
@@ -3824,6 +3857,7 @@ func (s *realtimeTurnState) responseRequested() {
 	s.responseTerminalPending = false
 	s.responseRequestPending = true
 	s.responseRequestTurn = s.inputTurnSequence
+	s.responseInputTurn = s.inputTurnSequence
 	s.anonymousResponseStale = false
 	s.retireResponseID(s.responseID)
 	s.responseActive = true
@@ -3832,6 +3866,8 @@ func (s *realtimeTurnState) responseRequested() {
 
 func (s *realtimeTurnState) speechStarted() {
 	if !s.inputSpeechActive {
+		s.recallBeforeSpeech = s.recall
+		s.recall = realtimeRecallInput{before: time.Now()}
 		s.inputTurnSequence++
 	}
 	s.inputSpeechActive = true
@@ -3859,6 +3895,7 @@ func (s *realtimeTurnState) speechStopped(status string) {
 		if s.inputTurnSequence > 0 {
 			s.inputTurnSequence--
 		}
+		s.recall = s.recallBeforeSpeech
 		s.bargedInResponseID = ""
 		s.bargedInAnonymous = false
 	}
@@ -3922,6 +3959,7 @@ func (s *realtimeTurnState) responseStarted(responseID string) bool {
 		return false
 	}
 	s.retireResponseID(s.bargedInResponseID)
+	s.responseInputTurn = s.inputTurnSequence
 	s.responseActive = true
 	s.responseID = responseID
 	s.bargedInResponseID = ""
@@ -3932,6 +3970,7 @@ func (s *realtimeTurnState) responseStarted(responseID string) bool {
 }
 
 func (s *realtimeTurnState) responseOutputObserved(responseID string) {
+	s.responseInputTurn = s.inputTurnSequence
 	s.responseActive = true
 	if responseID != "" {
 		s.responseID = responseID
@@ -3999,6 +4038,7 @@ func (s *realtimeTurnState) responseFinished(responseID string) bool {
 	if responseID == "" && !s.responseActive && !s.responseTerminalPending && s.responseID == "" && s.inputTurnPending {
 		// Gemini can complete an input turn without emitting a separate
 		// response.created event when no model output was produced.
+		s.responseInputTurn = s.inputTurnSequence
 		s.inputTurnPending = false
 		return true
 	}
@@ -4588,13 +4628,13 @@ func realtimeQueriedTaskOutcomes(message messages.Message) []agenttask.Task {
 }
 
 // realtimeEarlierConversation renders turns from a conversation that ended
-// long ago as one marked transcript. Recall searches only compacted chunks,
-// so these turns are kept whole: anything cut or dropped here is
-// unreachable. Replayed as live turns they would steer the model into
+// long ago as one dated transcript. Replayed as live turns they would steer the model into
 // resuming an old topic.
-func realtimeEarlierConversation(recent []messages.Message) string {
+func realtimeEarlierConversation(recent []messages.Message, timezone string) string {
 	var lines []string
+	var lastDate string
 	for _, message := range recent {
+		before := len(lines)
 		content := strings.TrimSpace(message.Content)
 		switch message.Role {
 		case messages.MessageRoleUser:
@@ -4621,6 +4661,13 @@ func realtimeEarlierConversation(recent []messages.Message) string {
 				lines = append(lines, "work update: "+formatRealtimeTaskLine(task))
 			}
 		}
+		if len(lines) > before && !message.Timestamp.IsZero() {
+			date := agent.ConfiguredTime(message.Timestamp, timezone).Format("2006-01-02")
+			if date != lastDate {
+				lines[before] = date + "\n" + lines[before]
+				lastDate = date
+			}
+		}
 	}
 	if len(lines) == 0 {
 		return ""
@@ -4640,7 +4687,7 @@ func replayRealtimeContext(ctx context.Context, session realtimevoice.ContextRep
 	work := replayedRealtimeWork(recent, tasks)
 	if now.Sub(last) > realtimeContextReplayGap {
 		var items []realtimevoice.ContextItem
-		if earlier := realtimeEarlierConversation(recent); earlier != "" {
+		if earlier := realtimeEarlierConversation(recent, timezone); earlier != "" {
 			items = append(items, realtimevoice.ContextItem{Type: "message", Role: "user", Content: earlier})
 		}
 		items = append(items, realtimevoice.ContextItem{Type: "message", Role: "user",

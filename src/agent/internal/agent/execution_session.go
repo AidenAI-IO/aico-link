@@ -400,8 +400,13 @@ func (r *Runtime) executionTools(shared *ToolSet) *ToolSet {
 		local.tools["schedule"] = &bound
 	}
 	if _, ok := local.tools["recall_session_chunks"]; ok {
-		local.tools["recall_session_chunks"] = NewRecallSessionChunksTool(NewMultiSessionChunkStore(
-			r.executionSessionFolder(), agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)))
+		folder := r.executionSessionFolder()
+		configDir := r.ConfigSnapshot().ConfigDir
+		store := NewMultiSessionChunkStore(folder, agentpath.ContextManagerSessionFolder(configDir))
+		if r.userController != nil && folder == agentpath.UserContextManagerSessionFolder(configDir) {
+			store.transcriptFolder = folder
+		}
+		local.tools["recall_session_chunks"] = NewRecallSessionChunksTool(store)
 	}
 	return &local
 }

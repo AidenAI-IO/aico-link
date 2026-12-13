@@ -504,6 +504,32 @@ func TestRealtimeTurnStateDoesNotConsumeNewTurnForLateResponseCreated(t *testing
 	}
 }
 
+func TestRealtimeTurnStateRecallSurvivesInterruptedResponse(t *testing.T) {
+	for _, serverVAD := range []bool{false, true} {
+		state := realtimeTurnState{speechStopExpectsResponse: serverVAD}
+		state.responseStarted("old")
+		state.speechStarted()
+		state.speechStopped("")
+		state.noteRecallTranscript("new-item")
+		state.userTranscriptObserved()
+		boundary := state.recall
+		if !state.responseFinished("old") {
+			t.Fatal("old response was not settled")
+		}
+		state.finishRecallInput()
+		if !state.responseStarted("new") || boundary.before.IsZero() || boundary.itemID != "new-item" || state.recall != boundary {
+			t.Fatalf("serverVAD=%v: interrupting input lost its boundary: %+v", serverVAD, state.recall)
+		}
+		if !state.responseFinished("new") {
+			t.Fatal("new response was not settled")
+		}
+		state.finishRecallInput()
+		if state.recall != (realtimeRecallInput{}) {
+			t.Fatalf("serverVAD=%v: finished input retained its boundary: %+v", serverVAD, state.recall)
+		}
+	}
+}
+
 func TestRealtimeTurnStateKeepsTranscriptFromInterruptedTurn(t *testing.T) {
 	state := realtimeTurnState{}
 	state.responseStarted("response-old")
@@ -544,6 +570,8 @@ func TestRealtimeTurnStateRejectsStaleResponseOutput(t *testing.T) {
 
 func TestRealtimeTurnStateSuppressesCurrentResponseAfterBargeIn(t *testing.T) {
 	state := realtimeTurnState{}
+	state.noteRecallTranscript("original")
+	original := state.recall
 	state.responseStarted("response-1")
 	state.speechStarted()
 	if state.acceptsResponseEvent("response-1") {
@@ -552,6 +580,9 @@ func TestRealtimeTurnStateSuppressesCurrentResponseAfterBargeIn(t *testing.T) {
 	state.speechStopped("turn_invalid")
 	if !state.acceptsResponseEvent("response-1") {
 		t.Fatal("response output was not restored after turn_invalid")
+	}
+	if state.recall != original {
+		t.Fatal("invalid speech replaced the original turn's recall boundary")
 	}
 }
 

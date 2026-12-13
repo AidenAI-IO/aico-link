@@ -3,6 +3,7 @@ package agent
 import (
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/logging"
+	"aico-agent/internal/stream"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1007,5 +1008,198 @@ func TestLimitDeviceMemoryRecallPreservesWholeProcedure(t *testing.T) {
 	}
 	if !reflect.DeepEqual(procedure.Steps, steps) {
 		t.Fatal("recall mutated stored steps")
+	}
+}
+
+func TestRecallSessionChunksUnarchivedConversation(t *testing.T) {
+	folder := t.TempDir()
+	yesterday := time.Date(2026, 12, 12, 15, 59, 0, 0, time.UTC)
+	turn := []messages.Message{
+		{Role: messages.MessageRoleUser, Content: "What date is tomorrow?", Timestamp: yesterday},
+		{Role: messages.MessageRoleToolResult, Content: "internal trace", Timestamp: yesterday},
+		{Role: messages.MessageRoleAssistant, Content: "December 13", Timestamp: yesterday.Add(time.Second)},
+	}
+	writeRevision := func(id string, turns []messages.Message) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(folder, id+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		for _, m := range turns {
+			if err := json.NewEncoder(f).Encode(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeRevision("old", turn)
+	writeRevision("current", append(slices.Clone(turn), messages.Message{Role: messages.MessageRoleUser, Content: "New topic", Timestamp: yesterday.Add(time.Minute)}))
+	writeRevision("detached", []messages.Message{{Role: messages.MessageRoleUser, Content: "cleared history", Timestamp: yesterday}})
+	for path, content := range map[string]string{".current_session": "current", "current.meta.json": `{"parent_session_id":"old"}`} {
+		if err := os.WriteFile(filepath.Join(folder, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewMultiSessionChunkStore(folder)
+	store.transcriptFolder = folder
+	tool := NewRecallSessionChunksTool(store)
+	query := func(input string) []ChunkRecallResult {
+		t.Helper()
+		raw, err := tool.Call(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var output struct{ Results []ChunkRecallResult }
+		if err := json.Unmarshal([]byte(raw), &output); err != nil {
+			t.Fatal(err)
+		}
+		return output.Results
+	}
+	if got := query(`{"tags":[],"limit":8}`); len(got) != 2 {
+		t.Fatalf("recent turns = %+v", got)
+	}
+	writeTestChunk(t, folder, "unrelated", []messages.Message{{Role: messages.MessageRoleUser, Content: "archived topic"}}, "archived topic", nil, nil)
+	got := query(`{"start_time":"2026-12-12T00:00:00+08:00","end_time":"2026-12-13T00:00:00+08:00"}`)
+	if len(got) != 1 || got[0].Summary != "user: What date is tomorrow?\nassistant: December 13" || got[0].Timestamp == nil || !got[0].Timestamp.Equal(yesterday) {
+		t.Fatalf("yesterday = %+v", got)
+	}
+	if hits := query(fmt.Sprintf(`{"chunk_ids":[%q]}`, got[0].ChunkID)); len(hits) != 1 || hits[0].ChunkID != got[0].ChunkID {
+		t.Fatalf("by id = %+v", hits)
+	}
+	// Yesterday's other turn exists only in an archive written later. The
+	// overlapping archived turn must not hide today's newer unarchived turn.
+	archivedTime := yesterday.Add(-time.Hour)
+	archive := append([]messages.Message{{Role: messages.MessageRoleUser, Content: "Archive only", Timestamp: archivedTime}}, turn...)
+	writeTestChunk(t, folder, "prior", archive, "older conversation", nil, nil)
+	const day = `{"start_time":"2026-12-12T00:00:00+08:00","end_time":"2026-12-13T00:00:00+08:00"}`
+	byDate := query(day)
+	if len(byDate) != 2 || byDate[0].Source != "user_transcript" || byDate[1].Summary != "user: Archive only" {
+		t.Fatalf("merged day = %+v", byDate)
+	}
+	recent := query(`{"tags":["topic","conversation"],"limit":8}`)
+	if !slices.ContainsFunc(recent, func(r ChunkRecallResult) bool {
+		return r.Source == "user_transcript" && strings.Contains(r.Summary, "New topic")
+	}) {
+		t.Fatalf("mixed history = %+v", recent)
+	}
+	chunkID := ""
+	for _, r := range recent {
+		if r.SessionID == "prior" {
+			chunkID = r.ChunkID
+		}
+	}
+	mixed := query(fmt.Sprintf(`{"chunk_ids":[%q,%q],"start_time":"2030-01-01T00:00:00Z"}`, chunkID, byDate[1].ChunkID))
+	if len(mixed) != 2 {
+		t.Fatalf("mixed exact lookup = %+v", mixed)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "old.jsonl"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := tool.Call(context.Background(), day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var damaged chunkRecallPage
+	if err := json.Unmarshal([]byte(raw), &damaged); err != nil {
+		t.Fatal(err)
+	}
+	if !damaged.Partial || len(damaged.Results) != 2 || damaged.Results[0].Source != "user_transcript" {
+		t.Fatalf("valid turns lost after old revision damage: %+v", damaged)
+	}
+	store.transcriptFolder = "" // A chunk-only reader never gets foreground transcripts.
+	chunkOnly := query(day)
+	if len(chunkOnly) != 2 || chunkOnly[0].Source != "session_prior" || chunkOnly[1].Source != "session_prior" {
+		t.Fatalf("dated archive lookup = %+v", chunkOnly)
+	}
+
+}
+
+func TestRecallJournalExcludesCurrentVoiceItem(t *testing.T) {
+	store := NewMultiSessionChunkStore(t.TempDir())
+	store.transcriptFolder = store.sessionFolders[0]
+	journal := newConversationStore("", nil)
+	store.journal.Store(journal)
+	start := time.Now().UTC()
+	// Repeating a question must keep the earlier turn searchable. The
+	// provider publishes both transcripts before the runtime starts.
+	for i, id := range []string{"previous", "current"} {
+		event := stream.NewEvent(stream.EventIdentity{ItemID: id}, stream.EventTranscriptFinal, map[string]string{"text": "same question"})
+		event.ReceivedAt = start.Add(time.Duration(i-2) * time.Second)
+		event.Origin = "realtimevoice"
+		journal.observe(event)
+	}
+	ctx := WithRecallBoundary(context.Background(), "different-run", start, stream.EventScope{ItemID: "current"})
+	got, err := store.RecallChunks(ctx, ChunkRecallQuery{})
+	if err != nil || len(got) != 1 || !got[0].Timestamp.Equal(start.Add(-2*time.Second)) {
+		t.Fatalf("voice history = %+v, err = %v", got, err)
+	}
+}
+
+func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
+	store := NewMultiSessionChunkStore(t.TempDir())
+	store.transcriptFolder = store.sessionFolders[0]
+	journal := newConversationStore("", nil)
+	store.journal.Store(journal)
+	start := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 12; i++ {
+		at := start.Add(time.Duration(i) * time.Hour)
+		req := fmt.Sprint(i)
+		journal.appendMessage(Message{Type: "user", RequestID: req, Content: "topic " + req, Timestamp: at})
+		answer := "answer"
+		if i == 3 {
+			answer = strings.Repeat("长", 1700) + "Cedar"
+		}
+		journal.appendMessage(Message{Type: "assistant", RequestID: req, Content: answer, Timestamp: at.Add(time.Second)})
+	}
+	journal.appendMessage(Message{Type: "user", RequestID: "current", Content: "what did we discuss yesterday?", Timestamp: start.Add(24 * time.Hour)})
+	tool := NewRecallSessionChunksTool(store)
+	ctx := WithRecallBoundary(context.Background(), "current", start.Add(25*time.Hour), stream.EventScope{})
+	call := func(input string) chunkRecallPage {
+		t.Helper()
+		raw, err := tool.Call(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page chunkRecallPage
+		if err := json.Unmarshal([]byte(raw), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	latest := call(`{"limit":1}`)
+	if len(latest.Results) != 1 || !strings.Contains(latest.Results[0].Summary, "topic 11") {
+		t.Fatalf("current request leaked: %+v", latest)
+	}
+	day := `{"start_time":"2026-12-12T00:00:00Z","end_time":"2026-12-13T00:00:00Z","offset":%d}`
+	first := call(fmt.Sprintf(day, 0))
+	second := call(fmt.Sprintf(day, first.NextOffset))
+	if !first.HasMore || second.HasMore || len(first.Results)+len(second.Results) != 12 {
+		t.Fatalf("pages = %+v %+v", first, second)
+	}
+	for i, hit := range append(first.Results, second.Results...) {
+		if hit.Source != "conversation" || !hit.Timestamp.Equal(start.Add(time.Duration(11-i)*time.Hour)) {
+			t.Fatalf("unexpected page order: %+v", hit)
+		}
+	}
+	long := call(`{"tags":["cedar"]}`)
+	if len(long.Results) != 1 || !strings.Contains(long.Results[0].Summary, "Cedar") {
+		t.Fatalf("long message match = %+v", long)
+	}
+	// Exact journal IDs should not require scanning old revisions.
+	if err := os.WriteFile(filepath.Join(store.transcriptFolder, ".current_session"), []byte("unreadable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	exact := call(fmt.Sprintf(`{"chunk_ids":[%q]}`, latest.Results[0].ChunkID))
+	if exact.Partial || len(exact.Results) != 1 || exact.Results[0].ChunkID != latest.Results[0].ChunkID {
+		t.Fatalf("exact journal lookup = %+v", exact)
+	}
+	if err := os.Remove(filepath.Join(store.transcriptFolder, ".current_session")); err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.reset(); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(`{}`); len(got.Results) != 0 {
+		t.Fatalf("cleared history leaked: %+v", got)
 	}
 }

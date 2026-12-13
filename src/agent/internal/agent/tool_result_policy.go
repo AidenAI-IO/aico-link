@@ -653,7 +653,7 @@ func projectToolSpecificJSONResult(call ToolCall, output string, maxTokens int) 
 	var requestFields []string
 	switch toolName {
 	case "recall_memory", "recall_session_chunks", "recall_device_memory":
-		requestFields = []string{"chunk_ids", "terms", "tags", "entities", "types", "device_id", "limit"}
+		requestFields = []string{"start_time", "end_time", "offset", "chunk_ids", "terms", "tags", "entities", "types", "device_id", "limit"}
 	case "inspect_episode":
 		requestFields = []string{"id"}
 	case toolBridgeCalendar:
