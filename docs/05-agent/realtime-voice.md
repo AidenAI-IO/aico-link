@@ -167,6 +167,9 @@ Task updates and voice notifications are injected only when the session is
 idle. Notification responses are private speech responses: they are played
 through the speaker and acknowledged only after playback drains, but they are
 not added to user-visible conversation history.
+On the board, a final audio chunk makes the playback session read-only while
+it drains. The Agent skips keep-alives for that session and opens a new one
+for the next reply without ending the voice conversation.
 
 A task update counts as delivered only once the user has heard it: after the
 response that tells it completes and its playback drains. A chat sent while it

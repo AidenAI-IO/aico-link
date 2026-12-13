@@ -5005,7 +5005,9 @@ func (p *realtimePlaybackState) currentTime() time.Time {
 }
 
 func (p *realtimePlaybackState) keepAlive(audio realtimePlaybackAudio, format agent.AudioFormat) error {
-	if p.finalizeResponses {
+	// Even persistent playback can be finalized to drain a task update or
+	// notification. Its ID is still useful for stopping the tail, not writing.
+	if p.finalizeResponses || p.finalized {
 		return nil
 	}
 	if err := p.open(audio, format); err != nil {
