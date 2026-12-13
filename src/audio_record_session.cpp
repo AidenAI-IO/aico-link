@@ -1,5 +1,6 @@
 #include "audio_record_session.h"
 #include "aico_log.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <stdio.h>
@@ -116,13 +117,24 @@ AudioConfig AudioRecordSession::hardware_capture_config() const {
                           : static_cast<int>(fmt_.sample_rate);
     cfg.channels    = static_cast<int>(fmt_.channels);
     cfg.bit_width   = static_cast<int>(fmt_.bit_width);
-    // Low keeps the SDK capture gain. Four RV1106 ADC ALC steps add 6 dB before VQE.
-    switch (fmt_.mic_sensitivity) {
-    case MicSensitivity::Low:    break;
-    case MicSensitivity::Medium: cfg.mic_alc_volume += 4; break;
-    case MicSensitivity::High:   cfg.mic_alc_volume += 8; break;
-    }
+    // The onboard speaker can overload the ADC at the old 22/26/30 settings.
+    // Clipped echo is no longer a linear copy of the digital loopback and
+    // can reset the canceller. Keep headroom even when playback starts later.
+    cfg.mic_alc_volume = 10;
     return cfg;
+}
+
+void AudioRecordSession::apply_capture_gain(std::vector<uint8_t>& pcm) const {
+    // Four ADC steps were 6 dB. Restore the nominal 18/24/30 dB after
+    // echo cancellation without exposing the adaptive filter to that gain.
+    int gain = 8;
+    if (fmt_.mic_sensitivity == MicSensitivity::Medium) gain = 16;
+    if (fmt_.mic_sensitivity == MicSensitivity::High) gain = 32;
+    for (size_t i = 0; i + 1 < pcm.size(); i += 2) {
+        const int16_t sample = static_cast<int16_t>(pcm[i] | (pcm[i + 1] << 8));
+        const int scaled = std::max(-32768, std::min(32767, sample * gain));
+        write_i16_le(&pcm, i / 2, static_cast<int16_t>(scaled));
+    }
 }
 
 bool AudioRecordSession::start(std::shared_ptr<AudioDenoiser> denoiser) {
@@ -291,6 +303,7 @@ void AudioRecordSession::capture_loop() {
                 denoiser_ ? 16000 : static_cast<int>(fmt_.sample_rate));
             // Release the hardware buffer before running four NPU graphs.
             capture_.release_frame();
+            apply_capture_gain(chunk);
             if (denoiser_) {
                 chunk = denoiser_->process(chunk);
             }
