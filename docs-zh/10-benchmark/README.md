@@ -612,8 +612,8 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 该套件取代了以前单独的 `android_bridge_data_v1.json` 套件。它并不声称覆盖仅限 iOS 的传输方式、BLE 通知转发，
 或每一种权限/后台失败模式。定时通知投递和可选的日历提醒还需要单独的设备侧断言。
 
-基准测试作业默认使用 `aiden-hosted-02` runner（可通过 `AICO_RUNNER_PRIMARY` 覆盖），因为 MobileGym 和
-agent-daemon 路径都需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
+基准测试用例、自动改进分析和 Agent 实验在 `self-hosted-02`（标签 `aiden-hosted-02`）上运行，
+与固件构建机分开。MobileGym 和 agent-daemon 路径都需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
 `BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的基于容器（isolated 和 MobileGym）的用例数量，其中 MobileGym 用例优先调度。
 基于设备的用例不占用这些槽位，会立即开始，因为它们通常处于关键路径上：ADB 用例只等待 Android 池中的空闲设备，
 外部硬件用例共享一把互斥锁以避免设备/桥接争用。需要设备最多的设备用例优先申请；数量相同时按目录顺序决定，

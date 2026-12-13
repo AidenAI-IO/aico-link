@@ -39,7 +39,7 @@ concurrency:
 jobs:
   run:
     if: ${{ startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' }}
-    runs-on: ${{ vars.AICO_RUNNER_PRIMARY || 'aiden-hosted-02' }}
+    runs-on: aiden-hosted-02
     timeout-minutes: 720
     env:
       DOCKER_BUILDKIT: 1

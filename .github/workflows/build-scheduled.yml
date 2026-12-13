@@ -31,7 +31,7 @@ on:
         type: boolean
         default: true
       dry_run:
-        description: 'Preflight only: check the primary runner, secrets and toolchain; overrides plan and publish options'
+        description: 'Preflight only: check aico-builder, secrets and toolchain; overrides plan and publish options'
         type: boolean
         default: false
       apt_only:
@@ -51,9 +51,7 @@ jobs:
     if: ${{ inputs.dry_run && startsWith(github.ref, 'refs/heads/') && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' }}
     uses: ./.github/workflows/build.yml
     with:
-      runner: aico-hosted-01
       source_ref: ${{ inputs.source_ref || 'main' }}
-      free_disk_space: false
       dry_run: true
     secrets: inherit
 
@@ -69,7 +67,6 @@ jobs:
       id-token: write
     uses: ./.github/workflows/release.yml
     with:
-      runner: aico-hosted-01
       # Scheduled events have no dispatch inputs; default them explicitly.
       channel: ${{ inputs.channel || 'dev' }}
       source_ref: ${{ inputs.source_ref || 'main' }}

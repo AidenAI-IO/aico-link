@@ -2,8 +2,8 @@
 
 所有生产发布都使用 **Aico Link Channel Release**（`.github/workflows/release.yml`），它可以手动
 触发，也可以由主构建和备用构建入口调用。**Debian Build (scheduled / primary)** 每小时检查一次
-`main`，并自动将运行时变更发布到 `dev`。`staging` 和 `prod` 仍需手动发布；回退工作流和独立的
-业务软件包工作流只生成构建产物。
+`main`，并自动将运行时变更发布到 `dev`。`staging` 和 `prod` 仍需手动发布；独立的固件和业务软件包
+工作流只生成构建产物。
 
 ## 发布决策
 
@@ -93,9 +93,9 @@ staging/prod 继续使用各自已发布的基础。
 可能已经存在于 GHCR 中。仅规划和仅构建的运行不会推送镜像。
 
 主入口 **Debian Build (scheduled / primary)**（`build-scheduled.yml`）和备用入口
-**Debian Build (backup / self-hosted-02)**（`build-backup.yml`）提供相同的 `channel`、`source_ref`、
-`version`、`force_ota`、`plan_only` 和 `publish` 参数。OTA 分别固定在 `aico-hosted-01` 和
-`aico-hosted-02` 上构建；业务软件包仍在 GitHub 托管的 Ubuntu 上构建。两个入口的手动运行默认值都是
+**Debian Build (backup / aico-builder)**（`build-backup.yml`）提供相同的 `channel`、`source_ref`、
+`version`、`force_ota`、`plan_only` 和 `publish` 参数。备用入口是单独的手动入口，不是另一台机器。
+两个入口的手动运行默认值都是
 `channel=dev`、`source_ref=main`、`plan_only=false`、`publish=true`、`dry_run=false` 和
 `apt_only=false`，即构建并发布经过验证的产物。选择 `plan_only` 可检查计划；取消 `publish` 则只
 生成产物。`dry_run=true` 优先级最高，只检查所选机器的环境、签名密钥和工具链，不做规划、构建或
@@ -118,13 +118,13 @@ staging/prod 继续使用各自已发布的基础。
 的发布任务；规划和构建任务保持只读。仓库的 Actions 权限必须允许发布到 GitHub Releases 和 GHCR。
 建议为 `staging` 和 `prod` Environment 配置审批人和允许发布的分支。
 
-固件可以使用 `aico-hosted-01`、`aico-hosted-02` 或 `ubuntu-24.04`；业务软件包使用 GitHub 托管的
-Ubuntu。固件复用 `build.yml` 中的 SDK 清理、工具链、缓存、签名和最终审计。传入的 source_ref 只
-解析一次，之后所有步骤都固定使用该 SHA；该提交必须包含本发布工具。
+所有 OTA 构建、预检以及 **Debian Build (artifacts only / aico-builder)**（`build-fallback.yml`）
+都通过 `build.yml` 在 `aico-builder`（标签 `aico-hosted-01`）上运行。如果它离线，作业会排队等待，
+不会回退到其他机器。只有这台 runner 应带有固件标签。基准测试在 `self-hosted-02`（标签
+`aiden-hosted-02`）上运行。业务软件包仍在 GitHub 托管的 Ubuntu 上构建。
 
-规范的 runner 输入通过仓库变量 `AICO_RUNNER_PRIMARY` 和 `AICO_RUNNER_BACKUP` 解析。它们的默认值
-仍是现有的 GitHub 注册名 `aiden-hosted-01` 和 `aiden-hosted-02`；当这些外部注册变化时请设置这两个
-变量。Benchmark 任务使用同一个主 runner 变量，但未设置时回退到 `aiden-hosted-02`。
+`build.yml` 负责 SDK 清理、工具链、缓存、签名和最终审计。通道发布只解析一次 `source_ref`，
+之后所有步骤都固定使用该 SHA；该提交必须包含发布工具。
 
 所有通道共享一个工作流并发组，并且在发布之前会重新检查发布历史。GitHub 并发并不是无限队列：
 每个组只保留一个运行中和一个等待中的任务，后来的等待任务可能替换之前的那个。不要并行启动多个
