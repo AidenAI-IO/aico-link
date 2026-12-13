@@ -55,6 +55,11 @@ function Message({
   live: boolean;
 }) {
   const type = message.type || "assistant";
+  // The recording button already plays the user turn's audio attachment.
+  const attachments =
+    type === "user" && message.audio_file
+      ? message.attachments?.filter((item) => item.kind !== "audio")
+      : message.attachments;
   const visible = useRevealedMessage(message, live);
   const segments = useMemo(
     () =>
@@ -83,7 +88,7 @@ function Message({
           {type !== "assistant" && type !== "user" && (
             <div className="message-role">{role}</div>
           )}
-          <Attachments items={message.attachments} />
+          <Attachments items={attachments} />
           {visible.reasoning && <CollapsibleLine text={visible.reasoning} />}
           {type === "user" || type === "steer" ? (
             <div className="message-copy">{message.content}</div>
@@ -103,20 +108,22 @@ function Message({
               )}
             </div>
           )}
-          {message.audio_file && (
-            <Recording
-              file={message.audio_file}
-              duration={message.audio_duration_ms}
-            />
-          )}
           <div className="message-footer">
             {message.status === "interrupted" && (
               <span className="message-status">Interrupted</span>
             )}
-            {message.source === "voice" && (
-              <span className="message-voice" title="Voice message">
-                Voice
-              </span>
+            {message.audio_file ? (
+              <Recording
+                key={message.audio_file}
+                file={message.audio_file}
+                duration={message.audio_duration_ms}
+              />
+            ) : (
+              message.source === "voice" && (
+                <span className="message-voice" title="Voice message">
+                  Voice
+                </span>
+              )
             )}
             {timeLabel(message.timestamp) && (
               <div className="message-time">{timeLabel(message.timestamp)}</div>

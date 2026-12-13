@@ -225,36 +225,51 @@ export function Recording({
     },
     [],
   );
-  useEffect(() => {
-    if (status !== "error") return;
-    const timer = setTimeout(() => setStatus("idle"), 2000);
-    return () => clearTimeout(timer);
-  }, [status]);
+  const playing = status === "playing";
+  const label = playing
+    ? "Pause recording"
+    : status === "error"
+      ? "Retry playback"
+      : "Play recording";
+
+  function togglePlayback() {
+    if (playing) {
+      audio.current?.pause();
+      setStatus("idle");
+      return;
+    }
+    if (!audio.current || status === "error") {
+      const player = new Audio(
+        "/api/audio/" + encodeURIComponent(file.split("/").pop() || file),
+      );
+      audio.current = player;
+      player.onended = () => setStatus("idle");
+      player.onerror = () => setStatus("error");
+    }
+    setStatus("playing");
+    void audio.current.play().catch((error) => {
+      if (error.name !== "AbortError") setStatus("error");
+    });
+  }
+
   return (
     <button
-      className="audio-playback-btn"
+      className="message-voice audio-playback-btn"
       type="button"
-      disabled={status === "playing"}
-      title={
-        duration ? `Duration: ${(duration / 1000).toFixed(1)}s` : undefined
-      }
-      onClick={() => {
-        audio.current?.pause();
-        const player = new Audio(
-          "/api/audio/" + encodeURIComponent(file.split("/").pop() || file),
-        );
-        audio.current = player;
-        player.onended = () => setStatus("idle");
-        player.onerror = () => setStatus("error");
-        setStatus("playing");
-        void player.play().catch(() => setStatus("error"));
-      }}
+      aria-label={label}
+      title={duration ? `${label} · ${(duration / 1000).toFixed(1)}s` : label}
+      onClick={togglePlayback}
     >
-      {status === "playing"
-        ? "⏸️ Playing..."
-        : status === "error"
-          ? "❌ Error"
-          : "Play recording"}
+      <svg
+        width="10"
+        height="10"
+        viewBox="0 0 12 12"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d={playing ? "M2 1h3v10H2zM7 1h3v10H7z" : "M2 1v10l9-5z"} />
+      </svg>
+      {status === "error" ? "Retry" : "Voice"}
     </button>
   );
 }
