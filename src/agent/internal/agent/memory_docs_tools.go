@@ -14,7 +14,7 @@ import (
 // With memory documents on, the foreground memory tools work on the
 // documents: save_memory adds an entry, forget_memory deletes an entry, a
 // topic or a record outright, and recall_memory searches the documents and
-// topics before the remaining records. Each document entry has an id made of
+// topics alongside the remaining records. Each document entry has an id made of
 // its file and a hash of its text, such as "user.md#3fa2c1d09b7e".
 
 func memoryDocEntryID(file, line string) string {
@@ -136,51 +136,59 @@ func (s *MemoryDocStore) DeleteEntry(id string) (bool, error) {
 	return false, nil
 }
 
-// recallResults returns document entries and topics that match query, or all
-// of them for a browse, and the topics whose content they return.
-func (s *MemoryDocStore) recallResults(query MemoryQuery) ([]MemoryResult, []string) {
+// recallResults collects document candidates without recording usage. The
+// caller knows which topics actually survived the final limit and rerank.
+func (s *MemoryDocStore) recallResults(query MemoryQuery) []MemoryResult {
 	s.mu.Lock()
 	docs, err := s.readLocked()
 	topics, topicsErr := s.readTopicsLocked()
 	s.mu.Unlock()
 	if err != nil || topicsErr != nil {
-		return nil, nil
+		return nil
 	}
 	var terms []string
-	for _, value := range append(append([]string{}, query.Tags...), query.Entities...) {
-		terms = append(terms, splitSearchTerms(value)...)
+	for _, values := range [][]string{query.Tags, nonGenericMemoryEntities(query.Entities)} {
+		for _, value := range values {
+			terms = append(terms, splitSearchTerms(value)...)
+		}
 	}
-	topical := len(terms) > 0
-	score := func(text string) int {
+	topical := memoryQueryHasTopicalTerms(query)
+	matches := func(text string) bool {
 		if !topical {
-			return 1
+			return true
 		}
 		lower := strings.ToLower(text)
-		n := 0
 		for _, term := range terms {
-			if term != "" && strings.Contains(lower, strings.ToLower(term)) {
-				n++
+			if term != "" && strings.Contains(lower, term) {
+				return true
 			}
 		}
-		return n
+		return false
 	}
-	type scored struct {
-		result MemoryResult
-		score  int
-	}
-	var hits []scored
-	for _, doc := range []struct{ file, typ, text string }{{"user.md", "profile", docs.User}, {"now.md", "fact", docs.Now}} {
-		for _, line := range memoryDocLines(doc.text) {
-			if n := score(line); n > 0 {
-				content := strings.TrimPrefix(line, "- ")
-				hits = append(hits, scored{MemoryResult{
-					ID: memoryDocEntryID(doc.file, line), Type: doc.typ, Status: "active", Title: doc.file,
+	// Consolidation preserves text, not the original save_memory type.
+	// A topic search can match either file even for a typed query.
+	lines := func(file, typ, text string, types ...string) []MemoryResult {
+		if !topical && !matchesAny(query.Types, types) {
+			return nil
+		}
+		var entries []MemoryResult
+		for _, line := range memoryDocLines(text) {
+			content := strings.TrimPrefix(line, "- ")
+			if matches(content) {
+				entries = append(entries, MemoryResult{
+					ID: memoryDocEntryID(file, line), Type: typ, Status: "active", Title: file,
 					Summary: content, Content: content, Priority: 100, Confidence: 1, MemoryScope: "document",
-				}, n + 1})
+				})
 			}
 		}
+		return entries
 	}
-	var used []string
+	user := lines("user.md", "profile", docs.User, "profile", "preference", "rule", "procedure")
+	now := lines("now.md", "fact", docs.Now, "fact")
+	results := interleaveMemoryResults(user, now)
+	if !topical && !matchesAny(query.Types, []string{"topic"}) {
+		return results
+	}
 	slugs := make([]string, 0, len(topics))
 	for slug := range topics {
 		slugs = append(slugs, slug)
@@ -191,20 +199,14 @@ func (s *MemoryDocStore) recallResults(query MemoryQuery) ([]MemoryResult, []str
 		if !topical && topic.State == "archived" {
 			continue
 		}
-		if n := score(topic.Summary + "\n" + topic.Body); n > 0 {
-			hits = append(hits, scored{MemoryResult{
+		if matches(topic.Summary + "\n" + topic.Body) {
+			results = append(results, MemoryResult{
 				ID: topic.file(), Type: "topic", Status: topic.State, Title: topic.file(),
 				Summary: topic.Summary, Content: topic.Body, Priority: 90, Confidence: 1, MemoryScope: "topic",
-			}, n})
-			used = append(used, slug)
+			})
 		}
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
-	results := make([]MemoryResult, len(hits))
-	for i, hit := range hits {
-		results[i] = hit.result
-	}
-	return results, used
+	return results
 }
 
 // memoryDocsSave adds a save_memory request to the documents when the

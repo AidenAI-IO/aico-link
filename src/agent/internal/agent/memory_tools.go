@@ -135,7 +135,7 @@ func RecallMemoryDescription(directShell bool) string {
 		notificationLine = "Notification-derived temporary memories are included automatically. Use this tool for remembered notification conclusions; when the exact original notification record is required, delegate via create_agent_task to read `/userdata/agent/memory/notifications/events/*.jsonl` without modifying it."
 	}
 	return strings.Join([]string{
-		"Recall temporary and long-term memories by tags, entities, or types. Leave arrays empty to match all.",
+		"Recall saved records, notifications, user documents and topics by tags, entities, or types. Leave arrays empty to match all.",
 		"Temporary memories are short-lived notification-derived conclusions and are returned with memory_scope=temporary; long-term memories are returned with memory_scope=long_term.",
 		"Use for remembered preferences, rules, procedures, facts, profile info, or screen content the user saved earlier with the device button.",
 		"When searching by topic, cast a wide net: include synonyms, aliases, related phrasings, and common Chinese/English variants of the topic in tags and entities (for example 猫/橘猫/宠物, reimbursement/报销/OA). Prefer several useful search terms over a single narrow word.",
@@ -152,7 +152,7 @@ func (t *RecallMemoryTool) ArgsSchema() map[string]any {
 	return objectArgsSchema(map[string]any{
 		"tags":     stringArrayArgSchema("Wide topic keywords for search: include synonyms, aliases, and related Chinese/English variants (e.g. 猫, 橘猫, 宠物, cat). Avoid empty filler."),
 		"entities": stringArrayArgSchema("Specific named things such as apps, accounts, services, or people; include alternate names when useful."),
-		"types":    stringArrayArgSchema("Memory categories: preference (likes/dislikes), rule (must/must-not), procedure (how-to), fact (stable info), profile (user background), screen_snapshot (screen content the user saved with the device button). Leave empty and pass no tags to get the most recently saved screen_snapshot entries first."),
+		"types":    stringArrayArgSchema("Memory categories: preference (likes/dislikes), rule (must/must-not), procedure (how-to), fact (stable info), profile (user background), screen_snapshot (screen content the user saved with the device button). Use only screen_snapshot without keywords for the latest saved screens, newest first. Other types guide relevance in keyword searches."),
 		"limit":    minIntegerArgSchema("Maximum number of memories to return.", 1),
 	})
 }
@@ -172,23 +172,14 @@ func (t *RecallMemoryTool) Call(ctx context.Context, input string) (string, erro
 	if userLimit <= 0 {
 		userLimit = 5
 	}
+	query.Types = nonEmptyStrings(query.Types)
+	screensOnly := query.screensOnly()
 	topical := memoryQueryHasTopicalTerms(query)
 	searchQuery := query
-	if topical {
+	if topical && !screensOnly {
 		searchQuery.Limit = recallCandidateLimit(userLimit)
 	}
 
-	results := make([]MemoryResult, 0)
-	if t.temporary != nil {
-		temporary, err := t.temporary.Search(ctx, searchQuery)
-		if err != nil {
-			return "", err
-		}
-		for i := range temporary {
-			temporary[i].MemoryScope = "temporary"
-		}
-		results = append(results, temporary...)
-	}
 	longTerm, err := t.store.Search(ctx, searchQuery)
 	if err != nil {
 		return "", err
@@ -196,46 +187,34 @@ func (t *RecallMemoryTool) Call(ctx context.Context, input string) (string, erro
 	for i := range longTerm {
 		longTerm[i].MemoryScope = "long_term"
 	}
-	results = append(results, longTerm...)
-	sort.SliceStable(results, func(i, j int) bool {
-		si := recallMemoryResultScore(query, results[i])
-		sj := recallMemoryResultScore(query, results[j])
-		if si != sj {
-			return si > sj
-		}
-		if results[i].MemoryScope != results[j].MemoryScope {
-			// A topical match prefers the fresher temporary conclusion. A
-			// browse by type prefers what the user saved over notifications.
-			return (results[i].MemoryScope == "temporary") == topical
-		}
-		if results[i].Priority != results[j].Priority {
-			return results[i].Priority > results[j].Priority
-		}
-		return results[i].ID < results[j].ID
-	})
-	if !topical {
-		results = capTemporaryRecallResults(results, userLimit)
-	} else if len(results) > userLimit {
-		if t.rerankModel != nil {
-			if reranked, err := t.rerankRecallResults(ctx, query, results, userLimit); err == nil {
-				results = reranked
-			} else {
-				logging.Infof("agent", "memory", "recall_memory rerank fallback error=%s candidates=%d limit=%d", memoryRequestJudgmentErrorKind(err), len(results), userLimit)
-				results = results[:userLimit]
+	// Only Quick Capture writes saved screens, always to the long-term
+	// store. Preserve its relevance and capture-time order through the limit.
+	results := longTerm
+	if !screensOnly {
+		var temporary, entries []MemoryResult
+		if t.temporary != nil {
+			temporary, err = t.temporary.Search(ctx, searchQuery)
+			if err != nil {
+				return "", err
 			}
-		} else {
-			results = results[:userLimit]
+			for i := range temporary {
+				temporary[i].MemoryScope = "temporary"
+			}
 		}
-	}
-	if memoryDocsEnabled() {
-		// Document entries and topics come first; recalling a topic's content
-		// counts as using it.
-		if docs := memoryDocStoreFor(t.store); docs != nil {
-			found, used := docs.recallResults(query)
-			if len(found) > 0 {
-				results = append(found, results...)
-				if len(results) > userLimit {
-					results = results[:userLimit]
+		docs := memoryDocStoreFor(t.store)
+		if memoryDocsEnabled() && docs != nil {
+			entries = docs.recallResults(query)
+		}
+		if topical {
+			results = t.topicalResults(ctx, query, longTerm, temporary, entries, userLimit)
+		} else {
+			results = browseMemoryResults(longTerm, temporary, entries, userLimit)
+		}
+		if docs != nil {
+			var used []string
+			for _, result := range results {
+				if result.MemoryScope == "topic" {
+					used = append(used, topicSlugFromFile(result.ID))
 				}
 			}
 			docs.TouchTopics(used)
@@ -345,19 +324,92 @@ func (t *RecallMemoryTool) rerankRecallResults(ctx context.Context, query Memory
 	return out, nil
 }
 
-// recallMemoryResultScore ranks merged results. Without topical terms every
-// result matched only by type, so all score alike and scope decides the order.
-func recallMemoryResultScore(query MemoryQuery, result MemoryResult) int {
-	if !memoryQueryHasTopicalTerms(query) {
-		return 0
+func (t *RecallMemoryTool) topicalResults(ctx context.Context, query MemoryQuery, longTerm, temporary, entries []MemoryResult, limit int) []MemoryResult {
+	results := rankMemoryCandidates(query, longTerm, temporary, entries)
+	// Document hits can compete in an existing rerank, but cannot turn
+	// a local lookup into a new model call.
+	if t.rerankModel != nil && len(longTerm)+len(temporary) > limit && len(results) > limit {
+		candidates := results[:min(len(results), recallCandidateLimit(limit))]
+		reranked, err := t.rerankRecallResults(ctx, query, candidates, limit)
+		if err == nil {
+			return reranked
+		}
+		logging.Infof("agent", "memory", "recall_memory rerank fallback error=%s candidates=%d limit=%d", memoryRequestJudgmentErrorKind(err), len(candidates), limit)
 	}
-	score := scoreMemoryEntry(query, memoryIndexEntry{
-		Type: result.Type, Tags: result.Tags, Entities: result.Entities, Summary: result.Summary,
-	}, parsedMemoryMarkdown{Title: result.Title, Content: result.Content})
-	if score > 0 && result.MemoryScope == "temporary" {
-		score++
+	return results[:min(len(results), limit)]
+}
+
+// Keep each source's stable order on ties. A split-word or Chinese bigram
+// match in a document ranks below a full search term in any source.
+func rankMemoryCandidates(query MemoryQuery, sources ...[]MemoryResult) []MemoryResult {
+	var ranked []scoredMemoryResult
+	for _, source := range sources {
+		for _, r := range source {
+			title := r.Title
+			if r.MemoryScope == "document" || r.MemoryScope == "topic" {
+				title = "" // File names are not memory content.
+			}
+			score := scoreMemoryEntry(query, memoryIndexEntry{
+				Type: r.Type, Tags: r.Tags, Entities: r.Entities, Summary: r.Summary,
+			}, parsedMemoryMarkdown{Title: title, Content: r.Content})
+			ranked = append(ranked, scoredMemoryResult{Result: r, Score: score})
+		}
 	}
-	return score
+	sort.SliceStable(ranked, func(i, j int) bool {
+		a, b := ranked[i], ranked[j]
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		return a.Result.MemoryScope == "temporary" && b.Result.MemoryScope != "temporary"
+	})
+	results := make([]MemoryResult, 0, len(ranked))
+	for _, candidate := range ranked {
+		results = append(results, candidate.Result)
+	}
+	return uniqueRecallResults(results)
+}
+
+// Alternate saved records and document entries before applying the existing
+// notification budget. Neither a long profile nor a record backlog monopolizes a browse.
+func browseMemoryResults(longTerm, temporary, entries []MemoryResult, limit int) []MemoryResult {
+	saved := interleaveMemoryResults(longTerm, entries)
+	return capTemporaryRecallResults(uniqueRecallResults(append(saved, temporary...)), limit)
+}
+
+func interleaveMemoryResults(a, b []MemoryResult) []MemoryResult {
+	results := make([]MemoryResult, 0, len(a)+len(b))
+	for i := 0; i < max(len(a), len(b)); i++ {
+		if i < len(a) {
+			results = append(results, a[i])
+		}
+		if i < len(b) {
+			results = append(results, b[i])
+		}
+	}
+	return results
+}
+
+// The same line can exist in a document and its source record during
+// consolidation. Keep separate captures even when their text is identical.
+func uniqueRecallResults(results []MemoryResult) []MemoryResult {
+	seen := make(map[string]bool)
+	textScope := make(map[string]string)
+	out := results[:0]
+	for _, r := range results {
+		if seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		if !isScreenMemoryType(r.Type) && !r.Sensitive {
+			text := strings.TrimSpace(r.Content)
+			if prev := textScope[text]; text != "" && prev != "" && (prev == "document" || r.MemoryScope == "document") {
+				continue
+			}
+			textScope[text] = r.MemoryScope
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // capTemporaryRecallResults trims a browse-style recall to limit while keeping

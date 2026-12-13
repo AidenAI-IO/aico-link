@@ -208,21 +208,25 @@ The `reflection.yaml` and `reflection.lock` names are retained for upgrade compa
 
 ## User Memory Recall
 
-`recall_memory` searches both temporary and long-term records. Topic terms in
-`tags` and `entities` can match either metadata field, so classifying a term
-differently at save and recall time does not make the record inaccessible.
-Matches in the requested field receive more weight than matches in the other
-field; title, summary, and content matches also contribute to relevance.
-The same relevance scoring is used when merging results from both stores.
-Active-state and expiry checks still apply, and a matching type alone cannot
-make an unrelated record satisfy a topical query.
+`recall_memory` searches saved records, temporary notification facts, entries
+in `user.md` and `now.md`, and topics. A query with only `screen_snapshot` in
+`types` searches saved screens exclusively. It ranks them by relevance, then
+by capture time, newest first. Without keywords it returns the newest screens.
+An empty result means no saved screen matched the query.
 
-For a topical query, an equally relevant temporary record ranks ahead of a
-long-term one. A browse with only `types` or no terms matches every record
-equally, so long-term records come first and temporary records fill at most
-half of the limit when long-term records are available. A backlog of
-notification conclusions therefore cannot push the user's saved preferences
-out of the results.
+For other topical queries, types guide ranking. A preference saved in
+`user.md` can still match even though its document entry has type `profile`.
+Terms in `tags` and `entities` can match either metadata field, with more
+weight given to the requested field. Titles, summaries and content also
+contribute to relevance. A type match alone cannot satisfy a topical query.
+Active-state and expiry checks still apply to records.
+
+Documents and records compete in the same ranking before the result limit.
+On ties, temporary facts precede long-term records. A model rerank that would
+already run for matching records can also select documents and topics. Only
+returned topics count as used. A browse without keywords alternates saved
+records and compatible document entries. Temporary results take up to half
+the slots and can fill any remaining ones.
 
 Explicit requests to remember information or a rule for future conversations
 require a successful `save_memory` call before the Agent confirms persistence.
