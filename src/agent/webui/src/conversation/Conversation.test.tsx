@@ -61,6 +61,40 @@ afterEach(() => {
 });
 
 describe("React conversation", () => {
+  it("shows a user recording once alongside other attachments", () => {
+    const transcript = "Read this document";
+    const play = vi.fn().mockResolvedValue(undefined);
+    const pause = vi.fn();
+    const Audio = vi.fn(function () {
+      return { play, pause };
+    });
+    vi.stubGlobal("Audio", Audio);
+    const { container } = mount([
+      {
+        ...message("input", "user", transcript),
+        source: "voice",
+        audio_file: "recording.wav",
+        attachments: [
+          { kind: "audio", transcript },
+          { kind: "file", name: "notes.txt", download_url: "/share/notes.txt" },
+        ],
+      },
+    ]);
+    expect(screen.getByText(transcript, { exact: false }).textContent).toBe(
+      transcript,
+    );
+    expect(container.querySelector("audio")).toBeNull();
+    expect(screen.getByRole("link", { name: "notes.txt" })).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Play recording" });
+    expect(screen.getByText("Voice")).toBe(button);
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: "Pause recording" }));
+    expect(pause).toHaveBeenCalledOnce();
+    fireEvent.click(button);
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(Audio).toHaveBeenCalledOnce();
+  });
+
   it("keeps displaying tool output when screenshot metadata has unexpected JSON values", () => {
     mount([
       { ...message("call", "tool_call", ""), tool_name: "screenshot" },
