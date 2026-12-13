@@ -64,6 +64,7 @@ type Runtime struct {
 	userController          *useragent.Controller[RunRequest, RunResult]
 	workerOperations        sync.RWMutex
 	devicePermission        devicePermission
+	activeClassicLease      *classicDeviceLease // scoped to the foreground loop under runGate
 	workerSessionsMu        sync.Mutex
 	workerSessions          map[string]*Runtime
 	workerProgress          workerProgressStore
@@ -1513,7 +1514,11 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	loopCtx := context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
 	if r.userController != nil && req.Worker == nil {
 		lease := &classicDeviceLease{permission: &r.devicePermission}
-		defer lease.release()
+		r.activeClassicLease = lease
+		defer func() {
+			lease.release()
+			r.activeClassicLease = nil
+		}()
 		loopCtx = context.WithValue(loopCtx, classicDeviceLeaseKey{}, lease)
 	}
 	if req.LiveActivityEventHandler != nil {
@@ -1827,10 +1832,11 @@ func (r *Runtime) uiGroundingEnabled() bool {
 	return r.ConfigSnapshot().UIGroundingEnabledOrDefault()
 }
 
-// Classic only borrows the device for the capture. Release it before waiting
-// for the turn decision or the model. A GUI Worker already owns its device.
+// A steer runs between tool calls and can reuse the current Classic lease.
+// Before the first device command, borrow permission only for the capture.
+// GUI Workers already own their device for the execution segment.
 func (r *Runtime) readStateScreenshot(tool langtools.Tool, ground bool) (string, error) {
-	if r.userController != nil {
+	if r.userController != nil && !r.activeClassicLease.held() {
 		release, _, _ := r.devicePermission.tryAcquire("")
 		if release == nil {
 			return "", fmt.Errorf("device busy")

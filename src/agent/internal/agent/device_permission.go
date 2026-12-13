@@ -58,8 +58,12 @@ type classicDeviceLease struct {
 
 // Device CLI callbacks for a shell are serialized and joined before the tool
 // returns. The foreground loop executes tool calls sequentially.
+func (l *classicDeviceLease) held() bool {
+	return l != nil && l.unlock != nil
+}
+
 func (l *classicDeviceLease) enter() *ToolError {
-	if l.unlock != nil {
+	if l.held() {
 		return nil
 	}
 	unlock, _, owner := l.permission.tryAcquire("")
@@ -77,7 +81,7 @@ func (l *classicDeviceLease) enter() *ToolError {
 }
 
 func (l *classicDeviceLease) release() {
-	if l.unlock != nil {
+	if l.held() {
 		l.unlock()
 		l.unlock = nil
 	}
