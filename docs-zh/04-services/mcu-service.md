@@ -10,8 +10,8 @@ sidebar_position: 7
 `/run/mcu_service/mcu_service.sock`（`0660 root:aico`）；Agent 通过 USB ECM 或回环 HTTP
 提供相同的操作。
 
-MCU 的实现维护在 `aiden-mcu` 中。要使用全部功能，需要同时安装新的 RV 业务软件包和包含 LED 扩展的 MCU 镜像。
-旧版 MCU 镜像仍支持电池/定时器/唤醒处理；GET_LED 会报告 `UNSUPPORTED`。本页描述的是源码实现和离线验证，
+MCU 的实现维护在 `aico-mcu` 中。要使用全部功能，需要同时安装更新后的 RV 业务软件包和包含 LED 及充电控制扩展的 SCH V2 MCU 镜像。
+旧版 MCU 镜像仍支持电池/定时器/唤醒处理；不支持 LED 的镜像会对 GET_LED 返回 `UNSUPPORTED`。本页描述的是源码实现和离线验证，
 并不代表某块开发板已经烧录或已经测量过其关机时序。
 
 ## 应用操作
@@ -122,6 +122,23 @@ tail -F /userdata/agent/log/agent.log
 定时器事件必须能通过 `/api/mcu/events` 看到，且不激活语音。重启 Agent 并重新加载其语音配置，验证已处理过的事件不会重复触发。
 烧录后验证脚本的 `--expect-source touch_key` 和 `--expect-source asr` 只检查事件转发；
 它们不能证明录音、云端识别或语音输出成功。RV 断电时，ASR 模块的提示音不作为验收标准。
+
+## USB 充电策略
+
+在 SCH V2 上，`mcu_service` 运行时每 500 毫秒检查一次 `/sys/class/udc/*/state`。
+进入 READY 后，一旦检测到 J3 接入 USB 主机，服务就发送 [0x0F SET_CHARGING](https://github.com/AidenAI-IO/aico-mcu/blob/main/docs/protocol-v1.md#commands-and-payloads)，参数为 `00`，禁止充电。
+USB 总线挂起仍视为已连接。只有连续三秒处于 `not attached` 状态，服务才发送 `01` 允许充电，
+避免 HID 配置切换时的短暂断连触发充电。读数缺失或状态未知不计入断开时间。
+判断依据是 USB 数据连接，而不是视频信号、ECM 流量或单纯的 5 V 供电。仅供电的充电器仍可为电池充电。
+
+服务会在启动和 UART 重连后同步充电设置，遇到暂时性错误会在五秒后重试。禁充期间每 30 秒重发一次禁充指令，
+以应对 UART 未断开但 MCU 已复位的情况。旧版 MCU 返回 `INVALID` 或 SCH V1 返回 `DENIED` 后，服务会停止发送此指令，直到下次重连。
+RV 断电再启动时 MCU 会保留上次设置，但 MCU 自身复位后默认允许充电。如果在 Linux 休眠或关机时拔线，
+服务只能等 Linux 唤醒或开机后再恢复充电。
+
+实机验证时，运行 `journalctl -fu aico-mcu-event.service`，接入手机或电脑后再拔线。
+确认 `SET_CHARGING` 日志依次显示 `enabled=false` 和 `enabled=true`。
+成功响应仅表示充电许可设置已确认，不代表实际已有充电电流；`GET_BATTERY` 报告的是最近一次采样的充电阶段。
 
 ## LED 扩展
 

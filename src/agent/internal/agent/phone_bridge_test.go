@@ -8,8 +8,39 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestPhoneBridgeHIDMonitorRecoversFromUnknown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var connected, known atomic.Bool
+		bridge := &PhoneBridge{
+			hidMonitorEnabled:  true,
+			hidConnectionState: func() (bool, bool) { return connected.Load(), known.Load() },
+		}
+		defer bridge.Close()
+		var notifications atomic.Int32
+		bridge.SetEnvironmentObserver(func(*PhoneEnvironment) { notifications.Add(1) })
+		synctest.Wait()
+		check := func(want int32) {
+			t.Helper()
+			time.Sleep(phoneBridgeHIDConnectionPollInterval)
+			synctest.Wait()
+			if got := notifications.Load(); got != want {
+				t.Fatalf("connected=%t known=%t: got %d notifications, want %d", connected.Load(), known.Load(), got, want)
+			}
+		}
+		check(1) // only the initial observer callback
+		known.Store(true)
+		check(2) // explicit detach ends the phone-ID fallback
+		connected.Store(true)
+		check(3)
+		check(3) // unchanged
+		connected.Store(false)
+		check(4)
+	})
+}
 
 func TestPhoneBridgeUpdateStateDoesNotExposeUnknownValues(t *testing.T) {
 	bridge := newPhoneBridgeForTest()

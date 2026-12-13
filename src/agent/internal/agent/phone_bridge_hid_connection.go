@@ -1,47 +1,8 @@
 package agent
 
-import (
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
-)
+import "time"
 
 const phoneBridgeHIDConnectionPollInterval = 500 * time.Millisecond
-
-func readHIDConnectionState() (bool, bool) {
-	controllers, err := filepath.Glob("/sys/class/udc/*/state")
-	if err != nil || len(controllers) == 0 {
-		return false, false
-	}
-	known := false
-	for _, path := range controllers {
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			continue
-		}
-		connected, stateKnown := hidUDCStateConnected(string(data))
-		if !stateKnown {
-			continue
-		}
-		known = true
-		if connected {
-			return true, true
-		}
-	}
-	return false, known
-}
-
-func hidUDCStateConnected(state string) (bool, bool) {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "attached", "powered", "reconnecting", "unauthenticated", "default", "addressed", "configured", "suspended":
-		return true, true
-	case "not attached":
-		return false, true
-	default:
-		return false, false
-	}
-}
 
 func (pb *PhoneBridge) ensureHIDConnectionMonitor() {
 	if pb == nil || !pb.hidMonitorEnabled {
@@ -63,14 +24,8 @@ func (pb *PhoneBridge) ensureHIDConnectionMonitor() {
 		return
 	default:
 	}
-	pb.refreshHIDConnectionNow()
-	pb.mu.Lock()
-	known := pb.hidConnectionKnown
-	pb.mu.Unlock()
-	if !known {
-		pb.hidMonitorMu.Unlock()
-		return
-	}
+	// The UDC may not be readable yet. Both callers refresh immediately;
+	// keep polling even if that first reading is unknown.
 	pb.hidMonitorRunning = true
 	pb.hidMonitorMu.Unlock()
 
@@ -87,11 +42,12 @@ func (pb *PhoneBridge) ensureHIDConnectionMonitor() {
 			case <-ticker.C:
 				pb.mu.Lock()
 				beforeID := pb.hidConnectionID
-				beforeConnected := pb.hidConnected
+				beforeKnown := pb.hidConnectionKnown
 				pb.mu.Unlock()
 				pb.refreshHIDConnectionNow()
 				pb.mu.Lock()
-				changed := beforeID != pb.hidConnectionID || beforeConnected != pb.hidConnected
+				// Even unknown -> detached changes the screen cache scope.
+				changed := beforeID != pb.hidConnectionID || beforeKnown != pb.hidConnectionKnown
 				pb.mu.Unlock()
 				if changed {
 					pb.notifyEnvironmentObserver()
