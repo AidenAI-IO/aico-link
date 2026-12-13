@@ -95,8 +95,9 @@ In voice mode, the Agent uses the audio service to:
 Each time capture opens or reinitializes, the service writes both RV1106 ADC ALC
 controls through ALSA and reads them back before enabling capture. A failed write
 or readback stops initialization rather than silently using the boot gain (`26`).
-Low, Medium and High use `14`, `18` and `22` respectively. Each control step adds 1.5 dB, so adjacent
-sensitivity levels differ by 6 dB. Low reduces input gain by 12 dB relative to High.
+Low, Medium and High use `22`, `26` and `30` respectively. Low matches the previous
+High and the gain for clients that omit `mic_sensitivity`. Each control step adds
+1.5 dB, so Medium and High add 6 dB and 12 dB relative to Low, before VQE.
 This is not a distance filter: quiet nearby speech also gets quieter.
 
 To verify the selected level, look for `mic_gain_verified` in
