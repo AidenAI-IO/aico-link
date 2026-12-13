@@ -238,7 +238,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[model_settings.decision]`: optional decision model switch, provider, write-only API key, minimum confidence, and connection test; OpenRouter also exposes its model ID and Base URL
 - `[voice_settings.classic.stt]`: provider, language and STT options
 - `[voice_settings.classic.tts]`: provider and playback options
-- `[voice_settings.classic.audio]`: socket, sample_rate, channels, bit_width, backend
+- `[voice_settings.classic.audio]`: socket, sample_rate, channels, bit_width, backend, mic_sensitivity
 - `[voice_settings.classic.audio_archive]`: optional STT recording archive settings
 - `[voice_settings.realtime]`: selected realtime provider and session options
 - `[advanced_settings.hardware.frame_service]`: whether Frame Service keeps capture STREAMON between screenshots
@@ -1036,6 +1036,7 @@ offline; it reads the key from `TYPESAFE_API_KEY`.
 | `channels`         | `1`                                     | Number of channels                                                                                                                                                                                                            |
 | `bit_width`        | `16`                                    | Bit width                                                                                                                                                                                                                     |
 | `backend`           | `auto`                                  | Recording and playback backend. `auto` uses `audio_service` on the board and host recorder/player commands in desktop/PC mode through the ADB input backend or environment bridge. Use `audio_service` or `local` to force both directions to one backend. |
+| `mic_sensitivity` | `low` | Choose `low`, `medium` or `high` in **Conversation & tools → Microphone sensitivity**. Low reduces pickup of distant voices when speaking close to the board. Classic and Realtime share this setting; it takes effect the next time the board microphone opens. It does not affect browser or PC microphones, wake word detection or speaker volume. |
 
 ## `[voice_settings.realtime]`
 

@@ -305,11 +305,12 @@ func (d STT) TranscriptionTestRequest(wavData []byte) agent.STTTranscriptionTest
 }
 
 type Audio struct {
-	Socket     string `json:"socket"`
-	SampleRate int    `json:"sample_rate"`
-	Channels   int    `json:"channels"`
-	BitWidth   int    `json:"bit_width"`
-	Backend    string `json:"backend"`
+	MicSensitivity string `json:"mic_sensitivity"`
+	Socket         string `json:"socket"`
+	SampleRate     int    `json:"sample_rate"`
+	Channels       int    `json:"channels"`
+	BitWidth       int    `json:"bit_width"`
+	Backend        string `json:"backend"`
 }
 
 func (d Audio) backend() string {
@@ -596,11 +597,12 @@ func (d Config) ToAgentConfig() agent.Config {
 			EngineModelType: d.STT.EngineModelType,
 		},
 		Audio: agent.AudioConfig{
-			Socket:     d.Audio.Socket,
-			SampleRate: d.Audio.SampleRate,
-			Channels:   d.Audio.Channels,
-			BitWidth:   d.Audio.BitWidth,
-			Backend:    d.Audio.backend(),
+			MicSensitivity: d.Audio.MicSensitivity,
+			Socket:         d.Audio.Socket,
+			SampleRate:     d.Audio.SampleRate,
+			Channels:       d.Audio.Channels,
+			BitWidth:       d.Audio.BitWidth,
+			Backend:        d.Audio.backend(),
 		},
 		VoiceModel: agent.VoiceModelConfig{
 			Provider:               d.VoiceModel.Provider,
@@ -994,11 +996,12 @@ func FromAgentConfig(cfg agent.Config) Config {
 			EngineModelType: cfg.STT.EngineModelType,
 		},
 		Audio: Audio{
-			Socket:     cfg.Audio.SocketOrDefault(),
-			SampleRate: cfg.Audio.SampleRateOrDefault(),
-			Channels:   cfg.Audio.ChannelsOrDefault(),
-			BitWidth:   cfg.Audio.BitWidthOrDefault(),
-			Backend:    cfg.Audio.BackendOrDefault(),
+			MicSensitivity: cfg.Audio.MicSensitivityOrDefault(),
+			Socket:         cfg.Audio.SocketOrDefault(),
+			SampleRate:     cfg.Audio.SampleRateOrDefault(),
+			Channels:       cfg.Audio.ChannelsOrDefault(),
+			BitWidth:       cfg.Audio.BitWidthOrDefault(),
+			Backend:        cfg.Audio.BackendOrDefault(),
 		},
 		VoiceModel: VoiceModel{
 			Provider:               cfg.VoiceModel.Provider,

@@ -104,6 +104,8 @@ func ParseConfigValidationErrors(err error) []ConfigValidationError {
 		field = "audio.channels"
 	case strings.Contains(errMsg, "audio.bit_width"):
 		field = "audio.bit_width"
+	case strings.Contains(errMsg, "audio.mic_sensitivity"):
+		field = "audio.mic_sensitivity"
 	case strings.Contains(errMsg, "audio.backend"):
 		field = "audio.backend"
 	case strings.Contains(errMsg, "hid.input_backend"):

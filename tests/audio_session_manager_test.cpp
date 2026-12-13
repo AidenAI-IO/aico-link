@@ -21,6 +21,21 @@ TEST_CASE("AudioRecordSession captures at 16 kHz for a 24 kHz target") {
     session.join();
 }
 
+TEST_CASE("Recording sensitivity changes hardware gain before realtime resampling") {
+    auto gain = [](const char* request) {
+        aico::AudioFormat fmt;
+        REQUIRE(aico::audio_format_from_json(request, &fmt));
+        aico::AudioRecordSession session(1, fmt);
+        return session.hardware_capture_config().mic_alc_volume;
+    };
+    const int low = gain(R"({"mic_sensitivity":"low","sample_rate":24000})");
+    const int medium = gain(R"({"mic_sensitivity":"medium"})");
+    const int high = gain(R"({"mic_sensitivity":"high"})");
+    CHECK(low < medium);
+    CHECK(medium < high);
+    CHECK(high == gain("{}"));
+}
+
 TEST_CASE("AudioRecordSession waits for capture tail before reporting EOF") {
     aico::AudioFormat fmt;
     aico::AudioRecordSession session(2, fmt);

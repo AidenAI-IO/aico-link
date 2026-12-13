@@ -331,8 +331,9 @@ type = "ekho"                # Local Ekho CLI and Mandarin voice data required
 provider = "ekho-local"
 # speed = 1.0                 # 0.5 - 2.0; Ekho baseline: -s 20 --english-speed -10 -a 0
 
-# Audio service configuration for Classic Mode
+# Audio service configuration shared by Classic and Realtime modes
 [voice_settings.classic.audio]
+# mic_sensitivity = "low" # Board microphone: low (nearby speech), medium, or high
 # socket = "/run/audio_service/audio_service.sock"
 # sample_rate = 16000
 # channels = 1

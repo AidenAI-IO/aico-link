@@ -12,6 +12,7 @@
 #include <linux/v4l2-subdev.h>
 #include <linux/videodev2.h>
 #include <poll.h>
+#include <sound/asound.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string>
@@ -727,6 +728,48 @@ bool WakeupListener::is_running() const {
 
 // --- AudioCapture ---
 
+// Rockit's AMIX can report success for a rejected integer value. Write
+// the codec control directly and check what ALSA returns before capture.
+static bool set_mic_alc(int fd, const char* side, int gain) {
+    snd_ctl_elem_value control{};
+    control.id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+    char* name = reinterpret_cast<char*>(control.id.name);
+    snprintf(name, sizeof(control.id.name), "ADC ALC %s Volume", side);
+    control.value.integer.value[0] = gain;
+    int rc = xioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &control);
+    if (rc < 0 && errno == ENOENT) {
+        // Older kernels omit the Volume suffix.
+        snprintf(name, sizeof(control.id.name), "ADC ALC %s", side);
+        rc = xioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &control);
+    }
+    if (rc < 0 || xioctl(fd, SNDRV_CTL_IOCTL_ELEM_READ, &control) < 0) {
+        AICO_LOG_ERROR("recording", "mic_gain_failed", "side=%s requested=%d error=%s",
+                       side, gain, strerror(errno));
+        return false;
+    }
+    const long actual = control.value.integer.value[0];
+    if (actual != gain) {
+        AICO_LOG_ERROR("recording", "mic_gain_mismatch", "side=%s requested=%d actual=%ld",
+                       side, gain, actual);
+        return false;
+    }
+    return true;
+}
+
+static bool set_mic_gain(int card, int gain) {
+    const std::string path = "/dev/snd/controlC" + std::to_string(card);
+    int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        AICO_LOG_ERROR("recording", "mic_mixer_open_failed", "path=%s error=%s",
+                       path.c_str(), strerror(errno));
+        return false;
+    }
+    const bool ok = set_mic_alc(fd, "Left", gain) && set_mic_alc(fd, "Right", gain);
+    close(fd);
+    if (ok) AICO_LOG_INFO("recording", "mic_gain_verified", "card=%d alc=%d", card, gain);
+    return ok;
+}
+
 class AudioCaptureImpl {
 public:
     std::atomic<bool> running{false};
@@ -827,8 +870,11 @@ bool AudioCapture::init(const AudioConfig& config) {
         maybe_sys_deinit();
         return false;
     }
-    RK_MPI_AMIX_SetControl(impl_->dev_id, "ADC ALC Left Volume", (char*)"22");
-    RK_MPI_AMIX_SetControl(impl_->dev_id, "ADC ALC Right Volume", (char*)"22");
+    if (!set_mic_gain(impl_->dev_id, config.mic_alc_volume)) {
+        RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
+        maybe_sys_deinit();
+        return false;
+    }
 
     ret = RK_MPI_AI_Enable(impl_->dev_id);
     if (ret != RK_SUCCESS) {

@@ -156,11 +156,12 @@ func DefaultConfig() Config {
 			Language: defaultSTTLanguage,
 		},
 		Audio: AudioConfig{
-			Socket:     defaultAudioSocket,
-			SampleRate: defaultAudioSampleRate,
-			Channels:   defaultAudioChannels,
-			BitWidth:   defaultAudioBitWidth,
-			Backend:    AudioBackendAuto,
+			MicSensitivity: micSensitivityLow,
+			Socket:         defaultAudioSocket,
+			SampleRate:     defaultAudioSampleRate,
+			Channels:       defaultAudioChannels,
+			BitWidth:       defaultAudioBitWidth,
+			Backend:        AudioBackendAuto,
 		},
 		VoiceModel: VoiceModelConfig{
 			Provider:          defaultVoiceModelProvider,

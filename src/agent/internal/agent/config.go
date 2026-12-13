@@ -408,11 +408,12 @@ type STTConfig struct {
 }
 
 type AudioConfig struct {
-	Socket     string `toml:"socket,omitempty"`
-	SampleRate int    `toml:"sample_rate,omitempty"`
-	Channels   int    `toml:"channels,omitempty"`
-	BitWidth   int    `toml:"bit_width,omitempty"`
-	Backend    string `toml:"backend,omitempty"`
+	MicSensitivity string `toml:"mic_sensitivity,omitempty"`
+	Socket         string `toml:"socket,omitempty"`
+	SampleRate     int    `toml:"sample_rate,omitempty"`
+	Channels       int    `toml:"channels,omitempty"`
+	BitWidth       int    `toml:"bit_width,omitempty"`
+	Backend        string `toml:"backend,omitempty"`
 }
 
 // VoiceModelConfig configures the realtime audio model used by the realtime
@@ -567,6 +568,19 @@ func firstEnv(keys ...string) string {
 		}
 	}
 	return ""
+}
+
+const (
+	micSensitivityLow    = "low"
+	micSensitivityMedium = "medium"
+	micSensitivityHigh   = "high"
+)
+
+func (a AudioConfig) MicSensitivityOrDefault() string {
+	if a.MicSensitivity == "" {
+		return micSensitivityLow
+	}
+	return a.MicSensitivity
 }
 
 func (a AudioConfig) SocketOrDefault() string {
@@ -1882,6 +1896,11 @@ func (c Config) Validate() error {
 	}
 	if _, ok := normalizeDeviceType(c.Device.DeviceType); !ok {
 		return fmt.Errorf("invalid device.device_type: %s (expected iOS, Android, macOS, windows, or linux)", c.Device.DeviceType)
+	}
+	switch c.Audio.MicSensitivityOrDefault() {
+	case micSensitivityLow, micSensitivityMedium, micSensitivityHigh:
+	default:
+		return fmt.Errorf("invalid audio.mic_sensitivity: %s (expected low, medium, or high)", c.Audio.MicSensitivity)
 	}
 	if _, err := normalizeAudioBackend(c.Audio.Backend); err != nil {
 		return err

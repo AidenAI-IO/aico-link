@@ -166,7 +166,7 @@ http://192.168.42.1
 - `[model_settings.decision]`：可选的决策模型开关、提供商、只写的 API key、最低置信度和连接测试；OpenRouter 还会暴露其模型 ID 和 Base URL
 - `[voice_settings.classic.stt]`：提供商、语言和 STT 选项
 - `[voice_settings.classic.tts]`：提供商和播放选项
-- `[voice_settings.classic.audio]`：socket、sample_rate、channels、bit_width、backend
+- `[voice_settings.classic.audio]`：socket、sample_rate、channels、bit_width、backend、mic_sensitivity
 - `[voice_settings.classic.audio_archive]`：可选的 STT 录音归档设置
 - `[voice_settings.realtime]`：所选的实时语音提供商和会话选项
 - `[advanced_settings.hardware.frame_service]`：Frame Service 是否在两次截图之间保持采集 STREAMON
@@ -721,6 +721,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 | `channels`         | `1`                                     | 声道数 |
 | `bit_width`        | `16`                                    | 位宽 |
 | `backend`           | `auto`                                  | 录音和播放后端。`auto` 在开发板上使用 `audio_service`，在桌面/PC 模式下通过 ADB 输入后端或环境桥接使用主机的录音/播放命令。使用 `audio_service` 或 `local` 可强制两个方向使用同一个后端。 |
+| `mic_sensitivity` | `low` | 在「对话与工具 → 麦克风灵敏度」中选择 `low`（低）、`medium`（中）或 `high`（高）。低档适合近距离说话，可减少远处人声干扰。经典模式和实时模式共用此设置，下次开启板载麦克风时生效。不会改变浏览器或电脑的麦克风、唤醒词检测或扬声器音量。 |
 
 ## `[voice_settings.realtime]`
 

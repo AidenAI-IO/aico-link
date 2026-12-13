@@ -82,6 +82,7 @@ socket = "/run/audio_service/audio_service.sock"
 sample_rate = 16000
 channels = 1
 bit_width = 16
+mic_sensitivity = "low"
 ```
 
 在语音模式下，Agent 使用音频服务完成以下步骤：
@@ -90,6 +91,15 @@ bit_width = 16
 2. 读取 PCM 数据块；
 3. 使用 RKNN Silero VAD 检测语音边界；
 4. 需要播放时，启动播放会话并写入 PCM。
+
+每次打开或重新初始化麦克风时，录音服务都会在开启采集之前通过 ALSA 写入并回读 RV1106 左右声道的 ADC ALC 增益。写入或回读校验失败时会停止初始化，避免在用户不知情的情况下使用开机增益（`26`）。低、中、高三档对应的控制值分别为 `14`、`18` 和 `22`，每级相差 1.5 dB。与高档相比，低档降低 12 dB，中档降低 6 dB。这不是按距离过滤人声；近处轻声说话的音量也会降低。
+
+要验证所选档位，请在 `/var/log/audio_service/audio_service.log` 中查找 `mic_gain_verified`，并在录音期间检查左右声道的控制值：
+
+```bash
+amixer -c rv1106acodec sget 'ADC ALC Left'
+amixer -c rv1106acodec sget 'ADC ALC Right'
+```
 
 ## 采集语音处理（VQE）
 

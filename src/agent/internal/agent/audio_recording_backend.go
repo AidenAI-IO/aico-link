@@ -28,6 +28,13 @@ func newAudioRecordingBackendFromConfig(cfg Config, service *AudioServiceClient,
 	case AudioBackendLocal:
 		return newLocalAudioRecordingBackend(logger)
 	default:
+		// The server can share its client with playback and other sessions.
+		// Bind the gain to this recorder without changing their configuration.
+		if level := cfg.Audio.MicSensitivityOrDefault(); service != nil && level != service.micSensitivity {
+			recorder := *service
+			recorder.micSensitivity = level
+			return &recorder
+		}
 		return service
 	}
 }

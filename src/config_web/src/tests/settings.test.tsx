@@ -13,6 +13,7 @@ import {
   recordLabel,
   selectModel,
 } from '../pages/Models';
+import { ConversationPage } from '../pages/Settings';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -141,6 +142,27 @@ it('expires only the toast invocation that scheduled its timer', async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+it('saves only microphone sensitivity from the conversation page, defaulting to Low', async () => {
+  const writes: Configuration[] = [];
+  const { props, mount } = setup(
+    async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (options?.method === 'PATCH') {
+        const config = JSON.parse(String(options.body)).config;
+        writes.push(config);
+        return { config, apply: 'live' };
+      }
+      return {};
+    },
+    { audio: { sample_rate: 16000 } },
+  );
+  mount(<ConversationPage {...props} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Microphone sensitivity Low' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Medium' }));
+  await act(flush);
+  expect(writes).toEqual([{ audio: { mic_sensitivity: 'medium' } }]);
+  expect(screen.getByRole('button', { name: 'Microphone sensitivity Medium' })).toBeTruthy();
 });
 it('keeps staged choices through observations, restores focus and rolls back a rejected choice', async () => {
   let outcome: 'staged' | 'failed' = 'staged';
