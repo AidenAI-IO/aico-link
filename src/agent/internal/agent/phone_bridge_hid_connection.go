@@ -1,47 +1,8 @@
 package agent
 
-import (
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
-)
+import "time"
 
 const phoneBridgeHIDConnectionPollInterval = 500 * time.Millisecond
-
-func readHIDConnectionState() (bool, bool) {
-	controllers, err := filepath.Glob("/sys/class/udc/*/state")
-	if err != nil || len(controllers) == 0 {
-		return false, false
-	}
-	known := false
-	for _, path := range controllers {
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			continue
-		}
-		connected, stateKnown := hidUDCStateConnected(string(data))
-		if !stateKnown {
-			continue
-		}
-		known = true
-		if connected {
-			return true, true
-		}
-	}
-	return false, known
-}
-
-func hidUDCStateConnected(state string) (bool, bool) {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "attached", "powered", "reconnecting", "unauthenticated", "default", "addressed", "configured", "suspended":
-		return true, true
-	case "not attached":
-		return false, true
-	default:
-		return false, false
-	}
-}
 
 func (pb *PhoneBridge) ensureHIDConnectionMonitor() {
 	if pb == nil || !pb.hidMonitorEnabled {

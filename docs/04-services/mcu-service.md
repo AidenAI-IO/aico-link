@@ -12,10 +12,11 @@ commands. Local applications use
 `/run/mcu_service/mcu_service.sock` (`0660 root:aico`); the Agent exposes the
 same operations over USB ECM or loopback HTTP.
 
-The MCU implementation is maintained in `aiden-mcu`. Install both the new RV
-business package and an MCU image containing the LED extension to exercise
-all features. Older MCU images continue to support battery/timer/wake handling;
-GET_LED reports `UNSUPPORTED`. This page describes source implementation and
+The MCU implementation is maintained in `aico-mcu`. To use all features, install
+both the updated RV business package and an SCH V2 MCU image with the LED and
+charging extensions. Older MCU images continue to support battery/timer/wake
+handling; GET_LED reports `UNSUPPORTED` on images without LED support.
+This page describes source implementation and
 offline validation, not a claim that a particular board has been flashed or
 its shutdown timing measured.
 
@@ -174,6 +175,30 @@ that an already handled event is not repeated. The post-flash runner's
 `--expect-source touch_key` and `--expect-source asr` check event forwarding only;
 they do not prove that recording, cloud recognition or speech output succeeded.
 Audible ASR-module feedback is not an acceptance criterion while RV is powered off.
+
+## USB charging policy
+
+On SCH V2, `mcu_service` checks `/sys/class/udc/*/state` every 500 ms while
+running. Once READY, it sends [0x0F SET_CHARGING](https://github.com/AidenAI-IO/aico-mcu/blob/main/docs/protocol-v1.md#commands-and-payloads)
+with `00` when a USB host is
+detected on J3, including when the USB bus is suspended. It sends `01` to allow
+charging after three seconds of `not attached`, so a brief HID profile change
+does not switch charging on. Missing or unknown readings do not count as a
+disconnect. This detects USB data attachment, not video, ECM traffic or 5 V
+alone. A power-only supply can still charge the battery.
+
+The service synchronizes on startup and UART reconnect, retries transient
+errors after five seconds, and reasserts disable every 30 seconds in case the
+MCU reset without closing the UART. An older MCU (`INVALID`) or SCH V1
+(`DENIED`) stops these requests until reconnect. The MCU retains its last
+setting across RV power cycles but defaults to enabled on MCU reset. If USB is
+unplugged while Linux is asleep or off, the service can only restore charging
+once Linux resumes or boots.
+
+To check on hardware, follow `journalctl -fu aico-mcu-event.service`, connect
+a phone or computer, then disconnect it. Look for `SET_CHARGING` confirmations
+with `enabled=false` then `enabled=true`. Success confirms charger permission,
+not current flow; `GET_BATTERY` reports the last sampled charging phase.
 
 ## LED extension
 

@@ -104,6 +104,7 @@ type mutation struct {
 type Service struct {
 	mu                    sync.Mutex
 	suspendMu             sync.Mutex
+	resumePending         bool // protected by suspendMu; WAKEUP can set Ready before RESUME
 	ctx                   context.Context
 	cancel                context.CancelFunc
 	events                *EventStore
@@ -445,6 +446,11 @@ func (s *Service) suspendOperation(ctx context.Context, op string) Response {
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
+	if cmd == SuspendPrepare {
+		// Even a lost PREPARE reply can leave a grant active. Keep automatic
+		// UART writes paused until the power worker confirms cleanup.
+		s.resumePending = true
+	}
 	f, err := link.Request(requestCtx, cmd, nil)
 	if err != nil {
 		r := errorResponse(err)
@@ -470,8 +476,11 @@ func (s *Service) suspendOperation(ctx context.Context, op string) Response {
 			return errorResponse(&APIError{Status: "BUSY", Message: "wake or shutdown arrived during suspend preparation"})
 		}
 		s.state = Sleeping
-	} else if s.state == Sleeping {
-		s.state = Ready
+	} else {
+		s.resumePending = false
+		if s.state == Sleeping {
+			s.state = Ready
+		}
 	}
 	s.mu.Unlock()
 	stateResult := s.State()
@@ -561,6 +570,10 @@ func (s *Service) execute(ctx context.Context, cmd byte, p []byte, mutating bool
 	}
 	result := Response{Status: "OK"}
 	switch cmd {
+	case SetCharging:
+		if len(data) != 1 {
+			return bad()
+		}
 	case GetBattery:
 		if len(data) != 6 || (data[1] > 100 && data[1] != 255) || data[4] > 3 || data[5] != 0 {
 			return bad()

@@ -73,6 +73,7 @@ func main() {
 		if err == nil {
 			link := mcu.NewLink(uart)
 			service.Attach(link)
+			go service.MonitorUSBCharging(link)
 			log.Printf("MCU UART connected: %s", *port)
 			err = link.Run(ctx)
 			service.Detach()
