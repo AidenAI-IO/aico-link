@@ -115,7 +115,7 @@ Every recording session enables the Rockchip VQE pipeline configured by
 (`overlay-debian/usr/share/aico/audio/config_aivqe.json`). AEC uses the
 digital loopback of the playback path as its reference. The other enabled
 stages are residual echo suppression (`aes`), noise reduction (`anr`),
-automatic gain control (`agc`), and dereverberation (`dereverb`).
+and dereverberation (`dereverb`).
 
 Several settings in this file are tuned for capture quality with the onboard
 microphone:
@@ -127,8 +127,10 @@ microphone:
 - `anr.fGmin` is `0.2` (about -14 dB) instead of `0.01`. The lower floor
   gated the background to digital silence and cut weak syllables and word
   endings.
-- `agc.max_gain` is `12` dB instead of `25` dB to avoid amplifying residual
-  noise.
+- Automatic gain control (`agc`) is disabled by default so VQE does not boost
+  background speech during pauses. Adjust `mic_sensitivity` to change the
+  fixed input gain. The VQE configuration ships with the base rootfs, so
+  updating only the business package leaves the device's AGC setting unchanged.
 
 When retuning, compare recordings of the same speech with the speaker silent
 and while playing, and check both the background between words and quiet

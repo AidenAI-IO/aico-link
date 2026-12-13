@@ -69,7 +69,7 @@
       "method" : 0
     },
     "agc": {
-      "status" : "enable",
+      "status" : "disable",
       "attack_time"  : "float:200.0",
       "release_time" : "float:200.0",
       "attenuate_time" : "float:1000",

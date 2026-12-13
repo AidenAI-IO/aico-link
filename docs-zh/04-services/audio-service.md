@@ -106,7 +106,7 @@ amixer -c rv1106acodec sget 'ADC ALC Right'
 每个录音会话都会启用由 `/usr/share/aico/audio/config_aivqe.json`
 （`overlay-debian/usr/share/aico/audio/config_aivqe.json`）配置的 Rockchip VQE 管线。
 AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶段包括残余回声抑制（`aes`）、
-降噪（`anr`）、自动增益控制（`agc`）和去混响（`dereverb`）。
+降噪（`anr`）和去混响（`dereverb`）。
 
 该文件中的若干设置针对板载麦克风的采集质量进行了调优：
 
@@ -114,7 +114,9 @@ AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶�
   该阶段会引入稳态音调（约 2.4、4.0、5.6 和 7.2 kHz），并将底噪抬高约 25 dB。
 - `anr.fGmin` 为 `0.2`（约 -14 dB），而不是 `0.01`。更低的下限会把背景声压成数字静音，
   并切掉较弱的音节和词尾。
-- `agc.max_gain` 为 `12` dB，而不是 `25` dB，以避免放大残余噪声。
+- 默认关闭自动增益控制（`agc`），避免 VQE 在说话停顿时放大背景人声。
+  可通过 `mic_sensitivity` 调整固定输入增益。VQE 配置随基础 rootfs 发布，
+  仅更新业务包不会改变设备上的 AGC 设置。
 
 重新调优时，请对比同一段语音在扬声器静音和正在播放两种情况下的录音，
 并同时检查词与词之间的背景声和轻声说话的效果。
