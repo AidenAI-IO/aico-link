@@ -184,6 +184,38 @@ func TestRealtimePlaybackStaysOpenAcrossResponsesAndInterrupts(t *testing.T) {
 	}
 }
 
+func TestRealtimePlaybackKeepAliveSkipsForcedFinalUntilNextResponse(t *testing.T) {
+	audio := &fakeRealtimePlaybackAudio{}
+	playback := realtimePlaybackState{}
+	format := agent.AudioFormat{SampleRate: 24000, Channels: 1, BitWidth: 16}
+
+	if err := playback.append(audio, format, []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.finishResponse(audio, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if audio.starts != 1 || len(audio.stops) != 0 || len(audio.writes) != 2 || !audio.writes[1].final {
+		t.Fatalf("keep-alive disturbed draining playback: %+v", audio)
+	}
+
+	if err := playback.beginResponse(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if audio.starts != 2 || !slices.Equal(audio.stops, []uint64{1}) || len(audio.writes) != 3 {
+		t.Fatalf("next response did not replace finalized playback: %+v", audio)
+	}
+	if got := audio.writes[2]; got.sessionID != 2 || got.final || len(got.data) != 0 {
+		t.Fatalf("keep-alive = %#v, want an empty non-final write on session 2", got)
+	}
+}
+
 func TestRealtimeLocalPlaybackFinalizesEachResponse(t *testing.T) {
 	audio := &fakeRealtimePlaybackAudio{}
 	playback := realtimePlaybackState{finalizeResponses: true}
