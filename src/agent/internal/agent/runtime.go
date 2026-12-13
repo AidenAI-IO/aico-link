@@ -1690,13 +1690,12 @@ func (r *Runtime) workerStateHook(manager *contextmanager.ContextManager) contex
 // is attached to.
 func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUpdates bool) contextmanager.AppendMessageHook {
 	return func(message messages.Message) contextmanager.AppendMessageHookResult {
-		if r.userController != nil {
+		if message.Role != messages.MessageRoleUser {
 			return contextmanager.AppendMessageHookResult{Message: &message}
 		}
-		// if not user message, just skip
-		if message.Role != messages.MessageRoleUser {
-			return contextmanager.AppendMessageHookResult{
-				Message: &message,
+		if r.userController != nil {
+			if mode, _ := r.userController.Snapshot(); mode != useragent.Classic {
+				return contextmanager.AppendMessageHookResult{Message: &message}
 			}
 		}
 		// The decision model reads the utterance while the screenshot is
@@ -1828,6 +1827,24 @@ func (r *Runtime) uiGroundingEnabled() bool {
 	return r.ConfigSnapshot().UIGroundingEnabledOrDefault()
 }
 
+// Classic only borrows the device for the capture. Release it before waiting
+// for the turn decision or the model. A GUI Worker already owns its device.
+func (r *Runtime) readStateScreenshot(tool langtools.Tool, ground bool) (string, error) {
+	if r.userController != nil {
+		release, _, _ := r.devicePermission.tryAcquire("")
+		if release == nil {
+			return "", fmt.Errorf("device busy")
+		}
+		defer release()
+	}
+	if fastTool, ok := tool.(interface {
+		CallWithoutStartupWait(context.Context, bool) (string, error)
+	}); ok {
+		return fastTool.CallWithoutStartupWait(context.Background(), ground)
+	}
+	return tool.Call(context.Background(), "{}")
+}
+
 // captureStateScreenshot captures the screenshot attached to a user turn and,
 // when UI Grounding is on, its grounding result for the state message text.
 //
@@ -1843,16 +1860,7 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		return nil, nil
 	}
 
-	ground := tools.UIGroundingEnabled()
-	var output string
-	var err error
-	if fastTool, ok := screenshotTool.(interface {
-		CallWithoutStartupWait(context.Context, bool) (string, error)
-	}); ok {
-		output, err = fastTool.CallWithoutStartupWait(context.Background(), ground)
-	} else {
-		output, err = screenshotTool.Call(context.Background(), "{}")
-	}
+	output, err := r.readStateScreenshot(screenshotTool, tools.UIGroundingEnabled())
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot unavailable: %v", err)
