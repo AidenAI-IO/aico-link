@@ -11,6 +11,7 @@ openssh-server
 sudo
 ca-certificates
 curl
+jq
 python3
 python3-pip
 adb
