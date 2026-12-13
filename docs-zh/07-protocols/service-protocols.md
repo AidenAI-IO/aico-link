@@ -72,7 +72,7 @@ CLI 会原样写出 `latest-frame` 的数据；`screenshot` 会先将帧编码�
 | op / CLI command | 说明 |
 | --- | --- |
 | `health` | 返回录音/播放会话状态 |
-| `start_recording` | 创建录音会话，返回 `session_id`。可选的顶层字段 `mic_sensitivity` 接受 `low`、`medium` 或 `high`。Agent 默认发送 `low`。省略此字段时也使用 `low`，保留旧版 ADC 增益（`22`）。 |
+| `start_recording` | 创建录音会话，返回 `session_id`。可选的顶层字段 `mic_sensitivity` 接受 `low`、`medium` 或 `high`。Agent 默认发送 `low`。省略此字段时也使用 `low`。灵敏度控制回声消除后的增益，不改变 ADC 电平。 |
 | `read_record_chunk` | 长轮询读取 PCM 数据块 |
 | `stop_recording` | 停止录音会话 |
 | `start_playback` | 创建播放会话，返回 `session_id` |

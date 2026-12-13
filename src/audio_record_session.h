@@ -47,6 +47,7 @@ private:
     void capture_loop();
     void enqueue_pcm(std::vector<uint8_t> chunk);
     AudioConfig hardware_capture_config() const;
+    void apply_capture_gain(std::vector<uint8_t>& pcm) const;
     void maybe_update_hw_sample_rate(uint64_t timestamp_us, size_t frame_samples_per_channel);
 
     uint64_t session_id_;

@@ -21,20 +21,25 @@ TEST_CASE("AudioRecordSession captures at 16 kHz for a 24 kHz target") {
     session.join();
 }
 
-TEST_CASE("Recording sensitivity changes hardware gain before realtime resampling") {
-    auto gain = [](const char* request) {
+TEST_CASE("Recording sensitivity preserves echo headroom and saturates after VQE") {
+    auto check_gain = [](const char* request, uint8_t gain) {
+        CAPTURE(request);
         aico::AudioFormat fmt;
         REQUIRE(aico::audio_format_from_json(request, &fmt));
         aico::AudioRecordSession session(1, fmt);
-        return session.hardware_capture_config().mic_alc_volume;
+        CHECK(session.hardware_capture_config().mic_alc_volume == 10);
+        // PCM16LE: +1, -1, +8192, -8192, silence. A wrapping multiply
+        // would turn the two loud samples into silence at all three gains.
+        std::vector<uint8_t> pcm{1, 0, 255, 255, 0, 32, 0, 224, 0, 0};
+        session.apply_capture_gain(pcm);
+        const std::vector<uint8_t> expected{
+            gain, 0, static_cast<uint8_t>(-gain), 255, 255, 127, 0, 128, 0, 0};
+        CHECK(pcm == expected);
     };
-    const int low = gain(R"({"mic_sensitivity":"low","sample_rate":24000})");
-    const int medium = gain(R"({"mic_sensitivity":"medium"})");
-    const int high = gain(R"({"mic_sensitivity":"high"})");
-    CHECK(low == 22);
-    CHECK(medium == low + 4);
-    CHECK(high == medium + 4);
-    CHECK(gain("{}") == low);
+    check_gain("{}", 8);
+    check_gain(R"({"mic_sensitivity":"low","sample_rate":24000})", 8);
+    check_gain(R"({"mic_sensitivity":"medium"})", 16);
+    check_gain(R"({"mic_sensitivity":"high"})", 32);
 }
 
 TEST_CASE("AudioRecordSession waits for capture tail before reporting EOF") {
