@@ -64,6 +64,7 @@ type Runtime struct {
 	userController          *useragent.Controller[RunRequest, RunResult]
 	workerOperations        sync.RWMutex
 	devicePermission        devicePermission
+	activeClassicLease      *classicDeviceLease // scoped to the foreground loop under runGate
 	workerSessionsMu        sync.Mutex
 	workerSessions          map[string]*Runtime
 	workerProgress          workerProgressStore
@@ -1517,7 +1518,11 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if r.userController != nil && req.Worker == nil {
 		lease := &classicDeviceLease{permission: &r.devicePermission}
-		defer lease.release()
+		r.activeClassicLease = lease
+		defer func() {
+			lease.release()
+			r.activeClassicLease = nil
+		}()
 		loopCtx = context.WithValue(loopCtx, classicDeviceLeaseKey{}, lease)
 	}
 	if req.LiveActivityEventHandler != nil {
@@ -1694,13 +1699,12 @@ func (r *Runtime) workerStateHook(manager *contextmanager.ContextManager) contex
 // is attached to.
 func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUpdates bool) contextmanager.AppendMessageHook {
 	return func(message messages.Message) contextmanager.AppendMessageHookResult {
-		if r.userController != nil {
+		if message.Role != messages.MessageRoleUser {
 			return contextmanager.AppendMessageHookResult{Message: &message}
 		}
-		// if not user message, just skip
-		if message.Role != messages.MessageRoleUser {
-			return contextmanager.AppendMessageHookResult{
-				Message: &message,
+		if r.userController != nil {
+			if mode, _ := r.userController.Snapshot(); mode != useragent.Classic {
+				return contextmanager.AppendMessageHookResult{Message: &message}
 			}
 		}
 		// The decision model reads the utterance while the screenshot is
@@ -1832,6 +1836,25 @@ func (r *Runtime) uiGroundingEnabled() bool {
 	return r.ConfigSnapshot().UIGroundingEnabledOrDefault()
 }
 
+// A steer runs between tool calls and can reuse the current Classic lease.
+// Before the first device command, borrow permission only for the capture.
+// GUI Workers already own their device for the execution segment.
+func (r *Runtime) readStateScreenshot(tool langtools.Tool, ground bool) (string, error) {
+	if r.userController != nil && !r.activeClassicLease.held() {
+		release, _, _ := r.devicePermission.tryAcquire("")
+		if release == nil {
+			return "", fmt.Errorf("device busy")
+		}
+		defer release()
+	}
+	if fastTool, ok := tool.(interface {
+		CallWithoutStartupWait(context.Context, bool) (string, error)
+	}); ok {
+		return fastTool.CallWithoutStartupWait(context.Background(), ground)
+	}
+	return tool.Call(context.Background(), "{}")
+}
+
 // captureStateScreenshot captures the screenshot attached to a user turn and,
 // when UI Grounding is on, its grounding result for the state message text.
 //
@@ -1847,16 +1870,7 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		return nil, nil
 	}
 
-	ground := tools.UIGroundingEnabled()
-	var output string
-	var err error
-	if fastTool, ok := screenshotTool.(interface {
-		CallWithoutStartupWait(context.Context, bool) (string, error)
-	}); ok {
-		output, err = fastTool.CallWithoutStartupWait(context.Background(), ground)
-	} else {
-		output, err = screenshotTool.Call(context.Background(), "{}")
-	}
+	output, err := r.readStateScreenshot(screenshotTool, tools.UIGroundingEnabled())
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot unavailable: %v", err)

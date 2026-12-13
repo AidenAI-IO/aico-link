@@ -43,6 +43,16 @@ their results through the realtime protocol. The two modes therefore share task
 execution contracts where applicable, but do not share an identical foreground
 tool list.
 
+Classic adds current state and relevant memory to each user turn. For a
+fresh screenshot before the first device command, Classic briefly acquires
+device permission and releases it before waiting for the model. If the user
+adds an instruction after Classic has acquired the device for the turn,
+Classic takes a fresh screenshot under the same permission and keeps it
+until the turn ends. If a Worker holds the device, Classic skips the
+capture and keeps the text state. A user-supplied image also skips
+capture. Realtime keeps its own session context without this per-turn
+state injection.
+
 GUI Workers hold the shared device permission for each execution segment,
 including observation and subsequent actions. A paused Worker releases it and
 acquires it again when resumed. Classic tries to acquire the same permission on

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,7 +18,101 @@ import (
 	"aico-agent/internal/routines"
 	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
+	langtools "github.com/tmc/langchaingo/tools"
 )
+
+func TestUserAgentClassicTurnState(t *testing.T) {
+	for name, busy := range map[string]bool{"available": false, "worker active": true} {
+		t.Run(name, func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{InputMode: "stt", Model: ModelConfig{Provider: "fake"}})
+			model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("done")}}
+			shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{
+				Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString([]byte("current screen")),
+			})}
+			tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+			r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+			defer r.Close()
+			if err := r.initializeUserAgent(); err != nil {
+				t.Fatal(err)
+			}
+			r.stateManager.SetState("test_state", "fresh turn state")
+			if busy {
+				release, err := r.devicePermission.acquire(context.Background(), "gui-worker")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			if _, err := r.Run(context.Background(), RunRequest{Input: "What is on screen?"}); err != nil {
+				t.Fatal(err)
+			}
+			if len(model.messages) == 0 || !runtimeModelCallContains(model.messages[0], "fresh turn state") {
+				t.Fatal("missing Classic state on the first model call")
+			}
+			hasScreen := modelSawScreen(model.messages[0], "current screen")
+			if wantScreen := !busy; hasScreen != wantScreen || (busy && len(shot.inputs) != 0) {
+				t.Fatalf("worker busy=%t, screenshot calls=%d, model saw screen=%t", busy, len(shot.inputs), hasScreen)
+			}
+		})
+	}
+}
+
+func TestUserAgentClassicSteerReusesDeviceLease(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "stt", Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("done"), contentResponse("checked")}}
+	shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{
+		Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString([]byte("home screen")),
+	})}
+	tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+
+	steered := false
+	_, err := r.Run(context.Background(), RunRequest{
+		Input: "Open Settings.",
+		FinalSteerProvider: func(ctx context.Context) (RunSteerMessage, bool) {
+			if steered {
+				if release, _, _ := r.devicePermission.tryAcquire("worker"); release != nil {
+					release()
+					t.Fatal("steer released the Classic lease before the turn ended")
+				}
+				return RunSteerMessage{}, false
+			}
+			// Simulate the lease taken by the first device-cli command.
+			if err := ctx.Value(classicDeviceLeaseKey{}).(*classicDeviceLease).enter(); err != nil {
+				t.Fatal(err)
+			}
+			steered = true
+			shot.output = jsonString(screenshotResult{
+				Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString([]byte("settings screen")),
+			})
+			return RunSteerMessage{Content: "What is on screen now?"}, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "What is on screen now?") {
+		t.Fatal("missing steer on the second model call")
+	}
+	if !modelSawScreen(model.messages[1], "settings screen") {
+		t.Fatal("steer did not receive the fresh screenshot")
+	}
+}
+
+func modelSawScreen(input []llms.MessageContent, want string) bool {
+	for _, msg := range input {
+		for _, part := range msg.Parts {
+			if image, ok := part.(llms.BinaryContent); ok && string(image.Data) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func TestUserAgentClassicCombinesRuntimeAndTaskTools(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{InputMode: "stt", Instruction: defaultInstruction, Model: ModelConfig{Provider: "fake"}})
