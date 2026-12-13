@@ -1512,7 +1512,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 
 	loopCtx := context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
 	if req.Worker == nil {
-		loopCtx = WithRecallBoundary(loopCtx, req.RequestID, startTime)
+		loopCtx = WithRecallBoundary(loopCtx, req.RequestID, startTime, req.StreamScope)
 	}
 	if r.userController != nil && req.Worker == nil {
 		lease := &classicDeviceLease{permission: &r.devicePermission}

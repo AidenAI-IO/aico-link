@@ -11,6 +11,7 @@ import (
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/stream"
 )
 
 // Both the web UI and model context may persist a question before the model
@@ -18,13 +19,27 @@ import (
 type recallBoundary struct {
 	requestID string
 	before    time.Time
+	scope     stream.EventScope
 }
 
 type recallBoundaryKey struct{}
 
 // WithRecallBoundary excludes the in-progress request from earlier conversation.
-func WithRecallBoundary(ctx context.Context, requestID string, before time.Time) context.Context {
-	return context.WithValue(ctx, recallBoundaryKey{}, recallBoundary{requestID, before})
+func WithRecallBoundary(ctx context.Context, requestID string, before time.Time, scope stream.EventScope) context.Context {
+	return context.WithValue(ctx, recallBoundaryKey{}, recallBoundary{requestID: requestID, before: before, scope: scope})
+}
+
+// The provider may publish a transcript before the run starts, using an
+// audio item ID instead of the request ID. The journal keeps that item ID
+// even when a response or turn ID takes precedence as its request ID.
+func (b recallBoundary) excludes(row *ConversationMessage) bool {
+	if !b.before.IsZero() && !row.Timestamp.Before(b.before) {
+		return true
+	}
+	if id := row.RequestID; id != "" && (id == b.requestID || id == b.scope.TurnID || id == b.scope.RunID) {
+		return true
+	}
+	return b.scope.ItemID != "" && row.ID == "transcript:"+b.scope.ItemID
 }
 
 // Revisions retain the original user timestamp and text.
@@ -146,7 +161,7 @@ func (s *conversationStore) recallSnapshot(boundary recallBoundary, query ChunkR
 			if first.IsZero() {
 				first = row.Timestamp
 			}
-			if (boundary.requestID != "" && boundary.requestID == row.RequestID) || (!boundary.before.IsZero() && !row.Timestamp.Before(boundary.before)) {
+			if boundary.excludes(row) {
 				break
 			}
 		}

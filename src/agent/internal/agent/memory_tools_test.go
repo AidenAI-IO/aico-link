@@ -3,6 +3,7 @@ package agent
 import (
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/logging"
+	"aico-agent/internal/stream"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1113,6 +1114,27 @@ func TestRecallSessionChunksUnarchivedConversation(t *testing.T) {
 
 }
 
+func TestRecallJournalExcludesCurrentVoiceItem(t *testing.T) {
+	store := NewMultiSessionChunkStore(t.TempDir())
+	store.transcriptFolder = store.sessionFolders[0]
+	journal := newConversationStore("", nil)
+	store.journal.Store(journal)
+	start := time.Now().UTC()
+	// Repeating a question must keep the earlier turn searchable. The
+	// provider publishes both transcripts before the runtime starts.
+	for i, id := range []string{"previous", "current"} {
+		event := stream.NewEvent(stream.EventIdentity{ItemID: id}, stream.EventTranscriptFinal, map[string]string{"text": "same question"})
+		event.ReceivedAt = start.Add(time.Duration(i-2) * time.Second)
+		event.Origin = "realtimevoice"
+		journal.observe(event)
+	}
+	ctx := WithRecallBoundary(context.Background(), "different-run", start, stream.EventScope{ItemID: "current"})
+	got, err := store.RecallChunks(ctx, ChunkRecallQuery{})
+	if err != nil || len(got) != 1 || !got[0].Timestamp.Equal(start.Add(-2*time.Second)) {
+		t.Fatalf("voice history = %+v, err = %v", got, err)
+	}
+}
+
 func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
 	store := NewMultiSessionChunkStore(t.TempDir())
 	store.transcriptFolder = store.sessionFolders[0]
@@ -1131,7 +1153,7 @@ func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
 	}
 	journal.appendMessage(Message{Type: "user", RequestID: "current", Content: "what did we discuss yesterday?", Timestamp: start.Add(24 * time.Hour)})
 	tool := NewRecallSessionChunksTool(store)
-	ctx := WithRecallBoundary(context.Background(), "current", start.Add(25*time.Hour))
+	ctx := WithRecallBoundary(context.Background(), "current", start.Add(25*time.Hour), stream.EventScope{})
 	call := func(input string) chunkRecallPage {
 		t.Helper()
 		raw, err := tool.Call(ctx, input)

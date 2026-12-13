@@ -2183,7 +2183,6 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	var responseRequestID string
 	var pendingResponseRequestID string
 	currentTurnID := ""
-	var recallBefore time.Time
 	recordForeground := func(kind streamcontract.EventKind, payload any, taskID string, meta *streamcontract.Collaboration) {
 		if collaboration != nil {
 			collaboration.Record(kind, "foreground", taskID, currentTurnID, payload, meta)
@@ -2617,7 +2616,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	startChat := func(command realtimeChatCommand) error {
 		activeChat = &command
 		currentTurnID = command.request.RequestID
-		recallBefore = time.Now()
+		turnState.recall = realtimeRecallInput{before: time.Now()}
 		recordForeground(streamcontract.EventTurnCommitted, map[string]string{"text": command.request.Message}, "", nil)
 		watchdog.stop()
 		logging.Infof("agent", "realtime", "Chat started: request_id=%s", command.request.RequestID)
@@ -3028,7 +3027,6 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// event above keeps the lifecycle observable for providers that omit
 				// this frame, so do not publish a duplicate here.
 			case realtimevoice.EventSpeechStarted:
-				recallBefore = time.Now()
 				consumeRealtimeReengagement(realtimeReengagement)
 				if semanticEmitter != nil {
 					semanticEmitter.invalidateOutput()
@@ -3122,9 +3120,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					transcript := strings.TrimSpace(event.Text)
 					logging.Infof("agent", "realtime", "User transcript: provider=%s session_id=%s item_id=%s sequence=%d status=completed transcript_len=%d", providerName, info.ID, event.ItemID, event.Sequence, len([]rune(transcript)))
 					judgeInterruptedTaskUpdates(transcript)
-					if recallBefore.IsZero() {
-						recallBefore = time.Now()
-					}
+					turnState.noteRecallTranscript(event.ItemID)
 					if semanticEmitter != nil {
 						semanticEmitter.emit(event)
 					}
@@ -3380,7 +3376,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				logging.Infof("agent", "realtime", "Tool call: name=%s provider=%s session_id=%s request_id=%s response_id=%s item_id=%s call_id=%s", event.Name, providerName, info.ID, realtimeChatRequestID(activeChat), event.ResponseID, event.ItemID, event.CallID)
 				toolCtx, cancelTool := context.WithCancel(ctx)
 				if event.Name == realtimeRecallChunksTool {
-					toolCtx = agent.WithRecallBoundary(toolCtx, currentTurnID, recallBefore)
+					toolCtx = agent.WithRecallBoundary(toolCtx, currentTurnID, turnState.recall.before, streamcontract.EventScope{ItemID: turnState.recall.itemID})
 				}
 				toolCtx = agenttask.WithCause(toolCtx, agenttask.Cause{TurnID: currentTurnID, ResponseID: event.ResponseID, CallID: event.CallID})
 				foregroundTools[event.CallID] = foregroundTool{responseID: event.ResponseID, turnID: currentTurnID, cancel: cancelTool}
@@ -3595,7 +3591,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					activeChat = nil
 				}
 				currentTurnID = ""
-				recallBefore = time.Time{}
+				turnState.finishRecallInput()
 				if semanticEmitter != nil {
 					// Speech before the next response belongs to no chat
 					// request; do not label it with the finished one.
@@ -3786,7 +3782,15 @@ type supersededRealtimeResponse struct {
 	terminal, refused bool
 }
 
+type realtimeRecallInput struct {
+	before time.Time
+	itemID string
+}
+
 type realtimeTurnState struct {
+	recall                    realtimeRecallInput
+	recallBeforeSpeech        realtimeRecallInput
+	responseInputTurn         uint64
 	speechStopExpectsResponse bool
 	supersededResponse        supersededRealtimeResponse
 
@@ -3805,6 +3809,25 @@ type realtimeTurnState struct {
 	bargedInAnonymous       bool
 	inputTurnSequence       uint64
 	inputTurnTranscriptSeen bool
+}
+
+func (s *realtimeTurnState) noteRecallTranscript(itemID string) {
+	if s.recall.before.IsZero() {
+		s.recall.before = time.Now()
+	}
+	if itemID != "" {
+		s.recall.itemID = itemID
+	}
+}
+
+// Called only after tool continuations have settled. An interrupted reply
+// can finish while the next input is pending, even after speech_stopped
+// cleared inputTurnPending on a client-managed endpoint.
+func (s *realtimeTurnState) finishRecallInput() {
+	s.recallBeforeSpeech = realtimeRecallInput{}
+	if !s.inputTurnPending && s.responseInputTurn == s.inputTurnSequence {
+		s.recall = realtimeRecallInput{}
+	}
 }
 
 func (s *realtimeTurnState) canInjectResponse() bool {
@@ -3834,6 +3857,7 @@ func (s *realtimeTurnState) responseRequested() {
 	s.responseTerminalPending = false
 	s.responseRequestPending = true
 	s.responseRequestTurn = s.inputTurnSequence
+	s.responseInputTurn = s.inputTurnSequence
 	s.anonymousResponseStale = false
 	s.retireResponseID(s.responseID)
 	s.responseActive = true
@@ -3842,6 +3866,8 @@ func (s *realtimeTurnState) responseRequested() {
 
 func (s *realtimeTurnState) speechStarted() {
 	if !s.inputSpeechActive {
+		s.recallBeforeSpeech = s.recall
+		s.recall = realtimeRecallInput{before: time.Now()}
 		s.inputTurnSequence++
 	}
 	s.inputSpeechActive = true
@@ -3869,6 +3895,7 @@ func (s *realtimeTurnState) speechStopped(status string) {
 		if s.inputTurnSequence > 0 {
 			s.inputTurnSequence--
 		}
+		s.recall = s.recallBeforeSpeech
 		s.bargedInResponseID = ""
 		s.bargedInAnonymous = false
 	}
@@ -3932,6 +3959,7 @@ func (s *realtimeTurnState) responseStarted(responseID string) bool {
 		return false
 	}
 	s.retireResponseID(s.bargedInResponseID)
+	s.responseInputTurn = s.inputTurnSequence
 	s.responseActive = true
 	s.responseID = responseID
 	s.bargedInResponseID = ""
@@ -3942,6 +3970,7 @@ func (s *realtimeTurnState) responseStarted(responseID string) bool {
 }
 
 func (s *realtimeTurnState) responseOutputObserved(responseID string) {
+	s.responseInputTurn = s.inputTurnSequence
 	s.responseActive = true
 	if responseID != "" {
 		s.responseID = responseID
@@ -4009,6 +4038,7 @@ func (s *realtimeTurnState) responseFinished(responseID string) bool {
 	if responseID == "" && !s.responseActive && !s.responseTerminalPending && s.responseID == "" && s.inputTurnPending {
 		// Gemini can complete an input turn without emitting a separate
 		// response.created event when no model output was produced.
+		s.responseInputTurn = s.inputTurnSequence
 		s.inputTurnPending = false
 		return true
 	}
