@@ -191,8 +191,9 @@ arrives while the farewell response is still active is queued until its
 is pending, task updates and voice notifications are not injected, so a queued
 result cannot start a new response during the goodbye.
 
-Background work continues during standby. Task results and user action requests
-remain pending until the user starts or resumes a Realtime session.
+Background work continues during standby. The [User Agent](user-agent.md)
+tries to deliver results and user action requests by app notification. If that
+fails, they wait for the next session instead of waking the device for speech.
 
 ## Task lifecycle
 

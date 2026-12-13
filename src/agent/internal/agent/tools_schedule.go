@@ -13,38 +13,81 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
+	"aico-agent/internal/agent/speech"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
 	"aico-agent/internal/routines"
 )
 
-// StartRoutines installs the schedule tool before the daemon accepts requests.
-// Dependency-injected and benchmark runtimes do not start hardware consumers.
+// StartRoutines starts scheduling immediately for runtimes whose dependencies
+// are already installed. The daemon prepares the tool before starting inputs.
 func (r *Runtime) StartRoutines() error {
+	start, err := r.PrepareRoutines()
+	if start != nil {
+		start()
+	}
+	return err
+}
+
+// PrepareRoutines installs the schedule tool before the daemon accepts requests.
+// Call the returned start function once the event queue is attached. A second
+// preparation does not start another MCU consumer.
+func (r *Runtime) PrepareRoutines() (func(), error) {
 	if r.routines != nil {
-		return nil
+		return nil, nil
 	}
 	cfg := r.ConfigSnapshot()
 	if cfg.ConfigDir == "" || r.tools == nil {
-		return errors.New("routines require a configured runtime directory and tools")
+		return nil, errors.New("routines require a configured runtime directory and tools")
 	}
 	m, err := routines.Open(filepath.Join(cfg.ConfigDir, "routines", "state.json"),
 		mcu.Client{Socket: strings.TrimSpace(os.Getenv("AICO_MCU_SERVICE_SOCKET"))},
-		func(ctx context.Context, routine routines.Routine) (string, error) {
-			prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
-			if r.userController != nil {
-				result, err := r.runScheduledWorker(ctx, routine.ID, routine.SessionID, prompt)
-				return result.Output, err
-			}
-			result, err := r.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
-			return result.Output, err
-		})
+		r.runRoutine)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	r.routines = m
 	r.tools.tools["schedule"] = &ScheduleTool{manager: m, runtime: r, now: time.Now}
-	m.Start()
-	return nil
+	return m.Start, nil
+}
+
+func (r *Runtime) runRoutine(ctx context.Context, routine routines.Routine) (string, error) {
+	prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+	if r.userController == nil {
+		result, err := r.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
+		return result.Output, err
+	}
+	tasks := r.WorkerTasks()
+	queue := tasks.DeliveryQueue()
+	result, err := r.runScheduledWorker(ctx, routine.ID, routine.SessionID, prompt)
+	if queue != nil && ctx.Err() == nil {
+		tasks.PublishScheduledResult(queue, scheduledOutcome(routine, result.Output, err))
+	}
+	return result.Output, err
+}
+
+// Each occurrence has one stable delivery ID, even when the same Worker
+// executes a repeating schedule. Keep the full output in the routine history.
+func scheduledOutcome(r routines.Routine, output string, runErr error) agenttask.Task {
+	now := time.Now().UTC()
+	if spoken := speech.ExtractText(output); spoken != "" {
+		output = spoken
+	}
+	task := agenttask.Task{
+		Request:      agenttask.Request{Prompt: r.Task},
+		ID:           fmt.Sprintf("scheduled-%s-%d", r.ID, r.RunAt.UnixNano()),
+		CreatedAt:    r.RunAt,
+		StartedAt:    &r.LastRunAt,
+		UpdatedAt:    now,
+		CompletedAt:  &now,
+		GoalRevision: 1,
+		Status:       agenttask.StatusCompleted,
+		Result:       output,
+	}
+	if runErr != nil {
+		task.Status, task.Error = agenttask.StatusFailed, runErr.Error()
+	}
+	return task
 }
 
 type ScheduleTool struct {
@@ -56,7 +99,7 @@ type ScheduleTool struct {
 func (t *ScheduleTool) Name() string { return "schedule" }
 
 func (t *ScheduleTool) Description() string {
-	return "Create, list, update, or cancel controller-scheduled tasks and repeating routines. The MCU wakes the Aico Link controller and the task resumes in this same conversation. Do not use this to schedule a local notification on the user's phone; use phone notification capabilities for that. Use create with a complete task and either delay_s (up to 7 days / 604800s) or run_at (RFC3339 with timezone; supports deadlines beyond 7 days). interval_s=0 runs once; a positive interval (up to 7 days / 604800s) repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run."
+	return "Create, list, update, or cancel controller-scheduled tasks and repeating routines. The MCU wakes the Aico Link controller and the task resumes in this same conversation. Results go to the active conversation, or by app notification in standby if available, otherwise at the next activation. Do not promise an audible alarm in standby. Do not use this to schedule a local notification on the user's phone; use phone notification capabilities for that. Use create with a complete task and either delay_s (up to 7 days / 604800s) or run_at (RFC3339 with timezone; supports deadlines beyond 7 days). interval_s=0 runs once; a positive interval (up to 7 days / 604800s) repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run."
 }
 
 func (t *ScheduleTool) ArgsSchema() map[string]any {

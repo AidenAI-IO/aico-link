@@ -229,11 +229,15 @@ func main() {
 		logging.Warnf("agent", "init", "screen mapping prime failed: %v", err)
 	}
 
-	// HTTP server runs in all input modes so the web UI is available even
-	// during voice (audio/stt) interactions.
-	if err := runtime.StartRoutines(); err != nil {
+	// Install tools before any Worker can resume. Start queued occurrences
+	// only once the input lifecycle has attached the persistent EventQueue.
+	startRoutines, err := runtime.PrepareRoutines()
+	if err != nil {
 		logging.Errorf("agent", "routines", "startup failed; schedules are disabled: %v", err)
 	}
+
+	// HTTP server runs in all input modes so the web UI is available even
+	// during voice (audio/stt) interactions.
 	server := agent.NewServer(runtime, *addr)
 	if *lanGuard {
 		server.EnableLANGuard(lanaccess.NewState(*lanAccessFile, "", ""), agent.USBIngress{Interface: *usbInterface, Address: *usbAddress})
@@ -256,6 +260,9 @@ func main() {
 		logging.Errorf("agent", "input", "startup failed: %v", err)
 		exitCode = 1
 		return
+	}
+	if startRoutines != nil {
+		startRoutines()
 	}
 	runtime.SetClassicSpeakerAvailable(*classicVoice)
 	defer func() {

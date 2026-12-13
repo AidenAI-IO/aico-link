@@ -407,3 +407,77 @@ type idleWakeupWatcher struct{}
 
 func (idleWakeupWatcher) Start() error { return nil }
 func (idleWakeupWatcher) Stop()        {}
+
+func TestUserAgentStandbyNotificationRequiresPhoneSuccess(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "<tts>Drink water.</tts>Drink water!"})
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	h := newLoopHarness(t, tasks)
+	poll := func() []agent.BridgeCommand {
+		t.Helper()
+		resp, err := http.Get(h.http.URL + "/api/phone-bridge/commands?platform=ios&phone_id=test&app_state=background&pip_bridge_enabled=true")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var page agent.PollCommandsResponse
+		if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+			t.Fatal(err)
+		}
+		return page.Commands
+	}
+	poll() // establish a background notification route before publishing
+	for _, success := range []bool{true, false} {
+		if _, err := tasks.Create("water"); err != nil {
+			t.Fatal(err)
+		}
+		var commands []agent.BridgeCommand
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if commands = poll(); len(commands) != 0 {
+				break
+			}
+		}
+		if len(commands) != 1 || commands[0].Type != "notification_send" {
+			t.Fatalf("commands=%+v", commands)
+		}
+		var data struct {
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal(commands[0].Payload, &data); err != nil || data.Body != "Drink water." {
+			t.Fatalf("notification=%s", commands[0].Payload)
+		}
+		if len(q.ListPending()) != 1 {
+			t.Fatal("settled before phone reply")
+		}
+		changed := q.Subscribe()
+		if success {
+			h.post("/api/phone-bridge/results", `{"id":"`+commands[0].ID+`","data":{"notification_id":"water"}}`)
+			select {
+			case <-changed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("phone success did not settle the result")
+			}
+			if len(q.ListPending()) != 0 {
+				t.Fatal("delivered result still pending")
+			}
+		} else {
+			h.post("/api/phone-bridge/results", `{"id":"`+commands[0].ID+`","error":{"code":"denied","message":"permission denied"}}`)
+			time.Sleep(1100 * time.Millisecond)
+			if len(q.ListPending()) != 1 || len(poll()) != 0 {
+				t.Fatal("rejected result was lost or resent")
+			}
+		}
+	}
+	h.noSession("standby notifications")
+	h.wake()
+	h.nextSession("user activation")
+	if len(newRealtimeTaskEvents(tasks).pending()) != 1 {
+		t.Fatal("failed notification not available to foreground")
+	}
+}

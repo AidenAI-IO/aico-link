@@ -23,7 +23,9 @@ GUI Worker 在每次执行期间持有共享设备权限，覆盖观察和后续
 
 Classic 和 Realtime backend 模式都暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。Classic 默认直接执行普通请求，只为需要在当前轮次之外继续的工作创建任务，例如用户明确要求放到后台的查找。Realtime backend 模式还会委托普通的设备操作和查找。两种模式下，任务被接受都不代表已经完成，续跑均使用现有的 `action_id` 和 `goal_revision`。
 
-现有的 EventQueue（`realtime-events.json`）负责任务结果、待确认操作、确认回执、持久化和恢复。Realtime 保留原有的合批和播报规则。当 Classic 空闲时，其适配器会将待处理的更新记录为 notice 消息，并通过现有聊天通道广播。它使用同一个队列和动作 checkpoint，包括续跑前的上下文校验，不存在第二个收件箱或投递账本。
+持久化 EventQueue（`realtime-events.json`）保存 Worker 和定时任务的结果以及用户操作请求。活跃的 Realtime 会话（包括纯文字会话）按原有的合批和播放规则处理事件。Classic 在语音会话期间或前台轮次结束后记录 notice 消息并广播到聊天通道。
+
+待机时，守护进程尝试通过 Phone Bridge 的 `notification_send` 发送本地通知，不拉起 App，也不启动对话。App 返回成功后，任务结果才算送达；用户操作请求只标记为已提示，仍需用户确认。若没有可用通道或发送失败，事件留在队列中等待下次唤醒。会话接管前，守护进程会停止正在进行的投递并核对结果。
 
 定时任务保留现有的 routines 管理器和工具。到期工作使用串行的 Worker 执行通道及其记录的会话锚点。上下文副本仅在完整副本落盘后才安装生效。
 

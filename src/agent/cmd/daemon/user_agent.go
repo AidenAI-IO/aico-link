@@ -43,7 +43,7 @@ func classicTaskTools(runtime *agent.Runtime, tasks *agenttask.Manager) []langto
 func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	var delivery *realtimeTaskEvents
+	var reportedTurns uint64
 	for {
 		select {
 		case <-ctx.Done():
@@ -67,26 +67,35 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 				c.startVoice(c.cfg, c.dialog)
 			}
 		}
-		if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" || c.server.RealtimeVoiceStatus().State != "idle" {
+		if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" {
 			c.mu.Unlock()
 			continue
 		}
 		// History clear and a failed handoff reset reattach the same manager
 		// to a reopened queue, so the reader follows the queue too.
+		delivery := c.classicDelivery
 		if delivery == nil || delivery.tasks != c.tasks || delivery.queue != c.tasks.DeliveryQueue() {
 			delivery = followDeliveryQueue(delivery, c.tasks)
+			c.classicDelivery = delivery
 		}
+		turns, busy := c.runtime.ClassicTurnActivity()
+		voice := c.server.RealtimeVoiceStatus()
+		if voice.State == "idle" && !busy && reportedTurns == turns {
+			c.classicStandby.poll(delivery, c.runtime.SendTaskNotification)
+			c.mu.Unlock()
+			continue
+		}
+		c.classicStandby.finish(delivery)
+		if busy || voice.State == "connecting" {
+			c.mu.Unlock()
+			continue
+		}
+		reportedTurns = turns
 		delivery.reconcile()
 		for _, task := range delivery.pending() {
 			commitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			committed, err := c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil), func() {
-				content := task.Result
-				if task.Error != "" {
-					content = task.Error
-				}
-				if task.PendingUserAction != nil {
-					content = task.PendingUserAction.Reason + "\n" + task.PendingUserAction.Details
-				}
+				content := taskNoticeText(task)
 				c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: deliveryEventID(task), Content: content, Status: string(task.Status), Source: "worker", Timestamp: time.Now()})
 			})
 			cancel()

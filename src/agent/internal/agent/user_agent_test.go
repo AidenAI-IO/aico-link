@@ -13,6 +13,7 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/routines"
 	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
@@ -647,5 +648,50 @@ func TestRuntimeLogCleanupProtectsItsExecutingConversation(t *testing.T) {
 				t.Fatalf("inactive log not removed: %v", err)
 			}
 		})
+	}
+}
+
+func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse("<tts>Drink water.</tts>Drink water!"), contentResponse("Time for another drink."),
+	}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := contextmanager.NewContextManager(r.executionSessionFolder(), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := r.TaskManager()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	r.SetWorkerTasks(tasks)
+	routine := routines.Routine{ID: "water", SessionID: user.GetSessionID(), Task: "Remind me to drink water", RunAt: time.Now().UTC(), IntervalS: 60}
+	for _, want := range []string{"Drink water.", "Time for another drink."} {
+		routine.LastRunAt = routine.RunAt
+		output, err := r.runRoutine(context.Background(), routine)
+		if err != nil || !strings.Contains(output, want) {
+			t.Fatalf("output=%q err=%v", output, err)
+		}
+		pending := q.ListPending()
+		if len(pending) != 1 {
+			t.Fatalf("pending=%+v", pending)
+		}
+		update, ok := agenttask.DecodeFinished(pending[0].Event)
+		if !ok || update.Status != agenttask.StatusCompleted || update.Result != want || update.Prompt != routine.Task {
+			t.Fatalf("update=%+v", update)
+		}
+		if err := q.Ack(pending[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		routine.RunAt = routine.RunAt.Add(time.Minute)
 	}
 }
