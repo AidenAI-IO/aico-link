@@ -939,6 +939,7 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 	}
 	instructions, _, _ := strings.Cut(notice, "\n")
 	if len(replayer.items) != 2 || !strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
+		!strings.Contains(replayer.items[0].Content, got[1].Timestamp.UTC().Format("2006-01-02")+"\nwork update:") ||
 		!strings.Contains(replayer.items[0].Content, `work update: task_id=task_news status=completed task="read the news" result="three headlines"`) ||
 		strings.Contains(replayer.items[0].Content, instructions) ||
 		!strings.Contains(replayer.items[1].Content, "elapsed: 2h0m0s") {
@@ -991,7 +992,7 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if err := appendRealtimeToolExecution(manager, query, `{"tasks":[{"id":"task_other","prompt":"inspect task_gone","status":"completed","result":"no change"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Long turns are kept whole in the old transcript: recall cannot reach them.
+	// Long turns are kept whole in the old transcript.
 	detail := strings.Repeat("keep every detail ", 30) + "end of request"
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: detail}); err != nil {
 		t.Fatal(err)

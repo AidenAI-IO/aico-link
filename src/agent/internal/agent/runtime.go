@@ -1511,6 +1511,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	agentLoop.ContextOverflowRecovery = contextBudget.recoverOverflow
 
 	loopCtx := context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
+	if req.Worker == nil {
+		loopCtx = WithRecallBoundary(loopCtx, req.RequestID, startTime)
+	}
 	if r.userController != nil && req.Worker == nil {
 		lease := &classicDeviceLease{permission: &r.devicePermission}
 		defer lease.release()

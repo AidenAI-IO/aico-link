@@ -231,8 +231,7 @@ passes its `id` and `revision` as `replaces_id` and `expected_revision` to
 `save_memory`. The store rejects a stale revision or a different memory type;
 it does not select a replacement solely from matching tags or entities.
 
-`recall_session_chunks` searches the backend ContextManager's shared chunk
-index. Topic queries match tags, entities, and summary text, including topics
+`recall_session_chunks` merges the chat journal, older sessions, and archives available to the caller. See [session memory](./session-memory.md) for date filters and pagination. Topic queries match tags, entities, and summary text, including topics
 outside the configured extraction vocabulary. Explicit chunk IDs remain exact
 selectors. Results retain newest-first ordering and the requested limit.
 An empty topical result permits one broader query before reporting that the

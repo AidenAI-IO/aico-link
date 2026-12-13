@@ -2,6 +2,7 @@ package agent
 
 import (
 	"strings"
+	"time"
 )
 
 // ChunkStructuredSummary is the typed metadata attached to a conversation chunk
@@ -32,14 +33,18 @@ func (s ChunkStructuredSummary) Empty() bool {
 
 // ChunkRecallQuery specifies criteria for recalling compressed chunks.
 type ChunkRecallQuery struct {
-	ChunkIDs []string `json:"chunk_ids,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-	Entities []string `json:"entities,omitempty"`
-	Limit    int      `json:"limit,omitempty"`
+	Offset    int        `json:"offset,omitempty"`
+	StartTime *time.Time `json:"start_time,omitempty"`
+	EndTime   *time.Time `json:"end_time,omitempty"`
+	ChunkIDs  []string   `json:"chunk_ids,omitempty"`
+	Tags      []string   `json:"tags,omitempty"`
+	Entities  []string   `json:"entities,omitempty"`
+	Limit     int        `json:"limit,omitempty"`
 }
 
 // ChunkRecallResult returns a recalled chunk with its summary.
 type ChunkRecallResult struct {
+	Timestamp  *time.Time              `json:"timestamp,omitempty"`
 	ChunkID    string                  `json:"chunk_id"`
 	Source     string                  `json:"source,omitempty"`
 	SessionID  string                  `json:"session_id,omitempty"`
@@ -55,6 +60,9 @@ type chunkIndex struct {
 }
 
 type chunkIndexEntry struct {
+	FirstTurn  time.Time               `yaml:"first_turn,omitempty"`
+	LastTurn   time.Time               `yaml:"last_turn,omitempty"`
+	TurnIDs    []string                `yaml:"turn_ids,omitempty"`
 	ID         string                  `yaml:"id"`
 	SessionID  string                  `yaml:"session_id"`
 	File       string                  `yaml:"file"`
