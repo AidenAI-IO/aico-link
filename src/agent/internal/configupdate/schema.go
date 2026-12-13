@@ -305,6 +305,7 @@ func (d STT) TranscriptionTestRequest(wavData []byte) agent.STTTranscriptionTest
 }
 
 type Audio struct {
+	HasBoardMic    bool   `json:"has_board_mic"`
 	MicSensitivity string `json:"mic_sensitivity"`
 	Socket         string `json:"socket"`
 	SampleRate     int    `json:"sample_rate"`
@@ -996,6 +997,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			EngineModelType: cfg.STT.EngineModelType,
 		},
 		Audio: Audio{
+			HasBoardMic:    cfg.AudioBackendOrDefault() == agent.AudioBackendAudioService,
 			MicSensitivity: cfg.Audio.MicSensitivityOrDefault(),
 			Socket:         cfg.Audio.SocketOrDefault(),
 			SampleRate:     cfg.Audio.SampleRateOrDefault(),

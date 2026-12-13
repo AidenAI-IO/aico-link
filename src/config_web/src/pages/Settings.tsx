@@ -277,7 +277,7 @@ export function ConversationPage(props: PageProps) {
   ];
   return (
     <div className="ds-screen">
-      {!props.model.local && audio.backend !== 'local' && (
+      {!props.model.local && audio.has_board_mic === true && (
         <Group
           footnote={msg(
             'config.fields.audio.mic_sensitivity.help',
