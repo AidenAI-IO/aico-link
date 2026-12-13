@@ -24,14 +24,8 @@ func (pb *PhoneBridge) ensureHIDConnectionMonitor() {
 		return
 	default:
 	}
-	pb.refreshHIDConnectionNow()
-	pb.mu.Lock()
-	known := pb.hidConnectionKnown
-	pb.mu.Unlock()
-	if !known {
-		pb.hidMonitorMu.Unlock()
-		return
-	}
+	// The UDC may not be readable yet. Both callers refresh immediately;
+	// keep polling even if that first reading is unknown.
 	pb.hidMonitorRunning = true
 	pb.hidMonitorMu.Unlock()
 
@@ -48,11 +42,12 @@ func (pb *PhoneBridge) ensureHIDConnectionMonitor() {
 			case <-ticker.C:
 				pb.mu.Lock()
 				beforeID := pb.hidConnectionID
-				beforeConnected := pb.hidConnected
+				beforeKnown := pb.hidConnectionKnown
 				pb.mu.Unlock()
 				pb.refreshHIDConnectionNow()
 				pb.mu.Lock()
-				changed := beforeID != pb.hidConnectionID || beforeConnected != pb.hidConnected
+				// Even unknown -> detached changes the screen cache scope.
+				changed := beforeID != pb.hidConnectionID || beforeKnown != pb.hidConnectionKnown
 				pb.mu.Unlock()
 				if changed {
 					pb.notifyEnvironmentObserver()
