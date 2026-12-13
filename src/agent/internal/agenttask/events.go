@@ -107,40 +107,69 @@ func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 	if m == nil {
 		return nil
 	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.deliveryQueue
 }
 
-// Persist the terminal snapshot before exposing it. A failed store write
-// leaves the outcome in memory for retry without rerunning backend work.
-func (m *Manager) persistFinishLocked(item *entry, task Task) {
-	payload, err := json.Marshal(FinishedEvent{Task: task, Revision: task.GoalRevision})
-	if err != nil {
-		panic(err) // Task is a value snapshot containing only JSON types.
+func finishedEvent(task Task) eventqueue.Event {
+	return eventqueue.Event{
+		ID:         FinishedEventID(task.ID),
+		Kind:       EventFinished,
+		Version:    1,
+		OccurredAt: task.UpdatedAt,
+		Payload:    encodeEvent(FinishedEvent{Task: task, Revision: task.GoalRevision}),
 	}
-	event := eventqueue.Event{
-		ID: FinishedEventID(task.ID), Kind: EventFinished, Version: 1,
-		OccurredAt: task.UpdatedAt, Payload: payload,
+}
+
+// PublishScheduledResult shares the normal terminal event contract without
+// submitting another Worker. Never write an old occurrence across a reset.
+func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if queue == nil || m.deliveryQueue != queue || m.paused || m.closed {
+		return
 	}
-	// The outcome belongs to the queue it finished under. Once that queue is
-	// detached or replaced, as by a history clear, the outcome stays in
-	// memory, as it does for a manager without a queue.
-	queue := m.deliveryQueue
-	persist := func() error {
-		if queue == nil || m.deliveryQueue != queue {
+	task.Result = limitText(task.Result, maxResultRunes)
+	event := finishedEvent(task)
+	m.persistResultLocked(task.ID, func() error {
+		if m.deliveryQueue != queue {
 			return nil
 		}
-		if item.silent {
-			return m.saveActionLocked(item, nil)
+		return queue.Publish(event)
+	})
+}
+
+// Persist the terminal snapshot before exposing it. If the queue is detached
+// during a retry, settle in memory rather than writing across a history clear.
+func (m *Manager) persistFinishLocked(item *entry, task Task) {
+	event := finishedEvent(task)
+	queue := m.deliveryQueue
+	item.finishing = true
+	m.persistResultLocked(task.ID, func() error {
+		if queue != nil && m.deliveryQueue == queue {
+			var err error
+			if item.silent {
+				err = m.saveActionLocked(item, nil)
+			} else {
+				err = queue.PublishWithCheckpoint(event, actionCheckpointPrefix+task.ID, nil)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		return queue.PublishWithCheckpoint(event, actionCheckpointPrefix+task.ID, nil)
-	}
-	if err := persist(); err == nil {
 		m.applyFinishLocked(item, task)
+		return nil
+	})
+}
+
+// A failed write retries only the snapshot, never the Worker or device work.
+func (m *Manager) persistResultLocked(id string, persist func() error) {
+	if err := persist(); err == nil {
 		return
 	} else {
-		logging.Errorf("agent", "tasks", "Persist task result %s: %v", task.ID, err)
+		logging.Errorf("agent", "tasks", "Persist task result %s: %v", id, err)
 	}
-	item.finishing = true
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -153,9 +182,6 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 			case <-ticker.C:
 				m.mu.Lock()
 				err := persist()
-				if err == nil {
-					m.applyFinishLocked(item, task)
-				}
 				m.mu.Unlock()
 				if err == nil {
 					return

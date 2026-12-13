@@ -332,6 +332,9 @@ func TestClassicTaskReportRetriesAckWithoutDuplicatingNotice(t *testing.T) {
 	}
 	c := newInputLifecycle(r, s)
 	c.cfg, c.tasks = cfg, tasks
+	voice := s.ClaimRealtimeVoiceSession(cfg, agent.RealtimeAudioRouteDevice)
+	voice.MarkReady()
+	defer s.EndRealtimeVoiceSession(voice, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); c.runClassicTextReports(ctx) }()
@@ -439,7 +442,21 @@ func TestClassicReportsFollowTheQueueAfterHistoryClear(t *testing.T) {
 	if _, err := tasks.Create("work"); err != nil {
 		t.Fatal(err)
 	}
+	// A disconnected phone must not turn an idle Classic queue into a
+	// delivered text notice. Only the next activation may consume it.
+	queue := tasks.DeliveryQueue()
 	deadline := time.Now().Add(3 * time.Second)
+	for len(queue.ListPending()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if len(queue.ListPending()) != 1 {
+		t.Fatal("idle Classic discarded the result before activation")
+	}
+	voice := s.ClaimRealtimeVoiceSession(cfg, agent.RealtimeAudioRouteDevice)
+	voice.MarkReady()
+	defer s.EndRealtimeVoiceSession(voice, "")
+	deadline = time.Now().Add(3 * time.Second)
 	for {
 		c.mu.Lock()
 		reported := false

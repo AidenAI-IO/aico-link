@@ -75,7 +75,11 @@ func (r *Runtime) initializeUserAgent() error {
 	}
 	r.contextManager = nil
 	r.userController = useragent.New[RunRequest, RunResult](userAgentMode(r.ConfigSnapshot()))
-	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](r.runOwned))
+	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
+		r.classicTurns.Add(1)
+		defer r.classicTurns.Add(1)
+		return r.runOwned(ctx, req)
+	}))
 	r.tools = r.executionTools(r.tools)
 	return nil
 }
@@ -104,6 +108,13 @@ func (r *Runtime) PrepareUserAgentMode(ctx context.Context, cfg Config) (func(bo
 		return nil, errors.New("unified User Agent requires realtime text/context and Worker-result support; Moss is unavailable")
 	}
 	return r.userController.PrepareMode(ctx, userAgentMode(cfg))
+}
+
+// ClassicTurnActivity lets the report loop notice even a typed turn that
+// finishes between ticks. The controller admits just one turn at a time.
+func (r *Runtime) ClassicTurnActivity() (completed uint64, active bool) {
+	turns := r.classicTurns.Load()
+	return turns / 2, turns%2 != 0
 }
 
 // AppendUserTaskNotice waits for foreground admission, then validates the

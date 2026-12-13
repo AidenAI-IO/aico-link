@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,5 +96,43 @@ func TestRealtimeTaskQueryIncludesActionConfirmationFields(t *testing.T) {
 	}
 	if len(reply.Tasks) != 1 || reply.Tasks[0].Revision != task.GoalRevision || reply.Tasks[0].PendingUserAction == nil || reply.Tasks[0].PendingUserAction.ID != task.PendingUserAction.ID {
 		t.Fatalf("query omitted action confirmation fields: %+v", reply)
+	}
+}
+
+func TestUserAgentStandbyActionWaitsForConfirmation(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
+		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "Please sign in", SuggestedAction: "Open Settings"})
+	}))
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	changed := q.Subscribe()
+	task, err := tasks.Create("check settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("action not published")
+	}
+	events := newRealtimeTaskEvents(tasks)
+	var standby standbyDelivery
+	standby.poll(events, func(_ context.Context, body string) (bool, error) {
+		if !strings.Contains(body, "Please sign in") || !strings.Contains(body, "Open Settings") {
+			t.Errorf("missing action details: %q", body)
+		}
+		return true, nil
+	})
+	// Activation must collect a successful in-flight reply before reading.
+	standby.finish(events)
+	pending := q.ListPending()
+	if len(pending) != 1 || tasks.ActionDelivery(task.ID, pending[0].ID) != agenttask.ActionAwaitingUser || len(events.pending()) != 0 {
+		t.Fatalf("notified action was repeated or treated as confirmed: %+v", pending)
 	}
 }

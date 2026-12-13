@@ -73,6 +73,7 @@ type Runtime struct {
 	userConfigMu            sync.RWMutex
 	userConversationID      string
 	userEngineEpoch         atomic.Uint64
+	classicTurns            atomic.Uint64
 	config                  Config
 	configReloadMu          sync.Mutex
 	configOperations        sync.RWMutex

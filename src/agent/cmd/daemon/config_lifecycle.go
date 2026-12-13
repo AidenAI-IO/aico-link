@@ -31,6 +31,8 @@ type inputLifecycle struct {
 	taskRecoveryQuick bool
 	taskReportsStop   context.CancelFunc
 	taskReportsDone   chan struct{}
+	classicDelivery   *realtimeTaskEvents
+	classicStandby    standbyDelivery
 	cfg               agent.Config
 	stop              chan struct{}
 	shutdown          chan os.Signal
@@ -377,6 +379,8 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 
 // Remove all references before retrying a failed queue reopen. Call with mu held.
 func (c *inputLifecycle) stopTasks() {
+	c.classicStandby.finish(c.classicDelivery)
+	c.classicStandby = standbyDelivery{}
 	if c.tasks != nil {
 		c.tasks.Suspend()
 	}
@@ -428,6 +432,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	voiceChanged := !reflect.DeepEqual(activeVoiceConfig(old), activeVoiceConfig(cfg))
 	quickChanged := old.QuickCapture.GPIOPin != cfg.QuickCapture.GPIOPin || old.QuickCapture.EnabledOrDefault() != cfg.QuickCapture.EnabledOrDefault()
 	if voiceChanged {
+		c.classicStandby.finish(c.classicDelivery)
 		close(c.stop)
 		if c.runtime != nil {
 			c.server.StopRealtimeTextSession()

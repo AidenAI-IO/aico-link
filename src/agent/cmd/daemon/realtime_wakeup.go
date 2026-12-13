@@ -678,6 +678,8 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 
 	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
 	bridge.delivery = newRealtimeTaskEvents(tasks)
+	var standby standbyDelivery
+	defer standby.finish(bridge.delivery)
 	// voice is the conversation in progress. It spans the provider sessions
 	// that carry it, so a session the provider rotates reconnects with the
 	// same audio endpoint, mute state and stop request. It stays nil without
@@ -711,6 +713,9 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			logging.Infof("agent", "exit", "Stopped.")
 			return
 		case <-voiceNotificationTicker.C:
+			if voice == nil && !cfg.Benchmark.RealtimeText && !pendingActivation && len(events) == 0 {
+				standby.poll(bridge.delivery, runtime.SendTaskNotification)
+			}
 			startNotificationFallback()
 		case <-notificationFallbackFinished():
 			collectNotificationFallback()
@@ -721,6 +726,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 				signalWakeupEvent(events)
 			}
 		case <-events:
+			standby.finish(bridge.delivery)
 			// Realtime is the preferred consumer. Stop idle standalone speech
 			// before opening the realtime audio session.
 			stopNotificationFallback()
@@ -1125,7 +1131,7 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 		),
 		realtimeVoiceToolDefinition(
 			realtimeEndConversationTool,
-			"End the voice conversation and return to standby when the user is done or asks to stop talking, for example goodbye, 退下, 退一下, 再见, stop listening, go idle, or standby. Say a short farewell in the same response; the microphone stays open until you finish speaking. The user can start a new conversation at any time, and you keep your memory and history. Background work continues. The user can hear the results when they start another session.",
+			"End the voice conversation and return to standby when the user is done or asks to stop talking, for example goodbye, 退下, 退一下, 再见, stop listening, go idle, or standby. Say a short farewell in the same response; the microphone stays open until you finish speaking. The user can start a new conversation at any time, and you keep your memory and history. Background work continues. Results may arrive by app notification, otherwise they wait for the next session.",
 			map[string]any{"type": "object", "properties": map[string]any{}},
 		),
 	}

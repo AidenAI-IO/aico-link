@@ -60,12 +60,18 @@ an explicitly requested background lookup. Realtime backend mode delegates
 ordinary device work and lookups as well. In either mode, acceptance is not
 completion, and continuation uses the existing `action_id` and `goal_revision`.
 
-The existing EventQueue (`realtime-events.json`) owns task outcomes, waiting
-actions, acknowledgement, persistence, and recovery. Realtime retains its
-existing batching and playback rules. When Classic is idle, its adapter records
-pending updates as notice messages and broadcasts them through the existing chat
-channel. It uses the same queue and action checkpoints, including context
-validation before continuation. There is no second inbox or delivery ledger.
+The persistent EventQueue (`realtime-events.json`) holds Worker and scheduled
+outcomes and requests for user action. An active Realtime session, including a
+text-only session, handles events using its existing batching and playback
+rules. Classic records notices and broadcasts them to chat during an active
+voice session or after a foreground turn.
+
+In standby, the daemon tries a local `notification_send` through Phone Bridge
+without opening the app or starting a conversation. A successful app reply
+settles a result; a user action is marked prompted but still needs confirmation.
+If no route is available or delivery fails, the event waits in the queue for
+the next activation. An in-flight attempt is stopped and checked before the
+session takes over.
 
 Schedules keep the existing routines manager and tools. Due work uses the
 serialized Worker execution lane and its recorded conversation anchor. Context
