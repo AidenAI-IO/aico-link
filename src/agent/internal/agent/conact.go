@@ -356,7 +356,7 @@ func (c *conactRun) observe(result ToolResult) int {
 	}
 	var actions []utgStep
 	for _, call := range result.deviceCalls {
-		if call.NotDispatched || !builtInToolSpecMetadata[call.Tool].UIOperation || call.Tool == "screenshot" || call.Tool == "wait_for_stable_screen" {
+		if !call.dispatchedUIAction() {
 			continue
 		}
 		step := utgStep{Kind: call.Tool, OK: !call.IsError}

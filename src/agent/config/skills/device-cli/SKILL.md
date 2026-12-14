@@ -5,7 +5,7 @@ description: Detailed Device CLI reference beyond the role rules, covering split
 
 # Device CLI
 
-Use `shell` with a foreground command such as `device-cli tap 514 263`. The tool attaches one final screenshot after the shell call, not after each action; stdout is not a screenshot. A turn normally starts with an attached screenshot. If you only need to see the screen, run `device-cli wait 0` to attach a fresh screenshot without adding a delay.
+Use `shell` with a foreground command such as `device-cli tap 514 263`. After UI actions, the shell waits for screen stability or a timeout before attaching one final screenshot; stdout is not a screenshot. Do not append a fixed wait to every action. A still frame can be a splash screen, so verify the target visually. A turn normally starts with an attached screenshot. If you only need to see the screen, run `device-cli wait 0` to attach a fresh screenshot without adding a delay.
 
 - `device-cli look` attaches the screen to the shell result, like `wait 0`. To read small text, use `device-cli look --region 100 200 900 800` (normalized top-left and bottom-right corners): the result also carries a full-resolution detail crop of that region. Take tap coordinates from the full screenshot, not the crop. Use `look --save` only when you need a JPEG file; it saves to `/tmp` (or `--dir DIRECTORY`), prints the path, and attaches nothing.
 - `tap X Y`, `double-tap X Y`, `long-press X Y`: use integers from 0 to 1000 on each axis, measured from the top left of the latest frame. Aim at the center of a visible target.
@@ -24,7 +24,7 @@ Use `shell` with a foreground command such as `device-cli tap 514 263`. The tool
 - Use `device-cli quick dismiss_panel` to close the Android notification shade and return to the underlying app; `home` instead leaves that app. Use `device-cli quick app_switch` to open Recents, then inspect the screenshot and tap the intended app card. The action is `app_switch`, not `recent_apps`.
 - `wait [milliseconds]` pauses for a fixed duration (0–30000 ms, default 2000 ms). It does not poll for screen stability or capture intermediate frames.
 - Use `quick select_all`, `quick copy`, and `quick paste` for platform-aware editing. For an exact physical shortcut, use `key meta+a` or `key ctrl+shift+tab`; the keys are pressed together. Unknown keys fail the command.
-- Prefer to chain known, layout-independent steps with `&&`, e.g. `device-cli swipe 500 800 500 400 && device-cli wait 1000`. Do not use `||` for fallbacks: inspect the tool result and current screen before choosing an alternative. Do not chain speculative taps across pages or steps that require confirmation. If a chain fails, some earlier actions may already have taken effect; check the final screenshot rather than blindly replaying the chain.
+- Prefer to chain known, layout-independent steps with `&&`, e.g. `device-cli type 'weather' && device-cli key enter` in a focused search field. Do not use `||` for fallbacks: inspect the tool result and current screen before choosing an alternative. Do not chain speculative taps across pages or steps that require confirmation. If a chain fails, some earlier actions may already have taken effect; check the final screenshot rather than blindly replaying the chain.
 - Do not use controller commands or external automation to bypass this visual workflow. Never leave device commands running in background shell sessions.
 
 ### Command help
