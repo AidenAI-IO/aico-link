@@ -50,6 +50,15 @@ type inputLifecycle struct {
 	// conversation can start from a wakeup or a browser. Typed chat does not
 	// use the dialog and keeps working. Realtime is not affected.
 	classicVoiceDisabled bool
+	// speakReport replaces the dialog's SpeakReport in tests.
+	speakReport func(context.Context, string) error
+	// reports is shared by the idle report loop and Classic voice sessions.
+	reportsMu sync.Mutex
+	reports   *classicReports
+	// sessionSpeaker plays results inside the running Classic voice session.
+	// The session goroutine sets it for the session's lifetime; the idle
+	// loop does not run meanwhile, because a session is not idle.
+	sessionSpeaker func(context.Context, string) error
 }
 
 func resolveMCUServiceSocket() string {
@@ -323,7 +332,7 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			if c.server != nil {
 				voice = c.server
 			}
-			runWakeupModeWithVoice(cfg, dialog, c.runtime, voice, shutdown, c.newVoiceWatcher, stop)
+			runWakeupModeWithLifecycle(cfg, dialog, c.runtime, voice, shutdown, c.newVoiceWatcher, c, stop)
 		case "realtime":
 			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, c.tasks, c.newVoiceWatcher, stop)
 		default:

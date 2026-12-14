@@ -27,6 +27,88 @@ func BuildText(output string) string {
 	return normalizeMarkdownForSpeech(speech)
 }
 
+// HasTag reports whether output carries a TTS start tag, even an empty block.
+// An explicit empty block is the model choosing silence; only a response with
+// no tag at all breaks the leading-block protocol.
+func HasTag(output string) bool {
+	start, _ := asciiIndexFoldAny(output, ttsStartTags)
+	return start >= 0
+}
+
+// fallbackMaxRunes bounds the spoken form derived from untagged output. It is
+// a spoken acknowledgement, not a read-aloud of the visible answer.
+const fallbackMaxRunes = 100
+
+var (
+	fallbackThinkPattern = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)`)
+	fallbackFencePattern = regexp.MustCompile("(?s)(?:```|~~~).*?(?:```|~~~|$)")
+	fallbackURLPattern   = regexp.MustCompile(`https?://\S+`)
+)
+
+// FallbackText returns a short spoken form of visible output that carries no
+// TTS tag. It keeps whole leading sentences within fallbackMaxRunes, and cuts
+// at a clause or the limit only when the first sentence alone is longer.
+// Markdown, links, code blocks and reasoning are dropped; it returns "" when
+// nothing speakable remains.
+func FallbackText(output string) string {
+	output = fallbackThinkPattern.ReplaceAllString(output, "")
+	output = fallbackFencePattern.ReplaceAllString(output, "")
+	output = markdownImagePattern.ReplaceAllString(output, "$1")
+	output = markdownLinkPattern.ReplaceAllString(output, "$1")
+	output = fallbackURLPattern.ReplaceAllString(output, "")
+	lines := strings.Split(normalizeMarkdownForSpeech(output), "\n")
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			parts = append(parts, line)
+		}
+	}
+	return leadingSentences([]rune(strings.Join(parts, " ")), fallbackMaxRunes)
+}
+
+func leadingSentences(text []rune, limit int) string {
+	if len(text) == 0 {
+		return ""
+	}
+	end := 0
+	for i, r := range text {
+		if i >= limit {
+			break
+		}
+		if isSentenceEnd(text, i, r) {
+			end = i + 1
+		}
+	}
+	if end == 0 && len(text) <= limit {
+		end = len(text)
+	}
+	if end == 0 {
+		// The first sentence is longer than the limit: cut at its last clause.
+		for i := min(limit, len(text)) - 1; i > 0; i-- {
+			if strings.ContainsRune("，,、：:", text[i]) {
+				end = i
+				break
+			}
+		}
+		if end == 0 {
+			end = min(limit, len(text))
+		}
+	}
+	return strings.TrimSpace(string(text[:end]))
+}
+
+// isSentenceEnd treats an ASCII period as a sentence end only before a space
+// or the end of text, so decimals and file names stay whole.
+func isSentenceEnd(text []rune, i int, r rune) bool {
+	switch r {
+	case '。', '！', '？', '!', '?', '；', ';':
+		return true
+	case '.':
+		return i+1 == len(text) || text[i+1] == ' '
+	}
+	return false
+}
+
 // ExtractText returns text explicitly marked for TTS without speech normalization.
 func ExtractText(output string) string {
 	var parts []string

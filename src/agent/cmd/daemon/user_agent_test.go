@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -548,5 +549,389 @@ func TestUserAgentRecallMemoryDescriptionIncludesNotificationsAndScreenSnapshots
 	directDesc := findRecallDesc(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: false}})
 	if want := agent.NewRecallMemoryTool(nil).Description(); directDesc != want {
 		t.Fatalf("non-backend recall_memory description drifted from RecallMemoryTool:\ngot:  %q\nwant: %q", directDesc, want)
+	}
+}
+
+// classicReportFixture is a Classic lifecycle with a queue-backed task
+// manager and a scripted speaker.
+type classicReportFixture struct {
+	c     *inputLifecycle
+	r     *agent.Runtime
+	q     *eventqueue.Queue
+	tasks *agenttask.Manager
+}
+
+func newClassicReportFixture(t *testing.T, runner agenttask.Runner) *classicReportFixture {
+	t.Helper()
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "stt"
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	s := agent.NewServer(r, ":0")
+	t.Cleanup(func() { s.Close() })
+	q, err := eventqueue.Open(filepath.Join(t.TempDir(), "events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(runner)
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	c := newInputLifecycle(r, s)
+	c.cfg, c.tasks = cfg, tasks
+	return &classicReportFixture{c: c, r: r, q: q, tasks: tasks}
+}
+
+// create starts a task and waits until its outcome is queued.
+func (f *classicReportFixture) create(t *testing.T, prompt string) {
+	t.Helper()
+	want := len(f.q.ListPending()) + 1
+	if _, err := f.tasks.Create(prompt); err != nil {
+		t.Fatal(err)
+	}
+	f.waitPending(t, want)
+}
+
+func (f *classicReportFixture) waitPending(t *testing.T, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(f.q.ListPending()) != want && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := len(f.q.ListPending()); got != want {
+		t.Fatalf("pending events = %d, want %d", got, want)
+	}
+}
+
+// run starts the report loop and returns a stop function.
+func (f *classicReportFixture) run(t *testing.T) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); f.c.runClassicTextReports(ctx) }()
+	return func() { cancel(); <-done }
+}
+
+func (f *classicReportFixture) notices(text string) int {
+	f.c.mu.Lock()
+	defer f.c.mu.Unlock()
+	notices := 0
+	for _, message := range f.r.UserContextDump().Messages {
+		if message.Role == "notice" && strings.Contains(message.Content, text) {
+			notices++
+		}
+	}
+	return notices
+}
+
+func shortenClassicReportRetries(t *testing.T) {
+	t.Helper()
+	retry, action := classicReportRetryDelay, classicReportActionRetryDelay
+	classicReportRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { classicReportRetryDelay, classicReportActionRetryDelay = retry, action })
+}
+
+// With a speaker, a Classic result is delivered only after it played: it
+// stays in the queue while it plays and after a failed attempt, and a fault
+// that never clears stops repeating it after realtimeTaskUpdateTellings.
+func TestClassicReportIsDeliveredOnlyAfterPlayback(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+		err      error
+		calls    int
+	}{
+		{"plays at once", 0, nil, 1},
+		{"retries a failed attempt", 1, errors.New("playback failed"), 2},
+		{"gives up after repeated failures", 100, errors.New("playback failed"), realtimeTaskUpdateTellings},
+		{"a busy speaker is not a failed attempt", realtimeTaskUpdateTellings + 1, agent.ErrSpeakerBusy, realtimeTaskUpdateTellings + 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortenClassicReportRetries(t)
+			f := newClassicReportFixture(t, staticTaskRunner{result: "unique report"})
+			f.create(t, "report")
+			var mu sync.Mutex
+			var spoken []string
+			ackedEarly := false
+			f.c.speakReport = func(_ context.Context, text string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				spoken = append(spoken, text)
+				if len(f.q.ListPending()) != 1 {
+					ackedEarly = true
+				}
+				if len(spoken) <= tc.failures {
+					return tc.err
+				}
+				return nil
+			}
+			defer f.run(t)()
+			deadline := time.Now().Add(8 * time.Second)
+			for len(f.q.ListPending()) != 0 && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if len(f.q.ListPending()) != 0 {
+				t.Fatal("result was never settled")
+			}
+			time.Sleep(100 * time.Millisecond)
+			mu.Lock()
+			defer mu.Unlock()
+			if ackedEarly {
+				t.Fatal("result left the queue before it played")
+			}
+			if len(spoken) != tc.calls || !strings.Contains(spoken[0], "unique report") {
+				t.Fatalf("spoken=%q, want %d attempts of the report", spoken, tc.calls)
+			}
+			if notices := f.notices("unique report"); notices != 1 {
+				t.Fatalf("notices=%d, want the text notice written once", notices)
+			}
+		})
+	}
+}
+
+// A request for the user's action is told before an ordinary result, is marked
+// as prompted only once it played, and is never counted as delivered for
+// failing to play.
+func TestClassicActionRequestIsToldFirstAndNeverGivenUp(t *testing.T) {
+	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		if prompt == "log in" {
+			return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
+		}
+		return "unique report", nil
+	})
+	t.Run("order and prompt timing", func(t *testing.T) {
+		f := newClassicReportFixture(t, runner)
+		f.create(t, "report")
+		f.create(t, "log in")
+		var mu sync.Mutex
+		var spoken []string
+		promptedEarly := false
+		f.c.speakReport = func(_ context.Context, text string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			spoken = append(spoken, text)
+			for _, task := range f.tasks.PendingUserActionTasks() {
+				if strings.Contains(text, "authentication") && f.tasks.ActionDelivery(task.ID, task.PendingUserAction.ID) != agenttask.ActionNeedsPrompt {
+					promptedEarly = true
+				}
+			}
+			return nil
+		}
+		defer f.run(t)()
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			n := len(spoken)
+			mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(spoken) != 2 || !strings.Contains(spoken[0], "authentication") || !strings.Contains(spoken[1], "unique report") {
+			t.Fatalf("spoken=%q, want the action request first", spoken)
+		}
+		if promptedEarly {
+			t.Fatal("action request was marked prompted before it played")
+		}
+	})
+	t.Run("never given up", func(t *testing.T) {
+		shortenClassicReportRetries(t)
+		// Long enough that no attempt follows the ones counted below.
+		classicReportActionRetryDelay = time.Minute
+		f := newClassicReportFixture(t, runner)
+		f.create(t, "log in")
+		var mu sync.Mutex
+		calls := 0
+		f.c.speakReport = func(context.Context, string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			calls++
+			return errors.New("playback failed")
+		}
+		defer f.run(t)()
+		time.Sleep(2500 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		if calls != realtimeTaskUpdateTellings {
+			t.Fatalf("attempts=%d, want %d before the slow retry", calls, realtimeTaskUpdateTellings)
+		}
+		if len(f.q.ListPending()) != 1 {
+			t.Fatal("action request left the queue without playing")
+		}
+		for _, task := range f.tasks.PendingUserActionTasks() {
+			if f.tasks.ActionDelivery(task.ID, task.PendingUserAction.ID) != agenttask.ActionNeedsPrompt {
+				t.Fatal("action request was marked prompted without playing")
+			}
+		}
+	})
+}
+
+// Playback runs outside the lifecycle lock, so the mode can change meanwhile.
+// A result that finishes playing after the switch to Realtime is left in the
+// queue for Realtime, not acknowledged by Classic.
+func TestClassicReportPlaybackFinishingAfterModeSwitchIsNotAcknowledged(t *testing.T) {
+	f := newClassicReportFixture(t, staticTaskRunner{result: "unique report"})
+	f.create(t, "report")
+	playing, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	f.c.speakReport = func(context.Context, string) error {
+		once.Do(func() { close(playing) })
+		<-release
+		return nil
+	}
+	defer f.run(t)()
+	select {
+	case <-playing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("result was not played")
+	}
+	f.c.mu.Lock()
+	f.c.cfg.InputMode = "realtime"
+	f.c.mu.Unlock()
+	close(release)
+	time.Sleep(1200 * time.Millisecond)
+	if len(f.q.ListPending()) != 1 {
+		t.Fatal("Classic acknowledged a result after the switch to Realtime")
+	}
+}
+
+// Results that finish close together are told in one telling, and a result
+// the user speaks over steps down as in Realtime: told again, then only asked
+// about, then dropped. A clear "I don't want it" drops it at once, and a
+// request for the user's action is always told again.
+func TestClassicReportsBatchAndStepDownWhenSpokenOver(t *testing.T) {
+	verdict := agent.InterruptedReportUnsure
+	original := decideClassicInterruptedResult
+	decideClassicInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict { return verdict }
+	defer func() { decideClassicInterruptedResult = original }()
+
+	f := newClassicReportFixture(t, staticTaskRunner{result: "unique report"})
+	c := f.c
+	reports := c.classicReportState()
+	delivery := followDeliveryQueue(nil, f.tasks)
+	task := func(id string) agenttask.Task {
+		return agenttask.Task{ID: id, Status: agenttask.StatusCompleted, Result: "r " + id}
+	}
+	tell := func(tasks ...agenttask.Task) *classicSpokenReport {
+		return &classicSpokenReport{tasks: tasks, told: tasks, text: classicReportTelling(tasks, nil)}
+	}
+
+	// Spoken over with unclear words, a result is only asked about; spoken
+	// over with words that want it, it is told again.
+	c.interruptClassicReport(reports, tell(task("a")), "wait")
+	if reports.retelling["a"] != realtimeAskToRetell {
+		t.Fatalf("unclear interruption: retelling=%v, want a question", reports.retelling["a"])
+	}
+	verdict = agent.InterruptedReportWanted
+	c.interruptClassicReport(reports, tell(task("b")), "go on")
+	if reports.retelling["b"] != realtimeRetell {
+		t.Fatalf("wanted interruption: retelling=%v, want told again", reports.retelling["b"])
+	}
+	// Spoken over again with unclear words, it is dropped.
+	verdict = agent.InterruptedReportUnsure
+	c.interruptClassicReport(reports, tell(task("a")), "wait")
+	if _, still := reports.retelling["a"]; still {
+		t.Fatal("a result spoken over again was not dropped")
+	}
+	askedLocale = "zh-CN"
+	if got := classicReportTelling(nil, []agenttask.Task{task("a")}); got != classicAskToRetell("zh-CN") {
+		t.Fatalf("question telling = %q", got)
+	}
+	// The question played; an answer that does not want it drops it, and one
+	// that wants it brings it back.
+	reports.retelling["a"], reports.retelling["b"] = classicAwaitingAnswer, classicAwaitingAnswer
+	reports.awaiting["a"], reports.awaiting["b"] = task("a"), task("b")
+	verdict = agent.InterruptedReportWanted
+	c.answerClassicReports(reports, "yes")
+	if reports.retelling["a"] != realtimeRetell {
+		t.Fatalf("wanted answer: retelling=%v", reports.retelling["a"])
+	}
+	reports.retelling["a"] = classicAwaitingAnswer
+	reports.awaiting["a"] = task("a")
+	verdict = agent.InterruptedReportUnwanted
+	c.answerClassicReports(reports, "no thanks")
+	if _, still := reports.retelling["a"]; still {
+		t.Fatal("unwanted answer did not drop the result")
+	}
+
+	// A clear refusal drops at once; a request for the user's action never is.
+	verdict = agent.InterruptedReportUnwanted
+	action := agenttask.Task{ID: "c", Status: agenttask.StatusRunning, PendingUserAction: &agenttask.UserAction{ID: "act", Reason: "sign in"}}
+	c.interruptClassicReport(reports, tell(task("d"), action), "stop")
+	if _, still := reports.retelling["d"]; still {
+		t.Fatal("a clear refusal did not drop the result")
+	}
+	if reports.retelling["c"] != realtimeRetell {
+		t.Fatalf("action request retelling=%v, want told again", reports.retelling["c"])
+	}
+	_ = delivery
+}
+
+// Two results that finish within the batching window are spoken in one
+// telling.
+func TestClassicReportsFinishingTogetherAreToldOnce(t *testing.T) {
+	shortenClassicReportRetries(t)
+	f := newClassicReportFixture(t, staticTaskRunner{result: "shared outcome"})
+	f.create(t, "first")
+	f.create(t, "second")
+	var mu sync.Mutex
+	var spoken []string
+	f.c.speakReport = func(_ context.Context, text string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		spoken = append(spoken, text)
+		return nil
+	}
+	defer f.run(t)()
+	deadline := time.Now().Add(4 * time.Second)
+	for len(f.q.ListPending()) != 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(f.q.ListPending()) != 0 {
+		t.Fatal("results were never settled")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(spoken) != 1 || strings.Count(spoken[0], "shared outcome") != 2 {
+		t.Fatalf("spoken=%q, want both results in one telling", spoken)
+	}
+}
+
+// A result that arrives while a Classic voice session is listening is told
+// inside the session, and the session keeps listening afterwards.
+func TestClassicSessionTellsAResultWhileListening(t *testing.T) {
+	f := newClassicReportFixture(t, staticTaskRunner{result: "session outcome"})
+	dialog := &fakeAudioDialog{frameSamples: 2, repeatEmpty: true, readDelay: 5 * time.Millisecond, canSpeakReport: true}
+	sigChan := make(chan os.Signal, 1)
+	events := make(chan voiceEvent, 1)
+	reports := newClassicSessionReports(f.c, dialog, f.r, sigChan, events)
+	done := make(chan bool, 1)
+	go func() {
+		done <- runVoiceSessionWithReports(agent.Config{VoiceFollowupTimeoutMs: 1500, VoiceFirstTurnTimeoutMs: 1500}, dialog, f.r, sigChan, events, reports)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	f.create(t, "work")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not end")
+	}
+	dialog.opsMu.Lock()
+	spoken := append([]string(nil), dialog.spoken...)
+	dialog.opsMu.Unlock()
+	if len(spoken) != 1 || !strings.Contains(spoken[0], "session outcome") {
+		t.Fatalf("spoken=%q, want the result told inside the session", spoken)
+	}
+	if len(f.q.ListPending()) != 0 {
+		t.Fatal("result told in the session was not settled")
 	}
 }

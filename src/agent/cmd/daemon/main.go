@@ -361,6 +361,10 @@ type audioDialogRunner interface {
 	CanSpeakFinalText() bool
 	Speak(ctx context.Context, text string, interrupt <-chan struct{}) error
 	SpeakFinal(ctx context.Context, text string, interrupt <-chan struct{}) error
+	// SpeakReport plays a task result and fails unless speech actually played.
+	SpeakReport(ctx context.Context, text string) error
+	// CanSpeakReport reports whether SpeakReport can play text.
+	CanSpeakReport() bool
 	TTSOutputActive() bool
 	PlayListenReadyCue()
 	PlaySessionEndPrompt() error
@@ -548,6 +552,10 @@ func runWakeupMode(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Ru
 // continuous session mode publishes its conversations to the Web UI and also
 // opens one when a browser starts voice, using that browser's audio.
 func runWakeupModeWithVoice(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, voice classicVoiceControl, sigChan chan os.Signal, newWatcher voiceWakeupWatcherFactory, reload ...<-chan struct{}) {
+	runWakeupModeWithLifecycle(cfg, dialog, runtime, voice, sigChan, newWatcher, nil, reload...)
+}
+
+func runWakeupModeWithLifecycle(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, voice classicVoiceControl, sigChan chan os.Signal, newWatcher voiceWakeupWatcherFactory, lifecycle *inputLifecycle, reload ...<-chan struct{}) {
 	// Classic final UX is a Realtime-like continuous session. Single-turn STT
 	// remains available only when voice_followup_enabled is explicitly false.
 	if cfg.InputModeOrDefault() == "stt" && !cfg.VoiceFollowupEnabledOrDefault() {
@@ -609,7 +617,7 @@ func runWakeupModeWithVoice(cfg agent.Config, dialog audioDialogRunner, runtime 
 		case <-webStarts:
 			requested = ""
 		}
-		if exit := runClassicConversation(cfg, dialog, runtime, voice, sigChan, events, requested, reloadStop(reload)); exit {
+		if exit := runClassicConversation(cfg, dialog, runtime, voice, sigChan, events, requested, reloadStop(reload), lifecycle); exit {
 			logging.Infof("agent", "exit", "Stopped.")
 			return
 		}
@@ -630,12 +638,13 @@ func browserVoice(dialog audioDialogRunner) bool {
 // start wins, and requested names the route the activation asked for: the
 // device for a wake word, or "" for a browser start alone, which opens
 // nothing once the browser has withdrawn.
-func runClassicConversation(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, voice classicVoiceControl, sigChan chan os.Signal, events chan voiceEvent, requested agent.RealtimeAudioRoute, reload <-chan struct{}) bool {
+func runClassicConversation(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, voice classicVoiceControl, sigChan chan os.Signal, events chan voiceEvent, requested agent.RealtimeAudioRoute, reload <-chan struct{}, lifecycle *inputLifecycle) bool {
+	reports := newClassicSessionReports(lifecycle, dialog, runtime, sigChan, events)
 	if voice == nil {
 		if requested != agent.RealtimeAudioRouteDevice {
 			return false
 		}
-		return runVoiceSession(cfg, dialog, runtime, sigChan, events)
+		return runVoiceSessionWithReports(cfg, dialog, runtime, sigChan, events, reports)
 	}
 	session := voice.ClaimRealtimeVoiceSession(cfg, requested)
 	if session == nil {
@@ -668,7 +677,7 @@ func runClassicConversation(cfg agent.Config, dialog audioDialogRunner, runtime 
 		dialog.SetVoiceSession(nil)
 		voice.EndRealtimeVoiceSession(session, "")
 	}()
-	return runVoiceSession(cfg, dialog, runtime, sigChan, events)
+	return runVoiceSessionWithReports(cfg, dialog, runtime, sigChan, events, reports)
 }
 
 func runLegacyWakeupMode(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, newWatcher voiceWakeupWatcherFactory, reload ...<-chan struct{}) {
@@ -872,6 +881,12 @@ func signalWakeupEvent(wakeupEvents chan<- struct{}) {
 }
 
 func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent) (exit bool) {
+	return runVoiceSessionWithReports(cfg, dialog, runtime, sigChan, events, nil)
+}
+
+// runVoiceSessionWithReports runs a Classic voice session that also tells task
+// results while it listens. Without reports it only converses.
+func runVoiceSessionWithReports(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent, reports *classicSessionReports) (exit bool) {
 	maxTurns := cfg.VoiceMaxTurns
 	turns := 0
 	firstTurn := true
@@ -916,10 +931,32 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 		}
 	}()
 
+	if reports != nil {
+		defer reports.finish()
+	}
 	for {
 		var input agent.TurnInput
 		var utterance []int16
 		var turnContext agent.VoiceTurnContext
+		var interruptedUtterance []int16
+		interruptedReport := false
+
+		// Results that are ready are told while the session is idle, before
+		// it waits for the user again.
+		if reports != nil && nextTurn == nil {
+			outcome := reports.tell(context.Background())
+			if outcome.exit {
+				return true
+			}
+			if outcome.ended {
+				return false
+			}
+			if len(outcome.utterance) != 0 {
+				// The user spoke over the telling; their words are the turn.
+				interruptedUtterance = outcome.utterance
+				interruptedReport = reports.takeSpokenOver()
+			}
+		}
 
 		if nextTurn != nil {
 			input = nextTurn.input
@@ -941,7 +978,19 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 				timeout = 0
 			}
 
-			utterance, outcome = listenOneUtteranceInSession(dialog, sigChan, events, timeout, playReadyCue)
+			if len(interruptedUtterance) != 0 {
+				utterance = interruptedUtterance
+				outcome = captureComplete
+			} else {
+				if reports != nil {
+					reports.refresh()
+				}
+				utterance, outcome = listenOneUtteranceInSession(dialog, sigChan, events, timeout, playReadyCue, reports)
+				if reports != nil && outcome == captureComplete && len(utterance) == 0 && reports.readyToTell() {
+					// The listen ended early for a result that can be told now.
+					continue
+				}
+			}
 			playReadyCue = false
 			if outcome != captureComplete {
 				return outcome == captureShutdown
@@ -994,6 +1043,13 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 			}
 		}
 
+		if reports != nil {
+			if interruptedReport {
+				reports.settleSpokenOver(context.Background(), input.InputText)
+			} else {
+				reports.answer(input.InputText)
+			}
+		}
 		interruptOnWakeup := cfg.VoiceInterruptOnWakeupOrDefault()
 		result := runVoiceTurnWithInputContext(cfg, dialog, runtime, input, utterance, sigChan, events, turnContext, interruptOnWakeup)
 		if result.exit {
@@ -1485,7 +1541,7 @@ func listenOneUtterance(dialog audioDialogRunner, sigChan chan os.Signal, events
 		}
 	}()
 	dialog.ResetVAD()
-	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, listenTimeout)
+	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, listenTimeout, nil)
 	if outcome != captureShutdown {
 		drainWakeupsWhileListening(events)
 	}
@@ -1505,7 +1561,7 @@ const (
 // listenOneUtteranceInSession captures one utterance while the session mic stays open.
 // playReadyCue should be true only for follow-up turns; the first turn already
 // gets StartRecording's tip and must not double-beep on wakeup.
-func listenOneUtteranceInSession(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, playReadyCue bool) ([]int16, captureOutcome) {
+func listenOneUtteranceInSession(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, playReadyCue bool, reports *classicSessionReports) ([]int16, captureOutcome) {
 	logging.Infof("agent", "listen", "Recording audio...")
 	if !dialog.RecordingActive() {
 		if err := dialog.StartRecording(); err != nil {
@@ -1523,7 +1579,7 @@ func listenOneUtteranceInSession(dialog audioDialogRunner, sigChan chan os.Signa
 			dialog.PlayListenReadyCue()
 		}
 	}
-	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, listenTimeout)
+	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, listenTimeout, reports)
 	if outcome != captureShutdown {
 		drainWakeupsWhileListening(events)
 	}
@@ -1558,7 +1614,9 @@ func endListenOnWakeup(dialog audioDialogRunner, vadPending, captured []int16, s
 	return nil, captureComplete
 }
 
-func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration) ([]int16, captureOutcome) {
+// With reports set, the listen also ends, returning no utterance, once a task
+// result is ready to be told and the user is not speaking.
+func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, reports *classicSessionReports) ([]int16, captureOutcome) {
 	frameSamples := dialog.VADFrameSamples()
 	if frameSamples <= 0 {
 		logging.Errorf("agent", "listen", "invalid VAD frame size: %d", frameSamples)
@@ -1584,7 +1642,16 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 		case <-stopRequested:
 			logging.Infof("agent", "listen", "voice session ended from the Web UI")
 			return nil, captureComplete
+		case <-reports.changedOrNil():
+			reports.refresh()
+			if !speechDetected && reports.due() {
+				return nil, captureComplete
+			}
 		default:
+		}
+
+		if !speechDetected && reports.due() {
+			return nil, captureComplete
 		}
 
 		if listenTimeout > 0 && time.Since(startedAt) >= listenTimeout {
@@ -1624,6 +1691,11 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			// complete an utterance and start a turn.
 			logging.Infof("agent", "listen", "voice session ended from the Web UI")
 			return nil, captureComplete
+		case <-reports.changedOrNil():
+			reports.refresh()
+			if !speechDetected && reports.due() {
+				return nil, captureComplete
+			}
 		default:
 		}
 

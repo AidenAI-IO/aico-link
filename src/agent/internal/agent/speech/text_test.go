@@ -113,6 +113,44 @@ func TestBuildSpeechTextReturnsEmptyWithoutTTSTag(t *testing.T) {
 	}
 }
 
+func TestFallbackTextShortensUntaggedOutput(t *testing.T) {
+	long := strings.Repeat("很长的一段没有标点的内容", 20)
+	for _, tc := range []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{name: "short answer is spoken whole", output: "现在是下午三点。", want: "现在是下午三点。"},
+		{name: "keeps whole leading sentences within the limit", output: "音量已调到 40。顺便检查了蓝牙，一切正常。" + long + "。", want: "音量已调到 40。顺便检查了蓝牙，一切正常。"},
+		{name: "drops markdown links and code", output: "**完成**，详见 [文档](https://example.com/a)。\n```\nrm -rf /\n```\n后续说明。", want: "完成，详见 文档。 后续说明。"},
+		{name: "drops reasoning", output: "<think>先查时间</think>现在三点。", want: "现在三点。"},
+		{name: "only reasoning is silent", output: "<think>需要查当前时间。", want: ""},
+		{name: "keeps decimals whole", output: "Version 3.5 is ready. More details follow.", want: "Version 3.5 is ready. More details follow."},
+		{name: "cuts an overlong sentence at a clause", output: strings.Repeat("甲", 60) + "，" + strings.Repeat("乙", 60), want: strings.Repeat("甲", 60)},
+		{name: "cuts a sentence with no clause at the limit", output: long, want: string([]rune(long)[:fallbackMaxRunes])},
+		{name: "empty", output: "  \n", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FallbackText(tc.output); got != tc.want {
+				t.Fatalf("FallbackText() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHasTagDistinguishesEmptyBlockFromMissingBlock(t *testing.T) {
+	for output, want := range map[string]bool{
+		"<tts></tts>正文": true,
+		"[TTS]好[/TTS]":  true,
+		"<tts>未闭合":      true,
+		"没有标签的正文":       false,
+	} {
+		if got := HasTag(output); got != want {
+			t.Fatalf("HasTag(%q) = %v, want %v", output, got, want)
+		}
+	}
+}
+
 func TestBuildSpeechTextJoinsMultipleTTSTags(t *testing.T) {
 	output := strings.Join([]string{
 		"<tts>第一句。</tts>",

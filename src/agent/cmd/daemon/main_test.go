@@ -1234,6 +1234,7 @@ type fakeAudioDialog struct {
 	onRead               func(*fakeAudioDialog, *agent.AudioChunkResult)
 	spoken               []string
 	speechUnavailable    bool
+	canSpeakReport       bool
 	voiceTurnContexts    []agent.VoiceTurnContext
 	repeatEmpty          bool
 	readDelay            time.Duration
@@ -1519,6 +1520,14 @@ func (d *fakeAudioDialog) Speak(ctx context.Context, text string, interrupt <-ch
 
 func (d *fakeAudioDialog) SpeakFinal(ctx context.Context, text string, interrupt <-chan struct{}) error {
 	return d.Speak(ctx, text, interrupt)
+}
+
+func (d *fakeAudioDialog) CanSpeakReport() bool {
+	return d.canSpeakReport
+}
+
+func (d *fakeAudioDialog) SpeakReport(ctx context.Context, text string) error {
+	return d.Speak(ctx, text, nil)
 }
 
 func (d *fakeAudioDialog) TTSOutputActive() bool {
@@ -2759,7 +2768,7 @@ func TestCaptureUtteranceTimeoutDiscardsSilenceWhenVADNeverDetectedSpeech(t *tes
 		readDelay:   time.Millisecond,
 	}
 
-	utterance, outcome := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond)
+	utterance, outcome := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond, nil)
 	if outcome != captureComplete {
 		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
@@ -2780,7 +2789,7 @@ func TestCaptureUtteranceTimeoutReturnsBufferedSpeechWhenVADStarted(t *testing.T
 		readDelay:   time.Millisecond,
 	}
 
-	utterance, outcome := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond)
+	utterance, outcome := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond, nil)
 	if outcome != captureComplete {
 		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
@@ -2808,7 +2817,7 @@ func TestCaptureUtteranceWakeupWhileIdleClosesListen(t *testing.T) {
 		},
 	}
 
-	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second)
+	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second, nil)
 	if outcome != captureComplete {
 		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
@@ -2843,7 +2852,7 @@ func TestCaptureUtteranceWakeupDuringSpeechReturnsCapturedAudio(t *testing.T) {
 		},
 	}
 
-	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second)
+	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second, nil)
 	if outcome != captureComplete {
 		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}

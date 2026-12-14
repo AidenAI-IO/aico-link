@@ -318,6 +318,8 @@ Every assistant response uses one protocol: its first bytes are exactly one lead
 
 A leading TTS block streams as its bytes arrive. If another block starts before visible text, it replaces the earlier speech immediately; the prompt still calls for exactly one leading block per response. When a closing `</tts>` tag arrives, the runtime flushes the provider so short MiniMax speech does not wait for the remaining visible response. At a tool-call response boundary, the streamed block is finalized before the tool event is handled, preventing the same progress speech from being played again through the tool-event path while still preserving `voice_tool_call_speech` and tool-specific suppression such as `wait_for_wakeup`. Tags after visible text and missing closing tags remain runtime compatibility fallbacks for older or malformed model output, but they are not valid prompt output. If the model omits the closing tag, the response boundary acts as an implicit `</tts>` and flushes the remaining speech instead of dropping it.
 
+A final response with no `<tts>` tag at all breaks this protocol. Because the user would otherwise see the text and hear nothing, the runtime speaks a short fallback derived from the visible text: whole leading sentences within 100 characters, with reasoning, code blocks, links and Markdown removed, cut at a clause or the limit when the first sentence is longer. It is spoken after the response completes, through the same final-speech path and delivery reporting as a tagged block, and logs a warning. An explicit empty `<tts></tts>` block stays silent, as does a turn that requests standby. Tool-call progress without a tag is not spoken.
+
 ```toml
 # Minimax WebSocket
 [voice_settings.classic.tts]
