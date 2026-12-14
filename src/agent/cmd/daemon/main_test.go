@@ -1229,6 +1229,7 @@ type fakeAudioDialog struct {
 	queuedSteers         []agent.TurnInput
 	steerInterrupts      int
 	steerResumes         int
+	readErr              error
 	vadErr               error
 	onRead               func(*fakeAudioDialog, *agent.AudioChunkResult)
 	spoken               []string
@@ -1310,6 +1311,9 @@ func (d *fakeAudioDialog) ReadRecordChunkMonitor(timeoutMs uint32) (*agent.Audio
 }
 
 func (d *fakeAudioDialog) ReadRecordChunk(timeoutMs uint32) (*agent.AudioChunkResult, error) {
+	if d.readErr != nil {
+		return nil, d.readErr
+	}
 	if d.readDelay > 0 {
 		time.Sleep(d.readDelay)
 	}
@@ -2755,9 +2759,9 @@ func TestCaptureUtteranceTimeoutDiscardsSilenceWhenVADNeverDetectedSpeech(t *tes
 		readDelay:   time.Millisecond,
 	}
 
-	utterance, exit := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond)
-	if exit {
-		t.Fatal("captureUtteranceWithTimeout returned exit=true")
+	utterance, outcome := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond)
+	if outcome != captureComplete {
+		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
 	if len(utterance) != 0 {
 		t.Fatalf("utterance samples = %d, want 0 for pure silence timeout", len(utterance))
@@ -2776,9 +2780,9 @@ func TestCaptureUtteranceTimeoutReturnsBufferedSpeechWhenVADStarted(t *testing.T
 		readDelay:   time.Millisecond,
 	}
 
-	utterance, exit := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond)
-	if exit {
-		t.Fatal("captureUtteranceWithTimeout returned exit=true")
+	utterance, outcome := captureUtteranceWithTimeout(dialog, make(chan os.Signal, 1), make(chan voiceEvent, 1), time.Millisecond)
+	if outcome != captureComplete {
+		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
 	if len(utterance) == 0 {
 		t.Fatal("expected buffered speech after timeout")
@@ -2804,9 +2808,9 @@ func TestCaptureUtteranceWakeupWhileIdleClosesListen(t *testing.T) {
 		},
 	}
 
-	utterance, exit := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second)
-	if exit {
-		t.Fatal("captureUtteranceWithTimeout returned exit=true")
+	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second)
+	if outcome != captureComplete {
+		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
 	if len(utterance) != 0 {
 		t.Fatalf("utterance = %#v, want empty so the voice session closes", utterance)
@@ -2839,9 +2843,9 @@ func TestCaptureUtteranceWakeupDuringSpeechReturnsCapturedAudio(t *testing.T) {
 		},
 	}
 
-	utterance, exit := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second)
-	if exit {
-		t.Fatal("captureUtteranceWithTimeout returned exit=true")
+	utterance, outcome := captureUtteranceWithTimeout(dialog, sigChan, events, time.Second)
+	if outcome != captureComplete {
+		t.Fatalf("capture outcome = %v, want normal completion", outcome)
 	}
 	if len(utterance) == 0 {
 		t.Fatal("utterance samples = 0, want captured in-progress speech after wakeup")
@@ -2861,6 +2865,26 @@ func TestDrainWakeupsWhileListeningClearsPendingEvents(t *testing.T) {
 	case <-events:
 		t.Fatal("expected listen-time wakeups to be drained")
 	default:
+	}
+}
+
+func TestRunVoiceSessionRecordingFailureSkipsEndCue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"read error", errors.New("recording failed")},
+		{"unexpected end of stream", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dialog := &fakeAudioDialog{frameSamples: 2, readErr: tc.err}
+			if runVoiceSession(agent.Config{}, dialog, nil, nil, nil) {
+				t.Fatal("a recording failure should not shut down the daemon")
+			}
+			if dialog.stops != 1 || slices.Contains(dialog.ops, "session_end_cue") {
+				t.Fatalf("want mic cleanup without a normal end cue, got %v", dialog.ops)
+			}
+		})
 	}
 }
 
