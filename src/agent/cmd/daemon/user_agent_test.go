@@ -1027,3 +1027,90 @@ func TestClassicSessionEndSettlesQuestionAfterBusyLock(t *testing.T) {
 	}
 	t.Fatal("unanswered question stayed blocked after the session ended")
 }
+
+// Close waits for the voice session while holding the lifecycle lock. The
+// session must be able to clear its speaker without taking that lock.
+func TestClassicCloseReturnsWhileTaskReportIsSpeaking(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "stt"
+	cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
+	cfg.QuickCapture.Enabled = new(bool)
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	s := agent.NewServer(r, ":0")
+	t.Cleanup(func() { s.Close() })
+	q, err := eventqueue.Open(filepath.Join(t.TempDir(), "events.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "queued report"})
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	c := newInputLifecycle(r, s)
+	c.cfg, c.tasks = cfg, tasks
+	c.newDialog = func(agent.Config) (*agent.AudioDialog, error) { return nil, nil }
+	speaking := make(chan struct{})
+	c.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, _ <-chan struct{}) {
+		dialog := &fakeAudioDialog{frameSamples: 2, repeatEmpty: true, canSpeakReport: true}
+		dialog.SetVoiceSession(&agent.RealtimeVoiceSession{})
+		dialog.speak = func(ctx context.Context) error {
+			select {
+			case <-speaking:
+			default:
+				close(speaking)
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if err := dialog.StartRecording(); err != nil {
+			return
+		}
+		reports := newClassicSessionReports(c, dialog, r, shutdown, make(chan voiceEvent, 1))
+		for {
+			outcome := reports.tell(context.Background())
+			if outcome.exit {
+				return
+			}
+			select {
+			case <-shutdown:
+				return
+			default:
+			}
+		}
+	}
+	if _, err := tasks.Create("work"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(q.ListPending()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(q.ListPending()) == 0 {
+		t.Fatal("result was not queued")
+	}
+	if err := c.Start(cfg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-speaking:
+	case <-time.After(3 * time.Second):
+		c.Close()
+		t.Fatal("task report did not start speaking")
+	}
+	closed := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close hung while a task report was speaking")
+	}
+}

@@ -315,12 +315,13 @@ speaking:
 	return outcome
 }
 
-// setSpeaker publishes the session speaker under the lifecycle lock.
+// setSpeaker publishes the session speaker. It does not take c.mu: Close
+// holds that lock while it waits for this session to return.
 func (s *classicSessionReports) setSpeaker(speak func(context.Context, string) error) {
 	c := s.lifecycle
-	c.mu.Lock()
+	c.sessionSpeakerMu.Lock()
 	c.sessionSpeaker = speak
-	c.mu.Unlock()
+	c.sessionSpeakerMu.Unlock()
 }
 
 // settleSpokenOver settles the telling the user spoke over, from the words

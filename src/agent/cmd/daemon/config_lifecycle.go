@@ -58,7 +58,10 @@ type inputLifecycle struct {
 	// sessionSpeaker plays results inside the running Classic voice session.
 	// The session goroutine sets it for the session's lifetime; the idle
 	// loop does not run meanwhile, because a session is not idle.
-	sessionSpeaker func(context.Context, string) error
+	// sessionSpeakerMu keeps that handoff off c.mu, so shutdown can wait for
+	// the session while the session clears the speaker.
+	sessionSpeakerMu sync.Mutex
+	sessionSpeaker   func(context.Context, string) error
 	// pendingSessionFinish is session-end cleanup that could not take c.mu.
 	// The idle report loop runs it before choosing another result.
 	pendingSessionFinish *classicSessionReports

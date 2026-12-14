@@ -144,9 +144,15 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 	}
 }
 
+func (c *inputLifecycle) currentSessionSpeaker() func(context.Context, string) error {
+	c.sessionSpeakerMu.Lock()
+	defer c.sessionSpeakerMu.Unlock()
+	return c.sessionSpeaker
+}
+
 // classicCanSpeak reports whether Classic can play a result. The caller holds c.mu.
 func (c *inputLifecycle) classicCanSpeak() bool {
-	if c.sessionSpeaker != nil || c.speakReport != nil {
+	if c.currentSessionSpeaker() != nil || c.speakReport != nil {
 		return true
 	}
 	c.dialogMu.Lock()
@@ -318,8 +324,8 @@ func (c *inputLifecycle) prepareClassicReports(ctx context.Context, delivery *re
 	pending := delivery.pending()
 	reports.forget(pending)
 	speak := c.reportSpeaker()
-	if c.sessionSpeaker != nil {
-		speak = c.sessionSpeaker
+	if sessionSpeak := c.currentSessionSpeaker(); sessionSpeak != nil {
+		speak = sessionSpeak
 	}
 	var due []agenttask.Task
 	now := time.Now()
