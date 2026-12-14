@@ -961,14 +961,14 @@ func TestParseValidationErrors_ExtractsField(t *testing.T) {
 	}{
 		{
 			name:          "search provider error",
-			errorMsg:      "invalid search.provider: google (expected duckduckgo, brave, or tavily)",
+			errorMsg:      "invalid search.provider: google (expected duckduckgo, brave, tavily, or keenable)",
 			expectedField: "search.provider",
 		},
 		{
 			// Validators echo the offending value, so a value that happens to spell
 			// a field name must not steal that field's highlight.
 			name:          "search provider value that names another field",
-			errorMsg:      "invalid search.provider: timezone (expected duckduckgo, brave, or tavily)",
+			errorMsg:      "invalid search.provider: timezone (expected duckduckgo, brave, tavily, or keenable)",
 			expectedField: "search.provider",
 		},
 		{
