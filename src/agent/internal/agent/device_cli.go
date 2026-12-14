@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,11 @@ type deviceCLIToolEvidence struct {
 	IsError       bool           `json:"is_error"`
 	DurationMs    *int64         `json:"duration_ms,omitempty"`
 	NotDispatched bool           `json:"not_dispatched,omitempty"`
+}
+
+func (call deviceCLIToolEvidence) dispatchedUIAction() bool {
+	return !call.NotDispatched && builtInToolSpecMetadata[call.Tool].UIOperation &&
+		call.Tool != "screenshot" && call.Tool != "wait_for_stable_screen"
 }
 
 const maxDeviceCLIActions = 64
@@ -516,6 +522,28 @@ func (c *deviceCLICapture) reportScreenWait(ctx context.Context) {
 	}
 }
 
+// Poll once per shell that sent UI input, even if a later command failed.
+// Use the internal waiter: its public Call would also take a second screenshot.
+func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSet) waitStableScreenResult {
+	if !slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
+		return waitStableScreenResult{}
+	}
+	tool, _ := tools.Get("wait_for_stable_screen")
+	waiter, ok := tool.(stableScreenWaiter)
+	if !ok {
+		return waitStableScreenResult{}
+	}
+	c.reportScreenWait(ctx)
+	result, err := waiter.wait(ctx, "{}")
+	if err != nil {
+		if ctx.Err() == nil {
+			logging.Warnf("agent", "device_cli", "stability check failed; taking a best-effort screenshot: %v", err)
+		}
+		return waitStableScreenResult{}
+	}
+	return result
+}
+
 // Finalize only after the shell and all in-flight CLI requests have stopped.
 // Use the parent tool context so a shell deadline can still show partial effects.
 func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeeded bool) error {
@@ -533,8 +561,13 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		c.drag.cleanup(ctx)
 		c.drag.release = nil
 	}
-	// A wait only describes the screen at that point in the shell. Even a
-	// shell with no more CLI calls may have done other work since the wait.
+	tools := r.toolSnapshot()
+	settled := c.waitForFinalScreen(ctx, tools)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A busy screen can use the full polling budget. Keep the separate
+	// capture budget so a timeout still produces a best-effort observation.
 	shotCtx, cancel := context.WithTimeout(context.WithValue(ctx, deviceCLICaptureKey{}, c), 5*time.Second)
 	s := &Server{runtime: r, logger: r.logger}
 	if c.activityReported {
@@ -555,6 +588,10 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if len(c.frame.ImageBytes) == 0 {
 		return fmt.Errorf("final screenshot unavailable; inspect the screen before retrying any action")
 	}
+	if settled.OK {
+		c.frame.Result.ScreenStable = &settled.Stable
+		c.frame.Result.StableWaitMs = &settled.ElapsedMs
+	}
 	for _, i := range c.lookEvidence {
 		c.calls[i].IsError = false
 	}
@@ -564,7 +601,6 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	}
 	// Ground only the final model-facing frame.
 	// Keep the original capture if the detector is absent or fails.
-	tools := r.toolSnapshot()
 	if tools.UIGroundingEnabled() && c.frame.Result.Grounding == nil {
 		tool, _ := tools.Get("screenshot")
 		if grounder, ok := tool.(screenshotResultGrounder); ok {
@@ -770,6 +806,9 @@ func deviceCLIStateMessages(frame visualScreenshotObservation, zoom deviceCLIZoo
 		return nil
 	}
 	caption := "Device CLI screenshot. Normalize coordinates within this image."
+	if stable := frame.Result.ScreenStable; stable != nil && !*stable {
+		caption += " The stability check timed out. The screen may still be moving; inspect the image before acting."
+	}
 	if grounding := screenshotGroundingCaption(frame.Result.Grounding, "normalized device-cli coordinates (0–1000)"); grounding != "" {
 		caption += "\n" + grounding
 	}
