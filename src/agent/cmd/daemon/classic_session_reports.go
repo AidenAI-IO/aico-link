@@ -124,7 +124,17 @@ func (s *classicSessionReports) due() bool {
 	}
 	now := time.Now()
 	waiting := false
+	reserved := make(map[string]struct{})
+	for _, task := range c.classicTelling() {
+		reserved[deliveryEventID(task)] = struct{}{}
+	}
 	for _, task := range delivery.pending() {
+		// A result already chosen for playback stays pending until it settles.
+		// Ending the listen for it would restart the microphone and drop the
+		// pre-speech buffer, while prepareClassicReports would offer nothing.
+		if _, speaking := reserved[deliveryEventID(task)]; speaking {
+			continue
+		}
 		if attempt := reports.attempts[deliveryEventID(task)]; attempt != nil && now.Before(attempt.retryAt) {
 			continue
 		}

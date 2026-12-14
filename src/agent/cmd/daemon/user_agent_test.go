@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -950,6 +951,97 @@ func TestClassicReportsFinishingTogetherAreToldOnce(t *testing.T) {
 	defer mu.Unlock()
 	if len(spoken) != 1 || strings.Count(spoken[0], "shared outcome") != 2 {
 		t.Fatalf("spoken=%q, want both results in one telling", spoken)
+	}
+}
+
+// A result reserved for idle playback stays pending, but the session listen
+// must keep waiting instead of restarting every readiness check.
+func TestClassicDueSkipsResultAlreadyBeingSpoken(t *testing.T) {
+	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
+	})
+	f := newClassicReportFixture(t, runner)
+	f.create(t, "log in")
+	f.c.speakReport = func(context.Context, string) error { return nil }
+	reports := f.c.classicReportState()
+	delivery := followDeliveryQueue(nil, f.tasks)
+	f.c.mu.Lock()
+	next := f.c.prepareClassicReports(context.Background(), delivery, reports)
+	f.c.mu.Unlock()
+	if next == nil {
+		t.Fatal("action request was not prepared")
+	}
+
+	dialog := &fakeAudioDialog{}
+	dialog.SetVoiceSession(&agent.RealtimeVoiceSession{})
+	session := newClassicSessionReports(f.c, dialog, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1))
+	if session.due() {
+		t.Fatal("listen ended for an action request that was already being spoken")
+	}
+	f.c.endClassicTelling(next.tasks)
+	session.dueCheck = time.Time{}
+	if !session.due() {
+		t.Fatal("action request was not ready after its telling was released")
+	}
+	f.c.beginClassicTelling(next.tasks)
+	f.c.settleClassicReport(context.Background(), delivery, reports, next, nil, false, "")
+}
+
+// Recognition that fails after the user speaks over a result settles that
+// interruption, so the session can tell the result again.
+func TestClassicInterruptedResultIsToldAgainAfterRecognitionFails(t *testing.T) {
+	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
+	})
+	f := newClassicReportFixture(t, runner)
+	f.create(t, "log in")
+	vad := newTestAudioVAD(t, nil)
+	frame := make([]int16, vad.FrameSamples())
+	speech := &agent.AudioChunkResult{PCM: pcm16BytesFromSamples(frame...)}
+	silence := &agent.AudioChunkResult{PCM: pcm16BytesFromSamples(make([]int16, vad.FrameSamples())...)}
+	chunks := make([]*agent.AudioChunkResult, 0, 40)
+	probabilities := make([]float64, 0, 40)
+	for i := 0; i < 28; i++ {
+		chunks = append(chunks, speech)
+		probabilities = append(probabilities, 0.9)
+	}
+	for i := 0; i < 8; i++ {
+		chunks = append(chunks, silence)
+		probabilities = append(probabilities, 0)
+	}
+	var speaks atomic.Int32
+	dialog := &fakeAudioDialog{
+		chunks:         chunks,
+		repeatEmpty:    true,
+		readDelay:      40 * time.Millisecond,
+		canSpeakReport: true,
+		vad:            newTestAudioVAD(t, probabilities),
+		speak: func(ctx context.Context) error {
+			if speaks.Add(1) == 1 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return nil
+		},
+		prepareTurnInput: func([]int16) (agent.TurnInput, error) {
+			return agent.TurnInput{}, errors.New("recognition failed")
+		},
+	}
+	reports := newClassicSessionReports(f.c, dialog, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1))
+	done := make(chan bool, 1)
+	go func() {
+		done <- runVoiceSessionWithReports(agent.Config{VoiceFollowupTimeoutMs: 800, VoiceFirstTurnTimeoutMs: 800}, dialog, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1), reports)
+	}()
+	deadline := time.Now().Add(4 * time.Second)
+	for speaks.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+	if speaks.Load() < 2 {
+		t.Fatalf("speaks=%d, want the interrupted action request told again", speaks.Load())
 	}
 }
 

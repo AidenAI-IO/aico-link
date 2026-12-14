@@ -1252,6 +1252,7 @@ type fakeAudioDialog struct {
 	// monitoring cannot consume follow-up audio early.
 	speakCompleted bool
 	voice          *agent.RealtimeVoiceSession
+	ttsActive      bool
 }
 
 func taggedReply(text string) string {
@@ -1510,8 +1511,16 @@ func (d *fakeAudioDialog) PersistVoiceTurn(input agent.TurnInput, result agent.R
 
 func (d *fakeAudioDialog) Speak(ctx context.Context, text string, interrupt <-chan struct{}) error {
 	d.addOp("speak:" + text)
+	d.opsMu.Lock()
 	d.spoken = append(d.spoken, text)
-	defer func() { d.speakCompleted = true }()
+	d.ttsActive = true
+	d.opsMu.Unlock()
+	defer func() {
+		d.opsMu.Lock()
+		d.ttsActive = false
+		d.speakCompleted = true
+		d.opsMu.Unlock()
+	}()
 	if d.speak != nil {
 		return d.speak(ctx)
 	}
@@ -1531,7 +1540,9 @@ func (d *fakeAudioDialog) SpeakReport(ctx context.Context, text string) error {
 }
 
 func (d *fakeAudioDialog) TTSOutputActive() bool {
-	return false
+	d.opsMu.Lock()
+	defer d.opsMu.Unlock()
+	return d.ttsActive
 }
 
 func (d *fakeAudioDialog) PlaySessionEndPrompt() error {

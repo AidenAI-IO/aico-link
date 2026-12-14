@@ -1011,6 +1011,11 @@ func runVoiceSessionWithReports(cfg agent.Config, dialog audioDialogRunner, runt
 					logging.Warnf("agent", "stt", "discard/rotate streaming STT after speaker reject: %v", err)
 				}
 				dialog.ResetVAD()
+				if reports != nil && interruptedReport {
+					// Rejected speech is not an answer. Settle as unclear so
+					// the interrupted result can be told again in this session.
+					reports.settleSpokenOver(context.Background(), "")
+				}
 				continue
 			}
 			if decision.Reason == "matched" {
@@ -1027,6 +1032,10 @@ func runVoiceSessionWithReports(cfg agent.Config, dialog audioDialogRunner, runt
 				logging.Errorf("agent", "daemon", "prepare turn input failed: %v", err)
 				firstTurn = false
 				dialog.ResetVAD()
+				if reports != nil && interruptedReport {
+					// Recognition failed, so the interruption has no words.
+					reports.settleSpokenOver(context.Background(), "")
+				}
 				continue
 			}
 			turnContext = pendingTurnContext
