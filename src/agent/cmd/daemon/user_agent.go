@@ -193,6 +193,11 @@ type classicReports struct {
 	retelling     map[string]realtimeRetelling
 	// awaiting holds results whose question played, until the user answers.
 	awaiting map[string]agenttask.Task
+	// telling holds results chosen for playback until that telling settles.
+	// The queue record stays pending meanwhile, so collect must not offer
+	// them again. Guarded by reportsMu: shutdown can release a telling
+	// without taking c.mu.
+	telling map[string]agenttask.Task
 	// batch collects results that finish close together into one telling.
 	batch realtimeTaskBatch
 }
@@ -209,6 +214,46 @@ func newClassicReports() *classicReports {
 		interruptions: make(map[string]int),
 		retelling:     make(map[string]realtimeRetelling),
 		awaiting:      make(map[string]agenttask.Task),
+		telling:       make(map[string]agenttask.Task),
+	}
+}
+
+// classicTelling returns the results currently being spoken. Collect uses
+// this list so a result already prepared is not offered to another caller.
+func (c *inputLifecycle) classicTelling() []agenttask.Task {
+	reports := c.classicReportState()
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
+	out := make([]agenttask.Task, 0, len(reports.telling))
+	for _, task := range reports.telling {
+		out = append(out, task)
+	}
+	return out
+}
+
+func (c *inputLifecycle) beginClassicTelling(tasks []agenttask.Task) {
+	if len(tasks) == 0 {
+		return
+	}
+	reports := c.classicReportState()
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
+	for _, task := range tasks {
+		reports.telling[deliveryEventID(task)] = task
+	}
+}
+
+// endClassicTelling releases results whose telling ended. It does not take
+// c.mu, so a session can release them while shutdown waits for that session.
+func (c *inputLifecycle) endClassicTelling(tasks []agenttask.Task) {
+	if len(tasks) == 0 {
+		return
+	}
+	reports := c.classicReportState()
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
+	for _, task := range tasks {
+		delete(reports.telling, deliveryEventID(task))
 	}
 }
 
@@ -329,7 +374,7 @@ func (c *inputLifecycle) prepareClassicReports(ctx context.Context, delivery *re
 	}
 	var due []agenttask.Task
 	now := time.Now()
-	reports.batch.collect(delivery)
+	reports.batch.collect(delivery, c.classicTelling())
 	reports.settleBatchTimer()
 	for _, task := range pending {
 		id := deliveryEventID(task)
@@ -411,6 +456,7 @@ func (c *inputLifecycle) prepareClassicReports(ctx context.Context, delivery *re
 	}
 	askedLocale = c.cfg.LocaleOrDefault()
 	next.text = classicReportTelling(next.told, next.asked)
+	c.beginClassicTelling(next.tasks)
 	return next
 }
 
@@ -476,6 +522,7 @@ func (c *inputLifecycle) playClassicReport(ctx context.Context, delivery *realti
 	if ctx.Err() != nil || errors.Is(err, agent.ErrSpeakerBusy) {
 		// Shutting down, or other speech was playing and nothing was tried:
 		// the result is simply offered again on a later tick.
+		c.endClassicTelling(next.tasks)
 		return classicReportOutcome{}
 	}
 	c.settleClassicReport(ctx, delivery, reports, next, err, false, "")
@@ -509,15 +556,23 @@ func (c *inputLifecycle) settleClassicReport(ctx context.Context, delivery *real
 	// loop, so waiting for c.mu with ctx cannot deadlock.
 	for !c.mu.TryLock() {
 		if c.quiescing.Load() {
+			c.endClassicTelling(next.tasks)
 			return
 		}
 		select {
 		case <-ctx.Done():
+			c.endClassicTelling(next.tasks)
 			return
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	defer c.mu.Unlock()
+	// Release before unlocking. The queue record stays pending until this
+	// settlement records delivery, so releasing earlier would let collect
+	// offer the same result again.
+	defer func() {
+		c.endClassicTelling(next.tasks)
+		c.mu.Unlock()
+	}()
 	c.settleClassicReportLocked(delivery, reports, next, err, interrupted, words)
 }
 

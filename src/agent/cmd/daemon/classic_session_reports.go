@@ -185,6 +185,7 @@ func (s *classicSessionReports) play(ctx context.Context, c *inputLifecycle, rep
 	dialog := s.dialog
 	if dialog.VoiceSession().SpeakerMuted() {
 		// Nothing was heard. Leave the result queued and return to listening.
+		c.endClassicTelling(next.tasks)
 		return classicReportOutcome{hold: true}
 	}
 	speakCtx, cancel := context.WithCancel(ctx)
@@ -277,6 +278,7 @@ speaking:
 	dialog.ReportVoiceActivity(streamcontract.EventStreamDiscontinuity)
 	if outcome.exit || outcome.ended || outcome.hold {
 		// Nothing is settled: the result stays queued.
+		c.endClassicTelling(next.tasks)
 		return outcome
 	}
 
@@ -301,10 +303,12 @@ speaking:
 		}
 		// Nothing played. The result stays queued, and the user's words run
 		// as the next turn. A barge-in before playback is not a failed telling.
+		c.endClassicTelling(next.tasks)
 		return outcome
 	}
 	if ctx.Err() != nil || errors.Is(err, agent.ErrSpeakerBusy) {
 		// Shutdown, or another output was playing and nothing was tried.
+		c.endClassicTelling(next.tasks)
 		outcome.hold = true
 		return outcome
 	}
@@ -395,6 +399,12 @@ func (s *classicSessionReports) finish() {
 	// Close holds c.mu while it waits for this session. Blocking here would
 	// deadlock shutdown, including when no report has played.
 	if s.lifecycle.quiescing.Load() {
+		// Shutdown skips settlement, so an interrupted telling would stay
+		// marked as in flight. Release it without taking c.mu.
+		if s.interrupted != nil {
+			s.lifecycle.endClassicTelling(s.interrupted.tasks)
+			s.interrupted = nil
+		}
 		return
 	}
 	s.finishCleanup()
@@ -406,6 +416,10 @@ func (s *classicSessionReports) finish() {
 func (s *classicSessionReports) finishCleanup() {
 	c := s.lifecycle
 	if c.quiescing.Load() {
+		if s.interrupted != nil {
+			c.endClassicTelling(s.interrupted.tasks)
+			s.interrupted = nil
+		}
 		return
 	}
 	if !c.mu.TryLock() {

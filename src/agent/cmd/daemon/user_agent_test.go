@@ -775,6 +775,53 @@ func TestClassicActionRequestIsToldFirstAndNeverGivenUp(t *testing.T) {
 	})
 }
 
+// An action request leaves the batch as soon as idle playback starts, but its
+// queue record stays pending until settlement. A session that prepares in
+// that window must not choose the same request again.
+func TestClassicActionRequestIsNotPreparedAgainWhileSpeaking(t *testing.T) {
+	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
+	})
+	f := newClassicReportFixture(t, runner)
+	f.create(t, "log in")
+	f.c.speakReport = func(context.Context, string) error { return nil }
+	reports := f.c.classicReportState()
+	delivery := followDeliveryQueue(nil, f.tasks)
+
+	f.c.mu.Lock()
+	next := f.c.prepareClassicReports(context.Background(), delivery, reports)
+	f.c.mu.Unlock()
+	if next == nil || len(next.told) != 1 || next.told[0].PendingUserAction == nil {
+		t.Fatalf("prepared=%v, want the action request", next)
+	}
+
+	f.c.mu.Lock()
+	again := f.c.prepareClassicReports(context.Background(), delivery, reports)
+	f.c.mu.Unlock()
+	if again != nil {
+		t.Fatalf("action request was prepared again while the first telling was unsettled: %q", again.text)
+	}
+
+	f.c.mu.Lock()
+	f.c.cfg.InputMode = "realtime"
+	f.c.mu.Unlock()
+	f.c.settleClassicReport(context.Background(), delivery, reports, next, nil, false, "")
+	f.c.mu.Lock()
+	f.c.cfg.InputMode = "stt"
+	f.c.mu.Unlock()
+	if len(f.q.ListPending()) != 1 {
+		t.Fatal("mode switch settled the action request")
+	}
+
+	f.c.mu.Lock()
+	retried := f.c.prepareClassicReports(context.Background(), delivery, reports)
+	f.c.mu.Unlock()
+	if retried == nil || len(retried.told) != 1 {
+		t.Fatalf("prepared=%v, want the action request offered again after settlement gave up", retried)
+	}
+	f.c.settleClassicReport(context.Background(), delivery, reports, retried, nil, false, "")
+}
+
 // Playback runs outside the lifecycle lock, so the mode can change meanwhile.
 // A result that finishes playing after the switch to Realtime is left in the
 // queue for Realtime, not acknowledged by Classic.
