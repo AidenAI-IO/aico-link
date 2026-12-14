@@ -353,6 +353,10 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 	}
 
 	for {
+		// Slow captures skip the pacing sleep, so check cancellation here too.
+		if err := ctx.Err(); err != nil {
+			return waitStableScreenResult{}, err
+		}
 		now := time.Now()
 		if quietSeen && now.Sub(stableSince) >= stableFor {
 			return finish(true), nil
