@@ -1188,6 +1188,12 @@ func (d *AudioDialog) TTSOutputActive() bool {
 	return false
 }
 
+// PlaySessionEndPrompt uses the same route as the Classic wakeup cue, even
+// when the device is running without a Web UI controller.
+func (d *AudioDialog) PlaySessionEndPrompt() error {
+	return d.voiceSession().playSessionEndPrompt(d.devicePlaybackBackend())
+}
+
 // PlayListenReadyCue is a no-op for continuous follow-up turns. The mic is
 // already open; a post-TTS tip forced users to wait for the agent to finish
 // speaking before they felt allowed to talk.

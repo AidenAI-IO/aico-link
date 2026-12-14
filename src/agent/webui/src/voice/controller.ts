@@ -37,6 +37,7 @@ interface LocalSession {
   nextPlay: number;
   meterFrame: number;
   startTimer?: ReturnType<typeof setTimeout>;
+  endTimer?: ReturnType<typeof setTimeout>;
   playingTimer?: ReturnType<typeof setTimeout>;
 }
 export function createVoiceRuntime(store: Store) {
@@ -60,7 +61,7 @@ export function createVoiceRuntime(store: Store) {
   };
   function publish() {
     if (disposed) return;
-    const current = local;
+    const current = local?.endTimer == null ? local : null;
     store.set(voiceStateAtom, (state) => ({
       ...state,
       local: current
@@ -143,27 +144,31 @@ export function createVoiceRuntime(store: Store) {
     session.nextPlay = 0;
     clearTimeout(session.playingTimer);
   }
-  function teardown(session: LocalSession, reason = "") {
-    if (session.ended) return;
-    session.ended = true;
+  function releaseCapture(session: LocalSession) {
     clearTimeout(session.startTimer);
-    clearTimeout(session.playingTimer);
     cancelAnimationFrame(session.meterFrame);
-    session.capturing = false;
-    if (session.socket && session.socket.readyState <= WebSocket.OPEN)
-      session.socket.close();
     if (session.capture) {
       session.capture.port.onmessage = null;
       session.capture.disconnect();
+      session.capture = null;
     }
     session.stream?.getTracks().forEach((track) => track.stop());
+    session.stream = null;
+    store.set(voiceLevelAtom, 0);
+  }
+  function teardown(session: LocalSession, reason = "") {
+    if (session.ended) return;
+    session.ended = true;
+    clearTimeout(session.endTimer);
+    releaseCapture(session);
+    if (session.socket && session.socket.readyState <= WebSocket.OPEN)
+      session.socket.close();
     stopPlayback(session);
     void session.context.close().catch(() => {});
     if (local === session) local = null;
     if (store.get(voiceStateAtom).status.route === "web")
       patch({ state: "idle" });
     store.set(voiceStateAtom, (state) => ({ ...state, activity: "idle" }));
-    store.set(voiceLevelAtom, 0);
     if (!disposed) {
       if (reason) hint(reason);
       publish();
@@ -220,7 +225,7 @@ export function createVoiceRuntime(store: Store) {
         clearTimeout(timeout);
       }
     }
-    if (session.ended) return;
+    if (session.ended || !session.capture) return;
     if (session.context.state !== "running") {
       teardown(
         session,
@@ -305,6 +310,7 @@ export function createVoiceRuntime(store: Store) {
     try {
       switch (message.type) {
         case "capture_start": {
+          if (!session.capture) return;
           if (!message.format || message.format.channels !== 1)
             throw new Error("Unsupported capture format.");
           session.captureRate = message.format.sample_rate;
@@ -321,6 +327,8 @@ export function createVoiceRuntime(store: Store) {
           session.capturing = false;
           break;
         case "playback_start": {
+          // On End, ignore replies in flight until the daemon stops capture.
+          if (session.endTimer != null && session.capturing) return;
           if (
             !message.format ||
             !Number.isFinite(message.format.sample_rate) ||
@@ -378,6 +386,7 @@ export function createVoiceRuntime(store: Store) {
   async function startVoice() {
     const view = store.get(voiceViewAtom);
     if (view.active || view.stopping || disposed) return;
+    if (local?.endTimer != null) teardown(local);
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       const port = Number(store.get(voiceStateAtom).status.https_port) || 0;
       if (port && location.protocol !== "https:") {
@@ -495,7 +504,16 @@ export function createVoiceRuntime(store: Store) {
   async function endVoice() {
     if (store.get(voiceStateAtom).stopping || disposed) return;
     store.set(voiceStateAtom, (state) => ({ ...state, stopping: true }));
-    if (local) teardown(local);
+    const session = local;
+    if (session?.capturing && !session.speakerMuted) {
+      // Release the mic and stop the reply immediately. Keep the socket and
+      // speaker until the daemon drains the closing PCM and closes the socket.
+      releaseCapture(session);
+      stopPlayback(session);
+      session.format = null;
+      session.endTimer = setTimeout(() => teardown(session), 5000);
+      publish();
+    } else if (session) teardown(session);
     patch({ state: "idle" });
     store.set(voiceStateAtom, (state) => ({ ...state, activity: "idle" }));
     try {
@@ -507,6 +525,7 @@ export function createVoiceRuntime(store: Store) {
       });
       if (!response.ok) throw new Error("Stop failed");
     } catch {
+      if (session) teardown(session);
       if (!disposed) hint("Could not end the voice session");
     } finally {
       epoch++;

@@ -785,7 +785,11 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			route := voice.Route()
 			if !rotated {
 				reason := ""
-				if sessionErr != nil && !errors.Is(sessionErr, errRealtimeShutdown) {
+				if sessionErr == nil {
+					if err := voice.PlaySessionEndPrompt(); err != nil {
+						logging.Warnf("agent", "audio", "Session end prompt failed: %v", err)
+					}
+				} else if !errors.Is(sessionErr, errRealtimeShutdown) {
 					reason = sessionErr.Error()
 				}
 				endVoice(reason)
