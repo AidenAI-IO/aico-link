@@ -41,8 +41,9 @@ const fallbackMaxRunes = 100
 
 var (
 	fallbackThinkPattern = regexp.MustCompile(`(?is)<think>.*?(?:</think>|$)`)
-	fallbackFencePattern = regexp.MustCompile("(?s)(?:```|~~~).*?(?:```|~~~|$)")
-	fallbackURLPattern   = regexp.MustCompile(`https?://\S+`)
+	// URL removal stops at whitespace and at Chinese prose punctuation, so a
+	// sentence that follows a raw URL is kept.
+	fallbackURLPattern = regexp.MustCompile(`https?://[^\s。！？，、；：）】》」』”’]+`)
 )
 
 // FallbackText returns a short spoken form of visible output that carries no
@@ -52,7 +53,7 @@ var (
 // nothing speakable remains.
 func FallbackText(output string) string {
 	output = fallbackThinkPattern.ReplaceAllString(output, "")
-	output = fallbackFencePattern.ReplaceAllString(output, "")
+	output = stripSpeechFences(output)
 	output = markdownImagePattern.ReplaceAllString(output, "$1")
 	output = markdownLinkPattern.ReplaceAllString(output, "$1")
 	output = fallbackURLPattern.ReplaceAllString(output, "")
@@ -64,6 +65,34 @@ func FallbackText(output string) string {
 		}
 	}
 	return leadingSentences([]rune(strings.Join(parts, " ")), fallbackMaxRunes)
+}
+
+// stripSpeechFences drops fenced code. A fence closes only on the same marker
+// that opened it, so backticks inside a tilde fence stay inside the block.
+// An unclosed fence drops the rest of the text.
+func stripSpeechFences(output string) string {
+	var b strings.Builder
+	for i := 0; i < len(output); {
+		marker := ""
+		switch {
+		case strings.HasPrefix(output[i:], "```"):
+			marker = "```"
+		case strings.HasPrefix(output[i:], "~~~"):
+			marker = "~~~"
+		}
+		if marker == "" {
+			b.WriteByte(output[i])
+			i++
+			continue
+		}
+		rest := output[i+len(marker):]
+		end := strings.Index(rest, marker)
+		if end < 0 {
+			break
+		}
+		i += len(marker) + end + len(marker)
+	}
+	return b.String()
 }
 
 func leadingSentences(text []rune, limit int) string {

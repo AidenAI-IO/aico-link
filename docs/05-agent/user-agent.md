@@ -76,7 +76,7 @@ text-only session, handles events using its existing batching and playback
 rules. Classic records notices and broadcasts them to chat during an active
 voice session or after a foreground turn. When a TTS provider and a playback
 route are configured, Classic also plays the first sentences of each result,
-one at a time, requests for the user's action first, and treats a result as
+requests for the user's action first, and treats a result as
 delivered only after it played. A result that was cut off or failed to play
 stays in the queue and is tried again after a delay; an ordinary result that
 fails three times counts as delivered, while a request for the user's action

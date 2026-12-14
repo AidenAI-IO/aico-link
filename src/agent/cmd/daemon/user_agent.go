@@ -216,8 +216,10 @@ func (c *inputLifecycle) classicReportState() *classicReports {
 // forget drops the state of events that are no longer pending.
 func (r *classicReports) forget(pending []agenttask.Task) {
 	live := make(map[string]struct{}, len(pending))
+	liveTasks := make(map[string]struct{}, len(pending))
 	for _, task := range pending {
 		live[deliveryEventID(task)] = struct{}{}
+		liveTasks[task.ID] = struct{}{}
 	}
 	for id := range r.noticed {
 		if _, ok := live[id]; !ok {
@@ -230,8 +232,12 @@ func (r *classicReports) forget(pending []agenttask.Task) {
 		}
 	}
 	for id := range r.interruptions {
-		if _, ok := live[id]; !ok {
+		if _, ok := liveTasks[id]; !ok {
 			delete(r.interruptions, id)
+		}
+	}
+	for id := range r.retelling {
+		if _, ok := liveTasks[id]; !ok {
 			delete(r.retelling, id)
 		}
 	}
@@ -334,13 +340,19 @@ func (c *inputLifecycle) prepareClassicReports(ctx context.Context, delivery *re
 	for _, task := range due {
 		dueIDs[deliveryEventID(task)] = true
 	}
+	pendingIDs := make(map[string]bool, len(pending))
+	for _, task := range pending {
+		pendingIDs[deliveryEventID(task)] = true
+	}
 	// Results still waiting out a retry stay in the batch for a later tick.
+	// Events that already left the queue are dropped instead of retained.
 	var waiting []agenttask.Task
 	ready := reports.batch.pending[:0]
 	for _, task := range reports.batch.pending {
-		if dueIDs[deliveryEventID(task)] {
+		id := deliveryEventID(task)
+		if dueIDs[id] {
 			ready = append(ready, task)
-		} else {
+		} else if pendingIDs[id] {
 			waiting = append(waiting, task)
 		}
 	}
@@ -442,6 +454,9 @@ func (c *inputLifecycle) playClassicReport(ctx context.Context, delivery *realti
 type classicReportOutcome struct {
 	exit  bool
 	ended bool
+	// hold means playback was not attempted or was stopped without a
+	// decision. The result stays queued and this telling loop stops.
+	hold bool
 	// utterance is what the user said over the telling, to run as a turn.
 	utterance []int16
 	// words are the recognized utterance, for a pending question.
@@ -460,6 +475,9 @@ func (c *inputLifecycle) settleClassicReport(ctx context.Context, delivery *real
 	// A busy lifecycle that is closing cancels ctx before it waits for this
 	// loop, so waiting for c.mu with ctx cannot deadlock.
 	for !c.mu.TryLock() {
+		if c.quiescing.Load() {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -615,7 +633,11 @@ func (c *inputLifecycle) dropClassicReports(reports *classicReports, dropped []a
 		delete(reports.interruptions, task.ID)
 		delete(reports.retelling, task.ID)
 	}
-	delivery := followDeliveryQueue(nil, c.tasks)
+	delivery := c.classicDelivery
+	if delivery == nil || delivery.tasks != c.tasks || delivery.queue != c.tasks.DeliveryQueue() {
+		delivery = followDeliveryQueue(delivery, c.tasks)
+		c.classicDelivery = delivery
+	}
 	delivery.settle(dropped)
 }
 

@@ -631,6 +631,7 @@ func (c *inputLifecycle) closeLocked() {
 		return
 	}
 	c.closed = true
+	c.quiescing.Store(true)
 	if c.taskReportsStop != nil {
 		c.taskReportsStop()
 		<-c.taskReportsDone

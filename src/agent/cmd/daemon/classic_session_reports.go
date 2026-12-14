@@ -34,6 +34,11 @@ type classicSessionReports struct {
 	interrupted *classicSpokenReport
 	spokenOver  bool
 	delivery    *realtimeTaskEvents
+	// deferredAnswer holds words that answered a repeat question while the
+	// lifecycle lock was busy. They are applied when the lock is free, and
+	// only if that question is still current.
+	deferredAnswer    string
+	deferredAnswerSet bool
 }
 
 func newClassicSessionReports(lifecycle *inputLifecycle, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent) *classicSessionReports {
@@ -45,15 +50,18 @@ func newClassicSessionReports(lifecycle *inputLifecycle, dialog audioDialogRunne
 
 // reader returns the delivery reader for the current queue. The caller holds
 // c.mu.
-func (s *classicSessionReports) reader(delivery **realtimeTaskEvents) *realtimeTaskEvents {
+func (s *classicSessionReports) reader(slot **realtimeTaskEvents) *realtimeTaskEvents {
 	c := s.lifecycle
 	if c.tasks == nil {
 		return nil
 	}
-	if *delivery == nil || (*delivery).tasks != c.tasks || (*delivery).queue != c.tasks.DeliveryQueue() {
-		*delivery = followDeliveryQueue(*delivery, c.tasks)
+	delivery := c.classicDelivery
+	if delivery == nil || delivery.tasks != c.tasks || delivery.queue != c.tasks.DeliveryQueue() {
+		delivery = followDeliveryQueue(delivery, c.tasks)
+		c.classicDelivery = delivery
 	}
-	return *delivery
+	*slot = delivery
+	return delivery
 }
 
 // refresh rearms the queue change signal. Take it before checking for
@@ -104,12 +112,16 @@ func (s *classicSessionReports) due() bool {
 	}
 	defer c.mu.Unlock()
 	s.told = false
-	if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" {
+	if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" || s.dialog.VoiceSession().SpeakerMuted() {
 		return false
 	}
+	s.applyDeferredAnswerLocked()
 	reports := c.classicReportState()
 	reports.settleBatchTimer()
-	delivery := followDeliveryQueue(nil, c.tasks)
+	delivery := s.reader(&s.delivery)
+	if delivery == nil {
+		return false
+	}
 	now := time.Now()
 	waiting := false
 	for _, task := range delivery.pending() {
@@ -147,6 +159,7 @@ func (s *classicSessionReports) tell(ctx context.Context) classicReportOutcome {
 		if !c.mu.TryLock() {
 			return classicReportOutcome{}
 		}
+		s.applyDeferredAnswerLocked()
 		reader := s.reader(&s.delivery)
 		if reader == nil || c.cfg.InputModeOrDefault() == "realtime" {
 			c.mu.Unlock()
@@ -159,7 +172,7 @@ func (s *classicSessionReports) tell(ctx context.Context) classicReportOutcome {
 			return classicReportOutcome{}
 		}
 		outcome := s.play(ctx, c, reports, next)
-		if outcome.exit || outcome.ended || len(outcome.utterance) != 0 {
+		if outcome.exit || outcome.ended || outcome.hold || len(outcome.utterance) != 0 {
 			return outcome
 		}
 	}
@@ -170,6 +183,10 @@ func (s *classicSessionReports) tell(ctx context.Context) classicReportOutcome {
 func (s *classicSessionReports) play(ctx context.Context, c *inputLifecycle, reports *classicReports, next *classicSpokenReport) classicReportOutcome {
 	delivery := s.delivery
 	dialog := s.dialog
+	if dialog.VoiceSession().SpeakerMuted() {
+		// Nothing was heard. Leave the result queued and return to listening.
+		return classicReportOutcome{hold: true}
+	}
 	speakCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	spoken := make(chan error, 1)
@@ -184,6 +201,7 @@ func (s *classicSessionReports) play(ctx context.Context, c *inputLifecycle, rep
 	speechFrames := 0
 	armedAt := time.Now().Add(250 * time.Millisecond)
 	stopRequested := dialog.VoiceSession().StopRequested()
+	muteChanged := dialog.VoiceSession().MuteChanged()
 	var err error
 	interrupted := false
 	outcome := classicReportOutcome{}
@@ -202,6 +220,15 @@ speaking:
 			waitForSpeakCancel(spoken)
 			outcome.ended = true
 			break speaking
+		case <-muteChanged:
+			if dialog.VoiceSession().SpeakerMuted() {
+				logging.Infof("agent", "session", "speaker muted during a task report, keeping it queued")
+				dialog.InterruptOutput()
+				cancel()
+				waitForSpeakCancel(spoken)
+				outcome.hold = true
+				break speaking
+			}
 		case <-s.events:
 			// As while listening idle, a wakeup during a telling ends the
 			// session; the untold result stays queued.
@@ -248,8 +275,8 @@ speaking:
 		}
 	}
 	dialog.ReportVoiceActivity(streamcontract.EventStreamDiscontinuity)
-	if outcome.exit || outcome.ended {
-		// Nothing is settled: the result stays queued for the next session.
+	if outcome.exit || outcome.ended || outcome.hold {
+		// Nothing is settled: the result stays queued.
 		return outcome
 	}
 
@@ -264,8 +291,19 @@ speaking:
 		s.spokenOver = true
 		if interrupted {
 			s.interrupted = next
+			if len(outcome.utterance) == 0 && !outcome.exit {
+				// No usable words: count this as an unclear interruption
+				// before another result is chosen.
+				s.settleSpokenOver(ctx, "")
+				s.spokenOver = false
+			}
 			return outcome
 		}
+	}
+	if ctx.Err() != nil || errors.Is(err, agent.ErrSpeakerBusy) {
+		// Shutdown, or another output was playing and nothing was tried.
+		outcome.hold = true
+		return outcome
 	}
 	if err != nil {
 		logging.Warnf("agent", "user_agent", "Task report playback failed: %v", err)
@@ -307,10 +345,31 @@ func (s *classicSessionReports) takeSpokenOver() bool {
 func (s *classicSessionReports) answer(words string) {
 	c := s.lifecycle
 	if !c.mu.TryLock() {
+		s.deferredAnswer = words
+		s.deferredAnswerSet = true
 		return
 	}
 	defer c.mu.Unlock()
+	s.applyDeferredAnswerLocked()
 	c.answerClassicReports(c.classicReportState(), words)
+}
+
+// applyDeferredAnswerLocked applies words saved while the lock was busy. The
+// caller holds c.mu. The answer is dropped if its question is no longer current.
+func (s *classicSessionReports) applyDeferredAnswerLocked() {
+	if !s.deferredAnswerSet {
+		return
+	}
+	words := s.deferredAnswer
+	s.deferredAnswer = ""
+	s.deferredAnswerSet = false
+	reports := s.lifecycle.classicReportState()
+	for id := range reports.awaiting {
+		if reports.retelling[id] == classicAwaitingAnswer {
+			s.lifecycle.answerClassicReports(reports, words)
+			return
+		}
+	}
 }
 
 // errClassicReportUnplayed marks a telling the user spoke over before any of
@@ -329,9 +388,14 @@ func (s *classicSessionReports) changedOrNil() <-chan struct{} {
 // finish settles questions the session never got an answer to, as unclear
 // answers, and releases the session speaker.
 func (s *classicSessionReports) finish() {
+	// Close holds c.mu while it waits for this session. Blocking here would
+	// deadlock shutdown, including when no report has played.
 	c := s.lifecycle
-	c.mu.Lock()
+	if c.quiescing.Load() || !c.mu.TryLock() {
+		return
+	}
 	reports := c.classicReportState()
+	s.applyDeferredAnswerLocked()
 	unanswered := len(reports.awaiting) != 0
 	c.mu.Unlock()
 	if unanswered {

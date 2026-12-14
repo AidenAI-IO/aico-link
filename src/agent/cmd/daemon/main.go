@@ -986,7 +986,7 @@ func runVoiceSessionWithReports(cfg agent.Config, dialog audioDialogRunner, runt
 					reports.refresh()
 				}
 				utterance, outcome = listenOneUtteranceInSession(dialog, sigChan, events, timeout, playReadyCue, reports)
-				if reports != nil && outcome == captureComplete && len(utterance) == 0 && reports.readyToTell() {
+				if reports != nil && outcome == captureReportDue {
 					// The listen ended early for a result that can be told now.
 					continue
 				}
@@ -1556,6 +1556,9 @@ const (
 	captureComplete captureOutcome = iota
 	captureFailed
 	captureShutdown
+	// captureReportDue means listening stopped so a ready task result can be
+	// told. An empty capture from wakeup, stop, or timeout stays captureComplete.
+	captureReportDue
 )
 
 // listenOneUtteranceInSession captures one utterance while the session mic stays open.
@@ -1645,13 +1648,13 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 		case <-reports.changedOrNil():
 			reports.refresh()
 			if !speechDetected && reports.due() {
-				return nil, captureComplete
+				return nil, captureReportDue
 			}
 		default:
 		}
 
 		if !speechDetected && reports.due() {
-			return nil, captureComplete
+			return nil, captureReportDue
 		}
 
 		if listenTimeout > 0 && time.Since(startedAt) >= listenTimeout {
@@ -1681,6 +1684,7 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			return nil, captureFailed
 		}
 
+		reportDue := false
 		select {
 		case <-sigChan:
 			return nil, captureShutdown
@@ -1693,13 +1697,14 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			return nil, captureComplete
 		case <-reports.changedOrNil():
 			reports.refresh()
-			if !speechDetected && reports.due() {
-				return nil, captureComplete
-			}
+			reportDue = reports.due()
 		default:
 		}
 
 		if chunk == nil {
+			if !speechDetected && (reportDue || reports.due()) {
+				return nil, captureReportDue
+			}
 			continue
 		}
 
@@ -1709,6 +1714,9 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 		}
 
 		if len(chunk.PCM) == 0 {
+			if !speechDetected && (reportDue || reports.due()) {
+				return nil, captureReportDue
+			}
 			continue
 		}
 
@@ -1770,6 +1778,11 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 
 		if consumed > 0 {
 			vadPending = vadPending[consumed:]
+		}
+		// A due report yields only after this chunk has been through VAD, so
+		// speech that starts in the chunk is not dropped.
+		if !speechDetected && (reportDue || reports.due()) {
+			return nil, captureReportDue
 		}
 	}
 }
