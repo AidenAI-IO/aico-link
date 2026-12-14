@@ -1776,6 +1776,7 @@ func TestSearchProviderDefaultsAndAliases(t *testing.T) {
 		{provider: "brave-search", want: searchProviderBrave},
 		{provider: "brave-free", want: searchProviderBrave},
 		{provider: " tavily ", want: searchProviderTavily},
+		{provider: " Keenable ", want: searchProviderKeenable},
 	}
 
 	for _, tt := range tests {

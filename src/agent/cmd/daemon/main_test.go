@@ -2366,6 +2366,56 @@ func TestRunVoiceSessionClosesAfterFollowupTimeout(t *testing.T) {
 	}
 }
 
+type failingTranscriber struct {
+	agent.STTClient
+	err error
+}
+
+func (s failingTranscriber) TranscribeWAV([]byte) (string, error) {
+	return "", s.err
+}
+
+func TestRunVoiceSessionSTTFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		stt        agent.STTClient
+		route      agent.RealtimeAudioRoute
+		wantSpeech bool
+	}{
+		{"gateway", failingTranscriber{err: errors.New("Bad Gateway")}, agent.RealtimeAudioRouteDevice, true},
+		{"browser gateway", failingTranscriber{err: errors.New("Bad Gateway")}, agent.RealtimeAudioRouteWeb, true},
+		{"missing client", nil, agent.RealtimeAudioRouteDevice, true},
+		{"canceled", failingTranscriber{err: context.Canceled}, agent.RealtimeAudioRouteDevice, false},
+		{"empty transcript", failingTranscriber{}, agent.RealtimeAudioRouteDevice, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := agent.DefaultConfig()
+			cfg.Locale = "zh-CN"
+			runtime := agent.NewRuntimeWithDeps(cfg, nil, nil, nil, agent.NewSkillIndex())
+			dialog := &fakeAudioDialog{
+				voice:              agent.NewRealtimeVoiceSession(fakeRouteAudio(tc.route)),
+				frameSamples:       2,
+				chunks:             []*agent.AudioChunkResult{{PCM: pcm16BytesFromSamples(100, 200)}},
+				utterancesToReturn: [][]int16{{100, 200}},
+				prepareTurnInput: func([]int16) (agent.TurnInput, error) {
+					return agent.PrepareAudioInput("stt", tc.stt, nil, "", "", nil)
+				},
+			}
+			runVoiceSession(cfg, dialog, runtime, make(chan os.Signal, 1), make(chan voiceEvent, 1))
+			if len(dialog.utterances) != 1 || len(dialog.voiceTurnContexts) != 0 {
+				t.Fatalf("captured %d utterances, started %d model turns", len(dialog.utterances), len(dialog.voiceTurnContexts))
+			}
+			var want []string
+			if tc.wantSpeech {
+				want = []string{"语音识别服务暂时不可用，请检查网络或模型配置。"}
+			}
+			if !slices.Equal(dialog.spoken, want) {
+				t.Fatalf("spoken = %q, want %q", dialog.spoken, want)
+			}
+		})
+	}
+}
+
 func TestRunVoiceSessionPersistsCompletedTurn(t *testing.T) {
 	sigChan := make(chan os.Signal, 1)
 	dialog := &fakeAudioDialog{

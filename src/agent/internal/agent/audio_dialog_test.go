@@ -518,6 +518,28 @@ func TestNewAudioDialogIgnoresInvalidOptionalTTS(t *testing.T) {
 	}
 }
 
+func TestProcessUtteranceSTTFailurePlaysLocalClipWithoutTTS(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(ttsUnavailableFallbackDirEnv, dir)
+	writeTestTTSFallback(t, dir, ttsUnavailableFallbackChinese)
+	cfg := Config{InputMode: "stt", Locale: "zh-CN"}
+	runtime := NewRuntimeWithDeps(cfg, nil, nil, nil, NewSkillIndex())
+	ops := &recordedAudioOps{}
+	gatewayErr := errors.New("Bad Gateway")
+	dialog := &AudioDialog{
+		config:      cfg,
+		sttClient:   &stubSTTClient{transcribeErr: gatewayErr},
+		audioClient: NewAudioServiceClient(startRecordedTTSPlaybackAudioSocket(t, ops)),
+	}
+	err := dialog.ProcessUtterance(context.Background(), []int16{100, -100}, runtime)
+	if !errors.Is(err, gatewayErr) {
+		t.Fatalf("expected original STT error, got %v", err)
+	}
+	if ops.countOp("start_playback") != 1 || ops.finalChunkCount() != 1 {
+		t.Fatal("expected one complete fallback clip")
+	}
+}
+
 func TestProcessUtteranceSpeaksTaggedTTSOutput(t *testing.T) {
 	output := "Setup completed, current volume is 42.\n\n- Read volume\n- Confirm status\n\nThis detailed description is reserved for the screen.\n<tts>Setup completed, current volume is 42.</tts>"
 	expectedSpeech := "Setup completed, current volume is 42."

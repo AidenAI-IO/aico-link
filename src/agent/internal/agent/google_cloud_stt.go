@@ -131,7 +131,7 @@ func (s *GoogleCloudSTT) transcribeWAVAttempt(ctx context.Context, wavData []byt
 
 	// Extract and concatenate transcripts from all results
 	if len(result.Results) == 0 {
-		return "", fmt.Errorf("google cloud STT: empty transcript")
+		return "", fmt.Errorf("google cloud STT: %w", errEmptyTranscript)
 	}
 
 	var transcript strings.Builder
@@ -146,7 +146,7 @@ func (s *GoogleCloudSTT) transcribeWAVAttempt(ctx context.Context, wavData []byt
 
 	finalTranscript := transcript.String()
 	if finalTranscript == "" {
-		return "", fmt.Errorf("google cloud STT: empty transcript")
+		return "", fmt.Errorf("google cloud STT: %w", errEmptyTranscript)
 	}
 
 	return finalTranscript, nil

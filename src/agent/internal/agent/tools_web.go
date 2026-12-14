@@ -32,6 +32,7 @@ const defaultUserAgent = "aico/1.0 (+https://aico.link)"
 const defaultWebToolTimeout = 15 * time.Second
 const maxWebToolOutputBytes = 12_000
 const braveSearchEndpoint = "https://api.search.brave.com/res/v1/web/search"
+const keenableSearchEndpoint = "https://api.keenable.ai/v1/search"
 
 var lookupScrapeHostIPs = net.LookupIP
 var webScraperRequestDelay = 3 * time.Second
@@ -80,6 +81,15 @@ func NewWebSearchTool(cfg SearchConfig, proxy ProxyConfig) *WebSearchTool {
 				apiKey:   apiKey,
 				client:   *httpClient,
 				endpoint: braveSearchEndpoint,
+			}
+		}
+	case searchProviderKeenable:
+		apiKey := searchAPIKeyOrEnv(cfg.APIKey, keenableSearchAPIKeyEnv)
+		if apiKey != "" {
+			backend = &keenableBackend{
+				apiKey:   apiKey,
+				client:   *httpClient,
+				endpoint: keenableSearchEndpoint,
 			}
 		}
 	}
@@ -208,6 +218,87 @@ func (r *tavilyResponse) Format() string {
 	}
 	for i, res := range r.Results {
 		sb.WriteString(fmt.Sprintf("[%d] %s\n%s\n%s\n\n", i+1, res.Title, res.URL, res.Content))
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// --- Keenable backend ---
+
+type keenableBackend struct {
+	apiKey   string
+	client   http.Client
+	endpoint string
+}
+
+func (b *keenableBackend) Search(ctx context.Context, query string) (string, error) {
+	endpoint := b.endpoint
+	if endpoint == "" {
+		endpoint = keenableSearchEndpoint
+	}
+	reqBody, _ := json.Marshal(map[string]interface{}{
+		"query":       query,
+		"max_results": defaultWebSearchMaxResults,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-API-Key", b.apiKey)
+
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("keenable API returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	var result keenableSearchResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return "", fmt.Errorf("parse keenable response: %w", err)
+	}
+	return result.Format(), nil
+}
+
+type keenableSearchResponse struct {
+	Results []keenableSearchResult `json:"results"`
+}
+
+type keenableSearchResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	Snippet     string `json:"snippet"`
+}
+
+// keenableSnippetMaxRunes caps each snippet: Keenable's `snippet` can be a
+// long Markdown excerpt of the page, while `description` is short.
+const keenableSnippetMaxRunes = 300
+
+func (r *keenableSearchResponse) Format() string {
+	var sb strings.Builder
+	position := 1
+	for _, res := range r.Results {
+		pageURL := strings.TrimSpace(res.URL)
+		if pageURL == "" {
+			continue
+		}
+		text := strings.TrimSpace(res.Description)
+		if text == "" {
+			text = strings.TrimSpace(res.Snippet)
+		}
+		if runes := []rune(text); len(runes) > keenableSnippetMaxRunes {
+			text = string(runes[:keenableSnippetMaxRunes]) + "…"
+		}
+		sb.WriteString(fmt.Sprintf("[%d] %s\n%s\n%s\n\n", position, strings.TrimSpace(res.Title), pageURL, text))
+		position++
 	}
 	return strings.TrimSpace(sb.String())
 }

@@ -1004,6 +1004,83 @@ func TestConfigTestStatePruneLimitIsOptional(t *testing.T) {
 	}
 }
 
+// TestConfigTestKeenableAcceptsEnvironmentKey covers the search section smoke
+// test: like Config.Validate, a Keenable key may come from KEENABLE_API_KEY in
+// the Agent environment instead of search.api_key.
+func TestConfigTestKeenableAcceptsEnvironmentKey(t *testing.T) {
+	t.Setenv("KEENABLE_API_KEY", "")
+	for _, test := range []struct {
+		name       string
+		values     string
+		systemEnv  string
+		wantPassed bool
+	}{
+		{"inline key", `"api_key":"kn-inline"`, "", true},
+		{"saved key", `"api_key":"","has_api_key":true`, "", true},
+		{"environment key", `"api_key":"","has_api_key":false`, "KEENABLE_API_KEY=kn-env\n", true},
+		{"no key", `"api_key":"","has_api_key":false`, "", false},
+		{"blank environment key", `"api_key":"","has_api_key":false`, "KEENABLE_API_KEY=\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			options := testOptions(t)
+			if test.systemEnv != "" {
+				if err := os.WriteFile(options.SystemEnvPath, []byte(test.systemEnv), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server, err := NewServer(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := `{"section":"search","values":{"provider":"keenable",` + test.values + `}}`
+			resp := httptest.NewRecorder()
+			server.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/test", strings.NewReader(request)))
+			if resp.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+			}
+			var payload struct {
+				OK      bool `json:"ok"`
+				Results []struct {
+					Check  string `json:"check"`
+					Passed bool   `json:"passed"`
+				} `json:"results"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.OK != test.wantPassed {
+				t.Fatalf("ok=%v, want %v: %+v", payload.OK, test.wantPassed, payload.Results)
+			}
+		})
+	}
+}
+
+// TestConfigTestKeenableReportsUnreadableEnvironment checks that an unreadable
+// Agent environment file is reported as such, not as a missing Keenable key.
+func TestConfigTestKeenableReportsUnreadableEnvironment(t *testing.T) {
+	t.Setenv("KEENABLE_API_KEY", "")
+	options := testOptions(t)
+	// A directory at SystemEnvPath makes the read fail with something other
+	// than "not exist", so agentCommandEnvironment returns an error.
+	if err := os.MkdirAll(options.SystemEnvPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := `{"section":"search","values":{"provider":"keenable","api_key":"","has_api_key":false}}`
+	resp := httptest.NewRecorder()
+	server.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/test", strings.NewReader(request)))
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	body := resp.Body.String()
+	if !strings.Contains(body, "system env file is unavailable") || strings.Contains(body, "required for keenable") {
+		t.Fatalf("want the environment error instead of a missing-key result, got %s", body)
+	}
+}
+
 func TestConfigTestRejectsInvalidTelemetryURL(t *testing.T) {
 	server, err := NewServer(testOptions(t))
 	if err != nil {
