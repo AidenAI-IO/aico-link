@@ -935,3 +935,95 @@ func TestClassicSessionTellsAResultWhileListening(t *testing.T) {
 		t.Fatal("result told in the session was not settled")
 	}
 }
+
+// Speaking before a task report starts is the next user turn. It leaves the
+// result queued and does not spend the playback-failure budget.
+func TestClassicSessionBargeInBeforePlaybackKeepsResultQueued(t *testing.T) {
+	f := newClassicReportFixture(t, staticTaskRunner{result: "queued report"})
+	f.create(t, "work")
+	f.c.cfg.VoiceFollowupTimeoutMs = 300
+	vad := newTestAudioVAD(t, nil)
+	frame := make([]int16, vad.FrameSamples())
+	chunks := make([]*agent.AudioChunkResult, 0, 16)
+	probabilities := make([]float64, 0, 16)
+	for i := 0; i < 16; i++ {
+		chunks = append(chunks, &agent.AudioChunkResult{PCM: pcm16BytesFromSamples(frame...)})
+		probabilities = append(probabilities, 0.9)
+	}
+	dialog := &fakeAudioDialog{
+		chunks:         chunks,
+		repeatEmpty:    true,
+		readDelay:      40 * time.Millisecond,
+		canSpeakReport: true,
+		vad:            newTestAudioVAD(t, probabilities),
+		speak: func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	if err := dialog.StartRecording(); err != nil {
+		t.Fatal(err)
+	}
+	dialog.SetVoiceSession(&agent.RealtimeVoiceSession{})
+	session := newClassicSessionReports(f.c, dialog, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1))
+	session.delivery = followDeliveryQueue(nil, f.tasks)
+	pending := session.delivery.pending()
+	if len(pending) != 1 {
+		t.Fatalf("pending results = %d, want 1", len(pending))
+	}
+	next := &classicSpokenReport{tasks: pending, told: pending, text: "queued report"}
+	reports := f.c.classicReportState()
+	for i := 0; i < realtimeTaskUpdateTellings; i++ {
+		outcome := session.play(context.Background(), f.c, reports, next)
+		if outcome.hold || outcome.exit || outcome.ended {
+			t.Fatalf("barge-in %d ended playback: %+v", i+1, outcome)
+		}
+		if len(f.q.ListPending()) != 1 {
+			t.Fatalf("barge-in %d settled the result without playback", i+1)
+		}
+		if attempt := reports.attempts[deliveryEventID(pending[0])]; attempt != nil && attempt.tellings != 0 {
+			t.Fatalf("barge-in %d counted as a playback failure: %+v", i+1, attempt)
+		}
+		dialog.chunks = append([]*agent.AudioChunkResult(nil), chunks...)
+		dialog.vad = newTestAudioVAD(t, probabilities)
+	}
+}
+
+// A session that ends while the lifecycle lock is busy still settles an
+// unanswered question on the next idle poll.
+func TestClassicSessionEndSettlesQuestionAfterBusyLock(t *testing.T) {
+	f := newClassicReportFixture(t, staticTaskRunner{result: "queued report"})
+	reports := f.c.classicReportState()
+	task := agenttask.Task{ID: "asked", Status: agenttask.StatusCompleted, Result: "queued report"}
+	reports.retelling[task.ID] = classicAwaitingAnswer
+	reports.awaiting[task.ID] = task
+	session := newClassicSessionReports(f.c, &fakeAudioDialog{}, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1))
+
+	f.c.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		session.finish()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		f.c.mu.Unlock()
+		t.Fatal("session end waited for the lifecycle lock")
+	}
+	f.c.mu.Unlock()
+
+	stop := f.run(t)
+	defer stop()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f.c.mu.Lock()
+		waiting := len(reports.awaiting)
+		f.c.mu.Unlock()
+		if waiting == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("unanswered question stayed blocked after the session ended")
+}

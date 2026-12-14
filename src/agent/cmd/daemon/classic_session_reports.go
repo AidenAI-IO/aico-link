@@ -299,6 +299,9 @@ speaking:
 			}
 			return outcome
 		}
+		// Nothing played. The result stays queued, and the user's words run
+		// as the next turn. A barge-in before playback is not a failed telling.
+		return outcome
 	}
 	if ctx.Err() != nil || errors.Is(err, agent.ErrSpeakerBusy) {
 		// Shutdown, or another output was playing and nothing was tried.
@@ -390,17 +393,31 @@ func (s *classicSessionReports) changedOrNil() <-chan struct{} {
 func (s *classicSessionReports) finish() {
 	// Close holds c.mu while it waits for this session. Blocking here would
 	// deadlock shutdown, including when no report has played.
+	if s.lifecycle.quiescing.Load() {
+		return
+	}
+	s.finishCleanup()
+}
+
+// finishCleanup settles session-end answers. A busy lifecycle lock leaves the
+// cleanup for the idle report loop, which runs it before choosing another
+// result. Shutdown stays nonblocking.
+func (s *classicSessionReports) finishCleanup() {
 	c := s.lifecycle
-	if c.quiescing.Load() || !c.mu.TryLock() {
+	if c.quiescing.Load() {
+		return
+	}
+	if !c.mu.TryLock() {
+		c.noteSessionFinish(s)
 		return
 	}
 	reports := c.classicReportState()
 	s.applyDeferredAnswerLocked()
-	unanswered := len(reports.awaiting) != 0
-	c.mu.Unlock()
-	if unanswered {
-		s.answer("")
+	if len(reports.awaiting) != 0 {
+		c.answerClassicReports(reports, "")
 	}
+	c.clearSessionFinish(s)
+	c.mu.Unlock()
 	if s.interrupted != nil {
 		s.settleSpokenOver(context.Background(), "")
 	}

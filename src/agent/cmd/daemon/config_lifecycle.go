@@ -59,6 +59,9 @@ type inputLifecycle struct {
 	// The session goroutine sets it for the session's lifetime; the idle
 	// loop does not run meanwhile, because a session is not idle.
 	sessionSpeaker func(context.Context, string) error
+	// pendingSessionFinish is session-end cleanup that could not take c.mu.
+	// The idle report loop runs it before choosing another result.
+	pendingSessionFinish *classicSessionReports
 }
 
 func resolveMCUServiceSocket() string {

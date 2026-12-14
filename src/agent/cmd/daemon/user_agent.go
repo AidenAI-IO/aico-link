@@ -60,6 +60,11 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 		if !c.mu.TryLock() {
 			continue
 		}
+		if pending := c.takeSessionFinish(); pending != nil {
+			c.mu.Unlock()
+			pending.finishCleanup()
+			continue
+		}
 		if c.tasks == nil && !c.closed && !c.quiescing.Load() {
 			if err := c.startTasks(c.cfg); err != nil {
 				c.mu.Unlock()
@@ -199,6 +204,28 @@ func newClassicReports() *classicReports {
 		retelling:     make(map[string]realtimeRetelling),
 		awaiting:      make(map[string]agenttask.Task),
 	}
+}
+
+func (c *inputLifecycle) noteSessionFinish(s *classicSessionReports) {
+	c.reportsMu.Lock()
+	c.pendingSessionFinish = s
+	c.reportsMu.Unlock()
+}
+
+func (c *inputLifecycle) clearSessionFinish(s *classicSessionReports) {
+	c.reportsMu.Lock()
+	if c.pendingSessionFinish == s {
+		c.pendingSessionFinish = nil
+	}
+	c.reportsMu.Unlock()
+}
+
+func (c *inputLifecycle) takeSessionFinish() *classicSessionReports {
+	c.reportsMu.Lock()
+	defer c.reportsMu.Unlock()
+	s := c.pendingSessionFinish
+	c.pendingSessionFinish = nil
+	return s
 }
 
 // classicReportState returns the state shared by the idle report loop and the

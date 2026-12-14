@@ -67,32 +67,71 @@ func FallbackText(output string) string {
 	return leadingSentences([]rune(strings.Join(parts, " ")), fallbackMaxRunes)
 }
 
-// stripSpeechFences drops fenced code. A fence closes only on the same marker
-// that opened it, so backticks inside a tilde fence stay inside the block.
-// An unclosed fence drops the rest of the text.
+// stripSpeechFences drops fenced code. A fence opens on a line whose first
+// run is at least three backticks or tildes. It closes only on a later line
+// of the same marker, at least as long as the opener, with nothing but
+// whitespace after it. Backticks inside a code line or a tilde fence stay
+// inside the block. An unclosed fence drops the rest of the text.
 func stripSpeechFences(output string) string {
 	var b strings.Builder
-	for i := 0; i < len(output); {
-		marker := ""
-		switch {
-		case strings.HasPrefix(output[i:], "```"):
-			marker = "```"
-		case strings.HasPrefix(output[i:], "~~~"):
-			marker = "~~~"
-		}
-		if marker == "" {
-			b.WriteByte(output[i])
-			i++
+	for len(output) > 0 {
+		line, rest := cutSpeechLine(output)
+		marker, width, ok := speechFenceMarker(line)
+		if !ok {
+			b.WriteString(line)
+			output = rest
 			continue
 		}
-		rest := output[i+len(marker):]
-		end := strings.Index(rest, marker)
-		if end < 0 {
+		output = rest
+		closed := false
+		for len(output) > 0 {
+			line, rest = cutSpeechLine(output)
+			output = rest
+			if speechFenceCloses(line, marker, width) {
+				closed = true
+				break
+			}
+		}
+		if !closed {
 			break
 		}
-		i += len(marker) + end + len(marker)
 	}
 	return b.String()
+}
+
+func cutSpeechLine(output string) (line, rest string) {
+	if i := strings.IndexByte(output, '\n'); i >= 0 {
+		return output[:i+1], output[i+1:]
+	}
+	return output, ""
+}
+
+func speechFenceMarker(line string) (marker byte, width int, ok bool) {
+	trimmed := strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, false
+	}
+	marker = trimmed[0]
+	for width < len(trimmed) && trimmed[width] == marker {
+		width++
+	}
+	if width < 3 {
+		return 0, 0, false
+	}
+	return marker, width, true
+}
+
+func speechFenceCloses(line string, marker byte, width int) bool {
+	trimmed := strings.TrimSpace(line)
+	if len(trimmed) < width {
+		return false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] != marker {
+			return false
+		}
+	}
+	return len(trimmed) >= width
 }
 
 func leadingSentences(text []rune, limit int) string {

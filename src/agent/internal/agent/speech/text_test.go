@@ -124,6 +124,8 @@ func TestFallbackTextShortensUntaggedOutput(t *testing.T) {
 		{name: "keeps whole leading sentences within the limit", output: "音量已调到 40。顺便检查了蓝牙，一切正常。" + long + "。", want: "音量已调到 40。顺便检查了蓝牙，一切正常。"},
 		{name: "drops markdown links and code", output: "**完成**，详见 [文档](https://example.com/a)。\n```\nrm -rf /\n```\n后续说明。", want: "完成，详见 文档。 后续说明。"},
 		{name: "closes a fence only on its own marker", output: "~~~text\n```\ndo_not_read()\n~~~\nReady.", want: "Ready."},
+		{name: "keeps a fence open across backticks inside the block", output: "```python\nmarker = \"```\"\ndo_not_read()\n```\nReady.", want: "Ready."},
+		{name: "closes a longer fence only on a matching line", output: "````\n```\ndo_not_read()\n````\nReady.", want: "Ready."},
 		{name: "keeps Chinese prose after a raw URL", output: "链接：https://example.com。请重启设备。", want: "链接：。请重启设备。"},
 		{name: "URL-only output stays silent", output: "https://example.com", want: ""},
 		{name: "drops reasoning", output: "<think>先查时间</think>现在三点。", want: "现在三点。"},
