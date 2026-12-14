@@ -68,6 +68,10 @@ func (scriptedWebAudio) Close(string)                        {}
 func TestRealtimeWakeupPromptPlaysOncePerConversation(t *testing.T) {
 	playback := &recordedPlayback{}
 	voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
+	// A cancelled connection that never opened audio has no end cue.
+	if err := voice.PlaySessionEndPrompt(); err != nil {
+		t.Fatal(err)
+	}
 	// A provider reconnect calls the startup path again on the same voice.
 	for range 2 {
 		if err := voice.PlayWakeupPrompt(t.Context()); err != nil {
@@ -77,6 +81,29 @@ func TestRealtimeWakeupPromptPlaysOncePerConversation(t *testing.T) {
 	played := bytes.Join(playback.snapshot(), nil)
 	if len(played) == 0 || !bytes.Equal(played, promptSoundPCM(promptSoundRecordingStart)) {
 		t.Fatalf("played %d PCM bytes, want one Classic wakeup cue (%d bytes)", len(played), len(wakeupPromptPCM))
+	}
+	voice.RequestStop()
+	if err := voice.PlaySessionEndPrompt(); err != nil {
+		t.Fatal(err)
+	}
+	if got := bytes.Join(playback.snapshot(), nil); !bytes.Equal(got, append(played, sessionEndPromptPCM...)) {
+		t.Fatal("want the wakeup cue followed by the session end cue")
+	}
+}
+
+func TestClassicSessionEndPromptFollowsSpeaker(t *testing.T) {
+	device, browser := &recordedPlayback{}, &recordedPlayback{}
+	dialog := &AudioDialog{ttsPlaybackBackend: device}
+	voice := NewRealtimeVoiceSession(scriptedWebAudio{playback: browser})
+	dialog.SetVoiceSession(voice)
+	for _, muted := range []bool{true, false} {
+		voice.silenced.Store(muted)
+		if err := dialog.PlaySessionEndPrompt(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(device.snapshot()) != 0 || !bytes.Equal(bytes.Join(browser.snapshot(), nil), sessionEndPromptPCM) {
+		t.Fatal("want one end cue on the unmuted browser only")
 	}
 }
 

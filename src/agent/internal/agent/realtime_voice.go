@@ -130,6 +130,28 @@ func (v *RealtimeVoiceSession) PlayWakeupPrompt(ctx context.Context) error {
 	return playPromptSound(ctx, voicePlayback(v, v.audio.Playback()), promptSoundRecordingStart, true)
 }
 
+// PlaySessionEndPrompt runs after the last provider disconnects, never on
+// rotation or when a conversation was cancelled before reaching audio startup.
+func (v *RealtimeVoiceSession) PlaySessionEndPrompt() error {
+	if v == nil || !v.wakeupHandled.Load() {
+		return nil
+	}
+	return v.playSessionEndPrompt(v.audio.Playback())
+}
+
+func (v *RealtimeVoiceSession) playSessionEndPrompt(device tts.AudioServiceBackend) error {
+	if !v.voice() || v.SpeakerMuted() {
+		return nil
+	}
+	// A disconnected browser has no speaker left to drain.
+	if web, ok := v.Audio().(*webRealtimeAudio); ok && web.closed() {
+		return nil
+	}
+	// Device playback survives teardown. The browser socket drops queued
+	// speech on close, so let it drain before releasing that endpoint.
+	return playPromptSound(context.Background(), voicePlayback(v, device), promptSoundSessionEnd, v.Route() == RealtimeAudioRouteWeb)
+}
+
 // MarkReady records that the provider session is connected.
 func (v *RealtimeVoiceSession) MarkReady() {
 	if v != nil {

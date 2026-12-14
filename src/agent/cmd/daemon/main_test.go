@@ -1521,6 +1521,11 @@ func (d *fakeAudioDialog) TTSOutputActive() bool {
 	return false
 }
 
+func (d *fakeAudioDialog) PlaySessionEndPrompt() error {
+	d.addOp("session_end_cue")
+	return nil
+}
+
 func (d *fakeAudioDialog) PlayListenReadyCue() {
 	d.addOp("listen_ready_cue")
 }
@@ -2443,8 +2448,8 @@ func TestRunVoiceSessionDoesNotRecordWhileSpeaking(t *testing.T) {
 	if !opsHasPrefix(dialog.ops, wantOpsPrefix) {
 		t.Fatalf("dialog ops = %#v, want prefix %#v", dialog.ops, wantOpsPrefix)
 	}
-	if dialog.ops[len(dialog.ops)-1] != "stop" {
-		t.Fatalf("dialog ops = %#v, want final stop", dialog.ops)
+	if i := slices.Index(dialog.ops, "session_end_cue"); i != len(dialog.ops)-1 || dialog.ops[i-1] != "stop" {
+		t.Fatalf("dialog ops = %#v, want one end cue after stopping the mic", dialog.ops)
 	}
 	foundSpeak := false
 	for _, op := range dialog.ops {

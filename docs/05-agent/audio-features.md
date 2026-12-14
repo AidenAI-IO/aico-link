@@ -66,6 +66,11 @@ Runs the Classic continuous voice session alongside the HTTP server and Web UI
 5. TTS synthesizes the reply while the mic stays open for barge-in;
 6. Session ends on listen timeout, max turns, an idle listen-button press, a successful `wait_for_wakeup` after goodbye/standby intent, or process stop. A spoken farewell without that tool call does not end the session.
 
+Continuous Classic and Realtime voice conversations play a short falling tone
+on the session speaker when they return to standby normally. Speaker mute
+silences the cue. Individual turns, interruptions, provider reconnections and
+text-only sessions do not trigger it.
+
 #### Web UI voice mode
 
 The Agent Web UI offers the same voice button in Classic mode as in realtime

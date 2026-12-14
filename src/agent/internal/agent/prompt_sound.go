@@ -17,6 +17,7 @@ type promptSoundKind int
 const (
 	promptSoundRecordingStart promptSoundKind = iota
 	promptSoundAgentSend
+	promptSoundSessionEnd
 
 	promptSoundSampleRate = 16000
 	promptSoundChannels   = 1
@@ -31,6 +32,12 @@ const (
 //
 //go:embed wakeup.pcm
 var wakeupPromptPCM []byte
+
+// Kenney Interface Sounds, Audio/minimize_006.ogg (CC0), trimmed and resampled.
+// https://opengameart.org/content/interface-sounds
+//
+//go:embed session_end.pcm
+var sessionEndPromptPCM []byte
 
 func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind, wait bool) error {
 	if audio == nil {
@@ -99,7 +106,7 @@ func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind pr
 	}
 
 	if wait {
-		if err := waitPromptPlayback(ctx, audio); err != nil {
+		if err := waitPromptPlayback(ctx, audio, kind); err != nil {
 			return err
 		}
 	}
@@ -133,7 +140,7 @@ func startPromptPlayback(audio tts.AudioServiceBackend, format tts.AudioFormat, 
 	return audio.StartPlayback(format)
 }
 
-func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend) error {
+func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind) error {
 	if drainer, ok := unwrapVoiceSessionPlayback(audio).(interface{ WaitForPlaybackDrain(context.Context) error }); ok {
 		waitCtx, cancel := context.WithTimeout(ctx, promptSoundDrainTimeout)
 		defer cancel()
@@ -142,6 +149,10 @@ func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend) erro
 		}
 	}
 
+	// No microphone follows the end cue, so there is no echo to settle.
+	if kind == promptSoundSessionEnd {
+		return nil
+	}
 	timer := time.NewTimer(promptSoundSettleDelay)
 	defer timer.Stop()
 
@@ -160,6 +171,8 @@ func retryablePromptStartPlaybackError(err error) bool {
 
 func promptSoundPCM(kind promptSoundKind) []byte {
 	switch kind {
+	case promptSoundSessionEnd:
+		return sessionEndPromptPCM
 	case promptSoundAgentSend:
 		return synthPromptPCM([]promptTone{
 			{frequency: 740, duration: 55 * time.Millisecond},

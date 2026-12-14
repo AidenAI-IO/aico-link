@@ -363,6 +363,7 @@ type audioDialogRunner interface {
 	SpeakFinal(ctx context.Context, text string, interrupt <-chan struct{}) error
 	TTSOutputActive() bool
 	PlayListenReadyCue()
+	PlaySessionEndPrompt() error
 	FlushVAD() []int16
 	FinishPendingUtterance(pending []int16) []int16
 	ResetVAD()
@@ -870,7 +871,7 @@ func signalWakeupEvent(wakeupEvents chan<- struct{}) {
 	}
 }
 
-func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent) bool {
+func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent) (exit bool) {
 	maxTurns := cfg.VoiceMaxTurns
 	turns := 0
 	firstTurn := true
@@ -906,6 +907,11 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 		if err := dialog.StopRecording(); err != nil {
 			logging.Warnf("agent", "session", "stop session recording: %v", err)
 		}
+		if !exit {
+			if err := dialog.PlaySessionEndPrompt(); err != nil {
+				logging.Warnf("agent", "audio", "Session end prompt failed: %v", err)
+			}
+		}
 	}()
 
 	for {
@@ -933,7 +939,6 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 				timeout = 0
 			}
 
-			var exit bool
 			utterance, exit = listenOneUtteranceInSession(dialog, sigChan, events, timeout, playReadyCue)
 			playReadyCue = false
 			if exit {

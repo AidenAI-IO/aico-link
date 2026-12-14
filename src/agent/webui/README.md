@@ -55,8 +55,12 @@ Recovery drafts are held for the current page lifetime.
 
 `src/voice/` owns browser microphone capture, resampling, WebSocket PCM transport,
 and scheduled playback. Vite builds its AudioWorklet as a separate embedded
-asset. Ending a session stops tracks, playback, metering, timers, and sockets;
-microphone permission granted after cancellation is released immediately. Muting
+asset. End immediately stops microphone tracks, metering, and reply playback.
+For an active browser session with the speaker enabled, the socket stays open
+for the daemon's final PCM cue, using the same playback path as the wakeup cue.
+The daemon closes the socket after playback; the browser also closes it on a
+stop failure, a new start, page exit, or a five-second timeout.
+Microphone permission granted after cancellation is released immediately. Muting
 the microphone clears buffered capture, and speaker mute controls a shared gain
 node. Remote/device sessions remain available through status polling and typed
 mute/stop actions.
