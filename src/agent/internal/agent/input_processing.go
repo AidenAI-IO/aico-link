@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -16,6 +17,11 @@ const (
 	TurnModalityAudio = "audio"
 
 	voiceAudioInputPlaceholder = "Voice audio input"
+)
+
+var (
+	errSTTUnavailable  = errors.New("STT transcription failed")
+	errEmptyTranscript = errors.New("empty transcript")
 )
 
 type InputAttachment struct {
@@ -106,17 +112,17 @@ func PrepareAudioInputWithContext(ctx context.Context, mode string, sttClient ST
 		transcript := strings.TrimSpace(transcriptHint)
 		if transcript == "" {
 			if sttClient == nil {
-				return AudioInputResult{}, fmt.Errorf("STT mode enabled but STT client is unavailable")
+				return AudioInputResult{}, fmt.Errorf("%w: STT client is unavailable", errSTTUnavailable)
 			}
 			var err error
 			transcript, err = TranscribeWAVWithContext(ctx, sttClient, wavData)
 			if err != nil {
-				return AudioInputResult{}, fmt.Errorf("STT transcription failed: %w", err)
+				return AudioInputResult{}, fmt.Errorf("%w: %w", errSTTUnavailable, err)
 			}
 		}
 		transcript = strings.TrimSpace(transcript)
 		if transcript == "" {
-			return AudioInputResult{}, fmt.Errorf("STT returned empty transcript")
+			return AudioInputResult{}, fmt.Errorf("STT returned %w", errEmptyTranscript)
 		}
 
 		return normalizeTurnInput(TurnInput{

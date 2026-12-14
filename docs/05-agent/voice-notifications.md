@@ -14,10 +14,12 @@ The manager produces one of four spoken-text modes:
 | --- | --- | --- |
 | `normal` | The turn succeeded and no persistent reminder is eligible | Speak the normal Agent reply unchanged |
 | `tail` | The turn succeeded and an active persistent condition is pending | Append at most one short reminder before TTS |
-| `replacement` | The final LLM request failed | Replace the missing reply with a fixed network, quota, or service-error message |
+| `replacement` | Classic speech recognition or the final LLM request failed | Play a localized message about the failed service, network, or quota |
 | `notification` | Realtime is idle and an active persistent condition is pending | Send the reminder to Realtime as a private speech response |
 
 A response tail changes only the text sent to TTS. It does not change the LLM output, assistant history, session summary, or response shown by the Web UI or companion app.
+
+In Classic voice mode, if the STT client is unavailable or transcription fails after retries, the Agent asks the user to check the network or model settings. It uses the current browser or device audio route and falls back to the prerecorded clip if TTS cannot start playback. No model turn starts. Canceled requests and empty transcripts stay silent.
 
 In `input_mode = "realtime"`, pending notifications are consumed when the Realtime session is idle. Realtime is the primary speech path; when no Realtime session is active, a configured standalone TTS provider is used as a fallback. When that provider is also unavailable — the common case, because `input_mode = "realtime"` does not require `tts.provider` — the prerecorded TTS-unavailable clip plays instead, so the failure is still audible. The clip only announces that speech is unavailable and does not carry the notification text, so the reminder stays pending and the clip plays at most once per standby period. If no path is available at all, the reminder stays pending until it expires, resolves, or a later speech path can carry it.
 

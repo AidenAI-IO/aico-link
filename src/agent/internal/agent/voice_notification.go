@@ -149,6 +149,7 @@ const (
 	TurnFailureNetworkUnavailable = "network_unavailable"
 	TurnFailureTokenInsufficient  = "token_insufficient"
 	TurnFailureLLMUnavailable     = "llm_unavailable"
+	TurnFailureSTTUnavailable     = "stt_unavailable"
 	TurnFailureSessionIdle        = "session_idle"
 )
 
@@ -375,6 +376,15 @@ func (r *Runtime) PrepareSpokenText(ctx context.Context, input SpokenTextInput) 
 		return result
 	}
 	return r.voiceNotifications.PrepareSpokenText(ctx, input)
+}
+
+// PrepareSTTFailureSpeech only announces a failed transcription after all
+// recognition attempts have finished. Silence and cancellation are not outages.
+func (r *Runtime) PrepareSTTFailureSpeech(ctx context.Context, err error) SpokenTextResult {
+	if !errors.Is(err, errSTTUnavailable) || errors.Is(err, errEmptyTranscript) || errors.Is(err, context.Canceled) {
+		return SpokenTextResult{}
+	}
+	return r.PrepareSpokenText(ctx, SpokenTextInput{TurnFailure: &TurnFailure{Code: TurnFailureSTTUnavailable}})
 }
 
 func (r *Runtime) ReportSpokenTextDelivery(token string, err error) {
@@ -668,6 +678,8 @@ func defaultTurnFailureVoiceNotificationText(locale, code string) string {
 			return "The service quota is exhausted, so I cannot complete this request right now."
 		case TurnFailureSessionIdle:
 			return "Session ended due to inactivity."
+		case TurnFailureSTTUnavailable:
+			return "Speech recognition is temporarily unavailable. Please check your network or model settings."
 		default:
 			return "The assistant service is temporarily unavailable. Please try again later."
 		}
@@ -679,6 +691,8 @@ func defaultTurnFailureVoiceNotificationText(locale, code string) string {
 		return "当前服务额度不足，暂时无法完成这个请求。"
 	case TurnFailureSessionIdle:
 		return "长时间无对话，会话已结束。"
+	case TurnFailureSTTUnavailable:
+		return "语音识别服务暂时不可用，请检查网络或模型配置。"
 	default:
 		return "当前智能服务暂时不可用，请稍后再试。"
 	}

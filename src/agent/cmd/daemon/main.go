@@ -820,8 +820,11 @@ func runSingleTurnSTTWakeupMode(cfg agent.Config, dialog audioDialogRunner, runt
 			}
 			input, err := dialog.PrepareTurnInput(utterance)
 			if err != nil {
-				logging.Errorf("agent", "daemon", "prepare turn input failed: %v", err)
-				logging.Infof("agent", "ready", "Waiting for next wakeup event...")
+				result := speakVoiceInputFailure(dialog, runtime, err, sigChan, events, true)
+				if result.exit {
+					return
+				}
+				pendingWakeup = result.interrupted
 				pendingTurnContext = agent.VoiceTurnContext{}
 				continue
 			}
@@ -975,9 +978,14 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 			var err error
 			input, err = dialog.PrepareTurnInput(utterance)
 			if err != nil {
-				logging.Errorf("agent", "daemon", "prepare turn input failed: %v", err)
+				result := speakVoiceInputFailure(dialog, runtime, err, sigChan, events, cfg.VoiceInterruptOnWakeupOrDefault())
+				if result.exit || result.ended {
+					return result.exit
+				}
 				firstTurn = false
-				dialog.ResetVAD()
+				if !dialog.VADSpeaking() {
+					dialog.ResetVAD()
+				}
 				continue
 			}
 			turnContext = pendingTurnContext
@@ -1041,8 +1049,7 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 func runVoiceTurn(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, utterance []int16, sigChan chan os.Signal, events <-chan voiceEvent) voiceTurnResult {
 	input, err := dialog.PrepareTurnInput(utterance)
 	if err != nil {
-		logging.Errorf("agent", "daemon", "prepare turn input failed: %v", err)
-		return voiceTurnResult{}
+		return speakVoiceInputFailure(dialog, runtime, err, sigChan, events, cfg.VoiceInterruptOnWakeupOrDefault())
 	}
 
 	return runVoiceTurnWithInput(cfg, dialog, runtime, input, utterance, sigChan, events)
@@ -1183,8 +1190,32 @@ thinking:
 		TurnFailure:    result.TurnFailure,
 		TailAppendable: turnErr == nil && !result.SpeechStreamed && dialog.CanSpeakFinalText(),
 	})
+	reply := speakPreparedVoiceReply(dialog, runtime, prepared, sigChan, events, interruptOnWakeup)
+	if reply.interrupted {
+		reply.followUpContext = buildInterruptedContextWithResult(input, result)
+	}
+	return reply
+}
+
+func speakVoiceInputFailure(dialog audioDialogRunner, runtime *agent.Runtime, err error, sigChan chan os.Signal, events <-chan voiceEvent, interruptOnWakeup bool) voiceTurnResult {
+	logging.Errorf("agent", "daemon", "prepare turn input failed: %v", err)
+	prepared := runtime.PrepareSTTFailureSpeech(context.Background(), err)
+	if prepared.Text != "" {
+		defer dialog.ReportVoiceActivity(streamcontract.EventStreamDiscontinuity)
+	}
+	return speakPreparedVoiceReply(dialog, runtime, prepared, sigChan, events, interruptOnWakeup)
+}
+
+func speakPreparedVoiceReply(dialog audioDialogRunner, runtime *agent.Runtime, prepared agent.SpokenTextResult, sigChan chan os.Signal, events <-chan voiceEvent, interruptOnWakeup bool) voiceTurnResult {
 	if prepared.Text == "" {
 		return voiceTurnResult{}
+	}
+	voice := dialog.VoiceSession()
+	stopRequested := voice.StopRequested()
+	muteChanged := voice.MuteChanged()
+	if voice.Stopped() {
+		runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, context.Canceled)
+		return voiceTurnResult{ended: true}
 	}
 
 	// Keep the session mic open during TTS so Silero can barge-in (Realtime-like).
@@ -1231,10 +1262,7 @@ speaking:
 				dialog.InterruptOutput()
 				cancelSpeak()
 				runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, waitForSpeakCancel(speakCh))
-				return voiceTurnResult{
-					interrupted:     true,
-					followUpContext: buildInterruptedContextWithResult(input, result),
-				}
+				return voiceTurnResult{interrupted: true}
 			}
 		case err := <-speakCh:
 			cancelSpeak()
@@ -1267,10 +1295,7 @@ speaking:
 					dialog.InterruptOutput()
 					cancelSpeak()
 					runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, waitForSpeakCancel(speakCh))
-					return voiceTurnResult{
-						interrupted:     true,
-						followUpContext: buildInterruptedContextWithResult(input, result),
-					}
+					return voiceTurnResult{interrupted: true}
 				}
 			}
 		}
