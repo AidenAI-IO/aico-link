@@ -1278,8 +1278,13 @@ func waitForActiveOutputs(outputs []*activeTTSOutput, timeout time.Duration) {
 
 // ProcessUtterance processes a detected utterance
 func (d *AudioDialog) ProcessUtterance(ctx context.Context, utterance []int16, runtime *Runtime) error {
+	generation := d.latestSpeech.snapshotGeneration()
 	input, err := d.PrepareTurnInput(utterance)
 	if err != nil {
+		prepared := runtime.PrepareSTTFailureSpeech(ctx, err)
+		if _, speakErr := d.speakFinalIfCurrent(ctx, prepared.Text, nil, generation); speakErr != nil {
+			logging.Errorf("agent", "audio_dialog", "STT failure replacement TTS failed: %v", speakErr)
+		}
 		return err
 	}
 	result, err := d.RunVoiceTurn(ctx, input, utterance, runtime)

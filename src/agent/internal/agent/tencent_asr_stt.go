@@ -202,7 +202,7 @@ func (s *TencentASRSTT) transcribeWAVAttempt(ctx context.Context, wavData []byte
 	}
 	text := strings.TrimSpace(parsed.Response.Result)
 	if text == "" {
-		return "", fmt.Errorf("tencent ASR returned empty transcript")
+		return "", fmt.Errorf("tencent ASR returned %w", errEmptyTranscript)
 	}
 	return text, nil
 }
@@ -605,7 +605,7 @@ func (u *tencentASRStreamingUploader) finish(transcript string, err error) {
 	if err != nil {
 		u.err = err
 	} else if u.transcript == "" {
-		u.err = fmt.Errorf("tencent realtime ASR returned empty transcript")
+		u.err = fmt.Errorf("tencent realtime ASR returned %w", errEmptyTranscript)
 	}
 	u.finished = true
 	close(u.done)
