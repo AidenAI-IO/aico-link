@@ -116,13 +116,14 @@ Agent 在每次执行操作之前，会将 `(generation,id)` 原子地写入检�
 tail -F /userdata/agent/log/agent.log
 ```
 
-设备处于唤醒状态时，双击触摸开关或说出 ASR 唤醒词。核对 `MCU touch_key wakeup event` 或
+设备处于唤醒状态时，双击触摸开关（在 400 毫秒内按两次）或说出 ASR 唤醒词。核对 `MCU touch_key wakeup event` 或
 `MCU asr wakeup event` 日志与对应的服务事件，确认随后开始录音或启动语音会话。
 在 Agent 回答期间重复测试，验证打断行为是否符合配置。
 
 要验证休眠唤醒，请先安装[所需的挂起固件](../01-getting-started/firmware.md#系统挂起)，
 保持自锁开关处于 ON，并启用 `tap_wakeup_enabled`。执行 `aico-power sleep`，等待 Linux 挂起。
-按一次触摸开关，等待一秒，确认 Linux 仍处于挂起状态。然后双击触摸开关，确认 Linux 恢复运行且 Agent 启动语音会话。
+按一次触摸开关，等待一秒，确认 Linux 仍处于挂起状态。然后在 400 毫秒内按两次触摸开关，
+确认 Linux 恢复运行且 Agent 启动语音会话。
 
 定时器事件必须能通过 `/api/mcu/events` 看到，且不激活语音。重启 Agent 并重新加载其语音配置，验证已处理过的事件不会重复触发。
 烧录后验证脚本的 `--expect-source touch_key` 和 `--expect-source asr` 只检查事件转发；
@@ -228,7 +229,8 @@ python3 scripts/test_mcu_after_flash.py --require-led --report /tmp/mcu-query.js
 python3 scripts/test_mcu_after_flash.py --require-led --exercise-led \
   --exercise-timer --report /tmp/mcu-functional.json
 
-# Keep the maintained switch ON and double-tap the touch switch once the runner is waiting.
+# Keep the maintained switch ON. Once the runner is waiting, press the
+# touch switch twice within 400 ms.
 python3 scripts/test_mcu_after_flash.py --expect-source touch_key \
   --timeout 60 --report /tmp/mcu-touch.json
 
