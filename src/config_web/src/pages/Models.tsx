@@ -505,6 +505,7 @@ export function ProviderForm({
     existing?.has_api_key ||
     (typeof draft.api_key === 'string' && !!draft.api_key.trim());
   const touched =
+    !!created ||
     (!existing && recordSection === 'model_providers' && type !== 'custom') ||
     providerType !== (type === 'custom' ? 'openai' : type) ||
     Object.keys(draft).length > 1 ||

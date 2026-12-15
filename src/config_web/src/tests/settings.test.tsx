@@ -815,6 +815,39 @@ it.each([
     model.dispose();
   },
 );
+it('keeps Save available to retry a persisted provider without editing its defaults', async () => {
+  const writes: unknown[] = [];
+  const config = { model_providers: { ollama: { type: 'ollama' } } };
+  const { model, props, mount } = setup(async (path, options) => {
+    if (path === '/api/config/schema')
+      return { sections: [{ name: 'model_providers', fields: [{ key: 'base_url' }] }] };
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config' && options?.method === 'PATCH') {
+      writes.push(JSON.parse(String(options.body)).config);
+      if (writes.length === 1)
+        throw Object.assign(new Error('Agent reload failed'), { persisted: true, config });
+    }
+    return { config: writes.length ? config : {} };
+  });
+  mount(
+    <ProviderForm
+      props={props}
+      recordSection="model_providers"
+      type="ollama"
+      back="/model/providers"
+    />,
+  );
+  await act(flush);
+  fireEvent(window, new Event('aico:save-request'));
+  await act(flush);
+  expect(writes).toEqual([config]);
+  expect(props.navigate).not.toHaveBeenCalled();
+  fireEvent(window, new Event('aico:save-request'));
+  await act(flush);
+  expect(writes).toEqual([config, config]);
+  expect(props.navigate).toHaveBeenCalledWith('/model/providers', { replace: true });
+  model.dispose();
+});
 it('locks provider and schema choices while a provider save is pending', async () => {
   let rejectSave!: (error: Error) => void;
   let notifySave!: () => void;
