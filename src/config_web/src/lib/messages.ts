@@ -571,8 +571,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.audio.mic_sensitivity.options.low': 'Low',
     'config.fields.audio.mic_sensitivity.options.medium': 'Medium',
     'config.fields.audio.mic_sensitivity.options.high': 'High',
-    'config.fields.agent.tap_wakeup_enabled.label': 'Tap wakeup',
-    'config.fields.agent.tap_wakeup_enabled.help': 'Tap the button to wake Aico.',
+    'config.fields.agent.tap_wakeup_enabled.label': 'Double-tap wakeup',
+    'config.fields.agent.tap_wakeup_enabled.help': 'Double-tap the button to wake Aico.',
     'config.fields.agent.keyword_wakeup_enabled.label': 'Keyword wakeup',
     'config.fields.agent.keyword_wakeup_enabled.help': 'Say the wake word to wake Aico.',
     'config.fields.agent.mcp_enabled.label': 'MCP',
@@ -796,7 +796,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption.',
     'config.fields.quick_capture.enabled.label': 'Enabled',
     'config.fields.quick_capture.enabled.help':
-      'Enable GPIO-triggered Screen Memory capture. MCU touch-key and ASR wakeup remain independent.',
+      'Enable GPIO-triggered Screen Memory capture. This does not affect double-tap or keyword wakeup.',
     'config.fields.quick_capture.gpio_pin.label': 'GPIO Pin',
     'config.fields.quick_capture.gpio_pin.help':
       'Falling-edge trigger pin. 0 disables the trigger; GPIO3 is physical pin 38 on Luckfox Pico Zero. GPIO32 and GPIO33 control HDMI power and reset.',
@@ -1923,8 +1923,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.audio.mic_sensitivity.options.low': '低',
     'config.fields.audio.mic_sensitivity.options.medium': '中',
     'config.fields.audio.mic_sensitivity.options.high': '高',
-    'config.fields.agent.tap_wakeup_enabled.label': '轻触唤醒',
-    'config.fields.agent.tap_wakeup_enabled.help': '轻触设备按键即可唤醒 Aico。',
+    'config.fields.agent.tap_wakeup_enabled.label': '双击唤醒',
+    'config.fields.agent.tap_wakeup_enabled.help': '双击设备按键即可唤醒 Aico。',
     'config.fields.agent.keyword_wakeup_enabled.label': '关键词唤醒',
     'config.fields.agent.keyword_wakeup_enabled.help': '说出唤醒词即可唤醒 Aico。',
     'config.fields.agent.mcp_enabled.label': 'MCP',
@@ -2135,7 +2135,7 @@ export const messages: Record<string, Record<string, string>> = {
       '在两次截图之间保持 RK628 CSI 采集流开启。可降低截图延迟，但会增加空闲功耗。',
     'config.fields.quick_capture.enabled.label': '启用',
     'config.fields.quick_capture.enabled.help':
-      '启用 GPIO 触发的屏幕记忆抓取，不影响 MCU 轻触按键和 ASR 唤醒。',
+      '启用 GPIO 触发的屏幕记忆抓取，不影响双击唤醒和关键词唤醒。',
     'config.fields.quick_capture.gpio_pin.label': 'GPIO 引脚',
     'config.fields.quick_capture.gpio_pin.help':
       '下降沿触发引脚。0 表示禁用；Luckfox Pico Zero 的 GPIO3 对应物理引脚 38。GPIO32 和 GPIO33 用于 HDMI 电源与复位。',

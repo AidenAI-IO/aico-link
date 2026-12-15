@@ -208,7 +208,7 @@ for every endpoint; only the audio path differs.
 
 | Route | Started by | Microphone and speaker |
 | --- | --- | --- |
-| `device` | Wake word or MCU wakeup | Board audio through `audio_service` (or the local host backend) |
+| `device` | Wake word or double-tap on the device button | Board audio through `audio_service` (or the local host backend) |
 | `web` | The voice button in the Web UI | The browser that pressed it, over `/api/realtime/voice/ws` |
 | `text` | A `/api/chat` message while no conversation is running | None; the provider is asked for text replies |
 
@@ -225,9 +225,9 @@ Its replies stream back to the chat request as text. Background task results
 that finish during the session are delivered as text in it; spoken voice
 notifications stay pending for a voice session or the standalone speech path.
 
-One conversation runs at a time. A wake word or button press during a `device`
+One conversation runs at a time. A wake word or double-tap during a `device`
 or `web` conversation is ignored, so it cannot open the board microphone when a
-`web` conversation ends. A wake word, button press, or Web UI voice start
+`web` conversation ends. A wake word, double-tap, or Web UI voice start
 during a `text` session ends that session and opens the requested voice route
 instead; the conversation history carries over. When the provider caps a
 session's lifetime, the daemon reconnects and the conversation continues on the

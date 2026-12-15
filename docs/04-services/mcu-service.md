@@ -128,7 +128,7 @@ stream directly over the local UDS. `wakeup` events with `source: "asr"` and
 GPIO32/GPIO33 voice trigger. They enter the existing recording, output
 interruption and conversation logic, with the existing 500 ms debounce and
 pending-event coalescing. `tap_wakeup_enabled` and `keyword_wakeup_enabled` control
-voice activation by touch and keyword (ASR), respectively. Both default to `true`.
+double-tap wakeup and keyword (ASR) wakeup, respectively. Both default to `true`.
 Disabled sources still advance the cursor without activating voice. Neither
 setting changes MCU wake from sleep. Timer,
 plug and unknown events advance the cursor without activating voice. Quick
@@ -163,7 +163,7 @@ On the device, validate the full voice path in STT or realtime mode:
 tail -F /userdata/agent/log/agent.log
 ```
 
-Press the touch switch or say the ASR wake word and correlate the matching
+Double-tap the touch switch or say the ASR wake word and correlate the matching
 `MCU touch_key wakeup event` or `MCU asr wakeup event` log with the service event
 and ensuing voice recording/session. Repeat after `aico-power sleep` to confirm
 that one press resumes Linux and starts voice, with the maintained switch ON

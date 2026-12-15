@@ -94,7 +94,7 @@ GET /api/mcu/events?since=0&limit=50&wait_ms=25000
 在 STT（单轮和追问）模式以及实时模式下，Agent 直接通过本地 UDS 消费这个事件流。`source: "asr"` 且
 `source_code: 6`，或 `source: "touch_key"` 且 `source_code: 3` 的 `wakeup` 事件取代了之前的
 GPIO32/GPIO33 语音触发。它们进入现有的录音、输出打断和对话逻辑，沿用现有的 500 ms 防抖和待处理事件合并。
-`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制轻触和关键词（ASR）唤醒，默认均为 `true`。
+`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制双击唤醒和关键词（ASR）唤醒，默认均为 `true`。
 关闭某一项后，Agent 仍会推进对应事件的游标，但不会激活语音。MCU 的休眠唤醒不受影响。定时器、插拔和未知事件只推进游标，
 不会激活语音。快速捕获所配置的 GPIO3 输入与此无关。文字模式不会启动该消费者。
 
@@ -116,7 +116,7 @@ Agent 在每次执行操作之前，会将 `(generation,id)` 原子地写入检�
 tail -F /userdata/agent/log/agent.log
 ```
 
-按下触摸开关或说出 ASR 唤醒词，将对应的 `MCU touch_key wakeup event` 或 `MCU asr wakeup event`
+双击触摸开关或说出 ASR 唤醒词，将对应的 `MCU touch_key wakeup event` 或 `MCU asr wakeup event`
 日志与服务事件以及随后的语音录制/会话对应起来。在自锁开关处于 ON 且安装了[所需的挂起固件](../01-getting-started/firmware.md#系统挂起)
 的情况下，执行 `aico-power sleep` 后重复测试，确认按一次即可恢复 Linux 并启动语音。在正在回答时重复测试，以验证所配置的打断行为。
 定时器事件必须能通过 `/api/mcu/events` 看到，且不激活语音。重启 Agent 并重新加载其语音配置，验证已处理过的事件不会重复触发。

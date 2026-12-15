@@ -167,7 +167,7 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 
 | 路由 | 发起方式 | 麦克风与扬声器 |
 | --- | --- | --- |
-| `device` | 唤醒词或 MCU 唤醒 | 通过 `audio_service`（或本地主机后端）使用开发板音频 |
+| `device` | 说出唤醒词或双击设备按键 | 通过 `audio_service`（或本地主机后端）使用开发板音频 |
 | `web` | Web UI 中的语音按钮 | 按下按钮的浏览器，通过 `/api/realtime/voice/ws` |
 | `text` | 没有对话在运行时的一条 `/api/chat` 消息 | 无；向提供商请求文本回复 |
 
@@ -181,9 +181,9 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 会话期间完成的后台任务结果会以文本形式投递到该会话中；需要播报的语音通知会保持待处理，
 等待语音会话或独立的语音路径。
 
-同一时间只运行一个对话。在 `device` 或 `web` 对话期间，唤醒词或按键会被忽略，
-因此 `web` 对话结束时不会打开开发板麦克风。在 `text` 会话期间，唤醒词、按键或
-Web UI 语音启动会结束该会话，并改为打开所请求的语音路由；对话历史会延续下来。
+同一时间只运行一个对话。在 `device` 或 `web` 对话期间，关键词唤醒或双击唤醒会被忽略，
+因此 `web` 对话结束时不会打开开发板麦克风。在 `text` 会话期间，说出唤醒词、双击设备按键或
+点击 Web UI 语音按钮会结束该会话，并改为打开所请求的语音路由；对话历史会延续下来。
 当提供商限制了会话时长时，守护进程会重连，对话在同一路由上以相同的静音状态继续。
 
 Classic（`input_mode = "stt"`）会话使用相同的 Web UI 语音模式和端点，但只有

@@ -771,7 +771,7 @@ func wakeupReadyLabel(cfg agent.Config) string {
 	if cfg.TapWakeupEnabledOrDefault() {
 		return "MCU ASR or touch key"
 	}
-	return "MCU ASR; tap wakeup disabled"
+	return "MCU ASR; double-tap wakeup disabled"
 }
 
 func runSingleTurnSTTWakeupMode(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, newWatcher voiceWakeupWatcherFactory, reload ...<-chan struct{}) {

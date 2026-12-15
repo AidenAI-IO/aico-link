@@ -311,7 +311,7 @@ type Config struct {
 	VoiceSpeakerModelDir    string  `toml:"voice_speaker_model_dir,omitempty"`
 	VoiceSpeakerStoreDir    string  `toml:"voice_speaker_store_dir,omitempty"`
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
-	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware tap-button wakeup; default true
+	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware double-tap wakeup; default true
 	KeywordWakeupEnabled    *bool   `toml:"keyword_wakeup_enabled,omitempty"` // MCU keyword wakeup; default true
 	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`            // Streamable HTTP /mcp; default true
 	// UIGroundingEnabled marks detected interface components on every
