@@ -262,6 +262,9 @@ export function MainModelPage(props: PageProps) {
   const saver = useSettings(props, msg('model.main', '主模型'), '/model');
   const model = section(saver.config, 'model');
   const provider = savedMainProvider(saver.config.model);
+  const hasWorkshop = Object.values(saver.config.model_providers || {}).some(
+    (record) => record.type === WORKSHOP_PROVIDER,
+  );
   const record = saver.config.model_providers?.[provider];
   const type = record?.type || provider;
   const recordName = record ? provider : '';
@@ -315,7 +318,9 @@ export function MainModelPage(props: PageProps) {
           chevron
           onPress={() =>
             props.navigate(
-              provider ? '/model/providers' : `/model/providers/edit?type=${WORKSHOP_PROVIDER}`,
+              provider || hasWorkshop
+                ? '/model/providers'
+                : `/model/providers/edit?type=${WORKSHOP_PROVIDER}`,
             )
           }
         >
@@ -439,7 +444,7 @@ export function ProviderForm({
   props,
   recordSection,
   type,
-  existingName,
+  existingName: initialName,
   mode,
   back,
   onSaved,
@@ -457,6 +462,9 @@ export function ProviderForm({
   actions?: ReactNode;
 }) {
   const saver = useSettings(props, msg('model.edit_provider_title', '编辑提供商'), back, false);
+  // An Agent reload can fail after the record was written. Retry that same record.
+  const [created, setCreated] = useState<{ name: string; activated: boolean }>();
+  const existingName = initialName || created?.name;
   const records = recordsOf(saver.config, recordSection),
     existing = records[existingName || ''];
   const [draft, setDraft] = useState<JsonObject>({ type });
@@ -526,10 +534,16 @@ export function ProviderForm({
           reasoning_effort: '',
         };
       }
-      const outcome = await saver.apply(`${recordSection}.${name}`, patch);
+      const outcome = await saver.apply(`${recordSection}.${name}`, patch, {
+        onPersistedError: () => {
+          if (!existingName) setCreated({ name, activated: activateWorkshop });
+        },
+      });
       if (outcome === 'saved') {
         await onSaved?.(name);
-        props.navigate(activateWorkshop ? '/model/main' : afterSavePath?.(name) || back, {
+        const returnToMain =
+          activateWorkshop || (created?.activated && saver.config.model?.provider === name);
+        props.navigate(returnToMain ? '/model/main' : afterSavePath?.(name) || back, {
           replace: true,
         });
       }
