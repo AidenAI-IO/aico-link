@@ -216,6 +216,25 @@ in the default configuration and listen to quiet speech and word endings with
 playback both silent and active. Host tests cover streaming and failure
 handling; they cannot validate NPU inference or microphone quality.
 
+## Playback Loudness Normalization
+
+Before sending mono or stereo PCM16 to the player, `audio_service` adjusts
+speech toward an RMS level of -9 dBFS. This applies to all device playback,
+including streaming TTS, realtime replies, prompts and `play-stream`. Other
+sample formats pass through unchanged. The service does not change the
+user's volume setting or microphone gain.
+
+Each session measures 20 ms windows independently of provider packet sizes
+and flushes the last partial window at end of stream. The gain follows louder
+speech faster than quieter speech and stops adapting below -50 dBFS to avoid
+raising the gain during pauses. Both channels share a gain capped at 8× and
+further limited to keep sample peaks below full scale. Very quiet or peaky
+clips may therefore remain below the target.
+
+To check on a board, play the same speech at two different input levels with
+`play-stream`, keeping the speaker volume fixed. Compare the first syllable,
+pauses and word endings as well as the overall level.
+
 ## Volume
 
 `audio_service` exposes a logical volume of `0..100`. The underlying device maximum volume can be initialized with:

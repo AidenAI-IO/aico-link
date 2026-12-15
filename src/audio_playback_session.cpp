@@ -1,10 +1,99 @@
 #include "audio_playback_session.h"
 #include "aico_log.h"
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <stdio.h>
 #include <thread>
 
 namespace aico {
+
+namespace {
+
+// Keep the level detector on the audio clock, not on provider packet boundaries.
+// Only the playback worker owns this state, for the lifetime of one session.
+class PlaybackNormalizer {
+public:
+    explicit PlaybackNormalizer(const AudioFormat& fmt)
+        : channels_(fmt.channels),
+          window_bytes_(fmt.bit_width == 16 && (channels_ == 1 || channels_ == 2)
+                            ? (fmt.sample_rate / 50) * channels_ * 2 : 0) {}
+
+    void process(std::vector<uint8_t>& pcm, bool final) {
+        if (!window_bytes_) return;
+        if (!pending_.empty()) {
+            pcm.insert(pcm.begin(), pending_.begin(), pending_.end());
+            pending_.clear();
+        }
+        // Buffer less than 20 ms, including any split PCM frame. On EOF play
+        // the short last window without padding or extending the stream.
+        if (!final) {
+            const size_t complete = pcm.size() - pcm.size() % window_bytes_;
+            pending_.assign(pcm.begin() + complete, pcm.end());
+            pcm.resize(complete);
+        }
+        for (size_t pos = 0; pos < pcm.size(); pos += window_bytes_) {
+            normalize_window(pcm.data() + pos, std::min(window_bytes_, pcm.size() - pos));
+        }
+    }
+
+private:
+    static int read_sample(const uint8_t* p) {
+        return static_cast<int16_t>(p[0] | (p[1] << 8));
+    }
+
+    void normalize_window(uint8_t* pcm, size_t bytes) {
+        const float kTargetRms = 11627.0f;  // -9 dBFS
+        const float kNoiseFloor = 104.0f;  // -50 dBFS
+        const float kMaxGain = 8.0f;
+        const float kPeakLimit = 30000.0f;
+        const size_t frames = bytes / (2 * channels_);
+        if (!frames) return;
+
+        uint64_t energy = 0;
+        int peak = 0;
+        for (size_t i = 0; i < frames * channels_; ++i) {
+            const int sample = read_sample(pcm + 2 * i);
+            energy += sample * sample;
+            peak = std::max(peak, std::abs(sample));
+        }
+        const float power = static_cast<float>(energy) / (frames * channels_);
+        // Hold through pauses. Follow louder speech quickly, but recover over
+        // several syllables so quiet word endings don't pump up the gain.
+        if (power >= kNoiseFloor * kNoiseFloor) {
+            if (power_ == 0) {
+                power_ = power;
+                gain_ = std::min(kMaxGain, kTargetRms / std::sqrt(power_));
+            } else {
+                power_ += (power - power_) * (power > power_ ? 0.35f : 0.04f);
+            }
+        }
+        if (power_ == 0) return;
+
+        // Limit both ends of the ramp against the unscaled peak. Stereo
+        // channels share the same gain so their balance cannot shift.
+        const float ceiling = std::min(kMaxGain, kPeakLimit / std::max(1, peak));
+        const float start = std::min(gain_, ceiling);
+        gain_ = std::min(kTargetRms / std::sqrt(power_), ceiling);
+        const float step = (gain_ - start) / frames;
+        for (size_t i = 0; i < frames; ++i) {
+            const float gain = start + step * (i + 1);
+            for (size_t ch = 0; ch < channels_; ++ch, pcm += 2) {
+                const int16_t sample = static_cast<int16_t>(std::lround(read_sample(pcm) * gain));
+                pcm[0] = static_cast<uint8_t>(sample);
+                pcm[1] = static_cast<uint8_t>(static_cast<uint16_t>(sample) >> 8);
+            }
+        }
+    }
+
+    const size_t channels_;
+    const size_t window_bytes_;
+    std::vector<uint8_t> pending_;
+    float power_ = 0;
+    float gain_ = 1;
+};
+
+}  // namespace
 
 const size_t AudioPlaybackSession::kMaxQueueChunks;
 
@@ -128,6 +217,7 @@ void AudioPlaybackSession::wait_until_done() {
 }
 
 void AudioPlaybackSession::playback_loop() {
+    PlaybackNormalizer normalizer(fmt_);
     size_t last_played_chunk_bytes = 0;
     while (!stopped_.load()) {
         std::vector<uint8_t> chunk;
@@ -159,10 +249,22 @@ void AudioPlaybackSession::playback_loop() {
                 }
                 cv_.notify_one();  // wake push_chunk back-pressure waiter
             } else if (final_received_) {
-                // Queue drained and final chunk received — no more PCM writes are
-                // expected; allow AO buffer to drain before session teardown.
                 final_and_drained = true;
             }
+        }
+
+        // Normalize once, outside both locks and the SendFrame retry loop.
+        normalizer.process(chunk, final_and_drained);
+        while (!chunk.empty() && !stopped_.load()) {
+            std::lock_guard<std::mutex> player_lock(player_mutex_);
+            if (stopped_.load()) break;
+            if (player_.play(chunk.data(), static_cast<uint32_t>(chunk.size()))) {
+                // A short normalizer flush must not shorten the AO drain grace.
+                last_played_chunk_bytes = final_and_drained
+                    ? std::max(last_played_chunk_bytes, chunk.size()) : chunk.size();
+                break;
+            }
+            // SendFrame uses 100ms timeout; retry until stopped or success.
         }
 
         if (final_and_drained) {
@@ -180,18 +282,6 @@ void AudioPlaybackSession::playback_loop() {
             AICO_LOG_INFO("playback", "drain_completed", "session_id=%llu",
                            static_cast<unsigned long long>(session_id_));
             break;
-        }
-
-        if (!chunk.empty()) {
-            while (!stopped_.load()) {
-                std::lock_guard<std::mutex> player_lock(player_mutex_);
-                if (stopped_.load()) break;
-                if (player_.play(chunk.data(), static_cast<uint32_t>(chunk.size()))) {
-                    last_played_chunk_bytes = chunk.size();
-                    break;
-                }
-                // SendFrame uses 100ms timeout; retry until stopped or success.
-            }
         }
     }
 
