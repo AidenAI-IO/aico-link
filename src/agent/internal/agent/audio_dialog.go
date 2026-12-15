@@ -1302,9 +1302,16 @@ func (d *AudioDialog) ProcessUtterance(ctx context.Context, utterance []int16, r
 	if result.SpeechStreamed {
 		return nil
 	}
+	// Like the other final-speech exits, speak only when playback is available;
+	// otherwise an untagged reply's spoken fallback would fail the turn.
+	canSpeak := d.CanSpeakFinalText()
+	responseText := ""
+	if canSpeak {
+		responseText = result.SpokenTextForConfig(d.config)
+	}
 	prepared := runtime.PrepareSpokenText(ctx, SpokenTextInput{
-		ResponseText:   result.SpokenTextForConfig(d.config),
-		TailAppendable: d.CanSpeakFinalText(),
+		ResponseText:   responseText,
+		TailAppendable: canSpeak,
 	})
 	started, speakErr := d.speakFinalIfCurrent(ctx, prepared.Text, nil, result.speechGeneration)
 	if !started {
@@ -1779,6 +1786,33 @@ func (d *AudioDialog) speakFinalIfCurrent(ctx context.Context, text string, inte
 	return true, d.SpeakFinal(speechCtx, text, interrupt)
 }
 
+// CanSpeakReport reports whether SpeakReport can play text: it needs a
+// configured TTS provider and a playback route, because the unavailable clip
+// does not carry the text of a report.
+func (d *AudioDialog) CanSpeakReport() bool {
+	return d != nil && d.currentTTSManager() != nil && d.currentTTSPlaybackBackend() != nil
+}
+
+// SpeakReport plays a background result outside a conversation. Unlike
+// SpeakFinal it never substitutes the TTS-unavailable clip, and it returns an
+// error unless speech actually played, so the caller can keep the result
+// queued instead of counting it as heard.
+func (d *AudioDialog) SpeakReport(ctx context.Context, text string) error {
+	if !d.CanSpeakReport() {
+		return errTTSNotConfigured
+	}
+	// A report never cuts off a reply that is already playing: the newest
+	// speech supersedes older output.
+	if len(d.snapshotActiveOutputs()) != 0 {
+		return ErrSpeakerBusy
+	}
+	return d.speakText(ctx, text, nil, 0, false, true)
+}
+
+// ErrSpeakerBusy is returned by SpeakReport while other speech is playing.
+// Nothing was played, and the report should simply be offered again.
+var ErrSpeakerBusy = errors.New("speaker is busy")
+
 func (d *AudioDialog) CanSpeakFinalText() bool {
 	return d != nil && d.currentTTSPlaybackBackend() != nil && (d.currentTTSManager() != nil || canPlayTTSUnavailableFallback(d.config, ""))
 }
@@ -1811,6 +1845,13 @@ func (d *AudioDialog) devicePlaybackBackend() tts.AudioServiceBackend {
 }
 
 func (d *AudioDialog) speak(ctx context.Context, text string, interrupt <-chan struct{}, timeoutAfterLock time.Duration, allowFallback bool) error {
+	return d.speakText(ctx, text, interrupt, timeoutAfterLock, allowFallback, allowFallback)
+}
+
+// speakText plays text. allowFallback lets the TTS-unavailable clip stand in
+// for a failed provider; requireAudio turns a provider that played nothing
+// into an error.
+func (d *AudioDialog) speakText(ctx context.Context, text string, interrupt <-chan struct{}, timeoutAfterLock time.Duration, allowFallback, requireAudio bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1836,10 +1877,13 @@ func (d *AudioDialog) speak(ctx context.Context, text string, interrupt <-chan s
 	_ = logging.LogEvent(logging.Info, "agent", "reply", "assistant_output",
 		logging.Field{Key: "message", Value: text})
 	if d.currentTTSManager() == nil && !allowFallback {
+		if requireAudio {
+			return errTTSNotConfigured
+		}
 		return nil
 	}
 	if d.currentTTSPlaybackBackend() == nil {
-		if allowFallback {
+		if allowFallback || requireAudio {
 			return fmt.Errorf("tts playback backend is not configured")
 		}
 		return nil
@@ -1884,7 +1928,7 @@ func (d *AudioDialog) speak(ctx context.Context, text string, interrupt <-chan s
 				latestOutput.clearStream(stream)
 			}
 		})
-		if ttsErr == nil && !speechStarted && allowFallback {
+		if ttsErr == nil && !speechStarted && requireAudio {
 			ttsErr = errTTSNoAudio
 		}
 		if ttsErr == nil {

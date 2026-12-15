@@ -282,11 +282,23 @@ func (r RunResult) SpokenText() string {
 	return speech.BuildText(r.Output)
 }
 
+// SpokenTextForConfig is the final speech for a run. The tagged block is the
+// spoken form the model chose. A response with no tag at all broke the leading
+// block protocol; its visible text would otherwise play nothing while the UI
+// shows it, so a short spoken form is derived instead. An explicit empty block
+// stays silent.
 func (r RunResult) SpokenTextForConfig(cfg Config) string {
 	if r.WaitForWakeupRequested {
 		return ""
 	}
-	return speech.BuildText(r.Output)
+	if spoken := speech.BuildText(r.Output); spoken != "" || speech.HasTag(r.Output) {
+		return spoken
+	}
+	fallback := speech.FallbackText(r.Output)
+	if fallback != "" {
+		logging.Warnf("agent", "tts", "Response has no <tts> block; speaking a short fallback (%d chars)", utf8.RuneCountInString(fallback))
+	}
+	return fallback
 }
 
 type RunSteerMessage struct {

@@ -5181,3 +5181,22 @@ func TestTouchPointerModeMismatchGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestRunResultSpokenTextFallsBackOnlyWhenTagIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result RunResult
+		want   string
+	}{
+		{name: "tagged block wins", result: RunResult{Output: "<tts>好的。</tts>已完成设置，详情如下。"}, want: "好的。"},
+		{name: "missing tag speaks a short fallback", result: RunResult{Output: "现在是下午三点。"}, want: "现在是下午三点。"},
+		{name: "explicit empty block stays silent", result: RunResult{Output: "<tts></tts>现在是下午三点。"}, want: ""},
+		{name: "standby request stays silent", result: RunResult{Output: "再见。", WaitForWakeupRequested: true}, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.result.SpokenTextForConfig(Config{}); got != tc.want {
+				t.Fatalf("SpokenTextForConfig() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

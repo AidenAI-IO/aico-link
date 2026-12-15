@@ -74,14 +74,28 @@ The persistent EventQueue (`realtime-events.json`) holds Worker and scheduled
 outcomes and requests for user action. An active Realtime session, including a
 text-only session, handles events using its existing batching and playback
 rules. Classic records notices and broadcasts them to chat during an active
-voice session or after a foreground turn.
+voice session or after a foreground turn. When a TTS provider and a playback
+route are configured, Classic also plays the first sentences of each result,
+requests for the user's action first, and treats a result as
+delivered only after it played. A result that was cut off or failed to play
+stays in the queue and is tried again after a delay; an ordinary result that
+fails three times counts as delivered, while a request for the user's action
+keeps being retried. Without a speaker the notice is the delivery. Classic
+does not open a voice session for this. Results that arrive while a voice
+session is listening are told inside that session, and the user can speak
+over them: the words decide, as in Realtime, whether a result is told again,
+only asked about, or dropped. Results that finish close together are told in
+one telling.
 
 In standby, the daemon tries a local `notification_send` through Phone Bridge
-without opening the app or starting a conversation. A successful app reply
-settles a result; a user action is marked prompted but still needs confirmation.
-If no route is available or delivery fails, the event waits in the queue for
-the next activation. An in-flight attempt is stopped and checked before the
-session takes over.
+without opening the app or starting a conversation. When Classic cannot speak,
+a successful app reply settles a result; a user action is marked prompted but
+still needs confirmation. When Classic can speak, the notification does not
+replace playback: the result stays queued until it has been spoken. If no
+route is available or delivery fails, the event waits in the queue. An
+in-flight attempt is stopped and checked before the session takes over. It
+uses the same queue and action checkpoints, including context validation
+before continuation. There is no second inbox or delivery ledger.
 
 Schedules keep the existing routines manager and tools. Due work uses the
 serialized Worker execution lane and its recorded conversation anchor. Context
