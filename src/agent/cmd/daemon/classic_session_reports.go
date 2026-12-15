@@ -300,7 +300,9 @@ speaking:
 		var listened captureOutcome
 		outcome.utterance, listened = listenOneUtteranceInSession(dialog, s.sigChan, s.events, s.lifecycle.cfg.VoiceFollowupTimeoutOrDefault(), false, nil)
 		outcome.exit = listened == captureShutdown
-		s.spokenOver = true
+		// Only speech over audible playback answers this telling. Speech that
+		// arrived before playback can still answer an earlier repeat question.
+		s.spokenOver = interrupted
 		if interrupted {
 			s.interrupted = next
 			if len(outcome.utterance) == 0 && !outcome.exit {

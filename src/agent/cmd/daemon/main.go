@@ -944,6 +944,14 @@ func runVoiceSessionWithReports(cfg agent.Config, dialog audioDialogRunner, runt
 		var interruptedUtterance []int16
 		interruptedReport := false
 
+		// A finished turn must close a non-browser session before another
+		// report starts. A report can capture speech, and that speech would
+		// otherwise be discarded when the limit closes the session.
+		if nextTurn == nil && maxTurns > 0 && turns >= maxTurns && !browserVoice(dialog) {
+			logging.Infof("agent", "session", "max turns reached (%d), closing voice session", maxTurns)
+			return false
+		}
+
 		// Results that are ready are told while the session is idle, before
 		// it waits for the user again.
 		if reports != nil && nextTurn == nil {
@@ -1638,6 +1646,19 @@ func ignoreWakeupWhileListening() {
 	logging.Warnf("agent", "listen", "duplicate wakeup received while listening, ignoring")
 }
 
+// yieldListenForWakeup returns a wakeup that is already waiting. A report that
+// becomes ready in the same moment must not consume the listen and leave that
+// wakeup to be discarded as a duplicate.
+func yieldListenForWakeup(dialog audioDialogRunner, events <-chan voiceEvent, vadPending, captured []int16, speechDetected bool) ([]int16, captureOutcome, bool) {
+	select {
+	case <-events:
+		utterance, outcome := endListenOnWakeup(dialog, vadPending, captured, speechDetected)
+		return utterance, outcome, true
+	default:
+		return nil, captureComplete, false
+	}
+}
+
 func endListenOnWakeup(dialog audioDialogRunner, vadPending, captured []int16, speechDetected bool) ([]int16, captureOutcome) {
 	if speechDetected && len(captured) > 0 {
 		utterance := dialog.FinishPendingUtterance(vadPending)
@@ -1682,12 +1703,18 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 		case <-reports.changedOrNil():
 			reports.refresh()
 			if !speechDetected && reports.due() {
+				if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
+					return utterance, outcome
+				}
 				return nil, captureReportDue
 			}
 		default:
 		}
 
 		if !speechDetected && reports.due() {
+			if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
+				return utterance, outcome
+			}
 			return nil, captureReportDue
 		}
 
@@ -1737,6 +1764,9 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 
 		if chunk == nil {
 			if !speechDetected && (reportDue || reports.due()) {
+				if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
+					return utterance, outcome
+				}
 				return nil, captureReportDue
 			}
 			continue
@@ -1749,6 +1779,9 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 
 		if len(chunk.PCM) == 0 {
 			if !speechDetected && (reportDue || reports.due()) {
+				if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
+					return utterance, outcome
+				}
 				return nil, captureReportDue
 			}
 			continue
@@ -1816,6 +1849,9 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 		// A due report yields only after this chunk has been through VAD, so
 		// speech that starts in the chunk is not dropped.
 		if !speechDetected && (reportDue || reports.due()) {
+			if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
+				return utterance, outcome
+			}
 			return nil, captureReportDue
 		}
 	}

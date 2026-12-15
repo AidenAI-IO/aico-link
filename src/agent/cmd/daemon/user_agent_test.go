@@ -562,6 +562,24 @@ type classicReportFixture struct {
 	tasks *agenttask.Manager
 }
 
+func stopTestVoiceSession(t *testing.T, sigChan chan os.Signal, stopped <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-stopped:
+		return
+	default:
+	}
+	select {
+	case sigChan <- os.Interrupt:
+	default:
+	}
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Error("voice session did not stop")
+	}
+}
+
 func newClassicReportFixture(t *testing.T, runner agenttask.Runner) *classicReportFixture {
 	t.Helper()
 	cfg := agent.DefaultConfig()
@@ -831,10 +849,14 @@ func TestClassicReportPlaybackFinishingAfterModeSwitchIsNotAcknowledged(t *testi
 	f.create(t, "report")
 	playing, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	f.c.speakReport = func(context.Context, string) error {
+	f.c.speakReport = func(ctx context.Context, _ string) error {
 		once.Do(func() { close(playing) })
-		<-release
-		return nil
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	defer f.run(t)()
 	select {
@@ -890,7 +912,9 @@ func TestClassicReportsBatchAndStepDownWhenSpokenOver(t *testing.T) {
 	if _, still := reports.retelling["a"]; still {
 		t.Fatal("a result spoken over again was not dropped")
 	}
+	previousLocale := askedLocale
 	askedLocale = "zh-CN"
+	t.Cleanup(func() { askedLocale = previousLocale })
 	if got := classicReportTelling(nil, []agenttask.Task{task("a")}); got != classicAskToRetell("zh-CN") {
 		t.Fatalf("question telling = %q", got)
 	}
@@ -1027,21 +1051,25 @@ func TestClassicInterruptedResultIsToldAgainAfterRecognitionFails(t *testing.T) 
 			return agent.TurnInput{}, errors.New("recognition failed")
 		},
 	}
-	reports := newClassicSessionReports(f.c, dialog, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1))
-	done := make(chan bool, 1)
+	sigChan := make(chan os.Signal, 1)
+	reports := newClassicSessionReports(f.c, dialog, f.r, sigChan, make(chan voiceEvent, 1))
+	stopped := make(chan struct{})
 	go func() {
-		done <- runVoiceSessionWithReports(agent.Config{VoiceFollowupTimeoutMs: 800, VoiceFirstTurnTimeoutMs: 800}, dialog, f.r, make(chan os.Signal, 1), make(chan voiceEvent, 1), reports)
+		defer close(stopped)
+		runVoiceSessionWithReports(agent.Config{VoiceFollowupTimeoutMs: 800, VoiceFirstTurnTimeoutMs: 800}, dialog, f.r, sigChan, make(chan voiceEvent, 1), reports)
 	}()
-	deadline := time.Now().Add(4 * time.Second)
+	t.Cleanup(func() { stopTestVoiceSession(t, sigChan, stopped) })
+	deadline := time.Now().Add(8 * time.Second)
 	for speaks.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-	}
 	if speaks.Load() < 2 {
 		t.Fatalf("speaks=%d, want the interrupted action request told again", speaks.Load())
+	}
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("session did not finish after the repeated telling")
 	}
 }
 
@@ -1053,14 +1081,16 @@ func TestClassicSessionTellsAResultWhileListening(t *testing.T) {
 	sigChan := make(chan os.Signal, 1)
 	events := make(chan voiceEvent, 1)
 	reports := newClassicSessionReports(f.c, dialog, f.r, sigChan, events)
-	done := make(chan bool, 1)
+	stopped := make(chan struct{})
 	go func() {
-		done <- runVoiceSessionWithReports(agent.Config{VoiceFollowupTimeoutMs: 1500, VoiceFirstTurnTimeoutMs: 1500}, dialog, f.r, sigChan, events, reports)
+		defer close(stopped)
+		runVoiceSessionWithReports(agent.Config{VoiceFollowupTimeoutMs: 1500, VoiceFirstTurnTimeoutMs: 1500}, dialog, f.r, sigChan, events, reports)
 	}()
+	t.Cleanup(func() { stopTestVoiceSession(t, sigChan, stopped) })
 	time.Sleep(200 * time.Millisecond)
 	f.create(t, "work")
 	select {
-	case <-done:
+	case <-stopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("session did not end")
 	}
