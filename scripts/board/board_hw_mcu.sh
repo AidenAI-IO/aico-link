@@ -296,7 +296,7 @@ restore_leds
 section "wake sources"
 if interactive_or_skip "touch key wake event"; then
     hw_tool mcu-events --socket "$MCU_SOCKET" --expect touch_key --seconds "$EVENT_SECONDS" \
-        --prompt "Touch the capacitive key once now (within $EVENT_SECONDS s)."
+        --prompt "Double-tap the capacitive key (two presses within 400 ms). You have $EVENT_SECONDS s."
 fi
 if interactive_or_skip "voice (ASR) wake event"; then
     hw_tool mcu-events --socket "$MCU_SOCKET" --expect asr --seconds "$EVENT_SECONDS" \

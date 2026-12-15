@@ -112,7 +112,7 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 | 电池 | 电量百分比 0-100；3000-4500 mV；各次采样间漂移小于 150 mV；充电状态为 `not_charging`、`charging` 或 `full` |
 | 唤醒定时器 | 设为 3600 s，读回后取消。已有定时器处于活动状态时跳过 |
 | LED | 红色和白色：亮、闪烁、灭均被接受并能读回（使用 `--interactive` 时由操作员确认），之后恢复为自动模式 |
-| 触摸按键、唤醒词（交互式） | 30 s 内收到 `touch_key` 和 `asr` 唤醒事件 |
+| 触摸按键、唤醒词（交互式） | 双击触摸按键（在 400 毫秒内按两次）触发 `touch_key`，再按提示说出唤醒词触发 `asr`。默认情况下，每个事件都须在相应提示出现后 30 秒内收到。 |
 | 充电器（交互式，`--charger`） | 拔出和重新插入时收到 `external_power` 事件；充电状态随之变化 |
 | 电源开关（交互式，`--power-key`） | 短按时收到 `power_switch` 事件。仅当短按不会关闭开发板时使用 |
 
@@ -136,7 +136,7 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 
 不带 `--suspend` 时，该套件只检查开发板能否挂起；带上它时，每一轮通过 `aico-power` 让开发板挂起一次。
 一轮写作 `MODE:WAKE`：`s2idle` 或 `deep`，唤醒方式为 `timer`（MCU 唤醒定时器）、`touch`
-（操作员触摸按键，需 `--interactive`）或 `external`（EXT_WAKE_IN，由贴片测试工位 `smt-test/` 驱动）。
+（需 `--interactive`，待开发板休眠后，在 400 毫秒内按两次触摸按键）或 `external`（EXT_WAKE_IN，由贴片测试工位 `smt-test/` 驱动）。
 默认列表为 `s2idle:timer`，带 `--deep` 时加上 `deep:timer`，带 `--interactive` 时再加上触摸轮次。
 
 | 检查项 | 通过条件 |

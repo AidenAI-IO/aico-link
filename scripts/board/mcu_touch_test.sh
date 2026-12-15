@@ -1,19 +1,13 @@
 #!/bin/sh
 # mcu_touch_test.sh - Capacitive touch-key test for the Aico board.
 #
-# Follows the MCU event service log and watches for touch-key events the MCU
-# reports over its UART. Each touch is a WAKEUP event whose wake source is
-# TOUCH_KEY (0x03). Touches are highlighted and counted live; a summary with
-# the total is printed when the capture window ends.
+# Counts WAKEUP events (0x07) with source TOUCH_KEY (0x03) in the MCU service
+# log. The current service logs the raw payload, older ones the source name.
 #
 # Designed to run ON THE BOARD, as root (journalctl of a system service):
 #   scp scripts/board/mcu_touch_test.sh aico@192.168.42.1:/tmp/
 #   ssh aico@192.168.42.1 'sudo sh /tmp/mcu_touch_test.sh --seconds 60'
-#   # then touch the capacitive key repeatedly during the window
-#
-# The MCU reports the touch key as a wake source, so an event is emitted on
-# each touch. Wake sources: 0x01 EXTERNAL_POWER, 0x02 POWER_SWITCH,
-# 0x03 TOUCH_KEY, 0x04 RTC_TIMER, 0x05 OTHER, 0x06 ASR.
+#   # then double-tap the capacitive key (two presses within 400 ms)
 set -eu
 
 SERVICE="${MCU_SERVICE:-aico-mcu-event.service}"
@@ -32,8 +26,8 @@ Options:
   -h, --help    show this help
 
 Run as root; reading a system service journal needs privileges.
-Touch the capacitive key during the window: each touch prints a highlighted
-[TOUCH #n] line, and the total is reported at the end.
+Double-tap the capacitive key (two presses within 400 ms). Each TOUCH_KEY
+event prints a highlighted [TOUCH #n] line. The summary counts events.
 USAGE
 }
 
@@ -55,10 +49,11 @@ if ! command -v journalctl >/dev/null 2>&1; then
 fi
 
 if [ "$SECONDS" -gt 0 ]; then
-    echo "Watching $SERVICE for TOUCH_KEY events for ${SECONDS}s - touch the key now..."
+    echo "Watching $SERVICE for TOUCH_KEY events for ${SECONDS}s."
 else
-    echo "Watching $SERVICE for TOUCH_KEY events (Ctrl-C to stop) - touch the key now..."
+    echo "Watching $SERVICE for TOUCH_KEY events (Ctrl-C to stop)."
 fi
+echo "Double-tap the capacitive key (two presses within 400 ms)."
 
 # Stream the live log (since now) and, when a window is set, stop after it.
 stream() {
@@ -71,7 +66,7 @@ stream() {
 
 # Highlight + count TOUCH_KEY; optionally echo other events; summarize at end.
 stream | awk -v show_all="$SHOW_ALL" '
-    /wake_source_name=TOUCH_KEY/ {
+    /wake_source_name=TOUCH_KEY/ || /MCU EVENT cmd=0x07 seq=[0-9]+ payload=03000000([[:space:]]|$)/ {
         touch++
         printf "\033[32m[TOUCH #%d]\033[0m %s\n", touch, $0
         fflush()
@@ -87,8 +82,7 @@ stream | awk -v show_all="$SHOW_ALL" '
         printf "TOUCH_KEY touches: %d\n", touch + 0
         printf "other MCU events:  %d\n", other + 0
         if ((touch + 0) == 0) {
-            printf "No touches detected. If the key is a wake source only, it may\n"
-            printf "report only from standby - try touching while the board sleeps.\n"
+            printf "No TOUCH_KEY events detected. Keep the maintained switch ON and press the key twice within 400 ms.\n"
         }
     }
 '

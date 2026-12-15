@@ -864,7 +864,8 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
         return report.exit_code()
     report.info(f"wake-up timer armed for {fallback_s} s" + ("" if args.wake == "timer" else " (fallback)"))
     if args.wake == "touch":
-        print(">>> When the board is asleep (in about 3 s), touch the capacitive key once.", flush=True)
+        print(">>> When the board is asleep (in about 3 s), double-tap the capacitive key "
+              "(two presses within 400 ms).", flush=True)
     print(f"{SLEEP_MARKER} mode={args.mode} wake={args.wake} hold_s={args.hold_s} fallback_s={fallback_s}", flush=True)
     time.sleep(0.5)  # let the console drain before the UART suspends
 
