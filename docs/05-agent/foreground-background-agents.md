@@ -147,12 +147,16 @@ retry work that already finished or failed creates new work. A misjudged
 repeat runs the work twice; a new request is never held back or dropped.
 
 In Classic and Realtime, `create_agent_task`, `update_agent_task`, and
-`cancel_agent_task` keep their top-level response fields. When the task manager
-is available, even a rejected operation includes a `tasks` array. It lists the
-same outstanding work as `query_agent_task` without `task_id`, or `[]` when
-none remains. If the manager is unavailable, the tools return an error without
-`tasks`. The snapshot does not request progress summaries, so the foreground
-can see the latest task list without another model call.
+`cancel_agent_task` keep their top-level response fields. When the task
+executor has a manager, it includes a `tasks` array even if it rejects the
+operation. The array lists the same outstanding work as `query_agent_task`
+without `task_id`, or `[]` when none remains. This snapshot does not request
+progress summaries or trigger another model call.
+
+An error without `tasks` does not mean the list is empty. The task manager
+may be unavailable, or Realtime may have blocked the call before execution
+during a private voice notification. Tools are disabled during those
+notifications, so their responses never include a task snapshot.
 
 In Classic and Realtime, `query_agent_task` summarizes only tasks selected by
 that call. With `task_id`, it considers only the specified task. Without
