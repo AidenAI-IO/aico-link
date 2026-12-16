@@ -100,7 +100,12 @@ bool AudioSessionManager::persist_playback_volume_if_changed(int volume) {
 // -----------------------------------------------------------------------
 
 AicoServiceStatus AudioSessionManager::start_recording(const AudioFormat& fmt,
-                                                         RecordStartResult* out) {
+                                                         RecordStartResult* out,
+                                                         RecordingMode mode) {
+    if (mode != RecordingMode::Normal &&
+        (fmt.sample_rate != 16000 || fmt.channels != 1 || fmt.bit_width != 16)) {
+        return AicoServiceStatus::INTERNAL_ERROR;
+    }
     // Serialize the entire teardown+start sequence so two concurrent
     // start_recording() calls cannot overlap hardware access.
     std::lock_guard<std::mutex> lifecycle_lock(record_lifecycle_mutex_);
@@ -109,6 +114,9 @@ AicoServiceStatus AudioSessionManager::start_recording(const AudioFormat& fmt,
     std::vector<std::pair<uint64_t, std::shared_ptr<AudioRecordSession>>> stale_records;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (mode != RecordingMode::Normal && !record_sessions_.empty()) {
+            return AicoServiceStatus::SERVICE_RECOVERING;
+        }
         for (auto it = record_sessions_.begin(); it != record_sessions_.end(); ++it) {
             stale_records.push_back(std::make_pair(it->first, it->second));
         }
@@ -127,9 +135,10 @@ AicoServiceStatus AudioSessionManager::start_recording(const AudioFormat& fmt,
         std::lock_guard<std::mutex> lock(mutex_);
         id = next_session_id();
     }
-    auto session = std::make_shared<AudioRecordSession>(id, fmt);
+    const bool raw = mode == RecordingMode::DebugRaw;
+    auto session = std::make_shared<AudioRecordSession>(id, fmt, raw);
     std::shared_ptr<AudioDenoiser> denoiser;
-    if (!denoise_model_dir_.empty()) {
+    if (!raw && !denoise_model_dir_.empty()) {
         if (fmt.channels == 1 && fmt.bit_width == 16 &&
             (fmt.sample_rate == 16000 || fmt.sample_rate == 24000)) {
             if (!denoiser_ || !denoiser_->active()) load_denoiser();

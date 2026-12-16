@@ -128,7 +128,7 @@ Placeholders provide accessible status labels and
 respect reduced-motion preferences. Chat streaming and activity indicators
 retain their existing behavior.
 
-Context, Memory, and Coordinate/UTG are React views in `src/diagnostics/`.
+Context, Memory, and the Debug tabs are React views in `src/diagnostics/`.
 They use the same provider, theme state, request utilities, TypeScript, lint,
 formatting, tests, and embedded bundle as the chat page. Page entry points select
 only the requested view; diagnostics do not start chat or voice transports.
@@ -146,6 +146,12 @@ in-flight work and pauses automatic capture. Normalized coordinates map to the
 active device touch region for both cropped and full screenshots. Marker
 coordinates survive automatic refreshes. UTG filters retain their values while
 its snapshot refreshes. Screenshot action requests keep the existing API.
+
+The Microphone tab opens a same-origin WebSocket to
+`/api/debug/microphone?mode=processed` or `?mode=raw` only on user request.
+The Agent sends `recording` once the board microphone opens. Sending `stop`
+or reaching 60 seconds returns one binary WAV; other text reports an error.
+Leaving the tab closes the socket and releases the preview URLs.
 
 ## Raw conversation history
 

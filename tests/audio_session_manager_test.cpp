@@ -42,6 +42,45 @@ TEST_CASE("Recording sensitivity preserves echo headroom and saturates after VQE
     check_gain(R"({"mic_sensitivity":"high"})", 32);
 }
 
+class CountingDenoiseHop : public aico::DenoiseHop {
+public:
+    void process(const float*, float*) override {}
+    void reset() override { ++resets; }
+    std::atomic<int> resets{0};
+};
+
+TEST_CASE("Debug recording preserves the raw ADC channel and never replaces active capture") {
+    using Mode = aico::AudioSessionManager::RecordingMode;
+    using Status = aico::AicoServiceStatus;
+    aico::AudioSessionManager manager;
+    manager.denoise_model_dir_ = "/unused";
+    manager.denoiser_ = std::make_shared<aico::AudioDenoiser>(
+        std::unique_ptr<aico::DenoiseHop>(new CountingDenoiseHop));
+    aico::AudioFormat fmt;
+    fmt.mic_sensitivity = aico::MicSensitivity::High;
+    aico::RecordStartResult started, other;
+    REQUIRE(manager.start_recording(fmt, &started, Mode::DebugRaw) == Status::OK);
+    const auto raw = manager.record_sessions_.at(started.session_id);
+    const auto cfg = raw->hardware_capture_config();
+    CHECK_FALSE(cfg.enable_vqe);
+    CHECK(cfg.channels == 2);
+    CHECK(cfg.mic_alc_volume == 10);
+    CHECK(raw->denoiser_.get() == nullptr);
+    uint8_t stereo[] = {1, 0, 255, 127, 255, 255, 0, 128};
+    aico::AudioFrame frame{stereo, sizeof(stereo), 0, 2, 16000};
+    CHECK(raw->raw_microphone_pcm(frame) == std::vector<uint8_t>{1, 0, 255, 255});
+    CHECK(manager.start_recording(fmt, &other, Mode::DebugProcessed) == Status::SERVICE_RECOVERING);
+    CHECK_FALSE(raw->is_stopped());
+    REQUIRE(manager.stop_recording(started.session_id) == Status::OK);
+    aico::AudioChunkResult end;
+    REQUIRE(manager.read_record_chunk(started.session_id, 1000, &end) == Status::OK);
+    REQUIRE(end.end_of_stream);
+    REQUIRE(manager.start_recording(fmt, &other, Mode::DebugProcessed) == Status::OK);
+    const auto processed = manager.record_sessions_.at(other.session_id);
+    CHECK(processed->hardware_capture_config().enable_vqe);
+    CHECK(processed->denoiser_.get() == manager.denoiser_.get());
+}
+
 TEST_CASE("AudioRecordSession waits for capture tail before reporting EOF") {
     aico::AudioFormat fmt;
     aico::AudioRecordSession session(2, fmt);
@@ -98,13 +137,6 @@ TEST_CASE("AudioSessionManager keeps a stopped record session readable until EOF
 }
 
 TEST_CASE("AudioSessionManager reuses DTLN across compatible captures") {
-    class CountingDenoiseHop : public aico::DenoiseHop {
-    public:
-        void process(const float*, float*) override {}
-        void reset() override { ++resets; }
-        std::atomic<int> resets{0};
-    };
-
     aico::AudioSessionManager manager;
     auto* model = new CountingDenoiseHop;
     auto denoiser = std::make_shared<aico::AudioDenoiser>(

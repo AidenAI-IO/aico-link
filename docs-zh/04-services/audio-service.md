@@ -103,9 +103,25 @@ amixer -c rv1106acodec sget 'ADC ALC Left'
 amixer -c rv1106acodec sget 'ADC ALC Right'
 ```
 
+## 对比板端麦克风录音
+
+在 Agent Web UI 中打开 **Debug → Microphone**（`/debug#microphone`），选择模式，
+点击 **Start recording** 开始录音，再点击 **Stop recording** 或等待 60 秒自动停止。
+两种模式均以 16 kHz 单声道 PCM16 录制。可在浏览器中试听每种模式的最新录音，
+也可在离开该标签页前点击 **Download WAV** 下载。Agent 不使用浏览器麦克风，
+不会把音频发送给 STT，也不会在板端保存录音文件。
+
+- **Processed** 走正常语音处理链路，包括 VQE/AEC、配置的麦克风灵敏度增益和可用时的 DTLN 降噪。
+- **Raw** 直接提取 ADC 麦克风通道，不混入数字播放参考信号，跳过 VQE/AEC、数字增益和 DTLN，
+  因此音量可能明显偏低。两种模式的硬件增益均保持为 `10`。
+
+请同时更新 Agent 和 `audio_service`。`start_debug_recording` 套接字操作接收 `mode`
+（`processed` 或 `raw`），不会抢占已有录音。请先结束正在进行的语音会话。
+录音过程中离开该标签页会取消录音。
+
 ## 采集语音处理（VQE）
 
-每个录音会话都会启用由 `/usr/share/aico/audio/config_aivqe.json`
+除原始调试录音外，录音会话都会启用由 `/usr/share/aico/audio/config_aivqe.json`
 （`overlay-debian/usr/share/aico/audio/config_aivqe.json`）配置的 Rockchip VQE 管线。
 AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶段包括残余回声抑制（`aes`）、
 降噪（`anr`）和去混响（`dereverb`）。
@@ -131,7 +147,7 @@ AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶�
 
 ## DTLN 降噪（默认启用）
 
-对于 16 或 24 kHz 的单声道 PCM16 录音会话，采集管线如下：
+对于启用语音处理的 16 或 24 kHz 单声道 PCM16 录音会话，采集管线如下：
 
 1. 硬件采集以及现有的 Rockchip VQE/AEC 管线；
 2. 转换为 16 kHz 单声道，应用灵敏度增益并进行直流高通滤波；

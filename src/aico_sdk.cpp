@@ -849,8 +849,9 @@ bool AudioCapture::init(const AudioConfig& config) {
     impl_->attr.enBitwidth = to_bit_width(config.bit_width);
     impl_->attr.enSamplerate = (AUDIO_SAMPLE_RATE_E)config.sample_rate;
     // VQE consumes the physical two-channel stream (mic + AO loopback) and
-    // exposes a single processed microphone channel to callers.
-    impl_->attr.enSoundmode = AUDIO_SOUND_MODE_MONO;
+    // exposes a single processed microphone channel to callers. Without VQE,
+    // retain both channels so the caller can discard the reference, not mix it.
+    impl_->attr.enSoundmode = config.enable_vqe ? AUDIO_SOUND_MODE_MONO : AUDIO_SOUND_MODE_STEREO;
     impl_->attr.u32PtNumPerFrm = 1024;
     impl_->attr.u32FrmNum = 4;
     impl_->attr.u32EXFlag = 0;
@@ -896,44 +897,45 @@ bool AudioCapture::init(const AudioConfig& config) {
         return false;
     }
 
-    AI_VQE_CONFIG_S vqeConfig;
-    memset(&vqeConfig, 0, sizeof(vqeConfig));
-    if (access(kAudioVqeConfigPath, R_OK) != 0) {
-        AICO_LOG_ERROR("recording", "vqe_config_missing", "path=%s", kAudioVqeConfigPath);
-        RK_MPI_AI_Disable(impl_->dev_id);
-        RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
-        maybe_sys_deinit();
-        return false;
-    }
-    vqeConfig.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
-    snprintf(vqeConfig.aCfgFile, sizeof(vqeConfig.aCfgFile), "%s", kAudioVqeConfigPath);
-    vqeConfig.s32WorkSampleRate = config.sample_rate;
-    vqeConfig.s32FrameSample = config.sample_rate * 16 / 1000;
-    vqeConfig.s64RecChannelType = 0x1;
-    vqeConfig.s64RefChannelType = 0x2;
-    vqeConfig.s64ChannelLayoutType = 0x3;
-    ret = RK_MPI_AI_SetVqeAttr(impl_->dev_id, impl_->chn_id, 0, 0, &vqeConfig);
-    if (ret != RK_SUCCESS) {
-        AICO_LOG_ERROR("recording", "vqe_config_failed", "ret=%#x", ret);
-        RK_MPI_AI_Disable(impl_->dev_id);
-        RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
-        maybe_sys_deinit();
-        return false;
-    }
+    AI_VQE_CONFIG_S vqeConfig = {};
+    if (config.enable_vqe) {
+        if (access(kAudioVqeConfigPath, R_OK) != 0) {
+            AICO_LOG_ERROR("recording", "vqe_config_missing", "path=%s", kAudioVqeConfigPath);
+            RK_MPI_AI_Disable(impl_->dev_id);
+            RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
+            maybe_sys_deinit();
+            return false;
+        }
+        vqeConfig.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
+        snprintf(vqeConfig.aCfgFile, sizeof(vqeConfig.aCfgFile), "%s", kAudioVqeConfigPath);
+        vqeConfig.s32WorkSampleRate = config.sample_rate;
+        vqeConfig.s32FrameSample = config.sample_rate * 16 / 1000;
+        vqeConfig.s64RecChannelType = 0x1;
+        vqeConfig.s64RefChannelType = 0x2;
+        vqeConfig.s64ChannelLayoutType = 0x3;
+        ret = RK_MPI_AI_SetVqeAttr(impl_->dev_id, impl_->chn_id, 0, 0, &vqeConfig);
+        if (ret != RK_SUCCESS) {
+            AICO_LOG_ERROR("recording", "vqe_config_failed", "ret=%#x", ret);
+            RK_MPI_AI_Disable(impl_->dev_id);
+            RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
+            maybe_sys_deinit();
+            return false;
+        }
 
-    ret = RK_MPI_AI_EnableVqe(impl_->dev_id, impl_->chn_id);
-    if (ret != RK_SUCCESS) {
-        AICO_LOG_ERROR("recording", "vqe_enable_failed", "ret=%#x", ret);
-        RK_MPI_AI_Disable(impl_->dev_id);
-        RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
-        maybe_sys_deinit();
-        return false;
+        ret = RK_MPI_AI_EnableVqe(impl_->dev_id, impl_->chn_id);
+        if (ret != RK_SUCCESS) {
+            AICO_LOG_ERROR("recording", "vqe_enable_failed", "ret=%#x", ret);
+            RK_MPI_AI_Disable(impl_->dev_id);
+            RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
+            maybe_sys_deinit();
+            return false;
+        }
+        impl_->vqe_enabled = true;
     }
-    impl_->vqe_enabled = true;
 
     ret = RK_MPI_AI_EnableChn(impl_->dev_id, impl_->chn_id);
     if (ret != RK_SUCCESS) {
-        RK_MPI_AI_DisableVqe(impl_->dev_id, impl_->chn_id);
+        if (impl_->vqe_enabled) RK_MPI_AI_DisableVqe(impl_->dev_id, impl_->chn_id);
         impl_->vqe_enabled = false;
         RK_MPI_AI_Disable(impl_->dev_id);
         RK_MPI_AMIX_SetControl(impl_->dev_id, "I2STDM Digital Loopback Mode", (char*)"Disabled");
@@ -945,9 +947,13 @@ bool AudioCapture::init(const AudioConfig& config) {
     RK_MPI_AI_SetTrackMode(impl_->dev_id, AUDIO_TRACK_NORMAL);
 
     impl_->initialized = true;
-    AICO_LOG_INFO("recording", "vqe_enabled",
-                   "sample_rate=%d frame_samples=%d rec_layout=0x1 ref_layout=0x2",
-                   config.sample_rate, vqeConfig.s32FrameSample);
+    if (impl_->vqe_enabled) {
+        AICO_LOG_INFO("recording", "vqe_enabled",
+                       "sample_rate=%d frame_samples=%d rec_layout=0x1 ref_layout=0x2",
+                       config.sample_rate, vqeConfig.s32FrameSample);
+    } else {
+        AICO_LOG_INFO("recording", "raw_capture", "sample_rate=%d rec_layout=0x1", config.sample_rate);
+    }
     return true;
 }
 

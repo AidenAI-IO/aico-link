@@ -29,9 +29,12 @@ public:
 
     // --- Recording ---
 
-    // Create and start a new record session.
+    // Debug sessions only acquire an idle microphone; regular voice sessions
+    // retain their existing replacement behavior.
+    enum class RecordingMode { Normal, DebugProcessed, DebugRaw };
     AicoServiceStatus start_recording(const AudioFormat& fmt,
-                                       RecordStartResult* out);
+                                       RecordStartResult* out,
+                                       RecordingMode mode = RecordingMode::Normal);
 
     // Pop the next PCM chunk from a record session (long-poll).
     AicoServiceStatus read_record_chunk(uint64_t session_id,
