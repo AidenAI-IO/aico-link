@@ -50,7 +50,7 @@ Gemini 通过 `turnComplete=false` 的 clientContent 进行中断，让服务器
 
 `create_agent_task` 总是启动新的工作；代码不会检查重复。前台根据自己的对话判断某个请求是否在重复仍在进行的工作，然后告诉用户工作正在进行，或者用 `query_agent_task` 查看，而不是再创建一次。不带任务 ID 时，`query_agent_task` 返回仍在执行中的任务，以及结果尚未交付给前台的已完成任务。重试已经完成或失败的工作会创建新的工作。未能识别出重复请求会导致工作执行两次；但新请求永远不会被搁置或丢弃。
 
-在 Classic 和 Realtime 模式下，`create_agent_task`、`update_agent_task` 和 `cancel_agent_task` 保留原有的顶层返回字段，并在操作后附上 `tasks` 数组。它列出的任务与不传 `task_id` 时的 `query_agent_task` 相同，没有待处理任务时返回 `[]`。这份快照不请求进度摘要，前台无需额外调用模型就能获取最新任务列表。
+在 Classic 和 Realtime 模式下，`create_agent_task`、`update_agent_task` 和 `cancel_agent_task` 保留原有的顶层返回字段。任务管理器可用时，即使操作被拒绝，返回结果也会包含 `tasks` 数组。它列出的任务与不传 `task_id` 时的 `query_agent_task` 相同，没有待处理任务时返回 `[]`。任务管理器不可用时，工具返回错误，不包含 `tasks` 字段。这份快照不请求进度摘要，前台无需额外调用模型就能获取最新任务列表。
 
 在 Classic 和 Realtime 模式下，`query_agent_task` 只会总结本次查询选中的任务。传入 `task_id` 时只处理指定任务。省略 `task_id` 时，处理本次查询返回的待处理任务。每个选中的任务如果仍有 Worker 模型请求可用，就会单独创建一个会话分支。每个分支沿用对应 Worker 的模型、当前会话和工具定义。模型供应商可以复用共有请求前缀的 KV 缓存。上下文裁剪可能缩短共有前缀。分支在末尾追加一条要求总结进度的用户消息，并调用模型一次。结果通过该任务的 `summary` 或 `summary_error` 字段返回。分支不会执行工具或写入 Worker 会话。空列表发起零次模型请求。仍在排队等没有保留模型请求的任务会返回结构化状态和结果字段。
 
