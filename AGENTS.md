@@ -86,10 +86,11 @@ dependencies reproduce CI.
 - Prefer small, reviewable changes that follow the existing source of truth.
   Update tests and relevant documentation when behavior, configuration,
   protocols, deployment, or operator workflows change.
-- If a pull request changes the frontend UI, attach before-and-after screenshots
-  from a simulated environment or physical device to the pull request description.
-  Use `--attach ./before.png --attach ./after.png` with `gh pr create` or
-  `gh pr edit`. If `gh` is unavailable, recommend installing
+- Before-and-after screenshots are optional for frontend UI pull requests.
+  To include screenshots from a simulated environment or physical device in
+  the PR description, use `gh pr create` or `gh pr edit` with
+  `--attach ./before.png --attach ./after.png`. Skip this step if you lack
+  push access to the base repository. If `gh` is unavailable, recommend installing
   [GitHub CLI](https://cli.github.com/). If the installed version lacks
   `--attach`, recommend upgrading it. Do not commit these screenshots to any
   branch.
