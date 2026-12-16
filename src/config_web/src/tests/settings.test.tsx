@@ -670,12 +670,19 @@ it.each([
     destination: '/model/providers/edit?type=aico',
   },
   {
+    saved: false,
+    provider: 'openrouter',
+    label: 'Aico (muSZ Workshop)',
+    records: { workshop: { type: 'aico', has_api_key: true } },
+    destination: '/model/providers',
+  },
+  {
     saved: true,
     provider: 'openai',
     label: 'OpenAI',
     destination: '/model/providers',
   },
-])('shows the main provider state and opens its settings (saved=$saved)', async (test) => {
+])('opens $destination for the main provider (saved=$saved)', async (test) => {
   const savedModel = { provider: test.provider, has_saved_provider: test.saved, model: 'example' };
   const connectionTests = vi.fn();
   const { model, props, mount } = setup(
@@ -686,7 +693,7 @@ it.each([
       }
       return { models: [] };
     },
-    { model: savedModel },
+    { model: savedModel, model_providers: test.records },
   );
   mount(<MainModelPage {...props} />);
   await act(flush);
@@ -709,9 +716,14 @@ it.each([
   }
   model.dispose();
 });
-it.each([false, true])(
-  'saves a workshop key with the correct selection (saved=%s)',
-  async (saved) => {
+it.each([
+  { saved: false, retry: false },
+  { saved: true, retry: false },
+  { saved: false, retry: true },
+  { saved: true, retry: true },
+])(
+  'saves a workshop key with the correct selection (saved=$saved, retry=$retry)',
+  async ({ saved, retry }) => {
     const writes: unknown[] = [];
     const current = {
       provider: saved ? 'gemini' : 'openrouter',
@@ -719,6 +731,7 @@ it.each([false, true])(
       model: 'example',
       reasoning_effort: 'minimal',
     };
+    let persistedModel = current;
     const { model, props, mount } = setup(
       async (path, options) => {
         if (path === '/api/config/schema') {
@@ -728,11 +741,22 @@ it.each([false, true])(
         }
         if (path === '/api/config/plan') return { apply: 'live' };
         if (path === '/api/config' && options?.method === 'PATCH') {
-          writes.push(JSON.parse(String(options.body)).config);
-          return {
-            apply: 'live',
-            config: { model_providers: { aico: { type: 'aico', has_api_key: true } } },
+          const patch = JSON.parse(String(options.body)).config;
+          writes.push(patch);
+          if (patch.model) persistedModel = { ...patch.model, has_saved_provider: true };
+          const config = {
+            model: persistedModel,
+            model_providers: { aico: { type: 'aico', has_api_key: true } },
           };
+          if (retry && writes.length <= 2) {
+            throw Object.assign(new Error('Agent reload failed'), {
+              status: 503,
+              persisted: true,
+              applied: false,
+              config,
+            });
+          }
+          return { apply: 'live', config };
         }
         return {};
       },
@@ -744,7 +768,7 @@ it.each([false, true])(
         recordSection="model_providers"
         type="aico"
         back="/model/providers"
-        afterSavePath={() => '/model/models?provider=aico'}
+        afterSavePath={(name) => `/model/models?provider=${name}`}
       />,
     );
     await act(flush);
@@ -771,6 +795,19 @@ it.each([false, true])(
             }),
       },
     ]);
+    if (retry) {
+      expect(props.navigate).not.toHaveBeenCalled();
+      fireEvent.submit(form);
+      await act(flush);
+      expect(props.navigate).not.toHaveBeenCalled();
+      fireEvent.change(key, { target: { value: 'updated-key' } });
+      fireEvent.submit(form);
+      await act(flush);
+      expect(writes.slice(1)).toEqual([
+        { model_providers: { aico: { type: 'aico', api_key: 'workshop-key' } } },
+        { model_providers: { aico: { type: 'aico', api_key: 'updated-key' } } },
+      ]);
+    }
     expect(props.navigate).toHaveBeenCalledWith(
       saved ? '/model/models?provider=aico' : '/model/main',
       { replace: true },
@@ -778,6 +815,39 @@ it.each([false, true])(
     model.dispose();
   },
 );
+it('keeps Save available to retry a persisted provider without editing its defaults', async () => {
+  const writes: unknown[] = [];
+  const config = { model_providers: { ollama: { type: 'ollama' } } };
+  const { model, props, mount } = setup(async (path, options) => {
+    if (path === '/api/config/schema')
+      return { sections: [{ name: 'model_providers', fields: [{ key: 'base_url' }] }] };
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config' && options?.method === 'PATCH') {
+      writes.push(JSON.parse(String(options.body)).config);
+      if (writes.length === 1)
+        throw Object.assign(new Error('Agent reload failed'), { persisted: true, config });
+    }
+    return { config: writes.length ? config : {} };
+  });
+  mount(
+    <ProviderForm
+      props={props}
+      recordSection="model_providers"
+      type="ollama"
+      back="/model/providers"
+    />,
+  );
+  await act(flush);
+  fireEvent(window, new Event('aico:save-request'));
+  await act(flush);
+  expect(writes).toEqual([config]);
+  expect(props.navigate).not.toHaveBeenCalled();
+  fireEvent(window, new Event('aico:save-request'));
+  await act(flush);
+  expect(writes).toEqual([config, config]);
+  expect(props.navigate).toHaveBeenCalledWith('/model/providers', { replace: true });
+  model.dispose();
+});
 it('locks provider and schema choices while a provider save is pending', async () => {
   let rejectSave!: (error: Error) => void;
   let notifySave!: () => void;
