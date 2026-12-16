@@ -237,6 +237,23 @@ for line in "[PASS] UART link to the MCU is connected" "[PASS] battery level 76%
     expect_line "$line" "$out"
 done
 
+# The standalone touch monitor must count both log formats, ignoring other
+# wake sources, non-wakeup commands and malformed payloads.
+cat >"$WORK/bin/journalctl" <<'EOF'
+#!/bin/sh
+cat <<'LOG'
+MCU EVENT cmd=0x07 seq=1 payload=03000000
+MCU EVENT cmd=0x07 seq=2 payload=06000000
+MCU EVENT cmd=0x08 seq=3 payload=03000000
+MCU EVENT cmd=0x07 seq=4 payload=0300000000
+EVENT cmd=0x07 wake_source_name=TOUCH_KEY
+LOG
+EOF
+chmod +x "$WORK/bin/journalctl"
+touch_out="$(PATH="$WORK/bin:$PATH" sh "$SCRIPT_DIR/mcu_touch_test.sh")"
+expect_line "TOUCH_KEY touches: 2" "$touch_out"
+expect_line "other MCU events:  3" "$touch_out"
+
 # 6a. Config file: loaded by the suite, and the command line wins over it.
 mcu_out="$out"
 printf 'MCU_SOCKET=%s\nBATTERY_SAMPLES=1\n' "$SOCK" >"$WORK/good.conf"

@@ -60,8 +60,8 @@ export function BasicPage(props: PageProps) {
         {[
           {
             key: 'tap_wakeup_enabled',
-            label: msg('config.fields.agent.tap_wakeup_enabled.label', '轻触唤醒'),
-            help: msg('config.fields.agent.tap_wakeup_enabled.help', '轻触设备按键即可唤醒 Aico。'),
+            label: msg('config.fields.agent.tap_wakeup_enabled.label', '双击唤醒'),
+            help: msg('config.fields.agent.tap_wakeup_enabled.help', '双击设备按键即可唤醒 Aico。'),
           },
           {
             key: 'keyword_wakeup_enabled',

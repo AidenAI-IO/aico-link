@@ -75,7 +75,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 
 - 浏览器会话会忽略监听超时和 `voice_max_turns`；它会一直持续到按下结束、
   浏览器断开连接或配置重新加载为止。`wait_for_wakeup` 仍会结束它。
-- 浏览器会话期间的唤醒词或按键会被忽略，因此不会截断回复，也不会打开
+- 浏览器会话期间的关键词唤醒或双击唤醒会被忽略，因此不会截断回复，也不会打开
   开发板麦克风。
 - 麦克风静音时，向 VAD 和 STT 输入静音；扬声器静音时，用静音替代回复播放，
   提示音也包括在内。两者在任一路由上都生效。
@@ -84,7 +84,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 在 Classic 模式下，通过 `/api/chat` 键入的消息只有文本：它们永远不会打开麦克风，
 在语音会话之外也不会播放提示音或语音回复（包括工具调用语音和失败轮次的语音替代回复）。
 在语音会话期间，键入的消息会加入对话，因此其回复会在该会话的路由上播报：
-设备扬声器，或发起该会话的浏览器。只有唤醒词、按键或 Web UI 语音按钮才会打开会话。
+设备扬声器，或发起该会话的浏览器。说出唤醒词、双击设备按键或点击 Web UI 语音按钮即可打开会话。
 
 如需临时测试设备扬声器，可以用 `AICO_TEXT_CHAT_TTS=1` 启动 Agent。
 这样键入的聊天会使用已配置的独立 TTS 播报流式语音、工具进度和最终回复，而不打开麦克风。
@@ -108,7 +108,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 
 ## 唤醒触发
 
-等待硬件触摸按钮来打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制轻触和关键词唤醒，默认均为 `true`。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
+双击设备按键即可打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制双击唤醒和关键词唤醒，默认均为 `true`。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
 
 在 Aico Link SCH v1 上，唤醒依赖 MCU 服务：GPIO 33/32 用于驱动 RK628 电源/复位，因此 MCU socket 缺失时，守护进程也不会回退到 GPIO 唤醒。
 
@@ -336,7 +336,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - `rknn_vad` / `cpu_vad` helper 必须可执行；当 `vad_backend="rknn"` 时，`vad_model_path` 指向转换后的 encoder RKNN；当 `vad_backend="cpu"` 时，helper 默认为 `/usr/lib/aico/cpu_vad`；
 - 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且至少设置 `turn_detection_model_path` 或 `turn_detection_helper_path` 之一；两者都留空则保持仅按静音判断端点的 Silero；
 - 云端 STT/TTS 需要外部 API key；本地 Ekho 需要其可执行文件和语音数据；
-- STT 模式通常使用硬件触摸按钮启动持续语音会话；设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
+- 在 STT 模式下，双击设备按键即可启动持续语音会话。设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
 
 可以直接在开发板上验证 VAD 和 Smart Turn helper：
 

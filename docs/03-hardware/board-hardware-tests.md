@@ -129,7 +129,7 @@ enumerated while sending no video; see
 | Battery | Percent 0-100; 3000-4500 mV; under 150 mV drift over the samples; charge state `not_charging`, `charging` or `full` |
 | Wake-up timer | Set to 3600 s, read back, cancelled. Skipped when a timer is already active |
 | LEDs | Red and white: on, blink, off are accepted and read back (operator confirms with `--interactive`), then returned to automatic mode |
-| Touch key, wake word (interactive) | `touch_key` and `asr` wake events arrive within 30 s |
+| Touch key, wake word (interactive) | Double-tap the key (two presses within 400 ms) for `touch_key`, then say the wake word when prompted for `asr`. Each event must arrive within 30 s by default. |
 | Charger (interactive, `--charger`) | `external_power` events on unplug and replug; charge state follows |
 | Power switch (interactive, `--power-key`) | `power_switch` event on a short press. Use only if a short press does not power off the board |
 
@@ -156,7 +156,7 @@ board.
 Without `--suspend` the suite only checks that the board can suspend; with
 it, each cycle suspends the board once through `aico-power`. A cycle is
 `MODE:WAKE`: `s2idle` or `deep`, woken by `timer` (the MCU wake-up timer),
-`touch` (the operator touches the key, with `--interactive`) or `external`
+`touch` (with `--interactive`, press the key twice within 400 ms after the board falls asleep) or `external`
 (EXT_WAKE_IN, driven by the SMT test station, `smt-test/`).
 The default list is `s2idle:timer`, plus `deep:timer` with `--deep`, plus the
 touch cycles with `--interactive`.
