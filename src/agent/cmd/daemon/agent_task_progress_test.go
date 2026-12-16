@@ -120,6 +120,17 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 		return task.ID
 	}
 	first, second := start("first"), start("second")
+	// A stale task ID should refresh the foreground's list without forking
+	// the active workers just to report the error.
+	output := query.call(ctx, realtimeCancelTaskTool, `{"task_id":"missing"}`)
+	var rejected struct {
+		Error string         `json:"error"`
+		Tasks []realtimeTask `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(output), &rejected); err != nil || rejected.Error == "" ||
+		len(rejected.Tasks) != 2 || rejected.Tasks[0].ID != second || rejected.Tasks[1].ID != first || summaryCalls.Load() != 0 {
+		t.Fatalf("stale cancellation = %s, summary calls = %d, err = %v", output, summaryCalls.Load(), err)
+	}
 	assertFork := func(fork request) {
 		t.Helper()
 		label := "second"

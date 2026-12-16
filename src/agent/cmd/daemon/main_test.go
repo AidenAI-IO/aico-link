@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -558,6 +559,9 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	if created.Status != agenttask.StatusQueued || created.ID == "" {
 		t.Fatalf("created task = %+v", created)
 	}
+	if tasks := decodeRealtimeTaskQuery(t, output); len(tasks) != 1 || tasks[0].ID != created.ID {
+		t.Fatalf("create did not list the new task: %s", output)
+	}
 	// The foreground does not see the kind; the queued task is GUI work.
 	if queued, ok := manager.Query(created.ID); !ok || queued.Kind != agenttask.KindGUI {
 		t.Fatalf("queued task = %+v", queued)
@@ -572,6 +576,10 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	if len(running) != 1 || running[0].Status != agenttask.StatusRunning {
 		t.Fatalf("query output = %+v, want the running task", running)
 	}
+	other, err := manager.Create("check the calendar")
+	if err != nil {
+		t.Fatal(err)
+	}
 	updatedOutput := executor.call(context.Background(), realtimeUpdateTaskTool, fmt.Sprintf(`{"task_id":%q,"task":"open display settings"}`, created.ID))
 	var updated agenttask.Task
 	if err := json.Unmarshal([]byte(updatedOutput), &updated); err != nil {
@@ -583,13 +591,21 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	// Omitting task_id must surface the same work, so the foreground can check
 	// what it already started before creating more.
 	outstanding := decodeRealtimeTaskQuery(t, executor.call(context.Background(), realtimeQueryTaskTool, `{}`))
-	if len(outstanding) != 1 || outstanding[0].ID != created.ID {
-		t.Fatalf("query-all output = %+v, want the running task", outstanding)
+	if len(outstanding) != 2 || outstanding[0].ID != other.ID || outstanding[1].ID != created.ID || outstanding[1].Prompt != updated.Prompt {
+		t.Fatalf("query-all output = %+v, want the queued task and updated goal", outstanding)
+	}
+	if tasks := decodeRealtimeTaskQuery(t, updatedOutput); !reflect.DeepEqual(tasks, outstanding) {
+		t.Fatalf("update listed %+v, want %+v", tasks, outstanding)
 	}
 	cancelled := executor.call(context.Background(), realtimeCancelTaskTool, fmt.Sprintf(`{"task_id":%q}`, created.ID))
 	var cancelling agenttask.Task
 	if err := json.Unmarshal([]byte(cancelled), &cancelling); err != nil || cancelling.Status != agenttask.StatusCancelling {
 		t.Fatalf("cancel output = %s, error = %v", cancelled, err)
+	}
+	tasks := decodeRealtimeTaskQuery(t, cancelled)
+	if len(tasks) != 2 || tasks[0].ID != other.ID || tasks[1].ID != created.ID ||
+		(tasks[1].Status != agenttask.StatusCancelling && tasks[1].Status != agenttask.StatusCancelled) {
+		t.Fatalf("cancel did not list both tasks with the latest status: %s", cancelled)
 	}
 }
 
@@ -664,6 +680,9 @@ func TestRealtimeCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing
 	}
 	if got.Status != agenttask.StatusCompleted || !got.PendingNotificationCleared || got.Error != "" {
 		t.Fatalf("cancel result = %+v", got)
+	}
+	if tasks := decodeRealtimeTaskQuery(t, output); tasks == nil || len(tasks) != 0 {
+		t.Fatalf("clearing the last notification should return an empty task list: %s", output)
 	}
 	if deliverable := manager.BeginTaskUpdateDelivery(claimed); len(deliverable) != 0 {
 		t.Fatalf("suppressed result remained deliverable: %+v", deliverable)
