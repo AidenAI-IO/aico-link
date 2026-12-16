@@ -20,7 +20,7 @@ import { connectedSsid, savedNetworks, savedNetwork } from '../lib/data';
 import { confirmSheet, Modal } from '../components/overlays';
 import { msg, resolve } from '../lib/i18n';
 import { toast } from '../components/overlays';
-import { Button, FocusList, Group, Icon, ResourceError, Row, Switch, Text } from '../components/ui';
+import { Button, FocusList, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 
@@ -143,11 +143,7 @@ function JoinSheet({
             />
           </label>
         )}
-        {error && (
-          <p role="alert" className="ds-field__error">
-            {error}
-          </p>
-        )}
+        {error && <InlineStatus error message={error} />}
         <div className="page__footer page__footer--stack">
           <button
             type="submit"
@@ -284,8 +280,8 @@ export function WiFiPage({ model, navigate }: PageProps) {
         </div>
         {isInitialLoading(resource) && <Loading block />}
         {profiles.map((network) => networkRow({ ...network, secured: !!network.has_psk }, true))}
+        {resource.error && <InlineStatus error message={resource.error} />}
       </Group>
-      <ResourceError model={model} name="wifi" />
       <Group caption={msg('ui.section_other_networks', '其他网络')}>
         {scanning && !discovered.length && <Loading block />}
         {others.map((network) => networkRow(network, false))}
@@ -315,7 +311,7 @@ export function WiFiPage({ model, navigate }: PageProps) {
 export function WiFiDetail({ model, route, navigate }: PageProps) {
   const ssid = route.params?.ssid || '';
   const snapshot = useAtomValue(model.current);
-  const { busy } = useAtomValue(model.resources.wifi.view);
+  const { busy, error: statusError } = useAtomValue(model.resources.wifi.view);
   const profile = savedNetwork(snapshot, ssid);
   const [urlDraft, setURLDraft] = useState<string | null>(null);
   const [modeDraft, setModeDraft] = useState<boolean | null>(null);
@@ -387,8 +383,8 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
           <Row label={msg('ui.ip_address', 'IP 地址')} value={snapshot.wifi_status?.ip_address} />
         )}
         {profile?.has_psk && <Row label={msg('wifi.password', '密码')} value="••••••••" />}
+        {statusError && <InlineStatus error message={statusError} />}
       </Group>
-      <ResourceError model={model} name="wifi" />
       {profile && (
         <Group joined>
           <Row label={msg('ui.proxy_row_label', '配置代理')}>
@@ -422,11 +418,7 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
               }}
             />
           </label>
-          {error && (
-            <p className="ds-field__error" role="alert">
-              {error}
-            </p>
-          )}
+          {error && <InlineStatus error message={error} />}
         </Group>
       )}
     </div>

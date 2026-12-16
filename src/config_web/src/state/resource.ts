@@ -1,6 +1,7 @@
 import { atom } from 'jotai/vanilla';
 import { selectAtom } from 'jotai/utils';
 import type { createStore } from 'jotai/vanilla';
+import { STATUS_REQUEST_TIMEOUT } from '../api/client';
 
 export interface ResourceState<T> {
   data: T | null;
@@ -101,8 +102,9 @@ export function createResource<T>(
     const expiry = new Promise<never>((_, reject) => {
       rejectCancelled = reject;
       deadline = setTimeout(() => {
-        abort.abort(new Error('Status request timed out'));
-        reject(new Error('Status request timed out'));
+        const error = new Error(STATUS_REQUEST_TIMEOUT);
+        abort.abort(error);
+        reject(error);
       }, timeout);
     });
     pending = Promise.race([Promise.resolve().then(() => read(abort.signal)), expiry])

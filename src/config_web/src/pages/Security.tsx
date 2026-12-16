@@ -6,7 +6,7 @@ import { FieldInput } from '../components/fields';
 import { useAtomValue } from 'jotai';
 import { msg, resolve, t } from '../lib/i18n';
 import { Modal, toast } from '../components/overlays';
-import { Button, Text, Group, ResourceError, Row, Switch } from '../components/ui';
+import { Button, Text, Group, InlineStatus, Row, Switch } from '../components/ui';
 import { isInitialLoading } from '../state/resource';
 
 export function SecurityPage({
@@ -70,8 +70,8 @@ export function SecurityPage({
               onChange={(enabled) => write({ enabled }).catch((error) => toast(error.message))}
             />
           </Row>
+          {resource.error && <InlineStatus error message={resource.error} />}
         </Group>
-        <ResourceError model={model} name="lan" />
       </div>
     );
   const askPassword = () => setSheet('set');
@@ -116,8 +116,8 @@ export function SecurityPage({
             }
           />
         )}
+        {resource.error && <InlineStatus error message={resource.error} />}
       </Group>
-      <ResourceError model={model} name="lan" />
       {sheet && (
         <PasswordDialog
           clear={sheet === 'clear'}
@@ -240,12 +240,8 @@ function PasswordDialog({
             />
           </>
         )}
+        {error && <InlineStatus error message={error} />}
         <div className="page__footer page__footer--stack">
-          {error && (
-            <p role="alert" className="ds-field__error">
-              {error}
-            </p>
-          )}
           <Button
             block
             type="submit"

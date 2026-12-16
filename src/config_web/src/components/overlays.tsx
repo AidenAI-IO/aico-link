@@ -4,6 +4,7 @@ import { atom, createStore, useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef } from 'react';
 import { msg, resolve } from '../lib/i18n';
+import { requestErrorText } from '../lib/requestErrors';
 import { Button, Text } from './ui';
 import { useSheetDrag } from '../hooks/sheet-drag';
 const store = createStore();
@@ -46,7 +47,7 @@ function acquireModalInert() {
 }
 
 export function toast(value: TextSpec, { durationMs = 3500 }: { durationMs?: number } = {}) {
-  const text = resolve(value);
+  const text = typeof value === 'string' ? requestErrorText(value) : resolve(value);
   store.set(notice, text);
   const id = ++noticeID;
   if (noticeTimer) clearTimeout(noticeTimer);

@@ -9,7 +9,7 @@ import { apiError, json } from '../api/client';
 import { ConfigField, QueryError, ValueField } from '../components/fields';
 import { ChoiceRow, Dropdown } from '../components/choices';
 import { IntroTile, SelectedCheck } from '../components/marks';
-import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
+import { Group, Icon, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { confirmSheet, toast } from '../components/overlays';
 export function BasicPage(props: PageProps) {
@@ -692,14 +692,10 @@ export function RequireConfig({
       <div className="ds-screen">
         <Group>
           {resource.error ? (
-            <InlineStatus
-              error
-              message={resource.error}
-              action={
-                <Button variant="status" onClick={() => props.model.resources.snapshot.refresh()}>
-                  <Text value={msg('ui.retry', '重试')} />
-                </Button>
-              }
+            <QueryError
+              inGroup
+              error={resource.error}
+              retry={props.model.resources.snapshot.refresh}
             />
           ) : (
             <Loading block />

@@ -558,6 +558,38 @@ describe('live React views', () => {
       (screen.getByRole('button', { name: '检查并安装更新' }) as HTMLButtonElement).disabled,
     ).toBe(true);
   });
+  it('collapses matching OTA timeouts while retaining other failures until each read recovers', async () => {
+    const value = model(async (path) => {
+      if (path === '/api/device/firmware') throw new Error('Firmware unavailable');
+      return new Promise(() => {});
+    });
+    const { ota, otaLogs, firmware } = value.resources;
+    mount(value, <OTAPage {...props(value, '/firmware')} />);
+    await act(async () => {
+      const reads = [ota.refresh(), otaLogs.refresh(), firmware.refresh()];
+      await vi.advanceTimersByTimeAsync(8000);
+      await Promise.all(reads);
+    });
+    const alert = () => screen.getByRole('alert').textContent;
+    expect(alert()).toBe('请求超时，请稍后重试。\nFirmware unavailable');
+    act(() => ota.publish({ ota_update_running: false }));
+    expect(alert()).toBe('请求超时，请稍后重试。\nFirmware unavailable');
+    act(() => otaLogs.publish({ ota_update_running: false }));
+    expect(alert()).toBe('Firmware unavailable');
+    act(() => firmware.publish({ firmware: {} }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('summarizes a timed-out firmware check without changing its diagnostic log', () => {
+    const value = model();
+    const detail = 'Get "https://example.org/latest": context deadline exceeded';
+    const log = `message="ota check: start"\n${detail}\nupdate_exited exit_code=1`;
+    value.resources.otaLogs.publish({ ota_update_running: false, ota_log: { log } });
+    const view = mount(value, <OTAPage {...props(value, '/firmware')} />);
+    expect(screen.getByRole('alert').textContent).toBe('检查更新超时，请检查网络后重试。');
+    view.unmount();
+    mount(value, <OTAPage {...props(value, '/firmware/log')} logOnly />);
+    expect(screen.getByText(/context deadline exceeded/).textContent).toBe(log);
+  });
   it('keeps unread summaries loading independently until their observations arrive', async () => {
     const responses = new Map<string, (data: unknown) => void>();
     const value = model((path) => new Promise((resolve) => responses.set(path, resolve)));
@@ -638,6 +670,21 @@ describe('live React views', () => {
     expect(screen.getAllByText(test.failure).length).toBeGreaterThan(0);
     if (test.resource === 'otaLogs' || test.resource === 'usb')
       expect(view.container.querySelector('.ds-loading')).toBe(null);
+  });
+  it('reports log read errors separately from log entries and retries on demand', async () => {
+    let readable = false;
+    const value = model(async () => ({
+      agent_log: readable ? { log: 'Agent started' } : { error: 'Cannot read log' },
+    }));
+    mount(value, <AgentLogsPage {...props(value, '/advanced/logs/agent')} />);
+    await act(flush);
+    expect(screen.getByRole('alert').textContent).toBe('Cannot read log');
+    expect(screen.queryByText('暂无日志')).toBeNull();
+    readable = true;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(flush);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Agent started')).toBeTruthy();
   });
   it('waits for local configuration before declaring an API key missing', () => {
     const value = model(undefined, true);
