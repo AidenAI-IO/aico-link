@@ -242,6 +242,7 @@ func isTransientAudioServiceError(err error) bool {
 
 // audioRequest is the wire format for requests
 type audioRequest struct {
+	Mode           string `json:"mode,omitempty"`
 	MicSensitivity string `json:"mic_sensitivity,omitempty"`
 	Op             string `json:"op"`
 	SampleRate     uint32 `json:"sample_rate,omitempty"`

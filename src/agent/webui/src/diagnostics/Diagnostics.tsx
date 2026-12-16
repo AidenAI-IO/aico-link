@@ -3,16 +3,25 @@ import { ContextPage } from "./Context";
 import { MemoryPage } from "./Memory";
 import { CoordinatePanel } from "./Coordinate";
 import { UTGPanel } from "./UTG";
+import { MicrophonePanel } from "./Microphone";
 import "./inventory.css";
 import "./coordinate.css";
 
-function DebugPage() {
-  const [tab, setTab] = useState(
-    location.hash === "#utg" ? "utg" : "coordinate",
+const tabs = [
+  { name: "coordinate", label: "Coordinate" },
+  { name: "utg", label: "UTG" },
+  { name: "microphone", label: "Microphone" },
+];
+function currentTab() {
+  return (
+    tabs.find(({ name }) => location.hash === `#${name}`)?.name ?? tabs[0].name
   );
+}
+function DebugPage() {
+  const [tab, setTab] = useState(currentTab);
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   useEffect(() => {
-    const hash = () => setTab(location.hash === "#utg" ? "utg" : "coordinate");
+    const hash = () => setTab(currentTab());
     window.addEventListener("hashchange", hash);
     return () => window.removeEventListener("hashchange", hash);
   }, []);
@@ -35,7 +44,7 @@ function DebugPage() {
         </a>
       </header>
       <nav className="debug-tabs" role="tablist" aria-label="Debug tools">
-        {["coordinate", "utg"].map((name, index) => (
+        {tabs.map(({ name, label }, index) => (
           <button
             type="button"
             role="tab"
@@ -51,17 +60,19 @@ function DebugPage() {
             onKeyDown={(event) => {
               let next: number | undefined;
               if (event.key === "Home") next = 0;
-              else if (event.key === "End") next = 1;
-              else if (["ArrowLeft", "ArrowRight"].includes(event.key))
-                next = 1 - index;
+              else if (event.key === "End") next = tabs.length - 1;
+              else if (event.key === "ArrowRight")
+                next = (index + 1) % tabs.length;
+              else if (event.key === "ArrowLeft")
+                next = (index + tabs.length - 1) % tabs.length;
               if (next !== undefined) {
                 event.preventDefault();
-                select(["coordinate", "utg"][next]);
+                select(tabs[next].name);
                 refs.current[next]?.focus();
               }
             }}
           >
-            {name === "utg" ? "UTG" : "Coordinate"}
+            {label}
           </button>
         ))}
       </nav>
@@ -85,6 +96,16 @@ function DebugPage() {
           hidden={tab !== "utg"}
         >
           {tab === "utg" && <UTGPanel />}
+        </section>
+        <section
+          className="mic-panel"
+          id="microphonePanel"
+          role="tabpanel"
+          aria-labelledby="microphoneTab"
+          tabIndex={0}
+          hidden={tab !== "microphone"}
+        >
+          {tab === "microphone" && <MicrophonePanel />}
         </section>
       </main>
     </>
