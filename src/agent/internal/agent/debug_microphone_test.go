@@ -14,15 +14,17 @@ import (
 
 func TestDebugMicrophone(t *testing.T) {
 	for _, tc := range []struct {
-		mode       string
-		disconnect bool
-	}{{"processed", false}, {"raw", false}, {"raw", true}} {
-		name := tc.mode
-		if tc.disconnect {
-			name += "-disconnect"
-		}
-		t.Run(name, func(t *testing.T) {
-			var stopped, sent atomic.Bool
+		name, mode    string
+		disconnect    bool
+		failFirstStop bool
+	}{
+		{name: "processed", mode: "processed"},
+		{name: "raw", mode: "raw"},
+		{name: "raw-disconnect", mode: "raw", disconnect: true},
+		{name: "stop-retry", mode: "processed", failFirstStop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stopped, sent, failedStop atomic.Bool
 			first := make(chan struct{})
 			drained := make(chan struct{})
 			socket := startFakeAudioServiceSocket(t, func(req audioRequest) (audioResponse, []byte) {
@@ -33,6 +35,9 @@ func TestDebugMicrophone(t *testing.T) {
 					}
 					return audioResponse{Status: "OK", SessionID: 73}, nil
 				case "stop_recording":
+					if tc.failFirstStop && !failedStop.Swap(true) {
+						return audioResponse{Status: "INTERNAL_ERROR"}, nil
+					}
 					if req.SessionID != 73 || stopped.Swap(true) {
 						t.Error("unexpected stop")
 					}
@@ -79,7 +84,11 @@ func TestDebugMicrophone(t *testing.T) {
 					t.Fatal(err)
 				}
 				kind, wav, err := conn.Read(ctx)
-				if err != nil || kind != websocket.MessageBinary || !bytes.Equal(wav, pcm16MonoToWAV([]int16{1, -2}, 16000)) {
+				if tc.failFirstStop {
+					if err != nil || kind != websocket.MessageText || len(wav) == 0 {
+						t.Fatalf("expected recording error after stop retry, got %q, %v", wav, err)
+					}
+				} else if err != nil || kind != websocket.MessageBinary || !bytes.Equal(wav, pcm16MonoToWAV([]int16{1, -2}, 16000)) {
 					t.Fatalf("WAV with tail: %q, %v", wav, err)
 				}
 			}

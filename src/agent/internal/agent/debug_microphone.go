@@ -64,10 +64,16 @@ func (s *Server) recordDebugMicrophone(ctx context.Context, conn *websocket.Conn
 	wav, err := s.readDebugMicrophone(ctx, conn, stream)
 	// Stop and drain even on disconnect. EOF releases the session and may
 	// carry the final delayed denoiser samples.
-	if stopErr := client.StopRecording(id); stopErr != nil {
-		return nil, errors.New("Board recording was interrupted.")
+	stopErr := client.StopRecording(id)
+	if stopErr != nil {
+		// Stop is idempotent. Retry once in case the request was lost, and
+		// still drain if only the reply was lost. Never offer a suspect clip.
+		_ = client.StopRecording(id)
 	}
 	tail, drainErr := drainRecordChunks(client, stream.reader, id)
+	if stopErr != nil {
+		return nil, errors.New("Board recording was interrupted.")
+	}
 	if err != nil {
 		return nil, err
 	}
