@@ -2031,6 +2031,33 @@ type = "obsolete"
 	}
 }
 
+func TestSelectDefaultProviderAfterCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	const source = `[model_settings.model]
+provider = "retired"
+model = "obsolete-model"
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := agent.DefaultConfig().Model.Provider
+	patch := []byte(fmt.Sprintf(`{"config":{"model":{"provider":%q,"model":"new-model"}}}`, provider))
+	service := NewService()
+	if _, err := service.Update(path, patch); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := agent.LoadResolvedConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FromAgentConfig(cfg).Model; !got.HasSavedProvider || got.Provider != provider || got.Model != "new-model" {
+		t.Fatalf("explicit provider %q was not saved after cleanup", provider)
+	}
+	if again, err := service.Update(path, patch); err != nil || len(again.ChangedPaths) != 0 {
+		t.Fatalf("repeated selection: %v, %v", again.ChangedPaths, err)
+	}
+}
+
 func TestUpdateRejectsNewUnknownProvider(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	for _, patch := range []string{

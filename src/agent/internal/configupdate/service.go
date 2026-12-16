@@ -153,7 +153,13 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	}
 	explicitCredentials := explicitProviderCredentialEdits(patch, renames, current)
 	// Share one read-only JSON snapshot across the patch preparation stages.
-	encoded, err := json.Marshal(FromAgentConfig(current))
+	snapshot := FromAgentConfig(current)
+	if !snapshot.Model.HasSavedProvider {
+		// Compare against the stored selection, not the runtime fallback. An
+		// explicit choice of the default provider must survive no-op filtering.
+		snapshot.Model.Provider = ""
+	}
+	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
