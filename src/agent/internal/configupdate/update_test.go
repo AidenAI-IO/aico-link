@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent"
-	"aico-agent/internal/agent/workshop"
 )
 
 func TestBoardMicAvailabilityUsesResolvedAudioBackend(t *testing.T) {
@@ -59,84 +58,40 @@ func TestUpdateMicSensitivity(t *testing.T) {
 	check("low")
 }
 
-func TestUpdateWorkshopMainModelWithImplicitDefault(t *testing.T) {
+func TestSwitchMainProviderWithExplicitDefaultModel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
-	service := NewService()
 	fresh, err := agent.LoadResolvedConfig(path)
 	if err != nil || FromAgentConfig(fresh).Model.HasSavedProvider {
 		t.Fatalf("fresh config reports a saved model provider, load error = %v", err)
 	}
-	source := `[model_settings.model]
-provider = "workshop"
-
-[model_settings.providers.workshop]
-type = "aico"
-`
-	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := agent.LoadResolvedConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := FromAgentConfig(initial).Model; got.Provider != "workshop" || got.Model != workshop.Main || !got.HasSavedProvider {
-		t.Fatalf("editor model = %+v", got)
-	}
-	runtime, err := agent.LoadRuntimeConfig(path)
-	if err != nil || runtime.Model.Model != workshop.Main {
-		t.Fatalf("runtime model = %q, load error = %v", runtime.Model.Model, err)
-	}
-
-	replacement := agent.DefaultConfig().Model.Model
-	patch := []byte(fmt.Sprintf(`{"config":{"model":{"model":%q}}}`, replacement))
-	result, err := service.Update(path, patch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Config.Model.Model != replacement || len(result.ChangedPaths) == 0 {
-		t.Fatalf("explicit model was not saved: %+v", result.Config.Model)
-	}
-	runtime, err = agent.LoadRuntimeConfig(path)
-	if err != nil || runtime.Model.Model != replacement {
-		t.Fatalf("runtime model = %q after update, load error = %v", runtime.Model.Model, err)
-	}
-}
-
-func TestSwitchMainProviderWithExplicitModelMatchingOldDefault(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.toml")
-	source := `[model_settings.model]
-provider = "workshop"
-
-[model_settings.providers.workshop]
-type = "aico"
-
-[model_settings.providers.router]
+	model := fresh.Model.Model
+	source := `[model_settings.providers.router]
 type = "openrouter"
 `
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	service := NewService()
-	patch := []byte(fmt.Sprintf(`{"config":{"model":{"provider":"router","model":%q}}}`, workshop.Main))
+	patch := []byte(fmt.Sprintf(`{"config":{"model":{"provider":"router","model":%q}}}`, model))
 	plan, err := service.Plan(path, patch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := plan.Config.Model; got.Provider != "router" || got.Model != workshop.Main || plan.Persisted {
+	if got := plan.Config.Model; got.Provider != "router" || got.Model != model || plan.Persisted {
 		t.Fatalf("plan = %+v", plan)
 	}
 	result, err := service.Update(path, patch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := result.Config.Model; got.Provider != "router" || got.Model != workshop.Main || !result.Persisted {
+	if got := result.Config.Model; got.Provider != "router" || got.Model != model || !got.HasSavedProvider || !result.Persisted {
 		t.Fatalf("update = %+v", result)
 	}
 	runtime, err := agent.LoadRuntimeConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.Model.Provider != "openrouter" || runtime.Model.Model != workshop.Main {
+	if runtime.Model.Provider != "openrouter" || runtime.Model.Model != model {
 		t.Fatalf("runtime provider = %q, model = %q", runtime.Model.Provider, runtime.Model.Model)
 	}
 }
@@ -1990,5 +1945,131 @@ func TestUpdateDefaultQwenProviderPersistsType(t *testing.T) {
 				t.Fatal("provider did not round trip")
 			}
 		})
+	}
+}
+
+func TestUpdateCleansUnknownProvidersBeforeReusingNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	const source = `[model_settings.model]
+provider = "openai"
+model = "obsolete-model"
+api_key = "obsolete-flat"
+[model_settings.providers.openai]
+type = "obsolete"
+api_key = "obsolete-record"
+[model_settings.providers."retired.backup"]
+provider = "obsolete"
+[model_settings.providers.keep]
+type = "openai"
+api_key = "keep-key" # preserve this
+[voice_settings.mode]
+input_mode = "realtime"
+[voice_settings.realtime]
+provider = "old"
+api_key = "obsolete-voice"
+endpoint = "obsolete-endpoint"
+[voice_settings.realtime.providers.old]
+type = "obsolete"
+[voice_settings.classic.stt]
+provider = "old"
+language = "zh"
+secret_key = "obsolete-secret"
+[voice_settings.classic.stt.providers.old]
+type = "obsolete"
+[voice_settings.classic.tts]
+provider = "keep"
+[voice_settings.classic.tts.providers.keep]
+type = "minimax-ws"
+[voice_settings.classic.tts.providers.old]
+type = "obsolete"
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	current, err := agent.LoadResolvedConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !current.ModelProviderDefaulted || current.Model.APIKey != "" || current.InputMode != "" || current.STT.Provider != "" || current.VoiceModel.APIKey != "" || current.TTS.Provider != "keep" {
+		t.Fatal("editor retained a stale selection or lost the active TTS provider")
+	}
+	if _, err := agent.LoadRuntimeConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	patch := []byte(`{"config":{"model_providers":{"openai":{"type":"openai"}},"model":{"provider":"openai","model":"new"}}}`)
+	plan, err := service.Plan(path, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != source || plan.Revision != agent.ConfigFileRevision(path) {
+		t.Fatal("read or dry run modified the file or reported the wrong revision")
+	}
+	result, err := service.Update(path, patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(plan.ChangedPaths, result.ChangedPaths) {
+		t.Fatalf("plan %v vs update %v", plan.ChangedPaths, result.ChangedPaths)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "obsolete") || !strings.Contains(string(data), `api_key = "keep-key" # preserve this`) || !strings.Contains(string(data), `language = "zh"`) {
+		t.Fatalf("unexpected cleanup:\n%s", data)
+	}
+	cfg, err := agent.LoadRuntimeConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Model.Provider != "openai" || cfg.Model.Model != "new" || cfg.Model.APIKey != "" || cfg.TTS.Provider != "minimax-cn" {
+		t.Fatal("replacement inherited stale settings or valid alias was lost")
+	}
+	if again, err := service.Update(path, patch); err != nil || len(again.ChangedPaths) != 0 {
+		t.Fatalf("second update: %v, %v", again.ChangedPaths, err)
+	}
+}
+
+func TestSelectDefaultProviderAfterCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	const source = `[model_settings.model]
+provider = "retired"
+model = "obsolete-model"
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	provider := agent.DefaultConfig().Model.Provider
+	patch := []byte(fmt.Sprintf(`{"config":{"model":{"provider":%q,"model":"new-model"}}}`, provider))
+	service := NewService()
+	if _, err := service.Update(path, patch); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := agent.LoadResolvedConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FromAgentConfig(cfg).Model; !got.HasSavedProvider || got.Provider != provider || got.Model != "new-model" {
+		t.Fatalf("explicit provider %q was not saved after cleanup", provider)
+	}
+	if again, err := service.Update(path, patch); err != nil || len(again.ChangedPaths) != 0 {
+		t.Fatalf("repeated selection: %v, %v", again.ChangedPaths, err)
+	}
+}
+
+func TestUpdateRejectsNewUnknownProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	for _, patch := range []string{
+		`{"config":{"model_providers":{"bad":{"type":"unsupported"}}}}`,
+		`{"config":{"model":{"provider":"missing"}}}`,
+		`{"config":{"stt":{"provider":"missing"}}}`,
+	} {
+		if _, err := NewService().Update(path, []byte(patch)); err == nil || ErrorKind(err) != ErrorKindInvalidRequest {
+			t.Fatalf("%s: got %v", patch, err)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("invalid update was written")
 	}
 }

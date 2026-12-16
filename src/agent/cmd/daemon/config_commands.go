@@ -117,7 +117,7 @@ func RunConfigCheck(args []string) int {
 // field to repair. The two are allowed to disagree; the portal is the repair
 // surface, this is the release gate.
 func checkConfigPath(path string) ValidationResult {
-	if _, err := agent.LoadResolvedConfig(path); err != nil {
+	if _, err := agent.LoadConfigCandidate(path); err != nil {
 		return ValidationResult{Valid: false, Errors: parseValidationErrors(err)}
 	}
 	return ValidationResult{Valid: true, Errors: []ValidationError{}}

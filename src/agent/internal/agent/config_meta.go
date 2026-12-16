@@ -6,7 +6,6 @@ import (
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agent/tts"
-	"aico-agent/internal/agent/workshop"
 )
 
 // This file is the single source of truth for config field metadata consumed
@@ -419,7 +418,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "type", Widget: WidgetSelect,
 						Enum: enumOptions(tts.AvailableProviders()...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
-						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", "google-cloud", workshop.Provider))},
+						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", "google-cloud"))},
 					{Key: "model", Widget: WidgetText,
 						Enum: []EnumOption{
 							{Value: "speech-2.8-hd", Label: "MiniMax speech-2.8-hd", Providers: []string{"minimax", "minimax-cn", "minimax-ws"}},
@@ -427,19 +426,19 @@ func ConfigMeta() ConfigMetadata {
 							{Value: "qwen-tts-realtime", Label: "Alibaba Cloud qwen-tts-realtime", Providers: []string{"alicloud"}},
 							{Value: "qwen3-tts-flash-realtime", Label: "Alibaba Cloud qwen3-tts-flash-realtime", Providers: []string{"alicloud"}},
 							{Value: "seed-tts-2.0", Label: "Volcengine seed-tts-2.0", Providers: []string{"volcengine"}},
-							{Value: "google/gemini-3.1-flash-tts-preview", Label: "Google Gemini TTS", Providers: []string{"openrouter", workshop.Provider}},
-							{Value: "hexgrad/kokoro-82m", Label: "Hexgrad Kokoro", Providers: []string{"openrouter", workshop.Provider}},
-							{Value: "microsoft/mai-voice-2", Label: "Microsoft MAI Voice 2", Providers: []string{"openrouter", workshop.Provider}},
+							{Value: "google/gemini-3.1-flash-tts-preview", Label: "Google Gemini TTS", Providers: []string{"openrouter"}},
+							{Value: "hexgrad/kokoro-82m", Label: "Hexgrad Kokoro", Providers: []string{"openrouter"}},
+							{Value: "microsoft/mai-voice-2", Label: "Microsoft MAI Voice 2", Providers: []string{"openrouter"}},
 						},
 						PlaceholderWhen: []ConditionalPlaceholder{
 							placeholderWhen("speech-2.8-hd", in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws")),
 							placeholderWhen("s2-pro", in("tts_providers.type", "fish-audio")),
 							placeholderWhen("qwen-tts-realtime", in("tts_providers.type", "alicloud")),
 							placeholderWhen("seed-tts-2.0", in("tts_providers.type", "volcengine")),
-							placeholderWhen(workshop.TTS, in("tts_providers.type", "openrouter", workshop.Provider)),
+							placeholderWhen("google/gemini-3.1-flash-tts-preview", in("tts_providers.type", "openrouter")),
 						},
-						SelectWhen:  all(in("tts_providers.type", "openrouter", workshop.Provider)),
-						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter", workshop.Provider))},
+						SelectWhen:  all(in("tts_providers.type", "openrouter")),
+						VisibleWhen: all(in("tts_providers.type", "minimax", "minimax-cn", "minimax-ws", "fish-audio", "alicloud", "volcengine", "openrouter"))},
 					{Key: "voice_id", Widget: WidgetText, Default: defaults.TTS.VoiceID,
 						PlaceholderWhen: []ConditionalPlaceholder{
 							placeholderWhen("Kore", eq("tts_providers.type", "openrouter"), eq("tts_providers.model", "google/gemini-3.1-flash-tts-preview")),
@@ -487,7 +486,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "type", Widget: WidgetSelect,
 						Enum: enumOptions(sttProviderTypes()...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
-						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter", "qwen-asr", "google-cloud", workshop.Provider))},
+						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter", "qwen-asr", "google-cloud"))},
 					{Key: "model", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "openai/whisper-large-v3-turbo", Label: "OpenAI Whisper v3 Turbo"},
@@ -501,11 +500,8 @@ func ConfigMeta() ConfigMetadata {
 							{Value: "qwen/qwen3-asr-flash-2026-02-10", Label: "Qwen3 ASR Flash"},
 							{Value: "google/chirp-3", Label: "Google Chirp 3"},
 						},
-						Default: defaults.STT.Model,
-						PlaceholderWhen: []ConditionalPlaceholder{
-							placeholderWhen(workshop.STT, eq("stt_providers.type", workshop.Provider)),
-						},
-						VisibleWhen: all(in("stt_providers.type", "openrouter", workshop.Provider))},
+						Default:     defaults.STT.Model,
+						VisibleWhen: all(in("stt_providers.type", "openrouter"))},
 					{Key: "base_url", Widget: WidgetText,
 						VisibleWhen: all(in("stt_providers.type", "openai-whisper"))},
 					{Key: "app_id", Widget: WidgetText, Default: "",
@@ -624,20 +620,20 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "turn_detection", Label: "Turn Detection", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							// Listed first: an OpenAI-type provider shows its first choice as the default.
-							{Value: "semantic_vad", Label: "Semantic VAD", Providers: []string{"openai", "aico-workshop"}},
+							{Value: "semantic_vad", Label: "Semantic VAD", Providers: []string{"openai"}},
 							{Value: "server_vad", Label: "Server VAD"},
 							{Value: "smart_turn", Label: "Smart Turn", Providers: []string{"qwen"}},
 							{Value: "smart_turn_v2", Label: "Smart Turn v2", Providers: []string{"qwen"}},
 						},
 						Default: defaults.VoiceModel.TurnDetection, Advanced: true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "aico-workshop"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai"))},
 					{Key: "turn_detection_threshold", Label: "Turn Detection Threshold", Widget: WidgetNumber,
 						Help: "Optional turn detection threshold; lower is more sensitive. Leave empty to use the provider default.", Placeholder: "0.5", Nullable: true, Advanced: true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "aico-workshop"), ne("voice_model_providers.turn_detection", "semantic_vad"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai"), ne("voice_model_providers.turn_detection", "semantic_vad"))},
 					{Key: "turn_detection_silence_ms", Label: "Turn Detection Silence (ms)", Widget: WidgetNumber,
 						Help: "Optional server_vad silence duration before completing a turn. Leave empty to use the provider default.", Placeholder: "800", Advanced: true,
-						PlaceholderWhen: []ConditionalPlaceholder{placeholderWhen("500", in("voice_model_providers.type", "openai", "aico-workshop"))},
-						VisibleWhen:     all(in("voice_model_providers.type", "qwen", "openai", "aico-workshop"), eq("voice_model_providers.turn_detection", "server_vad"))},
+						PlaceholderWhen: []ConditionalPlaceholder{placeholderWhen("500", eq("voice_model_providers.type", "openai"))},
+						VisibleWhen:     all(in("voice_model_providers.type", "qwen", "openai"), eq("voice_model_providers.turn_detection", "server_vad"))},
 					{Key: "turn_detection_eagerness", Label: "Turn Detection Eagerness", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "auto", Label: "Auto"},
@@ -647,7 +643,7 @@ func ConfigMeta() ConfigMetadata {
 						},
 						Default: "auto", Advanced: true,
 						Help:        "How quickly semantic_vad ends a turn. Low lets the user take their time; high replies sooner.",
-						VisibleWhen: all(in("voice_model_providers.type", "openai", "aico-workshop"), eq("voice_model_providers.turn_detection", "semantic_vad"))},
+						VisibleWhen: all(eq("voice_model_providers.type", "openai"), eq("voice_model_providers.turn_detection", "semantic_vad"))},
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
 						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona.",
 						PlaceholderWhen: realtimeProviderPlaceholders("voice"),
@@ -822,8 +818,8 @@ func ConfigMeta() ConfigMetadata {
 						Enum:    enumOptions(SupportedTimezones()...),
 						Default: defaults.TimezoneOrDefault()},
 					{Key: "input_mode", Widget: WidgetSelect,
-						Enum:    enumOptions("stt", "realtime"),
-						Default: defaults.InputMode},
+						Enum:    enumOptions("realtime", "stt"),
+						Default: defaultInputMode},
 					{Key: "tap_wakeup_enabled", Label: "Double-tap wakeup", Widget: WidgetBoolean,
 						Help:    "Double-tap the button to wake Aico.",
 						Default: defaults.TapWakeupEnabledOrDefault()},

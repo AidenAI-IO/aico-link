@@ -261,7 +261,7 @@ model = "gpt-4o"
 			errContains: "no provider type specified",
 		},
 		{
-			name: "invalid provider type",
+			name: "unknown stored provider falls back to the unconfigured model",
 			config: `
 [model_settings.providers.invalid]
 type = "unknown-provider"
@@ -269,10 +269,12 @@ api_key = "sk-test-key"
 
 [model_settings.model]
 provider = "invalid"
+api_key = "legacy-key"
 model = "gpt-4o"
+api_mode = "interactions"
 `,
-			wantErr:     true,
-			errContains: "unsupported provider type",
+			wantProvider: defaultModelProvider,
+			wantModel:    defaultModelName,
 		},
 		{
 			name: "provider reference not found falls back to direct",
@@ -512,32 +514,37 @@ base_url = "https://gateway.example.com/v1"
 	}
 }
 
-// TestDanglingProviderReferenceRejected is the regression test for a [model]
-// provider that names no [model_providers] section and is not a provider type --
-// a typo, or a reference left behind after the section was deleted. It used to
-// fall through as a "direct provider type" and pass both LoadRuntimeConfig and
-// Validate(), only failing later when the model client was built. The config
-// web UI could produce exactly this state, so it must be caught at load.
-func TestDanglingProviderReferenceRejected(t *testing.T) {
-	t.Run("model provider naming a missing section", func(t *testing.T) {
-		_, err := loadProviderConfig(t, `
+func TestStoredModelProviderReference(t *testing.T) {
+	t.Run("unresolvable reference resets without reusing credentials", func(t *testing.T) {
+		cfg, err := loadProviderConfig(t, `
 [model_settings.providers.exists]
 type = "openai"
-api_key = "sk-x"
 
 [model_settings.model]
 provider = "gone-provider"
+api_key = "legacy-key"
 model = "gpt-4o"
 `)
-		if err == nil {
-			t.Fatal("expected a dangling provider reference to be rejected")
+		if err != nil {
+			t.Fatal(err)
 		}
-		// The message should name the offending value and list what is
-		// configured, so the user can see the typo.
-		for _, want := range []string{"model.provider", "gone-provider", "exists"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("error %q does not mention %q", err.Error(), want)
-			}
+		if cfg.Model.Provider != defaultModelProvider || cfg.Model.APIKey != "" || cfg.ModelProviders["exists"].Type != "openai" {
+			t.Fatal("unknown provider did not reset independently of the saved record")
+		}
+	})
+
+	t.Run("obsolete record shadowing the default does not leak flat credentials", func(t *testing.T) {
+		cfg, err := loadProviderConfig(t, `
+[model_settings.providers.`+defaultModelProvider+`]
+type = "retired"
+[model_settings.model]
+api_key = "legacy-key"
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Model.APIKey != "" {
+			t.Fatal("default model inherited the obsolete provider's key")
 		}
 	})
 

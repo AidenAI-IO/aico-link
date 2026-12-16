@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-
-	"aico-agent/internal/agent/workshop"
 )
 
 type STTTranscriptionTestRequest struct {
@@ -98,10 +96,6 @@ func applySTTTranscriptionTestRequest(cfg *Config, req STTTranscriptionTestReque
 				Language: cfg.STT.Language,
 			}
 		} else {
-			if !strings.EqualFold(cfg.STT.Provider, provider) &&
-				(strings.EqualFold(cfg.STT.Provider, workshop.Provider) || strings.EqualFold(provider, workshop.Provider)) {
-				cfg.STT.APIKey = ""
-			}
 			cfg.STT.Provider = provider
 		}
 	}
