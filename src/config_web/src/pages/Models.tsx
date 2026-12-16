@@ -777,7 +777,7 @@ function MainModelField({
         : undefined;
   return (
     <>
-      <QueryError {...catalog} />
+      <QueryError inGroup {...catalog} />
       <ValueField
         key={provider}
         label={msg('model.model', '模型')}

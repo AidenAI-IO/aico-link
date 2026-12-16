@@ -1,5 +1,8 @@
 import type { ApplicationData, Transport } from '../types';
 
+export const STATUS_REQUEST_TIMEOUT = 'Status request timed out';
+export const REQUEST_TIMEOUT = 'Request timed out';
+
 export class APIError extends Error {
   status = 0;
   error = '';
@@ -55,7 +58,7 @@ export async function performRequest<T>(
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
               controller?.abort();
-              reject(Object.assign(new APIError('Request timed out'), { code: 'request_timeout' }));
+              reject(Object.assign(new APIError(REQUEST_TIMEOUT), { code: 'request_timeout' }));
             }, timeoutMs);
           }),
         ])
@@ -65,7 +68,7 @@ export async function performRequest<T>(
     const timedOut =
       upstream?.aborted &&
       upstream.reason instanceof Error &&
-      upstream.reason.message === 'Status request timed out';
+      upstream.reason.message === STATUS_REQUEST_TIMEOUT;
     if (!upstream?.aborted || timedOut) publishTransportState('disconnected');
     throw error;
   } finally {

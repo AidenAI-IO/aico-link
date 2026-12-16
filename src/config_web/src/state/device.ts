@@ -117,7 +117,6 @@ export function createDeviceState(
       get(voiceTab) ?? (get(config)?.agent?.input_mode === 'stt' ? 'stt' : 'realtime'),
     (_get, set, value: VoiceMode) => set(voiceTab, value),
   );
-  const snapshotFailure = atom<Snapshot['snapshot_error'] | undefined>(undefined);
   let canonicalReadPending = false;
   const locale = atom(0);
   const request = <T>(url: string, options?: RequestInit) => send(url, options) as Promise<T>;
@@ -179,21 +178,10 @@ export function createDeviceState(
           { epoch: resource.epoch, version: resource.version },
         ]),
       );
-      let value: Snapshot;
-      try {
-        value = await request<Snapshot>('/api/config', { cache: 'no-store', signal });
-        if (!validSnapshot(value)) throw new Error('Configuration unavailable');
-      } catch (error) {
-        if (!signal.aborted)
-          store.set(snapshotFailure, {
-            message: error instanceof Error ? error.message : String(error),
-            ...(record(error) && typeof error.code === 'string' ? { code: error.code } : {}),
-          });
-        throw error;
-      }
+      const value = await request<Snapshot>('/api/config', { cache: 'no-store', signal });
+      if (!validSnapshot(value)) throw new Error('Configuration unavailable');
       if (signal.aborted) return value;
       canonicalReadPending = false;
-      store.set(snapshotFailure, undefined);
       if (
         value.wifi_status &&
         resources.wifi.epoch === versions.wifi.epoch &&
@@ -227,7 +215,6 @@ export function createDeviceState(
     return {
       ...base,
       config: get(config),
-      snapshot_error: get(snapshotFailure),
       ...(wifi.data || {}),
       ...(wifi.stale ? { wifi_status: { connected: false, state: 'UNKNOWN' } } : {}),
       ...(storage.data ? { storage: storage.data } : {}),
@@ -270,7 +257,6 @@ export function createDeviceState(
     // An aggregate read begun before this write cannot replace the new config.
     snapshot.dispose();
     canonicalReadPending = true;
-    store.set(snapshotFailure, undefined);
     const savedLocale = value.locale || value.config?.agent?.locale;
     if (savedLocale) applyLocale(savedLocale, true);
     if (value.config) store.set(config, value.config);

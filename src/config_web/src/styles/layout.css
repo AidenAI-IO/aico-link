@@ -477,6 +477,7 @@
 /* The host portal keeps application state visible on every settings page. */
 .local-application {
   padding: var(--space-sm) var(--layout-page-margin);
+  overflow-wrap: anywhere;
   color: var(--color-ink-secondary);
   font-size: var(--font-caption);
   border-bottom: 1px solid var(--color-separator);
