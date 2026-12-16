@@ -48,26 +48,6 @@ func TestDefaultProviderRegistryPropagatesOpenAIRealtimeProtocol(t *testing.T) {
 	}
 }
 
-func TestWorkshopProviderUsesFixedRealtimeEndpoint(t *testing.T) {
-	provider, err := DefaultProviderRegistry().New(ProviderAicoWorkshop, ProviderConfig{
-		Endpoint: "wss://other.example/v1/realtime", RealtimeProtocol: "legacy",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	openAI, ok := provider.(OpenAIProvider)
-	if !ok {
-		t.Fatalf("provider = %T, want OpenAIProvider", provider)
-	}
-	endpoint, err := openAI.endpoint(DefaultOpenAIRealtimeModel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if endpoint != "wss://realtime.aico.link/v1/realtime?model="+DefaultOpenAIRealtimeModel || openAI.RealtimeProtocol != "" {
-		t.Fatalf("workshop uses %q with protocol %q, want its fixed GA route", endpoint, openAI.RealtimeProtocol)
-	}
-}
-
 type testProvider struct{}
 
 func (testProvider) Open(context.Context, SessionConfig) (Session, error) { return nil, nil }

@@ -2,54 +2,39 @@ package agent
 
 import (
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// loadVoiceProviderConfigErr loads a config and returns the error, for the
-// validation cases where loading must fail.
-func loadVoiceProviderConfigErr(t *testing.T, body string) error {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "agent.toml")
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	_, err := LoadRuntimeConfig(path)
-	return err
-}
-
-// Strict voice-provider checks belong to the config page's save path, NOT to
-// boot. A TTS init failure is a logger.Warn today and the agent still starts
-// without voice; Config.Validate() never checks the provider type either. So a
-// device whose provider name went stale must keep booting -- refusing to start
-// would be a regression on the most core scenario. ValidateVoiceProviders is
-// the strict pass, called only when saving.
-func TestVoiceProviderMisconfigurationDoesNotBlockBoot(t *testing.T) {
-	// A record whose type is an LLM type, referenced by [tts].
-	cfg := writeVoiceProviderConfig(t, `
-[voice_settings.classic.tts.providers.bad]
+func TestUnknownVoiceProviderClearsOnlyDependentMode(t *testing.T) {
+	for _, tc := range []struct{ mode, want string }{
+		{"stt", ""}, {"realtime", "realtime"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			cfg := writeVoiceProviderConfig(t, `
+[voice_settings.mode]
+input_mode = "`+tc.mode+`"
+[voice_settings.realtime]
+provider = "speech"
+[voice_settings.realtime.providers.speech]
 type = "openai"
-
+api_key = "active-key"
+[voice_settings.classic.stt]
+provider = "speech"
+[voice_settings.classic.stt.providers.speech]
+provider = "openai"
 [voice_settings.classic.tts]
-provider = "bad"
+provider = "speech"
+[voice_settings.classic.tts.providers.speech]
+type = "openai"
 `)
-	// Boot survived. The provider is left unresolved so tts.New() reports it.
-	if cfg.TTS.Provider == "" {
-		t.Error("tts.provider was blanked, which reads as 'TTS disabled' rather than 'misconfigured'")
-	}
-
-	// A reference left behind after its record was deleted.
-	cfg = writeVoiceProviderConfig(t, `
-[voice_settings.classic.tts.providers.fish]
-type = "fish-audio"
-
-[voice_settings.classic.tts]
-provider = "typo-name"
-`)
-	if cfg.TTS.Provider != "typo-name" {
-		t.Errorf("tts.provider = %q, want the raw ref preserved for the warning", cfg.TTS.Provider)
+			if cfg.InputMode != tc.want || cfg.TTS.Provider != "" || len(cfg.TTSProviders) != 0 {
+				t.Fatalf("mode=%q, TTS=%q", cfg.InputMode, cfg.TTS.Provider)
+			}
+			if cfg.STT.Provider != "openai" || cfg.VoiceModel.Provider != "openai" || cfg.VoiceModel.APIKey != "active-key" {
+				t.Fatal("valid STT alias or realtime provider was lost")
+			}
+		})
 	}
 }
 
@@ -69,17 +54,7 @@ func TestTTSProviderTypeWhitelistIsSeparateFromLLM(t *testing.T) {
 		t.Errorf("error %q should name the offending record", err.Error())
 	}
 
-	// And the converse: a TTS type must not satisfy [model]. This one IS fatal
-	// at load, because [model] is not optional the way voice is.
-	loadErr := loadVoiceProviderConfigErr(t, `
-[model_settings.providers.bad]
-type = "minimax"
-
-[model_settings.model]
-provider = "bad"
-model = "gpt-4o"
-`)
-	if loadErr == nil {
+	if err := validateModelProvider("bad", ModelProvider{Type: "minimax"}); err == nil {
 		t.Fatal("expected an error: minimax is a TTS type, not an LLM type")
 	}
 }
@@ -181,10 +156,9 @@ func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
 		{name: "threshold is infinite", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(math.Inf(1))}, want: "finite value"},
 		{name: "silence below minimum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 199}, want: "between 200 and 6000"},
 		{name: "silence above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 6001}, want: "between 200 and 6000"},
-		{name: "unsupported provider", record: VoiceModelProvider{Type: "xai", TurnDetection: "server_vad"}, want: "only supported for provider=qwen, provider=openai, or provider=aico-workshop"},
+		{name: "unsupported provider", record: VoiceModelProvider{Type: "xai", TurnDetection: "server_vad"}, want: "only supported for provider=qwen or provider=openai"},
 		{name: "Qwen eagerness", record: VoiceModelProvider{Type: "qwen", TurnDetectionEagerness: "low"}, want: "only supported for provider=openai"},
 		{name: "OpenAI Qwen mode", record: VoiceModelProvider{Type: "openai", TurnDetection: "smart_turn_v2"}, want: "unsupported type"},
-		{name: "workshop Qwen mode", record: VoiceModelProvider{Type: "aico-workshop", TurnDetection: "smart_turn_v2"}, want: "unsupported type"},
 		{name: "OpenAI threshold above maximum", record: VoiceModelProvider{Type: "openai", TurnDetectionThreshold: floatPtr(1.1)}, want: "between 0 and 1"},
 		{name: "OpenAI unknown eagerness", record: VoiceModelProvider{Type: "openai", TurnDetection: "semantic_vad", TurnDetectionEagerness: "eager"}, want: "unsupported value"},
 	} {

@@ -25,7 +25,7 @@ func SupportsImageInput(provider, model string) bool {
 	}
 	if model == "" {
 		switch normalizeProviderName(provider) {
-		case ProviderOpenAI, ProviderAicoWorkshop:
+		case ProviderOpenAI:
 			model = DefaultOpenAIRealtimeModel
 		case ProviderGemini:
 			model = DefaultGeminiLiveModel

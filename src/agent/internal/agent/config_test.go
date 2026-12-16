@@ -258,42 +258,51 @@ func TestConfigValidateRejectsRemovedAudioMode(t *testing.T) {
 	}
 }
 
-// TestConfigInputModeDefaultContract pins the unconfigured contract: input_mode
-// has no baked-in default, because both modes require providers the device may
-// never have configured. The effective mode is inferred from those providers.
 func TestConfigInputModeDefaultContract(t *testing.T) {
-	const want = ""
-
-	if got := DefaultConfig().InputMode; got != want {
-		t.Fatalf("DefaultConfig().InputMode = %q, want %q", got, want)
-	}
-	if got := (Config{}).InputModeOrDefault(); got != want {
-		t.Fatalf("Config{}.InputModeOrDefault() = %q, want %q", got, want)
+	if got := (Config{}).InputModeOrDefault(); got != "" {
+		t.Fatalf("unconfigured mode = %q, want no voice", got)
 	}
 
-	var metaDefault any
-	for _, section := range ConfigMeta().Sections {
-		if section.Name != "agent" {
-			continue
-		}
-		for _, field := range section.Fields {
-			if field.Key == "input_mode" {
-				metaDefault = field.Default
+	// Both the runtime and the editor should prefer only the selected
+	// Realtime provider, even though the editor retains its record name.
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	const providers = `[voice_settings.classic.stt]
+provider = "openai-whisper"
+[voice_settings.classic.tts]
+provider = "ekho"
+[voice_settings.realtime]
+provider = "Selected"
+[voice_settings.realtime.providers.Selected]
+type = "openai"
+api_key = "$TEST_REALTIME_KEY"
+[voice_settings.realtime.providers.other]
+type = "qwen"
+api_key = "unused"
+`
+	for _, tc := range []struct{ name, mode, key, want string }{
+		{"both available", "", "test-key", "realtime"},
+		{"explicit Classic", "stt", "test-key", "stt"},
+		{"selected key unavailable", "", "", "stt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_REALTIME_KEY", tc.key)
+			source := providers
+			if tc.mode != "" {
+				source += fmt.Sprintf("[voice_settings.mode]\ninput_mode = %q\n", tc.mode)
 			}
-		}
-	}
-	if metaDefault != want {
-		t.Fatalf("ConfigMeta agent.input_mode default = %#v, want %q", metaDefault, want)
-	}
-
-	// The classic pair and a realtime credential each imply their own mode.
-	classic := Config{STT: STTConfig{Provider: "openai-whisper"}, TTS: TTSConfig{Provider: "minimax-cn"}}
-	if got := classic.InputModeOrDefault(); got != "stt" {
-		t.Fatalf("configured classic pair InputModeOrDefault() = %q, want stt", got)
-	}
-	realtime := Config{VoiceModel: VoiceModelConfig{APIKey: "key"}}
-	if got := realtime.InputModeOrDefault(); got != "realtime" {
-		t.Fatalf("configured realtime InputModeOrDefault() = %q, want realtime", got)
+			if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for name, load := range map[string]configFileLoader{"runtime": LoadRuntimeConfig, "editor": LoadResolvedConfig} {
+				cfg, err := load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := cfg.InputModeOrDefault(); got != tc.want {
+					t.Errorf("%s mode = %q, want %q", name, got, tc.want)
+				}
+			}
+		})
 	}
 }
 
@@ -1020,8 +1029,8 @@ provider = "fake"
 		t.Fatalf("LoadRuntimeConfigFromDir() error = %v", err)
 	}
 
-	if cfg.InputMode != defaultInputMode {
-		t.Fatalf("InputMode = %q, want runtime default %q", cfg.InputMode, defaultInputMode)
+	if got := cfg.InputModeOrDefault(); got != "" {
+		t.Fatalf("unconfigured runtime mode = %q, want no voice", got)
 	}
 	if cfg.Audio.Socket != defaultAudioSocket {
 		t.Fatalf("Audio.Socket = %q, want runtime default %q", cfg.Audio.Socket, defaultAudioSocket)

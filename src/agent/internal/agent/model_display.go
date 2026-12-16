@@ -9,7 +9,6 @@ import (
 	_ "embed"
 
 	"aico-agent/internal/agent/model"
-	"aico-agent/internal/agent/workshop"
 	"gopkg.in/yaml.v3"
 )
 
@@ -157,13 +156,7 @@ func providerCatalog(providerType string) (providerModelCatalog, bool) {
 	if err != nil || catalog == nil {
 		return providerModelCatalog{}, false
 	}
-	kind := strings.ToLower(strings.TrimSpace(providerType))
-	if kind == workshop.Provider {
-		entry, ok := catalog["openrouter"]
-		entry.Default = workshop.Main
-		return entry, ok
-	}
-	entry, ok := catalog[kind]
+	entry, ok := catalog[strings.ToLower(strings.TrimSpace(providerType))]
 	return entry, ok
 }
 

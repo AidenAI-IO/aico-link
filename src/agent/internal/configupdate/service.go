@@ -135,16 +135,11 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 			return Result{}, internalConfigUpdate(err)
 		}
 	}
-	current, err := agent.LoadResolvedConfig(resolvedPath)
+	// The existing file can require repair. Validate the candidate, not the
+	// original, and remove stale records before merging any new credentials.
+	current, cleanup, err := agent.LoadConfigForEdit(resolvedPath)
 	if err != nil {
-		// A persisted config can be invalid before this update (for example,
-		// input_mode=realtime without a voice credential). Load the raw resolved
-		// values so a config-web patch can repair the invalid field; the candidate
-		// is still validated below before it is written.
-		current, err = agent.LoadResolvedConfigForUpdate(resolvedPath)
-		if err != nil {
-			return Result{}, internalConfigUpdate(fmt.Errorf("load config: %w", err))
-		}
+		return Result{}, internalConfigUpdate(fmt.Errorf("load config: %w", err))
 	}
 	for _, section := range []string{"model", "tts", "stt", "voice_model"} {
 		var fields map[string]json.RawMessage
@@ -174,11 +169,19 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 		return Result{}, invalidConfigUpdate(err)
 	}
 	patch = filterNoopConfigPatch(patch, currentValues)
-	if err := persistImplicitProviderTypes(patch, currentValues, original); err != nil {
+	base := original
+	var removed []string
+	if len(patch) > 0 && len(cleanup) > 0 {
+		base, removed, err = configdoc.Apply(original, cleanup)
+		if err != nil {
+			return Result{}, internalConfigUpdate(fmt.Errorf("clean unknown providers: %w", err))
+		}
+	}
+	if err := persistImplicitProviderTypes(patch, currentValues, base); err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
 	if len(patch) > 0 {
-		if err := persistLegacyProviderFields(patch, current, original, renames, explicitCredentials); err != nil {
+		if err := persistLegacyProviderFields(patch, current, base, renames, explicitCredentials); err != nil {
 			return Result{}, internalConfigUpdate(err)
 		}
 	}
@@ -186,10 +189,11 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err != nil {
 		return Result{}, invalidConfigUpdate(err)
 	}
-	updated, changed, err := configdoc.Apply(original, operations)
+	updated, changed, err := configdoc.Apply(base, operations)
 	if err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
+	changed = append(removed, changed...)
 	if len(changed) == 0 {
 		cfg, err := agent.LoadResolvedConfig(resolvedPath)
 		if err != nil {
@@ -225,7 +229,7 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := tmp.Close(); err != nil {
 		return Result{}, internalConfigUpdate(fmt.Errorf("close temporary config: %w", err))
 	}
-	candidate, err := agent.LoadResolvedConfig(tmpPath)
+	candidate, err := agent.LoadConfigCandidate(tmpPath)
 	if err != nil {
 		return Result{}, invalidConfigUpdate(fmt.Errorf("validate config: %w", err))
 	}

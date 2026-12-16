@@ -80,12 +80,9 @@ const (
 	defaultPointerMode                = "touchpad"
 	defaultDeviceType                 = "iOS"
 	defaultInputBackend               = "hid"
-	// defaultInputMode is empty on purpose: speech providers are opt-in (see
-	// applyRuntimeOptionalProviderDefaults), so a device that never configured
-	// voice must not inherit a mode whose providers are required. An empty mode
-	// means "voice not configured" and is skipped by Config.Validate; the
-	// effective mode is resolved by InputModeOrDefault.
-	defaultInputMode               = ""
+	// Prefer Realtime, but leave Config.InputMode unset until the user chooses
+	// a mode. InputModeOrDefault only enables voice with configured providers.
+	defaultInputMode               = "realtime"
 	defaultSilenceMs               = 550
 	defaultMinSpeechMs             = 300
 	defaultVoiceFollowupTimeoutMs  = 5000
@@ -260,7 +257,6 @@ func DefaultConfig() Config {
 		},
 		Locale:                     defaultLocale,
 		Instruction:                defaultInstruction,
-		InputMode:                  defaultInputMode,
 		VADBackend:                 defaultVADBackend,
 		VADModelPath:               defaultVADModelPath,
 		VADHelperPath:              defaultVADHelperPath,

@@ -28,7 +28,7 @@ systemctl restart aico-agent.service
 HTTP 服务器和 Web UI 在所有输入模式下都会运行：
 
 - **`input_mode = "stt"`**：与 HTTP 服务器并行运行设备音频循环，使用 `audio_service`、VAD、所选的 STT 提供商、模型以及所选的 TTS 提供商。
-- **`input_mode = "realtime"`**：直接运行已配置的实时语音模型；实时模式通过该模式显式选择启用。
+- **`input_mode = "realtime"`**：直接运行所选的实时语音模型。随附配置默认使用此模式。
 
 守护进程参数 `-classic-voice`（默认 `true`）控制 `stt` 模式下能否进行语音对话。
 没有 VAD 模型的主机（例如 Docker 镜像）会以 `-classic-voice=false` 启动 Agent。

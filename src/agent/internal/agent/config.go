@@ -13,7 +13,7 @@ import (
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/realtimevoice"
-	"aico-agent/internal/agent/workshop"
+	"aico-agent/internal/configdoc"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/netproxy"
 	"aico-agent/internal/ota/gateway"
@@ -999,12 +999,13 @@ func LoadConfig(path string) (Config, error) {
 func LoadRuntimeConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 
-	metadata, err := decodeConfigFile(path, &cfg)
+	var cleanup []configdoc.Operation
+	metadata, err := decodeStoredConfig(path, &cfg, &cleanup)
 	if err != nil {
 		return Config{}, err
 	}
 
-	applyRuntimeOptionalProviderDefaults(&cfg, metadata, true)
+	applyRuntimeOptionalProviderDefaults(&cfg, metadata)
 	applyVoiceModelProviderDefaults(&cfg, metadata)
 	applyDeviceConfigDefaults(&cfg, metadata)
 
@@ -1024,14 +1025,12 @@ func LoadRuntimeConfig(path string) (Config, error) {
 	cfg.VoiceModel.APIKey = resolveProviderAPIKey(cfg.VoiceModel.APIKey)
 	// A stale persisted realtime mode must not brick the daemon when its
 	// credential was removed or never configured. Runtime startup falls back to
-	// text mode so Config Web can come up and repair the persisted value. The
+	// automatic mode selection so Config Web can repair the persisted value. The
 	// strict Config.Validate() path still rejects explicitly saved realtime
 	// configurations without a credential.
 	if strings.EqualFold(strings.TrimSpace(cfg.InputMode), "realtime") && !cfg.VoiceModel.Enabled() {
-		cfg.InputMode = defaultInputMode
+		cfg.InputMode = ""
 	}
-
-	applyWorkshopMainModelDefault(&cfg, metadata)
 
 	// Apply provider references to model configurations. This must run before
 	// the base_url whitelist below: until the reference is expanded, Provider
@@ -1169,19 +1168,6 @@ func resolveModelProvider(cfg *Config, m *ModelConfig) error {
 	return nil
 }
 
-// Apply the same model default in the editor and runtime without changing the
-// saved provider reference.
-func applyWorkshopMainModelDefault(cfg *Config, metadata toml.MetaData) {
-	provider := strings.TrimSpace(cfg.Model.Provider)
-	if record, ok := cfg.ModelProviders[provider]; ok {
-		provider = record.Type
-	}
-	if normalizedProviderName(provider) == workshop.Provider &&
-		(!metadata.IsDefined("model", "model") || strings.TrimSpace(cfg.Model.Model) == "") {
-		cfg.Model.Model = workshop.Main
-	}
-}
-
 // applyProviderToModel applies a provider configuration to a model config.
 func applyProviderToModel(provider ModelProvider, originalRef string, m *ModelConfig) error {
 	providerType := effectiveModelProviderType(provider.Type, provider.BaseURL)
@@ -1205,21 +1191,7 @@ func applyProviderToModel(provider ModelProvider, originalRef string, m *ModelCo
 // applyRuntimeOptionalProviderDefaults clears the speech providers DefaultConfig
 // seeds when the file does not declare them, because the runtime treats them as
 // opt-in.
-//
-// declared reports whether metadata came from a file that was actually read. An
-// absent agent.toml still resolves to the built-in defaults (the documented
-// first-boot behavior, and the state the config page renders so a save can
-// create the file), so it must not be treated as "the file declared nothing":
-// zeroing there would turn a device with no config file into a semantically
-// invalid configuration.
-func applyRuntimeOptionalProviderDefaults(cfg *Config, metadata toml.MetaData, declared bool) {
-	if cfg == nil {
-		return
-	}
-	if !declared {
-		return
-	}
-
+func applyRuntimeOptionalProviderDefaults(cfg *Config, metadata toml.MetaData) {
 	if !metadata.IsDefined("tts", "provider") || strings.TrimSpace(cfg.TTS.Provider) == "" {
 		cfg.TTS = TTSConfig{}
 	} else {
@@ -1343,7 +1315,18 @@ func usesDefaultSTTModel(provider string) bool {
 // treated as "all defaults" so first-boot config pages can render before
 // agent.toml has been created.
 func LoadResolvedConfig(path string) (Config, error) {
-	cfg, err := loadResolvedConfig(path)
+	var cleanup []configdoc.Operation
+	return loadValidatedConfig(path, &cleanup)
+}
+
+// LoadConfigCandidate validates newly submitted TOML without repairing unknown
+// providers. A typo in an edit must fail rather than silently discard settings.
+func LoadConfigCandidate(path string) (Config, error) {
+	return loadValidatedConfig(path, nil)
+}
+
+func loadValidatedConfig(path string, cleanup *[]configdoc.Operation) (Config, error) {
+	cfg, err := loadResolvedConfig(path, cleanup)
 	if err != nil {
 		return Config{}, err
 	}
@@ -1359,10 +1342,19 @@ func LoadResolvedConfig(path string) (Config, error) {
 // an old input_mode=realtime without voice_model.api_key) before the candidate
 // config can be validated and persisted.
 func LoadResolvedConfigForUpdate(path string) (Config, error) {
-	return loadResolvedConfig(path)
+	cfg, _, err := LoadConfigForEdit(path)
+	return cfg, err
 }
 
-func loadResolvedConfig(path string) (Config, error) {
+// LoadConfigForEdit also returns the source edits needed to persist the same
+// provider cleanup before applying a patch, including reuse of a removed name.
+func LoadConfigForEdit(path string) (Config, []configdoc.Operation, error) {
+	var cleanup []configdoc.Operation
+	cfg, err := loadResolvedConfig(path, &cleanup)
+	return cfg, cleanup, err
+}
+
+func loadResolvedConfig(path string, cleanup *[]configdoc.Operation) (Config, error) {
 	exists, err := inspectConfigFilePath(path)
 	if err != nil {
 		return Config{}, err
@@ -1371,24 +1363,16 @@ func loadResolvedConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	var metadata toml.MetaData
 	if exists {
-		if metadata, err = decodeConfigFile(path, &cfg); err != nil {
+		if metadata, err = decodeStoredConfig(path, &cfg, cleanup); err != nil {
 			return Config{}, err
 		}
 		applyDeviceConfigDefaults(&cfg, metadata)
 	} else {
 		cfg.HID.PointerMode = cfg.PointerModeOrDefault()
 	}
-	// Optional speech providers are opt-in at runtime, so the editor must not show
-	// the DefaultConfig provider for a file that never declared one. The page would
-	// otherwise display (and label as required) a value Config Web reports as
-	// missing, and re-saving that displayed value is not a change config-update can
-	// persist, which leaves the flagged field unrepairable. Sharing the rule with
-	// LoadRuntimeConfig also keeps `config-check` agreeing with the recovery state
-	// the portal reports.
-	//
-	// A missing file is not "declared nothing": it resolves to the built-in
-	// defaults so the page can render and a save can create the file.
-	applyRuntimeOptionalProviderDefaults(&cfg, metadata, exists)
+	// A missing file is also unconfigured: inherited STT/TTS names must not
+	// make first-run setup look like the user selected Classic.
+	applyRuntimeOptionalProviderDefaults(&cfg, metadata)
 	applyVoiceModelProviderDefaults(&cfg, metadata)
 
 	applyRuntimeInstructionDefault(&cfg)
@@ -1407,7 +1391,6 @@ func loadResolvedConfig(path string) (Config, error) {
 	_, hasSelectedRecord := cfg.ModelProviders[provider]
 	cfg.ModelProviderDefaulted = provider == "" ||
 		(!metadata.IsDefined("model", "provider") && !hasSelectedRecord && strings.TrimSpace(cfg.Model.APIKey) == "")
-	applyWorkshopMainModelDefault(&cfg, metadata)
 
 	return cfg, nil
 }
@@ -1459,6 +1442,10 @@ func applyRuntimeInstructionDefault(cfg *Config) {
 }
 
 func decodeConfigFile(path string, cfg *Config) (toml.MetaData, error) {
+	return decodeStoredConfig(path, cfg, nil)
+}
+
+func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation) (toml.MetaData, error) {
 	var metadata toml.MetaData
 	var runtimeMap map[string]interface{}
 
@@ -1474,6 +1461,9 @@ func decodeConfigFile(path string, cfg *Config) (toml.MetaData, error) {
 		}
 		if err = validateGroupedConfigRoot(grouped); err != nil {
 			return toml.MetaData{}, err
+		}
+		if cleanup != nil {
+			*cleanup = pruneUnknownProviders(grouped)
 		}
 		runtimeMap = groupedConfigToRuntime(grouped)
 		encoded, err := toml.Marshal(runtimeMap)
@@ -2308,23 +2298,24 @@ func (t TelemetryConfig) EnvironmentOrDefault() string {
 	return "default"
 }
 
-// InputModeOrDefault returns the effective input mode. An unset mode is
-// inferred from the configured providers rather than defaulting to a fixed
-// value: speech providers are opt-in (see
-// applyRuntimeOptionalProviderDefaults), so a device that never configured
-// voice has no mode to fall back to. Returns "stt" when the classic pair is
-// configured, "realtime" when a realtime credential is present, and "" when
-// voice is unavailable and only the Web UI can reach the agent.
+// InputModeOrDefault honors an explicit choice. Otherwise prefer Realtime
+// when the selected provider has a credential, then a configured Classic pair.
 func (c Config) InputModeOrDefault() string {
-	mode := strings.TrimSpace(c.InputMode)
-	if mode != "" {
+	if mode := strings.TrimSpace(c.InputMode); mode != "" {
 		return strings.ToLower(mode)
+	}
+	// Runtime has already resolved the selected record and its environment
+	// reference. The editor keeps the record name and credentials separate.
+	if c.VoiceModel.Enabled() {
+		return defaultInputMode
+	}
+	if c.VoiceModel.ActiveProviderRecord == "" {
+		if record, ok := c.VoiceModelProviders[strings.TrimSpace(c.VoiceModel.Provider)]; ok && ProviderAPIKeyConfigured(record.APIKey) {
+			return defaultInputMode
+		}
 	}
 	if strings.TrimSpace(c.STT.Provider) != "" && strings.TrimSpace(c.TTS.Provider) != "" {
 		return "stt"
-	}
-	if c.VoiceModel.Enabled() {
-		return "realtime"
 	}
 	return ""
 }

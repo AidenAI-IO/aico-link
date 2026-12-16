@@ -108,8 +108,8 @@ Generated design tokens are excluded from Prettier; regenerate them with
   Per-field sequences reject obsolete results. Forms retain their own drafts
   across observations; blank secrets keep the saved credentials.
   When the device saves a new provider but fails to apply it, retries in the
-  same form update the saved record. If no main provider is selected and a
-  Workshop record already exists, the main model page opens the provider list.
+  same form update the saved record. Choose a provider from the main model
+  page, then select a model to activate it.
 - Schema-driven fields derive types, options and provider visibility from the
   backend. Schema is generated in process and shared across editor mounts within
   each app/profile, including concurrent reads and error retries.

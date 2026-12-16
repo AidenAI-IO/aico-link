@@ -3,8 +3,6 @@ package agent
 import (
 	"net/http"
 	"strings"
-
-	"aico-agent/internal/agent/workshop"
 )
 
 type sttProviderFactory func(Config, ProxyConfig, *http.Client, string) (STTClient, error)
@@ -16,16 +14,6 @@ type sttProviderDefinition struct {
 }
 
 var sttProviderDefinitions = []sttProviderDefinition{
-	{
-		providerType: workshop.Provider,
-		build: func(cfg Config, _ ProxyConfig, httpClient *http.Client, language string) (STTClient, error) {
-			model := strings.TrimSpace(cfg.STT.Model)
-			if model == "" {
-				model = workshop.STT
-			}
-			return NewOpenAIWhisperSTT(cfg.STT.APIKey, model, workshop.BaseURL, language, httpClient), nil
-		},
-	},
 	{
 		providerType: defaultSTTProvider,
 		aliases:      []string{"openai"},

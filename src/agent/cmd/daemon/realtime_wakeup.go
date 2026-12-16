@@ -898,7 +898,7 @@ func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Run
 		if turnType == "" {
 			turnType = "smart_turn_v2"
 		}
-	case realtimevoice.ProviderOpenAI, realtimevoice.ProviderAicoWorkshop:
+	case realtimevoice.ProviderOpenAI:
 		if turnType == "" {
 			turnType = "semantic_vad"
 		}

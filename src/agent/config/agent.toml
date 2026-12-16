@@ -227,7 +227,7 @@ model = "gpt-5.5"
 # - stt: device audio -> STT -> LLM -> TTS (Classic Mode)
 # - realtime: run the realtime voice model directly (Realtime Mode)
 [voice_settings.mode]
-input_mode = "stt"
+input_mode = "realtime"
 
 # Realtime voice configuration
 # Realtime voice model. When input_mode = "realtime", GPIO wakeup opens a
@@ -235,20 +235,22 @@ input_mode = "stt"
 # used when input_mode = "stt". In realtime mode, the voice model is
 # the non-blocking foreground agent; device and multi-step work is queued to
 # the legacy agent loop through create_agent_task.
-# [voice_settings.realtime.providers.qwen-main]
-# type = "qwen"
-# api_key = "$DASHSCOPE_API_KEY"
-# model = "qwen-audio-3.0-realtime-plus"
+# Set DASHSCOPE_API_KEY or enter a key in Config Web. Without a usable key,
+# the runtime falls back to the configured Classic pair below.
+[voice_settings.realtime.providers.qwen]
+type = "qwen"
+api_key = "$DASHSCOPE_API_KEY"
+# model = "qwen3.8-omni-flash-realtime"
 # workspace_id = ""
 # region = "cn-beijing" # or "ap-southeast-1"
 # endpoint = ""         # optional ws/wss endpoint override
-# voice = "longanqian"
+# voice = "Tina"
 # turn_detection = "smart_turn_v2" # or "smart_turn", "server_vad"
 # turn_detection_threshold = 0.5
 # turn_detection_silence_ms = 800
-#
-# [voice_settings.realtime]
-# provider = "qwen-main"
+
+[voice_settings.realtime]
+provider = "qwen"
 # enable_speech_emotion = true
 # input_audio_format = "pcm"
 # output_audio_format = "pcm"
