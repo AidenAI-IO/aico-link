@@ -669,16 +669,29 @@ def test_reload_handoff_failure_preserves_running_instance_and_releases_build(ap
     def fail(*args, **kwargs):
         raise RuntimeError("handoff failed")
 
+    save = app.store._save
+    unavailable = False
+
+    def save_until_start(data):
+        nonlocal unavailable
+        # Fail the starting transition and any compensating writes until recovery.
+        if data["instances"][instance_id]["status"] == "starting":
+            unavailable = True
+        if unavailable:
+            fail()
+        save(data)
+
     with monkeypatch.context() as patch:
         if failure == "save":
-            patch.setattr(app.store, "patch_instance", fail)
+            patch.setattr(app.store, "_save", save_until_start)
         else:
             patch.setattr(threading.Thread, "start", fail)
         with pytest.raises(RuntimeError, match="handoff failed"):
             app.instances.start(instance_id, rebuild=True)
     assert app.store.instance(instance_id) == original
     assert not fake.events
-    assert app.store.builds()[-1]["status"] == "failed"
+    expected = [] if failure == "save" else ["failed"]
+    assert [build["status"] for build in app.store.builds()] == expected
     app.instances.start(instance_id, rebuild=True)
     assert wait_settled(app, instance_id)["status"] == "running"
 

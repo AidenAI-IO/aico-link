@@ -145,43 +145,48 @@ class ImageManager:
         return self.build_payload(record) if record else None
 
     def start_build(self, tag: str | None = None) -> dict[str, Any]:
-        record = self.reserve_build(tag or default_tag(self.system, self.repo_root))
+        record = self.prepare_build(tag)
+        self.reserve_build(record)
         try:
             threading.Thread(
                 target=self.run_build, args=(record,), daemon=True, name=f"launcher-build-{record['id']}",
             ).start()
         except Exception as exc:
-            self.fail_build(record["id"], exc)
+            self.fail_build(record, exc)
             raise
         return self.build_payload(record)
 
-    def fail_build(self, build_id: str, exc: Exception) -> None:
-        self.store.patch_build(
-            build_id, status="failed", finished_at=now_iso(), error=str(exc) or exc.__class__.__name__,
-        )
+    def fail_build(
+        self, record: dict[str, Any], exc: Exception, *, restore_instance: dict[str, Any] | None = None,
+    ) -> None:
+        failed = dict(record, status="failed", finished_at=now_iso(), error=str(exc) or exc.__class__.__name__)
+        self.store.put_build(failed, instance=restore_instance)
 
-    def reserve_build(self, tag: str) -> dict[str, Any]:
+    def prepare_build(self, tag: str | None = None) -> dict[str, Any]:
+        """Prepare a build record without claiming the build slot."""
+        tag = validation.image_tag(tag) if tag else default_tag(self.system, self.repo_root)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        return {
+            "id": f"{stamp}-{os.urandom(3).hex()}",
+            "status": "running",
+            "image_ref": f"{IMAGE_REPOSITORY}:{tag}",
+            "tag": tag,
+            "started_at": now_iso(),
+            "finished_at": "",
+            "error": "",
+        }
+
+    def reserve_build(
+        self, record: dict[str, Any], *, instance: dict[str, Any] | None = None,
+    ) -> None:
         """Claim the single build slot before a reload stops a running instance."""
-        tag = validation.image_tag(tag)
-        image_ref = f"{IMAGE_REPOSITORY}:{tag}"
         with self._lock:
             for build in self.store.builds():
                 if build.get("status") == "running":
                     raise BuildConflict(
                         f"{build.get('image_ref')} is still building; wait for it to finish."
                     )
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            build_id = f"{stamp}-{os.urandom(3).hex()}"
-            record = {
-                "id": build_id,
-                "status": "running",
-                "image_ref": image_ref,
-                "tag": tag,
-                "started_at": now_iso(),
-                "finished_at": "",
-                "error": "",
-            }
-            return self.store.put_build(record)
+            self.store.put_build(record, instance=instance)
 
     def run_build(self, record: dict[str, Any], *, should_stop: Callable[[], bool] | None = None) -> bool:
         """Run a reserved build in the caller's worker."""
@@ -214,7 +219,7 @@ class ImageManager:
                     log.write(f"ERROR: {exc}\n")
             except OSError:
                 pass
-            self.fail_build(build_id, exc)
+            self.fail_build(record, exc)
             return False
 
 

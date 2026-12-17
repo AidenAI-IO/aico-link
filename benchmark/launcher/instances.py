@@ -29,7 +29,7 @@ from .bridges import (
     route_id,
 )
 from .docker import Docker, DockerError
-from .images import ImageManager, default_tag
+from .images import ImageManager
 from .net import host_proxy_args, no_proxy_value
 from .store import Store, now_iso
 from .system import ProcessQueryError, System
@@ -351,7 +351,7 @@ class InstanceManager:
     def start(self, instance_id: str, *, rebuild: bool = False) -> dict[str, Any]:
         # Git status can take seconds on a large checkout. Keep Stop responsive
         # while resolving the tag, then check the current instance under lock.
-        tag = default_tag(self.system, self.repo_root) if rebuild else None
+        build = self.images.prepare_build() if rebuild else None
         with self._lock:
             record = self._record(instance_id)
             status = record.get("status")
@@ -365,18 +365,21 @@ class InstanceManager:
             bridge.require_complete(dict((record.get("bridge") or {}).get("config") or {}), self.host)
             self._check_device(record)
             cancel = threading.Event()
-            build = self.images.reserve_build(tag) if tag is not None else None
-            starting = None
+            thread = threading.Thread(
+                target=self._run_start, args=(instance_id, cancel, build), daemon=True,
+                name=f"launcher-start-{instance_id}",
+            )
+            starting = dict(
+                record, status="starting", step="Preparing to reload" if build else "Preparing", error="",
+                reload_build_id=build["id"] if build else "",
+                device_type="", bridge_endpoint="", updated_at=now_iso(),
+            )
+            if build:
+                # A failed state save cannot leave a reservation without a worker.
+                self.images.reserve_build(build, instance=starting)
+            else:
+                self.store.put_instance(starting)
             try:
-                thread = threading.Thread(
-                    target=self._run_start, args=(instance_id, cancel, build), daemon=True,
-                    name=f"launcher-start-{instance_id}",
-                )
-                starting = self.store.patch_instance(
-                    instance_id, status="starting", step="Preparing to reload" if build else "Preparing", error="",
-                    reload_build_id=build["id"] if build else "",
-                    device_type="", bridge_endpoint="",
-                )
                 self._cancel[instance_id] = cancel
                 self._workers[instance_id] = thread
                 thread.start()
@@ -386,8 +389,8 @@ class InstanceManager:
                 self._workers.pop(instance_id, None)
                 self._cancel.pop(instance_id, None)
                 if build:
-                    self.images.fail_build(build["id"], exc)
-                if starting is not None:
+                    self.images.fail_build(build, exc, restore_instance=record)
+                else:
                     self.store.put_instance(record)
                 raise
         return self.payload(starting)
