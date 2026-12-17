@@ -754,6 +754,72 @@ func TestRealtimeBusyInterruptionClearsExplicitToolContinuation(t *testing.T) {
 	requireBusyEvent(t, events, agent.RealtimeChatEventDone)
 }
 
+func TestRealtimeBusyBargeInPreservesSessionTools(t *testing.T) {
+	sink := &lockedSemanticSink{}
+	busyTestSemanticSink = sink
+	oldStarter := realtimeToolCallStarter
+	t.Cleanup(func() {
+		realtimeToolCallStarter = oldStarter
+		busyTestSemanticSink = nil
+	})
+	var finish func()
+	started := make(chan context.Context, 2)
+	realtimeToolCallStarter = func(ctx context.Context, _ realtimeVoiceToolExecutor, call realtimevoice.Event, results chan<- realtimeToolResult, done func()) {
+		defer done()
+		if call.CallID == "sleep" {
+			finish = func() { results <- realtimeToolResult{call: call, output: "done"} }
+		}
+		started <- ctx
+	}
+	s, _, _ := startBusyTestSessionWithCapabilities(t, 5*time.Second, false, nil, 0, realtimevoice.Capabilities{
+		EmitsSpeechEvents: true, ToolsSurviveInterruption: true,
+	})
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "old"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "old", CallID: "sleep", Name: "shell", Arguments: `{"command":"sleep 5"}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventInterruption, ResponseID: "old"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "old", Status: "cancelled"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "new"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "new", CallID: "other", Name: "shell", Arguments: "{}"}
+	waitForTool := func() context.Context {
+		select {
+		case ctx := <-started:
+			return ctx
+		case <-time.After(2 * time.Second):
+			t.Fatal("tool did not start")
+			return nil
+		}
+	}
+	old, other := waitForTool(), waitForTool()
+	if old.Err() != nil {
+		t.Fatal("barge-in cancelled the running shell")
+	}
+	finish()
+	select {
+	case <-s.toolResults:
+	case <-time.After(time.Second):
+		t.Fatal("missing late tool output")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, ResponseID: "new", CallID: "other"}
+	select {
+	case <-other.Done():
+	case <-time.After(time.Second):
+		t.Fatal("explicit tool cancellation was ignored")
+	}
+	select {
+	case <-s.created:
+		t.Fatal("late tool result started a new reply")
+	default:
+	}
+	for _, event := range sink.snapshot() {
+		if event.Kind == streamcontract.EventToolCompleted && event.ResponseID == "old" && event.CallID == "sleep" {
+			return
+		}
+	}
+	t.Fatal("missing UI completion for the original shell call")
+}
+
 func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
 	type heldTool struct {
 		ctx     context.Context

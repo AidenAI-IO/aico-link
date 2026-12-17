@@ -88,8 +88,22 @@ export function groupConversationItems(
   messages: ConversationMessage[],
 ): ConversationItem[] {
   const items: ConversationItem[] = [];
+  const pending = new Map<string, ConversationMessage[]>();
   let group: Extract<ConversationItem, { type: "tools" }> | null = null;
   messages.forEach((message, index) => {
+    // A voice turn can separate a running tool from its result. Keep the
+    // original row without moving the intervening messages or changing the log.
+    const invocation = message.tool_call_id
+      ? JSON.stringify([message.request_id, message.tool_call_id])
+      : undefined;
+    if (invocation && message.type === "tool_result") {
+      const original = pending.get(invocation);
+      if (original) {
+        original.push(message);
+        pending.delete(invocation);
+        return;
+      }
+    }
     if (
       isToolMessage(message) ||
       (group &&
@@ -102,6 +116,8 @@ export function groupConversationItems(
         items.push(group);
       }
       group.messages.push(message);
+      if (invocation && message.type === "tool_call")
+        pending.set(invocation, group.messages);
     } else {
       group = null;
       items.push({ type: "message", message });

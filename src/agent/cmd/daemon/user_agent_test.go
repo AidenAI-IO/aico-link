@@ -190,7 +190,7 @@ func TestUserAgentUsesExistingQueueAndActionSchemaInBothModes(t *testing.T) {
 	}
 	next := cfg
 	next.InputMode = "realtime"
-	next.VoiceModel.UseBackendAgent = false
+	next.VoiceModel.UseBackendAgent = true
 	var realtimeAction map[string]any
 	for _, definition := range realtimeVoiceToolDefinitions(next, runtime) {
 		if definition.Name == realtimeResponseUserActionTool {
@@ -212,6 +212,64 @@ func TestUserAgentUsesExistingQueueAndActionSchemaInBothModes(t *testing.T) {
 	}
 	if lifecycle.tasks != tasks || tasks.DeliveryQueue() != queue {
 		t.Fatal("engine selection replaced the task queue")
+	}
+}
+
+func TestUserAgentMossMatchesRealtimeToolsWithSharedWorkers(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "realtime"
+	cfg.Model.Provider = "fake"
+	cfg.VoiceModel.Provider = "moss-main"
+	cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"moss-main": {Type: "moss"}}
+	cfg.VoiceModel.UseBackendAgent = true
+	r, err := agent.NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err := r.PrepareRoutines(); err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "report ready"})
+	defer tasks.Close()
+	r.SetWorkerTasks(tasks, classicTaskTools(r, tasks)...)
+
+	for _, backend := range []bool{true, false} {
+		cfg.VoiceModel.UseBackendAgent = backend
+		reference := cfg
+		reference.VoiceModel.Provider = "gemini"
+		session, executor := realtimeSessionSetup(cfg, r, tasks, false)
+		want := realtimeProviderSessionConfig(reference, r)
+		if !reflect.DeepEqual(session.Tools, want.Tools) {
+			t.Fatalf("Moss and Gemini differ in tools with use_backend_agent=%t", backend)
+		}
+		reference.VoiceModel.Provider = "volcengine"
+		if session.Instructions != realtimeProviderSessionConfig(reference, r).Instructions {
+			t.Fatalf("Moss and Seed differ in voice-only instructions with use_backend_agent=%t", backend)
+		}
+		if containsRealtimeVoiceTool(session.Tools, realtimeCreateTaskTool) != backend ||
+			containsRealtimeVoiceTool(session.Tools, "shell") == backend {
+			t.Fatalf("wrong tool ownership with use_backend_agent=%t", backend)
+		}
+		var schedules int
+		for _, tool := range session.Tools {
+			if tool.Name == "schedule" {
+				schedules++
+			}
+		}
+		if schedules != 1 {
+			t.Fatalf("got %d schedule declarations, want one", schedules)
+		}
+		if backend {
+			output := executor.call(context.Background(), realtimeCreateTaskTool, `{"task":"prepare report"}`)
+			var created agenttask.Task
+			if err := json.Unmarshal([]byte(output), &created); err != nil || created.ID == "" {
+				t.Fatalf("create_agent_task result: %s", output)
+			}
+		} else if output := executor.call(context.Background(), "shell", `{"command":"printf moss-shell-ok"}`); !strings.Contains(output, "moss-shell-ok") {
+			t.Fatalf("shell result: %s", output)
+		}
 	}
 }
 

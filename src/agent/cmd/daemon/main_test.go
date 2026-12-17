@@ -860,7 +860,7 @@ func TestRealtimeDeviceCLIShellReturnsScreenshot(t *testing.T) {
 	tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{}, agent.WithScreenProvider(realtimeFixtureScreen(frame.Bytes())))
 	runtime := agent.NewRuntimeWithDeps(cfg, nil, nil, tools, agent.NewSkillIndex())
 	defer runtime.Close()
-	executor := newRealtimeVoiceToolExecutor(runtime, nil, runtime.AvailableTools())
+	_, executor := realtimeSessionSetup(cfg, runtime, nil, false)
 	// Exercise the CLI's scoped request protocol without requiring an installed binary.
 	args, err := json.Marshal(map[string]string{"command": `curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["wait","0"]' "$AICO_DEVICE_CLI_URL/command"`})
 	if err != nil {

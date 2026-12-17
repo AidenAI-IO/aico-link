@@ -450,7 +450,7 @@ type VoiceModelConfig struct {
 	// would otherwise use are exposed directly to the realtime model. Provider
 	// reasoning is determined independently by the provider/model.
 	// Runtime decisions should use Config.UseBackendAgentEffective so providers
-	// that cannot support backend delegation (Moss Live) stay foreground-only
+	// that cannot support backend delegation stay foreground-only
 	// without rewriting this stored value.
 	UseBackendAgent      bool   `toml:"use_backend_agent,omitempty"`
 	ActiveProviderRecord string `toml:"-"`

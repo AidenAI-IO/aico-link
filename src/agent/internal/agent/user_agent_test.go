@@ -21,6 +21,43 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.InputMode = "stt"
+	cfg.Model.Provider = "fake"
+	r, err := NewUserAgent(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := r.ConfigSnapshot()
+	next.InputMode = "realtime"
+	next.VoiceModel.Provider = "moss"
+	next.VoiceModel.UseBackendAgent = true
+	if err := r.ApplyConfigSnapshot(next); err != nil {
+		r.Close()
+		t.Fatal(err)
+	}
+	mode, _ := r.userController.Snapshot()
+	applied := r.ConfigSnapshot()
+	r.Close()
+	if mode != useragent.Realtime || applied.RealtimeProviderType() != "moss" {
+		t.Fatalf("applied mode %q, provider %q", mode, applied.RealtimeProviderType())
+	}
+	if !applied.UseBackendAgentEffective() {
+		t.Fatal("switching to Moss disabled the configured backend agent")
+	}
+
+	restarted, err := NewUserAgent(applied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if mode, _ := restarted.userController.Snapshot(); mode != useragent.Realtime {
+		t.Fatalf("restarted in mode %q, want realtime", mode)
+	}
+}
+
 func TestUserAgentClassicTurnState(t *testing.T) {
 	for name, busy := range map[string]bool{"available": false, "worker active": true} {
 		t.Run(name, func(t *testing.T) {

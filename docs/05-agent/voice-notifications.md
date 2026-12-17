@@ -80,7 +80,7 @@ runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, err)
 
 Only completed playback records a reminder as delivered. Failed or canceled playback makes the current condition eligible again. Delivery tokens include the active cycle and selected severity snapshot, so a delayed callback cannot acknowledge a newer cycle or a severity upgrade that occurred during playback.
 
-Realtime notification consumers call `PrepareNotification` when the session is idle. The returned text is sent as a private Realtime item and the consumer reports the Realtime response status with the same delivery token after playback completes. Notification responses do not enter local user history or execute tools. A user interruption or a non-completed Realtime response leaves the notification pending for retry.
+Realtime notification consumers call `PrepareNotification` when the session is idle. `NotificationSender.SendNotification` sends the reminder as session-level commentary on Moss Live, as prepared speech on Seed, or as a private text item on text providers. The consumer reports the Realtime response status with the same delivery token after playback completes. Notification responses do not enter local user history or execute tools. A user interruption or a non-completed Realtime response leaves the notification pending for retry.
 
 Streaming replies that have already emitted speech are not modified. Their pending reminder remains available for the next non-streamed, appendable reply.
 
