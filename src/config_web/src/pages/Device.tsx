@@ -103,6 +103,7 @@ export function AdvancedPage({ model, navigate }: PageProps) {
         <Row
           label={msg('advanced.terminal', '终端')}
           description={msg('advanced.terminal_hint', '设备命令行')}
+          disabled={stale || !lan?.password_set}
           chevron
           onPress={() => {
             if (isEmbedded()) window.location.href = terminalUrl();

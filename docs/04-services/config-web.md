@@ -17,6 +17,10 @@ device-management calls are served directly by Config Web on port `80`. The
 page does not construct cross-port Agent URLs, so Docker host-port overrides
 and USB-ECM access use the same API behavior.
 
+Advanced → Terminal is available once Config Web confirms that a device
+password is set. In the companion app, going back from the terminal returns
+to the settings WebView that opened it.
+
 ## Frontend Development
 
 The frontend uses React, TypeScript, Jotai and Vite. Build static assets with

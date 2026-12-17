@@ -56,6 +56,7 @@ export function Row({
   descriptionTone,
   descriptionFlush = false,
   loading = false,
+  disabled = false,
 }: {
   label?: TextSpec;
   value?: TextSpec | null;
@@ -72,20 +73,21 @@ export function Row({
   /** Put the description on its own full-width line under the title, left-aligned with the card. */
   descriptionFlush?: boolean;
   loading?: boolean;
+  disabled?: boolean;
 }) {
-  const press = onPress
-    ? {
-        role: 'button',
-        tabIndex: 0,
-        onClick: onPress,
-        onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
-          if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
-            event.preventDefault();
-            onPress();
-          }
-        },
-      }
-    : {};
+  const press =
+    onPress && !disabled
+      ? {
+          tabIndex: 0,
+          onClick: onPress,
+          onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+            if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
+              event.preventDefault();
+              onPress();
+            }
+          },
+        }
+      : {};
   const descriptionNode =
     description != null ? (
       <Text
@@ -119,8 +121,10 @@ export function Row({
   );
   return (
     <div
-      className={`ds-row ${onPress ? 'ds-row--tappable' : ''} ${description != null ? 'ds-row--described' : ''} ${descriptionFlush ? 'ds-row--flush-help' : ''} ${className}`}
+      className={`ds-row ${onPress && !disabled ? 'ds-row--tappable' : ''} ${disabled ? 'ds-row--disabled' : ''} ${description != null ? 'ds-row--described' : ''} ${descriptionFlush ? 'ds-row--flush-help' : ''} ${className}`}
       data-action={action}
+      role={onPress ? 'button' : undefined}
+      aria-disabled={disabled || undefined}
       aria-busy={loading || undefined}
       {...press}
     >
