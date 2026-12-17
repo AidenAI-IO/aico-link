@@ -208,7 +208,8 @@ def test_rubric_only_task_does_not_require_environment_state_endpoint(tmp_path, 
     class Daemon:
         def execute(self, *args, **kwargs):
             return successful_execution()
-    task = comparison_suite(SUITE.with_name("mobilegym_basic.json")).tasks[0]
+    suite = comparison_suite(SUITE.with_name("mobilegym_basic.json"))
+    task = next(t for t in suite.tasks if not t.environment_assertions)
     result = operations.OperationAdapter(daemon=Daemon(), environment_url="http://env").execute_operation(
         task.prompt, 10, tmp_path, threading.Event(), task)
     assert result.pre_screenshot.exists() and result.post_screenshot.exists()

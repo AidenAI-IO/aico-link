@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -242,9 +243,42 @@ def _stop_service(payload: dict[str, Any] | None) -> None:
     pid = payload.get("pid")
     if isinstance(pid, int) and pid > 0:
         try:
-            os.kill(pid, signal.SIGTERM)
+            if payload.get("type") == "mobilegym-env":
+                _stop_phone_bridge(pid)
+            else:
+                os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+
+
+def _stop_phone_bridge(pid: int) -> None:
+    """Wait for lease cleanup before the workflow tears down its API.
+
+    start-mobilegym-env detaches the bridge, so this process cannot waitpid it.
+    Linux pidfds also report exit when an orphan has not yet been reaped.
+    """
+    try:
+        fd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
+    except ProcessLookupError:
+        return
+    except OSError:
+        fd = None
+    try:
+        os.kill(pid, signal.SIGTERM)
+        if fd is not None:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            if poller.poll(90_000):
+                return
+        else:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                os.kill(pid, 0)  # ProcessLookupError is handled by _stop_service.
+                time.sleep(0.1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    raise RuntimeError(f"MobileGym bridge {pid} did not exit within 90 seconds")
 
 
 def _stop_daemon_projects_by_run_id(run_id: str) -> None:

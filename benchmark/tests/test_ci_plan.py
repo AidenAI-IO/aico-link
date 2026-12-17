@@ -601,3 +601,32 @@ def test_phone_service_key_only_reaches_mobilegym_bridge(monkeypatch):
     env = {"MOBILEGYM_PHONE_API_URL": "http://phone", "MOBILEGYM_API_KEY": "service-key"}
     assert run_case_module.run_case(case, run_id="remote", environment=env) == 0
     assert stopped == [service]
+
+
+@pytest.mark.skipif(not hasattr(run_case_module.os, "pidfd_open"), reason="Linux CI process lifecycle")
+def test_ci_waits_for_detached_bridge_cleanup_before_stopping_api(tmp_path):
+    import subprocess
+    import sys
+
+    released = tmp_path / "released"
+    program = """
+import signal, sys, time
+from pathlib import Path
+
+def stop(*_):
+    time.sleep(0.15)
+    Path(sys.argv[1]).touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+signal.pause()
+"""
+    with subprocess.Popen([sys.executable, "-c", program, str(released)], stdout=subprocess.PIPE) as bridge:
+        try:
+            assert bridge.stdout.readline() == b"ready\n"
+            run_case_module._stop_service({"type": "mobilegym-env", "pid": bridge.pid})
+            assert released.exists()
+        finally:
+            if bridge.poll() is None:
+                bridge.kill()

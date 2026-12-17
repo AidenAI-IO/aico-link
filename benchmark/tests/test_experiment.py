@@ -35,7 +35,10 @@ class FakeAgent:
             raise RuntimeError("adapter unavailable")
         if self.stop:
             self.stop.set()
-        return Execution(history=[
+        # Model the clock fixture. Keep Scroll Lab state unavailable to exercise
+        # the distinction between missing evidence and a retryable judge error.
+        state = {"apps": {"clock": {"alarms": [{} for _ in range(7)]}}} if task.id == "clock_count_alarms" else None
+        return Execution(environment_state=state, history=[
             {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
             {"type": "tool_result", "content": "screen captured"},
             {"type": "assistant", "content": "Done"},

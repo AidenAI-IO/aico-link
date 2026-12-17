@@ -81,6 +81,10 @@ jq '[.items[] | {title: .title.zh, preview: .preview.zh}]' \
 uv run python scripts/generate_mobilegym_scroll_sweep.py
 ```
 
+In `mobilegym_basic.json`, the alarm task checks the full simulator list length.
+The judge compares the reported total with all seven entries, including disabled
+alarms and entries scrolled out of view. Review the rubric if the fixture changes.
+
 Use `benchmark/suites/mobilegym_scroll_regression.json` for the two fixed
 Scroll Lab targets (positions 24 and 83). Final selection and irreversible
 scroll overshoot are checked through `/state` and `/route`. The 100-depth
