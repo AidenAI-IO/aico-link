@@ -75,7 +75,11 @@ func (d *HIDDevice) Path() string {
 func (d *HIDDevice) Write(data []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.writeLocked(data)
+	err := d.writeLocked(data)
+	if hidShouldRetryWrite(err) || errors.Is(err, syscall.ENXIO) {
+		return &Error{Kind: ErrHIDDisconnected, Err: err}
+	}
+	return err
 }
 
 func (d *HIDDevice) writeLocked(data []byte) error {
@@ -92,17 +96,18 @@ func (d *HIDDevice) writeLocked(data []byte) error {
 		// unix.Write returns n == -1 with the errno, so n <= 0 means nothing
 		// was written and the report can be resent on a fresh descriptor.
 		if n <= 0 && hidShouldRetryWrite(err) {
-			if reopenErr := d.ensureOpenLocked(); reopenErr == nil {
-				n2, retryErr := d.writeOnceLocked(data)
-				if retryErr == nil && n2 == len(data) {
-					return nil
-				}
-				d.closeLocked()
-				if retryErr != nil {
-					return fmt.Errorf("write %s: %w", d.path, retryErr)
-				}
-				return fmt.Errorf("write %s: short write after retry (%d/%d bytes)", d.path, n2, len(data))
+			if reopenErr := d.ensureOpenLocked(); reopenErr != nil {
+				return fmt.Errorf("write %s: %w (reopen failed: %w)", d.path, err, reopenErr)
 			}
+			n2, retryErr := d.writeOnceLocked(data)
+			if retryErr == nil && n2 == len(data) {
+				return nil
+			}
+			d.closeLocked()
+			if retryErr == nil {
+				retryErr = fmt.Errorf("%w after retry (%d/%d bytes)", io.ErrShortWrite, n2, len(data))
+			}
+			return fmt.Errorf("write %s: %w (initial error: %w)", d.path, retryErr, err)
 		}
 		return fmt.Errorf("write %s: %w", d.path, err)
 	}
@@ -194,14 +199,15 @@ func (d *HIDDevice) ensureOpenLocked() error {
 		// (e.g. USB host suspended the connection). Try to trigger a USB composite refresh.
 		if errors.Is(err, syscall.ENXIO) {
 			logging.Warnf("agent", "mnk", "HID open %s returned ENXIO; refreshing the USB composite (udc=%s)", d.path, readUDCStateForLog())
-			refreshErr := triggerUSBCompositeRefresh()
-			if refreshErr == nil {
-				// Wait briefly for the gadget to rebind and reach configured state
-				time.Sleep(usbCompositeRebindDelay)
-				f, err = opener(d.path)
-			} else {
-				// Propagate watchdog refresh failure so it remains diagnosable
-				return fmt.Errorf("open %s: USB composite refresh failed: %w (original error: %v)", d.path, refreshErr, err)
+			if refreshErr := triggerUSBCompositeRefresh(); refreshErr != nil {
+				return fmt.Errorf("open %s: %w (original error: %w)", d.path, refreshErr, err)
+			}
+			// Keep ENXIO available for disconnect classification if the rebind fails.
+			time.Sleep(usbCompositeRebindDelay)
+			initialErr := err
+			f, err = opener(d.path)
+			if err != nil {
+				return fmt.Errorf("reopen %s after USB refresh: %w (original error: %w)", d.path, err, initialErr)
 			}
 		}
 		if err != nil {

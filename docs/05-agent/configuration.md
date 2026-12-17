@@ -551,6 +551,7 @@ fields use the defaults below.
 [conversation_settings.termination_policy]
 enabled = true
 max_seconds = 0
+device_no_effect_limit = 4
 repeat_action_limit = 3
 same_result_limit = 3
 soft_notice_stall_score = 2
@@ -563,6 +564,7 @@ parse_failure_limit = 3
 | ---------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
 | `enabled`                    | `true`  | Enable loop notices and policy checks for execution budgets and parse failures                                                       |
 | `max_seconds`                | `0`     | Wall-clock budget per instruction; `0` disables the time budget, and a consumed steer starts a fresh budget |
+| `device_no_effect_limit`     | `4`     | Stop after this many foreground Device CLI shells send UI input without a visible change. The Agent warns halfway through the limit. |
 | `repeat_action_limit`        | `3`     | Repeated call threshold for the stronger notice on non-UI loops |
 | `same_result_limit`          | `3`     | Number of repeated identical results considered stalled                                                     |
 | `soft_notice_stall_score`    | `2`     | Stall score that injects a one-shot strategy-change notice                                                  |
@@ -573,8 +575,14 @@ parse_failure_limit = 3
 The three stall-score thresholds must satisfy
 `soft_notice_stall_score < restrict_tools_stall_score < terminate_stall_score`.
 
-The loop guard only catches obvious loops; whether an action worked is for the
-model to judge from its screenshot. A UI action (tap, swipe, key press, text
+For [Device CLI](device-cli.md) in the backend Agent loop, the default policy
+warns after two unchanged results and stops after four. A visible change,
+including one observed later by `look` or `wait`, or a new user steer resets
+the count. Observations alone never increment it. If the HID driver reports
+a lost input connection after recovery, the Agent stops at the end of that shell
+even if the shell reports success.
+
+For direct UI tools, a UI action (tap, swipe, key press, text
 entry, app launch) counts toward a loop only when it repeats the previous UI
 action exactly and leaves the screen identical to what that action left, with
 no progress-grid block changed. Tools called in between, such as `screenshot`
@@ -585,8 +593,7 @@ repeated action that changes the screen starts a new streak.
 For other tools, repeating the same call adds 1 to the stall score and getting
 the same result again adds 2. Identical screenshots count as the same result.
 A new result resets the score. The guard adds notices at
-`soft_notice_stall_score` and `restrict_tools_stall_score`. Repeated actions
-and stalls only produce notices. Iteration limits, configured time budgets,
+`soft_notice_stall_score` and `restrict_tools_stall_score`. These general stall scores only produce notices. Iteration limits, configured time budgets,
 cancellation, and repeated parse failures can still stop the run.
 
 ## `[model_settings.providers.<name>]`
