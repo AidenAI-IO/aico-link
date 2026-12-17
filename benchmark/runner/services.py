@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -27,7 +28,7 @@ from runner.adb_android_environment import (
     terminate_pid,
 )
 from runner.desktop_environment import pid_alive as desktop_pid_alive, start_desktop_bridge_process, terminate_pid as terminate_desktop_pid, wait_for_desktop_bridge
-from runner.environment import mobilegym_bridge_bind_host
+from runner.environment import mobilegym_bridge_bind_host, start_remote_bridge
 from runner.webui import (
     BENCHMARK_ROOT,
     DEFAULT_BASE_CONFIG_DIR,
@@ -84,13 +85,15 @@ def add_service_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
 
     p_mobilegym = subparsers.add_parser(
         "start-mobilegym-env",
-        help="Start a MobileGym simulator and bridge environment Docker container.",
+        help="Start a MobileGym Bridge using a local container or remote phones.",
     )
-    p_mobilegym.add_argument("--name", default="", help="Stable name suffix for the environment container")
+    p_mobilegym.add_argument("--name", default="", help="Stable name suffix for the environment")
     p_mobilegym.add_argument("--runs-dir", default=str(DEFAULT_CLI_RUNS_DIR))
     p_mobilegym.add_argument("--envs", "--parallel-envs", dest="parallel_envs", type=int, default=1)
     p_mobilegym.add_argument("--web-port", type=int, default=0, help="Host port for the MobileGym web UI (default: auto)")
     p_mobilegym.add_argument("--bridge-port", type=int, default=0, help="Host port for the bridge API (default: auto)")
+    p_mobilegym.add_argument("--phone-api-url", default="", help="Allocate phones from a standalone MobileGym API")
+    p_mobilegym.add_argument("--phone-api-timing", action="store_true", help="Log remote phone request timings")
     p_mobilegym.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
     p_mobilegym.add_argument("--no-build-mobilegym-image", action="store_true")
     p_mobilegym.add_argument("--ready-timeout-sec", type=int, default=DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC)
@@ -301,6 +304,28 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
     service_dir = Path(args.runs_dir) / service_id
     log_path = service_dir / "mobilegym-env.log"
     service_dir.mkdir(parents=True, exist_ok=True)
+
+    if getattr(args, "phone_api_url", ""):
+        if web_port:
+            print("Error: --web-port is unavailable with --phone-api-url", file=sys.stderr)
+            return 2
+        try:
+            proc, url = start_remote_bridge(
+                phone_api_url=args.phone_api_url, parallel_envs=args.parallel_envs,
+                bridge_port=bridge_port, log_path=log_path, ready_timeout_sec=args.ready_timeout_sec,
+                timing=args.phone_api_timing,
+            )
+        except Exception as exc:
+            print(f"Error: failed to start MobileGym environment: {exc}", file=sys.stderr)
+            return 1
+        payload = {
+            "type": "mobilegym-env", "environment_url": url, "docker_environment_url": endpoint_for_docker(url),
+            "web_url": "", "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
+            "logs_command": f"tail -f {shlex.quote(str(log_path))}", "stop_command": f"kill -TERM {proc.pid}",
+            "agent_daemon_command": f"uv run python -m runner start-agent-daemon --environment-bridge-endpoint {url}",
+        }
+        _print_mobilegym_payload(payload, json_output=bool(args.json))
+        return 0
 
     try:
         ensure_mobilegym_image(args.mobilegym_image, not args.no_build_mobilegym_image, log_path)
@@ -611,8 +636,9 @@ def _print_mobilegym_payload(payload: dict[str, Any], *, json_output: bool) -> N
     _print_kv("docker_environment_url", payload["docker_environment_url"])
     _print_kv("web_url", payload["web_url"])
     _print_kv("parallel_envs", payload["parallel_envs"])
-    _print_kv("container_id", payload["container_id"])
-    _print_kv("container_name", payload["container_name"])
+    for field in ("container_id", "container_name", "pid"):
+        if field in payload:
+            _print_kv(field, payload[field])
     _print_kv("log_path", payload["log_path"])
     _print_kv("logs_command", payload["logs_command"])
     _print_kv("stop_command", payload["stop_command"])

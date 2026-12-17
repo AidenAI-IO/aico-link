@@ -142,6 +142,8 @@ class WebUIConfig:
     build_mobilegym_image: bool = True
     daemon_ready_timeout_sec: int = DEFAULT_DAEMON_READY_TIMEOUT_SEC
     mobilegym_ready_timeout_sec: int = DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC
+    phone_api_url: str = ""
+    phone_api_timing: bool = False
 
 
 @dc.dataclass
@@ -216,6 +218,8 @@ class BenchmarkWebApp:
         self.env_manager = EnvironmentManager(
             runs_dir=config.runs_dir,
             mobilegym_image=config.mobilegym_image,
+            phone_api_url=config.phone_api_url,
+            phone_api_timing=config.phone_api_timing,
             build_mobilegym_image=config.build_mobilegym_image,
             ready_timeout_sec=config.mobilegym_ready_timeout_sec,
             repo_root=REPO_ROOT,
@@ -410,11 +414,15 @@ class BenchmarkWebApp:
         environments.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return environments
 
+    @property
+    def default_mobilegym_envs(self) -> int:
+        return 1 if self.config.phone_api_url else DEFAULT_MOBILEGYM_PARALLEL_ENVS
+
     def start_mobilegym_environment(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip() or "MobileGym"
         parallel_envs = parse_positive_int(
             payload.get("parallel_envs"),
-            default=DEFAULT_MOBILEGYM_PARALLEL_ENVS,
+            default=self.default_mobilegym_envs,
             field="parallel_envs",
         )
         env = self.env_manager.start_mobilegym(name=name, parallel_envs=parallel_envs)
@@ -2783,7 +2791,7 @@ class WebHandler(BaseHTTPRequestHandler):
             if handle_experiment_request(self, path):
                 return
         if path == "/":
-            self._send_html(INDEX_HTML)
+            self._send_html(INDEX_HTML.replace("__MOBILEGYM_ENVS__", str(self.server.app.default_mobilegym_envs)))
             return
         if path == "/api/suites":
             self._send_json({"suites": self.server.app.list_suites()})
@@ -3105,6 +3113,8 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-config-dir", default=str(DEFAULT_BASE_CONFIG_DIR))
     parser.add_argument("--agent-config", default="")
     parser.add_argument("--daemon-image", default=DEFAULT_DAEMON_IMAGE)
+    parser.add_argument("--phone-api-url", default="", help="Allocate phones from a standalone MobileGym API")
+    parser.add_argument("--phone-api-timing", action="store_true")
     parser.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
     parser.add_argument("--no-build-daemon-image", action="store_true")
     parser.add_argument("--no-build-mobilegym-image", action="store_true")
@@ -3117,6 +3127,8 @@ def cli(argv: list[str] | None = None) -> int:
             agent_config_path=Path(args.agent_config) if args.agent_config else None,
             daemon_image=args.daemon_image,
             mobilegym_image=args.mobilegym_image,
+            phone_api_url=args.phone_api_url,
+            phone_api_timing=args.phone_api_timing,
             build_daemon_image=not args.no_build_daemon_image,
             build_mobilegym_image=not args.no_build_mobilegym_image,
         ),
@@ -4114,7 +4126,7 @@ INDEX_HTML = r"""<!doctype html>
             <div id="mobilegymPanel" class="env-panel" hidden>
               <div class="form-grid">
                 <div class="field"><label for="mobilegymName">Name</label><input id="mobilegymName" placeholder="MobileGym" autocomplete="off"></div>
-                <div class="field"><label for="mobilegymParallelEnvs">Envs</label><input id="mobilegymParallelEnvs" type="number" min="1" step="1" value="5"></div>
+                <div class="field"><label for="mobilegymParallelEnvs">Envs</label><input id="mobilegymParallelEnvs" type="number" min="1" step="1" value="__MOBILEGYM_ENVS__"></div>
                 <button id="startMobileGym" class="primary" type="button">Start MobileGym</button>
               </div>
             </div>
@@ -4435,7 +4447,8 @@ INDEX_HTML = r"""<!doctype html>
 
     async function startMobileGym(){
       const name = document.getElementById('mobilegymName').value.trim() || 'MobileGym';
-      const parallelEnvs = Math.max(1, parseInt(document.getElementById('mobilegymParallelEnvs').value || '5', 10) || 5);
+      const envCount = document.getElementById('mobilegymParallelEnvs');
+      const parallelEnvs = Math.max(1, parseInt(envCount.value || envCount.defaultValue, 10));
       const button = document.getElementById('startMobileGym');
       const previous = button.textContent;
       button.disabled = true;

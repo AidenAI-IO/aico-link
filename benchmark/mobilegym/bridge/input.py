@@ -93,6 +93,9 @@ class SimulatorInput:
 
     async def text(self, text: str) -> None:
         # Native key events preserve editing/undo semantics needed by the probe.
+        if callable(send := getattr(self.env, "send_input", None)):
+            await send("text", text=text)
+            return
         await self.page.keyboard.type(text)
 
     async def keypress(self, keys: list[str]) -> None:
@@ -114,6 +117,9 @@ class SimulatorInput:
                 chord.append(normalized)
             else:
                 raise ValueError(f"unsupported simulator keyboard key: {key!r}")
+        if callable(send := getattr(self.env, "send_input", None)):
+            await send("press", keys=chord)
+            return
         if sorted(chord) == ["Control", "v"]:
             # The browser's native paste reads the host clipboard. On a phone,
             # keyboard paste reads the system clipboard that apps (including the
@@ -125,6 +131,9 @@ class SimulatorInput:
         await self.page.keyboard.press("+".join(chord))
 
     async def dismiss_panel(self) -> None:
+        if callable(send := getattr(self.env, "send_input", None)):
+            await send("dismiss_panel")
+            return
         await self.page.evaluate(_DISMISS_PANEL)
 
     async def contact(self, operation: str, point: dict[str, float]) -> None:

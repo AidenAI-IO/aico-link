@@ -349,8 +349,6 @@ def _handler_for(bridge: BridgeServer):
             foreground_app_id = _foreground_app_id(payload)
             aico_app_payload = payload.get("aico_app", {} if bridge.default_aico_app else None)
             aico_app = parse_aico_app_config(aico_app_payload)
-            if aico_app is not None and not getattr(bridge.state.env, "supports_aico_app", True):
-                raise ValueError("The selected MobileGym backend does not support aico_app")
             initial_state = parse_initial_state(payload.get("initial_state"))
 
             def setup() -> dict[str, Any]:

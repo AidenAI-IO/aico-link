@@ -235,6 +235,8 @@ def cli(argv: list[str] | None = None) -> int:
     p_webui.add_argument("--base-config-dir", default=str(REPO_ROOT / "benchmark" / "config"))
     p_webui.add_argument("--agent-config", default="")
     p_webui.add_argument("--daemon-image", default="aico-agent-daemon:local")
+    p_webui.add_argument("--phone-api-url", default="", help="Allocate phones from a standalone MobileGym API")
+    p_webui.add_argument("--phone-api-timing", action="store_true")
     p_webui.add_argument("--mobilegym-image", default="aico-mobilegym-simulator:py311")
     p_webui.add_argument("--no-build-daemon-image", action="store_true")
     p_webui.add_argument("--no-build-mobilegym-image", action="store_true")
@@ -286,6 +288,10 @@ def cli(argv: list[str] | None = None) -> int:
             "--daemon-image", args.daemon_image,
             "--mobilegym-image", args.mobilegym_image,
         ]
+        if args.phone_api_url:
+            forwarded.extend(["--phone-api-url", args.phone_api_url])
+        if args.phone_api_timing:
+            forwarded.append("--phone-api-timing")
         if args.agent_config:
             forwarded.extend(["--agent-config", args.agent_config])
         if args.no_build_daemon_image:

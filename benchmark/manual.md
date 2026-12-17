@@ -1212,8 +1212,18 @@ Common parameters:
 | `--web-port` | auto | MobileGym web page port |
 | `--bridge-port` | auto | Bridge API port |
 | `--mobilegym-image` | `aico-mobilegym-simulator:py311` | MobileGym container image |
+| `--phone-api-url` | unset | Use a standalone phone service with `MOBILEGYM_API_KEY` |
+| `--phone-api-timing` | off | Log client and server timings in the Bridge log |
 | `--no-build-mobilegym-image` | false | Use only a locally available image |
 | `--json` | false | Print machine-readable JSON |
+
+For [remote phones](mobilegym/README.md#option-3-connect-the-bridge-to-a-standalone-mobilegym-service),
+set `MOBILEGYM_API_KEY` in the launch environment and pass `--phone-api-url`
+to `start-mobilegym-env` or `webui`. The host runs the Bridge as a Python
+process. The CLI prints its PID and stop command. There is no local preview,
+so `web_url` is empty and `--web-port` is unavailable. On Linux, the Bridge
+binds to the Docker gateway by default to support containerized agents.
+Set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1` for host-only testing.
 
 `start-mobilegym-env` does not bind a `benchmark-task-id`. The bridge routes based
 on the `benchmark-task-id` carried by each subsequent setup, screen, or tool

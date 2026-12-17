@@ -80,12 +80,18 @@ another host, forward its loopback port through a private tunnel or use HTTPS.
 
 ```bash
 cd benchmark
-uv run python mobilegym/scripts/start_simulator.py \
-  --phone-api-url http://127.0.0.1:9090 --parallel-envs 2 --bridge-port 8888
+uv run python -m runner start-mobilegym-env \
+  --phone-api-url http://127.0.0.1:9090 --envs 2 --phone-api-timing
 ```
 
-Point the daemon and runner at `http://127.0.0.1:8888` as in option 1. The
-Bridge stays in aico-link and handles task routing. The standalone service
+Use the printed `agent_daemon_command` and pass `environment_url` to the
+runner. Use `stop_command` to stop the detached Bridge. For WebUI runs,
+start `uv run python -m runner webui --phone-api-url http://127.0.0.1:9090`
+instead and start MobileGym in the environment panel. The WebUI defaults to
+one remote phone. For foreground debugging, run
+`uv run python mobilegym/scripts/start_simulator.py --phone-api-url http://127.0.0.1:9090`.
+
+The Bridge stays in aico-link and handles task routing. The standalone service
 owns Chromium. This mode needs no local MobileGym checkout or browser
 installation. Omitting `--phone-api-url` keeps local behavior unchanged.
 
@@ -97,9 +103,10 @@ the leases.
 
 Use this mode for reset, app launch, state and route checks, screenshots and
 standard phone actions. Tasks with `initial_state` require the service's
-`PATCH /v1/sessions/{id}/state` extension. Use local mode for simulated Aico
-App commands, native keyboard events, clipboard, panel dismissal and multi-step
-pointer contact.
+`PATCH /v1/sessions/{id}/state` extension. Native keyboard events, panel
+dismissal and simulated Aico App clipboard commands use `/input` and
+`/clipboard` on the same session. Use local mode for other Aico App commands
+and multi-step pointer contact. Agent text verification still needs a vision model.
 
 Benchmark elapsed time includes HTTP calls. Set `MOBILEGYM_ACTION_DELAY_SEC=1.0`
 on the service to match the local simulator's delay before comparing runs.

@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -63,11 +64,66 @@ class MobileGymEnvironment:
     parallel_envs: int = DEFAULT_MOBILEGYM_PARALLEL_ENVS
 
 
+def stop_remote_bridge(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def start_remote_bridge(
+    *, phone_api_url: str, parallel_envs: int, log_path: Path, ready_timeout_sec: int,
+    bridge_port: int = 0, timing: bool = False, managed: bool = False,
+) -> tuple[subprocess.Popen, str]:
+    """Start the local Bridge only. The phone service owns all browsers."""
+    from mobilegym.bridge.remote import validate_service
+
+    validate_service(phone_api_url, os.getenv("MOBILEGYM_API_KEY", ""))
+    host = mobilegym_bridge_bind_host()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    # Use a fresh readiness file per launch. Probing a fixed port alone could
+    # attach this run to another user's already running bridge.
+    with tempfile.TemporaryDirectory() as temp:
+        ready = Path(temp) / "url"
+        command = [
+            sys.executable, "-B", "-m", "mobilegym.scripts.start_simulator",
+            "--phone-api-url", phone_api_url, "--parallel-envs", str(parallel_envs),
+            "--bridge-host", host, "--bridge-public-host", host,
+            "--bridge-port", str(bridge_port), "--bridge-url-file", str(ready),
+        ]
+        if timing:
+            command.append("--phone-api-timing")
+        if managed:
+            command.extend(["--parent-pid", str(os.getpid())])
+        with log_path.open("ab") as log:
+            proc = subprocess.Popen(
+                command, cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL,
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+        try:
+            deadline = time.monotonic() + ready_timeout_sec
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"MobileGym Bridge exited during startup. See {log_path}")
+                if ready.exists():
+                    url = ready.read_text().strip()
+                    if url and _check_endpoint_health(f"{url}/health"):
+                        return proc, url
+                time.sleep(0.1)
+            raise TimeoutError(f"MobileGym Bridge startup timed out. See {log_path}")
+        except BaseException:
+            stop_remote_bridge(proc)
+            raise
+
+
 class EnvironmentManager:
     """Manages MobileGym environments for WebUI applications.
 
-    This class provides thread-safe management of MobileGym Docker containers,
-    including starting, stopping, and monitoring environments.
+    Owns either local simulator containers or Bridge processes connected
+    to an independently deployed phone service.
     """
 
     def __init__(
@@ -77,6 +133,8 @@ class EnvironmentManager:
         build_mobilegym_image: bool = True,
         ready_timeout_sec: int = DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
         repo_root: Path | None = None,
+        phone_api_url: str = "",
+        phone_api_timing: bool = False,
     ):
         self.runs_dir = runs_dir
         self.mobilegym_image = mobilegym_image
@@ -86,13 +144,17 @@ class EnvironmentManager:
 
         self._lock = threading.RLock()
         self._environments: dict[str, MobileGymEnvironment] = {}
+        self.phone_api_url = phone_api_url
+        self.phone_api_timing = phone_api_timing
+        self._bridges: dict[str, subprocess.Popen] = {}
         self._log_procs: dict[str, subprocess.Popen] = {}
         self._last_sync_monotonic: float = 0.0
         self._sync_in_progress = False
         self._sync_condition = threading.Condition(self._lock)
 
         # Discover existing MobileGym containers from previous WebUI sessions
-        self._discover_existing_containers()
+        if not self.phone_api_url:
+            self._discover_existing_containers()
 
     def _discover_existing_containers(self) -> None:
         """Scan Docker for existing MobileGym containers and register them.
@@ -120,8 +182,13 @@ class EnvironmentManager:
         Sync results are cached for DOCKER_SYNC_CACHE_TTL_SEC so that concurrent
         WebUI polls (every 5s) don't each fork docker.
         """
-        self._sync_with_docker()
+        if not self.phone_api_url:
+            self._sync_with_docker()
         with self._lock:
+            for env_id, proc in self._bridges.items():
+                env = self._environments[env_id]
+                if env.status == "running" and proc.poll() is not None:
+                    self._set_environment(env, status="failed", message="Bridge exited", stopped_at=now_iso())
             return list(self._environments.values())
 
     def _sync_with_docker(self, *, force: bool = False) -> None:
@@ -281,6 +348,24 @@ class EnvironmentManager:
         env_dir = self.runs_dir / "environments" / env_id
         env_dir.mkdir(parents=True, exist_ok=True)
 
+        if self.phone_api_url:
+            log_path = env_dir / "mobilegym.log"
+            proc, url = start_remote_bridge(
+                phone_api_url=self.phone_api_url, parallel_envs=parallel_envs, log_path=log_path,
+                ready_timeout_sec=self.ready_timeout_sec, timing=self.phone_api_timing, managed=True,
+            )
+            port = urllib.parse.urlsplit(url).port
+            env = MobileGymEnvironment(
+                id=env_id, name=name, endpoint=f"http://host.docker.internal:{port}",
+                public_endpoint=url, web_url="", bridge_port=port, status="running",
+                created_at=now_iso(), started_at=now_iso(), log_path=str(log_path),
+                parallel_envs=parallel_envs,
+            )
+            with self._lock:
+                self._bridges[env_id] = proc
+                self._environments[env_id] = env
+            return env
+
         web_port = 0
         bridge_port = 0
         env = MobileGymEnvironment(
@@ -376,7 +461,15 @@ class EnvironmentManager:
             if env.status == "stopped":
                 return env
             env.status = "stopping"
-            env.message = "stopping container"
+            proc = self._bridges.get(env_id)
+            env.message = "stopping bridge" if proc else "stopping container"
+
+        if proc is not None:
+            stop_remote_bridge(proc)
+            with self._lock:
+                self._bridges.pop(env_id, None)
+                self._set_environment(env, status="stopped", stopped_at=now_iso(), message="")
+            return env
 
         subprocess.run(
             ["docker", "rm", "-f", env.container_name],

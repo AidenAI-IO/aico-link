@@ -24,8 +24,6 @@ class PhoneError(RuntimeError):
 
 
 class RemotePhone:
-    supports_aico_app = False
-
     def __init__(self, client: httpx.AsyncClient, key: str):
         self._client = client
         self._key = key
@@ -89,6 +87,15 @@ class RemotePhone:
     async def apply_initial_state(self, initial_state: dict[str, Any]) -> None:
         await self._request("PATCH", "/state", initial_state)
 
+    async def send_input(self, operation: str, **params: Any) -> None:
+        await self._request("POST", "/input", {"type": operation, **params})
+
+    async def read_clipboard(self) -> str:
+        return (await self._request("GET", "/clipboard")).json()["text"]
+
+    async def write_clipboard(self, text: str) -> None:
+        await self._request("PUT", "/clipboard", {"text": text})
+
     async def foreground_app(self, app_id: str) -> None:
         await self._request("POST", "/actions", {"type": "AWAKE", "value": app_id})
         if (await self.get_route()).get("app") != app_id:
@@ -113,14 +120,18 @@ class RemotePhone:
         return {"observation": {"screenshot_bytes": frame.content}}
 
 
-@asynccontextmanager
-async def remote_phones(url: str, key: str, count: int):
+def validate_service(url: str, key: str) -> None:
     parsed = urlsplit(url)
     if (parsed.scheme not in {"http", "https"} or not parsed.hostname
             or parsed.username is not None or parsed.query or parsed.fragment):
         raise ValueError("Provide an HTTP(S) MobileGym API URL without credentials, query or fragment")
     if not key or not key.isascii() or any(c.isspace() for c in key):
         raise ValueError("Set MOBILEGYM_API_KEY to the service key")
+
+
+@asynccontextmanager
+async def remote_phones(url: str, key: str, count: int):
+    validate_service(url, key)
     async with AsyncExitStack() as stack:
         client = await stack.enter_async_context(httpx.AsyncClient(
             base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,

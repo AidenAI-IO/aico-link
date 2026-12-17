@@ -460,7 +460,12 @@ async def evaluate_operation(env: Any, operation: dict[str, Any]) -> dict[str, A
     """Run one normalized operation against the MobileGym page."""
     page = getattr(env, "page", None)
     if page is None:
-        return {"error": {"code": "module_unavailable", "message": "MobileGym page is unavailable"}}
+        if operation["type"] == "clipboard_read" and callable(getattr(env, "read_clipboard", None)):
+            return {"data": {"text": await env.read_clipboard()}}
+        if operation["type"] == "clipboard_write" and callable(getattr(env, "write_clipboard", None)):
+            await env.write_clipboard(operation["text"])
+            return {"method": "clipboard_write"}
+        return {"error": {"code": "module_unavailable", "message": "Unsupported virtual phone operation"}}
     app_names = {str(name).strip().lower(): app_id for name, app_id in getattr(env, "APP_NAME_MAP", {}).items()}
     return await page.evaluate(PAGE_SCRIPT, {**operation, "app_names": app_names})
 

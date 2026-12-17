@@ -297,8 +297,8 @@ async def run_simulator(args: argparse.Namespace) -> int:
         raise SimulatorError("--bridge-request-timeout-sec must be positive")
 
     if args.phone_api_url:
-        if args.device != "sim" or args.mobilegym_root or args.default_aico_app:
-            raise SimulatorError("Remote phones require --device sim without --mobilegym-root or --default-aico-app")
+        if args.device != "sim" or args.mobilegym_root:
+            raise SimulatorError("Remote phones require --device sim without --mobilegym-root")
         sys.path.insert(0, str(BENCHMARK_ROOT))
         import httpx
         from mobilegym.bridge.remote import remote_phones
@@ -402,7 +402,15 @@ async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
 
     # Wait for stop signal
     try:
-        await stop_event.wait()
+        if args.parent_pid:
+            # A managed bridge must not keep using phones after its WebUI exits.
+            while os.getppid() == args.parent_pid and not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    pass
+        else:
+            await stop_event.wait()
     finally:
         print("Shutting down bridge server...", flush=True)
         bridge.stop()
@@ -466,6 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     bridge = parser.add_argument_group("Bridge server")
+    bridge.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
     bridge.add_argument(
         "--bridge-host",
         default=os.getenv("AICO_BRIDGE_BIND_HOST", "127.0.0.1"),
