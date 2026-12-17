@@ -128,9 +128,22 @@
           </div>
           <div class="field">
             <label for="inst-image-ref">Or image reference</label>
-            <input id="inst-image-ref" name="image_ref" type="text" autocomplete="off" spellcheck="false"
-                   placeholder="registry.example.com/aico-link:1.4.0">
-            <p class="field-help">Overrides the local image when filled in.</p>
+            <div class="image-picker">
+              <input id="inst-image-ref" name="image_ref" type="text" autocomplete="off" spellcheck="false"
+                     role="combobox" aria-autocomplete="list" aria-controls="published-images" aria-expanded="false"
+                     aria-describedby="image-ref-help image-ref-status" placeholder="Search tags or enter an image">
+              <button type="button" id="toggle-images" tabindex="-1" aria-label="Show published images"
+                      aria-controls="published-images" aria-expanded="false">
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <div id="published-images" role="listbox" aria-label="Published images" hidden></div>
+            </div>
+            <p class="field-help" id="image-ref-help">Suggestions from
+              <a href="https://github.com/AidenAI-IO/aico-link/pkgs/container/aico-link" target="_blank" rel="noopener noreferrer">GitHub Packages</a>.
+              Clear this field to use the local image.</p>
+            <p class="field-help" id="image-ref-status" role="status" hidden></p>
           </div>
         </fieldset>
 
