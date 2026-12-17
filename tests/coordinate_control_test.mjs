@@ -240,10 +240,10 @@ test('natural double-click retains two down/up pairs while acknowledgements are 
 
 test('drag coalesces only pending moves and preserves the final release outside the canvas', () => {
     const app = setup();
-    app.pointer('pointerdown', 400, 200);
-    for (let i = 1; i < 150; i++) app.pointer('pointermove', 400 + i, 200 + i);
+    app.pointer('pointerdown', 400, 200, { buttons: 1 });
+    for (let i = 1; i < 150; i++) app.pointer('pointermove', 400 + i, 200 + i, { buttons: 1 });
     assert.equal(app.requests.length, 1);
-    app.pointer('pointerup', 1500, 900);
+    app.pointer('pointerup', 1500, 900, { buttons: 0 });
     app.ack();
     assert.equal(app.requests[1].type, 'pointer_move');
     app.ack();

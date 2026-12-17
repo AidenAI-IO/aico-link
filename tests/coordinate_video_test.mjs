@@ -173,6 +173,7 @@ test('malformed metadata and connection timeouts release both transports', async
         }
         assert.equal(app.timers.size, 0, scenario);
         assert.ok(app.peers[0].closed, scenario);
+        assert.ok(app.sockets[0].closed, scenario);
         assert.equal(app.sockets.length, 1, scenario);
     }
 });

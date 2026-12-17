@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,16 @@ import (
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/screen"
 )
+
+type coordinateControlRecordingProvider struct {
+	*mnk.MockProvider
+	dragStarts int
+}
+
+func (p *coordinateControlRecordingProvider) DragStart(ctx context.Context, x, y float64, button string) error {
+	p.dragStarts++
+	return p.MockProvider.DragStart(ctx, x, y, button)
+}
 
 func TestCoordinateDebugControlValidatesBeforeSendingInput(t *testing.T) {
 	valid := coordinateControlRequest{
@@ -36,7 +47,7 @@ func TestCoordinateDebugControlValidatesBeforeSendingInput(t *testing.T) {
 			case "missing mapping":
 				req.Mapping.Active.Valid = false
 			case "persistent drag":
-				req.Gesture.Operation = "drag_start"
+				req.Gesture = mnk.MNKRequest{Operation: "drag_start", DragStart: &mnk.DragPointParams{X: 500, Y: 200, Button: mnk.ButtonLeft}}
 			case "long path", "long swipe":
 				req.Gesture = mnk.MNKRequest{Operation: "swipe", Swipe: &mnk.SwipeParams{Path: [][2]float64{{0, 0}, {1000, 1000}}, DurationMs: 100}}
 				if scenario == "long path" {
@@ -45,7 +56,7 @@ func TestCoordinateDebugControlValidatesBeforeSendingInput(t *testing.T) {
 					req.Gesture.Swipe.DurationMs = 5001
 				}
 			}
-			provider := mnk.NewMockProvider()
+			provider := &coordinateControlRecordingProvider{MockProvider: mnk.NewMockProvider()}
 			server := &Server{runtime: &Runtime{tools: &ToolSet{mnkProvider: provider}}}
 			body, _ = json.Marshal(req)
 			r := httptest.NewRequest(http.MethodPost, "/api/coordinate-debug/control", bytes.NewReader(body))
@@ -56,7 +67,7 @@ func TestCoordinateDebugControlValidatesBeforeSendingInput(t *testing.T) {
 				if w.Code != http.StatusOK || len(provider.ClickCalls()) != 1 || provider.ClickCalls()[0].HoldMs != 600 || w.Header().Get("X-Control-Frame-Seq") != "123" {
 					t.Fatalf("gesture not executed: status=%d body=%s clicks=%+v", w.Code, w.Body.String(), provider.ClickCalls())
 				}
-			} else if w.Code != http.StatusBadRequest || len(provider.ClickCalls())+len(provider.SwipeCalls()) != 0 {
+			} else if w.Code != http.StatusBadRequest || len(provider.ClickCalls())+len(provider.SwipeCalls())+provider.dragStarts != 0 {
 				t.Fatalf("invalid gesture reached provider: status=%d body=%s", w.Code, w.Body.String())
 			}
 		})
