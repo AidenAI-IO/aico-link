@@ -1,0 +1,134 @@
+"""MobileGym v1 client. Each Bridge slot owns one browser lease."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from .actions import action_to_dict
+
+logger = logging.getLogger(__name__)
+LEASE_SECONDS = 600
+
+
+class PhoneError(RuntimeError):
+    def __init__(self, operation: str, status: int):
+        self.status = status
+        super().__init__(f"MobileGym {operation} returned HTTP {status}")
+
+
+class RemotePhone:
+    supports_aico_app = False
+
+    def __init__(self, client: httpx.AsyncClient, key: str):
+        self._client = client
+        self._key = key
+        self._path = ""
+        self._token = ""
+        self._renew_at = 0.0
+
+    async def _send(self, method: str, endpoint: str, body=None) -> httpx.Response:
+        create = method == "POST" and not endpoint
+        path = "v1/sessions" if create else self._path + endpoint
+        token = self._key if create else self._token
+        started = time.monotonic()
+        response = await self._client.request(
+            method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+        )
+        logger.debug(
+            "MobileGym %s %s client_ms=%.2f server_timing=%s",
+            method, endpoint, (time.monotonic() - started) * 1000, response.headers.get("Server-Timing"),
+        )
+        if not response.is_success:
+            raise PhoneError(endpoint or method, response.status_code)
+        return response
+
+    async def allocate(self) -> None:
+        started = time.monotonic()
+        lease = (await self._send("POST", "", {"ttl_sec": LEASE_SECONDS})).json()
+        self._path = "v1/sessions/" + lease["id"]
+        self._token = lease["token"]
+        self._renew_at = started + LEASE_SECONDS / 2
+
+    async def close(self) -> None:
+        if not self._path:
+            return
+        try:
+            await self._send("DELETE", "")
+        except PhoneError as exc:
+            if exc.status != 404:
+                raise
+        self._path = self._token = ""
+
+    async def _request(self, method: str, endpoint: str, body=None) -> httpx.Response:
+        # BridgeEpisodeState serializes calls for this phone. Renew on use so
+        # idle slots eventually return capacity without a background heartbeat.
+        started = time.monotonic()
+        if started >= self._renew_at:
+            await self._send("POST", "/renew", {"ttl_sec": LEASE_SECONDS})
+            self._renew_at = started + LEASE_SECONDS / 2
+        return await self._send(method, endpoint, body)
+
+    async def reset(self, app_ids: list[str] | None = None) -> None:
+        body = {"app_ids": app_ids or []}
+        try:
+            await self._request("POST", "/reset", body)
+        except PhoneError as exc:
+            if exc.status != 404:
+                raise
+            # Only an episode boundary may replace an expired phone.
+            await self.allocate()
+            await self._send("POST", "/reset", body)
+
+    async def apply_initial_state(self, initial_state: dict[str, Any]) -> None:
+        await self._request("PATCH", "/state", initial_state)
+
+    async def foreground_app(self, app_id: str) -> None:
+        await self._request("POST", "/actions", {"type": "AWAKE", "value": app_id})
+        if (await self.get_route()).get("app") != app_id:
+            raise RuntimeError(f"MobileGym failed to open {app_id}")
+
+    async def get_state(self):
+        return (await self._request("GET", "/state")).json()
+
+    async def get_route(self):
+        return (await self._request("GET", "/route")).json()
+
+    async def get_observation(self):
+        return {"screenshot_bytes": (await self._request("GET", "/screenshot")).content}
+
+    async def step(self, action: Any):
+        payload = action_to_dict(action)
+        if payload["action_type"] == "WAIT":
+            await asyncio.sleep(payload["data"]["value"])
+            return {"observation": await self.get_observation()}
+        body = {"type": payload["action_type"], **payload["data"]}
+        frame = await self._request("POST", "/actions", body)
+        return {"observation": {"screenshot_bytes": frame.content}}
+
+
+@asynccontextmanager
+async def remote_phones(url: str, key: str, count: int):
+    parsed = urlsplit(url)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.query or parsed.fragment):
+        raise ValueError("Provide an HTTP(S) MobileGym API URL without credentials, query or fragment")
+    if not key or not key.isascii() or any(c.isspace() for c in key):
+        raise ValueError("Set MOBILEGYM_API_KEY to the service key")
+    async with AsyncExitStack() as stack:
+        client = await stack.enter_async_context(httpx.AsyncClient(
+            base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,
+        ))
+        phones = []
+        for _ in range(count):
+            phone = RemotePhone(client, key)
+            await phone.allocate()
+            stack.push_async_callback(phone.close)
+            phones.append(phone)
+        yield phones

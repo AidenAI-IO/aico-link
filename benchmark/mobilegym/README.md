@@ -13,7 +13,7 @@ Aico Go Daemon (environment-bridge mode)
   ↓ /api/providers/mnk + /api/providers/screenshot
 MobileGym Bridge Server (HTTP ↔ env.step)
   ↓ env.step(action)
-MobileGym Simulator (bench_env)
+MobileGym Simulator (local bench_env or remote phone API)
 ```
 
 **Key points**:
@@ -72,12 +72,47 @@ uv run python -m runner run \
   --environment-url http://127.0.0.1:<bridge-port>
 ```
 
+### Option 3: Connect the Bridge to a standalone MobileGym service
+
+Start the virtual phone API using the MobileGym fork's `service/README.md`.
+Set the same `MOBILEGYM_API_KEY` in the Bridge environment. For a service on
+another host, forward its loopback port through a private tunnel or use HTTPS.
+
+```bash
+cd benchmark
+uv run python mobilegym/scripts/start_simulator.py \
+  --phone-api-url http://127.0.0.1:9090 --parallel-envs 2 --bridge-port 8888
+```
+
+Point the daemon and runner at `http://127.0.0.1:8888` as in option 1. The
+Bridge stays in aico-link and handles task routing. The standalone service
+owns Chromium. This mode needs no local MobileGym checkout or browser
+installation. Omitting `--phone-api-url` keeps local behavior unchanged.
+
+Each slot leases a phone at startup, so keep `--parallel-envs` within free
+service capacity. Active phones renew on use after five minutes. If a phone
+expires after ten idle minutes, the next setup can replace it. An action
+that loses its session fails without replay. Stopping the Bridge releases
+the leases.
+
+Use this mode for reset, app launch, state and route checks, screenshots and
+standard phone actions. Tasks with `initial_state` require the service's
+`PATCH /v1/sessions/{id}/state` extension. Use local mode for simulated Aico
+App commands, native keyboard events, clipboard, panel dismissal and multi-step
+pointer contact.
+
+Benchmark elapsed time includes HTTP calls. Set `MOBILEGYM_ACTION_DELAY_SEC=1.0`
+on the service to match the local simulator's delay before comparing runs.
+Add `--phone-api-timing` to log client elapsed time and the service's
+`Server-Timing` for each call. Record the backend and network conditions with results.
+
 ## 📁 Directory structure
 
 ```text
 benchmark/mobilegym/
 ├── README.md                       # This file
 ├── bridge/                         # Bridge server (HTTP ↔ MobileGym env) ⭐
+│   ├── remote.py                   # Standalone phone API client
 │   ├── server.py                   # HTTP endpoints
 │   ├── episode.py                  # Episode state management
 │   ├── protocol.py                 # Protocol definitions

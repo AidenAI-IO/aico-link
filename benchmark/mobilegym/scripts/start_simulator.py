@@ -296,14 +296,28 @@ async def run_simulator(args: argparse.Namespace) -> int:
     if args.bridge_request_timeout_sec <= 0:
         raise SimulatorError("--bridge-request-timeout-sec must be positive")
 
-    # Resolve and validate MobileGym installation
+    if args.phone_api_url:
+        if args.device != "sim" or args.mobilegym_root or args.default_aico_app:
+            raise SimulatorError("Remote phones require --device sim without --mobilegym-root or --default-aico-app")
+        sys.path.insert(0, str(BENCHMARK_ROOT))
+        import httpx
+        from mobilegym.bridge.remote import remote_phones
+
+        if args.phone_api_timing:
+            logging.basicConfig()
+            logging.getLogger("mobilegym.bridge.remote").setLevel(logging.DEBUG)
+
+        try:
+            async with remote_phones(
+                args.phone_api_url, os.getenv("MOBILEGYM_API_KEY", ""), args.parallel_envs
+            ) as phones:
+                return await serve_bridge(args, phones)
+        except (ValueError, RuntimeError, httpx.HTTPError) as exc:
+            raise SimulatorError(f"Remote MobileGym failed: {exc}") from exc
+
     mobilegym_root, source = resolve_mobilegym_root(args.mobilegym_root)
     validate_mobilegym_root(mobilegym_root, source)
     prepare_import_paths(mobilegym_root)
-
-    # Import bridge components (no agent registration needed)
-    from mobilegym.bridge.episode import BridgeEpisodeState, BridgeTaskRouter
-    from mobilegym.bridge.server import BridgeServer
 
     print("Creating MobileGym simulator environment...", flush=True)
     print(f"  Simulator URL: {args.env_url}", flush=True)
@@ -319,6 +333,29 @@ async def run_simulator(args: argparse.Namespace) -> int:
         isolation=args.env_isolation,
         num_browsers=args.env_browsers,
     )
+
+    try:
+        return await serve_bridge(args, envs)
+    finally:
+        if env_pool is not None:
+            print("Shutting down MobileGym env pool...", flush=True)
+            await env_pool.__aexit__(None, None, None)
+            print("✓ MobileGym env pool stopped", flush=True)
+        else:
+            print("Shutting down MobileGym environment...", flush=True)
+            for env in envs:
+                close_fn = getattr(env, "close", None) or getattr(env, "stop", None)
+                if close_fn is None:
+                    continue
+                result = close_fn()
+                if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
+                    await result
+            print("✓ MobileGym environment stopped", flush=True)
+
+
+async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
+    from mobilegym.bridge.episode import BridgeEpisodeState, BridgeTaskRouter
+    from mobilegym.bridge.server import BridgeServer
 
     print(f"✓ MobileGym environment(s) created: {len(envs)}", flush=True)
 
@@ -358,7 +395,7 @@ async def run_simulator(args: argparse.Namespace) -> int:
 
     def signal_handler(sig, frame):
         print("\n\nReceived shutdown signal, stopping...", flush=True)
-        stop_event.set()
+        owner_loop.call_soon_threadsafe(stop_event.set)
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
@@ -370,21 +407,6 @@ async def run_simulator(args: argparse.Namespace) -> int:
         print("Shutting down bridge server...", flush=True)
         bridge.stop()
         print("✓ Bridge stopped", flush=True)
-        if env_pool is not None:
-            print("Shutting down MobileGym env pool...", flush=True)
-            await env_pool.__aexit__(None, None, None)
-            print("✓ MobileGym env pool stopped", flush=True)
-        else:
-            print("Shutting down MobileGym environment...", flush=True)
-            for env in envs:
-                close_fn = getattr(env, "close", None) or getattr(env, "stop", None)
-                if close_fn is None:
-                    continue
-                result = close_fn()
-                if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
-                    await result
-            print("✓ MobileGym environment stopped", flush=True)
-
     return 0
 
 
@@ -394,6 +416,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     mobilegym = parser.add_argument_group("MobileGym simulator")
+    mobilegym.add_argument(
+        "--phone-api-url",
+        help="Use a running MobileGym v1 API with MOBILEGYM_API_KEY instead of local Playwright",
+    )
+    mobilegym.add_argument(
+        "--phone-api-timing",
+        action="store_true",
+        help="Log client elapsed time and Server-Timing for remote phone requests",
+    )
     mobilegym.add_argument(
         "--mobilegym-root",
         type=Path,

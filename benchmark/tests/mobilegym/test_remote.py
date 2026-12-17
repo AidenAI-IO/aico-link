@@ -1,0 +1,67 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from mobilegym.bridge.actions import build_action
+from mobilegym.bridge.remote import PhoneError, RemotePhone, remote_phones
+
+
+def test_lost_phone_is_only_replaced_during_reset():
+    async def exercise():
+        calls = []
+        leases = iter(["one", "two"])
+
+        def serve(request):
+            path = request.url.path
+            calls.append((request.method, path))
+            if path == "/v1/sessions":
+                assert request.headers["Authorization"] == "Bearer service"
+                name = next(leases)
+                return httpx.Response(201, json={"id": name, "token": name + "-token"})
+            name = path.split("/")[3]
+            assert request.headers["Authorization"] == f"Bearer {name}-token"
+            if name == "one":
+                return httpx.Response(404)
+            if path.endswith("/actions"):
+                assert json.loads(request.content) == {"type": "CLICK", "point": [14, 62]}
+                return httpx.Response(200, content=b"jpeg")
+            return httpx.Response(204)
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            await phone.allocate()
+            action = build_action("tap", {"x": 14, "y": 62})
+            with pytest.raises(PhoneError, match="404"):
+                await phone.step(action)
+            assert len(calls) == 2  # Replaying a tap on a fresh phone would corrupt the episode.
+            await phone.reset(["clock"])
+            assert calls[-1] == ("POST", "/v1/sessions/two/reset")
+            result = await phone.step(action)
+            assert result["observation"]["screenshot_bytes"] == b"jpeg"
+            assert calls[-1] == ("POST", "/v1/sessions/two/actions")
+            await phone.close()
+
+    asyncio.run(exercise())
+
+
+def test_pool_releases_allocated_phones_if_another_slot_is_full(monkeypatch):
+    released = []
+    responses = iter([httpx.Response(201, json={"id": "one", "token": "lease"}), httpx.Response(429)])
+
+    async def request(self, method, path, **kwargs):
+        if method == "DELETE":
+            released.append((path, kwargs["headers"]["Authorization"]))
+            return httpx.Response(204)
+        return next(responses)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+
+    async def exercise():
+        with pytest.raises(PhoneError, match="429"):
+            async with remote_phones("http://service", "service", 2):
+                pytest.fail("A partially allocated pool must not start the bridge")
+        assert released == [("v1/sessions/one", "Bearer lease")]
+
+    asyncio.run(exercise())
