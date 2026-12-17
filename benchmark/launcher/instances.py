@@ -29,7 +29,7 @@ from .bridges import (
     route_id,
 )
 from .docker import Docker, DockerError
-from .images import ImageManager
+from .images import ImageManager, default_tag
 from .net import host_proxy_args, no_proxy_value
 from .store import Store, now_iso
 from .system import ProcessQueryError, System
@@ -349,6 +349,9 @@ class InstanceManager:
     # -- start --------------------------------------------------------------
 
     def start(self, instance_id: str, *, rebuild: bool = False) -> dict[str, Any]:
+        # Git status can take seconds on a large checkout. Keep Stop responsive
+        # while resolving the tag, then check the current instance under lock.
+        tag = default_tag(self.system, self.repo_root) if rebuild else None
         with self._lock:
             record = self._record(instance_id)
             status = record.get("status")
@@ -362,7 +365,7 @@ class InstanceManager:
             bridge.require_complete(dict((record.get("bridge") or {}).get("config") or {}), self.host)
             self._check_device(record)
             cancel = threading.Event()
-            build = self.images.reserve_build() if rebuild else None
+            build = self.images.reserve_build(tag) if tag is not None else None
             starting = None
             try:
                 thread = threading.Thread(

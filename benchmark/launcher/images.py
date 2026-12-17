@@ -145,7 +145,7 @@ class ImageManager:
         return self.build_payload(record) if record else None
 
     def start_build(self, tag: str | None = None) -> dict[str, Any]:
-        record = self.reserve_build(tag)
+        record = self.reserve_build(tag or default_tag(self.system, self.repo_root))
         try:
             threading.Thread(
                 target=self.run_build, args=(record,), daemon=True, name=f"launcher-build-{record['id']}",
@@ -160,9 +160,9 @@ class ImageManager:
             build_id, status="failed", finished_at=now_iso(), error=str(exc) or exc.__class__.__name__,
         )
 
-    def reserve_build(self, tag: str | None = None) -> dict[str, Any]:
+    def reserve_build(self, tag: str) -> dict[str, Any]:
         """Claim the single build slot before a reload stops a running instance."""
-        tag = validation.image_tag(tag) if tag else default_tag(self.system, self.repo_root)
+        tag = validation.image_tag(tag)
         image_ref = f"{IMAGE_REPOSITORY}:{tag}"
         with self._lock:
             for build in self.store.builds():
