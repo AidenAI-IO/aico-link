@@ -755,6 +755,7 @@ func TestMossSessionAdvertisesToolResultSender(t *testing.T) {
 
 func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	instructions := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -766,10 +767,9 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 		_, _, _ = conn.ReadMessage() // update
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
 		_, _, _ = conn.ReadMessage() // mic
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err == nil {
+			instructions <- digString(frame, "response", "instructions")
 		}
 	}))
 	defer server.Close()
@@ -795,6 +795,18 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 	}
 	if conversation.Info().Capabilities.CanSendText || conversation.TextSession != nil {
 		t.Fatal("Moss must remain voice-only until text injection exists")
+	}
+	text := strings.Repeat("提醒", mossMaxInstructionRunes/2)
+	if err := conversation.NotificationSender.SendNotification(t.Context(), text); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-instructions:
+		if len([]rune(got)) != mossMaxInstructionRunes || !strings.HasPrefix(got, notificationPrompt("提醒")) || !strings.HasSuffix(got, "…") {
+			t.Fatalf("unexpected bounded notification: %d runes", len([]rune(got)))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Moss did not send the long reminder")
 	}
 }
 

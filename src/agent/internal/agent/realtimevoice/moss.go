@@ -374,7 +374,12 @@ func (s *mossSession) SendAudio(ctx context.Context, pcm []byte) error {
 }
 
 func (s *mossSession) SendNotification(ctx context.Context, text string) error {
-	return s.SendTaskUpdate(ctx, notificationPrompt(text))
+	// The reading prompt counts toward the same limit as the reminder.
+	prompt := notificationPrompt(text)
+	if utf8.RuneCountInString(prompt) > mossMaxInstructionRunes {
+		prompt = string([]rune(prompt)[:mossMaxInstructionRunes-1]) + "…"
+	}
+	return s.SendTaskUpdate(ctx, prompt)
 }
 
 // One-shot instructions start their own response. They are neither a user

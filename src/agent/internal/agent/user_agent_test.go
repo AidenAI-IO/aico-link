@@ -33,6 +33,7 @@ func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	next := r.ConfigSnapshot()
 	next.InputMode = "realtime"
 	next.VoiceModel.Provider = "moss"
+	next.VoiceModel.UseBackendAgent = true
 	if err := r.ApplyConfigSnapshot(next); err != nil {
 		r.Close()
 		t.Fatal(err)
@@ -42,6 +43,9 @@ func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	r.Close()
 	if mode != useragent.Realtime || applied.RealtimeProviderType() != "moss" {
 		t.Fatalf("applied mode %q, provider %q", mode, applied.RealtimeProviderType())
+	}
+	if !applied.UseBackendAgentEffective() {
+		t.Fatal("switching to Moss disabled the configured backend agent")
 	}
 
 	restarted, err := NewUserAgent(applied)
