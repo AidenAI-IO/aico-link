@@ -49,6 +49,15 @@ type HIDProvider struct {
 	// gate optionally wraps keyboard/pointer writes for iOS absolute isolation.
 	gate ProfileGate
 
+	// Live pointer state is protected by dragMu, like persistent drags.
+	livePointerActive bool
+	livePointerButton string
+	livePointerDownAt time.Time
+	livePointerX      int
+	livePointerY      int
+	livePinch         bool
+	livePinchPoints   [2][2]int
+
 	// dragMu protects the contact intentionally held across drag_start and
 	// drag_release tool calls.
 	dragMu     sync.Mutex
@@ -222,6 +231,9 @@ func (p *HIDProvider) SwipeWithOptions(ctx context.Context, path [][2]float64, b
 func (p *HIDProvider) DragStart(ctx context.Context, x, y float64, button string) error {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()
+	if p.livePointerActive {
+		return InvalidArguments("a live pointer is down; release it in the preview before starting a drag")
+	}
 	if p.dragActive {
 		return InvalidArguments("drag_start is already active; call drag_release before starting another drag")
 	}
@@ -332,6 +344,9 @@ func (p *HIDProvider) DragRelease(ctx context.Context, x, y float64) error {
 func (p *HIDProvider) rejectActiveDrag(operation string) error {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()
+	if p.livePointerActive {
+		return InvalidArgumentsf("a live pointer is down; release it in the preview before %s", operation)
+	}
 	if p.dragActive {
 		return InvalidArgumentsf("drag_start is active; call drag_release before %s", operation)
 	}
@@ -771,6 +786,150 @@ func (p *HIDProvider) Move(ctx context.Context, x, y float64) error {
 
 		return p.movePointer(absX, absY, 0)
 	})
+}
+
+// PointerDown presses a mouse button at the event's current screen position.
+func (p *HIDProvider) PointerDown(ctx context.Context, x, y float64, button string) error {
+	if err := p.validateCoordinate(x, y); err != nil {
+		return err
+	}
+	button = strings.ToLower(strings.TrimSpace(button))
+	if err := validatePointerButton(button); err != nil {
+		return err
+	}
+	if (p.touchscreen || p.touchpad) && button == ButtonMiddle {
+		return InvalidArguments("middle button is unavailable in direct-touch mode")
+	}
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if p.livePointerActive || p.dragActive {
+		return InvalidArguments("a remote pointer button is already down")
+	}
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
+	if err != nil {
+		return err
+	}
+	err = runPointerGate(p.gate, ctx, func() error {
+		// Position the absolute cursor first so pressing at the same coordinate
+		// does not turn the initial move into an unintended drag.
+		if !p.touchscreen && !p.touchpad {
+			if err := p.movePointer(absX, absY, 0); err != nil {
+				return err
+			}
+		}
+		// Mark before writing: even a partial/failed press needs cleanup.
+		p.livePointerActive = true
+		p.livePointerButton = button
+		p.livePointerDownAt = time.Now()
+		p.livePointerX, p.livePointerY = absX, absY
+		return p.pressPointer(absX, absY, p.mouseButtonByte(button))
+	})
+	if err != nil && p.livePointerActive {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = runPointerGate(p.gate, cleanup, func() error {
+			if releaseErr := p.releasePointerRepeated(absX, absY); releaseErr != nil {
+				return releaseErr
+			}
+			p.clearLivePointerLocked()
+			return nil
+		})
+	}
+	return err
+}
+
+// PointerMove forwards a native movement while retaining the active button.
+func (p *HIDProvider) PointerMove(ctx context.Context, x, y float64) error {
+	if err := p.validateCoordinate(x, y); err != nil {
+		return err
+	}
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if !p.livePointerActive || p.livePinch {
+		return InvalidArguments("remote pointer move requires a button to be down")
+	}
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
+	if err != nil {
+		return err
+	}
+	if err := runPointerGate(p.gate, ctx, func() error {
+		return p.movePointer(absX, absY, p.mouseButtonByte(p.livePointerButton))
+	}); err != nil {
+		return err
+	}
+	p.livePointerX, p.livePointerY = absX, absY
+	return nil
+}
+
+// PointerUp releases the currently pressed button at its final coordinate.
+func (p *HIDProvider) PointerUp(ctx context.Context, x, y float64) error {
+	if err := p.validateCoordinate(x, y); err != nil {
+		return err
+	}
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if !p.livePointerActive || p.livePinch {
+		return InvalidArguments("remote pointer up requires a button to be down")
+	}
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
+	if err != nil {
+		return err
+	}
+	// A digitizer has no secondary button. Its conventional context action is
+	// a long press; absolute mouse profiles keep the real right-button bit.
+	minimumHold := time.Duration(p.tapHoldMs) * time.Millisecond
+	if (p.touchscreen || p.touchpad) && p.livePointerButton == ButtonRight {
+		minimumHold = 600 * time.Millisecond
+	}
+	if err := runPointerGate(p.gate, ctx, func() error {
+		moveErr := p.movePointer(absX, absY, p.mouseButtonByte(p.livePointerButton))
+		if moveErr == nil {
+			p.livePointerX, p.livePointerY = absX, absY
+		}
+		holdErr := waitForContext(ctx, time.Until(p.livePointerDownAt.Add(minimumHold)))
+		releaseErr := p.releasePointerRepeated(p.livePointerX, p.livePointerY)
+		if releaseErr == nil {
+			p.clearLivePointerLocked()
+		}
+		if moveErr != nil {
+			return moveErr
+		}
+		if holdErr != nil {
+			return holdErr
+		}
+		return releaseErr
+	}); err != nil {
+		return err
+	}
+	p.clearLivePointerLocked()
+	return nil
+}
+
+// PointerCancel releases at the last accepted position, including when the
+// browser connection or page disappears while a button is held.
+func (p *HIDProvider) PointerCancel(ctx context.Context) error {
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if !p.livePointerActive {
+		return nil
+	}
+	if p.livePinch {
+		return p.releasePinchLocked(ctx)
+	}
+	if err := runPointerGate(p.gate, ctx, func() error {
+		return p.releasePointerRepeated(p.livePointerX, p.livePointerY)
+	}); err != nil {
+		return err
+	}
+	p.clearLivePointerLocked()
+	return nil
+}
+
+func (p *HIDProvider) clearLivePointerLocked() {
+	p.livePointerActive = false
+	p.livePointerButton = ""
+	p.livePointerX, p.livePointerY = 0, 0
+	p.livePinch = false
 }
 
 // Scroll sends wheel/scroll input.
@@ -1380,8 +1539,19 @@ func (p *HIDProvider) Close() {
 func (p *HIDProvider) CheckConfigReload() error {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()
+	if p.livePointerActive {
+		return fmt.Errorf("wait for live pointer release recovery before applying input configuration")
+	}
 	if p.dragActive {
 		return fmt.Errorf("finish drag_release before applying input configuration")
 	}
 	return nil
+}
+
+// PointerRightClickMode describes the secondary-button behavior of this profile.
+func (p *HIDProvider) PointerRightClickMode() string {
+	if p.touchscreen || p.touchpad {
+		return "long_press"
+	}
+	return "native"
 }

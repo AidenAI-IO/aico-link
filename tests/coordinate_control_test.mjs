@@ -5,22 +5,28 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../src/agent/internal/agent/web_ui/scripts/coordinate-control.js', import.meta.url), 'utf8');
 
-function setup(fetchResult = async () => ({ ok: true, json: async () => ({ success: true }) })) {
-    let now = 0, captured = null;
-    const nodes = new Map();
+function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pinch = true } = {}) {
+    let now = 0, captured = null, nextTimer = 0;
+    const timers = new Map(), nodes = new Map(), sockets = [], requests = [];
     const target = () => ({ listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } });
-    for (const id of ['videoControlEnabled', 'videoGesture', 'videoControlStatus']) nodes.set(id, target());
+    for (const id of ['videoControlEnabled', 'videoControlStatus', 'videoNavigation', 'videoBack', 'videoHome', 'videoAppSwitch', 'videoPinchOverlay', 'videoPinchFirst', 'videoPinchSecond', 'videoPinchCenter']) nodes.set(id, {...target(), style:{}});
     nodes.get('videoControlEnabled').checked = true;
-    nodes.get('videoGesture').value = 'auto';
     const canvas = { ...target(), classList: { add() {}, remove() {} },
         getBoundingClientRect: () => ({ left: 10, top: 20, width: 960, height: 540 }),
         setPointerCapture(id) { captured = id; }, hasPointerCapture: id => captured === id,
-        releasePointerCapture() { captured = null; } };
+        releasePointerCapture() { captured = null; this.listeners.lostpointercapture({ pointerId: 1 }); } };
     const window = target();
     const document = { ...target(), getElementById: id => nodes.get(id), hidden: false };
-    const requests = [];
-    vm.runInNewContext(source, { window, document, AbortController, performance: { now: () => now }, setTimeout, clearTimeout,
-        fetch: async (url, options) => { requests.push({ url, ...JSON.parse(options.body) }); return fetchResult(options); } });
+    class WebSocket {
+        constructor(url) { this.url = url; sockets.push(this); }
+        send(value) { requests.push(JSON.parse(value)); }
+        close() { this.closed = true; }
+        receive(value) { this.onmessage({ data: JSON.stringify(value) }); }
+    }
+    const setTimer = (fn, delay) => { const id = ++nextTimer; fn.delay = delay; timers.set(id, fn); return id; };
+    vm.runInNewContext(source, { window, document, WebSocket, location: { protocol: 'http:', host: 'device:8080' },
+        performance: { now: () => now }, setTimeout: setTimer, clearTimeout: id => timers.delete(id),
+        setInterval: setTimer, clearInterval: id => timers.delete(id) });
     const remote = window.AicoVideoControl(canvas);
     remote.playing(true);
     const frame = (overrides = {}) => remote.frame({ width: 1920, height: 1080, headers: {
@@ -28,118 +34,369 @@ function setup(fetchResult = async () => ({ ok: true, json: async () => ({ succe
         'x-frame-source-width': '1920', 'x-frame-source-height': '1080',
         'x-frame-crop-x': '0', 'x-frame-crop-y': '0', 'x-frame-crop-width': '1920', 'x-frame-crop-height': '1080',
         'x-frame-active-x': '656', 'x-frame-active-y': '0', 'x-frame-active-width': '608', 'x-frame-active-height': '1080', ...overrides } });
-    const pointer = (name, x = 490, y = 290, extra = {}) => canvas.listeners[name]({ pointerId: 1, isPrimary: true,
+    const pointer = (name, x = 490, y = 290, extra = {}) => canvas.listeners[name]?.({ pointerId: 1, isPrimary: true,
         button: 0, clientX: x, clientY: y, preventDefault() {}, ...extra });
     frame();
-    return { remote, nodes, canvas, document, window, requests, frame, pointer,
+    const ready = () => sockets.at(-1).receive({ type: 'ready', live: true, actions, right_click: right, pinch });
+    ready();
+    const ack = (success = true) => sockets.at(-1).receive({ type: 'ack', id: requests.at(-1).id, success, error: 'Input failed' });
+    return { remote, nodes, canvas, document, window, requests, sockets, timers, frame, pointer, ack, ready,
         advance(ms) { now += ms; }, get status() { return nodes.get('videoControlStatus').textContent; } };
 }
 
-test('remote tap maps a CSS-scaled full HDMI frame through its active area', async () => {
+test('single click sends down immediately and exactly one up with pinned CSS mapping', () => {
     const app = setup();
     app.pointer('pointerdown');
-    app.advance(100);
-    await app.pointer('pointerup');
     assert.equal(app.requests.length, 1);
-    const request = app.requests[0];
-    assert.equal(request.url, '/api/coordinate-debug/control');
-    assert.deepEqual(request.gesture.click, { x: 500, y: 500, button: 'left', hold_ms: 0 });
-    assert.equal(request.mapping.active_area.x, 656);
-    assert.equal(request.frame_seq, '42');
-    assert.match(app.status, /Tap completed/);
+    assert.equal(app.requests[0].type, 'pointer_down');
+    assert.equal(app.requests[0].x, 500);
+    assert.equal(app.requests[0].y, 500);
+    assert.equal(app.requests[0].mapping.active_area.x, 656);
+    assert.equal(app.requests[0].frame_seq, '42');
+    app.pointer('pointerup');
+    assert.equal(app.requests.length, 1, 'up waits for down acknowledgement');
+    app.ack();
+    assert.equal(app.requests[1].type, 'pointer_up');
+    app.ack();
+    app.pointer('click');
+    assert.equal(app.requests.length, 2);
+    assert.ok(!app.sockets[0].closed, 'normal lost capture must not cancel release');
 });
 
-test('remote control excludes black bars and rejects stale or malformed frame mappings', async () => {
+test('Option drag sends two mirrored contacts, coalesces their moves and releases together', () => {
+    const app = setup();
+    app.pointer('pointermove', 490, 290);
+    app.window.listeners.keydown({key:'Alt'});
+    app.pointer('pointermove', 550, 200, {altKey:true});
+    assert.equal(app.requests.length, 0, 'hover only previews contacts');
+    assert.equal(app.nodes.get('videoPinchOverlay').hidden, false);
+    app.pointer('pointerdown', 550, 200, {altKey:true});
+    const down = app.requests[0];
+    assert.equal(down.type, 'pinch_down');
+    assert.equal(down.points.length, 2);
+    assert.equal(down.points[0].x+down.points[1].x, 1000);
+    assert.equal(down.points[0].y+down.points[1].y, 1000);
+    assert.equal(down.x, undefined);
+    assert.equal(down.mapping.active_area.x, 656);
+    for (let i=0; i<20; i++) app.pointer('pointermove', 560+i, 190-i, {altKey:true,buttons:1});
+    app.pointer('pointerup', 580, 170, {altKey:true,buttons:0});
+    app.ack(); app.ack(); app.ack();
+    assert.deepEqual(app.requests.map(r=>r.type), ['pinch_down','pinch_move','pinch_up']);
+    assert.equal(app.nodes.get('videoPinchOverlay').hidden, true);
+    assert.ok(!app.sockets[0].closed);
+});
+
+test('releasing Option ends both contacts and never turns a held mouse into a single-finger drag', () => {
+    for (const release of [
+        app => app.window.listeners.keyup({key:'Alt'}),
+        app => app.pointer('pointermove', 570, 190, {altKey:false,buttons:1})
+    ]) {
+        const app=setup();
+        app.pointer('pointerdown',550,200,{altKey:true});
+        release(app);
+        app.pointer('pointermove',600,220,{altKey:false,buttons:1});
+        app.pointer('pointerup',600,220,{buttons:0});
+        app.ack(); app.ack();
+        assert.deepEqual(app.requests.map(r=>r.type),['pinch_down','pinch_up']);
+        app.pointer('pointerdown'); app.pointer('pointerup'); app.ack(); app.ack();
+        assert.deepEqual(app.requests.slice(2).map(r=>r.type),['pointer_down','pointer_up']);
+    }
+});
+
+test('unsupported pinch and secondary buttons do not fall through to a single press', () => {
+    for (const [pinch, x, y, button] of [[false,550,200,0],[true,550,200,2]]) {
+        const app=setup({pinch});
+        app.pointer('pointerdown',x,y,{altKey:true,button});
+        assert.equal(app.requests.length,0);
+    }
+});
+
+test('Option locks the center at the cursor when pressed, including off-center and cropped frames', () => {
+    for (const cropped of [false,true]) {
+        const app=setup();
+        if(cropped) app.frame({'x-frame-crop-x':'656','x-frame-crop-width':'608'});
+        // The same CSS point establishes the center before the modifier; it
+        // must not drift to the later mouse-down or the video/screen center.
+        app.pointer('pointermove',430,210);
+        app.pointer('pointerdown',430,210); const center=[app.requests[0].x,app.requests[0].y];
+        app.pointer('pointerup');app.ack();app.ack();
+        app.pointer('pointermove',430,210);
+        app.window.listeners.keydown({key:'Alt'});
+        const marker={...app.nodes.get('videoPinchCenter').style};
+        app.pointer('pointermove',460,230,{altKey:true});
+        app.pointer('pointerdown',460,230,{altKey:true});app.ack();
+        app.pointer('pointermove',500,250,{altKey:true,buttons:1});app.ack();
+        for(const event of app.requests.filter(r=>r.type.startsWith('pinch_'))) {
+            assert.equal(event.points[0].x+event.points[1].x,center[0]*2);
+            assert.equal(event.points[0].y+event.points[1].y,center[1]*2);
+        }
+        assert.deepEqual({...app.nodes.get('videoPinchCenter').style},marker);
+        assert.notEqual(center[0],500);
+        app.window.listeners.keyup({key:'Alt'});app.ack();
+    }
+});
+
+test('Option can start at the cursor without prior hover and keeps both points bounded near edges', () => {
+    for(const [x,y] of [[490,290],[339,290],[640,290]]) {
+        const app=setup();
+        app.pointer('pointerdown',x,y,{altKey:true});app.ack();
+        const down=app.requests[0];
+        assert.equal(down.type,'pinch_down');
+        const center=down.points[0].x+down.points[1].x;
+        app.pointer('pointermove',1500,900,{altKey:true,buttons:1});app.ack();
+        assert.ok(app.requests.at(-1).points.every(p=>p.x>=0&&p.x<=1000&&p.y>=0&&p.y<=1000));
+        assert.equal(app.requests.at(-1).points[0].x+app.requests.at(-1).points[1].x,center);
+        app.window.listeners.keyup({key:'Alt'});app.ack();
+    }
+});
+
+test('trackpad pinch sends a real pair around the cursor and lifts it after inactivity; scroll stays native', () => {
+    const app=setup();
+    let prevented=0;
+    const wheel=extra=>app.canvas.listeners.wheel({clientX:550,clientY:200,deltaY:-20,ctrlKey:true,preventDefault(){prevented++;},...extra});
+    wheel({ctrlKey:false});
+    assert.equal(app.requests.length,0);
+    assert.equal(prevented,0,'ordinary two-finger scroll must not be intercepted');
+    wheel();
+    const down=app.requests[0];
+    assert.equal(down.type,'pinch_down');
+    const centerX=(down.points[0].x+down.points[1].x)/2;
+    assert.ok(centerX>500,'pinch center follows the cursor');
+    app.ack();
+    const spread=app.requests[1];
+    assert.equal(spread.type,'pinch_move');
+    assert.ok(spread.points[0].x-spread.points[1].x>down.points[0].x-down.points[1].x,'spreading increases distance');
+    assert.equal((spread.points[0].x+spread.points[1].x)/2,centerX);
+    app.ack();
+    wheel({deltaY:30}); app.ack();
+    const pinch=app.requests[2];
+    assert.ok(pinch.points[0].x-pinch.points[1].x<spread.points[0].x-spread.points[1].x);
+    [...app.timers.values()].find(fn=>fn.delay===250)();
+    assert.equal(app.requests.at(-1).type,'pinch_up');
+    app.ack();
+    assert.equal(app.nodes.get('videoPinchOverlay').hidden,true);
+});
+
+test('WebKit trackpad gestures clamp both contacts to the screen and end explicitly', () => {
+    const app=setup();
+    const gesture=(type,scale)=>app.canvas.listeners[type]({clientX:550,clientY:200,scale,preventDefault(){}});
+    gesture('gesturestart',1); app.ack(); app.ack();
+    gesture('gesturechange',100);
+    assert.ok(app.requests.at(-1).points.every(p=>p.x>=0&&p.x<=1000&&p.y>=0&&p.y<=1000));
+    app.ack();
+    gesture('gesturechange',0.001); app.ack();
+    const points=app.requests.at(-1).points;
+    assert.ok(Math.abs(points[0].x-points[1].x)>=24,'contacts keep a nonzero separation');
+    gesture('gestureend');
+    assert.equal(app.requests.at(-1).type,'pinch_up');
+    app.ack();
+    app.remote.disconnected();
+    assert.equal(app.timers.size,0);
+});
+
+test('trackpad, mouse and Option pinches never interleave; a disconnected gesture is never replayed', () => {
+    const app=setup();
+    const wheel=()=>app.canvas.listeners.wheel({clientX:550,clientY:200,deltaY:-5,ctrlKey:true,preventDefault(){}});
+    app.pointer('pointerdown');
+    wheel();
+    assert.equal(app.requests.length,1);
+    app.pointer('pointerup');app.ack();app.ack();
+    wheel();
+    app.pointer('pointerdown',550,200,{altKey:true});
+    assert.equal(app.requests.at(-1).type,'pinch_down');
+    app.window.listeners.blur();
+    app.advance(1001);app.frame();
+    assert.equal(app.requests.length,3,'no pinch move or release may be replayed on a new connection');
+    assert.equal(app.timers.size,0);
+});
+
+test('a pinch loses both contacts on stale geometry, lost capture, blur or cancellation', () => {
+    for (const cancel of [
+        app=>app.frame({'x-frame-active-x':'650'}),
+        app=>app.pointer('lostpointercapture'),
+        app=>app.window.listeners.blur(),
+        app=>app.window.listeners.keydown({key:'Escape'}),
+        app=>{app.advance(2001);app.pointer('pointermove',550,200,{altKey:true});},
+        app=>app.ack(false)
+    ]) {
+        const app=setup();
+        app.pointer('pointerdown',550,200,{altKey:true});
+        app.pointer('pointermove',570,180,{altKey:true});
+        cancel(app);
+        app.pointer('pointerup');
+        assert.ok(app.sockets[0].closed);
+        assert.equal(app.requests.length,1);
+        assert.equal(app.nodes.get('videoPinchOverlay').hidden,true);
+    }
+});
+
+test('natural double-click retains two down/up pairs while acknowledgements are slow', () => {
+    const app = setup();
+    for (let i = 0; i < 2; i++) { app.pointer('pointerdown'); app.pointer('pointerup'); app.pointer('click'); }
+    app.pointer('dblclick');
+    for (let i = 0; i < 4; i++) app.ack();
+    assert.deepEqual(app.requests.map(r => r.type), ['pointer_down', 'pointer_up', 'pointer_down', 'pointer_up']);
+});
+
+test('drag coalesces only pending moves and preserves the final release outside the canvas', () => {
+    const app = setup();
+    app.pointer('pointerdown', 400, 200);
+    for (let i = 1; i < 150; i++) app.pointer('pointermove', 400 + i, 200 + i);
+    assert.equal(app.requests.length, 1);
+    app.pointer('pointerup', 1500, 900);
+    app.ack();
+    assert.equal(app.requests[1].type, 'pointer_move');
+    app.ack();
+    assert.equal(app.requests[2].type, 'pointer_up');
+    assert.equal(app.requests[2].x, 1000);
+    assert.equal(app.requests[2].y, 1000);
+    app.ack();
+    assert.equal(app.requests.length, 3);
+});
+
+test('right button identity survives the full pair and native context menu is suppressed', () => {
+    const app = setup();
+    app.pointer('pointerdown', 490, 290, { button: 2 });
+    app.pointer('pointerup', 490, 290, { button: 2 });
+    app.ack(); app.ack();
+    assert.equal(app.requests[0].button, 'right');
+    let prevented = false;
+    app.canvas.listeners.contextmenu({ preventDefault() { prevented = true; } });
+    assert.ok(prevented);
+    const touch = setup({ right: 'long_press' });
+    touch.pointer('pointerdown', 490, 290, { button: 1 });
+    assert.equal(touch.requests.length, 0);
+});
+
+test('black bars, stale frames and malformed mappings cannot press the phone', () => {
     const app = setup();
     app.pointer('pointerdown', 50, 290);
-    await app.pointer('pointerup', 50, 290);
-    assert.equal(app.requests.length, 0);
     app.advance(2001);
     app.pointer('pointerdown');
-    await app.pointer('pointerup');
-    assert.match(app.status, /current video frame/);
     app.frame({ 'x-frame-active-width': 'NaN' });
     app.pointer('pointerdown');
-    await app.pointer('pointerup');
     assert.equal(app.requests.length, 0);
 });
 
-test('remote gestures map cropped video back to source coordinates', async () => {
+test('cropped video maps its origin to the phone origin', () => {
     const app = setup();
     app.frame({ 'x-frame-crop-x': '656', 'x-frame-crop-width': '608' });
     app.pointer('pointerdown', 10, 20);
-    await app.pointer('pointerup', 10, 20);
-    assert.deepEqual(app.requests[0].gesture.click, { x: 0, y: 0, button: 'left', hold_ms: 0 });
+    assert.equal(app.requests[0].x, 0);
+    assert.equal(app.requests[0].y, 0);
 });
 
-test('remote double tap and long press use complete provider operations', async () => {
-    for (const [mode, operation] of [['double', 'double_click'], ['long', 'click'], ['auto', 'click']]) {
-        const app = setup();
-        app.nodes.get('videoGesture').value = mode;
-        app.pointer('pointerdown');
-        app.advance(650);
-        await app.pointer('pointerup');
-        assert.equal(app.requests[0].gesture.operation, operation);
-        if (operation === 'click') assert.equal(app.requests[0].gesture.click.hold_ms, 650);
-    }
-});
-
-test('remote drag buffers a bounded path, submits once, and blocks concurrent gestures', async () => {
-    let finish;
-    const app = setup(() => new Promise(resolve => { finish = resolve; }));
-    app.nodes.get('videoGesture').value = 'drag';
-    app.pointer('pointerdown', 400, 200);
-    for (let i = 1; i < 150; i++) {
-        app.advance(5);
-        app.pointer('pointermove', 400 + i, 200 + i);
-    }
-    const sent = app.pointer('pointerup', 550, 350);
-    assert.equal(app.requests.length, 1);
-    const swipe = app.requests[0].gesture.swipe;
-    assert.ok(swipe.path.length <= 64 && swipe.path.length >= 2);
-    assert.equal(swipe.hold_before_ms, 600);
-    assert.equal(swipe.hold_after_ms, 200);
-    app.pointer('pointerdown');
-    await app.pointer('pointerup');
-    assert.equal(app.requests.length, 1);
-    finish({ ok: true, json: async () => ({ success: true }) });
-    await sent;
-});
-
-test('remote recording cancels on geometry changes, lost capture, hidden page, Escape and reconnect', async () => {
+test('cancellation closes the owning connection and discards unsent input without replay', () => {
     for (const cancel of [
         app => app.frame({ 'x-frame-active-x': '650' }),
         app => app.frame({ 'x-frame-touchpad-turn': '1' }),
         app => app.pointer('lostpointercapture'),
+        app => app.pointer('pointercancel'),
         app => { app.document.hidden = true; app.document.listeners.visibilitychange(); },
+        app => app.window.listeners.blur(),
         app => app.window.listeners.keydown({ key: 'Escape' }),
         app => app.remote.disconnected(),
-        app => app.remote.playing(false)
+        app => app.remote.playing(false),
+        app => app.sockets[0].onclose(),
+        app => app.ack(false),
+        app => { app.advance(2001); app.pointer('pointermove'); }
     ]) {
         const app = setup();
         app.pointer('pointerdown');
+        app.pointer('pointermove', 500, 300);
         cancel(app);
-        await app.pointer('pointerup');
-        assert.equal(app.requests.length, 0);
+        app.pointer('pointerup');
+        assert.ok(app.sockets[0].closed);
+        assert.equal(app.requests.length, 1);
+        app.advance(1001); app.frame();
+        assert.equal(app.requests.length, 1);
     }
 });
 
-test('remote failures are reported without replaying the gesture', async () => {
-    const app = setup(async () => { throw new Error('Connection lost'); });
-    app.pointer('pointerdown');
-    await app.pointer('pointerup');
-    assert.equal(app.requests.length, 1);
-    assert.match(app.status, /Check the video before trying again/);
+test('platform navigation shows Android and iOS actions and uses the same ordered channel', () => {
+    for (const actions of [['back', 'home', 'app_switch'], ['home', 'app_switch']]) {
+        const app = setup({ actions });
+        assert.equal(app.nodes.get('videoBack').hidden, !actions.includes('back'));
+        assert.equal(app.nodes.get('videoHome').disabled, false);
+        app.nodes.get('videoHome').listeners.click();
+        assert.equal(app.requests[0].type, 'navigation');
+        assert.equal(app.requests[0].action, 'home');
+        assert.equal(app.nodes.get('videoHome').disabled, true);
+        app.ack();
+        assert.equal(app.nodes.get('videoHome').disabled, false);
+    }
 });
 
-test('explicit long press cancels movement instead of sending a swipe', async () => {
+
+test('chorded mouse buttons release the initiating contact on its intermediate move', () => {
     const app = setup();
-    app.nodes.get('videoGesture').value = 'long';
+    app.pointer('pointerdown', 490, 290, { buttons: 1 });
+    app.pointer('pointermove', 490, 290, { button: 2, buttons: 3 });
+    app.pointer('pointermove', 490, 290, { button: 0, buttons: 2 });
+    app.pointer('pointerup', 490, 290, { button: 2, buttons: 0 });
+    app.ack(); app.ack();
+    assert.deepEqual(app.requests.map(r => r.type), ['pointer_down', 'pointer_up']);
+    assert.ok(!app.sockets[0].closed);
+});
+
+test('slow acknowledgements cannot send queued input after its video becomes stale', () => {
+    const app = setup();
     app.pointer('pointerdown');
-    app.advance(100);
-    app.pointer('pointermove', 510, 310);
-    app.advance(100);
-    await app.pointer('pointerup', 510, 310);
-    assert.equal(app.requests.length, 0);
-    assert.match(app.status, /Long press canceled/);
+    app.pointer('pointerup');
+    app.advance(2001);
+    app.ack();
+    assert.equal(app.requests.length, 1);
+    assert.ok(app.sockets[0].closed);
+});
+
+
+test('a delayed heartbeat acknowledgement never blocks a live press', () => {
+    const app = setup();
+    for (const fn of [...app.timers.values()]) fn();
+    const ping = app.requests.find(r => r.type === 'ping');
+    assert.ok(ping);
+    app.pointer('pointerdown');
+    assert.equal(app.requests.at(-1).type, 'pointer_down');
+    app.advance(750);
+    app.pointer('pointerup');
+    app.ack();
+    assert.equal(app.requests.at(-1).elapsed_ms, 750);
+    app.sockets[0].receive({ type: 'ack', id: ping.id, success: true });
+    app.ack();
+    assert.ok(!app.sockets[0].closed);
+});
+
+test('queued double clicks retain each contact duration and pause while unfocused', () => {
+    const app = setup();
+    app.pointer('pointerdown'); app.advance(50); app.pointer('pointerup');
+    app.pointer('pointerdown'); app.advance(750); app.pointer('pointerup');
+    for (let i = 0; i < 4; i++) app.ack();
+    assert.deepEqual(app.requests.filter(r => r.type === 'pointer_up').map(r => r.elapsed_ms), [50, 750]);
+    app.window.listeners.blur();
+    app.advance(1001); app.frame();
+    assert.equal(app.sockets.length, 1);
+    app.window.listeners.focus(); app.frame();
+    assert.equal(app.sockets.length, 2);
+});
+
+
+test('late video metadata cannot make an old displayed image fresh again', () => {
+    const app = setup();
+    app.advance(3000);
+    app.remote.frame({width:1920,height:1080,presentedAt:0,headers:{
+        'x-frame-width':'1920','x-frame-height':'1080','x-frame-seq':'43',
+        'x-frame-source-width':'1920','x-frame-source-height':'1080',
+        'x-frame-crop-x':'0','x-frame-crop-y':'0','x-frame-crop-width':'1920','x-frame-crop-height':'1080',
+        'x-frame-active-x':'656','x-frame-active-y':'0','x-frame-active-width':'608','x-frame-active-height':'1080'
+    }});
+    app.pointer('pointerdown');
+    assert.equal(app.requests.length,0);
+});
+
+test('null control responses release an acknowledged contact', () => {
+    const app = setup();
+    app.pointer('pointerdown'); app.ack();
+    app.sockets[0].onmessage({ data:'null' });
+    assert.equal(app.sockets[0].closed,true);
+    assert.match(app.status,/Invalid control response/);
 });

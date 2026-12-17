@@ -2,26 +2,189 @@
     'use strict';
     window.AicoVideoControl = canvas => {
         const enabled = document.getElementById('videoControlEnabled');
-        const mode = document.getElementById('videoGesture');
         const status = document.getElementById('videoControlStatus');
-        let playing = false, displayed = null, gesture = null, pending = null;
+        const navigation = document.getElementById('videoNavigation');
+        const pinchOverlay = document.getElementById('videoPinchOverlay');
+        const pinchDots = [document.getElementById('videoPinchFirst'), document.getElementById('videoPinchSecond')];
+        const pinchCenter = document.getElementById('videoPinchCenter');
+        const buttons = { back: document.getElementById('videoBack'), home: document.getElementById('videoHome'),
+            app_switch: document.getElementById('videoAppSwitch') };
+        let playing = false, displayed = null, pointer = null, socket = null, ready = null;
+        let queue = [], inFlight = null, sequence = 0, timeout = null, heartbeat = null, reconnectAt = 0;
+        let heartbeatID = null, heartbeatTimeout = null, focused = document.hasFocus?.() ?? true;
+        let hover = null, optionHeld = false, optionCenter = null;
+        let pinchEnd = null;
         const maxFrameAge = 2000;
+        const currentFrame = () => displayed && performance.now() - displayed.at <= maxFrameAge;
+        function initialVector(center) {
+            const xRoom = Math.min(center[0], 1000 - center[0]), yRoom = Math.min(center[1], 1000 - center[1]);
+            if (xRoom >= 20) return [Math.min(100, xRoom), 0];
+            if (yRoom >= 20) return [0, Math.min(100, yRoom)];
+            return null;
+        }
+        function contactPair(center, vector) {
+            return [1, -1].map(sign => center.map((value, axis) => Math.round(value + sign * vector[axis])));
+        }
+        function optionPair(position) {
+            if (!position || !optionCenter) return null;
+            const vector = position.map((value, axis) => Math.max(-Math.min(optionCenter[axis], 1000 - optionCenter[axis]),
+                Math.min(Math.min(optionCenter[axis], 1000 - optionCenter[axis]), value - optionCenter[axis])));
+            const separated = Math.hypot(...vector) >= 12 ? vector : initialVector(optionCenter);
+            return separated ? contactPair(optionCenter, separated) : null;
+        }
+        function showPinch(position, frame = displayed, contacts = null, center = pointer?.center || optionCenter) {
+            if (!pinchOverlay) return;
+            contacts ||= optionPair(position);
+            const visible = position && contacts && frame && playing && enabled.checked && ready?.pinch && currentFrame();
+            pinchOverlay.hidden = !visible;
+            if (!visible) return;
+            const active = frame.mapping.active_area;
+            [...contacts, center].forEach((position, index) => {
+                const dot = index === 2 ? pinchCenter : pinchDots[index];
+                if (!dot || !position) return;
+                const [x, y] = position;
+                const sourceX = active.x + x / 1000 * (active.width - 1);
+                const sourceY = active.y + y / 1000 * (active.height - 1);
+                dot.style.left = (sourceX - frame.crop.x) / (frame.crop.width - 1) * 100 + '%';
+                dot.style.top = (sourceY - frame.crop.y) / (frame.crop.height - 1) * 100 + '%';
+            });
+        }
 
-        function cancelGesture(message) {
-            const previous = gesture;
-            gesture = null;
-            if (previous && canvas.hasPointerCapture(previous.id)) canvas.releasePointerCapture(previous.id);
-            if (previous && message) status.textContent = message;
+        function updateButtons() {
+            navigation.hidden = !enabled.checked || !ready || !ready.actions.length;
+            for (const [action, button] of Object.entries(buttons)) {
+                button.hidden = !ready || !ready.actions.includes(action);
+                button.disabled = !playing || !currentFrame() || !!pointer || !!inFlight || queue.length > 0;
+            }
+        }
+
+        function releaseCapture() {
+            const previous = pointer;
+            pointer = null;
+            clearTimeout(pinchEnd);
+            pinchEnd = null;
+            if (previous?.id != null && canvas.hasPointerCapture(previous.id)) canvas.releasePointerCapture(previous.id);
+            showPinch(null);
+        }
+
+        function closeControl(message) {
+            const previous = socket;
+            socket = null;
+            ready = null;
+            queue = [];
+            inFlight = null;
+            clearTimeout(timeout);
+            clearInterval(heartbeat);
+            clearTimeout(heartbeatTimeout);
+            heartbeatID = heartbeatTimeout = null;
+            timeout = heartbeat = null;
+            releaseCapture();
+            hover = null;
+            optionHeld = false;
+            optionCenter = null;
+            canvas.classList.remove('controllable');
+            if (previous) previous.close();
+            reconnectAt = performance.now() + 1000;
+            if (message) status.textContent = message;
+            updateButtons();
+        }
+
+        function flush() {
+            if (!socket || !ready || inFlight || !queue.length) return;
+            if (!currentFrame()) { closeControl('Pointer canceled: wait for a current video frame.'); return; }
+            inFlight = queue.shift();
+            inFlight.id = ++sequence;
+            try { socket.send(JSON.stringify(inFlight)); }
+            catch (_) { closeControl('Control connection failed. Check the video before trying again.'); return; }
+            timeout = setTimeout(() => closeControl('Control timed out; release requested. Check the video before trying again.'), 5000);
+            updateButtons();
+        }
+
+        function send(event) {
+            if (!socket || !ready) return false;
+            // Replace only an unsent move. Button transitions always remain ordered.
+            if (['pointer_move', 'pinch_move'].includes(event.type) && queue.at(-1)?.type === event.type) queue[queue.length - 1] = event;
+            else queue.push(event);
+            if (queue.length > 16) {
+                closeControl('Control queue is full; pointer canceled. Check the connection.');
+                return false;
+            }
+            flush();
+            return !!socket && !!ready;
+        }
+
+        function sendHeartbeat() {
+            if (!socket || !ready || heartbeatID !== null || inFlight || queue.length) return;
+            heartbeatID = ++sequence;
+            try { socket.send(JSON.stringify({ type: 'ping', id: heartbeatID })); }
+            catch (_) { closeControl('Control connection failed.'); return; }
+            heartbeatTimeout = setTimeout(() => closeControl('Control heartbeat timed out; release requested.'), 5000);
+        }
+
+        function connect() {
+            if (socket || !enabled.checked || !playing || document.hidden || !focused || performance.now() < reconnectAt) return;
+            const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/coordinate-debug/control/ws');
+            socket = ws;
+            status.textContent = 'Connecting remote control…';
+            timeout = setTimeout(() => closeControl('Control connection timed out.'), 5000);
+            ws.onmessage = event => {
+                if (socket !== ws) return;
+                let result;
+                try { result = JSON.parse(event.data); } catch (_) { closeControl('Invalid control response.'); return; }
+                if (!result || typeof result !== 'object' || Array.isArray(result)) { closeControl('Invalid control response.'); return; }
+                if (result.type === 'ready') {
+                    clearTimeout(timeout);
+                    if (!result.live || !Array.isArray(result.actions)) {
+                        closeControl('Live pointer control is unavailable for this input provider.');
+                        return;
+                    }
+                    ready = result;
+                    status.textContent = 'Ready · click, double-click, hold or drag · right-click: ' +
+                        (result.right_click === 'long_press' ? 'long press' : 'mouse secondary button') +
+                        (result.pinch ? ' · Option/Alt + drag or trackpad pinch: zoom' : ' · two-finger input unavailable');
+                    heartbeat = setInterval(() => {
+                        if (pointer && (!currentFrame() || performance.now() - pointer.started >= 30000)) {
+                            closeControl('Pointer canceled: video is stale or the 30-second hold limit was reached.');
+                        } else sendHeartbeat();
+                        updateButtons();
+                        if (!currentFrame()) showPinch(null);
+                    }, 2000);
+                    if (displayed) canvas.classList.add('controllable');
+                    updateButtons();
+                    return;
+                }
+                if (result.type === 'ack' && result.id === heartbeatID) {
+                    clearTimeout(heartbeatTimeout);
+                    heartbeatID = heartbeatTimeout = null;
+                    if (!result.success) closeControl('Control heartbeat failed: ' + (result.error || 'connection changed'));
+                    return;
+                }
+                if (result.type !== 'ack' || !inFlight || result.id !== inFlight.id) {
+                    closeControl('Control event order was interrupted; pointer canceled.');
+                    return;
+                }
+                clearTimeout(timeout);
+                const completed = inFlight;
+                inFlight = null;
+                if (!result.success) {
+                    closeControl('Control failed: ' + (result.error || 'unknown result') + '. Check the video before trying again.');
+                    return;
+                }
+                if (completed.type !== 'ping') status.textContent = 'Live control · ' + completed.type.replace('pointer_', '') + ' acknowledged';
+                flush();
+                updateButtons();
+            };
+            ws.onclose = ws.onerror = () => {
+                if (socket === ws) closeControl('Control disconnected; release requested. Waiting to reconnect…');
+            };
         }
 
         function disconnected() {
             displayed = null;
-            cancelGesture('Gesture canceled: video connection interrupted.');
-            canvas.classList.remove('controllable');
-            if (enabled.checked && !pending) status.textContent = 'Waiting for a current video frame…';
+            closeControl(enabled.checked ? 'Waiting for a current video frame…' : 'Control is off.');
         }
 
-        function readFrame({ headers, width, height }) {
+        function readFrame({ headers, width, height, presentedAt }) {
             const value = name => Number(headers['x-frame-' + name]);
             const sourceWidth = value('source-width'), sourceHeight = value('source-height');
             const crop = { x: value('crop-x'), y: value('crop-y'), width: value('crop-width'), height: value('crop-height') };
@@ -37,23 +200,24 @@
                 if (![0, 1, 2].includes(turn)) return null;
                 mapping.touchpad_turn = turn;
             }
-            return { mapping, crop, width, height, sequence: headers['x-frame-seq'], at: performance.now(),
+            return { mapping, crop, width, height, sequence: headers['x-frame-seq'], at: Number.isFinite(presentedAt) ? Math.min(performance.now(), presentedAt) : performance.now(),
                 key: JSON.stringify([mapping, crop, width, height]) };
         }
 
         function frame(data) {
             if (!playing || !enabled.checked) return;
             const next = readFrame(data);
-            if (!next) {
-                disconnected();
-                if (!pending) status.textContent = 'Control unavailable: this frame has no valid coordinate mapping.';
-                return;
+            if (!next) { disconnected(); status.textContent = 'Control unavailable: invalid coordinate mapping.'; return; }
+            if (displayed && displayed.key !== next.key) { optionCenter = null; hover = null; }
+            // A just-released contact may still be queued or executing on the device.
+            if (displayed && displayed.key !== next.key && (pointer || inFlight || queue.length)) {
+                closeControl('Pointer canceled: screen geometry or touchpad direction changed.');
             }
-            const first = !displayed;
-            if (gesture && gesture.frame.key !== next.key) cancelGesture('Gesture canceled: screen geometry or touchpad direction changed.');
             displayed = next;
-            canvas.classList.add('controllable');
-            if (first && !pending) status.textContent = 'Ready · gestures are sent when you release.';
+            connect();
+            if (ready) canvas.classList.add('controllable');
+            showPinch(pointer?.pinch ? pointer.last : optionHeld ? hover : null, pointer?.frame || displayed, pointer?.points);
+            updateButtons();
         }
 
         function point(event, frame, clamp) {
@@ -68,124 +232,209 @@
             return [Math.round(Math.max(0, Math.min(1000, x))), Math.round(Math.max(0, Math.min(1000, y)))];
         }
 
-        function addPoint(current, event) {
-            const p = point(event, current.frame, true);
-            if (!p) return;
-            const last = current.path[current.path.length - 1];
-            if (p[0] !== last[0] || p[1] !== last[1]) {
-                // Keep both endpoints while bounding long pointer recordings.
-                if (current.path.length >= 64) current.path = current.path.filter((_, i) => i % 2 === 0);
-                current.path.push(p);
-            }
-            if (!current.moved && Math.hypot(event.clientX - current.x, event.clientY - current.y) >= 6) {
-                current.moved = true;
-                current.movedAt = performance.now();
-            }
-        }
-
-        async function submit(current, input, label) {
-            const request = new AbortController();
-            pending = request;
-            const started = performance.now();
-            const frameAge = Math.round(started - displayed.at);
-            const timeout = setTimeout(() => request.abort(), 10000);
-            status.textContent = 'Sending ' + label + '…';
-            try {
-                const response = await fetch('/api/coordinate-debug/control', {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
-                    body: JSON.stringify({ frame_seq: current.frame.sequence, mapping: current.frame.mapping, gesture: input })
-                });
-                const result = await response.json();
-                if (!response.ok || !result.success) throw new Error(result.error || 'Control request failed');
-                if (pending === request) status.textContent = label + ' completed · ' + Math.round(performance.now() - started) +
-                    ' ms request · displayed frame age ' + frameAge + ' ms · sequence ' + current.frame.sequence;
-            } catch (error) {
-                if (pending === request) status.textContent = 'Control result unknown or failed: ' +
-                    (request.signal.aborted ? 'request canceled or timed out' : error.message) + '. Check the video before trying again.';
-            } finally {
-                clearTimeout(timeout);
-                if (pending === request) pending = null;
-            }
+        function pointerEvent(type, current, position) {
+            const down = type === 'pointer_down';
+            return { type: current.pinch ? type.replace('pointer_', 'pinch_') : type,
+                frame_seq: current.frame.sequence, mapping: current.frame.mapping,
+                ...(current.pinch ? { points: current.points.map(([x, y]) => ({ x, y })) } : { x: position[0], y: position[1] }),
+                elapsed_ms: down ? 0 : Math.min(30000, Math.round(performance.now() - current.started)),
+                ...(down ? { button: current.button } : {}) };
         }
 
         canvas.addEventListener('pointerdown', event => {
-            if (!enabled.checked || !playing || event.isPrimary === false || event.button !== 0) return;
+            if (!enabled.checked || !playing || event.isPrimary === false || ![0, 1, 2].includes(event.button)) return;
             event.preventDefault();
-            if (pending || gesture) return;
-            if (!displayed || performance.now() - displayed.at > maxFrameAge) {
-                status.textContent = 'Control paused: wait for a current video frame.';
+            if (pointer) return;
+            if (!ready || !currentFrame()) {
+                status.textContent = 'Control paused: wait for a current video frame and control connection.';
+                connect();
                 return;
             }
-            const p = point(event, displayed, false);
-            if (!p) { status.textContent = 'Select a point inside the phone screen; black bars are excluded.'; return; }
-            gesture = { id: event.pointerId, frame: displayed, path: [p], mode: mode.value,
-                x: event.clientX, y: event.clientY, started: performance.now(), moved: false, movedAt: 0 };
+            if (event.altKey && (!ready.pinch || event.button !== 0)) {
+                status.textContent = ready.pinch ? 'Use Option/Alt with the left mouse button to pinch.' : 'Two-finger input is unavailable for this input provider. Android HID requires the updated USB descriptor.';
+                return;
+            }
+            if (event.button === 1 && ready.right_click === 'long_press') {
+                status.textContent = 'Middle button is unavailable on touch devices.';
+                return;
+            }
+            const position = point(event, displayed, false);
+            if (!position) { status.textContent = 'Select a point inside the phone screen; black bars are excluded.'; return; }
+            if (event.altKey) optionCenter ||= [...position];
+            const contacts = event.altKey ? optionPair(position) : null;
+            if (event.altKey && !contacts) { status.textContent = 'Move slightly inside the phone screen to place two fingers around the cursor.'; return; }
+            pointer = { id: event.pointerId, frame: displayed, button: ['left', 'middle', 'right'][event.button],
+                buttonMask: [1, 4, 2][event.button], pinch: !!event.altKey, last: position, started: performance.now(),
+                ...(contacts ? { center: [...optionCenter], points: contacts, mouseStart: position,
+                    vectorStart: contacts[0].map((value, axis) => value - optionCenter[axis]) } : {}) };
             canvas.setPointerCapture(event.pointerId);
-            status.textContent = 'Recording gesture · release to send, Escape to cancel.';
+            showPinch(pointer.pinch ? position : null, pointer.frame, pointer.points);
+            send(pointerEvent('pointer_down', pointer, position));
         });
 
         canvas.addEventListener('pointermove', event => {
-            if (gesture && event.pointerId === gesture.id) { event.preventDefault(); addPoint(gesture, event); }
+            if (!pointer) {
+                hover = displayed ? point(event, displayed, false) : null;
+                optionHeld = !!event.altKey;
+                if (!optionHeld) optionCenter = null;
+                else if (!optionCenter && hover) optionCenter = [...hover];
+                showPinch(optionHeld ? hover : null);
+                return;
+            }
+            if (!pointer || pointer.id !== event.pointerId) return;
+            event.preventDefault();
+            if (pointer.pinch && event.altKey === false) { finishPointer(event); return; }
+            // Chorded mouse buttons report intermediate releases as moves.
+            if (Number.isInteger(event.buttons) && !(event.buttons & pointer.buttonMask)) {
+                finishPointer(event);
+                return;
+            }
+            if (!currentFrame()) { closeControl('Pointer canceled: wait for a current video frame.'); return; }
+            const position = point(event, pointer.frame, true);
+            if (position && (position[0] !== pointer.last[0] || position[1] !== pointer.last[1])) {
+                pointer.last = position;
+                if (pointer.pinch) updateOptionPoints(pointer, position);
+                showPinch(pointer.pinch ? position : null, pointer.frame, pointer.points);
+                send(pointerEvent('pointer_move', pointer, position));
+            }
         });
+
+        function updateOptionPoints(current, position) {
+            const vector = current.center.map((value, axis) => {
+                const room = Math.min(value, 1000 - value);
+                return Math.max(-room, Math.min(room, current.vectorStart[axis] + position[axis] - current.mouseStart[axis]));
+            });
+            // Preserve separation while crossing the anchor, without moving it.
+            const previous = current.points[0].map((value, axis) => value - current.center[axis]);
+            const previousLength = Math.hypot(...previous);
+            const separated = Math.hypot(...vector) >= 12 ? vector : previous.map(value => value / previousLength * 12);
+            current.points = contactPair(current.center, separated);
+        }
+
+        function finishPointer(event) {
+            if (!pointer || pointer.id !== event.pointerId) return;
+            event.preventDefault();
+            if (!currentFrame()) { closeControl('Pointer canceled: wait for a current video frame.'); return; }
+            const current = pointer;
+            const position = point(event, current.frame, true) || current.last;
+            if (current.pinch) updateOptionPoints(current, position);
+            releaseCapture();
+            send(pointerEvent('pointer_up', current, position));
+        }
 
         canvas.addEventListener('pointerup', event => {
-            if (!gesture || event.pointerId !== gesture.id) return;
-            event.preventDefault();
-            const current = gesture;
-            addPoint(current, event);
-            cancelGesture();
-            if (!displayed || displayed.key !== current.frame.key || performance.now() - displayed.at > maxFrameAge) {
-                status.textContent = 'Gesture canceled: video frame is stale or screen geometry changed.';
-                return;
-            }
-            const elapsed = Math.round(performance.now() - current.started);
-            if (elapsed > 5000) { status.textContent = 'Gesture canceled: keep gestures under 5 seconds.'; return; }
-            const [x, y] = current.path[0];
-            let input, label;
-            if (current.mode === 'long' && current.moved) {
-                status.textContent = 'Long press canceled: keep the pointer still, or choose drag mode.';
-                return;
-            }
-            if (current.mode === 'double') {
-                if (current.moved) { status.textContent = 'Double tap canceled: keep the pointer still.'; return; }
-                input = { operation: 'double_click', double_click: { x, y, button: 'left' } };
-                label = 'Double tap';
-            } else if (current.moved && current.path.length >= 2 && current.path.some(p => p[0] !== x || p[1] !== y)) {
-                const drag = current.mode === 'drag' || current.movedAt - current.started >= 500;
-                input = { operation: 'swipe', swipe: { path: current.path, button: 'left',
-                    duration_ms: Math.max(50, Math.min(5000, Math.round(performance.now() - current.movedAt))),
-                    hold_before_ms: drag ? 600 : 0, hold_after_ms: drag ? 200 : 0 } };
-                label = drag ? 'Drag' : 'Swipe';
-            } else {
-                const hold = current.mode === 'long' || current.mode === 'drag' || elapsed >= 500;
-                input = { operation: 'click', click: { x, y, button: 'left', hold_ms: hold ? Math.max(600, Math.min(2000, elapsed)) : 0 } };
-                label = hold ? 'Long press' : 'Tap';
-            }
-            return submit(current, input, label);
+            if (pointer && Number.isInteger(event.buttons) && (event.buttons & pointer.buttonMask)) return;
+            finishPointer(event);
         });
+        canvas.addEventListener('pointerleave', () => { if (!pointer) { hover = null; showPinch(null); } });
 
-        for (const name of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(name, event => {
-            if (gesture && event.pointerId === gesture.id) cancelGesture('Gesture canceled.');
-        });
-        canvas.addEventListener('contextmenu', event => { if (enabled.checked && playing) event.preventDefault(); });
-        mode.addEventListener('change', () => cancelGesture('Gesture canceled: mode changed.'));
-        window.addEventListener('blur', () => cancelGesture('Gesture canceled: page lost focus.'));
-        window.addEventListener('keydown', event => { if (event.key === 'Escape') cancelGesture('Gesture canceled.'); });
-        document.addEventListener('visibilitychange', () => { if (document.hidden) cancelGesture('Gesture canceled: page hidden.'); });
-        return {
-            enabled: () => enabled.checked,
-            frame, disconnected,
-            playing(value) {
-                playing = value;
-                enabled.disabled = value;
-                mode.disabled = !value || !enabled.checked;
-                disconnected();
-                if (!value) {
-                    pending?.abort();
-                    pending = null;
-                    status.textContent = enabled.checked ? 'Start preview to control the phone.' : 'Control is off.';
-                }
+        function endTrackpadPinch() {
+            if (!pointer?.trackpad) return;
+            const current = pointer;
+            releaseCapture();
+            send(pointerEvent('pointer_up', current, current.last));
+        }
+        function startTrackpadPinch(event, source) {
+            if (pointer) return pointer.trackpad === source;
+            if (!ready?.pinch || !currentFrame()) {
+                status.textContent = 'Trackpad zoom needs a current frame and two-finger input support.';
+                connect();
+                return false;
             }
-        };
+            const position = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+                ? point(event, displayed, false) : hover || [500, 500];
+            if (!position) return false;
+            const center = [...position], vector = initialVector(center);
+            if (!vector) { status.textContent = 'Move slightly inside the phone screen to pinch.'; return false; }
+            const radius = Math.hypot(...vector), axis = vector[0] ? 0 : 1;
+            pointer = { id: null, frame: displayed, button: 'left', pinch: true, trackpad: source,
+                center, radius, axis, scale: 1, started: performance.now(), last: center,
+                points: contactPair(center, vector) };
+            send(pointerEvent('pointer_down', pointer, pointer.last));
+            return pointer?.trackpad === source;
+        }
+        function moveTrackpadPinch(scale) {
+            if (!pointer?.trackpad) return;
+            if (!currentFrame()) { closeControl('Pinch canceled: wait for a current video frame.'); return; }
+            const current = pointer, extent = current.center[current.axis];
+            current.scale = Math.max(12 / current.radius, Math.min(Math.min(extent, 1000 - extent) / current.radius, scale));
+            const distance = current.radius * current.scale;
+            current.points = contactPair(current.center, current.axis === 0 ? [distance, 0] : [0, distance]);
+            current.last = current.points[0];
+            showPinch(current.last, current.frame, current.points);
+            if (!send(pointerEvent('pointer_move', current, current.last))) return;
+            clearTimeout(pinchEnd);
+            // Chromium emits Ctrl+wheel for physical trackpad pinches; WebKit
+            // exposes gesture events and an explicit end. Neither includes a
+            // second hardware cursor, so synthesize a bounded pair of fingers.
+            pinchEnd = setTimeout(endTrackpadPinch, current.trackpad === 'wheel' ? 250 : 1500);
+        }
+        canvas.addEventListener('wheel', event => {
+            if (!event.ctrlKey || !enabled.checked || !playing) return;
+            event.preventDefault();
+            if (!Number.isFinite(event.deltaY) || event.deltaY === 0 || !startTrackpadPinch(event, 'wheel')) return;
+            const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.getBoundingClientRect().height : 1;
+            moveTrackpadPinch(pointer.scale * Math.exp(Math.max(-2, Math.min(2, -event.deltaY * unit * 0.01))));
+        }, { passive: false });
+        canvas.addEventListener('gesturestart', event => {
+            if (!enabled.checked || !playing) return;
+            event.preventDefault();
+            if (startTrackpadPinch(event, 'gesture')) moveTrackpadPinch(1);
+        }, { passive: false });
+        canvas.addEventListener('gesturechange', event => {
+            if (!enabled.checked || !playing) return;
+            event.preventDefault();
+            if (Number.isFinite(event.scale) && event.scale > 0 && startTrackpadPinch(event, 'gesture')) moveTrackpadPinch(event.scale);
+        }, { passive: false });
+        canvas.addEventListener('gestureend', event => {
+            if (pointer?.trackpad !== 'gesture') return;
+            event.preventDefault();
+            endTrackpadPinch();
+        }, { passive: false });
+
+        // Browser click/dblclick are intentionally not dispatched: pointer events
+        // already contain exactly one pair for a click and two for a double-click.
+        canvas.addEventListener('contextmenu', event => { if (enabled.checked) event.preventDefault(); });
+        for (const name of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(name, event => {
+            if (pointer && pointer.id === event.pointerId) closeControl('Pointer canceled; release requested.');
+        });
+        window.addEventListener('blur', () => { focused = false; closeControl('Control paused while the window is unfocused.'); });
+        window.addEventListener('focus', () => { focused = true; });
+        window.addEventListener('pagehide', () => closeControl());
+        window.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closeControl('Pointer canceled; release requested.');
+            if (event.key === 'Alt') {
+                if (!optionHeld && !pointer) optionCenter = hover ? [...hover] : null;
+                optionHeld = true;
+                if (!pointer) showPinch(hover);
+            }
+        });
+        window.addEventListener('keyup', event => {
+            if (event.key !== 'Alt' || event.getModifierState?.('Alt')) return;
+            optionHeld = false;
+            optionCenter = null;
+            if (pointer?.pinch && !pointer.trackpad) {
+                const current = pointer;
+                releaseCapture();
+                send(pointerEvent('pointer_up', current, current.last));
+            }
+            showPinch(null);
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) closeControl('Control paused while the page is hidden.');
+        });
+        for (const [action, button] of Object.entries(buttons)) button.addEventListener('click', () => {
+            if (button.disabled || !ready?.actions.includes(action) || !currentFrame()) return;
+            send({ type: 'navigation', action, frame_seq: displayed.sequence, mapping: displayed.mapping });
+        });
+        enabled.addEventListener('change', () => {
+            disconnected();
+            status.textContent = enabled.checked ? 'Start or restart playback to enable control mapping.' : 'Control is off.';
+        });
+        updateButtons();
+        return { enabled: () => enabled.checked, frame, disconnected, playing(value) {
+            playing = value;
+            if (!value) disconnected();
+        } };
     };
 })();

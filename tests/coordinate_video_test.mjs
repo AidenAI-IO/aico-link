@@ -4,165 +4,186 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../src/agent/internal/agent/web_ui/scripts/coordinate-video.js', import.meta.url), 'utf8');
-
-function preview(chunks, following = [], byteArray = Uint8Array) {
-    const nodes = new Map();
-    let draws = 0, releases = 0, canceled = false, requests = 0, bytesRead = 0;
-    const connections = [chunks, ...following];
-    const timers = new Map();
-    let timerID = 0;
-    const context = { drawImage() { draws++; } };
-    for (const id of ['videoToggle', 'videoFPS', 'videoQuality', 'videoStatus', 'videoStats', 'videoPanel', 'videoCanvas']) {
-        nodes.set(id, { value: id === 'videoFPS' ? '30' : '80', listeners: {},
-            addEventListener(event, callback) { this.listeners[event] = callback; },
-            getContext() { return context; } });
-    }
-    const document = { hidden: false, listeners: {}, getElementById: id => nodes.get(id),
-        addEventListener(event, callback) { this.listeners[event] = callback; } };
-    const window = { listeners: {}, addEventListener(event, callback) { this.listeners[event] = callback; } };
-    let now = 0;
-    vm.runInNewContext(source, {
-        document, window, AbortController, TextDecoder, Uint8Array: byteArray, Blob, TypeError,
-        setTimeout(callback, delay) { timers.set(++timerID, { callback, delay }); return timerID; },
-        clearTimeout(id) { timers.delete(id); },
-        performance: { now: () => now += 1000 },
-        async createImageBitmap() { return { width: 1920, height: 1080, close() { releases++; } }; },
-        async fetch(url, options) {
-            requests++;
-            assert.equal(url, '/api/coordinate-debug/video?fps=30&quality=80');
-            const connection = connections.shift() ?? { status: 503 };
-            if (connection instanceof Error) throw connection;
-            if (!Array.isArray(connection)) {
-                return { ok: false, status: connection.status, text: async () => 'Service unavailable' };
-            }
-            return { ok: true, headers: new Map([['content-type', 'multipart/x-mixed-replace; boundary=aico-frame']]),
-                body: { getReader() { return {
-                    async read() {
-                        if (connection.length) {
-                            const value = connection.shift();
-                            bytesRead += value.byteLength;
-                            return { value, done: false };
-                        }
-                        if (options.signal.aborted) throw new Error('aborted');
-                        return { done: true };
-                    },
-                    async cancel() { canceled = true; }
-                }; } } };
-        }
-    });
-    return { nodes, document, window, timers,
-        get draws() { return draws; }, get releases() { return releases; },
-        get canceled() { return canceled; }, get requests() { return requests; },
-        get bytesRead() { return bytesRead; },
-        retry() {
-            assert.equal(timers.size, 1);
-            const [id, timer] = timers.entries().next().value;
-            timers.delete(id);
-            timer.callback();
-        } };
-}
-
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function part(seq, size = 4) {
-    return Buffer.concat([Buffer.from(`--aico-frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${size}\r\nX-Frame-Seq: ${seq}\r\n\r\n`),
-        Buffer.from([0xff, 0xd8, 0xff, 0xd9]), Buffer.from('\r\n')]);
+function preview({ supported = true, control = true, hevc = false, hevcFmtp = 'profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST' } = {}) {
+    const nodes = new Map(), sockets = [], peers = [], timers = new Map(), frames = [];
+    let timerID = 0, callbackID = 0, callback, disconnected = 0;
+    for (const id of ['videoToggle', 'videoFPS', 'videoBitrate', 'videoStatus', 'videoStats', 'videoPanel', 'videoCanvas']) {
+        nodes.set(id, { value: id === 'videoFPS' ? '30' : '4000000', listeners: {},
+            addEventListener(name, handler) { this.listeners[name] = handler; },
+            removeEventListener(name) { delete this.listeners[name]; } });
+    }
+    const video = nodes.get('videoCanvas');
+    Object.assign(video, { videoWidth: 1920, videoHeight: 1080, srcObject: null,
+        play: async () => {},
+        requestVideoFrameCallback(handler) { callback = handler; return ++callbackID; },
+        cancelVideoFrameCallback() { callback = undefined; } });
+    class Socket extends EventTarget {
+        constructor(url) { super(); this.url = url; sockets.push(this); queueMicrotask(() => this.dispatchEvent(new Event('open'))); }
+        send(body) { this.sent = JSON.parse(body); }
+        close() { if (this.closed) return; this.closed = true; this.dispatchEvent(new Event('close')); this.onclose?.(); }
+        message(value) { this.onmessage?.({ data: JSON.stringify(value) }); }
+    }
+    class Peer {
+        constructor() { this.connectionState = 'new'; this.iceGatheringState = 'complete'; peers.push(this); }
+        createDataChannel() { return this.data = {}; }
+        addTransceiver() { return { setCodecPreferences: codecs => { this.codecs = codecs; } }; }
+        async createOffer() { return { type: 'offer', sdp: 'offer' }; }
+        async setLocalDescription(offer) { this.localDescription = offer; }
+        async setRemoteDescription(answer) { this.answer = answer; this.connectionState = 'connected'; this.onconnectionstatechange?.(); }
+        async getStats() { return new Map(); }
+        close() { this.closed = true; this.connectionState = 'closed'; this.onconnectionstatechange?.(); }
+    }
+    const document = { hidden: false, getElementById: id => nodes.get(id) };
+    const window = { listeners: {}, addEventListener(name, handler) { this.listeners[name] = handler; },
+        AicoVideoControl: () => ({ enabled: () => control, playing() {}, disconnected() { disconnected++; }, frame: value => frames.push(value) }) };
+    vm.runInNewContext(source, {
+        document, window, location: { protocol: 'http:', host: 'board:8080' }, AbortController, DOMException,
+        RTCPeerConnection: Peer, WebSocket: Socket, performance: { now: () => 123 },
+        RTCRtpReceiver: { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, ...(supported ? [{ mimeType: 'video/H264' }] : []), ...(hevc ? [{ mimeType: 'video/H265', sdpFmtpLine: hevcFmtp }] : [])] }) },
+        setTimeout(fn, delay) { timers.set(++timerID, { fn, delay }); return timerID; }, clearTimeout(id) { timers.delete(id); },
+        setInterval(fn, delay) { timers.set(++timerID, { fn, delay }); return timerID; }, clearInterval(id) { timers.delete(id); }
+    });
+    return { nodes, sockets, peers, timers, frames, document, window,
+        get disconnected() { return disconnected; },
+        start() { nodes.get('videoToggle').listeners.click(); },
+        stop() { nodes.get('videoToggle').listeners.click(); },
+        metadata(timestamp, sequence) { peers[0].data.onmessage({ data: JSON.stringify({ rtp_timestamp: timestamp, headers: { 'x-frame-seq': String(sequence), 'x-frame-width':'1920', 'x-frame-height':'1080' } }) }); },
+        display(timestamp) { assert.ok(callback); callback(0, { rtpTimestamp: timestamp }); }
+    };
 }
 
-test('video preview handles fragmented multipart data and releases decoded frames', async () => {
-    const bytes = Buffer.concat([part(1), part(2)]);
-    const app = preview(Array.from(bytes, byte => new Uint8Array([byte])));
-    const playback = app.nodes.get('videoToggle').listeners.click();
-    await settle();
-    assert.equal(app.draws, 2);
-    assert.equal(app.releases, 2);
-    assert.equal(app.nodes.get('videoCanvas').width, 1920);
-    assert.match(app.nodes.get('videoStats').textContent, /1920 × 1080.*FPS.*Mbps.*2 frames.*sequence 2/);
-    assert.match(app.nodes.get('videoStatus').textContent, /Reconnecting.*Video stream ended/);
-    assert.equal(app.nodes.get('videoToggle').textContent, 'Stop preview');
-    app.nodes.get('videoToggle').listeners.click();
-    await playback;
-    assert.equal(app.nodes.get('videoToggle').textContent, 'Start video preview');
-    assert.equal(app.nodes.get('videoFPS').disabled, false);
-    assert.equal(app.canceled, true);
-});
-
-test('video preview rejects oversized frames before allocating or decoding them', async () => {
-    const size = 100 * 1024 * 1024;
-    const bytes = part(1, size);
-    const headerEnd = bytes.indexOf('\r\n\r\n') + 4;
-    const allocations = [];
-    const byteArray = new Proxy(Uint8Array, {
-        construct(target, args) {
-            allocations.push(args[0]);
-            // Record a forbidden allocation without actually consuming 100 MiB.
-            return new target(args[0] === size ? 0 : args[0]);
-        }
-    });
-    const app = preview([bytes.subarray(0, headerEnd), bytes.subarray(headerEnd)], [], byteArray);
-    await app.nodes.get('videoToggle').listeners.click();
-    assert.equal(app.bytesRead, headerEnd);
-    assert.equal(allocations.includes(size), false);
-    assert.equal(app.draws, 0);
-    assert.match(app.nodes.get('videoStatus').textContent, /Invalid video frame/);
-    assert.equal(app.canceled, true);
-});
-
-test('video preview continues decoding frames when the tab is hidden', async () => {
-    const app = preview([part(1), part(2)]);
-    const playback = app.nodes.get('videoToggle').listeners.click();
-    app.document.hidden = true;
-    app.document.listeners.visibilitychange?.();
-    await settle();
-    assert.equal(app.draws, 2);
-    assert.equal(app.releases, 2);
-    assert.equal(app.canceled, true);
-    assert.match(app.nodes.get('videoStatus').textContent, /Reconnecting/);
-    app.nodes.get('videoToggle').listeners.click();
-    await playback;
-    assert.equal(app.nodes.get('videoToggle').textContent, 'Start video preview');
-});
-
-test('video preview reconnects after truncated frames and recovery responses with backoff', async () => {
-    const app = preview([Buffer.concat([part(1), part(2).subarray(0, 12)])],
-        [{ status: 503 }, new TypeError('Network connection lost'),
-            { status: 503 }, { status: 503 }, { status: 503 }, [part(3)]]);
-    const playback = app.nodes.get('videoToggle').listeners.click();
-    await settle();
-    assert.equal(app.draws, 1);
-    for (const delay of [500, 1000, 2000, 4000, 5000, 5000]) {
-        assert.equal(app.timers.values().next().value.delay, delay);
-        app.retry();
-        await settle();
-    }
-    assert.equal(app.requests, 7);
-    assert.equal(app.draws, 2);
-    assert.equal(app.releases, 2);
-    assert.match(app.nodes.get('videoStats').textContent, /2 frames.*sequence 3/);
-    assert.equal(app.timers.values().next().value.delay, 500);
-    app.nodes.get('videoToggle').listeners.click();
-    await playback;
-});
-
-test('stopping or leaving the page cancels pending reconnects', async () => {
-    for (const action of ['stop', 'pagehide']) {
-        const app = preview([], [{ status: 503 }]);
-        const playback = app.nodes.get('videoToggle').listeners.click();
-        await settle();
-        if (action === 'stop') app.nodes.get('videoToggle').listeners.click();
-        else app.window.listeners.pagehide();
-        await playback;
-        assert.equal(app.timers.size, 0);
-        assert.equal(app.requests, 1);
-        assert.equal(app.nodes.get('videoStatus').textContent, 'Stopped');
-    }
-});
-
-test('video preview does not retry authorization failures', async () => {
-    const app = preview({ status: 403 });
-    await app.nodes.get('videoToggle').listeners.click();
-    assert.equal(app.requests, 1);
+test('H.264 negotiates the native video receiver and binds coordinates to the displayed RTP frame', async () => {
+    const app = preview(); app.start(); await settle();
+    assert.equal(app.sockets.length, 1);
+    assert.equal(app.sockets[0].url, 'ws://board:8080/api/coordinate-debug/video?fps=30&bitrate=4000000&codec=h264&control=1');
+    assert.equal(app.peers[0].codecs.length, 1);
+    assert.equal(app.peers[0].codecs[0].mimeType, 'video/H264');
+    assert.equal(app.sockets[0].sent.type, 'offer');
+    app.sockets[0].message({ type: 'answer', sdp: 'answer' }); await settle();
+    app.metadata(100, 1); app.metadata(200, 2); app.display(100);
+    assert.equal(app.frames.at(-1).headers['x-frame-seq'], '1');
+    const before = app.disconnected;
+    app.display(300);
+    assert.equal(app.disconnected, before, 'short metadata jitter must not disconnect a held pointer');
+    assert.equal(app.frames.length, 1, 'must not use a future frame mapping');
+    app.metadata(300, 3);
+    assert.equal(app.frames.at(-1).headers['x-frame-seq'], '3', 'late metadata may bind only to its displayed frame');
+    assert.equal(app.frames.at(-1).presentedAt, 123, 'metadata must retain the original presentation time');
+    app.stop(); await settle();
     assert.equal(app.timers.size, 0);
-    assert.match(app.nodes.get('videoStatus').textContent, /Preview stopped/);
-    assert.equal(app.nodes.get('videoToggle').textContent, 'Start video preview');
+    assert.ok(app.peers[0].closed && app.sockets[0].closed);
+    assert.equal(app.nodes.get('videoCanvas').srcObject, null);
+});
+
+test('unsupported H.264 and terminal errors stop playback without an MJPEG fallback', async () => {
+    const unsupported = preview({ supported: false }); unsupported.start(); await settle();
+    assert.equal(unsupported.sockets.length, 0);
+    assert.match(unsupported.nodes.get('videoStatus').textContent, /does not support H.264/);
+    const failed = preview(); failed.start(); await settle();
+    failed.sockets[0].message({ type: 'error', error: 'hardware encoder unavailable' }); await settle();
+    assert.match(failed.nodes.get('videoStatus').textContent, /hardware encoder unavailable/);
+    assert.equal(failed.sockets.length, 1);
+    assert.equal(failed.timers.size, 0);
+    assert.equal(failed.nodes.get('videoFPS').disabled, false);
+});
+
+test('HEVC Main is preferred over H.264; incompatible profiles and levels use H.264', async () => {
+    for (const [hevcFmtp, expected] of [
+        ['profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST', 'h265'],
+        ['', 'h265'],
+        ['profile-id=2;level-id=153', 'h264'],
+        ['profile-id=1;tier-flag=1;level-id=153', 'h264'],
+        ['profile-id=1;level-id=93', 'h264'],
+        ['profile-id=1;level-id=153;tx-mode=MRST', 'h264']
+    ]) {
+        const app = preview({ hevc: true, hevcFmtp }); app.start(); await settle();
+        assert.equal(new URL(app.sockets[0].url).searchParams.get('codec'), expected);
+        assert.equal(app.peers[0].codecs[0].mimeType.toLowerCase(), 'video/' + expected);
+        app.stop(); await settle();
+        assert.equal(app.timers.size, 0);
+    }
+});
+
+test('H.265 negotiation, encoder or decoder failure releases its session before H.264 fallback', async () => {
+    for (const scenario of ['negotiation', 'encoder', 'no decoded frames', 'decoder error']) {
+        const app = preview({ hevc: true }); app.start(); await settle();
+        if (scenario === 'negotiation') {
+            app.peers[0].setRemoteDescription = async () => { throw new Error('unsupported profile'); };
+            app.sockets[0].message({ type: 'answer', sdp: 'answer' });
+        } else if (scenario === 'encoder') {
+            app.sockets[0].message({ type: 'error', error: 'HEVC encoder unavailable', codec_unavailable: true });
+        } else {
+            app.sockets[0].message({ type: 'answer', sdp: 'answer' }); await settle();
+            if (scenario === 'no decoded frames') [...app.timers.values()].find(timer => timer.delay === 20000).fn();
+            else app.nodes.get('videoCanvas').listeners.error();
+        }
+        await settle();
+        assert.ok(app.peers[0].closed && app.sockets[0].closed, scenario);
+        assert.equal(app.sockets.length, 2, scenario);
+        assert.equal(new URL(app.sockets[1].url).searchParams.get('codec'), 'h264');
+        app.sockets[1].message({ type: 'answer', sdp: 'answer' }); await settle();
+        assert.match(app.nodes.get('videoStatus').textContent, /Playing.*H.264/);
+        app.stop(); await settle();
+        assert.equal(app.timers.size, 0, scenario);
+        assert.ok(app.peers[1].closed && app.sockets[1].closed);
+    }
+});
+
+test('a transient H.265 transport failure reconnects H.265 without downgrading', async () => {
+    const app = preview({ hevc: true }); app.start(); await settle();
+    app.sockets[0].close(); await settle();
+    assert.match(app.nodes.get('videoStatus').textContent, /Reconnecting.*H.265/);
+    [...app.timers.values()].find(timer => timer.delay === 500).fn(); await settle();
+    assert.equal(new URL(app.sockets[1].url).searchParams.get('codec'), 'h265');
+    app.stop(); await settle();
+    assert.equal(app.timers.size, 0);
+});
+
+test('H.264 still retries a recovering source before its first frame', async () => {
+    const app = preview(); app.start(); await settle();
+    app.sockets[0].message({ type: 'error', error: 'source recovering', retryable: true, codec_unavailable: true }); await settle();
+    assert.match(app.nodes.get('videoStatus').textContent, /Reconnecting.*H.264/);
+    app.stop(); await settle();
+    assert.equal(app.timers.size, 0);
+});
+
+test('backgrounding keeps the H.264 session, while navigation closes it', async () => {
+    const app = preview(); app.start(); await settle();
+    app.document.hidden = true;
+    app.metadata(100, 1); app.display(100);
+    assert.equal(app.frames.length, 1);
+    assert.equal(app.peers[0].closed, undefined);
+    app.window.listeners.pagehide(); await settle();
+    assert.equal(app.timers.size, 0);
+    assert.ok(app.peers[0].closed);
+});
+
+test('malformed metadata and connection timeouts release both transports', async () => {
+    for (const scenario of ['metadata', 'timeout', 'close']) {
+        const app = preview(); app.start(); await settle();
+        if (scenario === 'metadata') app.peers[0].data.onmessage({ data: '{' });
+        if (scenario === 'timeout') [...app.timers.values()].find(timer => timer.delay === 20000).fn();
+        if (scenario === 'close') app.sockets[0].close();
+        await settle();
+        if (scenario !== 'metadata') {
+            assert.match(app.nodes.get('videoStatus').textContent, /Reconnecting.*H.264/);
+            app.stop(); await settle();
+        }
+        assert.equal(app.timers.size, 0, scenario);
+        assert.ok(app.peers[0].closed, scenario);
+        assert.equal(app.sockets.length, 1, scenario);
+    }
+});
+
+
+test('missing frame metadata cancels control after a bounded grace period', async () => {
+    const app = preview(); app.start(); await settle();
+    app.metadata(100, 1); app.display(100);
+    const before = app.disconnected;
+    app.display(200);
+    [...app.timers.values()].find(timer => timer.delay === 150).fn();
+    assert.equal(app.disconnected, before + 1);
+    app.stop(); await settle();
 });

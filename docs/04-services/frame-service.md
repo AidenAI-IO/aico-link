@@ -188,7 +188,11 @@ connection. The first subscriber enables continuous capture; additional
 subscribers share that capture worker. The worker runs the configured warm-up
 once when entering streaming and keeps STREAMON active while subscribers exist.
 Each subscriber selects its own output rate (1–60 FPS, default 15) and format
-(`jpeg` by default, or `raw`). The requested FPS is an upper limit; source rate,
+(`jpeg` by default, `raw`, or hardware `h264`/`h265`). H.264 and H.265 accept 1–30 FPS and
+`bitrate` in bits per second (128000–20000000, default 4000000), requires the
+NV12 DMA path, and reject cropping. Each H.264/H.265 envelope contains a complete
+Annex B access unit. A half-second GOP bounds recovery after packet loss;
+H.264 Baseline and H.265 Main use no B frames to limit encoder reordering. The requested FPS is an upper limit; source rate,
 encoding, and transport can reduce the actual rate.
 Encoding and socket writes count toward each subscriber's frame period; the
 service does not add a full frame interval after sending or emit catch-up bursts.
@@ -280,75 +284,179 @@ instance. Use a separate `FrameServiceClient` for concurrent screenshots.
 
 Open the Agent's `/debug#coordinate` page (also reachable through `/coordinate-debug`) and select **Open video preview**
 to visit the dedicated `/video-preview` page, then select **Start video preview**.
-The preview defaults to 30 FPS and JPEG quality 80. Stop playback before changing
-the requested frame rate (15, 30, or 60 FPS) or quality. The preview displays
-the received resolution, rendered FPS, JPEG bandwidth, and frame sequence.
-These measurements include HTTP transfer and browser decoding; requested FPS
-is an upper limit. Screenshot and coordinate controls remain on `/debug#coordinate`,
-linked from the preview page.
+The preview defaults to 30 FPS and 4 Mbps, preferring H.265 Main when the
+browser advertises a compatible WebRTC decoder and otherwise using H.264 Baseline. Stop playback before
+changing frame rate (15 or 30 FPS) or bitrate (1, 2, 4, 6, or 8 Mbps). It uses
+the browser's native video decoder and displays resolution, decoded FPS,
+received RTP bitrate, and frame sequence. Requested FPS and bitrate are encoder
+settings, not guaranteed received performance. Static content may use much less
+than the configured bitrate.
 
-The Agent bridges `GET /api/coordinate-debug/video?fps=30&quality=80` to one
-Frame Service `video_stream` subscription and returns
-`multipart/x-mixed-replace` JPEG frames. Each part includes `Content-Length`,
-`X-Frame-Seq`, `X-Frame-Width`, `X-Frame-Height`, `X-Frame-Source-Width`,
-`X-Frame-Source-Height`, and `X-Frame-Crop-{X,Y,Width,Height}`. This requires a Frame
-Service build with `video_stream` support and uses the configured
-`hid.frame_socket`. It previews the full HDMI frame independently of the
-screenshot provider's ADB fallback and crop settings.
+The page opens a same-origin WebSocket at
+`/api/coordinate-debug/video?fps=30&bitrate=4000000&codec=h265`. The browser
+selects `codec=h265` or `codec=h264` after checking receiver capabilities;
+omitting `codec` retains H.264 for existing signaling clients. The first client message is
+a WebRTC SDP offer; the server replies with its SDP answer after gathering host
+ICE candidates. Each attempt negotiates only the selected codec. Media travels over encrypted WebRTC
+UDP, and the signaling socket owns the capture subscription: closing the page
+or losing signaling releases media and encoder resources. Two simultaneous
+browser previews are allowed. If H.265 negotiation or encoder initialization fails,
+or the connected H.265 session produces no decoded frames within 20 seconds,
+the browser releases that session and tries H.264. Decoder errors also trigger
+this fallback. The selected codec remains fixed during transport reconnects.
+Starting a new preview tries H.265 again. MJPEG fallback stays disabled.
+Non-WebSocket requests to this endpoint receive HTTP 426. Native H.265 or H.264
+WebRTC support and UDP connectivity
+between browser and board, plus NV12 DMA capture on the board, are required.
+`FRAME_SERVICE_DMA_CAPTURE=0` or `FRAME_SERVICE_JPEG_ENCODER=software` disables
+that DMA path and prevents this encoded preview from starting; this LAN preview configures no STUN or
+TURN servers. The screenshot APIs and the raw/JPEG UDS subscriptions remain
+available independently.
+
+An ordered WebRTC data channel named `video-metadata` carries frame geometry,
+source sequence and RTP timestamp. The browser matches each entry with
+`requestVideoFrameCallback().rtpTimestamp` before enabling pointer mapping;
+up to 150 ms of metadata scheduling jitter retains the last verified mapping
+when video dimensions agree. A size change or longer metadata interruption
+disables control and cancels a held pointer. The metadata queue
+is bounded. Browsers lacking frame timestamps can view video with control off.
 
 ### Remote control from the preview
 
-Select **Enable remote control** before starting playback. The video canvas then
-accepts a single pointer: click/tap, hold for at least 500 ms to long-press, or
-move to swipe. The gesture selector also offers **Double tap**, **Long press**,
-and **Long press and drag**. A drag holds for 600 ms before traversing the recorded
-path. All gestures run after pointer release; this is buffered interaction,
-so a held pointer does not immediately press the phone. Escape, loss of pointer
-capture/focus, hiding the page, reconnection, or a geometry change cancels an
-unsubmitted gesture. Video playback itself continues when the page is hidden.
+Pinch with two fingers on a desktop trackpad while the cursor is over the phone
+image to zoom around that point. Ordinary two-finger scrolling is unchanged.
+Chrome/Edge trackpad pinches and Safari gesture events use the same real
+two-contact path as the mouse modifier. Trackpad inactivity lifts both contacts
+automatically; Safari also ends them on gesture end.
 
-Control subscriptions add `control=1` to the video URL. Only these subscriptions
-analyze a JPEG for the phone's activity region, at most once per second (and
-immediately on source/crop size changes). They reuse the screenshot detector and
-reported phone aspect ratio, leaving ordinary preview performance unchanged.
-Parts include `X-Frame-Active-{X,Y,Width,Height}` in source-frame pixels, plus
-`X-Frame-Touchpad-Turn` when the selected input provider is an iOS touchpad.
-The browser maps CSS-scaled canvas pixels through the crop into this activity
-region, excludes black bars, and converts to the MNK 0–1000 scale. Activity-region
-detection can take up to a second to follow a rotation; black content without
-known phone dimensions remains subject to the screenshot detector's limitations.
+Alternatively, place the cursor at the intended zoom center, hold **Option** on
+macOS (**Alt** on Windows/Linux), then drag with the left mouse button. Pressing
+the modifier locks the center at the current cursor location, shown by a yellow
+marker. If the cursor enters the video while Option/Alt is already held, its
+first valid position establishes the center; without a previous hover, mouse
+DOWN establishes it. Two finger markers move symmetrically around that fixed
+point. Starting at the center supplies an initial separation so the fingers do
+not overlap. Contact positions stay inside the phone without moving the center;
+start slightly inside a corner to leave room for two contacts. Hovering or
+pressing the modifier alone sends no touch input. Release
+the mouse or Option/Alt to lift both fingers. Modifier release never converts
+the remaining mouse hold into a single-finger drag. Existing single/double
+click, right-click and drag behavior is unchanged.
 
-The page submits one bounded request to `POST /api/coordinate-debug/control`:
+The control WebSocket advertises `pinch: true` when supported and accepts
+`pinch_down`, `pinch_move`, and `pinch_up` with exactly two `points: [{x,y},{x,y}]`
+in normalized 0–1000 coordinates. Events retain `frame_seq`, `mapping`, and
+`elapsed_ms`; DOWN also uses `button: "left"`. Both contacts share the input
+ownership gate, pinned frame geometry, 30-second hold limit and disconnect
+cleanup used by single-pointer input. No single-contact fallback is injected
+when two-finger input is unavailable.
+
+Android HID requires the updated `aico-usb-gadget` two-contact touchscreen
+report descriptor (13 bytes: two six-byte contacts followed by contact count).
+After installing the helper, reboot the board so the phone reads the new
+descriptor; this temporarily disconnects USB services. The gadget helper
+explicitly rejects hot restart, so do not unbind/recreate it to apply this change. The Agent detects
+the bound descriptor and keeps legacy six-byte single-contact producers working.
+An older gadget descriptor continues supporting single-pointer input and
+advertises no pinch support. The existing iOS touchpad descriptor already
+supports two contacts, including the calibrated landscape rotation. ADB pinch
+requires a writable Protocol B touchscreen with at least two slots; ordinary
+`input motionevent` cannot substitute for genuine multitouch. Absolute mouse
+profiles do not support two-finger touch.
+
+
+Select **Enable remote control** before starting playback. The video element forwards
+`pointer_down`, `pointer_move`, and `pointer_up` while you click, hold, or drag;
+there is no gesture selector. A double-click sends exactly two down/up pairs.
+Browser `click` and `dblclick` events do not generate additional input. The
+absolute-mouse HID profile preserves left, right, and middle buttons. Android
+HID touchscreen, iOS HID touchpad, and ADB touchscreen input have no native
+secondary button: right-click becomes a contact held for at least 600 ms, and
+middle-button input is rejected. For touch dragging, hold until the phone
+activates its long-press behavior before moving, as with a finger.
+
+Android shows **Back**, **Home**, and **App switcher** buttons; iOS shows **Home**
+and **App switcher**. These reuse the configured quick-action bindings and run
+without a post-action screenshot. The live stream supplies visual feedback.
+
+Control subscriptions add `control=1` to the video URL. Frame Service computes
+an active rectangle from bounded NV12 luma samples in the exact immutable DMA
+image being encoded. Rotations with unchanged HDMI dimensions therefore do not
+reuse a previous frame's rectangle. The same RTP timestamp carries that frame's
+`X-Frame-Active-{X,Y,Width,Height}` headers in source pixels, plus
+`X-Frame-Touchpad-Turn` for an iOS touchpad. No periodic JPEG stream is needed.
+The browser maps CSS-scaled video pixels through the crop into this activity
+region, excludes black bars, and converts to the MNK 0–1000 scale. An image whose
+bounds cannot be established, including a fully black image, omits the active
+rectangle and pauses pointer control. Near-black edges remain subject to the
+luma detector's content-dependent limitations.
+
+The page opens a same-origin WebSocket at
+`/api/coordinate-debug/control/ws`. The server's `ready` response reports the
+configured device platform, navigation actions, live-input availability, and
+right-click mode. HID and ADB implement live input; HTTP-backed MNK providers
+do not currently support this connection-owned protocol. Each input carries an
+increasing `id`, and the server acknowledges it after processing:
 
 ```json
 {
+  "id": 1,
+  "type": "pointer_down",
   "frame_seq": "42",
   "mapping": {
     "source_width": 1920,
     "source_height": 1080,
     "active_area": {"x": 656, "y": 0, "width": 608, "height": 1080, "valid": true}
   },
-  "gesture": {"operation": "click", "click": {"x": 500, "y": 500, "hold_ms": 0}}
+  "x": 500,
+  "y": 500,
+  "button": "left",
+  "elapsed_ms": 0
 }
 ```
 
-This endpoint accepts only `click`, `double_click`, and complete `swipe`
-operations. Holds are limited to two seconds, swipe movement to five seconds,
-and paths to 64 points. It reuses the existing MNK dispatcher and access guard,
-returns the MNK success/error response, and echoes the submitted sequence in
-`X-Control-Frame-Seq`. HID input pins the supplied mapping for the entire operation
-without replacing shared screenshot calibration. Touchpad input preserves its
-existing direction transform and rejects a changed direction; calibrate a
-landscape iPhone in coordinate debug first.
+Move and up messages carry the same mapping, their current `x`/`y`, and
+`elapsed_ms` since the browser press (0–30000). The server preserves at least
+that contact duration if transitions queue behind earlier input. Both axes
+must be present; explicit zero is valid. Network delays can extend a hold.
 
-The browser permits one request at a time and never automatically retries input.
-It cancels recordings when the last displayed frame is more than two seconds
-old, limits recordings to five seconds, and cancels an in-flight request on stop
-or after ten seconds. A canceled/failed request may already have reached the
-phone; inspect the stream before repeating it. The status reports request duration
-and time since the last decoded frame, not end-to-end capture latency. Slow Wi-Fi
-can still delay what the viewer sees. Multi-touch, live per-pointer-move input,
-and keyboard forwarding are not part of this page.
+`pointer_cancel` releases the connection's contact. A `navigation` message
+carries the frame mapping and an `action` (`back`, `home`, or `app_switch`).
+The server accepts at most 4 KiB per message, rejects invalid coordinates and
+out-of-order IDs, pins mapping throughout a contact, and rejects a changed
+touchpad direction. Calibrate a landscape iPhone in coordinate debug first.
+The older `POST /api/coordinate-debug/control` endpoint remains available for
+bounded complete gestures, but the preview no longer uses it.
+
+The browser keeps one input event awaiting acknowledgement and at most 16 queued
+events. Heartbeat acknowledgements use a separate slot and do not block input.
+Only consecutive unsent moves are coalesced; down/up transitions are preserved.
+Final release includes the last coordinate even outside the canvas.
+Input is never replayed after failure or reconnection. Slow networks reduce the
+rate of delivered moves and may change the phone's double-click recognition;
+the displayed stream remains the source of truth for the operation's outcome.
+
+A contact owns the runtime input gate and configuration read lock until release,
+so another preview connection or agent run cannot take it over. Idle connections
+do not hold these locks. A failed release remains owned by the runtime, which
+retries when the device becomes writable. A new contact attempts cleanup first
+and is rejected if cleanup still fails; submit a fresh contact after recovery,
+as input is not queued for replay. Active contacts retain the configuration read
+lock; disconnected recovery keeps the original provider pinned across reloads.
+Raw ADB reports use the verified open input-device file; replacing its event
+node cannot redirect an old contact to a new touchscreen. Descriptor ranges
+are refreshed when that device instance changes.
+
+Escape, lost pointer capture/focus, a hidden page,
+stale frames (over two seconds), geometry changes, stopping playback, or a
+connection failure cancels control. Video playback continues while hidden.
+The server releases held input on disconnect, after 15 seconds without messages,
+or after a 30-second hold. The client sends a heartbeat every two seconds and
+closes control after a five-second acknowledgement timeout. The server continues
+reading during scheduled input, so closing control cancels any pending wait
+before independent release cleanup. Device writes may
+already have taken effect when an error occurs; inspect the stream before
+repeating the action.
 
 The endpoint uses the Agent's existing access controls. Closing or leaving the
 page, or stopping playback, releases its subscription. Hiding the page or

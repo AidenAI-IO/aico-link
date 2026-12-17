@@ -92,3 +92,51 @@ func TestFrameVideoSubscription(t *testing.T) {
 		})
 	}
 }
+
+func TestH264AccessUnits(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		data  []byte
+		valid bool
+	}{
+		{"IDR", []byte{0, 0, 0, 1, 0x65, 0x88}, true},
+		{"SPS PPS IDR", []byte{0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0x80, 0, 0, 1, 0x65, 0x88}, true},
+		{"P frame", []byte{0, 0, 1, 0x41, 0x88}, true},
+		{"JPEG", []byte{0xff, 0xd8, 0xff, 0xd9}, false},
+		{"parameter sets only", []byte{0, 0, 1, 0x67, 0x42}, false},
+		{"truncated NAL", []byte{0, 0, 0, 1}, false},
+		{"forbidden bit", []byte{0, 0, 1, 0xe5, 0x88}, false},
+		{"length-prefixed", []byte{0, 0, 0, 2, 0x65, 0x88}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if validH264AccessUnit(test.data) != test.valid {
+				t.Fatalf("unexpected validation for %x", test.data)
+			}
+		})
+	}
+}
+
+func TestH265AccessUnits(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		data  []byte
+		valid bool
+	}{
+		{"IDR", []byte{0, 0, 0, 1, 0x26, 1, 0x88}, true},
+		{"VPS SPS PPS IDR", []byte{0, 0, 1, 0x40, 1, 0x80, 0, 0, 1, 0x42, 1, 0x80, 0, 0, 1, 0x44, 1, 0x80, 0, 0, 1, 0x26, 1, 0x88}, true},
+		{"P frame", []byte{0, 0, 1, 2, 1, 0x88}, true},
+		{"parameter sets only", []byte{0, 0, 1, 0x40, 1, 0x80}, false},
+		{"H264", []byte{0, 0, 1, 0x65, 0x88}, false},
+		{"truncated header", []byte{0, 0, 1, 0x26}, false},
+		{"missing slice payload", []byte{0, 0, 1, 0x26, 1}, false},
+		{"zero temporal ID", []byte{0, 0, 1, 0x26, 0, 0x88}, false},
+		{"forbidden bit", []byte{0, 0, 1, 0xa6, 1, 0x88}, false},
+		{"RTP aggregation is not Annex B", []byte{0, 0, 1, 0x60, 1, 0x88}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if validAnnexBAccessUnit(test.data, true) != test.valid {
+				t.Fatalf("unexpected validation for %x", test.data)
+			}
+		})
+	}
+}

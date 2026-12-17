@@ -1137,6 +1137,12 @@ TEST_CASE("video pacing includes time spent sending a frame") {
 TEST_CASE("video subscription rejects invalid wire options before starting capture") {
     std::string option;
     SUBCASE("format must be a supported string") { option = R"("format":42)"; }
+    SUBCASE("H264 rate is bounded") { option = R"("format":"h264","fps":31)"; }
+    SUBCASE("H264 bitrate is bounded") { option = R"("format":"h264","bitrate":1)"; }
+    SUBCASE("H265 rate is bounded") { option = R"("format":"h265","fps":31)"; }
+    SUBCASE("H265 bitrate is bounded") { option = R"("format":"h265","bitrate":1)"; }
+    SUBCASE("H265 cropping is rejected") { option = R"("format":"h265","crop_black":true)"; }
+    SUBCASE("H264 cropping is rejected") { option = R"("format":"h264","crop_black":true)"; }
     SUBCASE("FPS must be positive") { option = R"("fps":0)"; }
     SUBCASE("FPS must be an integer") { option = R"("fps":1.5)"; }
     SUBCASE("timeout is bounded") { option = R"("timeout_ms":60001)"; }
@@ -1151,5 +1157,34 @@ TEST_CASE("video subscription rejects invalid wire options before starting captu
         R"({"method":"video_stream",)" + option + "}", {}, &response) == FrameServiceStatus::OK);
     CHECK(response.header_json.find("INTERNAL_ERROR") != std::string::npos);
     CHECK_FALSE(active.load());
+    server.stop();
+}
+
+TEST_CASE("an unavailable video encoder releases its capture subscription") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    std::atomic<bool> active(false);
+    server.set_stream_handler([&](bool enabled) { active = enabled; });
+    server.set_state("RUNNING");
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    aico::FrameVideoStream stream;
+    aico::VideoStreamOptions options;
+    SUBCASE("H264") { options.format = "h264"; }
+    SUBCASE("H265") { options.format = "h265"; }
+    REQUIRE(stream.open(socket_path.path.c_str(), options) == FrameServiceStatus::OK);
+    for (int i = 0; i < 100 && !active; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(active.load());
+    auto frame = metadata(2, 2, "nv12", 100);
+    frame.stride = 2;
+    frame.bytes = 6;
+    server.publish_stream_frame(frame, payload({0, 0, 0, 0, 128, 128}));
+    FrameResult result;
+    CHECK(stream.read_frame(&result) == FrameServiceStatus::INTERNAL_ERROR);
+    CHECK_FALSE(active.load());
+    HealthResult health;
+    FrameServiceClient client(socket_path.path.c_str());
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.active_video_streams == 0);
     server.stop();
 }

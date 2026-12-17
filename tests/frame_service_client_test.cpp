@@ -238,7 +238,13 @@ TEST_CASE("FrameVideoStream rejects malformed frame payloads and closes the conn
 TEST_CASE("FrameVideoStream validates bounded subscription options") {
     aico::FrameVideoStream stream;
     aico::VideoStreamOptions options;
-    SUBCASE("unsupported format") { options.format = "h264"; }
+    SUBCASE("unsupported format") { options.format = "av1"; }
+    SUBCASE("H264 excessive fps") { options.format = "h264"; options.fps = 31; }
+    SUBCASE("H265 excessive fps") { options.format = "h265"; options.fps = 31; }
+    SUBCASE("H265 crop") { options.format = "h265"; options.crop_black = true; }
+    SUBCASE("H264 crop") { options.format = "h264"; options.crop_black = true; }
+    SUBCASE("excessive bitrate") { options.bitrate = 20000001; }
+    SUBCASE("zero bitrate") { options.bitrate = 0; }
     SUBCASE("zero fps") { options.fps = 0; }
     SUBCASE("excessive fps") { options.fps = 61; }
     SUBCASE("excessive timeout") { options.timeout_ms = 60001; }

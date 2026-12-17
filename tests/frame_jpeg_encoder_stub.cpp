@@ -1,4 +1,5 @@
 #include "frame_jpeg_encoder.h"
+#include "frame_video_encoder.h"
 
 #include <atomic>
 
@@ -82,4 +83,13 @@ int jpeg_encoder_stub_cancel_count() { return g_cancel_count.load(); }
 uint32_t jpeg_encoder_stub_last_warmup_width() { return g_last_warmup_width.load(); }
 uint32_t jpeg_encoder_stub_last_warmup_height() { return g_last_warmup_height.load(); }
 
+}  // namespace aico
+
+namespace aico {
+class FrameVideoEncoder::State {};
+FrameVideoEncoder::FrameVideoEncoder() {}
+FrameVideoEncoder::~FrameVideoEncoder() {}
+bool FrameVideoEncoder::encode(const std::shared_ptr<const FrameImage>&,
+                                const FrameMetadata&, const std::string&, uint32_t, uint32_t,
+                                std::vector<uint8_t>*) { return false; }
 }  // namespace aico

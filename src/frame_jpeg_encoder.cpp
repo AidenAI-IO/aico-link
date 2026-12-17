@@ -5,6 +5,7 @@
 #include "frame_service_defaults.h"
 #include "image_process.h"
 #include "rockit_system.h"
+#include "rockit_venc_channel.h"
 
 #include <algorithm>
 #include <atomic>
@@ -28,46 +29,6 @@ extern "C" {
 namespace aico {
 
 namespace {
-std::vector<VENC_CHN> venc_channel_candidates();
-
-struct JpegChannels {
-    std::mutex mutex;
-    bool used[VENC_MAX_CHN_NUM]{};
-};
-
-JpegChannels& jpeg_channels() {
-    // Outlive the static encoders that release their channels at shutdown.
-    static JpegChannels* channels = new JpegChannels();
-    return *channels;
-}
-
-RK_S32 create_jpeg_channel(VENC_CHN* channel, const VENC_CHN_ATTR_S& attribute) {
-    JpegChannels& channels = jpeg_channels();
-    std::lock_guard<std::mutex> lock(channels.mutex);
-    RK_S32 last_status = RK_ERR_VENC_BUSY;
-    for (VENC_CHN candidate : venc_channel_candidates()) {
-        // Some Rockit versions return success for CreateChn on a channel
-        // already owned by this process. Track ownership before calling MPI.
-        if (channels.used[candidate]) continue;
-        last_status = RK_MPI_VENC_CreateChn(candidate, &attribute);
-        if (last_status == RK_SUCCESS) {
-            channels.used[candidate] = true;
-            *channel = candidate;
-            return RK_SUCCESS;
-        }
-        if (last_status != RK_ERR_VENC_EXIST && last_status != RK_ERR_VENC_BUSY)
-            return last_status;
-    }
-    return last_status;
-}
-
-void destroy_jpeg_channel(VENC_CHN channel) {
-    JpegChannels& channels = jpeg_channels();
-    std::lock_guard<std::mutex> lock(channels.mutex);
-    RK_MPI_VENC_DestroyChn(channel);
-    channels.used[channel] = false;
-}
-
 void crop_black_bars_bgr(const cv::Mat& bgr, cv::Mat& dst,
                          uint32_t* out_crop_x = nullptr, uint32_t* out_crop_y = nullptr,
                          unsigned char threshold = 15, uint32_t minimal_width = 0,
@@ -278,7 +239,7 @@ private:
         attr.stRcAttr.stMjpegFixQp.fr32DstFrameRateDen = 1;
         attr.stRcAttr.stMjpegFixQp.u32Qfactor = static_cast<RK_U32>(quality);
 
-        RK_S32 ret = create_jpeg_channel(&channel_, attr);
+        RK_S32 ret = create_venc_channel(&channel_, attr);
         if (ret != RK_SUCCESS) {
             if (ret == RK_ERR_VENC_NOT_SUPPORT) {
                 permanently_unavailable_ = true;
@@ -388,7 +349,7 @@ private:
             if (receiving_) {
                 RK_MPI_VENC_StopRecvFrame(channel_);
             }
-            destroy_jpeg_channel(channel_);
+            destroy_venc_channel(channel_);
             channel_created_ = false;
             receiving_ = false;
         }
@@ -436,63 +397,12 @@ PersistentPacked422JpegEncoder* persistent_encoder() {
 const int kNv12VencTimeoutMs = 750;
 const int kNv12VencRetryCooldownMs = 2000;
 
-std::vector<VENC_CHN> venc_channel_candidates() {
-    std::vector<VENC_CHN> candidates;
-    const char* configured = std::getenv("FRAME_SERVICE_VENC_CHANNEL");
-    if (configured && configured[0] != '\0') {
-        char* end = nullptr;
-        const long value = std::strtol(configured, &end, 10);
-        if (end && *end == '\0' && value >= 0 && value < VENC_MAX_CHN_NUM) {
-            candidates.push_back(static_cast<VENC_CHN>(value));
-        } else {
-            AICO_LOG_WARN("jpeg", "venc_channel_config_invalid",
-                           "value=%s valid_range=0..%d", configured,
-                           VENC_MAX_CHN_NUM - 1);
-        }
-    }
-    for (int channel = 0; channel < VENC_MAX_CHN_NUM; ++channel) {
-        if (candidates.empty() || candidates.front() != channel) {
-            candidates.push_back(static_cast<VENC_CHN>(channel));
-        }
-    }
-    return candidates;
-}
-
-unsigned int media_module_page_size(const char* module) {
-    const std::string path = std::string("/sys/module/") + module +
-                             "/parameters/aico_page_size";
-    FILE* file = std::fopen(path.c_str(), "r");
-    if (!file) {
-        return 0;
-    }
-    unsigned int size = 0;
-    if (std::fscanf(file, "%u", &size) != 1) {
-        size = 0;
-    }
-    std::fclose(file);
-    return size;
-}
-
-bool compatible_media_modules() {
-    const unsigned int venc_page_size = media_module_page_size("mpp_vcodec");
-    const unsigned int rockit_page_size = media_module_page_size("rockit");
-    if (venc_page_size > 0 && venc_page_size == rockit_page_size) {
-        return true;
-    }
-    // Business-package upgrades can retain an older BSP. Its vendor assembly
-    // assumes 32-byte struct page objects and faults on Debian's MEMCG kernel.
-    AICO_LOG_WARN("jpeg", "venc_kernel_abi_unsupported",
-                   "mpp_page_size=%u rockit_page_size=%u rebuild_debian_bsp=1",
-                   venc_page_size, rockit_page_size);
-    return false;
-}
-
 bool hardware_jpeg_enabled() {
     const char* mode = std::getenv("FRAME_SERVICE_JPEG_ENCODER");
     if (mode && std::strcmp(mode, "software") == 0) {
         return false;
     }
-    static const bool compatible = compatible_media_modules();
+    static const bool compatible = compatible_video_modules();
     return compatible;
 }
 
@@ -840,7 +750,7 @@ private:
         attribute.stRcAttr.stMjpegFixQp.fr32DstFrameRateDen = 1;
         attribute.stRcAttr.stMjpegFixQp.u32Qfactor = kDefaultScreenshotJpegQuality;
 
-        ret = create_jpeg_channel(&channel_, attribute);
+        ret = create_venc_channel(&channel_, attribute);
         if (ret != RK_SUCCESS) {
             AICO_LOG_ERROR("jpeg", "venc_channels_unavailable",
                             "width=%u height=%u status=%#x", width, height, ret);
@@ -873,7 +783,7 @@ private:
     void reset_locked() {
         if (channel_ >= 0) {
             RK_MPI_VENC_StopRecvFrame(channel_);
-            destroy_jpeg_channel(channel_);
+            destroy_venc_channel(channel_);
             channel_ = -1;
         }
         if (input_block_) {

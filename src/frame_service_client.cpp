@@ -94,6 +94,10 @@ static void parse_frame_metadata(cJSON* frame_json, FrameMetadata* metadata) {
     metadata->crop_y = json_u32(frame_json, "crop_y");
     metadata->crop_width = json_u32(frame_json, "crop_width");
     metadata->crop_height = json_u32(frame_json, "crop_height");
+    metadata->active_x = json_u32(frame_json, "active_x");
+    metadata->active_y = json_u32(frame_json, "active_y");
+    metadata->active_width = json_u32(frame_json, "active_width");
+    metadata->active_height = json_u32(frame_json, "active_height");
     metadata->pixel_format = json_string(frame_json, "pixel_format");
     metadata->stride = json_u32(frame_json, "stride");
     metadata->bytes = json_u64(frame_json, "bytes");
@@ -137,9 +141,12 @@ void FrameVideoStream::close() {
 
 FrameServiceStatus FrameVideoStream::open(const char* socket_path, const VideoStreamOptions& options) {
     close();
-    if ((options.format != "jpeg" && options.format != "raw") ||
+    const bool encoded_video = options.format == "h264" || options.format == "h265";
+    if ((options.format != "jpeg" && options.format != "raw" && !encoded_video) ||
         options.fps < 1 || options.fps > 60 || options.quality < 1 || options.quality > 100 ||
-        options.timeout_ms < 1 || options.timeout_ms > 60000) {
+        options.timeout_ms < 1 || options.timeout_ms > 60000 ||
+        options.bitrate < 128000 || options.bitrate > 20000000 ||
+        (encoded_video && (options.crop_black || options.fps > 30))) {
         return FrameServiceStatus::INTERNAL_ERROR;
     }
     // Allow the requested frame interval as well as capture time and encoding.
@@ -149,6 +156,7 @@ FrameServiceStatus FrameVideoStream::open(const char* socket_path, const VideoSt
     std::string request = "{\"type\":\"request\",\"method\":\"video_stream\",\"format\":\"" + options.format +
                           "\",\"fps\":" + std::to_string(options.fps) +
                           ",\"quality\":" + std::to_string(options.quality) +
+                          ",\"bitrate\":" + std::to_string(options.bitrate) +
                           ",\"timeout_ms\":" + std::to_string(options.timeout_ms) +
                           ",\"since_seq\":\"" + std::to_string(options.since_seq) +
                           "\",\"crop_black\":" + (options.crop_black ? "true" : "false") + "}";

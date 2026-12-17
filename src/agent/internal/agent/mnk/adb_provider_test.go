@@ -2,10 +2,16 @@ package mnk
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type adbTestRunner struct {
@@ -17,6 +23,10 @@ func (r *adbTestRunner) run(_ context.Context, _ string, args ...string) ([]byte
 	r.commands = append(r.commands, append([]string(nil), args...))
 	joined := strings.Join(args, " ")
 	switch {
+	case strings.Contains(joined, "AICO_POINTER_BOUND"):
+		return nil, nil, nil
+	case strings.Contains(joined, "AICO_POINTER_ID"):
+		return []byte("AICO_POINTER_ID\nboot-1\n1:23\n/sys/devices/input/input9\n"), nil, nil
 	case strings.HasSuffix(joined, "shell getprop ro.build.version.sdk"):
 		return []byte(r.sdk), nil, nil
 	case strings.HasSuffix(joined, "shell wm size"):
@@ -557,5 +567,308 @@ func TestADBProviderNormalizedToPixelRejectsNonFiniteCoordinates(t *testing.T) {
 		if _, _, err := provider.normalizedToPixel(context.Background(), value, 500); err == nil || !strings.Contains(err.Error(), "finite") {
 			t.Fatalf("normalizedToPixel(%v, 500) error = %v, want finite-coordinate error", value, err)
 		}
+	}
+}
+
+func TestADBProviderLivePointerStreamsWithoutCompletingGestureOnDown(t *testing.T) {
+	for _, raw := range []bool{true, false} {
+		t.Run(map[bool]string{true: "raw", false: "framework"}[raw], func(t *testing.T) {
+			runner := &adbTestRunner{}
+			provider := newTestADBProvider(t, runner)
+			if raw {
+				provider.cachedTouchDevice = adbTouchDevice{path: "/dev/input/event3", xMin: 0, xMax: 999, yMin: 0, yMax: 1999, mt: true, hasTrackingID: true, protocolB: true, hasBtnTouch: true}
+				provider.touchDeviceExpires = time.Now().Add(time.Hour)
+				provider.liveDescriptor = provider.cachedTouchDevice
+				provider.liveDescriptorInstance = "AICO_POINTER_ID\nboot-1\n1:23\n/sys/devices/input/input9"
+			} else {
+				provider.rawTouchBlockedTil = time.Now().Add(time.Hour)
+			}
+			if err := provider.PointerDown(context.Background(), 100, 200, ButtonRight); err != nil {
+				t.Fatal(err)
+			}
+			down := strings.Join(runner.commands[len(runner.commands)-1], " ")
+			if strings.Contains(down, "sleep") || strings.Contains(down, "3 57 -1") || strings.Contains(down, "motionevent UP") {
+				t.Fatalf("down completed a buffered gesture: %s", down)
+			}
+			if err := provider.PointerMove(context.Background(), 300, 400); err != nil {
+				t.Fatal(err)
+			}
+			provider.livePointerDownAt = time.Now().Add(-time.Second)
+			if err := provider.PointerUp(context.Background(), 800, 900); err != nil {
+				t.Fatal(err)
+			}
+			up := strings.Join(runner.commands[len(runner.commands)-2], " ") + strings.Join(runner.commands[len(runner.commands)-1], " ")
+			if raw {
+				if !strings.Contains(up, "AICO_POINTER_BOUND") || !strings.Contains(up, "printf") || !strings.Contains(up, ">&8") {
+					t.Fatalf("up lost final coordinate or release: %s", up)
+				}
+			} else if !strings.Contains(up, "motionevent UP") {
+				t.Fatalf("no framework up: %s", up)
+			}
+			if provider.livePointerActive {
+				t.Fatal("contact stuck after up")
+			}
+			if err := provider.PointerDown(context.Background(), 500, 500, ButtonLeft); err != nil {
+				t.Fatal(err)
+			}
+			if err := provider.PointerCancel(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if provider.livePointerActive {
+				t.Fatal("contact stuck after cancel")
+			}
+			if err := provider.PointerDown(context.Background(), 100, 200, ButtonLeft); err != nil {
+				t.Fatal(err)
+			}
+			failRelease := true
+			provider.runADB = func(ctx context.Context, executable string, args ...string) ([]byte, []byte, error) {
+				joined := strings.Join(args, " ")
+				if failRelease && (strings.Contains(joined, `\0003\0000\0071\0000\0377\0377\0377\0377`) || strings.Contains(joined, "motionevent UP")) {
+					failRelease = false
+					return nil, nil, errors.New("injected UP failure")
+				}
+				return runner.run(ctx, executable, args...)
+			}
+			if err := provider.PointerUp(context.Background(), 800, 900); err == nil {
+				t.Fatal("missing UP write failure")
+			}
+			expectedX, expectedY, err := provider.livePointerPosition(context.Background(), Point{X: 800, Y: 900})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if provider.livePointerX != expectedX || provider.livePointerY != expectedY {
+				t.Fatal("failed release forgot final held position")
+			}
+			if err := provider.PointerCancel(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+
+		})
+	}
+}
+
+func TestADBProviderLivePointerRetiresRemovedInstanceWithoutReleasingReplacement(t *testing.T) {
+	for _, state := range []string{"removed", "reset", "unreachable"} {
+		t.Run(state, func(t *testing.T) {
+			runner := &adbTestRunner{}
+			provider := newTestADBProvider(t, runner)
+			provider.cachedTouchDevice = adbTouchDevice{path: "/dev/input/event3", xMax: 999, yMax: 1999, mt: true, protocolB: true, hasTrackingID: true, hasBtnTouch: true}
+			provider.touchDeviceExpires = time.Now().Add(time.Hour)
+			provider.liveDescriptor = provider.cachedTouchDevice
+			provider.liveDescriptorInstance = "AICO_POINTER_ID\nboot-1\n1:23\n/sys/devices/input/input9"
+			if err := provider.PointerDown(context.Background(), 100, 200, ButtonLeft); err != nil {
+				t.Fatal(err)
+			}
+			commands := len(runner.commands)
+			provider.runADB = func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+				if !strings.Contains(strings.Join(args, " "), "AICO_POINTER_ID") {
+					t.Fatal("old UP reached an unverified replacement")
+				}
+				switch state {
+				case "removed":
+					return []byte("AICO_POINTER_REPLACED\n"), nil, nil
+				case "reset":
+					return []byte("AICO_POINTER_REPLACED\n"), nil, nil
+				default:
+					return nil, nil, errors.New("ADB disconnected")
+				}
+			}
+			err := provider.PointerCancel(context.Background())
+			if state == "unreachable" {
+				if err == nil || !provider.livePointerActive {
+					t.Fatal("transport failure lost the cleanup owner")
+				}
+			} else if err != nil || provider.livePointerActive || !provider.touchDeviceExpires.IsZero() {
+				t.Fatalf("removed instance was not retired: %v", err)
+			}
+			if len(runner.commands) != commands {
+				t.Fatal("unexpected touch injection")
+			}
+		})
+	}
+}
+
+// Run the generated shell against regular files: replacing the path after the
+// first write must leave later writes on the originally verified open file.
+func TestADBProviderLivePointerBoundScriptSurvivesPathReplacementAndChmod(t *testing.T) {
+	for _, mutation := range []string{"replace", "chmod"} {
+		t.Run(mutation, func(t *testing.T) {
+			dir := t.TempDir()
+			node := filepath.Join(dir, "event3")
+			original := filepath.Join(dir, "original")
+			if err := os.WriteFile(node, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			writeTool := func(name, source string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeTool("cat", "#!/bin/sh\nprintf 'boot-1\\n'\n")
+			writeTool("readlink", "#!/bin/sh\nprintf '/sys/devices/input/input9\\n'\n")
+			if mutation == "chmod" && os.Geteuid() == 0 {
+				t.Skip("root bypasses write permissions")
+			}
+			mutationScript := "chmod 0400 " + shellSingleQuote(node)
+			if mutation == "replace" {
+				mutationScript = "mv " + shellSingleQuote(node) + " " + shellSingleQuote(original) + "; : > " + shellSingleQuote(node)
+			}
+
+			stat, err := exec.Command("stat", "-c", "%d:%i", node).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			instance := "AICO_POINTER_ID\nboot-1\n" + strings.TrimSpace(string(stat)) + "\n/sys/devices/input/input9"
+			program := "sendevent event3 3 53 1\n" + mutationScript + "\nsendevent event3 0 0 0\n"
+			script := adbBoundPointerScript(adbTouchDevice{path: "event3"}, instance, program)
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("bound injection failed: %v %s", err, output)
+			}
+			target := node
+			if mutation == "replace" {
+				target = original
+				if data, _ := os.ReadFile(node); len(data) != 0 {
+					t.Fatalf("replacement received old contact: %s", data)
+				}
+			}
+			if mutation == "chmod" {
+				file, err := os.OpenFile(node, os.O_WRONLY, 0)
+				if err == nil {
+					file.Close()
+					t.Fatal("chmod fixture still permits a fresh write-open")
+				}
+			}
+			data, _ := os.ReadFile(target)
+			wordBits, err := exec.Command("getconf", "LONG_BIT").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			eventSize := 16
+			if strings.TrimSpace(string(wordBits)) == "64" {
+				eventSize = 24
+			}
+			if len(data) != 2*eventSize {
+				t.Fatalf("verified instance lost its packets: %v", data)
+			}
+			payload := data[eventSize-8 : eventSize]
+			if binary.LittleEndian.Uint16(payload[:2]) != 3 || binary.LittleEndian.Uint16(payload[2:4]) != 53 || binary.LittleEndian.Uint32(payload[4:]) != 1 {
+				t.Fatalf("input_event encoding corrupt: %v", data)
+			}
+
+		})
+	}
+}
+
+func TestADBProviderLivePointerKeepsPartiallyInjectedRawDown(t *testing.T) {
+	runner := &adbTestRunner{}
+	provider := newTestADBProvider(t, runner)
+	provider.cachedTouchDevice = adbTouchDevice{path: "/dev/input/event3", xMax: 999, yMax: 1999, mt: true, protocolB: true, hasTrackingID: true, hasBtnTouch: true}
+	provider.touchDeviceExpires = time.Now().Add(time.Hour)
+	provider.liveDescriptor = provider.cachedTouchDevice
+	provider.liveDescriptorInstance = "AICO_POINTER_ID\nboot-1\n1:23\n/sys/devices/input/input9"
+	provider.runADB = func(ctx context.Context, exe string, args ...string) ([]byte, []byte, error) {
+		if strings.Contains(strings.Join(args, " "), "AICO_POINTER_BOUND") {
+			return nil, []byte("permission denied after tracking ID"), errors.New("failed")
+		}
+		return runner.run(ctx, exe, args...)
+	}
+	if err := provider.PointerDown(context.Background(), 500, 500, ButtonLeft); err == nil {
+		t.Fatal("missing partial down failure")
+	}
+	if !provider.livePointerActive || !provider.livePointerRaw {
+		t.Fatal("partial raw contact lost its cleanup owner")
+	}
+	for _, args := range runner.commands {
+		if strings.Contains(strings.Join(args, " "), "motionevent DOWN") {
+			t.Fatal("framework fallback started over a pending raw contact")
+		}
+	}
+	provider.runADB = runner.run
+	if err := provider.PointerCancel(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADBProviderLivePointerRefreshesCachedAxisRangesAfterReplacement(t *testing.T) {
+	runner := &adbTestRunner{}
+	provider := newTestADBProvider(t, runner)
+	provider.cachedTouchDevice = adbTouchDevice{path: "/dev/input/event3", xMax: 999, yMax: 999, mt: true, protocolB: true, hasTrackingID: true, hasBtnTouch: true}
+	provider.touchDeviceExpires = time.Now().Add(time.Hour)
+	provider.liveDescriptor = provider.cachedTouchDevice
+	provider.liveDescriptorInstance = "AICO_POINTER_ID\nold-boot\n1:5\n/sys/devices/input/input1"
+	discovery := 0
+	provider.runADB = func(ctx context.Context, exe string, args ...string) ([]byte, []byte, error) {
+		if strings.HasSuffix(strings.Join(args, " "), "shell getevent -lp") {
+			discovery++
+			return []byte(fmt.Sprintf(`add device 1: /dev/input/event3
+  name: "touchscreen"
+  events:
+    KEY (0001): BTN_TOUCH
+    ABS (0003): ABS_MT_SLOT : value 0, min 0, max 9, fuzz 0
+                ABS_MT_POSITION_X : value 0, min 0, max %d, fuzz 0
+                ABS_MT_POSITION_Y : value 0, min 0, max 1999, fuzz 0
+                ABS_MT_TRACKING_ID : value 0, min 0, max 65535, fuzz 0
+  input props:
+    INPUT_PROP_DIRECT
+`, 1999)), nil, nil
+		}
+		return runner.run(ctx, exe, args...)
+	}
+	if err := provider.PointerDown(context.Background(), 500, 500, ButtonLeft); err != nil {
+		t.Fatal(err)
+	}
+	defer provider.PointerCancel(context.Background())
+	if discovery != 1 || provider.livePointerX != 1000 {
+		t.Fatalf("replacement used stale axes: discovery=%d X=%d", discovery, provider.livePointerX)
+	}
+}
+
+func TestADBProviderLivePointerFailedOpenChecksIdentityWithoutWriting(t *testing.T) {
+	for _, scenario := range []string{"replacement", "removed", "same device", "identity failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			runner := &adbTestRunner{}
+			provider := newTestADBProvider(t, runner)
+			provider.cachedTouchDevice = adbTouchDevice{path: "/dev/input/event3", xMax: 999, yMax: 1999, mt: true, protocolB: true, hasTrackingID: true, hasBtnTouch: true}
+			provider.touchDeviceExpires = time.Now().Add(time.Hour)
+			provider.liveDescriptor = provider.cachedTouchDevice
+			provider.liveDescriptorInstance = "AICO_POINTER_ID\nboot-1\n1:23\n/sys/devices/input/input9"
+			if err := provider.PointerDown(context.Background(), 100, 200, ButtonLeft); err != nil {
+				t.Fatal(err)
+			}
+			attempts, checks := 0, 0
+			provider.runADB = func(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
+				script := strings.Join(args, " ")
+				if strings.Contains(script, "AICO_POINTER_BOUND") {
+					attempts++
+					return []byte("AICO_POINTER_NOT_OPENED\n"), nil, nil
+				}
+				checks++
+				if strings.Contains(script, "sendevent") || strings.Contains(script, "printf '%b'") {
+					t.Fatal("identity probe injected an event")
+				}
+				switch scenario {
+				case "identity failure":
+					return nil, nil, errors.New("stat failed")
+				case "removed":
+					return []byte("AICO_POINTER_ABSENT\n"), nil, nil
+				case "replacement":
+					return []byte("AICO_POINTER_ID\nboot-1\n1:24\n/sys/devices/input/input10\n"), nil, nil
+				default:
+					return []byte(provider.liveDescriptorInstance), nil, nil
+				}
+			}
+			err := provider.PointerCancel(context.Background())
+			retained := scenario == "same device" || scenario == "identity failure"
+			if (err != nil) != retained || provider.livePointerActive != retained {
+				t.Fatalf("wrong cleanup ownership: error=%v active=%v", err, provider.livePointerActive)
+			}
+			if attempts != 1 || checks != 1 {
+				t.Fatalf("unexpected writes/probes: %d/%d", attempts, checks)
+			}
+		})
 	}
 }

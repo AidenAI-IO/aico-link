@@ -2,192 +2,198 @@
     'use strict';
     const toggle = document.getElementById('videoToggle');
     const fps = document.getElementById('videoFPS');
-    const quality = document.getElementById('videoQuality');
+    const bitrate = document.getElementById('videoBitrate');
     const status = document.getElementById('videoStatus');
     const stats = document.getElementById('videoStats');
     const panel = document.getElementById('videoPanel');
-    const canvas = document.getElementById('videoCanvas');
-    const context = canvas.getContext('2d', { alpha: false });
-    const remote = window.AicoVideoControl?.(canvas);
+    const video = document.getElementById('videoCanvas');
+    const remote = window.AicoVideoControl?.(video);
     let active = null;
-
     class RetryableVideoError extends Error {}
-
+    class CodecUnavailableError extends Error {}
+    const codecName = codec => codec === 'h265' ? 'H.265' : 'H.264';
+    function supportedCodecs(codec) {
+        return RTCRtpReceiver.getCapabilities('video')?.codecs.filter(capability => {
+            if (capability.mimeType.toLowerCase() !== 'video/' + codec) return false;
+            if (codec !== 'h265') return true;
+            const parameters = Object.fromEntries((capability.sdpFmtpLine || '').toLowerCase().split(';').map(pair => pair.trim().split('=')));
+            return (parameters['profile-id'] || '1') === '1' && (parameters['tier-flag'] || '0') === '0' &&
+                (parameters['tx-mode'] || 'srst') === 'srst' && (!parameters['level-id'] || Number(parameters['level-id']) >= 120);
+        }) || [];
+    }
     function reconnectDelay(session, milliseconds) {
         return new Promise(resolve => {
-            const finish = () => {
-                clearTimeout(timer);
-                session.signal.removeEventListener('abort', finish);
-                resolve();
-            };
+            const finish = () => { clearTimeout(timer); session.signal.removeEventListener('abort', finish); resolve(); };
             const timer = setTimeout(finish, milliseconds);
             session.signal.addEventListener('abort', finish, { once: true });
             if (session.signal.aborted) finish();
         });
     }
 
-    // Consume each multipart frame before reading the next. Neither decoded
-    // images nor network chunks accumulate when rendering is slower than input.
-    function multipartReader(reader) {
-        let chunk = new Uint8Array(0);
-        let offset = 0;
-        const decoder = new TextDecoder();
-        async function refill() {
-            if (offset < chunk.length) return;
-            let result;
-            try {
-                result = await reader.read();
-            } catch (error) {
-                throw new RetryableVideoError(error.message);
-            }
-            if (result.done) throw new RetryableVideoError('Video stream ended.');
-            chunk = result.value;
-            offset = 0;
-        }
-        async function line() {
-            let text = '';
-            while (true) {
-                await refill();
-                const end = chunk.indexOf(10, offset);
-                const next = end < 0 ? chunk.length : end + 1;
-                text += decoder.decode(chunk.subarray(offset, next));
-                offset = next;
-                if (text.length > 8192) throw new Error('Invalid video header');
-                if (end >= 0) return text.replace(/\r?\n$/, '');
-            }
-        }
-        async function exact(length) {
-            const bytes = new Uint8Array(length);
-            let position = 0;
-            while (position < length) {
-                await refill();
-                const count = Math.min(length - position, chunk.length - offset);
-                bytes.set(chunk.subarray(offset, offset + count), position);
-                offset += count;
-                position += count;
-            }
-            return bytes;
-        }
-        return async () => {
-            let boundary = await line();
-            if (boundary === '') boundary = await line();
-            if (boundary !== '--aico-frame') throw new Error('Invalid video boundary');
-            const headers = {};
-            for (let count = 0; ; count++) {
-                if (count > 32) throw new Error('Too many video headers');
-                const header = await line();
-                if (!header) break;
-                const separator = header.indexOf(':');
-                if (separator < 0) throw new Error('Invalid video header');
-                headers[header.slice(0, separator).toLowerCase()] = header.slice(separator + 1).trim();
-            }
-            const length = Number(headers['content-length']);
-            if (headers['content-type'] !== 'image/jpeg' || !Number.isSafeInteger(length) || length < 4 || length > 64 * 1024 * 1024) {
-                throw new Error('Invalid video frame');
-            }
-            return { bytes: await exact(length), sequence: headers['x-frame-seq'], headers };
-        };
-    }
-
-    function setControls(playing) {
+    function controls(playing) {
         toggle.textContent = playing ? 'Stop preview' : 'Start video preview';
-        fps.disabled = quality.disabled = playing;
+        fps.disabled = bitrate.disabled = playing;
         remote?.playing(playing);
     }
-
     function stop(message = 'Stopped') {
-        if (!active) return;
-        const session = active;
+        active?.abort();
         active = null;
-        session.abort();
-        setControls(false);
+        controls(false);
         status.textContent = message;
     }
-
+    async function play(session, requestedFPS, requestedBitrate, codec) {
+        const name = codecName(codec), codecs = supportedCodecs(codec);
+        if (!codecs.length) throw new CodecUnavailableError('This browser does not support ' + name + ' video.');
+        const peer = new RTCPeerConnection({ iceServers: [] });
+        const data = peer.createDataChannel('video-metadata');
+        const transceiver = peer.addTransceiver('video', { direction: 'recvonly' });
+        try { transceiver.setCodecPreferences(codecs); }
+        catch (error) { peer.close(); throw new CodecUnavailableError(error.message); }
+        const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const socket = new WebSocket(scheme + '//' + location.host + '/api/coordinate-debug/video?fps=' + requestedFPS + '&bitrate=' + requestedBitrate + '&codec=' + codec + (remote?.enabled() ? '&control=1' : ''));
+        const metadata = new Map();
+        let displayedTimestamp, displayedAt, lastHeaders, callback, previous, metadataTimeout;
+        let failed, finish;
+        const ended = new Promise((resolve, reject) => { finish = resolve; failed = reject; });
+        ended.catch(() => {});
+        const decodeError = () => failed(new CodecUnavailableError(name + ' decoder failed.'));
+        video.addEventListener('error', decodeError);
+        const bind = () => {
+            const headers = metadata.get(displayedTimestamp);
+            if (!headers || !video.videoWidth) {
+                // RTP and SCTP are independent: keep the last verified mapping
+                // briefly while metadata for the displayed frame catches up.
+                // A size change never uses that grace period.
+                if (lastHeaders && Number(lastHeaders['x-frame-width']) === video.videoWidth && Number(lastHeaders['x-frame-height']) === video.videoHeight) {
+                    if (metadataTimeout === undefined) metadataTimeout = setTimeout(() => { metadataTimeout = undefined; lastHeaders = null; remote?.disconnected(); }, 150);
+                } else remote?.disconnected();
+                return;
+            }
+            clearTimeout(metadataTimeout);
+            metadataTimeout = undefined;
+            lastHeaders = headers;
+            remote?.frame({ headers, width: video.videoWidth, height: video.videoHeight, presentedAt: displayedAt });
+        };
+        const draw = (_, frame) => {
+            displayedTimestamp = frame.rtpTimestamp;
+            displayedAt = performance.now();
+            bind();
+            if (!session.signal.aborted) callback = video.requestVideoFrameCallback(draw);
+        };
+        data.onmessage = ({ data: message }) => {
+            try {
+                const frame = JSON.parse(message);
+                if (!Number.isInteger(frame.rtp_timestamp) || frame.rtp_timestamp < 0 || frame.rtp_timestamp > 0xffffffff || !frame.headers) throw new Error('Invalid video metadata');
+                metadata.set(frame.rtp_timestamp, frame.headers);
+                while (metadata.size > 120) metadata.delete(metadata.keys().next().value);
+                if (frame.rtp_timestamp === displayedTimestamp) bind();
+            } catch (error) { failed(error); }
+        };
+        peer.ontrack = ({ track, streams }) => {
+            video.srcObject = streams[0] || new MediaStream([track]);
+            video.play().catch(failed);
+        };
+        peer.onconnectionstatechange = () => {
+            if (['failed', 'disconnected', 'closed'].includes(peer.connectionState)) failed(new RetryableVideoError(name + ' connection lost.'));
+            if (peer.connectionState === 'connected') status.textContent = 'Playing · ' + name + ' · requested ' + requestedFPS + ' FPS';
+        };
+        socket.onmessage = async ({ data: message }) => {
+            try {
+                const answer = JSON.parse(message);
+                if (answer.type === 'error') throw (codec === 'h265' && answer.codec_unavailable ? new CodecUnavailableError(answer.error) : answer.retryable ? new RetryableVideoError(answer.error) : new Error(answer.error));
+                if (answer.type !== 'answer') throw new Error('Invalid video answer');
+                try { await peer.setRemoteDescription(answer); }
+                catch (error) { throw new CodecUnavailableError(error.message); }
+            } catch (error) { failed(error); }
+        };
+        socket.onerror = () => failed(new RetryableVideoError('Could not connect to ' + name + ' preview.'));
+        socket.onclose = () => { if (!session.signal.aborted) failed(new RetryableVideoError(name + ' preview ended.')); };
+        const timeout = setTimeout(() => failed(codec === 'h265' && peer.connectionState === 'connected'
+            ? new CodecUnavailableError('H.265 did not produce decoded frames.')
+            : new RetryableVideoError(name + ' connection timed out.')), 20000);
+        const abort = () => finish();
+        session.signal.addEventListener('abort', abort, { once: true });
+        const statisticsTimer = setInterval(async () => {
+            try {
+                const reports = await peer.getStats();
+                reports.forEach(report => {
+                    if (report.type !== 'inbound-rtp' || report.kind !== 'video') return;
+                    if (report.framesDecoded > 0) clearTimeout(timeout);
+                    const seconds = previous ? (report.timestamp - previous.timestamp) / 1000 : 0;
+                    const rate = seconds > 0 ? (report.bytesReceived - previous.bytesReceived) * 8 / seconds / 1e6 : 0;
+                    const decoded = seconds > 0 ? (report.framesDecoded - previous.framesDecoded) / seconds : 0;
+                    stats.textContent = video.videoWidth + ' × ' + video.videoHeight + ' · ' + name + ' · ' + decoded.toFixed(1) + ' FPS · ' + rate.toFixed(2) + ' Mbps' + (lastHeaders ? ' · sequence ' + lastHeaders['x-frame-seq'] : '');
+                    previous = report;
+                });
+            } catch (error) { if (!session.signal.aborted) failed(error); }
+        }, 1000);
+        const negotiate = async () => {
+            await new Promise((resolve, reject) => {
+                socket.addEventListener('open', resolve, { once: true });
+                socket.addEventListener('close', () => reject(new RetryableVideoError(name + ' signaling closed')), { once: true });
+            });
+            try { await peer.setLocalDescription(await peer.createOffer()); }
+            catch (error) { throw new CodecUnavailableError(error.message); }
+            if (peer.iceGatheringState !== 'complete') await new Promise(resolve => {
+                peer.onicegatheringstatechange = () => { if (peer.iceGatheringState === 'complete') resolve(); };
+            });
+            if (!session.signal.aborted) socket.send(JSON.stringify(peer.localDescription));
+            await ended;
+        };
+        try {
+            if (video.requestVideoFrameCallback) callback = video.requestVideoFrameCallback(draw);
+            else if (remote?.enabled()) throw new Error('This browser cannot synchronize video and pointer coordinates. Disable remote control to view video.');
+            if (!session.signal.aborted) await Promise.race([negotiate(), ended]);
+        } finally {
+            clearTimeout(timeout);
+            clearInterval(statisticsTimer);
+            clearTimeout(metadataTimeout);
+            video.removeEventListener('error', decodeError);
+            session.signal.removeEventListener('abort', abort);
+            if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+            remote?.disconnected();
+            socket.close();
+            peer.close();
+            video.srcObject = null;
+        }
+    }
     async function start() {
-        const requestedFPS = Number(fps.value);
-        const requestedQuality = Number(quality.value);
-        if (!Number.isInteger(requestedQuality) || requestedQuality < 1 || requestedQuality > 100) {
-            status.textContent = 'Enter JPEG quality from 1 to 100.';
+        const requestedFPS = Number(fps.value), requestedBitrate = Number(bitrate.value);
+        if (!Number.isInteger(requestedFPS) || requestedFPS < 1 || requestedFPS > 30 || !Number.isInteger(requestedBitrate) || requestedBitrate < 128000 || requestedBitrate > 20000000) {
+            status.textContent = 'Choose 1–30 FPS and a valid video bitrate.';
             return;
         }
         const session = new AbortController();
         active = session;
-        setControls(true);
+        controls(true);
         panel.hidden = false;
-        status.textContent = 'Connecting…';
+        let codec = supportedCodecs('h265').length ? 'h265' : 'h264';
+        status.textContent = 'Connecting · ' + codecName(codec) + '…';
         stats.textContent = 'Waiting for frames…';
-        let retryDelay = 500, total = 0;
         try {
-            while (active === session) {
-                let reader;
-                let retry = false;
-                try {
-                    const response = await fetch('/api/coordinate-debug/video?fps=' + requestedFPS + '&quality=' + requestedQuality + (remote?.enabled() ? '&control=1' : ''), {
-                        signal: session.signal, cache: 'no-store'
-                    }).catch(error => { throw new RetryableVideoError(error.message); });
-                    if (!response.ok) {
-                        const message = (await response.text()).trim() || response.statusText;
-                        if (response.status === 408 || response.status === 429 || response.status >= 500) {
-                            throw new RetryableVideoError(message);
-                        }
-                        throw new Error(message);
+            let delay = 500;
+            while (!session.signal.aborted) {
+                try { await play(session, requestedFPS, requestedBitrate, codec); break; }
+                catch (error) {
+                    if (session.signal.aborted) break;
+                    if (codec === 'h265' && error instanceof CodecUnavailableError && supportedCodecs('h264').length) {
+                        codec = 'h264';
+                        delay = 500;
+                        stats.textContent = 'Waiting for frames…';
+                        status.textContent = 'H.265 unavailable · connecting H.264…';
+                        continue;
                     }
-                    if (!response.body || !response.headers.get('content-type')?.startsWith('multipart/x-mixed-replace')) {
-                        throw new Error('Video streaming is unavailable in this browser.');
-                    }
-                    reader = response.body.getReader();
-                    const next = multipartReader(reader);
-                    let windowStart = performance.now();
-                    let frames = 0, bytes = 0;
-                    while (active === session) {
-                        const frame = await next();
-                        if (active !== session) break;
-                        const bitmap = await createImageBitmap(new Blob([frame.bytes], { type: 'image/jpeg' }));
-                        try {
-                            if (active !== session) break;
-                            if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-                                canvas.width = bitmap.width;
-                                canvas.height = bitmap.height;
-                            }
-                            context.drawImage(bitmap, 0, 0);
-                            remote?.frame({ headers: frame.headers, width: bitmap.width, height: bitmap.height });
-                        } finally {
-                            bitmap.close();
-                        }
-                        frames++;
-                        total++;
-                        retryDelay = 500;
-                        bytes += frame.bytes.length;
-                        status.textContent = 'Playing · requested ' + requestedFPS + ' FPS';
-                        const elapsed = (performance.now() - windowStart) / 1000;
-                        if (elapsed >= 1 || total === 1) {
-                            stats.textContent = canvas.width + ' × ' + canvas.height + ' · ' +
-                                (elapsed >= 1 ? (frames / elapsed).toFixed(1) + ' FPS · ' + (bytes * 8 / elapsed / 1e6).toFixed(1) + ' Mbps · ' : '') +
-                                total + ' frames · sequence ' + frame.sequence;
-                            if (elapsed >= 1) { windowStart = performance.now(); frames = bytes = 0; }
-                        }
-                    }
-                } catch (error) {
-                    if (active !== session) break;
-                    remote?.disconnected();
-                    retry = error instanceof RetryableVideoError;
-                    status.textContent = retry
-                        ? 'Reconnecting in ' + (retryDelay / 1000) + 's · ' + error.message
-                        : 'Preview stopped: ' + error.message;
-                } finally {
-                    if (reader) await reader.cancel().catch(() => {});
+                    if (error instanceof CodecUnavailableError) throw error;
+                    if (!(error instanceof RetryableVideoError)) throw error;
+                    status.textContent = 'Reconnecting · ' + codecName(codec) + ' · ' + error.message;
+                    await reconnectDelay(session, delay);
+                    delay = Math.min(5000, delay * 2);
                 }
-                if (!retry || active !== session) break;
-                await reconnectDelay(session, retryDelay);
-                retryDelay = Math.min(retryDelay * 2, 5000);
             }
-        } finally {
-            session.abort();
-            if (active === session) { active = null; setControls(false); }
         }
+        catch (error) { if (!session.signal.aborted) status.textContent = 'Preview stopped: ' + error.message; }
+        finally { if (active === session) { active = null; controls(false); } }
     }
-
-    toggle.addEventListener('click', () => active ? stop() : start());
+    toggle.addEventListener('click', () => active ? stop() : void start());
     window.addEventListener('pagehide', () => stop());
 })();

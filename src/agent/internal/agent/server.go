@@ -57,6 +57,7 @@ const (
 
 // Server provides HTTP API for agent interactions
 type Server struct {
+	videoPreviewSessions    atomic.Int32
 	mirroringReconnectMu    sync.Mutex
 	configDepsMu            sync.RWMutex
 	closeOnce               sync.Once
@@ -739,6 +740,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
 	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
 	mux.HandleFunc("/api/coordinate-debug/control", s.handleCoordinateDebugControl)
+	mux.HandleFunc("/api/coordinate-debug/control/ws", s.handleCoordinateDebugPointer)
 	mux.HandleFunc("/video-preview", s.handleVideoPreview)
 	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebugRedirect)
 	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebugRedirect)

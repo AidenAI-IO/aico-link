@@ -34,13 +34,15 @@ struct VideoStreamOptions {
     std::string format = "jpeg";
     uint32_t fps = 15;
     uint32_t quality = 80;
+    uint32_t bitrate = 4000000;
     uint32_t timeout_ms = 4000;
     uint64_t since_seq = 0;
     bool crop_black = false;
 };
 
 // A dedicated subscription connection. Close it to stop streaming. Each read
-// returns one complete frame that can also be saved as a screenshot.
+// returns one complete raw/JPEG frame or Annex B H.264/H.265 access unit. JPEG
+// frames can be saved as screenshots; H.264/H.265 require a video decoder.
 // As with FrameServiceClient, callers serialize access to one instance.
 class FrameVideoStream {
 public:

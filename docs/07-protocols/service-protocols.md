@@ -19,7 +19,7 @@ Default socket:
 | --- | --- |
 | `health` | Returns service health status, capture mode, latest request sequence number, error messages, average latency, etc. |
 | `latest_frame` | Captures one fresh frame when idle; shares the latest frame during video streaming |
-| `video_stream` | Subscribes to raw/JPEG frames on a dedicated connection |
+| `video_stream` | Subscribes to raw/JPEG/H.264/H.265 frames on a dedicated connection |
 | `get_frame` | Retrieves the latest stream frame by sequence; otherwise returns `FRAME_NOT_FOUND` |
 | `list_frames` | Lists the latest stream frame, or an empty list outside streaming |
 | `restart` | Requests service to restart capture manager |
@@ -61,9 +61,10 @@ operations, and close the stream connection to unsubscribe.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `format` | `jpeg` | `jpeg` or `raw` |
-| `fps` | `15` | Integer output rate limit, 1–60; slow consumers skip old frames |
+| `format` | `jpeg` | `jpeg`, `raw`, `h264`, or `h265` |
+| `fps` | `15` | Integer output rate limit, 1–60 (1–30 for H.264/H.265); slow consumers skip source frames before encoding |
 | `quality` | `80` | Integer JPEG quality, 1–100 |
+| `bitrate` | `4000000` | H.264/H.265 target bits per second, integer 128000–20000000 |
 | `timeout_ms` | `4000` | Integer frame wait budget, 1–60000 ms, excluding deliberate FPS pacing |
 | `since_seq` | `"0"` | Only deliver source frames newer than this sequence |
 | `crop_black` | `false` | Same cropping behavior as `latest_frame`; geometry hints are also accepted |
@@ -73,6 +74,16 @@ Each successful response uses the ordinary frame metadata and binary payload:
 ```json
 {"type":"response","method":"video_stream","status":"OK","frame":{"seq":"42","capture_ts_ns":"1234567890","width":1920,"height":1080,"pixel_format":"jpeg","stride":0,"bytes":"12345","stale":false}}
 ```
+
+H.264/H.265 responses use `pixel_format: "h264"` or `"h265"`, zero stride, no planes, and one
+complete Annex B access unit per envelope. `capture_ts_ns` is the monotonic
+source timestamp used to construct the 90 kHz RTP presentation clock. Each codec
+requires the NV12 DMA path and `crop_black: false`. Optional `active_x`,
+`active_y`, `active_width`, and `active_height` describe the luma bounds from that
+same source frame, and are omitted when bounds cannot be established. JPEG screenshots remain
+available from the same raw source during either encoding mode. The browser preview
+prefers H.265 Main over WebRTC and falls back to H.264 Baseline when HEVC
+cannot be negotiated or decoded; MJPEG fallback remains disabled.
 
 JPEG responses contain one complete JPEG per envelope. Raw responses retain the
 capture pixel format, stride, and plane metadata. Sequences may have gaps when

@@ -93,6 +93,8 @@ add_library(aico STATIC
     src/aico_log.cpp
     src/aico_sdk.cpp
     src/rockit_system.cpp
+    src/rockit_venc_channel.cpp
+    src/frame_video_encoder.cpp
     src/service_status.cpp
     src/uds_message.cpp
     src/uds_client.cpp

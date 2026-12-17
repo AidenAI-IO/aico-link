@@ -2,6 +2,7 @@ package mnk
 
 import (
 	"aico-agent/internal/logging"
+	"aico-agent/internal/usbgadget"
 	"context"
 	"errors"
 	"fmt"
@@ -39,13 +40,14 @@ var usbCompositeRebindDelay = 2 * time.Second
 
 // HIDDevice manages a single HID device file with lazy open and auto-reopen.
 type HIDDevice struct {
-	path         string
-	mu           sync.Mutex
-	file         io.WriteCloser
-	open         func(string) (io.WriteCloser, error)
-	writeTimeout time.Duration
-	openedAt     time.Time
-	refreshState string
+	path              string
+	mu                sync.Mutex
+	file              io.WriteCloser
+	open              func(string) (io.WriteCloser, error)
+	writeTimeout      time.Duration
+	openedAt          time.Time
+	refreshState      string
+	pointerDescriptor string
 }
 
 // NewHIDDevice creates a lazily opened HID device for a hidg node.
@@ -58,12 +60,26 @@ func NewHIDDevice(path string) *HIDDevice {
 // NewHIDDeviceWithOpener creates an HID device that opens path through open
 // instead of os.OpenFile, so callers can substitute an in-memory writer.
 func NewHIDDeviceWithOpener(path string, open func(string) (io.WriteCloser, error)) *HIDDevice {
-	return &HIDDevice{
+	device := &HIDDevice{
 		path:         path,
 		open:         open,
 		writeTimeout: defaultHIDWriteTimeout,
 		refreshState: defaultHIDRefreshStatePath,
 	}
+	if path == "/dev/hidg1" {
+		device.pointerDescriptor = usbgadget.PointerDescriptorPath
+	}
+	return device
+}
+
+// SupportsTwoTouch checks the currently bound descriptor, so an Agent update on
+// legacy firmware never sends a report that its USB gadget cannot represent.
+func (d *HIDDevice) SupportsTwoTouch() bool {
+	if d == nil || d.pointerDescriptor == "" {
+		return false
+	}
+	descriptor, err := os.ReadFile(d.pointerDescriptor)
+	return err == nil && usbgadget.IsDualTouchscreen(descriptor)
 }
 
 // Path returns the device node the HID device writes to.
@@ -84,6 +100,17 @@ func (d *HIDDevice) writeLocked(data []byte) error {
 	}
 	if err := d.reopenStaleFileLocked(); err != nil {
 		return err
+	}
+	// Preserve all existing six-byte single-contact producers, including tool
+	// calls and cleanup paths, when the bound Android descriptor supports two.
+	if len(data) == 6 && d.SupportsTwoTouch() {
+		report := make([]byte, 13)
+		copy(report, data)
+		report[7] = 2
+		if data[0]&1 != 0 {
+			report[12] = 1
+		}
+		data = report
 	}
 
 	n, err := d.writeOnceLocked(data)

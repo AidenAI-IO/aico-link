@@ -137,6 +137,7 @@ add_executable(aico_tests
     contract_fixtures_test.cpp
     aico_log_test.cpp
     frame_service_protocol_test.cpp
+    frame_active_area_test.cpp
     frame_service_defaults_test.cpp
     rk628_hdmi_mode_test.cpp
     rk628_signal_diagnostics_test.cpp

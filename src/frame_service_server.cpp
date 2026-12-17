@@ -1,6 +1,7 @@
 #include "frame_service_server.h"
 #include "aico_log.h"
 #include "frame_jpeg_encoder.h"
+#include "frame_video_encoder.h"
 #include "frame_processing.h"
 #include "frame_service_defaults.h"
 #include "cJSON/cJSON.h"
@@ -144,6 +145,12 @@ static std::string frame_metadata_json(const FrameMetadata& metadata) {
                        ",\"stride\":" + std::to_string(metadata.stride) +
                        ",\"bytes\":" + u64_json(metadata.bytes) +
                        ",\"stale\":" + (metadata.stale ? "true" : "false");
+    if (metadata.active_width > 0 && metadata.active_height > 0) {
+        json += ",\"active_x\":" + std::to_string(metadata.active_x) +
+                ",\"active_y\":" + std::to_string(metadata.active_y) +
+                ",\"active_width\":" + std::to_string(metadata.active_width) +
+                ",\"active_height\":" + std::to_string(metadata.active_height);
+    }
     if (!metadata.planes.empty()) {
         json += ",\"planes\":[";
         for (size_t i = 0; i < metadata.planes.size(); ++i) {
@@ -598,16 +605,19 @@ static bool stream_option(cJSON* request, const char* name, uint32_t fallback,
 }
 
 void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
-    uint32_t fps = 15, timeout_ms = 4000, quality = 80;
+    uint32_t fps = 15, timeout_ms = 4000, quality = 80, bitrate = 4000000;
     std::string format = json_string(request, "format");
     if (!cJSON_GetObjectItem(request, "format")) {
         format = "jpeg";
         cJSON_AddStringToObject(request, "format", "jpeg");
     }
-    if ((format != "raw" && format != "jpeg") ||
+    const bool encoded_video = format == "h264" || format == "h265";
+    if ((format != "raw" && format != "jpeg" && !encoded_video) ||
         !stream_option(request, "fps", 15, 60, &fps) ||
         !stream_option(request, "timeout_ms", 4000, 60000, &timeout_ms) ||
-        !stream_option(request, "quality", 80, 100, &quality)) {
+        !stream_option(request, "quality", 80, 100, &quality) ||
+        !stream_option(request, "bitrate", 4000000, 20000000, &bitrate) ||
+        (encoded_video && (fps > 30 || bitrate < 128000 || json_bool(request, "crop_black")))) {
         write_uds_message(fd, status_response("video_stream", FrameServiceStatus::INTERNAL_ERROR), {});
         return;
     }
@@ -635,6 +645,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     Clock::time_point next_frame = Clock::now();
     Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     FrameServiceStatus status = FrameServiceStatus::OK;
+    FrameVideoEncoder encoder;
     while (true) {
         struct pollfd peer = {fd, POLLIN, 0};
         if (::poll(&peer, 1, 0) > 0) break;  // close or unexpected input
@@ -663,7 +674,31 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         // Anchor to this frame's start so a delayed client never catches up
         // with a burst of frames.
         next_frame = Clock::now() + interval;
-        status = write_frame_response(fd, "video_stream", frame, false, request);
+        if (encoded_video) {
+            std::vector<uint8_t> encoded;
+            if (!encoder.encode(frame->image, frame->metadata, format, fps, bitrate, &encoded)) {
+                status = FrameServiceStatus::INTERNAL_ERROR;
+            } else {
+                FrameMetadata metadata = frame->metadata;
+                metadata.pixel_format = format;
+                metadata.stride = 0;
+                metadata.planes.clear();
+                metadata.source_width = metadata.crop_width = metadata.width;
+                metadata.source_height = metadata.crop_height = metadata.height;
+                metadata.crop_x = metadata.crop_y = 0;
+                metadata.bytes = encoded.size();
+                FrameActiveArea area;
+                if (frame->image->active_area(&area)) {
+                    metadata.active_x = area.x; metadata.active_y = area.y;
+                    metadata.active_width = area.width; metadata.active_height = area.height;
+                }
+                const std::string header = "{\"type\":\"response\",\"method\":\"video_stream\",\"status\":\"OK\",\"frame\":" +
+                    frame_metadata_json(metadata) + "}";
+                status = write_uds_message(fd, header, encoded);
+            }
+        } else {
+            status = write_frame_response(fd, "video_stream", frame, false, request);
+        }
         if (status != FrameServiceStatus::OK) break;
         since_seq = frame->metadata.seq;
         // A low requested FPS is intentional, not a frame timeout.

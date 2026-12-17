@@ -93,6 +93,23 @@ public:
             state_->slots[index_].used = false;
         }
 
+        bool active_area(FrameActiveArea* area) const override {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const MB_BLK block = state_->slots[index_].block;
+            if (RK_MPI_SYS_MmzFlushCache(block, RK_TRUE) != RK_SUCCESS) return false;
+            const uint8_t* luma = static_cast<const uint8_t*>(RK_MPI_MB_Handle2VirAddr(block));
+            return detect_luma_active_area(luma, static_cast<size_t>(state_->stride) * state_->height,
+                                           state_->width, state_->height, state_->stride, area);
+        }
+
+        bool dma_view(FrameDmaView* view) const override {
+            if (!view) return false;
+            view->handle = state_->slots[index_].block;
+            view->virtual_width = state_->virtual_width;
+            view->virtual_height = state_->virtual_height;
+            return true;
+        }
+
         bool copy_raw(std::vector<uint8_t>* output) const override {
             if (!output) return false;
             std::lock_guard<std::mutex> lock(mutex_);
