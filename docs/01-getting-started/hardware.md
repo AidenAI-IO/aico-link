@@ -32,12 +32,16 @@ Target device (iPhone / Android / PC)
                                        └─ USB ECM network: board at 192.168.42.1
 ```
 
-The board's direct connection does not support Lightning-port iPhones: it
-requires the target to supply Type-C video to the capture path and accept USB
-HID input through J3. A Lightning-to-USB-C adapter alone does not establish
-that video and HID path. This limitation is specific to the board connection;
-the separate [local Agent iPhone workflow](local-agent-real-phone.md) controls
-an iPhone from a computer over USB/WDA instead.
+The board's direct connection requires the target to supply video over Type-C
+to the capture path and accept USB HID input through J3. A USB-C connector
+alone does not guarantee video output. Lightning-port iPhones are not supported:
+a Lightning-to-USB-C adapter alone cannot establish the required video and HID
+path. The iPhone Air is also not supported by this connection: its
+[USB-C specifications](https://support.apple.com/en-us/125092) list charging
+and USB 2, but not DisplayPort video output. These limitations are specific
+to the board connection; the separate
+[local Agent iPhone workflow](local-agent-real-phone.md) controls an iPhone
+from a computer over USB/WDA instead.
 
 Wi-Fi provides Internet access for model calls. The USB ECM network is used for
 local access to Config Web, Agent Web, and SSH; see

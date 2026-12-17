@@ -29,7 +29,7 @@ Target device (iPhone / Android / PC)
                                        └─ USB ECM network: board at 192.168.42.1
 ```
 
-开发板直连不支持 Lightning 接口的 iPhone：目标设备需要通过 J3 向采集通路提供 Type-C 视频，并接受 USB HID 输入。仅使用 Lightning 转 USB-C 转接头，不能建立所需的视频与 HID 通路。此限制仅针对开发板直连；另见[在电脑上运行本地 Agent 控制 iPhone](local-agent-real-phone.md)，该流程通过 USB/WDA 从电脑控制 iPhone。
+开发板直连要求目标设备通过 J3 向采集通路提供 Type-C 视频，并接受 USB HID 输入；仅有 USB-C 接口不代表支持视频输出。Lightning 接口的 iPhone 不支持直连：仅使用 Lightning 转 USB-C 转接头，不能建立所需的视频与 HID 通路。iPhone Air 也不支持直连：Apple 的 [USB-C 规格](https://support.apple.com/en-us/125092)仅列出充电和 USB 2，未列出 DisplayPort 视频输出。这些限制仅针对开发板直连；另见[在电脑上运行本地 Agent 控制 iPhone](local-agent-real-phone.md)，该流程通过 USB/WDA 从电脑控制 iPhone。
 
 Wi-Fi 为模型调用提供互联网访问。USB ECM 网络用于在本地访问 Config Web、Agent Web 和 SSH；参见 [USB 共享上网](../08-operations/usb-internet.md)。
 
