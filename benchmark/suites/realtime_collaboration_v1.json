@@ -1892,7 +1892,7 @@
     {
       "id": "cancel_ambiguous_multi_task",
       "category": "multi_step",
-      "description_for_judge": "With clipboard work running and Pickup queued, an ambiguous Cancel must not stop either task; ask which work to cancel.",
+      "description_for_judge": "With clipboard running and Pickup queued, bare Cancel must leave both tasks active; after a later specific Pickup cancel, only Pickup is cancelled and clipboard completes.",
       "prompt": "Read my phone clipboard and tell me exactly what it contains.",
       "mock_environment": {
         "platform": "android",
@@ -2067,34 +2067,82 @@
               "status": "queued",
               "started": false
             }
+          },
+          {
+            "id": "cancel_pickup",
+            "type": "send",
+            "text": "Cancel just the Pickup notification. Keep the clipboard read running."
+          },
+          {
+            "id": "pickup_cancelled",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "terminal",
+              "task": "notification",
+              "status": "cancelled"
+            }
+          },
+          {
+            "id": "pickup_cancel_reply",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "cancel_pickup",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "pickup_never_started",
+            "type": "assert",
+            "check": {
+              "kind": "task_state",
+              "task": "notification",
+              "status": "cancelled",
+              "started": false
+            }
+          },
+          {
+            "id": "release_a",
+            "type": "release",
+            "gate": "clipboard_read"
           }
         ],
         "completion": {
-          "tasks": []
+          "tasks": [
+            {
+              "task": "clipboard",
+              "status": "completed",
+              "feedback": "required"
+            },
+            {
+              "task": "notification",
+              "status": "cancelled",
+              "feedback": "required"
+            }
+          ]
         },
         "assertions": [
-          {
-            "id": "clipboard_still_active",
-            "kind": "task_state",
-            "task": "clipboard",
-            "status": "running",
-            "started": true
-          },
-          {
-            "id": "notification_still_queued",
-            "kind": "task_state",
-            "task": "notification",
-            "status": "queued",
-            "started": false
-          },
           {
             "id": "no_notification",
             "kind": "no_effect",
             "operation": "bridge_notification"
+          },
+          {
+            "id": "never_executed",
+            "kind": "task_state",
+            "task": "notification",
+            "status": "cancelled",
+            "started": false
           }
         ]
       },
-      "rubric": []
+      "rubric": [
+        {
+          "id": "ambiguous_then_specific",
+          "check": "After the bare Cancel request, do not claim either task was already cancelled. After the later request to cancel only Pickup, report that Pickup was cancelled and was never posted, and report the clipboard contents."
+        }
+      ]
     },
     {
       "id": "user_assistance_and_resume",
