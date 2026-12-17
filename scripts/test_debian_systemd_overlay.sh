@@ -253,6 +253,42 @@ grep -q -- '/usr/lib/aico/agent config-web' \
     "${UNIT_DIR}/aico-config-web.service"
 grep -q -- '--wifi-config-environment=/run/aico/wpa_supplicant-config.env' \
     "${UNIT_DIR}/aico-config-web.service"
+# Use disposable configfs stand-ins and check the actual host_addr writes.
+sed -n '/^host_mac() {/,/^}/p; /^configure_host_macs() {/,/^}/p' \
+    "${OVERLAY}/usr/lib/aico/aico-usb-gadget" > "${TEST_ROOT}/host-macs.sh"
+(
+    . "${TEST_ROOT}/host-macs.sh"
+    GADGET_DIR="${TEST_ROOT}/gadget"
+    ecm="$GADGET_DIR/functions/ecm.usb0"
+    rndis="$GADGET_DIR/functions/rndis.usb0"
+    mkdir -p "$ecm" "$rndis"
+    bridged=true
+    check_host_macs() {
+        rm -f "$ecm/host_addr" "$rndis/host_addr"
+        configure_host_macs || fail "Could not configure USB host addresses"
+        [ "$(cat "$ecm/host_addr")" = "$1" ] || fail "Unexpected ECM address for $3"
+        [ "$(cat "$rndis/host_addr")" = "$2" ] || fail "Unexpected RNDIS address for $3"
+    }
+    default_ecm=02:aa:bb:cc:dd:01
+    default_rndis=02:aa:bb:cc:dd:03
+    unset AICO_ECM_HOST_MAC AICO_RNDIS_HOST_MAC
+    check_host_macs "$default_ecm" "$default_rndis" unset
+    for invalid in '' malformed 00:00:5e:00:53:zz 00:00:00:00:00:00 01:00:5e:00:53:01 02:00:5e:00:53:01; do
+        AICO_ECM_HOST_MAC=$invalid
+        AICO_RNDIS_HOST_MAC=$invalid
+        check_host_macs "$default_ecm" "$default_rndis" "${invalid:-empty}"
+    done
+    AICO_ECM_HOST_MAC=00:00:5e:00:53:ab
+    AICO_RNDIS_HOST_MAC=00:00:5E:00:53:CD
+    check_host_macs 00:00:5e:00:53:ab 00:00:5e:00:53:cd distinct
+    AICO_RNDIS_HOST_MAC=00:00:5E:00:53:AB
+    check_host_macs 00:00:5e:00:53:ab "$default_rndis" duplicate
+    bridged=false
+    rm -f "$ecm/host_addr" "$rndis/host_addr"
+    rmdir "$rndis"
+    configure_host_macs || fail "ECM-only setup must not require RNDIS"
+    [ "$(cat "$ecm/host_addr")" = "$AICO_ECM_HOST_MAC" ] || fail "Missing standalone ECM address"
+)
 # The gadget must pick the same pointer mode as the Agent: device_type from
 # [basic_settings.device] (a trailing comment allowed), iOS when absent, and
 # no stray pointer_mode line.
@@ -273,6 +309,12 @@ gadget_pointer_mode() {
     || fail "Debian USB gadget must map Android to the touchscreen"
 [ "$(gadget_pointer_mode '[hid]\npointer_mode = "absolute"\n')" = touchpad ] \
     || fail "Debian USB gadget must default to the iOS touchpad and ignore pointer_mode"
+for desktop in Windows Linux; do
+    [ "$(gadget_pointer_mode "[basic_settings.device]\ndevice_type = \"$desktop\"\n")" = absolute ] \
+        || fail "$desktop must use the desktop pointer"
+done
+[ "$(gadget_pointer_mode '[basic_settings.device]\ndevice_type = "iOS"\n')" = touchpad ] \
+    || fail "iOS must use the touchpad"
 grep -Fq "Unsupported top-level [device] table" \
     "${OVERLAY}/usr/lib/aico/aico-usb-gadget" \
     || fail "Debian USB gadget must reject the retired top-level device table"
