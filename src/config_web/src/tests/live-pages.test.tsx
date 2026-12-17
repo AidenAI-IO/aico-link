@@ -4,7 +4,7 @@ import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Configuration, PageProps } from '../types';
 import { createDeviceState, type DeviceState } from '../state/device';
-import { USBInternet, MCPPage, LocalOverview } from '../pages/Device';
+import { AdvancedPage, USBInternet, MCPPage, LocalOverview } from '../pages/Device';
 import { OTAPage } from '../pages/OTA';
 import { WiFiDetail, WiFiPage } from '../pages/WiFi';
 import { Navigation } from '../app/Navigation';
@@ -149,6 +149,35 @@ afterEach(() => {
 });
 
 describe('live React views', () => {
+  it('only opens the terminal while a device password is confirmed', () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const value = model();
+    const lan = { enabled: false, via_usb: true, min_length: 6 };
+    mount(value, <AdvancedPage {...props(value, '/advanced')} />);
+    const terminal = screen.getByRole('button', { name: /终端/ });
+
+    expect(terminal.getAttribute('aria-disabled')).toBe('true');
+    expect(within(terminal).queryByText('请先设置设备密码')).toBeNull();
+    act(() => value.resources.lan.publish({ ...lan, password_set: false }));
+    expect(terminal.getAttribute('aria-disabled')).toBe('true');
+    expect(within(terminal).getByText('请先设置设备密码')).toBeTruthy();
+    expect(terminal.tabIndex).toBe(-1);
+    fireEvent.click(terminal);
+    fireEvent.keyDown(terminal, { key: 'Enter' });
+    expect(open).not.toHaveBeenCalled();
+
+    act(() => value.resources.lan.publish({ ...lan, password_set: true }));
+    expect(terminal.hasAttribute('aria-disabled')).toBe(false);
+    expect(within(terminal).getByText('设备命令行')).toBeTruthy();
+    fireEvent.click(terminal);
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/\/webtty\/$/), '_blank', 'noopener');
+
+    act(() => value.resources.lan.publish({ ...lan, password_set: false }));
+    expect(terminal.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(terminal);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { usb: true, clear: false },
     { usb: true, clear: true },
