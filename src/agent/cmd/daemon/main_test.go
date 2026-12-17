@@ -173,6 +173,9 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 				definitions[definition.Name] = definition
 				counts[definition.Name]++
 			}
+			if _, exposed := definitions[realtimeDelayTestTool]; exposed != (cfg.RealtimeProviderType() == realtimevoice.ProviderVolcengine) {
+				t.Fatalf("delay probe exposed=%t for %s", exposed, cfg.VoiceModel.Provider)
+			}
 			for _, name := range []string{"weather", "web_search", "shell"} {
 				if _, ok := definitions[name]; !ok {
 					t.Fatalf("backend-disabled setup missing transferred runtime tool %q", name)
@@ -1018,7 +1021,7 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 	if len(replayer.items) != 2 || replayer.items[0].Content != util.STag("notice", notice) {
 		t.Fatalf("replayed = %+v, want tagged notice then time note", replayer.items)
 	}
-	if note := replayer.items[1].Content; replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||
+	if note := replayer.items[1].Content; !replayer.items[1].ReplayReference || replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||
 		!strings.Contains(note, "current_time: "+agent.ControllerTimeState(now, "UTC")) {
 		t.Fatalf("time note = %q", note)
 	}
@@ -1031,7 +1034,8 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	instructions, _, _ := strings.Cut(notice, "\n")
-	if len(replayer.items) != 2 || !strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
+	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || !replayer.items[1].ReplayReference ||
+		!strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
 		!strings.Contains(replayer.items[0].Content, got[1].Timestamp.UTC().Format("2006-01-02")+"\nwork update:") ||
 		!strings.Contains(replayer.items[0].Content, `work update: task_id=task_news status=completed task="read the news" result="three headlines"`) ||
 		strings.Contains(replayer.items[0].Content, instructions) ||
@@ -1085,6 +1089,10 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if err := appendRealtimeToolExecution(manager, query, `{"tasks":[{"id":"task_other","prompt":"inspect task_gone","status":"completed","result":"no change"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
+	query.CallID = "call_invalid"
+	if err := appendRealtimeToolExecution(manager, query, `{"error":"agent task not found","tasks":[{"id":"task_gone","status":"completed","prompt":"browse the feed"}]}`, nil); err != nil {
+		t.Fatal(err)
+	}
 	// Long turns are kept whole in the old transcript.
 	detail := strings.Repeat("keep every detail ", 30) + "end of request"
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: detail}); err != nil {
@@ -1113,6 +1121,9 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcript := replayer.items[0].Content
+	if strings.Contains(transcript, "work update: task_id=task_gone status=completed") {
+		t.Fatalf("invalid-ID suggestion was replayed as a result: %q", transcript)
+	}
 	for _, want := range []string{
 		`work update: task_id=task_other status=completed task="inspect task_gone" result="no change"`,
 		"user: " + detail,

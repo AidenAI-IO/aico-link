@@ -115,17 +115,35 @@ func TestVolcengineSeedRealtimeSession(t *testing.T) {
 		{Type: "function_call_output", CallID: "old", Output: "noon"},
 		{Type: "message", Role: "assistant", Content: "Noon."},
 		{Type: "message", Role: "user", Content: "unanswered"},
+		{Type: "message", Role: "user", ReplayReference: true, Content: "<state>elapsed: 5m</state>"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	pair := read("conversation.item.create")["items"].([]any)
-	if len(pair) != 2 || pair[0].(map[string]any)["role"] != "user" || pair[1].(map[string]any)["role"] != "assistant" {
-		t.Fatalf("expected only complete history pairs: %v", pair)
+	if len(pair) != 4 || pair[0].(map[string]any)["role"] != "user" || pair[1].(map[string]any)["role"] != "assistant" {
+		t.Fatalf("expected completed history and a reference pair: %v", pair)
 	}
 	reply := pair[1].(map[string]any)["content"].([]any)[0].(map[string]any)
 	if reply["type"] != "input_text" || reply["text"] != "Noon." {
 		t.Fatalf("Seed silently drops assistant history without input_text: %v", reply)
 	}
+	checkReference := func(items []any, want string) {
+		t.Helper()
+		if len(items) != 2 || items[0].(map[string]any)["role"] != "user" || items[1].(map[string]any)["role"] != "assistant" {
+			t.Fatalf("unpaired reference: %v", items)
+		}
+		if text := items[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"]; text != want {
+			t.Fatalf("reference = %v, want %q", text, want)
+		}
+	}
+	checkReference(pair[2:], "<state>elapsed: 5m</state>")
+	if err := s.ContextReplayer.ReplayContext(ctx, []ContextItem{
+		{Type: "message", Role: "user", ReplayReference: true, Content: "<earlier_conversation>Old topic</earlier_conversation>"},
+		{Type: "message", Role: "user", ReplayReference: true, Content: "<state>elapsed: 2h</state>"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkReference(read("conversation.item.create")["items"].([]any), "<earlier_conversation>Old topic</earlier_conversation>\n\n<state>elapsed: 2h</state>")
 	// Direct synthesis can end without response.done (first greeting).
 	// A late interruption still stops playback without a second terminal.
 	for _, text := range []string{"First notice.", "Second notice."} {

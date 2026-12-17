@@ -4734,8 +4734,8 @@ func realtimeTaskOutcomeRecorded(recent []messages.Message, taskID string) bool 
 // realtimeTaskOutcomeStatuses are the statuses that give a task its result.
 var realtimeTaskOutcomeStatuses = []agenttask.Status{agenttask.StatusCompleted, agenttask.StatusFailed, agenttask.StatusCancelled}
 
-// realtimeQueriedTaskOutcomes returns the tasks that query results in the
-// message report with a terminal status.
+// Only successful queries report outcomes. An invalid ID returns candidate
+// statuses, not the results the foreground would need to report them.
 func realtimeQueriedTaskOutcomes(message messages.Message) []agenttask.Task {
 	var outcomes []agenttask.Task
 	for _, result := range message.ToolResults {
@@ -4743,9 +4743,10 @@ func realtimeQueriedTaskOutcomes(message messages.Message) []agenttask.Task {
 			continue
 		}
 		var listed struct {
+			Error string           `json:"error"`
 			Tasks []agenttask.Task `json:"tasks"`
 		}
-		if json.Unmarshal([]byte(result.Content), &listed) != nil {
+		if json.Unmarshal([]byte(result.Content), &listed) != nil || listed.Error != "" {
 			continue
 		}
 		for _, task := range listed.Tasks {
@@ -4815,13 +4816,15 @@ func replayRealtimeContext(ctx context.Context, session realtimevoice.ContextRep
 		return nil
 	}
 	work := replayedRealtimeWork(recent, tasks)
+	reference := func(content string) realtimevoice.ContextItem {
+		return realtimevoice.ContextItem{Type: "message", Role: "user", Content: content, ReplayReference: true}
+	}
 	if now.Sub(last) > realtimeContextReplayGap {
 		var items []realtimevoice.ContextItem
 		if earlier := realtimeEarlierConversation(recent, timezone); earlier != "" {
-			items = append(items, realtimevoice.ContextItem{Type: "message", Role: "user", Content: earlier})
+			items = append(items, reference(earlier))
 		}
-		items = append(items, realtimevoice.ContextItem{Type: "message", Role: "user",
-			Content: realtimeReplayTimeState(last, now, timezone, false, work)})
+		items = append(items, reference(realtimeReplayTimeState(last, now, timezone, false, work)))
 		return session.ReplayContext(ctx, items)
 	}
 	toolStates := realtimeToolStateMessages(recent)
@@ -4881,7 +4884,7 @@ func replayRealtimeContext(ctx context.Context, session realtimevoice.ContextRep
 		items = append(items, realtimevoice.ContextItem{Type: "message", Role: role, Content: content})
 	}
 	if len(items) > 0 {
-		items = append(items, realtimevoice.ContextItem{Type: "message", Role: "user", Content: realtimeReplayTimeState(last, now, timezone, true, work)})
+		items = append(items, reference(realtimeReplayTimeState(last, now, timezone, true, work)))
 	}
 	return session.ReplayContext(ctx, items)
 }

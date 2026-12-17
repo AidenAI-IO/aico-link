@@ -284,9 +284,14 @@ func (s *seedSession) Close() error {
 // prompt or a tool result from a different session.
 func (s *seedSession) ReplayContext(ctx context.Context, history []ContextItem) error {
 	var items []map[string]any
+	var references []string
 	var user string
 	for _, item := range history {
 		if item.Type != "message" || strings.TrimSpace(item.Content) == "" {
+			continue
+		}
+		if item.ReplayReference {
+			references = append(references, item.Content)
 			continue
 		}
 		switch item.Role {
@@ -298,6 +303,12 @@ func (s *seedSession) ReplayContext(ctx context.Context, history []ContextItem) 
 				user = ""
 			}
 		}
+	}
+	// Seed accepts only complete pairs. Keep the transcript and clock in
+	// one provider-only pair, never as the answer to a dangling user turn.
+	if len(references) > 0 {
+		items = append(items, seedMessage("user", strings.Join(references, "\n\n")),
+			seedMessage("assistant", "Context restored for reference only."))
 	}
 	if len(items) == 0 {
 		return nil

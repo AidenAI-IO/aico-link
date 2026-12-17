@@ -297,6 +297,9 @@ type ContextReplayer interface {
 type ContextItem struct {
 	Role    string
 	Content string
+	// ReplayReference marks the daemon's closing transcript/time notes.
+	// Pair-only providers must not mistake these for unanswered user turns.
+	ReplayReference bool
 	// Images go with a user message, after Content, for a session whose
 	// model SupportsImageInput reports. Other adapters ignore them.
 	Images    []Image
