@@ -91,9 +91,7 @@ link_rndis() {
 	# The Microsoft OS descriptor selects the inbox RNDIS driver. The
 	# kernel descriptor expects its data interface at index 1.
 	rndis="$GADGET_DIR/functions/rndis.usb0"
-	mkdir "$rndis" || return 1
 	echo 'rndis%d' > "$rndis/ifname" || return 1
-	echo "$RNDIS_HOST_MAC" > "$rndis/host_addr" || return 1
 	echo 02:aa:bb:cc:dd:04 > "$rndis/dev_addr" || return 1
 	echo RNDIS > "$rndis/os_desc/interface.rndis/compatible_id" || return 1
 	echo 5162001 > "$rndis/os_desc/interface.rndis/sub_compatible_id" || return 1
@@ -121,13 +119,17 @@ host_mac() {
 	echo "$3"
 }
 
-select_host_macs() {
-	local rndis_default=02:aa:bb:cc:dd:03
-	ECM_HOST_MAC=$(host_mac "${AICO_ECM_HOST_MAC:-}" AICO_ECM_HOST_MAC 02:aa:bb:cc:dd:01)
-	RNDIS_HOST_MAC=$(host_mac "${AICO_RNDIS_HOST_MAC:-}" AICO_RNDIS_HOST_MAC "$rndis_default")
-	if [ "$RNDIS_HOST_MAC" = "$ECM_HOST_MAC" ]; then
-		echo "Duplicate USB host MACs; using the RNDIS default" >&2
-		RNDIS_HOST_MAC=$rndis_default
+configure_host_macs() {
+	local ecm_mac rndis_mac rndis_default=02:aa:bb:cc:dd:03
+	ecm_mac=$(host_mac "${AICO_ECM_HOST_MAC:-}" AICO_ECM_HOST_MAC 02:aa:bb:cc:dd:01) || return 1
+	echo "$ecm_mac" > "$GADGET_DIR/functions/ecm.usb0/host_addr" || return 1
+	if $bridged; then
+		rndis_mac=$(host_mac "${AICO_RNDIS_HOST_MAC:-}" AICO_RNDIS_HOST_MAC "$rndis_default") || return 1
+		if [ "$rndis_mac" = "$ecm_mac" ]; then
+			echo "Duplicate USB host MACs; using the RNDIS default" >&2
+			rndis_mac=$rndis_default
+		fi
+		echo "$rndis_mac" > "$GADGET_DIR/functions/rndis.usb0/host_addr" || return 1
 	fi
 }
 
@@ -180,7 +182,6 @@ start() {
 	fi
 
 	read_pointer_mode
-	select_host_macs
 
 	# Keep the interface name and ingress boundary used by DHCP and the
 	# portal. Older kernels still need to expose the standalone ECM link.
@@ -288,7 +289,10 @@ start() {
 
 	# CDC ECM function (usb0 on older kernels, ecm0 on the bridge)
 	mkdir -p "$GADGET_DIR/functions/ecm.usb0"
-	echo "$ECM_HOST_MAC" > "$GADGET_DIR/functions/ecm.usb0/host_addr" || return 1
+	if $bridged; then
+		mkdir "$GADGET_DIR/functions/rndis.usb0" || return 1
+	fi
+	configure_host_macs || return 1
 	echo "$ECM_DEV_MAC"  > "$GADGET_DIR/functions/ecm.usb0/dev_addr"
 
 	if $bridged; then

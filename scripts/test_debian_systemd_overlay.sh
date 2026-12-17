@@ -253,33 +253,41 @@ grep -q -- '/usr/lib/aico/agent config-web' \
     "${UNIT_DIR}/aico-config-web.service"
 grep -q -- '--wifi-config-environment=/run/aico/wpa_supplicant-config.env' \
     "${UNIT_DIR}/aico-config-web.service"
-# USB networking is independent of the HID profile. Exercise selection
-# without binding a real USB controller.
-sed -n '/^host_mac() {/,/^}/p; /^select_host_macs() {/,/^}/p' \
+# Use disposable configfs stand-ins and check the actual host_addr writes.
+sed -n '/^host_mac() {/,/^}/p; /^configure_host_macs() {/,/^}/p' \
     "${OVERLAY}/usr/lib/aico/aico-usb-gadget" > "${TEST_ROOT}/host-macs.sh"
 (
     . "${TEST_ROOT}/host-macs.sh"
+    GADGET_DIR="${TEST_ROOT}/gadget"
+    ecm="$GADGET_DIR/functions/ecm.usb0"
+    rndis="$GADGET_DIR/functions/rndis.usb0"
+    mkdir -p "$ecm" "$rndis"
+    bridged=true
+    check_host_macs() {
+        rm -f "$ecm/host_addr" "$rndis/host_addr"
+        configure_host_macs || fail "Could not configure USB host addresses"
+        [ "$(cat "$ecm/host_addr")" = "$1" ] || fail "Unexpected ECM address for $3"
+        [ "$(cat "$rndis/host_addr")" = "$2" ] || fail "Unexpected RNDIS address for $3"
+    }
+    default_ecm=02:aa:bb:cc:dd:01
+    default_rndis=02:aa:bb:cc:dd:03
     unset AICO_ECM_HOST_MAC AICO_RNDIS_HOST_MAC
-    select_host_macs
-    default_ecm=$ECM_HOST_MAC
-    default_rndis=$RNDIS_HOST_MAC
-    [ "$default_ecm" != "$default_rndis" ] || fail "USB interfaces must have distinct addresses"
-    for invalid in '' malformed 00:00:00:00:00:00 01:00:5e:00:53:01 02:00:5e:00:53:01; do
+    check_host_macs "$default_ecm" "$default_rndis" unset
+    for invalid in '' malformed 00:00:5e:00:53:zz 00:00:00:00:00:00 01:00:5e:00:53:01 02:00:5e:00:53:01; do
         AICO_ECM_HOST_MAC=$invalid
         AICO_RNDIS_HOST_MAC=$invalid
-        select_host_macs 2>/dev/null
-        [ "$ECM_HOST_MAC" = "$default_ecm" ] && [ "$RNDIS_HOST_MAC" = "$default_rndis" ] \
-            || fail "Invalid USB MAC did not fall back"
+        check_host_macs "$default_ecm" "$default_rndis" "${invalid:-empty}"
     done
     AICO_ECM_HOST_MAC=00:00:5e:00:53:ab
     AICO_RNDIS_HOST_MAC=00:00:5E:00:53:CD
-    select_host_macs
-    [ "$ECM_HOST_MAC" = "$AICO_ECM_HOST_MAC" ] && [ "$RNDIS_HOST_MAC" = 00:00:5e:00:53:cd ] \
-        || fail "Provisioned USB MACs must be selected independently"
+    check_host_macs 00:00:5e:00:53:ab 00:00:5e:00:53:cd distinct
     AICO_RNDIS_HOST_MAC=00:00:5E:00:53:AB
-    select_host_macs 2>/dev/null
-    [ "$ECM_HOST_MAC" = "$AICO_ECM_HOST_MAC" ] && [ "$RNDIS_HOST_MAC" = "$default_rndis" ] \
-        || fail "Duplicate USB host MACs must keep the ECM address"
+    check_host_macs 00:00:5e:00:53:ab "$default_rndis" duplicate
+    bridged=false
+    rm -f "$ecm/host_addr" "$rndis/host_addr"
+    rmdir "$rndis"
+    configure_host_macs || fail "ECM-only setup must not require RNDIS"
+    [ "$(cat "$ecm/host_addr")" = "$AICO_ECM_HOST_MAC" ] || fail "Missing standalone ECM address"
 )
 # The gadget must pick the same pointer mode as the Agent: device_type from
 # [basic_settings.device] (a trailing comment allowed), iOS when absent, and
