@@ -81,6 +81,13 @@ systemctl status aico.target aico-agent.service aico-usb-gadget.service ssh.serv
   和 `ConfigureWithoutCarrier=yes`，因此静态地址 `192.168.42.1/24` 不会在 USB 链路完成枚举之前被移除。
   gadget、ECM 看门狗和等待辅助脚本不得以会丢弃刚设置地址的方式调用 `networkctl reconfigure`。
 
+部分华为手机的 Android 系统只管理 `ethN` 接口。如果 ECM 被识别为未受管理的
+`usbN`，请在 `/etc/aico_boot.conf` 中将 `AICO_ECM_HOST_MAC` 设置为专门分配给
+该板 ECM 主机端的唯一全球管理单播 MAC 地址（六组十六进制字节，以冒号分隔）。
+重启板子后，使用 `adb shell ip -br addr` 和 `adb shell dumpsys ethernet` 验证。
+未设置、留空或格式无效时沿用默认值 `02:aa:bb:cc:dd:01`。此设置不会改变
+Android 在同时连接 Wi-Fi 时的路由选择。
+
 Agent 通过可配置的 `AICO_USB_COMPOSITE_REFRESH_COMMAND` 刷新复合 gadget；Debian 的默认值是
 `/usr/lib/aico/aico-usb-ecm-watchdog` 辅助脚本。
 

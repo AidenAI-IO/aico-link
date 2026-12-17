@@ -17,7 +17,7 @@ AGENT_TOML=${AGENT_TOML:-/userdata/agent/agent.toml}
 
 USB0_ADDR=192.168.42.1
 USB0_NETMASK=255.255.255.0
-# Locally-administered MACs (0x02 bit set, not multicast).
+# Defaults for boards without a provisioned ECM host address.
 ECM_HOST_MAC=02:aa:bb:cc:dd:01
 ECM_DEV_MAC=02:aa:bb:cc:dd:02
 
@@ -103,6 +103,22 @@ link_rndis() {
 	echo 1 > "$GADGET_DIR/os_desc/use" || return 1
 	ln -s "$GADGET_DIR/configs/c.1" "$GADGET_DIR/os_desc/c.1" || return 1
 	ln -s "$rndis" "$GADGET_DIR/configs/c.1/rndis.usb0"
+}
+
+# Some Android hosts track ethN only. A locally administered ECM address
+# can make their cdc_ether driver name the interface usbN instead.
+configure_ecm_host_mac() {
+	local mac="${AICO_ECM_HOST_MAC:-}"
+	if [ -n "$mac" ]; then
+		if [ "${#mac}" -eq 17 ] &&
+			printf '%s\n' "$mac" | grep -Eiq '^[0-9a-f][048c](:[0-9a-f]{2}){5}$' &&
+			[ "$mac" != 00:00:00:00:00:00 ]; then
+			ECM_HOST_MAC=$mac
+		else
+			echo "Invalid AICO_ECM_HOST_MAC: expected a globally administered unicast MAC; using default" >&2
+		fi
+	fi
+	echo "$ECM_HOST_MAC" > "$GADGET_DIR/functions/ecm.usb0/host_addr"
 }
 
 start() {
@@ -261,7 +277,7 @@ start() {
 
 	# CDC ECM function (usb0 on older kernels, ecm0 on the bridge)
 	mkdir -p "$GADGET_DIR/functions/ecm.usb0"
-	echo "$ECM_HOST_MAC" > "$GADGET_DIR/functions/ecm.usb0/host_addr"
+	configure_ecm_host_mac || return 1
 	echo "$ECM_DEV_MAC"  > "$GADGET_DIR/functions/ecm.usb0/dev_addr"
 
 	if $bridged; then

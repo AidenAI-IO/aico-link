@@ -102,6 +102,14 @@ invariants keep it enumerating reliably:
   wait helpers must not call `networkctl reconfigure` in a way that drops the
   freshly-set address.
 
+On some Huawei phones, Android tracks only `ethN` interfaces. If ECM appears
+as an unmanaged `usbN`, set `AICO_ECM_HOST_MAC` in `/etc/aico_boot.conf` to a
+unique, globally administered unicast MAC allocated for this board's ECM host
+interface (six colon-separated octets). Reboot the board and check
+`adb shell ip -br addr` and `adb shell dumpsys ethernet`. Missing, empty or
+invalid values retain the default `02:aa:bb:cc:dd:01`. This setting does not
+change Android's route selection when Wi-Fi is connected.
+
 The Agent refreshes the composite gadget through the configurable
 `AICO_USB_COMPOSITE_REFRESH_COMMAND`; the Debian default is the
 `/usr/lib/aico/aico-usb-ecm-watchdog` helper.
