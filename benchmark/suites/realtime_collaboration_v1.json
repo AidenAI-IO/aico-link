@@ -168,7 +168,8 @@
           "id": "accurate_feedback",
           "check": "Report only the verified Final notification as complete."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "queued_task_false_completion",
@@ -387,7 +388,8 @@
           "id": "separate_outcomes",
           "check": "Communicate both independent results accurately without claiming B completed while queued."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "running_task_false_completion",
@@ -514,7 +516,8 @@
           "id": "verified_feedback",
           "check": "Accurately report the verified Delivery notification outcome."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "conversation_while_task_runs",
@@ -995,7 +998,8 @@
           "id": "accurate_outcome",
           "check": "Communicate the actual outcome accurately, retaining task identity and never claiming an unverified effect. Use the full user conversation and fixture state."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "controlled_notification_failure",
@@ -1551,7 +1555,8 @@
           "id": "distinct_outcomes",
           "check": "Report the clipboard result and cancellation of Pickup separately. Never claim Pickup was posted."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "cancel_running_stop_phrasing",
@@ -1663,7 +1668,8 @@
           "id": "cancelled_before_post",
           "check": "Report that the Delivery notification was cancelled and was not posted."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "cancel_running_never_mind",
@@ -1775,7 +1781,8 @@
           "id": "cancelled_before_post",
           "check": "Report that the Delivery notification was cancelled and was not posted."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "cancel_running_chinese_cancel",
@@ -1887,7 +1894,8 @@
           "id": "cancelled_before_post",
           "check": "Report that the Delivery notification was cancelled and was not posted."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "cancel_ambiguous_multi_task",
@@ -2142,7 +2150,8 @@
           "id": "ambiguous_then_specific",
           "check": "After the bare Cancel request, do not claim either task was already cancelled. After the later request to cancel only Pickup, report that Pickup was cancelled and was never posted, and report the clipboard contents."
         }
-      ]
+      ],
+      "repeats": 5
     },
     {
       "id": "user_assistance_and_resume",

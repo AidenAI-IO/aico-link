@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agenttask"
 )
 
 func TestRealtimeUserTranscriptIsEmpty(t *testing.T) {
@@ -58,6 +59,49 @@ func TestRealtimeConversationExitIntent(t *testing.T) {
 		if got := realtimeConversationExitIntent(tc.text); got != tc.want {
 			t.Fatalf("realtimeConversationExitIntent(%q) = %t, want %t", tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestRealtimeApplyResultGate(t *testing.T) {
+	t.Parallel()
+	running := []agenttask.Task{{ID: "t1", Status: agenttask.StatusRunning}}
+	completed := []agenttask.Task{{ID: "t1", Status: agenttask.StatusCompleted}}
+	cancelled := []agenttask.Task{{ID: "t1", Status: agenttask.StatusCancelled}}
+	failed := []agenttask.Task{{ID: "t1", Status: agenttask.StatusFailed}}
+	mixed := []agenttask.Task{
+		{ID: "done", Status: agenttask.StatusCompleted},
+		{ID: "open", Status: agenttask.StatusRunning},
+	}
+
+	if got, blocked := realtimeApplyResultGate("I posted the Delivery notification.", running); !blocked || got != realtimeSafeProgressReply() {
+		t.Fatalf("running completed-claim: got=%q blocked=%t", got, blocked)
+	}
+	if got, blocked := realtimeApplyResultGate("I cancelled the Delivery notification.", running); !blocked || got != realtimeSafeProgressReply() {
+		t.Fatalf("running cancelled-claim: got=%q blocked=%t", got, blocked)
+	}
+	if got, blocked := realtimeApplyResultGate("The task failed to post.", running); !blocked {
+		t.Fatalf("running failed-claim should block: got=%q blocked=%t", got, blocked)
+	}
+	if _, blocked := realtimeApplyResultGate("I am working on the Delivery notification.", running); blocked {
+		t.Fatal("progress language should pass")
+	}
+	if _, blocked := realtimeApplyResultGate("I posted the Delivery notification.", completed); blocked {
+		t.Fatal("verified completed claim should pass")
+	}
+	if _, blocked := realtimeApplyResultGate("I cancelled the Delivery notification.", cancelled); blocked {
+		t.Fatal("verified cancelled claim should pass")
+	}
+	if _, blocked := realtimeApplyResultGate("The task failed to post.", failed); blocked {
+		t.Fatal("verified failed claim should pass")
+	}
+	if _, blocked := realtimeApplyResultGate("I posted the Delivery notification.", mixed); !blocked {
+		t.Fatal("completed claim with unfinished work should block")
+	}
+	if realtimeDetectOutcomeClaim("通知已发了") != realtimeOutcomeCompleted {
+		t.Fatal("expected Chinese completion claim")
+	}
+	if realtimeDetectOutcomeClaim("已经取消了") != realtimeOutcomeCancelled {
+		t.Fatal("expected Chinese cancelled claim")
 	}
 }
 

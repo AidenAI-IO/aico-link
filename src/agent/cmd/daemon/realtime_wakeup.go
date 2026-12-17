@@ -2162,6 +2162,20 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if interrupted {
 			text += interruptedSuffix
 		}
+		if !interrupted {
+			if gated, blocked := realtimeApplyResultGate(text, tasks.Outstanding()); blocked {
+				logging.Infof("agent", "realtime", "Result gate blocked unverified outcome claim: original=%q gated=%q", text, gated)
+				text = gated
+				responseText.Reset()
+				responseText.WriteString(gated)
+				responseTranscript.Reset()
+				responseTranscript.WriteString(gated)
+				chatText.Reset()
+				chatText.WriteString(gated)
+				chatTranscript.Reset()
+				chatTranscript.WriteString(gated)
+			}
+		}
 		var usage *messages.Usage
 		if hasRealtimeResponseUsage {
 			usageCopy := realtimeResponseUsage
