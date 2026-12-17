@@ -112,6 +112,7 @@ type Conversation struct {
 	ImageToolResultSender          ImageToolResultSender
 	ResponseContinuer              ResponseContinuer
 	TextSession                    TextSession
+	NotificationSender             NotificationSender
 	ContextReplayer                ContextReplayer
 }
 
@@ -180,6 +181,7 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)
 	conversation.TextSession, _ = raw.(TextSession)
+	conversation.NotificationSender, _ = raw.(NotificationSender)
 	conversation.ContextReplayer, _ = raw.(ContextReplayer)
 	return conversation
 }
@@ -227,6 +229,7 @@ func newManagedSession(raw Session, media DeviceMediaConfig) (*managedSession, e
 	_, capabilities.CanSendToolResult = raw.(ToolResultSender)
 	_, capabilities.CanContinueResponse = raw.(ResponseContinuer)
 	_, capabilities.CanSendText = raw.(TextSession)
+	_, capabilities.CanSendNotification = raw.(NotificationSender)
 	_, capabilities.CanReplayContext = raw.(ContextReplayer)
 	info := rawInfo
 	info.InputAudioFormat = deviceInput

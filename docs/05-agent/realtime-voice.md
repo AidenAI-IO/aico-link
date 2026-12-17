@@ -23,7 +23,7 @@ directly to produce a response; the final user transcript is used for Web
 history and is not sent back as a second text prompt.
 
 OpenAI requests `gpt-4o-mini-transcribe` in both GA and legacy session payloads.
-Qwen, xAI, and Gemini use their provider-native transcription paths. The
+Qwen, xAI, Gemini, and Volcengine use their provider-native transcription paths. The
 ordinary `[stt]` configuration applies only to `input_mode = "stt"` and does
 not configure a realtime session. The configured Agent locale controls the
 realtime response language through the session instructions; it does not set
@@ -49,9 +49,8 @@ internal/agent/realtimevoice
   device/provider media negotiation, and managed resampling
               │
               ▼
-  qwen.go   openai.go   xai.go   gemini.go   speko.go
-  native provider sessions       mint credential, then delegate to
-                                  Gemini Live or xAI
+  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go
+  Broker: speko.go → mint credential, then delegate to Gemini Live or xAI
 ```
 
 `realtimevoice.Provider` and `Session` expose only semantics the daemon needs:
@@ -77,6 +76,7 @@ them:
 | `TurnCommitter` | Send a client-side end-of-turn marker when the provider requires it |
 | `ResponseInterrupter` | Cancel/truncate a response during barge-in |
 | `ToolResultSender` | Return a tool result on the live connection |
+| `NotificationSender` | Speak prepared text directly, without starting a text conversation |
 | `TextSession` | Inject text and explicitly request a response |
 | `ContextReplayer` | Restore recent user context after reconnecting |
 
@@ -87,6 +87,7 @@ them:
 | Qwen | JSON WebSocket | DashScope realtime protocol; server VAD/smart-turn, audio transcription, tools, and response cancellation |
 | OpenAI | JSON WebSocket | Native OpenAI Realtime events; input transcription is enabled explicitly and response interruption includes truncation |
 | xAI | JSON WebSocket | xAI realtime event aliases are normalized to the shared event model |
+| Volcengine | JSON WebSocket | [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) (`1.3.0.0`); 20 ms frames of 16 kHz PCM16 in, 24 kHz PCM16 out. Supports paired conversation replay, Worker delegation and spoken notifications. No typed prompts or video frames. |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` protocol; input/output transcription and function responses; server VAD does not expose Aico speech boundary events |
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
 | Moss | JSON + binary WebSocket | MOSS-LIVE (`moss-live-1.0`); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acks; client tools via `attach_session` `delegation: {"type": "client"}`; sync tool calls keep the run open, and the adapter continues it with `response.create` naming the call IDs once `conversation.item.created` acknowledges every `function_call_output` (`response.done` is a call summary, not a terminal event); reserved names such as `web_search` are exported under an `aico_` alias; client tools are capped at 32; voice-only (no `/api/chat` text inject, no configurable `voice`, no camera/screen frames yet). `use_backend_agent` is ignored at runtime (effective `false`, stored value unchanged; Config Web hides the toggle). |
@@ -131,14 +132,37 @@ UI grounding). What the provider receives depends on the model:
   an `input_image` user message after the `function_call_output`; Gemini
   receives it as `inlineData` parts of the function response, with the caption
   in the response.
-- Other models, including the default Gemini 3.1 Flash Live, Qwen, xAI, and
-  MOSS Live, receive the caption wrapped in `<state>` in the tool result and an
+- Other models, including the default Gemini 3.1 Flash Live, Qwen, xAI,
+  MOSS Live, and Seed Realtime, receive the caption wrapped in `<state>` in the tool result and an
   `[Image omitted: ...]` placeholder in place of the image. Their protocols
   take images only as streamed video frames or input buffers, or not at all.
 
 Context replay after a reconnect restores each `state` message into its tool
 result. A model that accepts images gets the latest image again; earlier
 images, and every image for other models, are replaced by the placeholder.
+
+Seed Realtime keeps ASR separate from playback control. `response.created`
+opens playback; `response.canceled` immediately clears queued audio, while
+`response.done` lets it drain. Parallel tool results are returned together
+in `conversation.item.create`, in call order. The server resumes automatically.
+
+Seed uses the same delivery queues as other realtime providers. Instead of
+asking the model to read a prompt, the Agent sends `speech_text_buffer.commit`
+with the notification text or a short spoken Worker report. Seed adds the
+speech to its live context. The Agent saves the spoken task report in local
+chat history, but excludes private voice notifications. For direct synthesis
+(`chat_tts_text`), `response.output_audio.done` can be the last event until
+the session closes. Delivery still waits for local playback to drain.
+
+To test delayed tool results with Seed Realtime, ask for a “20-second tool
+delay test.” `test_delay_20s` waits 20 seconds, then generates a four-digit
+number. Interrupt the reply and ask another question without closing the
+session. Playback stops, but this test tool keeps running and returns its
+result with the original `call_id`. Ordinary tools are still canceled.
+Compare `Delay test completed` (local execution) with `Seed tool results sent`
+(WebSocket write) in the Agent log. Check for `conversation.item.added` or
+`Seed error` and listen for the number: a successful write alone does not
+prove Seed accepted the late result.
 
 For `qwen3.8-omni-flash-realtime`, the adapter replays historical tool calls
 and results as assistant text. DashScope's documented `function_call_output`
@@ -214,8 +238,8 @@ for every endpoint; only the audio path differs.
 
 The Web UI shows the same voice mode for the `device` and `web` routes: an orb
 above the composer, microphone and speaker mute buttons, and an end button.
-Text typed in the composer during the session is injected into the live
-session as before. Only the tab that started a `web` session captures and
+Text typed in the composer is injected into the live session only if the
+provider supports text input. Only the tab that started a `web` session captures and
 plays audio; other tabs, and every tab during a `device` session, only display
 it.
 

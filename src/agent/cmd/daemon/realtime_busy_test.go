@@ -755,6 +755,11 @@ func TestRealtimeBusyInterruptionClearsExplicitToolContinuation(t *testing.T) {
 }
 
 func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
+	t.Run("explicit tool cancellation", func(t *testing.T) { checkParallelToolCancellation(t, false) })
+	t.Run("response interruption", func(t *testing.T) { checkParallelToolCancellation(t, true) })
+}
+
+func checkParallelToolCancellation(t *testing.T, interrupt bool) {
 	type heldTool struct {
 		ctx     context.Context
 		call    realtimevoice.Event
@@ -771,7 +776,10 @@ func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
 	events := busyTestRequest(t, s, bridge, done, "partial-tool-cancel")
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
 	for _, id := range []string{"a", "b"} {
-		s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, CallID: id, Name: "unknown_tool", Arguments: "{}"}
+		s.events <- realtimevoice.Event{
+			Kind: realtimevoice.EventToolCall, CallID: id, Name: "unknown_tool", Arguments: "{}",
+			SessionScopedTool: interrupt && id == "b",
+		}
 	}
 	tools := make(map[string]heldTool)
 	for range 2 {
@@ -782,7 +790,17 @@ func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
 			t.Fatal("parallel tools did not start")
 		}
 	}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, CallID: "a"}
+	if interrupt {
+		// Seed can omit the response ID on both events. Finish the canceled
+		// turn and start another before the session-scoped result arrives.
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventInterruption}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, Status: "canceled"}
+		requireBusyEvent(t, events, agent.RealtimeChatEventDone)
+		events = busyTestRequest(t, s, bridge, done, "next-turn")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
+	} else {
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, CallID: "a"}
+	}
 	select {
 	case <-tools["a"].ctx.Done():
 	case <-time.After(time.Second):
@@ -1244,6 +1262,29 @@ func TestRealtimeReplyFinalWaitsForTheSavedReply(t *testing.T) {
 			t.Fatalf("final=%d terminal=%d, want both after the response ended", finalAt, terminalAt)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRealtimeDisplayOnlyASRDoesNotCancelResponse(t *testing.T) {
+	var interruptErr error
+	s, _, done := startBusyTestSessionWithCapabilities(t, time.Minute, false, &interruptErr, time.Second, realtimevoice.Capabilities{
+		InputTranscriptDisplayOnly: true,
+	})
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+	// Neither an empty transcription nor a late farewell caption may stop
+	// playback or suppress tools for the server's active response.
+	for _, text := range []string{"", "goodbye"} {
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: text}
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "clock", Name: realtimeCurrentTimeTool, Arguments: `{}`}
+	select {
+	case <-s.interrupted:
+		t.Fatal("ASR interrupted the response")
+	case err := <-done:
+		t.Fatalf("ASR ended the session: %v", err)
+	case <-s.toolResults:
+	case <-time.After(2 * time.Second):
+		t.Fatal("response did not continue after the captions")
 	}
 }
 

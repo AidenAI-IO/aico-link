@@ -63,6 +63,16 @@ func realtimeProviderEnumOptions() []EnumOption {
 	return options
 }
 
+func realtimeBackendAgentVisibility() *VisibleRule {
+	conditions := []Condition{eq("agent.input_mode", "realtime")}
+	for _, descriptor := range realtimevoice.ProviderDescriptors() {
+		if descriptor.NoTaskUpdates {
+			conditions = append(conditions, ne("voice_model_providers.type", descriptor.Name))
+		}
+	}
+	return all(conditions...)
+}
+
 func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	descriptors := realtimevoice.ProviderDescriptors()
 	placeholders := make([]ConditionalPlaceholder, 0, len(descriptors))
@@ -539,10 +549,10 @@ func ConfigMeta() ConfigMetadata {
 						Default:     defaults.VoiceModel.Provider,
 						VisibleWhen: all(eq("agent.input_mode", "realtime"))},
 					{Key: "use_backend_agent", Label: "Use Backend Agent", Widget: WidgetBoolean,
-						Help:        "Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for Moss Live, which always runs without the backend agent without rewriting this stored value.",
+						Help:        "Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for providers that cannot deliver task updates.",
 						Default:     defaults.VoiceModel.UseBackendAgent,
 						Advanced:    true,
-						VisibleWhen: all(eq("agent.input_mode", "realtime"), ne("voice_model_providers.type", "moss"))},
+						VisibleWhen: realtimeBackendAgentVisibility()},
 				},
 			},
 			{
@@ -586,7 +596,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "endpoint", Label: "WebSocket Endpoint", Widget: WidgetText, Layout: "wide",
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine"))},
 					{Key: "thinking_level", Label: "Thinking Level", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "", Label: "LOW (default)"},
