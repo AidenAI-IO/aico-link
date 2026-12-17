@@ -387,11 +387,23 @@ def _write_step_summary(outcomes: list[CaseOutcome]) -> None:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
     if not summary_path:
         return
-    lines = ["## Benchmark cases", "", "| Case | Result | Duration |", "| --- | --- | --- |"]
+    lines = ["## Benchmark cases", "", "| Case | Result | Judge errors | Duration |", "| --- | --- | --- | --- |"]
     for outcome in outcomes:
         verdict = "complete" if outcome.ok else f"error ({outcome.error_summary})"
+        count_label = "—"
+        manifest = BENCHMARK_ROOT / "runs" / outcome.run_id / "manifest.json"
+        try:
+            totals = json.loads(manifest.read_text(encoding="utf-8"))["totals"]
+            attempts = int(totals["tasks"])
+            judge_errors = int(totals.get("judge_error", 0))
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            pass  # The case verdict already reports missing or invalid artifacts.
+        else:
+            count_label = f"{judge_errors}/{attempts}"
+            if judge_errors:
+                print(f"::warning title=Benchmark judge {outcome.case_id}::{count_label} attempts had judge errors", flush=True)
         lines.append(
-            f"| {outcome.case_id} | {verdict} | {outcome.duration_seconds / 60:.1f}m |"
+            f"| {outcome.case_id} | {verdict} | {count_label} | {outcome.duration_seconds / 60:.1f}m |"
         )
     for outcome in outcomes:
         case_summary = BENCHMARK_ROOT / "runs" / outcome.run_id / "summary.md"

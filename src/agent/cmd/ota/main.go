@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"aico-agent/internal/ota"
+	"aico-agent/internal/ota/gateway"
 )
 
 func main() {
@@ -35,13 +36,31 @@ func runWithConfig(args []string, out io.Writer, configure func(*ota.UpdaterConf
 func runWithDependencies(args []string, out io.Writer, configure func(*ota.UpdaterConfig), selfCheck func(context.Context, ota.SelfCheckConfig) ota.SelfCheckReport) error {
 	command, args := splitCommandAndFlags(args)
 	positional := flagArgs(args)
-	if (command == "health" || command == "mark-health" || command == "provision-identity" || command == "check" || command == "update" || command == "check-now" || command == "status" || command == "self-check" || command == "rollback" || command == "recover") && len(positional) != 0 {
+	if (command == "gateway" || command == "health" || command == "mark-health" || command == "provision-identity" || command == "check" || command == "update" || command == "check-now" || command == "status" || command == "self-check" || command == "rollback" || command == "recover") && len(positional) != 0 {
 		return usage()
+	}
+	// Recovery, boot health and rollback must not depend on Agent settings.
+	var base string
+	switch command {
+	case "gateway", "check", "update", "check-now":
+		path := os.Getenv("AICO_AGENT_CONFIG_PATH")
+		if path == "" {
+			path = "/userdata/agent/agent.toml"
+		}
+		var err error
+		base, err = gateway.Load(path)
+		if err != nil {
+			return err
+		}
+		if command == "gateway" {
+			return json.NewEncoder(out).Encode(base)
+		}
 	}
 	config, err := parseConfigFlags(args)
 	if err != nil {
 		return err
 	}
+	config.GatewayURL = base
 	if configure != nil {
 		configure(&config)
 	}
@@ -145,6 +164,7 @@ func platformReboot() error {
 
 func splitCommandAndFlags(args []string) (string, []string) {
 	commands := map[string]bool{
+		"gateway":            true,
 		"health":             true,
 		"mark-health":        true,
 		"provision-identity": true,
@@ -296,5 +316,5 @@ func flagTakesValue(name string) bool {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: ota [flags] [health|mark-health|provision-identity|check|update|check-now|status|self-check|rollback|recover|verify-manifest <manifest>]")
+	return fmt.Errorf("usage: ota [flags] [gateway|health|mark-health|provision-identity|check|update|check-now|status|self-check|rollback|recover|verify-manifest <manifest>]")
 }

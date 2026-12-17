@@ -31,6 +31,8 @@ type inputLifecycle struct {
 	taskRecoveryQuick bool
 	taskReportsStop   context.CancelFunc
 	taskReportsDone   chan struct{}
+	classicDelivery   *realtimeTaskEvents
+	classicStandby    standbyDelivery
 	cfg               agent.Config
 	stop              chan struct{}
 	shutdown          chan os.Signal
@@ -48,6 +50,21 @@ type inputLifecycle struct {
 	// conversation can start from a wakeup or a browser. Typed chat does not
 	// use the dialog and keeps working. Realtime is not affected.
 	classicVoiceDisabled bool
+	// speakReport replaces the dialog's SpeakReport in tests.
+	speakReport func(context.Context, string) error
+	// reports is shared by the idle report loop and Classic voice sessions.
+	reportsMu sync.Mutex
+	reports   *classicReports
+	// sessionSpeaker plays results inside the running Classic voice session.
+	// The session goroutine sets it for the session's lifetime; the idle
+	// loop does not run meanwhile, because a session is not idle.
+	// sessionSpeakerMu keeps that handoff off c.mu, so shutdown can wait for
+	// the session while the session clears the speaker.
+	sessionSpeakerMu sync.Mutex
+	sessionSpeaker   func(context.Context, string) error
+	// pendingSessionFinish is session-end cleanup that could not take c.mu.
+	// The idle report loop runs it before choosing another result.
+	pendingSessionFinish *classicSessionReports
 }
 
 func resolveMCUServiceSocket() string {
@@ -183,7 +200,7 @@ func newInputLifecycle(runtime *agent.Runtime, server *agent.Server) *inputLifec
 	case mcuServiceSocketAvailable(socket):
 		source := newMCUWakeupSource(mcu.Client{Socket: socket}, defaultMCUVoiceCursorPath)
 		c.newVoiceWatcher = func(callback func()) (wakeupWatcher, error) {
-			return source.newWatcherWithTap(c.cfg.TapWakeupEnabledOrDefault(), callback)
+			return source.newWatcher(c.cfg, callback)
 		}
 	case legacyGPIOVoiceWakeupAllowed():
 		logging.Warnf("agent", "wakeup", "MCU service socket %s unavailable; using gated GPIO 33/32 fallback (model=%q)", socket, readDeviceTreeModel())
@@ -192,7 +209,7 @@ func newInputLifecycle(runtime *agent.Runtime, server *agent.Server) *inputLifec
 		logging.Warnf("agent", "wakeup", "MCU service socket %s unavailable; GPIO 33/32 fallback disabled (unsafe on SCH v1 HDMI). Prefer the MCU event service, or set %s=1 only on boards where those pins are voice keys", socket, envLegacyGPIOVoiceWakeup)
 		source := newMCUWakeupSource(mcu.Client{Socket: socket}, defaultMCUVoiceCursorPath)
 		c.newVoiceWatcher = func(callback func()) (wakeupWatcher, error) {
-			return source.newWatcherWithTap(c.cfg.TapWakeupEnabledOrDefault(), callback)
+			return source.newWatcher(c.cfg, callback)
 		}
 	}
 	runtime.RegisterPreemptHook(func() {
@@ -221,7 +238,8 @@ func voiceConfig(cfg agent.Config) agent.Config {
 		TurnDetectionSilenceFallbackMs: cfg.TurnDetectionSilenceFallbackMs,
 		VoiceFollowupEnabled:           cfg.VoiceFollowupEnabled, VoiceFollowupTimeoutMs: cfg.VoiceFollowupTimeoutMs,
 		VoiceFirstTurnTimeoutMs: cfg.VoiceFirstTurnTimeoutMs, VoiceMaxTurns: cfg.VoiceMaxTurns,
-		VoiceInterruptOnWakeup: cfg.VoiceInterruptOnWakeup, TapWakeupEnabled: cfg.TapWakeupEnabled,
+		VoiceInterruptOnWakeup: cfg.VoiceInterruptOnWakeup,
+		TapWakeupEnabled:       cfg.TapWakeupEnabled, KeywordWakeupEnabled: cfg.KeywordWakeupEnabled,
 		VoiceStreamingTTSEnabled: cfg.VoiceStreamingTTSEnabled,
 		VoiceToolCallSpeech:      cfg.VoiceToolCallSpeech, VoiceProgressSpeechEnabled: cfg.VoiceProgressSpeechEnabled,
 		// Speaker paths/max rebuild the embedder/store; enable+threshold also
@@ -288,7 +306,6 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 		if cfg.InputModeOrDefault() != "realtime" {
 			c.server.SetRealtimeChatHandler(nil)
 		}
-		configureClassicUserAgent(c.runtime, cfg, c.tasks)
 	}
 	dialog.WarmInput()
 	cfg.Benchmark = c.runtime.ConfigSnapshot().Benchmark
@@ -321,7 +338,7 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			if c.server != nil {
 				voice = c.server
 			}
-			runWakeupModeWithVoice(cfg, dialog, c.runtime, voice, shutdown, c.newVoiceWatcher, stop)
+			runWakeupModeWithLifecycle(cfg, dialog, c.runtime, voice, shutdown, c.newVoiceWatcher, c, stop)
 		case "realtime":
 			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, c.tasks, c.newVoiceWatcher, stop)
 		default:
@@ -367,9 +384,8 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 		return err
 	}
 	c.tasks = tasks
-	c.runtime.SetWorkerTasks(tasks)
+	c.runtime.SetWorkerTasks(tasks, classicTaskTools(c.runtime, tasks)...)
 	c.server.SetAgentTasks(tasks)
-	configureClassicUserAgent(c.runtime, cfg, tasks)
 	if recorder := c.server.CollaborationRecorder(); recorder != nil {
 		tasks.SetEventSink(recorder)
 	}
@@ -378,13 +394,14 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 
 // Remove all references before retrying a failed queue reopen. Call with mu held.
 func (c *inputLifecycle) stopTasks() {
+	c.classicStandby.finish(c.classicDelivery)
+	c.classicStandby = standbyDelivery{}
 	if c.tasks != nil {
 		c.tasks.Suspend()
 	}
 	c.tasks = nil
 	c.runtime.SetWorkerTasks(nil)
 	c.server.SetAgentTasks(nil)
-	configureClassicUserAgent(c.runtime, c.cfg, nil)
 }
 
 func (c *inputLifecycle) startQuickCapture(cfg agent.Config) {
@@ -430,6 +447,7 @@ func (c *inputLifecycle) Prepare(ctx context.Context, cfg agent.Config) (func(bo
 	voiceChanged := !reflect.DeepEqual(activeVoiceConfig(old), activeVoiceConfig(cfg))
 	quickChanged := old.QuickCapture.GPIOPin != cfg.QuickCapture.GPIOPin || old.QuickCapture.EnabledOrDefault() != cfg.QuickCapture.EnabledOrDefault()
 	if voiceChanged {
+		c.classicStandby.finish(c.classicDelivery)
 		close(c.stop)
 		if c.runtime != nil {
 			c.server.StopRealtimeTextSession()
@@ -619,6 +637,7 @@ func (c *inputLifecycle) closeLocked() {
 		return
 	}
 	c.closed = true
+	c.quiescing.Store(true)
 	if c.taskReportsStop != nil {
 		c.taskReportsStop()
 		<-c.taskReportsDone

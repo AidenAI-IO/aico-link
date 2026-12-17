@@ -10,6 +10,7 @@ import { connect } from '../api/wifi';
 import { wifiEndpoint } from '../pages/MCP';
 import { createRouter } from '../app/router';
 import { routeTransitionDirection } from '../app/App';
+import { displayDefault } from '../lib/schema';
 import {
   currentNetworks,
   otherNetworks,
@@ -217,6 +218,18 @@ it('decodes route metadata and leaves download, external, and standalone page li
   }
   router.stop();
 });
+it('shows the shared default only to providers that offer it', () => {
+  const field = {
+    key: 'mode',
+    widget: 'select',
+    default: 'b',
+    enum: [{ value: 'a' }, { value: 'b', providers: ['x'] }],
+  } as Parameters<typeof displayDefault>[0];
+  expect(displayDefault(field, 'x')).toBe('b');
+  expect(displayDefault(field, 'y')).toBe('a');
+  expect(displayDefault({ key: 'n', widget: 'number', default: 3 } as typeof field, 'y')).toBe(3);
+});
+
 it('uses route depth to choose phone page transition direction', () => {
   const route = (path: string) => ({ path, pattern: path, name: path, params: {}, query: {} });
   expect(routeTransitionDirection(route('/model'), route('/model/providers'))).toBe('forward');

@@ -48,7 +48,9 @@ Rules:
 - When a notification confirms or repeats an existing temporary fact, call update_fact on its id so the new notification is recorded as corroborating evidence.
 - When a notification changes an existing matter in now.md, both keep/update the temporary fact and call annotate_now on that exact now.md line.
 - Every save_fact, update_fact, and annotate_now must cite real context_id(s) from this batch.
-- Never store secrets, OTPs, passwords, marketing, or public news. If nothing is eligible, finish immediately.`
+- Never store secrets, OTPs, passwords, marketing, or public news.
+
+After reviewing the entire batch and completing any necessary tool calls, reply with exactly the single word DONE, even if nothing was eligible. Do not include a summary, explanation, punctuation, Markdown, or any text before or after DONE.`
 
 type notificationAgentAction struct {
 	Query     string   `json:"query"`

@@ -62,18 +62,19 @@ type Runtime struct {
 	executionFolder         string
 	executionIdentity       string
 	userController          *useragent.Controller[RunRequest, RunResult]
-	foregroundTools         []langtools.Tool
-	foregroundPrompt        string
 	workerOperations        sync.RWMutex
-	workerRunGateInit       sync.Once
-	workerRunGate           chan struct{}
+	devicePermission        devicePermission
+	activeClassicLease      *classicDeviceLease // scoped to the foreground loop under runGate
 	workerSessionsMu        sync.Mutex
 	workerSessions          map[string]*Runtime
+	workerProgress          workerProgressStore
 	workerCleanup           sync.WaitGroup
 	workerTasks             *agenttask.Manager
+	classicTaskTools        []langtools.Tool
 	userConfigMu            sync.RWMutex
 	userConversationID      string
 	userEngineEpoch         atomic.Uint64
+	classicTurns            atomic.Uint64
 	config                  Config
 	configReloadMu          sync.Mutex
 	configOperations        sync.RWMutex
@@ -217,6 +218,7 @@ type RunRequest struct {
 	// OnTaskConversationComplete records the latest revision while this run
 	// still owns the runtime gate, including compaction and pause revisions.
 	OnTaskConversationComplete func(string)
+	onWorkerTurn               func(workerProgressTurn)
 }
 
 type RunResult struct {
@@ -280,11 +282,23 @@ func (r RunResult) SpokenText() string {
 	return speech.BuildText(r.Output)
 }
 
+// SpokenTextForConfig is the final speech for a run. The tagged block is the
+// spoken form the model chose. A response with no tag at all broke the leading
+// block protocol; its visible text would otherwise play nothing while the UI
+// shows it, so a short spoken form is derived instead. An explicit empty block
+// stays silent.
 func (r RunResult) SpokenTextForConfig(cfg Config) string {
 	if r.WaitForWakeupRequested {
 		return ""
 	}
-	return speech.BuildText(r.Output)
+	if spoken := speech.BuildText(r.Output); spoken != "" || speech.HasTag(r.Output) {
+		return spoken
+	}
+	fallback := speech.FallbackText(r.Output)
+	if fallback != "" {
+		logging.Warnf("agent", "tts", "Response has no <tts> block; speaking a short fallback (%d chars)", utf8.RuneCountInString(fallback))
+	}
+	return fallback
 }
 
 type RunSteerMessage struct {
@@ -1047,8 +1061,7 @@ func (r *Runtime) exportInterruptedEpisodesBestEffort(episodes []TaskEpisode) {
 		return
 	}
 	for _, episode := range episodes {
-		enrichEpisodeTelemetry(&episode, r.ConfigSnapshot())
-		r.enrichEpisodeRuntimeTelemetry(&episode)
+		r.enrichEpisodeRuntimeTelemetry(&episode, nil)
 		if episode.Extra == nil {
 			episode.Extra = map[string]interface{}{}
 		}
@@ -1254,7 +1267,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 			return
 		}
 		episodeID = episodeRecorder.ID()
-		r.commitEpisodeBestEffort(episodeRecorder, normalizedInput, output, metrics, runErr, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
+		r.commitEpisodeBestEffort(episodeRecorder, nil, normalizedInput, output, metrics, runErr, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
 		episodeCommitted = true
 	}()
 
@@ -1512,6 +1525,18 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	agentLoop.ContextOverflowRecovery = contextBudget.recoverOverflow
 
 	loopCtx := context.WithValue(ctx, deviceCLIRuntimeKey{}, r)
+	if req.Worker == nil {
+		loopCtx = WithRecallBoundary(loopCtx, req.RequestID, startTime, req.StreamScope)
+	}
+	if r.userController != nil && req.Worker == nil {
+		lease := &classicDeviceLease{permission: &r.devicePermission}
+		r.activeClassicLease = lease
+		defer func() {
+			lease.release()
+			r.activeClassicLease = nil
+		}()
+		loopCtx = context.WithValue(loopCtx, classicDeviceLeaseKey{}, lease)
+	}
 	if req.LiveActivityEventHandler != nil {
 		loopCtx = context.WithValue(loopCtx, deviceCLIActivityKey{}, req.LiveActivityEventHandler)
 	}
@@ -1520,7 +1545,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		agentLoop.conactToolNames = conactTools
 	}
 	var completed bool
-	output, completed, err = req.runAgentSession(loopCtx, agentLoop, normalizedInput, callOptions...)
+	output, completed, err = req.runAgentSession(loopCtx, agentLoop, m.inner, normalizedInput, callOptions...)
 	// If the agent couldn't parse the LLM output format, extract the raw
 	// text and return it as the response instead of failing.
 	if errors.Is(err, agents.ErrUnableToParseOutput) {
@@ -1579,7 +1604,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	if streamCallbackHandler != nil {
 		streamCallbackHandler.HandleAssistantOutput(ctx, output)
 	}
-	r.commitEpisodeBestEffort(episodeRecorder, normalizedInput, output, metrics, nil, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
+	r.commitEpisodeBestEffort(episodeRecorder, nil, normalizedInput, output, metrics, nil, promptCapture, chunkRecalls, req.AsyncEpisodeMaintenance)
 	episodeCommitted = true
 
 	waitForWakeupRequested, waitForWakeupReason := false, ""
@@ -1686,13 +1711,12 @@ func (r *Runtime) workerStateHook(manager *contextmanager.ContextManager) contex
 // is attached to.
 func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUpdates bool) contextmanager.AppendMessageHook {
 	return func(message messages.Message) contextmanager.AppendMessageHookResult {
-		if r.userController != nil {
+		if message.Role != messages.MessageRoleUser {
 			return contextmanager.AppendMessageHookResult{Message: &message}
 		}
-		// if not user message, just skip
-		if message.Role != messages.MessageRoleUser {
-			return contextmanager.AppendMessageHookResult{
-				Message: &message,
+		if r.userController != nil {
+			if mode, _ := r.userController.Snapshot(); mode != useragent.Classic {
+				return contextmanager.AppendMessageHookResult{Message: &message}
 			}
 		}
 		// The decision model reads the utterance while the screenshot is
@@ -1824,6 +1848,25 @@ func (r *Runtime) uiGroundingEnabled() bool {
 	return r.ConfigSnapshot().UIGroundingEnabledOrDefault()
 }
 
+// A steer runs between tool calls and can reuse the current Classic lease.
+// Before the first device command, borrow permission only for the capture.
+// GUI Workers already own their device for the execution segment.
+func (r *Runtime) readStateScreenshot(tool langtools.Tool, ground bool) (string, error) {
+	if r.userController != nil && !r.activeClassicLease.held() {
+		release, _, _ := r.devicePermission.tryAcquire("")
+		if release == nil {
+			return "", fmt.Errorf("device busy")
+		}
+		defer release()
+	}
+	if fastTool, ok := tool.(interface {
+		CallWithoutStartupWait(context.Context, bool) (string, error)
+	}); ok {
+		return fastTool.CallWithoutStartupWait(context.Background(), ground)
+	}
+	return tool.Call(context.Background(), "{}")
+}
+
 // captureStateScreenshot captures the screenshot attached to a user turn and,
 // when UI Grounding is on, its grounding result for the state message text.
 //
@@ -1839,16 +1882,7 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		return nil, nil
 	}
 
-	ground := tools.UIGroundingEnabled()
-	var output string
-	var err error
-	if fastTool, ok := screenshotTool.(interface {
-		CallWithoutStartupWait(context.Context, bool) (string, error)
-	}); ok {
-		output, err = fastTool.CallWithoutStartupWait(context.Background(), ground)
-	} else {
-		output, err = screenshotTool.Call(context.Background(), "{}")
-	}
+	output, err := r.readStateScreenshot(screenshotTool, tools.UIGroundingEnabled())
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot unavailable: %v", err)
@@ -1902,8 +1936,12 @@ func (r *Runtime) effectiveContextWindow() int {
 	if r == nil {
 		return 0
 	}
-	if r.models != nil {
-		if spec := r.models.Spec(); spec.ContextWindow > 0 {
+	return r.contextWindowForModel(r.models)
+}
+
+func (r *Runtime) contextWindowForModel(m model.Model) int {
+	if m != nil {
+		if spec := m.Spec(); spec.ContextWindow > 0 {
 			return spec.ContextWindow
 		}
 	}
@@ -2484,7 +2522,7 @@ type episodeMaintenancePlane interface {
 	commitEpisodeMaintenance(ctx context.Context, episode TaskEpisode)
 }
 
-func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, input string, output string, metrics *RunMetrics, runErr error, promptCapture *telemetryPromptCapture, chunkRecalls *atomic.Int64, asyncMaintenance bool) {
+func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, runModel model.Model, input string, output string, metrics *RunMetrics, runErr error, promptCapture *telemetryPromptCapture, chunkRecalls *atomic.Int64, asyncMaintenance bool) {
 	if recorder == nil || r.memoryPlane == nil {
 		return
 	}
@@ -2497,8 +2535,7 @@ func (r *Runtime) commitEpisodeBestEffort(recorder *EpisodeRecorder, input strin
 	tags := cfg.extractTagsFromText(input)
 	entities := cfg.extractEntitiesFromText(input)
 	episode := recorder.Finish(output, metrics, runErr, tags, entities)
-	enrichEpisodeTelemetry(&episode, r.ConfigSnapshot())
-	r.enrichEpisodeRuntimeTelemetry(&episode)
+	r.enrichEpisodeRuntimeTelemetry(&episode, runModel)
 	enrichEpisodeChunkRecallTelemetry(&episode, chunkRecalls)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -2583,23 +2620,28 @@ func enrichEpisodeChunkRecallTelemetry(episode *TaskEpisode, chunkRecalls *atomi
 	episode.Extra["session_chunks_recalled"] = chunkRecalls.Load()
 }
 
-func (r *Runtime) enrichEpisodeRuntimeTelemetry(episode *TaskEpisode) {
+func (r *Runtime) enrichEpisodeRuntimeTelemetry(episode *TaskEpisode, runModel model.Model) {
 	if r == nil || episode == nil {
 		return
 	}
-	if episode.Extra == nil {
-		episode.Extra = map[string]interface{}{}
+	cfg := r.ConfigSnapshot()
+	if manager, ok := runModel.(*ModelManager); ok {
+		cfg.Model = manager.config
 	}
+	if runModel == nil {
+		runModel = r.models
+	}
+	enrichEpisodeTelemetry(episode, cfg)
 	if extraString(episode.Extra, "runtime_id") == "" && r.runtimeID != "" {
 		episode.Extra["runtime_id"] = r.runtimeID
 	}
-	contextWindow := r.effectiveContextWindow()
+	contextWindow := r.contextWindowForModel(runModel)
 	if contextWindow > 0 {
 		episode.Extra["context_window"] = contextWindow
 	}
 	params, _ := episode.Extra["model_parameters"].(map[string]interface{})
 	if len(params) == 0 {
-		params = telemetryModelParametersFromModelConfig(r.ConfigSnapshot().Model)
+		params = telemetryModelParametersFromModelConfig(cfg.Model)
 	}
 	if contextWindow > 0 {
 		if params == nil {
@@ -2665,13 +2707,10 @@ func (r *Runtime) exportEpisodeBestEffort(episode TaskEpisode, promptCapture *te
 
 func (r *Runtime) buildAgentProfile(skills *SkillManager, availableTools []langtools.Tool, userProfile string) RoleProfile {
 	cfg := r.ConfigSnapshot()
-	if r.userController != nil {
-		r.userConfigMu.RLock()
-		prompt := r.foregroundPrompt
-		r.userConfigMu.RUnlock()
-		return RoleProfile{SystemPrompt: withUserProfileSection(prompt, userProfile), Skills: skills, Tools: availableTools}
-	}
 	rules := deviceCLIRoleRules()
+	if r.userController != nil {
+		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update, cancel, or resume delegated work. Acceptance or a running status is not completion; report the outcome only once a terminal result is available.")
+	}
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)
 	}

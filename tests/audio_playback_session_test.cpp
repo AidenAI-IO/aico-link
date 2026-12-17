@@ -6,7 +6,9 @@
 
 #include "audio_player_test_hooks.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -29,7 +31,75 @@ private:
     aico::test::AudioPlayerOperation operation_;
 };
 
+std::vector<int16_t> play_samples(const aico::AudioFormat& fmt,
+                                  const std::vector<int16_t>& samples, size_t chunk_bytes) {
+    aico::test::reset_audio_player_test_state();
+    aico::AudioPlaybackSession session(1, fmt);
+    REQUIRE(session.start());
+    const auto* data = reinterpret_cast<const uint8_t*>(samples.data());
+    const size_t bytes = samples.size() * sizeof(int16_t);
+    for (size_t pos = 0; pos < bytes; pos += chunk_bytes) {
+        REQUIRE(session.push_chunk(data + pos, std::min(chunk_bytes, bytes - pos), false) ==
+                aico::AicoServiceStatus::OK);
+    }
+    REQUIRE(session.push_chunk(nullptr, 0, true) == aico::AicoServiceStatus::OK);
+    session.wait_until_done();
+    const auto played = aico::test::played_pcm();
+    REQUIRE(played.size() == bytes);
+    std::vector<int16_t> result(samples.size());
+    std::memcpy(result.data(), played.data(), bytes);
+    return result;
+}
+
 }  // namespace
+
+TEST_CASE("playback levels quiet and loud providers without learning from pauses") {
+    aico::AudioFormat fmt;
+    std::vector<int16_t> quiet(320, 20);  // leading noise, then two bursts with a pause
+    std::vector<int16_t> loud = quiet;
+    for (int i = 0; i < 1000; ++i) {
+        const int sign = i >= 320 && i < 640 ? 0 : (i % 2 ? 1 : -1);
+        quiet.push_back(sign * 2048);  // reachable target within the 8x gain cap
+        loud.push_back(sign * 16384);
+    }
+    const auto boosted = play_samples(fmt, quiet, 257);
+    const auto attenuated = play_samples(fmt, loud, 4096);
+    CHECK(boosted == attenuated);
+    CHECK(boosted[0] == 20);
+    CHECK(boosted[320] < quiet[320]);
+    CHECK(boosted[320] > loud[320]);
+    CHECK(boosted[640] == 0);
+    CHECK(boosted.back() == boosted[321]);  // partial window flushed at EOF
+}
+
+TEST_CASE("playback limits stereo peaks with a shared gain independent of packet boundaries") {
+    aico::AudioFormat fmt;
+    fmt.sample_rate = 24000;
+    fmt.channels = 2;
+    std::vector<int16_t> pcm;
+    for (int i = 0; i < 1500; ++i) {
+        const int left = i == 721 ? -32768 : (i % 2 ? 1024 : -1024);
+        pcm.push_back(left);
+        pcm.push_back(-left / 2);
+    }
+    const auto played = play_samples(fmt, pcm, 4096);
+    CHECK(played == play_samples(fmt, pcm, 127));
+    CHECK(played[0] == 8 * pcm[0]);  // initial window is too quiet to reach the target
+    CHECK(played[721 * 2] < -20000);
+    CHECK(played[721 * 2] > -32768);
+    int max_balance_error = 0;
+    for (size_t i = 0; i < played.size(); i += 2) {
+        max_balance_error = std::max(max_balance_error, std::abs(played[i] + 2 * played[i + 1]));
+    }
+    CHECK(max_balance_error <= 1);
+}
+
+TEST_CASE("playback leaves non-PCM16 bytes unchanged") {
+    aico::AudioFormat fmt;
+    fmt.bit_width = 8;
+    const std::vector<int16_t> data(500, 1000);
+    CHECK(play_samples(fmt, data, 255) == data);
+}
 
 TEST_CASE("playback tail drain grace covers AO queued chunks") {
     aico::AudioFormat fmt;
@@ -59,7 +129,7 @@ TEST_CASE("volume updates are serialized with active playback") {
     std::future<void> volume_started_result = volume_started.get_future();
     ScopedAudioPlayerOperationBlock blocked_play(AudioPlayerOperation::PLAY);
 
-    const uint8_t pcm[] = {0, 0};
+    const uint8_t pcm[640] = {};  // one 20 ms playback window
     REQUIRE(session.push_chunk(pcm, sizeof(pcm), false) == aico::AicoServiceStatus::OK);
     REQUIRE(aico::test::wait_for_audio_player_operation(
         AudioPlayerOperation::PLAY, std::chrono::seconds(1)));

@@ -10,21 +10,35 @@ import {
   optionsFor,
   optionLabel,
   placeholderFor,
+  displayDefault,
   rangeOptions,
 } from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
-import { Button, Icon, Row, Switch, Text } from './ui';
+import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from './ui';
 import { toast } from './overlays';
 import { ChoiceRow } from './choices';
-export function QueryError({ error, retry }: { error: string; retry: () => void }) {
-  return error ? (
-    <div role="alert" className="ds-field__error">
-      {error}
-      <Button variant="quiet" onClick={retry}>
-        <Text value={msg('ui.retry', '重试')} />
-      </Button>
-    </div>
-  ) : null;
+export function QueryError({
+  error,
+  retry,
+  inGroup = false,
+}: {
+  error: string | null;
+  retry: () => void;
+  inGroup?: boolean;
+}) {
+  if (!error) return null;
+  const notice = (
+    <InlineStatus
+      error
+      message={error}
+      action={
+        <Button variant="status" onClick={retry}>
+          <Text value={msg('ui.retry', '重试')} />
+        </Button>
+      }
+    />
+  );
+  return inGroup ? notice : <Group>{notice}</Group>;
 }
 export function FieldInput({
   label,
@@ -146,6 +160,7 @@ export function ValueField({
     });
   }, [confirmed]);
   const text = draft ?? confirmed;
+  const wrapModelName = inline && !!suggestions && !secret && !multiline;
   const query = showAllOnFocus && draft === null ? '' : text.trim().toLowerCase();
   const matches = (suggestions || []).filter((entry) =>
     `${entry.id} ${entry.name || ''} ${entry.description || ''}`.toLowerCase().includes(query),
@@ -191,7 +206,7 @@ export function ValueField({
         else setDraft((current) => (current === submitted ? null : current));
       }
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      if (sequence.current === id) setError(error instanceof Error ? error.message : String(error));
     } finally {
       pending.current--;
       if (submission.current === attempt) submission.current = null;
@@ -208,6 +223,7 @@ export function ValueField({
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       sequence.current++;
       setDraft(event.target.value);
+      setError('');
       setShowSuggestions(true);
       setActiveSuggestion(-1);
     },
@@ -216,7 +232,9 @@ export function ValueField({
       void commit();
     },
     placeholder,
-    'aria-describedby': status ? `${id}-status` : undefined,
+    'aria-invalid': !!error,
+    'aria-describedby':
+      [status && `${id}-status`, error && `${id}-error`].filter(Boolean).join(' ') || undefined,
     autoComplete: 'off',
     spellCheck: false,
     'data-action': action,
@@ -300,22 +318,34 @@ export function ValueField({
       <Text value={status} />
     </p>
   );
-  return inline ? (
-    <div
-      onClick={(event) => {
-        if (event.target !== input.current) input.current?.focus();
-      }}
+  const fieldError = error && (
+    <p
+      id={`${id}-error`}
+      role="alert"
+      className={`ds-field__error ds-value-field__error${inline ? ' ds-value-field__error--inline' : ''}`}
     >
-      <Row label={label} description={description} className="ds-row--editable">
-        {control}
-      </Row>
+      {error}
+    </p>
+  );
+  return inline ? (
+    <div>
+      <div onClick={() => input.current?.focus()}>
+        <Row
+          label={label}
+          description={description}
+          className={wrapModelName ? 'ds-row--editable ds-row--model-name' : 'ds-row--editable'}
+        >
+          {control}
+          {wrapModelName && (
+            <span aria-hidden="true" className="ds-row__model-name">
+              {text || placeholder}
+            </span>
+          )}
+        </Row>
+      </div>
       {options}
       {fieldStatus}
-      {error && (
-        <p role="alert" className="ds-field__error">
-          {error}
-        </p>
-      )}
+      {fieldError}
     </div>
   ) : (
     <div className="ds-form-card">
@@ -326,11 +356,7 @@ export function ValueField({
       {control}
       {options}
       {fieldStatus}
-      {error && (
-        <p role="alert" className="ds-field__error">
-          {error}
-        </p>
-      )}
+      {fieldError}
     </div>
   );
 }
@@ -364,7 +390,12 @@ export function ConfigField({
     () => setDraft((current) => (Object.is(current, value) ? undefined : current)),
     [value],
   );
-  const shown = draft ?? value ?? field.default;
+  const options = field.range
+    ? rangeOptions(field)
+    : suggestions
+      ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
+      : optionsFor(field, type);
+  const shown = draft ?? value ?? displayDefault(field, type);
   async function choose(next: JsonValue) {
     if (busy) return;
     setDraft(next);
@@ -390,11 +421,6 @@ export function ConfigField({
         />
       </Row>
     );
-  const options = field.range
-    ? rangeOptions(field)
-    : suggestions
-      ? suggestions.map((entry) => ({ value: entry.id, label: entry.name || entry.id }))
-      : optionsFor(field, type);
   if (
     field.widget === 'select' ||
     field.range ||

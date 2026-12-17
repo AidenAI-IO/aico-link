@@ -9,7 +9,7 @@ import { postToHost } from '../lib/host';
 import { downloadBlob } from '../lib/download';
 import { apiError } from '../api/client';
 import { msg, t } from '../lib/i18n';
-import { Button, Group, Row, Text } from '../components/ui';
+import { Button, Group, InlineStatus, Row, Text } from '../components/ui';
 import { confirmSheet, toast } from '../components/overlays';
 export const FILESYSTEMS = [
   { value: 'fat32', label: msg('storage.fs.fat32', 'FAT32（电脑 / 手机可读取）') },
@@ -47,6 +47,8 @@ function sessionFor(model: DeviceState) {
 export function BackupPanel({ model }: { model: DeviceState }) {
   const { state, engine } = sessionFor(model);
   const backup = useAtomValue(state, { store: model.store });
+  const transferred =
+    backup.total > 0 ? `${formatBytes(backup.done)} / ${formatBytes(backup.total)}` : '';
   const [blocked, setBlocked] = useState(''),
     [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null),
@@ -155,11 +157,9 @@ export function BackupPanel({ model }: { model: DeviceState }) {
             )}
           />
         </p>
-        {blocked && <p role="alert">{blocked}</p>}
+        {blocked && <InlineStatus error message={blocked} />}
         {isEmbedded() && (
-          <p>
-            <Text value={msg('backup.browser_required', '请在浏览器中创建完整备份')} />
-          </p>
+          <InlineStatus message={msg('backup.browser_required', '请在浏览器中创建完整备份')} />
         )}
         <div className="ds-button-pair">
           <Button
@@ -206,26 +206,41 @@ export function BackupPanel({ model }: { model: DeviceState }) {
           }}
         />
         {backup.running && (
-          <div role="status">
-            <p>{backup.phase}</p>
-            {backup.total > 0 && (
+          <InlineStatus
+            message={backup.phase || backup.message}
+            error={!backup.phase && backup.error}
+            action={
+              <Button
+                action="cancel-backup"
+                variant="status"
+                onClick={() => engine.cancel().catch((error) => toast(errorText(error)))}
+              >
+                <Text value={msg('action.cancel', '取消')} />
+              </Button>
+            }
+          >
+            {transferred && (
               <>
-                <progress value={backup.done} max={backup.total} />
-                <p>
-                  {formatBytes(backup.done)} / {formatBytes(backup.total)}
+                <progress
+                  className="ds-inline-status__progress"
+                  aria-label={backup.phase}
+                  aria-valuetext={transferred}
+                  value={backup.done}
+                  max={backup.total}
+                />
+                <p className="ds-inline-status__detail" role="status">
+                  {transferred}
                 </p>
               </>
             )}
-            <Button
-              action="cancel-backup"
-              variant="quiet"
-              onClick={() => engine.cancel().catch((error) => toast(errorText(error)))}
-            >
-              <Text value={msg('action.cancel', '取消')} />
-            </Button>
-          </div>
+            {backup.phase && backup.message && !backup.error && (
+              <p className="ds-inline-status__detail">{backup.message}</p>
+            )}
+          </InlineStatus>
         )}
-        {backup.message && <p role={backup.error ? 'alert' : 'status'}>{backup.message}</p>}
+        {backup.message && (!backup.running || (backup.phase && backup.error)) && (
+          <InlineStatus error={backup.error} message={backup.message} />
+        )}
         {backup.rebootRequired && (
           <Row
             label={msg('action.reboot', '重启')}

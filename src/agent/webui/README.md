@@ -55,8 +55,12 @@ Recovery drafts are held for the current page lifetime.
 
 `src/voice/` owns browser microphone capture, resampling, WebSocket PCM transport,
 and scheduled playback. Vite builds its AudioWorklet as a separate embedded
-asset. Ending a session stops tracks, playback, metering, timers, and sockets;
-microphone permission granted after cancellation is released immediately. Muting
+asset. End immediately stops microphone tracks, metering, and reply playback.
+For an active browser session with the speaker enabled, the socket stays open
+for the daemon's final PCM cue, using the same playback path as the wakeup cue.
+The daemon closes the socket after playback; the browser also closes it on a
+stop failure, a new start, page exit, or a five-second timeout.
+Microphone permission granted after cancellation is released immediately. Muting
 the microphone clears buffered capture, and speaker mute controls a shared gain
 node. Remote/device sessions remain available through status polling and typed
 mute/stop actions.
@@ -97,8 +101,9 @@ late responses, and apply request timeouts without overlapping polls. React owns
 the device screen's object URL and releases it when the frame changes or the
 view unmounts. A transient failed screen poll retains the last frame with a
 stale label; three consecutive failures clear it. Status failures similarly
-retain device facts briefly with an unavailable label. An explicit disconnect
-clears the screen immediately and rejects concurrent screen responses.
+retain device facts briefly with an unavailable label. Phone Bridge status
+only affects device details. All previews depend on screenshot polling alone,
+regardless of whether the companion app is connected.
 Device enlargement is shared state and still supports Escape.
 
 Core services poll only while their panel is expanded. The collapsed summary
@@ -123,7 +128,7 @@ Placeholders provide accessible status labels and
 respect reduced-motion preferences. Chat streaming and activity indicators
 retain their existing behavior.
 
-Context, Memory, and Coordinate/UTG are React views in `src/diagnostics/`.
+Context, Memory, and the Debug tabs are React views in `src/diagnostics/`.
 They use the same provider, theme state, request utilities, TypeScript, lint,
 formatting, tests, and embedded bundle as the chat page. Page entry points select
 only the requested view; diagnostics do not start chat or voice transports.
@@ -141,6 +146,12 @@ in-flight work and pauses automatic capture. Normalized coordinates map to the
 active device touch region for both cropped and full screenshots. Marker
 coordinates survive automatic refreshes. UTG filters retain their values while
 its snapshot refreshes. Screenshot action requests keep the existing API.
+
+The Microphone tab opens a same-origin WebSocket to
+`/api/debug/microphone?mode=processed` or `?mode=raw` only on user request.
+The Agent sends `recording` once the board microphone opens. Sending `stop`
+or reaching 60 seconds returns one binary WAV; other text reports an error.
+Leaving the tab closes the socket and releases the preview URLs.
 
 ## Raw conversation history
 

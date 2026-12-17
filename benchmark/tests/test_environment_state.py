@@ -175,3 +175,16 @@ def test_list_assertion_matches_each_item_exactly_once_in_any_order(contacts, pa
     result, = evaluate_environment_state_assertions({"contacts": contacts}, {"contacts": spec})
 
     assert result.passed is passed
+
+
+@pytest.mark.parametrize(("attempts", "passed"), [
+    ([False], False),
+    ([False, True, True], True),
+    ([], False),
+])
+def test_list_contains_allows_retried_operations(attempts, passed):
+    commands = [{"type": "write", "ok": ok} for ok in attempts]
+    commands.append({"type": "read", "ok": True})
+    spec = {"commands": {"$contains": {"type": "write", "ok": True}}}
+    result, = evaluate_environment_state_assertions({"commands": commands}, spec)
+    assert result.passed is passed

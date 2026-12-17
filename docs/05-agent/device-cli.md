@@ -19,8 +19,16 @@ Coordinates are normalized to 0–1000 on both axes. A foreground shell can
 run up to 64 device operations and attaches one final screenshot, without a
 collage or action markers. When UI Grounding is enabled and the detector is
 available, that screenshot carries numbered UI boxes and normalized coordinates.
-A successful `tap` waits 50 ms before the next command. This is a fixed delay,
-not a stability check. Actions do not attach screenshots individually.
+
+After a shell sends one or more UI actions, the Agent checks screen stability
+once, just before taking the final screenshot. It uses the same frame comparison
+as `wait_for_stable_screen`: by default the screen must stay quiet for 250 ms,
+with a 2-second polling timeout. If the screen keeps moving, the Agent still
+returns a screenshot and warns that it may show motion. If polling is unavailable,
+it takes a normal screenshot. Stability does not prove the target app opened.
+A shell that only observes the screen (`look` or `wait`) skips this check.
+The separate 50 ms pause after a successful `tap` still paces chained input.
+
 A shell command that runs `device-cli` defaults to a 120-second timeout instead
 of 30 seconds, so app launch and URL fallbacks can finish.
 Split calls when the next step depends on the current layout. If a chain fails

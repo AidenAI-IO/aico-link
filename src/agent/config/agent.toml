@@ -80,7 +80,8 @@
 
 
 # Web search tool configuration.
-# provider: "duckduckgo" (free, no key), "brave" (requires api_key), or "tavily" (requires api_key)
+# provider: "duckduckgo" (free, no key), "brave" (requires api_key), "tavily" (requires api_key),
+# or "keenable" (requires api_key or KEENABLE_API_KEY)
 [conversation_settings.search]
 # provider = "duckduckgo"
 # api_key = ""
@@ -226,7 +227,7 @@ model = "gpt-5.5"
 # - stt: device audio -> STT -> LLM -> TTS (Classic Mode)
 # - realtime: run the realtime voice model directly (Realtime Mode)
 [voice_settings.mode]
-input_mode = "stt"
+input_mode = "realtime"
 
 # Realtime voice configuration
 # Realtime voice model. When input_mode = "realtime", GPIO wakeup opens a
@@ -234,20 +235,22 @@ input_mode = "stt"
 # used when input_mode = "stt". In realtime mode, the voice model is
 # the non-blocking foreground agent; device and multi-step work is queued to
 # the legacy agent loop through create_agent_task.
-# [voice_settings.realtime.providers.qwen-main]
-# type = "qwen"
-# api_key = "$DASHSCOPE_API_KEY"
-# model = "qwen-audio-3.0-realtime-plus"
+# Set DASHSCOPE_API_KEY or enter a key in Config Web. Without a usable key,
+# the runtime falls back to the configured Classic pair below.
+[voice_settings.realtime.providers.qwen]
+type = "qwen"
+api_key = "$DASHSCOPE_API_KEY"
+# model = "qwen3.8-omni-flash-realtime"
 # workspace_id = ""
 # region = "cn-beijing" # or "ap-southeast-1"
 # endpoint = ""         # optional ws/wss endpoint override
-# voice = "longanqian"
-# turn_detection = "server_vad" # or "smart_turn"
+# voice = "Tina"
+# turn_detection = "smart_turn_v2" # or "smart_turn", "server_vad"
 # turn_detection_threshold = 0.5
 # turn_detection_silence_ms = 800
-#
-# [voice_settings.realtime]
-# provider = "qwen-main"
+
+[voice_settings.realtime]
+provider = "qwen"
 # enable_speech_emotion = true
 # input_audio_format = "pcm"
 # output_audio_format = "pcm"
@@ -270,10 +273,9 @@ input_mode = "stt"
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 
-# Tap-button wakeup (Classic and Realtime). Default true.
-# Disabling this ignores the hardware tap button only; other activation
-# paths such as Realtime /api/chat still work.
+# MCU voice triggers (Classic and Realtime). Both default to true.
 # tap_wakeup_enabled = true
+# keyword_wakeup_enabled = true
 
 # Classic continuous voice session (Realtime-like shell). Default true.
 # Only used when input_mode = "stt"
@@ -332,8 +334,9 @@ type = "ekho"                # Local Ekho CLI and Mandarin voice data required
 provider = "ekho-local"
 # speed = 1.0                 # 0.5 - 2.0; Ekho baseline: -s 20 --english-speed -10 -a 0
 
-# Audio service configuration for Classic Mode
+# Audio service configuration shared by Classic and Realtime modes
 [voice_settings.classic.audio]
+# mic_sensitivity = "low" # Board microphone: low (nearby speech), medium, or high
 # socket = "/run/audio_service/audio_service.sock"
 # sample_rate = 16000
 # channels = 1
@@ -445,6 +448,10 @@ provider = "ekho-local"
 # reduces screenshot latency but increases idle power consumption.
 [advanced_settings.hardware.frame_service]
 # keep_streamon = false
+
+[advanced_settings.runtime.ota]
+# HTTPS base for both firmware and business packages. Blank restores the default.
+# gateway_url = "https://ota.aico.link"
 
 # Live Activity / Dynamic Island.
 # State updates stay local: BLE carries only a wake hint and the iOS app reads

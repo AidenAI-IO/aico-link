@@ -293,7 +293,8 @@ def make_handler(station, shutdown, picker=None):
             if path == "/api/state":
                 ports, error = list_ports(refresh_probes=not station.busy())
                 return self._json({
-                    "ports": ports, "error": error, "settings": load_settings(),
+                    "ports": ports, "error": error, "host_system": platform.system(),
+                    "settings": load_settings(),
                     "defaults": {"user": DEFAULT_USER, "password": DEFAULT_PASSWORD,
                                  "mcu_reference": plan.DEFAULT_MCU_REFERENCE
                                  if os.path.isfile(plan.DEFAULT_MCU_REFERENCE) else "",

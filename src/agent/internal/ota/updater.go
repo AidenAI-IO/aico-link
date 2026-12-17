@@ -19,6 +19,7 @@ import (
 
 	"aico-agent/internal/logging"
 	"aico-agent/internal/netproxy"
+	"aico-agent/internal/ota/gateway"
 )
 
 const (
@@ -36,7 +37,6 @@ const (
 	DefaultOTAMountInfoPath             = "/proc/self/mountinfo"
 	DefaultOTAUpdateLockName            = "update.lock"
 	DefaultOTADownloadSafetyMarginBytes = 16 << 20
-	DefaultReleaseURL                   = "https://api.github.com/repos/AidenAI-IO/aico-link/releases/latest"
 	MaxRemoteManifestBytes              = 1 << 20
 	// DefaultHTTPRequestLimit bounds metadata requests (release JSON, manifest).
 	// Those are small and fast; 30m is already generous.
@@ -77,7 +77,7 @@ type UpdaterConfig struct {
 	PartitionSizes            map[string]int64             `json:"partition_sizes,omitempty"`
 	GitHubToken               string                       `json:"github_token,omitempty"`
 	GitHubTokenPath           string                       `json:"github_token_path,omitempty"`
-	GitHubProxyURL            string                       `json:"github_proxy_url,omitempty"`
+	GatewayURL                string                       `json:"-"`
 	SwitchTries               uint8                        `json:"switch_tries,omitempty"`
 	HealthTimeout             time.Duration                `json:"-"`
 	HealthTimeoutSecs         int                          `json:"health_timeout_seconds,omitempty"`
@@ -147,6 +147,9 @@ func normalizeUpdaterConfig(config UpdaterConfig) (UpdaterConfig, error) {
 	// Captured before the defaults below overwrite HTTPTimeout, so the download
 	// budget can tell "operator asked for this" from "nobody set anything".
 	httpTimeoutWasExplicit := config.HTTPTimeout > 0 || config.HTTPTimeoutSecs > 0
+	if config.GatewayURL == "" {
+		config.GatewayURL = gateway.DefaultURL
+	}
 	if config.StateDir == "" {
 		config.StateDir = DefaultOTAStateDir
 	}
@@ -458,7 +461,11 @@ func (u *Updater) checkOnceLocked(ctx context.Context) (UpdateResult, error) {
 
 		var assetURL string
 		var assetToken string
-		if asset.URL != "" {
+		if u.config.usesGateway() {
+			// Pin every image to the verified version even if the channel advances.
+			// The signed upstream URL stays intact but is not a gateway request.
+			assetURL = u.config.GatewayURL + firmwarePath + manifest.Version + "/" + asset.Name
+		} else if asset.URL != "" {
 			assetURL = asset.URL
 			logging.Infof("ota", "updater", "ota asset: %s using direct URL from manifest", asset.Name)
 			if isGitHubURL(assetURL) {
@@ -1346,11 +1353,12 @@ func (u *Updater) partitionSizes() map[string]int64 {
 func (u *Updater) fetchLatestReleaseAssets(parent context.Context, releaseURL string, token string) (map[string]string, error) {
 	ctx, cancel := u.httpContext(parent)
 	defer cancel()
+	logging.Infof("ota", "updater", "ota release: fetching %s", sanitizeURLForLog(releaseURL))
 	if managedChannel(u.config.Channel) {
-		assets, err := FetchChannelReleaseAssets(ctx, releaseURL, u.config.Channel, token, u.config.GitHubProxyURL)
+		assets, err := FetchChannelReleaseAssets(ctx, releaseURL, u.config.Channel, token)
 		return assets, describeTimeout(parent, err, "channel release metadata request", u.httpTimeout())
 	}
-	assets, err := FetchLatestReleaseAssetsWithProxy(ctx, releaseURL, token, u.config.GitHubProxyURL)
+	assets, err := FetchLatestReleaseAssets(ctx, releaseURL, token)
 	return assets, describeTimeout(parent, err, "release metadata request", u.httpTimeout())
 }
 
@@ -1358,13 +1366,8 @@ func (u *Updater) fetchBytesWithTokenLimit(parent context.Context, url string, t
 	ctx, cancel := u.httpContext(parent)
 	defer cancel()
 
-	// Apply GitHub proxy if configured
-	fetchURL := ApplyGitHubProxy(url, u.config.GitHubProxyURL)
-	if fetchURL != url {
-		_ = logging.LogEvent(logging.Info, "ota", "manifest", "proxy_enabled")
-	}
-
-	data, err := fetchBytesWithTokenLimit(ctx, fetchURL, token, limit)
+	logging.Infof("ota", "updater", "ota manifest: downloading manifest.json from %s", sanitizeURLForLog(url))
+	data, err := fetchBytesWithTokenLimit(ctx, url, token, limit)
 	return data, describeTimeout(parent, err, "manifest request", u.httpTimeout())
 }
 
@@ -1372,14 +1375,16 @@ func (u *Updater) downloadFileWithToken(parent context.Context, url string, dst 
 	ctx, cancel := u.downloadContext(parent)
 	defer cancel()
 	err := DownloadFileWithOptions(ctx, url, dst, expectedSize, DownloadOptions{
-		BearerToken:    token,
-		GitHubProxyURL: u.config.GitHubProxyURL,
-		Progress:       u.logDownloadProgress,
+		BearerToken: token,
+		Progress:    u.logDownloadProgress,
 	})
 	return describeTimeout(parent, err, "download of "+filepath.Base(dst), u.downloadTimeout())
 }
 
 func (u *Updater) githubToken() string {
+	if u.config.usesGateway() {
+		return ""
+	}
 	if u.config.GitHubToken != "" {
 		return u.config.GitHubToken
 	}
@@ -1694,40 +1699,33 @@ func currentBootID() string {
 // signed, channel-compatible manifests may influence an update decision.
 func (u *Updater) fetchUpdateManifest(ctx context.Context) (Manifest, map[string]string, error) {
 	var assetsByName map[string]string
-	var manifestBytes []byte
+	manifestURL := u.config.ManifestURL
 	token := u.githubToken()
-	var err error
-
-	if u.config.ManifestURL != "" {
-		logging.Infof("ota", "updater", "ota manifest: downloading from direct URL %s", sanitizeURLForLog(u.config.ManifestURL))
-		directToken := ""
-		if isGitHubURL(u.config.ManifestURL) {
-			directToken = token
-		}
-		manifestBytes, err = u.fetchBytesWithTokenLimit(ctx, u.config.ManifestURL, directToken, MaxRemoteManifestBytes)
-		if err != nil {
-			return Manifest{}, nil, err
+	if manifestURL != "" {
+		if !isGitHubURL(manifestURL) {
+			token = ""
 		}
 	} else {
-		releaseURL, endpointErr := releaseEndpoint(u.config)
-		if endpointErr != nil {
-			return Manifest{}, nil, endpointErr
-		}
-		logging.Infof("ota", "updater", "ota release: fetching %s", releaseURL)
-		assetsByName, err = u.fetchLatestReleaseAssets(ctx, releaseURL, token)
+		endpoint, err := releaseEndpoint(u.config)
 		if err != nil {
 			return Manifest{}, nil, err
 		}
-		logging.Infof("ota", "updater", "ota release: found %d assets", len(assetsByName))
-		manifestURL, err := requiredAssetURL(assetsByName, "manifest.json")
-		if err != nil {
-			return Manifest{}, nil, err
+		if u.config.usesGateway() {
+			manifestURL = endpoint
+		} else {
+			assetsByName, err = u.fetchLatestReleaseAssets(ctx, endpoint, token)
+			if err != nil {
+				return Manifest{}, nil, err
+			}
+			manifestURL, err = requiredAssetURL(assetsByName, "manifest.json")
+			if err != nil {
+				return Manifest{}, nil, err
+			}
 		}
-		logging.Infof("ota", "updater", "ota manifest: downloading manifest.json from %s", manifestURL)
-		manifestBytes, err = u.fetchBytesWithTokenLimit(ctx, manifestURL, token, MaxRemoteManifestBytes)
-		if err != nil {
-			return Manifest{}, nil, err
-		}
+	}
+	manifestBytes, err := u.fetchBytesWithTokenLimit(ctx, manifestURL, token, MaxRemoteManifestBytes)
+	if err != nil {
+		return Manifest{}, nil, err
 	}
 	publicKey, err := u.publicKey()
 	if err != nil {

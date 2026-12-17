@@ -6,7 +6,7 @@ import { FieldInput } from '../components/fields';
 import { useAtomValue } from 'jotai';
 import { msg, resolve, t } from '../lib/i18n';
 import { Modal, toast } from '../components/overlays';
-import { Button, Text, Group, ResourceError, Row, Switch } from '../components/ui';
+import { Button, Text, Group, InlineStatus, Row, Switch } from '../components/ui';
 import { isInitialLoading } from '../state/resource';
 
 export function SecurityPage({
@@ -70,8 +70,8 @@ export function SecurityPage({
               onChange={(enabled) => write({ enabled }).catch((error) => toast(error.message))}
             />
           </Row>
+          {resource.error && <InlineStatus error message={resource.error} />}
         </Group>
-        <ResourceError model={model} name="lan" />
       </div>
     );
   const askPassword = () => setSheet('set');
@@ -116,12 +116,13 @@ export function SecurityPage({
             }
           />
         )}
+        {resource.error && <InlineStatus error message={resource.error} />}
       </Group>
-      <ResourceError model={model} name="lan" />
       {sheet && (
         <PasswordDialog
           clear={sheet === 'clear'}
-          askCurrent={!!data?.password_set}
+          askCurrent={!!data?.password_set && !data.via_usb}
+          lanEnabled={!!data?.enabled}
           minLength={data?.min_length || 6}
           onClose={() => setSheet(null)}
           onSubmit={write}
@@ -150,12 +151,14 @@ export function SecurityPage({
 function PasswordDialog({
   clear,
   askCurrent,
+  lanEnabled,
   minLength,
   onClose,
   onSubmit,
 }: {
   clear: boolean;
   askCurrent: boolean;
+  lanEnabled: boolean;
   minLength: number;
   onClose: () => void;
   onSubmit: (body: Record<string, unknown>, clear: boolean) => Promise<void>;
@@ -205,6 +208,11 @@ function PasswordDialog({
           void submit();
         }}
       >
+        {clear && (
+          <p className="ds-group__note">
+            <Text value={msg(lanEnabled ? 'lan.clear_help_lan_on' : 'lan.clear_help')} />
+          </p>
+        )}
         {askCurrent && (
           <FieldInput
             label={msg('lan.password_current', '当前密码')}
@@ -213,7 +221,7 @@ function PasswordDialog({
             secret
             disabled={busy}
           />
-        )}{' '}
+        )}
         {!clear && (
           <>
             <FieldInput
@@ -232,21 +240,20 @@ function PasswordDialog({
             />
           </>
         )}
-        {error && (
-          <p role="alert" className="ds-field__error">
-            {error}
-          </p>
-        )}
-        <Button
-          type="submit"
-          disabled={busy}
-          action="lan-password-submit"
-          variant={clear ? 'danger' : 'primary'}
-        >
-          <Text
-            value={clear ? msg('lan.clear_password', '清除密码') : msg('action.save', '保存')}
-          />
-        </Button>
+        {error && <InlineStatus error message={error} />}
+        <div className="page__footer page__footer--stack">
+          <Button
+            block
+            type="submit"
+            disabled={busy}
+            action="lan-password-submit"
+            variant={clear ? 'danger' : 'primary'}
+          >
+            <Text
+              value={clear ? msg('lan.clear_password', '清除密码') : msg('action.save', '保存')}
+            />
+          </Button>
+        </div>
       </form>
     </Modal>
   );

@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func decodeStrictJSONObject(input string, value any) error {
@@ -234,19 +235,25 @@ func parseFlexInt(s string) (int, error) {
 // decodeChunkRecallQuery tolerantly decodes a recall_session_chunks argument.
 func decodeChunkRecallQuery(input string) (ChunkRecallQuery, error) {
 	var flex struct {
-		ChunkIDs flexStringSlice `json:"chunk_ids"`
-		Tags     flexStringSlice `json:"tags"`
-		Entities flexStringSlice `json:"entities"`
-		Limit    flexInt         `json:"limit"`
+		Offset    flexInt         `json:"offset"`
+		StartTime *time.Time      `json:"start_time"`
+		EndTime   *time.Time      `json:"end_time"`
+		ChunkIDs  flexStringSlice `json:"chunk_ids"`
+		Tags      flexStringSlice `json:"tags"`
+		Entities  flexStringSlice `json:"entities"`
+		Limit     flexInt         `json:"limit"`
 	}
 	if err := json.Unmarshal([]byte(input), &flex); err != nil {
 		return ChunkRecallQuery{}, err
 	}
 	return ChunkRecallQuery{
-		ChunkIDs: flex.ChunkIDs,
-		Tags:     flex.Tags,
-		Entities: flex.Entities,
-		Limit:    int(flex.Limit),
+		Offset:    int(flex.Offset),
+		StartTime: flex.StartTime,
+		EndTime:   flex.EndTime,
+		ChunkIDs:  flex.ChunkIDs,
+		Tags:      flex.Tags,
+		Entities:  flex.Entities,
+		Limit:     int(flex.Limit),
 	}, nil
 }
 

@@ -18,11 +18,11 @@ sidebar_position: 9
 boot/rootfs OTA 镜像，并建立新的平台约定。固件发现过程会跳过仅含软件包的发布。只有 prod OTA
 发布才会更新 GitHub Latest。
 
-`/userdata/debian/ota/config.json` 中的出厂配置包含 `repo` 和 `channel`。受管设备会查询发布
-列表，选择所属通道中最高的 OTA 版本，并验证签名清单与配置的通道一致。该检查同样适用于显式的
+`/userdata/debian/ota/config.json` 中的出厂配置包含 `repo` 和 `channel`。对于官方发布，网关会选择
+所属通道中最高的 OTA 版本，设备验证签名清单与配置的通道一致。该检查同样适用于显式的
 `--manifest-url` 覆盖。
 
-没有通道的旧设备，或使用旧的 local/stable 通道标签的设备，会继续使用 `/releases/latest`。烧录
+没有通道的旧设备，或使用旧的 local/stable 通道标签的设备，会通过 `/v1/firmware/latest/manifest.json` 获取 GitHub Latest。烧录
 某个通道的完整镜像即可配置新的基线及其通道配置。不要为了让软件包能够安装而编辑约定文件；它的
 内容描述的是实际构建和安装的系统。
 

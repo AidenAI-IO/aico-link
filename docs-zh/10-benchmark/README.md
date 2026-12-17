@@ -181,7 +181,7 @@ Judge 只使用操作前/后截图以及 trace/最终回复，不会使用每一
 CI 要求每个计划中的任务都有一行结果，并且 manifest 中的总数与这些行一致。任务级的 `failed`、
 `skipped`、`timeout` 和 `judge_error` 会在 `summary.md` 和 `report.html` 中保持可见；
 只要所有结果产物完整，它们就不会自动让工作流失败。工作流成功意味着基准测试产出了完整的产物，
-而不是每个任务都通过了、或每次尝试都被评了分。Judge 错误仍是未计分的评估错误；在解读分数之前，
+而不是每个任务都通过了、或每次尝试都被评了分。Actions 摘要按用例列出裁判错误数与总尝试数，并为受影响的用例输出警告。Judge 错误仍是未计分的评估错误；在解读分数之前，
 请先检查计入资格和覆盖率。已记录的尝试可以在不重复设备操作的情况下被检查和重新评判。
 
 视觉前置条件失败（`preconditions_passed=false`）仍会让工作流失败，因为起始状态无效。
@@ -612,8 +612,8 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 该套件取代了以前单独的 `android_bridge_data_v1.json` 套件。它并不声称覆盖仅限 iOS 的传输方式、BLE 通知转发，
 或每一种权限/后台失败模式。定时通知投递和可选的日历提醒还需要单独的设备侧断言。
 
-基准测试作业默认使用 `aiden-hosted-02` runner（可通过 `AICO_RUNNER_PRIMARY` 覆盖），因为 MobileGym 和
-agent-daemon 路径都需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
+基准测试用例、自动改进分析和 Agent 实验在 `self-hosted-02`（标签 `aiden-hosted-02`）上运行，
+与固件构建机分开。MobileGym 和 agent-daemon 路径都需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
 `BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的基于容器（isolated 和 MobileGym）的用例数量，其中 MobileGym 用例优先调度。
 基于设备的用例不占用这些槽位，会立即开始，因为它们通常处于关键路径上：ADB 用例只等待 Android 池中的空闲设备，
 外部硬件用例共享一把互斥锁以避免设备/桥接争用。需要设备最多的设备用例优先申请；数量相同时按目录顺序决定，

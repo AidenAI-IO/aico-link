@@ -6,7 +6,13 @@ export type Revision = string | number;
 export type VoiceMode = 'stt' | 'realtime';
 export interface Configuration {
   agent?: { locale?: string; input_mode?: string; mcp_enabled?: boolean; [key: string]: unknown };
-  model?: { provider?: string; model?: string; reasoning_effort?: string; [key: string]: unknown };
+  model?: {
+    provider?: string;
+    has_saved_provider?: boolean;
+    model?: string;
+    reasoning_effort?: string;
+    [key: string]: unknown;
+  };
   model_providers?: Record<string, ProviderRecord>;
   [section: string]: unknown;
 }
@@ -71,7 +77,6 @@ export interface Snapshot extends Partial<WiFiData>, DeviceData {
   factory_reset_warnings?: string[];
   https_port?: number;
   revision?: Revision;
-  snapshot_error?: { message: string; code?: string };
   config?: Configuration | null;
   storage?: StorageData;
   config_valid?: boolean;

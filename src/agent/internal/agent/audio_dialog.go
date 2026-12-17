@@ -1188,6 +1188,12 @@ func (d *AudioDialog) TTSOutputActive() bool {
 	return false
 }
 
+// PlaySessionEndPrompt uses the same route as the Classic wakeup cue, even
+// when the device is running without a Web UI controller.
+func (d *AudioDialog) PlaySessionEndPrompt() error {
+	return d.voiceSession().playSessionEndPrompt(d.devicePlaybackBackend())
+}
+
 // PlayListenReadyCue is a no-op for continuous follow-up turns. The mic is
 // already open; a post-TTS tip forced users to wait for the agent to finish
 // speaking before they felt allowed to talk.
@@ -1272,8 +1278,13 @@ func waitForActiveOutputs(outputs []*activeTTSOutput, timeout time.Duration) {
 
 // ProcessUtterance processes a detected utterance
 func (d *AudioDialog) ProcessUtterance(ctx context.Context, utterance []int16, runtime *Runtime) error {
+	generation := d.latestSpeech.snapshotGeneration()
 	input, err := d.PrepareTurnInput(utterance)
 	if err != nil {
+		prepared := runtime.PrepareSTTFailureSpeech(ctx, err)
+		if _, speakErr := d.speakFinalIfCurrent(ctx, prepared.Text, nil, generation); speakErr != nil {
+			logging.Errorf("agent", "audio_dialog", "STT failure replacement TTS failed: %v", speakErr)
+		}
 		return err
 	}
 	result, err := d.RunVoiceTurn(ctx, input, utterance, runtime)
@@ -1291,9 +1302,16 @@ func (d *AudioDialog) ProcessUtterance(ctx context.Context, utterance []int16, r
 	if result.SpeechStreamed {
 		return nil
 	}
+	// Like the other final-speech exits, speak only when playback is available;
+	// otherwise an untagged reply's spoken fallback would fail the turn.
+	canSpeak := d.CanSpeakFinalText()
+	responseText := ""
+	if canSpeak {
+		responseText = result.SpokenTextForConfig(d.config)
+	}
 	prepared := runtime.PrepareSpokenText(ctx, SpokenTextInput{
-		ResponseText:   result.SpokenTextForConfig(d.config),
-		TailAppendable: d.CanSpeakFinalText(),
+		ResponseText:   responseText,
+		TailAppendable: canSpeak,
 	})
 	started, speakErr := d.speakFinalIfCurrent(ctx, prepared.Text, nil, result.speechGeneration)
 	if !started {
@@ -1768,6 +1786,33 @@ func (d *AudioDialog) speakFinalIfCurrent(ctx context.Context, text string, inte
 	return true, d.SpeakFinal(speechCtx, text, interrupt)
 }
 
+// CanSpeakReport reports whether SpeakReport can play text: it needs a
+// configured TTS provider and a playback route, because the unavailable clip
+// does not carry the text of a report.
+func (d *AudioDialog) CanSpeakReport() bool {
+	return d != nil && d.currentTTSManager() != nil && d.currentTTSPlaybackBackend() != nil
+}
+
+// SpeakReport plays a background result outside a conversation. Unlike
+// SpeakFinal it never substitutes the TTS-unavailable clip, and it returns an
+// error unless speech actually played, so the caller can keep the result
+// queued instead of counting it as heard.
+func (d *AudioDialog) SpeakReport(ctx context.Context, text string) error {
+	if !d.CanSpeakReport() {
+		return errTTSNotConfigured
+	}
+	// A report never cuts off a reply that is already playing: the newest
+	// speech supersedes older output.
+	if len(d.snapshotActiveOutputs()) != 0 {
+		return ErrSpeakerBusy
+	}
+	return d.speakText(ctx, text, nil, 0, false, true)
+}
+
+// ErrSpeakerBusy is returned by SpeakReport while other speech is playing.
+// Nothing was played, and the report should simply be offered again.
+var ErrSpeakerBusy = errors.New("speaker is busy")
+
 func (d *AudioDialog) CanSpeakFinalText() bool {
 	return d != nil && d.currentTTSPlaybackBackend() != nil && (d.currentTTSManager() != nil || canPlayTTSUnavailableFallback(d.config, ""))
 }
@@ -1800,6 +1845,13 @@ func (d *AudioDialog) devicePlaybackBackend() tts.AudioServiceBackend {
 }
 
 func (d *AudioDialog) speak(ctx context.Context, text string, interrupt <-chan struct{}, timeoutAfterLock time.Duration, allowFallback bool) error {
+	return d.speakText(ctx, text, interrupt, timeoutAfterLock, allowFallback, allowFallback)
+}
+
+// speakText plays text. allowFallback lets the TTS-unavailable clip stand in
+// for a failed provider; requireAudio turns a provider that played nothing
+// into an error.
+func (d *AudioDialog) speakText(ctx context.Context, text string, interrupt <-chan struct{}, timeoutAfterLock time.Duration, allowFallback, requireAudio bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1825,10 +1877,13 @@ func (d *AudioDialog) speak(ctx context.Context, text string, interrupt <-chan s
 	_ = logging.LogEvent(logging.Info, "agent", "reply", "assistant_output",
 		logging.Field{Key: "message", Value: text})
 	if d.currentTTSManager() == nil && !allowFallback {
+		if requireAudio {
+			return errTTSNotConfigured
+		}
 		return nil
 	}
 	if d.currentTTSPlaybackBackend() == nil {
-		if allowFallback {
+		if allowFallback || requireAudio {
 			return fmt.Errorf("tts playback backend is not configured")
 		}
 		return nil
@@ -1873,7 +1928,7 @@ func (d *AudioDialog) speak(ctx context.Context, text string, interrupt <-chan s
 				latestOutput.clearStream(stream)
 			}
 		})
-		if ttsErr == nil && !speechStarted && allowFallback {
+		if ttsErr == nil && !speechStarted && requireAudio {
 			ttsErr = errTTSNoAudio
 		}
 		if ttsErr == nil {
@@ -2022,12 +2077,21 @@ func (d *AudioDialog) ProcessTextInput(ctx context.Context, text string, runtime
 	return nil
 }
 
-// pcm16MonoToWAV converts PCM16 mono samples to WAV format
-func pcm16MonoToWAV(samples []int16, sampleRate int) []byte {
-	dataSize := len(samples) * 2
-	fileSize := 36 + dataSize
+const pcmWAVHeaderSize = 44
 
-	wav := make([]byte, 44+dataSize)
+// pcm16MonoToWAV converts PCM16 mono samples to WAV format.
+func pcm16MonoToWAV(samples []int16, sampleRate int) []byte {
+	wav := make([]byte, pcmWAVHeaderSize+len(samples)*2)
+	writePCM16MonoWAVHeader(wav, sampleRate)
+	for i, sample := range samples {
+		binary.LittleEndian.PutUint16(wav[pcmWAVHeaderSize+i*2:], uint16(sample))
+	}
+	return wav
+}
+
+func writePCM16MonoWAVHeader(wav []byte, sampleRate int) {
+	dataSize := len(wav) - pcmWAVHeaderSize
+	fileSize := 36 + dataSize
 
 	// RIFF header
 	copy(wav[0:4], "RIFF")
@@ -2047,13 +2111,6 @@ func pcm16MonoToWAV(samples []int16, sampleRate int) []byte {
 	// data chunk
 	copy(wav[36:40], "data")
 	binary.LittleEndian.PutUint32(wav[40:44], uint32(dataSize))
-
-	// PCM data
-	for i, sample := range samples {
-		binary.LittleEndian.PutUint16(wav[44+i*2:], uint16(sample))
-	}
-
-	return wav
 }
 
 // AppendPCM16Samples converts PCM bytes to int16 samples

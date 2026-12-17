@@ -66,6 +66,11 @@ Runs the Classic continuous voice session alongside the HTTP server and Web UI
 5. TTS synthesizes the reply while the mic stays open for barge-in;
 6. Session ends on listen timeout, max turns, an idle listen-button press, a successful `wait_for_wakeup` after goodbye/standby intent, or process stop. A spoken farewell without that tool call does not end the session.
 
+Continuous Classic and Realtime voice conversations play a short falling tone
+on the session speaker when they return to standby normally. Speaker mute
+silences the cue. Individual turns, interruptions, provider reconnections and
+text-only sessions do not trigger it.
+
 #### Web UI voice mode
 
 The Agent Web UI offers the same voice button in Classic mode as in realtime
@@ -80,7 +85,7 @@ End button, with audio on the device.
 - A browser session ignores the listen timeouts and `voice_max_turns`; it
   lasts until End, until the browser disconnects, or until a configuration
   reload. `wait_for_wakeup` still ends it.
-- A wake word or button press during a browser session is ignored, so it
+- A wake word or double-tap on the device button during a browser session is ignored, so it
   cannot cut the reply short or open the board microphone.
 - Muting the microphone feeds silence to VAD and STT; muting the speaker
   plays silence in place of replies, prompt tones included. Both apply on
@@ -93,8 +98,8 @@ the microphone, and outside a voice session they play no prompt tone and no
 spoken reply (including tool-call speech and the spoken replacement for a
 failed turn). During a voice session a typed message joins the conversation,
 so its reply is spoken on that session's route: the device speaker, or the
-browser that started it. Only a wake word, a button press, or the Web UI
-voice button opens a session.
+browser that started it. To open a session, say the wake word, double-tap
+the device button, or use the Web UI voice button.
 
 For temporary device-speaker testing, start the Agent with
 `AICO_TEXT_CHAT_TTS=1`. Typed chats then use the configured standalone TTS for
@@ -122,7 +127,7 @@ provider capability differences, and event lifecycle.
 
 ## Wakeup Trigger
 
-Waits for the hardware tap button to open a Classic voice session. On current boards the MCU reports a `touch_key` wakeup event to the Agent; the MCU's ASR wakeup event uses the same voice flow. Prefer the MCU event service for this path. `tap_wakeup_enabled` defaults to `true`; set it to `false` to ignore the tap button only—this does not disable ASR or other activation paths. In Realtime mode, `/api/chat` can still activate a session when tap wakeup is off. In Classic STT mode, wakeup opens a continuous voice session (`voice_followup_enabled` defaults to `true`); set it to `false` only when you need the legacy one-utterance-per-wakeup path. After wakeup, the mic stays open for follow-up turns within `voice_followup_timeout_ms`; `voice_first_turn_timeout_ms` controls the first-turn waiting window, and `voice_max_turns` controls the maximum number of turns per session. Silero detects barge-in speech during thinking and TTS playback so near-field talk can force-stop output; `voice_interrupt_on_wakeup` still controls whether another wakeup cancels the active turn. During Classic listen, a button press while speech is in progress ends the utterance early; a button press while idle listening (no speech yet) closes the session and returns to wakeup-waiting. Duplicate wakeups already drained for the current listen are ignored.
+Double-tap the device button to open a Classic voice session. On current boards the MCU reports a `touch_key` wakeup event to the Agent; the MCU's ASR wakeup event uses the same voice flow. Prefer the MCU event service for this path. `tap_wakeup_enabled` and `keyword_wakeup_enabled` independently control double-tap wakeup and keyword wakeup. Both default to `true`. In Classic STT mode, wakeup opens a continuous voice session (`voice_followup_enabled` defaults to `true`); set it to `false` only when you need the legacy one-utterance-per-wakeup path. After wakeup, the mic stays open for follow-up turns within `voice_followup_timeout_ms`; `voice_first_turn_timeout_ms` controls the first-turn waiting window, and `voice_max_turns` controls the maximum number of turns per session. Silero detects barge-in speech during thinking and TTS playback so near-field talk can force-stop output; `voice_interrupt_on_wakeup` still controls whether another wakeup cancels the active turn. During Classic listen, a button press while speech is in progress ends the utterance early; a button press while idle listening (no speech yet) closes the session and returns to wakeup-waiting. Duplicate wakeups already drained for the current listen are ignored.
 
 On Aico Link SCH v1, wakeup depends on the MCU service: GPIO 33/32 drive RK628 power/reset, so the daemon never falls back to GPIO wakeup when the MCU socket is missing.
 
@@ -148,6 +153,7 @@ min_speech_ms = 300
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 tap_wakeup_enabled = true
+keyword_wakeup_enabled = true
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -312,6 +318,8 @@ Every assistant response uses one protocol: its first bytes are exactly one lead
 
 A leading TTS block streams as its bytes arrive. If another block starts before visible text, it replaces the earlier speech immediately; the prompt still calls for exactly one leading block per response. When a closing `</tts>` tag arrives, the runtime flushes the provider so short MiniMax speech does not wait for the remaining visible response. At a tool-call response boundary, the streamed block is finalized before the tool event is handled, preventing the same progress speech from being played again through the tool-event path while still preserving `voice_tool_call_speech` and tool-specific suppression such as `wait_for_wakeup`. Tags after visible text and missing closing tags remain runtime compatibility fallbacks for older or malformed model output, but they are not valid prompt output. If the model omits the closing tag, the response boundary acts as an implicit `</tts>` and flushes the remaining speech instead of dropping it.
 
+A final response with no `<tts>` tag at all breaks this protocol. Because the user would otherwise see the text and hear nothing, the runtime speaks a short fallback derived from the visible text: whole leading sentences within 100 characters, with reasoning, code blocks, links and Markdown removed, cut at a clause or the limit when the first sentence is longer. It is spoken after the response completes, through the same final-speech path and delivery reporting as a tagged block, and logs a warning. An explicit empty `<tts></tts>` block stays silent, as does a turn that requests standby. Tool-call progress without a tag is not spoken.
+
 ```toml
 # Minimax WebSocket
 [voice_settings.classic.tts]
@@ -369,7 +377,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - `rknn_vad` / `cpu_vad` helper must be executable; when `vad_backend="rknn"`, `vad_model_path` points to a converted encoder RKNN; when `vad_backend="cpu"`, helper defaults to `/usr/lib/aico/cpu_vad`;
 - when Classic Smart Turn is enabled, `smart_turn_helper` must be executable and at least one of `turn_detection_model_path` and `turn_detection_helper_path` must be set; leave both empty to keep silence-only Silero endpointing;
 - cloud STT/TTS require external API keys; local Ekho requires its executable and voice data;
-- STT mode normally uses the hardware tap button to start a continuous voice session; set `tap_wakeup_enabled = false` to ignore that button only (Realtime `/api/chat` activation is unchanged).
+- In STT mode, double-tap the device button to start a continuous voice session. Set `tap_wakeup_enabled = false` to ignore that button only (Realtime `/api/chat` activation is unchanged).
 
 VAD and Smart Turn helpers can be verified directly on the board:
 

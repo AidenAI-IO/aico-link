@@ -72,6 +72,19 @@ export const optionsFor = (field: Field, type: string) =>
       (!option.providers?.length || option.providers.includes(type)) &&
       !option.excludeProviders?.includes(type),
   );
+/**
+ * The value an unset field shows: its default, or the provider's first choice
+ * when the shared default is not offered to this provider type.
+ */
+export function displayDefault(field: Field, type: string): unknown {
+  const options = optionsFor(field, type);
+  if (
+    field.enum?.length &&
+    !options.some((option) => String(option.value) === String(field.default))
+  )
+    return options[0]?.value;
+  return field.default;
+}
 export function rangeOptions(field: Field) {
   const range = field.range;
   if (!range || range.step <= 0 || range.max < range.min) return [];

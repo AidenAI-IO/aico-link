@@ -88,12 +88,13 @@ type AudioHealthResult struct {
 
 // AudioServiceClient is a client for the audio_service Unix socket
 type AudioServiceClient struct {
-	socketPath string
+	socketPath     string
+	micSensitivity string
 }
 
 // NewAudioServiceClient creates a new audio service client
 func NewAudioServiceClient(socketPath string) *AudioServiceClient {
-	return &AudioServiceClient{socketPath: socketPath}
+	return &AudioServiceClient{socketPath: socketPath, micSensitivity: micSensitivityLow}
 }
 
 // AudioRecordChunkReader reuses one Unix socket for a recording session's
@@ -241,15 +242,17 @@ func isTransientAudioServiceError(err error) bool {
 
 // audioRequest is the wire format for requests
 type audioRequest struct {
-	Op         string `json:"op"`
-	SampleRate uint32 `json:"sample_rate,omitempty"`
-	Channels   uint32 `json:"channels,omitempty"`
-	BitWidth   uint32 `json:"bit_width,omitempty"`
-	Volume     uint32 `json:"volume,omitempty"`
-	SessionID  uint64 `json:"session_id,omitempty"`
-	TimeoutMs  uint32 `json:"timeout_ms,omitempty"`
-	IsFinal    bool   `json:"is_final,omitempty"`
-	payload    []byte // sent as binary payload, not in JSON
+	Mode           string `json:"mode,omitempty"`
+	MicSensitivity string `json:"mic_sensitivity,omitempty"`
+	Op             string `json:"op"`
+	SampleRate     uint32 `json:"sample_rate,omitempty"`
+	Channels       uint32 `json:"channels,omitempty"`
+	BitWidth       uint32 `json:"bit_width,omitempty"`
+	Volume         uint32 `json:"volume,omitempty"`
+	SessionID      uint64 `json:"session_id,omitempty"`
+	TimeoutMs      uint32 `json:"timeout_ms,omitempty"`
+	IsFinal        bool   `json:"is_final,omitempty"`
+	payload        []byte // sent as binary payload, not in JSON
 }
 
 // audioResponse is the wire format for responses
@@ -388,10 +391,11 @@ func (c *AudioServiceClient) sendRequest(req audioRequest, timeout time.Duration
 // StartRecording starts a new recording session
 func (c *AudioServiceClient) StartRecording(format AudioFormat) (*RecordStartResult, error) {
 	req := audioRequest{
-		Op:         "start_recording",
-		SampleRate: format.SampleRate,
-		Channels:   format.Channels,
-		BitWidth:   format.BitWidth,
+		Op:             "start_recording",
+		MicSensitivity: c.micSensitivity,
+		SampleRate:     format.SampleRate,
+		Channels:       format.Channels,
+		BitWidth:       format.BitWidth,
 	}
 
 	resp, _, err := c.sendRequest(req, 5*time.Second)

@@ -14,6 +14,7 @@ from runner.agent_client import (
 from runner.environment_endpoint import EnvironmentEndpoint
 from runner.environment_state import read_environment_state
 from runner.assertions import evaluate_environment_state_assertions
+from runner.trace import created_agent_task_ids, delegated_task_response_text
 from runner.suite import (
     SETUP_KEYS,
     SuiteValidationError,
@@ -290,6 +291,8 @@ def _per_task_setup(
                 )
             expectation_index = seed_episode_indexes[0]
         result: dict[str, Any] | None = None
+        consolidations_by_type: dict[str, dict[str, Any]] = {}
+        expectation_type: str | None = None
         for index, item in enumerate(setup):
             if not isinstance(item, dict):
                 raise ResetError(f"setup[{index}] must be an object")
@@ -306,14 +309,35 @@ def _per_task_setup(
                     environment_url=environment_url,
                     benchmark_task_id=benchmark_task_id,
                 )
-                if item_result is not None and (
-                    result is None or index == expectation_index
-                ):
-                    result = item_result
+                if item_result is not None:
+                    item_type = str(item_result.get("type") or "").strip()
+                    if item_type and item_result.get("consolidation") is not None:
+                        if index == expectation_index:
+                            expectation_type = item_type
+                            consolidations_by_type[item_type] = item_result["consolidation"]
+                        elif item_type != expectation_type:
+                            consolidations_by_type[item_type] = item_result["consolidation"]
+                    existing_is_episode_consolidation = (
+                        result is not None
+                        and result.get("type") == "seed_episode"
+                        and result.get("consolidation") is not None
+                    )
+                    if (
+                        result is None
+                        or index == expectation_index
+                        or (
+                            expectation_index is None
+                            and item_result.get("consolidation") is not None
+                            and not (existing_is_episode_consolidation and item_type != "seed_episode")
+                        )
+                    ):
+                        result = item_result
             except ResetError as e:
                 # Preserve classification and captured evidence through sequences.
                 e.args = (f"setup[{index}] failed: {e}",)
                 raise
+        if result is not None and len(consolidations_by_type) > 1:
+            result = {**result, "consolidations_by_type": consolidations_by_type}
         return result
     if not isinstance(setup, dict):
         raise ResetError(f"setup must be an object or an array: {setup!r}")
@@ -358,8 +382,7 @@ def _per_task_setup(
         _per_task_setup_seed_session_chunk(client, setup)
         return
     if setup_type == "seed_notification":
-        _per_task_setup_seed_notification(client, setup)
-        return
+        return _per_task_setup_seed_notification(client, setup)
     if setup_type == "assert_memory":
         _per_task_setup_assert_memory(client, setup)
         return
@@ -425,17 +448,68 @@ def _per_task_setup_agent_prompt(client: AgentClient, setup: dict[str, Any], *, 
         timeout = int(setup.get("timeout_sec", 90))
     except (ValueError, TypeError) as e:
         raise ResetError(f"invalid timeout_sec: {setup.get('timeout_sec')!r}") from e
+    started_mono = time.monotonic()
     try:
         result = client.chat(prompt, timeout_sec=timeout)
     except AgentTimeoutError as e:
         raise ResetError(f"setup agent_prompt timed out: {e}") from e
     except AgentRequestError as e:
         raise ResetError(f"setup agent_prompt failed: {e}") from e
+    actual_response = str(getattr(result, "response", "") or "").strip()
+    task_ids = created_agent_task_ids(getattr(result, "history", None) or [])
+    if task_ids:
+        remaining = max(0.0, timeout - (time.monotonic() - started_mono))
+        try:
+            task_details = client.wait_for_agent_tasks(task_ids, timeout_sec=remaining)
+        except AgentTimeoutError as e:
+            raise ResetError(f"setup agent_prompt delegated task timed out: {e}") from e
+        except AgentRequestError as e:
+            raise ResetError(f"setup agent_prompt delegated task failed: {e}") from e
+        def _track_non_terminal_tasks() -> None:
+            pending_tasks = getattr(client, "_pending_agent_task_ids", None)
+            if not isinstance(pending_tasks, set):
+                return
+            for candidate in task_details:
+                c_task = candidate.get("task") if isinstance(candidate, dict) else None
+                if not isinstance(c_task, dict):
+                    continue
+                c_id = str(c_task.get("id") or "").strip()
+                c_status = str(c_task.get("status") or "").strip().lower()
+                if c_id and c_status not in {"completed", "failed", "cancelled"}:
+                    pending_tasks.add(c_id)
+
+        for detail in task_details:
+            task_obj = detail.get("task") if isinstance(detail, dict) else None
+            if not isinstance(task_obj, dict):
+                continue
+            status = str(task_obj.get("status") or "").strip().lower()
+            if status in {"failed", "cancelled"}:
+                _track_non_terminal_tasks()
+                err_msg = str(task_obj.get("error") or status).strip()
+                raise ResetError(
+                    f"setup agent_prompt delegated task {task_obj.get('id')!r} {status}: {err_msg}"
+                )
+            pending_action = task_obj.get("pending_user_action")
+            if pending_action is not None:
+                _track_non_terminal_tasks()
+                action_text = (
+                    str(
+                        pending_action.get("reason")
+                        or pending_action.get("details")
+                        or pending_action.get("suggested_action")
+                        or pending_action
+                    ).strip()
+                    if isinstance(pending_action, dict)
+                    else str(pending_action).strip()
+                )
+                raise ResetError(
+                    f"setup agent_prompt delegated task {task_obj.get('id')!r} requires user action: {action_text}"
+                )
+        actual_response = delegated_task_response_text(task_details, []).strip()
     expected_response = setup.get("expected_response")
     if expected_response is not None:
         if not isinstance(expected_response, str) or not expected_response:
             raise ResetError(f"expected_response must be a non-empty string: {expected_response!r}")
-        actual_response = str(getattr(result, "response", "") or "").strip()
         if actual_response != expected_response:
             raise ResetError(
                 f"setup agent_prompt response mismatch: expected {expected_response!r}, got {actual_response!r}"
@@ -737,7 +811,7 @@ def _validate_consolidated_memory_content(
         fail(f"episode memory consolidation for {episode_id!r} produced no single memory matching required type/content/scope/steps")
 
 
-def _per_task_setup_seed_notification(client: AgentClient, setup: dict[str, Any]) -> None:
+def _per_task_setup_seed_notification(client: AgentClient, setup: dict[str, Any]) -> dict[str, Any] | None:
     events = setup.get("events")
     if not isinstance(events, list) or not events or len(events) > 100:
         raise ResetError("seed_notification setup requires 1 to 100 events")
@@ -784,6 +858,11 @@ def _per_task_setup_seed_notification(client: AgentClient, setup: dict[str, Any]
     except SetupAssertionError as e:
         e.consolidation = result
         raise
+    return {
+        "type": "seed_notification",
+        "consolidated": True,
+        "consolidation": result,
+    }
 
 
 def _validate_notification_consolidation(

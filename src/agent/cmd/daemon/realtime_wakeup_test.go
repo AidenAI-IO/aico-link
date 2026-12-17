@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,6 +181,38 @@ func TestRealtimePlaybackStaysOpenAcrossResponsesAndInterrupts(t *testing.T) {
 		if write.final {
 			t.Fatalf("persistent realtime playback sent final write: %#v", write)
 		}
+	}
+}
+
+func TestRealtimePlaybackKeepAliveSkipsForcedFinalUntilNextResponse(t *testing.T) {
+	audio := &fakeRealtimePlaybackAudio{}
+	playback := realtimePlaybackState{}
+	format := agent.AudioFormat{SampleRate: 24000, Channels: 1, BitWidth: 16}
+
+	if err := playback.append(audio, format, []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.finishResponse(audio, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if audio.starts != 1 || len(audio.stops) != 0 || len(audio.writes) != 2 || !audio.writes[1].final {
+		t.Fatalf("keep-alive disturbed draining playback: %+v", audio)
+	}
+
+	if err := playback.beginResponse(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if err := playback.keepAlive(audio, format); err != nil {
+		t.Fatal(err)
+	}
+	if audio.starts != 2 || !slices.Equal(audio.stops, []uint64{1}) || len(audio.writes) != 3 {
+		t.Fatalf("next response did not replace finalized playback: %+v", audio)
+	}
+	if got := audio.writes[2]; got.sessionID != 2 || got.final || len(got.data) != 0 {
+		t.Fatalf("keep-alive = %#v, want an empty non-final write on session 2", got)
 	}
 }
 
@@ -365,25 +398,56 @@ func TestInterruptRealtimeResponseSkipsIdleResponse(t *testing.T) {
 	}
 }
 
-func TestRealtimeTurnStateReleasesAdmissionAfterSpeechStopped(t *testing.T) {
-	state := realtimeTurnState{}
-	state.responseStarted("response-old")
+func TestRealtimeTurnStateAdmissionAfterSpeechStopped(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		autoResponse bool
+		wantIdle     bool
+	}{
+		{name: "no automatic response expected", wantIdle: true},
+		{name: "automatic response expected", autoResponse: true},
+		{name: "invalid turn", status: "turn_invalid", autoResponse: true, wantIdle: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := realtimeTurnState{speechStopExpectsResponse: tc.autoResponse}
+			state.responseStarted("response-old")
+			state.speechStarted()
+			state.speechStopped(tc.status)
+
+			if !state.responseFinished("response-old") {
+				t.Fatal("old response terminal event was not accepted")
+			}
+			if got := state.canInjectResponse(); got != tc.wantIdle {
+				t.Fatalf("can inject after speech_stopped = %t, want %t", got, tc.wantIdle)
+			}
+			if tc.wantIdle {
+				return
+			}
+			if !state.responseStarted("speech-response") || state.inputTurnPending || state.canInjectResponse() {
+				t.Fatal("automatic response should consume the turn and keep admission closed")
+			}
+			if !state.responseFinished("speech-response") || !state.canInjectResponse() {
+				t.Fatal("admission did not reopen after the automatic response completed")
+			}
+		})
+	}
+}
+
+func TestRealtimeSupersededResponseKeepsNewerSpeechPending(t *testing.T) {
+	state := realtimeTurnState{speechStopExpectsResponse: true}
+	state.responseRequested()
 	state.speechStarted()
 	state.speechStopped("")
-
-	if !state.responseFinished("response-old") {
-		t.Fatal("old response terminal event was not accepted")
+	if state.responseStarted("automatic") {
+		t.Fatal("expected the automatic reply to look like a superseded request")
 	}
-	if !state.canInjectResponse() {
-		t.Fatal("task response remained blocked after speech_stopped")
+	state.speechStarted()
+	state.speechStopped("")
+	if state.rejectSupersededResponse("different") || state.finishSupersededResponse("automatic") {
+		t.Fatal("an unrelated rejection settled the superseded reply")
 	}
-
-	state.responseStarted("response-new")
-	if state.inputTurnPending {
-		t.Fatal("new response did not consume the pending user turn")
-	}
-	if !state.responseFinished("response-new") || !state.canInjectResponse() {
-		t.Fatal("turn state did not become idle after the new response completed")
+	if !state.rejectSupersededResponse("automatic") || state.canInjectResponse() || !state.inputTurnPending {
+		t.Fatal("settling an earlier reply cleared the newer speech turn")
 	}
 }
 
@@ -440,6 +504,32 @@ func TestRealtimeTurnStateDoesNotConsumeNewTurnForLateResponseCreated(t *testing
 	}
 }
 
+func TestRealtimeTurnStateRecallSurvivesInterruptedResponse(t *testing.T) {
+	for _, serverVAD := range []bool{false, true} {
+		state := realtimeTurnState{speechStopExpectsResponse: serverVAD}
+		state.responseStarted("old")
+		state.speechStarted()
+		state.speechStopped("")
+		state.noteRecallTranscript("new-item")
+		state.userTranscriptObserved()
+		boundary := state.recall
+		if !state.responseFinished("old") {
+			t.Fatal("old response was not settled")
+		}
+		state.finishRecallInput()
+		if !state.responseStarted("new") || boundary.before.IsZero() || boundary.itemID != "new-item" || state.recall != boundary {
+			t.Fatalf("serverVAD=%v: interrupting input lost its boundary: %+v", serverVAD, state.recall)
+		}
+		if !state.responseFinished("new") {
+			t.Fatal("new response was not settled")
+		}
+		state.finishRecallInput()
+		if state.recall != (realtimeRecallInput{}) {
+			t.Fatalf("serverVAD=%v: finished input retained its boundary: %+v", serverVAD, state.recall)
+		}
+	}
+}
+
 func TestRealtimeTurnStateKeepsTranscriptFromInterruptedTurn(t *testing.T) {
 	state := realtimeTurnState{}
 	state.responseStarted("response-old")
@@ -480,6 +570,8 @@ func TestRealtimeTurnStateRejectsStaleResponseOutput(t *testing.T) {
 
 func TestRealtimeTurnStateSuppressesCurrentResponseAfterBargeIn(t *testing.T) {
 	state := realtimeTurnState{}
+	state.noteRecallTranscript("original")
+	original := state.recall
 	state.responseStarted("response-1")
 	state.speechStarted()
 	if state.acceptsResponseEvent("response-1") {
@@ -488,6 +580,9 @@ func TestRealtimeTurnStateSuppressesCurrentResponseAfterBargeIn(t *testing.T) {
 	state.speechStopped("turn_invalid")
 	if !state.acceptsResponseEvent("response-1") {
 		t.Fatal("response output was not restored after turn_invalid")
+	}
+	if state.recall != original {
+		t.Fatal("invalid speech replaced the original turn's recall boundary")
 	}
 }
 
@@ -1025,7 +1120,7 @@ func TestRealtimeChatAdmissionStartsTextDuringFarewellDrain(t *testing.T) {
 
 func TestRealtimeSessionAdmissionGatesBackgroundResponses(t *testing.T) {
 	ready := realtimeSessionAdmissionState{
-		supportsText:     true,
+		canSendUpdates:   true,
 		runtimeAvailable: true,
 		taskUpdatesReady: true,
 		pendingTaskCount: 1,
@@ -1046,7 +1141,7 @@ func TestRealtimeSessionAdmissionGatesBackgroundResponses(t *testing.T) {
 		{"chat", func(s *realtimeSessionAdmissionState) { s.activeChat = true }},
 		{"standby", func(s *realtimeSessionAdmissionState) { s.standbyPending = true }},
 		{"chat bridge", func(s *realtimeSessionAdmissionState) { s.bridgePending = true }},
-		{"text unsupported", func(s *realtimeSessionAdmissionState) { s.supportsText = false }},
+		{"updates unsupported", func(s *realtimeSessionAdmissionState) { s.canSendUpdates = false }},
 	}
 	for _, test := range blocked {
 		t.Run(test.name, func(t *testing.T) {
@@ -1118,7 +1213,7 @@ func TestRealtimeFarewellDrainYieldsToReadySpeechEvent(t *testing.T) {
 	defer cancel()
 
 	source := make(chan realtimevoice.Event, 1)
-	events, reengagement := relayRealtimeSessionEvents(ctx, source)
+	events, reengagement := relayRealtimeSessionEvents(ctx, source, realtimevoice.Capabilities{})
 	source <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
 
 	deadline := time.Now().Add(time.Second)
@@ -1155,36 +1250,21 @@ func TestRealtimeFarewellDrainYieldsToReadySpeechEvent(t *testing.T) {
 }
 
 func TestRealtimeFarewellDrainYieldsToProviderUserTranscript(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	source := make(chan realtimevoice.Event, 1)
-	events, reengagement := relayRealtimeSessionEvents(ctx, source)
-	source <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "hello"}
-
-	deadline := time.Now().Add(time.Second)
-	for len(events) == 0 || len(reengagement) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("provider user transcript was not relayed with its re-engagement marker")
-		}
-		time.Sleep(time.Millisecond)
-	}
-
-	var sleep realtimeSleepState
-	sleep.request()
-	if !abandonSleepForPendingRealtimeReengagement(&sleep, reengagement) {
-		t.Fatal("provider user transcript did not override farewell standby")
-	}
-	if sleep.pending() {
-		t.Fatal("standby remained pending after provider user transcript")
-	}
-	select {
-	case event := <-events:
+	for _, displayOnly := range []bool{false, true} {
+		source := make(chan realtimevoice.Event, 1)
+		events, reengagement := relayRealtimeSessionEvents(t.Context(), source, realtimevoice.Capabilities{InputTranscriptDisplayOnly: displayOnly})
+		source <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "hello"}
+		close(source)
+		// The relay publishes any re-engagement marker before the event.
+		event := <-events
 		if event.Kind != realtimevoice.EventTranscriptFinal || event.Role != "user" {
 			t.Fatalf("relayed event = %+v, want user transcript", event)
 		}
-	default:
-		t.Fatal("user transcript was consumed while prioritizing re-engagement")
+		var sleep realtimeSleepState
+		sleep.request()
+		if abandonSleepForPendingRealtimeReengagement(&sleep, reengagement) == displayOnly || sleep.pending() != displayOnly {
+			t.Fatalf("wrong standby decision for display-only=%t", displayOnly)
+		}
 	}
 }
 
@@ -1193,7 +1273,7 @@ func TestRealtimeFarewellDrainIgnoresTranscriptRefinement(t *testing.T) {
 	defer cancel()
 
 	source := make(chan realtimevoice.Event, 2)
-	events, reengagement := relayRealtimeSessionEvents(ctx, source)
+	events, reengagement := relayRealtimeSessionEvents(ctx, source, realtimevoice.Capabilities{})
 	source <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "farewell"}
 	source <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "goodbye"}
 
@@ -1383,4 +1463,81 @@ func TestRealtimeTaskToolsReturnOnlyForegroundFields(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The foreground picks the worker kind: work that needs no device can run as
+// background work beside GUI work. GUI stays the default.
+func TestRealtimeCreateTaskSubmitsTheRequestedKind(t *testing.T) {
+	// Runs block until the test ends: a finished task drops its definition, so
+	// the queued definition is inspected while the task is still outstanding.
+	runner := &fakeBackgroundTaskRunner{started: make(chan string, 4), release: make(chan struct{})}
+	manager := agenttask.NewManager(runner)
+	defer manager.Close()
+	defer close(runner.release)
+	executor := realtimeVoiceToolExecutor{now: time.Now, tasks: manager}
+
+	for _, tc := range []struct {
+		arguments string
+		want      agenttask.Kind
+	}{
+		{`{"task":"open the settings app"}`, agenttask.KindGUI},
+		{`{"task":"open the settings app","kind":"gui"}`, agenttask.KindGUI},
+		{`{"task":"find today's weather in Hangzhou","kind":"background"}`, agenttask.KindBackground},
+	} {
+		output := executor.call(context.Background(), realtimeCreateTaskTool, tc.arguments)
+		var created struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(output), &created); err != nil || created.ID == "" {
+			t.Fatalf("%s: create output = %s (err=%v)", tc.arguments, output, err)
+		}
+		task, ok := manager.Query(created.ID)
+		if !ok || task.Kind != tc.want {
+			t.Fatalf("%s: task = %+v, want kind %q", tc.arguments, task, tc.want)
+		}
+		// Background work is queued with its definition; GUI work builds its
+		// definition when it runs.
+		if hasDefinition := task.SystemPrompt != ""; hasDefinition != (tc.want == agenttask.KindBackground) {
+			t.Fatalf("%s: queued system prompt = %q", tc.arguments, task.SystemPrompt)
+		}
+	}
+
+	// Recap is internal maintenance; the foreground cannot request it.
+	for _, arguments := range []string{`{"task":"tidy memory","kind":"recap"}`, `{"task":"x","kind":"phone"}`} {
+		var rejected struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		}
+		output := executor.call(context.Background(), realtimeCreateTaskTool, arguments)
+		if err := json.Unmarshal([]byte(output), &rejected); err != nil || rejected.ID != "" || rejected.Error == "" {
+			t.Fatalf("%s: create output = %s, want an error", arguments, output)
+		}
+	}
+}
+
+func TestRealtimeCreateTaskToolOffersGUIAndBackgroundKinds(t *testing.T) {
+	cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true}}
+	for _, tool := range realtimeVoiceToolDefinitions(cfg, nil) {
+		if tool.Name != realtimeCreateTaskTool {
+			continue
+		}
+		var schema struct {
+			Properties map[string]struct {
+				Enum []string `json:"enum"`
+			} `json:"properties"`
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(tool.Parameters, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if got := schema.Properties["kind"].Enum; !slices.Equal(got, []string{"gui", "background"}) {
+			t.Fatalf("kind enum = %v", got)
+		}
+		if slices.Contains(schema.Required, "kind") {
+			t.Fatal("kind must stay optional so GUI remains the default")
+		}
+		return
+	}
+	t.Fatal("create_agent_task is missing")
 }

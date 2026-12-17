@@ -135,6 +135,7 @@ func TestLoadResolvedConfigMigratesLegacyQwenTurnDetectionToProvider(t *testing.
 [voice_settings.realtime]
 provider = "qwen"
 api_key = "qwen-secret"
+model = "qwen-audio-3.0-realtime-plus"
 turn_detection = "smart_turn"
 turn_detection_threshold = 0.35
 turn_detection_silence_ms = 900
@@ -151,6 +152,9 @@ turn_detection_silence_ms = 900
 	if !ok {
 		t.Fatalf("Qwen provider record was not created: %+v", resolved.VoiceModelProviders)
 	}
+	if record.Voice != "longanqian" {
+		t.Fatalf("legacy model default voice = %q", record.Voice)
+	}
 	if record.TurnDetection != "smart_turn" || record.TurnDetectionThreshold == nil || *record.TurnDetectionThreshold != 0.35 || record.TurnDetectionSilenceMs != 900 {
 		t.Fatalf("Qwen turn detection was not migrated: %+v", record)
 	}
@@ -164,6 +168,9 @@ turn_detection_silence_ms = 900
 	}
 	if runtime.VoiceModel.Provider != "qwen" || runtime.VoiceModel.TurnDetection != "smart_turn" || runtime.VoiceModel.TurnDetectionThreshold == nil || *runtime.VoiceModel.TurnDetectionThreshold != 0.35 || runtime.VoiceModel.TurnDetectionSilenceMs != 900 {
 		t.Fatalf("runtime Qwen turn detection was not resolved: %+v", runtime.VoiceModel)
+	}
+	if runtime.VoiceModel.Voice != record.Voice {
+		t.Fatalf("runtime default voice = %q, want %q", runtime.VoiceModel.Voice, record.Voice)
 	}
 }
 
@@ -378,28 +385,14 @@ app_id = "1234"
 	}
 }
 
-// The opt-in rule keys off what the file declared, so it must not fire for a file
-// that is not there at all. An absent agent.toml resolves to the built-in
-// defaults: that is what the page renders so a save can create the file, and
-// clearing the defaults instead would report a device that has simply never been
-// configured as carrying an invalid configuration.
-func TestLoadResolvedConfigKeepsDefaultsWhenFileIsAbsent(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.toml")
-
-	cfg, err := LoadResolvedConfigForUpdate(path)
+// Config Web previews Realtime for an unconfigured device. A missing file
+// must not advertise Classic as active just because the schema has defaults.
+func TestLoadResolvedConfigDoesNotSelectClassicWhenFileIsAbsent(t *testing.T) {
+	cfg, err := LoadResolvedConfig(filepath.Join(t.TempDir(), "agent.toml"))
 	if err != nil {
-		t.Fatalf("LoadResolvedConfigForUpdate(absent): %v", err)
+		t.Fatal(err)
 	}
-	defaults := DefaultConfig()
-	if cfg.TTS.Provider != defaults.TTS.Provider {
-		t.Errorf("tts.provider = %q, want the built-in default %q", cfg.TTS.Provider, defaults.TTS.Provider)
-	}
-	if cfg.STT.Provider != defaults.STT.Provider {
-		t.Errorf("stt.provider = %q, want the built-in default %q", cfg.STT.Provider, defaults.STT.Provider)
-	}
-
-	// config-check reads this same view, so the absent-file state has to pass it.
-	if _, err := LoadResolvedConfig(path); err != nil {
-		t.Fatalf("LoadResolvedConfig(absent) reported a device with no config file as invalid: %v", err)
+	if got := cfg.InputModeOrDefault(); got != "" {
+		t.Fatalf("first-run voice mode = %q, want no active voice mode", got)
 	}
 }

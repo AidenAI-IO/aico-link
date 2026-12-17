@@ -4,7 +4,14 @@ import type { Configuration, PageProps, VoiceMode } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import type { Settings } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
-import { matches, optionLabel, optionsFor, placeholderFor, sectionFields } from '../lib/schema';
+import {
+  displayDefault,
+  matches,
+  optionLabel,
+  optionsFor,
+  placeholderFor,
+  sectionFields,
+} from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
 import { apiError } from '../api/client';
 import { ConfigField, QueryError } from '../components/fields';
@@ -217,7 +224,8 @@ export function VoicePage(props: PageProps) {
       {kinds.map((kind) => {
         const reference = section(saver.config, KINDS[kind].ref),
           record = recordsOf(saver.config, KINDS[kind].records)[String(reference.provider || '')];
-        const ctx = { [`${KINDS[kind].records}.type`]: record?.type, 'agent.input_mode': mode };
+        const type = record?.type || (kind === 'realtime' ? 'qwen' : '');
+        const ctx = { [`${KINDS[kind].records}.type`]: type, 'agent.input_mode': mode };
         const modelField = sectionFields(schema.data, KINDS[kind].records).find(
           (field) => field.key === 'model' && matches(field.visibleWhen, ctx),
         );
@@ -239,12 +247,14 @@ export function VoicePage(props: PageProps) {
               onPress={() => props.navigate(`/voice/providers?kind=${kind}`)}
             >
               <span className="ds-row__value-with-mark">
-                {record && <ProviderMark type={record.type} />}
+                {type && <ProviderMark type={type} />}
                 <Text
                   value={
                     record
                       ? voiceRecordLabel(schema.data, kind, String(reference.provider), record)
-                      : msg('voice.not_configured', '未配置')
+                      : type
+                        ? voiceLabel(schema.data, kind, type)
+                        : msg('voice.not_configured', '未配置')
                   }
                   className="ds-row__value"
                 />
@@ -361,7 +371,7 @@ export function VoiceProviderEdit(props: PageProps) {
     spec = KINDS[kind];
   const existing = props.route.query?.name;
   const record = recordsOf(config, spec.records)[existing || ''];
-  const type = record?.type || props.route.query?.type || '';
+  const type = record?.type || props.route.query?.type || (kind === 'realtime' ? 'qwen' : '');
   return (
     <ProviderForm
       props={props}
@@ -437,7 +447,14 @@ export function VoiceOptions(props: PageProps) {
   const ctx = Object.fromEntries(
     Object.entries(record || {}).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
+  if (kind === 'realtime' && typeof record?.model === 'string')
+    ctx['voice_model_providers.model'] = record.model.trim();
   ctx['agent.input_mode'] = mode;
+  // Visibility rules follow what an unset select shows, so OpenAI's implicit
+  // server_vad reveals its tuning fields.
+  for (const field of sectionFields(schema.data, spec.records))
+    if (record && field.enum?.length && ctx[`${spec.records}.${field.key}`] == null)
+      ctx[`${spec.records}.${field.key}`] = displayDefault(field, String(record.type || ''));
   const modelOnly = props.route.path.endsWith('/model');
   const fields = sectionFields(schema.data, spec.records).filter(
     (field) =>

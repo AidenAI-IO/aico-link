@@ -81,7 +81,7 @@ func TestCommandStdoutContract(t *testing.T) {
 	}{
 		{"plain acknowledgement", "ok", "", "", []string{"tap", "10", "20"}},
 		{"status only", `{"ok":true,"restored_from_return_entry":true}`, "", "", []string{"app", "clipboard", "write", "hello"}},
-		{"single string", `{"ok":true,"event_id":"e17","restored_from_return_entry":true}`, "e17", "", []string{"app", "calendar", "create", "--title", "Event", "--start-at", "2030-01-01T09:00:00Z"}},
+		{"single string", `{"ok":true,"event_id":"e17","restored_from_return_entry":true}`, "e17", "", []string{"app", "calendar", "create", "--title", "Event", "--start-at", "2030-01-01T09:00:00Z", "--end-at", "2030-01-01T10:00:00Z"}},
 		{"empty array", `{"ok":true,"contacts":[]}`, "[]\n", "", []string{"app", "contacts", "query"}},
 		{"multiple fields", `{"ok":true,"action":"back","binding":"keyboard"}`, "{\"action\":\"back\",\"binding\":\"keyboard\"}\n", "", []string{"back"}},
 		{"status failure", `{"ok":false,"error":"could not open app","target":"Clock"}`, "", "could not open app", []string{"open", "Clock"}},
@@ -135,5 +135,34 @@ func TestClipboardReadWritesOnlyVerbatimText(t *testing.T) {
 				t.Fatalf("stdout = %q, err = %v; want %q, error = %t", stdout.String(), err, tc.want, tc.wantError)
 			}
 		})
+	}
+}
+
+// A shell that must not operate devices, such as a background lookup's,
+// disables device-cli: every command fails with the reason and reaches no
+// daemon, while help still works.
+func TestDisabledDeviceCLIReachesNoDaemon(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_ = json.NewEncoder(w).Encode(map[string]string{"output": `{"ok":true}`})
+	}))
+	defer server.Close()
+	t.Setenv("AICO_DEVICE_CLI_DISABLED", "this shell cannot operate devices")
+	t.Setenv("AICO_DEVICE_CLI_URL", "")
+	t.Setenv("AICO_DEVICE_CLI_TOKEN", "")
+	for _, args := range [][]string{{"tap", "500", "500"}, {"look"}, {"wait", "0"}, {"app", "clipboard", "read"}, {"open", "Settings"}} {
+		var stdout strings.Builder
+		err := run(server.URL, args, &stdout)
+		if err == nil || !strings.Contains(err.Error(), "this shell cannot operate devices") {
+			t.Errorf("%v: error = %v, want the disabled reason", args, err)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("disabled device-cli sent %d requests", requests)
+	}
+	var stdout strings.Builder
+	if err := run(server.URL, []string{"tap", "--help"}, &stdout); err != nil || !strings.Contains(stdout.String(), "device-cli tap X Y") {
+		t.Fatalf("help: stdout = %q, error = %v", stdout.String(), err)
 	}
 }

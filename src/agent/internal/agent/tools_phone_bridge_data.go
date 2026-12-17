@@ -157,7 +157,7 @@ func (t *CalendarTool) ArgsSchema() map[string]any {
 		"event_id":             stringArgSchema("Calendar event id for delete."),
 		"title":                stringArgSchema("Event title for create."),
 		"start_at":             stringArgSchema("Event start time as RFC3339 with timezone."),
-		"end_at":               stringArgSchema("Optional event end time as RFC3339 with timezone."),
+		"end_at":               stringArgSchema("Required end time for create, as RFC3339 with timezone."),
 		"from":                 stringArgSchema("Query start time as RFC3339 with timezone."),
 		"to":                   stringArgSchema("Query end time as RFC3339 with timezone."),
 		"all_day":              boolArgSchema("Whether the created event is all-day."),
@@ -184,7 +184,7 @@ type calendarArgs struct {
 func (t *CalendarTool) Call(ctx context.Context, input string) (string, error) {
 	var args calendarArgs
 	if err := json.Unmarshal([]byte(strings.TrimSpace(input)), &args); err != nil {
-		te := NewToolError(CodeInvalidArguments, fmt.Sprintf("invalid input: %v. Expected JSON like {\"action\":\"create\",\"title\":\"...\",\"start_at\":\"2026-06-02T15:00:00+08:00\"} or {\"action\":\"query\",\"from\":\"...\",\"to\":\"...\"}", err))
+		te := NewToolError(CodeInvalidArguments, fmt.Sprintf("invalid input: %v. Expected JSON like {\"action\":\"create\",\"title\":\"...\",\"start_at\":\"2026-06-02T15:00:00+08:00\",\"end_at\":\"2026-06-02T16:00:00+08:00\"} or {\"action\":\"query\",\"from\":\"...\",\"to\":\"...\"}", err))
 		SetToolError(ctx, te)
 		return toolErrorString(te), nil
 	}
@@ -209,8 +209,8 @@ func (t *CalendarTool) create(ctx context.Context, args calendarArgs) (string, e
 		SetToolError(ctx, te)
 		return toolErrorString(te), nil
 	}
-	if strings.TrimSpace(args.StartAt) == "" {
-		te := NewToolError(CodeInvalidArguments, "create requires a start_at time (RFC3339)")
+	if strings.TrimSpace(args.StartAt) == "" || strings.TrimSpace(args.EndAt) == "" {
+		te := NewToolError(CodeInvalidArguments, "create requires both start_at and end_at (RFC3339 with timezone)")
 		SetToolError(ctx, te)
 		return toolErrorString(te), nil
 	}

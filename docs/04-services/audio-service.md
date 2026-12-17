@@ -82,6 +82,7 @@ socket = "/run/audio_service/audio_service.sock"
 sample_rate = 16000
 channels = 1
 bit_width = 16
+mic_sensitivity = "low"
 ```
 
 In voice mode, the Agent uses the audio service to:
@@ -91,18 +92,60 @@ In voice mode, the Agent uses the audio service to:
 3. Detect speech boundaries with RKNN Silero VAD;
 4. Start a playback session and write PCM when playback is needed.
 
+Each time capture opens or reinitializes, the service writes both RV1106 ADC ALC
+controls through ALSA and reads them back before enabling capture. A failed write
+or readback stops initialization rather than silently using the boot gain (`26`).
+The service uses `10` for all three levels. Higher analog gain can clip the
+onboard speaker's echo before VQE, distorting it relative to the digital
+reference and causing the echo canceller to reset. Playback can start at any
+time, so the ADC setting stays fixed even between replies.
+
+After VQE, Low (also the default), Medium and High multiply PCM16 samples by
+8, 16 and 32 respectively, saturating at the PCM16 limits. This restores the
+nominal gain of the previous `22`/`26`/`30` ADC settings (1.5 dB per step).
+This is not a distance filter: quiet nearby speech also gets quieter.
+
+To verify the analog setting, look for `mic_gain_verified` in
+`/var/log/audio_service/audio_service.log` and check both controls during recording:
+
+```bash
+amixer -c rv1106acodec sget 'ADC ALC Left'
+amixer -c rv1106acodec sget 'ADC ALC Right'
+```
+
+## Compare board microphone recordings
+
+Open **Debug → Microphone** (`/debug#microphone`) in the Agent Web UI. Choose a
+mode, click **Start recording**, then **Stop recording** or wait 60 seconds.
+Play the latest clip for each mode in the browser or use **Download WAV**
+before leaving the tab. Both clips are 16 kHz mono PCM16. The Agent does not
+use the browser microphone, send audio to STT, or save the clips on the board.
+
+- **Processed** uses the normal voice path, including VQE/AEC, the configured
+  microphone sensitivity and DTLN when available.
+- **Raw** copies the ADC microphone channel without mixing in the digital
+  playback reference. It skips VQE/AEC, digital gain and DTLN, so it may sound
+  much quieter. The hardware gain stays at `10` in both modes.
+
+Update the Agent and `audio_service` together. The `start_debug_recording`
+socket operation takes `mode` (`processed` or `raw`) and refuses to replace an
+active recording. Finish any voice session first. Leaving the tab during
+capture cancels the recording.
+
 ## Capture Voice Processing (VQE)
 
-Every recording session enables the Rockchip VQE pipeline configured by
+Except for raw debug capture, recording sessions enable the Rockchip VQE pipeline configured by
 `/usr/share/aico/audio/config_aivqe.json`
 (`overlay-debian/usr/share/aico/audio/config_aivqe.json`). AEC uses the
 digital loopback of the playback path as its reference. The other enabled
 stages are residual echo suppression (`aes`), noise reduction (`anr`),
-automatic gain control (`agc`), and dereverberation (`dereverb`).
+and dereverberation (`dereverb`).
 
 Several settings in this file are tuned for capture quality with the onboard
 microphone:
 
+- `aes.thd_flag` enables harmonic echo suppression for distortion from the
+  onboard speaker. Hard suppression stays off to preserve speech during playback.
 - `howl` is disabled. The device never plays the microphone back through the
   speaker in real time, and with the speaker silent this stage added stationary
   tones (about 2.4, 4.0, 5.6, and 7.2 kHz) and raised the noise floor by about
@@ -110,19 +153,29 @@ microphone:
 - `anr.fGmin` is `0.2` (about -14 dB) instead of `0.01`. The lower floor
   gated the background to digital silence and cut weak syllables and word
   endings.
-- `agc.max_gain` is `12` dB instead of `25` dB to avoid amplifying residual
-  noise.
+- Automatic gain control (`agc`) is disabled by default so VQE does not boost
+  background speech during pauses. Adjust `mic_sensitivity` to change the
+  fixed gain after VQE.
 
-When retuning, compare recordings of the same speech with the speaker silent
-and while playing, and check both the background between words and quiet
-speech.
+Deploy the matching `config_aivqe.json` and `audio_service` together. The VQE
+profile ships with the base rootfs, so updating only the business package
+leaves the device's echo suppression and AGC settings unchanged.
+
+To check echo on a board, start `record-stream` before `play-stream` and
+keep recording until playback drains. Use a known speech clip with pauses,
+keep speaker volume and microphone sensitivity fixed, and leave the room
+quiet for the first pass. Compare the first 300 ms of each phrase as well as
+the whole recording against the idle noise floor. Check the audio service log
+for `echo canceller` reset warnings. Repeat with someone speaking over the
+clip: suppressing local speech is not a successful echo test. The CLI omits
+`mic_sensitivity`, so use the Agent to check Medium and High too.
 
 ## DTLN Noise Suppression (Enabled by Default)
 
-For mono PCM16 recording sessions at 16 or 24 kHz, the capture pipeline is:
+For processed mono PCM16 recording sessions at 16 or 24 kHz, the capture pipeline is:
 
 1. Hardware capture and the existing Rockchip VQE/AEC pipeline;
-2. Mono conversion to 16 kHz and DC high-pass filtering;
+2. Mono conversion to 16 kHz, sensitivity gain and DC high-pass filtering;
 3. Hybrid DTLN noise suppression (four RKNN gate graphs plus CPU float32 state
    and DSP);
 4. Conversion to the requested 16 or 24 kHz rate and delivery over the socket.
@@ -181,6 +234,25 @@ repeat the recording CLI example above. Check service logs for `dtln_enabled`
 in the default configuration and listen to quiet speech and word endings with
 playback both silent and active. Host tests cover streaming and failure
 handling; they cannot validate NPU inference or microphone quality.
+
+## Playback Loudness Normalization
+
+Before sending mono or stereo PCM16 to the player, `audio_service` adjusts
+speech toward an RMS level of -9 dBFS. This applies to all device playback,
+including streaming TTS, realtime replies, prompts and `play-stream`. Other
+sample formats pass through unchanged. The service does not change the
+user's volume setting or microphone gain.
+
+Each session measures 20 ms windows independently of provider packet sizes
+and flushes the last partial window at end of stream. The gain follows louder
+speech faster than quieter speech and stops adapting below -50 dBFS to avoid
+raising the gain during pauses. Both channels share a gain capped at 8× and
+further limited to keep sample peaks below full scale. Very quiet or peaky
+clips may therefore remain below the target.
+
+To check on a board, play the same speech at two different input levels with
+`play-stream`, keeping the speaker volume fixed. Compare the first syllable,
+pauses and word endings as well as the overall level.
 
 ## Volume
 

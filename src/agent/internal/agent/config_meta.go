@@ -63,21 +63,34 @@ func realtimeProviderEnumOptions() []EnumOption {
 	return options
 }
 
+func realtimeBackendAgentVisibility() *VisibleRule {
+	conditions := []Condition{eq("agent.input_mode", "realtime")}
+	for _, descriptor := range realtimevoice.ProviderDescriptors() {
+		if descriptor.NoTaskUpdates {
+			conditions = append(conditions, ne("voice_model_providers.type", descriptor.Name))
+		}
+	}
+	return all(conditions...)
+}
+
 func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	descriptors := realtimevoice.ProviderDescriptors()
 	placeholders := make([]ConditionalPlaceholder, 0, len(descriptors))
 	for _, descriptor := range descriptors {
+		provider := eq("voice_model_providers.type", descriptor.Name)
 		value := descriptor.ModelPlaceholder
 		if field == "voice" {
 			value = descriptor.VoicePlaceholder
+			if descriptor.Name == realtimevoice.ProviderQwen {
+				placeholders = append(placeholders, placeholderWhen(value, provider,
+					in("voice_model_providers.model", "", realtimevoice.DefaultQwenRealtimeModel)))
+				value = realtimevoice.LegacyQwenRealtimeVoice
+			}
 		}
 		if value == "" {
 			continue
 		}
-		placeholders = append(placeholders, ConditionalPlaceholder{
-			When:  VisibleRule{All: []Condition{eq("voice_model_providers.type", descriptor.Name)}},
-			Value: value,
-		})
+		placeholders = append(placeholders, placeholderWhen(value, provider))
 	}
 	return placeholders
 }
@@ -516,6 +529,9 @@ func ConfigMeta() ConfigMetadata {
 			{
 				Name: "audio",
 				Fields: []FieldMeta{
+					{Key: "mic_sensitivity", Label: "Microphone sensitivity", Widget: WidgetSelect,
+						Enum:    enumOptions(micSensitivityLow, micSensitivityMedium, micSensitivityHigh),
+						Default: defaults.Audio.MicSensitivity},
 					{Key: "socket", Widget: WidgetText, Default: defaults.Audio.Socket, Layout: "wide"},
 					{Key: "sample_rate", Widget: WidgetNumber, Default: defaults.Audio.SampleRate},
 					{Key: "channels", Widget: WidgetNumber, Default: defaults.Audio.Channels},
@@ -533,10 +549,10 @@ func ConfigMeta() ConfigMetadata {
 						Default:     defaults.VoiceModel.Provider,
 						VisibleWhen: all(eq("agent.input_mode", "realtime"))},
 					{Key: "use_backend_agent", Label: "Use Backend Agent", Widget: WidgetBoolean,
-						Help:        "Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for Moss Live, which always runs without the backend agent without rewriting this stored value.",
+						Help:        "Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for providers that cannot deliver task updates.",
 						Default:     defaults.VoiceModel.UseBackendAgent,
 						Advanced:    true,
-						VisibleWhen: all(eq("agent.input_mode", "realtime"), ne("voice_model_providers.type", "moss"))},
+						VisibleWhen: realtimeBackendAgentVisibility()},
 				},
 			},
 			{
@@ -580,7 +596,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "endpoint", Label: "WebSocket Endpoint", Widget: WidgetText, Layout: "wide",
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine"))},
 					{Key: "thinking_level", Label: "Thinking Level", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "", Label: "LOW (default)"},
@@ -613,17 +629,31 @@ func ConfigMeta() ConfigMetadata {
 						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
 					{Key: "turn_detection", Label: "Turn Detection", Widget: WidgetSelect,
 						Enum: []EnumOption{
+							// Listed first: an OpenAI-type provider shows its first choice as the default.
+							{Value: "semantic_vad", Label: "Semantic VAD", Providers: []string{"openai"}},
 							{Value: "server_vad", Label: "Server VAD"},
-							{Value: "smart_turn", Label: "Smart Turn"},
+							{Value: "smart_turn", Label: "Smart Turn", Providers: []string{"qwen"}},
+							{Value: "smart_turn_v2", Label: "Smart Turn v2", Providers: []string{"qwen"}},
 						},
 						Default: defaults.VoiceModel.TurnDetection, Advanced: true,
-						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai"))},
 					{Key: "turn_detection_threshold", Label: "Turn Detection Threshold", Widget: WidgetNumber,
-						Help: "Optional Qwen server_vad threshold. Leave empty to use the provider default.", Placeholder: "Default: 0.5", Nullable: true, Advanced: true,
-						VisibleWhen: all(eq("voice_model_providers.type", "qwen"), eq("voice_model_providers.turn_detection", "server_vad"))},
+						Help: "Optional turn detection threshold; lower is more sensitive. Leave empty to use the provider default.", Placeholder: "0.5", Nullable: true, Advanced: true,
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai"), ne("voice_model_providers.turn_detection", "semantic_vad"))},
 					{Key: "turn_detection_silence_ms", Label: "Turn Detection Silence (ms)", Widget: WidgetNumber,
-						Help: "Optional Qwen server_vad silence duration before completing a turn. Leave empty to use the provider default.", Placeholder: "Default: 800", Advanced: true,
-						VisibleWhen: all(eq("voice_model_providers.type", "qwen"), eq("voice_model_providers.turn_detection", "server_vad"))},
+						Help: "Optional server_vad silence duration before completing a turn. Leave empty to use the provider default.", Placeholder: "800", Advanced: true,
+						PlaceholderWhen: []ConditionalPlaceholder{placeholderWhen("500", eq("voice_model_providers.type", "openai"))},
+						VisibleWhen:     all(in("voice_model_providers.type", "qwen", "openai"), eq("voice_model_providers.turn_detection", "server_vad"))},
+					{Key: "turn_detection_eagerness", Label: "Turn Detection Eagerness", Widget: WidgetSelect,
+						Enum: []EnumOption{
+							{Value: "auto", Label: "Auto"},
+							{Value: "low", Label: "Low"},
+							{Value: "medium", Label: "Medium"},
+							{Value: "high", Label: "High"},
+						},
+						Default: "auto", Advanced: true,
+						Help:        "How quickly semantic_vad ends a turn. Low lets the user take their time; high replies sooner.",
+						VisibleWhen: all(eq("voice_model_providers.type", "openai"), eq("voice_model_providers.turn_detection", "semantic_vad"))},
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
 						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona.",
 						PlaceholderWhen: realtimeProviderPlaceholders("voice"),
@@ -700,9 +730,9 @@ func ConfigMeta() ConfigMetadata {
 			{
 				Name: "ota",
 				Fields: []FieldMeta{
-					{Key: "github_proxy_url", Label: "GitHub Proxy URL", Widget: WidgetText, Default: "",
-						Help:        "Optional proxy to accelerate GitHub downloads (e.g., https://gh-proxy.com/ or https://ghfast.top/)",
-						Placeholder: "Leave empty to disable",
+					{Key: "gateway_url", Label: "OTA Gateway", Widget: WidgetText, Default: defaults.OTA.GatewayURLOrDefault(),
+						Help:        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+						Placeholder: "https://ota.aico.link",
 						Layout:      "wide"},
 				},
 			},
@@ -798,11 +828,13 @@ func ConfigMeta() ConfigMetadata {
 						Enum:    enumOptions(SupportedTimezones()...),
 						Default: defaults.TimezoneOrDefault()},
 					{Key: "input_mode", Widget: WidgetSelect,
-						Enum:    enumOptions("stt", "realtime"),
-						Default: defaults.InputMode},
-					{Key: "tap_wakeup_enabled", Label: "Tap wakeup", Widget: WidgetBoolean,
-						Help:    "When on, the tap button can wake Aico. Turning it off disables only that button path, not other activation such as Realtime /api/chat.",
+						Enum:    enumOptions("realtime", "stt"),
+						Default: defaultInputMode},
+					{Key: "tap_wakeup_enabled", Label: "Double-tap wakeup", Widget: WidgetBoolean,
+						Help:    "Double-tap the button to wake Aico.",
 						Default: defaults.TapWakeupEnabledOrDefault()},
+					{Key: "keyword_wakeup_enabled", Label: "Keyword wakeup", Widget: WidgetBoolean,
+						Help: "Say the wake word to wake Aico.", Default: defaults.KeywordWakeupEnabledOrDefault()},
 					{Key: "mcp_enabled", Label: "MCP", Widget: WidgetBoolean,
 						Help:    "When on, Agent tools can be used over MCP.",
 						Default: defaults.MCPEnabledOrDefault()},

@@ -238,7 +238,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[model_settings.decision]`: optional decision model switch, provider, write-only API key, minimum confidence, and connection test; OpenRouter also exposes its model ID and Base URL
 - `[voice_settings.classic.stt]`: provider, language and STT options
 - `[voice_settings.classic.tts]`: provider and playback options
-- `[voice_settings.classic.audio]`: socket, sample_rate, channels, bit_width, backend
+- `[voice_settings.classic.audio]`: socket, sample_rate, channels, bit_width, backend, mic_sensitivity
 - `[voice_settings.classic.audio_archive]`: optional STT recording archive settings
 - `[voice_settings.realtime]`: selected realtime provider and session options
 - `[advanced_settings.hardware.frame_service]`: whether Frame Service keeps capture STREAMON between screenshots
@@ -392,6 +392,7 @@ min_speech_ms = 300
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 tap_wakeup_enabled = true
+keyword_wakeup_enabled = true
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -465,7 +466,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | Fraction of the usable model input budget that triggers deterministic cleanup of stale state snapshots and older tool exchanges, including while one long-running tool loop is still executing. It cleans down to 6/7 of the trigger (so the default cleans from 50% to ~43%). Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.5`. The effective value is capped at `context_compaction_threshold`, so this cheap deterministic pass always gets a chance to free tokens before the LLM summary runs. A value of `1` or greater is rejected, as are `nan` and `inf`; a legacy absolute token count (for example `12000`) is detected on load, logged, and replaced by the default. |
 | `context_prune_state_limit` | `6`                       | Runs the stale-state cleanup once more `<state>` messages than this carry a screenshot, keeping the latest state of the current turn; does not compact tool results. Must be `0` or greater; `0` uses `6` |
 | `context_compaction_threshold` | `0.8`                    | Fraction of the usable model input budget at which the conversation is summarized into a compaction message. Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.8`. Values of `1` or greater, `nan`, and `inf` are rejected. Compaction itself has no token target: the transcript is reduced structurally by retaining head and tail messages and replacing the middle with one LLM summary, so the post-compaction size follows from the summary rather than from a budget. |
-| `input_mode`                | unset / `stt` / `realtime`   | Voice mode: `stt` runs the STT/TTS voice loop, `realtime` uses a realtime voice model. `stt` requires `[voice_settings.classic.stt]` and `[...tts]`; `realtime` requires a realtime credential. When unset, the mode is inferred: `stt` when both an STT and a TTS provider are configured, otherwise `realtime` when the selected `voice_model` provider has an `api_key` (a key stored for another, unselected realtime provider does not count), otherwise voice is unavailable and only HTTP/Web UI reaches the Agent. Any other value (including the removed `text` and `audio` modes) is rejected |
+| `input_mode` | `realtime` (shipped default) / `stt` | An explicit `stt` selects Classic. At startup, `realtime` requires a usable `api_key` for the selected provider. If the key is unavailable or the mode is unset, the Agent selects automatically: Realtime with a usable key, then Classic if both STT and TTS are configured, otherwise HTTP/Web UI only. Other values, including `text` and `audio`, are rejected. |
 
 Before each model request, the Agent prunes stale state and older completed
 tool-call/result pairs, normally protecting the latest three exchanges.
@@ -503,8 +504,7 @@ outgrows a small device's memory long before the token trigger fires.
 ### Voice & VAD
 
 Unless noted otherwise, these fields apply to the `stt` input mode.
-`tap_wakeup_enabled` also applies in `realtime`: it gates the hardware tap
-button in both modes.
+`tap_wakeup_enabled` and `keyword_wakeup_enabled` also apply in `realtime`.
 
 | Field                           | Default                                                     | Description                                                                                                                                                                            |
 | ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -519,7 +519,8 @@ button in both modes.
 | `turn_detection_threshold`      | `0.5`                                                       | Smart Turn probability required to commit after short silence (used only when Smart Turn is enabled)                                                                                   |
 | `turn_detection_analyze_silence_ms` | `600`                                                   | Short silence before asking Smart Turn whether the turn is complete (used only when Smart Turn is enabled)                                                                             |
 | `turn_detection_silence_fallback_ms` | `3000`                                               | Force-commit after this much continuous silence even if Smart Turn is incomplete (used only when Smart Turn is enabled)                                                                |
-| `tap_wakeup_enabled`            | `true`                                                      | When on, the MCU touch-key event can wake Aico in Classic STT and Realtime. Turning it off disables only that button path—not ASR wakeup. Realtime `/api/chat` can still activate a session |
+| `tap_wakeup_enabled`            | `true`                                                      | Double-tap the device button to wake Aico. |
+| `keyword_wakeup_enabled`        | `true`                                                      | Say the wake word to wake Aico (MCU ASR event). |
 | `voice_followup_enabled`        | `true`                                                      | Classic continuous voice session after wakeup (Realtime-like shell). Set `false` for one utterance per wakeup                                                                          |
 | `voice_followup_timeout_ms`     | `5000`                                                      | Window to wait for a user follow-up after the Agent replies                                                                                                                            |
 | `voice_first_turn_timeout_ms`   | `10000`                                                     | Window to wait for the first utterance after wakeup                                                                                                                                    |
@@ -634,10 +635,13 @@ Only the `[model_settings.providers.<name>]` namespace is supported. The former
 `provider` field is still accepted as a read-time alias for `type`; saving always
 writes `type`, and `type` wins when both fields are present.
 
-A `provider` that is neither a section name nor a known provider type is
-rejected at load, so a typo or a reference left behind after deleting a section
-fails with a clear error instead of surfacing later when the model client is
-built. When a section is named exactly like a provider type, the section wins.
+A named record takes precedence over a built-in type with the same name.
+When reading an existing file, the Agent and Config Web ignore records whose
+provider type is not registered for that section. They clear selections that
+point to those records or resolve to neither a record nor a built-in type.
+The main model then uses the same defaults as an unconfigured device. The next
+successful settings change removes the obsolete records and their associated
+credentials from TOML. Reading the file or previewing a change does not rewrite it.
 
 ## `[model_settings.model]`
 
@@ -1033,27 +1037,29 @@ offline; it reads the key from `TYPESAFE_API_KEY`.
 | `channels`         | `1`                                     | Number of channels                                                                                                                                                                                                            |
 | `bit_width`        | `16`                                    | Bit width                                                                                                                                                                                                                     |
 | `backend`           | `auto`                                  | Recording and playback backend. `auto` uses `audio_service` on the board and host recorder/player commands in desktop/PC mode through the ADB input backend or environment bridge. Use `audio_service` or `local` to force both directions to one backend. |
+| `mic_sensitivity` | `low` | Choose `low`, `medium` or `high` in **Conversation & tools → Microphone sensitivity**. Low reduces pickup of distant voices when speaking close to the board. Classic and Realtime share this setting; it takes effect the next time the board microphone opens. It does not affect browser or PC microphones, wake word detection or speaker volume. |
 
 ## `[voice_settings.realtime]`
 
 This section selects a named realtime provider record used after a GPIO wakeup.
-It is active when `input_mode = "realtime"`; the
-mode, not API key presence, controls whether the daemon starts the realtime
-path. The daemon streams microphone PCM to the selected adapter and plays its
+The shipped profile selects Qwen Realtime using `$DASHSCOPE_API_KEY`. You can
+also enter a key in Config Web. An explicit `input_mode = "stt"` keeps Classic
+active even when a Realtime key is available. In Realtime mode, the daemon
+streams microphone PCM to the selected adapter and plays its
 response PCM through the board audio path.
 For providers with text-input capability, `/api/chat` can start a session and send the queued text as its first user message. Speko S2S is audio-first; its delegated native provider may expose optional text capabilities, but the board microphone path remains the canonical full-duplex path. The selected direct provider owns turn detection and interruption; Speko does not relay PCM or synthesize a separate VAD loop.
 Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen, Speko S2S, OpenAI Realtime, Google Gemini Live, and xAI Grok Voice.
+The current adapters are Qwen, Speko S2S, OpenAI Realtime, Google Gemini Live, xAI Grok Voice, Moss Live, and Volcengine Seed Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
 
 | Field | Default | Description |
 | ----- | ------- | ----------- |
-| `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss` values remain accepted for compatibility. |
+| `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare adapter types remain accepted for compatibility. |
 | `enable_speech_emotion` | `true` | Enable realtime speech emotion (sent to Qwen). When omitted, the daemon sends `true`; set `false` to disable it. |
 | `input_audio_format` / `output_audio_format` | `pcm` | Audio formats accepted by the realtime API. |
 
@@ -1072,9 +1078,8 @@ api_key = "$DASHSCOPE_API_KEY"
 model = "qwen-audio-3.0-realtime-plus"
 region = "cn-beijing"
 voice = "longanqian"
-turn_detection = "server_vad"
+turn_detection = "smart_turn_v2"
 turn_detection_threshold = 0.5
-turn_detection_silence_ms = 800
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -1105,22 +1110,41 @@ type = "moss"
 api_key = "$MOSS_API_KEY"
 model = "moss-live-1.0"
 
+[voice_settings.realtime.providers.seed]
+type = "volcengine"
+api_key = "$VOLCENGINE_SPEECH_API_KEY"
+model = "1.3.0.0"
+voice = "zh_female_xiaohe_jupiter_bigtts"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
 
+To use [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md),
+select `provider = "seed"` above or choose **Volcengine · Doubao Seed Realtime**
+in Config Web. Use a **Volcengine Speech API key**, not an Ark model key.
+The model and voice shown are the defaults. The adapter connects to
+`wss://openspeech.bytedance.com/api/v3/realtime` and accepts a custom voice ID.
+Use the device or browser microphone; typed prompts are not supported.
+With a backend model configured, Seed can delegate tasks to Workers and
+announce the results during the call. It uses `speech_text_buffer.commit`
+for both task reports and voice notifications, without another user turn.
+
 | Field | Providers | Description |
 | ----- | --------- | ----------- |
-| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss`. |
+| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, or `volcengine`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
+| `voice` | Qwen | The default voice is `Tina` for `qwen3.8-omni-flash-realtime` and `longanqian` for older models. |
 | `workspace_id` / `region` | Qwen | Optional DashScope routing settings. |
-| `turn_detection` | Qwen | Qwen turn detector: `server_vad` (default) or `smart_turn`. Config Web exposes this under the provider's Advanced Settings. |
-| `turn_detection_threshold` | Qwen `server_vad` | Optional Qwen VAD threshold; leave unset to use the service default. Ignored by `smart_turn`. |
-| `turn_detection_silence_ms` | Qwen `server_vad` | Optional silence duration before Qwen completes a turn; leave unset to use the service default. Ignored by `smart_turn`. |
+| `turn_detection` | Qwen | Choose `smart_turn_v2` (default), `smart_turn`, or `server_vad` in the provider's Advanced Settings. On `qwen3.8-omni-flash-realtime`, both smart modes use `semantic_vad`. `server_vad` ends a turn after a fixed silence. On older models, the smart modes judge whether the utterance is semantically complete and ignore fillers. `smart_turn_v2` adds conversation context to filter nearby speech. |
+| `turn_detection` | OpenAI | OpenAI turn detector: `semantic_vad` (default) or `server_vad`. `semantic_vad` uses a turn detection model to judge whether the user has finished, so a trailing "uhm" waits longer. |
+| `turn_detection_threshold` | Qwen and OpenAI `server_vad` | Optional detection threshold; lower is more sensitive. Qwen accepts [-1, 1], OpenAI [0, 1]. Leave unset to use the service default. |
+| `turn_detection_silence_ms` | Qwen and OpenAI `server_vad` | Optional silence duration before the service completes a turn; leave unset to use the service default. Not sent in the Qwen smart modes. |
+| `turn_detection_eagerness` | OpenAI `semantic_vad` | `auto` (default, same as `medium`), `low`, `medium`, or `high`. `low` lets the user take their time; `high` ends turns sooner. Settings for the mode that is not selected stay stored but are not sent. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
 | `realtime_protocol` | OpenAI | OpenAI Realtime wire schema: empty or `ga` (default) uses the current GA session payload; `legacy` (alias `beta`) uses the older `modalities`, `input_audio_format`, and `output_audio_format` fields required by some compatible gateways. Set this explicitly; the endpoint URL is never used to infer the protocol. |
 | `use_backend_agent` | realtime mode (`[voice_settings.realtime]`) | Controls tool ownership: omitted/`true` (default) enables the backend agent and exposes its communication tools (`*_agent_task`); when omitted and the backend model (`[model_settings.model]`) has no usable credential, the runtime falls back to `false` so delegated tasks do not fail; `false` disables agent communication tools and exposes the runtime tools that the backend agent would otherwise use directly to the realtime model. This setting does not control provider reasoning, which remains a provider/model capability. Moss Live always runs with an effective `false` (no task-update text injection) without rewriting the stored value, hides the Config Web toggle, and still caps client tools at 32 when running without the backend agent (dropping lower-priority tools when the catalog is larger). |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
@@ -1268,10 +1292,11 @@ use `type`, while the selected record name remains in the parent section's
 rejected. Existing TOML files may still be normalized on save so credentials are
 preserved while the file is converted to the canonical layout.
 
-An unresolvable reference does not stop the device from booting: voice is
-optional at runtime, so a stale name is reported and the agent starts without
-voice. Config Web rejects such a reference when saving, while the form is
-still on screen.
+The same cleanup applies separately to STT, TTS, and Realtime. If a removed
+selection is required by the active voice mode, the Agent clears `input_mode`
+and follows the usual fallback rules: prefer Realtime with a credential, then
+a configured Classic pair, otherwise no voice. Valid records are unaffected.
+Config Web still rejects new selections that do not resolve to a supported provider.
 
 ## `[voice_settings.classic.stt]` and `[voice_settings.classic.tts]`
 
@@ -1495,6 +1520,15 @@ configured proxy is therefore trusted: the scraper may connect to it even on
 loopback or the LAN, and the proxy is responsible for refusing private,
 loopback, and link-local destinations if that protection is needed. The local
 proxy at `127.0.0.1:18080` and its upstreams do not filter destinations.
+
+A long page is returned in parts of at most about 6,000 bytes and 1,500
+estimated tokens, each ending with the byte offset of the next part and a
+`page` value that identifies the page text. Calling `web_scraper` again with
+the same `url`, `offset` and `page` reads on, so every worker can read the
+whole page without shell access or saved tool-result files. Recently fetched
+pages are reused for continuations. If the page has to be fetched again and
+its text no longer matches `page`, the call fails and asks for a fresh read
+from the start instead of applying the old offset to different text.
 
 Per-Wi-Fi policies are configured in the Config Web connection dialog and
 stored in `/userdata/system/wifi-proxies.json` with mode `0600`. Setting

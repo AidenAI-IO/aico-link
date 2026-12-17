@@ -35,7 +35,7 @@ jobs:
       github.ref_name == 'main' &&
       !(github.event_name != 'workflow_dispatch' &&
         !(github.event_name == 'schedule' && vars.AUTO_IMPROVE_ENABLED == 'true'))
-    runs-on: ${{ vars.AICO_RUNNER_PRIMARY || 'aiden-hosted-02' }}
+    runs-on: aiden-hosted-02
     timeout-minutes: 150
     env:
       https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}

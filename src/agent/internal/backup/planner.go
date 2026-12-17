@@ -335,7 +335,7 @@ func (p *Planner) planOTASettings(ctx context.Context, component ComponentID, so
 		return nil, fmt.Errorf("parse OTA configuration: %w", err)
 	}
 	settings := make(map[string]any)
-	for _, key := range []string{"manifest_url", "github_proxy_url", "github_token"} {
+	for _, key := range []string{"manifest_url", "github_token"} {
 		if value, ok := config[key].(string); ok && strings.TrimSpace(value) != "" {
 			settings[key] = value
 		}

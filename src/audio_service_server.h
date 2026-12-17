@@ -21,7 +21,7 @@ public:
 private:
     void handle_request(const UdsMessage& request, int fd);
 
-    void handle_start_recording(const UdsMessage& req, int fd);
+    void handle_start_recording(const UdsMessage& req, int fd, AudioSessionManager::RecordingMode mode);
     void handle_read_record_chunk(const UdsMessage& req, int fd);
     void handle_stop_recording(const UdsMessage& req, int fd);
     void handle_start_playback(const UdsMessage& req, int fd);

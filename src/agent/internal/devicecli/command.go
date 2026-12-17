@@ -210,8 +210,8 @@ func appFlagFields(command string, args []string) (map[string]any, error) {
 	case "calendar query":
 		required = "from to"
 	case "calendar create":
-		required = "title start-at"
-		optional = "end-at all-day location notes alarm-minutes-before"
+		required = "title start-at end-at"
+		optional = "all-day location notes alarm-minutes-before"
 	case "calendar delete":
 		required = "event-id"
 	case "contacts query":

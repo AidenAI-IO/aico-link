@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ type promptSoundKind int
 const (
 	promptSoundRecordingStart promptSoundKind = iota
 	promptSoundAgentSend
+	promptSoundSessionEnd
 
 	promptSoundSampleRate = 16000
 	promptSoundChannels   = 1
@@ -25,6 +27,17 @@ const (
 	promptSoundSettleDelay  = 450 * time.Millisecond
 	promptSoundRetryDelay   = 150 * time.Millisecond
 )
+
+// Wakeup cue in 16 kHz mono s16le.
+//
+//go:embed wakeup.pcm
+var wakeupPromptPCM []byte
+
+// Kenney Interface Sounds, Audio/minimize_006.ogg (CC0), trimmed and resampled.
+// https://opengameart.org/content/interface-sounds
+//
+//go:embed session_end.pcm
+var sessionEndPromptPCM []byte
 
 func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind, wait bool) error {
 	if audio == nil {
@@ -93,7 +106,7 @@ func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind pr
 	}
 
 	if wait {
-		if err := waitPromptPlayback(ctx, audio); err != nil {
+		if err := waitPromptPlayback(ctx, audio, kind); err != nil {
 			return err
 		}
 	}
@@ -127,15 +140,19 @@ func startPromptPlayback(audio tts.AudioServiceBackend, format tts.AudioFormat, 
 	return audio.StartPlayback(format)
 }
 
-func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend) error {
-	if service, ok := unwrapVoiceSessionPlayback(audio).(*audioBackend); ok && service.c != nil {
+func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind) error {
+	if drainer, ok := unwrapVoiceSessionPlayback(audio).(interface{ WaitForPlaybackDrain(context.Context) error }); ok {
 		waitCtx, cancel := context.WithTimeout(ctx, promptSoundDrainTimeout)
 		defer cancel()
-		if err := waitForPlaybackDrain(waitCtx, service.c, promptSoundDrainTimeout); err != nil {
+		if err := drainer.WaitForPlaybackDrain(waitCtx); err != nil {
 			return err
 		}
 	}
 
+	// No microphone follows the end cue, so there is no echo to settle.
+	if kind == promptSoundSessionEnd {
+		return nil
+	}
 	timer := time.NewTimer(promptSoundSettleDelay)
 	defer timer.Stop()
 
@@ -154,6 +171,8 @@ func retryablePromptStartPlaybackError(err error) bool {
 
 func promptSoundPCM(kind promptSoundKind) []byte {
 	switch kind {
+	case promptSoundSessionEnd:
+		return sessionEndPromptPCM
 	case promptSoundAgentSend:
 		return synthPromptPCM([]promptTone{
 			{frequency: 740, duration: 55 * time.Millisecond},
@@ -161,11 +180,7 @@ func promptSoundPCM(kind promptSoundKind) []byte {
 			{frequency: 980, duration: 70 * time.Millisecond},
 		})
 	default:
-		return synthPromptPCM([]promptTone{
-			{frequency: 980, duration: 70 * time.Millisecond},
-			{frequency: 0, duration: 18 * time.Millisecond},
-			{frequency: 1240, duration: 70 * time.Millisecond},
-		})
+		return wakeupPromptPCM
 	}
 }
 

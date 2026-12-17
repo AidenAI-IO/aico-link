@@ -166,7 +166,7 @@ http://192.168.42.1
 - `[model_settings.decision]`：可选的决策模型开关、提供商、只写的 API key、最低置信度和连接测试；OpenRouter 还会暴露其模型 ID 和 Base URL
 - `[voice_settings.classic.stt]`：提供商、语言和 STT 选项
 - `[voice_settings.classic.tts]`：提供商和播放选项
-- `[voice_settings.classic.audio]`：socket、sample_rate、channels、bit_width、backend
+- `[voice_settings.classic.audio]`：socket、sample_rate、channels、bit_width、backend、mic_sensitivity
 - `[voice_settings.classic.audio_archive]`：可选的 STT 录音归档设置
 - `[voice_settings.realtime]`：所选的实时语音提供商和会话选项
 - `[advanced_settings.hardware.frame_service]`：Frame Service 是否在两次截图之间保持采集 STREAMON
@@ -320,6 +320,7 @@ min_speech_ms = 300
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 tap_wakeup_enabled = true
+keyword_wakeup_enabled = true
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -393,7 +394,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | 可用模型输入预算的比例，达到时触发对过期状态快照和较早工具交换的确定性清理，包括在一个长时间运行的工具循环仍在执行时。它会清理到触发值的 6/7（因此默认从 50% 清理到约 43%）。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.5`。有效值的上限为 `context_compaction_threshold`，因此这一廉价的确定性清理总能在 LLM 摘要运行之前有机会释放 token。`1` 或更大的值会被拒绝，`nan` 和 `inf` 同样会被拒绝；旧版的绝对 token 数（例如 `12000`）会在加载时被检测出来、记录日志并替换为默认值。 |
 | `context_prune_state_limit` | `6`                       | 当带截图的 `<state>` 消息数量超过此值时运行过期状态清理，保留当前轮次的最新状态；不会压缩工具结果。必须为 `0` 或更大；`0` 表示使用 `6` |
 | `context_compaction_threshold` | `0.8`                    | 可用模型输入预算的比例，达到时将对话总结为一条压缩消息。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.8`。`1` 或更大的值、`nan` 和 `inf` 都会被拒绝。压缩本身没有 token 目标：对话记录通过保留头部和尾部消息、并用一条 LLM 摘要替换中间部分来结构化地缩减，因此压缩后的大小取决于摘要，而不是某个预算。 |
-| `input_mode`                | 未设置 / `stt` / `realtime`   | 语音模式：`stt` 运行 STT/TTS 语音循环，`realtime` 使用实时语音模型。`stt` 需要 `[voice_settings.classic.stt]` 和 `[...tts]`；`realtime` 需要实时语音凭据。未设置时会自动推断：同时配置了 STT 和 TTS provider 时为 `stt`；否则当所选 `voice_model` provider 设置了 `api_key` 时为 `realtime`（为其他未选中的实时语音 provider 保存的 key 不算）；否则语音不可用，只能通过 HTTP/Web UI 访问 Agent。其他取值（包括已移除的 `text` 和 `audio` 模式）都会被拒绝 |
+| `input_mode` | `realtime`（随附配置默认值）/ `stt` | 显式设置 `stt` 时使用 Classic。启动时，`realtime` 要求所选提供商的 `api_key` 可用。如果密钥不可用或未设置模式，Agent 会自动选择：优先使用有可用密钥的 Realtime；其次，在同时配置了 STT 和 TTS 时使用 Classic；否则只能通过 HTTP/Web UI 访问。其他取值（包括 `text` 和 `audio`）会被拒绝。 |
 
 在每次模型请求之前，Agent 会清理过期状态和较早的已完成工具调用/结果对，通常会保护最近的三次交换。然后应用基于阈值的对话总结，并重新检查任何被改写的上下文。硬性输入预算检查包含工具 schema，必要时可以清理受保护的交换。如果确定性清理不够，即使启用了提供商管理的压缩，它也会尝试进行对话总结。如果请求仍然放不下，本次运行会返回本地预算错误；失败的硬预算准备不会激活其候选会话修订版本。其摘要分块暂存在内存中，只有在修订版本被接受并激活后才会持久化，因此被拒绝的恢复尝试不会产生重复的可搜索历史。分块持久化失败会被记录日志，但不会撤销已接受的修订版本；完整历史仍保留在父对话记录中。成功的修订版本会在磁盘上保留原始对话记录，并重置提供商的响应锚点。
 
@@ -409,7 +410,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 
 ### 语音与 VAD
 
-除非另有说明，这些字段适用于 `stt` 输入模式。`tap_wakeup_enabled` 也适用于 `realtime`：它在两种模式下都控制硬件触摸按键。
+除非另有说明，这些字段适用于 `stt` 输入模式。`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 也适用于 `realtime`。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -424,7 +425,8 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `turn_detection_threshold`      | `0.5`                                                       | 短暂静音后提交所需的 Smart Turn 概率（仅在启用 Smart Turn 时使用） |
 | `turn_detection_analyze_silence_ms` | `600`                                                   | 询问 Smart Turn 该轮是否结束之前的短暂静音时长（仅在启用 Smart Turn 时使用） |
 | `turn_detection_silence_fallback_ms` | `3000`                                               | 连续静音达到此时长后强制提交，即使 Smart Turn 判断未结束（仅在启用 Smart Turn 时使用） |
-| `tap_wakeup_enabled`            | `true`                                                      | 开启时，MCU 触摸按键事件可以在 Classic STT 和 Realtime 中唤醒 Aico。关闭后只禁用该按键路径——不影响 ASR 唤醒。Realtime 的 `/api/chat` 仍可激活会话 |
+| `tap_wakeup_enabled`            | `true`                                                      | 双击设备按键即可唤醒 Aico。 |
+| `keyword_wakeup_enabled`        | `true`                                                      | 允许说出唤醒词唤醒 Aico（MCU ASR 事件）。 |
 | `voice_followup_enabled`        | `true`                                                      | 唤醒后的 Classic 连续语音会话（类似 Realtime 的外壳）。设置为 `false` 则每次唤醒只处理一句话 |
 | `voice_followup_timeout_ms`     | `5000`                                                      | Agent 回复后等待用户追问的时间窗口 |
 | `voice_first_turn_timeout_ms`   | `10000`                                                     | 唤醒后等待第一句话的时间窗口 |
@@ -513,7 +515,7 @@ model = "gpt-5.5"
 
 只支持 `[model_settings.providers.<name>]` 命名空间。以前的 `[providers.<name>]` 命名空间会被拒绝并报错。记录级的 `provider` 字段仍作为 `type` 的读取时别名被接受；保存时始终写入 `type`，两个字段同时存在时以 `type` 为准。
 
-既不是小节名称也不是已知提供商类型的 `provider` 会在加载时被拒绝，因此拼写错误或删除小节后遗留的引用会给出明确的错误，而不是等到构建模型客户端时才暴露。当某个小节的名称与提供商类型完全相同时，以小节为准。
+具名记录优先于同名的内置提供商类型。读取已有配置时，Agent 和 Config Web 会忽略提供商类型未在对应小节注册的记录。如果当前选择指向这类记录，或既不匹配记录也不匹配内置类型，就会清除该选择。主模型随后使用与未配置设备相同的默认值。下次成功更改设置时，系统会从 TOML 中移除失效记录及其关联凭据。读取文件或预览更改不会改写文件。
 
 ## `[model_settings.model]`
 
@@ -717,19 +719,20 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 | `channels`         | `1`                                     | 声道数 |
 | `bit_width`        | `16`                                    | 位宽 |
 | `backend`           | `auto`                                  | 录音和播放后端。`auto` 在开发板上使用 `audio_service`，在桌面/PC 模式下通过 ADB 输入后端或环境桥接使用主机的录音/播放命令。使用 `audio_service` 或 `local` 可强制两个方向使用同一个后端。 |
+| `mic_sensitivity` | `low` | 在「对话与工具 → 麦克风灵敏度」中选择 `low`（低）、`medium`（中）或 `high`（高）。低档适合近距离说话，可减少远处人声干扰。经典模式和实时模式共用此设置，下次开启板载麦克风时生效。不会改变浏览器或电脑的麦克风、唤醒词检测或扬声器音量。 |
 
 ## `[voice_settings.realtime]`
 
-本小节选择 GPIO 唤醒后使用的具名实时语音提供商记录。它在 `input_mode = "realtime"` 时生效；决定守护进程是否启动实时语音路径的是模式，而不是是否存在 API key。守护进程将麦克风 PCM 流式发送给所选适配器，并通过开发板音频路径播放其响应 PCM。
+本小节选择 GPIO 唤醒后使用的具名实时语音提供商记录。随附配置默认选择 Qwen Realtime，使用 `$DASHSCOPE_API_KEY`，也可以在 Config Web 中填写密钥。显式设置 `input_mode = "stt"` 时，即使实时语音密钥可用，仍会使用 Classic。实时语音模式下，守护进程将麦克风 PCM 流式发送给所选适配器，并通过开发板音频路径播放其响应 PCM。
 对于具备文本输入能力的提供商，`/api/chat` 可以启动会话，并将排队的文本作为其第一条用户消息发送。Speko S2S 以音频为先；它所委托的原生提供商可能暴露可选的文本能力，但开发板麦克风路径仍是标准的全双工路径。所选的直连提供商负责轮次检测和打断；Speko 不中继 PCM，也不会另外合成一个 VAD 循环。
 使用 `input_mode = "stt"` 可选择现有的 VAD/STT/LLM/TTS 唤醒循环。
 当 `agent.input_mode = "realtime"` 时，Config Web 会渲染选择器。提供商凭据和模型设置位于 `[voice_settings.realtime.providers.<name>]` 中，因此切换选择器永远不会覆盖其他提供商已保存的配置。
-当前的适配器包括 Qwen、Speko S2S、OpenAI Realtime、Google Gemini Live 和 xAI Grok Voice。
+当前的适配器包括 Qwen、Speko S2S、OpenAI Realtime、Google Gemini Live、xAI Grok Voice、Moss Live 和火山引擎 Seed Realtime。
 会话始终以内置的实时语音指令开始。如果 `[conversation_settings.agent].prompt` 非空，它会被追加在该基础指令之后，而不会替换它。
 
 | 字段 | 默认值 | 说明 |
 | ----- | ------- | ----------- |
-| `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍接受裸值 `qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
+| `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍可直接填写适配器类型。 |
 | `enable_speech_emotion` | `true` | 启用实时语音情感（发送给 Qwen）。省略时守护进程发送 `true`；设为 `false` 可关闭。 |
 | `input_audio_format` / `output_audio_format` | `pcm` | 实时语音 API 接受的音频格式。 |
 
@@ -746,9 +749,8 @@ api_key = "$DASHSCOPE_API_KEY"
 model = "qwen-audio-3.0-realtime-plus"
 region = "cn-beijing"
 voice = "longanqian"
-turn_detection = "server_vad"
+turn_detection = "smart_turn_v2"
 turn_detection_threshold = 0.5
-turn_detection_silence_ms = 800
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -779,22 +781,40 @@ type = "moss"
 api_key = "$MOSS_API_KEY"
 model = "moss-live-1.0"
 
+[voice_settings.realtime.providers.seed]
+type = "volcengine"
+api_key = "$VOLCENGINE_SPEECH_API_KEY"
+model = "1.3.0.0"
+voice = "zh_female_xiaohe_jupiter_bigtts"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
 
+要使用[豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)，
+请将上面的选择改为 `provider = "seed"`，或在 Config Web 中选择**火山引擎 · 豆包 Seed Realtime**。
+请使用**火山引擎语音服务的 API Key**，而不是方舟模型的密钥。
+示例中的模型和音色均为默认值。适配器连接到
+`wss://openspeech.bytedance.com/api/v3/realtime`，支持自定义音色 ID。
+请使用设备或浏览器的麦克风对话；不支持文字提问。
+配置后端模型后，Seed 可以把任务委派给 Worker，并在通话中主动播报结果。
+任务汇报和语音通知均使用 `speech_text_buffer.commit`，无需用户再次开口。
+
 | 字段 | 提供商 | 说明 |
 | ----- | --------- | ----------- |
-| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
+| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss` 或 `volcengine`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
+| `voice` | Qwen | `qwen3.8-omni-flash-realtime` 的默认音色为 `Tina`，旧模型的默认音色为 `longanqian`。 |
 | `workspace_id` / `region` | Qwen | 可选的 DashScope 路由设置。 |
-| `turn_detection` | Qwen | Qwen 轮次检测器：`server_vad`（默认）或 `smart_turn`。Config Web 在该提供商的高级设置中暴露此项。 |
-| `turn_detection_threshold` | Qwen `server_vad` | 可选的 Qwen VAD 阈值；不设置则使用服务默认值。`smart_turn` 会忽略此项。 |
-| `turn_detection_silence_ms` | Qwen `server_vad` | 可选的 Qwen 结束一个轮次之前的静音时长；不设置则使用服务默认值。`smart_turn` 会忽略此项。 |
+| `turn_detection` | Qwen | 在提供商的高级设置中选择 `smart_turn_v2`（默认）、`smart_turn` 或 `server_vad`。`qwen3.8-omni-flash-realtime` 的两种智能模式均使用 `semantic_vad`。`server_vad` 在固定静音时长后结束轮次。旧模型的智能模式会判断这句话在语义上是否完整，并忽略“嗯”“啊”等附和声。`smart_turn_v2` 额外结合对话上下文，过滤身边其他人的说话。 |
+| `turn_detection` | OpenAI | OpenAI 轮次检测器：`semantic_vad`（默认）或 `server_vad`。`semantic_vad` 用轮次检测模型判断用户是否说完，结尾拖着“嗯……”时会多等一会儿。 |
+| `turn_detection_threshold` | Qwen 与 OpenAI 的 `server_vad` | 可选的检测阈值，越低越灵敏。Qwen 取值 [-1, 1]，OpenAI 取值 [0, 1]。不设置则使用服务默认值。 |
+| `turn_detection_silence_ms` | Qwen 与 OpenAI 的 `server_vad` | 可选的结束一个轮次之前的静音时长；不设置则使用服务默认值。Qwen 智能模式下不会发送此项。 |
+| `turn_detection_eagerness` | OpenAI 的 `semantic_vad` | `auto`（默认，等同 `medium`）、`low`、`medium` 或 `high`。`low` 让用户慢慢说，`high` 更快结束轮次。未选中模式的设置会保留，但不会发送。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
 | `realtime_protocol` | OpenAI | OpenAI Realtime 线路 schema：空值或 `ga`（默认）使用当前 GA 会话负载；`legacy`（别名 `beta`）使用某些兼容网关所需的较旧的 `modalities`、`input_audio_format` 和 `output_audio_format` 字段。请显式设置；永远不会根据端点 URL 推断协议。 |
 | `use_backend_agent` | 实时模式（`[voice_settings.realtime]`） | 控制工具归属：省略/`true`（默认）会启用后台 Agent 并暴露其通信工具（`*_agent_task`）；省略时如果后台模型（`[model_settings.model]`）没有可用凭据，运行时会回退为 `false`，以免委派的任务失败；`false` 会禁用 Agent 通信工具，并将原本由后台 Agent 直接使用的运行时工具暴露给实时语音模型。此设置不控制提供商的推理，推理仍是提供商/模型的能力。Moss Live 始终以有效值 `false` 运行（不注入任务更新文本），但不改写已存储的值，会隐藏 Config Web 开关，并且在没有后台 Agent 运行时仍将客户端工具上限设为 32 个（目录更大时丢弃优先级较低的工具）。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
@@ -923,7 +943,7 @@ language = "zh"
 
 Config Web 的请求契约只接受标准的提供商记录。记录使用 `type`，所选记录的名称仍保留在父小节的 `provider` 字段中。已停用的记录别名和扁平的凭据请求字段会被拒绝。现有的 TOML 文件在保存时仍可能被规范化，以便在将文件转换为标准布局的同时保留凭据。
 
-无法解析的引用不会阻止设备启动：语音在运行时是可选的，因此过期的名称会被报告，Agent 会在没有语音的情况下启动。Config Web 会在保存时、表单仍在屏幕上时拒绝这样的引用。
+STT、TTS 和 Realtime 分别按上述规则清理。如果当前语音模式依赖已清除的选择，Agent 会清除 `input_mode`，然后按默认规则选择模式：优先使用有可用凭据的 Realtime，其次使用已配置的 Classic 组合，否则不启用语音。有效记录不受影响。对于新提交的选择，如果无法解析为受支持的提供商，Config Web 仍会拒绝保存。
 
 ## `[voice_settings.classic.stt]` 和 `[voice_settings.classic.tts]`
 
@@ -1128,6 +1148,8 @@ OPENROUTER_API_KEY=...
 Agent 的 HTTP 客户端（包括 Google Cloud 和 OpenRouter TTS 适配器）使用与请求协议对应的代理，并回退到 `ALL_PROXY`。WebSocket 客户端（包括实时 STT 客户端以及 Fish Audio、MiniMax 和火山引擎 TTS 适配器）优先使用 `HTTPS_PROXY`，其次是 `HTTP_PROXY`，然后是 `ALL_PROXY`。它们都会直接连接匹配 `NO_PROXY` 的主机（即使代理是 SOCKS5），并在设置了代理 URL 但没有 `NO_PROXY` 时使用默认的私有网络绕过列表。阿里云 TTS 适配器始终直连。
 
 `web_scraper` 工具会拒绝本身是或解析为回环、私有或链路本地地址的目标，并以同样的方式检查每一次重定向。当请求经由代理转发时，抓取器会用开发板的 DNS 检查目标名称，但代理会再次解析它并自行连接。因此配置的代理是受信任的：即使代理位于回环地址或局域网上，抓取器也可以连接它；如果需要这层保护，应由代理负责拒绝私有、回环和链路本地目标。`127.0.0.1:18080` 上的本地代理及其上游不会过滤目标地址。
+
+较长的页面会分段返回，每段最多约 6,000 字节、1,500 个估算 token，末尾注明下一段的字节偏移，以及标识页面内容的 `page` 值。用同一个 `url`、`offset` 和 `page` 再次调用 `web_scraper` 即可继续读取，因此任何 Worker 都能读完整个页面，不需要 shell 或保存下来的工具结果文件。续读时会复用最近抓取的页面；如果需要重新抓取，而页面内容已和 `page` 不一致，调用会失败并要求从头读取，而不会把旧的偏移套用到不同的内容上。
 
 按 Wi-Fi 的策略在 Config Web 的连接对话框中配置，并以 `0600` 权限存储在 `/userdata/system/wifi-proxies.json` 中。在系统环境中设置 `AICO_WIFI_PROXY_ENABLED=0` 是一种紧急绕过手段，在受影响的服务或 shell 重启后，会恢复直接使用原始环境代理变量。
 

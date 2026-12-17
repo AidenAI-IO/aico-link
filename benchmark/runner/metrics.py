@@ -233,6 +233,26 @@ def derive_episode_metrics(episode: Mapping[str, Any] | None) -> dict[str, Any]:
             and math.isfinite(cost) and cost >= 0 and complete_billing):
         metrics["cost_usd"] = cost
         metrics["cost_source"] = extra.get("cost_source") or "episode_reported"
+    if extra.get("metrics_incomplete") is True or "delegated_task_ids" in episode:
+        # Delegated runs cannot fall back to foreground-only public history
+        # usage/cost; keep missing or incomplete aggregate fields unknown.
+        for key in (
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "cached_input_tokens",
+            "reasoning_tokens",
+            "llm_calls",
+            "llm_time_ms",
+            "vision_llm_calls",
+            "vision_llm_time_ms",
+            "cost_usd",
+            "cost_source",
+        ):
+            if extra.get("metrics_incomplete") is True:
+                metrics[key] = None
+            else:
+                metrics.setdefault(key, None)
     events = episode.get("events") if isinstance(episode.get("events"), list) else []
     device_execution_ms = 0
     device_actions_seen = 0
@@ -287,17 +307,25 @@ def derive_episode_metrics(episode: Mapping[str, Any] | None) -> dict[str, Any]:
                 first_error_ref = f"episode.json#/events/{index}"
                 first_error_stage = ("device_execution" if is_device_action or any(c.is_error for c in cli_actions)
                                      else "unknown")
-    if cli_evidence_seen or fold_seen:
-        metrics["device_actions"] = direct_action_calls + cli_action_count
-    metrics["device_execution_ms"] = (
-        device_execution_ms
-        if events and device_actions_seen == device_durations_seen
-        else None
-    )
-    if events:
-        metrics["tool_errors"] = tool_errors
-    if replan_seen:
-        metrics["replan_count"] = replan_count
+    if episode.get("events_incomplete") is True:
+        # Partial event timelines cannot report complete totals; keep them unknown
+        # rather than undercounting device actions, latency, or tool errors.
+        metrics["device_actions"] = None
+        metrics["device_execution_ms"] = None
+        metrics["tool_errors"] = None
+        metrics["replan_count"] = None
+    else:
+        if cli_evidence_seen or fold_seen:
+            metrics["device_actions"] = direct_action_calls + cli_action_count
+        metrics["device_execution_ms"] = (
+            device_execution_ms
+            if events and device_actions_seen == device_durations_seen
+            else None
+        )
+        if events:
+            metrics["tool_errors"] = tool_errors
+        if replan_seen:
+            metrics["replan_count"] = replan_count
     if first_error_ref is not None:
         metrics["failure_event_ref"] = first_error_ref
         metrics["first_failure_stage"] = first_error_stage

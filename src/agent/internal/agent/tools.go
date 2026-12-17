@@ -35,7 +35,10 @@ type ToolSet struct {
 	// board's USB gadget profile, so bridge input bypasses local iOS isolation.
 	iosKeyboardIsolationOptional bool
 	searchOpenTool               *appSearchOpenTool
-	skillInstallClient           *http.Client
+	// enterTextBridge is shared by value copies of this ToolSet, so
+	// RegisterPhoneBridge on any copy reaches enter_text's clipboard route.
+	enterTextBridge    *textInputBridge
+	skillInstallClient *http.Client
 	// uiGrounding reports the live ui_grounding_enabled setting to every
 	// post-action screenshot tool, including ones registered later.
 	uiGrounding func() bool
@@ -315,9 +318,10 @@ func (s *ToolSet) RegisterEnterTextTool(models model.Model, deviceTypeFn func() 
 	bridgeTool := &textInputBridge{
 		hw:       s.textInputHW,
 		vision:   newDecidingTextInputVision(models, s.decider),
-		bridgeFn: func() *PhoneBridge { return s.phoneBridge },
 		restorer: s.phoneBridgeRestorer,
 	}
+	bridgeTool.setBridge(s.phoneBridge)
+	s.enterTextBridge = bridgeTool
 	entryTool := &EnterTextTool{
 		engine:                          engine,
 		bridgeTool:                      bridgeTool,
@@ -464,8 +468,7 @@ func (s *ToolSet) RegisterMemoryTools(configDir, memoryDir string, longTermStore
 	if memoryDir == "" {
 		return
 	}
-	// Conversation chunks are written per ContextManager session at compaction
-	// time; recall scans every session folder, so no session lineage is needed.
+	// User Agent and Worker runtimes bind their own execution folders later.
 	multiSessionStore := NewMultiSessionChunkStore(agentpath.ContextManagerSessionFolder(configDir))
 	if longTermStore == nil {
 		longTermStore = NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"), WithLifecycleDir(filepath.Join(memoryDir, "lifecycle")))
@@ -473,6 +476,7 @@ func (s *ToolSet) RegisterMemoryTools(configDir, memoryDir string, longTermStore
 	temporaryStore := NewLongTermMemoryStore(filepath.Join(memoryDir, "temporary"), WithLifecycleDir(filepath.Join(memoryDir, "lifecycle")))
 	deviceStore := NewDeviceMemoryStore(filepath.Join(memoryDir, "device"))
 	episodeStore := NewTaskEpisodeStore(filepath.Join(memoryDir, "episodes"))
+	multiSessionStore.transcriptFolder = agentpath.UserContextManagerSessionFolder(configDir)
 	s.tools["recall_session_chunks"] = NewRecallSessionChunksTool(multiSessionStore)
 	s.tools["recall_memory"] = NewRecallMemoryToolWithTemporary(longTermStore, temporaryStore)
 	s.tools["save_memory"] = NewSaveMemoryTool(longTermStore)

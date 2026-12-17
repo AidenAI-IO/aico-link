@@ -73,16 +73,20 @@ transcript 只追加不改写。改变上下文形态的操作（例如压缩或
 
 ## 召回
 
-`recall_session_chunks` 通过 `MultiSessionChunkStore`（`multi_session_chunk_store.go`）搜索 chunk 索引。它接受：
+`recall_session_chunks` 通过 `MultiSessionChunkStore`（`multi_session_chunk_store.go`）检索聊天记录和归档片段。它接受：
 
 | 参数 | 含义 |
 | --- | --- |
 | `chunk_ids` | 精确返回这些 chunk。优先于其他过滤条件。 |
 | `tags` | 与 chunk 的 tags、entities 和摘要匹配的主题关键词。 |
 | `entities` | 与 chunk 的 entities、tags 和摘要匹配的命名实体。 |
-| `limit` | 最多返回的结果数。 |
+| `start_time`、`end_time` | 按用户轮次开始时间搜索已保存的对话。使用带时区偏移的 RFC3339 时间，含起点、不含终点。 |
+| `limit` | 每页最多返回的结果数，默认 8 条，上限 200 条。 |
+| `offset` | 从第几条结果开始，默认为 0。 |
 
-没有过滤条件时匹配所有 chunk。结果按从新到旧排序，每条包含 `chunk_id`、`session_id`、`source`（`session_<session_id>`）和 `summary`。该工具在一次调用中搜索所有会话的 chunk。它用于查找早先对话中说过的内容；已保存的偏好、事实和屏幕快照应通过 `recall_memory` 召回。
+前台检索聊天记录（`conversation`）时会排除当前请求和流式草稿。早于聊天记录的对话从活动会话的历史修订（`user_transcript`）中读取。日期查询按用户发起该轮对话的时间筛选，也会合并归档中匹配的轮次。主题查询会匹配归档索引中的摘要及元数据，并在截取聊天片段之前搜索全文。
+
+结果按时间从新到旧排序。查询一整天时，使用用户当地连续两天的午夜作为起止时间。若 `has_more` 为真，保留原过滤条件并将 `next_offset` 作为下一次的 `offset`。若 `partial` 为真，部分历史无法读取。已保存的偏好、事实和屏幕快照通过 `recall_memory` 查询。
 
 ## 截图数据清洗
 

@@ -197,6 +197,20 @@ func proactiveNotificationRouteAvailable(ctx context.Context, bridge *PhoneBridg
 	return phoneBridgeCanUseBLEBackground(status, commandType) && bridge.bleWakeAvailable(ctx)
 }
 
+// SendTaskNotification posts directly to the companion app without opening it
+// or writing a second chat message. Only a successful app reply is delivery.
+func (r *Runtime) SendTaskNotification(ctx context.Context, body string) (bool, error) {
+	if r == nil || r.phoneBridge == nil || strings.TrimSpace(body) == "" {
+		return false, nil
+	}
+	bridge := r.phoneBridge
+	if !proactiveNotificationRouteAvailable(ctx, bridge, bridge.getStatus()) {
+		return false, nil
+	}
+	err := sendProactiveNotification(ctx, bridge, Message{Content: body})
+	return err == nil, err
+}
+
 func sendProactiveNotification(ctx context.Context, bridge *PhoneBridge, message Message) error {
 	payload, err := json.Marshal(map[string]any{
 		"title": proactiveNotificationTitle,

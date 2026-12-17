@@ -159,7 +159,7 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	manager := newManager(runner, 4, time.Now)
 	defer manager.Close()
 
-	task, err := manager.SubmitIfIdle(Request{Kind: KindRecap, Prompt: "consolidate memory", Silent: true})
+	task, err := manager.SubmitIfIdle(Request{Kind: KindRecap, Prompt: "consolidate memory"})
 	if err != nil {
 		t.Fatal(err)
 	}

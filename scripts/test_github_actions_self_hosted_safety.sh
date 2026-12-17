@@ -91,6 +91,22 @@ abort "missing repository branch guard was accepted" if repo_branch_guarded?("",
   abort "runner exemption omitted a dedicated label prefix" if repo_branch_guarded?(incomplete_guard, true)
 end
 
+# The signing host must never execute benchmark code. A run-time override
+# could route both workloads to the same host even with different defaults.
+runner_for = lambda do |file, job|
+  runner = YAML.load_file(File.join(workflow_dir, file)).fetch("jobs").fetch(job).fetch("runs-on")
+  unless runner.is_a?(String) && dedicated_hosted_label?(runner) && !runner.include?("${{")
+    abort "#{file}:#{job} needs a fixed dedicated runner"
+  end
+  runner.downcase
+end
+builder = runner_for.call("build.yml", "build")
+benchmark = runner_for.call("benchmark.yml", "run")
+abort "firmware and benchmark runners must be separate" if builder == benchmark
+{"auto-improve.yml" => "analyze", "agent-experiment.yml" => "run"}.each do |file, job|
+  abort "#{file}:#{job} must use the benchmark runner" unless runner_for.call(file, job) == benchmark
+end
+
 Dir.glob(File.join(workflow_dir, "*.{yml,yaml}")).sort.each do |file|
   workflow = YAML.load_file(file)
   jobs = workflow.fetch("jobs", {})
@@ -143,34 +159,6 @@ missing_labels = %w[aico-hosted-01 aico-hosted-02 aiden-hosted-01 aiden-hosted-0
 if missing_labels.any?
   warn "actionlint config is missing canonical or legacy dedicated runner labels: #{missing_labels.join(", ")}"
   exit 1
-end
-RUBY
-
-ruby - "$build_workflow" "$repo_root/.github/workflows/benchmark.yml" <<'RUBY'
-require "yaml"
-
-build_path, benchmark_path = ARGV
-build = YAML.load_file(build_path).fetch("jobs").fetch("build")
-runner_mapping = build.fetch("runs-on")
-{
-  "aico-hosted-01" => ["AICO_RUNNER_PRIMARY", "aiden-hosted-01"],
-  "aico-hosted-02" => ["AICO_RUNNER_BACKUP", "aiden-hosted-02"],
-}.each do |canonical, (variable, registered)|
-  expected = "inputs.runner == '#{canonical}' && (vars.#{variable} || '#{registered}')"
-  abort "build runner mapping must retain the registered #{registered} default" unless runner_mapping.include?(expected)
-end
-abort "build runner mapping must preserve explicit hosted runner inputs" unless runner_mapping.end_with?("|| inputs.runner }}")
-benchmark_runner = YAML.load_file(benchmark_path).fetch("jobs").fetch("run").fetch("runs-on")
-unless benchmark_runner == "${{ vars.AICO_RUNNER_PRIMARY || 'aiden-hosted-02' }}"
-  abort "benchmark must use the configurable primary runner with its existing registration as the default"
-end
-
-%w[aico aiden].each do |brand|
-  prefix = "startsWith(inputs.runner, '#{brand}-hosted-')"
-  ["Reclaim workspace ownership", "Remove legacy pico-sdk Git metadata", "Install hosted runner prerequisites"].each do |name|
-    condition = build.fetch("steps").find { |step| step["name"] == name }.fetch("if")
-    abort "#{name} must recognize #{brand} runner labels" unless condition.include?(prefix)
-  end
 end
 RUBY
 

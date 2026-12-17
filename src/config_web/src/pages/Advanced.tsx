@@ -171,7 +171,8 @@ export function AgentLogsPage(props: PageProps) {
     [props.model],
     2000,
   );
-  const log = query.data?.agent_log?.log?.trim() || query.data?.agent_log?.error || '';
+  const log = query.data?.agent_log?.log?.trim() || '';
+  const logError = query.error || query.data?.agent_log?.error;
   const showLog = useCallback((value: string) => {
     const node = pre.current;
     stick.current =
@@ -219,7 +220,7 @@ export function AgentLogsPage(props: PageProps) {
           }
         />
       </Group>
-      <QueryError {...query} />
+      {logError && <QueryError error={logError} retry={query.retry} />}
       <div className="ds-group">
         <pre ref={pre} className="ds-log" data-action="agent-log">
           {isInitialLoading(query) ? (
@@ -231,7 +232,7 @@ export function AgentLogsPage(props: PageProps) {
               </span>
             ))
           ) : (
-            !query.error && <Text value={msg('advanced.agent_log_empty', '暂无日志')} />
+            !logError && <Text value={msg('advanced.agent_log_empty', '暂无日志')} />
           )}
         </pre>
       </div>

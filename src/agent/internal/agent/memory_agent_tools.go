@@ -124,7 +124,7 @@ func submitMemoryTask(ctx context.Context, manager *agenttask.Manager, req agent
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	req.Kind, req.Silent = agenttask.KindRecap, true
+	req.Kind = agenttask.KindRecap
 	req.SystemPrompt += "\nCall one tool at a time. After all work is complete, reply with DONE."
 	submit := manager.Submit
 	if memoryMaintenanceIdle(ctx) {

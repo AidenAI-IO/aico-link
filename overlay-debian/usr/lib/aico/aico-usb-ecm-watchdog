@@ -5,7 +5,10 @@ gadget_dir=${AICO_USB_GADGET_DIR:-/sys/kernel/config/usb_gadget/aico_hid}
 udc_file=${AICO_USB_UDC_FILE:-${gadget_dir}/UDC}
 udc_name=${AICO_USB_UDC_NAME:-ffb00000.usb}
 udc_state_file=${AICO_USB_UDC_STATE_FILE:-/sys/class/udc/${udc_name}/state}
-usb_net_class=${AICO_USB_NET_CLASS_PATH:-/sys/class/net/usb0}
+# Watch the ECM port so RNDIS alone cannot trigger an ECM recovery.
+ecm_net_class=/sys/class/net/ecm0
+[ -d "$ecm_net_class" ] || ecm_net_class=/sys/class/net/usb0
+usb_net_class=${AICO_USB_NET_CLASS_PATH:-$ecm_net_class}
 lease_file=${AICO_USB_LEASE_FILE:-/run/aico/dnsmasq-usb0.leases}
 lock_dir=${AICO_USB_LOCK_DIR:-/run/aico_dynamic_keyboard.lock}
 grace_file=${AICO_USB_GRACE_FILE:-/run/aico_dynamic_keyboard.grace}

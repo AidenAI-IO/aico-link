@@ -59,6 +59,7 @@ func (d *Config) UnmarshalJSON(data []byte) error {
 
 type Model struct {
 	Provider                          string   `json:"provider"`
+	HasSavedProvider                  bool     `json:"has_saved_provider"`
 	APIKey                            string   `json:"api_key,omitempty"`
 	Model                             string   `json:"model"`
 	APIMode                           string   `json:"api_mode,omitempty"`
@@ -186,6 +187,7 @@ type VoiceModelProvider struct {
 	TurnDetection          string   `json:"turn_detection,omitempty"`
 	TurnDetectionThreshold *float64 `json:"turn_detection_threshold,omitempty"`
 	TurnDetectionSilenceMs int      `json:"turn_detection_silence_ms,omitempty"`
+	TurnDetectionEagerness string   `json:"turn_detection_eagerness,omitempty"`
 }
 
 func (d *VoiceModelProvider) UnmarshalJSON(data []byte) error {
@@ -303,11 +305,13 @@ func (d STT) TranscriptionTestRequest(wavData []byte) agent.STTTranscriptionTest
 }
 
 type Audio struct {
-	Socket     string `json:"socket"`
-	SampleRate int    `json:"sample_rate"`
-	Channels   int    `json:"channels"`
-	BitWidth   int    `json:"bit_width"`
-	Backend    string `json:"backend"`
+	HasBoardMic    bool   `json:"has_board_mic"`
+	MicSensitivity string `json:"mic_sensitivity"`
+	Socket         string `json:"socket"`
+	SampleRate     int    `json:"sample_rate"`
+	Channels       int    `json:"channels"`
+	BitWidth       int    `json:"bit_width"`
+	Backend        string `json:"backend"`
 }
 
 func (d Audio) backend() string {
@@ -402,7 +406,7 @@ type Log struct {
 }
 
 type OTA struct {
-	GitHubProxyURL string `json:"github_proxy_url"`
+	GatewayURL string `json:"gateway_url"`
 }
 
 type HID struct {
@@ -485,6 +489,7 @@ type Agent struct {
 	VoiceSpeakerStoreDir           string  `json:"voice_speaker_store_dir"`
 	VoiceSpeakerMaxProfiles        int     `json:"voice_speaker_max_profiles"`
 	TapWakeupEnabled               bool    `json:"tap_wakeup_enabled"`
+	KeywordWakeupEnabled           bool    `json:"keyword_wakeup_enabled"`
 	MCPEnabled                     bool    `json:"mcp_enabled"`
 	UIGroundingEnabled             bool    `json:"ui_grounding_enabled"`
 	VoiceStreamingTTSEnabled       bool    `json:"voice_streaming_tts_enabled"`
@@ -593,11 +598,12 @@ func (d Config) ToAgentConfig() agent.Config {
 			EngineModelType: d.STT.EngineModelType,
 		},
 		Audio: agent.AudioConfig{
-			Socket:     d.Audio.Socket,
-			SampleRate: d.Audio.SampleRate,
-			Channels:   d.Audio.Channels,
-			BitWidth:   d.Audio.BitWidth,
-			Backend:    d.Audio.backend(),
+			MicSensitivity: d.Audio.MicSensitivity,
+			Socket:         d.Audio.Socket,
+			SampleRate:     d.Audio.SampleRate,
+			Channels:       d.Audio.Channels,
+			BitWidth:       d.Audio.BitWidth,
+			Backend:        d.Audio.backend(),
 		},
 		VoiceModel: agent.VoiceModelConfig{
 			Provider:               d.VoiceModel.Provider,
@@ -656,7 +662,7 @@ func (d Config) ToAgentConfig() agent.Config {
 			Level:                d.Log.Level,
 		},
 		OTA: agent.OTAConfig{
-			GitHubProxyURL: d.OTA.GitHubProxyURL,
+			GatewayURL: d.OTA.GatewayURL,
 		},
 		HID: agent.HIDConfig{
 			KeyboardDevice:        d.HID.KeyboardDevice,
@@ -729,6 +735,7 @@ func (d Config) ToAgentConfig() agent.Config {
 		VoiceSpeakerStoreDir:           d.Agent.VoiceSpeakerStoreDir,
 		VoiceSpeakerMaxProfiles:        d.Agent.VoiceSpeakerMaxProfiles,
 		TapWakeupEnabled:               boolPtr(d.Agent.TapWakeupEnabled),
+		KeywordWakeupEnabled:           boolPtr(d.Agent.KeywordWakeupEnabled),
 		MCPEnabled:                     boolPtr(d.Agent.MCPEnabled),
 		UIGroundingEnabled:             boolPtr(d.Agent.UIGroundingEnabled),
 		VoiceStreamingTTSEnabled:       boolPtr(d.Agent.VoiceStreamingTTSEnabled),
@@ -902,6 +909,7 @@ func voiceModelProvidersFromConfig(providers map[string]agent.VoiceModelProvider
 			TurnDetection:          provider.TurnDetection,
 			TurnDetectionThreshold: provider.TurnDetectionThreshold,
 			TurnDetectionSilenceMs: provider.TurnDetectionSilenceMs,
+			TurnDetectionEagerness: provider.TurnDetectionEagerness,
 		}
 	}
 	return result
@@ -932,6 +940,7 @@ func (d Config) voiceModelProvidersToAgentConfig() map[string]agent.VoiceModelPr
 			TurnDetection:          provider.TurnDetection,
 			TurnDetectionThreshold: provider.TurnDetectionThreshold,
 			TurnDetectionSilenceMs: provider.TurnDetectionSilenceMs,
+			TurnDetectionEagerness: provider.TurnDetectionEagerness,
 		}
 		if mapped.APIKey == "" && provider.HasAPIKey {
 			mapped.APIKey = hasAPIKeyPlaceholder
@@ -952,6 +961,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 		VoiceModelProviders: voiceModelProvidersFromConfig(cfg.VoiceModelProviders),
 		Model: Model{
 			Provider:                          cfg.Model.Provider,
+			HasSavedProvider:                  !cfg.ModelProviderDefaulted && strings.TrimSpace(cfg.Model.Provider) != "",
 			Model:                             cfg.Model.Model,
 			APIMode:                           cfg.Model.APIMode,
 			ResponsesContextManagement:        cfg.Model.ResponsesContextManagement,
@@ -987,11 +997,13 @@ func FromAgentConfig(cfg agent.Config) Config {
 			EngineModelType: cfg.STT.EngineModelType,
 		},
 		Audio: Audio{
-			Socket:     cfg.Audio.SocketOrDefault(),
-			SampleRate: cfg.Audio.SampleRateOrDefault(),
-			Channels:   cfg.Audio.ChannelsOrDefault(),
-			BitWidth:   cfg.Audio.BitWidthOrDefault(),
-			Backend:    cfg.Audio.BackendOrDefault(),
+			HasBoardMic:    cfg.AudioBackendOrDefault() == agent.AudioBackendAudioService,
+			MicSensitivity: cfg.Audio.MicSensitivityOrDefault(),
+			Socket:         cfg.Audio.SocketOrDefault(),
+			SampleRate:     cfg.Audio.SampleRateOrDefault(),
+			Channels:       cfg.Audio.ChannelsOrDefault(),
+			BitWidth:       cfg.Audio.BitWidthOrDefault(),
+			Backend:        cfg.Audio.BackendOrDefault(),
 		},
 		VoiceModel: VoiceModel{
 			Provider:               cfg.VoiceModel.Provider,
@@ -1081,7 +1093,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			Level:                cfg.Log.LevelOrDefault(),
 		},
 		OTA: OTA{
-			GitHubProxyURL: cfg.OTA.GitHubProxyURLOrDefault(),
+			GatewayURL: cfg.OTA.GatewayURLOrDefault(),
 		},
 		HID: HID{
 			KeyboardDevice:        cfg.HID.KeyboardDeviceOrDefault(),
@@ -1151,6 +1163,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			VoiceSpeakerStoreDir:           speakerPathOrDefault(cfg.VoiceSpeakerStoreDir, agent.DefaultSpeakerStoreDir()),
 			VoiceSpeakerMaxProfiles:        cfg.VoiceSpeakerMaxProfilesOrDefault(),
 			TapWakeupEnabled:               cfg.TapWakeupEnabledOrDefault(),
+			KeywordWakeupEnabled:           cfg.KeywordWakeupEnabledOrDefault(),
 			MCPEnabled:                     cfg.MCPEnabledOrDefault(),
 			UIGroundingEnabled:             cfg.UIGroundingEnabledOrDefault(),
 			VoiceStreamingTTSEnabled:       cfg.VoiceStreamingTTSEnabledOrDefault(),

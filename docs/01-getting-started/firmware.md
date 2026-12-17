@@ -22,9 +22,9 @@ changes produce a Debian package. The primary workflow checks `main` hourly at
 `:17` UTC and publishes changed content to `dev`; unchanged content is skipped.
 All three channels (`dev`, `staging`, `prod`) also support manual releases;
 see [Channel Releases](../09-ota/channel-release.md). Primary and backup entries
-default to verified publication, using `aico-hosted-01` and `aico-hosted-02`
-respectively for firmware builds. Fallback and standalone package builds upload
-artifacts only. You can also build the image locally with
+default to verified publication. All firmware workflows use `aico-builder`
+(label `aico-hosted-01`), including the artifacts-only build. The standalone
+package workflow also uploads artifacts without publishing. You can also build the image locally with
 `./debian_build.sh`, or obtain a reviewed `update.img` through the project's
 manual distribution process.
 

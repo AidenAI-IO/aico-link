@@ -96,6 +96,9 @@ func DefaultProviderRegistry() *ProviderRegistry {
 	r.Register(ProviderMoss, func(c ProviderConfig) Provider {
 		return MossProvider{Endpoint: c.Endpoint}
 	})
+	r.Register(ProviderVolcengine, func(c ProviderConfig) Provider {
+		return VolcengineProvider{Endpoint: c.Endpoint}
+	})
 	return r
 }
 

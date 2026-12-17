@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,10 +13,144 @@ import (
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/routines"
 	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
+	langtools "github.com/tmc/langchaingo/tools"
 )
+
+func TestUserAgentClassicTurnState(t *testing.T) {
+	for name, busy := range map[string]bool{"available": false, "worker active": true} {
+		t.Run(name, func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{InputMode: "stt", Model: ModelConfig{Provider: "fake"}})
+			model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("done")}}
+			shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{
+				Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString([]byte("current screen")),
+			})}
+			tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+			r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+			defer r.Close()
+			if err := r.initializeUserAgent(); err != nil {
+				t.Fatal(err)
+			}
+			r.stateManager.SetState("test_state", "fresh turn state")
+			if busy {
+				release, err := r.devicePermission.acquire(context.Background(), "gui-worker")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			if _, err := r.Run(context.Background(), RunRequest{Input: "What is on screen?"}); err != nil {
+				t.Fatal(err)
+			}
+			if len(model.messages) == 0 || !runtimeModelCallContains(model.messages[0], "fresh turn state") {
+				t.Fatal("missing Classic state on the first model call")
+			}
+			hasScreen := modelSawScreen(model.messages[0], "current screen")
+			if wantScreen := !busy; hasScreen != wantScreen || (busy && len(shot.inputs) != 0) {
+				t.Fatalf("worker busy=%t, screenshot calls=%d, model saw screen=%t", busy, len(shot.inputs), hasScreen)
+			}
+		})
+	}
+}
+
+func TestUserAgentClassicSteerReusesDeviceLease(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "stt", Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("done"), contentResponse("checked")}}
+	shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{
+		Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString([]byte("home screen")),
+	})}
+	tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+
+	steered := false
+	_, err := r.Run(context.Background(), RunRequest{
+		Input: "Open Settings.",
+		FinalSteerProvider: func(ctx context.Context) (RunSteerMessage, bool) {
+			if steered {
+				if release, _, _ := r.devicePermission.tryAcquire("worker"); release != nil {
+					release()
+					t.Fatal("steer released the Classic lease before the turn ended")
+				}
+				return RunSteerMessage{}, false
+			}
+			// Simulate the lease taken by the first device-cli command.
+			if err := ctx.Value(classicDeviceLeaseKey{}).(*classicDeviceLease).enter(); err != nil {
+				t.Fatal(err)
+			}
+			steered = true
+			shot.output = jsonString(screenshotResult{
+				Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString([]byte("settings screen")),
+			})
+			return RunSteerMessage{Content: "What is on screen now?"}, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "What is on screen now?") {
+		t.Fatal("missing steer on the second model call")
+	}
+	if !modelSawScreen(model.messages[1], "settings screen") {
+		t.Fatal("steer did not receive the fresh screenshot")
+	}
+}
+
+func modelSawScreen(input []llms.MessageContent, want string) bool {
+	for _, msg := range input {
+		for _, part := range msg.Parts {
+			if image, ok := part.(llms.BinaryContent); ok && string(image.Data) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestUserAgentClassicCombinesRuntimeAndTaskTools(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "stt", Instruction: defaultInstruction, Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("background", "create_agent_task", `{}`),
+		toolCallResponse("standby", toolWaitForWakeup, `{"reason":"user asked"}`),
+	}}
+	tools := NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}, WithWaitForWakeupController(NewWaitForWakeupController()))
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The runtime must present both catalogs to the same model turn.
+	r.SetWorkerTasks(&agenttask.Manager{}, &staticTool{name: "create_agent_task", output: "accepted"})
+
+	result, err := r.Run(context.Background(), RunRequest{Input: "Go to standby"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.WaitForWakeupRequested || result.WaitForWakeupReason != "user asked" {
+		t.Fatalf("Classic standby tool did not end the turn: requested=%t, reason=%q", result.WaitForWakeupRequested, result.WaitForWakeupReason)
+	}
+	if len(model.tools) < 2 {
+		t.Fatal("model did not continue after the task tool call")
+	}
+	var direct, background bool
+	for _, tool := range model.tools[0] {
+		if tool.Function != nil {
+			direct = direct || tool.Function.Name == toolWaitForWakeup
+			background = background || tool.Function.Name == "create_agent_task"
+		}
+	}
+	if !direct || !background {
+		t.Fatalf("first model turn missing tools: direct=%t task=%t", direct, background)
+	}
+}
 
 func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
@@ -25,7 +160,6 @@ func TestUserAgentForegroundAndWorkerContextsAreIndependent(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	r.ConfigureUserAgent(nil, "Answer conversationally. Delegate device work.")
 	if _, err := r.Run(context.Background(), RunRequest{Input: "user topic"}); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +416,6 @@ func TestUserAgentFirstClassicTurnRetainsImportedHistory(t *testing.T) {
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
 	}
-	r.ConfigureUserAgent(nil, "continue conversation")
 	if _, err := r.Run(context.Background(), RunRequest{Input: "next topic"}); err != nil {
 		t.Fatal(err)
 	}
@@ -610,5 +743,50 @@ func TestRuntimeLogCleanupProtectsItsExecutingConversation(t *testing.T) {
 				t.Fatalf("inactive log not removed: %v", err)
 			}
 		})
+	}
+}
+
+func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse("<tts>Drink water.</tts>Drink water!"), contentResponse("Time for another drink."),
+	}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := contextmanager.NewContextManager(r.executionSessionFolder(), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := r.TaskManager()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	r.SetWorkerTasks(tasks)
+	routine := routines.Routine{ID: "water", SessionID: user.GetSessionID(), Task: "Remind me to drink water", RunAt: time.Now().UTC(), IntervalS: 60}
+	for _, want := range []string{"Drink water.", "Time for another drink."} {
+		routine.LastRunAt = routine.RunAt
+		output, err := r.runRoutine(context.Background(), routine)
+		if err != nil || !strings.Contains(output, want) {
+			t.Fatalf("output=%q err=%v", output, err)
+		}
+		pending := q.ListPending()
+		if len(pending) != 1 {
+			t.Fatalf("pending=%+v", pending)
+		}
+		update, ok := agenttask.DecodeFinished(pending[0].Event)
+		if !ok || update.Status != agenttask.StatusCompleted || update.Result != want || update.Prompt != routine.Task {
+			t.Fatalf("update=%+v", update)
+		}
+		if err := q.Ack(pending[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		routine.RunAt = routine.RunAt.Add(time.Minute)
 	}
 }

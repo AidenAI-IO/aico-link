@@ -565,9 +565,16 @@ export const messages: Record<string, Record<string, string>> = {
       'Choose the device voice mode. Classic uses separate STT and TTS; Realtime uses a direct realtime voice provider.',
     'config.fields.agent.input_mode.options.stt': 'Classic',
     'config.fields.agent.input_mode.options.realtime': 'Realtime',
-    'config.fields.agent.tap_wakeup_enabled.label': 'Tap wakeup',
-    'config.fields.agent.tap_wakeup_enabled.help':
-      'When on, the MCU touch key can wake Aico. Turning it off leaves ASR and other activation paths available.',
+    'config.fields.audio.mic_sensitivity.label': 'Microphone sensitivity',
+    'config.fields.audio.mic_sensitivity.help':
+      'Use Low to reduce distant voices when speaking nearby. Changes apply the next time the device microphone opens.',
+    'config.fields.audio.mic_sensitivity.options.low': 'Low',
+    'config.fields.audio.mic_sensitivity.options.medium': 'Medium',
+    'config.fields.audio.mic_sensitivity.options.high': 'High',
+    'config.fields.agent.tap_wakeup_enabled.label': 'Double-tap wakeup',
+    'config.fields.agent.tap_wakeup_enabled.help': 'Double-tap the button to wake Aico.',
+    'config.fields.agent.keyword_wakeup_enabled.label': 'Keyword wakeup',
+    'config.fields.agent.keyword_wakeup_enabled.help': 'Say the wake word to wake Aico.',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': 'When on, Agent tools can be used over MCP.',
     'config.fields.agent.ui_grounding_enabled.label': 'Mark tappable elements automatically',
@@ -669,7 +676,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.model_max_output_tokens.label': 'Provider output limit (tokens)',
     'config.fields.voice_model.use_backend_agent.label': 'Use Backend Agent',
     'config.fields.voice_model.use_backend_agent.help':
-      'Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for Moss Live, which always runs without the backend agent without rewriting this stored value.',
+      'Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for providers that cannot deliver task updates.',
     'config.fields.voice_model.provider.label': 'Realtime provider record',
     'config.fields.voice_model.provider.help':
       'Select the configured provider record used for realtime voice mode.',
@@ -731,6 +738,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI Realtime',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
+    'config.fields.voice_model_providers.type.options.volcengine':
+      'Volcengine · Doubao Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': 'Realtime engine',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',
     'config.fields.voice_model_providers.upstream_provider.options.xai': 'xAI Grok Voice',
@@ -763,16 +772,24 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.turn_detection.label': 'Turn detection',
     'config.fields.voice_model_providers.turn_detection.options.server_vad': 'Server VAD',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn': 'Smart Turn',
+    'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': 'Smart Turn v2',
+    'config.fields.voice_model_providers.turn_detection.options.semantic_vad': 'Semantic VAD',
     'config.fields.voice_model_providers.turn_detection_threshold.label':
       'Turn detection threshold',
-    'config.fields.voice_model_providers.turn_detection_threshold.placeholder': 'Default: 0.5',
     'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Optional Qwen server_vad threshold. Leave empty to use the provider default.',
+      'Optional turn detection threshold; lower is more sensitive. Leave empty to use the provider default.',
     'config.fields.voice_model_providers.turn_detection_silence_ms.label':
       'Turn detection silence (ms)',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.placeholder': 'Default: 800',
     'config.fields.voice_model_providers.turn_detection_silence_ms.help':
-      'Optional Qwen server_vad silence duration before completing a turn. Leave empty to use the provider default.',
+      'Optional server_vad silence duration before completing a turn. Leave empty to use the provider default.',
+    'config.fields.voice_model_providers.turn_detection_eagerness.label':
+      'Turn detection eagerness',
+    'config.fields.voice_model_providers.turn_detection_eagerness.help':
+      'How quickly semantic_vad ends a turn. Low lets the user take their time; high replies sooner.',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.auto': 'Auto',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.low': 'Low',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.medium': 'Medium',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.high': 'High',
     'config.fields.voice_model_providers.voice.label': 'Voice',
     'config.fields.audio_archive.enabled.help':
       'After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit.',
@@ -781,7 +798,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption.',
     'config.fields.quick_capture.enabled.label': 'Enabled',
     'config.fields.quick_capture.enabled.help':
-      'Enable GPIO-triggered Screen Memory capture. MCU touch-key and ASR wakeup remain independent.',
+      'Enable GPIO-triggered Screen Memory capture. This does not affect double-tap or keyword wakeup.',
     'config.fields.quick_capture.gpio_pin.label': 'GPIO Pin',
     'config.fields.quick_capture.gpio_pin.help':
       'Falling-edge trigger pin. 0 disables the trigger; GPIO3 is physical pin 38 on Luckfox Pico Zero. GPIO32 and GPIO33 control HDMI power and reset.',
@@ -792,10 +809,10 @@ export const messages: Record<string, Record<string, string>> = {
       'Notification memory retention (days)',
     'config.fields.voice_notifications.retention_days.help':
       'Number of days to keep processed notification memory during normal cleanup. Storage pressure may use shorter fallback windows.',
-    'config.fields.ota.github_proxy_url.label': 'GitHub Proxy URL',
-    'config.fields.ota.github_proxy_url.placeholder': 'Leave empty to disable',
-    'config.fields.ota.github_proxy_url.help':
-      'Optional proxy to accelerate GitHub downloads (e.g., https://gh-proxy.com/ or https://ghfast.top/)',
+    'config.fields.ota.gateway_url.label': 'OTA Gateway',
+    'config.fields.ota.gateway_url.placeholder': 'https://ota.aico.link',
+    'config.fields.ota.gateway_url.help':
+      'HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.',
     'config.fields.hid.keyboard_layout.help':
       'How the phone interprets the USB keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.',
     'config.fields.agent.context_prune_threshold.label': 'Historical prune threshold (fraction)',
@@ -951,6 +968,9 @@ export const messages: Record<string, Record<string, string>> = {
     'ui.secure_network': 'Secured network',
     'ui.load_failed': 'Failed to load',
     'ui.retry': 'Retry',
+    'ui.request_timeout': 'The request timed out. Please try again.',
+    'ui.network_error': 'Could not connect. Check your network connection and try again.',
+    'wifi.connection_timeout': 'The Wi-Fi connection timed out. Please try again.',
     'basic.language_title': 'Language & Time Zone',
     'basic.language_description':
       'Connect Aico Link to receive messages, capture information, and simplify repetitive tasks with automation that learns how you work.',
@@ -1068,13 +1088,14 @@ export const messages: Record<string, Record<string, string>> = {
     'ota.build_time': 'Built',
     'ota.checked_at': 'Checked {{time}}: up to date',
     'ota.confirm_body':
-      'Check GitHub firmware and aico-business updates. New firmware installs and restarts first; business packages are checked after boot health is confirmed. Package updates briefly restart affected services.',
+      'Check firmware and aico-business updates. New firmware installs and restarts first; business packages are checked after boot health is confirmed. Package updates briefly restart affected services.',
     'ota.confirm_title': 'Check for and install updates?',
     'ota.health': 'Boot status',
     'ota.health_failed': 'Failed',
     'ota.health_pending': 'Awaiting confirmation',
     'ota.health_success': 'Healthy',
     'ota.last_failed': 'Last update failed: {{error}}',
+    'ota.check_timeout': 'The update check timed out. Check your network connection and try again.',
     'ota.log': 'Update log',
     'ota.pill_failed': 'Failed',
     'ota.pill_latest': 'Up to date',
@@ -1901,9 +1922,16 @@ export const messages: Record<string, Record<string, string>> = {
       '选择设备语音模式。Classic 使用独立 STT 和 TTS；Realtime 使用直接实时语音服务。',
     'config.fields.agent.input_mode.options.stt': '经典模式',
     'config.fields.agent.input_mode.options.realtime': '实时模式',
-    'config.fields.agent.tap_wakeup_enabled.label': '轻触唤醒',
-    'config.fields.agent.tap_wakeup_enabled.help':
-      '开启后，MCU 轻触按键可唤醒 Aico。关闭后不影响 ASR 等其它唤醒方式。',
+    'config.fields.audio.mic_sensitivity.label': '麦克风灵敏度',
+    'config.fields.audio.mic_sensitivity.help':
+      '低档适合近距离说话，可减少远处人声干扰。下次开启设备麦克风时生效。',
+    'config.fields.audio.mic_sensitivity.options.low': '低',
+    'config.fields.audio.mic_sensitivity.options.medium': '中',
+    'config.fields.audio.mic_sensitivity.options.high': '高',
+    'config.fields.agent.tap_wakeup_enabled.label': '双击唤醒',
+    'config.fields.agent.tap_wakeup_enabled.help': '双击设备按键即可唤醒 Aico。',
+    'config.fields.agent.keyword_wakeup_enabled.label': '关键词唤醒',
+    'config.fields.agent.keyword_wakeup_enabled.help': '说出唤醒词即可唤醒 Aico。',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': '开启后可通过 MCP 调用 Agent 工具。',
     'config.fields.agent.ui_grounding_enabled.label': '自动标注可点击元素',
@@ -2000,7 +2028,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.model_max_output_tokens.label': '提供商输出上限（token）',
     'config.fields.voice_model.use_backend_agent.label': '使用后端代理',
     'config.fields.voice_model.use_backend_agent.help':
-      '后端模型已配置凭据时默认开启。开启时启用后端 Agent，并向实时模型提供 Agent 通信工具；关闭时禁用 Agent 通信工具，并将后端 Agent 原本使用的运行时工具直接交给实时模型。此开关不影响模型推理能力。Moss Live 不显示此开关，始终以前台工具运行，且不改写已保存的配置值。',
+      '后端模型已配置凭据时默认开启。开启时启用后端 Agent，并向实时模型提供 Agent 通信工具；关闭时禁用 Agent 通信工具，并将后端 Agent 原本使用的运行时工具直接交给实时模型。此开关不影响模型推理能力。不支持任务结果通知的提供商不显示此开关。',
     'config.fields.voice_model.provider.label': '实时语音 Provider 配置',
     'config.fields.voice_model.provider.help': '选择实时语音模式使用的已配置提供商记录。',
     'config.fields.voice_model.model.label': '实时模型',
@@ -2058,6 +2086,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI Realtime',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
+    'config.fields.voice_model_providers.type.options.volcengine': '火山引擎 · 豆包 Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': '实时语音引擎',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',
     'config.fields.voice_model_providers.upstream_provider.options.xai': 'xAI Grok Voice',
@@ -2089,14 +2118,21 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.turn_detection.label': '回合检测',
     'config.fields.voice_model_providers.turn_detection.options.server_vad': '服务端 VAD',
     'config.fields.voice_model_providers.turn_detection.options.smart_turn': '智能回合检测',
+    'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': '智能回合检测 v2',
+    'config.fields.voice_model_providers.turn_detection.options.semantic_vad': '语义 VAD',
     'config.fields.voice_model_providers.turn_detection_threshold.label': '回合检测阈值',
-    'config.fields.voice_model_providers.turn_detection_threshold.placeholder': '默认值：0.5',
     'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Qwen server_vad 的可选阈值；留空则使用服务端默认值。',
+      '回合检测的可选阈值，越低越灵敏；留空则使用服务端默认值。',
     'config.fields.voice_model_providers.turn_detection_silence_ms.label': '回合静音时长（毫秒）',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.placeholder': '默认值：800',
     'config.fields.voice_model_providers.turn_detection_silence_ms.help':
-      'Qwen server_vad 判断回合结束前的可选静音时长；留空则使用服务端默认值。',
+      'server_vad 判断回合结束前的可选静音时长；留空则使用服务端默认值。',
+    'config.fields.voice_model_providers.turn_detection_eagerness.label': '回合结束积极度',
+    'config.fields.voice_model_providers.turn_detection_eagerness.help':
+      '语义 VAD 结束回合的快慢。低：让用户慢慢说；高：更快回应。',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.auto': '自动',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.low': '低',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.medium': '中',
+    'config.fields.voice_model_providers.turn_detection_eagerness.options.high': '高',
     'config.fields.voice_model_providers.voice.label': '音色',
     'config.fields.audio_archive.enabled.help':
       '启用后保存 STT 语音录音 WAV，供 Web UI 回放；超过数量或容量限制时自动删除旧文件。',
@@ -2105,7 +2141,7 @@ export const messages: Record<string, Record<string, string>> = {
       '在两次截图之间保持 RK628 CSI 采集流开启。可降低截图延迟，但会增加空闲功耗。',
     'config.fields.quick_capture.enabled.label': '启用',
     'config.fields.quick_capture.enabled.help':
-      '启用 GPIO 触发的屏幕记忆抓取，不影响 MCU 轻触按键和 ASR 唤醒。',
+      '启用 GPIO 触发的屏幕记忆抓取，不影响双击唤醒和关键词唤醒。',
     'config.fields.quick_capture.gpio_pin.label': 'GPIO 引脚',
     'config.fields.quick_capture.gpio_pin.help':
       '下降沿触发引脚。0 表示禁用；Luckfox Pico Zero 的 GPIO3 对应物理引脚 38。GPIO32 和 GPIO33 用于 HDMI 电源与复位。',
@@ -2115,10 +2151,10 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_notifications.retention_days.label': '通知记忆保留天数',
     'config.fields.voice_notifications.retention_days.help':
       '正常清理时，已处理的通知记忆保留天数；存储空间不足时会使用更短的分级清理周期。',
-    'config.fields.ota.github_proxy_url.label': 'GitHub 代理 URL',
-    'config.fields.ota.github_proxy_url.placeholder': '留空则禁用',
-    'config.fields.ota.github_proxy_url.help':
-      '用于加速 GitHub 下载的可选代理（例如 https://gh-proxy.com/ 或 https://ghfast.top/）',
+    'config.fields.ota.gateway_url.label': 'OTA 网关',
+    'config.fields.ota.gateway_url.placeholder': 'https://ota.aico.link',
+    'config.fields.ota.gateway_url.help':
+      '固件和业务包更新共用的 HTTPS 地址。留空使用 https://ota.aico.link。',
     'config.fields.hid.keyboard_layout.help':
       '手机如何解释 USB 键盘。除非输入的文本出现错位，否则保持 qwerty；如出现错位，请先将手机输入语言切换为匹配的语言，再保存并重启板子。',
     'config.fields.agent.context_prune_threshold.label': '历史上下文清理阈值（比例）',
@@ -2267,6 +2303,9 @@ export const messages: Record<string, Record<string, string>> = {
     'ui.secure_network': '加密网络',
     'ui.load_failed': '加载失败',
     'ui.retry': '重试',
+    'ui.request_timeout': '请求超时，请稍后重试。',
+    'ui.network_error': '无法连接，请检查网络后重试。',
+    'wifi.connection_timeout': '连接 Wi-Fi 超时，请稍后重试。',
     'basic.language_title': '语言与时区',
     'basic.language_description':
       '连接后，Aico 可实现消息推送、信息捕捉，还能学习你的操作方式，借助自动化能力简化重复任务。',
@@ -2375,13 +2414,14 @@ export const messages: Record<string, Record<string, string>> = {
     'ota.build_time': '构建时间',
     'ota.checked_at': '{{time}} 检查过，已是最新版本',
     'ota.confirm_body':
-      '检查 GitHub 固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
+      '检查固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
     'ota.confirm_title': '检查并安装更新？',
     'ota.health': '启动状态',
     'ota.health_failed': '失败',
     'ota.health_pending': '待确认',
     'ota.health_success': '正常',
     'ota.last_failed': '上次更新失败：{{error}}',
+    'ota.check_timeout': '检查更新超时，请检查网络后重试。',
     'ota.log': '更新日志',
     'ota.pill_failed': '更新失败',
     'ota.pill_latest': '已是最新',

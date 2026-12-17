@@ -12,10 +12,11 @@ commands. Local applications use
 `/run/mcu_service/mcu_service.sock` (`0660 root:aico`); the Agent exposes the
 same operations over USB ECM or loopback HTTP.
 
-The MCU implementation is maintained in `aiden-mcu`. Install both the new RV
-business package and an MCU image containing the LED extension to exercise
-all features. Older MCU images continue to support battery/timer/wake handling;
-GET_LED reports `UNSUPPORTED`. This page describes source implementation and
+The MCU implementation is maintained in `aico-mcu`. To use all features, install
+both the updated RV business package and an SCH V2 MCU image with the LED and
+charging extensions. Older MCU images continue to support battery/timer/wake
+handling; GET_LED reports `UNSUPPORTED` on images without LED support.
+This page describes source implementation and
 offline validation, not a claim that a particular board has been flashed or
 its shutdown timing measured.
 
@@ -126,8 +127,10 @@ stream directly over the local UDS. `wakeup` events with `source: "asr"` and
 `source_code: 6`, or `source: "touch_key"` and `source_code: 3`, replace the former
 GPIO32/GPIO33 voice trigger. They enter the existing recording, output
 interruption and conversation logic, with the existing 500 ms debounce and
-pending-event coalescing. `tap_wakeup_enabled` defaults to `true`; disabling it
-suppresses touch-triggered voice only and preserves MCU sleep wake-up. Timer,
+pending-event coalescing. `tap_wakeup_enabled` and `keyword_wakeup_enabled` control
+double-tap wakeup and keyword (ASR) wakeup, respectively. Both default to `true`.
+Disabled sources still advance the cursor without activating voice. Neither
+setting changes MCU wake from sleep. Timer,
 plug and unknown events advance the cursor without activating voice. Quick
 Capture's configured GPIO3 input is independent. Text mode does not start this
 consumer.
@@ -160,18 +163,49 @@ On the device, validate the full voice path in STT or realtime mode:
 tail -F /userdata/agent/log/agent.log
 ```
 
-Press the touch switch or say the ASR wake word and correlate the matching
-`MCU touch_key wakeup event` or `MCU asr wakeup event` log with the service event
-and ensuing voice recording/session. Repeat after `aico-power sleep` to confirm
-that one press resumes Linux and starts voice, with the maintained switch ON
-and the [required suspend firmware](../01-getting-started/firmware.md#system-suspend)
-installed. Repeat during an active answer to verify the configured interruption
-behavior. Timer events must remain visible through `/api/mcu/events` without
+With the device awake, double-tap the touch switch (two presses within 400 ms)
+or say the ASR wake word.
+Match the `MCU touch_key wakeup event` or `MCU asr wakeup event` log entry to
+the service event and the start of recording or a voice session. Repeat during
+an active answer to verify the configured interruption behavior.
+
+To test wake from sleep, install the [required suspend firmware](../01-getting-started/firmware.md#system-suspend),
+keep the maintained switch ON and enable `tap_wakeup_enabled`. Run
+`aico-power sleep` and wait for Linux to suspend. Press the touch switch once
+and wait one second. Linux should stay asleep. Then press the touch switch
+twice within 400 ms and confirm that Linux resumes and the Agent starts a
+voice session.
+
+Timer events must remain visible through `/api/mcu/events` without
 activating voice. Restart the Agent and reload its voice configuration to verify
 that an already handled event is not repeated. The post-flash runner's
 `--expect-source touch_key` and `--expect-source asr` check event forwarding only;
 they do not prove that recording, cloud recognition or speech output succeeded.
 Audible ASR-module feedback is not an acceptance criterion while RV is powered off.
+
+## USB charging policy
+
+On SCH V2, `mcu_service` checks `/sys/class/udc/*/state` every 500 ms while
+running. Once READY, it sends [0x0F SET_CHARGING](https://github.com/AidenAI-IO/aico-mcu/blob/main/docs/protocol-v1.md#commands-and-payloads)
+with `00` when a USB host is
+detected on J3, including when the USB bus is suspended. It sends `01` to allow
+charging after three seconds of `not attached`, so a brief HID profile change
+does not switch charging on. Missing or unknown readings do not count as a
+disconnect. This detects USB data attachment, not video, ECM traffic or 5 V
+alone. A power-only supply can still charge the battery.
+
+The service synchronizes on startup and UART reconnect, retries transient
+errors after five seconds, and reasserts disable every 30 seconds in case the
+MCU reset without closing the UART. An older MCU (`INVALID`) or SCH V1
+(`DENIED`) stops these requests until reconnect. The MCU retains its last
+setting across RV power cycles but defaults to enabled on MCU reset. If USB is
+unplugged while Linux is asleep or off, the service can only restore charging
+once Linux resumes or boots.
+
+To check on hardware, follow `journalctl -fu aico-mcu-event.service`, connect
+a phone or computer, then disconnect it. Look for `SET_CHARGING` confirmations
+with `enabled=false` then `enabled=true`. Success confirms charger permission,
+not current flow; `GET_BATTERY` reports the last sampled charging phase.
 
 ## LED extension
 
@@ -290,7 +324,8 @@ python3 scripts/test_mcu_after_flash.py --require-led --report /tmp/mcu-query.js
 python3 scripts/test_mcu_after_flash.py --require-led --exercise-led \
   --exercise-timer --report /tmp/mcu-functional.json
 
-# Keep the maintained switch ON; press/release after the runner starts waiting.
+# Keep the maintained switch ON. Once the runner is waiting, press the
+# touch switch twice within 400 ms.
 python3 scripts/test_mcu_after_flash.py --expect-source touch_key \
   --timeout 60 --report /tmp/mcu-touch.json
 

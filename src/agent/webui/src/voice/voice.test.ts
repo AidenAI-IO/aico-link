@@ -145,6 +145,61 @@ describe("voice resource ownership", () => {
     expect(store.get(voiceViewAtom).active).toBe(false);
   });
 
+  it("releases the mic on End but plays the daemon's final PCM before close", async () => {
+    const granted = media();
+    vi.stubGlobal("navigator", {
+      mediaDevices: { getUserMedia: async () => granted.stream },
+    });
+    const store = createStore();
+    const voice = createVoiceRuntime(store);
+    runtimes.push(voice);
+    await voice.startVoice();
+    const socket = sockets[0];
+    const format = { sample_rate: 16000, channels: 1 };
+    const pcm = () => socket.onmessage?.({ data: new Int16Array(320).buffer });
+    const sources = vi.spyOn(contexts[0], "createBufferSource");
+    socket.control({ type: "capture_start", format });
+    socket.control({ type: "playback_start", format });
+    pcm();
+    await voice.endVoice();
+    expect(granted.track.stop).toHaveBeenCalledOnce();
+    expect(worklets[0].port.onmessage).toBeNull();
+    expect(sources.mock.results[0].value.stop).toHaveBeenCalledOnce();
+    expect(store.get(voiceViewAtom).active).toBe(false);
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(contexts[0].close).not.toHaveBeenCalled();
+    // An in-flight reply must not resume after End.
+    socket.control({ type: "playback_start", format });
+    pcm();
+    expect(sources).toHaveBeenCalledOnce();
+    socket.control({ type: "capture_stop" });
+    socket.control({ type: "playback_start", format });
+    pcm();
+    expect(sources.mock.results[1].value.start).toHaveBeenCalledOnce();
+    expect(store.get(voiceViewAtom).active).toBe(false);
+    socket.control({ type: "ended" });
+    socket.close();
+    expect(contexts[0].close).toHaveBeenCalledOnce();
+    expect(granted.track.stop).toHaveBeenCalledOnce();
+  });
+
+  it("releases the speaker if the daemon never closes after End", async () => {
+    vi.stubGlobal("navigator", {
+      mediaDevices: { getUserMedia: async () => media().stream },
+    });
+    const voice = createVoiceRuntime(createStore());
+    runtimes.push(voice);
+    await voice.startVoice();
+    sockets[0].control({
+      type: "capture_start",
+      format: { sample_rate: 16000, channels: 1 },
+    });
+    await voice.endVoice();
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(sockets[0].close).toHaveBeenCalledOnce();
+    expect(contexts[0].close).toHaveBeenCalledOnce();
+  });
+
   it("applies mute before capture, sends silence, and closes every media resource on End", async () => {
     let grant!: (stream: MediaStream) => void;
     vi.stubGlobal("navigator", {

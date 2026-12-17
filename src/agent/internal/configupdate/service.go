@@ -135,16 +135,11 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 			return Result{}, internalConfigUpdate(err)
 		}
 	}
-	current, err := agent.LoadResolvedConfig(resolvedPath)
+	// The existing file can require repair. Validate the candidate, not the
+	// original, and remove stale records before merging any new credentials.
+	current, cleanup, err := agent.LoadConfigForEdit(resolvedPath)
 	if err != nil {
-		// A persisted config can be invalid before this update (for example,
-		// input_mode=realtime without a voice credential). Load the raw resolved
-		// values so a config-web patch can repair the invalid field; the candidate
-		// is still validated below before it is written.
-		current, err = agent.LoadResolvedConfigForUpdate(resolvedPath)
-		if err != nil {
-			return Result{}, internalConfigUpdate(fmt.Errorf("load config: %w", err))
-		}
+		return Result{}, internalConfigUpdate(fmt.Errorf("load config: %w", err))
 	}
 	for _, section := range []string{"model", "tts", "stt", "voice_model"} {
 		var fields map[string]json.RawMessage
@@ -158,7 +153,13 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	}
 	explicitCredentials := explicitProviderCredentialEdits(patch, renames, current)
 	// Share one read-only JSON snapshot across the patch preparation stages.
-	encoded, err := json.Marshal(FromAgentConfig(current))
+	snapshot := FromAgentConfig(current)
+	if !snapshot.Model.HasSavedProvider {
+		// Compare against the stored selection, not the runtime fallback. An
+		// explicit choice of the default provider must survive no-op filtering.
+		snapshot.Model.Provider = ""
+	}
+	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
@@ -173,12 +174,20 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := preserveProviderCredentials(patch, current); err != nil {
 		return Result{}, invalidConfigUpdate(err)
 	}
-	patch = filterNoopObject(patch, currentValues)
-	if err := persistImplicitProviderTypes(patch, currentValues, original); err != nil {
+	patch = filterNoopConfigPatch(patch, currentValues)
+	base := original
+	var removed []string
+	if len(patch) > 0 && len(cleanup) > 0 {
+		base, removed, err = configdoc.Apply(original, cleanup)
+		if err != nil {
+			return Result{}, internalConfigUpdate(fmt.Errorf("clean unknown providers: %w", err))
+		}
+	}
+	if err := persistImplicitProviderTypes(patch, currentValues, base); err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
 	if len(patch) > 0 {
-		if err := persistLegacyProviderFields(patch, current, original, renames, explicitCredentials); err != nil {
+		if err := persistLegacyProviderFields(patch, current, base, renames, explicitCredentials); err != nil {
 			return Result{}, internalConfigUpdate(err)
 		}
 	}
@@ -186,10 +195,11 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err != nil {
 		return Result{}, invalidConfigUpdate(err)
 	}
-	updated, changed, err := configdoc.Apply(original, operations)
+	updated, changed, err := configdoc.Apply(base, operations)
 	if err != nil {
 		return Result{}, internalConfigUpdate(err)
 	}
+	changed = append(removed, changed...)
 	if len(changed) == 0 {
 		cfg, err := agent.LoadResolvedConfig(resolvedPath)
 		if err != nil {
@@ -225,7 +235,7 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := tmp.Close(); err != nil {
 		return Result{}, internalConfigUpdate(fmt.Errorf("close temporary config: %w", err))
 	}
-	candidate, err := agent.LoadResolvedConfig(tmpPath)
+	candidate, err := agent.LoadConfigCandidate(tmpPath)
 	if err != nil {
 		return Result{}, invalidConfigUpdate(fmt.Errorf("validate config: %w", err))
 	}
@@ -858,6 +868,22 @@ func persistImplicitProviderTypes(patch, current map[string]json.RawMessage, ori
 	return nil
 }
 
+func filterNoopConfigPatch(patch, current map[string]json.RawMessage) map[string]json.RawMessage {
+	filtered := filterNoopObject(patch, current)
+	var model map[string]json.RawMessage
+	if json.Unmarshal(filtered["model"], &model) != nil || model["provider"] == nil {
+		return filtered
+	}
+	// A model matching the current provider's default may need to be written
+	// explicitly to keep that selection under the next provider.
+	var requested map[string]json.RawMessage
+	if json.Unmarshal(patch["model"], &requested) == nil && requested["model"] != nil {
+		model["model"] = requested["model"]
+		filtered["model"], _ = json.Marshal(model)
+	}
+	return filtered
+}
+
 func filterNoopObject(patch, current map[string]json.RawMessage) map[string]json.RawMessage {
 	result := make(map[string]json.RawMessage)
 	for key, raw := range patch {
@@ -1181,7 +1207,7 @@ func tomlPathForWebPath(path []string) []string {
 			prefix = []string{"basic_settings", "language_timezone"}
 		} else if key == "input_mode" {
 			prefix = []string{"voice_settings", "mode"}
-		} else if key == "tap_wakeup_enabled" || strings.HasPrefix(key, "vad_") || strings.HasPrefix(key, "silence_") || strings.HasPrefix(key, "min_speech_") || strings.HasPrefix(key, "voice_") {
+		} else if key == "tap_wakeup_enabled" || key == "keyword_wakeup_enabled" || strings.HasPrefix(key, "vad_") || strings.HasPrefix(key, "silence_") || strings.HasPrefix(key, "min_speech_") || strings.HasPrefix(key, "voice_") {
 			prefix = []string{"voice_settings", "classic", "runtime"}
 		} else {
 			prefix = []string{"conversation_settings", "agent"}

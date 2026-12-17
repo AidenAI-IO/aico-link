@@ -47,6 +47,9 @@ const (
 // the caller read the queue.
 var ErrStaleOrder = errors.New("queued tasks changed; refresh and try again")
 
+// ErrTaskNotFound means the requested ID is unknown to the operation.
+var ErrTaskNotFound = errors.New("agent task not found")
+
 // ErrTaskTimeout is the context cause attached when a task's execution timeout
 // expires after dispatch. Waiting in the queue while suspended or behind
 // another task does not consume that budget.
@@ -533,6 +536,9 @@ func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
 	}
 	now := m.now().UTC()
 	req.Kind = kind
+	if kind == KindRecap {
+		req.Silent = true
+	}
 	req.SystemPrompt = strings.TrimSpace(req.SystemPrompt)
 	req.Prompt = prompt
 	req.Tools = slices.Clone(req.Tools)
@@ -810,7 +816,7 @@ func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	item, ok := m.tasks[strings.TrimSpace(taskID)]
 	if !ok {
 		m.mu.Unlock()
-		return Task{}, errors.New("agent task not found")
+		return Task{}, ErrTaskNotFound
 	}
 	if item.task.Status.terminal() {
 		task := item.task
@@ -846,18 +852,35 @@ func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 // its own context, so asking for the same work again is a genuine new request.
 // Tasks are ordered newest first.
 func (m *Manager) Outstanding() []Task {
+	return m.outstanding(false)
+}
+
+// Updatable lists outstanding tasks that can still accept a new goal.
+// Unlike query and cancel, update cannot act on a pending result.
+func (m *Manager) Updatable() []Task {
+	return m.outstanding(true)
+}
+
+func (m *Manager) outstanding(updatableOnly bool) []Task {
 	if m == nil {
 		return nil
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	pending := m.pendingFinishes()
+	var pending map[string]Task
+	if !updatableOnly {
+		pending = m.pendingFinishes()
+	}
 	var tasks []Task
 	for id, item := range m.tasks {
 		if item.task.Silent {
 			continue
 		}
-		if item.task.Status.terminal() {
+		if updatableOnly {
+			if item.finishing || item.task.Status == StatusCancelling || item.task.Status.terminal() {
+				continue
+			}
+		} else if item.task.Status.terminal() {
 			_, queued := pending[id]
 			if _, waiting := m.terminalNotifications[id]; !waiting && !queued {
 				continue
@@ -891,7 +914,7 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 		restored, ok = m.pendingFinishes()[taskID]
 		if !ok {
 			m.mu.Unlock()
-			return Task{}, false, errors.New("agent task not found")
+			return Task{}, false, ErrTaskNotFound
 		}
 		item = &entry{task: restored}
 	}
@@ -1023,7 +1046,7 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 	defer m.mu.Unlock()
 	item, ok := m.tasks[taskID]
 	if !ok {
-		return Task{}, errors.New("agent task not found")
+		return Task{}, ErrTaskNotFound
 	}
 	if item.finishing {
 		return Task{}, errors.New("task result is being saved")
@@ -1113,7 +1136,7 @@ func (m *Manager) ContinueAction(taskID, actionID string, revision uint64, userM
 	item, ok := m.tasks[taskID]
 	if !ok {
 		m.mu.Unlock()
-		return Task{}, errors.New("agent task not found")
+		return Task{}, ErrTaskNotFound
 	}
 	if item.action != nil && item.action.ActionID == actionID && item.action.Revision == revision && item.action.Reply != "" {
 		task := item.task

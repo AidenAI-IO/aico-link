@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -154,6 +155,52 @@ func TestWebRealtimeVoiceSessionCarriesBrowserAudio(t *testing.T) {
 	s.EndRealtimeVoiceSession(voice, "")
 	if status := s.RealtimeVoiceStatus(); status.State != "idle" {
 		t.Fatalf("status = %+v, want idle", status)
+	}
+}
+
+func TestWebVoiceStopDeliversEndCueBeforeSocketClose(t *testing.T) {
+	s := &Server{}
+	s.SetRealtimeVoiceActivation(func() {})
+	ctx, conn := dialWebVoice(t, s)
+	if got := readWebVoiceControl(t, ctx, conn)["type"]; got != "capture_start" {
+		t.Fatalf("first frame = %v, want capture_start", got)
+	}
+	voice := s.ClaimRealtimeVoiceSession(Config{}, "")
+	dialog := &AudioDialog{}
+	dialog.SetVoiceSession(voice)
+	recording := voice.Audio().Recording()
+	start, err := recording.StartRecording(AudioFormat(webRealtimePrerollFormat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.stopRealtimeVoice()
+	if err := recording.StopRecording(start.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.PlaySessionEndPrompt(); err != nil {
+		t.Fatal(err)
+	}
+	s.EndRealtimeVoiceSession(voice, "")
+
+	if got := readWebVoiceControl(t, ctx, conn)["type"]; got != "capture_stop" {
+		t.Fatalf("got %v before end cue, want capture_stop", got)
+	}
+	if got := readWebVoiceControl(t, ctx, conn)["type"]; got != "playback_start" {
+		t.Fatalf("got %v before end cue, want playback_start", got)
+	}
+	var pcm []byte
+	for len(pcm) < len(sessionEndPromptPCM) {
+		kind, data, err := conn.Read(ctx)
+		if err != nil || kind != websocket.MessageBinary {
+			t.Fatalf("end cue interrupted after %d bytes: frame=%v err=%v", len(pcm), kind, err)
+		}
+		pcm = append(pcm, data...)
+	}
+	if !bytes.Equal(pcm, sessionEndPromptPCM) {
+		t.Fatal("expected the same end cue as device playback")
+	}
+	if got := readWebVoiceControl(t, ctx, conn)["type"]; got != "ended" {
+		t.Fatalf("got %v after end cue, want ended", got)
 	}
 }
 

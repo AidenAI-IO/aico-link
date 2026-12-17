@@ -130,7 +130,7 @@ func TestClassicBrowserVoiceStartRunsUntilEnded(t *testing.T) {
 func TestClassicWithdrawnBrowserStartOpensNothing(t *testing.T) {
 	dialog := &fakeAudioDialog{frameSamples: 2}
 	voice := &fakeClassicVoice{ended: make(chan *agent.RealtimeVoiceSession, 1)}
-	if exit := runClassicConversation(agent.Config{}, dialog, nil, voice, make(chan os.Signal, 1), make(chan voiceEvent, 1), "", nil); exit {
+	if exit := runClassicConversation(agent.Config{}, dialog, nil, voice, make(chan os.Signal, 1), make(chan voiceEvent, 1), "", nil, nil); exit {
 		t.Fatal("runClassicConversation returned exit=true")
 	}
 	if dialog.starts != 0 || len(voice.claims) != 0 {

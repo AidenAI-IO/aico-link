@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,7 @@ import { App } from '../app/App';
 import { applyLocale } from '../lib/data';
 import { AgentLogsPage } from '../pages/Advanced';
 import { VoicePage } from '../pages/Voice';
+import { SecurityPage } from '../pages/Security';
 import { useSchema } from '../hooks/query';
 import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
@@ -148,6 +149,55 @@ afterEach(() => {
 });
 
 describe('live React views', () => {
+  it.each([
+    { usb: true, clear: false },
+    { usb: true, clear: true },
+    { usb: false, clear: false },
+    { usb: false, clear: true },
+  ])(
+    'requires the current password only outside USB (USB=$usb, clear=$clear)',
+    async ({ usb, clear }) => {
+      const status = { enabled: true, password_set: true, via_usb: usb, min_length: 6 };
+      const send = vi.fn(async () => ({ ...status, password_set: !clear }));
+      const value = model(send);
+      value.resources.lan.publish(status);
+      mount(value, <SecurityPage model={value} password />);
+      fireEvent.click(screen.getByRole('button', { name: clear ? '清除密码' : /修改密码/ }));
+      const dialog = within(screen.getByRole('dialog'));
+      const current = dialog.queryByLabelText('当前密码');
+      if (usb) expect(current).toBe(null);
+      else expect(current).toBeTruthy();
+      if (!clear) {
+        fireEvent.change(dialog.getByLabelText('输入新密码'), {
+          target: { value: 'new-password' },
+        });
+        fireEvent.change(dialog.getByLabelText('再次输入密码'), {
+          target: { value: 'new-password' },
+        });
+      }
+      const submit = dialog.getByRole('button', { name: clear ? '清除密码' : '保存' });
+      if (current) {
+        fireEvent.click(submit);
+        await act(flush);
+        expect(send).not.toHaveBeenCalled();
+        fireEvent.change(current, { target: { value: 'old-password' } });
+      }
+      fireEvent.click(submit);
+      await act(flush);
+      expect(send).toHaveBeenCalledWith(
+        clear ? '/api/security/password' : '/api/security/lan-access',
+        expect.objectContaining({
+          method: clear ? 'DELETE' : 'PUT',
+          body: JSON.stringify({
+            ...(!clear ? { password: 'new-password' } : {}),
+            ...(!usb ? { current_password: 'old-password' } : {}),
+          }),
+        }),
+      );
+      expect(screen.queryByRole('dialog')).toBe(null);
+    },
+  );
+
   it('keeps delete reachable by keyboard while retaining swipe presentation', () => {
     const remove = vi.fn();
     const open = vi.fn();
@@ -443,15 +493,17 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
-  it('uses the system proxy by default and provides a close action in the join sheet', async () => {
+  it('uses the system proxy by default and restores focus when dismissing the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));
     const view = mount(value, <WiFiPage {...props(value, '/wifi')} />);
     await act(flush);
     const cafe = view.container.querySelector<HTMLElement>('[data-action="wifi-network-Cafe"]')!;
+    cafe.focus();
     fireEvent.click(cafe);
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBe(null);
+    expect(document.activeElement).toBe(cafe);
     const connect = vi
       .spyOn(wifiAPI, 'connect')
       .mockResolvedValue({ ok: true, failureReason: '', payload: {} });
@@ -462,6 +514,41 @@ describe('live React views', () => {
     await act(flush);
     expect(connect).toHaveBeenCalledWith(expect.objectContaining({ proxyMode: 'system' }));
   });
+  it('waits for overlapping gateway saves before enabling updates', async () => {
+    const plans: Array<() => void> = [];
+    const send = vi.fn(async (path: string, options?: RequestInit) => {
+      if (path === '/api/config/plan')
+        return new Promise((resolve) => plans.push(() => resolve({ apply: 'live' })));
+      if (options?.method === 'PATCH') return { apply: 'live' };
+      return { config: { ota: { gateway_url: 'https://mirror.example' } } };
+    });
+    const value = model(send);
+    value.store.set(value.config, { ota: { gateway_url: 'https://ota.aico.link' } });
+    value.resources.otaLogs.publish({ ota_update_running: false });
+    value.resources.ota.publish({ ota_update_running: false });
+    mount(value, <OTAPage {...props(value, '/firmware')} />);
+    const input = screen.getByDisplayValue('https://ota.aico.link');
+    fireEvent.change(input, { target: { value: 'https://first.example' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'https://mirror.example' } });
+    fireEvent.blur(input);
+    const start = screen.getByRole('button', { name: '检查并安装更新' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    await act(async () => {
+      plans[0]();
+      await flush();
+    });
+    expect(start.disabled).toBe(true);
+    await act(async () => {
+      plans[1]();
+      await flush();
+    });
+    const patch = send.mock.calls.find(([, options]) => options?.method === 'PATCH');
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({
+      config: { ota: { gateway_url: 'https://mirror.example' } },
+    });
+    expect(start.disabled).toBe(false);
+  });
   it('uses live OTA activity to block a duplicate start without interpreting an old log as current', () => {
     const value = model();
     value.resources.otaLogs.publish({ ota_update_running: false, ota_log: { log: '' } });
@@ -470,6 +557,38 @@ describe('live React views', () => {
     expect(
       (screen.getByRole('button', { name: '检查并安装更新' }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+  it('collapses matching OTA timeouts while retaining other failures until each read recovers', async () => {
+    const value = model(async (path) => {
+      if (path === '/api/device/firmware') throw new Error('Firmware unavailable');
+      return new Promise(() => {});
+    });
+    const { ota, otaLogs, firmware } = value.resources;
+    mount(value, <OTAPage {...props(value, '/firmware')} />);
+    await act(async () => {
+      const reads = [ota.refresh(), otaLogs.refresh(), firmware.refresh()];
+      await vi.advanceTimersByTimeAsync(8000);
+      await Promise.all(reads);
+    });
+    const alert = () => screen.getByRole('alert').textContent;
+    expect(alert()).toBe('请求超时，请稍后重试。\nFirmware unavailable');
+    act(() => ota.publish({ ota_update_running: false }));
+    expect(alert()).toBe('请求超时，请稍后重试。\nFirmware unavailable');
+    act(() => otaLogs.publish({ ota_update_running: false }));
+    expect(alert()).toBe('Firmware unavailable');
+    act(() => firmware.publish({ firmware: {} }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('summarizes a timed-out firmware check without changing its diagnostic log', () => {
+    const value = model();
+    const detail = 'Get "https://example.org/latest": context deadline exceeded';
+    const log = `message="ota check: start"\n${detail}\nupdate_exited exit_code=1`;
+    value.resources.otaLogs.publish({ ota_update_running: false, ota_log: { log } });
+    const view = mount(value, <OTAPage {...props(value, '/firmware')} />);
+    expect(screen.getByRole('alert').textContent).toBe('检查更新超时，请检查网络后重试。');
+    view.unmount();
+    mount(value, <OTAPage {...props(value, '/firmware/log')} logOnly />);
+    expect(screen.getByText(/context deadline exceeded/).textContent).toBe(log);
   });
   it('keeps unread summaries loading independently until their observations arrive', async () => {
     const responses = new Map<string, (data: unknown) => void>();
@@ -551,6 +670,21 @@ describe('live React views', () => {
     expect(screen.getAllByText(test.failure).length).toBeGreaterThan(0);
     if (test.resource === 'otaLogs' || test.resource === 'usb')
       expect(view.container.querySelector('.ds-loading')).toBe(null);
+  });
+  it('reports log read errors separately from log entries and retries on demand', async () => {
+    let readable = false;
+    const value = model(async () => ({
+      agent_log: readable ? { log: 'Agent started' } : { error: 'Cannot read log' },
+    }));
+    mount(value, <AgentLogsPage {...props(value, '/advanced/logs/agent')} />);
+    await act(flush);
+    expect(screen.getByRole('alert').textContent).toBe('Cannot read log');
+    expect(screen.queryByText('暂无日志')).toBeNull();
+    readable = true;
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(flush);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Agent started')).toBeTruthy();
   });
   it('waits for local configuration before declaring an API key missing', () => {
     const value = model(undefined, true);

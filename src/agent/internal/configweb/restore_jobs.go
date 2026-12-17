@@ -1985,7 +1985,7 @@ func prepareOTAStagedFiles(s *Server, job *restoreJob) error {
 			return fmt.Errorf("current OTA configuration is not valid JSON: %w", err)
 		}
 	}
-	for _, key := range []string{"manifest_url", "github_proxy_url", "github_token"} {
+	for _, key := range []string{"manifest_url", "github_token"} {
 		if value, ok := incoming[key].(string); ok && strings.TrimSpace(value) != "" {
 			existing[key] = value
 		}

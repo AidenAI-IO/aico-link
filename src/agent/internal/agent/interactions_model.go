@@ -96,7 +96,7 @@ func (m *interactionsModel) GenerateContentFromMessageList(ctx context.Context, 
 			return nil, err
 		}
 		response, err := m.generateContent(ctx, steps, instructions, previousID, options...)
-		if err == nil || previousID == "" || !shouldRetryInteractionWithoutPreviousID(err) {
+		if err == nil || singleModelAttempt(ctx) || previousID == "" || !shouldRetryInteractionWithoutPreviousID(err) {
 			return response, err
 		}
 		// Provider state can expire while the local transcript is still valid.

@@ -24,6 +24,7 @@ BOOT_ID = path_setting("AICO_BOOT_ID_PATH", "/proc/sys/kernel/random/boot_id")
 OTA = os.environ.get("AICO_OTA_BIN", "/usr/lib/aico/ota")
 CONFIG = os.environ.get("AICO_OTA_CONFIG", "/userdata/debian/ota/config.json")
 APT = os.environ.get("AICO_APT_GET_BIN", "apt-get")
+APT_SOURCE = os.environ.get("AICO_APT_SOURCE_BIN", "/usr/lib/aico/aico-apt-source")
 BUSINESS_SOURCE = os.environ.get("AICO_BUSINESS_APT_SOURCE", "/etc/apt/sources.list.d/aico-business.sources")
 MAINTENANCE_LOCK = path_setting("AICO_MAINTENANCE_LOCK", "/run/aico/backup.lock")
 METADATA_TIMEOUT = 600
@@ -97,6 +98,10 @@ def require_fields(document, fields, source):
 
 def package_updates():
     log("hybrid: package-check")
+    # Regenerate for the active slot: after OTA the suite may have changed
+    # and the new rootfs only contains the factory gateway.
+    gateway = ota("gateway", timeout=METADATA_TIMEOUT)
+    run([APT_SOURCE, "--repository-url", gateway + "/apt"], timeout=METADATA_TIMEOUT)
     # A cached apt-cache candidate can miss a newly published package. Refresh
     # authenticated metadata first; a failed source must not look up to date.
     if not Path(BUSINESS_SOURCE).is_file():

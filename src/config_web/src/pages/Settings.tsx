@@ -3,16 +3,15 @@ import { useAtomValue } from 'jotai';
 import type { JsonValue, PageProps } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import { useSchema } from '../hooks/query';
-import { sectionFields } from '../lib/schema';
+import { optionLabel, sectionFields } from '../lib/schema';
 import { applyLocale, msg, resolve, t } from '../lib/i18n';
 import { apiError, json } from '../api/client';
 import { ConfigField, QueryError, ValueField } from '../components/fields';
 import { ChoiceRow, Dropdown } from '../components/choices';
 import { IntroTile, SelectedCheck } from '../components/marks';
-import { Button, Group, Icon, Row, Switch, Text } from '../components/ui';
+import { Group, Icon, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { confirmSheet, toast } from '../components/overlays';
-const label = (key: string, fallback: string) => msg(key, fallback);
 export function BasicPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_basic', '基础设置'));
   const config = saver.config;
@@ -58,21 +57,31 @@ export function BasicPage(props: PageProps) {
         />
       </Group>
       <Group>
-        <Row
-          label={msg('config.fields.agent.tap_wakeup_enabled.label', '轻触唤醒')}
-          description={msg(
-            'config.fields.agent.tap_wakeup_enabled.help',
-            '开启后，MCU 轻触按键可唤醒 Aico。关闭后不影响 ASR 等其它唤醒方式。',
-          )}
-        >
-          <ConfigToggle
-            saver={saver}
-            name="agent"
-            fieldKey="tap_wakeup_enabled"
-            value={config.agent?.tap_wakeup_enabled !== false}
-            label={msg('config.fields.agent.tap_wakeup_enabled.label', '轻触唤醒')}
-          />
-        </Row>
+        {[
+          {
+            key: 'tap_wakeup_enabled',
+            label: msg('config.fields.agent.tap_wakeup_enabled.label', '双击唤醒'),
+            help: msg('config.fields.agent.tap_wakeup_enabled.help', '双击设备按键即可唤醒 Aico。'),
+          },
+          {
+            key: 'keyword_wakeup_enabled',
+            label: msg('config.fields.agent.keyword_wakeup_enabled.label', '关键词唤醒'),
+            help: msg(
+              'config.fields.agent.keyword_wakeup_enabled.help',
+              '说出唤醒词即可唤醒 Aico。',
+            ),
+          },
+        ].map(({ key, label, help }) => (
+          <Row key={key} label={label} description={help}>
+            <ConfigToggle
+              saver={saver}
+              name="agent"
+              fieldKey={key}
+              value={config.agent?.[key] !== false}
+              label={label}
+            />
+          </Row>
+        ))}
       </Group>
     </div>
   );
@@ -231,6 +240,7 @@ export function LanguagePage(props: PageProps) {
 export function ConversationPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_conversation', '对话与工具'));
   const values = section(saver.config, 'agent');
+  const audio = section(saver.config, 'audio');
   const limits = [
     {
       key: 'max_iterations',
@@ -267,6 +277,28 @@ export function ConversationPage(props: PageProps) {
   ];
   return (
     <div className="ds-screen">
+      {!props.model.local && audio.has_board_mic === true && (
+        <Group
+          footnote={msg(
+            'config.fields.audio.mic_sensitivity.help',
+            '低档适合近距离说话，可减少远处人声干扰。下次开启设备麦克风时生效。',
+          )}
+        >
+          <ChoiceRow
+            label={msg('config.fields.audio.mic_sensitivity.label', '麦克风灵敏度')}
+            options={['low', 'medium', 'high'].map((value) => ({
+              value,
+              label: optionLabel('audio', 'mic_sensitivity', { value }),
+            }))}
+            action="open-audio.mic_sensitivity"
+            selected={String(audio.mic_sensitivity || 'low')}
+            layout="cards"
+            onSelect={(value) =>
+              saver.change('audio.mic_sensitivity', { audio: { mic_sensitivity: value } })
+            }
+          />
+        </Group>
+      )}
       <Group>
         <Row
           label={msg('conversation.prompt', '自定义提示词')}
@@ -393,17 +425,22 @@ export function PromptPage(props: PageProps) {
             )}
             className="ds-form-card__help"
           />
-          <textarea
-            className="ds-textarea"
-            placeholder={resolve(
-              msg('conversation.prompt_placeholder', '例如：回答保持简洁；操作前先确认当前页面'),
-            )}
-            data-action="edit-prompt"
-            rows={6}
-            value={text}
-            disabled={busy}
-            onChange={(event) => setDraft(event.target.value)}
-          />
+          <span className="ds-prompt-editor">
+            <span className="ds-textarea" aria-hidden="true">
+              {text + ' '}
+            </span>
+            <textarea
+              className="ds-textarea"
+              placeholder={resolve(
+                msg('conversation.prompt_placeholder', '例如：回答保持简洁；操作前先确认当前页面'),
+              )}
+              data-action="edit-prompt"
+              rows={10}
+              value={text}
+              disabled={busy}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </span>
         </label>
       </form>
     </Group>
@@ -650,23 +687,20 @@ export function RequireConfig({
   children: React.ReactNode;
 }) {
   const resource = useAtomValue(props.model.resources.snapshot.view);
-  if (!resource.data && !resource.error)
+  if (!resource.data)
     return (
       <div className="ds-screen">
         <Group>
-          <Loading block />
+          {resource.error ? (
+            <QueryError
+              inGroup
+              error={resource.error}
+              retry={props.model.resources.snapshot.refresh}
+            />
+          ) : (
+            <Loading block />
+          )}
         </Group>
-      </div>
-    );
-  if (!resource.data)
-    return (
-      <div role="status">
-        {resource.error || resolve(label('status.loading', '正在读取设备配置…'))}
-        {resource.error && (
-          <Button onClick={() => props.model.resources.snapshot.refresh()}>
-            <Text value={msg('ui.retry', '重试')} />
-          </Button>
-        )}
       </div>
     );
   return children;

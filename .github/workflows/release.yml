@@ -26,10 +26,6 @@ on:
         description: 'Publish verified build assets to GitHub (requires plan_only=false)'
         type: boolean
         default: false
-      runner:
-        description: Firmware build runner
-        type: string
-        default: aico-hosted-01
     secrets:
       OTA_ED25519_PRIVATE_KEY:
         required: false
@@ -63,11 +59,6 @@ on:
         description: 'Publish verified build assets to GitHub (requires plan_only=false)'
         type: boolean
         default: false
-      runner:
-        description: Firmware build runner
-        type: choice
-        options: [aico-hosted-01, aico-hosted-02, ubuntu-24.04]
-        default: aico-hosted-01
 
 permissions:
   contents: read
@@ -153,10 +144,8 @@ jobs:
     if: ${{ !inputs.plan_only && needs.plan.outputs.kind == 'ota' }}
     uses: ./.github/workflows/build.yml
     with:
-      runner: ${{ inputs.runner }}
       source_ref: ${{ needs.plan.outputs.source_commit }}
       release_plan_artifact: release-plan
-      free_disk_space: ${{ inputs.runner == 'ubuntu-24.04' }}
     secrets: inherit
 
   publish:

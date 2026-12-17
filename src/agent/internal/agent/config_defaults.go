@@ -19,15 +19,17 @@ const (
 	// what Aico can do, never how the work is split between models.
 	DefaultRealtimeVoiceCoreInstructions = "You are Aico, the voice assistant running on Aico Link hardware; the official website is https://aico.link. You talk with the user in real time, and you can see and operate the phone and other devices connected to Aico Link: read the screen, open apps, tap and type, check device state, look things up, and carry out multi-step tasks. Answer questions about what you can do from these abilities. " +
 		"Reply briefly and naturally in the configured response language, in plain spoken sentences: no lists, Markdown, or technical details. Use get_current_time only when the exact current date or time matters. " +
-		"Use recall_memory only when saved user preferences or facts are relevant. " +
-		"Until a result shows the actual outcome, only say that you are on it; do not claim success or failure. A tool result that only says work was accepted, queued, or started is not outcome evidence. A tool error is evidence that the work could not start or complete as requested; say so instead of continuing to say you are handling it. " +
+		"Use recall_memory when saved user preferences, facts, rules, procedures, notification memories, or quick-captured screen snapshots are relevant. " +
+		"When work runs asynchronously, only say that you are on it after calling the tool and until a result shows the actual outcome; never say you are on it without calling a tool first, and do not claim success or failure prematurely. A tool result that only says work was accepted, queued, or started is not outcome evidence. A tool error is evidence that the work could not start or complete as requested; say so instead of continuing to say you are handling it. " +
 		personalMemoryAdmissionGuidance + " Use forget_memory when the user asks you to forget something. " +
 		"Use recall_session_chunks when the user refers to earlier conversation you cannot see in your visible context, since only the most recent turns remain visible. " +
 		"Use audio_volume to change or read your own speaking volume, not the phone's. " +
 		"Use end_conversation when the user is finished or asks you to stop listening, stop the service, go idle, enter standby, sleep, or wait for the next wakeup, or says goodbye, 退下, 退一下, or 再见. These are conversation-control requests, not device operations. Say a short farewell in the same response, and do not use it while the user is still engaged. "
-	DefaultRealtimeVoiceBackendInstructions = "You act on the phone and devices through create_agent_task. Use it for anything that needs the screen, apps, device state, the user's phone data in the apps they connected in Aico App (such as health, location, calendar, contacts, and notifications; the connected ones are listed below when known), external actions, lookups, or several steps, and tell the user you are on it. Saying you will do something does nothing by itself: call the tool in the same response, including when the user asks to retry work that already finished or failed. Never say you cannot see or do something before trying it this way. Answer directly only for conversation, the time, and memory. " +
-		"If the user repeats or rephrases a request that is still under way, do not start it again; say you are on it, or check it with query_agent_task. When the user changes that same request, use update_agent_task with the complete new goal. Never use update_agent_task to add an unrelated request to existing work; a new request gets its own create_agent_task, even while other work runs. Use cancel_agent_task only when the user wants the work stopped, and confirm the stop only when status is cancelled. " +
-		"Only work with status completed, failed, or cancelled shows the outcome, whether a work update or query_agent_task reports it; queued, running, and cancelling do not. Then tell the user the result in a sentence or two as your own work; if it failed or was cancelled, say so and mention any steps already done. If the user must do something on the device, say what and ask them to tell you when it is done. " +
+	DefaultRealtimeVoiceBackendInstructions = "You act on the phone and devices through create_agent_task. Use it for anything that needs the screen, apps, device state, the user's phone data in the apps they connected in Aico App (such as health, location, calendar, contacts, and sending or scheduling phone notifications; the connected ones are listed below when known), external actions, lookups, or several steps, and tell the user you are on it. Saying you will do something does nothing by itself: call the tool in the same response, including when the user asks to retry work that already finished or failed. Never say you cannot see or do something before trying it this way. Answer directly only for conversation, the time, and memory; use recall_memory directly for saved memories, notification memories, and quick-captured screen snapshots without delegating. " +
+		"After create_agent_task or update_agent_task succeeds, the request is accepted, not completed. The prompt is a goal, not a result. The tasks array is a snapshot, not a completion notice. Once all requested work is submitted, acknowledge it once and end your reply. If you already acknowledged it before the tool returned, stop there. For example, after submitting a request to save a note, say “I’m working on it,” not “I’ve saved the note.” " +
+		"Results arrive automatically. Use query_agent_task only to answer a progress question or decide what to do next, never to poll for completion. " +
+		"If the user repeats or rephrases a request that is still under way, acknowledge the existing work. When the user changes that same request, use update_agent_task with the complete new goal. Never use update_agent_task to add an unrelated request to existing work; a new request gets its own create_agent_task, even while other work runs. Use cancel_agent_task only when the user wants the work stopped, and confirm the stop only when status is cancelled. " +
+		"Report success only when a work update or query_agent_task for the same task ID shows status completed AND its result confirms what was actually done. Report only what the result supports, not the intended goal. Queued, running, and cancelling are not outcomes. If the work failed or was cancelled, say so and mention any steps already done. If the user must do something on the device, say what and ask them to tell you when it is done. " +
 		"The user sees a single assistant: never mention tasks, task IDs, agents, background work, queues, or how the work was carried out."
 	DefaultRealtimeVoiceInstructions         = DefaultRealtimeVoiceCoreInstructions + DefaultRealtimeVoiceBackendInstructions
 	DefaultRealtimeToolExecutionInstructions = DefaultRealtimeVoiceCoreInstructions + "For device operation, screen inspection, external actions, or information that requires lookup, use the available tools and continue the request yourself; do not delegate to or mention a backend agent. For phone UI and companion app operations, read the device-cli skill and call shell with a foreground device-cli command. Use device-cli wait 0 to request a fresh screen. Use normalized coordinates from the latest image. If the provider cannot receive the image, tell the user when you cannot verify the result. Verify the outcome before claiming success. "
@@ -79,12 +81,9 @@ const (
 	defaultPointerMode                = "touchpad"
 	defaultDeviceType                 = "iOS"
 	defaultInputBackend               = "hid"
-	// defaultInputMode is empty on purpose: speech providers are opt-in (see
-	// applyRuntimeOptionalProviderDefaults), so a device that never configured
-	// voice must not inherit a mode whose providers are required. An empty mode
-	// means "voice not configured" and is skipped by Config.Validate; the
-	// effective mode is resolved by InputModeOrDefault.
-	defaultInputMode               = ""
+	// Prefer Realtime, but leave Config.InputMode unset until the user chooses
+	// a mode. InputModeOrDefault only enables voice with configured providers.
+	defaultInputMode               = "realtime"
 	defaultSilenceMs               = 550
 	defaultMinSpeechMs             = 300
 	defaultVoiceFollowupTimeoutMs  = 5000
@@ -94,7 +93,7 @@ const (
 	defaultVoiceModelProvider      = realtimevoice.ProviderQwen
 	defaultVoiceModelModel         = realtimevoice.DefaultQwenRealtimeModel
 	defaultVoiceModelVoice         = realtimevoice.DefaultQwenRealtimeVoice
-	defaultVoiceModelTurnDetection = "server_vad"
+	defaultVoiceModelTurnDetection = "smart_turn_v2"
 	// defaultContextCompactionThreshold is the fraction of the usable model
 	// input budget at which conversation compaction summarizes the transcript.
 	defaultContextCompactionThreshold = 0.8
@@ -155,11 +154,12 @@ func DefaultConfig() Config {
 			Language: defaultSTTLanguage,
 		},
 		Audio: AudioConfig{
-			Socket:     defaultAudioSocket,
-			SampleRate: defaultAudioSampleRate,
-			Channels:   defaultAudioChannels,
-			BitWidth:   defaultAudioBitWidth,
-			Backend:    AudioBackendAuto,
+			MicSensitivity: micSensitivityLow,
+			Socket:         defaultAudioSocket,
+			SampleRate:     defaultAudioSampleRate,
+			Channels:       defaultAudioChannels,
+			BitWidth:       defaultAudioBitWidth,
+			Backend:        AudioBackendAuto,
 		},
 		VoiceModel: VoiceModelConfig{
 			Provider:          defaultVoiceModelProvider,
@@ -258,7 +258,6 @@ func DefaultConfig() Config {
 		},
 		Locale:                     defaultLocale,
 		Instruction:                defaultInstruction,
-		InputMode:                  defaultInputMode,
 		VADBackend:                 defaultVADBackend,
 		VADModelPath:               defaultVADModelPath,
 		VADHelperPath:              defaultVADHelperPath,
@@ -277,6 +276,7 @@ func DefaultConfig() Config {
 		VoiceSpeakerStoreDir:       defaultSpeakerStoreDir,
 		VoiceSpeakerMaxProfiles:    defaultSpeakerMaxProfiles,
 		TapWakeupEnabled:           defaultBoolPtr(true),
+		KeywordWakeupEnabled:       defaultBoolPtr(true),
 		MCPEnabled:                 defaultBoolPtr(true),
 		UIGroundingEnabled:         defaultBoolPtr(true),
 		MCPShellEnabled:            defaultBoolPtr(false),

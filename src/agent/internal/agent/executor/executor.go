@@ -82,13 +82,29 @@ func (e *LLMExecutor) AppendMessages(messagesToAppend []messages.Message) error 
 }
 
 func (e *LLMExecutor) GenerateContent(ctx context.Context, options ...llms.CallOption) (*llms.ContentResponse, error) {
-	messageList := e.contextManager.CloneMessageList()
-	for _, transform := range e.transforms {
+	return GenerateContentFromSnapshot(ctx, e.model, e.ForkMessages()(""), options...)
+}
+
+// ForkMessages holds the conversation and outbound transforms for a model turn.
+// The returned function can clone the conversation independently of the loop.
+func (e *LLMExecutor) ForkMessages() func(userSuffix string) []messages.Message {
+	manager, transforms := e.contextManager, e.transforms
+	return func(userSuffix string) []messages.Message {
+		messageList := manager.CloneMessageList()
+		if userSuffix != "" {
+			messageList = contextmanager.AppendSnapshotUserMessage(messageList, userSuffix)
+		}
+		return transformMessages(messageList, transforms)
+	}
+}
+
+func transformMessages(messageList []messages.Message, transforms []OutboundMessageTransform) []messages.Message {
+	for _, transform := range transforms {
 		if transform != nil {
 			messageList = transform.Transform(messageList)
 		}
 	}
-	return GenerateContentFromSnapshot(ctx, e.model, messageList, options...)
+	return messageList
 }
 
 // GenerateContentFromSnapshot sends a detached message list while preserving

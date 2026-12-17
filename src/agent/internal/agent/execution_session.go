@@ -75,7 +75,11 @@ func (r *Runtime) initializeUserAgent() error {
 	}
 	r.contextManager = nil
 	r.userController = useragent.New[RunRequest, RunResult](userAgentMode(r.ConfigSnapshot()))
-	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](r.runOwned))
+	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
+		r.classicTurns.Add(1)
+		defer r.classicTurns.Add(1)
+		return r.runOwned(ctx, req)
+	}))
 	r.tools = r.executionTools(r.tools)
 	return nil
 }
@@ -106,6 +110,13 @@ func (r *Runtime) PrepareUserAgentMode(ctx context.Context, cfg Config) (func(bo
 	return r.userController.PrepareMode(ctx, userAgentMode(cfg))
 }
 
+// ClassicTurnActivity lets the report loop notice even a typed turn that
+// finishes between ticks. The controller admits just one turn at a time.
+func (r *Runtime) ClassicTurnActivity() (completed uint64, active bool) {
+	turns := r.classicTurns.Load()
+	return turns / 2, turns%2 != 0
+}
+
 // AppendUserTaskNotice waits for foreground admission, then validates the
 // existing task snapshot before projecting it into the shared conversation.
 func (r *Runtime) AppendUserTaskNotice(ctx context.Context, tasks *agenttask.Manager, task agenttask.Task, content string, publish func()) (bool, error) {
@@ -131,12 +142,16 @@ func (r *Runtime) AppendUserTaskNotice(ctx context.Context, tasks *agenttask.Man
 	})
 }
 
+func validWorkerTaskID(taskID string) bool {
+	return taskID != "" && filepath.Base(taskID) == taskID && taskID != "." && taskID != ".." && !strings.ContainsAny(taskID, `/\`)
+}
+
 func (r *Runtime) WorkerSessionID(taskID string) string {
 	return contextmanager.CurrentSessionID(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID))
 }
 
 func (r *Runtime) ValidateWorkerContext(taskID, sessionID string) error {
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." {
+	if !validWorkerTaskID(taskID) {
 		return errors.New("invalid Worker task ID")
 	}
 	folder := filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID)
@@ -163,10 +178,15 @@ func (r *Runtime) FinishWorker(taskID string) {
 	go func() { defer r.workerCleanup.Done(); r.ReleaseWorker(taskID) }()
 }
 
-func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager) {
+// SetWorkerTasks attaches the manager and its Classic foreground adapters.
+func (r *Runtime) SetWorkerTasks(tasks *agenttask.Manager, classicTools ...langtools.Tool) {
 	r.userConfigMu.Lock()
 	defer r.userConfigMu.Unlock()
 	r.workerTasks = tasks
+	r.classicTaskTools = nil
+	if tasks != nil {
+		r.classicTaskTools = append([]langtools.Tool(nil), classicTools...)
+	}
 }
 func (r *Runtime) WorkerTasks() *agenttask.Manager {
 	if r == nil {
@@ -177,18 +197,6 @@ func (r *Runtime) WorkerTasks() *agenttask.Manager {
 	return r.workerTasks
 }
 
-func (r *Runtime) EndUserInteraction() { r.waitForWakeup.Request("user ended the conversation") }
-
-// ConfigureUserAgent supplies the same focused tools and instructions to the
-// Classic engine that the realtime engine receives. Call at an idle boundary.
-func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
-	r.userConfigMu.Lock()
-	defer r.userConfigMu.Unlock()
-	r.foregroundTools = append([]langtools.Tool{}, tools...)
-	r.foregroundPrompt = prompt
-	r.configPromptRefresh.Store(true)
-}
-
 // RunWorker isolates task history and cancellation without constructing a
 // second service container. A paused task keeps its execution session; an
 // unrelated task never inherits it. The scheduler still owns serialization.
@@ -197,16 +205,21 @@ func (r *Runtime) ConfigureUserAgent(tools []langtools.Tool, prompt string) {
 // the Worker lane, which serializes device work. Only GUI work, or a request
 // without a Worker definition, gets an execution session.
 func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (RunResult, error) {
+	if req.Worker != nil && !req.Worker.Silent && req.Worker.Kind != agenttask.KindRecap {
+		req.onWorkerTurn = func(turn workerProgressTurn) { r.workerProgress.set(taskID, turn) }
+		defer r.workerProgress.retain(taskID)
+	}
 	if task := req.Worker; task != nil && (task.Kind == agenttask.KindRecap || task.Kind == agenttask.KindBackground) {
 		req.Input = taskInput(req.Input, task.Material)
 		req.Turn = NewTextTurnInput(req.Input, nil)
 		req.MaxTokens = task.MaxTokens
+		req.StreamScope.TaskID = taskID
 		return r.runWorker(ctx, req)
 	}
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
+	if !validWorkerTaskID(taskID) {
 		return RunResult{}, errors.New("invalid Worker task ID")
 	}
-	unlock, err := r.lockWorkerExecution(ctx)
+	unlock, err := r.devicePermission.acquire(ctx, taskID)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -244,20 +257,10 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 	return result, err
 }
 
-func (r *Runtime) lockWorkerExecution(ctx context.Context) (func(), error) {
-	r.workerRunGateInit.Do(func() { r.workerRunGate = make(chan struct{}, 1); r.workerRunGate <- struct{}{} })
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-r.workerRunGate:
-	}
-	return func() { r.workerRunGate <- struct{}{} }, nil
-}
-
 // Scheduled execution shares the Worker lane, but retains an explicit context
 // anchor. A cleared/replaced source is an error, never a reason to start over.
 func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt string) (RunResult, error) {
-	unlock, err := r.lockWorkerExecution(ctx)
+	unlock, err := r.devicePermission.acquire(ctx, id)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -317,7 +320,7 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 }
 
 func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
-	if taskID == "" || filepath.Base(taskID) != taskID || taskID == "." || taskID == ".." || strings.ContainsAny(taskID, `/\`) {
+	if !validWorkerTaskID(taskID) {
 		return nil, errors.New("invalid Worker task ID")
 	}
 	cfg := r.ConfigSnapshot()
@@ -385,6 +388,7 @@ func (r *Runtime) clearWorkerConversations() error {
 	r.workerSessionsMu.Lock()
 	r.workerSessions = nil
 	r.workerSessionsMu.Unlock()
+	r.workerProgress.clear()
 	return nil
 }
 
@@ -407,8 +411,13 @@ func (r *Runtime) executionTools(shared *ToolSet) *ToolSet {
 		local.tools["schedule"] = &bound
 	}
 	if _, ok := local.tools["recall_session_chunks"]; ok {
-		local.tools["recall_session_chunks"] = NewRecallSessionChunksTool(NewMultiSessionChunkStore(
-			r.executionSessionFolder(), agentpath.ContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)))
+		folder := r.executionSessionFolder()
+		configDir := r.ConfigSnapshot().ConfigDir
+		store := NewMultiSessionChunkStore(folder, agentpath.ContextManagerSessionFolder(configDir))
+		if r.userController != nil && folder == agentpath.UserContextManagerSessionFolder(configDir) {
+			store.transcriptFolder = folder
+		}
+		local.tools["recall_session_chunks"] = NewRecallSessionChunksTool(store)
 	}
 	return &local
 }

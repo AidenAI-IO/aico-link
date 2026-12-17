@@ -42,7 +42,6 @@ deviceAtom.onMount = (set) => {
   let statusFailures = 0;
   let frameFailures = 0;
   const stopStatus = startPolling({
-    pending: () => set((current) => ({ ...current, statusLoading: true })),
     interval: 5000,
     read: (signal) =>
       readJSON<DeviceStatus>("/api/phone-bridge/status", signal),
@@ -53,7 +52,6 @@ deviceAtom.onMount = (set) => {
         statusLoading: false,
         status,
         statusStale: false,
-        frame: status.connected === false ? null : current.frame,
       }));
     },
     failed: () => {
@@ -63,16 +61,17 @@ deviceAtom.onMount = (set) => {
         statusLoading: false,
         status: statusFailures < 3 ? current.status : null,
         statusStale: true,
-        frame: statusFailures < 3 ? current.frame : null,
       }));
     },
   });
   const stopFrame = startPolling({
-    pending: () => set((current) => ({ ...current, frameLoading: true })),
     interval: 5000,
     async read(signal) {
       const response = await readJSON<{
-        data?: { image?: string; meta?: { stale?: boolean } };
+        data?: {
+          image?: string;
+          meta?: { stale?: boolean };
+        };
       }>("/api/providers/screenshot", signal, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -93,12 +92,7 @@ deviceAtom.onMount = (set) => {
       set((current) => ({
         ...current,
         frameLoading: false,
-        // A concurrent screen response must not revive a disconnected preview.
-        frame:
-          current.status?.connected === false ||
-          (current.statusStale && !current.status)
-            ? null
-            : frame,
+        frame,
       }));
     },
     failed: () => {

@@ -96,6 +96,9 @@ Generated design tokens are excluded from Prettier; regenerate them with
 - React owns every route, including provider forms, voice, password and token
   dialogs, full backup and restore, raw TOML recovery, and the LLM log viewer.
   Keyed rows preserve controls and focus. Dialogs use portals and trap focus.
+  Form sheets, including Wi-Fi, share a downward drag gesture that follows the
+  pointer and snaps back below the dismissal threshold. Controls and scrolling
+  keep their own input; pending writes block dismissal.
   A removed list control is refocused only when focus belonged to that list.
   Confirmations share the inset action sheet with a separate Cancel group and
   red destructive actions; restart progress uses a centered blocking panel.
@@ -104,6 +107,9 @@ Generated design tokens are excluded from Prettier; regenerate them with
   immediately, and confirms staged changes before persisting and restarting.
   Per-field sequences reject obsolete results. Forms retain their own drafts
   across observations; blank secrets keep the saved credentials.
+  When the device saves a new provider but fails to apply it, retries in the
+  same form update the saved record. Choose a provider from the main model
+  page, then select a model to activate it.
 - Schema-driven fields derive types, options and provider visibility from the
   backend. Schema is generated in process and shared across editor mounts within
   each app/profile, including concurrent reads and error retries.

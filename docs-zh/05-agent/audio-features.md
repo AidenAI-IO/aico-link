@@ -62,6 +62,8 @@ Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
 5. TTS 合成回复，同时麦克风保持开启以支持插话打断；
 6. 会话在以下情况结束：监听超时、达到最大轮数、空闲监听时按下监听按钮、在告别/待机意图之后成功调用 `wait_for_wakeup`，或进程停止。只是口头告别而没有调用该工具不会结束会话。
 
+Classic 连续语音会话和 Realtime 语音会话正常返回待机时，会通过当前会话的扬声器播放一声短促的下行音。扬声器静音时不播放。单轮对话结束、插话打断、服务商重连和纯文本会话都不会触发该音效。
+
 #### Web UI 语音模式
 
 Agent Web UI 在 Classic 模式下提供与 realtime 模式相同的语音按钮
@@ -73,7 +75,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 
 - 浏览器会话会忽略监听超时和 `voice_max_turns`；它会一直持续到按下结束、
   浏览器断开连接或配置重新加载为止。`wait_for_wakeup` 仍会结束它。
-- 浏览器会话期间的唤醒词或按键会被忽略，因此不会截断回复，也不会打开
+- 浏览器会话期间的关键词唤醒或双击唤醒会被忽略，因此不会截断回复，也不会打开
   开发板麦克风。
 - 麦克风静音时，向 VAD 和 STT 输入静音；扬声器静音时，用静音替代回复播放，
   提示音也包括在内。两者在任一路由上都生效。
@@ -82,7 +84,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 在 Classic 模式下，通过 `/api/chat` 键入的消息只有文本：它们永远不会打开麦克风，
 在语音会话之外也不会播放提示音或语音回复（包括工具调用语音和失败轮次的语音替代回复）。
 在语音会话期间，键入的消息会加入对话，因此其回复会在该会话的路由上播报：
-设备扬声器，或发起该会话的浏览器。只有唤醒词、按键或 Web UI 语音按钮才会打开会话。
+设备扬声器，或发起该会话的浏览器。说出唤醒词、双击设备按键或点击 Web UI 语音按钮即可打开会话。
 
 如需临时测试设备扬声器，可以用 `AICO_TEXT_CHAT_TTS=1` 启动 Agent。
 这样键入的聊天会使用已配置的独立 TTS 播报流式语音、工具进度和最终回复，而不打开麦克风。
@@ -106,7 +108,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 
 ## 唤醒触发
 
-等待硬件触摸按钮来打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`tap_wakeup_enabled` 默认为 `true`；设为 `false` 只会忽略触摸按钮，不会禁用 ASR 或其他激活路径。在 Realtime 模式下，关闭触摸唤醒后 `/api/chat` 仍可激活会话。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
+双击设备按键即可打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制双击唤醒和关键词唤醒，默认均为 `true`。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
 
 在 Aico Link SCH v1 上，唤醒依赖 MCU 服务：GPIO 33/32 用于驱动 RK628 电源/复位，因此 MCU socket 缺失时，守护进程也不会回退到 GPIO 唤醒。
 
@@ -132,6 +134,7 @@ min_speech_ms = 300
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
 tap_wakeup_enabled = true
+keyword_wakeup_enabled = true
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -274,6 +277,8 @@ Agent 直接调用 `ekho`，通过 stdin 传入文本。它为每个句子创建
 
 前置 TTS 块会随字节到达而流式播报。如果在可见文本之前又开始了另一个块，它会立即替换先前的语音；提示词仍要求每条回复恰好有一个前置块。收到结束标签 `</tts>` 时，运行时会 flush 提供商，使简短的 MiniMax 语音不必等待剩余的可见回复。在工具调用回复的边界处，流式块会在处理工具事件之前完成，避免同一段进度语音再通过工具事件路径重复播放，同时仍保留 `voice_tool_call_speech` 以及 `wait_for_wakeup` 等工具特定的静音处理。出现在可见文本之后的标签以及缺失的结束标签，仍作为针对旧版或格式错误的模型输出的运行时兼容回退，但它们不是合法的提示词输出。如果模型省略了结束标签，回复边界会充当隐式的 `</tts>`，flush 剩余语音而不是丢弃。
 
+最终回复完全没有 `<tts>` 标签，就违反了该协议。为避免用户只看到文字却听不到声音，运行时会根据可见文本播报一段简短的回退语音：保留 100 个字符以内的完整开头句子，去除推理内容、代码块、链接和 Markdown；若第一句本身超长，则在分句处或上限处截断。它在回复完成后，经由与带标签块相同的最终播报路径和送达上报播出，并记录一条警告日志。显式的空块 `<tts></tts>` 仍保持静音，请求待机的回合也保持静音。没有标签的工具调用进度不会被播报。
+
 ```toml
 # Minimax WebSocket
 [voice_settings.classic.tts]
@@ -331,7 +336,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - `rknn_vad` / `cpu_vad` helper 必须可执行；当 `vad_backend="rknn"` 时，`vad_model_path` 指向转换后的 encoder RKNN；当 `vad_backend="cpu"` 时，helper 默认为 `/usr/lib/aico/cpu_vad`；
 - 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且至少设置 `turn_detection_model_path` 或 `turn_detection_helper_path` 之一；两者都留空则保持仅按静音判断端点的 Silero；
 - 云端 STT/TTS 需要外部 API key；本地 Ekho 需要其可执行文件和语音数据；
-- STT 模式通常使用硬件触摸按钮启动持续语音会话；设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
+- 在 STT 模式下，双击设备按键即可启动持续语音会话。设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
 
 可以直接在开发板上验证 VAD 和 Smart Turn helper：
 

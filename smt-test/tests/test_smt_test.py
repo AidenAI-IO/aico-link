@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
@@ -513,6 +514,28 @@ class FlashTest(unittest.TestCase):
         self.assertIn("SHA256SUMS", rep.items[0][1])
 
     def run_rv_step(self, fail=False):
+        if os.name == "nt":
+            rep = FakeReporter()
+            device = [{"vid": "0x2207", "pid": "0x110c", "mode": "Maskrom"}]
+            lines = ["Loading firmware...", "Download Image... (10%)",
+                     "Download Image... (100%)", "Check Image... (100%)"]
+            if fail:
+                lines.append("Download Image Fail!")
+            else:
+                lines.append("Upgrade firmware ok.")
+
+            def fake_run_tool(argv, cwd, on_line, cancelled, timeout_s):
+                for line in lines:
+                    on_line(line)
+                return (1 if fail else 0), lines
+
+            with mock.patch.object(flash, "list_rockusb", return_value=device), \
+                    mock.patch.object(flash, "run_tool", side_effect=fake_run_tool):
+                flash.step_rv_flash(
+                    {"upgrade_tool": r"C:\fake\upgrade_tool.exe",
+                     "files": {"rv1106": r"C:\fake\update.img"}}, rep)
+            return rep
+
         with tempfile.TemporaryDirectory() as tools:
             tool = os.path.join(tools, "upgrade_tool")
             with open(tool, "w") as handle:
@@ -531,7 +554,8 @@ class FlashTest(unittest.TestCase):
     def test_rv_flash_follows_upgrade_tool(self):
         original = flash.USE_PTY
         try:
-            for use_pty in (True, False):  # macOS/Linux, Windows
+            modes = (False,) if os.name == "nt" else (True, False)
+            for use_pty in modes:  # PTY on macOS/Linux; pipe on every platform
                 flash.USE_PTY = use_pty
                 with self.subTest(use_pty=use_pty):
                     rep = self.run_rv_step()

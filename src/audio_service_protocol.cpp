@@ -10,15 +10,30 @@ namespace aico {
 // -----------------------------------------------------------------------
 
 std::string audio_format_to_json(const AudioFormat& fmt) {
-    return "\"sample_rate\":" + std::to_string(fmt.sample_rate) +
-           ",\"channels\":"   + std::to_string(fmt.channels) +
-           ",\"bit_width\":"  + std::to_string(fmt.bit_width);
+    std::string json = "\"sample_rate\":" + std::to_string(fmt.sample_rate) +
+                       ",\"channels\":"   + std::to_string(fmt.channels) +
+                       ",\"bit_width\":"  + std::to_string(fmt.bit_width);
+    if (fmt.mic_sensitivity == MicSensitivity::Medium) json += R"(,"mic_sensitivity":"medium")";
+    if (fmt.mic_sensitivity == MicSensitivity::High) json += R"(,"mic_sensitivity":"high")";
+    return json;
 }
 
 bool audio_format_from_json(const char* json, AudioFormat* out) {
     if (!json || !out) return false;
     cJSON* root = cJSON_Parse(json);
     if (!root) return false;
+
+    cJSON* mic = cJSON_GetObjectItem(root, "mic_sensitivity");
+    if (mic) {
+        const std::string level = mic->type == cJSON_String && mic->valuestring ? mic->valuestring : "";
+        if (level == "low") out->mic_sensitivity = MicSensitivity::Low;
+        else if (level == "medium") out->mic_sensitivity = MicSensitivity::Medium;
+        else if (level == "high") out->mic_sensitivity = MicSensitivity::High;
+        else {
+            cJSON_Delete(root);
+            return false;
+        }
+    }
 
     cJSON* sr = cJSON_GetObjectItem(root, "sample_rate");
     cJSON* ch = cJSON_GetObjectItem(root, "channels");

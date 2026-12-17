@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/agent/mnk"
@@ -35,8 +36,10 @@ func TestDeviceCLIShellCapturesRealRequestsNotText(t *testing.T) {
 	}
 	output, _ := json.Marshal(screenshotResult{Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString(frame.Bytes())})
 	shell := &ShellTool{}
+	wait := &fakeInternalWaitTool{onWait: func() { t.Error("observation-only shell polled for stability") }}
 	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
-		"screenshot": deviceCLITestTool{name: "screenshot", output: string(output)},
+		"wait_for_stable_screen": wait,
+		"screenshot":             deviceCLITestTool{name: "screenshot", output: string(output)},
 	}}}
 	ctx := context.WithValue(context.Background(), deviceCLIRuntimeKey{}, rt)
 	call := func(command string) ToolCallExecutionResult {
@@ -63,6 +66,56 @@ func TestDeviceCLIShellCapturesRealRequestsNotText(t *testing.T) {
 	}
 }
 
+func TestUserAgentClassicDeviceCLISharesWorkerPermission(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl required")
+	}
+	var frame bytes.Buffer
+	if err := jpeg.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 8, 12)), nil); err != nil {
+		t.Fatal(err)
+	}
+	shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{
+		Width: 8, Height: 12, Data: base64.StdEncoding.EncodeToString(frame.Bytes()),
+	})}
+	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}}
+	workerDone, err := rt.devicePermission.acquire(context.Background(), "gui-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := &classicDeviceLease{permission: &rt.devicePermission}
+	defer lease.release()
+	ctx := context.WithValue(context.Background(), classicDeviceLeaseKey{}, lease)
+	ctx = context.WithValue(ctx, deviceCLIRuntimeKey{}, rt)
+	call := func(command string) ToolResult {
+		return executeToolCall(ctx, ToolCallExecution{
+			Specs:  NewToolSpecs([]langtools.Tool{&ShellTool{}}),
+			Action: schema.AgentAction{Tool: "shell", ToolInput: jsonString(map[string]string{"command": command})},
+		}).Result
+	}
+	if got := call(`printf local`); got.IsError() || got.Output != "local" {
+		t.Fatalf("Worker blocked a non-device command: %+v", got)
+	}
+	const look = `curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["look"]' "$AICO_DEVICE_CLI_URL/command"; true`
+	got := call(look)
+	if got.Error == nil || got.Error.Code != CodeDeviceBusy || got.Error.Details["task_id"] != "gui-123" || len(shot.inputs) != 0 {
+		t.Fatalf("busy call reached the device or lost the owner: %+v", got)
+	}
+	workerDone()
+	if got := call(look); got.IsError() || len(got.deviceFrame.ImageBytes) == 0 {
+		t.Fatalf("Classic could not observe the released device: %+v", got)
+	}
+	if release, _, _ := rt.devicePermission.tryAcquire("next-worker"); release != nil {
+		release()
+		t.Fatal("Worker acquired permission between Classic device commands")
+	}
+	lease.release()
+	if release, _, _ := rt.devicePermission.tryAcquire("next-worker"); release == nil {
+		t.Fatal("Classic kept permission after the turn ended")
+	} else {
+		release()
+	}
+}
+
 func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl required")
@@ -71,17 +124,23 @@ func TestDeviceCLIChainCapturesOnlyFinalState(t *testing.T) {
 	gesture := &stubTool{name: "touch_gesture", output: "ok"}
 	text := &stubTool{name: "enter_text", output: "ok"}
 	open := &stubTool{name: toolOpenApp, output: "ok"}
-	shot.callFn = func(context.Context, string) (string, error) {
+	wait := &fakeInternalWaitTool{err: errors.New("polling unavailable"), onWait: func() {
 		if len(gesture.inputs) != 2 || len(text.inputs) != 1 || len(open.inputs) != 1 {
-			t.Error("screenshot taken before the chain ended")
+			t.Error("polled before the chain ended")
+		}
+	}}
+	shot.callFn = func(context.Context, string) (string, error) {
+		if wait.waitCount != 1 {
+			t.Errorf("expected one stability check before final capture, got %d", wait.waitCount)
 		}
 		return terminationPolicyScreenshotObservation(t, 400, 600, image.Rectangle{}), nil
 	}
 	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
-		"screenshot":    shot,
-		"touch_gesture": newPostActionScreenshotTool(gesture, shot, 0),
-		"enter_text":    newPostActionScreenshotTool(text, shot, 0),
-		toolOpenApp:     newPostActionScreenshotTool(open, shot, 0),
+		"wait_for_stable_screen": wait,
+		"screenshot":             shot,
+		"touch_gesture":          newPostActionScreenshotTool(gesture, shot, 0),
+		"enter_text":             newPostActionScreenshotTool(text, shot, 0),
+		toolOpenApp:              newPostActionScreenshotTool(open, shot, 0),
 	}}}
 	ctx := context.WithValue(context.Background(), deviceCLIRuntimeKey{}, rt)
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", nil)
@@ -292,6 +351,64 @@ func TestDeviceCLITapWaitsBeforeReturning(t *testing.T) {
 	}
 	if state := manager.Snapshot("tap-wait"); state.Display.Stage != LiveActivityStageObserving || state.Display.Short != "Wait" {
 		t.Fatalf("tap settle display = %+v", state.Display)
+	}
+}
+
+func TestDeviceCLILaunchWaitsForFinalScreen(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		luma   []byte
+		stable bool
+	}{
+		{"already still", []byte{80, 80}, true},
+		{"app transition", []byte{80, 140, 200, 200}, true},
+		{"continuous motion", []byte{80, 140, 200, 80, 140}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &fakeWaitStableFrameClient{}
+				for i, y := range tc.luma {
+					client.rawFrames = append(client.rawFrames, fakeWaitStableFrame{
+						meta: frameMetadata{Seq: uint64(i + 1), Width: 2, Height: 2, PixelFormat: "nv12"},
+						data: []byte{y, y, y, y, 128, 128},
+					})
+				}
+				// One quiet comparison is sufficient; continuous motion gets four polls.
+				wait := NewWaitStableScreenTool(client, ScreenStableDefaults{
+					StableMs: 1, TimeoutMs: int((4 * stableWaitMinPollInterval).Milliseconds()),
+				})
+				shot := &stubTool{name: "screenshot", callFn: func(context.Context, string) (string, error) {
+					if client.rawCalls != len(tc.luma) {
+						t.Errorf("captured after %d samples, want %d", client.rawCalls, len(tc.luma))
+					}
+					return terminationPolicyScreenshotObservation(t, 400, 600, image.Rectangle{}), nil
+				}}
+				rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
+					toolOpenApp:  &stubTool{name: toolOpenApp, output: "ok"},
+					wait.Name():  wait,
+					"screenshot": shot,
+				}}}
+				capture := &deviceCLICapture{deferObservation: true}
+				ctx := context.Background()
+				start := time.Now()
+				if res, err := executeDeviceCLI(ctx, &Server{runtime: rt}, []string{"open", "Settings"}, capture); err != nil || res.IsError {
+					t.Fatalf("launch failed: %+v %v", res, err)
+				}
+				if err := capture.finishShell(ctx, rt, true); err != nil {
+					t.Fatal(err)
+				}
+				result := capture.frame.Result
+				if result.ScreenStable == nil || *result.ScreenStable != tc.stable {
+					t.Fatalf("expected screen_stable=%t on final frame", tc.stable)
+				}
+				if result.StableWaitMs == nil || *result.StableWaitMs != time.Since(start).Milliseconds() {
+					t.Fatal("launch should wait only for the stability check")
+				}
+				if len(shot.inputs) != 1 || len(capture.calls) != 1 {
+					t.Fatalf("screenshots=%d, actions=%d", len(shot.inputs), len(capture.calls))
+				}
+			})
+		})
 	}
 }
 

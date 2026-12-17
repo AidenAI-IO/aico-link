@@ -20,7 +20,7 @@ The runner's `--execution-mode` option, or a CI catalog case's
 
 | Mode | Path | Use |
 | --- | --- | --- |
-| `backend-text` (default) | The runner sends each task prompt to the backend Agent through `/api/chat`. No realtime foreground is involved. | All ordinary suites. Baseline for backend execution quality. |
+| `backend-text` (default) | The runner sends each task prompt to the Classic User Agent through `/api/chat` and, when it delegates via `create_agent_task`, waits for the Worker task(s) to settle and merges their traces and episodes. Tasks marked `execution_target: "worker"` run directly on a Worker via `/api/benchmark/worker_chat`. No realtime foreground is involved. | All ordinary suites. End-to-end Classic User Agent + Worker baseline, plus Worker-scoped component checks. |
 | `realtime-text` | The runner sends text to the realtime foreground, which creates, updates, queries, and cancels backend tasks. | Collaboration scenario suites. |
 
 Scenario suites require `realtime-text`, and `realtime-text` accepts only

@@ -22,15 +22,17 @@ TEST_CASE("audio_format_to_json produces parseable key-value pairs") {
     fmt.sample_rate = 16000;
     fmt.channels    = 1;
     fmt.bit_width   = 16;
-
-    // Wrap in braces so audio_format_from_json can parse it.
-    std::string json = "{" + audio_format_to_json(fmt) + "}";
-
-    AudioFormat out{};
-    REQUIRE(audio_format_from_json(json.c_str(), &out));
-    CHECK(out.sample_rate == 16000);
-    CHECK(out.channels    == 1);
-    CHECK(out.bit_width   == 16);
+    using aico::MicSensitivity;
+    for (auto level : {MicSensitivity::Low, MicSensitivity::Medium, MicSensitivity::High}) {
+        fmt.mic_sensitivity = level;
+        std::string json = "{" + audio_format_to_json(fmt) + "}";
+        AudioFormat out{};
+        REQUIRE(audio_format_from_json(json.c_str(), &out));
+        CHECK(out.sample_rate == 16000);
+        CHECK(out.channels    == 1);
+        CHECK(out.bit_width   == 16);
+        CHECK(out.mic_sensitivity == level);
+    }
 }
 
 TEST_CASE("audio_format_from_json uses defaults for missing fields") {
@@ -50,6 +52,8 @@ TEST_CASE("audio_format_from_json returns false for null or invalid JSON") {
     AudioFormat out{};
     CHECK_FALSE(audio_format_from_json(nullptr, &out));
     CHECK_FALSE(audio_format_from_json("not json", &out));
+    CHECK_FALSE(audio_format_from_json(R"({"mic_sensitivity":"max"})", &out));
+    CHECK_FALSE(audio_format_from_json(R"({"mic_sensitivity":22})", &out));
     CHECK_FALSE(audio_format_from_json(R"({"sample_rate":16000})", nullptr));
 }
 

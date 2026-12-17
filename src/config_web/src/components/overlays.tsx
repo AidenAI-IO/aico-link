@@ -4,7 +4,9 @@ import { atom, createStore, useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef } from 'react';
 import { msg, resolve } from '../lib/i18n';
+import { requestErrorText } from '../lib/requestErrors';
 import { Button, Text } from './ui';
+import { useSheetDrag } from '../hooks/sheet-drag';
 const store = createStore();
 interface Confirmation {
   title: TextSpec;
@@ -45,7 +47,7 @@ function acquireModalInert() {
 }
 
 export function toast(value: TextSpec, { durationMs = 3500 }: { durationMs?: number } = {}) {
-  const text = resolve(value);
+  const text = typeof value === 'string' ? requestErrorText(value) : resolve(value);
   store.set(notice, text);
   const id = ++noticeID;
   if (noticeTimer) clearTimeout(noticeTimer);
@@ -81,6 +83,7 @@ function Dialog({
   panelClassName,
   scrimClassName,
   initialFocus,
+  dragDismiss = false,
 }: {
   children: ReactNode;
   onClose: () => void;
@@ -91,8 +94,10 @@ function Dialog({
   panelClassName: string;
   scrimClassName?: string;
   initialFocus?: string;
+  dragDismiss?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const drag = useSheetDrag(panel, dragDismiss && !busy, onClose);
   useEffect(() => {
     const previous = document.activeElement;
     const releaseModalInert = acquireModalInert();
@@ -139,7 +144,7 @@ function Dialog({
       }}
     >
       {scrimClassName && <div className={scrimClassName} onClick={() => !busy && onClose()} />}
-      <div ref={panel} tabIndex={-1} className={panelClassName}>
+      <div ref={panel} tabIndex={-1} className={panelClassName} {...drag}>
         {children}
       </div>
     </div>,
@@ -168,6 +173,7 @@ export function Modal({
       className="ds-sheet"
       scrimClassName="ds-sheet__scrim ds-sheet__scrim--open"
       panelClassName="ds-sheet__panel ds-sheet__panel--open"
+      dragDismiss
     >
       <div className="ds-sheet__grabber">
         <div className="ds-sheet__handle" />

@@ -3,6 +3,7 @@ package agent
 import (
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/ble"
+	"aico-agent/internal/usbgadget"
 	"context"
 	"encoding/json"
 	"errors"
@@ -198,7 +199,7 @@ func NewPhoneBridge(logger *Logger) *PhoneBridge {
 		queue:              NewCommandQueue(logger),
 		bleWake:            defaultBLEWake,
 		bleStatus:          defaultBLEStatus,
-		hidConnectionState: readHIDConnectionState,
+		hidConnectionState: usbgadget.ReadConnectionState,
 		hidMonitorEnabled:  true,
 		hidMonitorStop:     make(chan struct{}),
 		proxyClient: &http.Client{

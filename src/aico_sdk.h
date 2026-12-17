@@ -14,6 +14,8 @@ struct AudioConfig {
     int sample_rate = 16000;
     int channels = 1;
     int bit_width = 16;  // 8, 16, or 24
+    int mic_alc_volume = 22;  // capture only, RV1106 ADC ALC control (0..31)
+    bool enable_vqe = true;   // capture only; false exposes interleaved mic and AO reference
 };
 
 // Audio frame data

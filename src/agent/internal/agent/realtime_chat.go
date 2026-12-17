@@ -71,7 +71,10 @@ func (s *Server) handleRealtimeChatAsync(w http.ResponseWriter, req ChatRequest,
 				ReasoningContent: event.ReasoningContent,
 				Timestamp:        time.Now(),
 			}
-			if normalized, ok := s.publishMessage(assistant); ok {
+			// The semantic stream already presents the reply segment by segment,
+			// split at tool calls. The whole text serves the chat result only;
+			// recording it again would repeat the segments as one more reply.
+			if normalized, ok := normalizePublicMessage(assistant); ok {
 				pending.mu.Lock()
 				pending.history = append(pending.history, normalized)
 				pending.messages = append(pending.messages, normalized)
@@ -246,7 +249,9 @@ func (s *Server) handleRealtimeChatStream(w http.ResponseWriter, r *http.Request
 					ReasoningContent: reasoningContent,
 					Timestamp:        time.Now(),
 				}
-				if normalized, ok := s.publishMessage(assistant); ok {
+				// As in the async path, the stream presents the reply; the whole
+				// text only answers this request.
+				if normalized, ok := normalizePublicMessage(assistant); ok {
 					history := s.webHistoryTurnSnapshot()
 					finishTask(true, normalized.Content)
 					stream.Write(ChatStreamEvent{Type: "done", RequestID: req.RequestID, EpisodeID: episodeID, Response: normalized.Content, History: history})

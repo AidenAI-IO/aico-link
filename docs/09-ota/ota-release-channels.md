@@ -22,12 +22,12 @@ and establish a new platform contract. Package-only releases are skipped during
 firmware discovery. Only prod OTA releases update GitHub Latest.
 
 The factory config at `/userdata/debian/ota/config.json` carries `repo` and
-`channel`. Managed devices query the release list, select their channel's highest
-OTA version, and verify that the signed manifest matches the configured channel.
+`channel`. For official releases the gateway selects the highest OTA version for
+the channel. The device verifies that the signed manifest matches the configured channel.
 This check also applies to explicit `--manifest-url` overrides.
 
 Legacy devices with no channel, or old local/stable channel labels, continue to
-use `/releases/latest`. Flash a channel's full image to provision the new base
+follow GitHub Latest via `/v1/firmware/latest/manifest.json`. Flash a channel's full image to provision the new base
 and its channel config. Do not edit the contract file to make a package install;
 its contents describe the system that was actually built and installed.
 

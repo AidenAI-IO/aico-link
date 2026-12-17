@@ -1,8 +1,10 @@
 # Foreground and Background Agents
 
 The [User Agent](user-agent.md) owns the displayed conversation across Classic
-and Realtime. Both engines delegate device work to the same daemon-owned task
-manager and reuse the task/delivery contracts described below.
+and Realtime. Classic executes ordinary requests directly using the runtime
+tools and delegates only work that should continue independently of the turn.
+Realtime backend mode also delegates ordinary device work to the daemon-owned
+task manager. The manager and delivery queue persist across mode changes.
 
 Realtime voice mode uses two cooperating agents:
 
@@ -46,9 +48,7 @@ transcript, marked as finished and for reference only, followed by the state
 message. The transcript holds the user and assistant text in full and each task
 outcome from work updates and task queries; tool calls are not restored. Replayed turns steer the model
 more strongly than its instructions, so an old topic, answer, or work update
-would otherwise carry on into a conversation resumed hours later. The
-transcript is kept rather than dropped because `recall_session_chunks` searches
-only compacted chunks and cannot return these recent turns.
+would otherwise carry on into a conversation resumed hours later. The transcript marks dates in the user’s timezone. The foreground can also query stored turns by date with `recall_session_chunks`.
 
 The backend also exposes [schedules and routines](./schedules-and-routines.md)
 through the `schedule` tool. MCU timer expiry resumes scheduled work in its
@@ -104,19 +104,23 @@ The realtime model receives this focused catalog:
 | `recall_memory`         | Recall long-term user preferences, facts, rules, and procedures.                 |
 | `save_memory`           | Save a long-term memory without waiting for a background task.                   |
 | `forget_memory`         | Delete a saved memory by the ID returned from `recall_memory`.                   |
-| `recall_session_chunks` | Recall compressed history older than the replayed window.                        |
+| `recall_session_chunks` | Search archived chunks or retrieve stored conversation turns by date.                        |
 | `audio_volume`          | Read or set the realtime playback volume.                                        |
-| `create_agent_task`     | Queue background work and return immediately with a task ID.                     |
+| `create_agent_task`     | Queue `gui` or `background` work and return immediately with a task ID.          |
 | `cancel_agent_task`     | Cancel queued work or request cancellation of running work.                      |
 | `update_agent_task`     | Replace the complete goal of queued or running work.                              |
-| `query_agent_task`      | Read one task's state and result, or every outstanding task when no ID is given. |
+| `query_agent_task`      | Read task state, results, and a progress summary. Omit the ID to query all outstanding tasks. |
 | `response_user_action`  | Resume a background task after the user completes the requested device action.   |
 | `end_conversation`      | Return to standby after the farewell finishes playing.                           |
 
-`create_agent_task` only enqueues work. The foreground response never waits for
-the background agent to start or finish. Until a result update or
-`query_agent_task` reports the work's outcome, the foreground says it is
-working on it and never that it is done. A failed or cancelled outcome is
+`create_agent_task` only enqueues work. Once the requested work is queued and
+only waiting remains, the foreground acknowledges it once and ends its reply.
+If it already acknowledged the request while the tool ran, it stops there.
+Neither the submitted goal nor the `tasks` snapshot proves success. The
+foreground reports success only when a later automatic update or
+`query_agent_task` result for the same task ID shows `completed` and confirms
+the requested outcome. It queries current state only to answer a progress
+question or choose its next action. A failed or cancelled outcome is
 reported as such, together with any steps the result lists as already
 completed. The tool description and default instructions both state this. Work
 the foreground completes with its own tools, such as saving a memory, is
@@ -141,6 +145,33 @@ ID, `query_agent_task` returns the tasks still in flight plus the finished
 tasks whose result has not been delivered to the foreground yet. A request to
 retry work that already finished or failed creates new work. A misjudged
 repeat runs the work twice; a new request is never held back or dropped.
+
+In Classic and Realtime, `create_agent_task`, `update_agent_task`, and
+`cancel_agent_task` keep their top-level response fields. When the task
+executor has a manager, it includes a `tasks` array even if it rejects the
+operation. The array lists the same outstanding work as `query_agent_task`
+without `task_id`, or `[]` when none remains. For invalid IDs, query, cancel
+and update return only IDs, statuses and short prompts; update also excludes
+tasks that cannot accept a new goal. These snapshots do not request progress
+summaries or trigger another model call.
+
+An error without `tasks` does not mean the list is empty. The task manager
+may be unavailable, or Realtime may have blocked the call before execution
+during a private voice notification. Tools are disabled during those
+notifications, so their responses never include a task snapshot.
+
+In Classic and Realtime, `query_agent_task` summarizes only tasks selected by
+that call. With `task_id`, it considers only the specified task. Without
+`task_id`, it considers the outstanding tasks returned by the query. For each
+selected task with a retained Worker model request, it creates a fork. Each
+fork uses that Worker's model, current conversation, and tool definitions.
+The provider can reuse the shared request prefix for KV caching. Context
+pruning can shorten that prefix. The fork appends a user message asking for
+progress and makes a single model attempt.
+The result appears as `summary` or `summary_error` on that task. The fork never
+executes tools or writes to the Worker conversation. An empty list requires zero
+model requests. Tasks without a retained request, such as tasks that are still
+queued, return their structured status and result fields.
 
 The memory tools reuse the same registrations and stores as the background
 agent, so both agents read and write one memory plane. Their foreground
@@ -175,8 +206,9 @@ arrives while the farewell response is still active is queued until its
 is pending, task updates and voice notifications are not injected, so a queued
 result cannot start a new response during the goodbye.
 
-Background work continues during standby. Task results and user action requests
-remain pending until the user starts or resumes a Realtime session.
+Background work continues during standby. The [User Agent](user-agent.md)
+tries to deliver results and user action requests by app notification. If that
+fails, they wait for the next session instead of waking the device for speech.
 
 ## Task lifecycle
 
@@ -190,7 +222,7 @@ created -> queued -> running -> completed
                  -> cancelled
 ```
 
-Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the current configuration and tool catalog each time it runs. HTTP task responses expose tool names for the Web UI. Realtime task tools return only the task id, goal, status, outcome, timestamps and any pending user action; the kind, tools, system prompt and input material stay private to execution. Each worker run logs its task id, kind, conversation and tool count.
+Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. The foreground chooses the kind through the optional `kind` argument of `create_agent_task`: `gui`, the default, for anything that needs the phone or another device, and `background` for lookups that need no device, such as a web search, the weather, or recalling memory. It cannot request `recap`. A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work is queued with its complete definition, like work from other producers: when `create_agent_task` receives `kind: background`, it submits the lookup system prompt, the lookup tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition exposes only the registered lookup and read-only recall tools (`web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`), so it never waits for the device and runs alongside GUI work. It also gets its own `shell`, bound to the task rather than named: a copy of the registered shell that runs one-shot commands only, exports no screenshot, and sets `AICO_DEVICE_CLI_DISABLED`, so by default `device-cli` refuses to run before it sends any request. The variable is a default safeguard, not a security boundary: a command that unsets it, or calls the Agent's HTTP tool API directly, can still reach devices, because every component runs as root and the board trusts loopback requests. Its description offers precise time, calculations, file reads and HTTP requests and says it cannot reach any device. Because a bound tool is not a registered device tool, the shell does not take the Worker lane either. It has no `request_user_action`, because its in-memory conversation does not survive a pause. Its system prompt tells the worker that its final reply is the result and ends the work, so missing information or needed device work is reported in the result for the foreground to follow up. HTTP task responses expose tool names for the Web UI. Realtime task tools return only the task id, goal, status, outcome, timestamps and any pending user action; the kind, tools, system prompt and input material stay private to execution. Each worker run logs its task id, kind, conversation and tool count.
 
 The manager schedules by `kind`. GUI work uses an isolated device session with state hooks (initial screenshot, device state, and turn memory recall). Background and recap work use a fresh in-memory conversation. All three run the same multi-turn `AgentLoop`. A task that names tools exposes only those. A GUI task that names none, such as one created by the foreground, exposes the current tool catalog; a background or recap task that names none runs without tools. Tasks that borrow device-bound registered tools wait for the shared device runtime and remain preemptible; concurrent-safe registered tools (such as memory, skill, or web lookups) run without holding the device lock. All recap tasks share a single execution slot.
 
@@ -293,6 +325,17 @@ result), and assistant messages, each detail cut to 400 characters. Output of
 tools that read private phone data (clipboard, calendar, contacts,
 notifications, location, health) is left out. Timelines are kept in memory for unfinished tasks
 and the 16 most recently finished ones, and are lost when the daemon restarts.
+
+Task history shows completed runs of user-visible GUI and Background tasks. Open a task ID to inspect its goal, outcome, and tool steps after an Agent restart.
+
+For internal Recap diagnostics, the Agent keeps the latest 100 executions in `/userdata/agent/log/recap/`, one JSONL file per execution. To inspect a known task on the board, substitute its full ID below.
+
+```sh
+task_id=task_REPLACE_ME
+cat /userdata/agent/log/recap/*-"$task_id"-*.jsonl
+```
+
+Each trace records when the worker started, its purpose, tool names and outcomes, and its final status. `confirmed` means the model returned the required `DONE` acknowledgement. The trace ends at worker completion. The producer then validates the staged edits and commits them only if validation succeeds. The commit result is outside the trace. If the terminal entry is missing, the last event shows the last step successfully written to disk. The worker can continue after a trace write fails. The trace omits memory material, tool arguments, raw results, and model replies.
 
 ## Backend interruption context
 

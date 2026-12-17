@@ -17,10 +17,24 @@ import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { ReactNode } from 'react';
 import { SwipeRow } from '../components/SwipeRow';
-import type { ConfigPatch, JsonObject, PageProps, ProviderRecord, VoiceMode } from '../types';
+import type {
+  Configuration,
+  ConfigPatch,
+  JsonObject,
+  PageProps,
+  ProviderRecord,
+  VoiceMode,
+} from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
-import { matches, sectionFields, fieldLabel, optionsFor, placeholderFor } from '../lib/schema';
+import {
+  matches,
+  sectionFields,
+  fieldLabel,
+  optionLabel,
+  optionsFor,
+  placeholderFor,
+} from '../lib/schema';
 import type { Field } from '../lib/schema';
 import { apiError, json } from '../api/client';
 import { getActiveLocale, msg, resolve, t } from '../lib/i18n';
@@ -30,6 +44,11 @@ import { Button, Group, Row, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError, ValueField } from '../components/fields';
 import { confirmSheet, toast } from '../components/overlays';
 import { modelScope, withModelHistory } from '../state/model-history';
+
+function savedMainProvider(model: Configuration['model']): string {
+  return model?.has_saved_provider === false ? '' : model?.provider?.trim() || '';
+}
+
 export const PROVIDER_TYPES = [
   'openai',
   'anthropic',
@@ -194,7 +213,7 @@ export async function warnIfModelUnreachable(
 }
 export function ModelsPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_model', '模型设置'));
-  const name = saver.config.model?.provider || '',
+  const name = savedMainProvider(saver.config.model),
     record = saver.config.model_providers?.[name];
   const decision = section(saver.config, 'decision');
   const on = !!(decision.enabled && decision.has_api_key);
@@ -237,9 +256,10 @@ export function ModelsPage(props: PageProps) {
 export function MainModelPage(props: PageProps) {
   const saver = useSettings(props, msg('model.main', '主模型'), '/model');
   const model = section(saver.config, 'model');
-  const record = saver.config.model_providers?.[String(model.provider || '')];
-  const type = record?.type || String(model.provider || '');
-  const recordName = record ? String(model.provider || '') : '';
+  const provider = savedMainProvider(saver.config.model);
+  const record = saver.config.model_providers?.[provider];
+  const type = record?.type || provider;
+  const recordName = record ? provider : '';
   const catalogue = useQuery(
     (signal) =>
       type && model.model
@@ -291,21 +311,25 @@ export function MainModelPage(props: PageProps) {
           onPress={() => props.navigate('/model/providers')}
         >
           <span className="ds-row__value-with-mark">
-            {record && <ProviderMark type={record.type} />}
+            {type && <ProviderMark type={type} />}
             <Text
               value={
-                model.provider
-                  ? recordLabel(String(model.provider), record)
-                  : msg('model.not_set', '未设置')
+                record
+                  ? recordLabel(provider, record)
+                  : provider
+                    ? providerLabel(provider)
+                    : msg('model.not_set', '未设置')
               }
               className="ds-row__value"
             />
           </span>
         </Row>
       </Group>
-      <Group caption={msg('model.section_model', '模型配置')}>
-        <MainModelField props={props} saver={saver} model={model} type={type} />
-      </Group>
+      {provider && (
+        <Group caption={msg('model.section_model', '模型配置')}>
+          <MainModelField props={props} saver={saver} model={model} type={type} />
+        </Group>
+      )}
       <Group caption={msg('model.section_parameters', '参数设置')}>
         {numberField(
           'temperature',
@@ -352,7 +376,7 @@ export function MainModelPage(props: PageProps) {
           msg('model.auto_help', '0 表示自动，使用提供商公布的数值'),
         )}
       </Group>
-      <ConnectionTest props={props} section="model" values={model} />
+      {provider && <ConnectionTest props={props} section="model" values={model} />}
     </div>
   );
 }
@@ -409,7 +433,7 @@ export function ProviderForm({
   props,
   recordSection,
   type,
-  existingName,
+  existingName: initialName,
   mode,
   back,
   onSaved,
@@ -427,12 +451,30 @@ export function ProviderForm({
   actions?: ReactNode;
 }) {
   const saver = useSettings(props, msg('model.edit_provider_title', '编辑提供商'), back, false);
+  // An Agent reload can fail after the record was written. Retry that same record.
+  const [createdName, setCreatedName] = useState<string>();
+  const existingName = initialName || createdName;
   const records = recordsOf(saver.config, recordSection),
     existing = records[existingName || ''];
   const [draft, setDraft] = useState<JsonObject>({ type });
   const [busy, setBusy] = useState(false);
   const [providerType, setProviderType] = useState(type === 'custom' ? 'openai' : type);
   const schema = useSchema(props.model);
+  const voiceTypeOption =
+    recordSection === 'voice_model_providers'
+      ? sectionFields(schema.data, recordSection)
+          .find((field) => field.key === 'type')
+          ?.enum?.find((option) => option.value === type)
+      : undefined;
+  const label = voiceTypeOption
+    ? resolve(optionLabel(recordSection, 'type', voiceTypeOption))
+    : providerLabel(type);
+  const title =
+    existing && !voiceTypeOption
+      ? recordLabel(existingName || '', existing)
+      : existingName && existingName !== type
+        ? `${existingName} (${label})`
+        : label;
   const values = { ...existing, ...draft, type: providerType };
   const ctx = Object.fromEntries(
     Object.entries(values).map(([key, value]) => [`${recordSection}.${key}`, value]),
@@ -448,6 +490,7 @@ export function ProviderForm({
   const fallback: Field[] = [{ key: 'api_key', secret: true }, { key: 'base_url' }];
   const shown = fields.length ? fields : recordSection === 'model_providers' ? fallback : [];
   const touched =
+    !!createdName ||
     (!existing && recordSection === 'model_providers' && type !== 'custom') ||
     providerType !== (type === 'custom' ? 'openai' : type) ||
     Object.keys(draft).length > 1 ||
@@ -464,8 +507,11 @@ export function ProviderForm({
       existingName || newRecordName({ type: providerType, base_url: record.base_url }, records);
     setBusy(true);
     try {
-      const outcome = await saver.apply(`${recordSection}.${name}`, {
-        [recordSection]: { [name]: record },
+      const patch: ConfigPatch = { [recordSection]: { [name]: record } };
+      const outcome = await saver.apply(`${recordSection}.${name}`, patch, {
+        onPersistedError: () => {
+          if (!existingName) setCreatedName(name);
+        },
       });
       if (outcome === 'saved') {
         await onSaved?.(name);
@@ -477,7 +523,7 @@ export function ProviderForm({
   }
   usePageHeader(
     props,
-    existing ? msg('model.edit_provider_title', '编辑提供商') : providerLabel(type),
+    existing ? msg('model.edit_provider_title', '编辑提供商') : label,
     touched && !busy,
     submit,
     'live',
@@ -495,10 +541,7 @@ export function ProviderForm({
         <Group joined>
           <div className="page__intro page__intro--in-card">
             <ProviderMark type={type} tile />
-            <Text
-              value={existing ? recordLabel(existingName || '', existing) : providerLabel(type)}
-              className="page__title"
-            />
+            <Text value={title} className="page__title" />
           </div>
           {type === 'custom' && (
             <div className="ds-form-card">
@@ -703,7 +746,7 @@ function MainModelField({
         : undefined;
   return (
     <>
-      <QueryError {...catalog} />
+      <QueryError inGroup {...catalog} />
       <ValueField
         key={provider}
         label={msg('model.model', '模型')}

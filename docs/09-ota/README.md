@@ -31,7 +31,7 @@ OTA manifest schema version 2.
 - [Device Acceptance Process](device-acceptance.md)
 - [A/B and `abctl` Verification](verification.md)
 - [OTA Dedicated Storage Partition](no-space-plan.md)
-- [GitHub Proxy Configuration](ota-github-proxy.md)
+- [OTA Gateway Configuration](ota-gateway.md)
 - [External Developer Guide](ota-external-developers.md)
 - [Distribution Quick Examples](ota-quick-examples.md)
 - [Release Channel Strategy](ota-release-channels.md)

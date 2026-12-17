@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -80,10 +81,11 @@ func (textRealtimeAudio) Close(string)                      {}
 // carry over. A nil *RealtimeVoiceSession is a device conversation without
 // Web UI controls, as the loop runs without an agent server.
 type RealtimeVoiceSession struct {
-	audio    RealtimeAudioIO
-	ready    atomic.Bool
-	muted    atomic.Bool
-	silenced atomic.Bool
+	audio         RealtimeAudioIO
+	ready         atomic.Bool
+	wakeupHandled atomic.Bool
+	muted         atomic.Bool
+	silenced      atomic.Bool
 	// muteChanged wakes the session loop after a mute change, so it can act
 	// on audio that is already queued.
 	muteChanged chan struct{}
@@ -116,6 +118,38 @@ func (v *RealtimeVoiceSession) Audio() RealtimeAudioIO {
 		return nil
 	}
 	return v.audio
+}
+
+// PlayWakeupPrompt plays the Classic wakeup cue on this conversation's speaker
+// before provider playback opens. Provider rotations reuse the conversation
+// and must not replay the cue.
+func (v *RealtimeVoiceSession) PlayWakeupPrompt(ctx context.Context) error {
+	if v == nil || v.Route() == RealtimeAudioRouteText || !v.wakeupHandled.CompareAndSwap(false, true) || v.SpeakerMuted() {
+		return nil
+	}
+	return playPromptSound(ctx, voicePlayback(v, v.audio.Playback()), promptSoundRecordingStart, true)
+}
+
+// PlaySessionEndPrompt runs after the last provider disconnects, never on
+// rotation or when a conversation was cancelled before reaching audio startup.
+func (v *RealtimeVoiceSession) PlaySessionEndPrompt() error {
+	if v == nil || !v.wakeupHandled.Load() {
+		return nil
+	}
+	return v.playSessionEndPrompt(v.audio.Playback())
+}
+
+func (v *RealtimeVoiceSession) playSessionEndPrompt(device tts.AudioServiceBackend) error {
+	if !v.voice() || v.SpeakerMuted() {
+		return nil
+	}
+	// A disconnected browser has no speaker left to drain.
+	if web, ok := v.Audio().(*webRealtimeAudio); ok && web.closed() {
+		return nil
+	}
+	// Device playback survives teardown. The browser socket drops queued
+	// speech on close, so let it drain before releasing that endpoint.
+	return playPromptSound(context.Background(), voicePlayback(v, device), promptSoundSessionEnd, v.Route() == RealtimeAudioRouteWeb)
 }
 
 // MarkReady records that the provider session is connected.

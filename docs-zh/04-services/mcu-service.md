@@ -10,8 +10,8 @@ sidebar_position: 7
 `/run/mcu_service/mcu_service.sock`（`0660 root:aico`）；Agent 通过 USB ECM 或回环 HTTP
 提供相同的操作。
 
-MCU 的实现维护在 `aiden-mcu` 中。要使用全部功能，需要同时安装新的 RV 业务软件包和包含 LED 扩展的 MCU 镜像。
-旧版 MCU 镜像仍支持电池/定时器/唤醒处理；GET_LED 会报告 `UNSUPPORTED`。本页描述的是源码实现和离线验证，
+MCU 的实现维护在 `aico-mcu` 中。要使用全部功能，需要同时安装更新后的 RV 业务软件包和包含 LED 及充电控制扩展的 SCH V2 MCU 镜像。
+旧版 MCU 镜像仍支持电池/定时器/唤醒处理；不支持 LED 的镜像会对 GET_LED 返回 `UNSUPPORTED`。本页描述的是源码实现和离线验证，
 并不代表某块开发板已经烧录或已经测量过其关机时序。
 
 ## 应用操作
@@ -94,7 +94,8 @@ GET /api/mcu/events?since=0&limit=50&wait_ms=25000
 在 STT（单轮和追问）模式以及实时模式下，Agent 直接通过本地 UDS 消费这个事件流。`source: "asr"` 且
 `source_code: 6`，或 `source: "touch_key"` 且 `source_code: 3` 的 `wakeup` 事件取代了之前的
 GPIO32/GPIO33 语音触发。它们进入现有的录音、输出打断和对话逻辑，沿用现有的 500 ms 防抖和待处理事件合并。
-`tap_wakeup_enabled` 默认为 `true`；禁用它只会屏蔽触摸触发的语音，仍保留 MCU 的休眠唤醒。定时器、插拔和未知事件只推进游标，
+`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制双击唤醒和关键词（ASR）唤醒，默认均为 `true`。
+关闭某一项后，Agent 仍会推进对应事件的游标，但不会激活语音。MCU 的休眠唤醒不受影响。定时器、插拔和未知事件只推进游标，
 不会激活语音。快速捕获所配置的 GPIO3 输入与此无关。文字模式不会启动该消费者。
 
 该消费者使用 `AICO_MCU_SERVICE_SOCKET`，或默认的服务 socket。它以 25 秒的等待时间进行长轮询，
@@ -115,12 +116,35 @@ Agent 在每次执行操作之前，会将 `(generation,id)` 原子地写入检�
 tail -F /userdata/agent/log/agent.log
 ```
 
-按下触摸开关或说出 ASR 唤醒词，将对应的 `MCU touch_key wakeup event` 或 `MCU asr wakeup event`
-日志与服务事件以及随后的语音录制/会话对应起来。在自锁开关处于 ON 且安装了[所需的挂起固件](../01-getting-started/firmware.md#系统挂起)
-的情况下，执行 `aico-power sleep` 后重复测试，确认按一次即可恢复 Linux 并启动语音。在正在回答时重复测试，以验证所配置的打断行为。
+设备处于唤醒状态时，双击触摸开关（在 400 毫秒内按两次）或说出 ASR 唤醒词。核对 `MCU touch_key wakeup event` 或
+`MCU asr wakeup event` 日志与对应的服务事件，确认随后开始录音或启动语音会话。
+在 Agent 回答期间重复测试，验证打断行为是否符合配置。
+
+要验证休眠唤醒，请先安装[所需的挂起固件](../01-getting-started/firmware.md#系统挂起)，
+保持自锁开关处于 ON，并启用 `tap_wakeup_enabled`。执行 `aico-power sleep`，等待 Linux 挂起。
+按一次触摸开关，等待一秒，确认 Linux 仍处于挂起状态。然后在 400 毫秒内按两次触摸开关，
+确认 Linux 恢复运行且 Agent 启动语音会话。
+
 定时器事件必须能通过 `/api/mcu/events` 看到，且不激活语音。重启 Agent 并重新加载其语音配置，验证已处理过的事件不会重复触发。
 烧录后验证脚本的 `--expect-source touch_key` 和 `--expect-source asr` 只检查事件转发；
 它们不能证明录音、云端识别或语音输出成功。RV 断电时，ASR 模块的提示音不作为验收标准。
+
+## USB 充电策略
+
+在 SCH V2 上，`mcu_service` 运行时每 500 毫秒检查一次 `/sys/class/udc/*/state`。
+进入 READY 后，一旦检测到 J3 接入 USB 主机，服务就发送 [0x0F SET_CHARGING](https://github.com/AidenAI-IO/aico-mcu/blob/main/docs/protocol-v1.md#commands-and-payloads)，参数为 `00`，禁止充电。
+USB 总线挂起仍视为已连接。只有连续三秒处于 `not attached` 状态，服务才发送 `01` 允许充电，
+避免 HID 配置切换时的短暂断连触发充电。读数缺失或状态未知不计入断开时间。
+判断依据是 USB 数据连接，而不是视频信号、ECM 流量或单纯的 5 V 供电。仅供电的充电器仍可为电池充电。
+
+服务会在启动和 UART 重连后同步充电设置，遇到暂时性错误会在五秒后重试。禁充期间每 30 秒重发一次禁充指令，
+以应对 UART 未断开但 MCU 已复位的情况。旧版 MCU 返回 `INVALID` 或 SCH V1 返回 `DENIED` 后，服务会停止发送此指令，直到下次重连。
+RV 断电再启动时 MCU 会保留上次设置，但 MCU 自身复位后默认允许充电。如果在 Linux 休眠或关机时拔线，
+服务只能等 Linux 唤醒或开机后再恢复充电。
+
+实机验证时，运行 `journalctl -fu aico-mcu-event.service`，接入手机或电脑后再拔线。
+确认 `SET_CHARGING` 日志依次显示 `enabled=false` 和 `enabled=true`。
+成功响应仅表示充电许可设置已确认，不代表实际已有充电电流；`GET_BATTERY` 报告的是最近一次采样的充电阶段。
 
 ## LED 扩展
 
@@ -205,7 +229,8 @@ python3 scripts/test_mcu_after_flash.py --require-led --report /tmp/mcu-query.js
 python3 scripts/test_mcu_after_flash.py --require-led --exercise-led \
   --exercise-timer --report /tmp/mcu-functional.json
 
-# Keep the maintained switch ON; press/release after the runner starts waiting.
+# Keep the maintained switch ON. Once the runner is waiting, press the
+# touch switch twice within 400 ms.
 python3 scripts/test_mcu_after_flash.py --expect-source touch_key \
   --timeout 60 --report /tmp/mcu-touch.json
 

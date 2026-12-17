@@ -460,6 +460,9 @@ func (s *ToolSet) RegisterPhoneBridge(bridge *PhoneBridge) {
 		return
 	}
 	s.phoneBridge = bridge
+	if s.enterTextBridge != nil {
+		s.enterTextBridge.setBridge(bridge)
+	}
 	if s.screen != nil {
 		s.screen.SetPhoneScreenScopeFunc(bridge.ScreenCacheScopeID)
 	}

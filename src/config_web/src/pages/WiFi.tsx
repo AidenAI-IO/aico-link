@@ -1,12 +1,11 @@
 import { IntroTile } from '../components/marks';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { FormEvent } from 'react';
 import type { DeviceState } from '../state/device';
 import { validWiFi } from '../state/device';
 const selectWiFi = (result: { payload: unknown }) =>
   validWiFi(result.payload) ? result.payload : null;
 import type { Network, PageProps } from '../types';
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useAtomValue } from 'jotai';
 import {
   connect,
@@ -18,10 +17,10 @@ import {
   wifiSignalLevel,
 } from '../api/wifi';
 import { connectedSsid, savedNetworks, savedNetwork } from '../lib/data';
-import { confirmSheet } from '../components/overlays';
+import { confirmSheet, Modal } from '../components/overlays';
 import { msg, resolve } from '../lib/i18n';
 import { toast } from '../components/overlays';
-import { Button, FocusList, Group, Icon, ResourceError, Row, Switch, Text } from '../components/ui';
+import { Button, FocusList, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 
@@ -47,21 +46,6 @@ function JoinSheet({
   const [url, setURL] = useState('');
   const [error, setError] = useState('');
   const { busy } = useAtomValue(model.resources.wifi.view);
-  const panel = useRef<HTMLDivElement>(null);
-  const drag = useRef<number | null>(null);
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  useEffect(() => {
-    const previous = document.activeElement;
-    const app = document.getElementById('app');
-    const wasInert = app?.inert;
-    if (app) app.inert = true;
-    panel.current?.querySelector('input')?.focus();
-    return () => {
-      if (app) app.inert = !!wasInert;
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, []);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !ssid.length) return;
@@ -81,162 +65,101 @@ function JoinSheet({
       setError(failure instanceof Error ? failure.message : String(failure));
     }
   }
-  function keyDown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !busy) {
-      event.stopPropagation();
-      onClose();
-    }
-    if (event.key !== 'Tab') return;
-    const controls = [
-      ...(panel.current?.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>(
-        'input,button,select',
-      ) || []),
-    ].filter((node) => !node.disabled);
-    const first = controls[0];
-    const last = controls.at(-1);
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
-  }
-  return createPortal(
-    <div
-      className="ds-sheet"
-      role="dialog"
-      aria-modal="true"
-      aria-label={resolve(
+  return (
+    <Modal
+      title={
         network.ssid
           ? msg('ui.wifi_password_title', 'Wi-Fi 密码')
-          : msg('ui.custom_network_title', '其他网络'),
-      )}
-      onKeyDown={keyDown}
+          : msg('ui.custom_network_title', '其他网络')
+      }
+      onClose={onClose}
+      busy={busy}
     >
-      <div className="ds-sheet__scrim ds-sheet__scrim--open" onClick={() => !busy && onClose()} />
-      <div className="ds-sheet__panel ds-sheet__panel--open" ref={panel}>
-        <div
-          className="ds-sheet__grabber"
-          onPointerDown={(event) => {
-            if (busyRef.current) return;
-            drag.current = event.clientY;
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-          }}
-          onPointerUp={(event) => {
-            const start = drag.current;
-            drag.current = null;
-            if (start !== null && !busyRef.current && event.clientY - start > 80) onClose();
-          }}
-          onPointerCancel={() => {
-            drag.current = null;
-          }}
-        >
-          <div className="ds-sheet__handle" />
-        </div>
-        <h2 className="ds-sheet__title">
-          <Text
-            value={
-              network.ssid
-                ? msg('ui.wifi_password_title', 'Wi-Fi 密码')
-                : msg('ui.custom_network_title', '其他网络')
-            }
-          />
-        </h2>
-        <form className="ds-sheet__body" onSubmit={submit}>
-          {!network.ssid && (
-            <label className="ds-field">
-              <Text value={msg('ui.network_name_label', '名称')} className="ds-field__label" />
-              <input
-                className="ds-input"
-                value={ssid}
-                onChange={(event) => setSSID(event.target.value)}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                disabled={busy}
-                placeholder={resolve(msg('ui.network_name_placeholder', '输入网络名称'))}
-                data-action="wifi-network-name"
-              />
-            </label>
-          )}
+      <form onSubmit={submit}>
+        {!network.ssid && (
           <label className="ds-field">
-            {!network.ssid && (
-              <Text value={msg('wifi.password', '密码')} className="ds-field__label" />
-            )}
+            <Text value={msg('ui.network_name_label', '名称')} className="ds-field__label" />
             <input
-              className={`ds-input ${error ? 'ds-input--invalid' : ''}`}
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              className="ds-input"
+              value={ssid}
+              onChange={(event) => setSSID(event.target.value)}
               autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
               disabled={busy}
-              aria-label={resolve(msg('wifi.password', '密码'))}
-              aria-invalid={!!error}
-              placeholder={resolve(msg('ui.password_enter', '输入密码'))}
-              data-action="wifi-password"
+              placeholder={resolve(msg('ui.network_name_placeholder', '输入网络名称'))}
+              data-action="wifi-network-name"
             />
-            {network.ssid && !error && (
-              <Text
-                value={msg('ui.wifi_password_rule', '密码至少 8 个字符，区分大小写')}
-                className="ds-field__help"
-              />
-            )}
           </label>
-          {network.ssid && <div className="ds-sheet__rule" />}
-          <Row
-            label={msg('ui.proxy_row_label', '配置代理')}
-            labelTone="strong"
-            className="ds-row--plain"
-          >
-            <Switch
-              checked={mode === 'proxy'}
-              disabled={busy}
-              label={msg('ui.proxy_row_label', '配置代理')}
-              onChange={(enabled) => setMode(enabled ? 'proxy' : 'system')}
+        )}
+        <label className="ds-field">
+          {!network.ssid && (
+            <Text value={msg('wifi.password', '密码')} className="ds-field__label" />
+          )}
+          <input
+            className={`ds-input ${error ? 'ds-input--invalid' : ''}`}
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete="off"
+            disabled={busy}
+            aria-label={resolve(msg('wifi.password', '密码'))}
+            aria-invalid={!!error}
+            placeholder={resolve(msg('ui.password_enter', '输入密码'))}
+            data-action="wifi-password"
+          />
+          {network.ssid && !error && (
+            <Text
+              value={msg('ui.wifi_password_rule', '密码至少 8 个字符，区分大小写')}
+              className="ds-field__help"
             />
-          </Row>
-          {mode === 'proxy' && (
-            <label className="ds-field">
-              <Text value={msg('wifi.proxy_url', '代理 URL')} className="ds-field__label" />
-              <input
-                className="ds-input"
-                type="url"
-                value={url}
-                onChange={(event) => setURL(event.target.value)}
-                disabled={busy}
-                required
-                placeholder={resolve(msg('wifi.proxy_url_placeholder', '请输入代理 URL'))}
-                data-action="wifi-proxy-url"
-              />
-            </label>
           )}
-          {error && (
-            <p role="alert" className="ds-field__error">
-              {error}
-            </p>
-          )}
-          <div className="page__footer">
-            <Button block variant="quiet" disabled={busy} onClick={onClose}>
-              <Text value={msg('action.cancel', '取消')} />
-            </Button>
-            <button
-              type="submit"
-              className="ds-btn ds-btn--primary ds-btn--block"
-              data-action="wifi-join"
-              disabled={busy || !ssid.length}
-            >
-              <Text
-                value={
-                  busy ? msg('wifi.connecting', '正在连接…') : msg('ui.join_network', '加入网络')
-                }
-              />
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>,
-    document.body,
+        </label>
+        {network.ssid && <div className="ds-sheet__rule" />}
+        <Row
+          label={msg('ui.proxy_row_label', '配置代理')}
+          labelTone="strong"
+          className="ds-row--plain"
+        >
+          <Switch
+            checked={mode === 'proxy'}
+            disabled={busy}
+            label={msg('ui.proxy_row_label', '配置代理')}
+            onChange={(enabled) => setMode(enabled ? 'proxy' : 'system')}
+          />
+        </Row>
+        {mode === 'proxy' && (
+          <label className="ds-field">
+            <Text value={msg('wifi.proxy_url', '代理 URL')} className="ds-field__label" />
+            <input
+              className="ds-input"
+              type="url"
+              value={url}
+              onChange={(event) => setURL(event.target.value)}
+              disabled={busy}
+              required
+              placeholder={resolve(msg('wifi.proxy_url_placeholder', '请输入代理 URL'))}
+              data-action="wifi-proxy-url"
+            />
+          </label>
+        )}
+        {error && <InlineStatus error message={error} />}
+        <div className="page__footer page__footer--stack">
+          <button
+            type="submit"
+            className="ds-btn ds-btn--primary ds-btn--block"
+            data-action="wifi-join"
+            disabled={busy || !ssid.length}
+          >
+            <Text
+              value={
+                busy ? msg('wifi.connecting', '正在连接…') : msg('ui.join_network', '加入网络')
+              }
+            />
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -357,8 +280,8 @@ export function WiFiPage({ model, navigate }: PageProps) {
         </div>
         {isInitialLoading(resource) && <Loading block />}
         {profiles.map((network) => networkRow({ ...network, secured: !!network.has_psk }, true))}
+        {resource.error && <InlineStatus error message={resource.error} />}
       </Group>
-      <ResourceError model={model} name="wifi" />
       <Group caption={msg('ui.section_other_networks', '其他网络')}>
         {scanning && !discovered.length && <Loading block />}
         {others.map((network) => networkRow(network, false))}
@@ -388,7 +311,7 @@ export function WiFiPage({ model, navigate }: PageProps) {
 export function WiFiDetail({ model, route, navigate }: PageProps) {
   const ssid = route.params?.ssid || '';
   const snapshot = useAtomValue(model.current);
-  const { busy } = useAtomValue(model.resources.wifi.view);
+  const { busy, error: statusError } = useAtomValue(model.resources.wifi.view);
   const profile = savedNetwork(snapshot, ssid);
   const [urlDraft, setURLDraft] = useState<string | null>(null);
   const [modeDraft, setModeDraft] = useState<boolean | null>(null);
@@ -460,8 +383,8 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
           <Row label={msg('ui.ip_address', 'IP 地址')} value={snapshot.wifi_status?.ip_address} />
         )}
         {profile?.has_psk && <Row label={msg('wifi.password', '密码')} value="••••••••" />}
+        {statusError && <InlineStatus error message={statusError} />}
       </Group>
-      <ResourceError model={model} name="wifi" />
       {profile && (
         <Group joined>
           <Row label={msg('ui.proxy_row_label', '配置代理')}>
@@ -495,11 +418,7 @@ export function WiFiDetail({ model, route, navigate }: PageProps) {
               }}
             />
           </label>
-          {error && (
-            <p className="ds-field__error" role="alert">
-              {error}
-            </p>
-          )}
+          {error && <InlineStatus error message={error} />}
         </Group>
       )}
     </div>

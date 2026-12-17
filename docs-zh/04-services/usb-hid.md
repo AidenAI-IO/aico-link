@@ -226,10 +226,13 @@ digitizer 触摸屏描述符和绝对坐标鼠标不会以这种方式被接受�
 
 连接了硬件键盘时，iOS 会隐藏其软键盘，因此 iOS 复合设备在空闲时不包含键盘：
 
-| 配置 | 接口 | PID |
-| --- | --- | --- |
-| 未连接键盘（启动时） | Consumer Control（`hid.usb2`）-> 触控板（`hid.usb1`）-> ECM | `0x0180` |
-| 已连接键盘 | 键盘（`hid.usb0`）-> Consumer Control -> 触控板 -> ECM | `0x0181` |
+| 配置 | 接口 | PID（网桥） | PID（仅 ECM） |
+| --- | --- | --- | --- |
+| 未连接键盘（启动时） | [RNDIS ->] Consumer Control（`hid.usb2`）-> 触控板（`hid.usb1`）-> ECM | `0x0182` | `0x0180` |
+| 已连接键盘 | [RNDIS ->] 键盘（`hid.usb0`）-> Consumer Control -> 触控板 -> ECM | `0x0183` | `0x0181` |
+
+只有内核能创建 `usb0` 网桥时，RNDIS 才会作为第一个接口链接。
+内核不支持网桥时，设备只提供 ECM，并沿用原来的 PID。
 
 所有 HID 都必须位于 ECM 之前：位于 ECM IAD 之后的 HID 会导致 iOS 重置总线。
 每种配置都有自己的产品 ID 和序列号，因此 iOS 永远不会复用为另一种配置缓存的描述符。

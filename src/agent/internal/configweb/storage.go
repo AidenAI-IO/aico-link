@@ -260,7 +260,7 @@ func validateAgentConfigBackup(dir string, data []byte, mode os.FileMode) (agent
 	if err := temporary.Close(); err != nil {
 		return agent.Config{}, err
 	}
-	candidate, err := agent.LoadResolvedConfig(temporaryPath)
+	candidate, err := agent.LoadConfigCandidate(temporaryPath)
 	if err != nil {
 		return agent.Config{}, err
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent/mnk"
+	"aico-agent/internal/agent/realtimevoice"
 )
 
 // fieldIndex builds a section.key -> FieldMeta lookup for the metadata.
@@ -126,10 +127,10 @@ func TestConfigMeta_Valid(t *testing.T) {
 
 func TestFieldMeta_DisplayFieldsJSONSchema(t *testing.T) {
 	payload, err := json.Marshal(FieldMeta{
-		Key:         "github_proxy_url",
-		Label:       "GitHub Proxy URL",
-		Help:        "Optional proxy for GitHub downloads.",
-		Placeholder: "Leave empty to disable",
+		Key:         "gateway_url",
+		Label:       "OTA Gateway",
+		Help:        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+		Placeholder: "https://ota.aico.link",
 		Layout:      "wide",
 		Widget:      WidgetText,
 		Advanced:    true,
@@ -143,10 +144,10 @@ func TestFieldMeta_DisplayFieldsJSONSchema(t *testing.T) {
 		t.Fatalf("unmarshal FieldMeta JSON: %v", err)
 	}
 	for key, want := range map[string]string{
-		"key":         "github_proxy_url",
-		"label":       "GitHub Proxy URL",
-		"help":        "Optional proxy for GitHub downloads.",
-		"placeholder": "Leave empty to disable",
+		"key":         "gateway_url",
+		"label":       "OTA Gateway",
+		"help":        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+		"placeholder": "https://ota.aico.link",
 		"layout":      "wide",
 		"widget":      string(WidgetText),
 	} {
@@ -266,10 +267,10 @@ func TestConfigMeta_PreservesExistingFormPresentation(t *testing.T) {
 		"audio_archive.enabled":                       {help: "After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit."},
 		"audio_archive.storage_path":                  {layout: "wide"},
 		"frame_service.keep_streamon":                 {help: "Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption."},
-		"ota.github_proxy_url": {
-			label:       "GitHub Proxy URL",
-			help:        "Optional proxy to accelerate GitHub downloads (e.g., https://gh-proxy.com/ or https://ghfast.top/)",
-			placeholder: "Leave empty to disable",
+		"ota.gateway_url": {
+			label:       "OTA Gateway",
+			help:        "HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.",
+			placeholder: "https://ota.aico.link",
 			layout:      "wide",
 		},
 		"hid.keyboard_layout": {
@@ -506,7 +507,7 @@ func TestConfigMeta_RuntimeDefaultsMatch(t *testing.T) {
 		{"hid.frame_socket", defaults.HID.FrameSocket},
 		{"hid.input_backend", defaults.HID.InputBackend},
 		{"search.provider", defaults.Search.ProviderOrDefault()},
-		{"agent.input_mode", defaults.InputMode},
+		{"agent.input_mode", defaultInputMode},
 		{"agent.locale", defaults.LocaleOrDefault()},
 		{"agent.timezone", defaults.TimezoneOrDefault()},
 		{"agent.vad_backend", defaults.VADBackend},
@@ -532,6 +533,7 @@ func TestConfigMeta_RuntimeDefaultsMatch(t *testing.T) {
 		{"agent.voice_speaker_store_dir", defaults.VoiceSpeakerStoreDir},
 		{"agent.voice_speaker_max_profiles", defaults.VoiceSpeakerMaxProfiles},
 		{"agent.tap_wakeup_enabled", defaults.TapWakeupEnabledOrDefault()},
+		{"agent.keyword_wakeup_enabled", defaults.KeywordWakeupEnabledOrDefault()},
 		{"agent.mcp_enabled", defaults.MCPEnabledOrDefault()},
 		{"agent.voice_streaming_tts_enabled", defaults.VoiceStreamingTTSEnabledOrDefault()},
 		{"agent.voice_tool_call_speech", defaults.VoiceToolCallSpeechOrDefault()},
@@ -1083,10 +1085,9 @@ providerVisible:
 		value    interface{}
 	}{
 		{path: "voice_model_providers.model", provider: "qwen", value: DefaultConfig().VoiceModel.Model},
-		{path: "voice_model_providers.model", provider: "openai", value: "gpt-realtime"},
+		{path: "voice_model_providers.model", provider: "openai", value: realtimevoice.DefaultOpenAIRealtimeModel},
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
-		{path: "voice_model_providers.voice", provider: "qwen", value: DefaultConfig().VoiceModel.Voice},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
 		{path: "voice_model_providers.voice", provider: "openai", value: "alloy"},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
@@ -1101,6 +1102,38 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
+	}
+}
+
+func TestConfigMeta_QwenVoicePlaceholderMatchesRuntime(t *testing.T) {
+	field := fieldIndex(t)["voice_model_providers.voice"]
+	for _, model := range []string{"", realtimevoice.DefaultQwenRealtimeModel, "qwen-audio-3.0-realtime-plus"} {
+		values := map[string]string{
+			"voice_model_providers.type":  realtimevoice.ProviderQwen,
+			"voice_model_providers.model": model,
+		}
+		var got any
+		for _, candidate := range field.PlaceholderWhen {
+			if slices.ContainsFunc(candidate.When.All, func(condition Condition) bool {
+				value := values[condition.Field]
+				switch condition.Op {
+				case "eq":
+					return value != condition.Value
+				case "in":
+					return !slices.Contains(condition.Values, value)
+				default:
+					t.Fatalf("unsupported voice placeholder condition: %+v", condition)
+					return true
+				}
+			}) {
+				continue
+			}
+			got = candidate.Value
+			break
+		}
+		if want := realtimevoice.QwenRealtimeDefaultVoice(model); got != want {
+			t.Errorf("model %q voice placeholder = %q, want runtime default %q", model, got, want)
+		}
 	}
 }
 

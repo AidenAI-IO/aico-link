@@ -17,6 +17,7 @@ from runner.platform import (
 )
 
 VALID_CATEGORIES = {"diagnostic", "single_step", "multi_step", "memory", "perception", "device_operation"}
+VALID_EXECUTION_TARGETS = {"user_agent", "worker"}
 SETUP_KEYS = {
     "agent_prompt": {"type", "prompt", "timeout_sec", "clear_history_after", "expected_response", "device_prepare"},
     "environment_tools": {"type", "tools", "expected_state"},
@@ -153,6 +154,7 @@ class TaskSpec:
     memory_assertions: dict[str, Any] | None = None
     consolidation_expectation: ConsolidationExpectation | None = None
     scenario: ScenarioSpec | None = None
+    execution_target: str = "user_agent"
 
 @dc.dataclass
 class Suite:
@@ -305,6 +307,15 @@ def load_suite(path: Path) -> Suite:
         if not isinstance(expected_recall_from_consolidation, bool):
             raise SuiteValidationError(
                 f"task {tid}: expected_recall_from_consolidation must be boolean"
+            )
+        execution_target = raw.get("execution_target", "user_agent")
+        if not isinstance(execution_target, str) or execution_target not in VALID_EXECUTION_TARGETS:
+            raise SuiteValidationError(
+                f"task {tid}: execution_target must be one of {sorted(VALID_EXECUTION_TARGETS)}"
+            )
+        if scenario is not None and execution_target != "user_agent":
+            raise SuiteValidationError(
+                f"task {tid}: scenario tasks cannot set execution_target={execution_target!r}"
             )
         raw_app_ids = raw.get("app_ids", [])
         if not isinstance(raw_app_ids, list) or not all(
@@ -471,6 +482,7 @@ def load_suite(path: Path) -> Suite:
             memory_assertions=memory_assertions,
             consolidation_expectation=consolidation_expectation,
             scenario=scenario,
+            execution_target=execution_target,
         ))
     prompt_prefix = data.get("prompt_prefix", "")
     if not isinstance(prompt_prefix, str):
@@ -885,7 +897,7 @@ def _string_list_assertion(raw: Any, task_id: str, field: str) -> list[str]:
 
 
 RANGE_ASSERTION_KEYS = frozenset({"min", "max"})
-LIST_ASSERTION_KEYS = frozenset({"$length", "$exactly_once"})
+LIST_ASSERTION_KEYS = frozenset({"$length", "$contains", "$exactly_once"})
 
 
 def is_range_assertion(value: Any) -> bool:
@@ -905,7 +917,8 @@ def is_range_assertion(value: Any) -> bool:
 def is_list_assertion(value: Any) -> bool:
     """True when ``value`` checks a list regardless of item order.
 
-    ``$length`` is the exact item count. Each ``$exactly_once`` entry is a matcher
+    ``$length`` is the exact item count. ``$contains`` matches at least one item.
+    Each ``$exactly_once`` entry is a matcher
     (the same nested subset syntax as ``required_tool_calls``) that exactly one
     item must satisfy, so order does not matter and duplicates fail.
     """
@@ -928,6 +941,8 @@ def _validate_list_assertion(task_id: str, path: str, spec: dict[str, Any]) -> N
             f"task {task_id}: environment_assertions[{path!r}].$exactly_once must be a non-empty array"
         )
     # An invalid operand would raise during evaluation and drop the result.
+    if "$contains" in spec:
+        _validate_matcher_bounds(spec["$contains"], f"task {task_id}: environment_assertions[{path!r}].$contains")
     _validate_matcher_bounds(
         matchers or [], f"task {task_id}: environment_assertions[{path!r}].$exactly_once"
     )

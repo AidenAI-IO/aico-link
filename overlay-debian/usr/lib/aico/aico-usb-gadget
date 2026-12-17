@@ -1,14 +1,14 @@
 #!/bin/sh
 #
-# Aico Link USB composite gadget: HID (keyboard + touch) + CDC ECM (usb0).
+# Aico Link USB composite gadget: HID, CDC ECM, and RNDIS.
 # Pointer modes follow [basic_settings.device].device_type: iOS uses a
 # digitizer touchpad (direct touch with Zoom on and AssistiveTouch off),
 # Android a touchscreen, and desktop hosts an absolute mouse. In touchpad mode
 # the gadget starts without the keyboard: iOS hides its software keyboard while
 # one is attached, so the Agent attaches it only while a run types (see
 # aico-dynamic-keyboard).
-# ECM brings up usb0 at 192.168.42.1/24 so the device serves the config portal
-# to a phone/PC over USB while WiFi handles the data plane.
+# Both USB Ethernet functions reach the config portal through usb0 at
+# 192.168.42.1/24.
 #
 
 GADGET_DIR=/sys/kernel/config/usb_gadget/aico_hid
@@ -88,9 +88,26 @@ disable_usb0() {
 	return 0
 }
 
+link_rndis() {
+	# The Microsoft OS descriptor selects the inbox RNDIS driver. The
+	# kernel descriptor expects its data interface at index 1.
+	rndis="$GADGET_DIR/functions/rndis.usb0"
+	mkdir "$rndis" || return 1
+	echo 'rndis%d' > "$rndis/ifname" || return 1
+	echo 02:aa:bb:cc:dd:03 > "$rndis/host_addr" || return 1
+	echo 02:aa:bb:cc:dd:04 > "$rndis/dev_addr" || return 1
+	echo RNDIS > "$rndis/os_desc/interface.rndis/compatible_id" || return 1
+	echo 5162001 > "$rndis/os_desc/interface.rndis/sub_compatible_id" || return 1
+	echo MSFT100 > "$GADGET_DIR/os_desc/qw_sign" || return 1
+	echo 0xcd > "$GADGET_DIR/os_desc/b_vendor_code" || return 1
+	echo 1 > "$GADGET_DIR/os_desc/use" || return 1
+	ln -s "$GADGET_DIR/configs/c.1" "$GADGET_DIR/os_desc/c.1" || return 1
+	ln -s "$rndis" "$GADGET_DIR/configs/c.1/rndis.usb0"
+}
+
 start() {
 	reject_legacy_device_config || return 1
-	echo "Setting up Aico Link USB composite gadget (HID + ECM)..."
+	echo "Setting up Aico Link USB composite gadget..."
 
 	USB_MODE=$(cat "$USB_MODE_PATH" 2>/dev/null)
 	if [ "$USB_MODE" != "peripheral" ]; then
@@ -122,12 +139,14 @@ start() {
 	# Clean up stale instance
 	if [ -d "$GADGET_DIR" ]; then
 		echo "" > "$GADGET_DIR/UDC" 2>/dev/null
+		rm -f "$GADGET_DIR"/os_desc/c.1 "$GADGET_DIR"/configs/c.1/rndis.usb0 2>/dev/null
 		rm -f "$GADGET_DIR"/configs/c.1/hid.* 2>/dev/null
 		rm -f "$GADGET_DIR"/configs/c.1/ecm.* 2>/dev/null
 		rmdir "$GADGET_DIR"/functions/hid.usb0 2>/dev/null
 		rmdir "$GADGET_DIR"/functions/hid.usb1 2>/dev/null
 		rmdir "$GADGET_DIR"/functions/hid.usb2 2>/dev/null
 		rmdir "$GADGET_DIR"/functions/ecm.usb0 2>/dev/null
+		rmdir "$GADGET_DIR"/functions/rndis.usb0 2>/dev/null
 		rmdir "$GADGET_DIR"/configs/c.1/strings/0x409 2>/dev/null
 		rmdir "$GADGET_DIR"/configs/c.1 2>/dev/null
 		rmdir "$GADGET_DIR"/strings/0x409 2>/dev/null
@@ -136,18 +155,39 @@ start() {
 
 	read_pointer_mode
 
+	# Keep the interface name and ingress boundary used by DHCP and the
+	# portal. Older kernels still need to expose the standalone ECM link.
+	bridged=false
+	if [ -d /sys/class/net/usb0/bridge ] ||
+		ip link add name usb0 address "$ECM_DEV_MAC" type bridge 2>/dev/null; then
+		bridged=true
+		modprobe usb_f_rndis 2>/dev/null
+	else
+		echo "USB bridge unavailable, using ECM"
+	fi
+
 	# Create gadget
 	mkdir -p "$GADGET_DIR"
 	echo 0x1d6b > "$GADGET_DIR/idVendor"
 	# Each linked function set has its own identity so the host never reuses
 	# descriptors cached for another set (aico-dynamic-keyboard switches them).
 	if [ "$POINTER_MODE" = "touchpad" ]; then
-		echo 0x0180 > "$GADGET_DIR/idProduct"
-		echo 0x0180 > "$GADGET_DIR/bcdDevice"
+		product=0x0180
+		revision=0x0180
+		if $bridged; then
+			product=0x0182
+			revision=0x0182
+		fi
 	else
-		echo 0x0104 > "$GADGET_DIR/idProduct"
-		echo 0x0100 > "$GADGET_DIR/bcdDevice"
+		product=0x0104
+		revision=0x0100
+		if $bridged; then
+			product=0x0184
+			revision=0x0184
+		fi
 	fi
+	echo "$product" > "$GADGET_DIR/idProduct"
+	echo "$revision" > "$GADGET_DIR/bcdDevice"
 	echo 0x0200 > "$GADGET_DIR/bcdUSB"
 
 	# IAD-based multi-function device
@@ -166,7 +206,11 @@ start() {
 	fi
 
 	mkdir -p "$GADGET_DIR/configs/c.1/strings/0x409"
-	echo "HID + ECM Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+	if $bridged; then
+		echo "HID + ECM + RNDIS Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+	else
+		echo "HID + ECM Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+	fi
 	echo 500 > "$GADGET_DIR/configs/c.1/MaxPower"
 
 	# Keyboard HID function (8-byte boot keyboard report).
@@ -215,13 +259,16 @@ start() {
 			> "$GADGET_DIR/functions/hid.usb2/report_desc"
 	fi
 
-	# CDC ECM function (usb0 network interface)
+	# CDC ECM function (usb0 on older kernels, ecm0 on the bridge)
 	mkdir -p "$GADGET_DIR/functions/ecm.usb0"
 	echo "$ECM_HOST_MAC" > "$GADGET_DIR/functions/ecm.usb0/host_addr"
 	echo "$ECM_DEV_MAC"  > "$GADGET_DIR/functions/ecm.usb0/dev_addr"
 
-	# Link all functions, THEN bind UDC (configfs requires this order). Every
-	# HID stays before ECM: a HID after the ECM IAD makes iOS reset the bus.
+	if $bridged; then
+		echo 'ecm%d' > "$GADGET_DIR/functions/ecm.usb0/ifname" || return 1
+		link_rndis || return 1
+	fi
+	# Keep every HID before ECM to avoid USB resets on iOS.
 	if [ "$POINTER_MODE" != "touchpad" ]; then
 		ln -s "$GADGET_DIR/functions/hid.usb0" "$GADGET_DIR/configs/c.1/hid.usb0" 2>/dev/null
 	fi
@@ -229,8 +276,15 @@ start() {
 	ln -s "$GADGET_DIR/functions/hid.usb1" "$GADGET_DIR/configs/c.1/hid.usb1" 2>/dev/null
 	ln -s "$GADGET_DIR/functions/ecm.usb0" "$GADGET_DIR/configs/c.1/ecm.usb0" 2>/dev/null
 
-	echo "$UDC" > "$GADGET_DIR/UDC"
+	echo "$UDC" > "$GADGET_DIR/UDC" || return 1
 	mark usbhid:udc-bound
+
+	if $bridged; then
+		for port in ecm0 rndis0; do
+			ip link set dev "$port" master usb0 || return 1
+			ip link set dev "$port" up || return 1
+		done
+	fi
 
 	# Bring up usb0 with a static address once the kernel netdev appears.
 	for i in $(seq 1 20); do
@@ -247,14 +301,14 @@ start() {
 		fi
 	else
 		mark usbhid:usb0-missing
-		echo "usb0 did not appear; ECM may not be bound"
+		echo "USB network interface usb0 did not appear"
 		return 1
 	fi
 
 	case "$POINTER_MODE" in
-		touchscreen) echo "Aico Link USB composite ready: /dev/hidg0 (keyboard) /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (android-extension) usb0 (ECM)" ;;
-		touchpad) echo "Aico Link USB composite ready: /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (media-keys) usb0 (ECM); /dev/hidg0 (keyboard) attaches on demand" ;;
-		*) echo "Aico Link USB composite ready: /dev/hidg0 (keyboard) /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (media-keys) usb0 (ECM)" ;;
+		touchscreen) echo "Aico Link USB composite ready: /dev/hidg0 (keyboard) /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (android-extension) usb0" ;;
+		touchpad) echo "Aico Link USB composite ready: /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (media-keys) usb0; /dev/hidg0 (keyboard) attaches on demand" ;;
+		*) echo "Aico Link USB composite ready: /dev/hidg0 (keyboard) /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (media-keys) usb0" ;;
 	esac
 }
 

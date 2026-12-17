@@ -24,6 +24,7 @@ struct AudioPlayerTestState {
     size_t entries[kAudioPlayerOperationCount] = {};
     int active_operations = 0;
     int max_active_operations = 0;
+    std::vector<uint8_t> played_pcm;
 };
 
 AudioPlayerTestState& audio_player_test_state() {
@@ -70,7 +71,14 @@ void reset_audio_player_test_state() {
     }
     state.active_operations = 0;
     state.max_active_operations = 0;
+    state.played_pcm.clear();
     state.cv.notify_all();
+}
+
+std::vector<uint8_t> played_pcm() {
+    AudioPlayerTestState& state = audio_player_test_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    return state.played_pcm;
 }
 
 void block_audio_player_operation(AudioPlayerOperation operation) {
@@ -129,9 +137,14 @@ bool AudioPlayer::init(const AudioConfig&) {
     return true;
 }
 
-bool AudioPlayer::play(const void*, uint32_t) {
+bool AudioPlayer::play(const void* data, uint32_t length) {
     AudioPlayerOperationGuard guard(test::AudioPlayerOperation::PLAY);
-    return impl_->initialized.load();
+    if (!impl_->initialized.load()) return false;
+    AudioPlayerTestState& state = audio_player_test_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    state.played_pcm.insert(state.played_pcm.end(), bytes, bytes + length);
+    return true;
 }
 bool AudioPlayer::play(const AudioFrame& frame) { return play(frame.data, frame.length); }
 void AudioPlayer::stop() {

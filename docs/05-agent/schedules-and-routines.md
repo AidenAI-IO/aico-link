@@ -82,9 +82,12 @@ explicitly. It never
 recreates cleared history or silently executes in an unrelated conversation.
 Create a new schedule in the new conversation to continue there.
 
-Results remain in the backend transcript and in `schedule(action="list")`.
-This scheduler does not itself start a foreground voice response or synthesize
-speech. The scheduled task can use the existing execution tools as usual.
+The Worker transcript and `schedule(action="list")` retain the result. The
+daemon also publishes a `task.finished` event for each completed or failed
+occurrence, keyed by schedule ID and due time. Repeating the schedule does not
+suppress later reminders. `completed` means the work finished, not that the
+user heard it. The [User Agent](user-agent.md) handles delivery; the scheduler
+never opens a microphone or synthesizes speech itself.
 
 ## Persistence and recovery
 

@@ -13,8 +13,10 @@ import (
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/configdoc"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/netproxy"
+	"aico-agent/internal/ota/gateway"
 
 	"github.com/BurntSushi/toml"
 )
@@ -43,8 +45,10 @@ const (
 	searchProviderDuckDuckGo = "duckduckgo"
 	searchProviderTavily     = "tavily"
 	searchProviderBrave      = "brave"
+	searchProviderKeenable   = "keenable"
 
-	braveSearchAPIKeyEnv = "BRAVE_SEARCH_API_KEY"
+	braveSearchAPIKeyEnv    = "BRAVE_SEARCH_API_KEY"
+	keenableSearchAPIKeyEnv = "KEENABLE_API_KEY"
 )
 
 func (s SearchConfig) ProviderOrDefault() string {
@@ -64,6 +68,8 @@ func normalizeSearchProvider(provider string) string {
 		return searchProviderTavily
 	case searchProviderBrave, "brave-search", "brave-free":
 		return searchProviderBrave
+	case searchProviderKeenable:
+		return searchProviderKeenable
 	}
 	return normalized
 }
@@ -240,46 +246,7 @@ func (c LogConfig) LevelOrDefault() string {
 	return level
 }
 
-// OTAConfig controls OTA update behavior.
-type OTAConfig struct {
-	GitHubProxyURL string `toml:"github_proxy_url,omitempty"`
-}
-
-// GitHubProxyURLOrDefault returns GitHubProxyURL if non-empty and valid, else empty string.
-func (c OTAConfig) GitHubProxyURLOrDefault() string {
-	return strings.TrimSpace(c.GitHubProxyURL)
-}
-
-// Validate checks if the GitHub proxy URL is valid when configured
-func (c OTAConfig) Validate() error {
-	proxyURL := strings.TrimSpace(c.GitHubProxyURL)
-	if proxyURL == "" {
-		return nil // Empty is valid (no proxy)
-	}
-
-	// Parse the URL
-	parsed, err := url.Parse(proxyURL)
-	if err != nil {
-		return fmt.Errorf("ota.github_proxy_url: invalid URL: %w", err)
-	}
-
-	// Must have a scheme
-	if parsed.Scheme == "" {
-		return fmt.Errorf("ota.github_proxy_url: must be an absolute URL with scheme (e.g., https://example.com/)")
-	}
-
-	// Must be HTTPS
-	if parsed.Scheme != "https" {
-		return fmt.Errorf("ota.github_proxy_url: must use https, got %s", parsed.Scheme)
-	}
-
-	// Must have a host
-	if parsed.Host == "" {
-		return fmt.Errorf("ota.github_proxy_url: missing host")
-	}
-
-	return nil
-}
+type OTAConfig = gateway.Config
 
 // ModelProvider defines a model service provider configuration.
 type ModelProvider struct {
@@ -289,6 +256,8 @@ type ModelProvider struct {
 }
 
 type Config struct {
+	ModelProviderDefaulted bool `toml:"-" json:"-"` // Set by the editor loader when no provider selection is saved.
+
 	DeviceTypeOverride  string                        `toml:"-" json:"-"`                // Process-local CLI override retained across reloads.
 	ModelProviders      map[string]ModelProvider      `toml:"model_providers,omitempty"` // Named model provider configurations
 	TTSProviders        map[string]TTSProvider        `toml:"tts_providers,omitempty"`   // Named TTS provider configurations
@@ -342,8 +311,9 @@ type Config struct {
 	VoiceSpeakerModelDir    string  `toml:"voice_speaker_model_dir,omitempty"`
 	VoiceSpeakerStoreDir    string  `toml:"voice_speaker_store_dir,omitempty"`
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
-	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"` // hardware tap-button wakeup; default true
-	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`        // Streamable HTTP /mcp; default true
+	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware double-tap wakeup; default true
+	KeywordWakeupEnabled    *bool   `toml:"keyword_wakeup_enabled,omitempty"` // MCU keyword wakeup; default true
+	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`            // Streamable HTTP /mcp; default true
 	// UIGroundingEnabled marks detected interface components on every
 	// screenshot the Agent takes for the model by itself: after input tools
 	// and with each user message. The screenshot tool grounds only when asked.
@@ -442,11 +412,12 @@ type STTConfig struct {
 }
 
 type AudioConfig struct {
-	Socket     string `toml:"socket,omitempty"`
-	SampleRate int    `toml:"sample_rate,omitempty"`
-	Channels   int    `toml:"channels,omitempty"`
-	BitWidth   int    `toml:"bit_width,omitempty"`
-	Backend    string `toml:"backend,omitempty"`
+	MicSensitivity string `toml:"mic_sensitivity,omitempty"`
+	Socket         string `toml:"socket,omitempty"`
+	SampleRate     int    `toml:"sample_rate,omitempty"`
+	Channels       int    `toml:"channels,omitempty"`
+	BitWidth       int    `toml:"bit_width,omitempty"`
+	Backend        string `toml:"backend,omitempty"`
 }
 
 // VoiceModelConfig configures the realtime audio model used by the realtime
@@ -473,6 +444,7 @@ type VoiceModelConfig struct {
 	TurnDetection          string   `toml:"turn_detection,omitempty"`
 	TurnDetectionThreshold *float64 `toml:"turn_detection_threshold,omitempty"`
 	TurnDetectionSilenceMs int      `toml:"turn_detection_silence_ms,omitempty"`
+	TurnDetectionEagerness string   `toml:"turn_detection_eagerness,omitempty"`
 	// UseBackendAgent controls whether the realtime model can delegate work to
 	// the backend agent. When disabled, the runtime tools that the backend agent
 	// would otherwise use are exposed directly to the realtime model. Provider
@@ -502,18 +474,20 @@ func (c Config) usesBackendAgent() bool {
 	return c.InputModeOrDefault() != "realtime" || c.UseBackendAgentEffective()
 }
 
-// UseBackendAgentEffective reports whether the realtime session should use the
-// backend agent. The stored use_backend_agent value is preserved; Moss Live
-// cannot inject task-update text, so it always runs as false without rewriting
-// config.
+// RealtimeVoiceOnly identifies providers that cannot accept typed prompts.
+func (c Config) RealtimeVoiceOnly() bool {
+	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
+	return descriptor.VoiceOnly
+}
+
+func (c Config) RealtimeSupportsTaskUpdates() bool {
+	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
+	return !descriptor.NoTaskUpdates
+}
+
+// UseBackendAgentEffective preserves the stored preference across providers.
 func (c Config) UseBackendAgentEffective() bool {
-	if !c.VoiceModel.UseBackendAgent {
-		return false
-	}
-	if c.RealtimeProviderType() == realtimevoice.ProviderMoss {
-		return false
-	}
-	return true
+	return c.VoiceModel.UseBackendAgent && c.RealtimeSupportsTaskUpdates()
 }
 
 func (c VoiceModelConfig) Enabled() bool { return strings.TrimSpace(c.APIKey) != "" }
@@ -569,8 +543,8 @@ func (c VoiceModelConfig) Validate() error {
 			return fmt.Errorf("voice_model.base_url: invalid HTTP URL %q", c.BaseURL)
 		}
 	}
-	if provider == realtimevoice.ProviderQwen {
-		if err := validateQwenTurnDetection(c.TurnDetection, c.TurnDetectionThreshold, c.TurnDetectionSilenceMs, "voice_model"); err != nil {
+	if supportsTurnDetectionSettings(provider) {
+		if err := validateTurnDetection(provider, c.TurnDetection, c.TurnDetectionThreshold, c.TurnDetectionSilenceMs, c.TurnDetectionEagerness, "voice_model"); err != nil {
 			return err
 		}
 	}
@@ -600,6 +574,19 @@ func firstEnv(keys ...string) string {
 		}
 	}
 	return ""
+}
+
+const (
+	micSensitivityLow    = "low"
+	micSensitivityMedium = "medium"
+	micSensitivityHigh   = "high"
+)
+
+func (a AudioConfig) MicSensitivityOrDefault() string {
+	if a.MicSensitivity == "" {
+		return micSensitivityLow
+	}
+	return a.MicSensitivity
 }
 
 func (a AudioConfig) SocketOrDefault() string {
@@ -1014,12 +1001,13 @@ func LoadConfig(path string) (Config, error) {
 func LoadRuntimeConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 
-	metadata, err := decodeConfigFile(path, &cfg)
+	var cleanup []configdoc.Operation
+	metadata, err := decodeStoredConfig(path, &cfg, &cleanup)
 	if err != nil {
 		return Config{}, err
 	}
 
-	applyRuntimeOptionalProviderDefaults(&cfg, metadata, true)
+	applyRuntimeOptionalProviderDefaults(&cfg, metadata)
 	applyVoiceModelProviderDefaults(&cfg, metadata)
 	applyDeviceConfigDefaults(&cfg, metadata)
 
@@ -1039,11 +1027,11 @@ func LoadRuntimeConfig(path string) (Config, error) {
 	cfg.VoiceModel.APIKey = resolveProviderAPIKey(cfg.VoiceModel.APIKey)
 	// A stale persisted realtime mode must not brick the daemon when its
 	// credential was removed or never configured. Runtime startup falls back to
-	// text mode so Config Web can come up and repair the persisted value. The
+	// automatic mode selection so Config Web can repair the persisted value. The
 	// strict Config.Validate() path still rejects explicitly saved realtime
 	// configurations without a credential.
 	if strings.EqualFold(strings.TrimSpace(cfg.InputMode), "realtime") && !cfg.VoiceModel.Enabled() {
-		cfg.InputMode = defaultInputMode
+		cfg.InputMode = ""
 	}
 
 	// Apply provider references to model configurations. This must run before
@@ -1205,21 +1193,7 @@ func applyProviderToModel(provider ModelProvider, originalRef string, m *ModelCo
 // applyRuntimeOptionalProviderDefaults clears the speech providers DefaultConfig
 // seeds when the file does not declare them, because the runtime treats them as
 // opt-in.
-//
-// declared reports whether metadata came from a file that was actually read. An
-// absent agent.toml still resolves to the built-in defaults (the documented
-// first-boot behavior, and the state the config page renders so a save can
-// create the file), so it must not be treated as "the file declared nothing":
-// zeroing there would turn a device with no config file into a semantically
-// invalid configuration.
-func applyRuntimeOptionalProviderDefaults(cfg *Config, metadata toml.MetaData, declared bool) {
-	if cfg == nil {
-		return
-	}
-	if !declared {
-		return
-	}
-
+func applyRuntimeOptionalProviderDefaults(cfg *Config, metadata toml.MetaData) {
 	if !metadata.IsDefined("tts", "provider") || strings.TrimSpace(cfg.TTS.Provider) == "" {
 		cfg.TTS = TTSConfig{}
 	} else {
@@ -1343,7 +1317,18 @@ func usesDefaultSTTModel(provider string) bool {
 // treated as "all defaults" so first-boot config pages can render before
 // agent.toml has been created.
 func LoadResolvedConfig(path string) (Config, error) {
-	cfg, err := loadResolvedConfig(path)
+	var cleanup []configdoc.Operation
+	return loadValidatedConfig(path, &cleanup)
+}
+
+// LoadConfigCandidate validates newly submitted TOML without repairing unknown
+// providers. A typo in an edit must fail rather than silently discard settings.
+func LoadConfigCandidate(path string) (Config, error) {
+	return loadValidatedConfig(path, nil)
+}
+
+func loadValidatedConfig(path string, cleanup *[]configdoc.Operation) (Config, error) {
+	cfg, err := loadResolvedConfig(path, cleanup)
 	if err != nil {
 		return Config{}, err
 	}
@@ -1359,10 +1344,19 @@ func LoadResolvedConfig(path string) (Config, error) {
 // an old input_mode=realtime without voice_model.api_key) before the candidate
 // config can be validated and persisted.
 func LoadResolvedConfigForUpdate(path string) (Config, error) {
-	return loadResolvedConfig(path)
+	cfg, _, err := LoadConfigForEdit(path)
+	return cfg, err
 }
 
-func loadResolvedConfig(path string) (Config, error) {
+// LoadConfigForEdit also returns the source edits needed to persist the same
+// provider cleanup before applying a patch, including reuse of a removed name.
+func LoadConfigForEdit(path string) (Config, []configdoc.Operation, error) {
+	var cleanup []configdoc.Operation
+	cfg, err := loadResolvedConfig(path, &cleanup)
+	return cfg, cleanup, err
+}
+
+func loadResolvedConfig(path string, cleanup *[]configdoc.Operation) (Config, error) {
 	exists, err := inspectConfigFilePath(path)
 	if err != nil {
 		return Config{}, err
@@ -1371,24 +1365,16 @@ func loadResolvedConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 	var metadata toml.MetaData
 	if exists {
-		if metadata, err = decodeConfigFile(path, &cfg); err != nil {
+		if metadata, err = decodeStoredConfig(path, &cfg, cleanup); err != nil {
 			return Config{}, err
 		}
 		applyDeviceConfigDefaults(&cfg, metadata)
 	} else {
 		cfg.HID.PointerMode = cfg.PointerModeOrDefault()
 	}
-	// Optional speech providers are opt-in at runtime, so the editor must not show
-	// the DefaultConfig provider for a file that never declared one. The page would
-	// otherwise display (and label as required) a value Config Web reports as
-	// missing, and re-saving that displayed value is not a change config-update can
-	// persist, which leaves the flagged field unrepairable. Sharing the rule with
-	// LoadRuntimeConfig also keeps `config-check` agreeing with the recovery state
-	// the portal reports.
-	//
-	// A missing file is not "declared nothing": it resolves to the built-in
-	// defaults so the page can render and a save can create the file.
-	applyRuntimeOptionalProviderDefaults(&cfg, metadata, exists)
+	// A missing file is also unconfigured: inherited STT/TTS names must not
+	// make first-run setup look like the user selected Classic.
+	applyRuntimeOptionalProviderDefaults(&cfg, metadata)
 	applyVoiceModelProviderDefaults(&cfg, metadata)
 
 	applyRuntimeInstructionDefault(&cfg)
@@ -1402,6 +1388,11 @@ func loadResolvedConfig(path string) (Config, error) {
 	// References are deliberately NOT resolved here. The page edits the
 	// reference, so it must come back as the name it wrote.
 	migrateLegacyVoiceProviders(&cfg, metadata)
+
+	provider := strings.TrimSpace(cfg.Model.Provider)
+	_, hasSelectedRecord := cfg.ModelProviders[provider]
+	cfg.ModelProviderDefaulted = provider == "" ||
+		(!metadata.IsDefined("model", "provider") && !hasSelectedRecord && strings.TrimSpace(cfg.Model.APIKey) == "")
 
 	return cfg, nil
 }
@@ -1453,6 +1444,10 @@ func applyRuntimeInstructionDefault(cfg *Config) {
 }
 
 func decodeConfigFile(path string, cfg *Config) (toml.MetaData, error) {
+	return decodeStoredConfig(path, cfg, nil)
+}
+
+func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation) (toml.MetaData, error) {
 	var metadata toml.MetaData
 	var runtimeMap map[string]interface{}
 
@@ -1468,6 +1463,9 @@ func decodeConfigFile(path string, cfg *Config) (toml.MetaData, error) {
 		}
 		if err = validateGroupedConfigRoot(grouped); err != nil {
 			return toml.MetaData{}, err
+		}
+		if cleanup != nil {
+			*cleanup = pruneUnknownProviders(grouped)
 		}
 		runtimeMap = groupedConfigToRuntime(grouped)
 		encoded, err := toml.Marshal(runtimeMap)
@@ -1814,8 +1812,12 @@ func (c Config) Validate() error {
 		if searchAPIKeyOrEnv(c.Search.APIKey, braveSearchAPIKeyEnv) == "" {
 			return errors.New("search.api_key or BRAVE_SEARCH_API_KEY is required when search.provider=brave")
 		}
+	case searchProviderKeenable:
+		if searchAPIKeyOrEnv(c.Search.APIKey, keenableSearchAPIKeyEnv) == "" {
+			return errors.New("search.api_key or KEENABLE_API_KEY is required when search.provider=keenable")
+		}
 	default:
-		return fmt.Errorf("invalid search.provider: %s (expected duckduckgo, brave, or tavily)", c.Search.Provider)
+		return fmt.Errorf("invalid search.provider: %s (expected duckduckgo, brave, tavily, or keenable)", c.Search.Provider)
 	}
 	if err := c.Decision.validate(); err != nil {
 		return err
@@ -1894,6 +1896,11 @@ func (c Config) Validate() error {
 	}
 	if _, ok := normalizeDeviceType(c.Device.DeviceType); !ok {
 		return fmt.Errorf("invalid device.device_type: %s (expected iOS, Android, macOS, windows, or linux)", c.Device.DeviceType)
+	}
+	switch c.Audio.MicSensitivityOrDefault() {
+	case micSensitivityLow, micSensitivityMedium, micSensitivityHigh:
+	default:
+		return fmt.Errorf("invalid audio.mic_sensitivity: %s (expected low, medium, or high)", c.Audio.MicSensitivity)
 	}
 	if _, err := normalizeAudioBackend(c.Audio.Backend); err != nil {
 		return err
@@ -2293,23 +2300,24 @@ func (t TelemetryConfig) EnvironmentOrDefault() string {
 	return "default"
 }
 
-// InputModeOrDefault returns the effective input mode. An unset mode is
-// inferred from the configured providers rather than defaulting to a fixed
-// value: speech providers are opt-in (see
-// applyRuntimeOptionalProviderDefaults), so a device that never configured
-// voice has no mode to fall back to. Returns "stt" when the classic pair is
-// configured, "realtime" when a realtime credential is present, and "" when
-// voice is unavailable and only the Web UI can reach the agent.
+// InputModeOrDefault honors an explicit choice. Otherwise prefer Realtime
+// when the selected provider has a credential, then a configured Classic pair.
 func (c Config) InputModeOrDefault() string {
-	mode := strings.TrimSpace(c.InputMode)
-	if mode != "" {
+	if mode := strings.TrimSpace(c.InputMode); mode != "" {
 		return strings.ToLower(mode)
+	}
+	// Runtime has already resolved the selected record and its environment
+	// reference. The editor keeps the record name and credentials separate.
+	if c.VoiceModel.Enabled() {
+		return defaultInputMode
+	}
+	if c.VoiceModel.ActiveProviderRecord == "" {
+		if record, ok := c.VoiceModelProviders[strings.TrimSpace(c.VoiceModel.Provider)]; ok && ProviderAPIKeyConfigured(record.APIKey) {
+			return defaultInputMode
+		}
 	}
 	if strings.TrimSpace(c.STT.Provider) != "" && strings.TrimSpace(c.TTS.Provider) != "" {
 		return "stt"
-	}
-	if c.VoiceModel.Enabled() {
-		return "realtime"
 	}
 	return ""
 }
@@ -2396,6 +2404,10 @@ func (c Config) TapWakeupEnabledOrDefault() bool {
 		return *c.TapWakeupEnabled
 	}
 	return true
+}
+
+func (c Config) KeywordWakeupEnabledOrDefault() bool {
+	return c.KeywordWakeupEnabled == nil || *c.KeywordWakeupEnabled
 }
 
 // UIGroundingEnabledOrDefault reports ui_grounding_enabled, which defaults to

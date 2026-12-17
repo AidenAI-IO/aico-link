@@ -176,9 +176,9 @@ suites:
   - name: mcu-event-service
     ci_shard: agent
     class: deterministic
-    paths: [src/agent/internal/mcu, src/agent/cmd/mcu_service, src/agent/cmd/daemon, src/agent/internal/agent/mcu_http.go, scripts/test_mcu_after_flash.py, tests/test_mcu_after_flash.py, overlay-debian/etc/systemd/system/aico-mcu-event.service]
+    paths: [src/agent/internal/mcu, src/agent/internal/usbgadget, src/agent/cmd/mcu_service, src/agent/cmd/daemon, src/agent/internal/agent/mcu_http.go, scripts/test_mcu_after_flash.py, tests/test_mcu_after_flash.py, overlay-debian/etc/systemd/system/aico-mcu-event.service]
     command: |
-      cd src/agent && go test -race -count=1 -timeout=2m ./internal/mcu ./cmd/mcu_service
+      cd src/agent && go test -race -count=1 -timeout=2m ./internal/mcu ./internal/usbgadget ./cmd/mcu_service
       go test -count=1 -timeout=2m -run '^TestMCUHTTP' ./internal/agent
       go test -race -count=1 -timeout=2m -run '^Test(MCUWakeup|StartWakeupWatchers|RunWakeupMode|Signal.*WakeupEvent|RunVoiceSession|ProcessAudioUntilUtterance.*Wakeup|StartQuickCaptureGPIOWatcher)' ./cmd/daemon
       CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o ../../output/mcu_service ./cmd/mcu_service

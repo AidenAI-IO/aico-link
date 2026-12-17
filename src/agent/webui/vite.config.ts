@@ -3,6 +3,8 @@ import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
 
 export default defineConfig({
+  // The daemon serves the build output under /web-ui/assets/.
+  base: "/web-ui/assets/",
   plugins: [react()],
   define: {
     "process.env.NODE_ENV": JSON.stringify("production"),

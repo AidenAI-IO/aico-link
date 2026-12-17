@@ -361,8 +361,8 @@ func (m *anthropicModel) generateContent(ctx context.Context, messages []llms.Me
 		if request.Stream {
 			result, streamErr := m.decodeStreamingResponse(ctx, response.Body, response.Header, request.Model, response.StatusCode, callStarted, &callOpts, request.Thinking != nil)
 			response.Body.Close()
-			if streamErr == nil {
-				return result, nil
+			if streamErr == nil || singleModelAttempt(ctx) {
+				return result, streamErr
 			}
 			retryLimit := m.streamMaxRetries
 			retryDelay := m.streamRetryDelay
@@ -418,7 +418,7 @@ func (m *anthropicModel) generateContent(ctx context.Context, messages []llms.Me
 		}
 		normalized, recovery, protocolErr := normalizeAnthropicResponse(decoded, request.Thinking != nil)
 		if protocolErr != nil {
-			if isAnthropicOutputBudgetError(protocolErr) {
+			if singleModelAttempt(ctx) || isAnthropicOutputBudgetError(protocolErr) {
 				return nil, fail(protocolErr)
 			}
 			if protocolRetries >= m.protocolRetries {

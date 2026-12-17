@@ -200,6 +200,19 @@ func (w *SessionChunkWriter) WriteChunk(ctx context.Context, sessionID string, m
 		CreatedAt:  now,
 	}
 
+	// Index original user times so date filters can skip unrelated files.
+	for _, msg := range msgs {
+		if msg.Role != messages.MessageRoleUser || msg.CompactionSummary || msg.Timestamp.IsZero() {
+			continue
+		}
+		entry.TurnIDs = append(entry.TurnIDs, turnRecallID(msg))
+		if entry.FirstTurn.IsZero() || msg.Timestamp.Before(entry.FirstTurn) {
+			entry.FirstTurn = msg.Timestamp
+		}
+		if msg.Timestamp.After(entry.LastTurn) {
+			entry.LastTurn = msg.Timestamp
+		}
+	}
 	index.Version = 1
 	index.UpdatedAt = now
 	index.Chunks = append(index.Chunks, entry)

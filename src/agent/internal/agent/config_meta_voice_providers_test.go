@@ -117,19 +117,13 @@ func TestConfigMeta_VoiceProviderRulesKeyOnRecordType(t *testing.T) {
 	}
 }
 
-func TestConfigMeta_QwenTurnDetectionFieldsAreAdvancedAndProviderScoped(t *testing.T) {
+func TestConfigMeta_TurnDetectionFieldsAreAdvanced(t *testing.T) {
 	idx := fieldIndex(t)
-	wantQwenVisibility := VisibleRule{All: []Condition{
-		eq("voice_model_providers.type", "qwen"),
-	}}
-	wantServerVADVisibility := VisibleRule{All: []Condition{
-		eq("voice_model_providers.type", "qwen"),
-		eq("voice_model_providers.turn_detection", "server_vad"),
-	}}
 	for _, path := range []string{
 		"voice_model_providers.turn_detection",
 		"voice_model_providers.turn_detection_threshold",
 		"voice_model_providers.turn_detection_silence_ms",
+		"voice_model_providers.turn_detection_eagerness",
 	} {
 		field, ok := idx[path]
 		if !ok {
@@ -140,38 +134,12 @@ func TestConfigMeta_QwenTurnDetectionFieldsAreAdvancedAndProviderScoped(t *testi
 			t.Errorf("%s must be under Advanced Settings", path)
 		}
 	}
-
 	turn := idx["voice_model_providers.turn_detection"]
-	if turn.VisibleWhen == nil || !reflect.DeepEqual(*turn.VisibleWhen, wantQwenVisibility) {
-		t.Errorf("turn detection visibleWhen = %#v, want %#v", turn.VisibleWhen, wantQwenVisibility)
-	}
-	wantOptions := []EnumOption{
-		{Value: "server_vad", Label: "Server VAD"},
-		{Value: "smart_turn", Label: "Smart Turn"},
-	}
-	if turn.Widget != WidgetSelect || !reflect.DeepEqual(turn.Enum, wantOptions) {
-		t.Fatalf("turn detection metadata = %+v, want select options %#v", turn, wantOptions)
-	}
-	if turn.Default != DefaultConfig().VoiceModel.TurnDetection {
-		t.Errorf("turn detection default = %#v, want %#v", turn.Default, DefaultConfig().VoiceModel.TurnDetection)
+	if turn.Widget != WidgetSelect || turn.Default != DefaultConfig().VoiceModel.TurnDetection {
+		t.Errorf("turn detection metadata = %+v, want select defaulting to %q", turn, DefaultConfig().VoiceModel.TurnDetection)
 	}
 	if threshold := idx["voice_model_providers.turn_detection_threshold"]; threshold.Widget != WidgetNumber || !threshold.Nullable {
 		t.Errorf("turn detection threshold metadata = %+v, want nullable number", threshold)
-	}
-	if got := idx["voice_model_providers.turn_detection_threshold"].Placeholder; got != "Default: 0.5" {
-		t.Errorf("turn detection threshold placeholder = %q, want %q", got, "Default: 0.5")
-	}
-	if got := idx["voice_model_providers.turn_detection_silence_ms"].Placeholder; got != "Default: 800" {
-		t.Errorf("turn detection silence placeholder = %q, want %q", got, "Default: 800")
-	}
-	for _, path := range []string{
-		"voice_model_providers.turn_detection_threshold",
-		"voice_model_providers.turn_detection_silence_ms",
-	} {
-		field := idx[path]
-		if field.VisibleWhen == nil || !reflect.DeepEqual(*field.VisibleWhen, wantServerVADVisibility) {
-			t.Errorf("%s visibleWhen = %#v, want %#v", path, field.VisibleWhen, wantServerVADVisibility)
-		}
 	}
 }
 

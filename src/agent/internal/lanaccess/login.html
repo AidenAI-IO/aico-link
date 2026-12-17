@@ -22,6 +22,9 @@ input[type=password][aria-invalid=true]{border-color:var(--danger)}
 button{display:block;width:100%;height:48px;margin-top:16px;border:0;border-radius:12px;background:var(--fill);color:var(--fill-ink);font-size:16px;font-weight:600;cursor:pointer}
 button:active{opacity:.8}
 .foot{margin:20px 0 0;font-size:12px;color:var(--ink2);line-height:1.5}
+.foot summary{color:var(--focus);cursor:pointer;font-size:14px}
+.foot p{margin:12px 0 0}
+.foot a{color:var(--focus);overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -35,7 +38,11 @@ button:active{opacity:.8}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <button type="submit">登录 · Sign in</button>
 </form>
-<p class="foot">忘记密码？让 Aico 帮你清除设备密码，或在设备上删除密码后重新设置。<br>Forgot it? Ask Aico to clear the device password, then set a new one.</p>
+<details class="foot">
+<summary>忘记密码？· Forgot password?</summary>
+<p>通过 USB 连接 Aico Link，然后打开下方地址，即可修改或清除密码，无需输入原密码。<br>Connect Aico Link over USB, then open the address below to change or clear the password without the current password.</p>
+<p><a href="http://192.168.42.1/advanced/password">http://192.168.42.1/advanced/password</a></p>
+</details>
 </main>
 </body>
 </html>

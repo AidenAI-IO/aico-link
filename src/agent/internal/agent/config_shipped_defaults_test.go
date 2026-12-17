@@ -52,12 +52,15 @@ func TestShippedConfigsAgreeWithDefaults(t *testing.T) {
 		if got, want := shipped.QuickCapture.ScreenMemoryTTLOrDefault(), defaults.QuickCapture.ScreenMemoryTTLOrDefault(); got != want {
 			t.Errorf("%s: quick_capture.screen_memory_ttl = %q, DefaultConfig() = %q", relative, got, want)
 		}
-		// The shipped device profile explicitly selects Classic mode. The
-		// runtime still accepts the legacy text fallback for unconfigured
-		// development directories, so this published value is intentionally
-		// checked against the product mode instead of DefaultConfig().
-		if got := shipped.InputModeOrDefault(); got != "stt" {
-			t.Errorf("%s: input_mode = %q, want shipped Classic mode (stt)", relative, got)
+		// Exercise startup with the template's environment reference, not
+		// just the editor's saved selection.
+		t.Setenv("DASHSCOPE_API_KEY", "test-key")
+		runtime, err := LoadRuntimeConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := runtime.InputModeOrDefault(); got != shipped.InputModeOrDefault() || got != defaultInputMode {
+			t.Errorf("%s: runtime mode %q, editor mode %q, want %q", relative, got, shipped.InputModeOrDefault(), defaultInputMode)
 		}
 	}
 }

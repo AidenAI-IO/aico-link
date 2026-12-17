@@ -21,7 +21,6 @@ var closeDownloadFile = func(f *os.File) error {
 
 type DownloadOptions struct {
 	BearerToken      string
-	GitHubProxyURL   string
 	Progress         func(DownloadProgress)
 	ProgressInterval time.Duration
 }
@@ -67,13 +66,7 @@ func DownloadFileWithOptions(ctx context.Context, url string, dst string, expect
 		}
 	}
 
-	// Apply GitHub proxy if configured
-	downloadURL := ApplyGitHubProxy(url, options.GitHubProxyURL)
-	if downloadURL != url && resumeAt == 0 {
-		_ = logging.LogEvent(logging.Info, "ota", "download", "proxy_enabled")
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}

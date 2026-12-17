@@ -12,13 +12,13 @@ namespace aico {
 // Helpers
 // -----------------------------------------------------------------------
 
-static std::string op_from_request(const UdsMessage& req) {
+static std::string request_string(const UdsMessage& req, const char* key) {
     cJSON* root = cJSON_Parse(req.header_json.c_str());
     if (!root) return "";
-    cJSON* op = cJSON_GetObjectItem(root, "op");
+    cJSON* item = cJSON_GetObjectItem(root, key);
     std::string result;
-    if (op && op->type == cJSON_String && op->valuestring) {
-        result = op->valuestring;
+    if (item && item->type == cJSON_String && item->valuestring) {
+        result = item->valuestring;
     }
     cJSON_Delete(root);
     return result;
@@ -60,9 +60,20 @@ void AudioServiceServer::stop() {
 }
 
 void AudioServiceServer::handle_request(const UdsMessage& req, int fd) {
-    std::string op = op_from_request(req);
+    std::string op = request_string(req, "op");
 
-    if (op == "start_recording")    { handle_start_recording(req, fd);    return; }
+    using Mode = AudioSessionManager::RecordingMode;
+    if (op == "start_recording") {
+        handle_start_recording(req, fd, Mode::Normal);
+        return;
+    }
+    if (op == "start_debug_recording") {
+        const std::string mode = request_string(req, "mode");
+        if (mode == "raw") handle_start_recording(req, fd, Mode::DebugRaw);
+        else if (mode == "processed") handle_start_recording(req, fd, Mode::DebugProcessed);
+        else send_response(fd, AicoServiceStatus::INTERNAL_ERROR);
+        return;
+    }
     if (op == "read_record_chunk")  { handle_read_record_chunk(req, fd);  return; }
     if (op == "stop_recording")     { handle_stop_recording(req, fd);     return; }
     if (op == "start_playback")     { handle_start_playback(req, fd);     return; }
@@ -80,12 +91,16 @@ void AudioServiceServer::handle_request(const UdsMessage& req, int fd) {
 // Recording handlers
 // -----------------------------------------------------------------------
 
-void AudioServiceServer::handle_start_recording(const UdsMessage& req, int fd) {
+void AudioServiceServer::handle_start_recording(const UdsMessage& req, int fd,
+                                                 AudioSessionManager::RecordingMode mode) {
     AudioFormat fmt;
-    audio_format_from_json(req.header_json.c_str(), &fmt);
+    if (!audio_format_from_json(req.header_json.c_str(), &fmt)) {
+        send_response(fd, AicoServiceStatus::INTERNAL_ERROR);
+        return;
+    }
 
     RecordStartResult result;
-    AicoServiceStatus status = manager_.start_recording(fmt, &result);
+    AicoServiceStatus status = manager_.start_recording(fmt, &result, mode);
     if (status != AicoServiceStatus::OK) {
         send_response(fd, status);
         return;

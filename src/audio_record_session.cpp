@@ -1,5 +1,6 @@
 #include "audio_record_session.h"
 #include "aico_log.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <stdio.h>
@@ -94,8 +95,8 @@ static int snap_sample_rate(int observed_rate) {
     return best;
 }
 
-AudioRecordSession::AudioRecordSession(uint64_t session_id, const AudioFormat& fmt)
-    : session_id_(session_id), fmt_(fmt), stopped_(false) {}
+AudioRecordSession::AudioRecordSession(uint64_t session_id, const AudioFormat& fmt, bool raw)
+    : session_id_(session_id), fmt_(fmt), raw_(raw), stopped_(false) {}
 
 AudioRecordSession::~AudioRecordSession() {
     stop();
@@ -114,9 +115,40 @@ AudioConfig AudioRecordSession::hardware_capture_config() const {
     cfg.sample_rate = fmt_.sample_rate == 24000
                           ? 16000
                           : static_cast<int>(fmt_.sample_rate);
-    cfg.channels    = static_cast<int>(fmt_.channels);
+    cfg.enable_vqe  = !raw_;
+    cfg.channels    = raw_ ? 2 : static_cast<int>(fmt_.channels);
     cfg.bit_width   = static_cast<int>(fmt_.bit_width);
+    // The onboard speaker can overload the ADC at the old 22/26/30 settings.
+    // Clipped echo is no longer a linear copy of the digital loopback and
+    // can reset the canceller. Keep headroom even when playback starts later.
+    cfg.mic_alc_volume = 10;
     return cfg;
+}
+
+// Mode2 interleaves the ADC sample with the speaker reference. Copy only
+// the ADC bytes, without rate estimation, resampling, gain or filtering.
+std::vector<uint8_t> AudioRecordSession::raw_microphone_pcm(const AudioFrame& frame) {
+    if (frame.channels != 2 || frame.length % 4 != 0) return {};
+    const auto* bytes = static_cast<const uint8_t*>(frame.data);
+    std::vector<uint8_t> pcm(frame.length / 2);
+    for (size_t i = 0; i < frame.length; i += 4) {
+        pcm[i / 2] = bytes[i];
+        pcm[i / 2 + 1] = bytes[i + 1];
+    }
+    return pcm;
+}
+
+void AudioRecordSession::apply_capture_gain(std::vector<uint8_t>& pcm) const {
+    // Four ADC steps were 6 dB. Restore the nominal 18/24/30 dB after
+    // echo cancellation without exposing the adaptive filter to that gain.
+    int gain = 8;
+    if (fmt_.mic_sensitivity == MicSensitivity::Medium) gain = 16;
+    if (fmt_.mic_sensitivity == MicSensitivity::High) gain = 32;
+    for (size_t i = 0; i + 1 < pcm.size(); i += 2) {
+        const int16_t sample = static_cast<int16_t>(pcm[i] | (pcm[i + 1] << 8));
+        const int scaled = std::max(-32768, std::min(32767, sample * gain));
+        write_i16_le(&pcm, i / 2, static_cast<int16_t>(scaled));
+    }
 }
 
 bool AudioRecordSession::start(std::shared_ptr<AudioDenoiser> denoiser) {
@@ -260,6 +292,19 @@ void AudioRecordSession::capture_loop() {
         consecutive_failures = 0;
 
         if (frame.data && frame.length > 0) {
+            if (raw_) {
+                auto chunk = raw_microphone_pcm(frame);
+                capture_.release_frame();
+                if (chunk.empty() || frame.sample_rate != fmt_.sample_rate) {
+                    AICO_LOG_ERROR("recording", "raw_frame_format_invalid",
+                                   "rate=%u channels=%u bytes=%u",
+                                   frame.sample_rate, frame.channels, frame.length);
+                    stop();
+                    break;
+                }
+                enqueue_pcm(std::move(chunk));
+                continue;
+            }
             const int16_t* src = reinterpret_cast<const int16_t*>(frame.data);
             size_t total_samples = frame.length / sizeof(int16_t);
             if (total_samples == 0) {
@@ -285,6 +330,7 @@ void AudioRecordSession::capture_loop() {
                 denoiser_ ? 16000 : static_cast<int>(fmt_.sample_rate));
             // Release the hardware buffer before running four NPU graphs.
             capture_.release_frame();
+            apply_capture_gain(chunk);
             if (denoiser_) {
                 chunk = denoiser_->process(chunk);
             }

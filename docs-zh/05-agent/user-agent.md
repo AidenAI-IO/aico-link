@@ -2,7 +2,7 @@
 
 守护进程拥有一个统一的 User Agent，提供 Classic 和 Realtime 两种引擎适配器。
 `input_mode = "stt"` 选择 Classic，`input_mode = "realtime"` 选择 Realtime，没有灰度开关或第二套前台实现。
-两种适配器共用 `sessions/user/` 作为展示对话，并暴露现有的任务工具来执行设备工作。Realtime 需要服务商支持文本/上下文注入；当前 Moss 适配器不支持该契约。
+两种适配器共用 `sessions/user/` 作为展示对话。Classic 使用主模型和完整的运行时过滤 Agent 工具目录。Realtime 使用单独的、面向服务商的语音工具目录；backend 模式暴露任务协调工具，直接工具模式则将支持的运行时工具转移到 realtime 会话中。Realtime 需要服务商支持文本/上下文注入；当前 Moss 适配器不支持该契约。
 
 ## 归属关系
 
@@ -10,11 +10,26 @@
 
 守护进程在引擎切换期间复用同一个 `agenttask.Manager`。Worker 复用现有的 Runtime 执行引擎、工具实现、记忆服务、Phone Bridge、定时任务和遥测能力。每个任务将其执行上下文存放在 `sessions/workers/<task_id>/` 下；设备工作保持串行。替换前台引擎不会取消正在执行的 Worker，也不会把用户对话交给它。硬件配置变更会等待活跃的 Worker 执行完成后再替换共享设备。定时任务创建和归档召回使用当前执行会话；Worker 的交互控制不能结束前台会话。
 
+## 前台工具面
+
+统一控制器不会让两种引擎拥有完全相同的工具列表。
+Classic 保留重构前 backend agent 的工具面：每次运行都会解析完整的、按运行时过滤的工具目录，包括当前设备平台可用的设备控制、shell、搜索、MCP、记忆、调度和配置工具。该目录由 `Runtime.runTools()` 解析，因此硬件和 Bridge 变化会在下一次运行时生效。
+
+Realtime 使用面向服务商的语音工具 schema，因为 realtime 服务商有不同的工具调用和媒体协议。backend 模式暴露精简的记忆、对话控制和任务协调工具；直接工具模式会加入服务商能够执行的运行时工具，并排除无法通过 realtime 协议传递结果的工具。因此，两种模式在适用时共享任务执行契约，但前台工具列表并不相同。
+
+Classic 在每轮用户输入时注入当前状态和相关记忆。在首次设备命令前采集截图时，Classic 会短暂获取设备权限，在等待模型响应前释放。如果用户在 Classic 已获取本轮设备权限后补充指令，Classic 会复用该权限采集新截图，并继续持有权限直到本轮结束。如果 Worker 正在使用设备，Classic 会跳过截图并保留文字状态。用户已附上图片时也会跳过截图。Realtime 使用自己的会话上下文，不逐轮注入这些状态。
+
+GUI Worker 在每次执行期间持有共享设备权限，覆盖观察和后续操作。Worker 暂停时释放权限，续跑时重新获取。Classic 在第一次调用 `device-cli` 时尝试获取同一权限，并持有到当前轮结束。如果 Worker 已持有权限，命令不访问设备，而是返回 `device_busy` 和占用者的 `task_id`。对话和非设备工具可以继续使用。
+
 ## 现有任务与投递契约
 
-Classic 与 Realtime 暴露相同的任务 schema 和执行器。两者均使用 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。续跑使用现有的 `action_id` 和 `goal_revision`，没有独立的确认令牌协议。
+Classic 和 Realtime backend 模式都暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。Classic 默认直接执行普通请求，只为需要在当前轮次之外继续的工作创建任务，例如用户明确要求放到后台的查找。Realtime backend 模式还会委托普通的设备操作和查找。两种模式下，任务被接受都不代表已经完成，续跑均使用现有的 `action_id` 和 `goal_revision`。
 
-现有的 EventQueue（`realtime-events.json`）负责任务结果、待确认操作、确认回执、持久化和恢复。Realtime 保留原有的合批和播报规则。当 Classic 空闲时，其适配器会将待处理的更新记录为 notice 消息，并通过现有聊天通道广播。它使用同一个队列和动作 checkpoint，包括续跑前的上下文校验，不存在第二个收件箱或投递账本。
+如果 `query_agent_task`、`cancel_agent_task` 或 `update_agent_task` 找不到指定的 `task_id`，错误结果会附带 `tasks` 数组，列出候选任务的 ID、状态和简短的任务描述。查询和取消会列出未完成的任务及结果尚未送达的任务，更新则只列出仍可修改目标的任务。没有候选任务时返回空数组。查询时省略 `task_id` 仍会正常返回待处理任务报告。
+
+持久化 EventQueue（`realtime-events.json`）保存 Worker 和定时任务的结果以及用户操作请求。活跃的 Realtime 会话（包括纯文字会话）按原有的合批和播放规则处理事件。Classic 在语音会话期间或前台轮次结束后记录 notice 消息并广播到聊天通道。配置了 TTS 服务商和播放通道时，它还会播报结果的前几句，需要用户操作的请求优先，并且只有播完才算已送达。被打断或播放失败的结果会留在队列中，延迟后再次尝试；普通结果连续失败三次后视为已送达，需要用户操作的请求则持续重试。没有扬声器时，notice 即是送达。Classic 不会为此打开语音会话。语音会话正在监听时到达的结果会在会话内播报，用户可以插话打断；与 Realtime 一样，根据用户说的话决定该结果是重播、只询问是否要听，还是放弃。相近时间完成的结果会合并为一次播报。
+
+待机时，守护进程尝试通过 Phone Bridge 的 `notification_send` 发送本地通知，不拉起 App，也不启动对话。Classic 不能播报时，App 返回成功后任务结果才算送达；用户操作请求只标记为已提示，仍需用户确认。Classic 能够播报时，通知不代替播放，结果要等播完才离开队列。若没有可用通道或发送失败，事件留在队列中。会话接管前，守护进程会停止正在进行的投递并核对结果。它使用同一个队列和动作 checkpoint，包括续跑前的上下文校验，不存在第二个收件箱或投递账本。
 
 定时任务保留现有的 routines 管理器和工具。到期工作使用串行的 Worker 执行通道及其记录的会话锚点。上下文副本仅在完整副本落盘后才安装生效。
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -144,6 +145,33 @@ type MemoryQuery struct {
 	// Automatic recall sets it: third parties control that text, so it reaches
 	// the main model only through an explicit recall_memory call.
 	excludeNotification bool
+	// excludeScreenSnapshot omits Quick Capture screen_snapshot observations so
+	// memory-docs consolidation never copies raw screen captures into user.md
+	// or now.md (they remain retrievable on demand via recall_memory).
+	excludeScreenSnapshot bool
+}
+
+// A request for saved screens has a provenance constraint. Other types
+// remain relevance hints when the caller also supplies topical terms.
+func (q MemoryQuery) screensOnly() bool {
+	for _, typ := range q.Types {
+		if !strings.EqualFold(typ, MemoryTypeScreenSnapshot) {
+			return false
+		}
+	}
+	return len(q.Types) > 0
+}
+
+func screenCaptureTime(r MemoryResult) time.Time {
+	if created, err := time.Parse(time.RFC3339Nano, r.CreatedAt); err == nil {
+		return created
+	}
+	// Older records may only have the timestamp in mem_<unixNano>_<suffix>.
+	stamp, _, _ := strings.Cut(strings.TrimPrefix(r.ID, "mem_"), "_")
+	if ns, err := strconv.ParseInt(stamp, 10, 64); err == nil {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
 }
 
 type MemoryResult struct {
@@ -275,6 +303,7 @@ func (s *LongTermMemoryStore) searchLocked(ctx context.Context, query MemoryQuer
 
 	matches := make([]scoredMemoryResult, 0)
 	matchAll := memoryQueryIsEmpty(query)
+	screensOnly := query.screensOnly()
 	now := time.Now().UTC()
 	var expiredPaths []string
 	for _, entry := range index.Memories {
@@ -284,6 +313,12 @@ func (s *LongTermMemoryStore) searchLocked(ctx context.Context, query MemoryQuer
 		// Failure lessons are now owned by Episode Memory consolidation.
 		// Keep legacy long-term files for traceability, but do not recall them.
 		if entry.Type == "failure" {
+			continue
+		}
+		if query.excludeScreenSnapshot && entry.Type == MemoryTypeScreenSnapshot {
+			continue
+		}
+		if screensOnly && !isScreenMemoryType(entry.Type) {
 			continue
 		}
 		// A secret is returned only when the query names its topic, never by a
@@ -333,6 +368,13 @@ func (s *LongTermMemoryStore) searchLocked(ctx context.Context, query MemoryQuer
 	sort.SliceStable(matches, func(i, j int) bool {
 		if matches[i].Score != matches[j].Score {
 			return matches[i].Score > matches[j].Score
+		}
+		if screensOnly {
+			a, b := screenCaptureTime(matches[i].Result), screenCaptureTime(matches[j].Result)
+			if !a.Equal(b) {
+				return a.After(b)
+			}
+			return matches[i].Result.ID > matches[j].Result.ID
 		}
 		if matches[i].Result.Priority != matches[j].Result.Priority {
 			return matches[i].Result.Priority > matches[j].Result.Priority

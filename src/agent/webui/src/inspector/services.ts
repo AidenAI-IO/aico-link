@@ -75,7 +75,6 @@ servicesAtom.onMount = (set) => {
     }));
   reset();
   const stop = startPolling({
-    pending: () => set((state) => ({ ...state, loading: true, error: false })),
     interval: 5000,
     read: (signal) =>
       readJSON<ServicesSnapshot>("/api/diagnostics/services", signal),
@@ -115,7 +114,6 @@ servicesAtom.onMount = (set) => {
 };
 incidentsAtom.onMount = (set) =>
   startPolling({
-    pending: () => set((state) => ({ ...state, loading: true, error: false })),
     interval: 5000,
     read: (signal) =>
       readJSON<{ events?: Incident[] }>(

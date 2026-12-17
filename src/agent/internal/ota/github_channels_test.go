@@ -46,7 +46,7 @@ func TestChannelDiscoverySkipsBusinessOtherChannelsAndDraftsAcrossPages(t *testi
 		}
 	}))
 	defer server.Close()
-	assets, err := FetchChannelReleaseAssets(context.Background(), server.URL, "dev", "token", "")
+	assets, err := FetchChannelReleaseAssets(context.Background(), server.URL, "dev", "token")
 	if err != nil || !strings.Contains(assets["manifest.json"], "dev-v0.0.10/") || requests != 2 {
 		t.Fatalf("assets=%v requests=%d err=%v", assets, requests, err)
 	}
@@ -70,7 +70,7 @@ func TestChannelDiscoveryFailsClosed(t *testing.T) {
 				_, _ = w.Write([]byte(test.body))
 			}))
 			defer server.Close()
-			if _, err := FetchChannelReleaseAssets(context.Background(), server.URL, "dev", "", ""); err == nil {
+			if _, err := FetchChannelReleaseAssets(context.Background(), server.URL, "dev", ""); err == nil {
 				t.Fatal("expected channel discovery error")
 			}
 		})
@@ -78,8 +78,8 @@ func TestChannelDiscoveryFailsClosed(t *testing.T) {
 }
 
 func TestReleaseEndpointAndManifestChannel(t *testing.T) {
-	endpoint, err := releaseEndpoint(UpdaterConfig{})
-	if err != nil || endpoint != DefaultReleaseURL {
+	endpoint, err := releaseEndpoint(DefaultUpdaterConfig())
+	if err != nil || endpoint != "https://ota.aico.link/v1/firmware/latest/manifest.json" {
 		t.Fatalf("legacy endpoint=%s err=%v", endpoint, err)
 	}
 	for _, channel := range []string{"dev", "staging", "prod"} {

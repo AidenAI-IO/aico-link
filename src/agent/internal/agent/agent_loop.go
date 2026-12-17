@@ -149,6 +149,7 @@ type AgentLoop struct {
 	conactToolNames            []string // nil exposes all run-local ConAct tools.
 	conact                     *conactRun
 	contextManager             *contextmanager.ContextManager
+	onWorkerRequest            func(*executor.LLMExecutor, []llms.CallOption)
 	notices                    *runNotices
 }
 
@@ -176,12 +177,17 @@ func NewAgentLoop(
 
 // runAgentSession starts a fresh loop with the task's control hooks. The
 // caller supplies the model, transcript, and tools bound to this session.
-func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, input string, options ...chains.ChainCallOption) (string, bool, error) {
+func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, workerModel llms.Model, input string, options ...chains.ChainCallOption) (string, bool, error) {
 	loop.ToolResultPolicy = NewToolResultPolicy()
 	loop.SteerInterrupt = req.SteerInterrupt
 	loop.SteerProvider = req.SteerProvider
 	loop.FinalSteerProvider = req.FinalSteerProvider
 	loop.SteerWaiter = req.SteerWaiter
+	if req.onWorkerTurn != nil {
+		loop.onWorkerRequest = func(exec *executor.LLMExecutor, opts []llms.CallOption) {
+			req.onWorkerTurn(newWorkerProgressTurn(workerModel, exec.ForkMessages(), opts))
+		}
+	}
 	answer, err := loop.Run(ctx, input, options...)
 	return answer, loop.modelCompleted, err
 }
@@ -381,6 +387,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return start, len(view)
 		})
 		handler.HandleModelTurnStart(ctx, modelInputObservesScreen(window.Messages))
+	}
+	if l.onWorkerRequest != nil {
+		l.onWorkerRequest(llmExecutor, turnOptions)
 	}
 	contentResp, err := llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
 	if err != nil {

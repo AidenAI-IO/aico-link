@@ -44,9 +44,7 @@ export function DevicePanel() {
   }, [setExpanded]);
   const environment = status?.environment || {};
   const connected = status?.connected;
-  const loading =
-    !source &&
-    (statusLoading || (frameLoading && connected !== false && !statusStale));
+  const loading = !source && frameLoading;
   return (
     <section
       className="inspector-section device-card"
@@ -84,7 +82,7 @@ export function DevicePanel() {
             <div className="device-subtitle" id="deviceSubtitle">
               {statusLoading && !status ? (
                 <Loading label="Loading device status" variant="line" />
-              ) : statusStale && !statusLoading ? (
+              ) : statusStale ? (
                 "Connection status unavailable"
               ) : connected ? (
                 `Connected · ${[environment.system_name || status.platform, environment.system_version].filter(Boolean).join(" ") || "phone"}`

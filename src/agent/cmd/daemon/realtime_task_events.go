@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"time"
 
+	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/logging"
@@ -175,6 +178,142 @@ func (e *realtimeTaskEvents) endSession(updates []agenttask.Task) {
 	if e.queue == nil && e.tasks != nil {
 		e.tasks.RestoreUserActionTasks(e.tasks.PendingUserActionTasks())
 	}
+}
+
+// standbyDelivery has the same serial owner as the foreground reader. Only
+// the phone I/O runs asynchronously. On activation, join the attempt before
+// offering any pending event to the session (including a text-only session).
+type standbyDelivery struct {
+	attempted map[string]bool
+	cancel    context.CancelFunc
+	done      <-chan bool
+	changed   <-chan struct{}
+	task      agenttask.Task
+}
+
+func taskNoticeText(task agenttask.Task) string {
+	if action := task.PendingUserAction; action != nil {
+		return strings.TrimSpace(action.Reason + "\n" + action.Details + "\n" + action.SuggestedAction)
+	}
+	if task.Error != "" {
+		return task.Error
+	}
+	if text := speech.ExtractText(task.Result); text != "" {
+		return text
+	}
+	if result := strings.TrimSpace(task.Result); result != "" {
+		return result
+	}
+	return string(task.Status) + ": " + task.Prompt
+}
+
+// Direct speech bypasses the model that normally turns a private task update
+// into a reply. Never read the task prompt, identifiers or raw errors aloud.
+func spokenRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string) string {
+	localized := func(zh, en string) string {
+		if strings.HasPrefix(strings.ToLower(locale), "zh") {
+			return zh
+		}
+		return en
+	}
+	var parts []string
+	ask := false
+	for _, task := range tasks {
+		var text string
+		switch {
+		case realtimeTaskAwaitsUserAction(task):
+			text = speech.FallbackText(taskNoticeText(task))
+			text = strings.TrimSpace(text + " " + localized("完成后请告诉我。", "Let me know when you're done."))
+		case unheard[task.ID] == realtimeAskToRetell:
+			ask = true
+			continue
+		case task.Status == agenttask.StatusCancelled:
+			text = localized("已取消刚才的任务。", "I've canceled the task.")
+		case task.Status == agenttask.StatusFailed || task.Error != "":
+			text = localized("刚才的任务没能完成。", "I couldn't complete the task.")
+		case task.Status == agenttask.StatusCompleted:
+			if strings.TrimSpace(task.Result) != "" {
+				text = speech.FallbackText(taskNoticeText(task))
+			}
+			if text == "" {
+				text = localized("刚才的任务已完成。", "The task is complete.")
+			}
+		}
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if ask {
+		parts = append(parts, classicAskToRetell(locale))
+	}
+	return strings.Join(parts, " ")
+}
+
+func (s *standbyDelivery) finish(events *realtimeTaskEvents) {
+	if s.cancel == nil {
+		return
+	}
+	s.cancel()
+	s.settle(events, <-s.done)
+}
+
+func (s *standbyDelivery) settle(events *realtimeTaskEvents, delivered bool) {
+	s.cancel()
+	if delivered {
+		events.delivered([]agenttask.Task{s.task})
+	}
+	s.cancel, s.done, s.task = nil, nil, agenttask.Task{}
+}
+
+func (s *standbyDelivery) poll(events *realtimeTaskEvents, notify func(context.Context, string) (bool, error)) {
+	if events.queue == nil {
+		return
+	}
+	if s.done != nil {
+		select {
+		case delivered := <-s.done:
+			s.settle(events, delivered)
+		default:
+			return
+		}
+	} else if s.changed != nil && len(events.acking) == 0 {
+		select {
+		case <-s.changed:
+		default:
+			return
+		}
+	}
+	s.changed = events.subscribe()
+	events.reconcile()
+	// An unavailable route or a rejected command leaves the event for the
+	// next activation. Queue changes must not spam the phone with retries.
+	attempted := make(map[string]bool)
+	for _, task := range events.pending() {
+		id := deliveryEventID(task)
+		if s.attempted[id] {
+			attempted[id] = true
+			continue
+		}
+		if s.done != nil {
+			continue
+		}
+		attempted[id] = true
+		body := taskNoticeText(task)
+		if body == "" {
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan bool, 1)
+		s.cancel, s.done, s.task = cancel, done, task
+		go func() {
+			delivered, err := notify(ctx, body)
+			if err != nil && ctx.Err() == nil {
+				logging.Warnf("agent", "user_agent", "App notification for %s failed: %v", id, err)
+			}
+			done <- delivered && err == nil
+		}()
+	}
+	s.attempted = attempted
 }
 
 // realtimeTaskBatch is session-local. A successful send transfers the batch

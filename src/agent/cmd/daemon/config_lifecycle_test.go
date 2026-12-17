@@ -356,6 +356,7 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 	exempt := map[string]string{
 		"DeviceTypeOverride":         "CLI-only; already folded into Device before comparison",
 		"Model":                      "shared model manager is replaced by Runtime at Agent task boundaries",
+		"ModelProviderDefaulted":     "editor-only metadata used to preselect a provider during setup",
 		"ModelProviders":             "resolved into Model at config load time",
 		"Decision":                   "decision model is read by Agent tasks, not the voice loop",
 		"TTSProviders":               "resolved into TTS / the shared TTS provider manager",

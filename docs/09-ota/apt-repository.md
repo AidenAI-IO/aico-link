@@ -1,6 +1,6 @@
 # GitHub APT Repository
 
-Business package repository: `https://aidenai-io.github.io/aico-link/apt`.
+Devices use the [OTA gateway](ota-gateway.md) at `https://ota.aico.link/apt` by default. The upstream repository is `https://aidenai-io.github.io/aico-link/apt`.
 GitHub Pages hosts the signed `InRelease`, `Release.gpg`, package indexes, and `.deb` files.
 Packages come only from published Releases in the three channels; unpublished Actions
 build artifacts are never added to the repository.
@@ -125,7 +125,7 @@ Initial setup:
    APT key; do not reuse the OTA Ed25519 PEM key.
 3. Push and merge this workflow, then manually run **Aico Link APT Repository** to build the
    index from published versions. Before merging, you can also select the feature branch
-   in **Debian Build (backup / self-hosted-02)**, enable `apt_only`, and keep
+   in **Debian Build (backup / aico-builder)**, enable `apt_only`, and keep
    `dry_run=false` to refresh only the APT index, ignoring build and new-release parameters.
 
 Both primary and backup releases call this workflow after successfully making the GitHub

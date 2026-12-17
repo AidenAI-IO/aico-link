@@ -18,7 +18,8 @@ sidebar_position: 4
 仅业务改动会生成 Debian 软件包。主工作流每小时在 UTC `:17` 检查一次 `main`，并将有变化的内容发布到
 `dev`；内容未变化时跳过。三个通道（`dev`、`staging`、`prod`）也都支持手动发布；
 参见 [通道发布](../09-ota/channel-release.md)。主入口和备用入口默认进行经过验证的发布，
-固件构建分别使用 `aico-hosted-01` 和 `aico-hosted-02`。回退构建和独立的软件包构建只上传产物。
+所有固件工作流（包括仅生成产物的构建）都使用 `aico-builder`（标签 `aico-hosted-01`）。
+独立的软件包工作流也只上传产物，不发布。
 你也可以使用 `./debian_build.sh` 在本地构建镜像，或通过项目的手动分发流程获取经过审核的 `update.img`。
 
 烧录完整固件时，通常使用 `update.img`。

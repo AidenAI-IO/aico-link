@@ -1,6 +1,15 @@
+import base64
 import json
 
+from ci.auto_improve.evidence import sanitize
 from runner import analysis
+
+
+def _make_test_jwt() -> str:
+    header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').rstrip(b"=").decode()
+    payload = base64.urlsafe_b64encode(b'{"sub":"benchmark-test"}').rstrip(b"=").decode()
+    signature = base64.urlsafe_b64encode(b"test-signature-material").rstrip(b"=").decode()
+    return f"{header}.{payload}.{signature}"
 
 
 def test_config_from_env_enables_analysis_and_reads_limits(monkeypatch):
@@ -132,6 +141,28 @@ def test_redact_removes_known_and_custom_secrets(monkeypatch):
     assert "json-secret" not in redacted
     assert "basicsecret123" not in redacted
     assert "[REDACTED" in redacted
+
+
+def test_sanitize_preserves_dotted_assertion_paths_and_redacts_jwts():
+    paths = [
+        "os.providers.contacts.contacts.0.displayName",
+        "aico_app.command_counts.contacts_create",
+        "aico_app.command_counts.contacts_delete",
+    ]
+    evidence = {
+        "metrics": {"environment_state_assertions": [{"path": path} for path in paths]},
+        "hard_assertion_failures": [
+            {"id": f"environment_state:{path}", "requirement": f"{path} must equal the expected value"}
+            for path in paths
+        ],
+    }
+
+    jwt = _make_test_jwt()
+    sanitized = sanitize({**evidence, "log": f"Received {jwt}.", "final_response": f"Received v1.{jwt}."})
+
+    assert sanitized == {
+        **evidence, "log": "Received [REDACTED_JWT].", "final_response": "Received v1.[REDACTED_JWT].",
+    }
 
 
 def test_redact_removes_benchmark_api_key_assignments_from_captured_logs(monkeypatch):

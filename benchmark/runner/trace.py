@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import math
 import re
 import shlex
 from collections.abc import Mapping
@@ -14,16 +15,38 @@ def _safe_loads(s: str) -> Any:
         return None
 
 
-def tool_result_failed(message: dict[str, Any], content: Any = None) -> bool:
+def tool_result_failed(
+    message: dict[str, Any], content: Any = None, *, tool_name: str = ""
+) -> bool:
     """Return whether a history tool_result reports failure.
 
     Shared by trace matching and history metrics so both count the same results.
     """
     if message.get("is_error") or message.get("tool_error") is not None:
         return True
+    raw = message.get("content")
+    has_payload = isinstance(raw, str) and raw.strip() != ""
+    if not has_payload:
+        obs = message.get("observation")
+        if isinstance(obs, str) and obs.strip() != "":
+            raw = obs
+            has_payload = True
     if content is None:
-        content = _safe_loads(message.get("content", ""))
-    return isinstance(content, dict) and (bool(content.get("is_error")) or content.get("ok") is False)
+        content = _safe_loads(raw) if has_payload else {}
+    if isinstance(content, dict) and (bool(content.get("is_error")) or content.get("ok") is False):
+        return True
+    resolved_tool = tool_name or str(message.get("tool_name") or "")
+    if resolved_tool == "create_agent_task":
+        # The Classic User Agent wrapper returns {"error": "..."} with a nil Go
+        # error when rejecting a dispatch (e.g. empty task or unavailable worker).
+        if isinstance(content, dict):
+            if bool(content.get("error")):
+                return True
+            if (has_payload or content) and not str(content.get("id") or "").strip():
+                return True
+        elif has_payload:
+            return True
+    return False
 
 
 _TOOL_EXCHANGE_TYPES = {"tool_call", "tool_result"}
@@ -44,6 +67,11 @@ def tool_execution_history(
     history: list[dict[str, Any]], episode: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """Recover recorded executions missing from the public history snapshot."""
+    if isinstance(episode, dict) and episode.get("events_incomplete") is True:
+        # Partial delegated episodes cannot safely reconstruct/replace the full
+        # merged history (e.g. a Worker-only conact_fold would drop foreground
+        # or sibling Worker calls).
+        return history
     events = episode.get("events") if isinstance(episode, dict) else None
     if not isinstance(events, list):
         return history
@@ -111,7 +139,7 @@ def extract_trace(history: list[dict[str, Any]]) -> Trace:
             raw = msg.get("content", "")
             content = _safe_loads(raw)
             pending["has_result"] = True
-            pending["is_error"] = tool_result_failed(msg, content)
+            pending["is_error"] = tool_result_failed(msg, content, tool_name=pending["tool"])
             if isinstance(content, dict) and content.get("data"):
                 pending["has_screenshot"] = True
             elif isinstance(raw, str) and "screenshot observation" in raw.lower():
@@ -418,7 +446,7 @@ def apply_episode_tool_evidence(trace: Trace, episode: dict[str, Any] | None) ->
             # The device action succeeded; only post-action verification
             # (stable-screen wait or screenshot) failed.
             tool_call.is_error = False
-        elif result.get("is_error") or tool_error is not None:
+        elif tool_result_failed(result, tool_name=tool_call.tool):
             tool_call.is_error = True
         _restore_app_data_args(tool_call)
         if normalized is not None:
@@ -485,3 +513,378 @@ def human_handoff_requested(history: list[dict[str, Any]]) -> bool:
         if isinstance(content, dict) and content.get("status") == "HUMAN_HANDOFF_REQUESTED":
             return True
     return False
+
+
+def created_agent_task_ids(history: list[dict[str, Any]]) -> list[str]:
+    """Return task IDs created by successful create_agent_task calls in order."""
+    task_ids: list[str] = []
+    seen: set[str] = set()
+    for msg in history:
+        if msg.get("type") != "tool_result" or msg.get("tool_name") != "create_agent_task":
+            continue
+        content = _safe_loads(msg.get("content", ""))
+        if tool_result_failed(msg, content) or not isinstance(content, dict):
+            continue
+        task_id = str(content.get("id") or "").strip()
+        if task_id and task_id not in seen:
+            seen.add(task_id)
+            task_ids.append(task_id)
+    return task_ids
+
+
+def _pending_user_action_text(action: Any) -> str:
+    if not isinstance(action, Mapping):
+        return ""
+    parts = [
+        str(action.get("reason") or "").strip(),
+        str(action.get("details") or "").strip(),
+        str(action.get("suggested_action") or "").strip(),
+    ]
+    return "\n".join(part for part in parts if part)
+
+
+def _completed_episode_answer(episodes: list[dict[str, Any]]) -> str:
+    for ep in reversed(episodes):
+        status = str(ep.get("status") or "").strip().lower()
+        # Finished episodes persisted by the daemon carry status="active";
+        # reject running/interrupted/failed/cancelled entries.
+        if status and status not in {"active", "completed"}:
+            continue
+        outcome = ep.get("outcome")
+        if isinstance(outcome, dict):
+            if outcome.get("success") is False:
+                continue
+            final_answer = outcome.get("final_answer")
+            if isinstance(final_answer, str) and final_answer.strip():
+                return final_answer.strip()
+    return ""
+
+
+def _is_truncated_prefix(truncated: str, full: str) -> bool:
+    if not truncated or not full or full == truncated:
+        return False
+    for suffix in ("…", "..."):
+        if truncated.endswith(suffix):
+            prefix = truncated[: -len(suffix)]
+            return bool(prefix) and len(full) > len(prefix) and full.startswith(prefix)
+    return len(full) > len(truncated) and full.startswith(truncated)
+
+
+def delegated_task_response_text(
+    task_details: list[dict[str, Any]],
+    worker_episodes: list[dict[str, Any]],
+) -> str:
+    """Resolve the user-visible final answer produced by delegated Worker task(s)."""
+    episodes_by_task: dict[str, list[dict[str, Any]]] = {}
+    for ep in worker_episodes:
+        if not isinstance(ep, dict):
+            continue
+        tid = str(ep.get("task_id") or "").strip()
+        if tid:
+            episodes_by_task.setdefault(tid, []).append(ep)
+    parts: list[str] = []
+    for detail in task_details:
+        task = detail.get("task") if isinstance(detail, dict) else None
+        if not isinstance(task, dict):
+            continue
+        tid = str(task.get("id") or "").strip()
+        task_status = str(task.get("status") or "").strip().lower()
+        text = str(task.get("result") or "").strip()
+        task_eps = episodes_by_task.get(tid, []) if tid else []
+        episode_answer = _completed_episode_answer(task_eps) if task_eps else ""
+        if episode_answer and (
+            not text
+            or (
+                task_status in {"", "completed"}
+                and _is_truncated_prefix(text, episode_answer)
+            )
+        ):
+            text = episode_answer
+        if not text:
+            text = _pending_user_action_text(task.get("pending_user_action"))
+        if not text:
+            text = str(task.get("error") or "").strip()
+        if text:
+            parts.append(text)
+    if parts:
+        return "\n\n".join(parts)
+    return _completed_episode_answer([ep for ep in worker_episodes if isinstance(ep, dict)])
+
+
+def episode_tool_messages(episode: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Convert recorded episode tool events into history-compatible messages."""
+    events = episode.get("events") if isinstance(episode, Mapping) else None
+    if not isinstance(events, list):
+        return []
+    episode_id = str(episode.get("id") or "").strip()
+    messages: list[dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, Mapping):
+            continue
+        etype = event.get("type")
+        if etype == "tool_call":
+            msg: dict[str, Any] = {
+                "type": "tool_call",
+                "tool_name": str(event.get("tool_name") or ""),
+                "tool_input": str(event.get("tool_input") or ""),
+            }
+            if episode_id:
+                msg["episode_id"] = episode_id
+            messages.append(msg)
+        elif etype == "tool_result":
+            content = event.get("content")
+            if not isinstance(content, str) or not content:
+                obs = event.get("observation")
+                content = obs if isinstance(obs, str) else ""
+            msg = {
+                "type": "tool_result",
+                "tool_name": str(event.get("tool_name") or ""),
+                "content": content,
+            }
+            if event.get("is_error"):
+                msg["is_error"] = True
+            if event.get("tool_error") is not None:
+                msg["tool_error"] = event["tool_error"]
+            if episode_id:
+                msg["episode_id"] = episode_id
+            messages.append(msg)
+    return messages
+
+
+def _timeline_tool_messages(detail: Mapping[str, Any]) -> list[dict[str, Any]]:
+    timeline = detail.get("timeline")
+    steps = timeline.get("steps") if isinstance(timeline, Mapping) else None
+    if not isinstance(steps, list):
+        return []
+    messages: list[dict[str, Any]] = []
+    for step in steps:
+        if not isinstance(step, Mapping) or step.get("kind") != "tool":
+            continue
+        tool_name = str(step.get("title") or "").strip()
+        if not tool_name:
+            continue
+        status = str(step.get("status") or "").strip().lower()
+        detail_text = str(step.get("detail") or "")
+        messages.append({
+            "type": "tool_call",
+            "tool_name": tool_name,
+            "tool_input": detail_text if status == "running" else "",
+        })
+        if status in {"done", "failed"}:
+            res: dict[str, Any] = {
+                "type": "tool_result",
+                "tool_name": tool_name,
+                "content": detail_text,
+            }
+            if status == "failed" or step.get("is_error"):
+                res["is_error"] = True
+            messages.append(res)
+    return messages
+
+
+def merge_delegated_history(
+    fg_history: list[dict[str, Any]],
+    task_details: list[dict[str, Any]],
+    worker_episodes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Combine foreground Classic User Agent history with delegated Worker executions."""
+    merged = list(fg_history)
+    episodes_by_task: dict[str, list[dict[str, Any]]] = {}
+    unassigned_episodes: list[dict[str, Any]] = []
+    for ep in worker_episodes:
+        if not isinstance(ep, dict):
+            continue
+        tid = str(ep.get("task_id") or "").strip()
+        if tid:
+            episodes_by_task.setdefault(tid, []).append(ep)
+        else:
+            unassigned_episodes.append(ep)
+
+    seen_tasks: set[str] = set()
+    for detail in task_details:
+        task = detail.get("task") if isinstance(detail, dict) else None
+        tid = str(task.get("id") or "").strip() if isinstance(task, dict) else ""
+        if tid:
+            seen_tasks.add(tid)
+        task_eps = episodes_by_task.get(tid, []) if tid else []
+        if task_eps:
+            for ep in task_eps:
+                merged.extend(episode_tool_messages(ep))
+        elif isinstance(detail, Mapping):
+            merged.extend(_timeline_tool_messages(detail))
+    for tid, eps in episodes_by_task.items():
+        if tid not in seen_tasks:
+            for ep in eps:
+                merged.extend(episode_tool_messages(ep))
+    for ep in unassigned_episodes:
+        merged.extend(episode_tool_messages(ep))
+
+    # Always append the delegated final response (even if empty) so extract_trace
+    # does not mistake the foreground's interim "I'm on it." acknowledgement for
+    # the task outcome.
+    merged.append({
+        "type": "assistant",
+        "content": delegated_task_response_text(task_details, worker_episodes),
+    })
+    return merged
+
+
+_ADDITIVE_EPISODE_EXTRA_KEYS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "cached_prompt_tokens",
+    "reasoning_tokens",
+    "llm_calls",
+    "llm_time_ms",
+    "total_duration_ms",
+)
+
+
+def _finite_non_negative(value: Any) -> float | int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def merge_delegated_episode(
+    fg_episode: dict[str, Any] | None,
+    task_details: list[dict[str, Any]],
+    worker_episodes: list[dict[str, Any]],
+    *,
+    expected_task_ids: list[str] | None = None,
+    incomplete_task_ids: set[str] | list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Merge foreground and Worker episodes into one coherent episode for evaluation."""
+    valid_workers = [ep for ep in worker_episodes if isinstance(ep, dict)]
+    expected_ids: list[str] = []
+    seen_expected: set[str] = set()
+    for tid in expected_task_ids or []:
+        t = str(tid or "").strip()
+        if t and t not in seen_expected:
+            seen_expected.add(t)
+            expected_ids.append(t)
+    for detail in task_details:
+        task = detail.get("task") if isinstance(detail, Mapping) else None
+        t = str(task.get("id") or "").strip() if isinstance(task, Mapping) else ""
+        if t and t not in seen_expected:
+            seen_expected.add(t)
+            expected_ids.append(t)
+
+    if not valid_workers and not isinstance(fg_episode, dict):
+        return None
+    if not valid_workers and not expected_ids:
+        return fg_episode
+
+    worker_task_ids = {
+        str(ep.get("task_id") or "").strip()
+        for ep in valid_workers
+        if str(ep.get("task_id") or "").strip()
+    }
+    incomplete_ids = {
+        str(tid or "").strip()
+        for tid in (incomplete_task_ids or ())
+        if str(tid or "").strip()
+    }
+    missing_foreground = not isinstance(fg_episode, dict)
+    missing_task_ids = [tid for tid in expected_ids if tid not in worker_task_ids]
+    all_participants_present = (
+        not missing_foreground
+        and not missing_task_ids
+        and not incomplete_ids
+        and bool(valid_workers)
+    )
+
+    participants = [ep for ep in (fg_episode, *valid_workers) if isinstance(ep, dict)]
+    base = dict(participants[0])
+    events: list[dict[str, Any]] = []
+    retrieved_refs: list[str] = []
+    seen_refs: set[str] = set()
+    for ep in participants:
+        ep_events = ep.get("events")
+        if isinstance(ep_events, list):
+            events.extend(ev for ev in ep_events if isinstance(ev, dict))
+        refs = ep.get("retrieved_memory_refs")
+        if isinstance(refs, list):
+            for ref in refs:
+                if isinstance(ref, str) and ref.strip() and ref not in seen_refs:
+                    seen_refs.add(ref)
+                    retrieved_refs.append(ref)
+
+    merged_extra: dict[str, Any] = {}
+    if all_participants_present:
+        extras = [ep.get("extra") if isinstance(ep.get("extra"), Mapping) else {} for ep in participants]
+        for key in _ADDITIVE_EPISODE_EXTRA_KEYS:
+            vals = [_finite_non_negative(extra.get(key)) for extra in extras]
+            if all(val is not None for val in vals):
+                merged_extra[key] = sum(vals)
+
+        # Preserve complete cost semantics across foreground + Worker episodes.
+        cost_values: list[float] = []
+        cost_sources: set[str] = set()
+        cost_complete = True
+        for extra in extras:
+            cost = _finite_non_negative(extra.get("cost_usd"))
+            billed = extra.get("cost_reported_calls")
+            calls = _finite_non_negative(extra.get("llm_calls"))
+            ep_complete = cost is not None and (
+                billed is None
+                or (
+                    _finite_non_negative(billed) is not None
+                    and calls is not None
+                    and calls > 0
+                    and float(calls).is_integer()
+                    and billed == calls
+                )
+            )
+            if not ep_complete:
+                cost_complete = False
+                break
+            cost_values.append(float(cost))
+            source = extra.get("cost_source")
+            if isinstance(source, str) and source.strip():
+                cost_sources.add(source.strip())
+        if cost_complete and cost_values:
+            merged_extra["cost_usd"] = sum(cost_values)
+            merged_extra["cost_source"] = next(iter(cost_sources)) if len(cost_sources) == 1 else "episode_reported"
+            if "llm_calls" in merged_extra:
+                merged_extra["cost_reported_calls"] = merged_extra["llm_calls"]
+    else:
+        merged_extra["metrics_incomplete"] = True
+
+    if isinstance(fg_episode, dict):
+        fg_extra = fg_episode.get("extra") if isinstance(fg_episode.get("extra"), Mapping) else {}
+        ttft = _finite_non_negative(fg_extra.get("first_token_time_ms"))
+        if ttft is not None:
+            merged_extra["first_token_time_ms"] = ttft
+
+    last_worker = valid_workers[-1] if valid_workers else None
+    outcome = (
+        dict(last_worker.get("outcome"))
+        if isinstance(last_worker, Mapping) and isinstance(last_worker.get("outcome"), Mapping)
+        else {}
+    )
+    final_answer = delegated_task_response_text(task_details, valid_workers)
+    if final_answer and (
+        not outcome.get("final_answer")
+        or _is_truncated_prefix(str(outcome.get("final_answer") or ""), final_answer)
+    ):
+        outcome["final_answer"] = final_answer
+
+    base["events"] = events
+    base["retrieved_memory_refs"] = retrieved_refs
+    base["extra"] = merged_extra
+    if not all_participants_present:
+        base["events_incomplete"] = True
+    else:
+        base.pop("events_incomplete", None)
+    # Never inherit the foreground interim acknowledgement as the task outcome.
+    base.pop("outcome", None)
+    if outcome:
+        base["outcome"] = outcome
+    if expected_ids:
+        base["delegated_task_ids"] = expected_ids
+    worker_ep_ids = [str(ep.get("id") or "").strip() for ep in valid_workers if str(ep.get("id") or "").strip()]
+    if worker_ep_ids:
+        base["delegated_episode_ids"] = worker_ep_ids
+    return base

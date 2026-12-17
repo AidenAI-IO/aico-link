@@ -137,6 +137,11 @@ func (t *jsonWebSocketTransport) readLoop(translate func([]byte) []Event) {
 			return
 		}
 		for _, event := range translate(body) {
+			if event.Kind == EventClosed {
+				// A provider may acknowledge session.close without closing
+				// the underlying WebSocket. End the stream normally.
+				return
+			}
 			select {
 			case t.events <- event:
 			case <-t.done:

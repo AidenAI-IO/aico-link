@@ -7,7 +7,10 @@ import { postToHost } from '../lib/host';
 import { confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
-import { Button, Group, ResourceError, Row, Text, Icon } from '../components/ui';
+import { Button, Group, InlineStatus, Row, Text, Icon } from '../components/ui';
+import { requestErrorText } from '../lib/requestErrors';
+import { ValueField } from '../components/fields';
+import { section, useSettings } from '../hooks/settings';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 
@@ -39,7 +42,10 @@ const localTime = (value?: string) => {
     : '';
 };
 
-export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logOnly?: boolean }) {
+export function OTAPage(props: PageProps & { logOnly?: boolean }) {
+  const { model, navigate, logOnly = false } = props;
+  const saver = useSettings(props, msg('ui.nav_firmware', '固件更新'), '/', !logOnly);
+  const [gatewaySaves, setGatewaySaves] = useState(0);
   // Keep progress and its running flag from the same observation. Mixing a
   // new lightweight status with a previous update's log can imply a reboot.
   const resource = useAtomValue(model.resources.otaLogs.view);
@@ -103,7 +109,7 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
         title: msg('ota.confirm_title', '检查并安装更新？'),
         body: msg(
           'ota.confirm_body',
-          '检查 GitHub 固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
+          '检查固件和 aico-business 业务包更新。有新固件时先安装并重启，启动确认后继续检查业务包；仅业务包更新时会短暂重启相关服务。',
         ),
         confirmLabel: msg('ota.update', '检查并安装更新'),
         action: 'confirm-ota',
@@ -121,12 +127,16 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
       toast(error instanceof Error ? error.message : String(error));
     }
   }
+  // The summary and full log poll the same endpoint and can fail together.
+  const errors = [status.error, resource.error, logOnly ? null : device.error]
+    .filter((error): error is string => !!error)
+    .map(requestErrorText);
+  const statusError = [...new Set(errors)].join('\n');
   if (logOnly)
     return (
       <div className="ds-screen ds-screen--sticky">
-        <ResourceError model={model} name="ota" />
-        <ResourceError model={model} name="otaLogs" />
         <div className="ds-group ds-group--fill">
+          {statusError && <InlineStatus error message={statusError} />}
           <div className="ds-log-frame">
             <pre
               ref={pre}
@@ -188,9 +198,7 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
             />
           )}
         </div>
-        <ResourceError model={model} name="ota" />
-        <ResourceError model={model} name="otaLogs" />
-        <ResourceError model={model} name="firmware" />
+        {statusError && <InlineStatus error message={statusError} />}
         {running ? (
           <div role="status" className="ds-progress">
             <div className="ds-progress__head">
@@ -217,9 +225,14 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
             )}
           </div>
         ) : progress.state === 'failed' ? (
-          <Text
-            value={t('ota.last_failed', { error: progress.error || '—' })}
-            className="ds-card__note ds-card__note--danger"
+          <InlineStatus
+            error
+            message={
+              (progress.stage === 'check' || progress.stage === 'package-check') &&
+              /(?:^|\s)(?:timeout|timed out|deadline exceeded)\b/i.test(progress.error)
+                ? msg('ota.check_timeout', '检查更新超时，请检查网络后重试。')
+                : t('ota.last_failed', { error: progress.error || '—' })
+            }
           />
         ) : progress.state === 'completed' ? (
           <Text
@@ -236,13 +249,37 @@ export function OTAPage({ model, navigate, logOnly = false }: PageProps & { logO
           <Button
             block
             action="start-ota"
-            disabled={stale || running || status.data?.ota_update_running}
+            disabled={
+              stale || running || status.data?.ota_update_running || gatewaySaves > 0 || saver.dirty
+            }
             onClick={start}
           >
             <Text value={msg('ota.update', '检查并安装更新')} />
           </Button>
         </div>
       </Group>
+      {!running && !status.data?.ota_update_running && (
+        <Group>
+          <ValueField
+            label={msg('config.fields.ota.gateway_url.label', 'OTA 网关')}
+            inputMode="url"
+            placeholder="https://ota.aico.link"
+            description={msg(
+              'config.fields.ota.gateway_url.help',
+              '固件和业务包更新共用的 HTTPS 地址。留空使用 https://ota.aico.link。',
+            )}
+            saved={section(saver.config, 'ota').gateway_url}
+            onCommit={async (value) => {
+              setGatewaySaves((count) => count + 1);
+              try {
+                return await saver.change('ota.gateway_url', { ota: { gateway_url: value } });
+              } finally {
+                setGatewaySaves((count) => count - 1);
+              }
+            }}
+          />
+        </Group>
+      )}
       <Group caption={msg('ota.versions', '版本信息')}>
         {versionRow(msg('ota.row_firmware_version', '固件版本'), version)}
         {(firmware.current_build_time || firmware.build_time) && (

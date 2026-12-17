@@ -16,7 +16,12 @@ func TestProtocolVectorsAndRecovery(t *testing.T) {
 	for _, v := range []struct {
 		f   Frame
 		hex string
-	}{{Frame{EVENT, 42, RVReady, []byte{1, 0, 0, 0}}, "aa5501032a060400010000001c98"}, {Frame{EVENT, 42, Wakeup, []byte{6, 0, 0, 0}}, "aa5501032a070400060000005071"}, {Frame{REQ, 42, GetBattery, nil}, "aa5501012a02000064d0"}} {
+	}{
+		{Frame{EVENT, 42, RVReady, []byte{1, 0, 0, 0}}, "aa5501032a060400010000001c98"},
+		{Frame{EVENT, 42, Wakeup, []byte{6, 0, 0, 0}}, "aa5501032a070400060000005071"},
+		{Frame{REQ, 42, GetBattery, nil}, "aa5501012a02000064d0"},
+		{Frame{REQ, 42, SetCharging, []byte{0}}, "aa5501012a0f010000cba1"},
+	} {
 		wire, err := Encode(v.f)
 		if err != nil || hex.EncodeToString(wire) != v.hex {
 			t.Fatalf("wire: %x, %v", wire, err)
@@ -99,12 +104,14 @@ type fakeRequester struct {
 	reply     []byte
 	failure   error
 	onRequest func(byte)
+	last      Frame
 }
 
 func (f *fakeRequester) Request(ctx context.Context, cmd byte, p []byte) (Frame, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	f.last = Frame{Type: REQ, Command: cmd, Payload: append([]byte(nil), p...)}
 	if f.onRequest != nil {
 		f.onRequest(cmd)
 	}

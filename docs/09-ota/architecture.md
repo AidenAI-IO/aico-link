@@ -46,10 +46,10 @@ Production images use A/B layout:
 ## Update Process
 
 1. `ota` reads `/userdata/debian/ota/config.json` and `/usr/share/keyrings/aico-ota.pem`.
-2. Fetch the configured `manifest_url`, or discover the highest OTA version for
-   the configured dev/staging/prod channel from the repository's release list.
-   Business-only releases are skipped. Older factory configurations retain the
-   `releases/latest` fallback; custom static sources use an explicit manifest URL.
+   Official firmware and business package updates share the [OTA gateway](ota-gateway.md) in `agent.toml`, defaulting to `https://ota.aico.link`.
+2. The gateway selects the highest firmware version for dev/staging/prod, skipping
+   package-only releases. Legacy channels use GitHub Latest through the gateway.
+   Explicit `manifest_url` and third-party repositories remain direct.
 3. Download `manifest.json`, remove `signature.value`, and verify its canonical JSON Ed25519 signature. Managed channels must also match the signed channel and version prefix, including when a direct manifest URL is used.
 4. Reject downgrades with older `build_time` or different version with same build time.
 5. Select inactive slot and parse corresponding slot assets from manifest.
