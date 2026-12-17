@@ -507,7 +507,7 @@ func TestConfigMeta_RuntimeDefaultsMatch(t *testing.T) {
 		{"hid.frame_socket", defaults.HID.FrameSocket},
 		{"hid.input_backend", defaults.HID.InputBackend},
 		{"search.provider", defaults.Search.ProviderOrDefault()},
-		{"agent.input_mode", defaults.InputMode},
+		{"agent.input_mode", defaultInputMode},
 		{"agent.locale", defaults.LocaleOrDefault()},
 		{"agent.timezone", defaults.TimezoneOrDefault()},
 		{"agent.vad_backend", defaults.VADBackend},

@@ -22,7 +22,7 @@ public:
     // and any sample-rate conversion performed before enqueueing.
     static const size_t kMaxQueueChunks = 512;
 
-    explicit AudioRecordSession(uint64_t session_id, const AudioFormat& fmt);
+    explicit AudioRecordSession(uint64_t session_id, const AudioFormat& fmt, bool raw = false);
     ~AudioRecordSession();
 
     uint64_t id() const { return session_id_; }
@@ -47,11 +47,13 @@ private:
     void capture_loop();
     void enqueue_pcm(std::vector<uint8_t> chunk);
     AudioConfig hardware_capture_config() const;
+    static std::vector<uint8_t> raw_microphone_pcm(const AudioFrame& frame);
     void apply_capture_gain(std::vector<uint8_t>& pcm) const;
     void maybe_update_hw_sample_rate(uint64_t timestamp_us, size_t frame_samples_per_channel);
 
     uint64_t session_id_;
     AudioFormat fmt_;
+    const bool raw_;
     int hw_sample_rate_ = 32000;  // actual hardware sample rate
     int hw_channels_    = 2;      // actual hardware channel count
     uint64_t prev_timestamp_us_ = 0;

@@ -207,6 +207,48 @@ func taskNoticeText(task agenttask.Task) string {
 	return string(task.Status) + ": " + task.Prompt
 }
 
+// Direct speech bypasses the model that normally turns a private task update
+// into a reply. Never read the task prompt, identifiers or raw errors aloud.
+func spokenRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string) string {
+	localized := func(zh, en string) string {
+		if strings.HasPrefix(strings.ToLower(locale), "zh") {
+			return zh
+		}
+		return en
+	}
+	var parts []string
+	ask := false
+	for _, task := range tasks {
+		var text string
+		switch {
+		case realtimeTaskAwaitsUserAction(task):
+			text = speech.FallbackText(taskNoticeText(task))
+			text = strings.TrimSpace(text + " " + localized("完成后请告诉我。", "Let me know when you're done."))
+		case unheard[task.ID] == realtimeAskToRetell:
+			ask = true
+			continue
+		case task.Status == agenttask.StatusCancelled:
+			text = localized("已取消刚才的任务。", "I've canceled the task.")
+		case task.Status == agenttask.StatusFailed || task.Error != "":
+			text = localized("刚才的任务没能完成。", "I couldn't complete the task.")
+		case task.Status == agenttask.StatusCompleted:
+			if strings.TrimSpace(task.Result) != "" {
+				text = speech.FallbackText(taskNoticeText(task))
+			}
+			if text == "" {
+				text = localized("刚才的任务已完成。", "The task is complete.")
+			}
+		}
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if ask {
+		parts = append(parts, classicAskToRetell(locale))
+	}
+	return strings.Join(parts, " ")
+}
+
 func (s *standbyDelivery) finish(events *realtimeTaskEvents) {
 	if s.cancel == nil {
 		return

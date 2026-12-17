@@ -103,9 +103,25 @@ amixer -c rv1106acodec sget 'ADC ALC Left'
 amixer -c rv1106acodec sget 'ADC ALC Right'
 ```
 
+## 对比板端麦克风录音
+
+在 Agent Web UI 中打开 **Debug → Microphone**（`/debug#microphone`），选择模式，
+点击 **Start recording** 开始录音，再点击 **Stop recording** 或等待 60 秒自动停止。
+两种模式均以 16 kHz 单声道 PCM16 录制。可在浏览器中试听每种模式的最新录音，
+也可在离开该标签页前点击 **Download WAV** 下载。Agent 不使用浏览器麦克风，
+不会把音频发送给 STT，也不会在板端保存录音文件。
+
+- **Processed** 走正常语音处理链路，包括 VQE/AEC、配置的麦克风灵敏度增益和可用时的 DTLN 降噪。
+- **Raw** 直接提取 ADC 麦克风通道，不混入数字播放参考信号，跳过 VQE/AEC、数字增益和 DTLN，
+  因此音量可能明显偏低。两种模式的硬件增益均保持为 `10`。
+
+请同时更新 Agent 和 `audio_service`。`start_debug_recording` 套接字操作接收 `mode`
+（`processed` 或 `raw`），不会抢占已有录音。请先结束正在进行的语音会话。
+录音过程中离开该标签页会取消录音。
+
 ## 采集语音处理（VQE）
 
-每个录音会话都会启用由 `/usr/share/aico/audio/config_aivqe.json`
+除原始调试录音外，录音会话都会启用由 `/usr/share/aico/audio/config_aivqe.json`
 （`overlay-debian/usr/share/aico/audio/config_aivqe.json`）配置的 Rockchip VQE 管线。
 AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶段包括残余回声抑制（`aes`）、
 降噪（`anr`）和去混响（`dereverb`）。
@@ -131,7 +147,7 @@ AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶�
 
 ## DTLN 降噪（默认启用）
 
-对于 16 或 24 kHz 的单声道 PCM16 录音会话，采集管线如下：
+对于启用语音处理的 16 或 24 kHz 单声道 PCM16 录音会话，采集管线如下：
 
 1. 硬件采集以及现有的 Rockchip VQE/AEC 管线；
 2. 转换为 16 kHz 单声道，应用灵敏度增益并进行直流高通滤波；
@@ -176,6 +192,19 @@ FIFO 优先级 10 下达到了离线 8 ms 跳步的时间预算，但实际端�
 如需与仅 VQE 的采集进行对比，请设置 `AUDIO_SERVICE_DENOISE=0`，重启服务，然后重复上面的录音 CLI 示例。
 在默认配置下检查服务日志中是否有 `dtln_enabled`，并在播放静音和播放进行中两种情况下试听轻声说话和词尾。
 主机测试覆盖了流式处理和失败处理；它们无法验证 NPU 推理或麦克风质量。
+
+## 播放响度均一化
+
+`audio_service` 在将单声道或双声道 PCM16 送入播放器前，将语音的均方根（RMS）电平向 -9 dBFS 调整。
+这适用于所有经过音频服务的设备播放，包括流式 TTS、实时语音回复、提示音和 `play-stream`。
+其他采样格式原样透传。该处理不改变用户设置的音量或麦克风增益。
+
+每个会话独立按 20 毫秒的窗口测量电平，不受服务商分包大小影响，流结束时也会播放最后不足一个窗口的音频。
+语音变响时快速降低增益，变轻时缓慢恢复；电平低于 -50 dBFS 时暂停调整，避免在停顿期间不断提高增益。
+两个声道共用同一增益，最多放大 8 倍，并根据峰值进一步限制增益，避免削波。因此，原始音量极低或峰值突出的音频可能仍低于目标电平。
+
+在板上验证时，固定扬声器音量，用 `play-stream` 分别播放同一段语音的两个不同输入电平版本。
+除整体响度外，也要比较首个音节、停顿和词尾。
 
 ## 音量
 

@@ -1,10 +1,9 @@
 import type { ButtonHTMLAttributes, ReactNode, KeyboardEvent } from 'react';
-import type { DeviceState } from '../state/device';
 import type { TextSpec } from '../types';
 import { Children, Component, Fragment, isValidElement } from 'react';
-import { useAtomValue } from 'jotai';
 import { glyphs } from '../lib/glyphs';
 import { resolve } from '../lib/i18n';
+import { requestErrorText } from '../lib/requestErrors';
 import { Loading } from './Loading';
 
 export function Text({ value, className }: { value?: TextSpec | null; className?: string }) {
@@ -213,7 +212,9 @@ export function InlineStatus({
           className={`ds-inline-status__message${error ? ' ds-inline-status__message--error' : ''}`}
           role={error ? 'alert' : 'status'}
         >
-          <Text value={message} />
+          <Text
+            value={error && typeof message === 'string' ? requestErrorText(message) : message}
+          />
         </p>
         {children}
       </div>
@@ -329,21 +330,5 @@ export function Icon({
         );
       })}
     </svg>
-  );
-}
-
-export function ResourceError({
-  model,
-  name,
-}: {
-  model: DeviceState;
-  name: keyof DeviceState['resources'];
-}) {
-  const state = useAtomValue(model.resources[name].view);
-  if (!state.stale || !state.error) return null;
-  return (
-    <p className="ds-field__error" role="status">
-      {state.error}
-    </p>
   );
 }

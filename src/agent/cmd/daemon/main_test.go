@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -157,9 +158,13 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 	backendDisabledConfigs := []agent.Config{
 		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking"}},
 		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live"}},
+		{
+			VoiceModel:          agent.VoiceModelConfig{Provider: "seed"},
+			VoiceModelProviders: map[string]agent.VoiceModelProvider{"seed": {Type: "volcengine"}},
+		},
 	}
 	for _, cfg := range backendDisabledConfigs {
-		t.Run(cfg.VoiceModel.Model, func(t *testing.T) {
+		t.Run(cfg.VoiceModel.Provider+cfg.VoiceModel.Model, func(t *testing.T) {
 			got := realtimeProviderSessionConfig(cfg, runtime)
 			definitions := make(map[string]realtimevoice.Tool, len(got.Tools))
 			counts := make(map[string]int, len(got.Tools))
@@ -196,20 +201,24 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 		})
 	}
 
-	for _, model := range []string{"gemini-3.8-live-extended-thinking", "gemini-3.8-live"} {
-		retained := realtimeProviderSessionConfig(agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: model, UseBackendAgent: true}}, runtime)
+	for _, voice := range []agent.VoiceModelConfig{
+		{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking", UseBackendAgent: true},
+		{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true},
+		{Provider: "volcengine", Model: "1.3.0.0", UseBackendAgent: true},
+	} {
+		retained := realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, runtime)
 		retainedNames := make(map[string]bool, len(retained.Tools))
 		for _, definition := range retained.Tools {
 			retainedNames[definition.Name] = true
 		}
 		for _, name := range []string{"weather", "web_search", "shell"} {
 			if retainedNames[name] {
-				t.Fatalf("backend-agent mode unexpectedly exposed runtime tool %q for model %q", name, model)
+				t.Fatalf("backend-agent mode unexpectedly exposed runtime tool %q for model %q", name, voice.Model)
 			}
 		}
 		for _, name := range []string{realtimeCreateTaskTool, realtimeCancelTaskTool, realtimeUpdateTaskTool, realtimeQueryTaskTool, realtimeResponseUserActionTool} {
 			if !retainedNames[name] {
-				t.Fatalf("backend-agent mode lost communication tool %q for model %q", name, model)
+				t.Fatalf("backend-agent mode lost communication tool %q for model %q", name, voice.Model)
 			}
 		}
 	}
@@ -235,23 +244,21 @@ func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAITypes(t *testin
 		t.Fatalf("Qwen default turn detection = %q, want smart_turn_v2", got.TurnDetection)
 	}
 
-	for _, provider := range []string{realtimevoice.ProviderOpenAI, realtimevoice.ProviderAicoWorkshop} {
-		t.Run(provider, func(t *testing.T) {
-			session := func(voice agent.VoiceModelConfig) realtimevoice.SessionConfig {
-				voice.Provider = provider
-				return realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, nil)
-			}
-			if got := session(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
-				t.Fatalf("default turn detection = %+v, want semantic_vad without server_vad tuning", got)
-			}
-			if got := session(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
-				t.Fatalf("semantic VAD = %+v, want eagerness only", got)
-			}
-			if got := session(agent.VoiceModelConfig{TurnDetection: "server_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold}); got.TurnDetectionEagerness != "" || got.TurnDetectionThresh == nil {
-				t.Fatalf("server VAD = %+v, want threshold without eagerness", got)
-			}
-		})
-	}
+	t.Run(realtimevoice.ProviderOpenAI, func(t *testing.T) {
+		session := func(voice agent.VoiceModelConfig) realtimevoice.SessionConfig {
+			voice.Provider = realtimevoice.ProviderOpenAI
+			return realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, nil)
+		}
+		if got := session(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
+			t.Fatalf("default turn detection = %+v, want semantic_vad without server_vad tuning", got)
+		}
+		if got := session(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
+			t.Fatalf("semantic VAD = %+v, want eagerness only", got)
+		}
+		if got := session(agent.VoiceModelConfig{TurnDetection: "server_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold}); got.TurnDetectionEagerness != "" || got.TurnDetectionThresh == nil {
+			t.Fatalf("server VAD = %+v, want threshold without eagerness", got)
+		}
+	})
 }
 
 func TestRealtimeDelegatedToolSchemasMatchRuntimeTools(t *testing.T) {
@@ -560,6 +567,9 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	if created.Status != agenttask.StatusQueued || created.ID == "" {
 		t.Fatalf("created task = %+v", created)
 	}
+	if tasks := decodeRealtimeTaskQuery(t, output); len(tasks) != 1 || tasks[0].ID != created.ID {
+		t.Fatalf("create did not list the new task: %s", output)
+	}
 	// The foreground does not see the kind; the queued task is GUI work.
 	if queued, ok := manager.Query(created.ID); !ok || queued.Kind != agenttask.KindGUI {
 		t.Fatalf("queued task = %+v", queued)
@@ -574,6 +584,10 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	if len(running) != 1 || running[0].Status != agenttask.StatusRunning {
 		t.Fatalf("query output = %+v, want the running task", running)
 	}
+	other, err := manager.Create("check the calendar")
+	if err != nil {
+		t.Fatal(err)
+	}
 	updatedOutput := executor.call(context.Background(), realtimeUpdateTaskTool, fmt.Sprintf(`{"task_id":%q,"task":"open display settings"}`, created.ID))
 	var updated agenttask.Task
 	if err := json.Unmarshal([]byte(updatedOutput), &updated); err != nil {
@@ -585,13 +599,21 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	// Omitting task_id must surface the same work, so the foreground can check
 	// what it already started before creating more.
 	outstanding := decodeRealtimeTaskQuery(t, executor.call(context.Background(), realtimeQueryTaskTool, `{}`))
-	if len(outstanding) != 1 || outstanding[0].ID != created.ID {
-		t.Fatalf("query-all output = %+v, want the running task", outstanding)
+	if len(outstanding) != 2 || outstanding[0].ID != other.ID || outstanding[1].ID != created.ID || outstanding[1].Prompt != updated.Prompt {
+		t.Fatalf("query-all output = %+v, want the queued task and updated goal", outstanding)
+	}
+	if tasks := decodeRealtimeTaskQuery(t, updatedOutput); !reflect.DeepEqual(tasks, outstanding) {
+		t.Fatalf("update listed %+v, want %+v", tasks, outstanding)
 	}
 	cancelled := executor.call(context.Background(), realtimeCancelTaskTool, fmt.Sprintf(`{"task_id":%q}`, created.ID))
 	var cancelling agenttask.Task
 	if err := json.Unmarshal([]byte(cancelled), &cancelling); err != nil || cancelling.Status != agenttask.StatusCancelling {
 		t.Fatalf("cancel output = %s, error = %v", cancelled, err)
+	}
+	tasks := decodeRealtimeTaskQuery(t, cancelled)
+	if len(tasks) != 2 || tasks[0].ID != other.ID || tasks[1].ID != created.ID ||
+		(tasks[1].Status != agenttask.StatusCancelling && tasks[1].Status != agenttask.StatusCancelled) {
+		t.Fatalf("cancel did not list both tasks with the latest status: %s", cancelled)
 	}
 }
 
@@ -620,16 +642,35 @@ func TestRealtimeQueryTaskWithoutTaskIDListsOutstandingWork(t *testing.T) {
 		t.Fatalf("query-all output = %+v, want %s", outstanding, created.ID)
 	}
 
-	// A task id that no longer exists stays a distinct error rather than an
-	// empty list, so the foreground does not read it as "no work in flight".
-	var missing struct {
-		Error string `json:"error"`
+	queued, err := manager.Create("read the battery level")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(executor.call(context.Background(), realtimeQueryTaskTool, `{"task_id":"task_missing"}`)), &missing); err != nil {
-		t.Fatalf("decode query output: %v", err)
+	if _, err := manager.Submit(agenttask.Request{Prompt: "silent maintenance", Silent: true}); err != nil {
+		t.Fatal(err)
 	}
-	if missing.Error != "agent task not found" {
-		t.Fatalf("query error = %q, want agent task not found", missing.Error)
+	for _, tool := range []string{realtimeQueryTaskTool, realtimeCancelTaskTool, realtimeUpdateTaskTool} {
+		t.Run(tool, func(t *testing.T) {
+			args := `{"task_id":"task_missing"}`
+			if tool == realtimeUpdateTaskTool {
+				args = `{"task_id":"task_missing","task":"change the goal"}`
+			}
+			result := executor.result(t.Context(), realtimevoice.Event{Name: tool, Arguments: args})
+			var missing struct {
+				Error string           `json:"error"`
+				Tasks []agenttask.Task `json:"tasks"`
+			}
+			if err := json.Unmarshal([]byte(result.output), &missing); err != nil {
+				t.Fatal(err)
+			}
+			if !result.isError || missing.Error != "agent task not found" {
+				t.Fatalf("missing ID was not reported as an error: %s", result.output)
+			}
+			if len(missing.Tasks) != 2 || missing.Tasks[0].ID != queued.ID || missing.Tasks[0].Status != agenttask.StatusQueued ||
+				missing.Tasks[1].ID != created.ID || missing.Tasks[1].Status != agenttask.StatusRunning || missing.Tasks[1].Prompt != created.Prompt {
+				t.Fatalf("expected only the queued and running user tasks: %s", result.output)
+			}
+		})
 	}
 }
 
@@ -652,6 +693,29 @@ func TestRealtimeCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing
 	if len(claimed) != 1 {
 		t.Fatalf("claimed terminal tasks = %+v", claimed)
 	}
+	// A pending result can be suppressed, but its goal can no longer be
+	// updated. Suggest the ID only where useful and never return the result.
+	for _, tc := range []struct {
+		tool   string
+		args   string
+		wantID bool
+	}{
+		{realtimeQueryTaskTool, `{"task_id":123}`, true},
+		{realtimeCancelTaskTool, `{}`, true},
+		{realtimeUpdateTaskTool, `{"task_id":"missing","task":"new request"}`, false},
+	} {
+		output := executor.call(t.Context(), tc.tool, tc.args)
+		var reply struct {
+			Error string           `json:"error"`
+			Tasks []agenttask.Task `json:"tasks"`
+		}
+		if err := json.Unmarshal([]byte(output), &reply); err != nil || reply.Error == "" || reply.Tasks == nil || strings.Contains(output, "stale private result") {
+			t.Fatalf("%s invalid ID result = %s, err = %v", tc.tool, output, err)
+		}
+		if tc.wantID && (len(reply.Tasks) != 1 || reply.Tasks[0].ID != task.ID) || !tc.wantID && len(reply.Tasks) != 0 {
+			t.Fatalf("%s suggested the wrong tasks: %s", tc.tool, output)
+		}
+	}
 	output := executor.call(context.Background(), realtimeCancelTaskTool, fmt.Sprintf(`{"task_id":%q}`, task.ID))
 	if strings.Contains(output, "stale private result") {
 		t.Fatalf("cancel exposed the suppressed result to the realtime model: %s", output)
@@ -666,6 +730,9 @@ func TestRealtimeCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing
 	}
 	if got.Status != agenttask.StatusCompleted || !got.PendingNotificationCleared || got.Error != "" {
 		t.Fatalf("cancel result = %+v", got)
+	}
+	if tasks := decodeRealtimeTaskQuery(t, output); tasks == nil || len(tasks) != 0 {
+		t.Fatalf("clearing the last notification should return an empty task list: %s", output)
 	}
 	if deliverable := manager.BeginTaskUpdateDelivery(claimed); len(deliverable) != 0 {
 		t.Fatalf("suppressed result remained deliverable: %+v", deliverable)
@@ -922,10 +989,10 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 	if err := replayRealtimeContext(context.Background(), replayer, manager, nil, false, now, "UTC"); err != nil {
 		t.Fatal(err)
 	}
-	if len(replayer.items) != 2 || replayer.items[0].Content != util.STag("notice", notice) {
+	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || replayer.items[0].Content != util.STag("notice", notice) {
 		t.Fatalf("replayed = %+v, want tagged notice then time note", replayer.items)
 	}
-	if note := replayer.items[1].Content; replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||
+	if note := replayer.items[1].Content; !replayer.items[1].ReplayReference || replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||
 		!strings.Contains(note, "current_time: "+agent.ControllerTimeState(now, "UTC")) {
 		t.Fatalf("time note = %q", note)
 	}
@@ -938,7 +1005,8 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	instructions, _, _ := strings.Cut(notice, "\n")
-	if len(replayer.items) != 2 || !strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
+	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || !replayer.items[1].ReplayReference ||
+		!strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
 		!strings.Contains(replayer.items[0].Content, got[1].Timestamp.UTC().Format("2006-01-02")+"\nwork update:") ||
 		!strings.Contains(replayer.items[0].Content, `work update: task_id=task_news status=completed task="read the news" result="three headlines"`) ||
 		strings.Contains(replayer.items[0].Content, instructions) ||
@@ -992,6 +1060,10 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if err := appendRealtimeToolExecution(manager, query, `{"tasks":[{"id":"task_other","prompt":"inspect task_gone","status":"completed","result":"no change"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
+	query.CallID = "call_invalid"
+	if err := appendRealtimeToolExecution(manager, query, `{"error":"agent task not found","tasks":[{"id":"task_gone","status":"completed","prompt":"browse the feed"}]}`, nil); err != nil {
+		t.Fatal(err)
+	}
 	// Long turns are kept whole in the old transcript.
 	detail := strings.Repeat("keep every detail ", 30) + "end of request"
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: detail}); err != nil {
@@ -1020,6 +1092,9 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcript := replayer.items[0].Content
+	if strings.Contains(transcript, "work update: task_id=task_gone status=completed") {
+		t.Fatalf("invalid-ID suggestion was replayed as a result: %q", transcript)
+	}
 	for _, want := range []string{
 		`work update: task_id=task_other status=completed task="inspect task_gone" result="no change"`,
 		"user: " + detail,

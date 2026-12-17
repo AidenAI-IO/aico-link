@@ -27,9 +27,9 @@ func TestProviderRegistrySupportsNamedFactories(t *testing.T) {
 
 func TestDefaultProviderRegistryContainsRealtimeProviders(t *testing.T) {
 	registry := DefaultProviderRegistry()
-	for _, name := range []string{"qwen", "speko", "openai", "gemini", "xai", "moss"} {
-		if _, err := registry.New(name, ProviderConfig{}); err != nil {
-			t.Fatalf("default registry missing %q: %v", name, err)
+	for _, descriptor := range ProviderDescriptors() {
+		if _, err := registry.New(descriptor.Name, ProviderConfig{}); err != nil {
+			t.Fatalf("default registry missing %q: %v", descriptor.Name, err)
 		}
 	}
 }
@@ -45,26 +45,6 @@ func TestDefaultProviderRegistryPropagatesOpenAIRealtimeProtocol(t *testing.T) {
 	}
 	if openAI.RealtimeProtocol != "legacy" {
 		t.Fatalf("RealtimeProtocol = %q, want legacy", openAI.RealtimeProtocol)
-	}
-}
-
-func TestWorkshopProviderUsesFixedRealtimeEndpoint(t *testing.T) {
-	provider, err := DefaultProviderRegistry().New(ProviderAicoWorkshop, ProviderConfig{
-		Endpoint: "wss://other.example/v1/realtime", RealtimeProtocol: "legacy",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	openAI, ok := provider.(OpenAIProvider)
-	if !ok {
-		t.Fatalf("provider = %T, want OpenAIProvider", provider)
-	}
-	endpoint, err := openAI.endpoint(DefaultOpenAIRealtimeModel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if endpoint != "wss://realtime.aico.link/v1/realtime?model="+DefaultOpenAIRealtimeModel || openAI.RealtimeProtocol != "" {
-		t.Fatalf("workshop uses %q with protocol %q, want its fixed GA route", endpoint, openAI.RealtimeProtocol)
 	}
 }
 

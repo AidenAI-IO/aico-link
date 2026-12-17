@@ -8,6 +8,10 @@ import { msg, resolve } from '../lib/i18n';
 import { toast } from '../components/overlays';
 import { Button, Text } from '../components/ui';
 export type SaveOutcome = 'saved' | 'staged' | 'invalid' | 'failed' | 'superseded';
+type SaveOptions = {
+  quietInvalid?: boolean;
+  onPersistedError?: () => void;
+};
 const rank: Record<string, number> = { live: 0, agent_restart: 1, reboot: 2 };
 export function mergePatch(target: JsonObject, patch: JsonObject): JsonObject {
   for (const [key, value] of Object.entries(patch)) {
@@ -100,7 +104,7 @@ export function useSettings(props: PageProps, title: TextSpec, back?: string, he
   async function change(
     key: string,
     patch: ConfigPatch,
-    { quietInvalid = false } = {},
+    { quietInvalid = false, onPersistedError }: SaveOptions = {},
   ): Promise<SaveOutcome> {
     if (committing.current) return 'failed';
     const id = (sequence.current.get(key) || 0) + 1;
@@ -153,11 +157,12 @@ export function useSettings(props: PageProps, title: TextSpec, back?: string, he
         toast(msg('local.saved_unapplied', '已保存到本机，尚未应用到 Agent'));
         return 'saved';
       }
+      if (error.persisted) onPersistedError?.();
       toast(error.message);
       return 'failed';
     }
   }
-  async function commit(): Promise<boolean> {
+  async function commit({ onPersistedError }: SaveOptions = {}): Promise<boolean> {
     if (!staged.current.size || committing.current) return false;
     committing.current = true;
     if (mounted.current) setBusy(true);
@@ -178,7 +183,10 @@ export function useSettings(props: PageProps, title: TextSpec, back?: string, he
       return true;
     } catch (caught) {
       const error = apiError(caught);
-      if (error.persisted) props.model.publishSave(error);
+      if (error.persisted) {
+        props.model.publishSave(error);
+        onPersistedError?.();
+      }
       toast(error.message);
       return false;
     } finally {
@@ -189,10 +197,10 @@ export function useSettings(props: PageProps, title: TextSpec, back?: string, he
   async function apply(
     key: string,
     patch: ConfigPatch,
-    options?: { quietInvalid?: boolean },
+    options?: SaveOptions,
   ): Promise<SaveOutcome> {
     const outcome = await change(key, patch, options);
-    return outcome === 'staged' ? ((await commit()) ? 'saved' : 'staged') : outcome;
+    return outcome === 'staged' ? ((await commit(options)) ? 'saved' : 'staged') : outcome;
   }
   usePageHeader(props, title, staged.current.size > 0 && !busy, commit, level, back, header);
   return {

@@ -441,12 +441,12 @@
   font-size: var(--font-caption);
   line-height: 1.4;
   color: var(--color-danger);
+  overflow-wrap: anywhere;
 }
 
 .ds-value-field__error {
   margin: 0;
   line-height: var(--font-line-caption);
-  overflow-wrap: anywhere;
 }
 
 /* Match the grouped row's leading inset; form cards already provide their own padding. */
@@ -725,6 +725,7 @@
 
 .ds-toast {
   position: fixed;
+  overflow-wrap: anywhere;
   left: 50%;
   bottom: calc(var(--space-xxl) + env(safe-area-inset-bottom, 0));
   z-index: 60;
@@ -1740,10 +1741,6 @@
   color: var(--color-ink-secondary);
 }
 
-.ds-card__note--danger {
-  color: var(--color-danger);
-}
-
 .ds-progress__detail--danger {
   color: var(--color-danger);
 }
@@ -2058,7 +2055,6 @@
   .ds-product__version,
   .ds-log,
   .ds-field__error,
-  .ds-card__note--danger,
   .local-application p,
   [role='alert'] {
     -webkit-user-select: text;

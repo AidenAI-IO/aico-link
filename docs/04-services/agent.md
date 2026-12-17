@@ -28,7 +28,7 @@ systemctl restart aico-agent.service
 The HTTP server and Web UI run in every input mode:
 
 - **`input_mode = "stt"`**: Runs the device audio loop in parallel with the HTTP server, using `audio_service`, VAD, the selected STT provider, the model, and the selected TTS provider.
-- **`input_mode = "realtime"`**: Runs the configured realtime voice model directly; realtime activation is selected explicitly by this mode.
+- **`input_mode = "realtime"`**: Runs the selected realtime voice model directly. This is the default in the shipped profile.
 
 The daemon flag `-classic-voice` (default `true`) controls whether `stt` mode
 may hold voice conversations. Hosts without the VAD models, such as the Docker

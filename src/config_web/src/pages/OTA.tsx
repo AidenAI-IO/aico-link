@@ -7,7 +7,8 @@ import { postToHost } from '../lib/host';
 import { confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
-import { Button, Group, ResourceError, Row, Text, Icon } from '../components/ui';
+import { Button, Group, InlineStatus, Row, Text, Icon } from '../components/ui';
+import { requestErrorText } from '../lib/requestErrors';
 import { ValueField } from '../components/fields';
 import { section, useSettings } from '../hooks/settings';
 import { Loading } from '../components/Loading';
@@ -126,12 +127,16 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
       toast(error instanceof Error ? error.message : String(error));
     }
   }
+  // The summary and full log poll the same endpoint and can fail together.
+  const errors = [status.error, resource.error, logOnly ? null : device.error]
+    .filter((error): error is string => !!error)
+    .map(requestErrorText);
+  const statusError = [...new Set(errors)].join('\n');
   if (logOnly)
     return (
       <div className="ds-screen ds-screen--sticky">
-        <ResourceError model={model} name="ota" />
-        <ResourceError model={model} name="otaLogs" />
         <div className="ds-group ds-group--fill">
+          {statusError && <InlineStatus error message={statusError} />}
           <div className="ds-log-frame">
             <pre
               ref={pre}
@@ -193,9 +198,7 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
             />
           )}
         </div>
-        <ResourceError model={model} name="ota" />
-        <ResourceError model={model} name="otaLogs" />
-        <ResourceError model={model} name="firmware" />
+        {statusError && <InlineStatus error message={statusError} />}
         {running ? (
           <div role="status" className="ds-progress">
             <div className="ds-progress__head">
@@ -222,9 +225,14 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
             )}
           </div>
         ) : progress.state === 'failed' ? (
-          <Text
-            value={t('ota.last_failed', { error: progress.error || '—' })}
-            className="ds-card__note ds-card__note--danger"
+          <InlineStatus
+            error
+            message={
+              (progress.stage === 'check' || progress.stage === 'package-check') &&
+              /(?:^|\s)(?:timeout|timed out|deadline exceeded)\b/i.test(progress.error)
+                ? msg('ota.check_timeout', '检查更新超时，请检查网络后重试。')
+                : t('ota.last_failed', { error: progress.error || '—' })
+            }
           />
         ) : progress.state === 'completed' ? (
           <Text

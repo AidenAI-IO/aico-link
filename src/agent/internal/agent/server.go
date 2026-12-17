@@ -734,6 +734,7 @@ func (s *Server) Handler() http.Handler {
 	// Debug workspace. Live frames come from POST /api/providers/screenshot.
 	mux.HandleFunc("/debug", s.handleDebug)
 	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
+	mux.HandleFunc("/api/debug/microphone", s.handleDebugMicrophone)
 	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
 	mux.HandleFunc("/keyboard-tap-android-keys", s.handleKeyboardTapAndroidKeys)

@@ -2077,12 +2077,21 @@ func (d *AudioDialog) ProcessTextInput(ctx context.Context, text string, runtime
 	return nil
 }
 
-// pcm16MonoToWAV converts PCM16 mono samples to WAV format
-func pcm16MonoToWAV(samples []int16, sampleRate int) []byte {
-	dataSize := len(samples) * 2
-	fileSize := 36 + dataSize
+const pcmWAVHeaderSize = 44
 
-	wav := make([]byte, 44+dataSize)
+// pcm16MonoToWAV converts PCM16 mono samples to WAV format.
+func pcm16MonoToWAV(samples []int16, sampleRate int) []byte {
+	wav := make([]byte, pcmWAVHeaderSize+len(samples)*2)
+	writePCM16MonoWAVHeader(wav, sampleRate)
+	for i, sample := range samples {
+		binary.LittleEndian.PutUint16(wav[pcmWAVHeaderSize+i*2:], uint16(sample))
+	}
+	return wav
+}
+
+func writePCM16MonoWAVHeader(wav []byte, sampleRate int) {
+	dataSize := len(wav) - pcmWAVHeaderSize
+	fileSize := 36 + dataSize
 
 	// RIFF header
 	copy(wav[0:4], "RIFF")
@@ -2102,13 +2111,6 @@ func pcm16MonoToWAV(samples []int16, sampleRate int) []byte {
 	// data chunk
 	copy(wav[36:40], "data")
 	binary.LittleEndian.PutUint32(wav[40:44], uint32(dataSize))
-
-	// PCM data
-	for i, sample := range samples {
-		binary.LittleEndian.PutUint16(wav[44+i*2:], uint16(sample))
-	}
-
-	return wav
 }
 
 // AppendPCM16Samples converts PCM bytes to int16 samples

@@ -14,18 +14,31 @@ import {
   rangeOptions,
 } from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
-import { Button, Icon, Row, Switch, Text } from './ui';
+import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from './ui';
 import { toast } from './overlays';
 import { ChoiceRow } from './choices';
-export function QueryError({ error, retry }: { error: string; retry: () => void }) {
-  return error ? (
-    <div role="alert" className="ds-field__error">
-      {error}
-      <Button variant="quiet" onClick={retry}>
-        <Text value={msg('ui.retry', '重试')} />
-      </Button>
-    </div>
-  ) : null;
+export function QueryError({
+  error,
+  retry,
+  inGroup = false,
+}: {
+  error: string | null;
+  retry: () => void;
+  inGroup?: boolean;
+}) {
+  if (!error) return null;
+  const notice = (
+    <InlineStatus
+      error
+      message={error}
+      action={
+        <Button variant="status" onClick={retry}>
+          <Text value={msg('ui.retry', '重试')} />
+        </Button>
+      }
+    />
+  );
+  return inGroup ? notice : <Group>{notice}</Group>;
 }
 export function FieldInput({
   label,

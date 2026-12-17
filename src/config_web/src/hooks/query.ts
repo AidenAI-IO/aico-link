@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { DeviceState } from '../state/device';
+import { REQUEST_TIMEOUT } from '../api/client';
 export function useQuery<T>(
   load: (signal: AbortSignal) => Promise<T>,
   dependencies: readonly unknown[],
@@ -33,7 +34,7 @@ export function useQuery<T>(
       if (disposed || controller || document.hidden) return;
       const request = new AbortController();
       controller = request;
-      const deadline = setTimeout(() => request.abort(), 20000);
+      const deadline = setTimeout(() => request.abort(new Error(REQUEST_TIMEOUT)), 20000);
       try {
         const data = await source.current(request.signal);
         if (!disposed && !request.signal.aborted) setState({ id, data, error: '', loading: false });

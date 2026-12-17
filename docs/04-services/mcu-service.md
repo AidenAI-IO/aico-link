@@ -128,7 +128,7 @@ stream directly over the local UDS. `wakeup` events with `source: "asr"` and
 GPIO32/GPIO33 voice trigger. They enter the existing recording, output
 interruption and conversation logic, with the existing 500 ms debounce and
 pending-event coalescing. `tap_wakeup_enabled` and `keyword_wakeup_enabled` control
-voice activation by touch and keyword (ASR), respectively. Both default to `true`.
+double-tap wakeup and keyword (ASR) wakeup, respectively. Both default to `true`.
 Disabled sources still advance the cursor without activating voice. Neither
 setting changes MCU wake from sleep. Timer,
 plug and unknown events advance the cursor without activating voice. Quick
@@ -163,13 +163,20 @@ On the device, validate the full voice path in STT or realtime mode:
 tail -F /userdata/agent/log/agent.log
 ```
 
-Press the touch switch or say the ASR wake word and correlate the matching
-`MCU touch_key wakeup event` or `MCU asr wakeup event` log with the service event
-and ensuing voice recording/session. Repeat after `aico-power sleep` to confirm
-that one press resumes Linux and starts voice, with the maintained switch ON
-and the [required suspend firmware](../01-getting-started/firmware.md#system-suspend)
-installed. Repeat during an active answer to verify the configured interruption
-behavior. Timer events must remain visible through `/api/mcu/events` without
+With the device awake, double-tap the touch switch (two presses within 400 ms)
+or say the ASR wake word.
+Match the `MCU touch_key wakeup event` or `MCU asr wakeup event` log entry to
+the service event and the start of recording or a voice session. Repeat during
+an active answer to verify the configured interruption behavior.
+
+To test wake from sleep, install the [required suspend firmware](../01-getting-started/firmware.md#system-suspend),
+keep the maintained switch ON and enable `tap_wakeup_enabled`. Run
+`aico-power sleep` and wait for Linux to suspend. Press the touch switch once
+and wait one second. Linux should stay asleep. Then press the touch switch
+twice within 400 ms and confirm that Linux resumes and the Agent starts a
+voice session.
+
+Timer events must remain visible through `/api/mcu/events` without
 activating voice. Restart the Agent and reload its voice configuration to verify
 that an already handled event is not repeated. The post-flash runner's
 `--expect-source touch_key` and `--expect-source asr` check event forwarding only;
@@ -317,7 +324,8 @@ python3 scripts/test_mcu_after_flash.py --require-led --report /tmp/mcu-query.js
 python3 scripts/test_mcu_after_flash.py --require-led --exercise-led \
   --exercise-timer --report /tmp/mcu-functional.json
 
-# Keep the maintained switch ON; press/release after the runner starts waiting.
+# Keep the maintained switch ON. Once the runner is waiting, press the
+# touch switch twice within 400 ms.
 python3 scripts/test_mcu_after_flash.py --expect-source touch_key \
   --timeout 60 --report /tmp/mcu-touch.json
 

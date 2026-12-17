@@ -126,12 +126,16 @@ type Capabilities struct {
 	// buffered input became a user turn. The caller must not promote local audio
 	// energy into a pending input turn for admission decisions.
 	ServerAuthoritativeTurnDetection bool
-	CanCommitInputTurn               bool
-	CanInterruptResponse             bool
-	CanSendToolResult                bool
-	CanContinueResponse              bool
-	CanSendText                      bool
-	CanReplayContext                 bool
+	// InputTranscriptDisplayOnly keeps ASR captions out of turn admission,
+	// response suppression and local conversation-exit decisions.
+	InputTranscriptDisplayOnly bool
+	CanCommitInputTurn         bool
+	CanInterruptResponse       bool
+	CanSendToolResult          bool
+	CanContinueResponse        bool
+	CanSendText                bool
+	CanSendNotification        bool
+	CanReplayContext           bool
 }
 
 type SessionInfo struct {
@@ -259,6 +263,12 @@ type ToolResultSender interface {
 	SendToolResult(context.Context, string, string) error
 }
 
+// NotificationSender speaks the supplied text verbatim and starts a response
+// in one operation. It does not accept prompts or require CreateResponse.
+type NotificationSender interface {
+	SendNotification(context.Context, string) error
+}
+
 // ResponseContinuer is an optional capability for providers that require an
 // explicit follow-up after client tool results (or similar deferred turns).
 // It is independent from text injection: a voice-only adapter may continue
@@ -287,6 +297,9 @@ type ContextReplayer interface {
 type ContextItem struct {
 	Role    string
 	Content string
+	// ReplayReference marks daemon-generated notices, transcripts and time notes.
+	// Pair-only providers must not mistake these for unanswered user turns.
+	ReplayReference bool
 	// Images go with a user message, after Content, for a session whose
 	// model SupportsImageInput reports. Other adapters ignore them.
 	Images    []Image

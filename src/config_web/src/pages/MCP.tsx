@@ -143,7 +143,7 @@ export function MCPTokensPanel(props: PageProps) {
               )}
             />
           )}
-          <QueryError {...query} />
+          {!!query.error && <QueryError inGroup {...query} />}
           {isInitialLoading(query) && <Loading block />}
           {query.data?.tokens.map((token) => (
             <Row
@@ -215,7 +215,7 @@ export function MCPTokensPanel(props: PageProps) {
                 onChange={(value) => setName(value.slice(0, 64))}
                 disabled={busy}
               />
-              {error && <p role="alert">{error}</p>}
+              {error && <InlineStatus error message={error} />}
               <Button
                 type="submit"
                 action="mcp-token-submit"

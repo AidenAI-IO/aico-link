@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryPage } from "./Memory";
+import { MicrophonePanel } from "./Microphone";
 import { ContextPage } from "./Context";
 import { CoordinatePanel } from "./Coordinate";
 import * as coordinates from "./coordinates";
@@ -35,6 +36,55 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("diagnostic views", () => {
+  it("keeps separate board microphone previews and releases them and active capture on exit", () => {
+    const sockets: Socket[] = [];
+    class Socket {
+      static OPEN = 1;
+      readyState = Socket.OPEN;
+      send = vi.fn();
+      close = vi.fn();
+      onmessage!: (event: { data: string | Blob }) => void;
+      constructor(public url: string) {
+        sockets.push(this);
+      }
+    }
+    const revoke = vi.fn();
+    vi.stubGlobal("WebSocket", Socket);
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = () => `blob:clip-${sockets.length}`;
+        static revokeObjectURL = revoke;
+      },
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    const view = render(<MicrophonePanel />);
+    const start = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Start recording" }));
+    for (const label of ["Processed", "Raw"]) {
+      fireEvent.click(screen.getByRole("radio", { name: new RegExp(label) }));
+      start();
+      const socket = sockets.at(-1)!;
+      expect(new URL(socket.url).searchParams.get("mode")).toBe(
+        label.toLowerCase(),
+      );
+      act(() => socket.onmessage({ data: "recording" }));
+      fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+      expect(socket.send).toHaveBeenCalledWith("stop");
+      act(() => socket.onmessage({ data: new Blob([label]) }));
+      const link = screen.getByRole("link", { name: `Download ${label} WAV` });
+      expect(link.getAttribute("href")).toBe(
+        screen.getByLabelText(`${label} recording`).getAttribute("src"),
+      );
+    }
+    expect(revoke).not.toHaveBeenCalled();
+    start();
+    view.unmount();
+    expect(sockets.at(-1)!.close).toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledWith("blob:clip-1");
+    expect(revoke).toHaveBeenCalledWith("blob:clip-2");
+  });
+
   it.each(["decode", "network"])(
     "reports action acknowledgment separately from %s failure",
     async (failure) => {

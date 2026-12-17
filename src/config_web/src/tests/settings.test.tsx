@@ -663,19 +663,9 @@ it('omits blank stored secrets and follows schema visibility in provider forms',
   model.dispose();
 });
 it.each([
-  {
-    saved: false,
-    provider: 'openrouter',
-    label: 'Aico (muSZ Workshop)',
-    destination: '/model/providers/edit?type=aico',
-  },
-  {
-    saved: true,
-    provider: 'openai',
-    label: 'OpenAI',
-    destination: '/model/providers',
-  },
-])('shows the main provider state and opens its settings (saved=$saved)', async (test) => {
+  { saved: false, provider: 'openrouter', label: 'Not set' },
+  { saved: true, provider: 'openai', label: 'OpenAI' },
+])('opens the provider list for the main model (saved=$saved)', async (test) => {
   const savedModel = { provider: test.provider, has_saved_provider: test.saved, model: 'example' };
   const connectionTests = vi.fn();
   const { model, props, mount } = setup(
@@ -690,12 +680,8 @@ it.each([
   );
   mount(<MainModelPage {...props} />);
   await act(flush);
-  const row = screen.getByRole('button', { name: new RegExp(test.label.replace(/[()]/g, '.')) });
-  expect(row.querySelector('img')?.getAttribute('src')).toContain(
-    test.saved ? 'openai.svg' : 'aico.png',
-  );
-  fireEvent.click(row);
-  expect(props.navigate).toHaveBeenCalledWith(test.destination);
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(test.label) }));
+  expect(props.navigate).toHaveBeenCalledWith('/model/providers');
   const connectionTest = screen.queryByRole('button', { name: 'Test connection' });
   if (test.saved) {
     expect(connectionTest).not.toBeNull();
@@ -703,78 +689,54 @@ it.each([
     await act(flush);
     expect(connectionTests).toHaveBeenCalledWith({ section: 'model', values: savedModel });
   } else {
-    expect(screen.getByText('Recommended setup (not saved)')).toBeTruthy();
-    expect(screen.getByText('google/gemini-3.8-flash')).toBeTruthy();
     expect(connectionTest).toBeNull();
   }
   model.dispose();
 });
-it.each([false, true])(
-  'saves a workshop key with the correct selection (saved=%s)',
-  async (saved) => {
+it.each(['openai', 'ollama'])(
+  'retries the same persisted %s provider after a reload failure',
+  async (type) => {
     const writes: unknown[] = [];
-    const current = {
-      provider: saved ? 'gemini' : 'openrouter',
-      has_saved_provider: saved,
-      model: 'example',
-      reasoning_effort: 'minimal',
-    };
-    const { model, props, mount } = setup(
-      async (path, options) => {
-        if (path === '/api/config/schema') {
-          return {
-            sections: [{ name: 'model_providers', fields: [{ key: 'api_key', secret: true }] }],
-          };
-        }
-        if (path === '/api/config/plan') return { apply: 'live' };
-        if (path === '/api/config' && options?.method === 'PATCH') {
-          writes.push(JSON.parse(String(options.body)).config);
-          return {
-            apply: 'live',
-            config: { model_providers: { aico: { type: 'aico', has_api_key: true } } },
-          };
-        }
-        return {};
-      },
-      { model: current },
-    );
-    const view = mount(
+    const withKey = type === 'openai';
+    const field = withKey ? { key: 'api_key', secret: true } : { key: 'base_url' };
+    const config = { model_providers: { [type]: { type, has_api_key: withKey } } };
+    const { model, props, mount } = setup(async (path, options) => {
+      if (path === '/api/config/schema')
+        return { sections: [{ name: 'model_providers', fields: [field] }] };
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config' && options?.method === 'PATCH') {
+        writes.push(JSON.parse(String(options.body)).config);
+        if (writes.length === 1)
+          throw Object.assign(new Error('Agent reload failed'), { persisted: true, config });
+      }
+      return { config: writes.length ? config : {} };
+    });
+    mount(
       <ProviderForm
         props={props}
         recordSection="model_providers"
-        type="aico"
+        type={type}
         back="/model/providers"
-        afterSavePath={() => '/model/models?provider=aico'}
+        afterSavePath={(name) => `/model/models?provider=${name}`}
       />,
     );
     await act(flush);
-    const form = view.container.querySelector('form')!;
-    const key = screen.getByLabelText('API Key');
-    fireEvent.submit(form);
-    await act(flush);
-    expect(writes).toEqual([]);
-    fireEvent.change(key, { target: { value: 'workshop-key' } });
-    fireEvent.submit(form);
-    await act(flush);
-    expect(writes).toEqual([
-      {
-        model_providers: { aico: { type: 'aico', api_key: 'workshop-key' } },
-        ...(saved
-          ? {}
-          : {
-              model: {
-                provider: 'aico',
-                model: 'google/gemini-3.8-flash',
-                api_mode: null,
-                reasoning_effort: '',
-              },
-            }),
-      },
-    ]);
-    expect(props.navigate).toHaveBeenCalledWith(
-      saved ? '/model/models?provider=aico' : '/model/main',
-      { replace: true },
+    // Retry both edited credentials and untouched provider defaults through the Save action.
+    const keys = ['first-key', 'updated-key'];
+    for (const key of keys) {
+      expect(props.navigate).not.toHaveBeenCalled();
+      if (withKey) fireEvent.change(screen.getByLabelText('API Key'), { target: { value: key } });
+      fireEvent(window, new Event('aico:save-request'));
+      await act(flush);
+    }
+    expect(writes).toEqual(
+      keys.map((key) => ({
+        model_providers: { [type]: withKey ? { type, api_key: key } : { type } },
+      })),
     );
+    expect(props.navigate).toHaveBeenCalledWith(`/model/models?provider=${type}`, {
+      replace: true,
+    });
     model.dispose();
   },
 );

@@ -13,16 +13,8 @@ import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
-import {
-  Button,
-  Group,
-  Icon,
-  InlineStatus,
-  ResourceError,
-  Row,
-  Switch,
-  Text,
-} from '../components/ui';
+import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
+import { QueryError } from '../components/fields';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 import { apiError } from '../api/client';
@@ -242,9 +234,7 @@ export function StoragePage({ model }: PageProps) {
       const epoch = storage.epoch;
       await request;
       if (storage.epoch !== epoch) return;
-      const { error, stale } = model.store.get(storage.atom);
-      if (error) toast(error);
-      else if (!stale) toast(msg('storage.refreshed', '存储状态已刷新。'));
+      if (!model.store.get(storage.atom).stale) toast(msg('storage.refreshed', '存储状态已刷新。'));
     } finally {
       setRefreshing(false);
     }
@@ -347,8 +337,8 @@ export function StoragePage({ model }: PageProps) {
           value={size(internal.free_bytes)}
           loading={loading}
         />
+        {resource.error && <InlineStatus error message={resource.error} />}
       </Group>
-      <ResourceError model={model} name="storage" />
       <Group caption={msg('storage.microsd_caption', 'microSD 设置')}>
         <Row
           label={msg('storage.running_mode', '运行模式')}
@@ -398,12 +388,12 @@ export function StoragePage({ model }: PageProps) {
           </Button>
         </div>
         {status.last_warning && (
-          <Text
-            value={msg(
+          <InlineStatus
+            error
+            message={msg(
               'storage.last_flush_warning',
               '此前存储卡同步失败，部分待写入数据可能未保存。',
             )}
-            className="ds-card__note ds-card__note--danger"
           />
         )}
       </Group>
@@ -499,7 +489,7 @@ export function MCPPage({ model, navigate, header }: PageProps) {
             onPress={busy ? undefined : () => setDetailName(server.name)}
           />
         ))}
-        <ResourceError model={model} name="mcp" />
+        {resource.error && <InlineStatus error message={resource.error} />}
         <Row
           label={msg('mcp.install_add', '安装 MCP')}
           labelTone="accent"
@@ -573,11 +563,7 @@ export function MCPPage({ model, navigate, header }: PageProps) {
               aria-label={resolve(msg('mcp.install_config', 'MCP JSON 配置'))}
               placeholder='{"mcpServers":{"example":{"type":"http","url":"https://example.com/mcp"}}}'
             />
-            {error && (
-              <p role="alert" className="ds-field__error">
-                {error}
-              </p>
-            )}
+            {error && <InlineStatus error message={error} />}
             <div className="page__footer">
               <Button
                 type="submit"
@@ -626,12 +612,7 @@ export function LocalOverview({ model, navigate }: PageProps) {
           className="page__description"
         />
       </div>
-      <ResourceError model={model} name="snapshot" />
-      {snapshot.snapshot_error && (
-        <Button onClick={() => model.resources.snapshot.refresh()}>
-          <Text value={msg('ui.retry', '重试')} />
-        </Button>
-      )}
+      <QueryError error={config.error} retry={model.resources.snapshot.refresh} />
       <Group>
         <Row
           label={msg('advanced.agent_status', 'Agent 状态')}
@@ -662,7 +643,7 @@ export function LocalOverview({ model, navigate }: PageProps) {
             label={msg('local.mirror_title', 'iPhone 镜像')}
             value={restored ? msg('local.mirror_restored', '会话已恢复，并已获取镜像画面。') : null}
           />
-          <ResourceError model={model} name="mirroring" />
+          {mirror.error && <InlineStatus error message={mirror.error} />}
           <Button
             disabled={mirror.busy || mirror.stale}
             onClick={async () => {
@@ -689,7 +670,15 @@ export function LocalOverview({ model, navigate }: PageProps) {
         </Group>
       )}
       {snapshot.config_valid === false && (
-        <p role="alert">{snapshot.config_errors?.map((error) => error.message).join('\n')}</p>
+        <Group>
+          <InlineStatus
+            error
+            message={
+              snapshot.config_errors?.map((error) => error.message).join('\n') ||
+              msg('local.config_invalid', '配置需要修复')
+            }
+          />
+        </Group>
       )}
       <Group>
         <Row

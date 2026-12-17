@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"aico-agent/internal/agent/tts"
-	"aico-agent/internal/agent/workshop"
 )
 
 const DefaultTTSPlaybackTestText = "test passed"
@@ -41,7 +40,7 @@ func RunTTSPlaybackTest(ctx context.Context, cfg Config, req TTSPlaybackTestRequ
 		return TTSPlaybackTestResult{Text: text}, errors.New("tts.provider is required")
 	}
 
-	provider, err := tts.New(buildTTSPlaybackTestProviderConfig(cfg, req))
+	provider, err := tts.New(buildTTSProviderConfig(cfg))
 	if err != nil {
 		return TTSPlaybackTestResult{Provider: cfg.TTS.Provider, Text: text}, err
 	}
@@ -65,32 +64,11 @@ func RunTTSPlaybackTest(ctx context.Context, cfg Config, req TTSPlaybackTestRequ
 	return result, nil
 }
 
-func buildTTSPlaybackTestProviderConfig(cfg Config, req TTSPlaybackTestRequest) tts.ProviderConfig {
-	provider := buildTTSProviderConfig(cfg)
-	if provider.Provider == workshop.Provider {
-		// Apply only explicit candidates after resolving the isolated record.
-		if req.APIKey != "" {
-			provider.APIKey = req.APIKey
-		}
-		if req.Model != "" {
-			provider.Extra["model"] = req.Model
-		}
-	}
-	return provider
-}
-
 func applyTTSPlaybackTestRequest(cfg *Config, req TTSPlaybackTestRequest) {
 	if cfg == nil {
 		return
 	}
 	if provider := strings.TrimSpace(req.Provider); provider != "" {
-		target, _ := lookupTTSProviderRecord(*cfg, provider)
-		if provider != cfg.TTS.ActiveProviderRecord && provider != cfg.TTS.Provider &&
-			(normalizeTTSProvider(cfg.TTS.Provider) == workshop.Provider ||
-				normalizeTTSProvider(provider) == workshop.Provider || normalizeTTSProvider(target.Type) == workshop.Provider) {
-			cfg.TTS.APIKey = ""
-			cfg.TTS.ActiveProviderRecord = ""
-		}
 		cfg.TTS.Provider = provider
 	}
 	// Always apply stdin values — they represent the user's current form state.

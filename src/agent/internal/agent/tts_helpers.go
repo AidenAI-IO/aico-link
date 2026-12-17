@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"aico-agent/internal/agent/tts"
-	"aico-agent/internal/agent/workshop"
 )
 
 func newTTSProviderManagerFromConfig(cfg Config, logger *Logger) (*tts.ProviderManager, error) {
@@ -26,9 +25,6 @@ func newTTSProviderManagerFromConfig(cfg Config, logger *Logger) (*tts.ProviderM
 // per-provider values override the top-level [tts] fallbacks.
 func buildTTSProviderConfig(cfg Config) tts.ProviderConfig {
 	provider := cfg.TTS.Provider
-	if provider == workshop.Provider && cfg.TTS.ActiveProviderRecord != "" {
-		provider = cfg.TTS.ActiveProviderRecord
-	}
 	return buildTTSProviderConfigFor(cfg, provider)
 }
 
@@ -55,14 +51,6 @@ func buildTTSProviderConfigFor(cfg Config, providerRef string) tts.ProviderConfi
 	model := cfg.TTS.Model
 	speed := cfg.TTS.Speed
 	referenceID := cfg.TTS.ReferenceID
-	if provider != normalizeTTSProvider(cfg.TTS.Provider) &&
-		(provider == workshop.Provider || normalizeTTSProvider(cfg.TTS.Provider) == workshop.Provider) {
-		apiKey, model, voice, emotion, referenceID = "", "", "", "", ""
-	}
-	if provider == workshop.Provider && hasRecord {
-		// Named workshop records never borrow credentials or settings from one another.
-		apiKey, model, voice = "", "", ""
-	}
 
 	// A [tts_providers] record wins. Without this, migration -- which clears the
 	// legacy Credentials map -- would make every switch fall back to the ACTIVE
@@ -123,7 +111,7 @@ func buildTTSProviderConfigFor(cfg Config, providerRef string) tts.ProviderConfi
 		// Volcengine uses voice_id (as speaker) and emotion; clear Fish Audio's reference_id
 		delete(extra, "reference_id")
 
-	case "openrouter", workshop.Provider:
+	case "openrouter":
 		// OpenRouter uses voice_id; clear Fish Audio's reference_id and provider-specific emotion
 		delete(extra, "reference_id")
 		delete(extra, "emotion")

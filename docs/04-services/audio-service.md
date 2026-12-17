@@ -113,9 +113,28 @@ amixer -c rv1106acodec sget 'ADC ALC Left'
 amixer -c rv1106acodec sget 'ADC ALC Right'
 ```
 
+## Compare board microphone recordings
+
+Open **Debug → Microphone** (`/debug#microphone`) in the Agent Web UI. Choose a
+mode, click **Start recording**, then **Stop recording** or wait 60 seconds.
+Play the latest clip for each mode in the browser or use **Download WAV**
+before leaving the tab. Both clips are 16 kHz mono PCM16. The Agent does not
+use the browser microphone, send audio to STT, or save the clips on the board.
+
+- **Processed** uses the normal voice path, including VQE/AEC, the configured
+  microphone sensitivity and DTLN when available.
+- **Raw** copies the ADC microphone channel without mixing in the digital
+  playback reference. It skips VQE/AEC, digital gain and DTLN, so it may sound
+  much quieter. The hardware gain stays at `10` in both modes.
+
+Update the Agent and `audio_service` together. The `start_debug_recording`
+socket operation takes `mode` (`processed` or `raw`) and refuses to replace an
+active recording. Finish any voice session first. Leaving the tab during
+capture cancels the recording.
+
 ## Capture Voice Processing (VQE)
 
-Every recording session enables the Rockchip VQE pipeline configured by
+Except for raw debug capture, recording sessions enable the Rockchip VQE pipeline configured by
 `/usr/share/aico/audio/config_aivqe.json`
 (`overlay-debian/usr/share/aico/audio/config_aivqe.json`). AEC uses the
 digital loopback of the playback path as its reference. The other enabled
@@ -153,7 +172,7 @@ clip: suppressing local speech is not a successful echo test. The CLI omits
 
 ## DTLN Noise Suppression (Enabled by Default)
 
-For mono PCM16 recording sessions at 16 or 24 kHz, the capture pipeline is:
+For processed mono PCM16 recording sessions at 16 or 24 kHz, the capture pipeline is:
 
 1. Hardware capture and the existing Rockchip VQE/AEC pipeline;
 2. Mono conversion to 16 kHz, sensitivity gain and DC high-pass filtering;
@@ -215,6 +234,25 @@ repeat the recording CLI example above. Check service logs for `dtln_enabled`
 in the default configuration and listen to quiet speech and word endings with
 playback both silent and active. Host tests cover streaming and failure
 handling; they cannot validate NPU inference or microphone quality.
+
+## Playback Loudness Normalization
+
+Before sending mono or stereo PCM16 to the player, `audio_service` adjusts
+speech toward an RMS level of -9 dBFS. This applies to all device playback,
+including streaming TTS, realtime replies, prompts and `play-stream`. Other
+sample formats pass through unchanged. The service does not change the
+user's volume setting or microphone gain.
+
+Each session measures 20 ms windows independently of provider packet sizes
+and flushes the last partial window at end of stream. The gain follows louder
+speech faster than quieter speech and stops adapting below -50 dBFS to avoid
+raising the gain during pauses. Both channels share a gain capped at 8× and
+further limited to keep sample peaks below full scale. Very quiet or peaky
+clips may therefore remain below the target.
+
+To check on a board, play the same speech at two different input levels with
+`play-stream`, keeping the speaker volume fixed. Compare the first syllable,
+pauses and word endings as well as the overall level.
 
 ## Volume
 

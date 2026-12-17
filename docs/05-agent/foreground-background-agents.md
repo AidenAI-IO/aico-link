@@ -114,12 +114,13 @@ The realtime model receives this focused catalog:
 | `end_conversation`      | Return to standby after the farewell finishes playing.                           |
 
 `create_agent_task` only enqueues work. Once the requested work is queued and
-only waiting remains, the foreground acknowledges it and finishes its reply.
-Results arrive automatically. The foreground queries current state when it
-needs that information to answer a progress question or choose its next action.
-Until a result update or
-`query_agent_task` reports the work's outcome, the foreground says it is
-working on it and never that it is done. A failed or cancelled outcome is
+only waiting remains, the foreground acknowledges it once and ends its reply.
+If it already acknowledged the request while the tool ran, it stops there.
+Neither the submitted goal nor the `tasks` snapshot proves success. The
+foreground reports success only when a later automatic update or
+`query_agent_task` result for the same task ID shows `completed` and confirms
+the requested outcome. It queries current state only to answer a progress
+question or choose its next action. A failed or cancelled outcome is
 reported as such, together with any steps the result lists as already
 completed. The tool description and default instructions both state this. Work
 the foreground completes with its own tools, such as saving a memory, is
@@ -144,6 +145,20 @@ ID, `query_agent_task` returns the tasks still in flight plus the finished
 tasks whose result has not been delivered to the foreground yet. A request to
 retry work that already finished or failed creates new work. A misjudged
 repeat runs the work twice; a new request is never held back or dropped.
+
+In Classic and Realtime, `create_agent_task`, `update_agent_task`, and
+`cancel_agent_task` keep their top-level response fields. When the task
+executor has a manager, it includes a `tasks` array even if it rejects the
+operation. The array lists the same outstanding work as `query_agent_task`
+without `task_id`, or `[]` when none remains. For invalid IDs, query, cancel
+and update return only IDs, statuses and short prompts; update also excludes
+tasks that cannot accept a new goal. These snapshots do not request progress
+summaries or trigger another model call.
+
+An error without `tasks` does not mean the list is empty. The task manager
+may be unavailable, or Realtime may have blocked the call before execution
+during a private voice notification. Tools are disabled during those
+notifications, so their responses never include a task snapshot.
 
 In Classic and Realtime, `query_agent_task` summarizes only tasks selected by
 that call. With `task_id`, it considers only the specified task. Without

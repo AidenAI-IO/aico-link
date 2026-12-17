@@ -77,7 +77,6 @@ export interface Snapshot extends Partial<WiFiData>, DeviceData {
   factory_reset_warnings?: string[];
   https_port?: number;
   revision?: Revision;
-  snapshot_error?: { message: string; code?: string };
   config?: Configuration | null;
   storage?: StorageData;
   config_valid?: boolean;

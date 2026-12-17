@@ -1,0 +1,80 @@
+.mic-panel {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: clamp(16px, 3vw, 32px);
+  line-height: 1.5;
+}
+.mic-panel .debug-card {
+  margin-top: 16px;
+}
+.mic-panel fieldset {
+  border: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(225px, 100%), 1fr));
+  gap: 12px;
+}
+.mic-panel legend,
+.mic-preview strong,
+.mic-panel label {
+  font-size: 14px;
+}
+.mic-panel legend {
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+.mic-panel label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.mic-panel label:has(:checked) {
+  border-color: var(--accent);
+  background: var(--focus-ring);
+}
+.mic-panel fieldset:disabled label {
+  cursor: default;
+}
+.mic-detail {
+  display: block;
+  color: var(--muted-strong);
+  font-size: 13px;
+  margin-top: 4px;
+}
+.mic-actions,
+.mic-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+  font-size: 13px;
+}
+.mic-actions .debug-button {
+  width: auto;
+  margin: 0;
+}
+.mic-actions,
+.mic-panel [role="alert"],
+.mic-actions .mic-stop {
+  color: var(--tool-error-text);
+}
+.mic-actions .mic-stop {
+  background: var(--tool-error);
+  border-color: currentColor;
+}
+.mic-preview {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  justify-content: space-between;
+}
+.mic-preview audio {
+  width: 100%;
+}
+.mic-preview a {
+  color: var(--accent);
+}
