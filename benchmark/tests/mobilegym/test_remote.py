@@ -65,3 +65,57 @@ def test_pool_releases_allocated_phones_if_another_slot_is_full(monkeypatch):
         assert released == [("v1/sessions/one", "Bearer lease")]
 
     asyncio.run(exercise())
+
+
+def test_split_drag_aborts_on_expiry_and_preserves_original_failure():
+    from mobilegym.bridge.input import SimulatorInput
+
+    async def exercise():
+        requests = []
+
+        def serve(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            if body["type"] == "move":
+                return httpx.Response(504)
+            return httpx.Response(404 if body["type"] == "cancel" else 204)
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone._renew_at = float("inf")
+            controls = SimulatorInput(phone)
+            await controls.contact("drag_start", {"x": 980, "y": 500})
+            assert requests[0]["activation"] == [780, 500]
+            with pytest.raises(TimeoutError, match="504"):
+                await controls.contact("move", {"x": 100, "y": 500})
+            assert requests[-1] == {"type": "cancel"}
+            assert not controls.contact_active
+
+    asyncio.run(exercise())
+
+
+def test_future_notification_is_recorded_without_early_delivery():
+    from mobilegym.bridge.aico_app import evaluate_operation
+
+    async def exercise():
+        requests = []
+
+        def serve(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            if body["type"] == "clock":
+                return httpx.Response(200, json=100)
+            return httpx.Response(200, json={"data": {"notification_id": "delivered"}})
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone._renew_at = float("inf")
+            command = {"type": "notification_send", "title": "Hello"}
+            future = await evaluate_operation(phone, {**command, "schedule_ts": 101})
+            assert future["scheduled"] and future["data"]["notification_id"]
+            assert requests == [{"type": "clock"}]
+            now = await evaluate_operation(phone, {**command, "schedule_ts": 100})
+            assert now["data"]["notification_id"] == "delivered"
+            assert requests[-1] == command
+
+    asyncio.run(exercise())

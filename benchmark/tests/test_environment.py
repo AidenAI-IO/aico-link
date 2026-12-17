@@ -153,6 +153,7 @@ def test_recovered_mobilegym_container_is_not_reusable_for_new_runs(monkeypatch,
 
 
 def test_resolve_mobilegym_source_uses_head_gitlink_and_gitmodules(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("MOBILEGYM_VALIDATION_REF", raising=False)
     (tmp_path / ".gitmodules").write_text(
         """[submodule \"benchmark/mobilegym/vendor/mobilegym\"]
 \tpath = benchmark/mobilegym/vendor/mobilegym
@@ -179,6 +180,12 @@ def test_resolve_mobilegym_source_uses_head_gitlink_and_gitmodules(monkeypatch, 
         "HEAD:benchmark/mobilegym/vendor/mobilegym",
     ]
     assert captured["cwd"] == tmp_path
+
+    monkeypatch.setenv("MOBILEGYM_VALIDATION_REF", "main")
+    with pytest.raises(RuntimeError, match="full commit SHA"):
+        environment.resolve_mobilegym_source(tmp_path)
+    monkeypatch.setenv("MOBILEGYM_VALIDATION_REF", "a" * 40)
+    assert environment.resolve_mobilegym_source(tmp_path).commit == "a" * 40
 
 
 def test_ensure_mobilegym_image_reuses_matching_commit(monkeypatch, tmp_path: Path):

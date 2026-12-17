@@ -129,6 +129,8 @@ def _environment_url(
             command.extend(["--phone-api-url", phone_url, "--phone-api-timing"])
         elif _images_prepared(environment):
             command.append("--no-build-mobilegym-image")
+            if image := environment.get("MOBILEGYM_IMAGE", "").strip():
+                command.extend(["--mobilegym-image", image])
         payload = _run_json(
             command,
             environment=environment,
@@ -492,6 +494,8 @@ def run_case(
                 log_file.write(f"\n{message}\n")
             print(f"Error: {message}", file=sys.stderr, flush=True)
             return 1
+        # Only the environment bridge allocates phones.
+        runtime_environment.pop("MOBILEGYM_API_KEY", None)
         command = [
             sys.executable,
             "-m",

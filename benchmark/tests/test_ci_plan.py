@@ -281,10 +281,11 @@ def test_mobilegym_case_reuses_prepared_image(monkeypatch) -> None:
     _environment_url(
         case,
         run_id="ci-test",
-        environment={"BENCHMARK_CI_IMAGES_PREPARED": "1"},
+        environment={"BENCHMARK_CI_IMAGES_PREPARED": "1", "MOBILEGYM_IMAGE": "test:paired"},
     )
 
     assert "--no-build-mobilegym-image" in captured["command"]
+    assert captured["command"][captured["command"].index("--mobilegym-image") + 1] == "test:paired"
 
 
 def test_realtime_case_is_explicitly_selectable_but_not_automatic() -> None:
@@ -597,3 +598,29 @@ def test_workflow_artifacts_upload_only_named_files_from_benchmark_runs() -> Non
         # image globs or directories that might sweep in credentials.
         assert (re.fullmatch(r"[\w.-]+\.(json|jsonl|md|html|log)", name)
                 or name in {"pre.jpg", "post.jpg"}), f"{workflow}: {path}"
+
+
+def test_phone_service_key_only_reaches_mobilegym_bridge(monkeypatch):
+    case = SuiteCase(id="phone", suite="suites/example.json", environment="mobilegym")
+    service = {"environment_url": "http://bridge", "pid": 42}
+    stopped = []
+
+    def startup(command, *, environment, **kwargs):
+        assert command[command.index("--phone-api-url") + 1] == "http://phone"
+        assert environment["MOBILEGYM_API_KEY"] == "service-key"
+        assert "service-key" not in command
+        return service
+
+    def runner(command, *, env, **kwargs):
+        assert command[command.index("--environment-url") + 1] == "http://bridge"
+        assert "MOBILEGYM_API_KEY" not in env
+        return run_case_module.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_case_module, "_run_json", startup)
+    monkeypatch.setattr(run_case_module.subprocess, "run", runner)
+    monkeypatch.setattr(run_case_module, "_stop_daemon_projects_by_run_id", lambda _: None)
+    monkeypatch.setattr(run_case_module, "_stop_service", stopped.append)
+    monkeypatch.setattr(run_case_module, "_effective_exit_code", lambda code, _: code)
+    env = {"MOBILEGYM_PHONE_API_URL": "http://phone", "MOBILEGYM_API_KEY": "service-key"}
+    assert run_case_module.run_case(case, run_id="remote", environment=env) == 0
+    assert stopped == [service]

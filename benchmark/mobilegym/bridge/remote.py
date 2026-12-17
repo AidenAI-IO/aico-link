@@ -8,6 +8,7 @@ import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
@@ -36,13 +37,18 @@ class RemotePhone:
         path = "v1/sessions" if create else self._path + endpoint
         token = self._key if create else self._token
         started = time.monotonic()
-        response = await self._client.request(
-            method, path, json=body, headers={"Authorization": f"Bearer {token}"}
-        )
+        try:
+            response = await self._client.request(
+                method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+            )
+        except httpx.TimeoutException as exc:
+            raise TimeoutError(f"MobileGym {endpoint or method} timed out") from exc
         logger.debug(
             "MobileGym %s %s client_ms=%.2f server_timing=%s",
             method, endpoint, (time.monotonic() - started) * 1000, response.headers.get("Server-Timing"),
         )
+        if response.status_code == 504:
+            raise TimeoutError(f"MobileGym {endpoint or method} returned HTTP 504")
         if not response.is_success:
             raise PhoneError(endpoint or method, response.status_code)
         return response
@@ -88,7 +94,23 @@ class RemotePhone:
         await self._request("PATCH", "/state", initial_state)
 
     async def send_input(self, operation: str, **params: Any) -> None:
-        await self._request("POST", "/input", {"type": operation, **params})
+        try:
+            await self._request("POST", "/input", {"type": operation, **params})
+        except PhoneError as exc:
+            # An expired phone has no outstanding contact to cancel.
+            if operation != "cancel" or exc.status != 404:
+                raise
+
+    async def os_operation(self, operation: dict[str, Any]) -> dict[str, Any]:
+        body = dict(operation)
+        body.pop("scheme", None)  # The phone derives the URL scheme itself.
+        scheduled = body.pop("schedule_ts", None)
+        if scheduled is not None:
+            now = (await self._request("POST", "/os", {"type": "clock"})).json()
+            if now is not None and scheduled > now:
+                # AicoAppSession records future requests without delivering them early.
+                return {"data": {"notification_id": uuid4().hex}, "scheduled": True}
+        return (await self._request("POST", "/os", body)).json()
 
     async def read_clipboard(self) -> str:
         return (await self._request("GET", "/clipboard")).json()["text"]

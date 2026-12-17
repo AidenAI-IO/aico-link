@@ -105,13 +105,32 @@ Use this mode for reset, app launch, state and route checks, screenshots and
 standard phone actions. Tasks with `initial_state` require the service's
 `PATCH /v1/sessions/{id}/state` extension. Native keyboard events, panel
 dismissal and simulated Aico App clipboard commands use `/input` and
-`/clipboard` on the same session. Use local mode for other Aico App commands
-and multi-step pointer contact. Agent text verification still needs a vision model.
+`/clipboard` on the same session. Split drags require contact support on
+`/input`. Calendar, contacts, notifications, URL handling and app launches
+through the simulated Aico App require `POST /os`. Check the service OpenAPI
+document before using these extensions. The Bridge enforces simulated app
+permissions and records scheduled notifications. Future notifications are
+recorded only. Agent text verification still needs a vision model.
 
 Benchmark elapsed time includes HTTP calls. Set `MOBILEGYM_ACTION_DELAY_SEC=1.0`
 on the service to match the local simulator's delay before comparing runs.
 Add `--phone-api-timing` to log client elapsed time and the service's
 `Server-Timing` for each call. Record the backend and network conditions with results.
+
+### Paired CI validation
+
+On the migration branch, manually run the Benchmark workflow twice using
+the same revision, model, suites and repeat count. Set `mobilegym_validation`
+to `standalone` for an ephemeral Compose service on the runner and `local` for
+the in-process simulator. Both use the same pinned MobileGym revision and
+skip benchmark history publication. The default `disabled` uses the regular
+submodule pin. Keep the submodule for the local environment and launchers.
+
+Compare task verdicts, environment assertions, tool calls, model time and
+wall time in the run artifacts. Workflow success checks artifact completeness.
+Use a fixed sequence of actions to measure transport overhead separately.
+Client time minus server time also includes HTTP processing and scheduling.
+Same-host timings cannot predict latency to a separate server.
 
 ## 📁 Directory structure
 

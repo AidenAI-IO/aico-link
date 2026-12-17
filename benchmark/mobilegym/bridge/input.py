@@ -5,6 +5,7 @@ The Agent retains its text-input engine and observes screenshots after each acti
 """
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any
 
 # Like Android's `cmd statusbar collapse`: close an open shade, otherwise hide the
@@ -142,14 +143,28 @@ class SimulatorInput:
         if operation != "drag_start" and not self.contact_active:
             raise ValueError("no active drag contact; call drag_start first")
         try:
-            await self.page.evaluate(_CONTACT, {"operation": operation, "point": point})
+            if callable(send := getattr(self.env, "send_input", None)):
+                x, y = point["x"], point["y"]
+                params = {"point": [x, y]}
+                if operation == "drag_start":
+                    # Match the local provider's activation toward the farthest edge.
+                    choices = [(1000-x, x+200, y), (1000-y, x, y+200), (x, x-200, y), (y, x, y-200)]
+                    _, ax, ay = max(choices, key=lambda item: item[0])
+                    params["activation"] = [ax, ay]
+                await send(operation, **params)
+            else:
+                await self.page.evaluate(_CONTACT, {"operation": operation, "point": point})
             self.contact_active = operation != "drag_release"
         except BaseException:
-            await self.release()
+            with suppress(Exception):
+                await self.release()
             raise
 
     async def release(self) -> None:
         try:
-            await self.page.evaluate(_CONTACT, {"operation": "cancel", "point": None})
+            if callable(send := getattr(self.env, "send_input", None)):
+                await send("cancel")
+            else:
+                await self.page.evaluate(_CONTACT, {"operation": "cancel", "point": None})
         finally:
             self.contact_active = False

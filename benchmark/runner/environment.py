@@ -101,7 +101,13 @@ def start_remote_bridge(
         with log_path.open("ab") as log:
             proc = subprocess.Popen(
                 command, cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL,
-                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                stdout=log, stderr=subprocess.STDOUT,
+                env={k: v for k, v in os.environ.items() if k in {
+                    "PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "TMPDIR", "MOBILEGYM_API_KEY",
+                }},
+                # CI starts the CLI in its own process group and kills that
+                # group on startup timeout, before it knows the Bridge PID.
+                start_new_session=managed or os.getenv("BENCHMARK_EXECUTION_ENVIRONMENT") != "mobilegym",
             )
         try:
             deadline = time.monotonic() + ready_timeout_sec

@@ -200,9 +200,9 @@ jobs:
       BENCHMARK_JUDGE_API_KEY: ${{ secrets.BENCHMARK_JUDGE_API_KEY }}
       DAEMON_IMAGE: ${{ vars.DAEMON_IMAGE || 'aico-agent-daemon:local' }}
       DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
-      MOBILEGYM_IMAGE: aico-mobilegym-simulator:py311
+      MOBILEGYM_IMAGE: ${{ inputs.mobilegym_validation == 'local' && 'aico-mobilegym-simulator:validation' || 'aico-mobilegym-simulator:py311' }}
       # Keep the default simulator gitlink untouched during paired validation.
-      MOBILEGYM_VALIDATION_REF: ${{ (inputs.mobilegym_validation == 'standalone' || inputs.mobilegym_validation == 'local') && 'f3942cfff0724e8ceaa2ae6f51bf5a7f0ff05e54' || '' }}
+      MOBILEGYM_VALIDATION_REF: ${{ (inputs.mobilegym_validation == 'standalone' || inputs.mobilegym_validation == 'local') && '9d3d270b60c05e556db9df403db3c92492b46406' || '' }}
       MOBILEGYM_PYTHON_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.12-slim-bookworm
       MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
       MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
@@ -857,6 +857,7 @@ jobs:
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/auto-agent-setup.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
             benchmark/runs/cli-services/adb-android-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/adb-android-env.log
+            benchmark/runs/cli-services/mobilegym-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
           if-no-files-found: warn
           retention-days: 14
           compression-level: 9
@@ -901,6 +902,7 @@ jobs:
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/auto-agent-setup.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
             benchmark/runs/cli-services/adb-android-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/adb-android-env.log
+            benchmark/runs/cli-services/mobilegym-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
           if-no-files-found: warn
           retention-days: 14
           compression-level: 9
