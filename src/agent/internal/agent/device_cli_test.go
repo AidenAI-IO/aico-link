@@ -305,7 +305,11 @@ func TestDeviceCLIDragStartCanBeReleasedFromAnotherShell(t *testing.T) {
 	provider := &dragRecoveryProvider{}
 	shot := &stubTool{name: "screenshot", output: terminationPolicyScreenshotObservation(t, 200, 400, image.Rectangle{})}
 	tool := newPostActionStableScreenshotTool(&TouchGestureTool{mnkProvider: provider}, &fakeInternalWaitTool{result: waitStableScreenResult{OK: true, Stable: true}}, shot, 0, ScreenStableDefaults{})
-	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"touch_gesture": tool, "screenshot": shot}}}}
+	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
+		"touch_gesture": tool,
+		"screenshot":    shot,
+		"keyboard_tap":  &stubTool{name: "keyboard_tap", output: "ok"},
+	}}}}
 	ctx := context.Background()
 	start := deviceCLICapture{deferObservation: true}
 	res, err := executeDeviceCLI(ctx, s, []string{"drag-start", "100", "250"}, &start)
@@ -315,9 +319,40 @@ func TestDeviceCLIDragStartCanBeReleasedFromAnotherShell(t *testing.T) {
 	if err := start.finishShell(ctx, s.runtime, true); err != nil || !provider.dragActive || len(shot.inputs) != 1 {
 		t.Fatalf("successful shell must leave its contact held: %v", err)
 	}
-	res, err = executeDeviceCLI(ctx, s, []string{"drag-release", "800", "900"}, &deviceCLICapture{deferObservation: true})
+	policy := NewTerminationPolicy(TerminationPolicyConfig{DeviceNoEffectLimit: 1})
+	observe := func(c *deviceCLICapture) TerminationDecision {
+		return policy.observeDeviceCLI(&ToolResult{deviceProgress: c.progress, deviceCalls: c.calls, deviceFrame: c.frame})
+	}
+	observe(&start)
+	// The first key can supply a baseline. The next one would hit the limit
+	// if the policy forgot the contact at the shell boundary.
+	key := func() TerminationDecision {
+		t.Helper()
+		c := &deviceCLICapture{deferObservation: true}
+		if res, err := executeDeviceCLI(ctx, s, []string{"key", "enter"}, c); err != nil || res.IsError {
+			t.Fatalf("key failed: %s %v", res.Error, err)
+		}
+		if err := c.finishShell(ctx, s.runtime, true); err != nil {
+			t.Fatal(err)
+		}
+		return observe(c)
+	}
+	for range 2 {
+		if key().Stop {
+			t.Fatal("loop guard stopped before the held contact was released")
+		}
+	}
+	release := &deviceCLICapture{deferObservation: true}
+	res, err = executeDeviceCLI(ctx, s, []string{"drag-release", "800", "900"}, release)
 	if err != nil || res.IsError || provider.dragActive || provider.releaseX != 800 || provider.releaseY != 900 {
 		t.Fatalf("release fail: result error=%s err=%v provider=%+v", res.Error, err, provider)
+	}
+	if err := release.finishShell(ctx, s.runtime, true); err != nil {
+		t.Fatal(err)
+	}
+	observe(release)
+	if d := key(); !d.Stop || d.Reason != StopReasonDeviceNoEffect {
+		t.Fatalf("no-effect detection did not resume after release: %+v", d)
 	}
 	failed := deviceCLICapture{deferObservation: true}
 	res, err = executeDeviceCLI(ctx, s, []string{"drag-start", "100", "250"}, &failed)
@@ -327,6 +362,40 @@ func TestDeviceCLIDragStartCanBeReleasedFromAnotherShell(t *testing.T) {
 	shot.callFn = func(context.Context, string) (string, error) { return "", errors.New("capture unavailable") }
 	if err := failed.finishShell(ctx, s.runtime, true); err == nil || provider.dragActive || provider.releaseX != 100 || provider.releaseY != 250 {
 		t.Fatalf("failed final capture must release the contact at its origin: %v %+v", err, provider)
+	}
+	shot.callFn = nil
+	policy.ResetForSteer()
+	if key().Stop || !key().Stop {
+		t.Fatal("no-effect detection did not resume after cleanup")
+	}
+}
+
+func TestDeviceCLIKeyboardThenMoveIgnoresBothPointerPositions(t *testing.T) {
+	before, _ := parseScreenshotObservation(progressTestObservation(t, image.Rect(40, 90, 60, 110)))
+	policy := NewTerminationPolicy(TerminationPolicyConfig{DeviceNoEffectLimit: 1})
+	policy.observeDeviceCLI(&ToolResult{deviceProgress: deviceCLIProgress{finalJPEG: before.ImageBytes}})
+	pointer := &pointerTracker{}
+	pointer.set(&normalizedPoint{X: 250, Y: 250})
+	shot := &stubTool{name: "screenshot", output: progressTestObservation(t, image.Rect(139, 229, 159, 249))}
+	move := newPostActionScreenshotTool(&stubTool{name: "mouse_move", output: "ok"}, shot, 0).(*postActionScreenshotTool).withPointerTracker(pointer)
+	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
+		"keyboard_tap": newPostActionScreenshotTool(&stubTool{name: "keyboard_tap", output: "ok"}, shot, 0),
+		"mouse_move":   move,
+		"screenshot":   shot,
+	}}}}
+	ctx := context.Background()
+	c := &deviceCLICapture{deferObservation: true}
+	for _, args := range [][]string{{"key", "enter"}, {"move", "750", "600"}} {
+		if res, err := executeDeviceCLI(ctx, s, args, c); err != nil || res.IsError {
+			t.Fatalf("%v failed: %s %v", args, res.Error, err)
+		}
+	}
+	if err := c.finishShell(ctx, s.runtime, true); err != nil {
+		t.Fatal(err)
+	}
+	d := policy.observeDeviceCLI(&ToolResult{deviceProgress: c.progress, deviceCalls: c.calls, deviceFrame: c.frame})
+	if !d.Stop || d.Reason != StopReasonDeviceNoEffect {
+		t.Fatalf("cursor movement alone was treated as progress: %+v", d)
 	}
 }
 

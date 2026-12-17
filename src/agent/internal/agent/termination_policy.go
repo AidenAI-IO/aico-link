@@ -264,10 +264,10 @@ func (p *TerminationPolicy) RecordParseFailure() TerminationDecision {
 // unannotated final frame of one shell. Intermediate actions have no outcome
 // frame of their own, so a chain can advance the counter only once.
 type deviceCLIProgress struct {
-	started, dragHeld                bool
-	baseline                         image.Image
-	finalJPEG                        []byte
-	pointerBefore, pointerAfter, tap *normalizedPoint
+	started, pointerStarted, dragHeld bool
+	baseline                          image.Image
+	finalJPEG                         []byte
+	pointerBefore, pointerAfter, tap  *normalizedPoint
 }
 
 func (p *TerminationPolicy) afterExecution(execution *ToolCallExecutionResult) TerminationDecision {

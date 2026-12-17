@@ -16,6 +16,7 @@ import (
 	"image/jpeg"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	langtools "github.com/tmc/langchaingo/tools"
@@ -99,6 +100,8 @@ type postActionScreenshotTool struct {
 	// pointer is set for pointer tools in absolute mouse mode; the pointer's
 	// own movement is excluded from screen_changed.
 	pointer *pointerTracker
+	// Shared by copies of the touch tool across split drag shells.
+	dragHeld *atomic.Bool
 	// screen is set for pointer tools: an action is not sent when the screen
 	// turned between portrait and landscape after the screenshot the model
 	// chose its coordinates on.
@@ -133,7 +136,7 @@ func newPostActionScreenshotTool(inner langtools.Tool, screenshot langtools.Tool
 }
 
 func newPostActionStableScreenshotTool(inner langtools.Tool, waitStable langtools.Tool, screenshot langtools.Tool, delay time.Duration, defaults ScreenStableDefaults) langtools.Tool {
-	return &postActionScreenshotTool{
+	t := &postActionScreenshotTool{
 		inner:      inner,
 		waitStable: waitStable,
 		screenshot: screenshot,
@@ -141,6 +144,10 @@ func newPostActionStableScreenshotTool(inner langtools.Tool, waitStable langtool
 		waitInput:  defaults.InputJSON(),
 		defaults:   defaults,
 	}
+	if inner.Name() == "touch_gesture" {
+		t.dragHeld = new(atomic.Bool)
+	}
+	return t
 }
 
 // SetUIGroundingFunc installs the live ui_grounding_enabled setting.
@@ -222,10 +229,17 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 		}
 	}
 	pointerBefore := t.pointer.current()
-	if deferObservation && !cli.progress.started {
-		cli.progress.started = true
-		cli.progress.baseline = baselineImage
-		cli.progress.pointerBefore = pointerBefore
+	if deferObservation {
+		if !cli.progress.started {
+			cli.progress.started = true
+			cli.progress.baseline = baselineImage
+		}
+		// A preceding keyboard action has no pointer tracker. Snapshot the
+		// shared position just before the first tool that can move it.
+		if t.pointer != nil && !cli.progress.pointerStarted {
+			cli.progress.pointerStarted = true
+			cli.progress.pointerBefore = pointerBefore
+		}
 	}
 	actionOutput, err := t.inner.Call(ctx, input)
 	timing.mark(&timing.actionMs)
@@ -253,9 +267,13 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	localDrag := drag == nil
 	if t.inner.Name() == "touch_gesture" {
 		startPoint = dragStartRecoveredPoint(input)
-		if drag != nil && releasesHeldContact(t.inner.Name(), input) {
-			drag.release = nil
+		if release {
+			t.dragHeld.Store(false)
+			if drag != nil {
+				drag.release = nil
+			}
 		} else if recoverer, ok := t.inner.(unstableScreenRecoverer); ok && startPoint != nil {
+			t.dragHeld.Store(true)
 			if localDrag {
 				drag = &compositeDrag{}
 				defer drag.cleanup(ctx)
@@ -264,6 +282,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 				if err := recoverer.recoverAfterUnstableScreen(cleanupCtx, input); err != nil {
 					return err
 				}
+				t.dragHeld.Store(false)
 				t.pointer.set(startPoint)
 				return nil
 			}
@@ -327,6 +346,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 					return postActionErrorResultf(ctx, postActionErrorCode(err), "%s completed with output %q, but unstable-screen recovery failed: %v", t.inner.Name(), actionOutput, err), nil
 				}
 				if recovered := dragStartRecoveredPoint(input); recovered != nil {
+					t.dragHeld.Store(false)
 					if drag != nil {
 						drag.release = nil
 					}

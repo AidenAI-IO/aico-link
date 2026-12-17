@@ -603,7 +603,15 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	}
 	// Grounding replaces ImageBytes. Preserve the original JPEG without copying it.
 	c.progress.finalJPEG = c.frame.ImageBytes
-	c.progress.dragHeld = c.drag.release != nil
+	// A contact can outlive this shell's cleanup callback. Local providers
+	// also know when a failed gesture succeeded in releasing the contact.
+	if provider, ok := tools.MNKProvider().(interface{ DragActive() bool }); ok {
+		c.progress.dragHeld = provider.DragActive()
+	} else if touch, _ := tools.Get("touch_gesture"); touch != nil {
+		if action, ok := touch.(*postActionScreenshotTool); ok && action.dragHeld != nil {
+			c.progress.dragHeld = action.dragHeld.Load()
+		}
+	}
 	// Ground only the final model-facing frame.
 	// Keep the original capture if the detector is absent or fails.
 	if tools.UIGroundingEnabled() && c.frame.Result.Grounding == nil {
