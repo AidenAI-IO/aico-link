@@ -81,6 +81,12 @@ systemctl status aico.target aico-agent.service aico-usb-gadget.service ssh.serv
   和 `ConfigureWithoutCarrier=yes`，因此静态地址 `192.168.42.1/24` 不会在 USB 链路完成枚举之前被移除。
   gadget、ECM 看门狗和等待辅助脚本不得以会丢弃刚设置地址的方式调用 `networkctl reconfigure`。
 
+Android、iOS、Windows、macOS 和 Linux 五种设备配置共用 USB 网络逻辑。
+支持网桥的内核会同时提供 ECM 和供 Windows 使用的 RNDIS。可在
+`/etc/aico_boot.conf` 中单独设置 `AICO_RNDIS_HOST_MAC`，地址规则与 ECM 相同。
+每个接口应分配独立地址。RNDIS 地址缺失、无效或与 ECM 重复时，回退到
+`02:aa:bb:cc:dd:03`。不支持网桥的内核仅提供 ECM。
+
 部分华为手机的 Android 系统只管理 `ethN` 接口。如果 ECM 被识别为未受管理的
 `usbN`，请在 `/etc/aico_boot.conf` 中将 `AICO_ECM_HOST_MAC` 设置为专门分配给
 该板 ECM 主机端的唯一全球管理单播 MAC 地址（六组十六进制字节，以冒号分隔）。
