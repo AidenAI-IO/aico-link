@@ -209,7 +209,9 @@ agent-plus-model operation performance.
    running MobileGym environment from the selector, or click **Start MobileGym**
    to create one on this page. A ready environment is selected automatically when
    none is selected. Configure Judge in the main page Settings.
-   Use **External URL (advanced)** only for a separately managed simulator.
+   Use **External URL (advanced)** for a separately managed Aico bridge.
+   To connect that bridge to a shared phone API, configure
+   `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY` before starting the WebUI.
 6. Click **Save model settings** to persist the model, endpoint, and credential
    variable name on the server. New tabs and page reloads restore these settings;
    starting an experiment also saves the current values. API keys remain in the
@@ -482,8 +484,8 @@ are external factors.
 The workflow is dispatched with a suite, a comma-separated agent list such as
 `aiden,pi,openclaw,codex,pi-raw` (append `-raw` to an external agent for raw
 tools), a repeat count, and a concurrency that starts that many MobileGym
-environments (default 3). It runs on the benchmark runner, builds the daemon
-and MobileGym images as the benchmark workflow does, and installs pinned
+phones (default 3). The benchmark runner builds the daemon and uses the
+[same service configuration](mobilegym/README.md) as Benchmark. It installs pinned
 external CLI versions into the job workspace. Every agent uses the repository's
 benchmark model (`BENCHMARK_AGENT_PROVIDER`, `BENCHMARK_AGENT_MODEL`,
 `BENCHMARK_AGENT_BASE_URL`, and `BENCHMARK_AGENT_API_KEY`), and the Judge uses

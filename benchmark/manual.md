@@ -377,7 +377,7 @@ If a MobileGym environment's env pool capacity is `N` and the suite has more tha
 - The excess tasks wait in the runner's worker queue.
 - After a finished task calls `/api/release`, its env can be reused by later tasks.
 
-When the WebUI currently creates a MobileGym environment, `Envs` defaults to `5`.
+The WebUI defaults to five private phones or one phone on a configured service.
 
 ### 1.6 Suite structure
 
@@ -692,9 +692,9 @@ Common parameters:
 | `--base-config-dir` | `benchmark/config` | Agent config template directory |
 | `--agent-config` | empty | Path where the WebUI's `agent.toml` is saved |
 | `--daemon-image` | `aico-agent-daemon:local` | Job worker daemon image |
-| `--mobilegym-image` | `aico-mobilegym-simulator:py311` | MobileGym environment image |
+| `--phone-api-url` | `MOBILEGYM_PHONE_API_URL` | Existing API with `MOBILEGYM_API_KEY` |
+| `--phone-api-timing` | off | Record API timing in the bridge log |
 | `--no-build-daemon-image` | false | Do not build the daemon image automatically |
-| `--no-build-mobilegym-image` | false | Do not build the MobileGym image automatically |
 
 ### 2.2 Page areas
 
@@ -753,12 +753,12 @@ A MobileGym environment is created and managed by the WebUI directly:
 
 1. Switch to the `MobileGym` tab.
 2. Fill in a name.
-3. Set `Envs`, default `5`.
+3. Set `Envs` within the available service capacity.
 4. Click `Start MobileGym`.
 5. Wait for the status to become running, then select that environment.
 6. Click `Run selected suites` at the bottom of the dialog.
 
-The WebUI starts the MobileGym container and bridge server and records:
+The WebUI starts the bridge, leases phones from the API and records:
 
 - Bridge endpoint: used by the Docker daemon's environment bridge.
 - Public endpoint: used by the WebUI and the runner to call `/api/concurrent`,
@@ -766,9 +766,8 @@ The WebUI starts the MobileGym container and bridge server and records:
 - Task screen link: the screen link for each task worker is provided by the WebUI;
   the WebUI backend pulls the screenshot via the bridge's `/api/providers/screenshot`.
 
-MobileGym containers recovered after a WebUI restart are marked `stale`. They
-remain visible so they can be stopped or deleted, but cannot be selected for a
-new benchmark. Start a fresh MobileGym environment for every new WebUI session.
+Exiting the WebUI stops its bridges and releases their phones. Start a new
+environment after restarting the WebUI.
 
 ### 2.5 Running a job
 
@@ -1190,7 +1189,7 @@ This command uses the same entry point as the WebUI in Section 2.
 ### 3.7 start-mobilegym-env: start a MobileGym environment
 
 If you are not using the WebUI, you can also start a detached MobileGym
-simulator + bridge container from the CLI:
+bridge process from the CLI:
 
 ```bash
 uv run python -m runner start-mobilegym-env
@@ -1201,7 +1200,7 @@ The command prints:
 - `environment_url`: the `--environment-url` the runner uses.
 - `docker_environment_url`: the endpoint the agent daemon container uses to reach
   the bridge.
-- `web_url`: the MobileGym simulator page.
+- `pid` identifies the host bridge process.
 - `stop_command`: the command to stop this environment.
 
 Common parameters:
@@ -1209,20 +1208,15 @@ Common parameters:
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `--envs` / `--parallel-envs` | `1` | Number of MobileGym envs behind the bridge |
-| `--web-port` | auto | MobileGym web page port |
 | `--bridge-port` | auto | Bridge API port |
-| `--mobilegym-image` | `aico-mobilegym-simulator:py311` | MobileGym container image |
-| `--phone-api-url` | unset | Use a standalone phone service with `MOBILEGYM_API_KEY` |
+| `--phone-api-url` | `MOBILEGYM_PHONE_API_URL` | Use a standalone phone service with `MOBILEGYM_API_KEY` |
 | `--phone-api-timing` | off | Log client and server timings in the Bridge log |
-| `--no-build-mobilegym-image` | false | Use only a locally available image |
 | `--json` | false | Print machine-readable JSON |
 
-For [remote phones](mobilegym/README.md#option-3-connect-the-bridge-to-a-standalone-mobilegym-service),
-set `MOBILEGYM_API_KEY` in the launch environment and pass `--phone-api-url`
-to `start-mobilegym-env` or `webui`. The host runs the Bridge as a Python
-process. The CLI prints its PID and stop command. There is no local preview,
-so `web_url` is empty and `--web-port` is unavailable. On Linux, the Bridge
-binds to the Docker gateway by default to support containerized agents.
+The [MobileGym bridge](mobilegym/README.md) starts a private API with Git and
+Docker Compose by default. Set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY`
+to use an existing service. The preview is internal.
+On Linux, the bridge binds to the Docker gateway so containers can reach it.
 Set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1` for host-only testing.
 
 `start-mobilegym-env` does not bind a `benchmark-task-id`. The bridge routes based

@@ -76,6 +76,11 @@ WebUI 可以启动 MobileGym 环境、从 `/api/concurrent` 读取桥接并发�
 
 ### 通过 CLI 运行 MobileGym
 
+默认情况下，桥接进程使用 Git 和 Docker Compose 启动专用的 MobileGym 服务。
+如已有服务，请在启动桥接进程前设置 `MOBILEGYM_PHONE_API_URL` 和 `MOBILEGYM_API_KEY`。
+`--envs` 不能超过可用手机数。后续命令使用桥接进程输出的 `environment_url`，
+完成后执行 `stop_command` 释放手机。
+
 ```bash
 cd benchmark
 uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
@@ -261,7 +266,7 @@ uv run python -m runner run --suite <suite.json> [options]
 MobileGym 端点在创建 worker 之前，还需通过一次功能性的 `setup` / `release` 预检。
 
 在 Linux 上，MobileGym 的桥接端口必须能通过 Docker 主机网关访问。固定的和自动分配的桥接端口都绑定在
-Docker 网桥网关接口上；模拟器的 Web UI 仍绑定在回环地址。该桥接没有身份验证。绑定在网关上并不能将其与同一主机上的
+Docker 网桥网关接口上；模拟器的 Web UI 仅在服务内部使用。该桥接没有身份验证。绑定在网关上并不能将其与同一主机上的
 其他容器隔离；请使用一台可信的基准测试主机，不要让不可信的工作负载共享 Docker 守护进程。
 对于自定义 Linux 网桥、守护进程的 `host-gateway-ip`，或 Linux 上的 Docker Desktop（`127.0.0.1`），
 请覆盖 `AICO_MOBILEGYM_BRIDGE_BIND_HOST`。仅凭主机侧 `/health` 成功并不能证明 worker 可以连通。
@@ -429,7 +434,9 @@ Actions 摘要会提供仪表盘链接。
 且目录中 `runnable` 标志为 true 的所有用例。这包括两组 ADB 对比（四个用例），以及在 runner 所配置的 Android
 模拟器上运行的内置 App 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
 Android 设备池租用设备。`all` profile 会将每个目录用例各运行一次，不会重复。
-工作流在 Docker 中启动 Android MobileGym 环境；isolated 和 mock 套件使用隔离的 Agent worker 运行，不需要外部设备。
+工作流默认为每个作业启动一个专用的 MobileGym API。若要使用共享服务，请配置仓库变量
+`MOBILEGYM_PHONE_API_URL` 和仓库密钥 `MOBILEGYM_API_KEY`。手动运行时启用
+`validation_only` 即可跳过基准历史发布。isolated 和 mock 套件使用隔离的 Agent worker 运行，不需要外部设备。
 VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple Silicon 桥接；一旦
 `BENCHMARK_VPHONE_ENVIRONMENT_URL` 指向一个可达的桥接，仍可通过手动 `hardware`/`all` 分派运行。
 
@@ -613,7 +620,7 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 或每一种权限/后台失败模式。定时通知投递和可选的日历提醒还需要单独的设备侧断言。
 
 基准测试用例、自动改进分析和 Agent 实验在 `self-hosted-02`（标签 `aiden-hosted-02`）上运行，
-与固件构建机分开。MobileGym 和 agent-daemon 路径都需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
+与固件构建机分开。Agent 守护进程和专用 MobileGym 服务需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
 `BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的基于容器（isolated 和 MobileGym）的用例数量，其中 MobileGym 用例优先调度。
 基于设备的用例不占用这些槽位，会立即开始，因为它们通常处于关键路径上：ADB 用例只等待 Android 池中的空闲设备，
 外部硬件用例共享一把互斥锁以避免设备/桥接争用。需要设备最多的设备用例优先申请；数量相同时按目录顺序决定，

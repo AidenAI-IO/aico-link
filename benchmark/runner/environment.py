@@ -32,17 +32,12 @@ class MobileGymEnvironment:
     name: str
     endpoint: str
     public_endpoint: str
-    web_url: str
     status: str = "starting"
     message: str = ""
     created_at: str = ""
     started_at: str = ""
     stopped_at: str = ""
-    container_name: str = ""
-    container_id: str = ""
     bridge_port: int = 0
-    web_port: int = 0
-    image: str = ""
     log_path: str = ""
     type: str = "mobilegym"
     parallel_envs: int = DEFAULT_MOBILEGYM_PARALLEL_ENVS
@@ -131,19 +126,21 @@ class EnvironmentManager:
         self,
         runs_dir: Path,
         ready_timeout_sec: int = DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
-        repo_root: Path | None = None,
         phone_api_url: str = "",
         phone_api_timing: bool = False,
     ):
         self.runs_dir = runs_dir
         self.ready_timeout_sec = ready_timeout_sec
-        self.repo_root = repo_root or Path(__file__).resolve().parents[2]
 
         self._lock = threading.RLock()
         self._environments: dict[str, MobileGymEnvironment] = {}
         self.phone_api_url = phone_api_url or os.getenv("MOBILEGYM_PHONE_API_URL", "")
         self.phone_api_timing = phone_api_timing
         self._bridges: dict[str, subprocess.Popen] = {}
+
+    @property
+    def default_parallel_envs(self) -> int:
+        return 1 if self.phone_api_url else DEFAULT_MOBILEGYM_PARALLEL_ENVS
 
     def list_all(self) -> list[MobileGymEnvironment]:
         with self._lock:
@@ -176,7 +173,7 @@ class EnvironmentManager:
         port = urllib.parse.urlsplit(url).port
         env = MobileGymEnvironment(
             id=env_id, name=name, endpoint=f"http://host.docker.internal:{port}",
-            public_endpoint=url, web_url="", bridge_port=port, status="running",
+            public_endpoint=url, bridge_port=port, status="running",
             created_at=now_iso(), started_at=now_iso(), log_path=str(log_path),
             parallel_envs=parallel_envs,
         )

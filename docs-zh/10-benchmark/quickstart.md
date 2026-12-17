@@ -75,6 +75,11 @@ uv run python -m runner run \
 
 ## 使用 MobileGym 运行
 
+默认情况下，桥接进程使用 Git 和 Docker Compose 启动专用的 MobileGym 服务。
+如已有服务，请在启动桥接进程前设置 `MOBILEGYM_PHONE_API_URL` 和 `MOBILEGYM_API_KEY`。
+`--envs` 不能超过可用手机数。后续命令使用桥接进程输出的 `environment_url`，
+完成后执行 `stop_command` 释放手机。
+
 启动 MobileGym 环境桥接：
 
 ```bash

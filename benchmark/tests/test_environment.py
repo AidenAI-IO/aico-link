@@ -1,5 +1,6 @@
 import json
 import threading
+
 import pytest
 
 from runner import environment
@@ -73,7 +74,7 @@ def test_managed_remote_bridge_releases_phone_without_docker(tmp_path, monkeypat
         try:
             env = manager.start_mobilegym("remote", parallel_envs=1)
             assert manager.list_all() == [env]
-            assert env.status == "running" and not env.web_url
+            assert env.status == "running"
             assert environment._check_endpoint_health(env.public_endpoint + "/health")
             manager.stop(env.id)
             assert not environment._check_endpoint_health(env.public_endpoint + "/health")

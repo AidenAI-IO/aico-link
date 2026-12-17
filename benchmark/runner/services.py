@@ -308,7 +308,7 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
         return 1
     payload = {
         "type": "mobilegym-env", "environment_url": url, "docker_environment_url": endpoint_for_docker(url),
-        "web_url": "", "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
+        "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
         "logs_command": f"tail -f {shlex.quote(str(log_path))}", "stop_command": f"kill -TERM {proc.pid}",
         "agent_daemon_command": f"uv run python -m runner start-agent-daemon --environment-bridge-endpoint {url}",
     }
@@ -576,11 +576,8 @@ def _print_mobilegym_payload(payload: dict[str, Any], *, json_output: bool) -> N
     print("MobileGym environment started", flush=True)
     _print_kv("environment_url", payload["environment_url"])
     _print_kv("docker_environment_url", payload["docker_environment_url"])
-    _print_kv("web_url", payload["web_url"])
     _print_kv("parallel_envs", payload["parallel_envs"])
-    for field in ("container_id", "container_name", "pid"):
-        if field in payload:
-            _print_kv(field, payload[field])
+    _print_kv("pid", payload["pid"])
     _print_kv("log_path", payload["log_path"])
     _print_kv("logs_command", payload["logs_command"])
     _print_kv("stop_command", payload["stop_command"])

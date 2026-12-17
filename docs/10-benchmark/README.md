@@ -87,6 +87,12 @@ screen/log records.
 
 ### MobileGym From CLI
 
+By default the bridge uses Git and Docker Compose to start a private MobileGym
+service. To use an existing service, set `MOBILEGYM_PHONE_API_URL` and
+`MOBILEGYM_API_KEY` before starting the bridge. Keep `--envs` within available
+capacity. Use the printed `environment_url` for clients and `stop_command` to
+release the phones.
+
 ```bash
 cd benchmark
 uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
@@ -313,7 +319,7 @@ host before the daemon starts. MobileGym endpoints also pass a functional
 
 MobileGym's bridge port must be reachable through the Docker host gateway on
 Linux. Fixed and automatically assigned bridge ports are bound to the Docker
-bridge gateway interface; the simulator web UI remains bound to loopback.
+bridge gateway interface. The simulator web UI is internal to the service.
 The bridge is unauthenticated. Gateway binding does not isolate it from other
 containers on the same host; use a trusted benchmark host without untrusted
 workloads sharing the Docker daemon.
@@ -535,7 +541,10 @@ case whose environment is `isolated`, `mobilegym`, or `adb` and whose catalog
 and the built-in app case on the runner's configured Android emulator. ADB cases remain available through
 the manual `hardware` profile and lease devices from the same Android device
 pool in every profile. The `all` profile runs each catalog case once, without duplication.
-The workflow starts Android MobileGym environments in Docker; isolated and mock
+The workflow starts one private MobileGym API per job unless the repository
+variable `MOBILEGYM_PHONE_API_URL` selects a shared service. Set the repository
+secret `MOBILEGYM_API_KEY` when using that variable. Manual runs with
+`validation_only` skip publication to benchmark history. Isolated and mock
 suites run with isolated Agent workers and need no external device.
 VPhone is currently excluded because it requires a separately hosted macOS
 Apple Silicon bridge; it remains available through manual `hardware`/`all`
@@ -832,7 +841,7 @@ and optional calendar reminders also need separate device-side assertions.
 
 Benchmark cases, auto-improve analysis, and agent experiments run on
 `self-hosted-02` (label `aiden-hosted-02`), separate from the firmware builder.
-The MobileGym and agent-daemon paths require Docker. One job performs checkout,
+The agent daemon and private MobileGym service require Docker. One job performs checkout,
 dependency and Docker setup once, prepares the reusable images, and fans the
 selected cases out. `BENCHMARK_CI_MAX_PARALLEL` limits how many
 container-backed (isolated and MobileGym) cases run at once, and MobileGym

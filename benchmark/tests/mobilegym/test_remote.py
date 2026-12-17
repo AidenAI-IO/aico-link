@@ -119,3 +119,45 @@ def test_future_notification_is_recorded_without_early_delivery():
             assert requests[-1] == command
 
     asyncio.run(exercise())
+
+
+def test_launcher_renews_idle_phone_without_racing_inflight_action(monkeypatch):
+    from mobilegym.bridge import remote
+
+    async def exercise():
+        calls = []
+        action_started = asyncio.Event()
+        release_action = asyncio.Event()
+        renewed = asyncio.Event()
+
+        async def serve(request):
+            calls.append(request.url.path)
+            if request.url.path.endswith("/actions"):
+                action_started.set()
+                await release_action.wait()
+            else:
+                renewed.set()
+            return httpx.Response(200, content=b"frame")
+
+        monkeypatch.setattr(remote, "LEASE_SECONDS", 0.03)
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone._path = "v1/sessions/test"
+            phone._token = "lease"
+            phone._renew_at = float("inf")
+            action = asyncio.create_task(phone.step(build_action("tap", {"x": 10, "y": 20})))
+            await asyncio.wait_for(action_started.wait(), 1)
+            phone._renew_at = 0
+            keeper = asyncio.create_task(phone.keep_alive())
+            try:
+                await asyncio.sleep(0.03)
+                assert len(calls) == 1
+                release_action.set()
+                await action
+                await asyncio.wait_for(renewed.wait(), 1)
+                assert calls[1].endswith("/renew")
+            finally:
+                keeper.cancel()
+                await asyncio.gather(keeper, return_exceptions=True)
+
+    asyncio.run(exercise())

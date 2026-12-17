@@ -854,7 +854,6 @@ def test_start_job_rejects_stopped_mobilegym_environment(tmp_path: Path, monkeyp
         name="MobileGym stopped",
         endpoint="http://host.docker.internal:19090",
         public_endpoint="http://127.0.0.1:19090",
-        web_url="",
         status="stopped",
     )
     app.env_manager._environments[stopped.id] = stopped
@@ -1028,7 +1027,6 @@ def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkey
         name="MobileGym",
         endpoint="http://host.docker.internal:19090",
         public_endpoint="http://127.0.0.1:19090",
-        web_url="http://127.0.0.1:18173",
         status="running",
         parallel_envs=3,
     )
@@ -1064,7 +1062,7 @@ def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkey
     assert job["endpoint"] == "http://127.0.0.1:19090"
     assert job["docker_endpoint"] == "http://host.docker.internal:19090"
     assert job["environment_type"] == "mobilegym"
-    assert job["environment_web_url"] == "http://127.0.0.1:18173"
+    assert job["environment_web_url"] == ""
     assert job["parallel_tasks"] == 4
     assert queried == ["http://127.0.0.1:19090"]
 

@@ -212,7 +212,6 @@ class BenchmarkWebApp:
             phone_api_url=config.phone_api_url,
             phone_api_timing=config.phone_api_timing,
             ready_timeout_sec=config.mobilegym_ready_timeout_sec,
-            repo_root=REPO_ROOT,
         )
         self.adb_env_manager = ADBAndroidEnvironmentManager(runs_dir=config.runs_dir)
         self.config_manager = AgentConfigManager(
@@ -406,7 +405,7 @@ class BenchmarkWebApp:
 
     @property
     def default_mobilegym_envs(self) -> int:
-        return 1 if self.env_manager.phone_api_url else DEFAULT_MOBILEGYM_PARALLEL_ENVS
+        return self.env_manager.default_parallel_envs
 
     def start_mobilegym_environment(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip() or "MobileGym"
@@ -574,7 +573,7 @@ class BenchmarkWebApp:
                         "and start a fresh MobileGym environment"
                     )
                 environment_endpoint = mobilegym_env.public_endpoint.rstrip("/")
-                environment_web_url = mobilegym_env.web_url
+                environment_web_url = ""
                 parallel_tasks = mobilegym_env.parallel_envs
             elif not environment_endpoint:
                 public_endpoint = str(environment_payload.get("public_endpoint") or "").strip()

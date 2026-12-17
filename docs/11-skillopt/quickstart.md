@@ -57,6 +57,12 @@ report is available. Historical and failed jobs only show a report link when
 
 ## MobileGym CLI Run
 
+By default the bridge uses Git and Docker Compose to start a private MobileGym
+service. To use an existing service, set `MOBILEGYM_PHONE_API_URL` and
+`MOBILEGYM_API_KEY` before starting the bridge. Keep `--envs` within available
+capacity. Use the printed `environment_url` for clients and `stop_command` to
+release the phones.
+
 Start a MobileGym bridge from the benchmark project:
 
 ```bash

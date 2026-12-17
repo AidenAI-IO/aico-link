@@ -27,7 +27,6 @@ from runner.environment import append_log
 from runner.environment_endpoint import EnvironmentEndpoint
 
 
-
 def runs_module(command_line: str, module: str) -> bool:
     """True when command_line is a ``python ... -m <module>`` invocation."""
     tokens = command_line.split()
