@@ -16,6 +16,8 @@ const (
 	ErrModuleUnavailable ErrorKind = "module_unavailable"
 	// ErrExecutionFailed is a runtime failure while performing a valid request.
 	ErrExecutionFailed ErrorKind = "execution_failed"
+	// ErrHIDDisconnected is reported after HID transport recovery failed.
+	ErrHIDDisconnected ErrorKind = "hid_disconnected"
 )
 
 // Error is a typed MNK failure used by adapters and providers.

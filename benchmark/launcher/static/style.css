@@ -393,6 +393,7 @@ a.btn-link::after { content: "\2197"; font-size: 0.85em; color: var(--ink-faint)
 .field { display: grid; gap: 0.3rem; min-width: 0; }
 .field > label, .field-label { font-weight: 500; font-size: var(--step--1); }
 .field-help { font-size: var(--step--1); color: var(--ink-faint); }
+.field-help a { color: var(--accent); }
 .hint { font-size: var(--step--1); color: var(--ink-soft); overflow-wrap: anywhere; }
 .req { color: var(--err); }
 
@@ -419,6 +420,53 @@ input::placeholder { color: var(--ink-faint); }
 input:focus-visible, select:focus-visible { border-color: var(--focus); outline-offset: 0; }
 input[aria-invalid="true"] { border-color: var(--err); }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 1rem; height: 1rem; }
+
+.image-picker { position: relative; min-width: 0; }
+#inst-image-ref { padding-right: 2.5rem; }
+#toggle-images {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  width: 2.25rem;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+#toggle-images:hover { color: var(--accent); background: var(--surface-sunk); }
+#toggle-images[aria-expanded="true"] svg { transform: rotate(180deg); }
+#published-images {
+  --row-height: 2.125rem;
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + 6px) 0 auto;
+  max-height: min(calc(6 * var(--row-height) + 0.5rem + 2px), var(--available-height, 100vh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.25rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+#published-images.above { top: auto; bottom: calc(100% + 6px); }
+#published-images [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  height: var(--row-height);
+  padding: 0 0.5rem;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+#published-images [role="option"]:hover { background: var(--surface-sunk); }
+#published-images [aria-selected="true"] { background: var(--accent-soft); }
+#published-images span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.image-tag { font-weight: 500; }
+.image-repo { margin-left: auto; color: var(--ink-soft); font-size: var(--step--1); }
+@media (max-width: 34rem) { .image-repo { display: none; } }
 
 .inline-row { display: flex; gap: 0.5rem; }
 .inline-row select { flex: 1; min-width: 0; }

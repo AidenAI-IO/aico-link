@@ -156,7 +156,8 @@ cat /userdata/agent/log/recap/*-"$task_id"-*.jsonl
 | 模型在给出回复或工具调用之前达到输出 token 上限（通常发生在推理过程中） | `Interrupt [output_truncated]`。空的模型轮次不会被保存，因此下一次请求可以继续对话。 |
 | 上下文预算、压缩或其他执行失败 | `Interrupt [execution_error]`。既没有回复也没有工具调用的模型轮次不会保存到历史中。 |
 | 用尽迭代或耗时预算，或连续解析失败 | 带有停止原因的 `Interrupt`。 |
-| 重复操作或工具结果停滞 | 循环防护添加提示，运行继续。 |
+| Device CLI 达到画面无变化次数上限或 HID 输入连接中断 | `Interrupt [device_no_effect]` 或 `Interrupt [hid_disconnected]`。 |
+| 其他重复操作或工具结果停滞 | 循环防护添加提示，运行继续。 |
 | 设备触控模式不兼容 | `Interrupt [device_mode_mismatch]`。 |
 | 运行时 panic | 在仍能持久化时写入 `Interrupt [panic]`；panic 会被重新抛出。 |
 | 进程意外退出且没有记录结束 | `Interrupt [agent_restart]`，在下一次后台输入之前恢复；完成情况未知。 |

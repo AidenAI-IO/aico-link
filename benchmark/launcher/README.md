@@ -81,9 +81,12 @@ instances need the launcher to renew their bridge route; see
    current checkout and tags the result `aico-link:local-<commit>`, with a
    `-dirty` suffix when the working tree has uncommitted changes or untracked
    files that `.gitignore` does not exclude (they are part of the build context). The build log is
-   shown while it runs. You can also enter any image reference instead; an image
-   with a registry or namespace (for example `registry.example/aico/aico-link:1.2`)
-   is pulled on first start.
+   shown while it runs. Alternatively, choose a published tag from
+   [GitHub Packages](https://github.com/AidenAI-IO/aico-link/pkgs/container/aico-link)
+   in **Or image reference**, or type any Docker image reference. The dropdown
+   shows six rows at a time. Scroll or type a version to find older tags. Clear the field
+   to use the local image again. Images with a registry or namespace are pulled
+   on first start if they are not already available locally.
 2. **Pick a bridge type** and fill in its fields. **Check** probes the host and
    reports what is missing.
 3. **Save and start.** The instance moves through `starting` (with the current
@@ -102,11 +105,13 @@ firmware, device audio, and Classic voice controls are excluded from both the
 navigation and the API. Select and reconnect ADB devices in the launcher. The
 overview links to the instance's published Agent Web port.
 
-Existing instances keep their saved image reference. Rebuild that same tag,
-then stop and start the instance to use this profile. If the rebuild produces a
-new tag, stop the instance, update its image reference under **Edit**, save, and
-start it again. Editing the existing instance preserves its data volume;
-creating a new instance from the new tag uses a separate data volume.
+After changing code, click **Reload** on the instance. The launcher stops the
+Agent and its managed bridge, builds from this checkout, then starts the same
+instance with the new local image. This replaces the saved image reference
+(even a registry image) but keeps the instance settings and data volume.
+Follow the build in **Logs > Launcher**. If the build fails, the instance stays
+down and keeps its previous image reference. Fix the problem and click **Reload**
+again, or use **Start** to run the saved image without rebuilding.
 
 A plain Compose sandbox retains its existing full configuration profile.
 
@@ -410,6 +415,10 @@ such as `registry-mirrors` in Docker Desktop's Docker Engine configuration.
 
 ## Troubleshooting
 
+- **The published image list is unavailable.** You can still paste an image
+  reference or build locally. The launcher tries anonymous GHCR access first.
+  For a private package, sign in to GitHub CLI (`gh`) with `read:packages`
+  access to list tags, and authenticate Docker with `ghcr.io` to pull images.
 - **The page says to open the URL printed by the launcher.** The browser has no
   valid cookie, usually because the launcher restarted and generated a new
   token. Open the URL from the latest launcher output.

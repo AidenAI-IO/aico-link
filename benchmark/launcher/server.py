@@ -74,7 +74,7 @@ class Launcher:
         )
         self.instances = InstanceManager(
             store=self.store, docker=self.docker, system=self.system, host=self.host,
-            state_dir=self.state_dir, repo_root=repo_root,
+            state_dir=self.state_dir, repo_root=repo_root, images=self.images,
         )
         self._repo_commit = repo_commit(self.system, repo_root)
 
@@ -151,6 +151,9 @@ def make_handler(app: Launcher, token: str, port_getter: Callable[[], int]):
     def r_state(h, m):
         return 200, app.state()
 
+    def r_published_images(h, m):
+        return 200, app.images.published_images()
+
     def r_build(h, m):
         body = body_of(h) or {}
         if not isinstance(body, dict):
@@ -183,6 +186,9 @@ def make_handler(app: Launcher, token: str, port_getter: Callable[[], int]):
     def r_start(h, m):
         return 202, app.instances.start(m["id"])
 
+    def r_reload(h, m):
+        return 202, app.instances.start(m["id"], rebuild=True)
+
     def r_stop(h, m):
         return 202, app.instances.stop(m["id"])
 
@@ -204,6 +210,7 @@ def make_handler(app: Launcher, token: str, port_getter: Callable[[], int]):
 
     routes: list[Route] = [
         ("GET", re.compile(r"^/api/state$"), r_state),
+        ("GET", re.compile(r"^/api/images/published$"), r_published_images),
         ("POST", re.compile(r"^/api/images/build$"), r_build),
         ("GET", re.compile(r"^/api/builds/(?P<id>[^/]+)$"), r_get_build),
         ("POST", re.compile(r"^/api/bridge-types/(?P<type>[^/]+)/probe$"), r_probe),
@@ -212,6 +219,7 @@ def make_handler(app: Launcher, token: str, port_getter: Callable[[], int]):
         ("PUT", re.compile(r"^/api/instances/(?P<id>[^/]+)$"), r_update),
         ("DELETE", re.compile(r"^/api/instances/(?P<id>[^/]+)$"), r_delete),
         ("POST", re.compile(r"^/api/instances/(?P<id>[^/]+)/start$"), r_start),
+        ("POST", re.compile(r"^/api/instances/(?P<id>[^/]+)/reload$"), r_reload),
         ("POST", re.compile(r"^/api/instances/(?P<id>[^/]+)/stop$"), r_stop),
         ("GET", re.compile(r"^/api/instances/(?P<id>[^/]+)/logs$"), r_logs),
         ("PUT", re.compile(r"^/api/settings$"), r_settings),

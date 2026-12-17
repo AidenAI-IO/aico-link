@@ -755,6 +755,13 @@ func (p *ADBProvider) DragRelease(ctx context.Context, x, y float64) error {
 	return nil
 }
 
+// DragActive reports whether a split drag still needs a release.
+func (p *ADBProvider) DragActive() bool {
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	return p.dragActive
+}
+
 func (p *ADBProvider) rejectActiveDrag(operation string) error {
 	p.touchMu.Lock()
 	defer p.touchMu.Unlock()

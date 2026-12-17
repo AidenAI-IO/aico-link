@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agenttask"
@@ -207,8 +208,45 @@ func taskNoticeText(task agenttask.Task) string {
 	return string(task.Status) + ": " + task.Prompt
 }
 
-// Direct speech bypasses the model that normally turns a private task update
-// into a reply. Never read the task prompt, identifiers or raw errors aloud.
+// A commentary event has one status and a bounded user-facing body. Leave
+// tasks that need another event in the queue until this one has played.
+func realtimeCommentaryBatch(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string, limit int) (content, status string, count int) {
+	var body strings.Builder
+	used := 0
+	for i, task := range tasks {
+		state := "completed"
+		switch {
+		case realtimeTaskAwaitsUserAction(task):
+			state = "in_progress"
+		case task.Status == agenttask.StatusFailed || task.Error != "":
+			state = "failed"
+		}
+		if i > 0 && status != state {
+			break
+		}
+		part := spokenRealtimeTaskUpdates(tasks[i:i+1], unheard, locale)
+		size := utf8.RuneCountInString(part)
+		if i > 0 {
+			size++ // separator
+		}
+		if limit > 0 && used+size > limit {
+			if i == 0 {
+				return limitRealtimeTaskField(part, limit-1), state, 1
+			}
+			break
+		}
+		if i > 0 {
+			body.WriteByte(' ')
+		}
+		body.WriteString(part)
+		used += size
+		status, count = state, i+1
+	}
+	return body.String(), status, count
+}
+
+// Direct speech and commentary need user-facing content. Never read the
+// task prompt, identifiers or raw errors aloud.
 func spokenRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string) string {
 	localized := func(zh, en string) string {
 		if strings.HasPrefix(strings.ToLower(locale), "zh") {

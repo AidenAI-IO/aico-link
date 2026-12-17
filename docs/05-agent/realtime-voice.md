@@ -78,6 +78,8 @@ them:
 | `ToolResultSender` | Return a tool result on the live connection |
 | `NotificationSender` | Speak prepared text directly, without starting a text conversation |
 | `TextSession` | Inject text and explicitly request a response |
+| `NotificationSession` | Request a spoken system reminder or task update independently of typed chat |
+| `CommentarySender` | Share user-facing progress or results without forcing a reply |
 | `ContextReplayer` | Restore recent user context after reconnecting |
 
 ## Shipped adapters
@@ -90,7 +92,7 @@ them:
 | Volcengine | JSON WebSocket | [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) (`1.3.0.0`); 20 ms frames of 16 kHz PCM16 in, 24 kHz PCM16 out. Supports paired conversation replay, Worker delegation and spoken notifications. No typed prompts or video frames. |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` protocol; input/output transcription and function responses; server VAD does not expose Aico speech boundary events |
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
-| Moss | JSON + binary WebSocket | MOSS-LIVE (`moss-live-1.0`); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acks; client tools via `attach_session` `delegation: {"type": "client"}`; sync tool calls keep the run open, and the adapter continues it with `response.create` naming the call IDs once `conversation.item.created` acknowledges every `function_call_output` (`response.done` is a call summary, not a terminal event); reserved names such as `web_search` are exported under an `aico_` alias; client tools are capped at 32; voice-only (no `/api/chat` text inject, no configurable `voice`, no camera/screen frames yet). `use_backend_agent` is ignored at runtime (effective `false`, stored value unchanged; Config Web hides the toggle). |
+| Moss | JSON + binary WebSocket | MOSS-Live 1.1 (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acks. Both tool modes register up to 128 [custom tools](https://platform.moss.cn/docs/reference/moss-live) through `session.update` without enabling Moss's separate delegation protocol. Reserved names such as `web_search` use an `aico_` alias. Sync calls keep the run open until `conversation.item.created` acknowledges each `function_call_output` and the adapter sends `response.create` with the call IDs. `response.done` is a call summary, not a terminal event. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames yet). |
 
 Speko is a control-plane adapter, not another PCM relay. Its lease wrapper
 emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay
@@ -117,6 +119,12 @@ non-suppressed response. Tool calls are executed by the background-capable
 realtime tool executor; tool results are sent back through
 `ToolResultSender`, and providers that require explicit continuation receive a
 new `CreateResponse` after all results for that response have arrived.
+
+With Moss Live, speaking over a reply stops playback but does not cancel tools
+already running, such as `shell`. The daemon sends late results with the
+original `call_id` and updates the original tool in chat. It does not restart
+the interrupted reply or request a spoken announcement. Explicit tool
+cancellation, the tool timeout, and session shutdown still stop execution.
 
 A tool that returns a visual observation, such as `screenshot` or a
 post-action screenshot, never sends its image to the model or the user context
@@ -181,6 +189,16 @@ Task updates and voice notifications are injected only when the session is
 idle. Notification responses are private speech responses: they are played
 through the speaker and acknowledged only after playback drains, but they are
 not added to user-visible conversation history.
+
+Text providers send a private item followed by a response request. Moss Live
+uses `session.commentary.append` for reminders and task reports, without
+`delegation_id` or a follow-up `response.create`. Each batch contains up to
+2,000 Unicode characters of user-facing text with one status: `completed`,
+`failed`, or `in_progress` for a request awaiting user action.
+`session.commentary.appended` confirms acceptance, not playback. If no reply
+starts within 15 seconds or the user speaks first, the update remains pending
+until the next turn. Moss decides whether to speak and how to phrase the reply.
+
 On the board, a final audio chunk makes the playback session read-only while
 it drains. The Agent skips keep-alives for that session and opens a new one
 for the next reply without ending the voice conversation.
@@ -196,8 +214,8 @@ When the user speaks over a result:
 
 - If none of the result has played yet, it is returned to the queue and told
   in full after the user is answered.
-- Otherwise a private note tells the model the user may have missed it and to
-  answer only what they said. The user's words then decide what happens to the
+- Otherwise the daemon records a private note about the interruption. It sends
+  this silent note only to providers with text input. The user's words then decide what happens to the
   result (decision op `interrupted_report`, see
   [Configuration](configuration.md)): if they want it, it is told again briefly
   once they are answered; if they do not, it is dropped; if that is unclear,

@@ -1061,6 +1061,7 @@ export const messages: Record<string, Record<string, string>> = {
       'MCP clients using this token disconnect immediately. This cannot be undone.',
     'mcp.revoked': 'Revoked',
     'advanced.terminal_hint': 'Device command line',
+    'advanced.terminal_password_required': 'Set a device password first',
     'model.delete_title': 'Delete the {{name}} configuration?',
     'model.delete_body':
       'Its saved API key and other connection details are removed too; you will need to set it up again.',
@@ -2389,6 +2390,7 @@ export const messages: Record<string, Record<string, string>> = {
     'mcp.revoke_body': '用这个令牌的 MCP 客户端会立即断开，且无法恢复。',
     'mcp.revoked': '已撤销',
     'advanced.terminal_hint': '设备命令行',
+    'advanced.terminal_password_required': '请先设置设备密码',
     'model.delete_title': '删除 {{name}} 的配置？',
     'model.delete_body': '已保存的 API Key 等连接信息会一并删除，之后需要重新配置。',
     'model.in_use': '使用中',

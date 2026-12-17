@@ -164,6 +164,10 @@
   background-color: var(--color-pressed);
 }
 
+.ds-row--disabled {
+  opacity: 0.5;
+}
+
 /*
  * A row laid out directly on a sheet's white panel rather than inside an inset
  * card: no fill of its own, and inset to the page margin.

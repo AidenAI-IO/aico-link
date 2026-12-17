@@ -118,6 +118,10 @@ type Capabilities struct {
 	// ExplicitToolContinuation means the caller must invoke CreateResponse
 	// after all results for a tool-bearing response have been sent.
 	ExplicitToolContinuation bool
+	// ToolsSurviveInterruption means a barge-in stops the reply, not its
+	// running tools. The adapter can accept their results by original call ID
+	// without resuming the interrupted reply.
+	ToolsSurviveInterruption bool
 	// ServerAuthoritativeInterruption means response output must remain active
 	// until the provider reports an interruption. A local microphone energy
 	// gate must not classify anonymous response output as stale on its own.
@@ -136,6 +140,8 @@ type Capabilities struct {
 	CanSendText                bool
 	CanSendNotification        bool
 	CanReplayContext           bool
+	// MaxCommentaryRunes bounds the user-facing content of one update.
+	MaxCommentaryRunes int
 }
 
 type SessionInfo struct {
@@ -263,10 +269,24 @@ type ToolResultSender interface {
 	SendToolResult(context.Context, string, string) error
 }
 
-// NotificationSender speaks the supplied text verbatim and starts a response
-// in one operation. It does not accept prompts or require CreateResponse.
+// NotificationSender submits a user-facing reminder. Sending is not delivery:
+// the caller still tracks playback.
 type NotificationSender interface {
 	SendNotification(context.Context, string) error
+}
+
+// NotificationSession can also generate a task report from private
+// instructions. Direct speech providers must only receive prepared text.
+type NotificationSession interface {
+	NotificationSender
+	SendTaskUpdate(ctx context.Context, instructions string) error
+}
+
+// CommentarySender shares user-facing progress or results. Unlike direct
+// synthesis, the provider decides whether and how to voice the update.
+type CommentarySender interface {
+	NotificationSender
+	SendCommentary(ctx context.Context, content, status string) error
 }
 
 // ResponseContinuer is an optional capability for providers that require an

@@ -221,11 +221,14 @@ class Store:
             lambda data: next((item for item in data["builds"] if item.get("id") == build_id), None)
         )
 
-    def put_build(self, record: dict[str, Any]) -> dict[str, Any]:
+    def put_build(self, record: dict[str, Any], *, instance: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Persist a build and its optional instance transition in a single write."""
         def mutate(data: dict[str, Any]) -> dict[str, Any]:
             builds = [item for item in data["builds"] if item.get("id") != record["id"]]
             builds.append(record)
             data["builds"] = builds[-MAX_STORED_BUILDS:]
+            if instance is not None:
+                data["instances"][instance["id"]] = instance
             return record
 
         return self.update(mutate)

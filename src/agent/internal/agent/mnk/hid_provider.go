@@ -341,6 +341,13 @@ func (p *HIDProvider) DragRelease(ctx context.Context, x, y float64) error {
 	})
 }
 
+// DragActive includes the outcome of cleanup even when the gesture returned an error.
+func (p *HIDProvider) DragActive() bool {
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	return p.dragActive
+}
+
 func (p *HIDProvider) rejectActiveDrag(operation string) error {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()

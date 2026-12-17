@@ -17,8 +17,7 @@ AGENT_TOML=${AGENT_TOML:-/userdata/agent/agent.toml}
 
 USB0_ADDR=192.168.42.1
 USB0_NETMASK=255.255.255.0
-# Locally-administered MACs (0x02 bit set, not multicast).
-ECM_HOST_MAC=02:aa:bb:cc:dd:01
+# Board-side address shared by the ECM function and the bridge.
 ECM_DEV_MAC=02:aa:bb:cc:dd:02
 
 BOOT_TIMELINE_HELPER=${BOOT_TIMELINE_HELPER:-/usr/lib/aico/aico-boot-timeline}
@@ -92,9 +91,7 @@ link_rndis() {
 	# The Microsoft OS descriptor selects the inbox RNDIS driver. The
 	# kernel descriptor expects its data interface at index 1.
 	rndis="$GADGET_DIR/functions/rndis.usb0"
-	mkdir "$rndis" || return 1
 	echo 'rndis%d' > "$rndis/ifname" || return 1
-	echo 02:aa:bb:cc:dd:03 > "$rndis/host_addr" || return 1
 	echo 02:aa:bb:cc:dd:04 > "$rndis/dev_addr" || return 1
 	echo RNDIS > "$rndis/os_desc/interface.rndis/compatible_id" || return 1
 	echo 5162001 > "$rndis/os_desc/interface.rndis/sub_compatible_id" || return 1
@@ -103,6 +100,37 @@ link_rndis() {
 	echo 1 > "$GADGET_DIR/os_desc/use" || return 1
 	ln -s "$GADGET_DIR/configs/c.1" "$GADGET_DIR/os_desc/c.1" || return 1
 	ln -s "$rndis" "$GADGET_DIR/configs/c.1/rndis.usb0"
+}
+
+# Some Android hosts track ethN only. A locally administered ECM address
+# can make cdc_ether name the interface usbN instead. Keep the two host
+# identities independent even when both drivers bind on the same host.
+host_mac() {
+	local mac="$1"
+	if [ -n "$mac" ]; then
+		if [ "${#mac}" -eq 17 ] &&
+			printf '%s\n' "$mac" | grep -Eiq '^[0-9a-f][048c](:[0-9a-f]{2}){5}$' &&
+			[ "$mac" != 00:00:00:00:00:00 ]; then
+			printf '%s\n' "$mac" | tr 'A-F' 'a-f'
+			return
+		fi
+		echo "Invalid $2: expected a globally administered unicast MAC; using default" >&2
+	fi
+	echo "$3"
+}
+
+configure_host_macs() {
+	local ecm_mac rndis_mac rndis_default=02:aa:bb:cc:dd:03
+	ecm_mac=$(host_mac "${AICO_ECM_HOST_MAC:-}" AICO_ECM_HOST_MAC 02:aa:bb:cc:dd:01) || return 1
+	echo "$ecm_mac" > "$GADGET_DIR/functions/ecm.usb0/host_addr" || return 1
+	if $bridged; then
+		rndis_mac=$(host_mac "${AICO_RNDIS_HOST_MAC:-}" AICO_RNDIS_HOST_MAC "$rndis_default") || return 1
+		if [ "$rndis_mac" = "$ecm_mac" ]; then
+			echo "Duplicate USB host MACs; using the RNDIS default" >&2
+			rndis_mac=$rndis_default
+		fi
+		echo "$rndis_mac" > "$GADGET_DIR/functions/rndis.usb0/host_addr" || return 1
+	fi
 }
 
 start() {
@@ -261,7 +289,10 @@ start() {
 
 	# CDC ECM function (usb0 on older kernels, ecm0 on the bridge)
 	mkdir -p "$GADGET_DIR/functions/ecm.usb0"
-	echo "$ECM_HOST_MAC" > "$GADGET_DIR/functions/ecm.usb0/host_addr"
+	if $bridged; then
+		mkdir "$GADGET_DIR/functions/rndis.usb0" || return 1
+	fi
+	configure_host_macs || return 1
 	echo "$ECM_DEV_MAC"  > "$GADGET_DIR/functions/ecm.usb0/dev_addr"
 
 	if $bridged; then

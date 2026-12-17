@@ -89,6 +89,7 @@
 [conversation_settings.termination_policy]
 # enabled = true
 # max_seconds = 0
+# device_no_effect_limit = 4
 # repeat_action_limit = 3
 # same_result_limit = 3
 # soft_notice_stall_score = 2

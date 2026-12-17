@@ -35,6 +35,7 @@ type deviceCLIToolEvidence struct {
 	IsError       bool           `json:"is_error"`
 	DurationMs    *int64         `json:"duration_ms,omitempty"`
 	NotDispatched bool           `json:"not_dispatched,omitempty"`
+	ErrorCode     string         `json:"error_code,omitempty"`
 }
 
 func (call deviceCLIToolEvidence) dispatchedUIAction() bool {
@@ -108,6 +109,7 @@ func deviceCLIFocusHint(ctx context.Context) *focusPointArgs {
 }
 
 type deviceCLICapture struct {
+	progress          deviceCLIProgress
 	calls             []deviceCLIToolEvidence
 	deferObservation  bool // foreground shell, not standalone HTTP
 	needsScreenshot   bool
@@ -599,6 +601,17 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		// Crop the full-resolution capture before the model frame is downscaled.
 		c.zoomFrame = cropCLIZoom(c.frame, *c.zoom)
 	}
+	// Grounding replaces ImageBytes. Preserve the original JPEG without copying it.
+	c.progress.finalJPEG = c.frame.ImageBytes
+	// A contact can outlive this shell's cleanup callback. Local providers
+	// also know when a failed gesture succeeded in releasing the contact.
+	if provider, ok := tools.MNKProvider().(interface{ DragActive() bool }); ok {
+		c.progress.dragHeld = provider.DragActive()
+	} else if touch, _ := tools.Get("touch_gesture"); touch != nil {
+		if action, ok := touch.(*postActionScreenshotTool); ok && action.dragHeld != nil {
+			c.progress.dragHeld = action.dragHeld.Load()
+		}
+	}
 	// Ground only the final model-facing frame.
 	// Keep the original capture if the detector is absent or fails.
 	if tools.UIGroundingEnabled() && c.frame.Result.Grounding == nil {
@@ -642,6 +655,9 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 	}
 	if err == nil {
 		evidence.DurationMs = &result.DurationMs
+	}
+	if result.ToolError != nil {
+		evidence.ErrorCode = result.ToolError.Code
 	}
 	c.calls = append(c.calls, evidence)
 	if report != nil {
@@ -806,6 +822,9 @@ func deviceCLIStateMessages(frame visualScreenshotObservation, zoom deviceCLIZoo
 		return nil
 	}
 	caption := "Device CLI screenshot. Normalize coordinates within this image."
+	if changed := frame.Result.ScreenChanged; changed != nil {
+		caption += fmt.Sprintf(" screen_changed=%t.", *changed)
+	}
 	if stable := frame.Result.ScreenStable; stable != nil && !*stable {
 		caption += " The stability check timed out. The screen may still be moving; inspect the image before acting."
 	}

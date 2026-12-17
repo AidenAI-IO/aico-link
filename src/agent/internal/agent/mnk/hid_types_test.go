@@ -1,6 +1,7 @@
 package mnk
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"os"
@@ -38,6 +39,28 @@ func TestHIDDeviceWriteRetriesAfterEndpointShutdown(t *testing.T) {
 	}
 	if second.writeCount != 1 {
 		t.Fatalf("second writer writeCount = %d, want 1", second.writeCount)
+	}
+}
+
+func TestHIDDeviceWritePreservesDisconnectAfterFailedRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		reopenErr, writeErr error
+	}{
+		{"reopen fails", os.ErrPermission, nil},
+		{"retry times out", nil, os.ErrDeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dev := NewHIDDeviceWithOpener("fake-hid", func(string) (io.WriteCloser, error) {
+				return &fakeHIDWriteCloser{writeErr: tc.writeErr}, tc.reopenErr
+			})
+			dev.file = &fakeHIDWriteCloser{writeErr: syscall.EPIPE}
+			err := dev.Write([]byte{1})
+			if e := AsError(err); e == nil || e.Kind != ErrHIDDisconnected || !errors.Is(err, syscall.EPIPE) ||
+				!errors.Is(err, cmp.Or(tc.reopenErr, tc.writeErr)) {
+				t.Fatalf("expected a disconnect preserving both causes, got %v", err)
+			}
+		})
 	}
 }
 
@@ -256,7 +279,7 @@ func TestHIDDeviceOpenReportsUSBCompositeRefreshFailure(t *testing.T) {
 	})
 
 	err := dev.Write([]byte{1})
-	if err == nil || !strings.Contains(err.Error(), "USB composite refresh failed") || !strings.Contains(err.Error(), syscall.ENXIO.Error()) {
+	if e := AsError(err); e == nil || e.Kind != ErrHIDDisconnected || !errors.Is(err, syscall.ENXIO) || !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Write error = %v, want refresh failure that keeps the original ENXIO", err)
 	}
 	if openCount != 1 {

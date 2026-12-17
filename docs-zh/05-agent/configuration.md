@@ -455,6 +455,7 @@ Classic STT 的 Agent 轮次使用主模型的 `max_response_tokens` 输出限�
 [conversation_settings.termination_policy]
 enabled = true
 max_seconds = 0
+device_no_effect_limit = 4
 repeat_action_limit = 3
 same_result_limit = 3
 soft_notice_stall_score = 2
@@ -467,6 +468,7 @@ parse_failure_limit = 3
 | --- | --- | --- |
 | `enabled` | `true` | 启用循环提示以及执行预算和解析失败检查 |
 | `max_seconds` | `0` | 每条指令的实际耗时预算。`0` 表示禁用。收到并处理用户引导后重新计时 |
+| `device_no_effect_limit` | `4` | 前台 Device CLI 调用连续发出界面操作但画面无变化时，达到此次数即停止。达到一半时提醒模型。 |
 | `repeat_action_limit` | `3` | 非 UI 循环触发更强提示所需的重复调用次数 |
 | `same_result_limit` | `3` | 判定为停滞所需的相同结果次数 |
 | `soft_notice_stall_score` | `2` | 触发一次策略调整提示的停滞分数 |
@@ -476,7 +478,9 @@ parse_failure_limit = 3
 
 三个停滞分数阈值必须满足 `soft_notice_stall_score < restrict_tools_stall_score < terminate_stall_score`。
 
-当 UI 操作完全重复上一个 UI 操作且画面不变时，循环防护才计数。中间调用 `screenshot` 或 `shell` 不会重置计数。第二次相同的 UI 操作会为这一串重复操作添加一条提示。改变操作或画面会开始新的计数。
+后台 Agent 使用 [Device CLI](device-cli.md) 时，默认连续两次操作后画面无变化就提醒模型，四次后停止。画面发生变化（包括稍后通过 `look` 或 `wait` 观察到的变化）或收到新的用户引导时，计数清零。单纯观察不会增加计数。如果 HID 驱动尝试恢复后仍报告输入连接中断，即使 shell 返回成功，Agent 也会在本次 shell 结束时停止。
+
+直接调用 UI 工具时，只有完全重复上一个 UI 操作且画面不变，循环防护才计数。中间调用 `screenshot` 或 `shell` 不会重置计数。第二次相同的 UI 操作会为这一串重复操作添加一条提示。改变操作或画面会开始新的计数。
 
 对其他工具，重复相同调用增加 1 分，再次获得相同结果增加 2 分。相同截图视为相同结果。新结果重置分数。防护在 `soft_notice_stall_score` 和 `restrict_tools_stall_score` 时添加提示。迭代上限、耗时预算、取消和连续解析失败仍可停止运行。
 
@@ -816,7 +820,7 @@ provider = "speko-main"
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
 | `realtime_protocol` | OpenAI | OpenAI Realtime 线路 schema：空值或 `ga`（默认）使用当前 GA 会话负载；`legacy`（别名 `beta`）使用某些兼容网关所需的较旧的 `modalities`、`input_audio_format` 和 `output_audio_format` 字段。请显式设置；永远不会根据端点 URL 推断协议。 |
-| `use_backend_agent` | 实时模式（`[voice_settings.realtime]`） | 控制工具归属：省略/`true`（默认）会启用后台 Agent 并暴露其通信工具（`*_agent_task`）；省略时如果后台模型（`[model_settings.model]`）没有可用凭据，运行时会回退为 `false`，以免委派的任务失败；`false` 会禁用 Agent 通信工具，并将原本由后台 Agent 直接使用的运行时工具暴露给实时语音模型。此设置不控制提供商的推理，推理仍是提供商/模型的能力。Moss Live 始终以有效值 `false` 运行（不注入任务更新文本），但不改写已存储的值，会隐藏 Config Web 开关，并且在没有后台 Agent 运行时仍将客户端工具上限设为 32 个（目录更大时丢弃优先级较低的工具）。 |
+| `use_backend_agent` | 实时模式（`[voice_settings.realtime]`） | 控制所有实时提供商（包括 Moss Live）的工具归属。`true` 启用后端 Agent 并暴露其通信工具（`*_agent_task`）。`false` 将 `shell` 等受支持的运行时工具直接交给实时模型，不提供任务委派工具。省略时，只有后端模型（`[model_settings.model]`）配置了可用凭据或无需凭据时才启用委派。此设置不控制提供商的推理能力。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |
