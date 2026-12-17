@@ -105,6 +105,35 @@ func TestRealtimeApplyResultGate(t *testing.T) {
 	}
 }
 
+func TestRealtimeOutcomeRulesAreStatusBacked(t *testing.T) {
+	t.Parallel()
+	if len(realtimeOutcomeRules) == 0 {
+		t.Fatal("expected outcome rules")
+	}
+	seen := map[realtimeOutcomeClaim]bool{}
+	for _, rule := range realtimeOutcomeRules {
+		if rule.Claim == realtimeOutcomeNone {
+			t.Fatalf("rule must not use none claim: %+v", rule)
+		}
+		if !realtimeTaskIsTerminal(rule.RequiredStatus) {
+			t.Fatalf("rule required status must be terminal: %+v", rule)
+		}
+		if len(rule.Phrases) == 0 {
+			t.Fatalf("rule needs detection phrases: %+v", rule)
+		}
+		if seen[rule.Claim] {
+			t.Fatalf("duplicate outcome rule for claim %d", rule.Claim)
+		}
+		seen[rule.Claim] = true
+		if !realtimeOutcomeClaimAllowed(rule.Claim, []agenttask.Task{{ID: "t", Status: rule.RequiredStatus}}) {
+			t.Fatalf("claim %d should pass with matching status", rule.Claim)
+		}
+		if realtimeOutcomeClaimAllowed(rule.Claim, []agenttask.Task{{ID: "t", Status: agenttask.StatusRunning}}) {
+			t.Fatalf("claim %d should fail without matching status", rule.Claim)
+		}
+	}
+}
+
 func TestRealtimeEndConversationToolMentionsChineseExitPhrases(t *testing.T) {
 	t.Parallel()
 	var description string

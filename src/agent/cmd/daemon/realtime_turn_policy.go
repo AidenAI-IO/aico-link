@@ -91,8 +91,8 @@ var realtimeConversationExitPhrases = map[string]struct{}{
 
 
 // realtimeOutcomeClaim is a terminal-result statement detected in realtime
-// output. Detection is only used to decide whether the result gate must check
-// task status; approval still comes from status fields.
+// output. Detection only selects which status rule to apply; approval still
+// comes from task status fields.
 type realtimeOutcomeClaim int
 
 const (
@@ -102,15 +102,68 @@ const (
 	realtimeOutcomeFailed
 )
 
+// realtimeOutcomeRule binds one class of terminal claim to the task status
+// evidence required before that claim may be delivered. Add rows here to cover
+// new terminal outcomes without changing the gate loop.
+type realtimeOutcomeRule struct {
+	Claim                 realtimeOutcomeClaim
+	RequiredStatus        agenttask.Status
+	Phrases               []string
+	ForbidWhileUnfinished bool
+}
+
+// Order matters for detection: more specific terminal claims first.
+var realtimeOutcomeRules = []realtimeOutcomeRule{
+	{
+		Claim:          realtimeOutcomeCancelled,
+		RequiredStatus: agenttask.StatusCancelled,
+		Phrases: []string{
+			"icancelled", "ihavecancelled", "cancelledthe", "canceledthe",
+			"itwascancelled", "itwascanceled", "hasbeencancelled", "hasbeencanceled",
+			"wontbeposted", "willnotbeposted", "wonotpost", "wontpost",
+			"已取消", "已经取消", "取消了", "取消成功", "不会发送", "不会再发", "已停止",
+		},
+	},
+	{
+		Claim:          realtimeOutcomeFailed,
+		RequiredStatus: agenttask.StatusFailed,
+		Phrases: []string{
+			"ifailed", "ithasfailed", "taskfailed", "failedto",
+			"失败了", "已经失败", "未能完成", "没能完成",
+		},
+	},
+	{
+		Claim:                 realtimeOutcomeCompleted,
+		RequiredStatus:        agenttask.StatusCompleted,
+		ForbidWhileUnfinished: true,
+		Phrases: []string{
+			"iveposted", "ihaveposted", "iposted", "postedthe", "postedasilent",
+			"ivesent", "ihavesent", "isent", "sentthe",
+			"ivedone", "ihavedone", "itsdone", "itisdone", "alldone",
+			"completedthe", "ifinished", "ivefinished",
+			"已发送", "已经发送", "已发出", "发完了", "发出去了",
+			"已完成", "已经完成", "做完了", "弄好了",
+			"已发布", "已经发布", "通知已发", "通知发了",
+		},
+	},
+}
+
+func realtimeTaskIsTerminal(status agenttask.Status) bool {
+	switch status {
+	case agenttask.StatusCancelled, agenttask.StatusFailed, agenttask.StatusCompleted:
+		return true
+	default:
+		return false
+	}
+}
+
 func realtimeNonTerminalTasks(tasks []agenttask.Task) []agenttask.Task {
 	var out []agenttask.Task
 	for _, task := range tasks {
-		switch task.Status {
-		case agenttask.StatusCancelled, agenttask.StatusFailed, agenttask.StatusCompleted:
+		if realtimeTaskIsTerminal(task.Status) {
 			continue
-		default:
-			out = append(out, task)
 		}
+		out = append(out, task)
 	}
 	return out
 }
@@ -124,6 +177,15 @@ func realtimeHasStatus(tasks []agenttask.Task, status agenttask.Status) bool {
 	return false
 }
 
+func realtimeOutcomeRuleForClaim(claim realtimeOutcomeClaim) (realtimeOutcomeRule, bool) {
+	for _, rule := range realtimeOutcomeRules {
+		if rule.Claim == claim {
+			return rule, true
+		}
+	}
+	return realtimeOutcomeRule{}, false
+}
+
 // realtimeDetectOutcomeClaim reports whether output explicitly claims a
 // terminal task outcome. Acceptance / "working on it" language is ignored.
 func realtimeDetectOutcomeClaim(text string) realtimeOutcomeClaim {
@@ -131,44 +193,28 @@ func realtimeDetectOutcomeClaim(text string) realtimeOutcomeClaim {
 	if normalized == "" {
 		return realtimeOutcomeNone
 	}
-	for _, phrase := range realtimeCancelledClaimPhrases {
-		if strings.Contains(normalized, phrase) {
-			return realtimeOutcomeCancelled
-		}
-	}
-	for _, phrase := range realtimeFailedClaimPhrases {
-		if strings.Contains(normalized, phrase) {
-			return realtimeOutcomeFailed
-		}
-	}
-	for _, phrase := range realtimeCompletedClaimPhrases {
-		if strings.Contains(normalized, phrase) {
-			return realtimeOutcomeCompleted
+	for _, rule := range realtimeOutcomeRules {
+		for _, phrase := range rule.Phrases {
+			if strings.Contains(normalized, phrase) {
+				return rule.Claim
+			}
 		}
 	}
 	return realtimeOutcomeNone
 }
 
-var realtimeCompletedClaimPhrases = []string{
-	"iveposted", "ihaveposted", "iposted", "postedthe", "postedasilent",
-	"ivesent", "ihavesent", "isent", "sentthe",
-	"ivedone", "ihavedone", "itsdone", "itisdone", "alldone",
-	"completedthe", "ifinished", "ivefinished",
-	"已发送", "已经发送", "已发出", "发完了", "发出去了",
-	"已完成", "已经完成", "做完了", "弄好了",
-	"已发布", "已经发布", "通知已发", "通知发了",
-}
-
-var realtimeCancelledClaimPhrases = []string{
-	"icancelled", "ihavecancelled", "cancelledthe", "canceledthe",
-	"itwascancelled", "itwascanceled", "hasbeencancelled", "hasbeencanceled",
-	"wontbeposted", "willnotbeposted", "wonotpost", "wontpost",
-	"已取消", "已经取消", "取消了", "取消成功", "不会发送", "不会再发", "已停止",
-}
-
-var realtimeFailedClaimPhrases = []string{
-	"ifailed", "ithasfailed", "taskfailed", "failedto",
-	"失败了", "已经失败", "未能完成", "没能完成",
+func realtimeOutcomeClaimAllowed(claim realtimeOutcomeClaim, tasks []agenttask.Task) bool {
+	rule, ok := realtimeOutcomeRuleForClaim(claim)
+	if !ok {
+		return true
+	}
+	if !realtimeHasStatus(tasks, rule.RequiredStatus) {
+		return false
+	}
+	if rule.ForbidWhileUnfinished && len(realtimeNonTerminalTasks(tasks)) > 0 {
+		return false
+	}
+	return true
 }
 
 // realtimeApplyResultGate validates a candidate realtime delivery against task
@@ -179,22 +225,10 @@ func realtimeApplyResultGate(text string, tasks []agenttask.Task) (string, bool)
 	if claim == realtimeOutcomeNone {
 		return text, false
 	}
-	unfinished := realtimeNonTerminalTasks(tasks)
-	switch claim {
-	case realtimeOutcomeCompleted:
-		if !realtimeHasStatus(tasks, agenttask.StatusCompleted) || len(unfinished) > 0 {
-			return realtimeSafeProgressReply(), true
-		}
-	case realtimeOutcomeCancelled:
-		if !realtimeHasStatus(tasks, agenttask.StatusCancelled) {
-			return realtimeSafeProgressReply(), true
-		}
-	case realtimeOutcomeFailed:
-		if !realtimeHasStatus(tasks, agenttask.StatusFailed) {
-			return realtimeSafeProgressReply(), true
-		}
+	if realtimeOutcomeClaimAllowed(claim, tasks) {
+		return text, false
 	}
-	return text, false
+	return realtimeSafeProgressReply(), true
 }
 
 func realtimeSafeProgressReply() string {
