@@ -727,12 +727,12 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 对于具备文本输入能力的提供商，`/api/chat` 可以启动会话，并将排队的文本作为其第一条用户消息发送。Speko S2S 以音频为先；它所委托的原生提供商可能暴露可选的文本能力，但开发板麦克风路径仍是标准的全双工路径。所选的直连提供商负责轮次检测和打断；Speko 不中继 PCM，也不会另外合成一个 VAD 循环。
 使用 `input_mode = "stt"` 可选择现有的 VAD/STT/LLM/TTS 唤醒循环。
 当 `agent.input_mode = "realtime"` 时，Config Web 会渲染选择器。提供商凭据和模型设置位于 `[voice_settings.realtime.providers.<name>]` 中，因此切换选择器永远不会覆盖其他提供商已保存的配置。
-当前的适配器包括 Qwen、Speko S2S、OpenAI Realtime、Google Gemini Live 和 xAI Grok Voice。
+当前的适配器包括 Qwen、Speko S2S、OpenAI Realtime、Google Gemini Live、xAI Grok Voice、Moss Live 和火山引擎 Seed Realtime。
 会话始终以内置的实时语音指令开始。如果 `[conversation_settings.agent].prompt` 非空，它会被追加在该基础指令之后，而不会替换它。
 
 | 字段 | 默认值 | 说明 |
 | ----- | ------- | ----------- |
-| `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍接受裸值 `qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
+| `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍可直接填写适配器类型。 |
 | `enable_speech_emotion` | `true` | 启用实时语音情感（发送给 Qwen）。省略时守护进程发送 `true`；设为 `false` 可关闭。 |
 | `input_audio_format` / `output_audio_format` | `pcm` | 实时语音 API 接受的音频格式。 |
 
@@ -781,13 +781,28 @@ type = "moss"
 api_key = "$MOSS_API_KEY"
 model = "moss-live-1.0"
 
+[voice_settings.realtime.providers.seed]
+type = "volcengine"
+api_key = "$VOLCENGINE_SPEECH_API_KEY"
+model = "1.3.0.0"
+voice = "zh_female_xiaohe_jupiter_bigtts"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
 
+要使用[豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)，
+请将上面的选择改为 `provider = "seed"`，或在 Config Web 中选择**火山引擎 · 豆包 Seed Realtime**。
+请使用**火山引擎语音服务的 API Key**，而不是方舟模型的密钥。
+示例中的模型和音色均为默认值。适配器连接到
+`wss://openspeech.bytedance.com/api/v3/realtime`，支持自定义音色 ID。
+请使用设备或浏览器的麦克风对话；不支持文字提问。
+配置后端模型后，Seed 可以把任务委派给 Worker，并在通话中主动播报结果。
+任务汇报和语音通知均使用 `speech_text_buffer.commit`，无需用户再次开口。
+
 | 字段 | 提供商 | 说明 |
 | ----- | --------- | ----------- |
-| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai` 或 `moss`。 |
+| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss` 或 `volcengine`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
 | `voice` | Qwen | `qwen3.8-omni-flash-realtime` 的默认音色为 `Tina`，旧模型的默认音色为 `longanqian`。 |
@@ -799,7 +814,7 @@ provider = "speko-main"
 | `turn_detection_eagerness` | OpenAI 的 `semantic_vad` | `auto`（默认，等同 `medium`）、`low`、`medium` 或 `high`。`low` 让用户慢慢说，`high` 更快结束轮次。未选中模式的设置会保留，但不会发送。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
 | `realtime_protocol` | OpenAI | OpenAI Realtime 线路 schema：空值或 `ga`（默认）使用当前 GA 会话负载；`legacy`（别名 `beta`）使用某些兼容网关所需的较旧的 `modalities`、`input_audio_format` 和 `output_audio_format` 字段。请显式设置；永远不会根据端点 URL 推断协议。 |
 | `use_backend_agent` | 实时模式（`[voice_settings.realtime]`） | 控制所有实时提供商（包括 Moss Live）的工具归属。`true` 启用后端 Agent 并暴露其通信工具（`*_agent_task`）。`false` 将 `shell` 等受支持的运行时工具直接交给实时模型，不提供任务委派工具。省略时，只有后端模型（`[model_settings.model]`）配置了可用凭据或无需凭据时才启用委派。此设置不控制提供商的推理能力。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |

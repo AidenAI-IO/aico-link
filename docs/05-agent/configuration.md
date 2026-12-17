@@ -1052,14 +1052,14 @@ Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen, Speko S2S, OpenAI Realtime, Google Gemini Live, and xAI Grok Voice.
+The current adapters are Qwen, Speko S2S, OpenAI Realtime, Google Gemini Live, xAI Grok Voice, Moss Live, and Volcengine Seed Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
 
 | Field | Default | Description |
 | ----- | ------- | ----------- |
-| `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss` values remain accepted for compatibility. |
+| `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare adapter types remain accepted for compatibility. |
 | `enable_speech_emotion` | `true` | Enable realtime speech emotion (sent to Qwen). When omitted, the daemon sends `true`; set `false` to disable it. |
 | `input_audio_format` / `output_audio_format` | `pcm` | Audio formats accepted by the realtime API. |
 
@@ -1110,13 +1110,29 @@ type = "moss"
 api_key = "$MOSS_API_KEY"
 model = "moss-live-1.0"
 
+[voice_settings.realtime.providers.seed]
+type = "volcengine"
+api_key = "$VOLCENGINE_SPEECH_API_KEY"
+model = "1.3.0.0"
+voice = "zh_female_xiaohe_jupiter_bigtts"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
 
+To use [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md),
+select `provider = "seed"` above or choose **Volcengine · Doubao Seed Realtime**
+in Config Web. Use a **Volcengine Speech API key**, not an Ark model key.
+The model and voice shown are the defaults. The adapter connects to
+`wss://openspeech.bytedance.com/api/v3/realtime` and accepts a custom voice ID.
+Use the device or browser microphone; typed prompts are not supported.
+With a backend model configured, Seed can delegate tasks to Workers and
+announce the results during the call. It uses `speech_text_buffer.commit`
+for both task reports and voice notifications, without another user turn.
+
 | Field | Providers | Description |
 | ----- | --------- | ----------- |
-| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, or `moss`. |
+| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, or `volcengine`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
 | `voice` | Qwen | The default voice is `Tina` for `qwen3.8-omni-flash-realtime` and `longanqian` for older models. |
@@ -1128,7 +1144,7 @@ provider = "speko-main"
 | `turn_detection_eagerness` | OpenAI `semantic_vad` | `auto` (default, same as `medium`), `low`, `medium`, or `high`. `low` lets the user take their time; `high` ends turns sooner. Settings for the mode that is not selected stay stored but are not sent. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
 | `realtime_protocol` | OpenAI | OpenAI Realtime wire schema: empty or `ga` (default) uses the current GA session payload; `legacy` (alias `beta`) uses the older `modalities`, `input_audio_format`, and `output_audio_format` fields required by some compatible gateways. Set this explicitly; the endpoint URL is never used to infer the protocol. |
 | `use_backend_agent` | realtime mode (`[voice_settings.realtime]`) | Controls tool ownership for every realtime provider, including Moss Live. `true` enables the backend agent and exposes its communication tools (`*_agent_task`). `false` gives the realtime model the supported runtime tools directly, including `shell`, instead of task delegation tools. When omitted, the runtime enables delegation only if the backend model (`[model_settings.model]`) has a usable credential or needs none. This setting does not control provider reasoning. |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |

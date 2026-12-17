@@ -1,12 +1,13 @@
 package realtimevoice
 
 const (
-	ProviderQwen   = "qwen"
-	ProviderSpeko  = "speko"
-	ProviderOpenAI = "openai"
-	ProviderGemini = "gemini"
-	ProviderXAI    = "xai"
-	ProviderMoss   = "moss"
+	ProviderQwen       = "qwen"
+	ProviderSpeko      = "speko"
+	ProviderOpenAI     = "openai"
+	ProviderGemini     = "gemini"
+	ProviderXAI        = "xai"
+	ProviderMoss       = "moss"
+	ProviderVolcengine = "volcengine"
 )
 
 type ProviderDescriptor struct {
@@ -14,6 +15,10 @@ type ProviderDescriptor struct {
 	Label            string
 	ModelPlaceholder string
 	VoicePlaceholder string
+	// A voice-only provider can still speak asynchronous task updates
+	// through NotificationSender, without accepting arbitrary user text.
+	VoiceOnly     bool
+	NoTaskUpdates bool
 }
 
 var providerDescriptors = []ProviderDescriptor{
@@ -22,7 +27,8 @@ var providerDescriptors = []ProviderDescriptor{
 	{Name: ProviderOpenAI, Label: "OpenAI Realtime", ModelPlaceholder: DefaultOpenAIRealtimeModel, VoicePlaceholder: "alloy"},
 	{Name: ProviderGemini, Label: "Google Gemini Live", ModelPlaceholder: DefaultGeminiLiveModel, VoicePlaceholder: "Puck"},
 	{Name: ProviderXAI, Label: "xAI Grok Voice", ModelPlaceholder: DefaultXAIRealtimeModel, VoicePlaceholder: "eve"},
-	{Name: ProviderMoss, Label: "MOSS Live", ModelPlaceholder: DefaultMossLiveModel},
+	{Name: ProviderMoss, Label: "MOSS Live", ModelPlaceholder: DefaultMossLiveModel, VoiceOnly: true},
+	{Name: ProviderVolcengine, Label: "Volcengine · Doubao Seed Realtime", ModelPlaceholder: DefaultSeedRealtimeModel, VoicePlaceholder: DefaultSeedRealtimeVoice, VoiceOnly: true},
 }
 
 func ProviderDescriptors() []ProviderDescriptor {

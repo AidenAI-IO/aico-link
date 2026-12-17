@@ -111,8 +111,8 @@ type Conversation struct {
 	ToolResultSender               ToolResultSender
 	ImageToolResultSender          ImageToolResultSender
 	ResponseContinuer              ResponseContinuer
-	NotificationSession            NotificationSession
 	TextSession                    TextSession
+	NotificationSender             NotificationSender
 	ContextReplayer                ContextReplayer
 }
 
@@ -181,9 +181,9 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)
 	conversation.TextSession, _ = raw.(TextSession)
-	conversation.NotificationSession, _ = raw.(NotificationSession)
-	if conversation.NotificationSession == nil && conversation.TextSession != nil {
-		conversation.NotificationSession = textNotifications{conversation.TextSession}
+	conversation.NotificationSender, _ = raw.(NotificationSender)
+	if conversation.NotificationSender == nil && conversation.TextSession != nil {
+		conversation.NotificationSender = textNotifications{conversation.TextSession}
 	}
 	conversation.ContextReplayer, _ = raw.(ContextReplayer)
 	return conversation
@@ -251,8 +251,8 @@ func newManagedSession(raw Session, media DeviceMediaConfig) (*managedSession, e
 	_, capabilities.CanSendToolResult = raw.(ToolResultSender)
 	_, capabilities.CanContinueResponse = raw.(ResponseContinuer)
 	_, capabilities.CanSendText = raw.(TextSession)
-	_, nativeNotifications := raw.(NotificationSession)
-	capabilities.CanSendNotifications = nativeNotifications || capabilities.CanSendText
+	_, capabilities.CanSendNotification = raw.(NotificationSender)
+	capabilities.CanSendNotification = capabilities.CanSendNotification || capabilities.CanSendText
 	_, capabilities.CanReplayContext = raw.(ContextReplayer)
 	info := rawInfo
 	info.InputAudioFormat = deviceInput

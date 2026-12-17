@@ -449,6 +449,9 @@ type VoiceModelConfig struct {
 	// the backend agent. When disabled, the runtime tools that the backend agent
 	// would otherwise use are exposed directly to the realtime model. Provider
 	// reasoning is determined independently by the provider/model.
+	// Runtime decisions should use Config.UseBackendAgentEffective so providers
+	// that cannot support backend delegation stay foreground-only
+	// without rewriting this stored value.
 	UseBackendAgent      bool   `toml:"use_backend_agent,omitempty"`
 	ActiveProviderRecord string `toml:"-"`
 }
@@ -471,10 +474,20 @@ func (c Config) usesBackendAgent() bool {
 	return c.InputModeOrDefault() != "realtime" || c.UseBackendAgentEffective()
 }
 
-// UseBackendAgentEffective uses the same tool mode for every realtime provider.
-// applyBackendAgentDefault resolves an omitted setting when loading the config.
+// RealtimeVoiceOnly identifies providers that cannot accept typed prompts.
+func (c Config) RealtimeVoiceOnly() bool {
+	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
+	return descriptor.VoiceOnly
+}
+
+func (c Config) RealtimeSupportsTaskUpdates() bool {
+	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
+	return !descriptor.NoTaskUpdates
+}
+
+// UseBackendAgentEffective preserves the stored preference across providers.
 func (c Config) UseBackendAgentEffective() bool {
-	return c.VoiceModel.UseBackendAgent
+	return c.VoiceModel.UseBackendAgent && c.RealtimeSupportsTaskUpdates()
 }
 
 func (c VoiceModelConfig) Enabled() bool { return strings.TrimSpace(c.APIKey) != "" }

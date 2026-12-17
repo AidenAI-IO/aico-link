@@ -790,7 +790,7 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 	if !conversation.Info().Capabilities.CanSendToolResult {
 		t.Fatal("expected CanSendToolResult after ToolResultSender stub")
 	}
-	if !conversation.Info().Capabilities.CanSendNotifications || conversation.NotificationSession == nil {
+	if _, ok := conversation.NotificationSender.(NotificationSession); !conversation.Info().Capabilities.CanSendNotification || !ok {
 		t.Fatal("voice-only Moss session cannot announce updates")
 	}
 	if conversation.Info().Capabilities.CanSendText || conversation.TextSession != nil {

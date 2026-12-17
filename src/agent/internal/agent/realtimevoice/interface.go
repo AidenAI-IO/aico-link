@@ -130,13 +130,16 @@ type Capabilities struct {
 	// buffered input became a user turn. The caller must not promote local audio
 	// energy into a pending input turn for admission decisions.
 	ServerAuthoritativeTurnDetection bool
-	CanCommitInputTurn               bool
-	CanInterruptResponse             bool
-	CanSendToolResult                bool
-	CanContinueResponse              bool
-	CanSendNotifications             bool
-	CanSendText                      bool
-	CanReplayContext                 bool
+	// InputTranscriptDisplayOnly keeps ASR captions out of turn admission,
+	// response suppression and local conversation-exit decisions.
+	InputTranscriptDisplayOnly bool
+	CanCommitInputTurn         bool
+	CanInterruptResponse       bool
+	CanSendToolResult          bool
+	CanContinueResponse        bool
+	CanSendText                bool
+	CanSendNotification        bool
+	CanReplayContext           bool
 	// MaxNotificationRunes bounds one request, including instructions.
 	// Zero means the provider does not specify a limit.
 	MaxNotificationRunes int
@@ -267,19 +270,25 @@ type ToolResultSender interface {
 	SendToolResult(context.Context, string, string) error
 }
 
+// NotificationSender requests a verbatim reading in one operation. Sending
+// is not delivery: the caller still tracks playback.
+type NotificationSender interface {
+	SendNotification(context.Context, string) error
+}
+
+// NotificationSession can also generate a task report from private
+// instructions. Direct speech providers must only receive prepared text.
+type NotificationSession interface {
+	NotificationSender
+	SendTaskUpdate(ctx context.Context, instructions string) error
+}
+
 // ResponseContinuer is an optional capability for providers that require an
 // explicit follow-up after client tool results (or similar deferred turns).
 // It is independent from text injection: a voice-only adapter may continue
 // tool turns without accepting SendText.
 type ResponseContinuer interface {
 	CreateResponse(context.Context) error
-}
-
-// NotificationSession requests a reply without requiring typed chat or
-// history replay. Sending is not delivery: the caller still tracks playback.
-type NotificationSession interface {
-	SendNotification(ctx context.Context, text string) error
-	SendTaskUpdate(ctx context.Context, instructions string) error
 }
 
 // TextSession is an optional capability for injecting text and explicitly
@@ -302,6 +311,9 @@ type ContextReplayer interface {
 type ContextItem struct {
 	Role    string
 	Content string
+	// ReplayReference marks daemon-generated notices, transcripts and time notes.
+	// Pair-only providers must not mistake these for unanswered user turns.
+	ReplayReference bool
 	// Images go with a user message, after Content, for a session whose
 	// model SupportsImageInput reports. Other adapters ignore them.
 	Images    []Image

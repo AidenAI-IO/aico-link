@@ -1120,7 +1120,7 @@ func TestRealtimeChatAdmissionStartsTextDuringFarewellDrain(t *testing.T) {
 
 func TestRealtimeSessionAdmissionGatesBackgroundResponses(t *testing.T) {
 	ready := realtimeSessionAdmissionState{
-		canNotify:        true,
+		canSendUpdates:   true,
 		runtimeAvailable: true,
 		taskUpdatesReady: true,
 		pendingTaskCount: 1,
@@ -1141,7 +1141,7 @@ func TestRealtimeSessionAdmissionGatesBackgroundResponses(t *testing.T) {
 		{"chat", func(s *realtimeSessionAdmissionState) { s.activeChat = true }},
 		{"standby", func(s *realtimeSessionAdmissionState) { s.standbyPending = true }},
 		{"chat bridge", func(s *realtimeSessionAdmissionState) { s.bridgePending = true }},
-		{"notifications unsupported", func(s *realtimeSessionAdmissionState) { s.canNotify = false }},
+		{"updates unsupported", func(s *realtimeSessionAdmissionState) { s.canSendUpdates = false }},
 	}
 	for _, test := range blocked {
 		t.Run(test.name, func(t *testing.T) {
@@ -1213,7 +1213,7 @@ func TestRealtimeFarewellDrainYieldsToReadySpeechEvent(t *testing.T) {
 	defer cancel()
 
 	source := make(chan realtimevoice.Event, 1)
-	events, reengagement := relayRealtimeSessionEvents(ctx, source)
+	events, reengagement := relayRealtimeSessionEvents(ctx, source, realtimevoice.Capabilities{})
 	source <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
 
 	deadline := time.Now().Add(time.Second)
@@ -1250,36 +1250,21 @@ func TestRealtimeFarewellDrainYieldsToReadySpeechEvent(t *testing.T) {
 }
 
 func TestRealtimeFarewellDrainYieldsToProviderUserTranscript(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	source := make(chan realtimevoice.Event, 1)
-	events, reengagement := relayRealtimeSessionEvents(ctx, source)
-	source <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "hello"}
-
-	deadline := time.Now().Add(time.Second)
-	for len(events) == 0 || len(reengagement) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("provider user transcript was not relayed with its re-engagement marker")
-		}
-		time.Sleep(time.Millisecond)
-	}
-
-	var sleep realtimeSleepState
-	sleep.request()
-	if !abandonSleepForPendingRealtimeReengagement(&sleep, reengagement) {
-		t.Fatal("provider user transcript did not override farewell standby")
-	}
-	if sleep.pending() {
-		t.Fatal("standby remained pending after provider user transcript")
-	}
-	select {
-	case event := <-events:
+	for _, displayOnly := range []bool{false, true} {
+		source := make(chan realtimevoice.Event, 1)
+		events, reengagement := relayRealtimeSessionEvents(t.Context(), source, realtimevoice.Capabilities{InputTranscriptDisplayOnly: displayOnly})
+		source <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "hello"}
+		close(source)
+		// The relay publishes any re-engagement marker before the event.
+		event := <-events
 		if event.Kind != realtimevoice.EventTranscriptFinal || event.Role != "user" {
 			t.Fatalf("relayed event = %+v, want user transcript", event)
 		}
-	default:
-		t.Fatal("user transcript was consumed while prioritizing re-engagement")
+		var sleep realtimeSleepState
+		sleep.request()
+		if abandonSleepForPendingRealtimeReengagement(&sleep, reengagement) == displayOnly || sleep.pending() != displayOnly {
+			t.Fatalf("wrong standby decision for display-only=%t", displayOnly)
+		}
 	}
 }
 
@@ -1288,7 +1273,7 @@ func TestRealtimeFarewellDrainIgnoresTranscriptRefinement(t *testing.T) {
 	defer cancel()
 
 	source := make(chan realtimevoice.Event, 2)
-	events, reengagement := relayRealtimeSessionEvents(ctx, source)
+	events, reengagement := relayRealtimeSessionEvents(ctx, source, realtimevoice.Capabilities{})
 	source <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "farewell"}
 	source <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "goodbye"}
 

@@ -72,6 +72,13 @@ an explicitly requested background lookup. Realtime backend mode delegates
 ordinary device work and lookups as well. In either mode, acceptance is not
 completion, and continuation uses the existing `action_id` and `goal_revision`.
 
+If `query_agent_task`, `cancel_agent_task`, or `update_agent_task` cannot find
+the supplied `task_id`, the error includes a `tasks` array of candidate IDs,
+statuses, and short prompts. Query and cancel list outstanding work, including
+results awaiting delivery. Update lists only tasks that can still take a new
+goal. The list is empty when no candidates remain. Omitting `task_id` on a
+query still requests the normal outstanding-work report.
+
 The persistent EventQueue (`realtime-events.json`) holds Worker and scheduled
 outcomes and requests for user action. An active Realtime session, including a
 text-only session, handles events using its existing batching and playback
