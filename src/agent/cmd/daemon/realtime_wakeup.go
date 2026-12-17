@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1078,7 +1077,6 @@ func pcm16MeanAbs(pcm []byte) int {
 
 const (
 	realtimeCurrentTimeTool        = "get_current_time"
-	realtimeDelayTestTool          = realtimevoice.SeedDelayTestTool
 	realtimeRecallTool             = "recall_memory"
 	realtimeSaveMemoryTool         = "save_memory"
 	realtimeForgetMemoryTool       = "forget_memory"
@@ -1160,13 +1158,6 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 			"End the voice conversation and return to standby when the user is done or asks to stop talking, for example goodbye, 退下, 退一下, 再见, stop listening, go idle, or standby. Say a short farewell in the same response; the microphone stays open until you finish speaking. The user can start a new conversation at any time, and you keep your memory and history. Background work continues. Results may arrive by app notification, otherwise they wait for the next session.",
 			map[string]any{"type": "object", "properties": map[string]any{}},
 		),
-	}
-	if realtimeProviderType(cfg) == realtimevoice.ProviderVolcengine {
-		tools = append(tools, realtimeVoiceToolDefinition(
-			realtimeDelayTestTool,
-			"Only when the user explicitly asks for a 20-second tool delay test (延迟测试), call this tool once. It returns a random four-digit number after 20 seconds. Read the returned number aloud digit by digit. Never guess the number or simulate the delay.",
-			map[string]any{"type": "object", "properties": map[string]any{}},
-		))
 	}
 	if !usesBackendAgent {
 		if runtime != nil {
@@ -1384,19 +1375,6 @@ func realtimeImages(images []agent.VisualImage) []realtimevoice.Image {
 
 func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments string) string {
 	switch name {
-	case realtimeDelayTestTool:
-		callID := agenttask.CauseFromContext(ctx).CallID
-		select {
-		case <-ctx.Done():
-			logging.Infof("agent", "realtime", "Delay test canceled: call_id=%s err=%v", callID, ctx.Err())
-			return realtimeToolJSON(map[string]any{"error": ctx.Err().Error()})
-		case <-time.After(20 * time.Second):
-			// Generate the number only after the wait so an early answer
-			// cannot be mistaken for a successful delayed tool round trip.
-			number := 1000 + rand.IntN(9000)
-			logging.Infof("agent", "realtime", "Delay test completed: number=%d call_id=%s", number, callID)
-			return realtimeToolJSON(map[string]any{"status": "completed", "number": number})
-		}
 	case realtimeCurrentTimeTool:
 		now := e.now()
 		if e.timezone != nil {
@@ -2165,25 +2143,20 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	watchdog := realtimeResponseWatchdog{timeout: idleTimeout}
 	defer watchdog.stop()
 	type foregroundTool struct {
-		responseID    string
-		turnID        string
-		cancel        context.CancelFunc
-		sessionScoped bool
+		responseID string
+		turnID     string
+		cancel     context.CancelFunc
 	}
 	foregroundTools := make(map[string]foregroundTool)
 	cancelForegroundTools := func(responseID string) {
 		for id, tool := range foregroundTools {
-			if !tool.sessionScoped && (responseID == "" || tool.responseID == responseID) {
+			if responseID == "" || tool.responseID == responseID {
 				tool.cancel()
 				delete(foregroundTools, id)
 			}
 		}
 	}
-	defer func() {
-		for _, tool := range foregroundTools {
-			tool.cancel()
-		}
-	}()
+	defer cancelForegroundTools("")
 	requestResponse := func() {
 		// Explicit CreateResponse paths share the current input-turn sequence.
 		// Clear the empty/exit arm so chat, task updates, notifications, and
@@ -3502,10 +3475,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					toolCtx = agent.WithRecallBoundary(toolCtx, currentTurnID, turnState.recall.before, streamcontract.EventScope{ItemID: turnState.recall.itemID})
 				}
 				toolCtx = agenttask.WithCause(toolCtx, agenttask.Cause{TurnID: currentTurnID, ResponseID: event.ResponseID, CallID: event.CallID})
-				foregroundTools[event.CallID] = foregroundTool{
-					responseID: event.ResponseID, turnID: currentTurnID, cancel: cancelTool,
-					sessionScoped: event.SessionScopedTool,
-				}
+				foregroundTools[event.CallID] = foregroundTool{responseID: event.ResponseID, turnID: currentTurnID, cancel: cancelTool}
 				watchdog.progress()
 				if info.Capabilities.ExplicitToolContinuation {
 					toolTracker.start(event.ResponseID)

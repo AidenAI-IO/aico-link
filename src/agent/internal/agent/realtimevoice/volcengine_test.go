@@ -52,7 +52,7 @@ func TestVolcengineSeedRealtimeSession(t *testing.T) {
 		Endpoint: "ws" + strings.TrimPrefix(server.URL, "http") + "/seed",
 	}, SessionConfig{
 		APIKey: "test-key", Instructions: "Be concise.",
-		Tools: []Tool{{Name: "clock", Parameters: json.RawMessage(`{"type":"object"}`)}, {Name: SeedDelayTestTool}},
+		Tools: []Tool{{Name: "clock", Parameters: json.RawMessage(`{"type":"object"}`)}},
 	}, DeviceMediaConfig{})
 	if err != nil {
 		t.Fatal(err)
@@ -255,39 +255,20 @@ func TestVolcengineSeedRealtimeSession(t *testing.T) {
 		t.Fatalf("response terminal: %+v", e)
 	}
 
-	// Reproduce Seed's anonymous response cancellation. A later interruption
-	// must not remove the original call ID or leave it waiting on its sibling.
+	// A result racing an anonymous cancellation must not be sent in the next turn.
 	send(`{"type":"response.created"}`)
 	next(EventResponseStarted)
-	send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"slow","name":"test_delay_20s","arguments":"{}"},{"call_id":"other","name":"clock","arguments":"{}"}]}`)
-	if !next(EventToolCall).SessionScopedTool || next(EventToolCall).SessionScopedTool {
-		t.Fatal("only the delay probe should survive interruption")
-	}
-	for range 2 {
-		send(`{"type":"response.canceled"}`)
-		next(EventInterruption)
-		next(EventResponseCancelled)
-		send(`{"type":"response.created"}`)
-		next(EventResponseStarted)
-	}
-	if err := s.ToolResultSender.SendToolResult(ctx, "other", "stale"); err != nil {
+	send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"old","name":"clock","arguments":"{}"}]}`)
+	next(EventToolCall)
+	send(`{"type":"response.canceled"}`)
+	next(EventInterruption)
+	next(EventResponseCancelled)
+	send(`{"type":"response.created"}`)
+	next(EventResponseStarted)
+	if err := s.ToolResultSender.SendToolResult(ctx, "old", "stale"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ToolResultSender.SendToolResult(ctx, "slow", "1234"); err != nil {
-		t.Fatal(err)
-	}
-	late := read("conversation.item.create")
-	items := late["items"].([]any)
-	if late["event_id"] == "" || len(items) != 2 {
-		t.Fatalf("unexpected delayed batch: %v", late)
-	}
-	for i, id := range []string{"slow", "other"} {
-		item := items[i].(map[string]any)
-		text := item["content"].([]any)[0].(map[string]any)["text"]
-		if item["call_id"] != id || (i == 0 && text != "1234") || (i == 1 && text != `{"error":"interrupted"}`) {
-			t.Fatalf("incorrect delayed result: %v", item)
-		}
-	}
+	// The next outbound frame must be session.close, not a tool result.
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

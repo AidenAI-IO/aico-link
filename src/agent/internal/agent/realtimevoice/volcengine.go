@@ -23,7 +23,6 @@ const (
 	DefaultSeedRealtimeEndpoint = "wss://openspeech.bytedance.com/api/v3/realtime"
 	DefaultSeedRealtimeModel    = "1.3.0.0"
 	DefaultSeedRealtimeVoice    = "zh_female_xiaohe_jupiter_bigtts"
-	SeedDelayTestTool           = "test_delay_20s"
 	seedFrameDuration           = 20 * time.Millisecond
 	seedFrameBytes              = int(16000 * 2 * seedFrameDuration / time.Second)
 )
@@ -65,7 +64,7 @@ func (p VolcengineProvider) Open(ctx context.Context, cfg SessionConfig) (Sessio
 				InputTranscriptDisplayOnly:       true,
 			}),
 		},
-		pending: make(map[string]seedPendingCall),
+		pending: make(map[string]*seedToolBatch),
 		input:   make(chan seedInput, 8),
 		stop:    make(chan struct{}),
 		stopped: make(chan struct{}),
@@ -128,7 +127,7 @@ type seedSession struct {
 	directSpeech bool
 
 	toolMu  sync.Mutex
-	pending map[string]seedPendingCall
+	pending map[string]*seedToolBatch
 }
 
 type seedInput struct {
@@ -342,37 +341,17 @@ type seedToolBatch struct {
 	results map[string]string
 }
 
-type seedPendingCall struct {
-	batch         *seedToolBatch
-	sessionScoped bool
-}
-
-func (s *seedSession) interruptTools() {
-	s.toolMu.Lock()
-	defer s.toolMu.Unlock()
-	for id, call := range s.pending {
-		if call.sessionScoped {
-			continue
-		}
-		delete(s.pending, id)
-		// A surviving probe must not wait forever for an interrupted
-		// sibling. Seed requires one result per call in the original batch.
-		call.batch.results[id] = `{"error":"interrupted"}`
-	}
-}
-
 // One incoming items array requires one result array, even though the
 // daemon completes the individual calls concurrently and in any order.
 func (s *seedSession) SendToolResult(ctx context.Context, id, output string) error {
 	s.toolMu.Lock()
-	call, ok := s.pending[id]
+	batch, ok := s.pending[id]
 	if !ok {
 		// Cancellation can reach the reader before the daemon sees it.
 		s.toolMu.Unlock()
 		return nil
 	}
 	delete(s.pending, id)
-	batch := call.batch
 	batch.results[id] = output
 	if len(batch.results) != len(batch.ids) {
 		s.toolMu.Unlock()
@@ -389,7 +368,6 @@ func (s *seedSession) SendToolResult(ctx context.Context, id, output string) err
 	if err := s.writeJSON(ctx, map[string]any{"type": "conversation.item.create", "event_id": eventID, "items": items}); err != nil {
 		return fmt.Errorf("volcengine: send tool results event_id=%s call_ids=%v: %w", eventID, batch.ids, err)
 	}
-	logging.Infof("agent", "realtime", "Seed tool results sent: event_id=%s call_ids=%v", eventID, batch.ids)
 	return nil
 }
 
@@ -443,15 +421,6 @@ func (s *seedSession) translate(body []byte) []Event {
 		return []Event{{Kind: EventReady, SessionID: e.Session.ID}}
 	case "session.closed":
 		return []Event{{Kind: EventClosed}}
-	case "conversation.item.added":
-		var ids []string
-		for _, item := range e.Items {
-			if item.CallID != "" {
-				ids = append(ids, item.CallID)
-			}
-		}
-		logging.Infof("agent", "realtime", "Seed conversation.item.added: event_id=%s call_ids=%v", e.EventID, ids)
-		return nil
 	case "error", "conversation.item.input_audio_transcription.failed":
 		message := strings.TrimSpace(strings.Trim(string(e.Error.Code), `"`) + " " + e.Error.Message)
 		if e.Type == "error" {
@@ -521,7 +490,9 @@ func (s *seedSession) translate(body []byte) []Event {
 		}
 		terminal := terminalResponseEvent(ProviderVolcengine, id, status, Usage{InputTokens: u.Input, OutputTokens: u.Output, TotalTokens: u.Total})
 		if terminal.Kind == EventResponseCancelled {
-			s.interruptTools()
+			s.toolMu.Lock()
+			clear(s.pending)
+			s.toolMu.Unlock()
 			// Interruption flushes queued audio; the terminal event retires the turn.
 			return []Event{{Kind: EventInterruption, ResponseID: id, At: "assistant"}, terminal}
 		}
@@ -540,11 +511,8 @@ func (s *seedSession) toolCalls(id string, e seedEvent) []Event {
 			return []Event{{Kind: EventError, Error: errors.New("volcengine: missing or duplicate function call identity")}}
 		}
 		batch.ids = append(batch.ids, call.CallID)
-		// Only this diagnostic probes whether Seed accepts an old call_id
-		// after barge-in. Ordinary tools remain bound to their response.
-		sessionScoped := call.Name == SeedDelayTestTool
-		s.pending[call.CallID] = seedPendingCall{batch: batch, sessionScoped: sessionScoped}
-		events = append(events, Event{Kind: EventToolCall, ResponseID: id, CallID: call.CallID, Name: call.Name, Arguments: call.Arguments, SessionScopedTool: sessionScoped})
+		s.pending[call.CallID] = batch
+		events = append(events, Event{Kind: EventToolCall, ResponseID: id, CallID: call.CallID, Name: call.Name, Arguments: call.Arguments})
 	}
 	return events
 }

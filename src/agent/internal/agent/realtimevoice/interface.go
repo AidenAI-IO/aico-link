@@ -364,9 +364,6 @@ type Event struct {
 	AudioEndMS     int
 	Error          error
 	Usage          Usage
-	// SessionScopedTool keeps a call alive across response interruptions,
-	// not explicit tool cancellations or session shutdown.
-	SessionScopedTool bool `json:"-"`
 }
 
 type Usage struct {

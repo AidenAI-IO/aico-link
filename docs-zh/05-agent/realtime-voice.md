@@ -135,14 +135,6 @@ Seed 会把播报文本放入当前会话的上下文。Agent 在本地聊天历
 `response.output_audio.done` 可能是会话关闭前的最后一个事件。
 只有本地音频播放完毕，才会确认送达。
 
-要测试 Seed Realtime 延迟回传工具结果的行为，请说“做一次 20 秒工具延迟测试”。
-`test_delay_20s` 会等待 20 秒，然后生成一个四位随机数。等待期间可以打断播报，
-再问一个问题，但不要关闭会话。打断会停止播音，普通工具仍会取消，只有这个测试工具
-会继续执行并用原来的 `call_id` 回传结果。对比 Agent 日志中的 `Delay test completed`
-（本地执行完成）和 `Seed tool results sent`（已写入 WebSocket），再检查是否收到
-`conversation.item.added` 或 `Seed error`，并听取模型是否读出正确数字。
-仅凭写入成功无法确认 Seed 是否接受了迟到的结果。
-
 对于 `qwen3.8-omni-flash-realtime`，适配器将历史工具调用及结果作为助手文本重放。DashScope 文档中的 `function_call_output` 流程使用模型在当前会话中生成的调用 ID。即使模型确认了重放时插入的调用记录，也会拒绝该调用的结果。当前会话中的工具调用继续使用文档规定的协议。
 
 在同一个回复中，语音和工具或后台任务的执行可能重叠，因此实时指令要求一道结果声明

@@ -755,11 +755,6 @@ func TestRealtimeBusyInterruptionClearsExplicitToolContinuation(t *testing.T) {
 }
 
 func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
-	t.Run("explicit tool cancellation", func(t *testing.T) { checkParallelToolCancellation(t, false) })
-	t.Run("response interruption", func(t *testing.T) { checkParallelToolCancellation(t, true) })
-}
-
-func checkParallelToolCancellation(t *testing.T, interrupt bool) {
 	type heldTool struct {
 		ctx     context.Context
 		call    realtimevoice.Event
@@ -776,10 +771,7 @@ func checkParallelToolCancellation(t *testing.T, interrupt bool) {
 	events := busyTestRequest(t, s, bridge, done, "partial-tool-cancel")
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
 	for _, id := range []string{"a", "b"} {
-		s.events <- realtimevoice.Event{
-			Kind: realtimevoice.EventToolCall, CallID: id, Name: "unknown_tool", Arguments: "{}",
-			SessionScopedTool: interrupt && id == "b",
-		}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, CallID: id, Name: "unknown_tool", Arguments: "{}"}
 	}
 	tools := make(map[string]heldTool)
 	for range 2 {
@@ -790,17 +782,7 @@ func checkParallelToolCancellation(t *testing.T, interrupt bool) {
 			t.Fatal("parallel tools did not start")
 		}
 	}
-	if interrupt {
-		// Seed can omit the response ID on both events. Finish the canceled
-		// turn and start another before the session-scoped result arrives.
-		s.events <- realtimevoice.Event{Kind: realtimevoice.EventInterruption}
-		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, Status: "canceled"}
-		requireBusyEvent(t, events, agent.RealtimeChatEventDone)
-		events = busyTestRequest(t, s, bridge, done, "next-turn")
-		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
-	} else {
-		s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, CallID: "a"}
-	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, CallID: "a"}
 	select {
 	case <-tools["a"].ctx.Done():
 	case <-time.After(time.Second):

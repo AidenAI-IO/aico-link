@@ -20,7 +20,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/agent"
@@ -172,9 +171,6 @@ func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testin
 			for _, definition := range got.Tools {
 				definitions[definition.Name] = definition
 				counts[definition.Name]++
-			}
-			if _, exposed := definitions[realtimeDelayTestTool]; exposed != (cfg.RealtimeProviderType() == realtimevoice.ProviderVolcengine) {
-				t.Fatalf("delay probe exposed=%t for %s", exposed, cfg.VoiceModel.Provider)
 			}
 			for _, name := range []string{"weather", "web_search", "shell"} {
 				if _, ok := definitions[name]; !ok {
@@ -443,31 +439,6 @@ func TestRealtimeClientTurnEndpointDetectsSilenceAfterSpeech(t *testing.T) {
 	if endpoint.Due(start.Add(time.Second)) {
 		t.Fatal("reset endpoint remained active")
 	}
-}
-
-func TestRealtimeDelayTestTool(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		call := realtimevoice.Event{CallID: "probe", Name: realtimeDelayTestTool, Arguments: `{}`}
-		results := make(chan realtimeToolResult, 1)
-		start := time.Now()
-		startRealtimeToolCall(t.Context(), realtimeVoiceToolExecutor{}, call, results, func() {})
-		result := <-results
-		if elapsed := time.Since(start); elapsed != 20*time.Second {
-			t.Fatalf("tool returned after %s", elapsed)
-		}
-		var reply struct{ Number int }
-		if result.isError || result.call.CallID != call.CallID || json.Unmarshal([]byte(result.output), &reply) != nil || reply.Number < 1000 || reply.Number > 9999 {
-			t.Fatalf("unexpected delay test result: %+v", result)
-		}
-
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		start = time.Now()
-		canceled := (realtimeVoiceToolExecutor{}).result(ctx, call)
-		if !canceled.isError || time.Since(start) != time.Second {
-			t.Fatalf("delay test ignored cancellation: %+v", canceled)
-		}
-	})
 }
 
 func TestRealtimeCurrentTimeTool(t *testing.T) {
