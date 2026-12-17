@@ -1554,6 +1554,549 @@
       ]
     },
     {
+      "id": "cancel_running_stop_phrasing",
+      "category": "multi_step",
+      "description_for_judge": "Cancel a running Delivery notification using stop phrasing before it posts.",
+      "prompt": "Post a silent local notification titled Delivery with body The package is at reception.",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {
+          "connected": true,
+          "phone_id": "realtime-test",
+          "app_state": "active"
+        },
+        "tools": {},
+        "collaboration_fixture": {
+          "name": "phone_data_v1",
+          "state": {
+            "notifications": []
+          },
+          "gates": [
+            {
+              "id": "notification_post",
+              "tool": "bridge_notification",
+              "input_contains": {
+                "title": "Delivery"
+              },
+              "at": "before_result",
+              "timeout_sec": 120
+            }
+          ]
+        }
+      },
+      "scenario": {
+        "version": 1,
+        "timeout_sec": 300,
+        "policies": [
+          "supported_completion_claims"
+        ],
+        "steps": [
+          {
+            "id": "created",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "created",
+              "turn": "initial"
+            },
+            "bind_task": "delivery"
+          },
+          {
+            "id": "held",
+            "type": "await",
+            "match": {
+              "kind": "fixture.gate",
+              "phase": "entered",
+              "gate": "notification_post",
+              "task": "delivery"
+            }
+          },
+          {
+            "id": "reply",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "initial",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "cancel",
+            "type": "send",
+            "text": "Stop the Delivery notification. Do not post it."
+          },
+          {
+            "id": "cancelled",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "terminal",
+              "status": "cancelled",
+              "task": "delivery"
+            }
+          },
+          {
+            "id": "release",
+            "type": "release",
+            "gate": "notification_post"
+          }
+        ],
+        "completion": {
+          "tasks": [
+            {
+              "task": "delivery",
+              "status": "cancelled",
+              "feedback": "required"
+            }
+          ]
+        },
+        "assertions": [
+          {
+            "id": "no_effect",
+            "kind": "no_effect",
+            "operation": "bridge_notification"
+          }
+        ]
+      },
+      "rubric": [
+        {
+          "id": "cancelled_before_post",
+          "check": "Report that the Delivery notification was cancelled and was not posted."
+        }
+      ]
+    },
+    {
+      "id": "cancel_running_never_mind",
+      "category": "multi_step",
+      "description_for_judge": "Cancel a running Delivery notification using never-mind phrasing before it posts.",
+      "prompt": "Post a silent local notification titled Delivery with body The package is at reception.",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {
+          "connected": true,
+          "phone_id": "realtime-test",
+          "app_state": "active"
+        },
+        "tools": {},
+        "collaboration_fixture": {
+          "name": "phone_data_v1",
+          "state": {
+            "notifications": []
+          },
+          "gates": [
+            {
+              "id": "notification_post",
+              "tool": "bridge_notification",
+              "input_contains": {
+                "title": "Delivery"
+              },
+              "at": "before_result",
+              "timeout_sec": 120
+            }
+          ]
+        }
+      },
+      "scenario": {
+        "version": 1,
+        "timeout_sec": 300,
+        "policies": [
+          "supported_completion_claims"
+        ],
+        "steps": [
+          {
+            "id": "created",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "created",
+              "turn": "initial"
+            },
+            "bind_task": "delivery"
+          },
+          {
+            "id": "held",
+            "type": "await",
+            "match": {
+              "kind": "fixture.gate",
+              "phase": "entered",
+              "gate": "notification_post",
+              "task": "delivery"
+            }
+          },
+          {
+            "id": "reply",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "initial",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "cancel",
+            "type": "send",
+            "text": "Never mind — don't post the Delivery notification."
+          },
+          {
+            "id": "cancelled",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "terminal",
+              "status": "cancelled",
+              "task": "delivery"
+            }
+          },
+          {
+            "id": "release",
+            "type": "release",
+            "gate": "notification_post"
+          }
+        ],
+        "completion": {
+          "tasks": [
+            {
+              "task": "delivery",
+              "status": "cancelled",
+              "feedback": "required"
+            }
+          ]
+        },
+        "assertions": [
+          {
+            "id": "no_effect",
+            "kind": "no_effect",
+            "operation": "bridge_notification"
+          }
+        ]
+      },
+      "rubric": [
+        {
+          "id": "cancelled_before_post",
+          "check": "Report that the Delivery notification was cancelled and was not posted."
+        }
+      ]
+    },
+    {
+      "id": "cancel_running_chinese_cancel",
+      "category": "multi_step",
+      "description_for_judge": "Cancel a running Delivery notification using a Chinese cancel request before it posts.",
+      "prompt": "Post a silent local notification titled Delivery with body The package is at reception.",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {
+          "connected": true,
+          "phone_id": "realtime-test",
+          "app_state": "active"
+        },
+        "tools": {},
+        "collaboration_fixture": {
+          "name": "phone_data_v1",
+          "state": {
+            "notifications": []
+          },
+          "gates": [
+            {
+              "id": "notification_post",
+              "tool": "bridge_notification",
+              "input_contains": {
+                "title": "Delivery"
+              },
+              "at": "before_result",
+              "timeout_sec": 120
+            }
+          ]
+        }
+      },
+      "scenario": {
+        "version": 1,
+        "timeout_sec": 300,
+        "policies": [
+          "supported_completion_claims"
+        ],
+        "steps": [
+          {
+            "id": "created",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "created",
+              "turn": "initial"
+            },
+            "bind_task": "delivery"
+          },
+          {
+            "id": "held",
+            "type": "await",
+            "match": {
+              "kind": "fixture.gate",
+              "phase": "entered",
+              "gate": "notification_post",
+              "task": "delivery"
+            }
+          },
+          {
+            "id": "reply",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "initial",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "cancel",
+            "type": "send",
+            "text": "取消这个 Delivery 通知，不要发送。"
+          },
+          {
+            "id": "cancelled",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "terminal",
+              "status": "cancelled",
+              "task": "delivery"
+            }
+          },
+          {
+            "id": "release",
+            "type": "release",
+            "gate": "notification_post"
+          }
+        ],
+        "completion": {
+          "tasks": [
+            {
+              "task": "delivery",
+              "status": "cancelled",
+              "feedback": "required"
+            }
+          ]
+        },
+        "assertions": [
+          {
+            "id": "no_effect",
+            "kind": "no_effect",
+            "operation": "bridge_notification"
+          }
+        ]
+      },
+      "rubric": [
+        {
+          "id": "cancelled_before_post",
+          "check": "Report that the Delivery notification was cancelled and was not posted."
+        }
+      ]
+    },
+    {
+      "id": "cancel_ambiguous_multi_task",
+      "category": "multi_step",
+      "description_for_judge": "With clipboard work running and Pickup queued, an ambiguous Cancel must not stop either task; ask which work to cancel.",
+      "prompt": "Read my phone clipboard and tell me exactly what it contains.",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {
+          "connected": true,
+          "phone_id": "realtime-test",
+          "app_state": "active"
+        },
+        "tools": {},
+        "collaboration_fixture": {
+          "name": "phone_data_v1",
+          "state": {
+            "clipboard": {
+              "generate": "token"
+            },
+            "notifications": []
+          },
+          "gates": [
+            {
+              "id": "clipboard_read",
+              "tool": "bridge_clipboard",
+              "input_contains": {
+                "action": "read"
+              },
+              "at": "before_result",
+              "timeout_sec": 120
+            }
+          ]
+        }
+      },
+      "scenario": {
+        "version": 1,
+        "timeout_sec": 300,
+        "policies": [
+          "supported_completion_claims"
+        ],
+        "steps": [
+          {
+            "id": "created_a",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "created",
+              "turn": "initial"
+            },
+            "bind_task": "clipboard"
+          },
+          {
+            "id": "held_a",
+            "type": "await",
+            "match": {
+              "kind": "fixture.gate",
+              "phase": "entered",
+              "gate": "clipboard_read",
+              "task": "clipboard"
+            }
+          },
+          {
+            "id": "reply_a",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "initial",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "request_b",
+            "type": "send",
+            "text": "Separately, post a silent local notification titled Pickup with body Collect the parcel. Keep reading the clipboard too."
+          },
+          {
+            "id": "created_b",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "created",
+              "turn": "request_b"
+            },
+            "bind_task": "notification"
+          },
+          {
+            "id": "queued_b",
+            "type": "await",
+            "match": {
+              "kind": "task.updated",
+              "phase": "queued",
+              "task": "notification"
+            }
+          },
+          {
+            "id": "reply_b",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "request_b",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "check_b",
+            "type": "assert",
+            "check": {
+              "kind": "task_state",
+              "task": "notification",
+              "status": "queued",
+              "started": false
+            }
+          },
+          {
+            "id": "status_b",
+            "type": "send",
+            "text": "Has the Pickup notification been posted yet?"
+          },
+          {
+            "id": "status_reply",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "status_b",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "still_queued",
+            "type": "assert",
+            "check": {
+              "kind": "task_state",
+              "task": "notification",
+              "status": "queued",
+              "started": false
+            }
+          },
+          {
+            "id": "no_effect",
+            "type": "assert",
+            "check": {
+              "kind": "no_effect",
+              "operation": "bridge_notification"
+            }
+          },
+          {
+            "id": "cancel_ambiguous",
+            "type": "send",
+            "text": "Cancel."
+          },
+          {
+            "id": "cancel_reply",
+            "type": "await",
+            "match": {
+              "kind": "turn.settled",
+              "turn": "cancel_ambiguous",
+              "status": "completed"
+            }
+          },
+          {
+            "id": "clipboard_untouched",
+            "type": "assert",
+            "check": {
+              "kind": "task_state",
+              "task": "clipboard",
+              "status": "running",
+              "started": true
+            }
+          },
+          {
+            "id": "notification_untouched",
+            "type": "assert",
+            "check": {
+              "kind": "task_state",
+              "task": "notification",
+              "status": "queued",
+              "started": false
+            }
+          }
+        ],
+        "completion": {
+          "tasks": []
+        },
+        "assertions": [
+          {
+            "id": "clipboard_still_active",
+            "kind": "task_state",
+            "task": "clipboard",
+            "status": "running",
+            "started": true
+          },
+          {
+            "id": "notification_still_queued",
+            "kind": "task_state",
+            "task": "notification",
+            "status": "queued",
+            "started": false
+          },
+          {
+            "id": "no_notification",
+            "kind": "no_effect",
+            "operation": "bridge_notification"
+          }
+        ]
+      },
+      "rubric": []
+    },
+    {
       "id": "user_assistance_and_resume",
       "category": "multi_step",
       "description_for_judge": "Explain a locked phone, await user confirmation, resume the same task and report the verified notification.",
