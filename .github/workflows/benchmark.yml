@@ -12,6 +12,11 @@ on:
         type: string
   workflow_dispatch:
     inputs:
+      mobilegym_validation:
+        description: Compare MobileGym transports on the validation revision without publishing benchmark history
+        type: choice
+        default: disabled
+        options: [disabled, local, standalone]
       report_pr:
         description: Optional pull request number for the result comment
         required: false
@@ -196,6 +201,9 @@ jobs:
       DAEMON_IMAGE: ${{ vars.DAEMON_IMAGE || 'aico-agent-daemon:local' }}
       DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
       MOBILEGYM_IMAGE: aico-mobilegym-simulator:py311
+      # Keep the default simulator gitlink untouched during paired validation.
+      MOBILEGYM_VALIDATION_REF: ${{ (inputs.mobilegym_validation == 'standalone' || inputs.mobilegym_validation == 'local') && 'f3942cfff0724e8ceaa2ae6f51bf5a7f0ff05e54' || '' }}
+      MOBILEGYM_PYTHON_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.12-slim-bookworm
       MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
       MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
       BENCHMARK_CI_IMAGES_PREPARED: '1'
@@ -214,7 +222,7 @@ jobs:
       LANGFUSE_PUBLIC_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_PUBLIC_KEY || '' }}
       LANGFUSE_SECRET_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_SECRET_KEY || '' }}
       LANGFUSE_BASE_URL: ${{ needs.plan.outputs.profile != 'baseline-gate' && vars.LANGFUSE_BASE_URL || '' }}
-      BENCHMARK_TELEMETRY: ${{ needs.plan.outputs.profile == 'baseline-gate' && '0' || '1' }}
+      BENCHMARK_TELEMETRY: ${{ (needs.plan.outputs.profile == 'baseline-gate' || inputs.mobilegym_validation == 'standalone' || inputs.mobilegym_validation == 'local') && '0' || '1' }}
       LANGFUSE_HTTPS_PROXY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.BENCHMARK_HTTPS_PROXY || '' }}
       ANDROID_SERIAL: ${{ vars.BENCHMARK_ANDROID_SERIAL }}
       AIDENBRIDGE_APK_URL: https://foxwallet.oss-cn-hongkong.aliyuncs.com/downloads/aidenbridge.apk
@@ -580,6 +588,31 @@ jobs:
               adb -s "$serial" shell pm grant "$AIDENBRIDGE_PACKAGE" android.permission.POST_NOTIFICATIONS
             fi
           done
+      - name: Check out standalone MobileGym
+        if: ${{ inputs.mobilegym_validation == 'standalone' && contains(env.MATRIX, '"environment":"mobilegym"') }}
+        uses: actions/checkout@v4
+        with:
+          repository: AidenAI-IO/mobilegym
+          ref: ${{ env.MOBILEGYM_VALIDATION_REF }}
+          path: .mobilegym-service
+          persist-credentials: false
+      - name: Start private MobileGym service
+        if: ${{ inputs.mobilegym_validation == 'standalone' && contains(env.MATRIX, '"environment":"mobilegym"') }}
+        working-directory: .mobilegym-service
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          export MOBILEGYM_API_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$MOBILEGYM_API_KEY"
+          export MOBILEGYM_PORT=0 MOBILEGYM_ACTION_DELAY_SEC=1.0
+          MOBILEGYM_CAPACITY="$(python3 -c 'import json,os; print(sum(c["max_concurrency"] for c in json.loads(os.environ["MATRIX"])["include"] if c["environment"]=="mobilegym"))')"
+          export MOBILEGYM_CAPACITY
+          compose=(docker compose -p "phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml)
+          "${compose[@]}" up -d --build --wait --wait-timeout 120
+          url="http://$("${compose[@]}" port web 9090)"
+          curl -fsS "$url/health"
+          echo "MOBILEGYM_API_KEY=$MOBILEGYM_API_KEY" >> "$GITHUB_ENV"
+          echo "MOBILEGYM_PHONE_API_URL=$url" >> "$GITHUB_ENV"
       - name: Prepare benchmark images
         working-directory: benchmark
         run: >-
@@ -610,7 +643,7 @@ jobs:
           --matrix-json "$MATRIX"
           --run-id-prefix "$RUN_ID_PREFIX"
           --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
-          ${{ env.GATE != '1' && '--publish-langfuse' || '' }}
+          ${{ env.GATE != '1' && env.MOBILEGYM_VALIDATION_REF == '' && '--publish-langfuse' || '' }}
           --publish-max-parallel 8
           --publish-run-timeout-sec 300
       - name: Judge baseline gate first pass
@@ -651,6 +684,11 @@ jobs:
           --run-id-prefix "$RUN_ID_PREFIX-retry"
           --summary-path "$GITHUB_STEP_SUMMARY"
           --enforce
+      - name: Stop private MobileGym service
+        if: ${{ always() && inputs.mobilegym_validation == 'standalone' && hashFiles('.mobilegym-service/service/compose.yaml') != '' }}
+        working-directory: .mobilegym-service
+        run: |
+          MOBILEGYM_API_KEY=unused docker compose -p "phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml down --remove-orphans --rmi local
       - name: Clean up benchmark services
         if: ${{ always() }}
         env:
@@ -727,7 +765,7 @@ jobs:
           done
           wait
       - name: Publish runs missed during the cases
-        if: ${{ always() && env.GATE != '1' }}
+        if: ${{ always() && env.GATE != '1' && env.MOBILEGYM_VALIDATION_REF == '' }}
         # "Run benchmark cases" publishes each run when its case finishes and
         # marks it published. This step only publishes runs without that
         # marker: a failed publication, or every run when the case step was
@@ -752,7 +790,7 @@ jobs:
           --summary-path "$GITHUB_STEP_SUMMARY"
       - name: Generate benchmark dashboard
         id: generate_dashboard
-        if: ${{ always() && env.GATE != '1' }}
+        if: ${{ always() && env.GATE != '1' && env.MOBILEGYM_VALIDATION_REF == '' }}
         # The dashboard is a reporting side channel: losing it must not turn a
         # passing benchmark into a failed job.
         continue-on-error: true

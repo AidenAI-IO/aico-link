@@ -49,7 +49,7 @@ def prepare_images(
         check=True,
     )
 
-    if "mobilegym" not in _matrix_environments(matrix_json):
+    if "mobilegym" not in _matrix_environments(matrix_json) or os.getenv("MOBILEGYM_PHONE_API_URL"):
         return
 
     mobilegym_log.parent.mkdir(parents=True, exist_ok=True)

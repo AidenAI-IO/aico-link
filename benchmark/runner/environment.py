@@ -860,6 +860,11 @@ def resolve_mobilegym_source(repo_root: Path) -> MobileGymSource:
             f"MobileGym submodule URL not found in {gitmodules_path}"
         ) from exc
 
+    validation_ref = os.getenv("MOBILEGYM_VALIDATION_REF", "")
+    if validation_ref:
+        if not re.fullmatch(r"[0-9a-f]{40}", validation_ref):
+            raise RuntimeError("MobileGym validation requires a full commit SHA")
+        return MobileGymSource(repo=mobilegym_repo, commit=validation_ref)
     try:
         mobilegym_commit = subprocess.check_output(
             ["git", "rev-parse", f"HEAD:{MOBILEGYM_SUBMODULE_PATH}"],

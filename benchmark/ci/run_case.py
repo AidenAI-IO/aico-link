@@ -125,7 +125,9 @@ def _environment_url(
             str(case.max_concurrency),
             "--json",
         ]
-        if _images_prepared(environment):
+        if phone_url := environment.get("MOBILEGYM_PHONE_API_URL", "").strip():
+            command.extend(["--phone-api-url", phone_url, "--phone-api-timing"])
+        elif _images_prepared(environment):
             command.append("--no-build-mobilegym-image")
         payload = _run_json(
             command,
@@ -581,7 +583,7 @@ def run_case(
         _stop_daemon_projects_by_run_id(run_id)
         for service in services:
             _stop_service(service)
-        if case.environment == "mobilegym" and not services:
+        if case.environment == "mobilegym" and not services and not environment.get("MOBILEGYM_PHONE_API_URL"):
             _stop_mobilegym_by_run_id(run_id)
         if log_file is not None:
             log_file.close()
