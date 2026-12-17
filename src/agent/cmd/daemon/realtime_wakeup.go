@@ -1202,18 +1202,20 @@ func realtimeVoiceToolDefinitionsWithTools(cfg agent.Config, runtime *agent.Runt
 }
 
 func agentTaskToolDefinitions(classic bool) []realtimevoice.Tool {
-	createDescription := "Act on the phone or other devices, or look something up: reading the screen, opening apps, tapping and typing, device state, the user's phone data in the apps they connected, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. It returns once the work is accepted, not when it is done. If it returns an error, tell the user you could not start it. If background work reports that it needs the phone or a device, create it again with kind gui."
+	const taskListNote = " The tasks array lists outstanding work after the call, without progress summaries."
+	const createReceipt = "Submit work asynchronously. A successful call means accepted, NOT done. Once all work is submitted, acknowledge it once and end your reply. Never report completion from this response or its tasks list. Only report success when a later work update or query_agent_task for the returned id shows status completed and the result confirms it. On error, say you could not start the work. "
+	createDescription := "Use for phone or device actions, screen reading, apps, the user's connected phone data, external actions, lookups, and multi-step work. Write a self-contained goal that includes what the user told you. If background work reports that it needs a device, create it again with kind gui."
 	kindDescription := "gui (the default): anything that needs the phone or another device, including the screen, apps, device state, the user's phone data, sending messages, or any other external action. " +
 		"background: only work that needs no device, such as a web search, the weather, an encyclopedia entry, a calculation, or something from memory or earlier conversations; it runs alongside device work. " +
 		"When unsure, use gui."
 	if classic {
-		createDescription = "Start work that should continue independently of this turn. Handle ordinary device operations and lookups yourself with the available tools. Include a self-contained goal. Acceptance is not completion; report the outcome only when a terminal result is available."
+		createDescription = "Use only for work that should continue independently of this turn. Handle ordinary device operations and lookups yourself with the available tools. Include a self-contained goal."
 		kindDescription = "For delegated work only: use background for a device-free lookup, or gui (the default) if the work needs a device."
 	}
 	return []realtimevoice.Tool{
 		realtimeVoiceToolDefinition(
 			realtimeCreateTaskTool,
-			createDescription,
+			createReceipt+createDescription+taskListNote,
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1229,7 +1231,7 @@ func agentTaskToolDefinitions(classic bool) []realtimevoice.Tool {
 		),
 		realtimeVoiceToolDefinition(
 			realtimeCancelTaskTool,
-			"Stop work the user wants stopped. If the work already finished but its result has not been told yet, this clears that result. Status cancelling means the stop is still in progress; confirm the stop only when a later result shows status cancelled.",
+			"Stop work the user wants stopped. If the work already finished but its result has not been told yet, this clears that result. Status cancelling means the stop is still in progress; confirm the stop only when a later result shows status cancelled."+taskListNote,
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1240,7 +1242,7 @@ func agentTaskToolDefinitions(classic bool) []realtimevoice.Tool {
 		),
 		realtimeVoiceToolDefinition(
 			realtimeUpdateTaskTool,
-			"Replace the complete goal of queued, running, or waiting work when the user changes or corrects that same request. Do not use it to add an unrelated request; create a separate task for that. Accepting the new goal does not complete the work. If it returns an error, tell the user you could not update the work.",
+			"Replace the complete goal of queued, running, or waiting work when the user changes or corrects that same request. Do not use it to add an unrelated request; create a separate task for that. Accepting the new goal does not complete the work. If it returns an error, tell the user you could not update the work."+taskListNote,
 			map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1425,11 +1427,11 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 			Kind string `json:"kind"`
 		}
 		if err := json.Unmarshal([]byte(arguments), &input); err != nil {
-			return realtimeToolJSON(map[string]any{"error": "invalid task arguments"})
+			return e.taskChangeError("invalid task arguments")
 		}
 		kind, err := realtimeTaskKind(input.Kind)
 		if err != nil {
-			return realtimeToolJSON(map[string]any{"error": err.Error()})
+			return e.taskChangeError(err.Error())
 		}
 		if e.tasks == nil {
 			return realtimeToolJSON(map[string]any{"error": "background agent is unavailable"})
@@ -1442,12 +1444,7 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 			request = e.runtime.BackgroundWorkerRequest(input.Task)
 		}
 		request.Cause = agenttask.CauseFromContext(ctx)
-		task, err := e.tasks.Submit(request)
-
-		if err != nil {
-			return realtimeToolJSON(map[string]any{"error": err.Error()})
-		}
-		return realtimeToolJSON(newRealtimeTask(task))
+		return e.taskChangeResult(e.tasks.Submit(request))
 	case realtimeUpdateTaskTool, realtimeCancelTaskTool, realtimeQueryTaskTool:
 		var input struct {
 			TaskID string `json:"task_id"`
@@ -1456,7 +1453,10 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		if err := json.Unmarshal([]byte(arguments), &input); err != nil {
 			var fieldErr *json.UnmarshalTypeError
 			if e.tasks != nil && errors.As(err, &fieldErr) && fieldErr.Field == "task_id" {
-				return e.taskIDError(name, errInvalidTaskID)
+				return e.taskIDError(name, "task_id must be a string")
+			}
+			if name != realtimeQueryTaskTool {
+				return e.taskChangeError("invalid task arguments")
 			}
 			return realtimeToolJSON(map[string]any{"error": "invalid task arguments"})
 		}
@@ -1465,19 +1465,23 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		}
 		if name == realtimeUpdateTaskTool {
 			task, err := e.tasks.UpdateWithCause(input.TaskID, input.Task, agenttask.CauseFromContext(ctx))
-			if err != nil {
-				return e.taskIDError(name, err)
+			if errors.Is(err, agenttask.ErrTaskNotFound) {
+				return e.taskIDError(name, err.Error())
 			}
-			return realtimeToolJSON(newRealtimeTask(task))
+			return e.taskChangeResult(task, err)
 		}
 		if name == realtimeCancelTaskTool {
 			task, notificationCleared, err := e.tasks.Cancel(input.TaskID)
+			if errors.Is(err, agenttask.ErrTaskNotFound) {
+				return e.taskIDError(name, err.Error())
+			}
 			if err != nil {
-				return e.taskIDError(name, err)
+				return e.taskChangeError(err.Error())
 			}
 			return realtimeToolJSON(map[string]any{
 				"status":                       task.Status,
 				"pending_notification_cleared": notificationCleared,
+				"tasks":                        newRealtimeTaskQuery(e.tasks.Outstanding()).Tasks,
 			})
 		}
 		// No task_id asks for everything outstanding, which is how the foreground
@@ -1487,7 +1491,7 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 		}
 		task, ok := e.tasks.Query(input.TaskID)
 		if !ok {
-			return e.taskIDError(name, agenttask.ErrTaskNotFound)
+			return e.taskIDError(name, agenttask.ErrTaskNotFound.Error())
 		}
 		return e.queryTaskProgress(ctx, []agenttask.Task{task})
 	case realtimeResponseUserActionTool:
@@ -1526,14 +1530,9 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 	}
 }
 
-var errInvalidTaskID = errors.New("task_id must be a string")
-
 // Keep lookup failures actionable without running progress summaries or
 // disclosing a result the user may be trying to cancel.
-func (e realtimeVoiceToolExecutor) taskIDError(tool string, err error) string {
-	if !errors.Is(err, agenttask.ErrTaskNotFound) && !errors.Is(err, errInvalidTaskID) {
-		return realtimeToolJSON(map[string]any{"error": err.Error()})
-	}
+func (e realtimeVoiceToolExecutor) taskIDError(tool, message string) string {
 	var tasks []agenttask.Task
 	if tool == realtimeUpdateTaskTool {
 		tasks = e.tasks.Updatable()
@@ -1551,11 +1550,29 @@ func (e realtimeVoiceToolExecutor) taskIDError(tool string, err error) string {
 			ID: task.ID, Status: task.Status, Prompt: limitRealtimeTaskField(task.Prompt, 300),
 		})
 	}
-	return realtimeToolJSON(map[string]any{"error": err.Error(), "tasks": candidates})
+	return realtimeToolJSON(map[string]any{"error": message, "tasks": candidates})
 }
 
 type realtimeTaskQuery struct {
 	Tasks []realtimeTask `json:"tasks"`
+}
+
+func (e realtimeVoiceToolExecutor) taskChangeResult(task agenttask.Task, err error) string {
+	if err != nil {
+		return e.taskChangeError(err.Error())
+	}
+	return realtimeToolJSON(struct {
+		realtimeTask
+		realtimeTaskQuery
+	}{newRealtimeTask(task), newRealtimeTaskQuery(e.tasks.Outstanding())})
+}
+
+func (e realtimeVoiceToolExecutor) taskChangeError(message string) string {
+	result := map[string]any{"error": message}
+	if e.tasks != nil {
+		result["tasks"] = newRealtimeTaskQuery(e.tasks.Outstanding()).Tasks
+	}
+	return realtimeToolJSON(result)
 }
 
 func (e realtimeVoiceToolExecutor) queryTaskProgress(ctx context.Context, tasks []agenttask.Task) string {
