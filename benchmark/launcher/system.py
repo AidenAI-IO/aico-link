@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -148,6 +149,36 @@ class System:
             self.sleep(0.2)
 
     # -- network ------------------------------------------------------------
+
+    def public_ghcr_tags(self, repository: str) -> list[str]:
+        """List public tags with an anonymous pull token, without reading Docker credentials."""
+        token_url = f"https://ghcr.io/token?service=ghcr.io&scope=repository:{repository}:pull"
+        with urllib.request.urlopen(token_url, timeout=5) as response:
+            auth = json.load(response)
+        if not isinstance(auth, dict) or not auth.get("token"):
+            raise ValueError("No anonymous pull token available.")
+        url = f"https://ghcr.io/v2/{repository}/tags/list"
+        headers = {"Authorization": f"Bearer {auth['token']}"}
+        tags = []
+        last = ""
+        while True:
+            query = urllib.parse.urlencode({"n": 100, "last": last} if last else {"n": 100})
+            request = urllib.request.Request(f"{url}?{query}", headers=headers)
+            with urllib.request.urlopen(request, timeout=5) as response:
+                body = json.load(response)
+                link = response.headers.get("Link", "")
+            if not isinstance(body, dict) or "tags" not in body:
+                raise ValueError("Invalid registry tag list.")
+            page = body["tags"] or []
+            if not isinstance(page, list) or not all(isinstance(tag, str) for tag in page):
+                raise ValueError("Invalid registry tag list.")
+            tags.extend(page)
+            if not page or 'rel="next"' not in link:
+                return tags
+            # Use the registry cursor, never forward authorization to a link URL.
+            if page[-1] == last:
+                raise ValueError("Registry tag pagination did not advance.")
+            last = page[-1]
 
     def http_status(self, url: str, timeout: float = 2.0) -> int:
         """Return the HTTP status for url, or 0 when nothing answered."""

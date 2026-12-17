@@ -29,6 +29,9 @@
     instName: $("inst-name"),
     instImage: $("inst-image"),
     instImageRef: $("inst-image-ref"),
+    toggleImages: $("toggle-images"),
+    publishedImages: $("published-images"),
+    imageRefStatus: $("image-ref-status"),
     imageHelp: $("image-help"),
     buildButton: $("build-image"),
     buildProgress: $("build-progress"),
@@ -370,8 +373,9 @@
     return { label, detail: parts.join(", ") };
   }
 
-  function statusBadge(status) {
-    return el("span", { class: "badge", dataset: { status: status || "stopped" }, text: STATUS_LABELS[status] || str(status) || "Unknown" });
+  function statusBadge(status, reloading) {
+    const text = reloading ? "Reloading" : STATUS_LABELS[status] || str(status) || "Unknown";
+    return el("span", { class: "badge", dataset: { status: status || "stopped" }, text });
   }
 
   function linkButton(href, text, focusKey) {
@@ -393,7 +397,8 @@
 
   function renderInstances() {
     const instances = Array.isArray(state.instances) ? state.instances : [];
-    const key = JSON.stringify([instances, state.bridge_types, Math.floor(Date.now() / 60000)]);
+    const building = (state.builds || []).some((item) => item.status === "running");
+    const key = JSON.stringify([instances, state.bridge_types, building, Math.floor(Date.now() / 60000)]);
     if (key === renderedInstancesKey) return;
     renderedInstancesKey = key;
 
@@ -405,7 +410,7 @@
         el("p", { text: "No instances yet." }),
         el("p", null, el("button", { type: "button", class: "btn btn-primary", text: "Create your first instance", dataset: { focusKey: "empty:new" }, onclick: () => openInstanceDialog(null) }))));
     } else {
-      ui.instanceList.replaceChildren(...instances.map(renderInstance));
+      ui.instanceList.replaceChildren(...instances.map((instance) => renderInstance(instance, building)));
     }
 
     if (focusKey) {
@@ -414,7 +419,7 @@
     }
   }
 
-  function renderInstance(instance) {
+  function renderInstance(instance, building) {
     const id = str(instance.id);
     const status = str(instance.status) || "stopped";
     const urls = instance.urls || {};
@@ -443,8 +448,9 @@
       meta.append(el("dt", { text: "Updated" }), el("dd", { text: relativeTime(instance.updated_at), title: absoluteTime(instance.updated_at) }));
     }
 
+    const reloading = status === "starting" && instance.reload_build_id;
     const main = el("div", { class: "instance-main" },
-      el("div", { class: "instance-title" }, el("h3", { text: str(instance.name) || id }), statusBadge(status)),
+      el("div", { class: "instance-title" }, el("h3", { text: str(instance.name) || id }), statusBadge(status, reloading)),
       meta);
     if (busy && instance.step) {
       main.append(el("p", { class: "instance-step", role: "status", text: instance.step }));
@@ -465,6 +471,10 @@
         controls.append(actionButton("Stop", `${id}:stop`, () => instanceAction(instance, "stop")));
       }
     }
+    controls.append(actionButton("Reload", `${id}:reload`, () => instanceAction(instance, "reload"), {
+      disabled: busy || building,
+      title: building ? "Wait for the current image build to finish" : "Stop, build from this checkout, and start with the new local image",
+    }));
     controls.append(actionButton("Logs", `${id}:logs`, () => openLogs(instance)));
     if (editable) {
       controls.append(actionButton("Edit", `${id}:edit`, () => openInstanceDialog(instance)));
@@ -490,7 +500,8 @@
   async function instanceAction(instance, action) {
     try {
       await api("POST", `/api/instances/${encodeURIComponent(instance.id)}/${action}`, {});
-      toast(action === "start" ? `Starting ${instance.name}.` : `Stopping ${instance.name}.`, "info", 3000);
+      const label = { start: "Starting", stop: "Stopping", reload: "Reloading" }[action];
+      toast(`${label} ${instance.name}.`, "info", 3000);
     } catch (error) {
       if (error.status !== 401) toast(error.message, "error");
     }
@@ -577,6 +588,99 @@
     return state && Array.isArray(state.images) ? state.images : [];
   }
 
+  // Suggestions are shared across dialogs. Never replace the user's text
+  // when the registry replies, or fetch tags on every state poll.
+  let loadingImages = false;
+  let imagesFreshUntil = 0;
+  let publishedRefs = [];
+  let imageListRequested = false;
+
+  const imageList = ui.publishedImages;
+  const imageInput = ui.instImageRef;
+  const dialogScroll = imageInput.closest(".sheet-scroll");
+
+  function positionImageList() {
+    if (imageList.hidden) return;
+    const field = imageInput.getBoundingClientRect();
+    const bounds = dialogScroll.getBoundingClientRect();
+    const above = field.top - bounds.top;
+    const below = bounds.bottom - field.bottom;
+    // Measure the capped menu, not the full scrollable list of tags.
+    imageList.style.removeProperty("--available-height");
+    const flip = below < imageList.offsetHeight + 12 && above > below;
+    imageList.classList.toggle("above", flip);
+    imageList.style.setProperty("--available-height", `${Math.max(0, (flip ? above : below) - 12)}px`);
+  }
+
+  function closeImageList() {
+    imageListRequested = false;
+    imageList.hidden = true;
+    imageList.replaceChildren();
+    imageInput.removeAttribute("aria-activedescendant");
+    imageInput.setAttribute("aria-expanded", "false");
+    ui.toggleImages.setAttribute("aria-expanded", "false");
+  }
+
+  function showImageList() {
+    const value = imageInput.value.trim();
+    // Reopening a selected version should let the user switch to another one.
+    const query = publishedRefs.includes(value) ? "" : value.toLowerCase();
+    const matches = publishedRefs.filter((ref) => ref.toLowerCase().includes(query));
+    if (!matches.length) {
+      closeImageList();
+      // A pending refresh may still supply matches for this input.
+      imageListRequested = loadingImages;
+      return;
+    }
+    imageListRequested = true;
+    // Keep 0.0.1 selectable when 0.0.100 through 0.0.199 also match.
+    if (query) {
+      const exact = matches.findIndex((ref) => ref.toLowerCase().endsWith(query));
+      if (exact > 0) matches.unshift(...matches.splice(exact, 1));
+    }
+    imageList.replaceChildren(...matches.map((ref, i) => {
+      const [repo, tag] = ref.split(":");
+      return el("div", {
+        id: `published-image-${i}`, role: "option", "aria-label": ref, dataset: { ref },
+      }, el("span", { class: "image-tag", text: tag }), el("span", { class: "image-repo", text: repo }));
+    }));
+    imageInput.removeAttribute("aria-activedescendant");
+    imageInput.setAttribute("aria-expanded", "true");
+    ui.toggleImages.setAttribute("aria-expanded", "true");
+    imageList.hidden = false;
+    imageList.scrollTop = 0;
+    positionImageList();
+  }
+
+  function chooseImage(option) {
+    imageInput.value = option.dataset.ref;
+    ui.instImage.disabled = true;
+    closeImageList();
+    imageInput.focus();
+  }
+
+  async function loadPublishedImages() {
+    closeImageList();
+    if (loadingImages || Date.now() < imagesFreshUntil) return;
+    loadingImages = true;
+    const status = ui.imageRefStatus;
+    status.hidden = false;
+    status.textContent = "Loading published images…";
+    try {
+      const refs = await api("GET", "/api/images/published");
+      const versions = new Intl.Collator("en", { numeric: true });
+      publishedRefs = refs.sort((a, b) => versions.compare(b, a));
+      imagesFreshUntil = Date.now() + 60000;
+      status.textContent = refs.length ? "" : "No published tags found. You can still enter a reference.";
+      status.hidden = Boolean(refs.length);
+    } catch {
+      status.textContent = "Could not refresh published images. You can still enter a reference.";
+    } finally {
+      loadingImages = false;
+    }
+    if (imageListRequested && document.activeElement === imageInput) showImageList();
+  }
+
   function imageOptionLabel(image) {
     const tag = str(image.tag) || str(image.ref);
     const details = [];
@@ -602,7 +706,7 @@
       if (previous && images.some((image) => image.ref === previous)) select.value = previous;
       if (form.preselectImage && select.value === form.preselectImage) form.preselectImage = "";
     }
-    select.disabled = !images.length || Boolean(ui.instImageRef.value.trim());
+    select.disabled = !images.length || Boolean(imageInput.value.trim());
   }
 
   function renderBridgeTypes() {
@@ -831,17 +935,15 @@
     ui.instanceTitle.textContent = instance ? `Edit ${str(instance.name)}` : "New instance";
     ui.instName.value = instance ? str(instance.name) : "";
 
-    ui.instImage.dataset.key = "";
-    refreshImageOptions();
     const images = localImages();
     const imageRef = instance ? str(instance.image) : "";
-    if (imageRef && images.some((image) => image.ref === imageRef)) {
-      ui.instImage.value = imageRef;
-      ui.instImageRef.value = "";
-    } else {
-      ui.instImageRef.value = imageRef;
-      if (!imageRef && images.length) ui.instImage.value = str(newestImage(images).ref);
-    }
+    const local = images.some((image) => image.ref === imageRef);
+    imageInput.value = local ? "" : imageRef;
+    ui.instImage.dataset.key = "";
+    refreshImageOptions();
+    if (local) ui.instImage.value = imageRef;
+    else if (!imageRef && images.length) ui.instImage.value = str(newestImage(images).ref);
+    loadPublishedImages();
 
     const types = Array.isArray(state.bridge_types) ? state.bridge_types : [];
     if (instance && instance.bridge) {
@@ -895,7 +997,7 @@
       errors.push("Enter a name");
       ui.instName.setAttribute("aria-invalid", "true");
     }
-    const image = ui.instImageRef.value.trim() || ui.instImage.value;
+    const image = imageInput.value.trim() || ui.instImage.value;
     if (!image) errors.push("Choose a local image, build one, or enter an image reference");
 
     const spec = currentSpec();
@@ -980,8 +1082,48 @@
 
   ui.newInstance.addEventListener("click", () => openInstanceDialog(null));
 
-  ui.instImageRef.addEventListener("input", () => {
-    ui.instImage.disabled = Boolean(ui.instImageRef.value.trim()) || !localImages().length;
+  imageInput.addEventListener("input", () => {
+    ui.instImage.disabled = Boolean(imageInput.value.trim()) || !localImages().length;
+    showImageList();
+  });
+  imageInput.addEventListener("click", showImageList);
+  imageInput.addEventListener("blur", closeImageList);
+  dialogScroll.addEventListener("scroll", positionImageList);
+  window.addEventListener("resize", positionImageList);
+  // Keep focus in the editable input while clicking its options or chevron.
+  imageList.addEventListener("mousedown", (event) => event.preventDefault());
+  ui.toggleImages.addEventListener("mousedown", (event) => event.preventDefault());
+  ui.toggleImages.addEventListener("click", () => {
+    imageInput.focus();
+    if (imageList.hidden) showImageList();
+    else closeImageList();
+  });
+  imageList.addEventListener("click", (event) => {
+    const option = event.target.closest('[role="option"]');
+    if (option) chooseImage(option);
+  });
+  imageInput.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const current = imageList.querySelector('[aria-selected="true"]');
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (imageList.hidden) showImageList();
+      if (imageList.hidden) return;
+      event.preventDefault();
+      const down = event.key === "ArrowDown";
+      const next = current && (down ? current.nextElementSibling : current.previousElementSibling);
+      const option = next || (down ? imageList.firstElementChild : imageList.lastElementChild);
+      if (current) current.removeAttribute("aria-selected");
+      option.setAttribute("aria-selected", "true");
+      imageInput.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    } else if (imageListRequested && event.key === "Escape") {
+      event.preventDefault();
+      closeImageList();
+    } else if (!imageList.hidden && event.key === "Enter") {
+      event.preventDefault();
+      if (current) chooseImage(current);
+      else closeImageList();
+    }
   });
 
   // ---------------------------------------------------------------------------
@@ -1210,7 +1352,7 @@
   let buildSelectedIn = 0;
 
   function imageChoice() {
-    return JSON.stringify([ui.instImageRef.value.trim(), ui.instImage.value]);
+    return JSON.stringify([imageInput.value.trim(), ui.instImage.value]);
   }
 
   function trackBuildOrigin() {
@@ -1223,7 +1365,9 @@
     const running = builds.filter((item) => item.status === "running");
     if (running.length) {
       build = running[running.length - 1];
-      trackBuildOrigin();
+      // A reload owns its image; don't change the choice in another instance's dialog.
+      if (state.instances.some((item) => item.reload_build_id === build.id)) buildOrigin = null;
+      else trackBuildOrigin();
       renderBuild();
       pollBuild();
     } else {
@@ -1277,7 +1421,8 @@
       } else if (build.status === "succeeded") {
         if (select) {
           form.preselectImage = str(build.image_ref);
-          ui.instImageRef.value = "";
+          imageInput.value = "";
+          closeImageList();
           ui.instImage.disabled = false;
         }
         toast(`Built ${build.image_ref}.`, "ok");
@@ -1370,7 +1515,8 @@
     ui.logsTitle.textContent = `Logs for ${str(instance.name) || str(instance.id)}`;
     ui.logsUpdated.textContent = "";
     ui.logsDialog.showModal();
-    selectLogTab(logs.source, true);
+    const showBuild = instance.reload_build_id && (instance.status === "starting" || instance.status === "error");
+    selectLogTab(showBuild ? "launcher" : logs.source, true);
   }
 
   ui.logsDialog.addEventListener("close", () => {

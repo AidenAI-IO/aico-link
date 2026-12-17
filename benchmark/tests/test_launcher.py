@@ -6,6 +6,7 @@ Everything runs against a fake System, so no Docker, adb, or network is used.
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import shlex
@@ -14,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,7 @@ import pytest
 
 from launcher import LABEL_INSTANCE, pyenv, validation
 from launcher.bridges import detect_guest_ip, device_type_from_health, parse_dhcp_leases
-from launcher.images import build_command
+from launcher.images import BuildConflict, build_command
 from launcher.instances import Conflict, agent_container, choose_ports
 from launcher.net import container_proxy, container_side_url, host_side_url
 from launcher.server import COOKIE_NAME, Launcher, create_server
@@ -284,6 +286,12 @@ class FakeSystem(System):
     def run_logged(self, args, log_path, *, cwd=None, env=None, should_stop=None):
         args = [str(arg) for arg in args]
         self.calls.append(args)
+        if args[:2] == ["docker", "build"]:
+            image = args[args.index("-t") + 1]
+            self.events.append(f"build {image}")
+            if "build" in self.failing:
+                return 1
+            self.images.add(image)
         return self._uv(args) if args[0].endswith("/uv") else 0
 
     def _uv(self, args: list[str]) -> int:
@@ -595,6 +603,133 @@ def test_stop_stops_agent_before_bridge(app: Launcher, fake: FakeSystem):
     assert fake.events == [f"stop {container}", f"rm {container}", f"terminate {pid}"]
 
 
+def test_reload_rebuilds_between_stop_and_start_and_keeps_data(app: Launcher, fake: FakeSystem):
+    created = app.instances.create(body("Phone", "adb_android", {"serial": "emulator-5554"}))
+    instance_id = created["id"]
+    app.instances.start(instance_id)
+    assert wait_settled(app, instance_id)["status"] == "running"
+    pid = app.store.instance(instance_id)["runtime"]["bridge_pid"]
+    previous = docker_run(fake)
+    fake.calls.clear()
+    fake.events.clear()
+
+    app.instances.start(instance_id, rebuild=True)
+    instance = wait_settled(app, instance_id)
+    assert instance["status"] == "running"
+    container = agent_container(instance_id)
+    new_pid = app.store.instance(instance_id)["runtime"]["bridge_pid"]
+    image = instance["image"]
+    assert image != created["image"]
+    assert fake.events == [
+        f"stop {container}", f"rm {container}", f"terminate {pid}",
+        f"build {image}", f"bridge-start {new_pid}", f"run {container}",
+    ]
+    current = docker_run(fake)
+    assert current[-1] == image
+    assert current[current.index("-v") + 1] == previous[previous.index("-v") + 1]
+    assert instance["bridge"] == created["bridge"]
+    assert instance["ports"] == created["ports"]
+
+
+@pytest.mark.parametrize("failure", ["stop", "build"])
+def test_reload_aborts_on_failure_and_can_retry(app: Launcher, fake: FakeSystem, failure: str):
+    created = app.instances.create(body("Phone", "adb_android", {"serial": "emulator-5554"}))
+    instance_id = created["id"]
+    app.instances.start(instance_id)
+    assert wait_settled(app, instance_id)["status"] == "running"
+    pid = app.store.instance(instance_id)["runtime"]["bridge_pid"]
+    fake.calls.clear()
+    fake.failing.add(failure)
+
+    app.instances.start(instance_id, rebuild=True)
+    instance = wait_settled(app, instance_id)
+    assert instance["status"] == "error"
+    assert instance["image"] == created["image"]
+    assert not any(call[:2] == ["docker", "run"] for call in fake.calls)
+    if failure == "stop":
+        assert pid in fake.pids  # The Agent still needs its bridge until stop succeeds.
+        assert not any(call[:2] == ["docker", "build"] for call in fake.calls)
+    else:
+        assert pid not in fake.pids
+        assert "docker build exited with code 1" in app.instances.logs(instance_id, "launcher", 100)["text"]
+
+    fake.failing.clear()
+    app.instances.start(instance_id, rebuild=True)
+    assert wait_settled(app, instance_id)["status"] == "running"
+
+
+@pytest.mark.parametrize("failure", ["save", "thread"])
+def test_reload_handoff_failure_preserves_running_instance_and_releases_build(app, fake, monkeypatch, failure):
+    instance_id = app.instances.create(body("Phone", "adb_android", {"serial": "emulator-5554"}))["id"]
+    app.instances.start(instance_id)
+    assert wait_settled(app, instance_id)["status"] == "running"
+    original = app.store.instance(instance_id)
+    fake.events.clear()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("handoff failed")
+
+    save = app.store._save
+    unavailable = False
+
+    def save_until_start(data):
+        nonlocal unavailable
+        # Fail the starting transition and any compensating writes until recovery.
+        if data["instances"][instance_id]["status"] == "starting":
+            unavailable = True
+        if unavailable:
+            fail()
+        save(data)
+
+    with monkeypatch.context() as patch:
+        if failure == "save":
+            patch.setattr(app.store, "_save", save_until_start)
+        else:
+            patch.setattr(threading.Thread, "start", fail)
+        with pytest.raises(RuntimeError, match="handoff failed"):
+            app.instances.start(instance_id, rebuild=True)
+    assert app.store.instance(instance_id) == original
+    assert not fake.events
+    expected = [] if failure == "save" else ["failed"]
+    assert [build["status"] for build in app.store.builds()] == expected
+    app.instances.start(instance_id, rebuild=True)
+    assert wait_settled(app, instance_id)["status"] == "running"
+
+
+@pytest.mark.parametrize("build_finished", [False, True])
+def test_reload_reserves_build_before_stopping_and_can_be_cancelled(app: Launcher, fake: FakeSystem, build_finished):
+    running = app.instances.create(body("Running", "none"))["id"]
+    app.instances.start(running)
+    assert wait_settled(app, running)["status"] == "running"
+    created = app.instances.create(body("Other", "none"))
+    other = created["id"]
+    building = threading.Event()
+    release = threading.Event()
+
+    def build(args, log_path, *, should_stop, **kwargs):
+        building.set()
+        assert release.wait(5)
+        assert should_stop()
+        return 0 if build_finished else -1
+
+    fake.run_logged = build
+    reload = app.instances.start(other, rebuild=True)
+    try:
+        assert building.wait(5)
+        with pytest.raises(BuildConflict):
+            app.instances.start(running, rebuild=True)
+        assert app.instances.get(running)["status"] == "running"
+        assert agent_container(running) in fake.containers
+        app.instances.stop(other)
+    finally:
+        release.set()
+    stopped = wait_settled(app, other)
+    assert stopped["status"] == "stopped"
+    built = app.store.build(reload["reload_build_id"])
+    assert stopped["image"] == (built["image_ref"] if build_finished else created["image"])
+    assert agent_container(other) not in fake.containers
+
+
 # inspect: a failed inspection must not read as an absent container.
 @pytest.mark.parametrize("failing", [{"stop", "rm"}, {"inspect"}])
 def test_stop_reports_docker_failures_instead_of_stopped(app: Launcher, fake: FakeSystem, failing: set[str]):
@@ -716,6 +851,35 @@ def test_edit_and_delete_require_a_stopped_instance(app: Launcher):
 
 
 # -- helpers ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_published_images_only_suggest_distinct_usable_tags(app: Launcher, fake: FakeSystem, monkeypatch, private):
+    tags = ["dev-v1.0.2", "staging-v1.0.0", "dev-v1.0.2", "", "invalid/tag"]
+
+    def urlopen(request, *, timeout):
+        if private:
+            raise PermissionError("Anonymous pull denied")
+        if isinstance(request, str):
+            return io.BytesIO(b'{"token":"anonymous"}')
+        assert request.get_header("Authorization") == "Bearer anonymous"
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        first = "last" not in query
+        page = tags[:1] if first else tags[1:]
+        response = io.BytesIO(json.dumps({"tags": page}).encode())
+        response.headers = {"Link": f'<?last={page[-1]}>; rel="next"'} if first else {}
+        return response
+
+    def gh(args, **kwargs):
+        assert private, "A public package should not require GitHub CLI"
+        return subprocess.CompletedProcess(args, 0, "\n".join(tags), "")
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    fake.run = gh
+    assert app.images.published_images() == [
+        "ghcr.io/aidenai-io/aico-link:dev-v1.0.2",
+        "ghcr.io/aidenai-io/aico-link:staging-v1.0.0",
+    ]
 
 
 @pytest.mark.parametrize(
