@@ -190,10 +190,16 @@ func TestManagedSessionNormalizesOperations(t *testing.T) {
 	if err := session.TextSession.CreateResponse(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := session.NotificationSession.SendNotification(ctx, "Low storage"); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.NotificationSession.SendTaskUpdate(ctx, "Report ready"); err != nil {
+		t.Fatal(err)
+	}
 	if err := session.ContextReplayer.ReplayContext(ctx, []ContextItem{{Role: "user", Content: "prior"}}); err != nil {
 		t.Fatal(err)
 	}
-	if raw.commits != 1 || raw.interrupts != 1 || raw.toolCalls != 1 || raw.texts != 1 || raw.responses != 1 || raw.replays != 1 {
+	if raw.commits != 1 || raw.interrupts != 1 || raw.toolCalls != 1 || raw.texts != 3 || raw.responses != 3 || raw.replays != 1 {
 		t.Fatalf("forwarded calls = %+v", raw)
 	}
 }
@@ -212,7 +218,7 @@ func TestManagedSessionReportsUnsupportedCapability(t *testing.T) {
 	if conversation.InterruptionAckTimeoutProvider != nil {
 		t.Fatalf("unsupported InterruptionAckTimeoutProvider = %T, want nil", conversation.InterruptionAckTimeoutProvider)
 	}
-	if conversation.TextSession != nil || conversation.ContextReplayer != nil {
+	if conversation.TextSession != nil || conversation.NotificationSession != nil || conversation.ContextReplayer != nil {
 		t.Fatalf("unsupported optional capabilities must stay nil: %+v", conversation)
 	}
 	if conversation.Info().Capabilities.CanInterruptResponse {

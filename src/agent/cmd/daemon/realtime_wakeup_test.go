@@ -1120,7 +1120,7 @@ func TestRealtimeChatAdmissionStartsTextDuringFarewellDrain(t *testing.T) {
 
 func TestRealtimeSessionAdmissionGatesBackgroundResponses(t *testing.T) {
 	ready := realtimeSessionAdmissionState{
-		supportsText:     true,
+		canNotify:        true,
 		runtimeAvailable: true,
 		taskUpdatesReady: true,
 		pendingTaskCount: 1,
@@ -1141,7 +1141,7 @@ func TestRealtimeSessionAdmissionGatesBackgroundResponses(t *testing.T) {
 		{"chat", func(s *realtimeSessionAdmissionState) { s.activeChat = true }},
 		{"standby", func(s *realtimeSessionAdmissionState) { s.standbyPending = true }},
 		{"chat bridge", func(s *realtimeSessionAdmissionState) { s.bridgePending = true }},
-		{"text unsupported", func(s *realtimeSessionAdmissionState) { s.supportsText = false }},
+		{"notifications unsupported", func(s *realtimeSessionAdmissionState) { s.canNotify = false }},
 	}
 	for _, test := range blocked {
 		t.Run(test.name, func(t *testing.T) {

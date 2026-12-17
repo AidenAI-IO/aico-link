@@ -57,9 +57,6 @@ func (r *Runtime) initializeUserAgent() error {
 	if strings.TrimSpace(r.ConfigSnapshot().ConfigDir) == "" {
 		return errors.New("unified User Agent requires a configuration directory")
 	}
-	if r.ConfigSnapshot().InputModeOrDefault() == "realtime" && r.ConfigSnapshot().RealtimeProviderType() == "moss" {
-		return errors.New("unified User Agent requires realtime text/context support; Moss is unavailable")
-	}
 	if err := initializeUserConversation(r.ConfigSnapshot()); err != nil {
 		return fmt.Errorf("initialize User Agent conversation: %w", err)
 	}
@@ -103,9 +100,6 @@ func (r *Runtime) SelectUserAgentMode(ctx context.Context, cfg Config) error {
 func (r *Runtime) PrepareUserAgentMode(ctx context.Context, cfg Config) (func(bool), error) {
 	if r.userController == nil {
 		return func(bool) {}, nil
-	}
-	if cfg.InputModeOrDefault() == "realtime" && cfg.RealtimeProviderType() == "moss" {
-		return nil, errors.New("unified User Agent requires realtime text/context and Worker-result support; Moss is unavailable")
 	}
 	return r.userController.PrepareMode(ctx, userAgentMode(cfg))
 }

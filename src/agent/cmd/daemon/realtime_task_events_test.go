@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +18,167 @@ import (
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
+	streamcontract "aico-agent/internal/stream"
+
+	"github.com/gorilla/websocket"
 )
+
+// Exercise the real voice-only adapter: neither delivery path may require a
+// user message, a prior tool call, or a second response.create.
+func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
+	previous := decideRealtimeInterruptedResult
+	decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
+		return agent.InterruptedReportWanted
+	}
+	defer func() { decideRealtimeInterruptedResult = previous }()
+	connected := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var upgrader websocket.Upgrader
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			connected <- conn
+		}
+	}))
+	defer server.Close()
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Locale = "zh-CN"
+	cfg.InputMode = "realtime"
+	cfg.VoiceModel = agent.VoiceModelConfig{Provider: "moss", Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), APIKey: "test"}
+	cfg.Audio = agent.AudioConfig{Backend: "audio_service", Socket: busyTestAudio(t), SampleRate: 16000, Channels: 1, BitWidth: 16}
+	runtime := agent.NewRuntimeWithDeps(cfg, nil, nil, nil, agent.NewSkillIndex())
+	defer runtime.Close()
+	if err := runtime.VoiceNotificationSink().Publish(context.Background(), agent.VoiceNotificationEvent{
+		Code: "storage", Severity: agent.SeverityWarning, State: agent.VoiceNotificationActive, DedupeKey: "storage:device",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "report ready"})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	signals := make(chan os.Signal, 1)
+	done := make(chan error, 1)
+	sink := &lockedSemanticSink{}
+	go func() {
+		done <- runRealtimeSessionWithSink(cfg, signals, runtime, tasks, sink, nil)
+		close(done)
+	}()
+	defer func() {
+		signals <- os.Interrupt
+		<-done
+	}()
+	var conn *websocket.Conn
+	select {
+	case conn = <-connected:
+		defer conn.Close()
+	case err := <-done:
+		t.Fatalf("session ended: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("Moss did not connect")
+	}
+	send := func(action string, data map[string]any) {
+		t.Helper()
+		if err := conn.WriteJSON(map[string]any{"action": action, "data": data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := func(want string) map[string]any {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+		for {
+			kind, body, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", want, err)
+			}
+			if kind == websocket.BinaryMessage {
+				continue
+			}
+			var frame map[string]any
+			if err := json.Unmarshal(body, &frame); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(frame["action"].(string), "playback.") {
+				continue
+			}
+			if frame["action"] != want {
+				t.Fatalf("expected %s, got %s", want, body)
+			}
+			return frame
+		}
+	}
+	next("attach_session")
+	send("session_attached", map[string]any{"session_id": "test"})
+	next("session.update")
+	send("session.updated", nil)
+	next("mic_state")
+	announce := func(id, want string) {
+		t.Helper()
+		response := next("response.create")["response"].(map[string]any)
+		instructions, _ := response["instructions"].(string)
+		if !strings.Contains(instructions, want) || response["interrupt"] != false || response["speech"] != nil || response["call_ids"] != nil {
+			t.Fatalf("unexpected announcement: %v", response)
+		}
+		send("response.created", map[string]any{"run_id": id})
+		send("response.audio.context", map[string]any{"run_id": id, "chunk_id": "chunk-" + id})
+		if err := conn.WriteMessage(websocket.BinaryMessage, make([]byte, 6400)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	announce("storage", "设备存储空间不足")
+	send("output.transcript.updated", map[string]any{"run_id": "storage", "text": "设备存储空间不足"})
+	send("output.transcript.done", map[string]any{"run_id": "storage", "text": "设备存储空间不足"})
+	send("response.ended", map[string]any{"run_id": "storage", "status": "completed"})
+	if _, err := tasks.Create("prepare report"); err != nil {
+		t.Fatal(err)
+	}
+	announce("report", "report ready")
+	for _, event := range sink.snapshot() {
+		if event.ResponseID == "storage" && (event.Kind == streamcontract.EventTextDelta || event.Kind == streamcontract.EventTextFinal) {
+			t.Fatal("private reminder appeared in chat")
+		}
+	}
+	// Moss can interrupt without sending response.ended. An interrupted
+	// report must not require SendText for the silent note or count as heard.
+	send("input.speech.started", nil)
+	send("response.interrupted", map[string]any{"run_id": "report"})
+	send("input.speech.stopped", nil)
+	send("input.transcript.done", map[string]any{"text": "请再说一次"})
+	send("response.created", map[string]any{"run_id": "reply"})
+	send("response.ended", map[string]any{"run_id": "reply", "status": "completed"})
+	announce("retry", "not_heard=true")
+	if len(q.ListPending()) != 1 {
+		t.Fatal("task acknowledged before playback finished")
+	}
+	changed := q.Subscribe()
+	send("response.ended", map[string]any{"run_id": "retry", "status": "completed"})
+	select {
+	case <-changed:
+		if len(q.ListPending()) != 0 {
+			t.Fatal("completed notification did not acknowledge the task")
+		}
+	case err := <-done:
+		t.Fatalf("session ended: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no task acknowledgement after playback")
+	}
+}
+
+func TestRealtimeTaskBatchBoundsInstructionsAtTaskBoundary(t *testing.T) {
+	tasks := []agenttask.Task{
+		{ID: "first", Result: strings.Repeat("甲", 2000)},
+		{ID: "second", Result: strings.Repeat("乙", 2000)},
+	}
+	message, sent := formatRealtimeTaskBatch(tasks, nil, 4000)
+	if sent != 1 || message != formatRealtimeTaskUpdates(tasks[:1], nil) {
+		t.Fatalf("expected only the first complete update, got %d", sent)
+	}
+}
 
 func TestRealtimeTaskEventAckFollowsTextHistory(t *testing.T) {
 	cfg := agent.DefaultConfig()

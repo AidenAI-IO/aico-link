@@ -7,8 +7,10 @@ Both adapters use `sessions/user/` for the displayed conversation. Classic runs
 with the main model and the complete runtime-filtered agent tool catalog. Realtime
 uses a separate provider-facing voice catalog; in backend mode it exposes task
 coordination tools, while direct-tool mode transfers the supported runtime tools
-into the realtime session. Realtime requires provider support for text/context
-injection; the current Moss adapter does not support that contract.
+into the realtime session. The shared Worker manager does not override this
+choice. Moss Live follows the same `use_backend_agent` setting as other
+providers. It can announce queued Worker results and system reminders without
+supporting typed chat or replaying conversation history.
 
 ## Ownership
 

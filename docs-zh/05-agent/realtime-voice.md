@@ -69,6 +69,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | `ResponseInterrupter` | 在插话打断时取消/截断回复 |
 | `ToolResultSender` | 在实时连接上返回工具结果 |
 | `TextSession` | 注入文本并显式请求回复 |
+| `NotificationSession` | 请求播报系统提醒或任务更新，不依赖文字聊天 |
 | `ContextReplayer` | 重连后恢复最近的用户上下文 |
 
 ## 已内置的适配器
@@ -80,7 +81,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | xAI | JSON WebSocket | xAI 实时事件别名被归一化为共享的事件模型 |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` 协议；输入/输出转写和函数响应；服务端 VAD 不提供 Aico 语音边界事件 |
 | Speko S2S | HTTP 签发 + 委托给提供商的 WebSocket | 签发一个短期有效的提供商凭据，然后使用所选的 Gemini 或 xAI 适配器；有意拒绝 OpenAI/WebRTC 路由 |
-| Moss | JSON + 二进制 WebSocket | MOSS-LIVE（`moss-live-1.0`）；16 kHz PCM 上行 / 48 kHz PCM 下行；立即确认播放数据块；客户端工具通过 `attach_session` 的 `delegation: {"type": "client"}` 提供；同步工具调用会保持本次运行不结束，在 `conversation.item.created` 确认每个 `function_call_output` 之后，适配器用指明这些调用 ID 的 `response.create` 继续运行（`response.done` 是调用摘要，不是终止事件）；`web_search` 等保留名称会以 `aico_` 别名导出；客户端工具最多 32 个；仅支持语音（暂不支持 `/api/chat` 文本注入、不可配置 `voice`、暂无摄像头/屏幕帧）。运行时会忽略 `use_backend_agent`（实际生效值为 `false`，存储的值不变；Config Web 会隐藏该开关）。 |
+| Moss | JSON + 二进制 WebSocket | MOSS-Live 1.1（兼容 ID `moss-live-1.0`）；16 kHz PCM 上行 / 48 kHz PCM 下行；立即确认播放数据块。两种工具模式都通过 `session.update` 注册最多 128 个[自定义工具](https://platform.moss.cn/docs/reference/moss-live)，不启用 Moss 独立的委派协议。`web_search` 等保留名称使用 `aico_` 别名。同步工具调用会保持本次运行不结束，待 `conversation.item.created` 确认每个 `function_call_output` 后，适配器通过携带调用 ID 的 `response.create` 继续运行。`response.done` 是调用摘要，不是终止事件。仅支持语音输入（暂不支持 `/api/chat` 文本注入、不可配置 `voice`、暂无摄像头/屏幕帧）。 |
 
 Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约包装器会在过期前发出
 `ErrSessionRotated`，使守护进程可以重连并重放持久化的实时上下文。
@@ -103,6 +104,11 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 且未被抑制时才会持久化。工具调用由支持后台执行的实时工具执行器执行；工具结果通过
 `ToolResultSender` 回传，对于需要显式继续的提供商，会在该回复的所有结果都到达后
 发送一个新的 `CreateResponse`。
+
+使用 Moss Live 时，用户插话会停止播报，但不会取消已经开始执行的 `shell` 等工具。
+守护进程通过原来的 `call_id` 回传迟到的结果，并在聊天中更新原来的工具调用。
+它不会重启被打断的回复，也不会主动请求语音播报结果。明确取消工具调用、工具超时
+或会话关闭仍会停止执行。
 
 返回视觉观察结果的工具（例如 `screenshot` 或操作后截图）绝不会把图片以 base64 文本
 的形式发给模型或写入用户上下文。实时用户上下文的存储方式与后端循环相同：一条不含图片
@@ -136,6 +142,12 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 
 任务更新和语音通知只在会话空闲时注入。通知回复是私有语音回复：它们通过扬声器播放，
 并且只在播放排空后才被确认，但不会加入用户可见的对话历史。
+
+支持文本输入的提供商先接收私有消息，再接收回复请求。Moss Live 则统一通过
+`response.create` 发送这两类播报请求，使用 `response.instructions` 并设置
+`interrupt: false`。系统提醒沿用原样朗读提示词。任务更新按任务边界分批发送，
+每批指令不超过 4,000 个字符。两种方式都不需要工具调用 ID。
+
 在开发板上，发送最后一个音频块后，该播放会话在排空期间不再接受写入。Agent 会跳过这个
 会话的保活请求，等到下一次回复时再打开新的播放会话，而不会结束语音对话。
 
@@ -146,7 +158,7 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 结果播报中插话时：
 
 - 如果结果还没有播出任何声音，它会回到队列，在回答完用户之后完整播报。
-- 否则，一条私有说明会告诉模型用户可能漏听了，并要求它只回应用户说的话。随后由用户的
+- 否则，守护进程会记录一条关于打断的私有说明，仅在提供商支持文本输入时静默发送。随后由用户的
   话决定如何处理这条结果（决策 op `interrupted_report`，见
   [配置](configuration.md)）：如果用户还想听，就在回答完用户之后简短地重新播报；如果
   不想听，就丢弃；如果判断不清，模型只会询问用户是否还要听。同一条结果每再被插话一次，

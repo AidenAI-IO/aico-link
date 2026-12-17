@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { groupConversationItems, toolGroupEntries } from "./projection";
 
 describe("conversation grouping", () => {
+  it("finishes an interrupted turn's tool in its original group", () => {
+    const call = { type: "tool_call", request_id: "old", tool_call_id: "a" };
+    const speech = { type: "user", content: "Can you hear me?" };
+    const next = { ...call, request_id: "new" };
+    const result = { ...call, type: "tool_result", content: "done" };
+    const groups = groupConversationItems([call, speech, next, result]);
+    expect(groups).toMatchObject([
+      { type: "tools", messages: [call, result] },
+      { type: "message", message: speech },
+      { type: "tools", messages: [next] },
+    ]);
+  });
+
   it("pairs repeated tool calls in arrival order and leaves user-turn context outside the tool group", () => {
     const messages = [
       { type: "tool_call", tool_name: "search", request_id: "first" },

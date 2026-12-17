@@ -25,6 +25,7 @@ const (
 	DefaultMossLiveModel    = "moss-live-1.0"
 	mossInputSampleRate     = 16000
 	mossOutputSampleRate    = 48000
+	mossMaxInstructionRunes = 4000
 )
 
 // MossProvider is the MOSS-LIVE realtime voice adapter.
@@ -91,6 +92,8 @@ func (p MossProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 		toolNameLocal: aliases,
 		info: newPCM16SessionInfo(cfg.SessionID, inputRate, outputRate, Capabilities{
 			EmitsSpeechEvents:                true,
+			ToolsSurviveInterruption:         true,
+			MaxNotificationRunes:             mossMaxInstructionRunes,
 			ServerAuthoritativeInterruption:  true,
 			ServerAuthoritativeTurnDetection: true,
 			// Sync client tools continue inside the same run: the adapter sends
@@ -100,12 +103,9 @@ func (p MossProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	}
 	go s.readLoop()
 
-	attach := map[string]any{"action": "attach_session"}
-	// Public API accepts client tools only with client delegation.
-	if len(cfg.Tools) > 0 {
-		attach["delegation"] = map[string]any{"type": "client"}
-	}
-	if err := s.writeJSON(ctx, attach); err != nil {
+	// Both Aico tool modes use session.tools. Moss's separate client
+	// delegation protocol would request work outside the Aico task manager.
+	if err := s.writeJSON(ctx, map[string]any{"action": "attach_session"}); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -170,10 +170,9 @@ func buildMossSessionUpdate(cfg SessionConfig) (map[string]any, map[string]strin
 	return map[string]any{"action": "session.update", "session": session}, aliases
 }
 
-// mossMaxClientTools is the public MOSS-LIVE limit for client tool
-// registrations. session.update returns "invalid session configuration" above
-// this count even when each individual tool is otherwise valid.
-const mossMaxClientTools = 32
+// MOSS-Live 1.1 (including the 1.0 compatibility ID) accepts up to 128
+// session.tools: https://platform.moss.cn/docs/reference/moss-live
+const mossMaxClientTools = 128
 
 // mossReservedClientToolNames are rejected by the public MOSS-LIVE API when
 // registered as client tools (built-in / reserved identifiers). Export them
@@ -264,6 +263,13 @@ func trimMossClientTools(tools []map[string]any) []map[string]any {
 		kept = append(kept, tool)
 	}
 	if len(kept) > mossMaxClientTools {
+		// The direct-tool instructions depend on shell for device-cli.
+		for _, tool := range kept[mossMaxClientTools:] {
+			if tool["name"] == "shell" {
+				kept[mossMaxClientTools-1] = tool
+				break
+			}
+		}
 		return kept[:mossMaxClientTools]
 	}
 	for _, tool := range deferred {
@@ -367,6 +373,23 @@ func (s *mossSession) SendAudio(ctx context.Context, pcm []byte) error {
 	return s.writeBinary(ctx, pcm)
 }
 
+func (s *mossSession) SendNotification(ctx context.Context, text string) error {
+	return s.SendTaskUpdate(ctx, notificationPrompt(text))
+}
+
+// One-shot instructions start their own response. They are neither a user
+// message nor a continuation of the last tool call.
+func (s *mossSession) SendTaskUpdate(ctx context.Context, instructions string) error {
+	instructions = strings.TrimSpace(instructions)
+	if instructions == "" || utf8.RuneCountInString(instructions) > mossMaxInstructionRunes {
+		return fmt.Errorf("moss live: response instructions must contain 1–%d characters", mossMaxInstructionRunes)
+	}
+	return s.writeJSON(ctx, map[string]any{
+		"action":   "response.create",
+		"response": map[string]any{"instructions": instructions, "interrupt": false},
+	})
+}
+
 // SendToolResult returns a client tool result. Probed wire shape matches the
 // OpenAI-style conversation.item.create / function_call_output envelope,
 // wrapped in Moss's action field.
@@ -441,6 +464,12 @@ func (s *mossSession) toolCallEvent(responseID, itemID, callID, name, arguments 
 		return Event{}, false
 	}
 	s.ctxMu.Lock()
+	if responseID != "" && responseID == s.interruptedRunID {
+		// A late response.done must not register a second invocation or make
+		// the next run wait for an interrupted run's result.
+		s.ctxMu.Unlock()
+		return Event{}, false
+	}
 	if _, seen := s.toolCalls[callID]; seen {
 		s.ctxMu.Unlock()
 		return Event{}, false
@@ -769,7 +798,9 @@ func (s *mossSession) onJSON(body []byte) []Event {
 		return []Event{{Kind: EventSpeechStarted}}
 	case "input.speech.stopped":
 		return []Event{{Kind: EventSpeechStopped}}
-	case "response.audio.started":
+	case "response.created", "response.audio.started":
+		// An instruction response may end before producing any audio. Bind
+		// its run at creation so the daemon can retry an unheard update.
 		runID, _ := data["run_id"].(string)
 		turnID, _ := data["turn_id"].(string)
 		s.rememberRun(runID, turnID)
@@ -849,6 +880,10 @@ func (s *mossSession) onJSON(body []byte) []Event {
 		// the server does not keep treating the turn as still playing.
 		runID, _ := data["run_id"].(string)
 		turnID, _ := data["turn_id"].(string)
+		if runID != "" && runID == s.interruptedRunID && s.responseStarted {
+			// The paired stop/interruption arrived after a new run began.
+			return nil
+		}
 		s.rememberRun(runID, turnID)
 		s.ctxMu.Lock()
 		s.suppressChunkAcks = true
@@ -856,22 +891,28 @@ func (s *mossSession) onJSON(body []byte) []Event {
 		s.ctxMu.Unlock()
 		s.sendPlaybackStopped(runID, turnID, 0)
 		s.resetResponseTurn()
-		return []Event{{Kind: EventInterruption, ResponseID: runID, At: "assistant"}}
+		events := []Event{{Kind: EventInterruption, ResponseID: runID, At: "assistant"}}
+		if action == "response.interrupted" {
+			// This is terminal in Moss; no response.ended is required before
+			// the next turn or a retry of an interrupted announcement.
+			events = append(events, terminalResponseEvent("moss", runID, "cancelled", Usage{}))
+		}
+		return events
 	case "response.function_call_arguments.done":
 		callID, _ := data["call_id"].(string)
 		name, _ := data["name"].(string)
 		arguments, _ := data["arguments"].(string)
 		responseID, _ := data["response_id"].(string)
 		itemID, _ := data["item_id"].(string)
+		event, ok := s.toolCallEvent(responseID, itemID, callID, name, arguments)
+		if !ok {
+			return nil
+		}
 		s.rememberRun(responseID, "")
-		events := make([]Event, 0, 2)
 		if !s.responseStarted && s.beginNewResponse(responseID) {
-			events = append(events, Event{Kind: EventResponseStarted, ResponseID: responseID})
+			return []Event{{Kind: EventResponseStarted, ResponseID: responseID}, event}
 		}
-		if event, ok := s.toolCallEvent(responseID, itemID, callID, name, arguments); ok {
-			events = append(events, event)
-		}
-		return events
+		return []Event{event}
 	case "response.done":
 		// A summary of the run's function calls, not a terminal event: the run
 		// stays open until response.ended. Only calls not already announced by
@@ -921,6 +962,10 @@ func (s *mossSession) onJSON(body []byte) []Event {
 		status, _ := data["status"].(string)
 		runID, _ := data["run_id"].(string)
 		turnID, _ := data["turn_id"].(string)
+		if runID != "" && runID == s.interruptedRunID && s.responseStarted {
+			// Don't clear a newer run's pending tool acknowledgements.
+			return nil
+		}
 		s.rememberRun(runID, turnID)
 		s.ctxMu.Lock()
 		s.audioDone = true
@@ -962,7 +1007,8 @@ func (s *mossSession) resetResponseTurn() {
 	s.audioContexts = nil
 	s.audioDone = false
 	s.playbackCompletedSent = false
-	// Results for an ended or interrupted run must not continue it.
+	// Late outputs still go to the conversation under their original call
+	// IDs. Forget their continuation state so an ack cannot restart this run.
 	s.toolCalls = nil
 	// Keep suppressChunkAcks until the next response starts so trailing binary
 	// frames after barge-in cannot emit late playback.chunk.completed.

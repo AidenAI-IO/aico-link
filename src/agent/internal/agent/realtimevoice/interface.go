@@ -118,6 +118,10 @@ type Capabilities struct {
 	// ExplicitToolContinuation means the caller must invoke CreateResponse
 	// after all results for a tool-bearing response have been sent.
 	ExplicitToolContinuation bool
+	// ToolsSurviveInterruption means a barge-in stops the reply, not its
+	// running tools. The adapter can accept their results by original call ID
+	// without resuming the interrupted reply.
+	ToolsSurviveInterruption bool
 	// ServerAuthoritativeInterruption means response output must remain active
 	// until the provider reports an interruption. A local microphone energy
 	// gate must not classify anonymous response output as stale on its own.
@@ -130,8 +134,12 @@ type Capabilities struct {
 	CanInterruptResponse             bool
 	CanSendToolResult                bool
 	CanContinueResponse              bool
+	CanSendNotifications             bool
 	CanSendText                      bool
 	CanReplayContext                 bool
+	// MaxNotificationRunes bounds one request, including instructions.
+	// Zero means the provider does not specify a limit.
+	MaxNotificationRunes int
 }
 
 type SessionInfo struct {
@@ -265,6 +273,13 @@ type ToolResultSender interface {
 // tool turns without accepting SendText.
 type ResponseContinuer interface {
 	CreateResponse(context.Context) error
+}
+
+// NotificationSession requests a reply without requiring typed chat or
+// history replay. Sending is not delivery: the caller still tracks playback.
+type NotificationSession interface {
+	SendNotification(ctx context.Context, text string) error
+	SendTaskUpdate(ctx context.Context, instructions string) error
 }
 
 // TextSession is an optional capability for injecting text and explicitly

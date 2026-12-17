@@ -80,7 +80,7 @@ runtime.ReportSpokenTextDelivery(prepared.DeliveryToken, err)
 
 只有播放完成才会把提醒记为已投递。播放失败或被取消会让当前状况重新符合投递条件。投递 token 包含活跃周期和所选严重级别的快照，因此延迟到达的回调无法确认更新的周期，也无法确认播放期间发生的严重级别升级。
 
-Realtime 通知消费者在会话空闲时调用 `PrepareNotification`。返回的文本作为私有 Realtime 对话项发送，消费者在播放完成后用同一个投递 token 报告 Realtime 回复状态。通知回复不会进入本地用户历史，也不会执行工具。用户打断或 Realtime 回复未完成时，通知保持待处理状态以便重试。
+Realtime 通知消费者在会话空闲时调用 `PrepareNotification`。`NotificationSession.SendNotification` 请求私下朗读返回的文本，在 Moss Live 上使用单次回复指令，在支持文本输入的提供商上使用私有文本消息。消费者在播放完成后用同一个投递 token 报告 Realtime 回复状态。通知回复不会进入本地用户历史，也不会执行工具。用户打断或 Realtime 回复未完成时，通知保持待处理状态以便重试。
 
 已经输出语音的流式回复不会被修改。其待处理的提醒仍保留给下一条非流式、可追加的回复。
 

@@ -2,7 +2,7 @@
 
 守护进程拥有一个统一的 User Agent，提供 Classic 和 Realtime 两种引擎适配器。
 `input_mode = "stt"` 选择 Classic，`input_mode = "realtime"` 选择 Realtime，没有灰度开关或第二套前台实现。
-两种适配器共用 `sessions/user/` 作为展示对话。Classic 使用主模型和完整的运行时过滤 Agent 工具目录。Realtime 使用单独的、面向服务商的语音工具目录；backend 模式暴露任务协调工具，直接工具模式则将支持的运行时工具转移到 realtime 会话中。Realtime 需要服务商支持文本/上下文注入；当前 Moss 适配器不支持该契约。
+两种适配器共用 `sessions/user/` 作为展示对话。Classic 使用主模型和完整的运行时过滤 Agent 工具目录。Realtime 使用单独的、面向服务商的语音工具目录；backend 模式暴露任务协调工具，直接工具模式则将支持的运行时工具转移到 realtime 会话中。共享的 Worker 管理器不会覆盖这一选择。Moss Live 与其他提供商遵循相同的 `use_backend_agent` 设置。它可以播报队列中的 Worker 结果和系统提醒，无需支持文字聊天或重放对话历史。
 
 ## 归属关系
 
