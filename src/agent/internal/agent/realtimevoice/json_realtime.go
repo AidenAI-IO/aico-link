@@ -8,26 +8,29 @@ import (
 	"time"
 )
 
-// jsonRealtimeSession owns the client events shared by JSON realtime
-// providers. Endpoint authentication, session configuration, response
-// interruption, and server-event dialects remain provider adapter concerns.
-type jsonRealtimeSession struct {
+// jsonAudioSession shares the audio wire protocol without advertising text
+// injection or explicit response creation to voice-only providers.
+type jsonAudioSession struct {
 	*jsonWebSocketTransport
 	info   SessionInfo
 	infoMu sync.RWMutex
 }
 
-func newJSONRealtimeSession(transport *jsonWebSocketTransport, info SessionInfo) *jsonRealtimeSession {
-	return &jsonRealtimeSession{jsonWebSocketTransport: transport, info: info}
+type jsonRealtimeSession struct {
+	*jsonAudioSession
 }
 
-func (s *jsonRealtimeSession) Info() SessionInfo {
+func newJSONRealtimeSession(transport *jsonWebSocketTransport, info SessionInfo) *jsonRealtimeSession {
+	return &jsonRealtimeSession{&jsonAudioSession{jsonWebSocketTransport: transport, info: info}}
+}
+
+func (s *jsonAudioSession) Info() SessionInfo {
 	s.infoMu.RLock()
 	defer s.infoMu.RUnlock()
 	return s.info
 }
 
-func (s *jsonRealtimeSession) waitReady(ctx context.Context, count int) error {
+func (s *jsonAudioSession) waitReady(ctx context.Context, count int) error {
 	timer := time.NewTimer(15 * time.Second)
 	defer timer.Stop()
 	for count > 0 {
@@ -64,7 +67,7 @@ func (s *jsonRealtimeSession) waitReady(ctx context.Context, count int) error {
 	return nil
 }
 
-func (s *jsonRealtimeSession) SendAudio(ctx context.Context, pcm []byte) error {
+func (s *jsonAudioSession) SendAudio(ctx context.Context, pcm []byte) error {
 	if len(pcm) == 0 {
 		return nil
 	}
@@ -74,11 +77,11 @@ func (s *jsonRealtimeSession) SendAudio(ctx context.Context, pcm []byte) error {
 	})
 }
 
-func (s *jsonRealtimeSession) Commit(ctx context.Context) error {
+func (s *jsonAudioSession) Commit(ctx context.Context) error {
 	return s.writeJSON(ctx, map[string]any{"type": "input_audio_buffer.commit"})
 }
 
-func (s *jsonRealtimeSession) cancelResponse(ctx context.Context) error {
+func (s *jsonAudioSession) cancelResponse(ctx context.Context) error {
 	return s.writeJSON(ctx, map[string]any{"type": "response.cancel"})
 }
 

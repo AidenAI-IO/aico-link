@@ -150,8 +150,10 @@ In Classic and Realtime, `create_agent_task`, `update_agent_task`, and
 `cancel_agent_task` keep their top-level response fields. When the task
 executor has a manager, it includes a `tasks` array even if it rejects the
 operation. The array lists the same outstanding work as `query_agent_task`
-without `task_id`, or `[]` when none remains. This snapshot does not request
-progress summaries or trigger another model call.
+without `task_id`, or `[]` when none remains. For invalid IDs, query, cancel
+and update return only IDs, statuses and short prompts; update also excludes
+tasks that cannot accept a new goal. These snapshots do not request progress
+summaries or trigger another model call.
 
 An error without `tasks` does not mean the list is empty. The task manager
 may be unavailable, or Realtime may have blocked the call before execution

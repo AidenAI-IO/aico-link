@@ -1247,6 +1247,29 @@ func TestRealtimeReplyFinalWaitsForTheSavedReply(t *testing.T) {
 	}
 }
 
+func TestRealtimeDisplayOnlyASRDoesNotCancelResponse(t *testing.T) {
+	var interruptErr error
+	s, _, done := startBusyTestSessionWithCapabilities(t, time.Minute, false, &interruptErr, time.Second, realtimevoice.Capabilities{
+		InputTranscriptDisplayOnly: true,
+	})
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+	// Neither an empty transcription nor a late farewell caption may stop
+	// playback or suppress tools for the server's active response.
+	for _, text := range []string{"", "goodbye"} {
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: text}
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "clock", Name: realtimeCurrentTimeTool, Arguments: `{}`}
+	select {
+	case <-s.interrupted:
+		t.Fatal("ASR interrupted the response")
+	case err := <-done:
+		t.Fatalf("ASR ended the session: %v", err)
+	case <-s.toolResults:
+	case <-time.After(2 * time.Second):
+		t.Fatal("response did not continue after the captions")
+	}
+}
+
 // Replies are saved even when they do not end normally: what was said before
 // a tool call, and a reply the user cut off, which is marked as interrupted.
 func TestRealtimeSavesToolAndInterruptedReplies(t *testing.T) {

@@ -20,7 +20,7 @@ sidebar_position: 17
 麦克风音频生成回复；最终的用户转写文本用于 Web 历史记录，不会作为第二条文本提示词回传。
 
 OpenAI 在 GA 和旧版会话载荷中都请求 `gpt-4o-mini-transcribe`。
-Qwen、xAI 和 Gemini 使用各自提供商原生的转写路径。普通的 `[stt]` 配置只适用于
+Qwen、xAI、Gemini 和火山引擎使用各自提供商原生的转写路径。普通的 `[stt]` 配置只适用于
 `input_mode = "stt"`，不会配置实时会话。已配置的 Agent locale 通过会话指令控制
 实时回复的语言；它不会设置或限制提供商的输入转写语言。
 
@@ -42,9 +42,8 @@ internal/agent/realtimevoice
   device/provider media negotiation, and managed resampling
               │
               ▼
-  qwen.go   openai.go   xai.go   gemini.go   speko.go
-  native provider sessions       mint credential, then delegate to
-                                  Gemini Live or xAI
+  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go
+  Broker: speko.go → mint credential, then delegate to Gemini Live or xAI
 ```
 
 `realtimevoice.Provider` 和 `Session` 只暴露守护进程需要的语义：
@@ -68,6 +67,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | `TurnCommitter` | 在提供商要求时发送客户端侧的轮次结束标记 |
 | `ResponseInterrupter` | 在插话打断时取消/截断回复 |
 | `ToolResultSender` | 在实时连接上返回工具结果 |
+| `NotificationSender` | 直接播报准备好的文本，无需发起文字对话 |
 | `TextSession` | 注入文本并显式请求回复 |
 | `ContextReplayer` | 重连后恢复最近的用户上下文 |
 
@@ -78,6 +78,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | Qwen | JSON WebSocket | DashScope 实时协议；服务端 VAD/smart-turn、音频转写、工具以及回复取消 |
 | OpenAI | JSON WebSocket | 原生 OpenAI Realtime 事件；显式启用输入转写，回复打断包含截断 |
 | xAI | JSON WebSocket | xAI 实时事件别名被归一化为共享的事件模型 |
+| 火山引擎 | JSON WebSocket | [豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)（`1.3.0.0`）；上行 16 kHz PCM16，每帧 20 ms，下行 24 kHz PCM16。支持成对回放历史问答、委派 Worker 任务和主动播报通知，不支持文字提问或视频帧。 |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` 协议；输入/输出转写和函数响应；服务端 VAD 不提供 Aico 语音边界事件 |
 | Speko S2S | HTTP 签发 + 委托给提供商的 WebSocket | 签发一个短期有效的提供商凭据，然后使用所选的 Gemini 或 xAI 适配器；有意拒绝 OpenAI/WebRTC 路由 |
 | Moss | JSON + 二进制 WebSocket | MOSS-LIVE（`moss-live-1.0`）；16 kHz PCM 上行 / 48 kHz PCM 下行；立即确认播放数据块；客户端工具通过 `attach_session` 的 `delegation: {"type": "client"}` 提供；同步工具调用会保持本次运行不结束，在 `conversation.item.created` 确认每个 `function_call_output` 之后，适配器用指明这些调用 ID 的 `response.create` 继续运行（`response.done` 是调用摘要，不是终止事件）；`web_search` 等保留名称会以 `aico_` 别名导出；客户端工具最多 32 个；仅支持语音（暂不支持 `/api/chat` 文本注入、不可配置 `voice`、暂无摄像头/屏幕帧）。运行时会忽略 `use_backend_agent`（实际生效值为 `false`，存储的值不变；Config Web 会隐藏该开关）。 |
@@ -114,13 +115,25 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
   （OpenAI Realtime）和 `gemini-3.8-live` 模型。OpenAI 会在 `function_call_output`
   之后以 `input_image` 用户消息的形式收到图片；Gemini 会以函数响应中的 `inlineData`
   部分收到图片，说明则放在响应中。
-- 其他模型，包括默认的 Gemini 3.1 Flash Live、Qwen、xAI 和
-  MOSS Live，会在工具结果中收到包裹在 `<state>` 中的说明，并用
+- 其他模型，包括默认的 Gemini 3.1 Flash Live、Qwen、xAI、
+  MOSS Live 和 Seed Realtime，会在工具结果中收到包裹在 `<state>` 中的说明，并用
   `[Image omitted: ...]` 占位符代替图片。它们的协议只能以流式视频帧或输入缓冲区的
   形式接收图片，或者根本不接收图片。
 
 重连后的上下文重放会把每条 `state` 消息恢复到其工具结果中。支持图片的模型会再次
 收到最新的一张图片；更早的图片，以及其他模型的所有图片，都会被占位符替代。
+
+Seed Realtime 将 ASR 与播放控制分开。`response.created` 开始播放，
+`response.canceled` 立即清空播放队列，`response.done` 则让剩余音频自然播完。
+并行工具调用的结果按调用顺序合并到一条 `conversation.item.create` 中回传，
+随后服务端会自动继续回复。
+
+Seed 与其他实时提供商共用投递队列。Agent 通过 `speech_text_buffer.commit`
+直接发送通知原文或简短的 Worker 任务汇报，无需提示模型朗读。
+Seed 会把播报文本放入当前会话的上下文。Agent 在本地聊天历史中保存任务汇报，
+但不保存私有语音通知。直接合成语音时（`chat_tts_text`），
+`response.output_audio.done` 可能是会话关闭前的最后一个事件。
+只有本地音频播放完毕，才会确认送达。
 
 对于 `qwen3.8-omni-flash-realtime`，适配器将历史工具调用及结果作为助手文本重放。DashScope 文档中的 `function_call_output` 流程使用模型在当前会话中生成的调用 ID。即使模型确认了重放时插入的调用记录，也会拒绝该调用的结果。当前会话中的工具调用继续使用文档规定的协议。
 
@@ -172,8 +185,8 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 | `text` | 没有对话在运行时的一条 `/api/chat` 消息 | 无；向提供商请求文本回复 |
 
 对于 `device` 和 `web` 路由，Web UI 显示相同的语音模式：输入框上方的光球、
-麦克风和扬声器静音按钮，以及一个结束按钮。会话期间在输入框中键入的文本会像以前一样
-注入到实时会话中。只有发起 `web` 会话的标签页会采集和播放音频；其他标签页，以及
+麦克风和扬声器静音按钮，以及一个结束按钮。只有提供商支持文字输入时，输入框中
+键入的文本才会注入到实时会话中。只有发起 `web` 会话的标签页会采集和播放音频；其他标签页，以及
 `device` 会话期间的所有标签页，都只做显示。
 
 `text` 会话不是语音模式。它不打开麦克风或扬声器，Web UI 不显示光球，

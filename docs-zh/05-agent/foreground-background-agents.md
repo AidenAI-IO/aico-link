@@ -50,7 +50,7 @@ Gemini 通过 `turnComplete=false` 的 clientContent 进行中断，让服务器
 
 `create_agent_task` 总是启动新的工作；代码不会检查重复。前台根据自己的对话判断某个请求是否在重复仍在进行的工作，然后告诉用户工作正在进行，或者用 `query_agent_task` 查看，而不是再创建一次。不带任务 ID 时，`query_agent_task` 返回仍在执行中的任务，以及结果尚未交付给前台的已完成任务。重试已经完成或失败的工作会创建新的工作。未能识别出重复请求会导致工作执行两次；但新请求永远不会被搁置或丢弃。
 
-在 Classic 和 Realtime 模式下，`create_agent_task`、`update_agent_task` 和 `cancel_agent_task` 保留原有的顶层返回字段。任务执行器能访问任务管理器时，即使拒绝操作，也会在返回结果中包含 `tasks` 数组。它列出的任务与不传 `task_id` 时的 `query_agent_task` 相同，没有待处理任务时返回 `[]`。这份快照不会请求进度摘要，也不会触发额外的模型调用。
+在 Classic 和 Realtime 模式下，`create_agent_task`、`update_agent_task` 和 `cancel_agent_task` 保留原有的顶层返回字段。任务执行器能访问任务管理器时，即使拒绝操作，也会在返回结果中包含 `tasks` 数组。它列出的任务与不传 `task_id` 时的 `query_agent_task` 相同，没有待处理任务时返回 `[]`。当 ID 无效时，查询、取消和更新只返回候选任务的 ID、状态和简短的任务描述，更新还会排除不能再修改目标的任务。这些快照不会请求进度摘要，也不会触发额外的模型调用。
 
 错误结果中没有 `tasks` 字段，并不表示任务列表为空。可能是任务管理器不可用，也可能是 Realtime 在播报私有语音通知时，在执行前拦截了调用。播报此类通知时工具被禁用，因此被拦截的调用不会返回任务快照。
 
