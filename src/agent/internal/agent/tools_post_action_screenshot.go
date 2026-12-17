@@ -222,6 +222,11 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 		}
 	}
 	pointerBefore := t.pointer.current()
+	if deferObservation && !cli.progress.started {
+		cli.progress.started = true
+		cli.progress.baseline = baselineImage
+		cli.progress.pointerBefore = pointerBefore
+	}
 	actionOutput, err := t.inner.Call(ctx, input)
 	timing.mark(&timing.actionMs)
 	if err != nil {
@@ -268,6 +273,10 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	pointerAfter := pointerFinalPoint(t.inner.Name(), input, actionOutput)
 	t.pointer.set(pointerAfter)
 	if deferObservation {
+		if t.pointer != nil {
+			cli.progress.pointerAfter = pointerAfter
+			cli.progress.tap = pointerTapPoint(t.inner.Name(), input)
+		}
 		return actionOutput, nil
 	}
 

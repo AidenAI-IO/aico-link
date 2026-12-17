@@ -8,11 +8,13 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -580,6 +582,33 @@ func TestDeviceCLIKeyChordAndMaskedFailure(t *testing.T) {
 		t.Fatalf("invalid chord was dispatched or not recorded: reports=%v calls=%+v", keyboard.reports, got.deviceCalls)
 	}
 }
+
+// A pipeline may hide the CLI exit status. The policy must see a persistent
+// HID failure even without a screenshot or any error in the shell result.
+func TestDeviceCLIStopsOnDisconnectedHID(t *testing.T) {
+	opens := 0
+	dev := mnk.NewHIDDeviceWithOpener("hid-test", func(string) (io.WriteCloser, error) {
+		opens++
+		return disconnectedHID{}, nil
+	})
+	keys := &KeyboardTapTool{mnkProvider: mnk.NewHIDProvider(nil, dev, nil, nil, false, "qwerty", nil)}
+	s := &Server{runtime: &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"keyboard_tap": keys}}}}
+	c := &deviceCLICapture{deferObservation: true}
+	res, err := executeDeviceCLI(context.Background(), s, []string{"key", "enter"}, c)
+	if err != nil || !res.IsError || opens != 2 {
+		t.Fatalf("expected failed HID retry, opens=%d result=%+v err=%v", opens, res, err)
+	}
+	p := NewTerminationPolicy(DefaultTerminationPolicyConfig())
+	decision := p.observeDeviceCLI(&ToolResult{Output: "exit=0", deviceCalls: c.calls})
+	if !decision.Stop || decision.Reason != StopReasonHIDDisconnected {
+		t.Fatalf("masked HID failure did not stop: %+v calls=%+v", decision, c.calls)
+	}
+}
+
+type disconnectedHID struct{}
+
+func (disconnectedHID) Write([]byte) (int, error) { return 0, syscall.ESHUTDOWN }
+func (disconnectedHID) Close() error              { return nil }
 
 type cliTestKeyboard struct{ reports [][]byte }
 

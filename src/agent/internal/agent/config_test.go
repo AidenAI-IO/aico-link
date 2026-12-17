@@ -407,6 +407,7 @@ provider = "fake"
 [conversation_settings.termination_policy]
 enabled = false
 max_seconds = 12.5
+device_no_effect_limit = 5
 repeat_action_limit = 7
 same_result_limit = 8
 soft_notice_stall_score = 10
@@ -426,7 +427,7 @@ parse_failure_limit = 13
 	if policy.Enabled == nil || *policy.Enabled {
 		t.Fatalf("termination policy enabled = %#v, want false", policy.Enabled)
 	}
-	if policy.MaxSeconds != 12.5 || policy.RepeatActionLimit != 7 || policy.SameResultLimit != 8 ||
+	if policy.MaxSeconds != 12.5 || policy.DeviceNoEffectLimit != 5 || policy.RepeatActionLimit != 7 || policy.SameResultLimit != 8 ||
 		policy.SoftNoticeStallScore != 10 ||
 		policy.RestrictToolsStallScore != 11 || policy.TerminateStallScore != 12 ||
 		policy.ParseFailureLimit != 13 {

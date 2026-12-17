@@ -145,10 +145,66 @@ func TestPointerFinalPointFollowsPointerActions(t *testing.T) {
 	}
 }
 
-// The guard only catches obvious loops: the same UI action repeated while the
-// screen stays identical. Different actions on an unchanged screen, such as
-// placing pieces or filling a form whose small changes a block grid can miss,
-// are left to the model.
+func TestDeviceCLIProgressEvidence(t *testing.T) {
+	plain, _ := parseScreenshotObservation(progressTestObservation(t))
+	changed, _ := parseScreenshotObservation(progressTestObservation(t, image.Rect(90, 190, 111, 211)))
+	before, _ := jpeg.Decode(bytes.NewReader(plain.ImageBytes))
+	tap := deviceCLIToolEvidence{Tool: "touch_gesture"}
+	wait := deviceCLIToolEvidence{Tool: "device_cli_wait"}
+	chain := ToolResult{
+		deviceCalls:    []deviceCLIToolEvidence{tap, tap, wait},
+		deviceProgress: deviceCLIProgress{baseline: before, finalJPEG: plain.ImageBytes},
+		// Simulate a grounding overlay which differs from the unmarked frame.
+		deviceFrame: changed,
+	}
+	for _, tc := range []struct {
+		name    string
+		between func(*TerminationPolicy)
+		reset   bool
+	}{
+		{"unchanged wait", func(p *TerminationPolicy) {
+			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{wait}, deviceProgress: deviceCLIProgress{finalJPEG: plain.ImageBytes}})
+		}, false},
+		{"delayed transition", func(p *TerminationPolicy) {
+			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{wait}, deviceProgress: deviceCLIProgress{finalJPEG: changed.ImageBytes}})
+		}, true},
+		{"feedback inside pointer exclusion", func(p *TerminationPolicy) {
+			point := &normalizedPoint{X: 500, Y: 500}
+			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{tap}, deviceProgress: deviceCLIProgress{baseline: before, finalJPEG: changed.ImageBytes, pointerAfter: point, tap: point}})
+		}, true},
+		{"missing screenshot", func(p *TerminationPolicy) {
+			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{tap}})
+		}, false},
+		{"unstable frame", func(p *TerminationPolicy) {
+			r := chain
+			r.deviceFrame.Result.ScreenStable = new(false)
+			if d := p.observeDeviceCLI(&r); d.Stop {
+				t.Fatal("stopped while moving")
+			}
+		}, false},
+		{"held drag", func(p *TerminationPolicy) {
+			r := chain
+			r.deviceProgress.dragHeld = true
+			if d := p.observeDeviceCLI(&r); d.Stop {
+				t.Fatal("stopped before drag release")
+			}
+		}, false},
+		{"steer", (*TerminationPolicy).ResetForSteer, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewTerminationPolicy(TerminationPolicyConfig{DeviceNoEffectLimit: 2})
+			if d := p.observeDeviceCLI(&chain); d.Stop || d.Notice == "" {
+				t.Fatalf("one shell should count once: %+v", d)
+			}
+			tc.between(p)
+			if d := p.observeDeviceCLI(&chain); d.Stop == tc.reset || d.Stop && d.Reason != StopReasonDeviceNoEffect {
+				t.Fatalf("reset=%t next decision=%+v", tc.reset, d)
+			}
+		})
+	}
+}
+
+// Direct UI tools retain their existing advisory policy.
 func TestTerminationPolicyIgnoresDifferentActionsOnUnchangedScreen(t *testing.T) {
 	policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	screen := progressTestObservation(t)

@@ -455,6 +455,7 @@ Classic STT 的 Agent 轮次使用主模型的 `max_response_tokens` 输出限�
 [conversation_settings.termination_policy]
 enabled = true
 max_seconds = 0
+device_no_effect_limit = 4
 repeat_action_limit = 3
 same_result_limit = 3
 soft_notice_stall_score = 2
@@ -467,6 +468,7 @@ parse_failure_limit = 3
 | --- | --- | --- |
 | `enabled` | `true` | 启用循环提示以及执行预算和解析失败检查 |
 | `max_seconds` | `0` | 每条指令的实际耗时预算。`0` 表示禁用。收到并处理用户引导后重新计时 |
+| `device_no_effect_limit` | `4` | 前台 Device CLI 调用连续发出界面操作但画面无变化时，达到此次数即停止。达到一半时提醒模型。 |
 | `repeat_action_limit` | `3` | 非 UI 循环触发更强提示所需的重复调用次数 |
 | `same_result_limit` | `3` | 判定为停滞所需的相同结果次数 |
 | `soft_notice_stall_score` | `2` | 触发一次策略调整提示的停滞分数 |
@@ -476,7 +478,9 @@ parse_failure_limit = 3
 
 三个停滞分数阈值必须满足 `soft_notice_stall_score < restrict_tools_stall_score < terminate_stall_score`。
 
-当 UI 操作完全重复上一个 UI 操作且画面不变时，循环防护才计数。中间调用 `screenshot` 或 `shell` 不会重置计数。第二次相同的 UI 操作会为这一串重复操作添加一条提示。改变操作或画面会开始新的计数。
+后台 Agent 使用 [Device CLI](device-cli.md) 时，默认连续两次操作后画面无变化就提醒模型，四次后停止。画面发生变化（包括稍后通过 `look` 或 `wait` 观察到的变化）或收到新的用户引导时，计数清零。单纯观察不会增加计数。如果 HID 驱动尝试恢复后仍报告输入连接中断，即使 shell 返回成功，Agent 也会在本次 shell 结束时停止。
+
+直接调用 UI 工具时，只有完全重复上一个 UI 操作且画面不变，循环防护才计数。中间调用 `screenshot` 或 `shell` 不会重置计数。第二次相同的 UI 操作会为这一串重复操作添加一条提示。改变操作或画面会开始新的计数。
 
 对其他工具，重复相同调用增加 1 分，再次获得相同结果增加 2 分。相同截图视为相同结果。新结果重置分数。防护在 `soft_notice_stall_score` 和 `restrict_tools_stall_score` 时添加提示。迭代上限、耗时预算、取消和连续解析失败仍可停止运行。
 

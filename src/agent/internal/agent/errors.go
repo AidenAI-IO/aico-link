@@ -42,6 +42,7 @@ const (
 	// user_action_required — needs human in the loop
 	CodePermissionDenied = "permission_denied"
 	CodeAppBackgrounded  = "app_backgrounded"
+	CodeHIDDisconnected  = "hid_disconnected"
 
 	// unsupported — change path; do not retry the same tool
 	CodeQuickActionReserved            = "quick_action_reserved"
@@ -91,6 +92,7 @@ var codeRegistry = map[string]ToolErrorSpec{
 	// user_action_required
 	CodePermissionDenied: {Category: CategoryUserActionRequired, Severity: "warning"},
 	CodeAppBackgrounded:  {Category: CategoryUserActionRequired, Severity: "info"},
+	CodeHIDDisconnected:  {Category: CategoryUserActionRequired, Severity: "warning"},
 
 	// unsupported
 	CodeQuickActionReserved:            {Category: CategoryUnsupported, Severity: "info"},

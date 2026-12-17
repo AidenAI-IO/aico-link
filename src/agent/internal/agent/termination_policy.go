@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"aico-agent/internal/logging"
 )
 
 const (
@@ -35,9 +37,11 @@ var toolResultArtifactFilePattern = regexp.MustCompile(`(^|[/\\])tool-results([/
 type StopReason string
 
 const (
-	StopReasonBudgetExceeded StopReason = "budget_exceeded"
-	StopReasonExternal       StopReason = "external"
-	StopReasonParseFailure   StopReason = "parse_failure"
+	StopReasonBudgetExceeded  StopReason = "budget_exceeded"
+	StopReasonExternal        StopReason = "external"
+	StopReasonParseFailure    StopReason = "parse_failure"
+	StopReasonDeviceNoEffect  StopReason = "device_no_effect"
+	StopReasonHIDDisconnected StopReason = "hid_disconnected"
 )
 
 // InterventionTier ranks stall notices and identifies independent hard stops.
@@ -54,6 +58,7 @@ const (
 type TerminationPolicyConfig struct {
 	Enabled                 *bool   `toml:"enabled,omitempty" json:"enabled,omitempty"`
 	MaxSeconds              float64 `toml:"max_seconds,omitempty" json:"max_seconds,omitempty"`
+	DeviceNoEffectLimit     int     `toml:"device_no_effect_limit,omitempty" json:"device_no_effect_limit,omitempty"`
 	RepeatActionLimit       int     `toml:"repeat_action_limit,omitempty" json:"repeat_action_limit,omitempty"`
 	SameResultLimit         int     `toml:"same_result_limit,omitempty" json:"same_result_limit,omitempty"`
 	SoftNoticeStallScore    int     `toml:"soft_notice_stall_score,omitempty" json:"soft_notice_stall_score,omitempty"`
@@ -66,6 +71,7 @@ func DefaultTerminationPolicyConfig() TerminationPolicyConfig {
 	return TerminationPolicyConfig{
 		Enabled:                 terminationPolicyBoolPtr(true),
 		MaxSeconds:              0,
+		DeviceNoEffectLimit:     4,
 		RepeatActionLimit:       3,
 		SameResultLimit:         3,
 		SoftNoticeStallScore:    2,
@@ -79,6 +85,9 @@ func (c TerminationPolicyConfig) resolved() TerminationPolicyConfig {
 	defaults := DefaultTerminationPolicyConfig()
 	if c.Enabled == nil {
 		c.Enabled = terminationPolicyBoolPtr(defaults.enabled())
+	}
+	if c.DeviceNoEffectLimit <= 0 {
+		c.DeviceNoEffectLimit = defaults.DeviceNoEffectLimit
 	}
 	if c.RepeatActionLimit <= 0 {
 		c.RepeatActionLimit = defaults.RepeatActionLimit
@@ -117,6 +126,7 @@ func (c TerminationPolicyConfig) Validate() error {
 		value int
 	}{
 		{"repeat_action_limit", c.RepeatActionLimit},
+		{"device_no_effect_limit", c.DeviceNoEffectLimit},
 		{"same_result_limit", c.SameResultLimit},
 		{"soft_notice_stall_score", c.SoftNoticeStallScore},
 		{"restrict_tools_stall_score", c.RestrictToolsStallScore},
@@ -183,7 +193,9 @@ type TerminationPolicy struct {
 	artifactResultHash   string
 	artifactResultStreak int
 
-	lastToolName string
+	lastToolName     string
+	deviceNoEffect   int
+	lastDeviceScreen image.Image
 }
 
 func NewTerminationPolicy(cfg TerminationPolicyConfig) *TerminationPolicy {
@@ -198,6 +210,8 @@ func (p *TerminationPolicy) ResetForSteer() {
 		return
 	}
 	p.startedAt = time.Now()
+	p.deviceNoEffect = 0
+	p.lastDeviceScreen = nil
 	p.lastToolSig = ""
 	p.sameSigStreak = 0
 	p.lastResultHash = ""
@@ -244,6 +258,98 @@ func (p *TerminationPolicy) RecordParseFailure() TerminationDecision {
 		return p.terminate(StopReasonParseFailure, "too many unparseable model outputs")
 	}
 	return p.interventionDecision()
+}
+
+// deviceCLIProgress holds the first action's baseline (when available) and the
+// unannotated final frame of one shell. Intermediate actions have no outcome
+// frame of their own, so a chain can advance the counter only once.
+type deviceCLIProgress struct {
+	started, dragHeld                bool
+	baseline                         image.Image
+	finalJPEG                        []byte
+	pointerBefore, pointerAfter, tap *normalizedPoint
+}
+
+func (p *TerminationPolicy) afterExecution(execution *ToolCallExecutionResult) TerminationDecision {
+	call, result := execution.Call, &execution.Result
+	if len(result.deviceCalls) > 0 {
+		decision := p.observeDeviceCLI(result)
+		// Don't double-count a device action as a repeating shell command.
+		if decision.Stop || result.deviceFrame.Result.ScreenChanged != nil {
+			return decision
+		}
+	}
+	if execution.Error != nil {
+		return p.AfterToolCall(call.Spec.Name, call.Input, execution.Error.Error(), true)
+	}
+	return p.AfterToolCall(call.Spec.Name, call.Input, execution.Step.Observation, result.IsError())
+}
+
+// observeDeviceCLI runs before the model-facing caption is built. Only device
+// evidence from the controller counts, regardless of shell text or exit status.
+func (p *TerminationPolicy) observeDeviceCLI(result *ToolResult) TerminationDecision {
+	if p == nil || !p.cfg.enabled() {
+		return TerminationDecision{}
+	}
+	p.lastToolName = "shell"
+	actions := 0
+	for _, call := range result.deviceCalls {
+		if call.ErrorCode == CodeHIDDisconnected {
+			return p.terminate(StopReasonHIDDisconnected, "USB input connection lost")
+		}
+		if call.dispatchedUIAction() {
+			actions++
+		}
+	}
+	progress := result.deviceProgress
+	if len(progress.finalJPEG) == 0 {
+		// Missing evidence never counts as a failed action.
+		if actions > 0 {
+			p.lastDeviceScreen = nil
+		}
+		return TerminationDecision{}
+	}
+	// Don't interrupt a split drag before the release command, or compare
+	// a frame captured during an unfinished transition.
+	if stable := result.deviceFrame.Result.ScreenStable; progress.dragHeld || (stable != nil && !*stable) {
+		p.lastDeviceScreen = nil
+		return TerminationDecision{}
+	}
+	start := time.Now()
+	after, err := jpeg.Decode(bytes.NewReader(progress.finalJPEG))
+	if err != nil {
+		p.lastDeviceScreen = nil
+		return TerminationDecision{}
+	}
+	before := progress.baseline
+	if before == nil {
+		before = p.lastDeviceScreen
+	}
+	p.lastDeviceScreen = after
+	excluded := pointerExclusionRects(after.Bounds(), progress.pointerBefore, progress.pointerAfter)
+	ratio, ok := screenshotProgressChangeRatio(before, after, excluded)
+	if !ok {
+		return TerminationDecision{}
+	}
+	feedback, _ := tapFeedbackDiff(before, after, progress.tap)
+	changed := ratio > 0 || feedback > tapFeedbackLumaThreshold
+	result.deviceFrame.Result.ScreenChanged = &changed
+	// A delayed transition observed by look/wait resolves a previous stall.
+	if changed {
+		p.deviceNoEffect = 0
+	} else if actions == 0 {
+		return TerminationDecision{}
+	} else {
+		p.deviceNoEffect++
+	}
+	logging.Infof("agent", "device_cli", "progress_compare: actions=%d screen_changed=%t changed_blocks=%.0f tap_feedback_diff=%.1f no_effect=%d compare_ms=%d", actions, changed, ratio*screenshotProgressGridColumns*screenshotProgressGridRows, feedback, p.deviceNoEffect, time.Since(start).Milliseconds())
+	if p.deviceNoEffect >= p.cfg.DeviceNoEffectLimit {
+		return p.terminate(StopReasonDeviceNoEffect, "repeated device actions left the screen unchanged")
+	}
+	if p.deviceNoEffect == max(1, p.cfg.DeviceNoEffectLimit/2) {
+		return TerminationDecision{Tier: TierSoftNotice, Notice: "Loop guard: repeated device actions left the screen unchanged. Check the latest screenshot and change strategy or ask the user to check the connection and touch mode."}
+	}
+	return TerminationDecision{}
 }
 
 // BeforeToolCall never blocks a tool. Stall detection reports notices after execution.
@@ -443,6 +549,12 @@ func (p *TerminationPolicy) terminate(reason StopReason, message string) Termina
 }
 
 func formatLoopGuardStopMessage(decision TerminationDecision, lastTool string) string {
+	switch decision.Reason {
+	case StopReasonDeviceNoEffect:
+		return "I stopped because the phone screen did not change after repeated actions. Please check the connection and touch mode."
+	case StopReasonHIDDisconnected:
+		return "I stopped because the phone's USB input connection was lost. Please check the connection and try again."
+	}
 	lastTool = strings.TrimSpace(lastTool)
 	parts := []string{
 		"I'm stopping here because the task is not making measurable progress.",

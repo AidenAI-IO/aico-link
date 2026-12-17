@@ -75,7 +75,11 @@ func (d *HIDDevice) Path() string {
 func (d *HIDDevice) Write(data []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.writeLocked(data)
+	err := d.writeLocked(data)
+	if hidShouldRetryWrite(err) || errors.Is(err, syscall.ENXIO) {
+		return &Error{Kind: ErrHIDDisconnected, Err: err}
+	}
+	return err
 }
 
 func (d *HIDDevice) writeLocked(data []byte) error {
