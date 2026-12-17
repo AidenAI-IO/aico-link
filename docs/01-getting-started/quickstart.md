@@ -33,6 +33,10 @@ Aico Link is a single integrated board; see [Hardware Overview](hardware.md). Co
 - the port's **USB 2.0 device** connection presents HID interfaces for pointer/touch input, Android extension keys or Consumer Control media keys, and keyboard input (attached on demand for iOS), plus the USB ECM network. On the board these are the `/dev/hidgN` nodes listed in [Hardware Overview](hardware.md#default-device-nodes);
 - audio goes through the onboard codec / ALSA; networking goes through Wi-Fi or the USB gadget network.
 
+Lightning-port iPhones are not supported by this direct board connection; see
+[Hardware Overview](hardware.md#connection-to-the-target-device) for the video
+and HID requirements and the separate computer-based iPhone workflow.
+
 To control an iOS device over USB HID, turn on `Settings > Accessibility > Zoom` and turn off `Settings > Accessibility > Touch > AssistiveTouch` on the target device.
 
 ## 2. Flash the Firmware
