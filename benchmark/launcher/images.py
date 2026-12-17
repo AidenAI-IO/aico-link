@@ -146,10 +146,19 @@ class ImageManager:
 
     def start_build(self, tag: str | None = None) -> dict[str, Any]:
         record = self.reserve_build(tag)
-        threading.Thread(
-            target=self.run_build, args=(record,), daemon=True, name=f"launcher-build-{record['id']}",
-        ).start()
+        try:
+            threading.Thread(
+                target=self.run_build, args=(record,), daemon=True, name=f"launcher-build-{record['id']}",
+            ).start()
+        except Exception as exc:
+            self.fail_build(record["id"], exc)
+            raise
         return self.build_payload(record)
+
+    def fail_build(self, build_id: str, exc: Exception) -> None:
+        self.store.patch_build(
+            build_id, status="failed", finished_at=now_iso(), error=str(exc) or exc.__class__.__name__,
+        )
 
     def reserve_build(self, tag: str | None = None) -> dict[str, Any]:
         """Claim the single build slot before a reload stops a running instance."""
@@ -205,9 +214,7 @@ class ImageManager:
                     log.write(f"ERROR: {exc}\n")
             except OSError:
                 pass
-            self.store.patch_build(
-                build_id, status="failed", finished_at=now_iso(), error=str(exc) or exc.__class__.__name__,
-            )
+            self.fail_build(build_id, exc)
             return False
 
 

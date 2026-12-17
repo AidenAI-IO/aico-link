@@ -361,21 +361,33 @@ class InstanceManager:
             # Records saved by an older launcher may lack a confirmation.
             bridge.require_complete(dict((record.get("bridge") or {}).get("config") or {}), self.host)
             self._check_device(record)
-            build = self.images.reserve_build() if rebuild else None
-            record = self.store.patch_instance(
-                record["id"], status="starting", step="Preparing to reload" if build else "Preparing", error="",
-                reload_build_id=build["id"] if build else "",
-                device_type="", bridge_endpoint="",
-            )
             cancel = threading.Event()
-            self._cancel[record["id"]] = cancel
-            thread = threading.Thread(
-                target=self._run_start, args=(record["id"], cancel, build), daemon=True,
-                name=f"launcher-start-{record['id']}",
-            )
-            self._workers[record["id"]] = thread
-            thread.start()
-        return self.payload(record)
+            build = self.images.reserve_build() if rebuild else None
+            starting = None
+            try:
+                thread = threading.Thread(
+                    target=self._run_start, args=(instance_id, cancel, build), daemon=True,
+                    name=f"launcher-start-{instance_id}",
+                )
+                starting = self.store.patch_instance(
+                    instance_id, status="starting", step="Preparing to reload" if build else "Preparing", error="",
+                    reload_build_id=build["id"] if build else "",
+                    device_type="", bridge_endpoint="",
+                )
+                self._cancel[instance_id] = cancel
+                self._workers[instance_id] = thread
+                thread.start()
+            except Exception as exc:
+                # Until start() succeeds no worker can release the reservation
+                # or restore the still-running instance after a failed handoff.
+                self._workers.pop(instance_id, None)
+                self._cancel.pop(instance_id, None)
+                if build:
+                    self.images.fail_build(build["id"], exc)
+                if starting is not None:
+                    self.store.put_instance(record)
+                raise
+        return self.payload(starting)
 
     def _check_device(self, record: dict[str, Any]) -> None:
         bridge_record = record.get("bridge") or {}
@@ -431,11 +443,12 @@ class InstanceManager:
                     raise Cancelled()
                 self._step(instance_id, f"Building {build['image_ref']} from this checkout. See Logs > Launcher.")
                 succeeded = self.images.run_build(build, should_stop=cancel.is_set)
+                if succeeded:
+                    record = self.store.patch_instance(instance_id, image=build["image_ref"])
                 if cancel.is_set():
                     raise Cancelled()
                 if not succeeded:
                     raise RuntimeError(f"Build failed for {build['image_ref']}. See Logs > Launcher.")
-                record = self.store.patch_instance(instance_id, image=build["image_ref"])
                 needs_cleanup = True
             self.bridge_log(instance_id).parent.mkdir(parents=True, exist_ok=True)
             self._step(instance_id, "Checking Docker")

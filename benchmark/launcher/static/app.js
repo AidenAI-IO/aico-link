@@ -593,6 +593,7 @@
   let loadingImages = false;
   let imagesFreshUntil = 0;
   let publishedRefs = [];
+  let imageListRequested = false;
 
   const imageList = ui.publishedImages;
   const imageInput = ui.instImageRef;
@@ -612,6 +613,7 @@
   }
 
   function closeImageList() {
+    imageListRequested = false;
     imageList.hidden = true;
     imageList.replaceChildren();
     imageInput.removeAttribute("aria-activedescendant");
@@ -624,7 +626,13 @@
     // Reopening a selected version should let the user switch to another one.
     const query = publishedRefs.includes(value) ? "" : value.toLowerCase();
     const matches = publishedRefs.filter((ref) => ref.toLowerCase().includes(query));
-    if (!matches.length) return closeImageList();
+    if (!matches.length) {
+      closeImageList();
+      // A pending refresh may still supply matches for this input.
+      imageListRequested = loadingImages;
+      return;
+    }
+    imageListRequested = true;
     // Keep 0.0.1 selectable when 0.0.100 through 0.0.199 also match.
     if (query) {
       const exact = matches.findIndex((ref) => ref.toLowerCase().endsWith(query));
@@ -665,12 +673,12 @@
       imagesFreshUntil = Date.now() + 60000;
       status.textContent = refs.length ? "" : "No published tags found. You can still enter a reference.";
       status.hidden = Boolean(refs.length);
-      if (document.activeElement === imageInput) showImageList();
     } catch {
       status.textContent = "Could not refresh published images. You can still enter a reference.";
     } finally {
       loadingImages = false;
     }
+    if (imageListRequested && document.activeElement === imageInput) showImageList();
   }
 
   function imageOptionLabel(image) {
@@ -1108,7 +1116,7 @@
       option.setAttribute("aria-selected", "true");
       imageInput.setAttribute("aria-activedescendant", option.id);
       option.scrollIntoView({ block: "nearest" });
-    } else if (!imageList.hidden && event.key === "Escape") {
+    } else if (imageListRequested && event.key === "Escape") {
       event.preventDefault();
       closeImageList();
     } else if (!imageList.hidden && event.key === "Enter") {

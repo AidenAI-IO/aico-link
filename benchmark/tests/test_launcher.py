@@ -658,21 +658,49 @@ def test_reload_aborts_on_failure_and_can_retry(app: Launcher, fake: FakeSystem,
     assert wait_settled(app, instance_id)["status"] == "running"
 
 
-def test_reload_reserves_build_before_stopping_and_can_be_cancelled(app: Launcher, fake: FakeSystem):
+@pytest.mark.parametrize("failure", ["save", "thread"])
+def test_reload_handoff_failure_preserves_running_instance_and_releases_build(app, fake, monkeypatch, failure):
+    instance_id = app.instances.create(body("Phone", "adb_android", {"serial": "emulator-5554"}))["id"]
+    app.instances.start(instance_id)
+    assert wait_settled(app, instance_id)["status"] == "running"
+    original = app.store.instance(instance_id)
+    fake.events.clear()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("handoff failed")
+
+    with monkeypatch.context() as patch:
+        if failure == "save":
+            patch.setattr(app.store, "patch_instance", fail)
+        else:
+            patch.setattr(threading.Thread, "start", fail)
+        with pytest.raises(RuntimeError, match="handoff failed"):
+            app.instances.start(instance_id, rebuild=True)
+    assert app.store.instance(instance_id) == original
+    assert not fake.events
+    assert app.store.builds()[-1]["status"] == "failed"
+    app.instances.start(instance_id, rebuild=True)
+    assert wait_settled(app, instance_id)["status"] == "running"
+
+
+@pytest.mark.parametrize("build_finished", [False, True])
+def test_reload_reserves_build_before_stopping_and_can_be_cancelled(app: Launcher, fake: FakeSystem, build_finished):
     running = app.instances.create(body("Running", "none"))["id"]
     app.instances.start(running)
     assert wait_settled(app, running)["status"] == "running"
-    other = app.instances.create(body("Other", "none"))["id"]
+    created = app.instances.create(body("Other", "none"))
+    other = created["id"]
     building = threading.Event()
     release = threading.Event()
 
     def build(args, log_path, *, should_stop, **kwargs):
         building.set()
         assert release.wait(5)
-        return -1 if should_stop() else 0
+        assert should_stop()
+        return 0 if build_finished else -1
 
     fake.run_logged = build
-    app.instances.start(other, rebuild=True)
+    reload = app.instances.start(other, rebuild=True)
     try:
         assert building.wait(5)
         with pytest.raises(BuildConflict):
@@ -682,7 +710,10 @@ def test_reload_reserves_build_before_stopping_and_can_be_cancelled(app: Launche
         app.instances.stop(other)
     finally:
         release.set()
-    assert wait_settled(app, other)["status"] == "stopped"
+    stopped = wait_settled(app, other)
+    assert stopped["status"] == "stopped"
+    built = app.store.build(reload["reload_build_id"])
+    assert stopped["image"] == (built["image_ref"] if build_finished else created["image"])
     assert agent_container(other) not in fake.containers
 
 
