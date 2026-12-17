@@ -1018,7 +1018,7 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 	if err := replayRealtimeContext(context.Background(), replayer, manager, nil, false, now, "UTC"); err != nil {
 		t.Fatal(err)
 	}
-	if len(replayer.items) != 2 || replayer.items[0].Content != util.STag("notice", notice) {
+	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || replayer.items[0].Content != util.STag("notice", notice) {
 		t.Fatalf("replayed = %+v, want tagged notice then time note", replayer.items)
 	}
 	if note := replayer.items[1].Content; !replayer.items[1].ReplayReference || replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||

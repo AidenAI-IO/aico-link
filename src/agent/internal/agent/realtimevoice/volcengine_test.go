@@ -137,6 +137,24 @@ func TestVolcengineSeedRealtimeSession(t *testing.T) {
 		}
 	}
 	checkReference(pair[2:], "<state>elapsed: 5m</state>")
+	notice := ContextItem{Type: "message", Role: "user", ReplayReference: true, Content: "<notice>Report ready</notice>"}
+	clock := ContextItem{Type: "message", Role: "user", ReplayReference: true, Content: "<state>elapsed: 1m</state>"}
+	if err := s.ContextReplayer.ReplayContext(ctx, []ContextItem{notice, clock}); err != nil {
+		t.Fatal(err)
+	}
+	checkReference(read("conversation.item.create")["items"].([]any), notice.Content+"\n\n"+clock.Content)
+	if err := s.ContextReplayer.ReplayContext(ctx, []ContextItem{
+		{Type: "message", Role: "user", Content: "unanswered"},
+		notice, {Type: "message", Role: "assistant", Content: "Your report is ready."}, clock,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	report := read("conversation.item.create")["items"].([]any)
+	checkReference(report[:2], notice.Content)
+	if text := report[1].(map[string]any)["content"].([]any)[0].(map[string]any)["text"]; text != "Your report is ready." {
+		t.Fatalf("lost spoken task report: %v", report)
+	}
+	checkReference(report[2:], clock.Content)
 	if err := s.ContextReplayer.ReplayContext(ctx, []ContextItem{
 		{Type: "message", Role: "user", ReplayReference: true, Content: "<earlier_conversation>Old topic</earlier_conversation>"},
 		{Type: "message", Role: "user", ReplayReference: true, Content: "<state>elapsed: 2h</state>"},

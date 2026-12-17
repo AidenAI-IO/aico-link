@@ -285,31 +285,42 @@ func (s *seedSession) Close() error {
 func (s *seedSession) ReplayContext(ctx context.Context, history []ContextItem) error {
 	var items []map[string]any
 	var references []string
+	// Prefer the actual spoken report for a notice. For references without
+	// a reply, complete the pair only on the wire, never in local history.
+	flushReferences := func(reply string) {
+		if len(references) == 0 {
+			return
+		}
+		if reply == "" {
+			reply = "Context restored for reference only."
+		}
+		items = append(items, seedMessage("user", strings.Join(references, "\n\n")), seedMessage("assistant", reply))
+		references = nil
+	}
 	var user string
 	for _, item := range history {
 		if item.Type != "message" || strings.TrimSpace(item.Content) == "" {
 			continue
 		}
 		if item.ReplayReference {
+			user = "" // A work report is not an answer to a dangling user turn.
 			references = append(references, item.Content)
 			continue
 		}
 		switch item.Role {
 		case "user":
+			flushReferences("")
 			user = item.Content
 		case "assistant":
 			if user != "" {
 				items = append(items, seedMessage("user", user), seedMessage("assistant", item.Content))
 				user = ""
+			} else {
+				flushReferences(item.Content)
 			}
 		}
 	}
-	// Seed accepts only complete pairs. Keep the transcript and clock in
-	// one provider-only pair, never as the answer to a dangling user turn.
-	if len(references) > 0 {
-		items = append(items, seedMessage("user", strings.Join(references, "\n\n")),
-			seedMessage("assistant", "Context restored for reference only."))
-	}
+	flushReferences("")
 	if len(items) == 0 {
 		return nil
 	}

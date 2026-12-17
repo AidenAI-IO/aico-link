@@ -4879,7 +4879,8 @@ func replayRealtimeContext(ctx context.Context, session realtimevoice.ContextRep
 		case messages.MessageRoleNotice:
 			// Realtime providers have no notice role. The tag keeps an
 			// earlier work update from reading as something the user said.
-			content = util.STag("notice", content)
+			items = append(items, reference(util.STag("notice", content)))
+			continue
 		}
 		items = append(items, realtimevoice.ContextItem{Type: "message", Role: role, Content: content})
 	}
