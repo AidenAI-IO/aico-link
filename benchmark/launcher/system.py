@@ -26,7 +26,6 @@ from runner.adb_android_environment import pid_alive, terminate_pid
 from runner.environment import append_log
 from runner.environment_endpoint import EnvironmentEndpoint
 
-from .net import PROXY_VARIABLES
 
 
 def runs_module(command_line: str, module: str) -> bool:
@@ -362,35 +361,6 @@ class System:
             self.run(["taskkill.exe", "/PID", str(pid), "/F"], timeout=wait_sec)
         else:
             terminate_pid(pid, wait_sec=wait_sec)
-
-    # -- MobileGym ----------------------------------------------------------
-
-    def ensure_mobilegym_image(
-        self,
-        image: str,
-        log_path: Path,
-        *,
-        repo_root: Path,
-        build_args: Mapping[str, str],
-        should_stop: Callable[[], bool] | None = None,
-    ) -> None:
-        extra_args: list[str] = []
-        if any(name in build_args for name in PROXY_VARIABLES):
-            # Proxies on the host's loopback are rewritten to host.docker.internal,
-            # which a Linux build only resolves with an explicit host entry.
-            extra_args = ["--add-host", "host.docker.internal:host-gateway"]
-        runner_environment.ensure_mobilegym_image(
-            image,
-            True,
-            log_path,
-            repo_root=repo_root,
-            extra_build_args=build_args,
-            extra_args=extra_args,
-            stop_requested=should_stop,
-        )
-
-    def resolve_mobilegym_commit(self, repo_root: Path) -> str:
-        return runner_environment.resolve_mobilegym_source(repo_root).commit
 
     # -- time ---------------------------------------------------------------
 

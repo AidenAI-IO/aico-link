@@ -105,6 +105,12 @@ jobs:
           prefix="$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/cli"
           npm install --global --prefix "$prefix" --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
           echo "AUTO_IMPROVE_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+      - name: Start private MobileGym service
+        id: phone
+        if: ${{ !vars.MOBILEGYM_PHONE_API_URL && steps.discover.outputs.found == 'true' }}
+        uses: ./.github/actions/mobilegym
+        with:
+          capacity: 5
       - name: Diagnose, reproduce and audit findings
         id: driver
         if: steps.discover.outputs.found == 'true'
@@ -126,16 +132,20 @@ jobs:
           BENCHMARK_JUDGE_BASE_URL: ${{ vars.BENCHMARK_JUDGE_BASE_URL || 'https://openrouter.ai/api/v1' }}
           BENCHMARK_JUDGE_API_KEY: ${{ secrets.BENCHMARK_JUDGE_API_KEY }}
           DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
-          MOBILEGYM_IMAGE: aico-mobilegym-simulator:py311
-          MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
-          MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
           https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
           no_proxy: localhost,127.0.0.1,::1,host.docker.internal
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ vars.MOBILEGYM_PHONE_API_URL && secrets.MOBILEGYM_API_KEY || steps.phone.outputs.key }}
         run: >-
           uv run python -m ci.auto_improve.driver
           --repo "$GITHUB_WORKSPACE"
           --source "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/source"
           --out "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/result"
+      - name: Stop private MobileGym service
+        if: ${{ always() && steps.phone.outcome != 'skipped' && hashFiles('.mobilegym-service/service/compose.yaml') != '' }}
+        working-directory: .mobilegym-service
+        run: |
+          MOBILEGYM_API_KEY=unused docker compose -p "aico-ci-phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml down --remove-orphans --rmi local
       - name: Publish job summary
         if: always() && steps.discover.outputs.found == 'true'
         run: |
@@ -175,7 +185,6 @@ jobs:
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/audit-*.json
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/audit-*-error.log
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/build/build.log
-            ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/build/mobilegym-build.log
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/reproduction-runs/*/*/evidence/**
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/daily-observations.json
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/reproduction-runs/*/*/runner.log

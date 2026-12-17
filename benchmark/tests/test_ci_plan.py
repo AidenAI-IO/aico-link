@@ -265,29 +265,6 @@ def test_ci_uses_prepared_images_only_when_explicitly_enabled() -> None:
     assert _images_prepared({}) is False
 
 
-def test_mobilegym_case_reuses_prepared_image(monkeypatch) -> None:
-    case = next(
-        item for item in load_catalog().cases if item.environment == "mobilegym"
-    )
-    captured = {}
-
-    def fake_run_json(command, *, environment, log_file=None, timeout_seconds=None):
-        captured["command"] = command
-        captured["environment"] = environment
-        return {"environment_url": "http://127.0.0.1:19090"}
-
-    monkeypatch.setattr(run_case_module, "_run_json", fake_run_json)
-
-    _environment_url(
-        case,
-        run_id="ci-test",
-        environment={"BENCHMARK_CI_IMAGES_PREPARED": "1", "MOBILEGYM_IMAGE": "test:paired"},
-    )
-
-    assert "--no-build-mobilegym-image" in captured["command"]
-    assert captured["command"][captured["command"].index("--mobilegym-image") + 1] == "test:paired"
-
-
 def test_realtime_case_is_explicitly_selectable_but_not_automatic() -> None:
     case = SuiteCase(id="realtime", suite="suites/realtime.json", environment="isolated",
                      execution_mode="realtime-text", runnable=False)

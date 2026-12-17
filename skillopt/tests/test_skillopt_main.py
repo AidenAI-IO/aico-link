@@ -981,7 +981,6 @@ def test_cli_uses_benchmark_runner_backend_for_mobilegym(monkeypatch, tmp_path: 
     rc = main.cli([
         "--backend", "mobilegym",
         "--environment-url", "http://127.0.0.1:50196",
-        "--mobilegym-parallel", "3",
         "--skill", "device-operator",
         "--train-suite", TRAIN_LABEL,
         "--validation-suite", VERIFICATION_LABEL,

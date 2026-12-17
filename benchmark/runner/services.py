@@ -34,16 +34,13 @@ from runner.webui import (
     DEFAULT_BASE_CONFIG_DIR,
     DEFAULT_DAEMON_IMAGE,
     DEFAULT_DAEMON_READY_TIMEOUT_SEC,
-    DEFAULT_MOBILEGYM_IMAGE,
     DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
     Job,
     append_log,
-    build_mobilegym_environment_command,
     daemon_compose_command,
     docker_published_port,
     endpoint_for_docker,
     ensure_daemon_image,
-    ensure_mobilegym_image,
     prepare_run_config,
     start_daemon_compose,
     stop_daemon_compose,
@@ -85,17 +82,14 @@ def add_service_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
 
     p_mobilegym = subparsers.add_parser(
         "start-mobilegym-env",
-        help="Start a MobileGym Bridge using a local container or remote phones.",
+        help="Start a MobileGym Bridge with a private or existing phone service.",
     )
     p_mobilegym.add_argument("--name", default="", help="Stable name suffix for the environment")
     p_mobilegym.add_argument("--runs-dir", default=str(DEFAULT_CLI_RUNS_DIR))
     p_mobilegym.add_argument("--envs", "--parallel-envs", dest="parallel_envs", type=int, default=1)
-    p_mobilegym.add_argument("--web-port", type=int, default=0, help="Host port for the MobileGym web UI (default: auto)")
     p_mobilegym.add_argument("--bridge-port", type=int, default=0, help="Host port for the bridge API (default: auto)")
-    p_mobilegym.add_argument("--phone-api-url", default="", help="Allocate phones from a standalone MobileGym API")
+    p_mobilegym.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""), help="Allocate phones from a standalone MobileGym API")
     p_mobilegym.add_argument("--phone-api-timing", action="store_true", help="Log remote phone request timings")
-    p_mobilegym.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
-    p_mobilegym.add_argument("--no-build-mobilegym-image", action="store_true")
     p_mobilegym.add_argument("--ready-timeout-sec", type=int, default=DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC)
     p_mobilegym.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
@@ -290,86 +284,34 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
     if args.parallel_envs <= 0:
         print("Error: --envs must be positive", file=sys.stderr)
         return 2
-    if args.web_port < 0 or args.bridge_port < 0:
-        print("Error: --web-port and --bridge-port must be zero or positive", file=sys.stderr)
+    if not 0 <= args.bridge_port <= 65535:
+        print("Error: invalid bridge port", file=sys.stderr)
         return 2
     if args.ready_timeout_sec <= 0:
         print("Error: --ready-timeout-sec must be positive", file=sys.stderr)
         return 2
 
-    web_port = int(args.web_port or 0)
     bridge_port = int(args.bridge_port or 0)
     service_id = _service_id("mobilegym", args.name)
-    container_name = f"aico-mobilegym-env-{service_id}"
     service_dir = Path(args.runs_dir) / service_id
     log_path = service_dir / "mobilegym-env.log"
     service_dir.mkdir(parents=True, exist_ok=True)
 
-    if getattr(args, "phone_api_url", ""):
-        if web_port:
-            print("Error: --web-port is unavailable with --phone-api-url", file=sys.stderr)
-            return 2
-        try:
-            proc, url = start_remote_bridge(
-                phone_api_url=args.phone_api_url, parallel_envs=args.parallel_envs,
-                bridge_port=bridge_port, log_path=log_path, ready_timeout_sec=args.ready_timeout_sec,
-                timing=args.phone_api_timing,
-            )
-        except Exception as exc:
-            print(f"Error: failed to start MobileGym environment: {exc}", file=sys.stderr)
-            return 1
-        payload = {
-            "type": "mobilegym-env", "environment_url": url, "docker_environment_url": endpoint_for_docker(url),
-            "web_url": "", "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
-            "logs_command": f"tail -f {shlex.quote(str(log_path))}", "stop_command": f"kill -TERM {proc.pid}",
-            "agent_daemon_command": f"uv run python -m runner start-agent-daemon --environment-bridge-endpoint {url}",
-        }
-        _print_mobilegym_payload(payload, json_output=bool(args.json))
-        return 0
-
     try:
-        ensure_mobilegym_image(args.mobilegym_image, not args.no_build_mobilegym_image, log_path)
-        bridge_bind_host = mobilegym_bridge_bind_host()
-        command = build_mobilegym_environment_command(
-            image=args.mobilegym_image,
-            container_name=container_name,
-            host_web_port=web_port,
-            host_bridge_port=bridge_port,
-            bridge_bind_host=bridge_bind_host,
-            benchmark_dir=BENCHMARK_ROOT,
-            parallel_envs=args.parallel_envs,
+        proc, url = start_remote_bridge(
+            phone_api_url=args.phone_api_url, parallel_envs=args.parallel_envs,
+            bridge_port=bridge_port, log_path=log_path, ready_timeout_sec=args.ready_timeout_sec,
+            timing=args.phone_api_timing,
         )
-        append_log(log_path, "$ " + " ".join(command))
-        container_id = subprocess.check_output(command, cwd=BENCHMARK_ROOT.parent, text=True).strip()
-        if web_port == 0:
-            web_port = docker_published_port(container_name, 4173)
-        if bridge_port == 0:
-            bridge_port = docker_published_port(container_name, 9090)
-        public_endpoint = f"http://{bridge_bind_host}:{bridge_port}"
-        docker_endpoint = f"http://host.docker.internal:{bridge_port}"
-        wait_for_http_health(f"{public_endpoint}/health", args.ready_timeout_sec)
     except Exception as exc:
-        subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        append_log(log_path, f"ERROR: {exc}")
         print(f"Error: failed to start MobileGym environment: {exc}", file=sys.stderr)
         return 1
-
     payload = {
-        "type": "mobilegym-env",
-        "environment_url": public_endpoint,
-        "docker_environment_url": docker_endpoint,
-        "web_url": f"http://127.0.0.1:{web_port}",
-        "container_id": container_id,
-        "container_name": container_name,
-        "parallel_envs": args.parallel_envs,
-        "log_path": str(log_path),
-        "logs_command": f"docker logs -f {container_name}",
-        "stop_command": f"docker rm -f {container_name}",
+        "type": "mobilegym-env", "environment_url": url, "docker_environment_url": endpoint_for_docker(url),
+        "web_url": "", "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
+        "logs_command": f"tail -f {shlex.quote(str(log_path))}", "stop_command": f"kill -TERM {proc.pid}",
+        "agent_daemon_command": f"uv run python -m runner start-agent-daemon --environment-bridge-endpoint {url}",
     }
-    payload["agent_daemon_command"] = (
-        "uv run python -m runner start-agent-daemon "
-        f"--environment-bridge-endpoint {public_endpoint}"
-    )
     _print_mobilegym_payload(payload, json_output=bool(args.json))
     return 0
 

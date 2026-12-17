@@ -127,10 +127,6 @@ def _environment_url(
         ]
         if phone_url := environment.get("MOBILEGYM_PHONE_API_URL", "").strip():
             command.extend(["--phone-api-url", phone_url, "--phone-api-timing"])
-        elif _images_prepared(environment):
-            command.append("--no-build-mobilegym-image")
-            if image := environment.get("MOBILEGYM_IMAGE", "").strip():
-                command.extend(["--mobilegym-image", image])
         payload = _run_json(
             command,
             environment=environment,
@@ -249,16 +245,6 @@ def _stop_service(payload: dict[str, Any] | None) -> None:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-
-
-def _stop_mobilegym_by_run_id(run_id: str) -> None:
-    subprocess.run(
-        ["docker", "rm", "-f", f"aico-mobilegym-env-mobilegym-{run_id}"],
-        cwd=BENCHMARK_ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
 
 
 def _stop_daemon_projects_by_run_id(run_id: str) -> None:
@@ -459,6 +445,8 @@ def run_case(
         runtime_environment["ANDROID_SERIAL"] = ",".join(
             android_serials(runtime_environment)[:case.max_concurrency]
         )
+    if case.environment != "mobilegym":
+        runtime_environment.pop("MOBILEGYM_API_KEY", None)
     services: list[dict[str, Any]] = []
     deadline = (
         time.monotonic() + timeout_seconds
@@ -587,8 +575,6 @@ def run_case(
         _stop_daemon_projects_by_run_id(run_id)
         for service in services:
             _stop_service(service)
-        if case.environment == "mobilegym" and not services and not environment.get("MOBILEGYM_PHONE_API_URL"):
-            _stop_mobilegym_by_run_id(run_id)
         if log_file is not None:
             log_file.close()
 

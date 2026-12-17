@@ -88,57 +88,6 @@ def _foreground_app_id(payload: dict[str, Any]) -> str | None:
     return value
 
 
-async def _foreground_app(env: Any, app_id: str) -> None:
-    foreground = getattr(env, "foreground_app", None)
-    if callable(foreground):
-        await foreground(app_id)
-        return
-    page = getattr(env, "page", None)
-    if page is None:
-        raise RuntimeError("environment does not expose a browser page")
-    await page.evaluate(
-        """(appId) => {
-            const apps = window.__SIM__?.getState?.()?.os?.installedApps || [];
-            if (!apps.some(app => app.id === appId)) throw new Error(`app is not installed: ${appId}`);
-            if (!window.__OS__?.openApp) throw new Error('window.__OS__.openApp is unavailable');
-            window.__OS__.openApp(appId, '/');
-        }""",
-        app_id,
-    )
-    await asyncio.sleep(0.8)
-
-
-async def _apply_initial_state(env: Any, initial_state: dict[str, Any]) -> None:
-    apply_state = getattr(env, "apply_initial_state", None)
-    if callable(apply_state):
-        await apply_state(initial_state)
-        return
-    page = getattr(env, "page", None)
-    if page is None:
-        raise RuntimeError("environment does not expose a browser page")
-    patch = {key: initial_state[key] for key in ("apps", "os") if key in initial_state}
-    if patch:
-        await page.evaluate(
-            """(patch) => {
-                if (!window.__SIM__?.setState) throw new Error('window.__SIM__.setState is unavailable');
-                window.__SIM__.setState(patch);
-            }""",
-            patch,
-        )
-    if initial_state.get("files"):
-        # The reset already cleared phone storage and waited for __SIM_FS__,
-        # which is only exposed once the file system has finished loading.
-        await page.evaluate(
-            """async (files) => {
-                if (!window.__SIM_FS__?.write) throw new Error('window.__SIM_FS__.write is unavailable');
-                for (const file of files) {
-                    await window.__SIM_FS__.write(file.path, file.content, { mimeType: file.mime_type || 'text/plain' });
-                }
-            }""",
-            initial_state["files"],
-        )
-
-
 class BridgeServer:
     def __init__(
         self,
@@ -362,12 +311,12 @@ def _handler_for(bridge: BridgeServer):
                     # Seed before the foreground app opens so it renders the data.
                     bridge.submit_to_state(
                         state,
-                        state.run_env(lambda env: _apply_initial_state(env, initial_state)),
+                        state.run_env(lambda env: env.apply_initial_state(initial_state)),
                     )
                 if foreground_app_id:
                     bridge.submit_to_state(
                         state,
-                        state.run_env(lambda env: _foreground_app(env, foreground_app_id)),
+                        state.run_env(lambda env: env.foreground_app(foreground_app_id)),
                     )
                 if aico_app is not None:
                     state.aico_app = AicoAppSession(aico_app)
@@ -442,10 +391,8 @@ def _handler_for(bridge: BridgeServer):
             quality = screenshot_quality(payload) or 80
 
             async def get_frame(env: Any) -> dict[str, Any]:
-                page = getattr(env, "page", None)
-                if requested_format.strip().lower() in {"jpeg", "jpg"} and callable(getattr(page, "screenshot", None)):
-                    # The environment's observation API already encodes a quality-80 JPEG.
-                    image = await page.screenshot(type="png")
+                if hasattr(env, "capture_png"):
+                    image = await env.capture_png()
                     screenshot = encode_screenshot(image, mime_type="image/png")
                 else:
                     observation = await _maybe_await(env.get_observation())

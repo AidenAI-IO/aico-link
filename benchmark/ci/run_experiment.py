@@ -1,7 +1,7 @@
 """Run one native agent experiment in CI and summarize the paired results.
 
-The workflow installs pinned external agent CLIs, prepares the daemon and
-MobileGym images, and calls this driver. It starts a MobileGym environment,
+The workflow installs pinned external agent CLIs, prepares the daemon image and
+phone API, and calls this driver. It starts a MobileGym environment,
 writes the experiment configuration from workflow inputs, runs `runner
 experiment`, and appends a Markdown summary for the job page.
 """
@@ -16,7 +16,7 @@ import sys
 from typing import Any
 
 from ci.plan import BENCHMARK_ROOT
-from ci.run_case import ACTION_ENVIRONMENT_ALIASES
+from ci.run_case import ACTION_ENVIRONMENT_ALIASES, _stop_service
 
 
 # External agents share the repository's benchmark model endpoint and key.
@@ -46,10 +46,10 @@ def agent_configs(spec: str, *, provider: str, model: str, base_url: str) -> lis
     return agents
 
 
-def start_mobilegym(runs_dir: Path, image: str, name: str, envs: int) -> dict[str, Any]:
+def start_mobilegym(runs_dir: Path, name: str, envs: int) -> dict[str, Any]:
     output = subprocess.run(
         [sys.executable, "-m", "runner", "start-mobilegym-env", "--runs-dir", str(runs_dir), "--name", name,
-         "--envs", str(envs), "--mobilegym-image", image, "--no-build-mobilegym-image", "--json"],
+         "--envs", str(envs), "--phone-api-timing", "--json"],
         cwd=BENCHMARK_ROOT, check=True, capture_output=True, text=True,
     ).stdout
     return json.loads(output[output.index("{"):])
@@ -88,7 +88,6 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--daemon-image", required=True)
-    parser.add_argument("--mobilegym-image", required=True)
     args = parser.parse_args(argv)
     # Workflow variables use the benchmark workflow's names; the runner reads the
     # AICO_* names for Aiden's config template and the Judge credential.
@@ -102,12 +101,14 @@ def cli(argv: list[str] | None = None) -> int:
         raise SystemExit(f"{KEY_ENV} is required for external agents")
     runs_dir = args.runs_dir.resolve()
     runs_dir.mkdir(parents=True, exist_ok=True)
-    environment = start_mobilegym(runs_dir, args.mobilegym_image, args.run_id, args.concurrency)
-    config = {"suite": args.suite.removeprefix("suites/"), "environment_url": environment["environment_url"],
-              "agents": agents, "repeats": args.repeats, "seed": args.seed, "concurrency": args.concurrency}
-    config_path = runs_dir / "experiment-config.json"
-    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    environment = start_mobilegym(runs_dir, args.run_id, args.concurrency)
     try:
+        config = {"suite": args.suite.removeprefix("suites/"), "environment_url": environment["environment_url"],
+                  "agents": agents, "repeats": args.repeats, "seed": args.seed, "concurrency": args.concurrency}
+        config_path = runs_dir / "experiment-config.json"
+        config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        env = dict(os.environ, AICO_BENCHMARK_EXPERIMENT_RUN_ID=args.run_id)
+        env.pop("MOBILEGYM_API_KEY", None)
         status = subprocess.run(
             # Aiden's agent.toml is rendered from the benchmark template and AICO_* model variables.
             [sys.executable, "-m", "runner", "experiment", "--config", str(config_path), "--out", str(runs_dir),
@@ -116,10 +117,10 @@ def cli(argv: list[str] | None = None) -> int:
              "--judge-model", os.environ["BENCHMARK_JUDGE_MODEL"],
              "--judge-base-url", os.environ["BENCHMARK_JUDGE_BASE_URL"]],
             cwd=BENCHMARK_ROOT,
-            env={**os.environ, "AICO_BENCHMARK_EXPERIMENT_RUN_ID": args.run_id},
+            env=env,
         ).returncode
     finally:
-        subprocess.run(["docker", "rm", "-f", environment["container_name"]], capture_output=True)
+        _stop_service(environment)
     roots = sorted((runs_dir / "experiments").glob("exp-*/comparison.json"))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if roots and summary:

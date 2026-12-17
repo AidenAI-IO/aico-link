@@ -10,15 +10,15 @@ import json
 from pathlib import Path
 
 BENCHMARK_ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = BENCHMARK_ROOT / "mobilegym/vendor/mobilegym/apps/ScrollLab/data/defaults.json"
+FIXTURE = BENCHMARK_ROOT / "mobilegym/scroll_lab.json"
 SUITE_DIR = BENCHMARK_ROOT / "suites"
 REGRESSION_ORDINALS = (24, 83)
 
 
 def build_task(ordinal: int, item: dict, *, calibration: bool = False) -> dict:
     padded = f"{ordinal:03d}"
-    title = item["title"]["zh"]
-    preview = item["preview"]["zh"]
+    title = item["title"]
+    preview = item["preview"]
     return {
         "id": f"find_item_{padded}",
         "category": "multi_step",
@@ -53,7 +53,7 @@ def build_task(ordinal: int, item: dict, *, calibration: bool = False) -> dict:
 
 
 def build_suite(*, calibration: bool = False) -> dict:
-    items = json.loads(FIXTURE.read_text(encoding="utf-8"))["items"]
+    items = json.loads(FIXTURE.read_text(encoding="utf-8"))
     if len(items) != 100:
         raise ValueError("Scroll Lab fixture must have 100 items")
     ordinals = range(1, 101) if calibration else REGRESSION_ORDINALS

@@ -12,11 +12,10 @@ on:
         type: string
   workflow_dispatch:
     inputs:
-      mobilegym_validation:
-        description: Compare MobileGym transports on the validation revision without publishing benchmark history
-        type: choice
-        default: disabled
-        options: [disabled, local, standalone]
+      validation_only:
+        description: Run without publishing benchmark history
+        type: boolean
+        default: false
       report_pr:
         description: Optional pull request number for the result comment
         required: false
@@ -200,14 +199,7 @@ jobs:
       BENCHMARK_JUDGE_API_KEY: ${{ secrets.BENCHMARK_JUDGE_API_KEY }}
       DAEMON_IMAGE: ${{ vars.DAEMON_IMAGE || 'aico-agent-daemon:local' }}
       DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
-      MOBILEGYM_IMAGE: ${{ inputs.mobilegym_validation == 'local' && 'aico-mobilegym-simulator:validation' || 'aico-mobilegym-simulator:py311' }}
-      # Keep the default simulator gitlink untouched during paired validation.
-      MOBILEGYM_VALIDATION_REF: ${{ (inputs.mobilegym_validation == 'standalone' || inputs.mobilegym_validation == 'local') && '9d3d270b60c05e556db9df403db3c92492b46406' || '' }}
-      MOBILEGYM_PYTHON_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.12-slim-bookworm
-      MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
-      MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
       BENCHMARK_CI_IMAGES_PREPARED: '1'
-      PREPARE_LOG: runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-prepare-images/mobilegym-image.log
       # The runner reaches openrouter.ai, the Cloudflare-fronted Langfuse host and
       # GitHub artifact storage through this proxy. Only https is proxied because all
       # three endpoints are https. Docker builds never inherit it. Realtime-text
@@ -222,7 +214,7 @@ jobs:
       LANGFUSE_PUBLIC_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_PUBLIC_KEY || '' }}
       LANGFUSE_SECRET_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_SECRET_KEY || '' }}
       LANGFUSE_BASE_URL: ${{ needs.plan.outputs.profile != 'baseline-gate' && vars.LANGFUSE_BASE_URL || '' }}
-      BENCHMARK_TELEMETRY: ${{ (needs.plan.outputs.profile == 'baseline-gate' || inputs.mobilegym_validation == 'standalone' || inputs.mobilegym_validation == 'local') && '0' || '1' }}
+      BENCHMARK_TELEMETRY: ${{ (needs.plan.outputs.profile == 'baseline-gate' || inputs.validation_only) && '0' || '1' }}
       LANGFUSE_HTTPS_PROXY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.BENCHMARK_HTTPS_PROXY || '' }}
       ANDROID_SERIAL: ${{ vars.BENCHMARK_ANDROID_SERIAL }}
       AIDENBRIDGE_APK_URL: https://foxwallet.oss-cn-hongkong.aliyuncs.com/downloads/aidenbridge.apk
@@ -267,7 +259,7 @@ jobs:
         run: |
           set -uo pipefail
           cutoff=$(( $(date +%s) - REAP_AGE_HOURS * 3600 ))
-          for prefix in aico-benchmark-agent- aico-mobilegym-env-; do
+          for prefix in aico-benchmark-agent- aico-ci-phone-; do
             for id in $(docker ps -aq --filter "name=$prefix"); do
               # .Created is plain RFC3339. `docker ps --format CreatedAt` instead ends
               # in a timezone abbreviation that GNU date refuses to parse.
@@ -283,7 +275,7 @@ jobs:
           done
           for id in $(docker network ls -q --filter "label=com.docker.compose.project"); do
             project="$(docker network inspect -f '{{ index .Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)" || continue
-            [[ "$project" == aico-benchmark-agent-* ]] || continue
+            [[ "$project" == aico-benchmark-agent-* || "$project" == aico-ci-phone-* ]] || continue
             created="$(docker network inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
             created_epoch="$(date -d "$created" +%s 2>/dev/null)" || continue
             if (( created_epoch < cutoff )); then
@@ -588,40 +580,20 @@ jobs:
               adb -s "$serial" shell pm grant "$AIDENBRIDGE_PACKAGE" android.permission.POST_NOTIFICATIONS
             fi
           done
-      - name: Check out standalone MobileGym
-        if: ${{ inputs.mobilegym_validation == 'standalone' && contains(env.MATRIX, '"environment":"mobilegym"') }}
-        uses: actions/checkout@v4
-        with:
-          repository: AidenAI-IO/mobilegym
-          ref: ${{ env.MOBILEGYM_VALIDATION_REF }}
-          path: .mobilegym-service
-          persist-credentials: false
       - name: Start private MobileGym service
-        if: ${{ inputs.mobilegym_validation == 'standalone' && contains(env.MATRIX, '"environment":"mobilegym"') }}
-        working-directory: .mobilegym-service
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          export MOBILEGYM_API_KEY="$(openssl rand -hex 32)"
-          echo "::add-mask::$MOBILEGYM_API_KEY"
-          export MOBILEGYM_PORT=0 MOBILEGYM_ACTION_DELAY_SEC=1.0
-          MOBILEGYM_CAPACITY="$(python3 -c 'import json,os; print(sum(c["max_concurrency"] for c in json.loads(os.environ["MATRIX"])["include"] if c["environment"]=="mobilegym"))')"
-          export MOBILEGYM_CAPACITY
-          compose=(docker compose -p "phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml)
-          "${compose[@]}" up -d --build --wait --wait-timeout 120
-          url="http://$("${compose[@]}" port web 9090)"
-          curl -fsS "$url/health"
-          echo "MOBILEGYM_API_KEY=$MOBILEGYM_API_KEY" >> "$GITHUB_ENV"
-          echo "MOBILEGYM_PHONE_API_URL=$url" >> "$GITHUB_ENV"
+        id: phone
+        if: ${{ !vars.MOBILEGYM_PHONE_API_URL && contains(env.MATRIX, '"environment":"mobilegym"') }}
+        uses: ./.github/actions/mobilegym
       - name: Prepare benchmark images
         working-directory: benchmark
+        env:
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && vars.MOBILEGYM_PHONE_API_URL && secrets.MOBILEGYM_API_KEY || steps.phone.outputs.key }}
         run: >-
           uv run python -m ci.prepare_images
           --matrix-json "$MATRIX"
           --daemon-image "$DAEMON_IMAGE"
           --daemon-dockerfile "$DAEMON_DOCKERFILE"
-          --mobilegym-image "$MOBILEGYM_IMAGE"
-          --mobilegym-log "$PREPARE_LOG"
       - name: Run benchmark cases
         # Each run is published to Langfuse as soon as its case finishes, while
         # later cases still run; the step ends once those publications finish.
@@ -637,13 +609,15 @@ jobs:
           ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials || env.ANDROID_SERIAL }}
           # 0 only when Aico App cases are planned and their device setup failed.
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && vars.MOBILEGYM_PHONE_API_URL && secrets.MOBILEGYM_API_KEY || steps.phone.outputs.key }}
         run: >-
           BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
           uv run python -m ci.run_cases
           --matrix-json "$MATRIX"
           --run-id-prefix "$RUN_ID_PREFIX"
           --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
-          ${{ env.GATE != '1' && env.MOBILEGYM_VALIDATION_REF == '' && '--publish-langfuse' || '' }}
+          ${{ env.GATE != '1' && !inputs.validation_only && '--publish-langfuse' || '' }}
           --publish-max-parallel 8
           --publish-run-timeout-sec 300
       - name: Judge baseline gate first pass
@@ -667,6 +641,8 @@ jobs:
           RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}-retry
           ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials || env.ANDROID_SERIAL }}
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && vars.MOBILEGYM_PHONE_API_URL && secrets.MOBILEGYM_API_KEY || steps.phone.outputs.key }}
         run: >-
           BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
           uv run python -m ci.run_cases
@@ -685,10 +661,10 @@ jobs:
           --summary-path "$GITHUB_STEP_SUMMARY"
           --enforce
       - name: Stop private MobileGym service
-        if: ${{ always() && inputs.mobilegym_validation == 'standalone' && hashFiles('.mobilegym-service/service/compose.yaml') != '' }}
+        if: ${{ always() && steps.phone.outcome != 'skipped' && hashFiles('.mobilegym-service/service/compose.yaml') != '' }}
         working-directory: .mobilegym-service
         run: |
-          MOBILEGYM_API_KEY=unused docker compose -p "phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml down --remove-orphans --rmi local
+          MOBILEGYM_API_KEY=unused docker compose -p "aico-ci-phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml down --remove-orphans --rmi local
       - name: Clean up benchmark services
         if: ${{ always() }}
         env:
@@ -709,9 +685,6 @@ jobs:
           done
           # Every run id in this job starts with the prefix, so one prefix sweep
           # covers all the cases the fan-out started.
-          for id in $(docker ps -aq --filter "name=aico-mobilegym-env-mobilegym-${RUN_ID_PREFIX}"); do
-            docker rm -f "$id" >/dev/null 2>&1 || true
-          done
           for id in $(docker ps -aq --filter "name=aico-benchmark-agent-${RUN_ID_PREFIX}"); do
             project="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)"
             if [[ -n "$project" ]]; then
@@ -765,7 +738,7 @@ jobs:
           done
           wait
       - name: Publish runs missed during the cases
-        if: ${{ always() && env.GATE != '1' && env.MOBILEGYM_VALIDATION_REF == '' }}
+        if: ${{ always() && env.GATE != '1' && !inputs.validation_only }}
         # "Run benchmark cases" publishes each run when its case finishes and
         # marks it published. This step only publishes runs without that
         # marker: a failed publication, or every run when the case step was
@@ -790,7 +763,7 @@ jobs:
           --summary-path "$GITHUB_STEP_SUMMARY"
       - name: Generate benchmark dashboard
         id: generate_dashboard
-        if: ${{ always() && env.GATE != '1' && env.MOBILEGYM_VALIDATION_REF == '' }}
+        if: ${{ always() && env.GATE != '1' && !inputs.validation_only }}
         # The dashboard is a reporting side channel: losing it must not turn a
         # passing benchmark into a failed job.
         continue-on-error: true
@@ -826,7 +799,6 @@ jobs:
           path: |
             benchmark/dashboard.html
             benchmark/dashboard-data.json
-            benchmark/${{ env.PREPARE_LOG }}
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/metrics.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
@@ -871,7 +843,6 @@ jobs:
           path: |
             benchmark/dashboard.html
             benchmark/dashboard-data.json
-            benchmark/${{ env.PREPARE_LOG }}
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/metrics.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
@@ -913,7 +884,7 @@ jobs:
         working-directory: benchmark
         env:
           RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
-          BENCHMARK_REPORT_PUBLISH_DIR: ${{ vars.BENCHMARK_REPORT_PUBLISH_DIR }}
+          BENCHMARK_REPORT_PUBLISH_DIR: ${{ !inputs.validation_only && vars.BENCHMARK_REPORT_PUBLISH_DIR || '' }}
           BENCHMARK_REPORT_BASE_URL: ${{ vars.BENCHMARK_REPORT_BASE_URL }}
           PRIMARY_ARTIFACT_URL: ${{ steps.upload_benchmark_artifacts.outputs.artifact-url }}
           RETRY_ARTIFACT_URL: ${{ steps.retry_benchmark_artifacts.outputs.artifact-url }}

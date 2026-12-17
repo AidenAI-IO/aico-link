@@ -242,7 +242,6 @@ def cli(argv: list[str] | None = None) -> int:
         default=os.environ.get("SKILLOPT_SAMPLE_CLASSIFIER", "rules"),
         help="typesafe lets a confident Jev decision-model answer override the rule-based sample quality (key in TYPESAFE_API_KEY)",
     )
-    parser.add_argument("--mobilegym-parallel", type=int, default=1, help="Legacy MobileGym worker count")
     parser.add_argument(
         "--optimizer-model",
         default="",
@@ -304,9 +303,6 @@ def cli(argv: list[str] | None = None) -> int:
         parser.error("either --suite or --train-suite/--selection-suite is required")
     if err := _validate_skill_name(args.skill):
         print(f"Error: {err}", file=sys.stderr)
-        return 2
-    if args.mobilegym_parallel <= 0:
-        print("Error: mobilegym_parallel must be positive", file=sys.stderr)
         return 2
     if not str(args.base_config_dir or "").strip():
         args.base_config_dir = str(_default_base_config_dir())

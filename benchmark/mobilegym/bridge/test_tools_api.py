@@ -2,7 +2,6 @@
 
 import json
 import time
-from types import SimpleNamespace
 from threading import Event, Thread
 from urllib.request import Request, urlopen
 
@@ -32,8 +31,14 @@ def mock_env_factory():
             self.pressed.append(keys)
 
     class MockEnv:
+        async def send_input(self, operation, **params):
+            if operation == "text":
+                await self.keyboard.type(params["text"])
+            elif operation == "press":
+                await self.keyboard.press("+".join(params["keys"]))
+
         def __init__(self):
-            self.page = SimpleNamespace(keyboard=MockKeyboard())
+            self.keyboard = MockKeyboard()
             self.last_action = None
             self.actions = []
             self.step_count = 0
@@ -271,7 +276,7 @@ def test_invoke_keyboard_text(bridge_server):
         data = json.loads(resp.read().decode())
 
     assert data["is_error"] is False
-    assert state.env.page.keyboard.typed == ["hello world"]
+    assert state.env.keyboard.typed == ["hello world"]
     assert state.env.actions == []
 
 
@@ -296,8 +301,14 @@ def test_timed_out_keyboard_input_is_cancelled_before_later_actions():
             self.typed.append(text)
 
     class BlockingEnv:
+        async def send_input(self, operation, **params):
+            if operation == "text":
+                await self.keyboard.type(params["text"])
+            elif operation == "press":
+                await self.keyboard.press("+".join(params["keys"]))
+
         def __init__(self):
-            self.page = SimpleNamespace(keyboard=BlockingKeyboard())
+            self.keyboard = BlockingKeyboard()
 
     loop = asyncio.new_event_loop()
     thread = Thread(target=loop.run_forever, daemon=True)
@@ -318,7 +329,7 @@ def test_timed_out_keyboard_input_is_cancelled_before_later_actions():
         assert exc_info.value.code == 504
         assert started.wait(timeout=1)
         assert cancelled.wait(timeout=1)
-        assert state.env.page.keyboard.typed == []
+        assert state.env.keyboard.typed == []
         follow_up = asyncio.run_coroutine_threadsafe(state.run_env(lambda env: "ready"), loop)
         assert follow_up.result(timeout=1) == "ready"
     finally:
@@ -336,11 +347,8 @@ def test_timed_out_drag_screenshot_releases_active_contact():
     released = Event()
 
     class BlockingEnv:
-        def __init__(self):
-            self.page = SimpleNamespace(evaluate=self.evaluate)
-
-        async def evaluate(self, _script, payload):
-            if payload["operation"] == "cancel":
+        async def send_input(self, operation, **params):
+            if operation == "cancel":
                 released.set()
 
         async def get_observation(self):
@@ -526,10 +534,10 @@ def test_dismiss_panel_does_not_swipe_over_the_soft_keyboard(bridge_server):
     state.active_episode_id = "test-episode-dismiss-panel"
     evaluated = []
 
-    async def evaluate(script, *args):
-        evaluated.append(script)
+    async def send_input(operation, **params):
+        evaluated.append(operation)
 
-    state.env.page.evaluate = evaluate
+    state.env.send_input = send_input
     req = Request(
         f"{base_url}/api/tools/quick_action",
         data=json.dumps({"input": {"action": "dismiss_panel"}}).encode(),
@@ -541,7 +549,7 @@ def test_dismiss_panel_does_not_swipe_over_the_soft_keyboard(bridge_server):
         data = json.loads(resp.read().decode())
 
     assert data["is_error"] is False
-    assert len(evaluated) == 1
+    assert evaluated == ["dismiss_panel"]
     assert state.env.step_count == 0
 
 
@@ -627,7 +635,7 @@ def test_invoke_keyboard_text_accepts_plain_text_fallback(bridge_server):
         data = json.loads(resp.read().decode())
 
     assert data["is_error"] is False
-    assert state.env.page.keyboard.typed == ["plain text"]
+    assert state.env.keyboard.typed == ["plain text"]
     assert state.env.actions == []
 
 

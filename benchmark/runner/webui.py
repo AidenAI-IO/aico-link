@@ -46,8 +46,6 @@ try:
     from benchmark.runner.environment import (
         EnvironmentManager,
         MobileGymEnvironment,
-        build_mobilegym_environment_command,
-        ensure_mobilegym_image,
     )
     from benchmark.runner.adb_android_environment import (
         ADBAndroidEnvironment,
@@ -67,8 +65,6 @@ except ImportError:
     from runner.environment import (
         EnvironmentManager,
         MobileGymEnvironment,
-        build_mobilegym_environment_command,
-        ensure_mobilegym_image,
     )
     from runner.adb_android_environment import (
         ADBAndroidEnvironment,
@@ -93,9 +89,7 @@ DEFAULT_RUNS_DIR = BENCHMARK_ROOT / "runs" / "webui"
 DEFAULT_BASE_CONFIG_DIR = BENCHMARK_ROOT / "config"
 DEFAULT_BUNDLED_SKILLS_DIR = REPO_ROOT / "src" / "agent" / "config" / "skills"
 DEFAULT_DAEMON_IMAGE = "aico-agent-daemon:local"
-DEFAULT_MOBILEGYM_IMAGE = "aico-mobilegym-simulator:py311"
 BENCHMARK_DOCKER_DIR = BENCHMARK_ROOT / "docker"
-MOBILEGYM_DOCKER_DIR = BENCHMARK_ROOT / "mobilegym" / "docker"
 AGENT_DAEMON_COMPOSE_FILE = BENCHMARK_DOCKER_DIR / "docker-compose.agent-daemon.yml"
 DEFAULT_DAEMON_READY_TIMEOUT_SEC = 90
 DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC = 120
@@ -137,9 +131,7 @@ class WebUIConfig:
     base_config_dir: Path = DEFAULT_BASE_CONFIG_DIR
     agent_config_path: Path | None = None
     daemon_image: str = DEFAULT_DAEMON_IMAGE
-    mobilegym_image: str = DEFAULT_MOBILEGYM_IMAGE
     build_daemon_image: bool = True
-    build_mobilegym_image: bool = True
     daemon_ready_timeout_sec: int = DEFAULT_DAEMON_READY_TIMEOUT_SEC
     mobilegym_ready_timeout_sec: int = DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC
     phone_api_url: str = ""
@@ -217,10 +209,8 @@ class BenchmarkWebApp:
         self._task_daemon_jobs: dict[str, list[Job]] = {}
         self.env_manager = EnvironmentManager(
             runs_dir=config.runs_dir,
-            mobilegym_image=config.mobilegym_image,
             phone_api_url=config.phone_api_url,
             phone_api_timing=config.phone_api_timing,
-            build_mobilegym_image=config.build_mobilegym_image,
             ready_timeout_sec=config.mobilegym_ready_timeout_sec,
             repo_root=REPO_ROOT,
         )
@@ -416,7 +406,7 @@ class BenchmarkWebApp:
 
     @property
     def default_mobilegym_envs(self) -> int:
-        return 1 if self.config.phone_api_url else DEFAULT_MOBILEGYM_PARALLEL_ENVS
+        return 1 if self.env_manager.phone_api_url else DEFAULT_MOBILEGYM_PARALLEL_ENVS
 
     def start_mobilegym_environment(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip() or "MobileGym"
@@ -1276,6 +1266,7 @@ class BenchmarkWebApp:
             if job.repeats:
                 cmd.extend(["--repeats", str(job.repeats)])
             env = os.environ.copy()
+            env.pop("MOBILEGYM_API_KEY", None)
             env[MOBILEGYM_PREFLIGHT_COMPLETE_ENV] = "1"
             if not job.no_judge:
                 with self._lock:
@@ -1483,6 +1474,7 @@ class BenchmarkWebApp:
             cmd.extend(["--repeats", str(job.repeats)])
         append_log(Path(job.runner_log), "\n$ " + " ".join(cmd))
         env = os.environ.copy()
+        env.pop("MOBILEGYM_API_KEY", None)
         env[MOBILEGYM_PREFLIGHT_COMPLETE_ENV] = "1"
         if not job.no_judge:
             with self._lock:
@@ -1577,6 +1569,7 @@ class BenchmarkWebApp:
             cmd.extend(["--repeats", str(job.repeats)])
 
         env = os.environ.copy()
+        env.pop("MOBILEGYM_API_KEY", None)
         if not job.no_judge:
             with self._lock:
                 judge_api_key = self._job_judge_api_keys.get(job.id, "")
@@ -2127,45 +2120,6 @@ def ensure_daemon_image(
     )
 
 
-def ensure_docker_image(
-    image: str,
-    build_missing: bool,
-    log_path: Path,
-    target: str,
-    *,
-    stop_requested: Callable[[], bool] | None = None,
-) -> None:
-    inspect = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    if inspect.returncode == 0:
-        return
-    if not build_missing:
-        raise RuntimeError(f"Docker image not found: {image}")
-    cmd = [
-        "docker",
-        "build",
-        "-f",
-        str(REPO_ROOT / "benchmark" / "mobilegym" / "docker" / "Dockerfile"),
-        "--target",
-        target,
-        "-t",
-        image,
-        str(REPO_ROOT),
-    ]
-    append_log(log_path, "$ " + " ".join(cmd))
-    popen_kwargs: dict[str, Any] = {}
-    if os.name == "posix":
-        popen_kwargs["start_new_session"] = True
-    with log_path.open("ab") as log:
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs)
-        while proc.poll() is None:
-            if stop_requested is not None and stop_requested():
-                terminate_process_tree(proc)
-                raise JobStopped("job stop requested")
-            time.sleep(0.25)
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, cmd)
-
-
 def daemon_compose_project(job: Job) -> str:
     return job.container_name or f"aico-benchmark-agent-{job.id}"
 
@@ -2197,6 +2151,7 @@ def daemon_compose_env(
     benchmark_realtime_text: bool = False,
 ) -> dict[str, str]:
     env = dict(os.environ)
+    env.pop("MOBILEGYM_API_KEY", None)
     realtime_proxy = (env.get("https_proxy") or env.get("HTTPS_PROXY") or "") if benchmark_realtime_text else ""
     env["AICO_BENCHMARK_REALTIME_HTTPS_PROXY"] = realtime_proxy
     # Strip general host proxies so builds and model/device traffic do not
@@ -3113,11 +3068,9 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-config-dir", default=str(DEFAULT_BASE_CONFIG_DIR))
     parser.add_argument("--agent-config", default="")
     parser.add_argument("--daemon-image", default=DEFAULT_DAEMON_IMAGE)
-    parser.add_argument("--phone-api-url", default="", help="Allocate phones from a standalone MobileGym API")
+    parser.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""), help="Allocate phones from a standalone MobileGym API")
     parser.add_argument("--phone-api-timing", action="store_true")
-    parser.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
     parser.add_argument("--no-build-daemon-image", action="store_true")
-    parser.add_argument("--no-build-mobilegym-image", action="store_true")
     args = parser.parse_args(argv)
     serve(
         WebUIConfig(
@@ -3126,11 +3079,9 @@ def cli(argv: list[str] | None = None) -> int:
             base_config_dir=Path(args.base_config_dir),
             agent_config_path=Path(args.agent_config) if args.agent_config else None,
             daemon_image=args.daemon_image,
-            mobilegym_image=args.mobilegym_image,
             phone_api_url=args.phone_api_url,
             phone_api_timing=args.phone_api_timing,
             build_daemon_image=not args.no_build_daemon_image,
-            build_mobilegym_image=not args.no_build_mobilegym_image,
         ),
         args.host,
         args.port,

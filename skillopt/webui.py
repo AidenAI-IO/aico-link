@@ -517,6 +517,7 @@ class SkillOptWebApp:
             job.status = "running"
             job.started_at = now_iso()
         env = os.environ.copy()
+        env.pop("MOBILEGYM_API_KEY", None)
         # Inject judge API key if available
         with self._lock:
             judge_api_key = self._job_judge_api_keys.get(job.id, "")

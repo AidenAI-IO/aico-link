@@ -2,14 +2,12 @@ import asyncio
 import base64
 import io
 import json
-import sys
 import threading
 import time
 import types
 from concurrent.futures import Future
 import urllib.error
 import urllib.request
-from enum import Enum
 
 import pytest
 from PIL import Image
@@ -26,38 +24,6 @@ from mobilegym.bridge.tools_api import future_result
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nmobilegym-png"
 JPEG_BYTES = b"\xff\xd8\xff\xe0mobilegym-jpeg"
-
-
-class FakeMobileGymActionType(str, Enum):
-    CLICK = "CLICK"
-    DOUBLE_TAP = "DOUBLE_TAP"
-    LONG_PRESS = "LONG_PRESS"
-    SWIPE = "SWIPE"
-    DRAG = "DRAG"
-    TYPE = "TYPE"
-    ENTER = "ENTER"
-    BACK = "BACK"
-    HOME = "HOME"
-    WAIT = "WAIT"
-
-
-class FakeMobileGymAction:
-    def __init__(self, action_type, data):
-        self.action_type = action_type
-        self.data = data
-
-
-def install_mobilegym_action_classes(monkeypatch):
-    bench_env = types.ModuleType("bench_env")
-    env = types.ModuleType("bench_env.env")
-    base = types.ModuleType("bench_env.env.base")
-    base.Action = FakeMobileGymAction
-    base.ActionType = FakeMobileGymActionType
-    bench_env.env = env
-    env.base = base
-    monkeypatch.setitem(sys.modules, "bench_env", bench_env)
-    monkeypatch.setitem(sys.modules, "bench_env.env", env)
-    monkeypatch.setitem(sys.modules, "bench_env.env.base", base)
 
 
 class OwnerLoop:
@@ -383,17 +349,18 @@ def test_setup_treats_null_app_ids_as_empty():
 
 
 def test_setup_foregrounds_only_explicit_app_id():
-    class Page:
+    class Phone:
         def __init__(self):
             self.calls = []
 
-        async def evaluate(self, script, app_id):
+        async def foreground_app(self, app_id):
             self.calls.append(app_id)
             if app_id != "scroll_lab":
                 raise RuntimeError(f"app is not installed: {app_id}")
 
     with RunningBridge() as bridge:
-        bridge.env.page = Page()
+        phone = Phone()
+        bridge.env.foreground_app = phone.foreground_app
         status, body = request_json(
             bridge.base_url, "POST", "/api/setup",
             {"app_ids": ["settings"], "foreground_app_id": "scroll_lab"},
@@ -401,30 +368,35 @@ def test_setup_foregrounds_only_explicit_app_id():
         assert status == 200
         assert body["ok"] is True
         assert bridge.env.reset_app_ids == [["settings"]]
-        assert bridge.env.page.calls == ["scroll_lab"]
+        assert phone.calls == ["scroll_lab"]
 
 
 def test_setup_fails_when_foreground_app_cannot_open():
+    async def fail(app_id):
+        raise RuntimeError("app unavailable")
+
     with RunningBridge() as bridge:
+        bridge.env.foreground_app = fail
         status, body = request_json(
             bridge.base_url, "POST", "/api/setup",
             {"foreground_app_id": "scroll_lab"},
         )
         assert status == 500
         assert body["ok"] is False
-        assert "browser page" in body["error"]["message"]
+        assert "app unavailable" in body["error"]["message"]
 
 
 def test_setup_token_cache_includes_foreground_app_id():
-    class Page:
+    class Phone:
         def __init__(self):
             self.calls = []
 
-        async def evaluate(self, script, app_id):
+        async def foreground_app(self, app_id):
             self.calls.append(app_id)
 
     with RunningBridge() as bridge:
-        bridge.env.page = Page()
+        phone = Phone()
+        bridge.env.foreground_app = phone.foreground_app
         for app_id in ("scroll_lab", "settings"):
             status, body = request_json(
                 bridge.base_url,
@@ -436,7 +408,7 @@ def test_setup_token_cache_includes_foreground_app_id():
             assert body["ok"] is True
 
         assert bridge.env.reset_calls == 2
-        assert bridge.env.page.calls == ["scroll_lab", "settings"]
+        assert phone.calls == ["scroll_lab", "settings"]
 
 
 @pytest.mark.parametrize("value", ["", " scroll_lab ", 42, []])
@@ -578,13 +550,12 @@ def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
     Image.new("RGB", (2, 1), "red").save(png_buf, format="PNG")
     png_bytes = png_buf.getvalue()
 
-    async def capture(*, type):
-        assert type == "png"
+    async def capture():
         return png_bytes
 
     with OwnerLoop() as owner:
         env = FakeEnv(owner.loop)
-        env.page = types.SimpleNamespace(screenshot=capture)
+        env.capture_png = capture
         state = BridgeEpisodeState(env, owner_loop=owner.loop)
         server = BridgeServer(state, host="127.0.0.1", port=0)
         try:
@@ -855,7 +826,15 @@ def test_tools_api_pointer_and_quick_action_inputs_map_to_mobilegym_actions():
 @pytest.mark.parametrize("home_keys", [["meta"], ["meta", "h"], ["cmd", "h"], ["super", "h"], ["win", "h"]])
 def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
     with RunningBridge() as bridge:
-        bridge.env.page = types.SimpleNamespace(keyboard=RecordingKeyboard())
+        keyboard = RecordingKeyboard()
+
+        async def send_input(operation, **params):
+            if operation == "text":
+                await keyboard.type(params["text"])
+            elif operation == "press":
+                await keyboard.press("+".join(params["keys"]))
+
+        bridge.env.send_input = send_input
         status, body = request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "reset-ep1"})
         assert status == 200
         assert body["data"] == {"episode_id": "reset-ep1", "reset": True}
@@ -868,7 +847,7 @@ def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
         )
         assert status == 200
         assert body["is_error"] is False
-        assert bridge.env.page.keyboard.typed == ["plain text"]
+        assert keyboard.typed == ["plain text"]
         assert not bridge.env.actions  # No value-setting TYPE shortcut.
 
         status, body = request_json(
@@ -890,7 +869,7 @@ def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
         assert status == 200
         assert body["is_error"] is False
         assert action_to_dict(bridge.env.actions[-1]) == {"action_type": "HOME", "data": {}}
-        assert bridge.env.page.keyboard.pressed == []
+        assert keyboard.pressed == []
 
         status, body = request_json(
             bridge.base_url,
@@ -900,7 +879,7 @@ def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
         )
         assert status == 200
         assert body["is_error"] is False
-        assert bridge.env.page.keyboard.pressed == ["Control+c"]
+        assert keyboard.pressed == ["Control+c"]
 
 
 def test_tools_api_mobilegym_text_entry_tools_do_not_depend_on_hid_devices():
@@ -1023,8 +1002,7 @@ def test_device_endpoints_require_active_episode_without_authentication():
         assert set(bridge.env.threads) == {"mobilegym-owner-loop"}
 
 
-def test_key_endpoint_supports_mobilegym_action_type_without_key_and_rejects_unsupported_before_step(monkeypatch):
-    install_mobilegym_action_classes(monkeypatch)
+def test_key_endpoint_supports_mobilegym_action_type_without_key_and_rejects_unsupported_before_step():
 
     with RunningBridge() as bridge:
         assert start_episode(bridge)[0] == 200
@@ -1190,10 +1168,10 @@ def test_persistent_drag_cleans_up_on_reset_and_release():
     with RunningBridge() as bridge:
         operations = []
 
-        async def evaluate(script, args):
-            operations.append(args["operation"])
+        async def send_input(operation, **params):
+            operations.append(operation)
 
-        bridge.env.page = types.SimpleNamespace(evaluate=evaluate)
+        bridge.env.send_input = send_input
         request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "first"})
         def drag(operation):
             return request_json(bridge.base_url, "POST", "/api/providers/mnk",

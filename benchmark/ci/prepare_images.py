@@ -5,11 +5,12 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
 
+import httpx
+
 from ci.plan import BENCHMARK_ROOT
-from runner.environment import DEFAULT_MOBILEGYM_IMAGE, ensure_mobilegym_image
+from mobilegym.bridge.remote import validate_service
 
 
 DOCKER_DIR = BENCHMARK_ROOT / "docker"
@@ -36,10 +37,16 @@ def prepare_images(
     matrix_json: str,
     daemon_image: str,
     daemon_dockerfile: str,
-    mobilegym_image: str,
-    mobilegym_log: Path,
 ) -> None:
     daemon_environment = dict(os.environ)
+    key = daemon_environment.pop("MOBILEGYM_API_KEY", "")
+    url = daemon_environment.get("MOBILEGYM_PHONE_API_URL")
+    if "mobilegym" in _matrix_environments(matrix_json) and url:
+        validate_service(url, key)
+        response = httpx.get(url.rstrip("/") + "/v1/capacity", trust_env=False,
+                             headers={"Authorization": f"Bearer {key}"}, timeout=10)
+        response.raise_for_status()
+        print("MobileGym available phones:", response.json()["available"])
     daemon_environment["AICO_DAEMON_IMAGE"] = daemon_image
     daemon_environment["DAEMON_DOCKERFILE"] = daemon_dockerfile
     subprocess.run(
@@ -49,40 +56,20 @@ def prepare_images(
         check=True,
     )
 
-    if "mobilegym" not in _matrix_environments(matrix_json) or os.getenv("MOBILEGYM_PHONE_API_URL"):
-        return
-
-    mobilegym_log.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        ensure_mobilegym_image(
-            mobilegym_image,
-            True,
-            mobilegym_log,
-            repo_root=BENCHMARK_ROOT.parent,
-        )
-    except subprocess.CalledProcessError:
-        if mobilegym_log.is_file():
-            print(mobilegym_log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
-        raise
-
 
 def cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare benchmark CI Docker images")
     parser.add_argument("--matrix-json", required=True)
     parser.add_argument("--daemon-image", required=True)
     parser.add_argument("--daemon-dockerfile", required=True)
-    parser.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
-    parser.add_argument("--mobilegym-log", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         prepare_images(
             matrix_json=args.matrix_json,
             daemon_image=args.daemon_image,
             daemon_dockerfile=args.daemon_dockerfile,
-            mobilegym_image=args.mobilegym_image,
-            mobilegym_log=args.mobilegym_log,
         )
-    except (OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
+    except (httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     return 0

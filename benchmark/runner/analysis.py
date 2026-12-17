@@ -699,8 +699,7 @@ def _known_issue_hints(failures: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "summary": "MobileGym setup tools ran before the bridge episode was active.",
             "evidence": bridge_inactive_evidence,
             "suspected_cause": (
-                "Aico Agent reset/setup lifecycle invoked setup tool_sequence before "
-                "bridge /episode/start and daemon /api/mobilegym/episode/start bound an active episode."
+                "Setup tools ran before POST /api/setup succeeded for the same benchmark-task-id."
             ),
         }
     ]
@@ -871,10 +870,10 @@ def _apply_bridge_inactive_issue(issue: dict[str, Any], payload: dict[str, Any])
         payload["recommendations"] = recommendations
     lifecycle_rec = {
         "priority": "high",
-        "target": "benchmark/mobilegym/adapter/aico_go_agent.py",
-        "suggestion": "Run Aico suite global_reset/setup only after bridge /episode/start and daemon /api/mobilegym/episode/start activate the MobileGym episode.",
+        "target": "benchmark/runner/reset.py",
+        "suggestion": "Call POST /api/setup before setup tools, use the same benchmark-task-id throughout, and finish with POST /api/release.",
     }
-    if not any("/api/mobilegym/episode/start" in json.dumps(item, ensure_ascii=False) for item in recommendations):
+    if lifecycle_rec not in recommendations:
         recommendations.insert(0, lifecycle_rec)
 
 

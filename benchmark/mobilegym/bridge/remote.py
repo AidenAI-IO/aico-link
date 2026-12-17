@@ -31,8 +31,14 @@ class RemotePhone:
         self._path = ""
         self._token = ""
         self._renew_at = 0.0
+        self._request_lock = asyncio.Lock()
 
     async def _send(self, method: str, endpoint: str, body=None) -> httpx.Response:
+        # A phone accepts one operation at a time, including Launcher renewals.
+        async with self._request_lock:
+            return await self._send_locked(method, endpoint, body)
+
+    async def _send_locked(self, method: str, endpoint: str, body) -> httpx.Response:
         create = method == "POST" and not endpoint
         path = "v1/sessions" if create else self._path + endpoint
         token = self._key if create else self._token
@@ -69,6 +75,22 @@ class RemotePhone:
             if exc.status != 404:
                 raise
         self._path = self._token = ""
+
+    async def keep_alive(self) -> None:
+        """Launcher chats can leave an active screen idle for more than one lease."""
+        while True:
+            await asyncio.sleep(LEASE_SECONDS / 3)
+            try:
+                if time.monotonic() < self._renew_at:
+                    continue
+                await self._send("POST", "/renew", {"ttl_sec": LEASE_SECONDS})
+                self._renew_at = time.monotonic() + LEASE_SECONDS / 2
+            except PhoneError as exc:
+                if exc.status == 404:
+                    return
+                logger.warning("Phone lease renewal returned HTTP %s", exc.status)
+            except (httpx.HTTPError, TimeoutError):
+                logger.warning("Could not renew idle phone lease")
 
     async def _request(self, method: str, endpoint: str, body=None) -> httpx.Response:
         # BridgeEpisodeState serializes calls for this phone. Renew on use so
@@ -128,6 +150,12 @@ class RemotePhone:
 
     async def get_route(self):
         return (await self._request("GET", "/route")).json()
+
+    async def capture_png(self) -> bytes:
+        return (await self._request("GET", "/screenshot?format=png")).content
+
+    async def scroll_top(self) -> float | None:
+        return (await self._request("GET", "/scroll")).json()["scroll_top"]
 
     async def get_observation(self):
         return {"screenshot_bytes": (await self._request("GET", "/screenshot")).content}

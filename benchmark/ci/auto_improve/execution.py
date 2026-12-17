@@ -46,7 +46,7 @@ def command(args: list[str], *, cwd: Path, log: Path, timeout: float, env: dict 
 def benchmark_environment() -> dict[str, str]:
     names = {"PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "ANDROID_HOME", "ANDROID_SDK_ROOT",
              "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy",
-             "DAEMON_DOCKERFILE", "MOBILEGYM_IMAGE", "MOBILEGYM_NODE_IMAGE", "MOBILEGYM_DEBIAN_MIRROR"}
+             "DAEMON_DOCKERFILE", "MOBILEGYM_PHONE_API_URL", "MOBILEGYM_API_KEY"}
     names.update({f"BENCHMARK_{kind}_{field}" for kind in ("AGENT", "JUDGE")
                   for field in ("MODEL", "PROVIDER", "BASE_URL", "API_KEY")})
     env = {k: v for k, v in os.environ.items() if k in names}
@@ -60,9 +60,7 @@ def prepare(root: Path, image: str, environments: set[str], out: Path, timeout: 
     command([sys.executable, "-m", "ci.prepare_images", "--matrix-json",
              json.dumps({"include": [{"environment": e} for e in sorted(environments)]}),
              "--daemon-image", image, "--daemon-dockerfile",
-             os.environ.get("DAEMON_DOCKERFILE", "benchmark/docker/Dockerfile.agent-daemon.cn"),
-             "--mobilegym-image", os.environ.get("MOBILEGYM_IMAGE", "aico-mobilegym-simulator:py311"),
-             "--mobilegym-log", str(out / "mobilegym-build.log")], cwd=root / "benchmark",
+             os.environ.get("DAEMON_DOCKERFILE", "benchmark/docker/Dockerfile.agent-daemon.cn")], cwd=root / "benchmark",
             log=out / "build.log", timeout=timeout, env=benchmark_environment())
 
 
