@@ -17,6 +17,7 @@ import (
 	"aico-agent/internal/logging"
 	"aico-agent/internal/providerretry"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
@@ -25,7 +26,7 @@ const (
 	DefaultMossLiveModel    = "moss-live-1.0"
 	mossInputSampleRate     = 16000
 	mossOutputSampleRate    = 48000
-	mossMaxInstructionRunes = 4000
+	mossMaxCommentaryRunes  = 2000
 )
 
 // MossProvider is the MOSS-LIVE realtime voice adapter.
@@ -93,7 +94,7 @@ func (p MossProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 		info: newPCM16SessionInfo(cfg.SessionID, inputRate, outputRate, Capabilities{
 			EmitsSpeechEvents:                true,
 			ToolsSurviveInterruption:         true,
-			MaxNotificationRunes:             mossMaxInstructionRunes,
+			MaxCommentaryRunes:               mossMaxCommentaryRunes,
 			ServerAuthoritativeInterruption:  true,
 			ServerAuthoritativeTurnDetection: true,
 			// Sync client tools continue inside the same run: the adapter sends
@@ -374,25 +375,30 @@ func (s *mossSession) SendAudio(ctx context.Context, pcm []byte) error {
 }
 
 func (s *mossSession) SendNotification(ctx context.Context, text string) error {
-	// The reading prompt counts toward the same limit as the reminder.
-	prompt := notificationPrompt(text)
-	if utf8.RuneCountInString(prompt) > mossMaxInstructionRunes {
-		prompt = string([]rune(prompt)[:mossMaxInstructionRunes-1]) + "…"
-	}
-	return s.SendTaskUpdate(ctx, prompt)
+	return s.SendCommentary(ctx, text, "completed")
 }
 
-// One-shot instructions start their own response. They are neither a user
-// message nor a continuation of the last tool call.
-func (s *mossSession) SendTaskUpdate(ctx context.Context, instructions string) error {
-	instructions = strings.TrimSpace(instructions)
-	if instructions == "" || utf8.RuneCountInString(instructions) > mossMaxInstructionRunes {
-		return fmt.Errorf("moss live: response instructions must contain 1–%d characters", mossMaxInstructionRunes)
+// Aico owns the tasks, so append session-level commentary without a Moss
+// delegation_id. Don't follow it with response.create: speech is optional.
+func (s *mossSession) SendCommentary(ctx context.Context, content, status string) error {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return errors.New("moss live: empty commentary")
 	}
-	return s.writeJSON(ctx, map[string]any{
-		"action":   "response.create",
-		"response": map[string]any{"instructions": instructions, "interrupt": false},
-	})
+	if utf8.RuneCountInString(content) > mossMaxCommentaryRunes {
+		content = string([]rune(content)[:mossMaxCommentaryRunes-1]) + "…"
+	}
+	eventID := uuid.NewString()
+	if err := s.writeJSON(ctx, map[string]any{
+		"action":   "session.commentary.append",
+		"event_id": eventID,
+		"content":  content,
+		"status":   status,
+	}); err != nil {
+		return err
+	}
+	logging.Infof("agent", "realtime", "Moss Live session.commentary.append: event_id=%s status=%s", eventID, status)
+	return nil
 }
 
 // SendToolResult returns a client tool result. Probed wire shape matches the
@@ -798,13 +804,17 @@ func (s *mossSession) onJSON(body []byte) []Event {
 			return []Event{{Kind: EventError, Error: failure}}
 		}
 		return nil
+	case "session.commentary.appended":
+		// This confirms acceptance, not that any audio has played.
+		logging.Infof("agent", "realtime", "Moss Live session.commentary.appended: client_event_id=%s", digString(data, "client_event_id"))
+		return nil
 	case "input.speech.started":
 		s.lastInputText = ""
 		return []Event{{Kind: EventSpeechStarted}}
 	case "input.speech.stopped":
 		return []Event{{Kind: EventSpeechStopped}}
 	case "response.created", "response.audio.started":
-		// An instruction response may end before producing any audio. Bind
+		// A response may end before producing any audio. Bind
 		// its run at creation so the daemon can retry an unheard update.
 		runID, _ := data["run_id"].(string)
 		turnID, _ := data["turn_id"].(string)

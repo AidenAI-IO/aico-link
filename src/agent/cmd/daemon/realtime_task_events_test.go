@@ -23,8 +23,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Exercise the real voice-only adapter: neither delivery path may require a
-// user message, a prior tool call, or a second response.create.
+// Neither kind of commentary requires a user message, a tool call, or
+// an explicit response.create.
 func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	previous := decideRealtimeInterruptedResult
 	decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
@@ -117,26 +117,39 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	next("session.update")
 	send("session.updated", nil)
 	next("mic_state")
+	accept := func(want string) {
+		t.Helper()
+		frame := next("session.commentary.append")
+		eventID, _ := frame["event_id"].(string)
+		if eventID == "" || len(eventID) > 256 || frame["content"] != want || frame["status"] != "completed" || frame["delegation_id"] != nil {
+			t.Fatalf("unexpected commentary: %v", frame)
+		}
+		send("session.commentary.appended", map[string]any{"client_event_id": eventID})
+	}
 	announce := func(id, want string) {
 		t.Helper()
-		response := next("response.create")["response"].(map[string]any)
-		instructions, _ := response["instructions"].(string)
-		if !strings.Contains(instructions, want) || response["interrupt"] != false || response["speech"] != nil || response["call_ids"] != nil {
-			t.Fatalf("unexpected announcement: %v", response)
-		}
+		accept(want)
 		send("response.created", map[string]any{"run_id": id})
 		send("response.audio.context", map[string]any{"run_id": id, "chunk_id": "chunk-" + id})
 		if err := conn.WriteMessage(websocket.BinaryMessage, make([]byte, 6400)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	announce("storage", "设备存储空间不足")
+	announce("storage", "另外提醒一下，设备存储空间不足。")
 	send("output.transcript.updated", map[string]any{"run_id": "storage", "text": "设备存储空间不足"})
 	send("output.transcript.done", map[string]any{"run_id": "storage", "text": "设备存储空间不足"})
 	send("response.ended", map[string]any{"run_id": "storage", "status": "completed"})
 	if _, err := tasks.Create("prepare report"); err != nil {
 		t.Fatal(err)
 	}
+	// An append acknowledgement alone does not mean the report was heard.
+	// If the user speaks first, the reply to them must not consume it.
+	accept("report ready")
+	send("input.speech.started", nil)
+	send("input.speech.stopped", nil)
+	send("input.transcript.done", map[string]any{"text": "现在几点了？"})
+	send("response.created", map[string]any{"run_id": "time"})
+	send("response.ended", map[string]any{"run_id": "time", "status": "completed"})
 	announce("report", "report ready")
 	for _, event := range sink.snapshot() {
 		if event.ResponseID == "storage" && (event.Kind == streamcontract.EventTextDelta || event.Kind == streamcontract.EventTextFinal) {
@@ -151,7 +164,7 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	send("input.transcript.done", map[string]any{"text": "请再说一次"})
 	send("response.created", map[string]any{"run_id": "reply"})
 	send("response.ended", map[string]any{"run_id": "reply", "status": "completed"})
-	announce("retry", "not_heard=true")
+	announce("retry", "report ready")
 	if len(q.ListPending()) != 1 {
 		t.Fatal("task acknowledged before playback finished")
 	}
@@ -169,14 +182,21 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	}
 }
 
-func TestRealtimeTaskBatchBoundsInstructionsAtTaskBoundary(t *testing.T) {
+func TestRealtimeCommentaryBatchSeparatesStatusAndBoundsContent(t *testing.T) {
 	tasks := []agenttask.Task{
-		{ID: "first", Result: strings.Repeat("甲", 2000)},
-		{ID: "second", Result: strings.Repeat("乙", 2000)},
+		{ID: "first", Status: agenttask.StatusCompleted, Result: strings.Repeat("甲", 48)},
+		{ID: "second", Status: agenttask.StatusCompleted, Result: "ready"},
+		{ID: "third", Status: agenttask.StatusFailed, Error: "private error"},
+		{ID: "fourth", Status: agenttask.StatusRunning, PendingUserAction: &agenttask.UserAction{Reason: "Please sign in"}},
 	}
-	message, sent := formatRealtimeTaskBatch(tasks, nil, 4000)
-	if sent != 1 || message != formatRealtimeTaskUpdates(tasks[:1], nil) {
-		t.Fatalf("expected only the first complete update, got %d", sent)
+	for i, want := range []string{"completed", "completed", "failed", "in_progress"} {
+		message, status, sent := realtimeCommentaryBatch(tasks[i:], nil, "en-US", 50)
+		if sent != 1 || status != want || message == "" || strings.Contains(message, "private error") || strings.Contains(message, "task_id=") {
+			t.Fatalf("batch %d: got %d tasks, status=%s, content=%q", i, sent, status, message)
+		}
+	}
+	if message, _, count := realtimeCommentaryBatch(tasks, nil, "en-US", 2000); count != 2 || message != tasks[0].Result+" ready" {
+		t.Fatalf("unexpected combined result: %q (%d tasks)", message, count)
 	}
 }
 

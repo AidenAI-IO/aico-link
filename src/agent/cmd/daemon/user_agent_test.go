@@ -241,8 +241,12 @@ func TestUserAgentMossMatchesRealtimeToolsWithSharedWorkers(t *testing.T) {
 		reference.VoiceModel.Provider = "gemini"
 		session, executor := realtimeSessionSetup(cfg, r, tasks, false)
 		want := realtimeProviderSessionConfig(reference, r)
-		if !reflect.DeepEqual(session.Tools, want.Tools) || session.Instructions != want.Instructions {
-			t.Fatalf("Moss and Gemini differ in tools or instructions with use_backend_agent=%t", backend)
+		if !reflect.DeepEqual(session.Tools, want.Tools) {
+			t.Fatalf("Moss and Gemini differ in tools with use_backend_agent=%t", backend)
+		}
+		reference.VoiceModel.Provider = "volcengine"
+		if session.Instructions != realtimeProviderSessionConfig(reference, r).Instructions {
+			t.Fatalf("Moss and Seed differ in voice-only instructions with use_backend_agent=%t", backend)
 		}
 		if containsRealtimeVoiceTool(session.Tools, realtimeCreateTaskTool) != backend ||
 			containsRealtimeVoiceTool(session.Tools, "shell") == backend {

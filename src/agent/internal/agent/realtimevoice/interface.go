@@ -140,9 +140,8 @@ type Capabilities struct {
 	CanSendText                bool
 	CanSendNotification        bool
 	CanReplayContext           bool
-	// MaxNotificationRunes bounds one request, including instructions.
-	// Zero means the provider does not specify a limit.
-	MaxNotificationRunes int
+	// MaxCommentaryRunes bounds the user-facing content of one update.
+	MaxCommentaryRunes int
 }
 
 type SessionInfo struct {
@@ -270,8 +269,8 @@ type ToolResultSender interface {
 	SendToolResult(context.Context, string, string) error
 }
 
-// NotificationSender requests a verbatim reading in one operation. Sending
-// is not delivery: the caller still tracks playback.
+// NotificationSender submits a user-facing reminder. Sending is not delivery:
+// the caller still tracks playback.
 type NotificationSender interface {
 	SendNotification(context.Context, string) error
 }
@@ -281,6 +280,13 @@ type NotificationSender interface {
 type NotificationSession interface {
 	NotificationSender
 	SendTaskUpdate(ctx context.Context, instructions string) error
+}
+
+// CommentarySender shares user-facing progress or results. Unlike direct
+// synthesis, the provider decides whether and how to voice the update.
+type CommentarySender interface {
+	NotificationSender
+	SendCommentary(ctx context.Context, content, status string) error
 }
 
 // ResponseContinuer is an optional capability for providers that require an

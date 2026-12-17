@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/agentpath"
@@ -35,6 +34,7 @@ const (
 	realtimeConnectTimeout     = 15 * time.Second
 	realtimeNotificationPoll   = 500 * time.Millisecond
 	realtimeNotificationDrain  = 30 * time.Second
+	realtimeCommentaryWait     = 15 * time.Second
 	realtimeSleepDrain         = 30 * time.Second
 	realtimePlaybackKeepAlive  = 10 * time.Second
 	realtimeToolCallTimeout    = 30 * time.Second
@@ -939,7 +939,7 @@ func realtimeProviderSessionConfigWithTools(cfg agent.Config, runtime *agent.Run
 	baseInstructions := agent.DefaultRealtimeToolExecutionInstructions
 	if cfg.UseBackendAgentEffective() {
 		baseInstructions = agent.DefaultRealtimeVoiceInstructions
-		if realtimeProviderType(cfg) == realtimevoice.ProviderVolcengine {
+		if cfg.RealtimeVoiceOnly() {
 			baseInstructions += " Work updates are spoken directly in your voice, without internal identifiers. When the user confirms a requested action, first call query_agent_task to get the current pending action ID and goal revision before calling response_user_action."
 		}
 	}
@@ -1938,7 +1938,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	supportsText := textSession != nil
 	notificationSender := session.NotificationSender
 	taskReporter, _ := notificationSender.(realtimevoice.NotificationSession)
-	directSpeech := notificationSender != nil && taskReporter == nil
+	commentary, _ := notificationSender.(realtimevoice.CommentarySender)
+	directSpeech := notificationSender != nil && taskReporter == nil && commentary == nil
 	if contextReplayer := session.ContextReplayer; contextReplayer != nil {
 		if err := replayRealtimeContext(ctx, contextReplayer, userContext, tasks, imageInput, time.Now(), sessionTimezone); err != nil {
 			return markRealtimeProviderFailure(fmt.Errorf("restore realtime user context: %w", err))
@@ -2327,6 +2328,18 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	var taskDrainDone <-chan error
 	var taskDrainCancel context.CancelFunc
 	var taskDrainStarted time.Time
+	// Commentary can be accepted silently. Reserve the next unsolicited
+	// response briefly, without starting the response watchdog or preventing
+	// the user from taking a turn.
+	var commentaryWait <-chan time.Time
+	commentaryPaused := false
+	awaitAnnouncement := func() {
+		if commentary != nil {
+			commentaryWait = time.After(realtimeCommentaryWait)
+			return
+		}
+		requestResponse()
+	}
 	currentAdmission := func() realtimeSessionAdmissionState {
 		return realtimeSessionAdmissionState{
 			activeChat:           activeChat != nil,
@@ -2339,7 +2352,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			taskDraining:         taskDrainDone != nil,
 			standbyPending:       sleep.pending(),
 			bridgePending:        chatBridgeHasPending(chatBridge),
-			canSendUpdates:       notificationSender != nil,
+			canSendUpdates:       notificationSender != nil && commentaryWait == nil && !commentaryPaused,
 			runtimeAvailable:     runtime != nil,
 			taskUpdatesReady:     taskBatch.ready,
 			pendingTaskCount:     len(taskBatch.pending),
@@ -2460,6 +2473,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if tasks != nil {
 			delivery.restore(requeued)
 		}
+	}
+	// A silent append isn't delivery. Keep the update queued, but don't
+	// repeatedly append it or mistake the user's next reply for its playback.
+	releaseSilentCommentary := func() {
+		commentaryWait = nil
+		commentaryPaused = true
+		pendingResponseRequestID, pendingResponseUpdateIDs = "", nil
+		finishNotification(context.Canceled)
+		requeueSpokenTaskUpdates(errors.New("commentary did not start playback"), realtimeRequeueUnplayed)
 	}
 	// interruptedTaskUpdates are results the user spoke over. Whether to
 	// finish one is decided from what the user said: the decision model
@@ -2637,21 +2659,27 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			return nil
 		}
 		currentTurnID = ""
-		message, count := formatRealtimeTaskBatch(delivering, unheardTaskUpdates, info.Capabilities.MaxNotificationRunes)
-		if count < len(delivering) {
-			// Only acknowledge tasks actually included in this response.
-			if delivery.queue == nil {
-				delivery.restore(delivering[count:])
-			} else {
-				remaining = append(delivering[count:], remaining...)
+		var content, status string
+		if commentary != nil {
+			var count int
+			content, status, count = realtimeCommentaryBatch(delivering, unheardTaskUpdates, cfg.LocaleOrDefault(), info.Capabilities.MaxCommentaryRunes)
+			if count < len(delivering) {
+				if delivery.queue == nil {
+					delivery.restore(delivering[count:])
+				} else {
+					remaining = append(delivering[count:], remaining...)
+				}
+				delivering = delivering[:count]
 			}
-			delivering = delivering[:count]
 		}
+		message := formatRealtimeTaskUpdates(delivering, unheardTaskUpdates)
 		if err := appendRealtimeNoticeMessage(userContext, message); err != nil {
 			return fmt.Errorf("persist task update in realtime context: %w", err)
 		}
 		var sendErr error
-		if directSpeech {
+		if commentary != nil {
+			sendErr = commentary.SendCommentary(ctx, content, status)
+		} else if directSpeech {
 			spokenTaskText = spokenRealtimeTaskUpdates(delivering, unheardTaskUpdates, cfg.LocaleOrDefault())
 			sendErr = notificationSender.SendNotification(ctx, spokenTaskText)
 		} else {
@@ -2680,7 +2708,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		spokenTaskUpdatesSilenced = false
 		spokenTaskUpdatesAudioBytes = 0
 		taskBatch.sent(remaining)
-		requestResponse()
+		awaitAnnouncement()
 		recordForeground("response.requested", nil, "",
 			&streamcontract.Collaboration{Version: 1, ResponseRequestID: pendingResponseRequestID,
 				UpdateIDs: append([]string(nil), pendingResponseUpdateIDs...)})
@@ -2713,7 +2741,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		activeNotificationResponseID = ""
 		activeNotificationAudioWritten = false
 		activeNotificationSilenced = false
-		requestResponse()
+		awaitAnnouncement()
 		return nil
 	}
 	startChat := func(command realtimeChatCommand) error {
@@ -2776,6 +2804,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		watchdog.setBusy(cancelPending || activeChat != nil || turnState.responseActive || turnState.responseRequestPending || turnState.responseTerminalPending || len(foregroundTools) > 0 ||
 			(turnState.inputTurnPending && !turnState.inputSpeechActive))
 		select {
+		case <-commentaryWait:
+			logging.Infof("agent", "realtime", "No reply to commentary; keeping the update pending until the next turn")
+			releaseSilentCommentary()
 		case <-watchdog.deadline:
 			logging.Errorf("agent", "realtime", "Response timeout: active_request_id=%s response_id=%s occupied_ms=%d idle_ms=%d active_chat=%t response_active=%t input_pending=%t tools=%d",
 				realtimeChatRequestID(activeChat), turnState.responseID, watchdog.age().Milliseconds(), time.Since(watchdog.lastProgress).Milliseconds(),
@@ -3116,6 +3147,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// event above keeps the lifecycle observable for providers that omit
 				// this frame, so do not publish a duplicate here.
 			case realtimevoice.EventSpeechStarted:
+				if commentaryWait != nil {
+					releaseSilentCommentary()
+				}
 				consumeRealtimeReengagement(realtimeReengagement)
 				if semanticEmitter != nil {
 					semanticEmitter.invalidateOutput()
@@ -3298,6 +3332,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					}
 					continue
 				}
+				commentaryWait = nil
+				commentaryPaused = false
 				// A fresh turn can cut off buffered direct speech after its
 				// synthesis has ended, without a separate speech_started event.
 				if directSpeech {
@@ -4404,36 +4440,19 @@ func bindSuppressedRealtimeNotificationResponse(responseID string, pending *bool
 // formatRealtimeTaskUpdates describes tasks for the foreground model. unheard
 // marks updates sent before that did not reach the user in full.
 func formatRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realtimeRetelling) string {
-	message, _ := formatRealtimeTaskBatch(tasks, unheard, 0)
-	return message
-}
-
-// Split at task boundaries so a provider's instruction limit never silently
-// drops the rest of a batch. Truncate only if a single task alone is too long.
-func formatRealtimeTaskBatch(tasks []agenttask.Task, unheard map[string]realtimeRetelling, limit int) (string, int) {
 	var output strings.Builder
 	output.WriteString("Private work-status update for the assistant. Present these outcomes naturally as your own work; never mention agents, background execution, queues, orchestration, tools, or task IDs. For pending_user_action, explain what the user must do on the device, ask them to say when it is complete, and then continue using the internal response action:\n")
-	used := utf8.RuneCountInString(output.String())
-	for i, task := range tasks {
-		line := "- " + formatRealtimeTaskLine(task)
+	for _, task := range tasks {
+		output.WriteString("- " + formatRealtimeTaskLine(task))
 		switch unheard[task.ID] {
 		case realtimeRetell:
-			line += " not_heard=true (your earlier report of this was cut off and the user may have missed most of it; tell it again briefly)"
+			output.WriteString(" not_heard=true (your earlier report of this was cut off and the user may have missed most of it; tell it again briefly)")
 		case realtimeAskToRetell:
-			line += " not_heard=true (your earlier report of this was cut off and it is unclear whether the user still wants it; only ask briefly whether they want to hear it now, without telling it, and tell it if they say yes)"
+			output.WriteString(" not_heard=true (your earlier report of this was cut off and it is unclear whether the user still wants it; only ask briefly whether they want to hear it now, without telling it, and tell it if they say yes)")
 		}
-		used += utf8.RuneCountInString(line)
-		if limit > 0 && used > limit {
-			if i == 0 {
-				return limitRealtimeTaskField(output.String()+line, limit-1), 1
-			}
-			return strings.TrimSpace(output.String()), i
-		}
-		output.WriteString(line)
 		output.WriteByte('\n')
-		used++
 	}
-	return strings.TrimSpace(output.String()), len(tasks)
+	return strings.TrimSpace(output.String())
 }
 
 // realtimeRequeue is why an update sent to the provider goes back to the

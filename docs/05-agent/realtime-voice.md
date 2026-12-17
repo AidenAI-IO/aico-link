@@ -79,6 +79,7 @@ them:
 | `NotificationSender` | Speak prepared text directly, without starting a text conversation |
 | `TextSession` | Inject text and explicitly request a response |
 | `NotificationSession` | Request a spoken system reminder or task update independently of typed chat |
+| `CommentarySender` | Share user-facing progress or results without forcing a reply |
 | `ContextReplayer` | Restore recent user context after reconnecting |
 
 ## Shipped adapters
@@ -190,10 +191,13 @@ through the speaker and acknowledged only after playback drains, but they are
 not added to user-visible conversation history.
 
 Text providers send a private item followed by a response request. Moss Live
-instead uses `response.create` with `response.instructions` and
-`interrupt: false` for both kinds of announcement. System reminders keep the
-verbatim-reading prompt. Task updates are batched at task boundaries to fit
-the 4,000-character instruction limit. Neither path requires a tool call ID.
+uses `session.commentary.append` for reminders and task reports, without
+`delegation_id` or a follow-up `response.create`. Each batch contains up to
+2,000 Unicode characters of user-facing text with one status: `completed`,
+`failed`, or `in_progress` for a request awaiting user action.
+`session.commentary.appended` confirms acceptance, not playback. If no reply
+starts within 15 seconds or the user speaks first, the update remains pending
+until the next turn. Moss decides whether to speak and how to phrase the reply.
 
 On the board, a final audio chunk makes the playback session read-only while
 it drains. The Agent skips keep-alives for that session and opens a new one
