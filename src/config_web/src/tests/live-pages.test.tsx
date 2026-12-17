@@ -157,8 +157,10 @@ describe('live React views', () => {
     const terminal = screen.getByRole('button', { name: /终端/ });
 
     expect(terminal.getAttribute('aria-disabled')).toBe('true');
+    expect(within(terminal).queryByText('请先设置设备密码')).toBeNull();
     act(() => value.resources.lan.publish({ ...lan, password_set: false }));
     expect(terminal.getAttribute('aria-disabled')).toBe('true');
+    expect(within(terminal).getByText('请先设置设备密码')).toBeTruthy();
     expect(terminal.tabIndex).toBe(-1);
     fireEvent.click(terminal);
     fireEvent.keyDown(terminal, { key: 'Enter' });
@@ -166,6 +168,7 @@ describe('live React views', () => {
 
     act(() => value.resources.lan.publish({ ...lan, password_set: true }));
     expect(terminal.hasAttribute('aria-disabled')).toBe(false);
+    expect(within(terminal).getByText('设备命令行')).toBeTruthy();
     fireEvent.click(terminal);
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/\/webtty\/$/), '_blank', 'noopener');
 

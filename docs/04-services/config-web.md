@@ -18,7 +18,8 @@ page does not construct cross-port Agent URLs, so Docker host-port overrides
 and USB-ECM access use the same API behavior.
 
 Advanced → Terminal is available once Config Web confirms that a device
-password is set. In the companion app, going back from the terminal returns
+password is set. When no password is set, the disabled row prompts the user
+to set one first. In the companion app, going back from the terminal returns
 to the settings WebView that opened it.
 
 ## Frontend Development
