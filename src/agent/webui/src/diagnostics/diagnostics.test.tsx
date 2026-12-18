@@ -234,8 +234,8 @@ describe("diagnostic views", () => {
             items: [
               {
                 id: "same",
-                title: "Travel preference",
-                content: "Quiet train",
+                title: "same",
+                content: "\n\nTravel preference\nQuiet train",
                 type: "memory",
                 source: "long_term",
               },

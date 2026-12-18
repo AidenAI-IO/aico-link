@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDragActivationPointMovesExactlyTwoHundredWithinBounds(t *testing.T) {
@@ -379,5 +380,156 @@ func TestTouchpadTurnSendsPointThatLandsOnTarget(t *testing.T) {
 				t.Errorf("%s: sent (%v,%v) lands at (%v,%v), want %v", turn, sx, sy, gx, gy, target)
 			}
 		}
+	}
+}
+
+func TestHIDProviderCoordinateMappingLivePointerPreservesButtonAndRelease(t *testing.T) {
+	for _, touchscreen := range []bool{false, true} {
+		pointer := &layoutCaptureDevice{}
+		provider := NewHIDProvider(pointer, nil, nil, nil, touchscreen, "qwerty", nil)
+		provider.tapHoldMs = 0
+		provider.releaseRepeatCount = 1
+		ctx := WithCoordinateMapping(context.Background(), CoordinateMapping{Width: 1920, Height: 1080, Active: screen.ScreenActiveArea{X: 656, Width: 608, Height: 1080, Valid: true}})
+		if err := provider.PointerDown(ctx, 100, 200, ButtonRight); err != nil {
+			t.Fatal(err)
+		}
+		if err := provider.PointerDown(ctx, 500, 500, ButtonLeft); err == nil {
+			t.Fatal("second press accepted")
+		}
+		if err := provider.PointerMove(ctx, 400, 500); err != nil {
+			t.Fatal(err)
+		}
+		// Skip the long-press wait; report tests verify button and endpoint state.
+		provider.livePointerDownAt = time.Now().Add(-time.Second)
+		if err := provider.PointerUp(ctx, 800, 900); err != nil {
+			t.Fatal(err)
+		}
+		reportSize := 6
+		reports := pointer.bytes()
+		if len(reports)%reportSize != 0 {
+			t.Fatalf("invalid reports: %v", reports)
+		}
+		first := 0
+		if !touchscreen {
+			first = reportSize
+		} // absolute cursor position before press
+		if touchscreen {
+			if reports[first] != 3 {
+				t.Fatalf("contact not pressed: %v", reports)
+			}
+		} else if reports[first] != 2 {
+			t.Fatalf("right button lost: %v", reports)
+		}
+		last := reports[len(reports)-reportSize:]
+		before := reports[len(reports)-2*reportSize : len(reports)-reportSize]
+		offset := 1
+		if touchscreen {
+			offset = 2
+		}
+		if last[0] != 0 || !bytes.Equal(last[offset:offset+4], before[offset:offset+4]) {
+			t.Fatalf("final coordinate was not sent before release: %v", reports)
+		}
+		wantX, wantY, err := provider.normalizedToAbsoluteInContext(ctx, 800, 900)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, report := range [][]byte{before, last} {
+			if int(binary.LittleEndian.Uint16(report[offset:offset+2])) != wantX || int(binary.LittleEndian.Uint16(report[offset+2:offset+4])) != wantY {
+				t.Fatalf("release missed requested endpoint (%d,%d): %v", wantX, wantY, report)
+			}
+		}
+		if provider.livePointerActive {
+			t.Fatal("contact remains active")
+		}
+		if err := provider.PointerDown(ctx, 100, 200, ButtonLeft); err != nil {
+			t.Fatal(err)
+		}
+		if err := provider.PointerCancel(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if provider.livePointerActive {
+			t.Fatal("cancel did not clear contact")
+		}
+	}
+}
+
+func TestHIDProviderCoordinateMappingLivePointerFailureCleanup(t *testing.T) {
+	for _, phase := range []string{"down", "up", "cancel", "canceled up"} {
+		t.Run(phase, func(t *testing.T) {
+			device := &failOnceSwipeDevice{}
+			provider := NewHIDProvider(device, nil, nil, nil, true, "qwerty", nil)
+			provider.releaseRepeatCount = 1
+			provider.tapHoldMs = 0
+			if phase == "down" {
+				device.failAt = 1
+			}
+			err := provider.PointerDown(context.Background(), 500, 500, ButtonLeft)
+			if phase == "down" {
+				if err == nil || provider.livePointerActive {
+					t.Fatalf("partial down was not cleaned: err=%v active=%v", err, provider.livePointerActive)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch phase {
+			case "up":
+				device.failAt = device.writes + 2 // final held position succeeds; release fails
+				if err := provider.PointerUp(context.Background(), 800, 900); err == nil {
+					t.Fatal("missing release failure")
+				}
+				x, y, _ := provider.normalizedToAbsolute(800, 900)
+				if provider.livePointerX != x || provider.livePointerY != y {
+					t.Fatal("failed release did not retain final held position")
+				}
+
+			case "cancel":
+				device.failAt = device.writes + 1
+				if err := provider.PointerCancel(context.Background()); err == nil {
+					t.Fatal("missing cancellation write failure")
+				}
+			case "canceled up":
+				provider.tapHoldMs = 100
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				if err := provider.PointerUp(ctx, 500, 500); err == nil {
+					t.Fatal("missing cancellation")
+				}
+				if provider.livePointerActive {
+					t.Fatal("successful release left canceled up active")
+				}
+			}
+			if err := provider.PointerCancel(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if provider.livePointerActive {
+				t.Fatal("failed operation left contact active after retry")
+			}
+		})
+	}
+}
+
+type delayedPressDevice struct {
+	layoutCaptureDevice
+	writtenAt time.Time
+}
+
+func (d *delayedPressDevice) Write(report []byte) error {
+	if d.writtenAt.IsZero() {
+		time.Sleep(20 * time.Millisecond)
+		d.writtenAt = time.Now()
+	}
+	return d.layoutCaptureDevice.Write(report)
+}
+func TestHIDProviderCoordinateMappingHoldStartsAfterUSBPress(t *testing.T) {
+	device := &delayedPressDevice{}
+	p := NewHIDProvider(device, nil, nil, nil, true, "qwerty", nil)
+	if err := p.PointerDown(context.Background(), 500, 500, ButtonRight); err != nil {
+		t.Fatal(err)
+	}
+	defer p.PointerCancel(context.Background())
+	if p.livePointerDownAt.Before(device.writtenAt) {
+		t.Fatal("USB readiness delay consumed the contact hold")
 	}
 }

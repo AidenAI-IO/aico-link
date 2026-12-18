@@ -78,6 +78,7 @@ type Runtime struct {
 	config                  Config
 	configReloadMu          sync.Mutex
 	configOperations        sync.RWMutex
+	pointerRecovery         coordinatePointerRecovery
 	configPrepare           ConfigPrepareFunc
 	configContextRotate     atomic.Bool
 	configUserContextRotate atomic.Bool
@@ -3455,6 +3456,7 @@ Memory entries:
 
 // Close releases resources held by the runtime
 func (r *Runtime) Close() error {
+	r.closeCoordinatePointerRecovery()
 	if r.userController != nil {
 		r.userController.Close()
 	}

@@ -1,19 +1,33 @@
 package mnk
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // MockProvider is a recording Provider for tests and adapter contract checks.
 type MockProvider struct {
-	clicks       []MockClick
-	doubleClicks []MockDoubleClick
-	swipes       []MockSwipe
-	dragStarts   []MockClick
-	dragReleases []MockMove
-	dragActive   bool
-	keypresses   []MockKeypress
-	moves        []MockMove
-	scrolls      []MockScroll
-	touchActions []TouchAction
+	clicks        []MockClick
+	doubleClicks  []MockDoubleClick
+	swipes        []MockSwipe
+	dragStarts    []MockClick
+	dragReleases  []MockMove
+	dragActive    bool
+	keypresses    []MockKeypress
+	moves         []MockMove
+	scrolls       []MockScroll
+	touchActions  []TouchAction
+	pointerMu     sync.Mutex
+	pointerEvents []MockPointerEvent
+	pointerActive bool
+	pointerPinch  bool
+}
+
+type MockPointerEvent struct {
+	Type   string
+	X, Y   float64
+	Button string
+	Points [2]Point
 }
 
 type MockClick struct {
@@ -123,6 +137,56 @@ func (m *MockProvider) Move(ctx context.Context, x, y float64) error {
 	return nil
 }
 
+func (m *MockProvider) PointerDown(_ context.Context, x, y float64, button string) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if m.pointerActive {
+		return InvalidArguments("a remote pointer button is already down")
+	}
+	m.pointerActive = true
+	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "down", X: x, Y: y, Button: button})
+	return nil
+}
+
+func (m *MockProvider) PointerMove(_ context.Context, x, y float64) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if !m.pointerActive || m.pointerPinch {
+		return InvalidArguments("remote pointer move requires a button to be down")
+	}
+	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "move", X: x, Y: y})
+	return nil
+}
+
+func (m *MockProvider) PointerUp(_ context.Context, x, y float64) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if !m.pointerActive || m.pointerPinch {
+		return InvalidArguments("remote pointer up requires a button to be down")
+	}
+	m.pointerActive = false
+	m.pointerPinch = false
+	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "up", X: x, Y: y})
+	return nil
+}
+
+func (m *MockProvider) PointerCancel(_ context.Context) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if m.pointerActive {
+		m.pointerActive = false
+		m.pointerPinch = false
+		m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "cancel"})
+	}
+	return nil
+}
+
+func (m *MockProvider) PointerEvents() []MockPointerEvent {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	return append([]MockPointerEvent(nil), m.pointerEvents...)
+}
+
 func (m *MockProvider) Scroll(ctx context.Context, scrollX, scrollY int) error {
 	_ = ctx
 	m.scrolls = append(m.scrolls, MockScroll{ScrollX: scrollX, ScrollY: scrollY})
@@ -143,6 +207,11 @@ func (m *MockProvider) TouchActionCalls() []TouchAction {
 }
 
 func (m *MockProvider) Reset() {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	m.pointerEvents = nil
+	m.pointerActive = false
+	m.pointerPinch = false
 	m.clicks = nil
 	m.doubleClicks = nil
 	m.swipes = nil
@@ -213,4 +282,39 @@ func (m *MockProvider) SwipeCalls() []MockSwipe {
 	out := make([]MockSwipe, len(m.swipes))
 	copy(out, m.swipes)
 	return out
+}
+
+func (m *MockProvider) PointerRightClickMode() string { return "native" }
+
+func (m *MockProvider) SupportsLivePinch() bool { return true }
+func (m *MockProvider) PinchDown(_ context.Context, points [2]Point) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if m.pointerActive {
+		return InvalidArguments("another pointer contact is already active")
+	}
+	m.pointerActive = true
+	m.pointerPinch = true
+	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "pinch_down", Points: points})
+	return nil
+}
+func (m *MockProvider) PinchMove(_ context.Context, points [2]Point) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if !m.pointerActive || !m.pointerPinch {
+		return InvalidArguments("pinch is not down")
+	}
+	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "pinch_move", Points: points})
+	return nil
+}
+func (m *MockProvider) PinchUp(_ context.Context, points [2]Point) error {
+	m.pointerMu.Lock()
+	defer m.pointerMu.Unlock()
+	if !m.pointerActive || !m.pointerPinch {
+		return InvalidArguments("pinch is not down")
+	}
+	m.pointerActive = false
+	m.pointerPinch = false
+	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "pinch_up", Points: points})
+	return nil
 }

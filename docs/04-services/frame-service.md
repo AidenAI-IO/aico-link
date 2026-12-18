@@ -4,7 +4,7 @@ sidebar_position: 4
 
 # Frame Service: HDMI Frame Capture Service
 
-`frame_service` is a long-running C++ service that exclusively owns `/dev/video0` and provides fresh screenshots through a Unix domain socket. It keeps the device and V4L2 MMAP buffers open. By default it pauses streaming between requests instead of continuously dequeuing frames; an `agent.toml` setting can keep STREAMON active for latency and power measurements.
+`frame_service` is a long-running C++ service that exclusively owns `/dev/video0` and provides screenshots and video subscriptions through a Unix domain socket. It keeps the device and V4L2 MMAP buffers open. By default it pauses streaming between requests instead of continuously dequeuing frames; an `agent.toml` setting can keep STREAMON active for latency and power measurements.
 
 ## Why Frame Service is Needed
 
@@ -12,7 +12,7 @@ Allowing multiple processes to directly open `/dev/video0` can lead to resource 
 
 - Completes HDMI sync / EDID / DV timings / VI initialization at startup;
 - Calls `VIDIOC_STREAMOFF` while idle, then requeues buffers and calls `VIDIOC_STREAMON` for each frame request;
-- Keeps raw frame bytes only for the lifetime of the active request rather than retaining a production ring buffer;
+- Keeps one latest frame while video subscribers are active; on-demand requests retain bytes only for their lifetime;
 - Provides frames to consumers (Agent, CLI, HTTP examples, etc.) through a socket;
 - Supports restarting the capture manager on errors.
 
@@ -181,10 +181,313 @@ additional frames of margin. Saving a changed value in Config Web restarts
 Frame Service so the new policy takes effect immediately. An explicit
 `--warmup-frames` value overrides this mode-aware default for diagnostics.
 
+## Video Streaming and Concurrent Screenshots
+
+A `video_stream` request subscribes to consecutive frames on a dedicated UDS
+connection. The first subscriber enables continuous capture; additional
+subscribers share that capture worker. The worker runs the configured warm-up
+once when entering streaming and keeps STREAMON active while subscribers exist.
+Each subscriber selects its own output rate (1–60 FPS, default 15) and format
+(`jpeg` by default, `raw`, or hardware `h264`/`h265`). H.264 and H.265 accept 1–30 FPS and
+`bitrate` in bits per second (128000–20000000, default 4000000), requires the
+NV12 DMA path, and reject cropping. Each H.264/H.265 envelope contains a complete
+Annex B access unit. A half-second GOP bounds recovery after packet loss;
+H.264 Baseline and H.265 Main use no B frames to limit encoder reordering. The requested FPS is an upper limit; source rate,
+encoding, and transport can reduce the actual rate.
+Encoding and socket writes count toward each subscriber's frame period; the
+service does not add a full frame interval after sending or emit catch-up bursts.
+
+On supported RV1106 boards, NV12 and RK628D `nv16-to-nv12` subscriptions use exported V4L2 DMA
+buffers and RGA to copy or convert into a six-slot, VENC-aligned DMA pool. The camera buffer is
+requeued immediately after the synchronous RGA operation, so subscribers cannot
+hold up camera DMA. For 1080p, the visible image remains 1920x1080 while the
+hardware allocation includes a virtual height of 1088. Full-frame JPEG requests
+encode directly from that allocation, with one cached JPEG result per frame and
+quality. DMA JPEG crops use the same persistent source layout and change only
+the hardware crop rectangle; changing output dimensions does not recreate the
+channel or copy cropped pixels into another allocation. Process-wide channel
+ownership keeps the DMA encoder separate from the encoder for CPU-backed
+screenshots, including Rockit versions that accept a second creation of an
+existing channel. Raw responses and crop detection materialize compact NV12
+when needed. An exact centered `minimal_width` JPEG crop resolves its geometry
+from metadata and never reads raw pixels on the CPU. Wire metadata and payload
+layout remain unchanged.
+
+The DMA pool consumes about 18 MiB at 1080p and is bounded independently of the
+subscriber count. Frame references keep a slot alive until its readers finish;
+when all slots are occupied, capture falls back to the CPU copy path instead of
+blocking the camera. Pausing capture releases the pool after outstanding readers
+finish. Recovery can replace a pool without invalidating those readers. Hardware
+initialization, DMA export, RGA or VENC failures also retain the compatible CPU
+and software-encoding paths. Set `FRAME_SERVICE_DMA_CAPTURE=0` in the service
+environment to disable DMA capture for diagnostics; selecting
+`FRAME_SERVICE_JPEG_ENCODER=software` disables this path as well. Logs include
+`dma_pool_ready` and periodic `venc_dma_encoded` events when it is active.
+
+During streaming, existing `latest_frame` requests and screenshot callers use
+the latest captured raw frame, with the same crop/JPEG options as before. A
+`since_seq` request waits for a newer stream frame. The service retains only the
+latest frame, rather than a history: `get_frame` can retrieve that sequence,
+and `list_frames` exposes that one frame. A stream reader can save a JPEG
+payload directly as a `.jpg` screenshot; raw frames can use the existing BMP
+conversion helpers. Sequences and timestamps identify the same source frame
+across video and screenshot responses.
+
+Slow subscribers skip old frames and have independent socket send timeouts;
+they do not occupy the screenshot payload send slot. At most eight video
+subscriptions are accepted. Closing a subscription connection releases it.
+After the last subscriber exits, the latest raw frame is released and the
+configured idle policy resumes: STREAMOFF by default, or STREAMON with no
+background dequeues when `keep_streamon = true`. HDMI failures terminate
+subscriptions with `SERVICE_RECOVERING`; clients reconnect after recovery.
+`health.active_video_streams` exposes the active count. `capture_mode` remains
+`on_demand` for compatibility with existing screenshot clients.
+
+Example: record MJPEG for ten seconds, and take a concurrent screenshot in
+another terminal:
+
+```bash
+frame_service_cli --socket /run/frame_service/frame_service.sock video-stream \
+  --fps 15 --quality 80 --seconds 10 --out /tmp/video.mjpg
+frame_service_cli --socket /run/frame_service/frame_service.sock screenshot \
+  --out /tmp/screenshot.bmp
+```
+
+Omit `--out` to write MJPEG payloads to stdout, or omit `--seconds` to run until
+interrupted. A host with FFmpeg can play or remux the output, for example:
+`ffplay -f mjpeg -framerate 15 /tmp/video.mjpg`. The file contains consecutive
+JPEG images without a container or timestamps; UDS responses carry timestamps
+and full frame metadata. See the [protocol reference](../07-protocols/service-protocols.md)
+for envelope framing and options.
+
+The C++ SDK provides a dedicated reader:
+
+```cpp
+aico::FrameVideoStream stream;
+aico::VideoStreamOptions options;
+options.fps = 15;
+if (stream.open("/run/frame_service/frame_service.sock", options) ==
+    aico::FrameServiceStatus::OK) {
+    aico::FrameResult frame;
+    while (stream.read_frame(&frame) == aico::FrameServiceStatus::OK) {
+        // Consume frame.data; JPEG payloads can also be saved as screenshots.
+    }
+}
+stream.close();
+```
+
+`open` connects and writes the request; `read_frame` reports subscription
+rejection, capture errors, or transport failure. Serialize calls on one reader
+instance. Use a separate `FrameServiceClient` for concurrent screenshots.
+
+## Browser Video Preview
+
+Open the Agent's `/debug#coordinate` page (also reachable through `/coordinate-debug`) and select **Open video preview**
+to visit the dedicated `/video-preview` page, then select **Start video preview**.
+The preview defaults to 30 FPS and 4 Mbps, preferring H.265 Main when the
+browser advertises a compatible WebRTC decoder and otherwise using H.264 Baseline. Stop playback before
+changing frame rate (15 or 30 FPS) or bitrate (1, 2, 4, 6, or 8 Mbps). It uses
+the browser's native video decoder and displays resolution, decoded FPS,
+received RTP bitrate, and frame sequence. Requested FPS and bitrate are encoder
+settings, not guaranteed received performance. Static content may use much less
+than the configured bitrate.
+
+The page opens a same-origin WebSocket at
+`/api/coordinate-debug/video?fps=30&bitrate=4000000&codec=h265`. The browser
+selects `codec=h265` or `codec=h264` after checking receiver capabilities;
+omitting `codec` retains H.264 for existing signaling clients. The first client message is
+a WebRTC SDP offer; the server replies with its SDP answer after gathering host
+ICE candidates. Each attempt negotiates only the selected codec. Media travels over encrypted WebRTC
+UDP, and the signaling socket owns the capture subscription: closing the page
+or losing signaling releases media and encoder resources. Two simultaneous
+browser previews are allowed. If H.265 negotiation or encoder initialization fails,
+or the connected H.265 session produces no decoded frames within 20 seconds,
+the browser releases that session and tries H.264. Decoder errors also trigger
+this fallback. The selected codec remains fixed during transport reconnects.
+Starting a new preview tries H.265 again. MJPEG fallback stays disabled.
+Non-WebSocket requests to this endpoint receive HTTP 426. Native H.265 or H.264
+WebRTC support and UDP connectivity
+between browser and board, plus NV12 DMA capture on the board, are required.
+`FRAME_SERVICE_DMA_CAPTURE=0` or `FRAME_SERVICE_JPEG_ENCODER=software` disables
+that DMA path and prevents this encoded preview from starting; this LAN preview configures no STUN or
+TURN servers. The screenshot APIs and the raw/JPEG UDS subscriptions remain
+available independently.
+
+An ordered WebRTC data channel named `video-metadata` carries frame geometry,
+source sequence and RTP timestamp. The browser matches each entry with
+`requestVideoFrameCallback().rtpTimestamp` before enabling pointer mapping;
+up to 150 ms of metadata scheduling jitter retains the last verified mapping
+when video dimensions agree. A size change or longer metadata interruption
+disables control and cancels a held pointer. The metadata queue
+is bounded. Browsers lacking frame timestamps can view video with control off.
+
+### Remote control from the preview
+
+Pinch with two fingers on a desktop trackpad while the cursor is over the phone
+image to zoom around that point. Ordinary two-finger scrolling is unchanged.
+Chrome/Edge trackpad pinches and Safari gesture events use the same real
+two-contact path as the mouse modifier. Trackpad inactivity lifts both contacts
+automatically; Safari also ends them on gesture end.
+
+Alternatively, place the cursor at the intended zoom center, hold **Option** on
+macOS (**Alt** on Windows/Linux), then drag with the left mouse button. Pressing
+the modifier locks the center at the current cursor location, shown by a yellow
+marker. If the cursor enters the video while Option/Alt is already held, its
+first valid position establishes the center; without a previous hover, mouse
+DOWN establishes it. Two finger markers move symmetrically around that fixed
+point. Starting at the center supplies an initial separation so the fingers do
+not overlap. Contact positions stay inside the phone without moving the center;
+start slightly inside a corner to leave room for two contacts. Hovering or
+pressing the modifier alone sends no touch input. Release
+the mouse or Option/Alt to lift both fingers. Modifier release never converts
+the remaining mouse hold into a single-finger drag. Existing single/double
+click, right-click and drag behavior is unchanged.
+
+The control WebSocket advertises `pinch: true` when supported and accepts
+`pinch_down`, `pinch_move`, and `pinch_up` with exactly two `points: [{x,y},{x,y}]`
+in normalized 0–1000 coordinates. Events retain `frame_seq`, `mapping`, and
+`elapsed_ms`; DOWN also uses `button: "left"`. Both contacts share the input
+ownership gate, pinned frame geometry, 30-second hold limit and disconnect
+cleanup used by single-pointer input. No single-contact fallback is injected
+when two-finger input is unavailable.
+
+Android HID requires the updated `aico-usb-gadget` two-contact touchscreen
+report descriptor (13 bytes: two six-byte contacts followed by contact count).
+After installing the helper, reboot the board so the phone reads the new
+descriptor; this temporarily disconnects USB services. The gadget helper
+explicitly rejects hot restart, so do not unbind/recreate it to apply this change. The Agent detects
+the bound descriptor and keeps legacy six-byte single-contact producers working.
+An older gadget descriptor continues supporting single-pointer input and
+advertises no pinch support. The existing iOS touchpad descriptor already
+supports two contacts, including the calibrated landscape rotation. ADB pinch
+requires a writable Protocol B touchscreen with at least two slots; ordinary
+`input motionevent` cannot substitute for genuine multitouch. Absolute mouse
+profiles do not support two-finger touch.
+
+
+Select **Enable remote control** before starting playback. The video element forwards
+`pointer_down`, `pointer_move`, and `pointer_up` while you click, hold, or drag;
+there is no gesture selector. A double-click sends exactly two down/up pairs.
+Browser `click` and `dblclick` events do not generate additional input. The
+absolute-mouse HID profile preserves left, right, and middle buttons. Android
+HID touchscreen, iOS HID touchpad, and ADB touchscreen input have no native
+secondary button: right-click becomes a contact held for at least 600 ms, and
+middle-button input is rejected. For touch dragging, hold until the phone
+activates its long-press behavior before moving, as with a finger.
+
+Android shows **Back**, **Home**, and **App switcher** buttons; iOS shows **Home**
+and **App switcher**. These reuse the configured quick-action bindings and run
+without a post-action screenshot. The live stream supplies visual feedback.
+
+Control subscriptions add `control=1` to the video URL. Frame Service computes
+an active rectangle from bounded NV12 luma samples in the exact immutable DMA
+image being encoded. Rotations with unchanged HDMI dimensions therefore do not
+reuse a previous frame's rectangle. The same RTP timestamp carries that frame's
+`X-Frame-Active-{X,Y,Width,Height}` headers in source pixels, plus
+`X-Frame-Touchpad-Turn` for an iOS touchpad. No periodic JPEG stream is needed.
+The browser maps CSS-scaled video pixels through the crop into this activity
+region, excludes black bars, and converts to the MNK 0–1000 scale. An image whose
+bounds cannot be established, including a fully black image, omits the active
+rectangle and pauses pointer control. Near-black edges remain subject to the
+luma detector's content-dependent limitations.
+
+The page opens a same-origin WebSocket at
+`/api/coordinate-debug/control/ws`. The server's `ready` response reports the
+configured device platform, navigation actions, live-input availability, and
+right-click mode. HID and ADB implement live input; HTTP-backed MNK providers
+do not currently support this connection-owned protocol. Each input carries an
+increasing `id`, and the server acknowledges it after processing:
+
+```json
+{
+  "id": 1,
+  "type": "pointer_down",
+  "frame_seq": "42",
+  "mapping": {
+    "source_width": 1920,
+    "source_height": 1080,
+    "active_area": {"x": 656, "y": 0, "width": 608, "height": 1080, "valid": true}
+  },
+  "x": 500,
+  "y": 500,
+  "button": "left",
+  "elapsed_ms": 0
+}
+```
+
+Move and up messages carry the same mapping, their current `x`/`y`, and
+`elapsed_ms` since the browser press (0–30000). The server preserves at least
+that contact duration if transitions queue behind earlier input. Both axes
+must be present; explicit zero is valid. Network delays can extend a hold.
+
+`pointer_cancel` releases the connection's contact. A `navigation` message
+carries the frame mapping and an `action` (`back`, `home`, or `app_switch`).
+The server accepts at most 4 KiB per message, rejects invalid coordinates and
+out-of-order IDs, pins mapping throughout a contact, and rejects a changed
+touchpad direction. Calibrate a landscape iPhone in coordinate debug first.
+The older `POST /api/coordinate-debug/control` endpoint remains available for
+bounded complete gestures, but the preview no longer uses it.
+
+The browser keeps one input event awaiting acknowledgement and at most 16 queued
+events. Heartbeat acknowledgements use a separate slot and do not block input.
+Only consecutive unsent moves are coalesced; down/up transitions are preserved.
+Final release includes the last coordinate even outside the canvas.
+Input is never replayed after failure or reconnection. Slow networks reduce the
+rate of delivered moves and may change the phone's double-click recognition;
+the displayed stream remains the source of truth for the operation's outcome.
+
+A contact owns the runtime input gate and configuration read lock until release,
+so another preview connection or agent run cannot take it over. Idle connections
+do not hold these locks. A failed release remains owned by the runtime, which
+retries when the device becomes writable. A new contact attempts cleanup first
+and is rejected if cleanup still fails; submit a fresh contact after recovery,
+as input is not queued for replay. Active contacts retain the configuration read
+lock; disconnected recovery keeps the original provider pinned across reloads.
+Raw ADB reports use the verified open input-device file; replacing its event
+node cannot redirect an old contact to a new touchscreen. Descriptor ranges
+are refreshed when that device instance changes.
+
+Escape, lost pointer capture/focus, a hidden page,
+stale frames (over two seconds), geometry changes, stopping playback, or a
+connection failure cancels control. Video playback continues while hidden.
+The server releases held input on disconnect, after 15 seconds without messages,
+or after a 30-second hold. The client sends a heartbeat every two seconds and
+closes control after a five-second acknowledgement timeout. The server continues
+reading during scheduled input, so closing control cancels any pending wait
+before independent release cleanup. Device writes may
+already have taken effect when an error occurs; inspect the stream before
+repeating the action.
+
+The endpoint uses the Agent's existing access controls. Before each WebSocket
+attempt the browser sends a bounded, uncached `HEAD` request to the same video
+endpoint, so HTTP 401/403 stops playback even though the browser hides a rejected
+WebSocket upgrade's status. The FPS display measures presented frames; decoder
+counts are used separately to detect startup failures. Closing or leaving the
+page, or stopping playback, releases its subscription. Hiding the page or
+switching tabs keeps playback active; browser or OS suspension can still
+interrupt the connection. A slow viewer has a bounded HTTP write timeout and
+its own Frame Service connection. On HDMI recovery, an ended stream, or a
+temporary network/server failure, the preview keeps the last image and retries
+after 0.5, 1, 2, 4, then 5 seconds until frames return. Receiving a frame resets
+the delay. **Stop preview**, closing the page, or leaving it cancels both the
+connection and pending retries. Invalid frames and authorization failures stop
+playback with an error instead of retrying. The Agent logs interruptions with
+the delivered frame count, last sequence, duration, and transport/service error.
+
+For RK628 sources, Frame Service records `hdmi signal_snapshot` after opening
+capture and before recovering from a failed frame wait. It reads only selected
+status registers through Linux regmap debugfs: clock/data locks before and after
+the sample, measured active dimensions and totals, raw clock count, and AVI VIC.
+The last successful open snapshot is included as a comparison baseline. These
+are sequential observations after the failure, not an atomic record of the
+initial signal loss. AVI metadata alone does not prove valid pixel transport.
+Missing, unreadable, or incompatible debugfs produces
+`signal_snapshot_unavailable` and never blocks normal capture/recovery decisions.
+
 ## Resource and Power Boundary
 
-On-demand mode removes retained production frame copies and continuous frame
-dequeue/copy work. It intentionally keeps the video fd and four driver MMAP
+Without video subscribers, on-demand mode removes retained production frame
+copies and continuous frame dequeue/copy work. It intentionally keeps the video fd and four driver MMAP
 buffers allocated so HDMI does not need full EDID/timing reinitialization on
 every screenshot. The HDMI bridge itself also remains configured. Therefore:
 
@@ -196,7 +499,7 @@ every screenshot. The HDMI bridge itself also remains configured. Therefore:
 ## CLI
 
 ```bash
-frame_service_cli [--socket PATH] <health|latest-frame|screenshot|list-frames|restart> [--out PATH]
+frame_service_cli [--socket PATH] <health|latest-frame|screenshot|video-stream|list-frames|restart> [--out PATH]
 ```
 
 Examples:
@@ -205,13 +508,14 @@ Examples:
 frame_service_cli --socket /tmp/frame_service.sock health
 frame_service_cli --socket /tmp/frame_service.sock screenshot --out /tmp/screenshot.bmp
 frame_service_cli --socket /tmp/frame_service.sock latest-frame --out /tmp/frame.raw
+frame_service_cli --socket /tmp/frame_service.sock video-stream --fps 30 --seconds 10 --out /tmp/video.mjpeg
 frame_service_cli --socket /tmp/frame_service.sock list-frames
 frame_service_cli --socket /tmp/frame_service.sock restart
 ```
 
-`list-frames` returns an empty list in on-demand mode. `get_frame` remains in
-the wire protocol for compatibility but returns `FRAME_NOT_FOUND`, because raw
-frames are released after their requesting connection finishes.
+`list-frames` returns an empty list when no video subscriptions are active.
+During streaming it lists the latest frame, which `get_frame` can retrieve.
+Older sequences return `FRAME_NOT_FOUND`.
 
 ## Relationship with Agent
 

@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <utility>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace aico {
 
@@ -92,6 +94,10 @@ static void parse_frame_metadata(cJSON* frame_json, FrameMetadata* metadata) {
     metadata->crop_y = json_u32(frame_json, "crop_y");
     metadata->crop_width = json_u32(frame_json, "crop_width");
     metadata->crop_height = json_u32(frame_json, "crop_height");
+    metadata->active_x = json_u32(frame_json, "active_x");
+    metadata->active_y = json_u32(frame_json, "active_y");
+    metadata->active_width = json_u32(frame_json, "active_width");
+    metadata->active_height = json_u32(frame_json, "active_height");
     metadata->pixel_format = json_string(frame_json, "pixel_format");
     metadata->stride = json_u32(frame_json, "stride");
     metadata->bytes = json_u64(frame_json, "bytes");
@@ -119,6 +125,81 @@ static bool payload_matches_metadata(const FrameMetadata& metadata,
     return metadata.bytes == static_cast<uint64_t>(payload.size());
 }
 
+FrameVideoStream::FrameVideoStream() : fd_(-1) {}
+
+FrameVideoStream::~FrameVideoStream() {
+    close();
+}
+
+void FrameVideoStream::close() {
+    if (fd_ >= 0) {
+        ::shutdown(fd_, SHUT_RDWR);
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+
+FrameServiceStatus FrameVideoStream::open(const char* socket_path, const VideoStreamOptions& options) {
+    close();
+    const bool encoded_video = options.format == "h264" || options.format == "h265";
+    if ((options.format != "jpeg" && options.format != "raw" && !encoded_video) ||
+        options.fps < 1 || options.fps > 60 || options.quality < 1 || options.quality > 100 ||
+        options.timeout_ms < 1 || options.timeout_ms > 60000 ||
+        options.bitrate < 128000 || options.bitrate > 20000000 ||
+        (encoded_video && (options.crop_black || options.fps > 30))) {
+        return FrameServiceStatus::INTERNAL_ERROR;
+    }
+    // Allow the requested frame interval as well as capture time and encoding.
+    fd_ = uds_connect(socket_path ? socket_path : "",
+                      options.timeout_ms + 1000 / options.fps + 2000);
+    if (fd_ < 0) return FrameServiceStatus::TRANSPORT_ERROR;
+    std::string request = "{\"type\":\"request\",\"method\":\"video_stream\",\"format\":\"" + options.format +
+                          "\",\"fps\":" + std::to_string(options.fps) +
+                          ",\"quality\":" + std::to_string(options.quality) +
+                          ",\"bitrate\":" + std::to_string(options.bitrate) +
+                          ",\"timeout_ms\":" + std::to_string(options.timeout_ms) +
+                          ",\"since_seq\":\"" + std::to_string(options.since_seq) +
+                          "\",\"crop_black\":" + (options.crop_black ? "true" : "false") + "}";
+    FrameServiceStatus status = write_uds_message(fd_, request, {});
+    if (status != FrameServiceStatus::OK) close();
+    return status;
+}
+
+FrameServiceStatus FrameVideoStream::read_frame(FrameResult* out) {
+    return read_frame(out, {});
+}
+
+FrameServiceStatus FrameVideoStream::read_frame(FrameResult* out, const std::function<bool()>& keep_reading) {
+    if (!out) return FrameServiceStatus::INTERNAL_ERROR;
+    if (fd_ < 0) return FrameServiceStatus::TRANSPORT_ERROR;
+    UdsMessage response;
+    FrameServiceStatus status = read_uds_message(fd_, &response, keep_reading);
+    cJSON* root = nullptr;
+    if (status == FrameServiceStatus::OK) {
+        FrameServiceStatus parsed = parse_response_root(response, &root, &status);
+        if (parsed != FrameServiceStatus::OK) status = parsed;
+    }
+    if (status == FrameServiceStatus::OK) {
+        cJSON* frame_json = cJSON_GetObjectItem(root, "frame");
+        FrameResult frame;
+        if (json_string(root, "method") != "video_stream" ||
+            !frame_json || frame_json->type != cJSON_Object) {
+            status = FrameServiceStatus::TRANSPORT_ERROR;
+        } else {
+            parse_frame_metadata(frame_json, &frame.metadata);
+            if (!payload_matches_metadata(frame.metadata, response.payload)) {
+                status = FrameServiceStatus::TRANSPORT_ERROR;
+            } else {
+                frame.data = std::move(response.payload);
+                *out = std::move(frame);
+            }
+        }
+    }
+    cJSON_Delete(root);
+    if (status != FrameServiceStatus::OK) close();
+    return status;
+}
+
 FrameServiceStatus FrameServiceClient::health(HealthResult* out) {
     if (!out) {
         return FrameServiceStatus::INTERNAL_ERROR;
@@ -143,6 +224,7 @@ FrameServiceStatus FrameServiceClient::health(HealthResult* out) {
     if (status == FrameServiceStatus::OK) {
         out->state = json_string(root, "state");
         out->capture_mode = json_string(root, "capture_mode");
+        out->active_video_streams = json_u32(root, "active_video_streams");
         out->latest_seq = json_u64(root, "latest_seq");
         out->frame_age_ms = json_u64(root, "frame_age_ms");
         out->ring_buffer_size = json_u32(root, "ring_buffer_size");

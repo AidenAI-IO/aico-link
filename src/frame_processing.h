@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frame_service_protocol.h"
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -22,6 +23,13 @@ bool crop_frame_center(const FrameMetadata& metadata,
 // Resolve the centered crop metadata without copying frame pixels.
 bool resolve_frame_center_crop(const FrameMetadata& metadata,
                                const std::vector<uint8_t>& frame,
+                               uint32_t target_width,
+                               uint32_t target_height,
+                               FrameMetadata* cropped_metadata);
+
+// DMA-backed images can validate the compact layout without reading pixels.
+bool resolve_frame_center_crop(const FrameMetadata& metadata,
+                               size_t frame_bytes,
                                uint32_t target_width,
                                uint32_t target_height,
                                FrameMetadata* cropped_metadata);
