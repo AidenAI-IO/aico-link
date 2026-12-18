@@ -1593,10 +1593,9 @@ Common environment variables:
 | `AIDEN_BENCHMARK_CLAUDE_CODE_EXECUTABLE` | Claude Code CLI for agent experiments when `claude` is not on `PATH` |
 | `AIDEN_BENCHMARK_CODEX_EXECUTABLE` | Codex CLI for agent experiments when `codex` is not on `PATH` |
 | `BENCHMARK_STATE_FILE` | Default for CLI `--state-file` |
-| `MOBILEGYM_PARALLEL_ENVS` | Default parallel env count for `start_simulator.py` |
-| `AICO_BRIDGE_BIND_HOST` | MobileGym bridge bind host |
-| `AICO_BRIDGE_PORT` | MobileGym bridge port |
-| `AICO_BRIDGE_PUBLIC_HOST` | Bridge external hostname in Docker scenarios |
+| `MOBILEGYM_PHONE_API_URL` | Root URL of the deployed phone service, without `/v1` |
+| `MOBILEGYM_API_KEY` | Service credential for leasing phones |
+| `AICO_MOBILEGYM_BRIDGE_BIND_HOST` | Override the local bridge interface for the runner and WebUI |
 
 ## 6. Recommended workflows
 
@@ -1738,7 +1737,7 @@ MobileGym preflight opens Scroll Lab in every simulator slot, executes a known
 upward swipe, checks that `firstVisibleOrdinal` increases, and releases the slot.
 An action returning `ok` without a state change fails preflight. The basic suite
 uses `swipe_scroll_list` with observable list-state assertions; the previous
-`swipe_navigation` task required an app drawer absent from the pinned simulator.
+`swipe_navigation` task required an app drawer absent from the simulator used for that run.
 The new task ID keeps the changed workload distinct in historical comparisons.
 
 Langfuse score writes retry transient connection errors and HTTP 408/429/5xx

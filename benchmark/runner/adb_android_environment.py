@@ -338,9 +338,7 @@ class ADBAndroidEnvironmentManager:
             env.status = "stopping"
             env.message = "stopping bridge process"
         terminate_pid(env.process_id)
-        # A deliberately stopped environment must not resurface after a WebUI
-        # restart: the manifest plays the role of MobileGym's docker container,
-        # which also ceases to exist on stop.
+        # A deliberately stopped environment must not resurface after a WebUI restart.
         self._remove_persisted_files(env_id)
         self._set_environment(env, status="stopped", stopped_at=now_iso(), message="")
         return env

@@ -455,7 +455,11 @@ def test_wait_timeout_preserves_concurrent_completion(completion_phase, fails):
 
 def test_setup_timeout_preserves_mobilegym_phase_diagnostic():
     with RunningBridge() as bridge:
+        bridge.state.active_episode_id = "previous"
+        calls = []
+
         async def timeout_reset(app_ids=None):
+            calls.append(app_ids)
             raise TimeoutError("phase=waitForData timeout after 40000ms")
 
         bridge.env.reset = timeout_reset
@@ -470,6 +474,8 @@ def test_setup_timeout_preserves_mobilegym_phase_diagnostic():
         assert status == 504
         assert body["error"]["code"] == "timeout"
         assert "phase=waitForData" in body["error"]["message"]
+        assert calls == [[]]
+        assert bridge.state.active_episode_id is None
 
 
 def test_submit_to_state_cancels_work_after_wait_timeout():

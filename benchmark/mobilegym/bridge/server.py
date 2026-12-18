@@ -46,17 +46,9 @@ from .tools_api import ToolsAPIHandler, future_result
 
 ACTION_ENDPOINTS = {"tap", "swipe", "drag", "type_text", "key", "back", "home", "wait"}
 
-# 180s upper bound on a single *action/setup* bridge request. This is
-# deliberately generous:
-# - Chromium-backed MobileGym actions occasionally stall on heavy pages (image
-#   decodes, page-load chains, animations) for tens of seconds before settling.
-# - Episode reset has its own 45s ceiling (EPISODE_RESET_TIMEOUT_SEC); after a
-#   reset failure the resilient-reset path may close+recreate the env+page,
-#   which can take another minute on a cold image.
-# - 180s lets a single slow action complete instead of cascading retries, while
-#   still bounding a stuck slot tightly enough that parallel callers can move on.
-# Screenshot capture is a separate, shorter budget: clients and this handler
-# both fail a hung POST /api/providers/screenshot at 30s.
+# Setup may need to lease a replacement phone and reset it. The service
+# bounds each operation and the bridge bounds the entire reset request.
+# Screen capture has a separate, shorter deadline.
 DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC = 180
 SCREENSHOT_PROVIDER_TIMEOUT_SEC = 30
 RELEASE_EPISODE_TIMEOUT_SEC = 5

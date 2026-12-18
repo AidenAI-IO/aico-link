@@ -625,8 +625,8 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 或每一种权限/后台失败模式。定时通知投递和可选的日历提醒还需要单独的设备侧断言。
 
 基准测试用例、自动改进分析和 Agent 实验在 `self-hosted-02`（标签 `aiden-hosted-02`）上运行，
-与固件构建机分开。Agent 守护进程需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
-`BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的基于容器（isolated 和 MobileGym）的用例数量，其中 MobileGym 用例优先调度。
+与固件构建机分开。每个作业只构建一次 Agent 守护进程镜像。运行 MobileGym 用例时，runner 连接独立的手机服务。
+`BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的 isolated 和 MobileGym 用例数量，其中 MobileGym 用例优先调度。
 作业按手机 API 返回的总容量为每个 MobileGym 用例一次性分配名额。名额不足时用例排队等待，
 单个用例所需的手机数量超过服务总容量时会降低并发度。
 仅运行 MobileGym 的作业会在构建守护进程镜像前检查容量。混合作业中，如果容量检查失败，

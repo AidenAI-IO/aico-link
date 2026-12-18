@@ -743,7 +743,7 @@ benchmark_infra_issue, environment_issue, evaluation_issue, insufficient_evidenc
 如果 CONTEXT JSON 包含 known_issues，请把它们视为已有证据支持的根因提示，直接采用，
 或者说明为什么更强证据推翻了它们。不要在失败摘要/日志没有直接证据时推断环境原因，
 例如平台不匹配或目录缺失。对于 "setup tool ... mobilegym bridge episode is not active"，
-优先归类为 MobileGym adapter episode/setup 生命周期顺序相关的 benchmark_infra_issue，
+优先归类为 MobileGym bridge episode/setup 生命周期顺序相关的 benchmark_infra_issue，
 不要优先归因于 agent 行为。
 
 CONTEXT JSON:

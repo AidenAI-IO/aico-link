@@ -512,6 +512,10 @@ def test_cli_writes_aggregated_skillopt_summary_report(monkeypatch, tmp_path: Pa
         run_id="skillopt-summary-run",
         optimizer_cfg=main.OptimizerConfig(),
     )
+    # An unrelated historical run with the same ID must not supply scores.
+    old_run = artifact_root.parent / "mobilegym" / "skillopt-summary-run-baseline_selection"
+    old_run.mkdir(parents=True)
+    (old_run / "summary.json").write_text('{"passed": 7, "tasks": 7}', encoding="utf-8")
     child_report = artifact_root / "skillopt-summary-run" / "benchmark" / "skillopt-summary-run-step_01_train" / "report.html"
     child_report.parent.mkdir(parents=True)
     child_report.write_text("<html>child benchmark report</html>", encoding="utf-8")
@@ -531,9 +535,12 @@ def test_cli_writes_aggregated_skillopt_summary_report(monkeypatch, tmp_path: Pa
     run_dir = artifact_root / "skillopt-summary-run"
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["score_summary"]["baseline_verification"]["hard"] == 0.50
+    assert "baseline_selection" not in manifest["raw_score_summary"]
     assert manifest["score_summary"]["latest_train"]["hard"] == 0.25
     assert manifest["score_summary"]["best_verification"]["hard"] == 0.75
-    assert manifest["linked_reports"]["step_01_train"] == "benchmark/skillopt-summary-run-step_01_train/report.html"
+    assert manifest["linked_reports"] == {
+        "step_01_train": "benchmark/skillopt-summary-run-step_01_train/report.html"
+    }
 
     report = (run_dir / "report.html").read_text(encoding="utf-8")
     assert report.count("<h2>SkillOpt Phases</h2>") == 1

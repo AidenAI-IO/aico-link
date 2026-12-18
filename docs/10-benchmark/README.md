@@ -846,11 +846,10 @@ and optional calendar reminders also need separate device-side assertions.
 
 Benchmark cases, auto-improve analysis, and agent experiments run on
 `self-hosted-02` (label `aiden-hosted-02`), separate from the firmware builder.
-The agent daemon requires Docker. One job performs checkout,
-dependency and Docker setup once, prepares the reusable images, and fans the
-selected cases out. `BENCHMARK_CI_MAX_PARALLEL` limits how many
-container-backed (isolated and MobileGym) cases run at once, and MobileGym
-cases are scheduled first among them. The job queues whole MobileGym cases
+The runner builds the Agent daemon image once per job and connects to the
+independent phone service for MobileGym cases. `BENCHMARK_CI_MAX_PARALLEL`
+limits how many isolated and MobileGym cases can run at once. The runner
+schedules MobileGym cases first. The job queues whole MobileGym cases
 against the capacity reported by the phone API. If one case requests more
 phones than the service has, the job reduces its concurrency to fit.
 MobileGym-only jobs check capacity before building the daemon. In a mixed

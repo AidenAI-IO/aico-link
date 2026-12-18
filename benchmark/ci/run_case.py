@@ -233,13 +233,6 @@ def _environment_urls(
 def _stop_service(payload: dict[str, Any] | None) -> None:
     if not payload:
         return
-    container_name = str(payload.get("container_name") or "").strip()
-    if container_name:
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            cwd=BENCHMARK_ROOT,
-            check=False,
-        )
     pid = payload.get("pid")
     if isinstance(pid, int) and pid > 0:
         try:

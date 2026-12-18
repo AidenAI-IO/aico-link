@@ -54,7 +54,7 @@ async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
     from mobilegym.bridge.episode import BridgeEpisodeState, BridgeTaskRouter
     from mobilegym.bridge.server import BridgeServer
 
-    print(f"✓ MobileGym environment(s) created: {len(envs)}", flush=True)
+    print(f"Leased {len(envs)} MobileGym phone(s)", flush=True)
 
     # Create bridge
     owner_loop = asyncio.get_running_loop()
@@ -81,7 +81,7 @@ async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
         print(f"✓ Bridge URL written to {args.bridge_url_file}", flush=True)
 
     print("\n" + "=" * 60, flush=True)
-    print("🚀 MobileGym Simulator Ready", flush=True)
+    print("MobileGym bridge ready", flush=True)
     print("=" * 60, flush=True)
     print(f"Bridge URL: {bridge_url}", flush=True)
     print(f"Health check: curl {bridge_url}/health", flush=True)
@@ -118,10 +118,10 @@ async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Start MobileGym as a pure simulator with Bridge HTTP server.",
+        description="Lease virtual phones from the MobileGym API and run the local Aico bridge.",
     )
 
-    mobilegym = parser.add_argument_group("MobileGym simulator")
+    mobilegym = parser.add_argument_group("MobileGym phone service")
     mobilegym.add_argument(
         "--phone-api-url",
         default=os.getenv("MOBILEGYM_PHONE_API_URL", ""),
