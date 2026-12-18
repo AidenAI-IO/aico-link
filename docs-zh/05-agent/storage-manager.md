@@ -220,7 +220,7 @@ StorageMonitor 不会删除：
 
 #### 与 OTA 分区的交互
 
-OTA 使用一个挂载在 `/userdata/ota` 的专用 300 MiB ext4 分区。StorageMonitor 仍然采样 `/userdata` 文件系统，因此 OTA 下载不会减少 50/10/5 MiB 阈值所使用的可用字节数。
+OTA 使用挂载在 `/userdata/ota` 的专用 ext4 分区，占用 `userdata` 之后的全部 eMMC 空间。StorageMonitor 仍然采样 `/userdata` 文件系统，因此 OTA 下载不会减少 50/10/5 MiB 阈值所使用的可用字节数。
 
 StorageMonitor 的清理器不针对 OTA 路径。SD 卡 StorageManager 不会路由或迁移 OTA 下载，也没有 OTA 锁或容量耦合。对于存放在 `/userdata` 上的非 OTA 数据，现有的清理阶段和面向用户的存储通知仍然是必要的。参见 [OTA 专用存储分区](../09-ota/no-space-plan.md)。
 

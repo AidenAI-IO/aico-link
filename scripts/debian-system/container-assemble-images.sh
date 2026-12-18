@@ -15,6 +15,8 @@ readonly AGENT_CONFIG=/run/secrets/agent.toml
 readonly USERDATA_UUID=ee2962d6-bd9c-4096-b22b-71934584d36a
 readonly OTA_UUID=950e39a6-5445-47df-a542-e80ed45b08ac
 
+# shellcheck source=../ota_partition_layout.sh
+source "${REPO_ROOT}/scripts/ota_partition_layout.sh"
 
 mounts=()
 cleanup() {
@@ -69,6 +71,8 @@ make_ext4_image() {
 }
 
 stage_images() {
+    local ota_bytes
+    ota_bytes=$(aico_ota_partition_size_bytes)
     test -s "${AGENT_CONFIG}" || {
         echo "Missing external Agent configuration: ${AGENT_CONFIG}" >&2
         exit 1
@@ -79,7 +83,7 @@ stage_images() {
     sha256sum "${AGENT_CONFIG}" | awk '{print $1}' \
         >"${OUTPUT_DIR}/agent-config.sha256"
     make_ext4_image "${USERDATA_ROOT}" "${IMAGE_DIR}/userdata.img" 3G userdata "${USERDATA_UUID}"
-    make_ext4_image "${OTA_ROOT}" "${IMAGE_DIR}/ota.img" 300M ota "${OTA_UUID}"
+    make_ext4_image "${OTA_ROOT}" "${IMAGE_DIR}/ota.img" "${ota_bytes}" ota "${OTA_UUID}"
     cp --reflink=auto "${ROOTFS_IMAGE}" "${IMAGE_DIR}/rootfs.img"
     for item in env.img idblock.img uboot.img misc.img boot_a.img boot_b.img download.bin; do
         cp "${SDK_DIR}/output/image/${item}" "${IMAGE_DIR}/${item}"
