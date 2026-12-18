@@ -541,3 +541,29 @@ def test_each_run_is_published_as_soon_as_its_case_finishes(monkeypatch, tmp_pat
     )
 
     assert published == ["ci-test-fast", "ci-test-slow"]
+
+
+def test_existing_mixed_run_cannot_pass_gate_or_publish_on_setup_failure(tmp_path, monkeypatch):
+    from ci.gate_verdict import judge
+
+    case = SuiteCase(id="phone", suite="suites/phone.json", environment="mobilegym", task_ids=["task"])
+    runs = tmp_path / "runs"
+    old = runs / "ci-test-phone"
+    old.mkdir(parents=True)
+    (old / "manifest.json").write_text(json.dumps({"mobilegym_commit": "abc, def"}))
+    (old / "results.jsonl").write_text(json.dumps({
+        "task_id": "task", "status": "passed", "metrics": {"mobilegym_commit": "abc"},
+    }))
+    published = []
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "publish_run", lambda path, **kw: published.append(path))
+    monkeypatch.setattr(run_cases_module, "_record_setup_failure",
+                        lambda *args: old.mkdir(exist_ok=False))
+    outcomes = run_cases_module.run_cases(
+        (case,), run_id_prefix="ci-test", environment={"BENCHMARK_MOBILEGYM_CAPACITY": "0"},
+        max_parallel=1, publish_max_parallel=1,
+    )
+    assert "setup_report_failed" in outcomes[0].error_summary
+    assert not published
+    verdict, = judge((case,), runs_dir=runs, run_id_prefixes=["ci-test"])
+    assert verdict.blocking and verdict.statuses == ("mobilegym_version_mixed",)

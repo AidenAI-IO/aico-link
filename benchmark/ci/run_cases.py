@@ -35,7 +35,7 @@ from ci.plan import (
 )
 from ci.prepare_images import mobilegym_capacity
 from ci.publish_langfuse import DEFAULT_RUN_TIMEOUT_SEC, publish_run
-from ci.run_case import MOBILEGYM_VERSION_MIXED, _incomplete_run_reasons, android_serials, run_case
+from ci.run_case import MOBILEGYM_VERSION_MIXED, _incomplete_run_reasons, android_serials, mixed_mobilegym_run, run_case
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
@@ -395,7 +395,7 @@ def run_cases(
         run_dir = BENCHMARK_ROOT / "runs" / outcome.run_id
         # Retain setup failures for coverage, but never publish mixed measurements.
         if (publish_executor is not None and (run_dir / "manifest.json").is_file()
-                and MOBILEGYM_VERSION_MIXED not in outcome.error_summary):
+                and MOBILEGYM_VERSION_MIXED not in outcome.error_summary and not mixed_mobilegym_run(run_dir)):
             publish_futures.append(publish_executor.submit(
                 publish_run, run_dir, run_timeout_sec=publish_run_timeout_sec,
                 emit=lambda message: print(message, flush=True), output_lock=print_lock,
