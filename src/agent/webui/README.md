@@ -152,6 +152,8 @@ The Microphone tab opens a same-origin WebSocket to
 The Agent sends `recording` once the board microphone opens. Sending `stop`
 or reaching 60 seconds returns one binary WAV; other text reports an error.
 This socket disables WebSocket compression so iOS browsers can receive the WAV.
+After a manual or automatic stop, the panel waits up to 90 seconds for the
+board to finalize and transfer the clip, including up to 75 seconds for the write.
 Leaving the tab closes the socket and releases the preview URLs.
 
 ## Raw conversation history

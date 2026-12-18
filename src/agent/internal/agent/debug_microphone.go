@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"aico-agent/internal/logging"
 	"nhooyr.io/websocket"
 )
 
@@ -13,6 +14,8 @@ const (
 	debugMicRate     = 16000
 	debugMicLimit    = 60 * time.Second
 	debugMicMaxBytes = pcmWAVHeaderSize + 2*debugMicRate*int(debugMicLimit/time.Second)
+	// A full uncompressed WAV takes about a minute at 32 KB/s.
+	debugMicWriteTimeout = 75 * time.Second
 )
 
 // One same-origin socket owns one board recording. A text "stop" or the
@@ -33,7 +36,8 @@ func (s *Server) handleDebugMicrophone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(16)
-	ctx, cancel := context.WithTimeout(r.Context(), debugMicLimit+20*time.Second)
+	// On automatic stop the pending socket read must outlive the WAV write.
+	ctx, cancel := context.WithTimeout(r.Context(), debugMicLimit+20*time.Second+debugMicWriteTimeout)
 	defer cancel()
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	wav, err := s.recordDebugMicrophone(ctx, conn, mode)
@@ -41,7 +45,11 @@ func (s *Server) handleDebugMicrophone(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Write(ctx, websocket.MessageText, []byte(err.Error()))
 		return
 	}
-	_ = conn.Write(ctx, websocket.MessageBinary, wav)
+	writeCtx, cancelWrite := context.WithTimeout(ctx, debugMicWriteTimeout)
+	defer cancelWrite()
+	if err := conn.Write(writeCtx, websocket.MessageBinary, wav); err != nil {
+		logging.Warnf("agent", "audio", "Failed to send debug microphone WAV: %v", err)
+	}
 }
 
 func (s *Server) recordDebugMicrophone(ctx context.Context, conn *websocket.Conn, mode string) ([]byte, error) {
