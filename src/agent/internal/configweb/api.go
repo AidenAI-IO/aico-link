@@ -83,6 +83,10 @@ const (
 	apiUSBInternetPut
 	apiUSBInternetSessionPut
 	apiUSBInternetSessionDelete
+	apiTailscaleStatus
+	apiTailscaleConnect
+	apiTailscaleDisconnect
+	apiTailscaleLogout
 )
 
 type routeVariant struct{ method, path string }
@@ -93,6 +97,10 @@ type apiRoute struct {
 }
 
 var apiRoutes = []apiRoute{
+	{apiTailscaleStatus, routeVariant{http.MethodGet, apiPrefix + "/network/tailscale"}},
+	{apiTailscaleConnect, routeVariant{http.MethodPost, apiPrefix + "/network/tailscale/connect"}},
+	{apiTailscaleDisconnect, routeVariant{http.MethodPost, apiPrefix + "/network/tailscale/disconnect"}},
+	{apiTailscaleLogout, routeVariant{http.MethodDelete, apiPrefix + "/network/tailscale/session"}},
 	{apiMCPServers, routeVariant{http.MethodGet, apiPrefix + "/mcp/servers"}},
 	{apiMCPServersChange, routeVariant{http.MethodPost, apiPrefix + "/mcp/servers"}},
 	{apiIPhoneMirroring, routeVariant{http.MethodGet, apiPrefix + "/device/iphone-mirroring"}},
@@ -274,6 +282,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	s.startDeferredRestartIfIdle()
 	w.Header().Set("X-Aico-API-Version", "1")
 	switch match.endpoint {
+	case apiTailscaleStatus, apiTailscaleConnect, apiTailscaleDisconnect, apiTailscaleLogout:
+		s.handleTailscale(w, r, match.endpoint)
 	case apiIPhoneMirroring, apiIPhoneMirroringReconnect:
 		s.handleLocalIPhoneMirroring(w, r)
 	case apiUSBInternetGet, apiUSBInternetPut, apiUSBInternetSessionPut, apiUSBInternetSessionDelete:
@@ -426,6 +436,8 @@ func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 		apiSystemEnvironmentPut, apiSystemEnvironmentApply, apiOTAUpdate,
 		apiDeviceReboot, apiAgentRestart, apiUSBReenumerate, apiLLMLogImport,
 		apiLANAccessPut, apiPasswordClear, apiUSBInternetPut, apiMCPServersChange:
+		return true
+	case apiTailscaleConnect, apiTailscaleDisconnect, apiTailscaleLogout:
 		return true
 	default:
 		return false

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -172,6 +173,14 @@ func (s *Server) passwordOwner(w http.ResponseWriter, r *http.Request, current s
 // and reports it.
 func (s *Server) writeLANAccessResult(w http.ResponseWriter, r *http.Request) {
 	systemSynced := true
+	if !s.lanAccess.Enabled() || !s.lanAccess.PasswordSet() {
+		if _, err := os.Stat(s.options.TailscaleEnabledPath); err == nil {
+			if err := s.controlTailscale(context.WithoutCancel(r.Context()), "stop"); err != nil {
+				systemSynced = false
+				logging.Warnf("config_web", "lan_access", "could not stop remote access after security settings changed")
+			}
+		}
+	}
 	if err := s.syncLANAccess(r.Context()); err != nil {
 		// The state is stored and the HTTP services already follow it. The
 		// helper keeps SSH restricted when it cannot apply the password; the

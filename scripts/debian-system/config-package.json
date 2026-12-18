@@ -83,6 +83,8 @@
     "usr/lib/aico/aico-ttyd-*",
     "usr/lib/aico/aico-wifi-proxy-*",
     "usr/share/aico/hdmi/*.hex",
-    "usr/lib/systemd/system-shutdown/aico-mcu-shutdown"
+    "usr/lib/systemd/system-shutdown/aico-mcu-shutdown",
+    "etc/systemd/system/aico-tailscale.service",
+    "usr/lib/aico/aico-tailscale-control"
   ]
 }

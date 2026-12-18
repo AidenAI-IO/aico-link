@@ -128,6 +128,20 @@ export interface LANData {
   min_length?: number;
   system_synced?: boolean;
 }
+export interface TailscaleData {
+  installed: boolean;
+  supported: boolean;
+  enabled: boolean;
+  can_connect: boolean;
+  state: string;
+  ipv4?: string;
+  dns_name?: string;
+  login_url?: string;
+  agent_url?: string;
+  settings_url?: string;
+  health?: string[];
+  peers: { name: string; connection: string }[];
+}
 export interface MirroringData {
   ok?: boolean;
   supported?: boolean;
