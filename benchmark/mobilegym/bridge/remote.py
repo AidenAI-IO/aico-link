@@ -145,7 +145,7 @@ class RemotePhone:
             self._renew_at = started + LEASE_SECONDS / 2
 
     async def keep_alive(self) -> None:
-        """Launcher chats can leave an active screen idle for more than one lease."""
+        """Keep idle phones leased. Only Launcher may replace a phone between requests."""
         while True:
             await asyncio.sleep(LEASE_SECONDS / 3)
             try:
@@ -154,7 +154,7 @@ class RemotePhone:
                     try:
                         await self._renew_if_due()
                     except PhoneError as exc:
-                        if exc.status != 404:
+                        if exc.status != 404 or self.on_replaced is None:
                             raise
                         await self._replace()
             except (httpx.HTTPError, RuntimeError, TimeoutError, ValueError) as exc:

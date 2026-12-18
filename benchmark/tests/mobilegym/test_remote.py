@@ -361,3 +361,38 @@ def test_launcher_renews_idle_phone_without_racing_inflight_action(monkeypatch):
                 await asyncio.gather(keeper, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+def test_benchmark_heartbeat_renews_idle_phone_without_replacing_it(monkeypatch):
+    from contextlib import asynccontextmanager
+    from mobilegym.bridge import remote
+    from mobilegym.scripts import start_simulator
+
+    async def exercise():
+        renewed = asyncio.Event()
+        requests = []
+
+        def serve(request):
+            requests.append(request.url.path)
+            renewed.set()
+            return httpx.Response(404)
+
+        @asynccontextmanager
+        async def leases(*args, **kwargs):
+            async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+                phone = RemotePhone(client, "service")
+                phone._path = "v1/sessions/benchmark"
+                phone._token = "lease"
+                yield [phone]
+
+        async def bridge(args, phones):
+            await asyncio.wait_for(renewed.wait(), 1)
+            assert set(requests) == {"/v1/sessions/benchmark/renew"}
+            return 0
+
+        monkeypatch.setattr(remote, "LEASE_SECONDS", 0.03)
+        monkeypatch.setattr(start_simulator, "remote_phones", leases)
+        monkeypatch.setattr(start_simulator, "serve_bridge", bridge)
+        assert await start_simulator.run_simulator(start_simulator.build_parser().parse_args([])) == 0
+
+    asyncio.run(exercise())

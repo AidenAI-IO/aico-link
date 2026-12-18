@@ -65,7 +65,7 @@ def stop_remote_bridge(proc: subprocess.Popen) -> None:
 def start_remote_bridge(
     *, phone_api_url: str, parallel_envs: int, log_path: Path, ready_timeout_sec: int,
     bridge_port: int = 0, timing: bool = False, managed: bool = False,
-    inherit_process_group: bool = False,
+    inherit_process_group: bool = False, lifetime_file: Path | None = None,
 ) -> tuple[subprocess.Popen, str]:
     """Start the local Bridge only. The phone service owns all browsers."""
     from mobilegym.bridge.remote import validate_service
@@ -87,6 +87,8 @@ def start_remote_bridge(
             "--bridge-host", host, "--bridge-public-host", host,
             "--bridge-port", str(bridge_port), "--bridge-url-file", str(ready),
         ]
+        if lifetime_file is not None:
+            command.extend(["--lifetime-file", str(lifetime_file)])
         if timing:
             command.append("--phone-api-timing")
         if managed:
@@ -187,12 +189,20 @@ class EnvironmentManager:
                 return None
             if env.status == "stopped":
                 return env
+            if env.status == "stopping":
+                raise RuntimeError("Bridge shutdown already in progress")
             env.status = "stopping"
-            proc = self._bridges.pop(env_id, None)
+            proc = self._bridges.get(env_id)
             env.message = "stopping bridge"
-        if proc is not None:
-            stop_remote_bridge(proc)
-        self._set_environment(env, status="stopped", stopped_at=now_iso(), message="")
+        try:
+            if proc is not None:
+                stop_remote_bridge(proc)
+        except Exception as exc:
+            self._set_environment(env, status="stop_failed", message=f"Retry stopping bridge: {exc}")
+            raise
+        with self._lock:
+            self._bridges.pop(env_id, None)
+            self._set_environment(env, status="stopped", stopped_at=now_iso(), message="")
         return env
 
     def delete(self, env_id: str) -> MobileGymEnvironment | None:

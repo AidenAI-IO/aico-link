@@ -45,7 +45,8 @@ def test_mobilegym_bridge_bind_rejects_all_interfaces_override(monkeypatch):
         environment.mobilegym_bridge_bind_host()
 
 
-def test_managed_remote_bridge_releases_phone_without_docker(tmp_path, monkeypatch):
+@pytest.mark.parametrize("managed", [True, False])
+def test_remote_bridge_releases_phone_without_docker(tmp_path, monkeypatch, managed):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     released = []
@@ -79,6 +80,19 @@ def test_managed_remote_bridge_releases_phone_without_docker(tmp_path, monkeypat
             runs_dir=tmp_path, phone_api_url=f"http://127.0.0.1:{api.server_port}", ready_timeout_sec=10,
         )
         try:
+            if not managed:
+                lifetime = tmp_path / "launch"
+                proc, _ = environment.start_remote_bridge(
+                    phone_api_url=manager.phone_api_url, parallel_envs=1, log_path=tmp_path / "bridge.log",
+                    ready_timeout_sec=10, lifetime_file=lifetime,
+                )
+                try:
+                    lifetime.unlink()
+                    assert proc.wait(timeout=8) == 0
+                    assert released == [("/v1/sessions/one", "Bearer session-key")]
+                finally:
+                    environment.stop_remote_bridge(proc)
+                return
             env = manager.start_mobilegym("remote", parallel_envs=1)
             assert manager.list_all() == [env]
             assert env.status == "running"
@@ -93,3 +107,23 @@ def test_managed_remote_bridge_releases_phone_without_docker(tmp_path, monkeypat
             manager.shutdown_all()
             api.shutdown()
             thread.join(timeout=2)
+
+
+def test_failed_stop_keeps_bridge_for_retry(tmp_path, monkeypatch):
+    manager = environment.EnvironmentManager(tmp_path)
+    proc = object()
+    monkeypatch.setattr(environment, "start_remote_bridge", lambda **kw: (proc, "http://localhost:1234"))
+    env = manager.start_mobilegym("phone")
+    stopped = []
+
+    def stop(bridge):
+        stopped.append(bridge)
+        if len(stopped) == 1:
+            raise OSError("busy")
+
+    monkeypatch.setattr(environment, "stop_remote_bridge", stop)
+    with pytest.raises(OSError, match="busy"):
+        manager.stop(env.id)
+    assert env.status == "stop_failed"
+    assert manager.stop(env.id).status == "stopped"
+    assert stopped == [proc, proc]

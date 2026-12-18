@@ -242,14 +242,14 @@ def _stop_service(payload: dict[str, Any] | None) -> None:
     if isinstance(pid, int) and pid > 0:
         try:
             if payload.get("type") == "mobilegym-env":
-                _stop_phone_bridge(pid)
+                _stop_phone_bridge(pid, payload.get("lifetime_file"))
             else:
                 os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
 
-def _stop_phone_bridge(pid: int) -> None:
+def _stop_phone_bridge(pid: int, lifetime_file: str | None = None) -> None:
     """Wait for lease cleanup before the next case can reserve these slots.
 
     start-mobilegym-env detaches the bridge, so this process cannot waitpid it.
@@ -262,7 +262,13 @@ def _stop_phone_bridge(pid: int) -> None:
     except OSError:
         fd = None
     try:
-        os.kill(pid, signal.SIGTERM)
+        if lifetime_file:
+            try:
+                Path(lifetime_file).unlink()
+            except FileNotFoundError:
+                return
+        else:
+            os.kill(pid, signal.SIGTERM)
         if fd is not None:
             poller = select.poll()
             poller.register(fd, select.POLLIN)

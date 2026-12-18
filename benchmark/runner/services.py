@@ -296,6 +296,7 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
     service_id = _service_id("mobilegym", args.name)
     service_dir = Path(args.runs_dir) / service_id
     log_path = service_dir / "mobilegym-env.log"
+    lifetime_file = service_dir.resolve() / f".bridge-{os.urandom(16).hex()}"
     service_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -303,6 +304,7 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
             phone_api_url=args.phone_api_url, parallel_envs=args.parallel_envs,
             bridge_port=bridge_port, log_path=log_path, ready_timeout_sec=args.ready_timeout_sec,
             timing=args.phone_api_timing, inherit_process_group=args.inherit_process_group,
+            lifetime_file=lifetime_file,
         )
     except Exception as exc:
         print(f"Error: failed to start MobileGym environment: {exc}", file=sys.stderr)
@@ -310,7 +312,8 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
     payload = {
         "type": "mobilegym-env", "environment_url": url, "docker_environment_url": endpoint_for_docker(url),
         "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
-        "logs_command": f"tail -f {shlex.quote(str(log_path))}", "stop_command": f"kill -TERM {proc.pid}",
+        "logs_command": f"tail -f {shlex.quote(str(log_path))}", "lifetime_file": str(lifetime_file),
+        "stop_command": f"rm -f -- {shlex.quote(str(lifetime_file))}",
         "agent_daemon_command": f"uv run python -m runner start-agent-daemon --environment-bridge-endpoint {url}",
     }
     _print_mobilegym_payload(payload, json_output=bool(args.json))

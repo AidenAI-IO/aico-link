@@ -1,6 +1,8 @@
 import argparse
 import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,15 @@ def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch
     payload = json.loads(capsys.readouterr().out)
     assert payload["environment_url"] == "http://127.0.0.1:19090"
     assert payload["docker_environment_url"] == "http://host.docker.internal:19090"
-    assert payload["stop_command"] == "kill -TERM 129"
+    lifetime = captured["lifetime_file"]
+    lifetime.touch()
+    assert services.cmd_start_mobilegym_env(args) == 0
+    capsys.readouterr()
+    current = captured["lifetime_file"]
+    current.touch()
+    for _ in range(2):
+        subprocess.run(shlex.split(payload["stop_command"]), check=True)
+        assert not lifetime.exists() and current.exists()
     assert captured["phone_api_url"] == url
     assert captured["parallel_envs"] == 3 and captured["timing"] and captured["inherit_process_group"]
 

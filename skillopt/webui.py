@@ -2254,7 +2254,7 @@ INDEX_HTML = r"""<!doctype html>
         const displayEndpoint = env.public_endpoint || env.endpoint;
         const endpointDetail = `${env.endpoint || ''} · ${env.parallel_envs || 1} envs`;
         const status = env.status || 'mobilegym';
-        const actionHtml = ['building', 'starting', 'running', 'stopping'].includes(status)
+        const actionHtml = ['building', 'starting', 'running', 'stopping', 'stop_failed'].includes(status)
           ? `<button class="danger" data-stop="${escapeHtml(env.id)}" ${status === 'stopping' ? 'disabled' : ''}>Stop</button>`
           : `<button class="danger" data-remove="${escapeHtml(env.id)}">Remove</button>`;
         const tr = document.createElement('tr');

@@ -613,10 +613,10 @@ class BenchmarkWebApp:
             except ValueError as exc:
                 raise ValueError("resolved environment endpoint must be an http(s) base URL") from exc
             docker_endpoint = endpoint_for_docker(environment_endpoint)
-            if normalized_requested_endpoint and normalized_requested_endpoint not in {
-                environment_endpoint,
-                docker_endpoint,
-            }:
+            accepted = {environment_endpoint, docker_endpoint}
+            if environment_type == "mobilegym" and mobilegym_env is not None:
+                accepted.add(mobilegym_env.endpoint.rstrip("/"))
+            if normalized_requested_endpoint and normalized_requested_endpoint not in accepted:
                 raise ValueError("endpoint does not match resolved environment endpoint")
             endpoint = environment_endpoint
 
@@ -4358,7 +4358,7 @@ INDEX_HTML = r"""<!doctype html>
     }
 
     function managedEnvActionHtml(env){
-      if(['building', 'starting', 'running', 'stopping'].includes(env.status)){
+      if(['building', 'starting', 'running', 'stopping', 'stop_failed'].includes(env.status)){
         return `<button class="danger" data-stop="${escapeHtml(env.id)}" ${env.status === 'stopping' ? 'disabled' : ''}>Stop</button>`;
       }
       return `<button class="danger" data-remove="${escapeHtml(env.id)}">Remove</button>`;

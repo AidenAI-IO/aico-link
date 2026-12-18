@@ -1008,7 +1008,8 @@ def test_task_record_updates_are_persisted(tmp_path: Path):
     assert persisted["task_records"][0]["agent_url"] == "http://127.0.0.1:18081"
 
 
-def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("host", ["127.0.0.1", "172.19.0.1"])
+def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkeypatch, host):
     suites = tmp_path / "suites"
     suites.mkdir()
     (suites / "suite.json").write_text(
@@ -1026,7 +1027,7 @@ def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkey
         id="env-1",
         name="MobileGym",
         endpoint="http://host.docker.internal:19090",
-        public_endpoint="http://127.0.0.1:19090",
+        public_endpoint=f"http://{host}:19090",
         status="running",
         parallel_envs=3,
     )
@@ -1053,18 +1054,19 @@ def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkey
         {
             "environment_type": "mobilegym",
             "environment_id": "env-1",
+            "endpoint": env.endpoint,
             "suites": ["suite.json"],
             "no_judge": True,
         }
     )
 
-    assert job["environment_endpoint"] == "http://127.0.0.1:19090"
-    assert job["endpoint"] == "http://127.0.0.1:19090"
-    assert job["docker_endpoint"] == "http://host.docker.internal:19090"
+    assert job["environment_endpoint"] == f"http://{host}:19090"
+    assert job["endpoint"] == f"http://{host}:19090"
+    assert job["docker_endpoint"] == webui.endpoint_for_docker(env.public_endpoint)
     assert job["environment_type"] == "mobilegym"
     assert job["environment_web_url"] == ""
     assert job["parallel_tasks"] == 4
-    assert queried == ["http://127.0.0.1:19090"]
+    assert queried == [f"http://{host}:19090"]
 
 
 def test_start_job_rejects_mismatched_environment_endpoints(tmp_path: Path):

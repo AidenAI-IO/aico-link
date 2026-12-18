@@ -41,9 +41,15 @@ async def run_simulator(args: argparse.Namespace) -> int:
         async with remote_phones(
             args.phone_api_url, key, args.parallel_envs, retry_seconds=args.pool_retry_sec
         ) as phones:
-            keepers = [asyncio.create_task(p.keep_alive()) for p in phones] if args.default_aico_app else []
+            keepers = [asyncio.create_task(p.keep_alive()) for p in phones]
             try:
-                return await serve_bridge(args, phones)
+                if args.lifetime_file:
+                    args.lifetime_file.touch(mode=0o600, exist_ok=False)
+                try:
+                    return await serve_bridge(args, phones)
+                finally:
+                    if args.lifetime_file:
+                        args.lifetime_file.unlink(missing_ok=True)
             finally:
                 for task in keepers:
                     task.cancel()
@@ -102,9 +108,14 @@ async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
 
     # Wait for stop signal
     try:
-        if args.parent_pid:
-            # A managed bridge must not keep using phones after its WebUI exits.
-            while os.getppid() == args.parent_pid and not stop_event.is_set():
+        if args.parent_pid or args.lifetime_file:
+            # Detached CLI bridges own a unique file so a saved stop command
+            # cannot signal a reused PID or a later launch with the same name.
+            while not stop_event.is_set():
+                if args.parent_pid and os.getppid() != args.parent_pid:
+                    break
+                if args.lifetime_file and not args.lifetime_file.exists():
+                    break
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=2)
                 except asyncio.TimeoutError:
@@ -143,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     mobilegym.add_argument("--pool-retry-sec", type=int, help="Retry budget for phone allocation")
     bridge = parser.add_argument_group("Bridge server")
     bridge.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)
+    bridge.add_argument("--lifetime-file", type=Path, help=argparse.SUPPRESS)
     bridge.add_argument(
         "--bridge-host",
         default=os.getenv("AICO_BRIDGE_BIND_HOST", "127.0.0.1"),
