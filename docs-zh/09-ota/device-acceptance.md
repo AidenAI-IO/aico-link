@@ -33,7 +33,7 @@ sudo scripts/flash.sh flash --tool "${FLASH_TOOL}" \
 仓库根目录下的 `upgrade_tool/upgrade_tool` 是 macOS Mach-O 二进制文件；在 Linux 主机上请使用
 上面的 Linux SDK 工具。
 
-设备启动后，在板上以 root 身份运行整个代码块。任何一项检查失败时，都必须停止验收，解决问题后再继续。
+设备启动后，在板上以 root 身份用 Bash 运行整个代码块。任何一项检查失败时，都必须停止验收，解决问题后再继续。
 
 ```bash
 (
@@ -41,19 +41,29 @@ set -e
 fail() { echo "FAIL: $*" >&2; exit 1; }
 cat /proc/cmdline
 findmnt /
-ota_device="$(readlink -f /dev/disk/by-partlabel/ota)"
+ota_device=$(readlink -e /dev/disk/by-partlabel/ota) || fail "Missing OTA device"
+userdata_device=$(readlink -e /dev/disk/by-partlabel/userdata) || fail "Missing userdata device"
 disk_bytes=$(blockdev --getsize64 /dev/mmcblk0)
 ota_start=$(cat /sys/class/block/"${ota_device##*/}"/start)
 ota_bytes=$(blockdev --getsize64 "$ota_device")
 test "$disk_bytes" -ge 7818182656 || fail "eMMC has $disk_bytes bytes; need at least 7818182656"
 test "$ota_start" -eq 13772352 || fail "OTA starts at sector $ota_start; expected 13772352"
 test "$ota_bytes" -eq "$((disk_bytes - ota_start * 512))" || fail "OTA does not extend to the end of eMMC"
-ota_mount_device="$(awk '$2 == "/userdata/ota" && $3 == "ext4" { print $1 }' /proc/mounts)"
-userdata_mount_device="$(awk '$2 == "/userdata" { print $1 }' /proc/mounts)"
-test -n "$ota_mount_device" || fail "No ext4 mount at /userdata/ota"
-test "$(readlink -f "$ota_mount_device")" = "$ota_device" || fail "Wrong device mounted at /userdata/ota"
-test -n "$userdata_mount_device" || fail "Missing /userdata mount"
-test "$(readlink -f "$userdata_mount_device")" != "$ota_device" || fail "Userdata and OTA share a device"
+test "$userdata_device" != "$ota_device" || fail "Userdata and OTA share a device"
+check_mount() {
+    source_device=$(findmnt -rn -t ext4 -o SOURCE -M "$1") || fail "No ext4 mount at $1"
+    test "$(readlink -e "$source_device")" = "$2" || fail "Wrong device mounted at $1"
+}
+check_mount /userdata "$userdata_device"
+check_mount /userdata/ota "$ota_device"
+geometry=$(LC_ALL=C dumpe2fs -h "$ota_device")
+blocks=$(awk '/^Block count:/ {print $3}' <<<"$geometry")
+block_size=$(awk '/^Block size:/ {print $3}' <<<"$geometry")
+test "$block_size" -gt 0 || fail "Invalid OTA block size"
+test "$blocks" -eq "$((ota_bytes / block_size))" || fail "OTA filesystem did not fill its partition"
+available=$(stat -f -c '%a' /userdata/ota)
+unit=$(stat -f -c '%S' /userdata/ota)
+test "$((available * unit))" -ge "$(((641 + 16) * 1024 * 1024))" || fail "Less than 657 MiB available for OTA"
 df -h /userdata /userdata/ota
 /usr/lib/aico/abctl read /dev/disk/by-partlabel/misc
 /usr/lib/aico/ota status
@@ -65,7 +75,8 @@ df -h /userdata /userdata/ota
 - 出厂启动位于槽位 A。
 - `/proc/cmdline` 包含 `aico.slot_suffix=_a` 和 `root=PARTLABEL=rootfs_a`。
 - `/` 挂载自 `rootfs_a`（`/dev/mmcblk0p7`）；不存在 `/oem`。
-- `ota` 从扇区 `13772352` 一直延伸到 `mmcblk0` 末尾（在 7456 MiB 的设备上为 766,738,432 字节）。由于 ext4 占用部分空间，`df` 显示的容量会略小。
+- 内核使用 `blkdevparts`，而不是 GPT。`ota` 从扇区 `13772352` 一直延伸到 `mmcblk0` 末尾（在 7456 MiB 的设备上为 766,738,432 字节），无需为备份 GPT 预留扇区。
+- 首次启动扩容后，ext4 填满 OTA 分区，至少有 657 MiB 可用空间，满足 641 MiB 下载预算和 16 MiB 安全余量。
 - `/userdata/ota` 是 ext4 挂载，其来源解析为 `/dev/disk/by-partlabel/ota`，并且显示为独立于 `/userdata` 的文件系统。
 - 可以从字节偏移 `2048` 处正常解析 `misc` 元数据，槽位 A 为成功状态。
 - `/userdata/debian/ota/config.json` 存在，`ota status` 不报告缺少出厂基线。
