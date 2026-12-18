@@ -45,6 +45,7 @@ from runner.suite import load_suite
 try:
     from benchmark.runner.environment import (
         DEFAULT_MOBILEGYM_PARALLEL_ENVS,
+        DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
         EnvironmentManager,
         MobileGymEnvironment,
     )
@@ -65,6 +66,7 @@ try:
 except ImportError:
     from runner.environment import (
         DEFAULT_MOBILEGYM_PARALLEL_ENVS,
+        DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
         EnvironmentManager,
         MobileGymEnvironment,
     )
@@ -94,7 +96,6 @@ DEFAULT_DAEMON_IMAGE = "aico-agent-daemon:local"
 BENCHMARK_DOCKER_DIR = BENCHMARK_ROOT / "docker"
 AGENT_DAEMON_COMPOSE_FILE = BENCHMARK_DOCKER_DIR / "docker-compose.agent-daemon.yml"
 DEFAULT_DAEMON_READY_TIMEOUT_SEC = 90
-DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC = 120
 DOCKER_DIAGNOSTIC_TIMEOUT_SEC = 5
 DEFAULT_JUDGE_MODEL = JudgeConfig().model
 DEFAULT_JUDGE_BASE_URL = JudgeConfig().base_url

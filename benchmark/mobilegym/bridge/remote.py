@@ -18,6 +18,9 @@ from .actions import action_to_dict
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 600
 POOL_RETRY_SECONDS = 60
+# The service allows 90s for page admission, 75s for browser work and up to
+# 15s for cleanup. Keep the normal read deadline for input and screenshots.
+LOAD_TIMEOUT = httpx.Timeout(185, connect=5)
 
 
 class PhoneError(RuntimeError):
@@ -47,6 +50,7 @@ class RemotePhone:
         self.retry_seconds = retry_seconds
         self.on_replaced: Callable[[], None] | None = None
         self._replacement: asyncio.Task[None] | None = None
+        self._needs_capture = False
         self.commit = ""
         self.jpeg_quality = False
         self._client = client
@@ -65,7 +69,8 @@ class RemotePhone:
         started = time.monotonic()
         try:
             response = await self._client.request(
-                method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+                method, path, json=body, headers={"Authorization": f"Bearer {token}"},
+                timeout=LOAD_TIMEOUT if create or endpoint == "/reset" else self._client.timeout,
             )
         except httpx.TimeoutException as exc:
             if create and isinstance(exc, httpx.ConnectTimeout):
@@ -79,6 +84,8 @@ class RemotePhone:
             raise TimeoutError(f"MobileGym {endpoint or method} returned HTTP 504")
         if not response.is_success:
             raise PhoneError(endpoint or method, response.status_code, response.headers.get("Retry-After", ""))
+        if method == "GET" and endpoint.partition("?")[0] == "/screenshot" and response.content:
+            self._needs_capture = False
         return response
 
     async def allocate(self) -> None:
@@ -122,7 +129,9 @@ class RemotePhone:
             if self.commit:
                 self.commit, self.jpeg_quality = await _service_info(self._client)
             if self.on_replaced is not None:
-                # The service already resets a new session with empty app_ids.
+                # A heartbeat can finish the replacement before the next command.
+                # Keep the write barrier until a new screen was actually captured.
+                self._needs_capture = True
                 self.on_replaced()
                 logger.warning("MobileGym phone replaced. The new phone is on the home screen.")
         except BaseException:
@@ -173,7 +182,8 @@ class RemotePhone:
         async with self._request_lock:
             # A request may be queued behind a heartbeat or a replacement
             # that outlived a canceled Launcher command.
-            if self._replacement is not None or original_path != self._path:
+            if (self._replacement is not None or original_path != self._path
+                    or (self._needs_capture and method != "GET")):
                 return await self._after_launcher_replacement(method, endpoint, body)
             try:
                 await self._renew_if_due()

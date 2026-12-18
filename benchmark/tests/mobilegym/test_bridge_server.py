@@ -350,6 +350,8 @@ def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigg
             return httpx.Response(200)
         if path.endswith("/clipboard"):
             return httpx.Response(200, json={"text": "recovered"})
+        if path.endswith("/screenshot"):
+            return httpx.Response(200, content=PNG_BYTES)
         assert path.endswith("/route")
         return httpx.Response(200, json={"app": "launcher"})
 
@@ -373,7 +375,7 @@ def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigg
                 phone._renew_at = 0
                 keeper = asyncio.run_coroutine_threadsafe(phone.keep_alive(), owner.loop)
                 assert renewed.wait(timeout=2), "replacement must keep renewing"
-            if trigger == "tap":
+            if trigger in {"tap", "idle"}:
                 status, error = request_json(url, "POST", "/api/providers/mnk", {
                     "operation": "click", "click": {"x": 12, "y": 34},
                 })
@@ -383,6 +385,11 @@ def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigg
                 assert result["data"]["text"] == "recovered"
                 assert state.aico_app.result("read") == result
             assert request_json(url, "POST", "/route")[1]["data"]["app"] == "launcher"
+            # Reading a route must not unblock writes against the old screen.
+            with pytest.raises(RuntimeError, match="Capture the screen again"):
+                server.submit(phone.write_clipboard("stale"))
+            assert server.submit(phone.capture_png()) == PNG_BYTES
+            server.submit(phone.write_clipboard("fresh"))
             assert state.aico_app.status()["app_state"] == "active"
             assert state.active_episode_id == "chat" and not state.input.contact_active
             health = request_json(url, "GET", "/health")[1]["data"]

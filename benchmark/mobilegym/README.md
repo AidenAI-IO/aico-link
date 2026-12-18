@@ -51,8 +51,9 @@ benchmark action is never replayed. Launcher keeps idle chat sessions alive
 until the instance stops. On a missing lease (HTTP 404), Launcher acquires
 a fresh phone and restores the default Aico App. The bridge logs the
 replacement and retries read-only GET requests once. A pending tap, text
-input or other write fails with a prompt to capture the screen again. The
-new phone starts at the home screen with no data from the previous phone.
+input or other write fails with a prompt to capture the screen again.
+Writes remain blocked until a successful screenshot, including after a
+background renewal replaces the phone. The new phone starts at the home screen with no data from the previous phone.
 Recovery can continue after a command times out. Canceled commands are
 never replayed.
 
@@ -82,7 +83,10 @@ Agent Experiment defaults to two phones and rejects requests above the
 service capacity. A full service with no leases acquired (HTTP 429) or a
 drain (HTTP 503 with `Retry-After`) triggers a retry within the startup
 budget. A draining service always releases partial allocations first. CI allows 20 minutes including a final minute for
-startup and cleanup. Interactive clients normally retry for 60 seconds.
+startup and cleanup. The CLI and WebUI default to a 200-second startup
+budget including up to 140 seconds for retries. Each create or reset request
+allows 185 seconds for queueing, browser work, cleanup and transport.
+Input and screenshot deadlines are unchanged.
 A drain caps renewals at ten minutes from its start. Each replacement gets
 a fresh allocation budget (`--pool-retry-sec`), including retries for failed
 connections. The bridge advertises `setup_timeout_sec` in its health response

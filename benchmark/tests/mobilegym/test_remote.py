@@ -16,6 +16,11 @@ def test_lost_phone_is_only_replaced_during_reset():
         def serve(request):
             path = request.url.path
             calls.append((request.method, path))
+            read = request.extensions["timeout"]["read"]
+            if path == "/v1/sessions" or path.endswith("/reset"):
+                assert read >= 90 + 75 + 15
+            else:
+                assert read == client.timeout.read
             if path == "/v1/sessions":
                 assert request.headers["Authorization"] == "Bearer service"
                 name = next(leases)
