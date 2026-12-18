@@ -48,8 +48,12 @@ missing required value stops the run and names it.
 | `CONFIG_WEB_TENCENT_ASR_APP_ID` | variable | STT `tencent-asr` app ID |
 | `CONFIG_WEB_TENCENT_ASR_REGION` | variable, optional | default `ap-guangzhou` |
 | `CONFIG_WEB_ALICLOUD_TTS_MODEL` | variable, optional | default `qwen3-tts-flash-realtime` |
-| `CONFIG_WEB_QWEN_WORKSPACE_ID` | variable | Beijing workspace ID matching the API key, unless using a custom endpoint |
+| `CONFIG_WEB_QWEN_WORKSPACE_ID` | variable, optional | Beijing workspace ID; defaults to `ws-config-web-test` for mode switching only |
 | `CONFIG_WEB_QWEN_LIVE_ENDPOINT` | variable, optional | custom Qwen Live WebSocket endpoint |
+
+Group C validates the saved Qwen route, rejects a missing route or key, and
+switches modes. It does not open a Qwen voice session. The fixture workspace
+is not a production default or a test of provider connectivity.
 
 Only `results.json`, `summary.txt` and `key_problems.json` are uploaded; the
 rendered configuration and Agent logs are not. Key values, and the masked key
