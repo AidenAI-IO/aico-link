@@ -68,13 +68,22 @@ supervise() {
     unset child
     [[ -e stop ]] || sleep 2
   done
+  # Bash 3.2 skips the EXIT trap on implicit return from a background function.
+  exit 0
+}
+abort_startup() {
+  # The supervisor may have died before installing its own cleanup trap.
+  touch "$dir/stop" 2>/dev/null || true
+  wait "$supervisor" || true
+  cleanup
+  wait "$agent_pid" || true
 }
 supervise </dev/null >/dev/null 2>&1 &
 supervisor=$!
-trap 'touch "$dir/stop"' EXIT
+trap abort_startup EXIT
 for ((attempt=0; attempt<45; attempt++)); do
   kill -0 "$supervisor" 2>/dev/null || break
-  if [[ -S "$socket" ]] && curl --noproxy '*' -fs --max-time 3 "$url/health"; then
+  if [[ -S "$socket" ]] && curl --noproxy '*' -fs --max-time 3 "$url/health" && kill -0 "$supervisor" 2>/dev/null; then
     echo
     echo "url=$url" >> "$GITHUB_OUTPUT"
     echo "stop=$dir/stop" >> "$GITHUB_OUTPUT"
