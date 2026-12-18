@@ -63,7 +63,7 @@ def test_operation_attempt_resets_captures_and_releases_every_route(tmp_path, mo
         routes.append(kwargs["task_id"])
         if stage == "setup_error":
             raise RuntimeError("reset failed")
-        return {"ok": True}
+        return {"ok": True, "data": {"mobilegym_commit": "abc"}}
     def capture(url, path, **kwargs):
         lifecycle.append(path.name)
         assert kwargs["benchmark_task_id"] == routes[0]
@@ -97,6 +97,7 @@ def test_operation_attempt_resets_captures_and_releases_every_route(tmp_path, mo
             adapter.execute_operation("task", 10, tmp_path, stop, comparison_suite(SUITE).tasks[0])
     else:
         result = adapter.execute_operation("task", 10, tmp_path, stop, comparison_suite(SUITE).tasks[0])
+        assert result.metrics["mobilegym_commit"] == "abc"
         assert result.pre_screenshot.exists() and result.post_screenshot.exists()
         assert bool(result.environment_state_error) is (stage == "state_error")
         assert stop.is_set() is (stage == "release_error")

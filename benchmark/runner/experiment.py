@@ -332,6 +332,20 @@ Missing cost is unknown.</p>
 def write_experiment_results(suite: Suite, root: Path, agents: list[dict],
                              rows: dict[str, list[TaskResult]], repeats: int, manifest: dict,
                              *, changed_agent: str | None = None) -> None:
+    versions = sorted({value.strip() for items in rows.values() for row in items
+                       if isinstance(value := row.metrics.get("mobilegym_commit"), str) and value.strip()})
+    if versions:
+        manifest["mobilegym_commit"] = ", ".join(versions)
+    if len(versions) > 1:
+        # An earlier incremental save may have published a one-sided report.
+        # Suppress all agents together, even when each alone used one version.
+        manifest.update(status="incomplete", error="mobilegym_version_mixed")
+        (root / "comparison.json").unlink(missing_ok=True)
+        (root / "report.html").unlink(missing_ok=True)
+        for agent in agents:
+            (root / "runs" / agent["id"] / "report.html").unlink(missing_ok=True)
+        atomic_json(root / "manifest.json", manifest)
+        return
     for agent in agents:
         run_id = agent["id"]
         if changed_agent is not None and run_id != changed_agent:
@@ -342,6 +356,7 @@ def write_experiment_results(suite: Suite, root: Path, agents: list[dict],
             (directory / "suite.json").write_bytes(suite.source_bytes)
         run_manifest = {
             "experiment_id": manifest["id"], "run_id": run_id, "suite": suite.name,
+            **({"mobilegym_commit": versions[0]} if versions else {}),
             "suite_sha256": suite.sha256, "agent_model": agent.get("model", agent["kind"]),
             "agent": agent, "repeats": repeats, "metrics_k": repeats,
             "judge_config": manifest.get("judge_config"), "started_at": manifest["created_at"],
@@ -485,6 +500,8 @@ def run_experiment(suite: Suite, root: Path, agents: list[dict], adapters: dict[
         if stop.is_set():
             return
         with lock:
+            if manifest["status"] == "incomplete":
+                return
             active[index] = {"agent_id": agent_id, "task_id": task.id, "attempt": attempt, "started_at": now_iso()}
             manifest["stage"] = "Executing task"
             publish_active()
@@ -507,22 +524,47 @@ def run_experiment(suite: Suite, root: Path, agents: list[dict], adapters: dict[
         except Exception as exc:
             row = skipped_task_result(suite, task, attempt, artifacts, agent_id, str(exc))
             row.metrics.update(adapter_error=str(exc), agent_eligible=False, failure_class="adapter")
+            # Scoring or preparation can fail after a successful phone setup.
+            try:
+                setup = json.loads((artifacts / "setup.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                setup = None
+            data = setup.get("data") if isinstance(setup, dict) else None
+            if isinstance(data, dict) and data.get("mobilegym_commit"):
+                row.metrics["mobilegym_commit"] = data["mobilegym_commit"]
         with lock:
             rows[agent_id].append(row)
             active.pop(index, None)
             save(agent_id)
             publish_active()
 
-    with lock:
+    for pass_number in (1, 2):
         save()
-    # One worker keeps the original sequential schedule; more overlap blocks in order.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency),
-                                               thread_name_prefix="experiment") as executor:
-        for future in [executor.submit(run_attempt, index, *item) for index, item in enumerate(schedule)]:
-            future.result()
-    with lock:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, concurrency),
+                                                   thread_name_prefix="experiment") as executor:
+            for future in [executor.submit(run_attempt, index, *item) for index, item in enumerate(schedule)]:
+                future.result()
         manifest.pop("current_attempt", None)
         manifest.pop("current_attempts", None)
+        if manifest["status"] != "incomplete":
+            break
+        # Wait for in-flight routes to release before moving their artifacts.
+        # Retry the entire paired schedule once with a fresh results directory.
+        rejected = root / f"mixed-{pass_number}"
+        (root / "runs").rename(rejected)
+        for agent_id, items in rows.items():
+            write_jsonl(rejected / agent_id / "results.jsonl", items)
+            items.clear()
+        manifest.setdefault("rejected_mobilegym_versions", []).append(manifest["mobilegym_commit"])
+        manifest.update(completed=0, stage="Incomplete")
+        if pass_number == 2 or stop.is_set():
+            manifest["finished_at"] = now_iso()
+            atomic_json(root / "manifest.json", manifest)
+            return manifest
+        manifest.pop("mobilegym_commit")
+        manifest.pop("error")
+        manifest.update(status="running", stage="Retrying after a MobileGym version change")
+    with lock:
         manifest["stage"] = "Finished"
         manifest["status"] = "canceled" if stop.is_set() else "completed"
         manifest["finished_at"] = now_iso()
@@ -758,7 +800,8 @@ class ExperimentManager:
                     return
                 run_experiment(suite, root, manifest["agents"], adapters, manifest["repeats"], manifest["seed"], stop,
                                manifest, judge_cfg, concurrency=manifest.get("concurrency", 1))
-                if judge_cfg is not None and not stop.is_set() and _has_judge_errors(root, manifest["agents"]):
+                if (manifest["status"] == "completed" and judge_cfg is not None and not stop.is_set()
+                        and _has_judge_errors(root, manifest["agents"])):
                     manifest["stage"] = "Retrying Judge errors"
                     atomic_json(root / "manifest.json", manifest)
                     try:

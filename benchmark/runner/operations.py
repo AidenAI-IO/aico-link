@@ -119,8 +119,11 @@ class OperationAdapter:
                 aico_app=task.aico_app, initial_state=task.initial_state,
             )
             (artifacts / "setup.json").write_text(json.dumps(setup), encoding="utf-8")
+            data = (setup or {}).get("data")
+            commit = data.get("mobilegym_commit") if isinstance(data, dict) else None
+            setup_metrics = {"mobilegym_commit": commit} if commit else {}
             if stop.is_set():
-                return Execution(canceled=True)
+                return Execution(canceled=True, metrics=setup_metrics)
             # The same frozen preparer runs before either evaluated harness.
             # Separate daemons prevent preparation memory from leaking to Aiden.
             steps = preparation_steps(self.global_reset) + preparation_steps(task.setup)
@@ -137,7 +140,7 @@ class OperationAdapter:
                     benchmark_task_id=route, select_tools=self.select_tools,
                 )
                 if prepared.canceled or stop.is_set():
-                    return Execution(canceled=True)
+                    return Execution(canceled=True, metrics=setup_metrics)
                 (directory / "history.json").write_text(json.dumps(prepared.history, ensure_ascii=False), encoding="utf-8")
                 if prepared.timed_out or prepared.metrics.get("agent_error"):
                     raise ValueError("Shared environment preparation failed; inspect preparation artifacts")
@@ -156,6 +159,7 @@ class OperationAdapter:
                     prompt, timeout, artifacts, stop, environment_url=self.environment_url,
                     benchmark_task_id=route, external=self.external, select_tools=self.select_tools,
                 )
+            result.metrics.update(setup_metrics)
             result.pre_screenshot = pre
             if not result.canceled and task.environment_assertions:
                 try:

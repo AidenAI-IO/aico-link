@@ -580,7 +580,8 @@ def run_one_task(
             raise ValueError("scenario tasks do not support device setup callbacks")
         from runner.scenario import execute_scenario
         return execute_scenario(client, suite, task, attempt, artifact_dir, run_id,
-                                environment_url or "", judge_cfg, benchmark_task_id, fixture_token)
+                                environment_url or "", judge_cfg, benchmark_task_id, fixture_token,
+                                setup_timeout_sec=setup_timeout_sec)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     started = now_iso()
     started_mono = time.monotonic()

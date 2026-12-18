@@ -517,3 +517,32 @@ def test_report_shows_overview_matrix_task_badges_and_exclusions(tmp_path):
     assert "<td>Aiden</td>" in report and "badge pass" in report
     # Matched pairs stay in comparison.json for scripts and the CI summary.
     assert json.loads((tmp_path / "comparison.json").read_text())["pairwise"][0]["eligible_pairs"] == 1
+
+
+@pytest.mark.parametrize("retry_mixed", [True, False])
+def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, retry_mixed):
+    calls = []
+    versions = iter(["abc", "def", "def", "ghi" if retry_mixed else "def"])
+
+    class VersionedAgent(FakeAgent):
+        def execute_operation(self, *args):
+            result = super().execute_operation(*args)
+            result.metrics["mobilegym_commit"] = next(versions)
+            return result
+
+    agents = [{"id": "aiden", "kind": "aiden"}, {"id": "pi", "kind": "pi"}]
+    adapters = {a["id"]: VersionedAgent(calls, a["id"]) for a in agents}
+    result = run_experiment(tiny_suite(), tmp_path, agents, adapters, 1, 42, threading.Event(),
+                            manifest(), JudgeConfig())
+    assert len(calls) == 4
+    assert result["rejected_mobilegym_versions"][0] == "abc, def"
+    assert result["status"] == ("incomplete" if retry_mixed else "completed")
+    for name in ("comparison.json", "report.html"):
+        assert (tmp_path / name).is_file() == (not retry_mixed)
+    if retry_mixed:
+        assert not (tmp_path / "runs").exists()
+        assert result["error"] == "mobilegym_version_mixed"
+    else:
+        for agent in agents:
+            row = json.loads((tmp_path / "runs" / agent["id"] / "results.jsonl").read_text())
+            assert row["metrics"]["mobilegym_commit"] == "def"

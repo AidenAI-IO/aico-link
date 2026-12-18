@@ -31,7 +31,8 @@ uv run --locked python -m runner start-mobilegym-env --envs 2 --phone-api-timing
 
 Pass the printed `environment_url` to the runner with `--environment-url`.
 The Agent container uses `docker_environment_url`. Run the printed
-`stop_command` to stop the bridge and release its phones. To manage the
+`stop_command` to remove that launch’s lifetime file. The bridge checks
+it every two seconds, then stops and releases its phones. To manage the
 bridge interactively, use `uv run --locked python -m runner webui` and
 select **Start MobileGym**. Use the task screen for screenshots.
 
@@ -41,8 +42,9 @@ Keep this unauthenticated bridge on a trusted host.
 
 Each slot leases one phone. Check `GET /health` for API v1 and authenticated
 `GET /v1/capacity` for available slots. A partial allocation releases all
-successful leases. Benchmark phones renew on use and expire after ten idle
-minutes. Only a new setup can replace a lost benchmark phone. A failed
+successful leases. A running bridge renews leases even while tasks are idle.
+If the bridge dies, its leases expire within ten minutes. Only a new setup
+can replace a lost benchmark phone. A failed
 benchmark action is never replayed. Launcher keeps idle chat sessions alive
 until the instance stops. On a missing lease (HTTP 404), Launcher acquires
 a fresh phone and restores the default Aico App. The bridge logs the
@@ -56,6 +58,11 @@ never replayed.
 
 Benchmark, Agent Experiment and Auto-Improve use the repository secret
 `MOBILEGYM_API_KEY` and either an SSH tunnel or a private API URL (see below).
+Auto-Improve can reproduce daemon-only cases on earlier revisions whose
+image preparer requires a MobileGym log path. MobileGym cases require a
+revision with the standalone bridge. Auto-Improve rejects legacy simulator
+revisions before building an image for those cases.
+
 Jobs that run only MobileGym check capacity before building the daemon.
 For mixed Benchmark jobs, the case driver checks capacity on each pass.
 If the check fails, it records `mobilegym_setup_failed` for the affected cases
@@ -91,6 +98,12 @@ discarded regular attempt, the workflow artifact includes `manifest.json`,
 `runs/mixed-<run-id>-<attempt>/`. Gate retries keep their original pass
 directories. If the first attempt spans two versions and the retry passes,
 the gate excludes the task from its list of flaky results.
+
+Agent Experiment applies the same rule across all agents. If two versions
+appear, it discards the comparison and reruns the entire paired schedule
+once. A second mixed pass leaves the experiment incomplete with no published
+comparison. Rejected attempts stay in separate `mixed-1` and `mixed-2`
+directories outside the current runs.
 
 Manual Benchmark runs with `validation_only` skip Langfuse telemetry and
 publication and require no Langfuse credentials. Agent and Judge credentials
