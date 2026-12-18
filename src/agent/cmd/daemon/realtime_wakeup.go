@@ -2141,10 +2141,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	watchdog := realtimeResponseWatchdog{timeout: idleTimeout}
 	defer watchdog.stop()
 	type foregroundTool struct {
-		call   realtimevoice.Event
-		turnID string
-		record bool
-		cancel context.CancelFunc
+		call     realtimevoice.Event
+		turnID   string
+		inputSeq uint64
+		record   bool
+		cancel   context.CancelFunc
 	}
 	foregroundTools := make(map[string]foregroundTool)
 	cancelToolCall := func(tool foregroundTool) {
@@ -2215,10 +2216,109 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// still plays; clients that saw it would reload a history that lacks the
 	// reply and drop the bubble until it is saved.
 	var deferredAssistantFinal *realtimevoice.Event
+	var responseUpdateIDs []string
+	var pendingResponseUpdateIDs []string
 	// responseDiscarded marks a response the session cancelled by policy, such
 	// as an answer to noise. Unlike one the user interrupted, it is not saved.
 	responseDiscarded := false
 	interruptedSuffix := realtimeInterruptedReplySuffix(cfg.LocaleOrDefault())
+	// turnTouchedTaskIDs are create/cancel/update targets from the mutate turn.
+	// The result gate only drops freeform on that same user input turn (tool
+	// continuation included). A later user turn may chitchat while the worker
+	// still runs; false follow-up claims are out of scope for this latch.
+	var turnTouchedTaskIDs []string
+	// outcomeSuppressArmed waits for the mutate-tool response to finish so an
+	// in-flight ack can play. outcomeSuppressLatched then drops freeform until
+	// the user starts a new input turn or touched work goes terminal.
+	var outcomeSuppressArmed bool
+	var outcomeSuppressLatched bool
+	var outcomeSuppressInputSeq uint64
+	taskQuery := func(id string) (agenttask.Task, bool) {
+		if tasks == nil {
+			return agenttask.Task{}, false
+		}
+		return tasks.Query(id)
+	}
+	pruneTouchedTasks := func() {
+		turnTouchedTaskIDs = realtimePruneTouchedTaskIDs(turnTouchedTaskIDs, taskQuery)
+		if len(turnTouchedTaskIDs) == 0 {
+			outcomeSuppressArmed = false
+			outcomeSuppressLatched = false
+		}
+	}
+	noteTouchedTaskID := func(id string, inputSeq uint64) {
+		id = strings.TrimSpace(id)
+		// Only accept mutates from the user turn that issued the tool call.
+		if id == "" || inputSeq != turnState.inputTurnSequence {
+			return
+		}
+		pruneTouchedTasks()
+		if slices.Contains(turnTouchedTaskIDs, id) {
+			return
+		}
+		turnTouchedTaskIDs = append(turnTouchedTaskIDs, id)
+	}
+	touchedTasksUnfinished := func() bool {
+		pruneTouchedTasks()
+		return realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(turnTouchedTaskIDs, taskQuery))
+	}
+	armOutcomeSuppress := func() {
+		if !touchedTasksUnfinished() {
+			outcomeSuppressArmed = false
+			outcomeSuppressLatched = false
+			return
+		}
+		outcomeSuppressInputSeq = turnState.inputTurnSequence
+		// If the tool-bearing response already ended (common when the provider
+		// completes before tool results return), drop freeform from here on.
+		if turnState.responseActive || turnState.responseTerminalPending {
+			outcomeSuppressArmed = true
+			outcomeSuppressLatched = false
+			logging.Infof("agent", "realtime", "Result gate armed: waiting for response end before dropping freeform ids=%v", turnTouchedTaskIDs)
+			return
+		}
+		outcomeSuppressArmed = false
+		outcomeSuppressLatched = true
+		logging.Infof("agent", "realtime", "Result gate active: dropping later freeform for unfinished touched tasks ids=%v", turnTouchedTaskIDs)
+	}
+	activateOutcomeSuppressAfterResponse := func() {
+		if !outcomeSuppressArmed {
+			return
+		}
+		outcomeSuppressArmed = false
+		if !touchedTasksUnfinished() {
+			outcomeSuppressLatched = false
+			return
+		}
+		outcomeSuppressLatched = true
+		logging.Infof("agent", "realtime", "Result gate active after response end: dropping later freeform ids=%v", turnTouchedTaskIDs)
+	}
+	// suppressUnverifiedOutcomeSpeech drops freeform only on the mutate input
+	// turn after the tool-bearing response ends. New user speech/chat is not
+	// silenced while the worker runs. Task-update and notification speech stay
+	// audible.
+	suppressUnverifiedOutcomeSpeech := func() bool {
+		if activeNotificationToken != "" || len(responseUpdateIDs) > 0 || len(pendingResponseUpdateIDs) > 0 {
+			return false
+		}
+		if !outcomeSuppressLatched && !outcomeSuppressArmed {
+			return false
+		}
+		// Later user turns may chitchat; do not hold the latch across them.
+		if turnState.inputTurnSequence != outcomeSuppressInputSeq {
+			return false
+		}
+		if !touchedTasksUnfinished() {
+			outcomeSuppressLatched = false
+			outcomeSuppressArmed = false
+			return false
+		}
+		// Still inside the mutate-tool response: let the in-flight ack play.
+		if outcomeSuppressArmed && (turnState.responseActive || turnState.responseTerminalPending) {
+			return false
+		}
+		return outcomeSuppressLatched
+	}
 	// saveAssistantReply stores the current response's text once. An
 	// interrupted reply is kept, marked as such, so the user still sees what
 	// was said and the model knows it was cut off.
@@ -2235,6 +2335,17 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		if interrupted {
 			text += interruptedSuffix
+		}
+		if !interrupted && suppressUnverifiedOutcomeSpeech() {
+			logging.Infof("agent", "realtime", "Result gate dropped freeform reply for unfinished touched tasks: ids=%v original=%q", turnTouchedTaskIDs, text)
+			responseText.Reset()
+			responseTranscript.Reset()
+			chatText.Reset()
+			chatTranscript.Reset()
+			assistantPersisted = true
+			realtimeResponseUsage = messages.Usage{}
+			hasRealtimeResponseUsage = false
+			return nil
 		}
 		var usage *messages.Usage
 		if hasRealtimeResponseUsage {
@@ -2266,8 +2377,6 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	var sleep realtimeSleepState
 	defer sleep.stopDrain()
 	collaboration, _ := sink.(*agent.CollaborationRecorder)
-	var responseUpdateIDs []string
-	var pendingResponseUpdateIDs []string
 	var responseRequestID string
 	var pendingResponseRequestID string
 	currentTurnID := ""
@@ -2747,6 +2856,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	startChat := func(command realtimeChatCommand) error {
 		activeChat = &command
 		currentTurnID = command.request.RequestID
+		// Each typed chat is its own user turn; the result gate does not follow
+		// into this follow-up so chitchat stays audible while the worker runs.
+		turnState.inputTurnSequence++
+		pruneTouchedTasks()
 		turnState.recall = realtimeRecallInput{before: time.Now()}
 		recordForeground(streamcontract.EventTurnCommitted, map[string]string{"text": command.request.Message}, "", nil)
 		watchdog.stop()
@@ -2938,6 +3051,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return fmt.Errorf("realtime provider %s cannot send tool results", providerName)
 			}
 			semanticEmitter.emitToolResult(call, tool.turnID, result.output, result.isError)
+			// Arm before sendRealtimeToolResult: providers often continue as soon
+			// as they see the tool output, and a later arm loses the race to
+			// freeform "already done" claims on the continuation response.
+			if taskID, ok := realtimeMutateTaskID(call.Name, call.Arguments, result.output, result.isError); ok {
+				noteTouchedTaskID(taskID, tool.inputSeq)
+				armOutcomeSuppress()
+			}
 			if err := sendRealtimeToolResult(ctx, toolResultSender, imageToolResultSender, result); err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("send realtime tool result: %w", err))
 			}
@@ -3298,6 +3418,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						// Private reminders are audio only, not chat history.
 						continue
 					}
+					if suppressUnverifiedOutcomeSpeech() {
+						continue
+					}
 					if chat := chatOutput(); chat != nil {
 						if recordRealtimeFinalTranscript(event.Text, &responseTranscript, &chatText, &chatTranscript) {
 							chatMode = "transcript"
@@ -3427,6 +3550,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if activeNotificationToken != "" || responseSuppressed {
 					continue
 				}
+				if suppressUnverifiedOutcomeSpeech() {
+					// Drop unverified freeform text at the egress; task-update
+					// speech is excluded by suppressUnverifiedOutcomeSpeech.
+					continue
+				}
 				if !supportsText && (!turnState.responseActive || playback.suppressDeltas) {
 					if err := ensureImplicitRealtimeResponse(&turnState.responseActive, &assistantPersisted, &responseText, &responseTranscript, &playback, playbackAudio, outputFormat); err != nil {
 						return err
@@ -3473,6 +3601,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					continue
 				}
 				if responseSuppressed || suppressedNotificationResponsePending || hasSuppressedNotificationResponse(suppressedNotificationResponseIDs, event.ResponseID) {
+					continue
+				}
+				if suppressUnverifiedOutcomeSpeech() {
+					if len(event.PCM) > 0 {
+						watchdog.progress()
+					}
 					continue
 				}
 				if !supportsText {
@@ -3529,7 +3663,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				toolCtx = agenttask.WithCause(toolCtx, agenttask.Cause{TurnID: currentTurnID, ResponseID: event.ResponseID, CallID: event.CallID})
 				// A later response may be active by the time this tool finishes.
 				notification := activeNotificationToken != "" || suppressedNotificationResponsePending || hasSuppressedNotificationResponse(suppressedNotificationResponseIDs, event.ResponseID)
-				foregroundTools[event.CallID] = foregroundTool{call: event, turnID: currentTurnID, record: !notification, cancel: cancelTool}
+				foregroundTools[event.CallID] = foregroundTool{
+					call:     event,
+					turnID:   currentTurnID,
+					inputSeq: turnState.inputTurnSequence,
+					record:   !notification,
+					cancel:   cancelTool,
+				}
 				watchdog.progress()
 				if info.Capabilities.ExplicitToolContinuation {
 					toolTracker.start(event.ResponseID)
@@ -3587,6 +3727,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					logging.Warnf("agent", "realtime", "Ignoring stale terminal response event: response_id=%s active_response_id=%s", event.ResponseID, turnState.responseID)
 					continue
 				}
+				activateOutcomeSuppressAfterResponse()
 				wasCanceled := cancelPending || event.Kind == realtimevoice.EventResponseCancelled
 				// emitTerminal sends the reply's final transcript, unless the
 				// response was cut off, and then the terminal event. It runs once

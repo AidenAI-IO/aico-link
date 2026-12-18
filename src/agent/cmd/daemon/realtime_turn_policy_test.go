@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agenttask"
 )
 
 func TestRealtimeUserTranscriptIsEmpty(t *testing.T) {
@@ -58,6 +59,93 @@ func TestRealtimeConversationExitIntent(t *testing.T) {
 		if got := realtimeConversationExitIntent(tc.text); got != tc.want {
 			t.Fatalf("realtimeConversationExitIntent(%q) = %t, want %t", tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestRealtimeShouldSuppressUnverifiedOutcome(t *testing.T) {
+	t.Parallel()
+	queued := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusQueued}}
+	running := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusRunning}}
+	completed := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusCompleted}}
+	cancelled := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusCancelled}}
+	failed := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusFailed}}
+
+	for _, tasks := range [][]agenttask.Task{queued, running} {
+		if !realtimeShouldSuppressUnverifiedOutcome(tasks) {
+			t.Fatalf("touched unfinished must suppress: tasks=%+v", tasks)
+		}
+	}
+	for _, tasks := range [][]agenttask.Task{nil, completed, cancelled, failed} {
+		if realtimeShouldSuppressUnverifiedOutcome(tasks) {
+			t.Fatalf("touched terminal/empty must not suppress: tasks=%+v", tasks)
+		}
+	}
+	alipayQueued := []agenttask.Task{{ID: "alipay", Status: agenttask.StatusQueued}}
+	if !realtimeShouldSuppressUnverifiedOutcome(alipayQueued) {
+		t.Fatal("touched alipay unfinished must suppress")
+	}
+	if realtimeShouldSuppressUnverifiedOutcome(nil) {
+		t.Fatal("no touched tasks must not suppress")
+	}
+}
+
+func TestRealtimeMutateTaskIDAndResolve(t *testing.T) {
+	t.Parallel()
+	id, ok := realtimeMutateTaskID(realtimeCreateTaskTool, `{}`, `{"id":"t-create","status":"queued"}`, false)
+	if !ok || id != "t-create" {
+		t.Fatalf("create id = %q ok=%t", id, ok)
+	}
+	id, ok = realtimeMutateTaskID(realtimeCancelTaskTool, `{"task_id":"t-cancel"}`, `{"status":"cancelled"}`, false)
+	if !ok || id != "t-cancel" {
+		t.Fatalf("cancel id = %q ok=%t", id, ok)
+	}
+	if _, ok := realtimeMutateTaskID(realtimeCreateTaskTool, `{}`, `{"id":"t"}`, true); ok {
+		t.Fatal("error create must not count as touch")
+	}
+	if _, ok := realtimeMutateTaskID(realtimeQueryTaskTool, `{"task_id":"t"}`, `{}`, false); ok {
+		t.Fatal("query must not count as mutate touch")
+	}
+
+	store := map[string]agenttask.Task{
+		"wechat": {ID: "wechat", Status: agenttask.StatusRunning},
+		"alipay": {ID: "alipay", Status: agenttask.StatusQueued},
+	}
+	query := func(id string) (agenttask.Task, bool) {
+		task, ok := store[id]
+		return task, ok
+	}
+	touched := realtimeResolveTouchedTasks([]string{"alipay", "missing", "alipay"}, query)
+	if len(touched) != 1 || touched[0].ID != "alipay" || touched[0].Status != agenttask.StatusQueued {
+		t.Fatalf("resolve = %+v", touched)
+	}
+}
+
+func TestRealtimePruneTouchedTaskIDsDropsTerminal(t *testing.T) {
+	t.Parallel()
+	store := map[string]agenttask.Task{
+		"delivery": {ID: "delivery", Status: agenttask.StatusRunning},
+		"done":     {ID: "done", Status: agenttask.StatusCompleted},
+	}
+	query := func(id string) (agenttask.Task, bool) {
+		task, ok := store[id]
+		return task, ok
+	}
+
+	kept := realtimePruneTouchedTaskIDs([]string{"delivery", "done", "missing", "delivery"}, query)
+	if len(kept) != 1 || kept[0] != "delivery" {
+		t.Fatalf("prune = %v, want [delivery]", kept)
+	}
+	if !realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(kept, query)) {
+		t.Fatal("unfinished touch must suppress on the mutate turn")
+	}
+
+	store["delivery"] = agenttask.Task{ID: "delivery", Status: agenttask.StatusCancelled}
+	kept = realtimePruneTouchedTaskIDs(kept, query)
+	if len(kept) != 0 {
+		t.Fatalf("after terminal prune = %v, want empty", kept)
+	}
+	if realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(kept, query)) {
+		t.Fatal("terminal touch must release the gate")
 	}
 }
 
