@@ -263,10 +263,8 @@ def _stop_phone_bridge(pid: int, lifetime_file: str | None = None) -> None:
         fd = None
     try:
         if lifetime_file:
-            try:
-                Path(lifetime_file).unlink()
-            except FileNotFoundError:
-                return
+            # The bridge can remove the file before it finishes releasing leases.
+            Path(lifetime_file).unlink(missing_ok=True)
         else:
             os.kill(pid, signal.SIGTERM)
         if fd is not None:

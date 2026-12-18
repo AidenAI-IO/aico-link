@@ -627,7 +627,8 @@ def test_phone_service_key_only_reaches_mobilegym_bridge(monkeypatch):
 
 @pytest.mark.skipif(run_case_module.sys.platform != "linux", reason="Linux CI process lifecycle")
 @pytest.mark.parametrize("fallback", [False, True])
-def test_ci_waits_for_detached_bridge_to_release_phones(tmp_path, monkeypatch, fallback):
+@pytest.mark.parametrize("already_stopping", [False, True])
+def test_ci_waits_for_detached_bridge_to_release_phones(tmp_path, monkeypatch, fallback, already_stopping):
     import subprocess
     import sys
 
@@ -645,12 +646,18 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 print("ready", flush=True)
+if sys.argv[2] == "True":
+    stop()
 signal.pause()
 """
-    with subprocess.Popen([sys.executable, "-c", program, str(released)], stdout=subprocess.PIPE) as bridge:
+    with subprocess.Popen([sys.executable, "-c", program, str(released), str(already_stopping)],
+                          stdout=subprocess.PIPE) as bridge:
         try:
             assert bridge.stdout.readline() == b"ready\n"
-            run_case_module._stop_service({"type": "mobilegym-env", "pid": bridge.pid})
+            service = {"type": "mobilegym-env", "pid": bridge.pid}
+            if already_stopping:
+                service["lifetime_file"] = str(tmp_path / "already-removed")
+            run_case_module._stop_service(service)
             assert released.exists()
         finally:
             if bridge.poll() is None:

@@ -93,7 +93,10 @@ def _wrote_tool_call_as_text(run_dir: Path, row: dict) -> bool:
     return bool(TEXT_TOOL_CALL.fullmatch(str(trace.get("final_response") or "")))
 
 
-def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
+def _task_statuses(run_dir: Path) -> dict[str, list[str]] | None:
+    """Return None when the whole pass is invalid, including unrecorded tasks."""
+    if mixed_mobilegym_run(run_dir):
+        return None
     statuses: dict[str, list[str]] = {}
     try:
         lines = (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
@@ -116,10 +119,6 @@ def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
         elif status == "failed" and _wrote_tool_call_as_text(run_dir, row):
             status = "model_format"
         statuses.setdefault(str(row["task_id"]), []).append(status)
-    # The gate reads results independently of the case driver's exit code,
-    # including when it judges downloaded artifacts on another runner.
-    if mixed_mobilegym_run(run_dir):
-        return {task_id: [MOBILEGYM_VERSION_MIXED] for task_id in statuses}
     return statuses
 
 
@@ -138,6 +137,10 @@ def judge(
         for task_id in case.task_ids:
             statuses: list[str] = []
             for results in per_pass:
+                if results is None:
+                    if "passed" not in statuses:
+                        statuses.append(MOBILEGYM_VERSION_MIXED)
+                    continue
                 found = results.get(task_id)
                 if found:
                     statuses.extend(found)

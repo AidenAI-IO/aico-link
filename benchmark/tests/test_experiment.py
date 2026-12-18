@@ -536,6 +536,13 @@ def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, re
                             manifest(), JudgeConfig())
     assert len(calls) == 4
     assert result["rejected_mobilegym_versions"][0] == "abc, def"
+    for number in range(1, 3 if retry_mixed else 2):
+        for agent in agents:
+            archived = tmp_path / f"mixed-{number}" / agent["id"]
+            row = json.loads((archived / "results.jsonl").read_text())
+            artifacts = Path(row["artifact_dir"])
+            assert artifacts.is_relative_to(archived)
+            assert (artifacts / "history.json").is_file()
     assert result["status"] == ("incomplete" if retry_mixed else "completed")
     for name in ("comparison.json", "report.html"):
         assert (tmp_path / name).is_file() == (not retry_mixed)
@@ -546,3 +553,4 @@ def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, re
         for agent in agents:
             row = json.loads((tmp_path / "runs" / agent["id"] / "results.jsonl").read_text())
             assert row["metrics"]["mobilegym_commit"] == "def"
+            assert Path(row["artifact_dir"]).is_relative_to(tmp_path / "runs" / agent["id"])

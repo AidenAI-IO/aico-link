@@ -551,8 +551,11 @@ def run_experiment(suite: Suite, root: Path, agents: list[dict], adapters: dict[
         # Wait for in-flight routes to release before moving their artifacts.
         # Retry the entire paired schedule once with a fresh results directory.
         rejected = root / f"mixed-{pass_number}"
-        (root / "runs").rename(rejected)
+        runs = root / "runs"
+        runs.rename(rejected)
         for agent_id, items in rows.items():
+            for row in items:
+                row.artifact_dir = str(rejected / Path(row.artifact_dir).relative_to(runs))
             write_jsonl(rejected / agent_id / "results.jsonl", items)
             items.clear()
         manifest.setdefault("rejected_mobilegym_versions", []).append(manifest["mobilegym_commit"])
