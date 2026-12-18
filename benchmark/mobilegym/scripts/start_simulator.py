@@ -39,7 +39,8 @@ async def run_simulator(args: argparse.Namespace) -> int:
     try:
         key = os.getenv("MOBILEGYM_API_KEY", "")
         async with remote_phones(
-            args.phone_api_url, key, args.parallel_envs, retry_seconds=args.pool_retry_sec
+            args.phone_api_url, key, args.parallel_envs, retry_seconds=args.pool_retry_sec,
+            allow_partial=args.allow_partial,
         ) as phones:
             keepers = [asyncio.create_task(p.keep_alive()) for p in phones]
             try:
@@ -151,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=int(os.getenv("MOBILEGYM_PARALLEL_ENVS", "1")),
         help="Number of MobileGym envs behind one bridge (default: 1)",
     )
+    mobilegym.add_argument("--allow-partial", action="store_true")
     mobilegym.add_argument("--pool-retry-sec", type=int, help="Retry budget for phone allocation")
     bridge = parser.add_argument_group("Bridge server")
     bridge.add_argument("--parent-pid", type=int, help=argparse.SUPPRESS)

@@ -105,6 +105,8 @@ class BridgeServer:
         self._thread: threading.Thread | None = None
         self.base_url = ""
         self.tools_api = ToolsAPIHandler(self.router, request_timeout_sec)
+        # MNK returns an acknowledgement. The Agent requests its own frame separately.
+        self.mnk_tools = ToolsAPIHandler(self.router, request_timeout_sec, capture=False)
         self.setup_tokens = SetupTokenRegistry()
         self.default_aico_app = default_aico_app
         self.setup_timeout_sec = request_timeout_sec
@@ -246,6 +248,8 @@ def _handler_for(bridge: BridgeServer):
                     self._handle_episode_end(payload)
                 elif path == "api/setup":
                     self._handle_setup(payload)
+                elif path == "api/prepare":
+                    self._handle_prepare(payload)
                 elif path in {"api/release", "release"}:
                     self._handle_release()
                 elif path == "state":
@@ -349,6 +353,29 @@ def _handler_for(bridge: BridgeServer):
                 result = setup()
             self._send_json(200, bridge_ok(result))
 
+        def _handle_prepare(self, payload: dict[str, Any]) -> None:
+            if payload.get("recipe") != "mobilegym_sparse_home" or payload.get("params", {}) != {}:
+                raise ValueError("unsupported MobileGym preparation recipe or parameters")
+            task_id = benchmark_task_id_from_headers(self.headers)
+            state = bridge.router.existing_state_for_task_id(task_id)
+            if state is None:
+                raise StaleEpisodeError("missing task")
+            episode_id = state.require_active(state.active_episode_id)
+
+            async def prepare(env: Any) -> dict[str, Any]:
+                state.require_active(episode_id)
+                if bridge.router.existing_state_for_task_id(task_id) is not state:
+                    raise StaleEpisodeError("task released")
+                result = await env.os_operation({"type": "prepare_home"})
+                data = result.get("data")
+                page = data.get("page") if isinstance(data, dict) else None
+                if result.get("error") or type(page) is not int or page < 0:
+                    raise ValueError("MobileGym could not confirm a suitable home page")
+                return {"recipe": payload["recipe"], "page": page}
+
+            result = bridge.submit_to_state(state, state.run_env(prepare))
+            self._send_json(200, bridge_ok(result))
+
         def _handle_release(self) -> None:
             task_id = benchmark_task_id_from_headers(self.headers)
             state = bridge.router.existing_state_for_task_id(task_id)
@@ -403,25 +430,30 @@ def _handler_for(bridge: BridgeServer):
             quality = screenshot_quality(payload) or 80
 
             async def get_frame(env: Any) -> dict[str, Any]:
-                if hasattr(env, "capture_png"):
+                width = height = None
+                current_format = ""
+                if hasattr(env, "capture_frame"):
+                    image = await env.capture_frame(requested_format, quality)
+                elif hasattr(env, "capture_png"):
                     image = await env.capture_png()
-                    screenshot = encode_screenshot(image, mime_type="image/png")
                 else:
                     observation = await _maybe_await(env.get_observation())
                     screenshot = _encode_observation_screenshot(observation)
                     image = base64.b64decode(screenshot["data"])
+                    width, height = screenshot["width"], screenshot["height"]
+                    current_format = screenshot["format"]
                 seq = int(getattr(state, "_screenshot_seq", 0)) + 1
                 state._screenshot_seq = seq
                 image, pixel_format = encode_image_as_format(
                     image,
-                    str(screenshot.get("format") or ""),
+                    current_format,
                     requested_format,
                     quality,
                 )
                 return encode_provider_frame(
                     image,
-                    width=int(screenshot["width"]),
-                    height=int(screenshot["height"]),
+                    width=width,
+                    height=height,
                     pixel_format=pixel_format,
                     backend="mobilegym",
                     seq=seq,
@@ -441,7 +473,7 @@ def _handler_for(bridge: BridgeServer):
                 return
             status, response = execute_mnk_request(
                 payload,
-                lambda tool_name, tool_input: bridge.tools_api._submit_tool_call(
+                lambda tool_name, tool_input: bridge.mnk_tools._submit_tool_call(
                     state, tool_name, tool_input
                 ),
             )
@@ -614,6 +646,7 @@ def _health_payload(bridge: BridgeServer) -> dict[str, Any]:
             "/api/providers/screenshot",
             "/api/providers/mnk",
             "/api/setup",
+            "/api/prepare",
             "/state",
             "/route",
             "/api/release",

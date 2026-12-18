@@ -66,6 +66,7 @@ def start_remote_bridge(
     *, phone_api_url: str, parallel_envs: int, log_path: Path, ready_timeout_sec: int,
     bridge_port: int = 0, timing: bool = False, managed: bool = False,
     inherit_process_group: bool = False, lifetime_file: Path | None = None,
+    allow_partial: bool = False,
 ) -> tuple[subprocess.Popen, str]:
     """Start the local Bridge only. The phone service owns all browsers."""
     from mobilegym.bridge.remote import validate_service
@@ -87,6 +88,8 @@ def start_remote_bridge(
             "--bridge-host", host, "--bridge-public-host", host,
             "--bridge-port", str(bridge_port), "--bridge-url-file", str(ready),
         ]
+        if allow_partial:
+            command.append("--allow-partial")
         if lifetime_file is not None:
             command.extend(["--lifetime-file", str(lifetime_file)])
         if timing:

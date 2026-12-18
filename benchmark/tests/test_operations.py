@@ -238,6 +238,28 @@ def test_shared_preparation_precedes_evaluated_agent_and_is_not_in_task_history(
     assert (tmp_path / "preparation/1/history.json").exists()
 
 
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_shared_recipe_skips_only_confirmed_preparation(tmp_path, monkeypatch, confirmed):
+    calls = []
+    monkeypatch.setattr(operations, "call_environment_setup", lambda *a, **kw: {})
+    monkeypatch.setattr(operations, "call_environment_release", lambda *a, **kw: None)
+    monkeypatch.setattr(operations, "take_environment_screenshot", lambda url, path, **kw: path.write_bytes(b"image"))
+    record = {"device_prepare": {"page": 1}} if confirmed else {"device_prepare_fallback": {"error": "unavailable"}}
+    monkeypatch.setattr(operations, "try_device_prepare", lambda *a: record)
+
+    class Daemon:
+        def execute(self, prompt, *args, **kwargs):
+            calls.append(prompt)
+            return successful_execution()
+
+    task = next(t for t in comparison_suite(SUITE.with_name("phone_control_v1.json")).tasks
+                if t.id == "drag_app_icon")
+    operations.OperationAdapter(daemon=Daemon(), environment_url="http://env").execute_operation(
+        "task", 10, tmp_path, threading.Event(), task)
+    assert calls == (["task"] if confirmed else [task.setup["prompt"], "task"])
+    assert json.loads((tmp_path / "preparation/1/setup.json").read_text()) == record
+
+
 def test_environment_preparation_checks_seeded_state_before_agent(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(operations, "call_environment_setup", lambda *a, **kw: calls.append("reset"))

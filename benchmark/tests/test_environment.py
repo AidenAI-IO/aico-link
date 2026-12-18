@@ -50,6 +50,7 @@ def test_remote_bridge_releases_phone_without_docker(tmp_path, monkeypatch, mana
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     released = []
+    attempts = []
 
     class PhoneAPI(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -62,6 +63,11 @@ def test_remote_bridge_releases_phone_without_docker(tmp_path, monkeypatch, mana
             assert self.path == "/v1/sessions"
             assert self.headers["Authorization"] == "Bearer service-key"
             self.rfile.read(int(self.headers["Content-Length"]))
+            attempts.append(self.path)
+            if len(attempts) > 1:
+                self.send_response(429)
+                self.end_headers()
+                return
             self.send_response(201)
             self.end_headers()
             self.wfile.write(b'{"id":"one","token":"session-key"}')
@@ -82,11 +88,13 @@ def test_remote_bridge_releases_phone_without_docker(tmp_path, monkeypatch, mana
         try:
             if not managed:
                 lifetime = tmp_path / "launch"
-                proc, _ = environment.start_remote_bridge(
-                    phone_api_url=manager.phone_api_url, parallel_envs=1, log_path=tmp_path / "bridge.log",
-                    ready_timeout_sec=10, lifetime_file=lifetime,
+                proc, url = environment.start_remote_bridge(
+                    phone_api_url=manager.phone_api_url, parallel_envs=2, log_path=tmp_path / "bridge.log",
+                    ready_timeout_sec=10, lifetime_file=lifetime, allow_partial=True,
                 )
                 try:
+                    from runner.webui import read_environment_bridge_concurrency
+                    assert len(attempts) == 2 and read_environment_bridge_concurrency(url) == 1
                     lifetime.unlink()
                     assert proc.wait(timeout=8) == 0
                     assert released == [("/v1/sessions/one", "Bearer session-key")]

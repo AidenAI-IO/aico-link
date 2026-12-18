@@ -42,6 +42,7 @@ from runner.webui import (
     endpoint_for_docker,
     ensure_daemon_image,
     prepare_run_config,
+    read_environment_bridge_concurrency,
     start_daemon_compose,
     stop_daemon_compose,
     wait_for_http_health,
@@ -86,6 +87,8 @@ def add_service_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
     )
     p_mobilegym.add_argument("--name", default="", help="Stable name suffix for the environment")
     p_mobilegym.add_argument("--runs-dir", default=str(DEFAULT_CLI_RUNS_DIR))
+    p_mobilegym.add_argument("--allow-partial", action="store_true",
+                             help="Start with fewer phones when the service is at capacity")
     p_mobilegym.add_argument("--envs", "--parallel-envs", dest="parallel_envs", type=int, default=1)
     p_mobilegym.add_argument("--bridge-port", type=int, default=0, help="Host port for the bridge API (default: auto)")
     p_mobilegym.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""), help="Allocate phones from a standalone MobileGym API")
@@ -304,14 +307,19 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
             phone_api_url=args.phone_api_url, parallel_envs=args.parallel_envs,
             bridge_port=bridge_port, log_path=log_path, ready_timeout_sec=args.ready_timeout_sec,
             timing=args.phone_api_timing, inherit_process_group=args.inherit_process_group,
-            lifetime_file=lifetime_file,
+            lifetime_file=lifetime_file, allow_partial=args.allow_partial,
         )
     except Exception as exc:
         print(f"Error: failed to start MobileGym environment: {exc}", file=sys.stderr)
         return 1
+    count = read_environment_bridge_concurrency(url) if args.allow_partial else args.parallel_envs
+    if not count:
+        lifetime_file.unlink(missing_ok=True)
+        print("Error: MobileGym Bridge did not report its phone count", file=sys.stderr)
+        return 1
     payload = {
         "type": "mobilegym-env", "environment_url": url, "docker_environment_url": endpoint_for_docker(url),
-        "parallel_envs": args.parallel_envs, "pid": proc.pid, "log_path": str(log_path),
+        "parallel_envs": count, "pid": proc.pid, "log_path": str(log_path),
         "logs_command": f"tail -f {shlex.quote(str(log_path))}", "lifetime_file": str(lifetime_file),
         "stop_command": f"rm -f -- {shlex.quote(str(lifetime_file))}",
         "agent_daemon_command": f"uv run python -m runner start-agent-daemon --environment-bridge-endpoint {url}",

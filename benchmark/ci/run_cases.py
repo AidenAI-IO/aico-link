@@ -46,9 +46,8 @@ AIDENBRIDGE_READY_ENV = "AIDENBRIDGE_READY"
 class DevicePool:
     """Lease ADB serials or MobileGym slots to cases first come, first served.
 
-    A case takes all of its devices at once, so two multi-device cases can never
-    each hold part of what the other needs. Strict arrival order keeps a case
-    that needs several devices from being overtaken indefinitely.
+    ADB cases need their entire group. MobileGym can start with any positive
+    number of slots up to its limit. No case holds slots while waiting for more.
     """
 
     def __init__(self, serials: list[str]) -> None:
@@ -57,15 +56,16 @@ class DevicePool:
         self._waiting: collections.deque[object] = collections.deque()
         self._changed = threading.Condition()
 
-    def acquire(self, count: int) -> list[str]:
+    def acquire(self, count: int, *, allow_partial: bool = False) -> list[str]:
         count = min(max(1, count), self.size)
         if count == 0:
             return []
+        minimum = 1 if allow_partial else count
         ticket = object()
         with self._changed:
             self._waiting.append(ticket)
             self._changed.wait_for(
-                lambda: self._waiting[0] is ticket and len(self._free) >= count
+                lambda: self._waiting[0] is ticket and len(self._free) >= minimum
             )
             self._waiting.popleft()
             leased, self._free = self._free[:count], self._free[count:]
@@ -292,8 +292,8 @@ def run_cases(
             case_environment = {**environment, "ANDROID_SERIAL": ",".join(leased)}
         elif case.environment == "mobilegym":
             pool = phones
-            emit(f"WAIT    {case.id} (needs {min(case.max_concurrency, pool.size)} MobileGym phone(s))")
-            leased = pool.acquire(case.max_concurrency)
+            emit(f"WAIT    {case.id} (up to {min(case.max_concurrency, pool.size)} MobileGym phone(s))")
+            leased = pool.acquire(case.max_concurrency, allow_partial=True)
             case = dc.replace(case, max_concurrency=len(leased))
         case_started = time.monotonic()
         on_devices = f", {','.join(leased)}" if leased else ""

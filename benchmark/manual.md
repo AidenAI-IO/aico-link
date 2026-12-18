@@ -511,9 +511,14 @@ A confirmed recipe replaces the prompt, so `device_prepare` cannot be combined
 with `expected_response` or `clear_history_after: false`; suite loading rejects
 those pairs. A confirmed recipe produces no response and leaves no setup
 conversation, so the assertion would be dropped and the retained context would
-depend on whether preparation succeeded. Comparison experiments reject
-`device_prepare` too: every harness in a comparison is driven by the agent,
-which never calls the recipe.
+depend on whether preparation succeeded.
+
+MobileGym supports `{"recipe":"mobilegym_sparse_home"}` without parameters.
+The bridge verifies an active home page with an ordinary app icon and a
+free cell. The Agent still performs the evaluated drag. Comparison experiments
+support this recipe for all harnesses and reject other bridges' recipes.
+If verification fails, the shared preparer runs the original prompt and
+records the fallback in the preparation directory.
 
 A unit suite is a different format with `kind` set to `unit`; it tests a tool's
 input/output directly without going through agent chat.

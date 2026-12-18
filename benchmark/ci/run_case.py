@@ -123,6 +123,7 @@ def _environment_url(
             "-m",
             "runner",
             "start-mobilegym-env",
+            "--allow-partial",
             "--inherit-process-group",
             "--ready-timeout-sec", str(MOBILEGYM_CI_READY_TIMEOUT_SEC),
             "--name",

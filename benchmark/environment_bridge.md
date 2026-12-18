@@ -288,6 +288,15 @@ After `/api/release`, a client that starts a new logical session must use a new
 token. Bridges may discard completed token entries for the released task, so an
 old token no longer identifies an idempotent operation after release.
 
+### `POST /api/prepare`
+
+After setup, send the same `benchmark-task-id` and a recipe with its parameters.
+MobileGym accepts `{"recipe":"mobilegym_sparse_home","params":{}}` and returns
+`data.page` with the verified zero-based launcher page index. The page must
+contain an ordinary app icon and an empty grid cell. An unsupported recipe,
+a stale episode or an unconfirmed state returns an error. The runner can then
+use the original setup prompt.
+
 ### `POST /api/release`
 
 Releases any resources claimed by a benchmark task.

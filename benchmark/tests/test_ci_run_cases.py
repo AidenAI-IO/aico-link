@@ -93,7 +93,26 @@ def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
         )
 
 
-def test_mobilegym_cases_reserve_whole_pools_and_release_on_failure(monkeypatch, tmp_path):
+def test_mobilegym_cases_start_with_remaining_slots(monkeypatch, tmp_path):
+    cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
+                            max_concurrency=3) for i in range(2))
+    both_running = threading.Barrier(2)
+    counts = []
+
+    def run(case, **kwargs):
+        counts.append(case.max_concurrency)
+        both_running.wait(timeout=5)
+        return 0
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    results = run_cases_module.run_cases(cases, run_id_prefix="test", max_parallel=2,
+                                         environment={"BENCHMARK_MOBILEGYM_CAPACITY": "5"})
+    assert sorted(counts) == [2, 3]
+    assert all(result.ok for result in results)
+
+
+def test_mobilegym_cases_release_slots_on_failure(monkeypatch, tmp_path):
     cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
                             max_concurrency=3) for i in range(2))
     active = threading.Lock()

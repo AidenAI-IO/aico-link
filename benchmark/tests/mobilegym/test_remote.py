@@ -83,7 +83,42 @@ def test_pool_releases_partial_leases_before_retrying_admission(monkeypatch, sta
 
 
 @pytest.mark.parametrize("status", [429, 503])
-def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status):
+def test_partial_pool_only_starts_on_capacity_refusal(monkeypatch, status):
+    released = []
+    attempts = iter(["a", "b", None])
+
+    async def request(self, method, path, **kwargs):
+        if method == "DELETE":
+            released.append(path)
+            return httpx.Response(204)
+        if method == "GET":
+            return httpx.Response(200, request=httpx.Request("GET", "http://service/health"),
+                                  json={"api_version": 1, "jpeg_quality": True})
+        name = next(attempts)
+        if name is None:
+            return httpx.Response(status, headers={"Retry-After": "15"})
+        return httpx.Response(201, json={"id": name, "token": name})
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+
+    async def exercise():
+        pool = remote_phones("http://service", "service", 3, retry_seconds=0, allow_partial=True)
+        if status == 429:
+            async with pool as phones:
+                assert len(phones) == 2 and not released
+                assert all(p.jpeg_quality for p in phones)
+        else:
+            with pytest.raises(PhoneError, match="503"):
+                async with pool:
+                    pytest.fail("A draining service cannot start a partial pool")
+        assert sorted(released) == ["v1/sessions/a", "v1/sessions/b"]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("allow_partial", [True, False])
+def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status, allow_partial):
     async def request(self, method, path, **kwargs):
         return httpx.Response(status)
 
@@ -92,7 +127,7 @@ def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status):
 
     async def exercise():
         with pytest.raises(PhoneError, match=str(status)):
-            async with remote_phones("http://service", "service", 1):
+            async with remote_phones("http://service", "service", 1, allow_partial=allow_partial):
                 pytest.fail("No phone was acquired")
 
     asyncio.run(exercise())

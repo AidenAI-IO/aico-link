@@ -17,8 +17,8 @@ from runner.capture import take_environment_screenshot
 from runner.environment_state import read_environment_state
 from runner.harness import AidenAdapter, Execution, ExternalHarness, record_catalog, refresh_gateway_evidence
 from runner.raw_tools import RAW_TOOL_CATALOG, TOOL_LAYER as RAW_TOOL_LAYER, RawToolBackend
-from runner.reset import call_environment_release, call_environment_setup, prepare_environment_tools
-from runner.suite import SETUP_KEYS, TaskSpec
+from runner.reset import call_environment_release, call_environment_setup, prepare_environment_tools, try_device_prepare
+from runner.suite import SETUP_KEYS, TaskSpec, validate_setup_device_prepare
 from runner.tool_gateway import ToolGateway
 from runner.trace import extract_trace
 
@@ -58,14 +58,11 @@ def preparation_steps(setup) -> list[dict]:
             if not step.get("tools") or set(step) - SETUP_KEYS["environment_tools"]:
                 raise ValueError("Comparison environment_tools requires tools and optional expected_state")
             continue
-        if step.get("type") == "agent_prompt" and step.get("device_prepare"):
-            # Every harness here is driven by the daemon, which never calls the
-            # bridge's prepare recipe; keeping the key would silently give the
-            # comparison a different starting state than a normal run.
-            raise ValueError(
-                "Comparison preparation does not support device_prepare: it is a bridge "
-                "recipe, and comparison preparation runs every harness through the agent"
-            )
+        if step.get("type") == "agent_prompt" and "device_prepare" in step:
+            validate_setup_device_prepare(step)
+            # Comparisons run on MobileGym. Keep rejecting recipes for other bridges.
+            if step["device_prepare"]["recipe"] != "mobilegym_sparse_home":
+                raise ValueError("Comparison preparation does not support device_prepare for this recipe")
         if (step.get("type") != "agent_prompt" or not step.get("prompt")
                 or step.get("clear_history_after", True) is not True or step.get("evaluate")
                 or set(step) - (SETUP_KEYS["agent_prompt"] | {"evaluate"})):
@@ -134,6 +131,12 @@ class OperationAdapter:
                     prepared = prepare_environment_tools(self.environment_url, route, step)
                     (directory / "actions.json").write_text(json.dumps(prepared, ensure_ascii=False), encoding="utf-8")
                     continue
+                record = try_device_prepare(step, self.environment_url, route)
+                if record is not None:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / "setup.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                    if "device_prepare" in record:
+                        continue
                 prepared = self.daemon.execute(
                     f"{self.prompt_prefix}\n\n{step['prompt']}".strip(), max(int(step.get("timeout_sec", 90)), PREPARATION_MIN_TIMEOUT_SEC),
                     directory, stop, environment_url=self.environment_url,

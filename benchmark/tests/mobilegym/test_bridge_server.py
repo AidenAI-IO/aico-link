@@ -627,6 +627,66 @@ def test_api_screen_is_removed():
         assert body["ok"] is False
 
 
+def test_prepare_home_requires_active_episode_and_confirmed_page():
+    from runner.reset import try_device_prepare
+
+    results = iter([{"data": {"page": 0}}, {"error": "unavailable"}, {"data": {}}])
+
+    async def operate(body):
+        assert body == {"type": "prepare_home"}
+        return next(results)
+
+    with RunningBridge() as bridge:
+        bridge.env.os_operation = operate
+        spec = {"recipe": "mobilegym_sparse_home"}
+        assert request_json(bridge.base_url, "POST", "/api/prepare", spec)[0] == 409
+        assert start_episode(bridge)[0] == 200
+        for invalid in ({"recipe": "other"}, {**spec, "params": {"page": 1}}):
+            assert request_json(bridge.base_url, "POST", "/api/prepare", invalid)[0] == 400
+        setup = {"device_prepare": spec}
+        assert try_device_prepare(setup, bridge.base_url, None) == {"device_prepare": {**spec, "page": 0}}
+        for _ in range(2):
+            assert "device_prepare_fallback" in try_device_prepare(setup, bridge.base_url, None)
+
+
+@pytest.mark.parametrize("supported,fmt,quality,expected", [
+    (True, "jpeg", 35, "format=jpeg&quality=35"),
+    (False, "jpeg", 80, "format=jpeg&quality=80"),
+    (False, "jpeg", 35, "format=png"),
+    (True, "png", 80, "format=png"),
+])
+def test_provider_uses_native_format_and_preserves_legacy_quality(supported, fmt, quality, expected):
+    buffer = io.BytesIO()
+    source = "jpeg" if expected.startswith("format=jpeg") else "png"
+    Image.new("RGB", (17, 23), "purple").save(buffer, format=source, quality=quality)
+    frame = buffer.getvalue()
+
+    def serve(request):
+        assert request.url.query.decode() == expected
+        return httpx.Response(200, content=frame)
+
+    with RunningBridge() as bridge:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "service")
+        phone._path = "v1/sessions/test"
+        phone._renew_at = float("inf")
+        phone.jpeg_quality = supported
+        bridge.state.env = phone
+        try:
+            status, body = request_json(bridge.base_url, "POST", "/api/providers/screenshot",
+                                        {"format": fmt, "quality": quality})
+        finally:
+            asyncio.run_coroutine_threadsafe(client.aclose(), bridge.owner.loop).result(timeout=2)
+    assert status == 200
+    meta = body["data"]["meta"]
+    assert (meta["width"], meta["height"], meta["pixel_format"]) == (17, 23, fmt)
+    encoded = base64.b64decode(body["data"]["image"])
+    if fmt == source:
+        assert encoded == frame
+    else:
+        assert Image.open(io.BytesIO(encoded)).format == "JPEG"
+
+
 def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
     png_buf = io.BytesIO()
     Image.new("RGB", (2, 1), "red").save(png_buf, format="PNG")
@@ -742,6 +802,38 @@ def test_provider_mnk_preserves_motion_duration_to_environment(operation, durati
                 "duration": expected_duration,
             },
         }
+
+
+def test_mnk_skips_remote_capture_but_tool_calls_keep_their_screenshot():
+    calls = []
+    image = io.BytesIO()
+    Image.new("RGB", (2, 3), "blue").save(image, format="JPEG")
+
+    def serve(request):
+        calls.append((request.url.path, request.url.query))
+        if request.url.query == b"capture=false":
+            return httpx.Response(204)
+        return httpx.Response(200, content=image.getvalue())
+
+    with RunningBridge() as bridge:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "service")
+        phone._path = "v1/sessions/test"
+        phone._renew_at = float("inf")
+        bridge.state.env = phone
+        try:
+            assert start_episode(bridge)[0] == 200
+            assert request_json(bridge.base_url, "POST", "/api/providers/mnk",
+                                {"operation": "click", "click": {"x": 12, "y": 35}}) == (200, {"success": True})
+            status, result = request_json(bridge.base_url, "POST", "/api/tools/touch_gesture",
+                                          {"input": {"type": "tap", "x": 12, "y": 35}})
+            assert status == 200 and not result["is_error"]
+            first, second = bridge.state.action_log
+            assert first["screenshot"] is None
+            assert base64.b64decode(second["screenshot"]["data"]) == image.getvalue()
+            assert calls == [("/v1/sessions/test/actions", b"capture=false"), ("/v1/sessions/test/actions", b"")]
+        finally:
+            asyncio.run_coroutine_threadsafe(client.aclose(), bridge.owner.loop).result(timeout=2)
 
 
 def test_tools_api_touch_gestures_use_active_reset_episode_and_normalized_coordinates():
@@ -1268,4 +1360,5 @@ def test_persistent_drag_cleans_up_on_reset_and_release():
         assert drag("drag_start")[0] == 200
         assert drag("drag_release")[0] == 200
         assert operations[-2:] == ["drag_start", "drag_release"]
+        assert "get_observation" not in bridge.env.calls
         assert not bridge.state.input.contact_active

@@ -10,8 +10,8 @@ import pytest
 from runner import services, webui
 
 
-@pytest.mark.parametrize("url", ["", "http://phone"])
-def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch, capsys, url):
+@pytest.mark.parametrize("url,allow_partial", [("", False), ("http://phone", True)])
+def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch, capsys, url, allow_partial):
     captured = {}
 
     def launch(**kwargs):
@@ -21,11 +21,14 @@ def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch
     monkeypatch.setattr(services, "start_remote_bridge", launch)
     args = _ns(name="smoke", runs_dir=str(tmp_path), parallel_envs=3, bridge_port=19090,
                phone_api_url=url, phone_api_timing=True, ready_timeout_sec=30, json=True,
-               inherit_process_group=True)
+               inherit_process_group=True, allow_partial=allow_partial)
+    monkeypatch.setattr(services, "read_environment_bridge_concurrency", lambda url: 2)
     assert services.cmd_start_mobilegym_env(args) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["environment_url"] == "http://127.0.0.1:19090"
     assert payload["docker_environment_url"] == "http://host.docker.internal:19090"
+    assert captured["allow_partial"] == allow_partial
+    assert payload["parallel_envs"] == (2 if allow_partial else 3)
     lifetime = captured["lifetime_file"]
     lifetime.touch()
     assert services.cmd_start_mobilegym_env(args) == 0

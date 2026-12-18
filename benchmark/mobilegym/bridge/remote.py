@@ -48,6 +48,7 @@ class RemotePhone:
         self.on_replaced: Callable[[], None] | None = None
         self._replacement: asyncio.Task[None] | None = None
         self.commit = ""
+        self.jpeg_quality = False
         self._client = client
         self._key = key
         self._path = ""
@@ -119,7 +120,7 @@ class RemotePhone:
                 await asyncio.sleep(delay)
         try:
             if self.commit:
-                self.commit = await _service_commit(self._client)
+                self.commit, self.jpeg_quality = await _service_info(self._client)
             if self.on_replaced is not None:
                 # The service already resets a new session with empty app_ids.
                 self.on_replaced()
@@ -221,7 +222,7 @@ class RemotePhone:
         await self._request("PUT", "/clipboard", {"text": text})
 
     async def foreground_app(self, app_id: str) -> None:
-        await self._request("POST", "/actions", {"type": "AWAKE", "value": app_id})
+        await self._request("POST", "/actions?capture=false", {"type": "AWAKE", "value": app_id})
         if (await self.get_route()).get("app") != app_id:
             raise RuntimeError(f"MobileGym failed to open {app_id}")
 
@@ -230,6 +231,13 @@ class RemotePhone:
 
     async def get_route(self):
         return (await self._request("GET", "/route")).json()
+
+    async def capture_frame(self, requested_format: str, quality: int) -> bytes:
+        # Older v1 servers always encode JPEG at 80. Use lossless input for
+        # local conversion when a different quality was requested.
+        if requested_format.strip().lower() in {"jpg", "jpeg"} and (quality == 80 or self.jpeg_quality):
+            return (await self._request("GET", f"/screenshot?format=jpeg&quality={quality}")).content
+        return await self.capture_png()
 
     async def capture_png(self) -> bytes:
         return (await self._request("GET", "/screenshot?format=png")).content
@@ -240,14 +248,15 @@ class RemotePhone:
     async def get_observation(self):
         return {"screenshot_bytes": (await self._request("GET", "/screenshot")).content}
 
-    async def step(self, action: Any):
+    async def step(self, action: Any, *, capture: bool = True):
         payload = action_to_dict(action)
         if payload["action_type"] == "WAIT":
             await asyncio.sleep(payload["data"]["value"])
-            return {"observation": await self.get_observation()}
+            return {"observation": await self.get_observation()} if capture else None
         body = {"type": payload["action_type"], **payload["data"]}
-        frame = await self._request("POST", "/actions", body)
-        return {"observation": {"screenshot_bytes": frame.content}}
+        endpoint = "/actions" if capture else "/actions?capture=false"
+        frame = await self._request("POST", endpoint, body)
+        return {"observation": {"screenshot_bytes": frame.content}} if capture else None
 
 
 def validate_service(url: str, key: str) -> None:
@@ -261,17 +270,19 @@ def validate_service(url: str, key: str) -> None:
         raise ValueError("Set MOBILEGYM_API_KEY to the service key")
 
 
-async def _service_commit(client: httpx.AsyncClient) -> str:
+async def _service_info(client: httpx.AsyncClient) -> tuple[str, bool]:
     response = await client.get("health", timeout=5)
     response.raise_for_status()
     health = response.json()
     if health.get("api_version") != 1:
         raise RuntimeError("MobileGym phone API v1 is required")
-    return str(health.get("commit") or "unknown")
+    return str(health.get("commit") or "unknown"), health.get("jpeg_quality") is True
 
 
 @asynccontextmanager
-async def remote_phones(url: str, key: str, count: int, *, retry_seconds: int | None = None):
+async def remote_phones(
+    url: str, key: str, count: int, *, retry_seconds: int | None = None, allow_partial: bool = False,
+):
     validate_service(url, key)
     async with httpx.AsyncClient(
         base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,
@@ -283,19 +294,27 @@ async def remote_phones(url: str, key: str, count: int, *, retry_seconds: int | 
             # Never wait for capacity while holding a partial pool. Two jobs
             # starting together could otherwise block each other indefinitely.
             async with AsyncExitStack() as leases:
-                phones = [RemotePhone(client, key, retry_seconds=retry_seconds) for _ in range(count)]
+                phones = []
                 try:
-                    for phone in phones:
-                        await phone.allocate()
+                    for _ in range(count):
+                        phone = RemotePhone(client, key, retry_seconds=retry_seconds)
+                        try:
+                            await phone.allocate()
+                        except PhoneError as exc:
+                            if allow_partial and phones and exc.status == 429:
+                                break
+                            raise
                         leases.push_async_callback(phone.close)
+                        phones.append(phone)
                 except (PhoneError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     delay = _retry_delay(exc, deadline)
                     if delay is None:
                         raise
                 else:
-                    commit = await _service_commit(client)
+                    commit, jpeg_quality = await _service_info(client)
                     for phone in phones:
                         phone.commit = commit
+                        phone.jpeg_quality = jpeg_quality
                     yield phones
                     return
             await asyncio.sleep(delay)

@@ -275,7 +275,7 @@ def test_comparison_suite_rejects_agent_specific_requirements(tmp_path, change):
 
 
 def test_comparison_suite_names_device_prepare_as_the_unsupported_preparation(tmp_path):
-    """The recipe only runs on the bridge, which comparison preparation bypasses."""
+    """The contact recipe is specific to a different bridge."""
     data = json.loads(SUITE_PATH.read_text())
     data["tasks"][0]["setup"] = {
         "type": "agent_prompt",

@@ -41,8 +41,10 @@ can reach it. For a host-only client set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.
 Keep this unauthenticated bridge on a trusted host.
 
 Each slot leases one phone. Check `GET /health` for API v1 and authenticated
-`GET /v1/capacity` for available slots. A partial allocation releases all
-successful leases. A running bridge renews leases even while tasks are idle.
+`GET /v1/capacity` for available slots. By default the bridge releases any partial
+allocation and retries. With `--allow-partial`, it starts with the phones
+already leased when the next allocation returns HTTP 429. The CLI reports
+the actual count in `parallel_envs`. A running bridge renews leases even while tasks are idle.
 If the bridge dies, its leases expire within ten minutes. Only a new setup
 can replace a lost benchmark phone. A failed
 benchmark action is never replayed. Launcher keeps idle chat sessions alive
@@ -69,12 +71,17 @@ If the check fails, it records `mobilegym_setup_failed` for the affected cases
 and runs the other cases. The batch stays incomplete. A baseline gate retry
 checks the service again if any MobileGym task needs another attempt.
 
-Benchmark queues cases within each job using the total service capacity.
-It caps individual case concurrency at that limit. Agent Experiment defaults
-to two phones and rejects requests above the service capacity. A service with
-zero free phones can still accept work later. On HTTP 429 or a drain response
-with `Retry-After`, the bridge releases partial allocations before retrying
-within the startup budget. CI allows 20 minutes including a final minute for
+Benchmark CI queues MobileGym cases in arrival order within each job.
+Each case takes the available slots up to its `max_concurrency`. For example,
+if eight of ten slots are in use, a case with a limit of three starts with
+two. CI also passes `--allow-partial` in case another job is using the service.
+The runner uses the bridge's actual phone count for the lifetime of the case.
+A case with no slots waits. ADB continues to reserve its entire group.
+
+Agent Experiment defaults to two phones and rejects requests above the
+service capacity. A full service with no leases acquired (HTTP 429) or a
+drain (HTTP 503 with `Retry-After`) triggers a retry within the startup
+budget. A draining service always releases partial allocations first. CI allows 20 minutes including a final minute for
 startup and cleanup. Interactive clients normally retry for 60 seconds.
 A drain caps renewals at ten minutes from its start. Each replacement gets
 a fresh allocation budget (`--pool-retry-sec`), including retries for failed
@@ -114,6 +121,12 @@ Task wall time includes HTTP calls. Initial phone allocation precedes task timin
 `Server-Timing` in the bridge log. The difference includes transport,
 response transfer and scheduling. Compare identical actions to isolate that
 cost. Model inference, tool counts and verdicts can vary between runs.
+
+The screenshot provider requests JPEG directly from Chromium. For older
+services without the `jpeg_quality` capability, non-default JPEG quality
+uses lossless PNG and local conversion. Explicit PNG requests stay lossless.
+Mouse and keyboard provider calls request no post-action image. The Agent
+captures its own frames, while direct tools still return their usual results.
 
 ## Connect GitHub Actions to the deployment host
 
