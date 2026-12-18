@@ -141,6 +141,27 @@ func TestRealtimeMutateResultMatchesInputTurn(t *testing.T) {
 	}
 }
 
+func TestRealtimeGatedFinalMayBePreLatchAck(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		final, history string
+		anonymous      bool
+		want           bool
+	}{
+		{"resp-1", "resp-1", false, true},
+		{"resp-2", "resp-1", false, false},
+		{"", "resp-1", false, false},
+		{"", "", true, true},
+		{"", "", false, false},
+		{"resp-1", "", true, false},
+	}
+	for _, tc := range cases {
+		if got := realtimeGatedFinalMayBePreLatchAck(tc.final, tc.history, tc.anonymous); got != tc.want {
+			t.Fatalf("final=%q history=%q anon=%t -> %t, want %t", tc.final, tc.history, tc.anonymous, got, tc.want)
+		}
+	}
+}
+
 func TestRealtimePruneTouchedTaskIDsDropsTerminal(t *testing.T) {
 	t.Parallel()
 	store := map[string]agenttask.Task{

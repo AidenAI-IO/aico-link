@@ -210,3 +210,16 @@ func realtimeMutateResultMatchesInputTurn(toolSeq, currentSeq uint64, speechActi
 	}
 	return speechActive && toolSeq+1 == currentSeq
 }
+
+// realtimeGatedFinalMayBePreLatchAck reports whether a gated final transcript
+// may still be a delayed acceptance ack for the mutate-bearing response.
+// Continuations that start after the latch must not enter history as if the
+// assistant had said them.
+func realtimeGatedFinalMayBePreLatchAck(finalResponseID, historyResponseID string, historyAnonymous bool) bool {
+	finalResponseID = strings.TrimSpace(finalResponseID)
+	historyResponseID = strings.TrimSpace(historyResponseID)
+	if historyResponseID != "" {
+		return finalResponseID == historyResponseID
+	}
+	return historyAnonymous && finalResponseID == ""
+}

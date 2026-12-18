@@ -2232,6 +2232,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// touched work goes terminal.
 	var outcomeSuppressLatched bool
 	var outcomeSuppressInputSeq uint64
+	// outcomeSuppressHistoryResponseID is the mutate-bearing response that may
+	// still deliver a delayed final-transcript ack after the latch. Empty with
+	// outcomeSuppressHistoryAnonymous means an anonymous in-flight response.
+	var outcomeSuppressHistoryResponseID string
+	var outcomeSuppressHistoryAnonymous bool
+	clearOutcomeSuppressHistory := func() {
+		outcomeSuppressHistoryResponseID = ""
+		outcomeSuppressHistoryAnonymous = false
+	}
 	taskQuery := func(id string) (agenttask.Task, bool) {
 		if tasks == nil {
 			return agenttask.Task{}, false
@@ -2242,6 +2251,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		turnTouchedTaskIDs = realtimePruneTouchedTaskIDs(turnTouchedTaskIDs, taskQuery)
 		if len(turnTouchedTaskIDs) == 0 {
 			outcomeSuppressLatched = false
+			clearOutcomeSuppressHistory()
 		}
 	}
 	noteTouchedTaskID := func(id string, inputSeq uint64) {
@@ -2258,6 +2268,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			// earlier turn so an unfinished prior task cannot silence this turn.
 			turnTouchedTaskIDs = nil
 			outcomeSuppressLatched = false
+			clearOutcomeSuppressHistory()
 			outcomeSuppressInputSeq = inputSeq
 		}
 		pruneTouchedTasks()
@@ -2270,12 +2281,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		pruneTouchedTasks()
 		return realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(turnTouchedTaskIDs, taskQuery))
 	}
-	armOutcomeSuppress := func(inputSeq uint64) {
+	armOutcomeSuppress := func(inputSeq uint64, responseID string) {
 		if !realtimeMutateResultMatchesInputTurn(inputSeq, turnState.inputTurnSequence, turnState.inputSpeechActive) {
 			return
 		}
 		if !touchedTasksUnfinished() {
 			outcomeSuppressLatched = false
+			clearOutcomeSuppressHistory()
 			return
 		}
 		outcomeSuppressInputSeq = inputSeq
@@ -2288,6 +2300,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		// continue inside the same active response (e.g. Gemini) would otherwise
 		// keep emitting unverified "done" claims until a terminal event.
 		// Speech already buffered before this point (acceptance acks) stays.
+		responseID = strings.TrimSpace(responseID)
+		if responseID == "" {
+			responseID = strings.TrimSpace(turnState.responseID)
+		}
+		outcomeSuppressHistoryResponseID = responseID
+		outcomeSuppressHistoryAnonymous = responseID == "" && (turnState.responseActive || turnState.responseTerminalPending)
 		outcomeSuppressLatched = true
 		logging.Infof("agent", "realtime", "Result gate active: dropping later freeform for unfinished touched tasks ids=%v", turnTouchedTaskIDs)
 	}
@@ -2299,6 +2317,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		if !touchedTasksUnfinished() {
 			outcomeSuppressLatched = false
+			clearOutcomeSuppressHistory()
 			return
 		}
 		outcomeSuppressLatched = true
@@ -2321,6 +2340,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		if !touchedTasksUnfinished() {
 			outcomeSuppressLatched = false
+			clearOutcomeSuppressHistory()
 			return false
 		}
 		return true
@@ -3053,7 +3073,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			// freeform "already done" claims on the continuation response.
 			if taskID, ok := realtimeMutateTaskID(call.Name, call.Arguments, result.output, result.isError); ok {
 				noteTouchedTaskID(taskID, tool.inputSeq)
-				armOutcomeSuppress(tool.inputSeq)
+				armOutcomeSuppress(tool.inputSeq, call.ResponseID)
 			}
 			if err := sendRealtimeToolResult(ctx, toolResultSender, imageToolResultSender, result); err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("send realtime tool result: %w", err))
@@ -3417,10 +3437,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						continue
 					}
 					if suppressUnverifiedOutcomeSpeech() {
-						// Gemini (and similar) may deliver the acceptance ack only
-						// as a final transcript after the mutate result latches the
-						// gate. Keep that text for history; skip chat/playback.
-						if responseTranscript.Len() == 0 && strings.TrimSpace(event.Text) != "" {
+						// Keep a delayed pre-latch ack for the mutate-bearing
+						// response only. Fully suppressed continuations must not
+						// enter history as assistant speech.
+						if realtimeGatedFinalMayBePreLatchAck(event.ResponseID, outcomeSuppressHistoryResponseID, outcomeSuppressHistoryAnonymous) &&
+							responseTranscript.Len() == 0 && strings.TrimSpace(event.Text) != "" {
 							responseTranscript.WriteString(event.Text)
 						}
 						continue
@@ -3510,6 +3531,17 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				deferredAssistantFinal = nil
 				assistantPersisted = false
 				responseDiscarded = false
+				if outcomeSuppressLatched {
+					if outcomeSuppressHistoryResponseID != "" {
+						if event.ResponseID != outcomeSuppressHistoryResponseID {
+							// Post-latch continuation: do not treat its final as an ack.
+							clearOutcomeSuppressHistory()
+						}
+					} else if outcomeSuppressHistoryAnonymous {
+						// Anonymous providers emit created only for a new response.
+						clearOutcomeSuppressHistory()
+					}
+				}
 				if emptyTurn.shouldSuppressTurn(ownerTurn) && activeNotificationToken == "" && !responseSuppressed && activeChat == nil {
 					// Consume the arm only for the matching user-audio turn.
 					emptyTurn.clear()
