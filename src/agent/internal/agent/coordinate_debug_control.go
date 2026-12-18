@@ -17,6 +17,36 @@ type coordinateControlRequest struct {
 	Gesture  mnk.MNKRequest        `json:"gesture"`
 }
 
+// Validate presence on the wire before numeric MNK fields default to zero.
+func validCoordinateGestureCoordinates(raw json.RawMessage, operation string) bool {
+	var wire struct {
+		Click       *struct{ X, Y *float64 } `json:"click"`
+		DoubleClick *struct{ X, Y *float64 } `json:"double_click"`
+		Swipe       *struct {
+			Path [][]*float64 `json:"path"`
+		} `json:"swipe"`
+	}
+	if json.Unmarshal(raw, &wire) != nil {
+		return false
+	}
+	switch operation {
+	case "click":
+		return wire.Click != nil && wire.Click.X != nil && wire.Click.Y != nil
+	case "double_click":
+		return wire.DoubleClick != nil && wire.DoubleClick.X != nil && wire.DoubleClick.Y != nil
+	case "swipe":
+		if wire.Swipe == nil {
+			return false
+		}
+		for _, point := range wire.Swipe.Path {
+			if len(point) != 2 || point[0] == nil || point[1] == nil {
+				return false
+			}
+		}
+	}
+	return true // Unsupported operations are rejected by the request validator.
+}
+
 func videoControlTouchpad(provider mnk.Provider) (mnk.TouchpadTurnProvider, bool) {
 	p, ok := provider.(interface {
 		mnk.TouchpadTurnProvider
@@ -42,13 +72,20 @@ func (s *Server) handleCoordinateDebugControl(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req coordinateControlRequest
+	wire := struct {
+		*coordinateControlRequest
+		Gesture json.RawMessage `json:"gesture"`
+	}{coordinateControlRequest: &req}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32*1024))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
+	if err := decoder.Decode(&wire); err != nil {
 		writeCoordinateDebugTapError(w, http.StatusBadRequest, "invalid control request")
 		return
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF || !validCoordinateControlRequest(req) {
+	gestureDecoder := json.NewDecoder(bytes.NewReader(wire.Gesture))
+	gestureDecoder.DisallowUnknownFields()
+	if err := decoder.Decode(&struct{}{}); err != io.EOF || gestureDecoder.Decode(&req.Gesture) != nil ||
+		!validCoordinateGestureCoordinates(wire.Gesture, req.Gesture.Operation) || !validCoordinateControlRequest(req) {
 		writeCoordinateDebugTapError(w, http.StatusBadRequest, "invalid gesture or frame mapping")
 		return
 	}

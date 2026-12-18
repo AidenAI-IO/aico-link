@@ -439,6 +439,8 @@ func normalizeCropHint(hint CropHint) CropHint {
 	return hint
 }
 
+var errInvalidUDSLength = errors.New("invalid UDS envelope length")
+
 // Wire protocol: [header_len LE32][payload_len LE64][header bytes][payload bytes]
 func WriteUDSMessage(w io.Writer, header, payload []byte) error {
 	prefix := make([]byte, 12)
@@ -473,7 +475,7 @@ func ReadUDSMessage(r io.Reader) (header []byte, payload []byte, err error) {
 	const maxHeader = 1024 * 1024
 	const maxPayload = 64 * 1024 * 1024
 	if headerLen > maxHeader || payloadLen > maxPayload {
-		return nil, nil, fmt.Errorf("message too large: header=%d payload=%d", headerLen, payloadLen)
+		return nil, nil, fmt.Errorf("%w: header=%d payload=%d", errInvalidUDSLength, headerLen, payloadLen)
 	}
 
 	header = make([]byte, headerLen)

@@ -30,6 +30,31 @@ type coordinatePointerEvent struct {
 	Points    []mnk.Point           `json:"points,omitempty"`
 }
 
+func decodeCoordinatePointerEvent(body []byte, event *coordinatePointerEvent) error {
+	wire := struct {
+		*coordinatePointerEvent
+		Points []struct {
+			X *float64 `json:"x"`
+			Y *float64 `json:"y"`
+		} `json:"points"`
+	}{coordinatePointerEvent: event}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("invalid input envelope")
+	}
+	for _, point := range wire.Points {
+		if point.X == nil || point.Y == nil {
+			return errors.New("pinch points require both x and y")
+		}
+		event.Points = append(event.Points, mnk.Point{X: *point.X, Y: *point.Y})
+	}
+	return nil
+}
+
 // Failed disconnect releases remain runtime-owned. Recovery takes the same
 // input/configuration locks as a new press, so a late retry cannot lift a later
 // contact. No goroutine retains those locks while waiting for a device to return.
@@ -325,6 +350,9 @@ func (s *coordinatePointerSession) dispatch(ctx context.Context, e coordinatePoi
 		if err := waitCoordinatePointerTime(ctx, s.contactStarted.Add(time.Duration(e.ElapsedMS)*time.Millisecond)); err != nil {
 			return err
 		}
+		if err := validateCoordinatePointerMapping(e, s.provider); err != nil {
+			return err
+		}
 		s.elapsedMS = e.ElapsedMS
 		// Scheduled waits use the contact deadline; device I/O gets its own
 		// bounded timeout only once the event is due.
@@ -473,9 +501,7 @@ func (s *Server) handleCoordinateDebugPointer(w http.ResponseWriter, r *http.Req
 				return
 			}
 			var event coordinatePointerEvent
-			decoder := json.NewDecoder(bytes.NewReader(body))
-			decoder.DisallowUnknownFields()
-			if kind != websocket.MessageText || decoder.Decode(&event) != nil || decoder.Decode(&struct{}{}) != io.EOF || event.ID <= lastID {
+			if kind != websocket.MessageText || decodeCoordinatePointerEvent(body, &event) != nil || event.ID <= lastID {
 				cancelConnection()
 				_ = conn.Close(websocket.StatusPolicyViolation, "invalid or out-of-order input")
 				return

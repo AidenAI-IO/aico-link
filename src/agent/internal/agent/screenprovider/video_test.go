@@ -2,6 +2,7 @@ package screenprovider
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestFrameVideoSubscription(t *testing.T) {
-	for _, scenario := range []string{"cancel", "invalid JPEG", "size mismatch", "recovering"} {
+	for _, scenario := range []string{"cancel", "invalid JPEG", "size mismatch", "recovering", "invalid length"} {
 		t.Run(scenario, func(t *testing.T) {
 			socket := filepath.Join(t.TempDir(), "frame.sock")
 			listener, err := net.Listen("unix", socket)
@@ -42,6 +43,15 @@ func TestFrameVideoSubscription(t *testing.T) {
 				if request["method"] != "video_stream" || request["format"] != "jpeg" ||
 					request["fps"] != float64(30) || request["quality"] != float64(80) {
 					t.Errorf("unexpected subscription: %s", header)
+				}
+				if scenario == "invalid length" {
+					var prefix [12]byte
+					binary.LittleEndian.PutUint64(prefix[4:], 64*1024*1024+1)
+					_, _ = conn.Write(prefix[:])
+					var buffer [1]byte
+					_, err = conn.Read(buffer[:])
+					closed <- err
+					return
 				}
 				jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
 				response := `{"method":"video_stream","status":"OK","frame":{"seq":"42","width":1920,"height":1080,"pixel_format":"jpeg","bytes":"4"}}`
@@ -75,7 +85,7 @@ func TestFrameVideoSubscription(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected subscription to end")
 			}
-			if terminal := scenario == "invalid JPEG" || scenario == "size mismatch"; errors.Is(err, ErrInvalidVideoFrame) != terminal {
+			if terminal := scenario == "invalid JPEG" || scenario == "size mismatch" || scenario == "invalid length"; errors.Is(err, ErrInvalidVideoFrame) != terminal {
 				t.Fatalf("unexpected terminal error classification: scenario=%s error=%v", scenario, err)
 			}
 			if want := scenario == "cancel"; (frames == 1) != want {

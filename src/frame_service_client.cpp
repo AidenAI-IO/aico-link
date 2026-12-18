@@ -166,10 +166,14 @@ FrameServiceStatus FrameVideoStream::open(const char* socket_path, const VideoSt
 }
 
 FrameServiceStatus FrameVideoStream::read_frame(FrameResult* out) {
+    return read_frame(out, {});
+}
+
+FrameServiceStatus FrameVideoStream::read_frame(FrameResult* out, const std::function<bool()>& keep_reading) {
     if (!out) return FrameServiceStatus::INTERNAL_ERROR;
     if (fd_ < 0) return FrameServiceStatus::TRANSPORT_ERROR;
     UdsMessage response;
-    FrameServiceStatus status = read_uds_message(fd_, &response);
+    FrameServiceStatus status = read_uds_message(fd_, &response, keep_reading);
     cJSON* root = nullptr;
     if (status == FrameServiceStatus::OK) {
         FrameServiceStatus parsed = parse_response_root(response, &root, &status);

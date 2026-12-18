@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,24 @@ import (
 type adbTestRunner struct {
 	commands [][]string
 	sdk      string
+}
+
+func boundPointerPackets(t *testing.T, script string) [][3]int32 {
+	t.Helper()
+	packets := [][3]int32{}
+	pattern := regexp.MustCompile(`\$aico_pointer_time((?:\\0[0-7]{3}){8})`)
+	for _, match := range pattern.FindAllStringSubmatch(script, -1) {
+		var data [8]byte
+		for i := range data {
+			value, err := strconv.ParseUint(match[1][i*5+2:i*5+5], 8, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data[i] = byte(value)
+		}
+		packets = append(packets, [3]int32{int32(binary.LittleEndian.Uint16(data[:2])), int32(binary.LittleEndian.Uint16(data[2:4])), int32(binary.LittleEndian.Uint32(data[4:]))})
+	}
+	return packets
 }
 
 func (r *adbTestRunner) run(_ context.Context, _ string, args ...string) ([]byte, []byte, error) {
@@ -599,8 +619,25 @@ func TestADBProviderLivePointerStreamsWithoutCompletingGestureOnDown(t *testing.
 			}
 			up := strings.Join(runner.commands[len(runner.commands)-2], " ") + strings.Join(runner.commands[len(runner.commands)-1], " ")
 			if raw {
-				if !strings.Contains(up, "AICO_POINTER_BOUND") || !strings.Contains(up, "printf") || !strings.Contains(up, ">&8") {
-					t.Fatalf("up lost final coordinate or release: %s", up)
+				packets := boundPointerPackets(t, up)
+				wantX, wantY := adbTouchPointToDevice(provider.liveDescriptor, Point{X: 800, Y: 900})
+				seenX, seenY, released, synced := false, false, false, false
+				for _, packet := range packets {
+					if packet == [3]int32{3, 53, int32(wantX)} {
+						seenX = true
+					}
+					if packet == [3]int32{3, 54, int32(wantY)} {
+						seenY = true
+					}
+					if packet == [3]int32{3, 57, -1} {
+						released = seenX && seenY
+					}
+					if packet == [3]int32{0, 0, 0} && released {
+						synced = true
+					}
+				}
+				if !synced {
+					t.Fatalf("up lost final coordinates or a synchronized release: %v", packets)
 				}
 			} else if !strings.Contains(up, "motionevent UP") {
 				t.Fatalf("no framework up: %s", up)
@@ -870,5 +907,45 @@ func TestADBProviderLivePointerFailedOpenChecksIdentityWithoutWriting(t *testing
 				t.Fatalf("unexpected writes/probes: %d/%d", attempts, checks)
 			}
 		})
+	}
+}
+
+func TestADBProviderLivePointerSetupFailureDoesNotRetryRawRelease(t *testing.T) {
+	for _, pinch := range []bool{false, true} {
+		runner := &adbTestRunner{}
+		p := newTestADBProvider(t, runner)
+		p.cachedTouchDevice = adbTouchDevice{path: "/dev/input/event3", xMax: 1000, yMax: 2000, mt: true, protocolB: true, hasTrackingID: true, slotMax: 9}
+		p.touchDeviceExpires = time.Now().Add(time.Hour)
+		p.liveDescriptor = p.cachedTouchDevice
+		p.liveDescriptorInstance = "AICO_POINTER_ID\nboot-1\n1:23\n/sys/devices/input/input9"
+		attempts := 0
+		p.runADB = func(ctx context.Context, exe string, args ...string) ([]byte, []byte, error) {
+			if strings.Contains(strings.Join(args, " "), "AICO_POINTER_BOUND") {
+				attempts++
+				return []byte("AICO_POINTER_SETUP_FAILED\n"), nil, nil
+			}
+			return runner.run(ctx, exe, args...)
+		}
+		if pinch {
+			if err := p.PinchDown(context.Background(), [2]Point{{X: 200, Y: 300}, {X: 800, Y: 700}}); !errors.Is(err, errADBPointerSetup) {
+				t.Fatal("missing setup error:", err)
+			}
+			if p.livePointerActive {
+				t.Fatal("setup failure retained nonexistent contacts")
+			}
+		} else {
+			if err := p.PointerDown(context.Background(), 500, 500, ButtonLeft); err != nil {
+				t.Fatal(err)
+			}
+			if p.livePointerRaw {
+				t.Fatal("failed raw setup did not select framework fallback")
+			}
+		}
+		if err := p.PointerCancel(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if attempts != 1 || p.livePointerActive {
+			t.Fatalf("setup retried during cleanup or retained ownership: %d %v", attempts, p.livePointerActive)
+		}
 	}
 }

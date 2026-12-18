@@ -50,7 +50,8 @@ func newPreviewPeer(codec string) (*webrtc.PeerConnection, error) {
 }
 
 func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -91,6 +92,13 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Frame Service is not configured", 503)
 		return
 	}
+	// The browser cannot inspect a rejected WebSocket upgrade's HTTP status.
+	// Use the same route for an authorization-aware probe before each attempt.
+	if r.Method == http.MethodHead {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if s.videoPreviewSessions.Add(1) > 2 {
 		s.videoPreviewSessions.Add(-1)
 		http.Error(w, "Too many video previews", 429)
@@ -114,20 +122,20 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		defer done()
 		return conn.Write(sendCtx, websocket.MessageText, body)
 	}
-	fail := func(err error) {
-		_ = write(map[string]any{"type": "error", "error": err.Error(), "codec_unavailable": true})
+	fail := func(err error, retryable, codecUnavailable bool) {
+		_ = write(map[string]any{"type": "error", "error": err.Error(), "retryable": retryable, "codec_unavailable": codecUnavailable})
 	}
 	readCtx, done := context.WithTimeout(ctx, 10*time.Second)
 	kind, body, err := conn.Read(readCtx)
 	done()
 	var offer webrtc.SessionDescription
 	if err != nil || kind != websocket.MessageText || json.Unmarshal(body, &offer) != nil || offer.Type != webrtc.SDPTypeOffer {
-		fail(errors.New("invalid video offer"))
+		fail(errors.New("invalid video offer"), false, false)
 		return
 	}
 	peer, err := newPreviewPeer(codec)
 	if err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	defer peer.Close()
@@ -155,12 +163,12 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 	})
 	track, err := webrtc.NewTrackLocalStaticRTP(previewCodec(codec), "preview", "hdmi")
 	if err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	sender, err := peer.AddTrack(track)
 	if err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	go func() {
@@ -171,23 +179,23 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		}
 	}()
 	if err = peer.SetRemoteDescription(offer); err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	answer, err := peer.CreateAnswer(nil)
 	if err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	gathered := webrtc.GatheringCompletePromise(peer)
 	if err = peer.SetLocalDescription(answer); err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	select {
 	case <-gathered:
 	case <-time.After(10 * time.Second):
-		fail(errors.New("ICE gathering timed out"))
+		fail(errors.New("ICE gathering timed out"), true, false)
 		return
 	case <-ctx.Done():
 		return
@@ -202,7 +210,7 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		select {
 		case <-signal:
 		case <-connectTimer.C:
-			fail(errors.New("video connection timed out"))
+			fail(errors.New("video connection timed out"), true, false)
 			return
 		case <-ctx.Done():
 			return
@@ -219,7 +227,7 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 	}
 	var random [4]byte
 	if _, err = rand.Read(random[:]); err != nil {
-		fail(err)
+		fail(err, false, true)
 		return
 	}
 	base := binary.BigEndian.Uint32(random[:])
@@ -281,6 +289,7 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		s.logger.Info("%s preview ended: frames=%d elapsed_ms=%d error=%v", codec, frames, time.Since(started).Milliseconds(), err)
 	}
 	if ctx.Err() == nil {
-		_ = write(map[string]any{"type": "error", "error": fmt.Sprintf("%s preview unavailable: %v", codec, err), "retryable": !errors.Is(err, screenprovider.ErrInvalidVideoFrame), "codec_unavailable": frames == 0})
+		invalid := errors.Is(err, screenprovider.ErrInvalidVideoFrame)
+		_ = write(map[string]any{"type": "error", "error": fmt.Sprintf("%s preview unavailable: %v", codec, err), "retryable": !invalid, "invalid_frame": invalid, "codec_unavailable": frames == 0 && !invalid})
 	}
 }

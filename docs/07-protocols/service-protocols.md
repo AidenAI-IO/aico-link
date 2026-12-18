@@ -78,7 +78,9 @@ Each successful response uses the ordinary frame metadata and binary payload:
 H.264/H.265 responses use `pixel_format: "h264"` or `"h265"`, zero stride, no planes, and one
 complete Annex B access unit per envelope. `capture_ts_ns` is the monotonic
 source timestamp used to construct the 90 kHz RTP presentation clock. Each codec
-requires the NV12 DMA path and `crop_black: false`. Optional `active_x`,
+requires the NV12 DMA path and `crop_black: false`. A temporary CPU-only source
+frame is skipped without ending the subscription; its sequence still advances,
+and the frame wait budget continues to apply. Optional `active_x`,
 `active_y`, `active_width`, and `active_height` describe the luma bounds from that
 same source frame, and are omitted when bounds cannot be established. JPEG screenshots remain
 available from the same raw source during either encoding mode. The browser preview

@@ -19,7 +19,10 @@ function ItemCard({ item }: { item: InventoryItem }) {
   const title =
     item.title && item.title !== id
       ? item.title
-      : (item.summary || body).split("\n")[0];
+      : (item.summary || body)
+          .split("\n")
+          .find((line) => line.trim())
+          ?.trim();
   const preview =
     item.summary && item.title && item.title !== id ? item.summary : body;
   const meta = [

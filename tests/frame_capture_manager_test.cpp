@@ -68,6 +68,11 @@ CapturedFrame nv12_frame(uint64_t ts, uint32_t width, uint32_t height) {
     return frame;
 }
 
+struct ServerStopGuard {
+    FrameServiceServer& server;
+    ~ServerStopGuard() { server.stop(); }
+};
+
 class FakeCaptureSource : public FrameCaptureSource {
 public:
     std::vector<CapturedFrame> frames;
@@ -148,6 +153,11 @@ public:
     void close() override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++close_count;
+    }
+
+    void fail_next_capture() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fail_after = captures_;
     }
 
     int capture_count() {
@@ -692,6 +702,7 @@ TEST_CASE("video subscribers share continuous capture and screenshots then resto
     options.keep_streamon = keep_streamon;
     options.warmup_frames = 2;
     FrameCaptureManager manager(&source, &server, options);
+    ServerStopGuard stop_server{server};
     connect_on_demand_capture(&server, &manager);
     REQUIRE(server.start() == FrameServiceStatus::OK);
     REQUIRE(manager.start());
@@ -765,11 +776,11 @@ TEST_CASE("video capture failure ends subscriptions and allows fresh on-demand r
     source.frames.push_back(nv12_frame(100, 4, 2));
     source.repeat_last = true;
     source.capture_delay_ms = 10;
-    source.fail_after = 1;
     FrameCaptureManagerOptions options;
     options.recovery_initial_backoff_ms = 200;
     options.recovery_max_backoff_ms = 200;
     FrameCaptureManager manager(&source, &server, options);
+    ServerStopGuard stop_server{server};
     connect_on_demand_capture(&server, &manager);
     REQUIRE(server.start() == FrameServiceStatus::OK);
     REQUIRE(manager.start());
@@ -780,7 +791,10 @@ TEST_CASE("video capture failure ends subscriptions and allows fresh on-demand r
     REQUIRE(stream.open(socket_path.path.c_str(), stream_options) == FrameServiceStatus::OK);
     FrameResult frame;
     REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
-    CHECK(stream.read_frame(&frame) == FrameServiceStatus::SERVICE_RECOVERING);
+    source.fail_next_capture();
+    FrameServiceStatus failure = FrameServiceStatus::OK;
+    for (int i = 0; i < 10 && failure == FrameServiceStatus::OK; ++i) failure = stream.read_frame(&frame);
+    CHECK(failure == FrameServiceStatus::SERVICE_RECOVERING);
     CHECK(stream.read_frame(&frame) == FrameServiceStatus::TRANSPORT_ERROR);
     FrameServiceClient client(socket_path.path.c_str());
     REQUIRE(client.latest_frame(0, 1000, &frame) == FrameServiceStatus::OK);

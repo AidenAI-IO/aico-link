@@ -208,6 +208,9 @@
             if (!playing || !enabled.checked) return;
             const next = readFrame(data);
             if (!next) { disconnected(); status.textContent = 'Control unavailable: invalid coordinate mapping.'; return; }
+            if (displayed && !currentFrame() && (pointer || inFlight || queue.length)) {
+                closeControl('Pointer canceled: video became stale.');
+            }
             if (displayed && displayed.key !== next.key) { optionCenter = null; hover = null; }
             // A just-released contact may still be queued or executing on the device.
             if (displayed && displayed.key !== next.key && (pointer || inFlight || queue.length)) {
@@ -262,7 +265,7 @@
             if (!position) { status.textContent = 'Select a point inside the phone screen; black bars are excluded.'; return; }
             if (event.altKey) optionCenter ||= [...position];
             const contacts = event.altKey ? optionPair(position) : null;
-            if (event.altKey && !contacts) { status.textContent = 'Move slightly inside the phone screen to place two fingers around the cursor.'; return; }
+            if (event.altKey && !contacts) { optionCenter = null; status.textContent = 'Move slightly inside the phone screen to place two fingers around the cursor.'; return; }
             pointer = { id: event.pointerId, frame: displayed, button: ['left', 'middle', 'right'][event.button],
                 buttonMask: [1, 4, 2][event.button], pinch: !!event.altKey, last: position, started: performance.now(),
                 ...(contacts ? { center: [...optionCenter], points: contacts, mouseStart: position,
@@ -384,7 +387,7 @@
         canvas.addEventListener('gesturechange', event => {
             if (!enabled.checked || !playing) return;
             event.preventDefault();
-            if (Number.isFinite(event.scale) && event.scale > 0 && startTrackpadPinch(event, 'gesture')) moveTrackpadPinch(event.scale);
+            if (Number.isFinite(event.scale) && event.scale > 0 && pointer?.trackpad === 'gesture') moveTrackpadPinch(event.scale);
         }, { passive: false });
         canvas.addEventListener('gestureend', event => {
             if (pointer?.trackpad !== 'gesture') return;

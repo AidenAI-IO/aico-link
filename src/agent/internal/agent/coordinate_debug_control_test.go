@@ -106,3 +106,34 @@ func TestCoordinateDebugControlPreservesSwipeOptionsAndRejectsChangedTouchpadTur
 		t.Fatalf("trailing JSON must be rejected: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestCoordinateDebugControlRequiresExplicitCoordinates(t *testing.T) {
+	for _, gesture := range []string{
+		`{"operation":"click","click":{"y":200}}`,
+		`{"operation":"click","click":{"x":null,"y":200}}`,
+		`{"operation":"double_click","double_click":{"x":500}}`,
+		`{"operation":"double_click","double_click":{"x":500,"y":null}}`,
+		`{"operation":"swipe","swipe":{"path":[[500],[600,700]],"duration_ms":100}}`,
+		`{"operation":"swipe","swipe":{"path":[[null,100],[600,700]],"duration_ms":100}}`,
+		`{"operation":"swipe","swipe":{"path":[[500,100,200],[600,700]],"duration_ms":100}}`,
+		`{"operation":"click","click":{"x":0,"y":0}}`,
+	} {
+		provider := mnk.NewMockProvider()
+		server := &Server{runtime: &Runtime{tools: &ToolSet{mnkProvider: provider}}}
+		body := `{"frame_seq":"42","mapping":{"source_width":1920,"source_height":1080,"active_area":{"x":656,"y":0,"width":608,"height":1080,"valid":true}},"gesture":` + gesture + `}`
+		r := httptest.NewRequest(http.MethodPost, "/api/coordinate-debug/control", bytes.NewBufferString(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		server.handleCoordinateDebugControl(w, r)
+		want := http.StatusBadRequest
+		if gesture == `{"operation":"click","click":{"x":0,"y":0}}` {
+			want = http.StatusOK
+		}
+		if w.Code != want {
+			t.Fatalf("gesture %s: status %d, want %d", gesture, w.Code, want)
+		}
+		if want == http.StatusBadRequest && len(provider.ClickCalls())+len(provider.SwipeCalls()) != 0 {
+			t.Fatal("invalid coordinates reached provider")
+		}
+	}
+}

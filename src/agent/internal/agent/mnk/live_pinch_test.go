@@ -139,7 +139,21 @@ func TestADBProviderLivePinchUsesBothSlotsAndReleasesAfterPartialFailure(t *test
 	up := strings.Join(runner.commands[len(runner.commands)-1], " ")
 	// Decode the bound binary events and assert both slots are lifted in one
 	// SYN frame, instead of accepting an input motionevent single-touch fallback.
-	if strings.Count(up, `\0003\0000\0071\0000\0377\0377\0377\0377`) != 2 || strings.Contains(up, "motionevent") {
+	slot := int32(-1)
+	released := map[int32]bool{}
+	complete := false
+	for _, packet := range boundPointerPackets(t, up) {
+		switch {
+		case packet[0] == 3 && packet[1] == 47:
+			slot = packet[2]
+		case packet == [3]int32{3, 57, -1}:
+			released[slot] = true
+		case packet == [3]int32{0, 0, 0}:
+			complete = released[int32(p.liveDescriptor.slotMin)] && released[int32(p.liveDescriptor.slotMin+1)]
+			released = map[int32]bool{}
+		}
+	}
+	if !complete || strings.Contains(up, "motionevent") {
 		t.Fatalf("did not lift two tracking IDs: %s", up)
 	}
 	if p.livePointerActive {
@@ -169,5 +183,29 @@ func TestADBProviderLivePinchUsesBothSlotsAndReleasesAfterPartialFailure(t *test
 	p.liveDescriptor = p.cachedTouchDevice
 	if err := p.PinchDown(context.Background(), points); err == nil {
 		t.Fatal("single-slot device accepted pinch")
+	}
+}
+
+func TestMockProviderRejectsMismatchedContactUpdates(t *testing.T) {
+	ctx := context.Background()
+	p := NewMockProvider()
+	points := [2]Point{{X: 200, Y: 300}, {X: 800, Y: 700}}
+	if err := p.PinchDown(ctx, points); err != nil {
+		t.Fatal(err)
+	}
+	if p.PointerMove(ctx, 500, 500) == nil || p.PointerUp(ctx, 500, 500) == nil {
+		t.Fatal("pointer update accepted during pinch")
+	}
+	if err := p.PointerCancel(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PointerDown(ctx, 500, 500, ButtonLeft); err != nil {
+		t.Fatal(err)
+	}
+	if p.PinchMove(ctx, points) == nil || p.PinchUp(ctx, points) == nil {
+		t.Fatal("pinch update accepted during pointer")
+	}
+	if err := p.PointerCancel(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

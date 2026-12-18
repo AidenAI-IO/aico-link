@@ -2,6 +2,7 @@
 
 #include "frame_service_protocol.h"
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace aico {
@@ -50,6 +51,7 @@ public:
     ~FrameVideoStream();
     FrameServiceStatus open(const char* socket_path, const VideoStreamOptions& options = VideoStreamOptions());
     FrameServiceStatus read_frame(FrameResult* out);
+    FrameServiceStatus read_frame(FrameResult* out, const std::function<bool()>& keep_reading);
     void close();
 
 private:

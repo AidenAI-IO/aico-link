@@ -31,6 +31,8 @@ FrameServiceServer::FrameServiceServer(const char* socket_path, size_t ring_capa
       state_("STARTING"),
       running_(false),
       active_video_streams_(0),
+      stream_generation_(0),
+      recovery_generation_(0),
       on_demand_latest_seq_(0),
       on_demand_capture_ts_ns_(0),
       avg_frame_serve_latency_ms_(0.0),
@@ -180,7 +182,10 @@ static uint64_t json_u64(cJSON* object, const char* key) {
     if (!item) return 0;
     if (item->type == cJSON_String && item->valuestring) {
         const char* value = item->valuestring;
-        if (*value == '\0' || *value == '-') return 0;
+        if (*value == '\0') return 0;
+        for (const char* digit = value; *digit; ++digit) {
+            if (*digit < '0' || *digit > '9') return 0;
+        }
         errno = 0;
         char* end = nullptr;
         const unsigned long long parsed = strtoull(value, &end, 10);
@@ -266,6 +271,7 @@ FrameServiceStatus FrameServiceServer::append_frame(const FrameMetadata& metadat
 void FrameServiceServer::set_state(const std::string& state) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (state == "RECOVERING" && state_ != state) ++recovery_generation_;
         state_ = state;
     }
     frame_cv_.notify_all();
@@ -283,7 +289,7 @@ void FrameServiceServer::set_stream_handler(const std::function<void(bool)>& han
 
 void FrameServiceServer::publish_stream_frame(const FrameMetadata& metadata,
                                               std::vector<uint8_t>&& data,
-                                              std::shared_ptr<const FrameImage> image) {
+                                              std::shared_ptr<const FrameImage> image, uint64_t generation) {
     std::shared_ptr<FrameBufferFrame> frame(new FrameBufferFrame());
     frame->metadata = metadata;
     frame->metadata.bytes = image ? metadata.bytes : data.size();
@@ -291,7 +297,8 @@ void FrameServiceServer::publish_stream_frame(const FrameMetadata& metadata,
     frame->image = std::move(image);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_ || active_video_streams_ == 0) return;
+        if (!running_ || active_video_streams_ == 0 ||
+            (generation != 0 && generation != stream_generation_.load())) return;
         frame->metadata.seq = ++on_demand_latest_seq_;
         on_demand_capture_ts_ns_ = metadata.capture_ts_ns;
         stream_frame_ = frame;
@@ -310,6 +317,7 @@ void FrameServiceServer::record_recovery(const std::string& error, bool count_fa
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_ = "RECOVERING";
+        ++recovery_generation_;
         stream_frame_.reset();
         last_recovery_ts_ = monotonic_ns();
         if (count_failure) {
@@ -621,6 +629,8 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         write_uds_message(fd, status_response("video_stream", FrameServiceStatus::INTERNAL_ERROR), {});
         return;
     }
+    if (!cJSON_GetObjectItem(request, "quality")) cJSON_AddNumberToObject(request, "quality", quality);
+    uint64_t recovery_generation;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!running_ || (!stream_handler_ && active_video_streams_ == 0) || active_video_streams_ >= 8) {
@@ -628,10 +638,12 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
             return;
         }
         if (++active_video_streams_ == 1) {
+            ++stream_generation_;
             stream_frame_.reset();
             active_stream_handler_ = stream_handler_;
             active_stream_handler_(true);
         }
+        recovery_generation = recovery_generation_;
     }
 
     // Per-subscriber backpressure cannot hold the screenshot send semaphore.
@@ -652,7 +664,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         std::shared_ptr<const FrameBufferFrame> frame;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            if (!running_ || state_ == "RECOVERING") {
+            if (!running_ || state_ == "RECOVERING" || recovery_generation != recovery_generation_) {
                 status = FrameServiceStatus::SERVICE_RECOVERING;
                 break;
             }
@@ -675,6 +687,12 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         // with a burst of frames.
         next_frame = Clock::now() + interval;
         if (encoded_video) {
+            if (!frame->image) {
+                // A temporarily exhausted DMA pool must not end a subscription.
+                // Advance past this CPU-only frame without extending its timeout.
+                since_seq = frame->metadata.seq;
+                continue;
+            }
             std::vector<uint8_t> encoded;
             if (!encoder.encode(frame->image, frame->metadata, format, fps, bitrate, &encoded)) {
                 status = FrameServiceStatus::INTERNAL_ERROR;
@@ -809,12 +827,16 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         const uint64_t request_started_ns = monotonic_ns();
         FrameServiceStatus status = FrameServiceStatus::NO_NEW_FRAME;
         bool streaming = false;
+        bool waited_for_stream = false;
+        typedef std::chrono::steady_clock CaptureClock;
+        const CaptureClock::time_point capture_deadline = CaptureClock::now() +
+            std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 4000);
         {
             std::unique_lock<std::mutex> lock(mutex_);
             streaming = active_video_streams_ > 0;
             if (streaming) {
-                const uint32_t wait_ms = timeout_ms > 0 ? timeout_ms : 4000;
-                frame_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [&]() {
+                waited_for_stream = true;
+                frame_cv_.wait_until(lock, capture_deadline, [&]() {
                     return !running_ || state_ == "RECOVERING" || active_video_streams_ == 0 ||
                            (stream_frame_ && stream_frame_->metadata.seq > since_seq);
                 });
@@ -829,6 +851,17 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                 }
             }
         }
+        uint32_t remaining_timeout_ms = timeout_ms;
+        if (waited_for_stream && !streaming) {
+            const CaptureClock::time_point now = CaptureClock::now();
+            if (now >= capture_deadline) {
+                streaming = true; // Return TIMEOUT without starting a second wait.
+                status = FrameServiceStatus::TIMEOUT;
+            } else {
+                remaining_timeout_ms = static_cast<uint32_t>(std::max<int64_t>(1,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(capture_deadline - now).count()));
+            }
+        }
         if (streaming) {
             // The stream worker owns capture; screenshots only retain a frame
             // reference while cropping, encoding, or writing their response.
@@ -836,7 +869,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             FrameMetadata metadata;
             std::vector<uint8_t> data;
             const uint64_t capture_started_ns = monotonic_ns();
-            status = capture_handler(timeout_ms, &metadata, &data);
+            status = capture_handler(remaining_timeout_ms, &metadata, &data);
             if (status == FrameServiceStatus::OK) {
                 record_capture_copy_latency(capture_started_ns);
                 std::shared_ptr<FrameBufferFrame> captured(new FrameBufferFrame());
@@ -858,9 +891,9 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             if (recovering && status == FrameServiceStatus::NO_NEW_FRAME) {
                 status = FrameServiceStatus::SERVICE_RECOVERING;
             }
-            if (status == FrameServiceStatus::NO_NEW_FRAME && timeout_ms > 0) {
+            if (status == FrameServiceStatus::NO_NEW_FRAME && remaining_timeout_ms > 0) {
                 std::unique_lock<std::mutex> lock(mutex_);
-                frame_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]() {
+                frame_cv_.wait_for(lock, std::chrono::milliseconds(remaining_timeout_ms), [&]() {
                     return !running_ || state_ == "RECOVERING" || ring_.latest_seq() > since_seq;
                 });
                 recovering = state_ == "RECOVERING";

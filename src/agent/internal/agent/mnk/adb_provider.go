@@ -419,7 +419,7 @@ func (p *ADBProvider) PointerDown(ctx context.Context, x, y float64, button stri
 			} else {
 				// A confirmed failed open cannot have injected a contact. Every
 				// other failure may be partial and must retain a cleanup owner.
-				noWrites := errors.Is(err, errADBPointerNotOpened)
+				noWrites := errors.Is(err, errADBPointerNotOpened) || errors.Is(err, errADBPointerSetup)
 				if noWrites || errors.Is(err, errADBPointerReplaced) {
 					p.clearLivePointerLocked()
 				} else {
@@ -575,6 +575,7 @@ func (p *ADBProvider) adbPointerDeviceInstance(ctx context.Context, device adbTo
 }
 
 var errADBPointerReplaced = errors.New("Android input device was removed or reset; reconnect control")
+var errADBPointerSetup = errors.New("Android raw pointer setup failed before sending input")
 var errADBPointerNotOpened = errors.New("Android raw pointer device could not be opened")
 
 func (p *ADBProvider) adbLiveTouchDevice(ctx context.Context) (adbTouchDevice, string, error) {
@@ -643,11 +644,11 @@ func adbBoundPointerScript(device adbTouchDevice, instance, program string) stri
 		// referenced file once for writing before verifying its generation.
 		"if command exec 9< " + path + " && command exec 8> /proc/$$/fd/9; then :; else printf 'AICO_POINTER_NOT_OPENED\\n'; exit 0; fi\n" +
 		"aico_pointer_fd=\"/proc/$$/fd/8\"\n" +
-		"aico_pointer_instance=$(printf 'AICO_POINTER_ID\\n'; cat /proc/sys/kernel/random/boot_id && stat -Lc '%d:%i' \"$aico_pointer_fd\" && readlink -f " + sysPath + ") || exit 1\n" +
+		"aico_pointer_instance=$(printf 'AICO_POINTER_ID\\n'; cat /proc/sys/kernel/random/boot_id && stat -Lc '%d:%i' \"$aico_pointer_fd\" && readlink -f " + sysPath + ") || { printf 'AICO_POINTER_SETUP_FAILED\\n'; exit 0; }\n" +
 		"if [ \"$aico_pointer_instance\" != " + shellSingleQuote(instance) + " ]; then printf 'AICO_POINTER_REPLACED\\n'; exit 0; fi\n" +
 		// input_event has two native-word timestamp fields followed by the
 		// 8-byte type/code/value payload. Timestamps are ignored on injection.
-		"case $(getconf LONG_BIT) in 32) aico_pointer_time='" + zeros + "';; 64) aico_pointer_time='" + zeros + zeros + "';; *) exit 1;; esac\n" +
+		"case $(getconf LONG_BIT) in 32) aico_pointer_time='" + zeros + "';; 64) aico_pointer_time='" + zeros + zeros + "';; *) printf 'AICO_POINTER_SETUP_FAILED\\n'; exit 0;; esac\n" +
 		bound.String()
 }
 
@@ -669,6 +670,9 @@ func (p *ADBProvider) writeLiveRawPointer(ctx context.Context, program string) e
 		p.liveDescriptor = adbTouchDevice{}
 		p.liveDescriptorInstance = ""
 		return errADBPointerReplaced
+	}
+	if strings.Contains(output, "AICO_POINTER_SETUP_FAILED") {
+		return errADBPointerSetup
 	}
 	if strings.Contains(output, "AICO_POINTER_NOT_OPENED") {
 		return errADBPointerNotOpened

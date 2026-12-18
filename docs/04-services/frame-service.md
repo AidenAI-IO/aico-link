@@ -257,7 +257,7 @@ Omit `--out` to write MJPEG payloads to stdout, or omit `--seconds` to run until
 interrupted. A host with FFmpeg can play or remux the output, for example:
 `ffplay -f mjpeg -framerate 15 /tmp/video.mjpg`. The file contains consecutive
 JPEG images without a container or timestamps; UDS responses carry timestamps
-and full frame metadata. See the [protocol reference](../06-protocols/service-protocols.md)
+and full frame metadata. See the [protocol reference](../07-protocols/service-protocols.md)
 for envelope framing and options.
 
 The C++ SDK provides a dedicated reader:
@@ -458,7 +458,11 @@ before independent release cleanup. Device writes may
 already have taken effect when an error occurs; inspect the stream before
 repeating the action.
 
-The endpoint uses the Agent's existing access controls. Closing or leaving the
+The endpoint uses the Agent's existing access controls. Before each WebSocket
+attempt the browser sends a bounded, uncached `HEAD` request to the same video
+endpoint, so HTTP 401/403 stops playback even though the browser hides a rejected
+WebSocket upgrade's status. The FPS display measures presented frames; decoder
+counts are used separately to detect startup failures. Closing or leaving the
 page, or stopping playback, releases its subscription. Hiding the page or
 switching tabs keeps playback active; browser or OS suspension can still
 interrupt the connection. A slow viewer has a bounded HTTP write timeout and

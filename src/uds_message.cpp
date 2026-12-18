@@ -1,6 +1,8 @@
 #include "uds_message.h"
 #include <errno.h>
 #include <limits>
+#include <chrono>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -44,11 +46,27 @@ static FrameServiceStatus write_all(int fd, const uint8_t* data, size_t len) {
     return FrameServiceStatus::OK;
 }
 
-static FrameServiceStatus read_exact(int fd, uint8_t* data, size_t len) {
+static FrameServiceStatus read_exact(int fd, uint8_t* data, size_t len,
+                                     const std::function<bool()>& keep_reading) {
+    typedef std::chrono::steady_clock Clock;
+    struct timeval receive_timeout = {};
+    socklen_t timeout_size = sizeof(receive_timeout);
+    ::getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, &timeout_size);
+    const std::chrono::microseconds inactivity(receive_timeout.tv_sec * 1000000LL + receive_timeout.tv_usec);
+    Clock::time_point last_progress = Clock::now();
     while (len > 0) {
-        ssize_t received = ::read(fd, data, len);
+        if (keep_reading) {
+            if (!keep_reading()) return FrameServiceStatus::TIMEOUT;
+            if (inactivity.count() > 0 && Clock::now() - last_progress >= inactivity)
+                return FrameServiceStatus::TRANSPORT_ERROR;
+            struct pollfd source = {fd, POLLIN, 0};
+            const int ready = ::poll(&source, 1, 50);
+            if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
+            if (ready < 0) return FrameServiceStatus::TRANSPORT_ERROR;
+        }
+        ssize_t received = keep_reading ? ::recv(fd, data, len, MSG_DONTWAIT) : ::read(fd, data, len);
         if (received < 0) {
-            if (errno == EINTR) {
+            if (errno == EINTR || (keep_reading && (errno == EAGAIN || errno == EWOULDBLOCK))) {
                 continue;
             }
             return FrameServiceStatus::TRANSPORT_ERROR;
@@ -58,6 +76,7 @@ static FrameServiceStatus read_exact(int fd, uint8_t* data, size_t len) {
         }
         data += received;
         len -= static_cast<size_t>(received);
+        last_progress = Clock::now();
     }
     return FrameServiceStatus::OK;
 }
@@ -88,12 +107,16 @@ FrameServiceStatus write_uds_message(int fd,
 }
 
 FrameServiceStatus read_uds_message(int fd, UdsMessage* out) {
+    return read_uds_message(fd, out, {});
+}
+
+FrameServiceStatus read_uds_message(int fd, UdsMessage* out, const std::function<bool()>& keep_reading) {
     if (!out) {
         return FrameServiceStatus::INTERNAL_ERROR;
     }
 
     uint8_t prefix_bytes[kFrameWirePrefixSize];
-    FrameServiceStatus status = read_exact(fd, prefix_bytes, sizeof(prefix_bytes));
+    FrameServiceStatus status = read_exact(fd, prefix_bytes, sizeof(prefix_bytes), keep_reading);
     if (status != FrameServiceStatus::OK) {
         return status;
     }
@@ -116,7 +139,7 @@ FrameServiceStatus read_uds_message(int fd, UdsMessage* out) {
     if (prefix.header_len > 0) {
         status = read_exact(fd,
                             reinterpret_cast<uint8_t*>(&out->header_json[0]),
-                            prefix.header_len);
+                            prefix.header_len, keep_reading);
         if (status != FrameServiceStatus::OK) {
             clear_message(out);
             return status;
@@ -125,7 +148,7 @@ FrameServiceStatus read_uds_message(int fd, UdsMessage* out) {
 
     out->payload.resize(static_cast<size_t>(prefix.payload_len));
     if (prefix.payload_len > 0) {
-        status = read_exact(fd, out->payload.data(), out->payload.size());
+        status = read_exact(fd, out->payload.data(), out->payload.size(), keep_reading);
         if (status != FrameServiceStatus::OK) {
             clear_message(out);
         }

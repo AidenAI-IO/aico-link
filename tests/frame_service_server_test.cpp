@@ -61,6 +61,14 @@ std::vector<uint8_t> payload(std::initializer_list<uint8_t> values) {
     return std::vector<uint8_t>(values);
 }
 
+struct ScopedClient {
+    int fd;
+    explicit ScopedClient(int value) : fd(value) {}
+    ~ScopedClient() { close(); }
+    operator int() const { return fd; }
+    void close() { if (fd >= 0) ::close(fd); fd = -1; }
+};
+
 int connect_raw_client(const std::string& path) {
     int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     REQUIRE(fd >= 0);
@@ -146,8 +154,8 @@ TEST_CASE("FrameServiceServer serves health over UDS") {
 
 TEST_CASE("FrameServiceServer captures fresh frames on demand without filling the ring") {
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 4);
     std::atomic<int> captures(0);
+    FrameServiceServer server(socket_path.path.c_str(), 4);
     server.set_capture_handler(
         [&captures](uint32_t, FrameMetadata* meta, std::vector<uint8_t>* data) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -463,7 +471,7 @@ TEST_CASE("FrameServiceServer ignores invalid numeric crop dimensions before int
     REQUIRE(server.append_frame(metadata(8, 1, "uyvy", 99), data.data(), data.size(), nullptr) == FrameServiceStatus::OK);
     const int fd = connect_raw_client(socket_path.path);
     for (const char* dimension : {"minimal_width", "screen_width", "screen_height"}) {
-        for (const char* value : {"1e20", "18446744073709551616", "1e999", "-4", "4.5"}) {
+        for (const char* value : {"1e20", "18446744073709551616", "1e999", "-4", "4.5", "\" -1\"", "\"\\t-1\"", "\"+4\"", "\"4 \""}) {
             CAPTURE(dimension);
             CAPTURE(value);
             const std::string request =
@@ -850,6 +858,7 @@ public:
     std::vector<uint8_t> raw;
     mutable std::atomic<int> raw_copies{0};
     mutable std::atomic<int> encodes{0};
+    mutable std::atomic<int> quality{0};
     bool encoder_available = true;
     bool crop_available = false;
     mutable std::atomic<uint32_t> crop_x{0}, crop_y{0}, crop_width{0}, crop_height{0};
@@ -858,8 +867,9 @@ public:
         *output = raw;
         return true;
     }
-    bool encode_jpeg(int, std::vector<uint8_t>* output) const override {
+    bool encode_jpeg(int requested_quality, std::vector<uint8_t>* output) const override {
         ++encodes;
+        quality = requested_quality;
         if (!encoder_available) return false;
         *output = {0xff, 0xd8, 0xff, 0xd9};
         return true;
@@ -877,6 +887,32 @@ public:
 };
 }
 
+TEST_CASE("omitted video JPEG quality uses 80 while screenshots keep 20") {
+    TempSocketPath socket_path;
+    std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    server.set_stream_handler([&](bool enabled) { active = enabled; });
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    ScopedClient stream(connect_raw_client(socket_path.path));
+    REQUIRE(aico::write_uds_message(stream, R"({"method":"video_stream","format":"jpeg"})", {}) == FrameServiceStatus::OK);
+    for (int i = 0; i < 100 && !active; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(active);
+    auto image = std::make_shared<RetainedImage>();
+    image->raw.assign(12, 128);
+    auto meta = metadata(4, 2, "nv12", 100);
+    meta.bytes = 12;
+    meta.stride = 4;
+    server.publish_stream_frame(meta, {}, image);
+    std::vector<uint8_t> jpeg;
+    REQUIRE(read_response(stream, &jpeg).find("\"status\":\"OK\"") != std::string::npos);
+    CHECK(image->quality == 80);
+    aico::UdsMessage screenshot;
+    REQUIRE(aico::uds_request_once(socket_path.path, R"({"method":"latest_frame","format":"jpeg"})", {}, &screenshot) == FrameServiceStatus::OK);
+    CHECK(image->quality == 20);
+    stream.close();
+    server.stop();
+}
+
 TEST_CASE("video frames are also available through screenshot and frame lookup APIs") {
     bool jpeg = false, retained = false, fallback = false;
     SUBCASE("raw video") {}
@@ -885,8 +921,8 @@ TEST_CASE("video frames are also available through screenshot and frame lookup A
     SUBCASE("DMA JPEG video avoids raw copies") { retained = jpeg = true; }
     SUBCASE("DMA JPEG failure materializes raw for fallback") { retained = jpeg = fallback = true; }
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 4);
     std::atomic<int> captures(0);
+    FrameServiceServer server(socket_path.path.c_str(), 4);
     server.set_capture_handler([&](uint32_t, FrameMetadata*, std::vector<uint8_t>*) {
         ++captures;
         return FrameServiceStatus::INTERNAL_ERROR;
@@ -1013,8 +1049,8 @@ TEST_CASE("video timeout and service stop release subscriptions without a first 
     SUBCASE("no frame before timeout") {}
     SUBCASE("service stops while waiting") { stop = true; }
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 1);
     std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
     server.set_stream_handler([&](bool enabled) { active = enabled; });
     server.set_state("RUNNING");
     REQUIRE(server.start() == FrameServiceStatus::OK);
@@ -1039,8 +1075,8 @@ TEST_CASE("video subscription groups retain the handler that started capture") {
     SUBCASE("replace the configured handler") {}
     SUBCASE("clear the configured handler") { clear = true; }
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 1);
     std::atomic<int> first_starts(0), first_stops(0), next_starts(0), next_stops(0);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
     server.set_stream_handler([&](bool enabled) { enabled ? ++first_starts : ++first_stops; });
     server.set_state("RUNNING");
     REQUIRE(server.start() == FrameServiceStatus::OK);
@@ -1072,15 +1108,15 @@ TEST_CASE("video subscription groups retain the handler that started capture") {
 
 TEST_CASE("a stalled video reader cannot block screenshot payloads") {
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 1);
     std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
     server.set_stream_handler([&](bool enabled) { active = enabled; });
     server.set_capture_handler([](uint32_t, FrameMetadata*, std::vector<uint8_t>*) {
         return FrameServiceStatus::INTERNAL_ERROR;
     });
     server.set_state("RUNNING");
     REQUIRE(server.start() == FrameServiceStatus::OK);
-    int stalled = connect_raw_client(socket_path.path);
+    ScopedClient stalled(connect_raw_client(socket_path.path));
     int buffer_size = 1024;
     setsockopt(stalled, SOL_SOCKET, SO_RCVBUF, &buffer_size, sizeof(buffer_size));
     REQUIRE(aico::write_frame_message(stalled,
@@ -1097,20 +1133,23 @@ TEST_CASE("a stalled video reader cannot block screenshot payloads") {
     REQUIRE(client.latest_frame(0, 200, &screenshot) == FrameServiceStatus::OK);
     CHECK(screenshot.data.size() == 1024 * 512 * 2);
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(800));
-    ::close(stalled);
+    stalled.close();
     server.stop();
     CHECK_FALSE(active.load());
 }
 
 TEST_CASE("video pacing includes time spent sending a frame") {
+    bool recover = false;
+    SUBCASE("normal pacing") {}
+    SUBCASE("a completed recovery still ends a blocked subscription") { recover = true; }
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 4);
     std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 4);
     server.set_stream_handler([&](bool enabled) { active = enabled; });
     REQUIRE(server.start() == FrameServiceStatus::OK);
     server.set_state("RUNNING");
 
-    const int fd = connect_raw_client(socket_path.path);
+    ScopedClient fd(connect_raw_client(socket_path.path));
     REQUIRE(aico::write_uds_message(fd,
         R"({"method":"video_stream","format":"raw","fps":4})", {}) == FrameServiceStatus::OK);
     for (int i = 0; i < 100 && !active; ++i) {
@@ -1123,6 +1162,10 @@ TEST_CASE("video pacing includes time spent sending a frame") {
     aico::FrameWirePrefix prefix{};
     read_response_header(fd, &prefix);
     REQUIRE(prefix.payload_len == size);
+    if (recover) {
+        server.record_recovery("injected recovery during send", true);
+        server.set_state("RUNNING");
+    }
     server.publish_stream_frame(metadata(2048, 1024, "uyvy", 200),
                                 std::vector<uint8_t>(size, 128));
     // Keep the first send blocked for most of the 250 ms frame period.
@@ -1130,7 +1173,42 @@ TEST_CASE("video pacing includes time spent sending a frame") {
     std::vector<uint8_t> received(size);
     read_exact_or_fail(fd, received.data(), received.size());
     CHECK(fd_readable_within(fd, 180));
-    ::close(fd);
+    if (recover) {
+        std::vector<uint8_t> error_payload;
+        CHECK(read_response(fd, &error_payload).find("SERVICE_RECOVERING") != std::string::npos);
+        CHECK(error_payload.empty());
+    }
+    fd.close();
+    server.stop();
+}
+
+TEST_CASE("a new video subscription group rejects a previous group's captured frame") {
+    TempSocketPath socket_path;
+    std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    server.set_stream_handler([&](bool enabled) { active = enabled; });
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    aico::FrameVideoStream stream;
+    aico::VideoStreamOptions options;
+    options.format = "raw";
+    REQUIRE(stream.open(socket_path.path.c_str(), options) == FrameServiceStatus::OK);
+    for (int i = 0; i < 100 && !active; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(active);
+    const uint64_t previous = server.stream_generation();
+    stream.close();
+    for (int i = 0; i < 100 && active; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE_FALSE(active);
+    ScopedClient current(connect_raw_client(socket_path.path));
+    REQUIRE(aico::write_uds_message(current, R"({"method":"video_stream","format":"raw"})", {}) == FrameServiceStatus::OK);
+    for (int i = 0; i < 100 && !active; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(active);
+    REQUIRE(server.stream_generation() != previous);
+    server.publish_stream_frame(metadata(1, 1, "uyvy", 10), payload({1, 2}), {}, previous);
+    CHECK_FALSE(fd_readable_within(current, 50));
+    server.publish_stream_frame(metadata(1, 1, "uyvy", 20), payload({3, 4}), {}, server.stream_generation());
+    std::vector<uint8_t> data;
+    CHECK(read_response(current, &data).find("\"capture_ts_ns\":\"20\"") != std::string::npos);
+    CHECK(data == payload({3, 4}));
     server.stop();
 }
 
@@ -1148,29 +1226,34 @@ TEST_CASE("video subscription rejects invalid wire options before starting captu
     SUBCASE("timeout is bounded") { option = R"("timeout_ms":60001)"; }
     SUBCASE("quality must be numeric") { option = R"("quality":"80")"; }
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 1);
     std::atomic<bool> active(false);
-    server.set_stream_handler([&](bool enabled) { active = enabled; });
+    std::atomic<int> starts(0);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    server.set_stream_handler([&](bool enabled) { active = enabled; if (enabled) ++starts; });
     REQUIRE(server.start() == FrameServiceStatus::OK);
     aico::UdsMessage response;
     REQUIRE(aico::uds_request_once(socket_path.path,
         R"({"method":"video_stream",)" + option + "}", {}, &response) == FrameServiceStatus::OK);
     CHECK(response.header_json.find("INTERNAL_ERROR") != std::string::npos);
     CHECK_FALSE(active.load());
+    CHECK(starts.load() == 0);
     server.stop();
 }
 
 TEST_CASE("an unavailable video encoder releases its capture subscription") {
     TempSocketPath socket_path;
-    FrameServiceServer server(socket_path.path.c_str(), 1);
     std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
     server.set_stream_handler([&](bool enabled) { active = enabled; });
     server.set_state("RUNNING");
     REQUIRE(server.start() == FrameServiceStatus::OK);
     aico::FrameVideoStream stream;
     aico::VideoStreamOptions options;
+    bool dma_available = true;
+    options.timeout_ms = 150;
     SUBCASE("H264") { options.format = "h264"; }
     SUBCASE("H265") { options.format = "h265"; }
+    SUBCASE("CPU-only frame is skipped until timeout") { options.format = "h264"; dma_available = false; }
     REQUIRE(stream.open(socket_path.path.c_str(), options) == FrameServiceStatus::OK);
     for (int i = 0; i < 100 && !active; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1178,9 +1261,10 @@ TEST_CASE("an unavailable video encoder releases its capture subscription") {
     auto frame = metadata(2, 2, "nv12", 100);
     frame.stride = 2;
     frame.bytes = 6;
-    server.publish_stream_frame(frame, payload({0, 0, 0, 0, 128, 128}));
+    server.publish_stream_frame(frame, payload({0, 0, 0, 0, 128, 128}),
+                                dma_available ? std::make_shared<RetainedImage>() : nullptr);
     FrameResult result;
-    CHECK(stream.read_frame(&result) == FrameServiceStatus::INTERNAL_ERROR);
+    CHECK(stream.read_frame(&result) == (dma_available ? FrameServiceStatus::INTERNAL_ERROR : FrameServiceStatus::TIMEOUT));
     CHECK_FALSE(active.load());
     HealthResult health;
     FrameServiceClient client(socket_path.path.c_str());

@@ -38,7 +38,8 @@ public:
     // Replacements apply when the next subscription group starts.
     void set_stream_handler(const std::function<void(bool)>& handler);
     void publish_stream_frame(const FrameMetadata& metadata, std::vector<uint8_t>&& data,
-                               std::shared_ptr<const FrameImage> image = {});
+                               std::shared_ptr<const FrameImage> image = {}, uint64_t generation = 0);
+    uint64_t stream_generation() const { return stream_generation_.load(); }
     void set_restart_handler(const std::function<void()>& handler);
     void record_recovery(const std::string& error, bool count_failure);
 
@@ -69,6 +70,8 @@ private:
     std::function<void(bool)> stream_handler_;
     std::function<void(bool)> active_stream_handler_;
     uint32_t active_video_streams_;
+    std::atomic<uint64_t> stream_generation_;
+    uint64_t recovery_generation_;
     std::shared_ptr<const FrameBufferFrame> stream_frame_;
     std::function<void()> restart_handler_;
     uint64_t on_demand_latest_seq_;

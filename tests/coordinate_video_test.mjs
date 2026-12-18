@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../src/agent/internal/agent/web_ui/scripts/coordinate-video.js', import.meta.url), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function preview({ supported = true, control = true, hevc = false, hevcFmtp = 'profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST' } = {}) {
+function preview({ supported = true, control = true, hevc = false, capabilities = true, httpStatus = [204], hevcFmtp = 'profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST' } = {}) {
     const nodes = new Map(), sockets = [], peers = [], timers = new Map(), frames = [];
     let timerID = 0, callbackID = 0, callback, disconnected = 0;
     for (const id of ['videoToggle', 'videoFPS', 'videoBitrate', 'videoStatus', 'videoStats', 'videoPanel', 'videoCanvas']) {
@@ -40,8 +40,9 @@ function preview({ supported = true, control = true, hevc = false, hevcFmtp = 'p
         AicoVideoControl: () => ({ enabled: () => control, playing() {}, disconnected() { disconnected++; }, frame: value => frames.push(value) }) };
     vm.runInNewContext(source, {
         document, window, location: { protocol: 'http:', host: 'board:8080' }, AbortController, DOMException,
+        fetch: async () => { const status = httpStatus.length > 1 ? httpStatus.shift() : httpStatus[0]; return { ok: status >= 200 && status < 300, status }; },
         RTCPeerConnection: Peer, WebSocket: Socket, performance: { now: () => 123 },
-        RTCRtpReceiver: { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, ...(supported ? [{ mimeType: 'video/H264' }] : []), ...(hevc ? [{ mimeType: 'video/H265', sdpFmtpLine: hevcFmtp }] : [])] }) },
+        RTCRtpReceiver: capabilities ? { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, ...(supported ? [{ mimeType: 'video/H264' }] : []), ...(hevc ? [{ mimeType: 'video/H265', sdpFmtpLine: hevcFmtp }] : [])] }) } : {},
         setTimeout(fn, delay) { timers.set(++timerID, { fn, delay }); return timerID; }, clearTimeout(id) { timers.delete(id); },
         setInterval(fn, delay) { timers.set(++timerID, { fn, delay }); return timerID; }, clearInterval(id) { timers.delete(id); }
     });
@@ -75,6 +76,55 @@ test('H.264 negotiates the native video receiver and binds coordinates to the di
     assert.equal(app.timers.size, 0);
     assert.ok(app.peers[0].closed && app.sockets[0].closed);
     assert.equal(app.nodes.get('videoCanvas').srcObject, null);
+});
+
+test('missing capability APIs and invalid first HEVC frames stop cleanly', async () => {
+    const unsupported = preview({ capabilities: false }); unsupported.start(); await settle();
+    assert.match(unsupported.nodes.get('videoStatus').textContent, /cannot query/);
+    assert.equal(unsupported.nodes.get('videoFPS').disabled, false);
+    assert.equal(unsupported.sockets.length, 0);
+    const invalid = preview({ hevc: true }); invalid.start(); await settle();
+    invalid.sockets[0].message({ type: 'error', error: 'invalid video frame', invalid_frame: true, codec_unavailable: true });
+    await settle();
+    assert.equal(invalid.sockets.length, 1, 'invalid frames must not trigger codec fallback');
+    assert.equal(invalid.timers.size, 0);
+    assert.match(invalid.nodes.get('videoStatus').textContent, /invalid video frame/);
+});
+
+test('access denial is terminal on startup and after a transient WebSocket failure', async () => {
+    for (const status of [401, 403]) {
+        const app = preview({ httpStatus: [204, status] }); app.start(); await settle();
+        app.sockets[0].close(); await settle();
+        [...app.timers.values()].find(timer => timer.delay === 500).fn(); await settle();
+        assert.equal(app.sockets.length, 1);
+        assert.match(app.nodes.get('videoStatus').textContent, /access denied/);
+        assert.equal(app.timers.size, 0);
+    }
+});
+
+test('statistics use rendered frames and ignore stale reports and disposed attempts', async () => {
+    const app = preview({ hevc: true }); app.start(); await settle();
+    const video = app.nodes.get('videoCanvas');
+    let rendered = 10;
+    video.getVideoPlaybackQuality = () => ({ totalVideoFrames: rendered + 5, droppedVideoFrames: 5 });
+    const poll = [...app.timers.values()].find(timer => timer.delay === 1000).fn;
+    const report = timestamp => new Map([['video', { type: 'inbound-rtp', kind: 'video', timestamp, bytesReceived: timestamp * 1000, framesDecoded: timestamp * 30 / 1000 }]]);
+    app.peers[0].getStats = async () => report(1000);
+    await poll();
+    const pending = [];
+    app.peers[0].getStats = () => new Promise(resolve => pending.push(resolve));
+    const old = poll(), newer = poll();
+    rendered = 30; pending[1](report(2000)); await newer;
+    assert.match(app.nodes.get('videoStats').textContent, /20\.0 FPS/);
+    const current = app.nodes.get('videoStats').textContent;
+    pending[0](report(1500)); await old;
+    assert.equal(app.nodes.get('videoStats').textContent, current);
+    const abandoned = poll();
+    app.sockets[0].message({ type: 'error', error: 'HEVC unavailable', codec_unavailable: true }); await settle();
+    const fallback = app.nodes.get('videoStats').textContent;
+    pending[2](report(3000)); await abandoned;
+    assert.equal(app.nodes.get('videoStats').textContent, fallback);
+    app.stop(); await settle();
 });
 
 test('unsupported H.264 and terminal errors stop playback without an MJPEG fallback', async () => {

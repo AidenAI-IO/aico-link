@@ -154,7 +154,13 @@ int main(int argc, char** argv) {
         while (!stop_stream && status == aico::FrameServiceStatus::OK) {
             if (std::chrono::steady_clock::now() >= deadline) break;
             aico::FrameResult frame;
-            status = stream.read_frame(&frame);
+            status = stream.read_frame(&frame, [&]() {
+                return !stop_stream && std::chrono::steady_clock::now() < deadline;
+            });
+            if (stop_stream || std::chrono::steady_clock::now() >= deadline) {
+                status = aico::FrameServiceStatus::OK;
+                break;
+            }
             if (status != aico::FrameServiceStatus::OK) break;
             const auto written = write_video_frame(output_fd, frame.data, deadline);
             if (written == StreamWriteStatus::STOPPED) break;

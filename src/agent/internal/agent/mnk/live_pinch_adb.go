@@ -73,7 +73,7 @@ func (p *ADBProvider) PinchDown(ctx context.Context, points [2]Point) error {
 	script.WriteString("set -e\n")
 	appendADBPinch(&script, device, points, "down", p.nextTrackingID)
 	err = p.writeLiveRawPointer(ctx, script.String())
-	if errors.Is(err, errADBPointerNotOpened) || errors.Is(err, errADBPointerReplaced) {
+	if errors.Is(err, errADBPointerNotOpened) || errors.Is(err, errADBPointerSetup) || errors.Is(err, errADBPointerReplaced) {
 		p.clearLivePointerLocked()
 	}
 	// Every other failure may have created either contact. The connection owner

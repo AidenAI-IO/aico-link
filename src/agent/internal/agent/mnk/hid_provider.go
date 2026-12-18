@@ -827,9 +827,12 @@ func (p *HIDProvider) PointerDown(ctx context.Context, x, y float64, button stri
 		// Mark before writing: even a partial/failed press needs cleanup.
 		p.livePointerActive = true
 		p.livePointerButton = button
-		p.livePointerDownAt = time.Now()
 		p.livePointerX, p.livePointerY = absX, absY
-		return p.pressPointer(absX, absY, p.mouseButtonByte(button))
+		if err := p.pressPointer(absX, absY, p.mouseButtonByte(button)); err != nil {
+			return err
+		}
+		p.livePointerDownAt = time.Now()
+		return nil
 	})
 	if err != nil && p.livePointerActive {
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)

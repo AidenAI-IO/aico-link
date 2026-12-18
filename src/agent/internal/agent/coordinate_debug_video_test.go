@@ -38,6 +38,11 @@ func TestCoordinateDebugVideoOptionsAndUnavailableService(t *testing.T) {
 		}
 	}
 	server.runtime = &Runtime{}
+	probe := httptest.NewRecorder()
+	server.handleCoordinateDebugVideo(probe, httptest.NewRequest("HEAD", "/api/coordinate-debug/video?codec=h265", nil))
+	if probe.Code != http.StatusNoContent || probe.Body.Len() != 0 || server.videoPreviewSessions.Load() != 0 {
+		t.Fatalf("authorization probe allocated a video session: %d %s", probe.Code, probe.Body.String())
+	}
 	recorder := httptest.NewRecorder()
 	server.handleCoordinateDebugVideo(recorder, httptest.NewRequest("GET", "/api/coordinate-debug/video", nil))
 	if recorder.Code != 426 {

@@ -366,8 +366,10 @@ void FrameCaptureManager::run() {
 
         bool stream_active = options_.keep_streamon;
         bool stream_warmed = false;
+        uint64_t warmed_stream_generation = 0;
         while (running_) {
             uint64_t generation = 0;
+            uint64_t stream_generation = 0;
             bool streaming = false;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
@@ -394,6 +396,11 @@ void FrameCaptureManager::run() {
                     break;
                 }
                 streaming = streaming_;
+                stream_generation = server_->stream_generation();
+                if (streaming && stream_generation != warmed_stream_generation) {
+                    stream_warmed = false;
+                    warmed_stream_generation = stream_generation;
+                }
                 if (!restart_requested_ && completed_generation_ < requested_generation_) {
                     generation = requested_generation_;
                 }
@@ -520,7 +527,7 @@ void FrameCaptureManager::run() {
                 }
             }
             if (ok && streaming) {
-                server_->publish_stream_frame(frame.metadata, std::move(frame.data), std::move(frame.image));
+                server_->publish_stream_frame(frame.metadata, std::move(frame.data), std::move(frame.image), stream_generation);
             }
             capture_cv_.notify_all();
 

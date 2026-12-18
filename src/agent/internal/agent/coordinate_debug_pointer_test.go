@@ -420,3 +420,64 @@ func TestCoordinateDebugPointerTimingExcludesDownPreparation(t *testing.T) {
 		t.Fatal("device preparation compressed a queued hold")
 	}
 }
+
+func TestCoordinateDebugPointerPinchRequiresExplicitCoordinates(t *testing.T) {
+	for _, kind := range []string{"pinch_down", "pinch_move", "pinch_up"} {
+		for _, point := range []string{`{"x":0,"y":0}`, `{"x":0}`, `{"y":0}`, `{"x":null,"y":0}`, `{"x":0,"y":null}`} {
+			var event coordinatePointerEvent
+			err := decodeCoordinatePointerEvent([]byte(`{"type":"`+kind+`","points":[`+point+`,{"x":900,"y":900}]}`), &event)
+			if (err == nil) != (point == `{"x":0,"y":0}`) {
+				t.Fatalf("%s %s: %v", kind, point, err)
+			}
+		}
+	}
+}
+
+type changingTurnPointerProvider struct {
+	*mnk.MockProvider
+	turn     atomic.Int32
+	observed chan struct{}
+}
+
+func (p *changingTurnPointerProvider) IsTouchpad() bool { return true }
+func (p *changingTurnPointerProvider) TouchpadTurn() mnk.TouchpadTurn {
+	turn := mnk.TouchpadTurn(p.turn.Load())
+	if p.observed != nil {
+		select {
+		case p.observed <- struct{}{}:
+		default:
+		}
+	}
+	return turn
+}
+func (p *changingTurnPointerProvider) SetTouchpadTurn(turn mnk.TouchpadTurn) {
+	p.turn.Store(int32(turn))
+}
+func (p *changingTurnPointerProvider) HoldTouch(context.Context, float64, float64, func() error) error {
+	return nil
+}
+
+func TestCoordinateDebugPointerRechecksDirectionAfterQueuedWait(t *testing.T) {
+	p := &changingTurnPointerProvider{MockProvider: mnk.NewMockProvider(), observed: make(chan struct{}, 1)}
+	p.SetTouchpadTurn(mnk.TouchpadTurnedLeft)
+	s := &coordinatePointerSession{runtime: &Runtime{tools: &ToolSet{mnkProvider: p}}}
+	defer s.cancel()
+	e := pointerTestEvent("pointer_down")
+	turn := mnk.TouchpadTurnedLeft
+	e.Mapping.TouchpadTurn = &turn
+	if err := s.dispatch(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	<-p.observed
+	e.Type, e.ElapsedMS = "pointer_move", 200
+	result := make(chan error, 1)
+	go func() { result <- s.dispatch(context.Background(), e) }()
+	<-p.observed // The pre-wait validation still observed landscape.
+	p.SetTouchpadTurn(mnk.TouchpadUpright)
+	if err := <-result; err == nil {
+		t.Fatal("queued motion used a stale direction")
+	}
+	if len(p.PointerEvents()) != 1 {
+		t.Fatal("stale motion reached the device")
+	}
+}

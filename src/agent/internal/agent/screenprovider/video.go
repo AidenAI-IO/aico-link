@@ -61,6 +61,9 @@ func (c *FrameService) streamVideo(ctx context.Context, format string, fps, qual
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(frameServiceCaptureTimeout))
 		header, jpeg, err := ReadUDSMessage(conn)
+		if errors.Is(err, errInvalidUDSLength) {
+			return fmt.Errorf("%w: %v", ErrInvalidVideoFrame, err)
+		}
 		if err != nil {
 			return err
 		}

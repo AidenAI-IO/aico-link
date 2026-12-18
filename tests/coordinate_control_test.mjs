@@ -400,3 +400,37 @@ test('null control responses release an acknowledged contact', () => {
     assert.equal(app.sockets[0].closed,true);
     assert.match(app.status,/Invalid control response/);
 });
+
+test('a fresh frame cancels a contact that crossed the stale-frame limit', () => {
+    const app = setup();
+    app.pointer('pointerdown'); app.ack();
+    app.advance(3100);
+    app.frame();
+    assert.ok(app.sockets[0].closed);
+    assert.match(app.status, /stale/);
+});
+
+test('WebKit gesturechange cannot restart a pinch after cancellation or inactivity', () => {
+    for (const cancel of [
+        app => { app.frame({ 'x-frame-touchpad-turn': '1' }); app.advance(2000); app.frame({ 'x-frame-touchpad-turn': '1' }); app.ready(); },
+        app => { [...app.timers.values()].find(timer => timer.delay === 1500)(); app.ack(); }
+    ]) {
+        const app = setup();
+        app.pointer('gesturestart', 490, 290, { scale: 1 }); app.ack(); app.ack();
+        cancel(app);
+        const before = app.requests.length;
+        app.pointer('gesturechange', 490, 290, { scale: 2 });
+        assert.equal(app.requests.length, before);
+        app.pointer('gesturestart', 490, 290, { scale: 1 });
+        assert.equal(app.requests.at(-1).type, 'pinch_down');
+    }
+});
+
+test('an unusable Option anchor can be retried without releasing Option', () => {
+    const app = setup();
+    app.pointer('pointerdown', 338, 20, { altKey: true });
+    assert.equal(app.requests.length, 0);
+    app.pointer('pointermove', 490, 290, { altKey: true });
+    app.pointer('pointerdown', 490, 290, { altKey: true });
+    assert.equal(app.requests[0].type, 'pinch_down');
+});

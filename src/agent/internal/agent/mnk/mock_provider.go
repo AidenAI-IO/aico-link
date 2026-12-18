@@ -20,6 +20,7 @@ type MockProvider struct {
 	pointerMu     sync.Mutex
 	pointerEvents []MockPointerEvent
 	pointerActive bool
+	pointerPinch  bool
 }
 
 type MockPointerEvent struct {
@@ -150,7 +151,7 @@ func (m *MockProvider) PointerDown(_ context.Context, x, y float64, button strin
 func (m *MockProvider) PointerMove(_ context.Context, x, y float64) error {
 	m.pointerMu.Lock()
 	defer m.pointerMu.Unlock()
-	if !m.pointerActive {
+	if !m.pointerActive || m.pointerPinch {
 		return InvalidArguments("remote pointer move requires a button to be down")
 	}
 	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "move", X: x, Y: y})
@@ -160,10 +161,11 @@ func (m *MockProvider) PointerMove(_ context.Context, x, y float64) error {
 func (m *MockProvider) PointerUp(_ context.Context, x, y float64) error {
 	m.pointerMu.Lock()
 	defer m.pointerMu.Unlock()
-	if !m.pointerActive {
+	if !m.pointerActive || m.pointerPinch {
 		return InvalidArguments("remote pointer up requires a button to be down")
 	}
 	m.pointerActive = false
+	m.pointerPinch = false
 	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "up", X: x, Y: y})
 	return nil
 }
@@ -173,6 +175,7 @@ func (m *MockProvider) PointerCancel(_ context.Context) error {
 	defer m.pointerMu.Unlock()
 	if m.pointerActive {
 		m.pointerActive = false
+		m.pointerPinch = false
 		m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "cancel"})
 	}
 	return nil
@@ -208,6 +211,7 @@ func (m *MockProvider) Reset() {
 	defer m.pointerMu.Unlock()
 	m.pointerEvents = nil
 	m.pointerActive = false
+	m.pointerPinch = false
 	m.clicks = nil
 	m.doubleClicks = nil
 	m.swipes = nil
@@ -290,13 +294,14 @@ func (m *MockProvider) PinchDown(_ context.Context, points [2]Point) error {
 		return InvalidArguments("another pointer contact is already active")
 	}
 	m.pointerActive = true
+	m.pointerPinch = true
 	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "pinch_down", Points: points})
 	return nil
 }
 func (m *MockProvider) PinchMove(_ context.Context, points [2]Point) error {
 	m.pointerMu.Lock()
 	defer m.pointerMu.Unlock()
-	if !m.pointerActive {
+	if !m.pointerActive || !m.pointerPinch {
 		return InvalidArguments("pinch is not down")
 	}
 	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "pinch_move", Points: points})
@@ -305,10 +310,11 @@ func (m *MockProvider) PinchMove(_ context.Context, points [2]Point) error {
 func (m *MockProvider) PinchUp(_ context.Context, points [2]Point) error {
 	m.pointerMu.Lock()
 	defer m.pointerMu.Unlock()
-	if !m.pointerActive {
+	if !m.pointerActive || !m.pointerPinch {
 		return InvalidArguments("pinch is not down")
 	}
 	m.pointerActive = false
+	m.pointerPinch = false
 	m.pointerEvents = append(m.pointerEvents, MockPointerEvent{Type: "pinch_up", Points: points})
 	return nil
 }

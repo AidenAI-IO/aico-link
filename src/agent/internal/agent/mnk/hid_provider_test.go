@@ -422,8 +422,21 @@ func TestHIDProviderCoordinateMappingLivePointerPreservesButtonAndRelease(t *tes
 		}
 		last := reports[len(reports)-reportSize:]
 		before := reports[len(reports)-2*reportSize : len(reports)-reportSize]
-		if last[0] != 0 || !bytes.Equal(last[1:5], before[1:5]) {
+		offset := 1
+		if touchscreen {
+			offset = 2
+		}
+		if last[0] != 0 || !bytes.Equal(last[offset:offset+4], before[offset:offset+4]) {
 			t.Fatalf("final coordinate was not sent before release: %v", reports)
+		}
+		wantX, wantY, err := provider.normalizedToAbsoluteInContext(ctx, 800, 900)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, report := range [][]byte{before, last} {
+			if int(binary.LittleEndian.Uint16(report[offset:offset+2])) != wantX || int(binary.LittleEndian.Uint16(report[offset+2:offset+4])) != wantY {
+				t.Fatalf("release missed requested endpoint (%d,%d): %v", wantX, wantY, report)
+			}
 		}
 		if provider.livePointerActive {
 			t.Fatal("contact remains active")
@@ -494,5 +507,29 @@ func TestHIDProviderCoordinateMappingLivePointerFailureCleanup(t *testing.T) {
 				t.Fatal("failed operation left contact active after retry")
 			}
 		})
+	}
+}
+
+type delayedPressDevice struct {
+	layoutCaptureDevice
+	writtenAt time.Time
+}
+
+func (d *delayedPressDevice) Write(report []byte) error {
+	if d.writtenAt.IsZero() {
+		time.Sleep(20 * time.Millisecond)
+		d.writtenAt = time.Now()
+	}
+	return d.layoutCaptureDevice.Write(report)
+}
+func TestHIDProviderCoordinateMappingHoldStartsAfterUSBPress(t *testing.T) {
+	device := &delayedPressDevice{}
+	p := NewHIDProvider(device, nil, nil, nil, true, "qwerty", nil)
+	if err := p.PointerDown(context.Background(), 500, 500, ButtonRight); err != nil {
+		t.Fatal(err)
+	}
+	defer p.PointerCancel(context.Background())
+	if p.livePointerDownAt.Before(device.writtenAt) {
+		t.Fatal("USB readiness delay consumed the contact hold")
 	}
 }
