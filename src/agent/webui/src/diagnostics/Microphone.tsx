@@ -81,8 +81,8 @@ export function MicrophonePanel() {
         else setSeconds(elapsed);
         return;
       }
-      // Allow for board finalization and the 75-second WAV write deadline.
-      if (elapsed >= (phase === "finishing" ? 90 : 15)) {
+      // Allow 40s for board finalization, 75s for the WAV and 5s for transit.
+      if (elapsed >= (phase === "finishing" ? 120 : 15)) {
         socket.current?.close();
         socket.current = null;
         setPhase("idle");

@@ -76,7 +76,7 @@ describe("diagnostic views", () => {
         act(() => vi.advanceTimersByTime(60_000));
         expect(socket.send).not.toHaveBeenCalled();
       }
-      act(() => vi.advanceTimersByTime(65_000));
+      act(() => vi.advanceTimersByTime(110_000));
       expect(socket.close).not.toHaveBeenCalled();
       act(() => socket.onmessage({ data: new Blob([label]) }));
       const link = screen.getByRole("link", { name: `Download ${label} WAV` });

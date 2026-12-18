@@ -16,6 +16,8 @@ const (
 	debugMicMaxBytes = pcmWAVHeaderSize + 2*debugMicRate*int(debugMicLimit/time.Second)
 	// A full uncompressed WAV takes about a minute at 32 KB/s.
 	debugMicWriteTimeout = 75 * time.Second
+	// Allow for the last chunk read including fallback, stop and drain.
+	debugMicFinalizeTimeout = 40 * time.Second
 )
 
 // One same-origin socket owns one board recording. A text "stop" or the
@@ -37,7 +39,8 @@ func (s *Server) handleDebugMicrophone(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(16)
 	// On automatic stop the pending socket read must outlive the WAV write.
-	ctx, cancel := context.WithTimeout(r.Context(), debugMicLimit+20*time.Second+debugMicWriteTimeout)
+	const sessionTimeout = 15*time.Second + debugMicLimit + debugMicFinalizeTimeout + debugMicWriteTimeout
+	ctx, cancel := context.WithTimeout(r.Context(), sessionTimeout)
 	defer cancel()
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	wav, err := s.recordDebugMicrophone(ctx, conn, mode)
