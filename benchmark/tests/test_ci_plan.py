@@ -405,6 +405,28 @@ def test_ci_allows_complete_run_with_task_execution_error(
     assert _incomplete_run_reasons(0, manifest) == []
 
 
+@pytest.mark.parametrize("versions,mixed", [
+    (["abc", "abc", None], False),
+    (["abc", "def", "abc"], True),
+    (["abc", None, "def"], True),
+])
+def test_ci_checks_mobilegym_versions_across_task_attempts(tmp_path, versions, mixed):
+    manifest = tmp_path / "manifest.json"
+    # Startup metadata cannot override the versions of the phones actually used.
+    manifest.write_text(json.dumps({"mobilegym_commit": "abc", "totals": {
+        "tasks": 3, "passed": 3, "failed": 0, "skipped": 0,
+    }}))
+    rows = [
+        {"task_id": "clock", "attempt": attempt, "status": "passed",
+         "metrics": {"mobilegym_commit": version} if version else {}}
+        for attempt, version in enumerate(versions, 1)
+    ]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    _write_generated_reports(tmp_path)
+    assert _incomplete_run_reasons(0, manifest) == (["mobilegym_version_mixed"] if mixed else [])
+    assert _effective_exit_code(0, manifest) == int(mixed)
+
+
 def test_ci_rejects_results_that_do_not_match_manifest_totals(tmp_path: Path) -> None:
     manifest = tmp_path / "manifest.json"
     manifest.write_text(

@@ -5,7 +5,8 @@ verdict. The gate adds the verdict: every gated task must pass. Agent and judge
 calls are nondeterministic, so a task counts as passed when any pass over it
 succeeded; the workflow reruns only the tasks that did not pass, and a task
 fails the gate only when it never passes. A task without a result (setup
-failure, killed case) counts as not passed.
+failure, killed case) counts as not passed. A case that spans multiple
+MobileGym versions contributes no verdicts, even for tasks marked passed.
 
 A failed attempt whose model wrote its tool call as reply text instead of
 calling the tool is recorded as "model_format". That is a known model output
@@ -23,6 +24,7 @@ import re
 import sys
 from pathlib import Path
 
+from ci.run_case import MOBILEGYM_VERSION_MIXED, mixed_mobilegym_versions
 from ci.plan import (
     BENCHMARK_ROOT,
     DEFAULT_GATE_PATH,
@@ -97,6 +99,7 @@ def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
         lines = (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
         return statuses
+    commits = []
     for line in lines:
         try:
             row = json.loads(line)
@@ -106,6 +109,7 @@ def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
             continue
         status = str(row.get("status") or "unknown")
         metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+        commits.append(metrics.get("mobilegym_commit"))
         if status == "failed" and metrics.get("agent_eligible") is False:
             # The runner marks a failure it did not score against the Agent
             # (for example a setup step whose evidence was unavailable) as
@@ -114,6 +118,10 @@ def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
         elif status == "failed" and _wrote_tool_call_as_text(run_dir, row):
             status = "model_format"
         statuses.setdefault(str(row["task_id"]), []).append(status)
+    # The gate reads results independently of the case driver's exit code,
+    # including when it judges downloaded artifacts on another runner.
+    if mixed_mobilegym_versions(commits):
+        return {task_id: [MOBILEGYM_VERSION_MIXED] for task_id in statuses}
     return statuses
 
 

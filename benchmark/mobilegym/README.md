@@ -45,9 +45,12 @@ successful leases. Benchmark phones renew on use and expire after ten idle
 minutes. Only a new setup can replace a lost benchmark phone. A failed
 benchmark action is never replayed. Launcher keeps idle chat sessions alive
 until the instance stops. On a missing lease (HTTP 404), Launcher acquires
-a fresh phone, restores the default Aico App and retries the rejected request
-once. The previous screen and phone data are lost. A command can time out
-while recovery continues. Canceled commands are never replayed.
+a fresh phone and restores the default Aico App. The bridge logs the
+replacement and retries read-only GET requests once. A pending tap, text
+input or other write fails with a prompt to capture the screen again. The
+new phone starts at the home screen with no data from the previous phone.
+Recovery can continue after a command times out. Canceled commands are
+never replayed.
 
 ## CI and timing
 
@@ -76,6 +79,14 @@ The bridge reads the service commit from `/health` and reports it at setup.
 The runner records `mobilegym_commit` in each task's metrics. If a deployment
 changes the version between tasks, `manifest.json`, the summary and the HTML
 report list the distinct commits used in the run, separated by commas.
+
+CI marks a case with multiple task versions as incomplete and reports
+`mobilegym_version_mixed` in the job summary. The baseline gate discards
+all verdicts from that pass and includes the affected tasks in its usual
+retry. Regular Benchmark jobs rerun the affected case once within its
+original time limit. Only the replacement run is eligible for publication.
+If the retry also spans versions, the case remains incomplete.
+
 Manual Benchmark runs with `validation_only` skip Langfuse telemetry and
 publication and require no Langfuse credentials. Agent and Judge credentials
 are still required. Inspect case logs and traces in the workflow artifact.

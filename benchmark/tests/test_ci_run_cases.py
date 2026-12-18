@@ -251,6 +251,75 @@ def test_mobilegym_outage_fails_batch_and_retry_rechecks_capacity(monkeypatch, t
     assert len(probes) == 1
 
 
+@pytest.mark.parametrize("gate,retry_mixed", [(False, False), (False, True), (True, False), (True, True)])
+def test_mixed_mobilegym_run_retries_the_whole_case_and_only_publishes_clean_results(
+    monkeypatch, tmp_path, gate, retry_mixed,
+):
+    from ci.gate_verdict import judge, retry_matrix, summary_markdown
+    from ci.publish_langfuse import find_manifests
+
+    case = SuiteCase(id="phone", suite="suites/phone.json", environment="mobilegym", task_ids=["a", "b"])
+    started = []
+    published = []
+    runs = tmp_path / "runs"
+    summary = tmp_path / "summary.md"
+
+    def run(selected, *, run_id, environment, log_path, timeout_seconds):
+        started.append(selected.task_ids)
+        assert 0 < timeout_seconds <= case.timeout_minutes * 60
+        run_dir = runs / run_id
+        run_dir.mkdir(parents=True)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("case output")
+        mixed = len(started) == 1 or retry_mixed
+        versions = ["abc", "def"] if mixed else ["def", "def"]
+        rows = [
+            {"task_id": task_id, "attempt": 1, "status": "passed", "metrics": {"mobilegym_commit": version}}
+            for task_id, version in zip(selected.task_ids, versions)
+        ]
+        (run_dir / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        manifest = run_dir / "manifest.json"
+        manifest.write_text(json.dumps({"totals": {"tasks": 2, "passed": 2, "failed": 0, "skipped": 0}}))
+        for name in ("metrics.json", "summary.md", "report.html"):
+            (run_dir / name).write_text("generated")
+        return run_case_module._effective_exit_code(0, manifest)
+
+    def publish(run_dir, **kwargs):
+        published.append(run_dir)
+        assert run_case_module._incomplete_run_reasons(0, run_dir / "manifest.json") == []
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    monkeypatch.setattr(run_cases_module, "publish_run", publish)
+    monkeypatch.setenv("BENCHMARK_MOBILEGYM_CAPACITY", "2")
+    monkeypatch.setenv("GATE", "1" if gate else "0")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    def batch(prefix, matrix):
+        return run_cases_module.cli([
+            "--matrix-json", json.dumps(matrix), "--run-id-prefix", prefix,
+            *([] if gate else ["--publish-langfuse"]),
+        ])
+
+    code = batch("ci-test", {"include": [case.matrix_entry()]})
+    assert "mobilegym_version_mixed" in summary.read_text()
+    if gate:
+        assert code == 1 and len(started) == 1
+        first = judge((case,), runs_dir=runs, run_id_prefixes=["ci-test"])
+        assert all(v.blocking for v in first)
+        assert "mobilegym_version_mixed" in summary_markdown(first, final=False)
+        code = batch("ci-test-retry", retry_matrix((case,), first))
+        final = judge((case,), runs_dir=runs, run_id_prefixes=["ci-test", "ci-test-retry"])
+        assert all(v.blocking == retry_mixed for v in final)
+        assert not published
+    else:
+        assert published == ([] if retry_mixed else [runs / "ci-test-phone"])
+        assert find_manifests(runs, "ci-test") == published
+    assert code == int(retry_mixed)
+    assert started == [["a", "b"], ["a", "b"]]
+
+
 def test_setup_report_failure_does_not_abort_independent_cases(monkeypatch, tmp_path):
     bridge = SuiteCase(id="broken", suite="broken.json", environment="adb",
                        android_phone_bridge=True)

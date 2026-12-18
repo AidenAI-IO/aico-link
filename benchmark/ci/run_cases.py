@@ -35,7 +35,7 @@ from ci.plan import (
 )
 from ci.prepare_images import mobilegym_capacity
 from ci.publish_langfuse import DEFAULT_RUN_TIMEOUT_SEC, publish_run
-from ci.run_case import _incomplete_run_reasons, android_serials, run_case
+from ci.run_case import MOBILEGYM_VERSION_MIXED, _incomplete_run_reasons, android_serials, run_case
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
@@ -87,6 +87,7 @@ class CaseOutcome:
     duration_seconds: float
     log_path: Path
     error_summary: str = ""
+    retry_reason: str = ""
 
     @property
     def ok(self) -> bool:
@@ -283,17 +284,44 @@ def run_cases(
         case_started = time.monotonic()
         on_devices = f", {','.join(leased)}" if leased else ""
         emit(f"START   {case.id} ({case.environment}, {case.suite}{on_devices})")
+        run_dir = final_log_path.parent
+        retry_reason = ""
+        reasons = []
+        remaining = case.timeout_minutes * 60
         try:
-            returncode = run_case(
-                case,
-                run_id=run_id,
-                environment=case_environment,
-                log_path=staged_log_path,
-                timeout_seconds=case.timeout_minutes * 60,
-            )
+            for attempt in (1, 2):
+                existing_run = run_dir.exists()
+                returncode = run_case(
+                    case,
+                    run_id=run_id,
+                    environment=case_environment,
+                    log_path=staged_log_path,
+                    timeout_seconds=remaining,
+                )
+                reasons = _incomplete_run_reasons(returncode, run_dir / "manifest.json") if returncode else []
+                if MOBILEGYM_VERSION_MIXED not in reasons:
+                    break
+                # run_case already converted the runner exit to a CI failure.
+                reasons = [reason for reason in reasons if not reason.startswith("runner_exit=")]
+                # The gate schedules its own retry. Never relocate a run
+                # directory that predates this invocation.
+                if environment.get("GATE") == "1" or existing_run:
+                    break
+                # Keep rejected measurements outside the prefix scanned by
+                # history and publication jobs. The retry keeps the case ID.
+                rejected = run_dir.with_name(f".{run_id}-mixed-{attempt}")
+                run_dir.rename(rejected)
+                remaining = case.timeout_minutes * 60 - (time.monotonic() - case_started)
+                if attempt == 2 or remaining <= 0:
+                    break
+                if staged_log_path.is_file():
+                    staged_log_path.replace(rejected / "ci-case.log")
+                retry_reason = MOBILEGYM_VERSION_MIXED
+                emit(f"RETRY   {case.id} ({retry_reason}, rerunning the full case)")
         except (RuntimeError, KeyError, OSError, subprocess.SubprocessError) as exc:
             # A case that cannot even start must not abort its siblings.
             returncode = 2
+            reasons = _incomplete_run_reasons(returncode, run_dir / "manifest.json")
             try:
                 staged_log_path.parent.mkdir(parents=True, exist_ok=True)
                 with staged_log_path.open("a", encoding="utf-8") as handle:
@@ -323,10 +351,6 @@ def run_cases(
         duration = time.monotonic() - case_started
         error_summary = ""
         if returncode:
-            reasons = _incomplete_run_reasons(
-                returncode,
-                BENCHMARK_ROOT / "runs" / run_id / "manifest.json",
-            )
             error_summary = ", ".join(reasons) or f"runner_exit={returncode}"
             with print_lock:
                 print(
@@ -342,6 +366,7 @@ def run_cases(
             duration_seconds=duration,
             log_path=outcome_log_path,
             error_summary=error_summary,
+            retry_reason=retry_reason,
         )
 
     publish_executor = (
@@ -356,9 +381,9 @@ def run_cases(
     def execute_and_publish(case: SuiteCase) -> CaseOutcome:
         outcome = execute(case)
         run_dir = BENCHMARK_ROOT / "runs" / outcome.run_id
-        # Any run with a manifest is publishable, including one that failed or
-        # only recorded a setup failure; the workflow publishes the same set.
-        if publish_executor is not None and (run_dir / "manifest.json").is_file():
+        # Retain setup failures for coverage, but never publish mixed measurements.
+        if (publish_executor is not None and (run_dir / "manifest.json").is_file()
+                and MOBILEGYM_VERSION_MIXED not in outcome.error_summary):
             publish_futures.append(publish_executor.submit(
                 publish_run, run_dir, run_timeout_sec=publish_run_timeout_sec,
                 emit=lambda message: print(message, flush=True), output_lock=print_lock,
@@ -418,6 +443,10 @@ def _write_step_summary(outcomes: list[CaseOutcome]) -> None:
     lines = ["## Benchmark cases", "", "| Case | Result | Judge errors | Duration |", "| --- | --- | --- | --- |"]
     for outcome in outcomes:
         verdict = "complete" if outcome.ok else f"error ({outcome.error_summary})"
+        if outcome.retry_reason:
+            verdict += " after rerun"
+            if outcome.retry_reason not in outcome.error_summary:
+                verdict += f" ({outcome.retry_reason})"
         count_label = "—"
         manifest = BENCHMARK_ROOT / "runs" / outcome.run_id / "manifest.json"
         try:

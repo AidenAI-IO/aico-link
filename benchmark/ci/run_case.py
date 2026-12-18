@@ -48,6 +48,7 @@ ACTION_ENVIRONMENT_ALIASES = {
 # Cover the ten-minute lease horizon, replacement and a cold browser start.
 MOBILEGYM_CI_READY_TIMEOUT_SEC = 1200
 IMAGES_PREPARED_ENV = "BENCHMARK_CI_IMAGES_PREPARED"
+MOBILEGYM_VERSION_MIXED = "mobilegym_version_mixed"
 
 
 def _runtime_environment(environment: Mapping[str, str]) -> dict[str, str]:
@@ -320,6 +321,12 @@ def _stop_daemon_projects_by_run_id(run_id: str) -> None:
             pass
 
 
+def mixed_mobilegym_versions(commits: list[str | None]) -> bool:
+    # Use the versions reported by individual attempts. Older runs and
+    # skipped tasks may have no version, and startup health can be stale.
+    return len({value.strip() for value in commits if isinstance(value, str) and value.strip()}) > 1
+
+
 def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
     """Describe incomplete run artifacts that should fail benchmark CI."""
     if not manifest_path.is_file():
@@ -360,6 +367,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
         result_identities: list[tuple[str, int]] = []
         invalid_identities = 0
         invalid_preconditions = 0
+        commits = []
         result_counts = {
             "passed": 0,
             "failed": 0,
@@ -391,6 +399,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
             metrics = row.get("metrics") or {}
             if not isinstance(metrics, dict):
                 raise TypeError("result metrics must be an object")
+            commits.append(metrics.get("mobilegym_commit"))
             if metrics.get("preconditions_passed") is False:
                 invalid_preconditions += 1
     except (
@@ -403,6 +412,8 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
     ):
         reasons.append("results_invalid")
     else:
+        if mixed_mobilegym_versions(commits):
+            reasons.append(MOBILEGYM_VERSION_MIXED)
         if invalid_preconditions:
             reasons.append(f"invalid_preconditions={invalid_preconditions}")
         manifest_counts = {
