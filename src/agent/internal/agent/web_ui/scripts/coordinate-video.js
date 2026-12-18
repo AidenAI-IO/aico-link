@@ -146,11 +146,13 @@
                     if (previous && report.timestamp <= previous.timestamp) return;
                     const quality = video.getVideoPlaybackQuality?.();
                     const rendered = quality ? quality.totalVideoFrames - quality.droppedVideoFrames : presentedFrames;
+                    const playbackAt = performance.now();
+                    const playbackSeconds = previous ? (playbackAt - previous.playbackAt) / 1000 : 0;
                     const seconds = previous ? (report.timestamp - previous.timestamp) / 1000 : 0;
                     const rate = seconds > 0 ? (report.bytesReceived - previous.bytesReceived) * 8 / seconds / 1e6 : 0;
-                    const presented = seconds > 0 ? Math.max(0, rendered - previous.rendered) / seconds : 0;
+                    const presented = playbackSeconds > 0 ? Math.max(0, rendered - previous.rendered) / playbackSeconds : 0;
                     stats.textContent = video.videoWidth + ' × ' + video.videoHeight + ' · ' + name + ' · ' + presented.toFixed(1) + ' FPS · ' + rate.toFixed(2) + ' Mbps' + (lastHeaders ? ' · sequence ' + lastHeaders['x-frame-seq'] : '');
-                    previous = { timestamp: report.timestamp, bytesReceived: report.bytesReceived, rendered };
+                    previous = { timestamp: report.timestamp, bytesReceived: report.bytesReceived, rendered, playbackAt };
                 });
             } catch (error) { if (!disposed && !session.signal.aborted) failed(error); }
         }, 1000);

@@ -435,18 +435,18 @@ func TestCoordinateDebugPointerPinchRequiresExplicitCoordinates(t *testing.T) {
 
 type changingTurnPointerProvider struct {
 	*mnk.MockProvider
-	turn     atomic.Int32
-	observed chan struct{}
+	turn      atomic.Int32
+	blockNext atomic.Bool
+	observed  chan struct{}
+	resume    chan struct{}
 }
 
 func (p *changingTurnPointerProvider) IsTouchpad() bool { return true }
 func (p *changingTurnPointerProvider) TouchpadTurn() mnk.TouchpadTurn {
 	turn := mnk.TouchpadTurn(p.turn.Load())
-	if p.observed != nil {
-		select {
-		case p.observed <- struct{}{}:
-		default:
-		}
+	if p.blockNext.CompareAndSwap(true, false) {
+		p.observed <- struct{}{}
+		<-p.resume
 	}
 	return turn
 }
@@ -458,7 +458,7 @@ func (p *changingTurnPointerProvider) HoldTouch(context.Context, float64, float6
 }
 
 func TestCoordinateDebugPointerRechecksDirectionAfterQueuedWait(t *testing.T) {
-	p := &changingTurnPointerProvider{MockProvider: mnk.NewMockProvider(), observed: make(chan struct{}, 1)}
+	p := &changingTurnPointerProvider{MockProvider: mnk.NewMockProvider(), observed: make(chan struct{}), resume: make(chan struct{})}
 	p.SetTouchpadTurn(mnk.TouchpadTurnedLeft)
 	s := &coordinatePointerSession{runtime: &Runtime{tools: &ToolSet{mnkProvider: p}}}
 	defer s.cancel()
@@ -468,12 +468,13 @@ func TestCoordinateDebugPointerRechecksDirectionAfterQueuedWait(t *testing.T) {
 	if err := s.dispatch(context.Background(), e); err != nil {
 		t.Fatal(err)
 	}
-	<-p.observed
 	e.Type, e.ElapsedMS = "pointer_move", 200
+	p.blockNext.Store(true)
 	result := make(chan error, 1)
 	go func() { result <- s.dispatch(context.Background(), e) }()
 	<-p.observed // The pre-wait validation still observed landscape.
 	p.SetTouchpadTurn(mnk.TouchpadUpright)
+	close(p.resume) // Return the captured landscape value only after the change.
 	if err := <-result; err == nil {
 		t.Fatal("queued motion used a stale direction")
 	}

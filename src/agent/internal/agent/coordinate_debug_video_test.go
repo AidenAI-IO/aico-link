@@ -51,8 +51,12 @@ func TestCoordinateDebugVideoOptionsAndUnavailableService(t *testing.T) {
 }
 
 func TestCoordinateDebugVideoTransportAndControlGeometry(t *testing.T) {
-	for _, codec := range []string{"h264", "h265"} {
-		t.Run(codec, func(t *testing.T) {
+	for _, test := range []struct{ codec, scenario string }{
+		{"h264", "increasing"}, {"h264", "duplicate"}, {"h264", "decreasing"},
+		{"h265", "increasing"}, {"h265", "duplicate"}, {"h265", "decreasing"},
+	} {
+		codec, scenario := test.codec, test.scenario
+		t.Run(codec+"/"+scenario, func(t *testing.T) {
 			dir, err := os.MkdirTemp("/tmp", "aico-video-")
 			if err != nil {
 				t.Fatal(err)
@@ -64,6 +68,7 @@ func TestCoordinateDebugVideoTransportAndControlGeometry(t *testing.T) {
 				t.Fatal(err)
 			}
 			sourceCtx, sourceCancel := context.WithCancel(context.Background())
+			invalidTimestamps := make(chan struct{})
 			var workers sync.WaitGroup
 			workers.Add(1)
 			go func() {
@@ -98,8 +103,19 @@ func TestCoordinateDebugVideoTransportAndControlGeometry(t *testing.T) {
 							t.Errorf("wrong video request: %s", body)
 							return
 						}
+						var previousPTS uint64
 						for seq := 1; sourceCtx.Err() == nil; seq++ {
-							header := fmt.Sprintf(`{"method":"video_stream","status":"OK","frame":{"seq":"%d","capture_ts_ns":"%d","width":128,"height":72,"source_width":128,"source_height":72,"crop_width":128,"crop_height":72,"active_x":44,"active_y":0,"active_width":40,"active_height":72,"pixel_format":%q,"bytes":%d}}`, seq, uint64(seq)*33333333, request.Format, len(payload))
+							pts := uint64(seq) * 33333333
+							select {
+							case <-invalidTimestamps:
+								pts = previousPTS
+								if scenario == "decreasing" {
+									pts--
+								}
+							default:
+							}
+							previousPTS = pts
+							header := fmt.Sprintf(`{"method":"video_stream","status":"OK","frame":{"seq":"%d","capture_ts_ns":"%d","width":128,"height":72,"source_width":128,"source_height":72,"crop_width":128,"crop_height":72,"active_x":44,"active_y":0,"active_width":40,"active_height":72,"pixel_format":%q,"bytes":%d}}`, seq, pts, request.Format, len(payload))
 							if screenprovider.WriteUDSMessage(conn, []byte(header), payload) != nil {
 								return
 							}
@@ -216,6 +232,23 @@ func TestCoordinateDebugVideoTransportAndControlGeometry(t *testing.T) {
 						frame.Headers["x-frame-active-width"] == "40" && frame.Headers["x-frame-touchpad-turn"] == "0"
 				case <-ctx.Done():
 					t.Fatalf("no RTP timestamp with matching geometry: RTP=%d", received)
+				}
+			}
+			if scenario != "increasing" {
+				close(invalidTimestamps)
+				_, body, err := conn.Read(ctx)
+				if err != nil {
+					t.Fatal("missing terminal timestamp error:", err)
+				}
+				var failure struct {
+					Type             string `json:"type"`
+					Error            string `json:"error"`
+					InvalidFrame     bool   `json:"invalid_frame"`
+					Retryable        bool   `json:"retryable"`
+					CodecUnavailable bool   `json:"codec_unavailable"`
+				}
+				if json.Unmarshal(body, &failure) != nil || failure.Type != "error" || !failure.InvalidFrame || failure.Retryable || failure.CodecUnavailable || !strings.Contains(failure.Error, "non-monotonic video timestamp") {
+					t.Fatalf("timestamp rejection was not terminal: %s", body)
 				}
 			}
 			conn.Close(websocket.StatusNormalClosure, "")

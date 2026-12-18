@@ -8,7 +8,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function preview({ supported = true, control = true, hevc = false, capabilities = true, httpStatus = [204], hevcFmtp = 'profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST' } = {}) {
     const nodes = new Map(), sockets = [], peers = [], timers = new Map(), frames = [];
-    let timerID = 0, callbackID = 0, callback, disconnected = 0;
+    let timerID = 0, callbackID = 0, callback, disconnected = 0, now = 123;
     for (const id of ['videoToggle', 'videoFPS', 'videoBitrate', 'videoStatus', 'videoStats', 'videoPanel', 'videoCanvas']) {
         nodes.set(id, { value: id === 'videoFPS' ? '30' : '4000000', listeners: {},
             addEventListener(name, handler) { this.listeners[name] = handler; },
@@ -41,12 +41,13 @@ function preview({ supported = true, control = true, hevc = false, capabilities 
     vm.runInNewContext(source, {
         document, window, location: { protocol: 'http:', host: 'board:8080' }, AbortController, DOMException,
         fetch: async () => { const status = httpStatus.length > 1 ? httpStatus.shift() : httpStatus[0]; return { ok: status >= 200 && status < 300, status }; },
-        RTCPeerConnection: Peer, WebSocket: Socket, performance: { now: () => 123 },
+        RTCPeerConnection: Peer, WebSocket: Socket, performance: { now: () => now },
         RTCRtpReceiver: capabilities ? { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, ...(supported ? [{ mimeType: 'video/H264' }] : []), ...(hevc ? [{ mimeType: 'video/H265', sdpFmtpLine: hevcFmtp }] : [])] }) } : {},
         setTimeout(fn, delay) { timers.set(++timerID, { fn, delay }); return timerID; }, clearTimeout(id) { timers.delete(id); },
         setInterval(fn, delay) { timers.set(++timerID, { fn, delay }); return timerID; }, clearInterval(id) { timers.delete(id); }
     });
     return { nodes, sockets, peers, timers, frames, document, window,
+        advance(milliseconds) { now += milliseconds; },
         get disconnected() { return disconnected; },
         start() { nodes.get('videoToggle').listeners.click(); },
         stop() { nodes.get('videoToggle').listeners.click(); },
@@ -102,7 +103,7 @@ test('access denial is terminal on startup and after a transient WebSocket failu
     }
 });
 
-test('statistics use rendered frames and ignore stale reports and disposed attempts', async () => {
+test('statistics use playback sample times and ignore stale reports and disposed attempts', async () => {
     const app = preview({ hevc: true }); app.start(); await settle();
     const video = app.nodes.get('videoCanvas');
     let rendered = 10;
@@ -110,12 +111,15 @@ test('statistics use rendered frames and ignore stale reports and disposed attem
     const poll = [...app.timers.values()].find(timer => timer.delay === 1000).fn;
     const report = timestamp => new Map([['video', { type: 'inbound-rtp', kind: 'video', timestamp, bytesReceived: timestamp * 1000, framesDecoded: timestamp * 30 / 1000 }]]);
     app.peers[0].getStats = async () => report(1000);
+    app.advance(1777); // Stats collected at 1000 ms arrive at playback time 1900 ms.
     await poll();
     const pending = [];
     app.peers[0].getStats = () => new Promise(resolve => pending.push(resolve));
     const old = poll(), newer = poll();
-    rendered = 30; pending[1](report(2000)); await newer;
-    assert.match(app.nodes.get('videoStats').textContent, /20\.0 FPS/);
+    app.advance(100);
+    rendered = 13; pending[1](report(2000)); await newer;
+    assert.match(app.nodes.get('videoStats').textContent, /30\.0 FPS/);
+    assert.match(app.nodes.get('videoStats').textContent, /8\.00 Mbps/, 'bandwidth still uses the statistics collection interval');
     const current = app.nodes.get('videoStats').textContent;
     pending[0](report(1500)); await old;
     assert.equal(app.nodes.get('videoStats').textContent, current);

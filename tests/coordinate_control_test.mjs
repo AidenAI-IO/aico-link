@@ -428,7 +428,7 @@ test('WebKit gesturechange cannot restart a pinch after cancellation or inactivi
 
 test('an unusable Option anchor can be retried without releasing Option', () => {
     const app = setup();
-    app.pointer('pointerdown', 338, 20, { altKey: true });
+    app.pointer('pointerdown', 339, 20, { altKey: true });
     assert.equal(app.requests.length, 0);
     app.pointer('pointermove', 490, 290, { altKey: true });
     app.pointer('pointerdown', 490, 290, { altKey: true });

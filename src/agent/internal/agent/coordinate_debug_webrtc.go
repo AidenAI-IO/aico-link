@@ -236,7 +236,7 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 	frames := 0
 	err = stream(ctx, fps, bitrate, func(meta *screenprovider.FrameMetadata, unit []byte) error {
 		if previousPTS > 0 && meta.CaptureTSNS <= previousPTS {
-			return fmt.Errorf("non-monotonic video timestamp")
+			return fmt.Errorf("%w: non-monotonic video timestamp", screenprovider.ErrInvalidVideoFrame)
 		}
 		if firstPTS == 0 {
 			firstPTS = meta.CaptureTSNS
