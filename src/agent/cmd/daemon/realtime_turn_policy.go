@@ -90,7 +90,6 @@ var realtimeConversationExitPhrases = map[string]struct{}{
 	"waitforthenextwakeup": {},
 }
 
-
 func realtimeTaskIsTerminal(status agenttask.Status) bool {
 	switch status {
 	case agenttask.StatusCancelled, agenttask.StatusFailed, agenttask.StatusCompleted:
