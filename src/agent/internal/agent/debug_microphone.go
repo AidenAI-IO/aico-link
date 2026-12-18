@@ -24,7 +24,11 @@ func (s *Server) handleDebugMicrophone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	conn, err := websocket.Accept(w, r, nil)
+	// Apple's WebSocket client can reject the compressed WAV as a protocol
+	// error even though the short "recording" message succeeds.
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionDisabled,
+	})
 	if err != nil {
 		return
 	}

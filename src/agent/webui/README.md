@@ -151,6 +151,7 @@ The Microphone tab opens a same-origin WebSocket to
 `/api/debug/microphone?mode=processed` or `?mode=raw` only on user request.
 The Agent sends `recording` once the board microphone opens. Sending `stop`
 or reaching 60 seconds returns one binary WAV; other text reports an error.
+This socket disables WebSocket compression so iOS browsers can receive the WAV.
 Leaving the tab closes the socket and releases the preview URLs.
 
 ## Raw conversation history
