@@ -33,27 +33,31 @@ sudo scripts/flash.sh flash --tool "${FLASH_TOOL}" \
 仓库根目录下的 `upgrade_tool/upgrade_tool` 是 macOS Mach-O 二进制文件；在 Linux 主机上请使用
 上面的 Linux SDK 工具。
 
-设备启动后检查：
+设备启动后，在板上以 root 身份运行整个代码块。任何一项检查失败时，都必须停止验收，解决问题后再继续。
 
 ```bash
+(
+set -e
+fail() { echo "FAIL: $*" >&2; exit 1; }
 cat /proc/cmdline
 findmnt /
 ota_device="$(readlink -f /dev/disk/by-partlabel/ota)"
 disk_bytes=$(blockdev --getsize64 /dev/mmcblk0)
 ota_start=$(cat /sys/class/block/"${ota_device##*/}"/start)
 ota_bytes=$(blockdev --getsize64 "$ota_device")
-test "$disk_bytes" -ge 7818182656
-test "$ota_start" -eq 13772352
-test "$ota_bytes" -eq "$((disk_bytes - ota_start * 512))"
+test "$disk_bytes" -ge 7818182656 || fail "eMMC has $disk_bytes bytes; need at least 7818182656"
+test "$ota_start" -eq 13772352 || fail "OTA starts at sector $ota_start; expected 13772352"
+test "$ota_bytes" -eq "$((disk_bytes - ota_start * 512))" || fail "OTA does not extend to the end of eMMC"
 ota_mount_device="$(awk '$2 == "/userdata/ota" && $3 == "ext4" { print $1 }' /proc/mounts)"
 userdata_mount_device="$(awk '$2 == "/userdata" { print $1 }' /proc/mounts)"
-test -n "$ota_mount_device"
-test "$(readlink -f "$ota_mount_device")" = "$ota_device"
-test -n "$userdata_mount_device"
-test "$(readlink -f "$userdata_mount_device")" != "$ota_device"
+test -n "$ota_mount_device" || fail "No ext4 mount at /userdata/ota"
+test "$(readlink -f "$ota_mount_device")" = "$ota_device" || fail "Wrong device mounted at /userdata/ota"
+test -n "$userdata_mount_device" || fail "Missing /userdata mount"
+test "$(readlink -f "$userdata_mount_device")" != "$ota_device" || fail "Userdata and OTA share a device"
 df -h /userdata /userdata/ota
 /usr/lib/aico/abctl read /dev/disk/by-partlabel/misc
 /usr/lib/aico/ota status
+)
 ```
 
 预期：
