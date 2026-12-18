@@ -214,10 +214,12 @@ def test_mobilegym_outage_fails_batch_and_retry_rechecks_capacity(monkeypatch, t
     independent = _case("independent", "isolated")
     started = []
     probes = []
+    recovered = False
+    monkeypatch.setattr("ci.prepare_images.time.sleep", lambda _: None)
 
     def get(url, **kwargs):
         probes.append(url)
-        if len(probes) == 1:
+        if not recovered:
             if failure == "timeout":
                 raise httpx.ConnectTimeout("unreachable")
             return httpx.Response(401, request=httpx.Request("GET", url))
@@ -237,10 +239,16 @@ def test_mobilegym_outage_fails_batch_and_retry_rechecks_capacity(monkeypatch, t
     monkeypatch.setenv("MOBILEGYM_API_KEY", "service-key")
     assert run("first", phone, independent) == 1
     assert started == ["independent"]
+    if failure == "timeout":
+        assert len(probes) > 1
+    else:
+        assert len(probes) == 1  # Bad credentials cannot recover on a transport retry.
+    recovered = True
+    probes.clear()
     assert run("retry", phone) == 0
     assert started == ["independent", "phone"]
     assert run("isolated", independent) == 0
-    assert len(probes) == 2
+    assert len(probes) == 1
 
 
 def test_setup_report_failure_does_not_abort_independent_cases(monkeypatch, tmp_path):

@@ -45,6 +45,8 @@ ACTION_ENVIRONMENT_ALIASES = {
         "AICO_BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL"
     ),
 }
+# Cover the ten-minute lease horizon, replacement and a cold browser start.
+MOBILEGYM_CI_READY_TIMEOUT_SEC = 1200
 IMAGES_PREPARED_ENV = "BENCHMARK_CI_IMAGES_PREPARED"
 
 
@@ -120,6 +122,8 @@ def _environment_url(
             "-m",
             "runner",
             "start-mobilegym-env",
+            "--inherit-process-group",
+            "--ready-timeout-sec", str(MOBILEGYM_CI_READY_TIMEOUT_SEC),
             "--name",
             run_id,
             "--envs",

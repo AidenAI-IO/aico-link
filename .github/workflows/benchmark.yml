@@ -669,14 +669,10 @@ jobs:
           --summary-path "$GITHUB_STEP_SUMMARY"
           --enforce
       - name: Close the MobileGym tunnel
-        if: ${{ always() && steps.phone.outputs.socket != '' }}
+        if: ${{ always() && steps.phone.outputs.stop != '' }}
         env:
-          SOCKET: ${{ steps.phone.outputs.socket }}
-        run: |
-          if [[ -S "$SOCKET" ]]; then
-            ssh -F /dev/null -S "$SOCKET" -O exit localhost
-            rmdir "$(dirname "$SOCKET")" 2>/dev/null || true
-          fi
+          STOP: ${{ steps.phone.outputs.stop }}
+        run: touch "$STOP"
       - name: Clean up Android services
         if: ${{ always() && contains(needs.plan.outputs.matrix, '"environment":"adb"') }}
         env:

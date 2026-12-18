@@ -11,24 +11,77 @@ read -r host algorithm _ <<< "$MOBILEGYM_SSH_KNOWN_HOSTS"
 }
 echo "::add-mask::$host"
 dir=$(mktemp -d /tmp/mobilegym.XXXXXXXX)
-trap 'rm -f "$dir/key" "$dir/known_hosts"; rmdir "$dir" 2>/dev/null || true' EXIT
-printf '%s\n' "$MOBILEGYM_SSH_KEY" > "$dir/key"
+# No private key on disk or in the checkout that the gate is about to replace.
+socket="$dir/control"
+cleanup() {
+  if [[ -n "${agent_pid:-}" ]]; then
+    kill "$agent_pid" 2>/dev/null || true
+  fi
+  rm -f "$dir/identity.pub" "$dir/known_hosts" "$dir/stop" "$dir/agent" "$dir/control"
+  rmdir "$dir" 2>/dev/null || true
+}
+trap cleanup EXIT
 printf '%s\n' "$MOBILEGYM_SSH_KNOWN_HOSTS" > "$dir/known_hosts"
+private_key=$MOBILEGYM_SSH_KEY
 unset MOBILEGYM_SSH_KEY MOBILEGYM_SSH_KNOWN_HOSTS
+export SSH_AUTH_SOCK="$dir/agent"
+ssh-agent -D -a "$SSH_AUTH_SOCK" </dev/null >/dev/null 2>&1 &
+agent_pid=$!
+for ((attempt=0; attempt<50; attempt++)); do
+  [[ -S "$SSH_AUTH_SOCK" ]] && break
+  sleep 0.1
+done
+printf '%s\n' "$private_key" | ssh-add -q -
+unset private_key
+ssh-add -L > "$dir/identity.pub"
 port=$(python3 -c 'import socket
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0))
     print(sock.getsockname()[1])')
-# Keep the control socket outside the checkout. The gate checks out the PR next.
-socket="$dir/control"
-echo "socket=$socket" >> "$GITHUB_OUTPUT"
-ssh -F /dev/null -fMNT -S "$socket" -i "$dir/key" \
-  -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  -o UserKnownHostsFile="$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-  -o ConnectTimeout=15 -o ConnectionAttempts=2 -o ExitOnForwardFailure=yes \
-  -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-  -L "127.0.0.1:$port:127.0.0.1:9090" "mg-benchmark@$host"
 url="http://127.0.0.1:$port"
-curl --noproxy '*' -fsS --max-time 10 "$url/health"
-echo
-echo "url=$url" >> "$GITHUB_OUTPUT"
+forward() {
+  exec ssh -F /dev/null -MNT -S "$socket" -i "$dir/identity.pub" \
+    -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+    -o ConnectTimeout=15 -o ConnectionAttempts=2 -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+    -L "127.0.0.1:$port:127.0.0.1:9090" "mg-benchmark@$host"
+}
+# The supervisor owns the same port for the entire job. It has no dependency
+# on the checkout after startup. Check for shutdown even during reconnects.
+supervise() {
+  cd "$dir"
+  trap cleanup EXIT
+  trap 'if [[ -n "${child:-}" ]]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
+  while [[ ! -e stop ]]; do
+    rm -f "$socket"
+    forward &
+    child=$!
+    while kill -0 "$child" 2>/dev/null; do
+      if [[ -e stop ]]; then
+        kill "$child" 2>/dev/null || true
+        break
+      fi
+      sleep 1
+    done
+    wait "$child" || true
+    unset child
+    [[ -e stop ]] || sleep 2
+  done
+}
+supervise </dev/null >/dev/null 2>&1 &
+supervisor=$!
+trap 'touch "$dir/stop"' EXIT
+for ((attempt=0; attempt<45; attempt++)); do
+  kill -0 "$supervisor" 2>/dev/null || break
+  if [[ -S "$socket" ]] && curl --noproxy '*' -fs --max-time 3 "$url/health"; then
+    echo
+    echo "url=$url" >> "$GITHUB_OUTPUT"
+    echo "stop=$dir/stop" >> "$GITHUB_OUTPUT"
+    trap - EXIT
+    exit 0
+  fi
+  sleep 1
+done
+echo "::error::Could not establish a healthy MobileGym tunnel"
+exit 1

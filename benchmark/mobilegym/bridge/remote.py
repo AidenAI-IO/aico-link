@@ -51,6 +51,8 @@ class RemotePhone:
                 method, path, json=body, headers={"Authorization": f"Bearer {token}"}
             )
         except httpx.TimeoutException as exc:
+            if create and isinstance(exc, httpx.ConnectTimeout):
+                raise
             raise TimeoutError(f"MobileGym {endpoint or method} timed out") from exc
         logger.debug(
             "MobileGym %s %s client_ms=%.2f server_timing=%s",
@@ -201,12 +203,12 @@ async def _service_commit(client: httpx.AsyncClient) -> str:
 
 
 @asynccontextmanager
-async def remote_phones(url: str, key: str, count: int):
+async def remote_phones(url: str, key: str, count: int, *, retry_seconds: int | None = None):
     validate_service(url, key)
     async with httpx.AsyncClient(
         base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,
     ) as client:
-        deadline = time.monotonic() + POOL_RETRY_SECONDS
+        deadline = time.monotonic() + (POOL_RETRY_SECONDS if retry_seconds is None else retry_seconds)
         while True:
             # Never wait for capacity while holding a partial pool. Two jobs
             # starting together could otherwise block each other indefinitely.
@@ -216,6 +218,12 @@ async def remote_phones(url: str, key: str, count: int):
                     for phone in phones:
                         await phone.allocate()
                         leases.push_async_callback(phone.close)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    # A new API container or SSH tunnel may still be coming up.
+                    # A failed connection has not submitted a lease request.
+                    delay = 3
+                    if time.monotonic() + delay > deadline:
+                        raise
                 except PhoneError as exc:
                     # Only retry explicit admission refusals. A timeout or an
                     # action failure may have already changed the phone.

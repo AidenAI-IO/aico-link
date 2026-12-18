@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from typing import Any
 
 import httpx
@@ -36,10 +38,19 @@ def mobilegym_capacity(url: str, key: str) -> int:
     """Return total phone slots. A busy service can have zero free slots."""
     validate_service(url, key)
     try:
-        response = httpx.get(
-            url.rstrip("/") + "/v1/capacity", trust_env=False,
-            headers={"Authorization": f"Bearer {key}"}, timeout=10,
-        )
+        # A new tunnel or container may take a few seconds to accept traffic.
+        # Only repeat the read on transport errors, never on bad credentials.
+        for attempt in range(6):
+            try:
+                response = httpx.get(
+                    url.rstrip("/") + "/v1/capacity", trust_env=False,
+                    headers={"Authorization": f"Bearer {key}"}, timeout=10,
+                )
+                break
+            except httpx.TransportError:
+                if attempt == 5:
+                    raise
+                time.sleep(3)
         response.raise_for_status()
         usage = response.json()
     except httpx.HTTPStatusError as exc:
@@ -54,6 +65,10 @@ def mobilegym_capacity(url: str, key: str) -> int:
         raise ValueError("MobileGym returned an invalid capacity")
     if type(available) is not int or not 0 <= available <= capacity:
         raise ValueError("MobileGym returned an invalid available phone count")
+    if source_digest := usage.get("scroll_lab_sha256"):
+        fixture = json.loads((BENCHMARK_ROOT / "mobilegym/scroll_lab.json").read_text(encoding="utf-8"))
+        if source_digest != hashlib.sha256(json.dumps(fixture, sort_keys=True).encode()).hexdigest():
+            print("::warning::Scroll Lab data changed. Refresh the fixture and suites per benchmark/mobilegym/README.md")
     print(f"MobileGym available phones: {available}/{capacity}")
     return capacity
 

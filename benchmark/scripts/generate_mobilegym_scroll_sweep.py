@@ -6,6 +6,7 @@ scrolls back. Run this script after editing the deterministic fixture.
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -73,6 +74,18 @@ def build_suite(*, calibration: bool = False) -> dict:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-source", type=Path, metavar="MOBILEGYM_CHECKOUT",
+                        help="Check the fixture against a MobileGym checkout without writing suites")
+    args = parser.parse_args()
+    if args.check_source:
+        source = args.check_source / "apps/ScrollLab/data/defaults.json"
+        rows = json.loads(source.read_text(encoding="utf-8"))["items"]
+        expected = [{"title": row["title"]["zh"], "preview": row["preview"]["zh"]} for row in rows]
+        if expected != json.loads(FIXTURE.read_text(encoding="utf-8")):
+            parser.error("Scroll Lab data changed. Refresh the fixture and suites per mobilegym/README.md")
+        print(f"Scroll Lab fixture matches {source}")
+        return
     for calibration, filename in (
         (False, "mobilegym_scroll_regression.json"),
         (True, "mobilegym_scroll_sweep.json"),

@@ -98,6 +98,43 @@ def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status):
     asyncio.run(exercise())
 
 
+def test_ci_can_outwait_drain_and_reconnect_before_allocating(monkeypatch):
+    import types
+    from mobilegym.bridge import remote
+
+    now = 0
+    attempts = 0
+
+    async def wait(seconds):
+        nonlocal now
+        now += seconds
+
+    async def request(self, method, path, **kwargs):
+        nonlocal attempts
+        if method == "GET":
+            return httpx.Response(200, request=httpx.Request("GET", "http://service/health"),
+                                  json={"api_version": 1, "commit": "abcd"})
+        if method == "DELETE":
+            return httpx.Response(204)
+        attempts += 1
+        if now < 600:
+            return httpx.Response(503, headers={"Retry-After": "30"})
+        if now == 600:
+            raise httpx.ConnectError("restarting")
+        return httpx.Response(201, json={"id": "new", "token": "lease"})
+
+    monkeypatch.setattr(remote, "time", types.SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    monkeypatch.setattr(asyncio, "sleep", wait)
+
+    async def exercise():
+        async with remote_phones("http://service", "service", 1, retry_seconds=900) as phones:
+            assert phones[0].commit == "abcd"
+            assert now > 600 and attempts > 2
+
+    asyncio.run(exercise())
+
+
 def test_split_drag_aborts_on_expiry_and_preserves_original_failure():
     from mobilegym.bridge.input import SimulatorInput
 

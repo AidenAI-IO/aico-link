@@ -16,7 +16,7 @@ import sys
 from typing import Any
 
 from ci.plan import BENCHMARK_ROOT
-from ci.run_case import ACTION_ENVIRONMENT_ALIASES, _stop_service
+from ci.run_case import ACTION_ENVIRONMENT_ALIASES, MOBILEGYM_CI_READY_TIMEOUT_SEC, _stop_service
 
 
 # External agents share the repository's benchmark model endpoint and key.
@@ -49,6 +49,7 @@ def agent_configs(spec: str, *, provider: str, model: str, base_url: str) -> lis
 def start_mobilegym(runs_dir: Path, name: str, envs: int) -> dict[str, Any]:
     output = subprocess.run(
         [sys.executable, "-m", "runner", "start-mobilegym-env", "--runs-dir", str(runs_dir), "--name", name,
+         "--ready-timeout-sec", str(MOBILEGYM_CI_READY_TIMEOUT_SEC),
          "--envs", str(envs), "--phone-api-timing", "--json"],
         cwd=BENCHMARK_ROOT, check=True, capture_output=True, text=True,
     ).stdout

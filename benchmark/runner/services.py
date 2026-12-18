@@ -91,6 +91,7 @@ def add_service_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
     p_mobilegym.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""), help="Allocate phones from a standalone MobileGym API")
     p_mobilegym.add_argument("--phone-api-timing", action="store_true", help="Log remote phone request timings")
     p_mobilegym.add_argument("--ready-timeout-sec", type=int, default=DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC)
+    p_mobilegym.add_argument("--inherit-process-group", action="store_true", help=argparse.SUPPRESS)
     p_mobilegym.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
     p_adb = subparsers.add_parser(
@@ -301,7 +302,7 @@ def cmd_start_mobilegym_env(args: argparse.Namespace) -> int:
         proc, url = start_remote_bridge(
             phone_api_url=args.phone_api_url, parallel_envs=args.parallel_envs,
             bridge_port=bridge_port, log_path=log_path, ready_timeout_sec=args.ready_timeout_sec,
-            timing=args.phone_api_timing,
+            timing=args.phone_api_timing, inherit_process_group=args.inherit_process_group,
         )
     except Exception as exc:
         print(f"Error: failed to start MobileGym environment: {exc}", file=sys.stderr)

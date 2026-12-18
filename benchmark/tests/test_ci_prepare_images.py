@@ -88,3 +88,20 @@ def test_invalid_capacity_cannot_create_a_phone_pool(monkeypatch, body):
     monkeypatch.setattr(httpx, "get", get)
     with pytest.raises(ValueError, match="MobileGym"):
         mobilegym_capacity("https://example.org", "service-key")
+
+
+def test_capacity_recovers_after_disconnect_and_warns_on_fixture_drift(monkeypatch, capsys):
+    from ci import prepare_images
+
+    attempts = iter([httpx.ConnectError("reconnecting"), {"capacity": 2, "available": 1, "scroll_lab_sha256": "changed"}])
+
+    def get(url, **kwargs):
+        result = next(attempts)
+        if isinstance(result, Exception):
+            raise result
+        return httpx.Response(200, json=result, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(prepare_images.time, "sleep", lambda _: None)
+    monkeypatch.setattr(httpx, "get", get)
+    assert mobilegym_capacity("http://phone", "service") == 2
+    assert "::warning::" in capsys.readouterr().out

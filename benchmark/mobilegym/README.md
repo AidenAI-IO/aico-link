@@ -60,8 +60,12 @@ It caps individual case concurrency at that limit. Agent Experiment defaults
 to two phones and rejects requests above the service capacity. A service with
 zero free phones can still accept work later. On HTTP 429 or a drain response
 with `Retry-After`, the bridge releases partial allocations before retrying
-within a 60-second startup budget.
-Stop idle Launcher instances before a planned deployment.
+within the startup budget. CI allows 20 minutes including a final minute for
+startup and cleanup. Interactive clients normally retry for 60 seconds.
+An API restart can invalidate leases, and operation timeouts invalidate the
+affected phone. Start a new episode before using it again. Stop idle Launcher
+instances before deploying. A drain caps renewals at ten minutes from its
+start, even for persistent clients.
 
 The bridge reads the service commit from `/health`. The runner records
 `mobilegym_commit` in `manifest.json`, the summary and the HTML report.
@@ -94,8 +98,10 @@ unset. Configure these Aico Link repository secrets.
   reachable on port 22. Verify the host fingerprint out of band.
 
 The job opens a loopback port on the runner, checks the service version and
-closes the tunnel after the last pass. For a runner on the same host, or an
-existing private network, set `MOBILEGYM_PHONE_API_URL` to the reachable API
+closes the tunnel after the last pass. A supervisor reconnects on the same
+port if SSH exits. A temporary SSH agent holds the forwarding identity in
+memory until shutdown. Calls in flight during a disconnect can still fail.
+For a runner on the same host, or an existing private network, set `MOBILEGYM_PHONE_API_URL` to the reachable API
 root instead. A direct URL takes precedence and skips the SSH step.
 
 To verify a switch, dispatch Benchmark with `validation_only`, one repeat and
@@ -108,7 +114,12 @@ old host running until its last lease closes.
 
 Suites live in [benchmark/suites](../suites). The [Scroll Lab fixture](scroll_lab.json)
 contains the Chinese titles and previews from MobileGym's
-`apps/ScrollLab/data/defaults.json`. When that data changes, set
+[`apps/ScrollLab/data/defaults.json`](https://github.com/AidenAI-IO/mobilegym/blob/d0549195beccbe08f963bf7758bef3a65fe3ac08/apps/ScrollLab/data/defaults.json)
+at `d0549195beccbe08f963bf7758bef3a65fe3ac08`. When the service reports a
+fixture digest, CI warns if it differs from the local copy. To check a different checkout,
+run `uv run python scripts/generate_mobilegym_scroll_sweep.py --check-source "$MOBILEGYM_CHECKOUT"`
+from `benchmark/`. This compares all titles and previews without writing files.
+When that data changes, update the revision here, set
 `MOBILEGYM_CHECKOUT` to the corresponding MobileGym checkout, regenerate the
 suites from `benchmark/` and review the diff.
 

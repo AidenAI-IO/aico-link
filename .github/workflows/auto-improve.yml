@@ -142,14 +142,10 @@ jobs:
           --source "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/source"
           --out "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/result"
       - name: Close the MobileGym tunnel
-        if: ${{ always() && steps.phone.outputs.socket != '' }}
+        if: ${{ always() && steps.phone.outputs.stop != '' }}
         env:
-          SOCKET: ${{ steps.phone.outputs.socket }}
-        run: |
-          if [[ -S "$SOCKET" ]]; then
-            ssh -F /dev/null -S "$SOCKET" -O exit localhost
-            rmdir "$(dirname "$SOCKET")" 2>/dev/null || true
-          fi
+          STOP: ${{ steps.phone.outputs.stop }}
+        run: touch "$STOP"
       - name: Publish job summary
         if: always() && steps.discover.outputs.found == 'true'
         run: |

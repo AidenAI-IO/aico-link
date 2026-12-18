@@ -18,14 +18,15 @@ def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(services, "start_remote_bridge", launch)
     args = _ns(name="smoke", runs_dir=str(tmp_path), parallel_envs=3, bridge_port=19090,
-               phone_api_url=url, phone_api_timing=True, ready_timeout_sec=30, json=True)
+               phone_api_url=url, phone_api_timing=True, ready_timeout_sec=30, json=True,
+               inherit_process_group=True)
     assert services.cmd_start_mobilegym_env(args) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["environment_url"] == "http://127.0.0.1:19090"
     assert payload["docker_environment_url"] == "http://host.docker.internal:19090"
     assert payload["stop_command"] == "kill -TERM 129"
     assert captured["phone_api_url"] == url
-    assert captured["parallel_envs"] == 3 and captured["timing"]
+    assert captured["parallel_envs"] == 3 and captured["timing"] and captured["inherit_process_group"]
 
 
 @pytest.mark.parametrize("bridge_type", ["", "mobilegym", "adb_android"])

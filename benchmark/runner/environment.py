@@ -65,6 +65,7 @@ def stop_remote_bridge(proc: subprocess.Popen) -> None:
 def start_remote_bridge(
     *, phone_api_url: str, parallel_envs: int, log_path: Path, ready_timeout_sec: int,
     bridge_port: int = 0, timing: bool = False, managed: bool = False,
+    inherit_process_group: bool = False,
 ) -> tuple[subprocess.Popen, str]:
     """Start the local Bridge only. The phone service owns all browsers."""
     from mobilegym.bridge.remote import validate_service
@@ -77,9 +78,12 @@ def start_remote_bridge(
     # attach this run to another user's already running bridge.
     with tempfile.TemporaryDirectory() as temp:
         ready = Path(temp) / "url"
+        # Leave time for allocation, lease cleanup and Bridge startup.
+        pool_retry_sec = ready_timeout_sec - min(60, ready_timeout_sec // 2)
         command = [
             sys.executable, "-B", "-m", "mobilegym.scripts.start_simulator",
             "--phone-api-url", phone_api_url, "--parallel-envs", str(parallel_envs),
+            "--pool-retry-sec", str(pool_retry_sec),
             "--bridge-host", host, "--bridge-public-host", host,
             "--bridge-port", str(bridge_port), "--bridge-url-file", str(ready),
         ]
@@ -94,7 +98,7 @@ def start_remote_bridge(
                 env=bridge_environment(os.environ),
                 # CI starts the CLI in its own process group and kills that
                 # group on startup timeout, before it knows the Bridge PID.
-                start_new_session=managed or os.getenv("BENCHMARK_EXECUTION_ENVIRONMENT") != "mobilegym",
+                start_new_session=not inherit_process_group,
             )
         try:
             deadline = time.monotonic() + ready_timeout_sec
