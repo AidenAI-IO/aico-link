@@ -413,11 +413,14 @@ type geminiSession struct {
 	responseMu          sync.Mutex
 	responseActive      bool
 	responseInterrupted bool
-	// A tool generation ends before the server's automatic tool continuation.
-	// Its turnComplete must not finish the user interaction.
-	toolTurnPending bool
-	toolMu          sync.Mutex
-	toolNames       map[string]string
+	// awaitingToolResults holds the calls of the current interaction that have
+	// no toolResponse yet. Gemini continues the interaction itself after the
+	// results, and sends one turnComplete once that continuation ends, even
+	// when it is empty. A turnComplete that arrives while results are still
+	// owed ends only the tool generation, not the interaction.
+	awaitingToolResults map[string]struct{}
+	toolMu              sync.Mutex
+	toolNames           map[string]string
 	// userTranscript accumulates inputTranscription deltas for the current user
 	// turn. Gemini Live never marks an input transcript as finished, so the turn
 	// boundary is the only place a final transcript can be emitted.
@@ -479,6 +482,9 @@ func (s *geminiSession) SendToolResultWithImages(ctx context.Context, id, output
 	s.toolMu.Lock()
 	name := s.toolNames[id]
 	s.toolMu.Unlock()
+	// Settle the call before the write: the continuation's turnComplete can
+	// arrive as soon as Gemini reads the response.
+	s.settleToolCall(id)
 	functionResponse := geminiFunctionResponse(id, name, output, images)
 	if s.extendedThinking {
 		// NON_BLOCKING tools need scheduling; INTERRUPT surfaces the result immediately.
@@ -487,6 +493,13 @@ func (s *geminiSession) SendToolResultWithImages(ctx context.Context, id, output
 	return s.writeJSON(ctx, map[string]any{"toolResponse": map[string]any{
 		"functionResponses": []map[string]any{functionResponse},
 	}})
+}
+
+// settleToolCall records that a call no longer owes the server a result.
+func (s *geminiSession) settleToolCall(id string) {
+	s.responseMu.Lock()
+	delete(s.awaitingToolResults, id)
+	s.responseMu.Unlock()
 }
 
 func geminiFunctionResponse(id, name, output string, images []Image) map[string]any {
@@ -691,7 +704,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.responseMu.Lock()
 			s.responseActive = false
 			s.responseInterrupted = true
-			s.toolTurnPending = false
+			s.awaitingToolResults = nil
 			s.responseMu.Unlock()
 			active = false
 		}
@@ -766,15 +779,15 @@ func (s *geminiSession) translate(body []byte) []Event {
 					}
 					s.responseActive = false
 					s.responseInterrupted = false
+					s.awaitingToolResults = nil
 				}
 				// IN_PROGRESS or an absent status keeps the interaction open.
-			} else if s.toolTurnPending && !s.responseInterrupted {
-				// Gemini emits turnComplete for the tool generation, then resumes
-				// automatically after toolResponse. Keep the response owner across
-				// query -> create (and other chained calls) until the final answer.
-				s.toolTurnPending = false
+			} else if len(s.awaitingToolResults) > 0 && !s.responseInterrupted {
+				// Results are still owed, so this ends only the tool generation.
+				// Gemini continues on its own once they arrive, and that
+				// continuation's turnComplete ends the interaction, which keeps
+				// chained calls such as query -> create in one response.
 			} else {
-				// A regular non-tool generation completes the interaction.
 				if s.responseInterrupted {
 					events = append(events, Event{Kind: EventResponseCancelled, Status: "cancelled"})
 				} else {
@@ -782,13 +795,19 @@ func (s *geminiSession) translate(body []byte) []Event {
 				}
 				s.responseActive = false
 				s.responseInterrupted = false
+				s.awaitingToolResults = nil
 			}
 			s.responseMu.Unlock()
 		}
 	}
 	if envelope.ToolCall != nil {
 		s.responseMu.Lock()
-		s.toolTurnPending = len(envelope.ToolCall.FunctionCalls) > 0
+		for _, call := range envelope.ToolCall.FunctionCalls {
+			if s.awaitingToolResults == nil {
+				s.awaitingToolResults = make(map[string]struct{})
+			}
+			s.awaitingToolResults[call.ID] = struct{}{}
+		}
 		if !s.responseActive {
 			if final, ok := s.finalUserTranscriptEvent(); ok {
 				events = append(events, final)
@@ -818,6 +837,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.toolMu.Lock()
 			delete(s.toolNames, id)
 			s.toolMu.Unlock()
+			s.settleToolCall(id)
 			events = append(events, Event{Kind: EventToolCallCancelled, CallID: id})
 		}
 	}

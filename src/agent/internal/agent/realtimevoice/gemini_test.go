@@ -106,16 +106,20 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.(ToolResultSender).SendToolResult(context.Background(), "call_1", `{"ok":true}`); err != nil {
-		t.Fatal(err)
-	}
 
+	// The server's turnComplete right after the toolCall arrives while the
+	// result is still owed, so only the one after the result ends the turn.
 	want := []EventKind{EventResponseStarted, EventTranscriptDelta, EventAudio, EventToolCall, EventUsage, EventResponseDone}
 	for _, kind := range want {
 		select {
 		case event := <-session.Events():
 			if event.Kind != kind {
 				t.Fatalf("event kind = %s, want %s (%+v)", event.Kind, kind, event)
+			}
+			if event.Kind == EventToolCall {
+				if err := session.(ToolResultSender).SendToolResult(context.Background(), event.CallID, `{"ok":true}`); err != nil {
+					t.Fatal(err)
+				}
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatalf("timed out waiting for %s", kind)
@@ -660,17 +664,97 @@ func TestGeminiToolTurnsKeepResponseOwnership(t *testing.T) {
 			}
 		}
 	}
+	// A turnComplete while a result is still owed ends only the tool
+	// generation; Gemini continues by itself once the result arrives.
 	for _, name := range []string{"query_agent_task", "create_agent_task"} {
 		observe(`{"toolCall":{"functionCalls":[{"id":"` + name + `","name":"` + name + `","args":{}}]}}`)
 		observe(`{"serverContent":{"turnComplete":true}}`)
 		if terminals != 0 || !s.responseActive {
 			t.Fatalf("%s tool boundary ended the interaction: terminals=%d active=%t", name, terminals, s.responseActive)
 		}
+		s.settleToolCall(name)
 	}
 	observe(`{"serverContent":{"modelTurn":{"parts":[{"text":"I'm working on that."}]}}}`)
 	observe(`{"serverContent":{"turnComplete":true}}`)
 	if starts != 1 || terminals != 1 || s.responseActive {
 		t.Fatalf("interaction lifecycle: starts=%d terminals=%d active=%t", starts, terminals, s.responseActive)
+	}
+}
+
+// Gemini Live sends a single turnComplete after the tool continuation, and none
+// between the toolCall and the toolResponse. That turnComplete must end the
+// interaction whether or not the continuation produced output: a model that
+// acknowledged before calling the tool continues with nothing.
+func TestGeminiTurnCompleteAfterToolResultEndsInteraction(t *testing.T) {
+	for _, continuation := range []string{"", `{"serverContent":{"modelTurn":{"parts":[{"text":"I'm on it."}]}}}`} {
+		toolResponse := make(chan struct{})
+		upgrader := websocket.Upgrader{}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var setup map[string]any
+			if conn.ReadJSON(&setup) != nil {
+				return
+			}
+			conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"toolCall":{"functionCalls":[{"id":"call_1","name":"create_agent_task","args":{}}]}}`))
+			var message map[string]any
+			if conn.ReadJSON(&message) != nil {
+				return
+			}
+			close(toolResponse)
+			if continuation != "" {
+				conn.WriteMessage(websocket.TextMessage, []byte(continuation))
+			}
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"serverContent":{"generationComplete":true}}`))
+			conn.WriteMessage(websocket.TextMessage, []byte(`{"serverContent":{"turnComplete":true}}`))
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		session, err := (GeminiProvider{Endpoint: server.URL}).Open(ctx, SessionConfig{APIKey: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var terminal *Event
+		for terminal == nil {
+			select {
+			case event := <-session.Events():
+				switch event.Kind {
+				case EventToolCall:
+					if err := session.(ToolResultSender).SendToolResult(ctx, event.CallID, `{"status":"running"}`); err != nil {
+						t.Fatal(err)
+					}
+				case EventResponseDone, EventResponseCancelled:
+					terminal = &event
+				}
+			case <-ctx.Done():
+				t.Fatalf("continuation=%q: interaction never ended after the tool result", continuation)
+			}
+		}
+		<-toolResponse
+		if terminal.Kind != EventResponseDone || terminal.Status != "completed" {
+			t.Fatalf("continuation=%q: terminal=%+v", continuation, *terminal)
+		}
+		session.Close()
+		server.Close()
+		cancel()
+	}
+}
+
+func TestGeminiCancelledToolCallsDoNotHoldInteractionOpen(t *testing.T) {
+	s := &geminiSession{toolNames: map[string]string{}}
+	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"a","name":"clock","args":{}},{"id":"b","name":"clock","args":{}}]}}`))
+	s.translate([]byte(`{"toolCallCancellation":{"ids":["a","b"]}}`))
+	events := s.translate([]byte(`{"serverContent":{"turnComplete":true}}`))
+	if len(events) == 0 || events[len(events)-1].Kind != EventResponseDone || s.responseActive {
+		t.Fatalf("turnComplete after cancelling every owed call: events=%+v active=%t", events, s.responseActive)
 	}
 }
 
