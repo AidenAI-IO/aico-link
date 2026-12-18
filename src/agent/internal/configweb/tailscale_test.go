@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"aico-agent/internal/lanaccess"
 	"aico-agent/internal/tailscale"
@@ -234,5 +235,49 @@ func TestTailscaleSettingsURLUsesListenerPort(t *testing.T) {
 		if status.SettingsURL != test.url || status.AgentURL != "http://100.100.1.2:8080/" {
 			t.Fatalf("port %d returned incorrect access links: %+v", test.port, status)
 		}
+	}
+}
+
+func TestTailscaleCancelledStartCleansUpWithIndependentContext(t *testing.T) {
+	s, _, calls := tailscaleTestServer(t)
+	pending := filepath.Join(t.TempDir(), "pending-start")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '" + calls + "'\n" +
+		"case \"$1\" in\nstart) touch '" + s.options.TailscaleEnabledPath + "' '" + pending + "'; kill -STOP $$ ;;\n" +
+		"stop) rm -f '" + s.options.TailscaleEnabledPath + "' '" + pending + "' ;;\nesac\n"
+	if err := os.WriteFile(s.options.TailscaleControlScript, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.controlTailscale(ctx, "start") }()
+	deadline := time.After(5 * time.Second)
+	for {
+		if _, err := os.Stat(pending); err == nil {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("start helper did not reach the pending state")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled start reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled start did not finish cleanup")
+	}
+	for _, path := range []string{s.options.TailscaleEnabledPath, pending} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("cancelled start left remote access enabled: %s", path)
+		}
+	}
+	data, _ := os.ReadFile(calls)
+	if string(data) != "start\nstop\n" {
+		t.Fatalf("cancelled start did not stop the pending systemd job: %s", data)
 	}
 }

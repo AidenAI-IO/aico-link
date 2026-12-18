@@ -66,9 +66,23 @@ func (s *Server) tailscaleStatus(ctx context.Context) tailscaleStatus {
 }
 
 func (s *Server) controlTailscale(ctx context.Context, action string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, s.options.TailscaleControlScript, action).Run()
+	err := exec.CommandContext(runCtx, s.options.TailscaleControlScript, action).Run()
+	if err == nil || action != "start" {
+		return err
+	}
+	// CommandContext can kill the helper before its own failure handler runs.
+	// Disable autostart here as well, then cancel any pending systemd start
+	// using a separate deadline even if the original request timed out.
+	markerErr := os.Remove(s.options.TailscaleEnabledPath)
+	if os.IsNotExist(markerErr) {
+		markerErr = nil
+	}
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancelCleanup()
+	stopErr := exec.CommandContext(cleanupCtx, s.options.TailscaleControlScript, "stop").Run()
+	return errors.Join(err, markerErr, stopErr)
 }
 
 func (s *Server) handleTailscale(w http.ResponseWriter, r *http.Request, endpoint apiEndpoint) {
