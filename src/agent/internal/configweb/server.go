@@ -23,6 +23,7 @@ import (
 	"aico-agent/internal/lanaccess"
 	"aico-agent/internal/localtls"
 	"aico-agent/internal/logging"
+	"aico-agent/internal/tailscale"
 	"aico-agent/internal/usbuplink"
 	"aico-agent/internal/wifiproxy"
 )
@@ -81,6 +82,7 @@ type Server struct {
 	decisionModelsClient     *http.Client
 	mainModelsClient         *http.Client
 	usbInternetSetTime       func(context.Context, time.Time) error
+	tailscaleClient          tailscaleClient
 
 	restartMu               sync.Mutex
 	restartCommand          *exec.Cmd
@@ -132,6 +134,7 @@ func NewServer(options Options) (*Server, error) {
 		wifiRegionDriver: systemWiFiRegionDriver{},
 	}
 	s.usbInternetClient = newUSBInternetClient(options.USBInternetSocketPath)
+	s.tailscaleClient = tailscale.NewClient(options.TailscaleSocketPath)
 	s.usbInternetSetTime = setUSBInternetTime
 	s.services = &systemdServiceController{binary: options.SystemctlBinary}
 	s.maintenance = newMaintenanceController(options.MaintenanceLockPath)

@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+# No node credentials or login URLs pass through process arguments.
+state=${AICO_TAILSCALE_STATE_DIR:-/userdata/system/tailscale}
+systemctl=${AICO_SYSTEMCTL_BIN:-systemctl}
+umask 077
+case "${1:-}" in
+    start)
+        install -d -m 0700 "$state"
+        marker=$(mktemp "$state/.enabled.XXXXXX")
+        printf '1\n' > "$marker"
+        mv -f "$marker" "$state/enabled"
+        if "$systemctl" start aico-tailscale.service; then
+            exit 0
+        else
+            result=$?
+            rm -f "$state/enabled"
+            exit "$result"
+        fi
+        ;;
+    stop)
+        rm -f "$state/enabled"
+        exec "$systemctl" stop aico-tailscale.service
+        ;;
+    *)
+        echo "Usage: $0 {start|stop}" >&2
+        exit 2
+        ;;
+esac

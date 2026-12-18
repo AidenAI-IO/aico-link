@@ -55,6 +55,10 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Network | `PUT /api/network/wifi/connection` | Start a bounded asynchronous connect-and-save task |
 | Network | `GET /api/network/wifi/connection?task_id=...` | Poll connection, persistence, and rollback status |
 | Network | `DELETE /api/network/wifi/connection?ssid=...` | Forget a network without relying on a DELETE request body |
+| Remote access | `GET /api/network/tailscale` | Read installation, TUN readiness, enrollment state, IPv4, authorization link, and active peer paths |
+| Remote access | `POST /api/network/tailscale/connect` | Start the daemon and request interactive Tailscale authorization when needed |
+| Remote access | `POST /api/network/tailscale/disconnect` | Stop the daemon and disable autostart while retaining its device binding |
+| Remote access | `DELETE /api/network/tailscale/session` | Log out the current node, then stop the daemon and disable autostart |
 | System | `GET/PUT /api/system/environment` | Read/save environment and report whether Agent restart is needed |
 | System | `POST /api/system/environment/apply` | Explicitly apply saved environment and restart Agent |
 | OTA | `GET /api/ota/status` | Read state, progress and log summary; `?logs=0` omits logs for background polling |
@@ -343,6 +347,35 @@ with its Wi-Fi credentials.
 `no_proxy` is accepted only with `proxy_mode=proxy` and defines the bypass
 rules for that SSID's custom proxy. `proxy_mode=system` uses the proxy and
 `NO_PROXY` values from `/userdata/system/env` without a per-Wi-Fi override.
+
+## Tailscale Remote Access
+
+These board-only endpoints require the same ownership proof as device security
+settings: a USB connection, or a session admitted by the password guard. Plain
+LAN admission with no password is insufficient, including for status reads
+that might contain a temporary authorization URL. Mutations reject cross-origin
+requests and conflict with maintenance or pending factory-reset operations.
+
+Connect requires LAN access enabled, a device password, the bundled daemon, and
+a TUN character device. It returns HTTP 409 for missing security prerequisites
+and HTTP 503 when the daemon or kernel integration is unavailable. Startup and
+LocalAPI calls are bounded; enrollment does not wait for a person to finish
+signing in. Poll status every two seconds while the page is visible. Responses
+use `Cache-Control: no-store` and never include node keys or reusable auth keys.
+
+The status object contains `installed`, `supported`, `enabled`, `can_connect`,
+`state`, and `peers`. When available, `ipv4`, `dns_name`, `agent_url`, and
+`settings_url` describe the node. `login_url` is an HTTPS URL on an allowlisted
+Tailscale authorization host. Each active peer contains a stable `id`, `name`, and `connection`
+(`direct`, `relay`, `peer-relay`, or `unknown`). A running daemon is not itself
+proof of a connected node; use `state: "Running"` and its assigned IPv4.
+
+Disconnect is safe before first enrollment and completes independently of the
+caller's cancellation. Logout is reported as successful only if daemon logout
+succeeds; the service is stopped even when logout fails. Both operations may
+close the requesting connection if it arrived over the tunnel. See
+[Tailscale Remote Access](config-web.md#tailscale-remote-access) for persistence,
+security, and firmware requirements.
 
 ## LAN Access
 

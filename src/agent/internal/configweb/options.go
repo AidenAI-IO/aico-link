@@ -10,6 +10,7 @@ import (
 
 	"aico-agent/internal/lanaccess"
 	"aico-agent/internal/netproxy"
+	"aico-agent/internal/tailscale"
 	"aico-agent/internal/usbuplink"
 	"aico-agent/internal/wifiproxy"
 )
@@ -77,6 +78,13 @@ type Options struct {
 	LANAccessSync      string
 	USBTerminalPort    int
 	TerminalTarget     string
+
+	// Tailscale remains a separate, opt-in system service with its own keys.
+	TailscaleSocketPath    string
+	TailscaleControlScript string
+	TailscaleBinaryPath    string
+	TailscaleTUNPath       string
+	TailscaleEnabledPath   string
 
 	// HTTPSPort also serves the portal over HTTPS (0 disables it), with
 	// certificates from the board's local authority in TLSDir, which the
@@ -149,6 +157,11 @@ func DefaultOptions() Options {
 		SessionSecretPath:         lanaccess.DefaultSecretPath,
 		LANAccessSync:             envOrDefault("AICO_LAN_ACCESS_SYNC", "/usr/lib/aico/aico-lan-access-sync"),
 		TerminalTarget:            "http://127.0.0.1:3000",
+		TailscaleSocketPath:       tailscale.DefaultSocket,
+		TailscaleControlScript:    "/usr/lib/aico/aico-tailscale-control",
+		TailscaleBinaryPath:       "/usr/lib/aico/tailscaled",
+		TailscaleTUNPath:          "/dev/net/tun",
+		TailscaleEnabledPath:      "/userdata/system/tailscale/enabled",
 		AgentInitScript:           envOrDefault("AICO_AGENT_INIT_SCRIPT", "/usr/lib/aico/aico-agent-control"),
 		FrameServiceInitScript:    envOrDefault("AICO_FRAME_SERVICE_INIT_SCRIPT", "/usr/lib/aico/aico-frame-control"),
 		WiFiProxyInitScript:       envOrDefault("AICO_WIFI_PROXY_INIT_SCRIPT", "/usr/lib/aico/aico-wifi-proxy-control"),

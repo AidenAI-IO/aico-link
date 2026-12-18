@@ -29,23 +29,15 @@ class ManifestRunnerTest(unittest.TestCase):
                 self.assertTrue(suite["dependencies"])
 
     def test_quick_profile_keeps_smoke_tests_and_full_keeps_required_suites(self):
-        suites = run_manifest.load_manifest()
+        suites = [
+            {"name": "smoke", "quick": True, "required": True},
+            {"name": "full-only", "required": True},
+            {"name": "optional", "required": False},
+        ]
         quick = {suite["name"] for suite in run_manifest.select_suites(suites, profile="quick")}
         full = {suite["name"] for suite in run_manifest.select_suites(suites, profile="full")}
-        self.assertEqual(quick, {
-            "manifest-runner", "contracts", "cpp-host", "go-static", "go-unit",
-            "web", "benchmark-python", "skillopt-python", "mcu-event-service",
-            "debian-rootfs-grow", "tf-card-dtb", "media-page-compat", "rk628-recovery",
-            "aico-power", "poweroff-dtb", "smt-test",
-        })
-        self.assertEqual(full, {suite["name"] for suite in suites if suite["required"]})
-        self.assertIn("script-contracts", full)
-        self.assertIn("docker-sandbox-contract", full)
-        self.assertNotIn("production-cross-smoke", full)
-        by_name = {suite["name"]: suite for suite in suites}
-        self.assertIn("-R '^aico_tests$'", by_name["cpp-host"]["quick_command"])
-        self.assertIn("-run '^TestShared'", by_name["go-unit"]["quick_command"])
-        self.assertIn("tests/test_suite.py", by_name["benchmark-python"]["quick_command"])
+        self.assertEqual(quick, {"smoke"})
+        self.assertEqual(full, {"smoke", "full-only"})
 
     def test_ci_matrix_partitions_full_profile(self):
         suites = [

@@ -9,7 +9,7 @@ readonly PACKAGE_VERSION=${VERSION}-${REVISION}
 readonly PACKAGE_NAME=aico-business
 readonly BINARIES=(
   agent device-cli audio_service audio_service_cli ble_service mcu_service cpu_vad ekho frame_service
-  frame_service_cli rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd
+  frame_service_cli rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd tailscale tailscaled
 )
 rm -rf "${PKG_ROOT}" "${OUTPUT_DIR}/${PACKAGE_NAME}_"*.deb
 install -d -m 0755 "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/usr/lib/aico" "${PKG_ROOT}/usr/share/aico/config-web" "${PKG_ROOT}/usr/share/aico/skills" "${PKG_ROOT}/usr/share/aico/audio" "${PKG_ROOT}/usr/lib/aico/models" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}"
@@ -17,6 +17,8 @@ for binary in "${BINARIES[@]}"; do
   test -x "${APPS_DIR}/bin/${binary}" || { echo "missing application binary: ${binary}" >&2; exit 1; }
   install -m 0755 "${APPS_DIR}/bin/${binary}" "${PKG_ROOT}/usr/lib/aico/${binary}"
 done
+install -m 0644 "${APPS_DIR}/metadata/tailscale.txt" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}/tailscale.txt"
+install -m 0644 "${REPO_ROOT}/scripts/debian-apps/tailscale-LICENSE" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}/tailscale-LICENSE"
 test -s "${APPS_DIR}/share/ekho-data/pinyin.voice" || { echo "missing Ekho Mandarin data" >&2; exit 1; }
 test -s "${APPS_DIR}/share/doc/ekho/build.txt" || { echo "missing Ekho build provenance" >&2; exit 1; }
 (cd "${APPS_DIR}" && sha256sum -c metadata/ekho-files.sha256 >/dev/null)
