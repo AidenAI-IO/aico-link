@@ -7,7 +7,7 @@
 
 namespace aico {
 
-static int connect_socket(const std::string& socket_path, uint32_t timeout_ms) {
+int uds_connect(const std::string& socket_path, uint32_t timeout_ms) {
     if (socket_path.empty()) {
         return -1;
     }
@@ -46,7 +46,7 @@ FrameServiceStatus uds_request_once(const std::string& socket_path,
                                     const std::vector<uint8_t>& request_payload,
                                     UdsMessage* response,
                                     uint32_t timeout_ms) {
-    int fd = connect_socket(socket_path, timeout_ms);
+    int fd = uds_connect(socket_path, timeout_ms);
     if (fd < 0) {
         return FrameServiceStatus::TRANSPORT_ERROR;
     }

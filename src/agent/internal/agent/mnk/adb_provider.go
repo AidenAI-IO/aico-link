@@ -3,10 +3,13 @@ package mnk
 import (
 	"aico-agent/internal/agent/screen"
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -41,14 +44,25 @@ type ADBProvider struct {
 	// relatively expensive and the input device topology is stable for the
 	// lifetime of an Android boot. touchMu also serializes event programs so
 	// two callers cannot interleave sendevent streams on the same device.
-	touchMu            sync.Mutex
-	cachedTouchDevice  adbTouchDevice
-	touchDeviceExpires time.Time
-	rawTouchBlockedTil time.Time
-	nextTrackingID     int
-	dragActive         bool
-	dragRaw            bool
-	dragDevice         adbTouchDevice
+	touchMu                sync.Mutex
+	cachedTouchDevice      adbTouchDevice
+	touchDeviceExpires     time.Time
+	rawTouchBlockedTil     time.Time
+	nextTrackingID         int
+	dragActive             bool
+	dragRaw                bool
+	dragDevice             adbTouchDevice
+	livePointerButton      string
+	livePointerDownAt      time.Time
+	livePointerActive      bool
+	livePointerRaw         bool
+	livePointerDevice      adbTouchDevice
+	livePointerInstance    string
+	liveDescriptor         adbTouchDevice
+	liveDescriptorInstance string
+	livePointerX           int
+	livePointerY           int
+	livePinch              bool
 }
 
 type adbCommandRunner func(context.Context, string, ...string) ([]byte, []byte, error)
@@ -94,19 +108,20 @@ var (
 )
 
 type adbTouchDevice struct {
-	path          string
-	name          string
-	xMin, xMax    int
-	yMin, yMax    int
-	mt            bool
-	protocolB     bool
-	hasAbsXY      bool
-	hasTrackingID bool
-	hasTouchMajor bool
-	hasPressure   bool
-	hasToolType   bool
-	hasBtnTouch   bool
-	hasToolFinger bool
+	path             string
+	name             string
+	xMin, xMax       int
+	yMin, yMax       int
+	mt               bool
+	protocolB        bool
+	hasAbsXY         bool
+	hasTrackingID    bool
+	hasTouchMajor    bool
+	hasPressure      bool
+	hasToolType      bool
+	hasBtnTouch      bool
+	hasToolFinger    bool
+	slotMin, slotMax int
 }
 
 // NewADBProvider creates a new ADB-based MNK provider.
@@ -312,6 +327,9 @@ func (p *ADBProvider) DragStart(ctx context.Context, x, y float64, button string
 
 	p.touchMu.Lock()
 	defer p.touchMu.Unlock()
+	if p.livePointerActive {
+		return InvalidArguments("a live pointer is down; release it in the preview before starting a drag")
+	}
 	if p.dragActive {
 		return InvalidArguments("drag_start is already active; call drag_release before starting another drag")
 	}
@@ -354,6 +372,363 @@ func (p *ADBProvider) DragStart(ctx context.Context, x, y float64, button string
 	return nil
 }
 
+// PointerDown starts one live Android touchscreen contact. Independent shell
+// calls retain the same kernel touch tracking ID, so browser events reach the
+// device as they happen instead of being synthesized into a swipe on release.
+func (p *ADBProvider) PointerDown(ctx context.Context, x, y float64, button string) error {
+	button = strings.ToLower(strings.TrimSpace(button))
+	if button != ButtonLeft && button != ButtonRight {
+		return InvalidArgumentsf("adb touchscreen supports left and right (long press), got %q", button)
+	}
+	point := Point{X: x, Y: y}
+	if err := validateADBTouchPoint(point); err != nil {
+		return InvalidArguments(err.Error())
+	}
+	var pixelX, pixelY int
+	var err error
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	if p.dragActive || p.livePointerActive {
+		return InvalidArguments("another pointer contact is already active")
+	}
+	device := adbTouchDevice{}
+	instance := ""
+	raw := false
+	if !time.Now().Before(p.rawTouchBlockedTil) {
+		device, instance, err = p.adbLiveTouchDevice(ctx)
+		if errors.Is(err, errADBPointerReplaced) {
+			return err
+		}
+		if err == nil && instance != "" {
+			p.nextTrackingID++
+			if p.nextTrackingID <= 0 || p.nextTrackingID > 65535 {
+				p.nextTrackingID = 1
+			}
+			deviceX, deviceY := adbTouchPointToDevice(device, point)
+			var script strings.Builder
+			script.WriteString("set -e\n")
+			appendADBTouchDown(&script, device, deviceX, deviceY, p.nextTrackingID)
+			p.livePointerActive, p.livePointerRaw = true, true
+			p.livePointerDevice = device
+			p.livePointerInstance = instance
+			p.livePointerX, p.livePointerY = deviceX, deviceY
+			err = p.writeLiveRawPointer(ctx, script.String())
+			if err == nil {
+				pixelX, pixelY = deviceX, deviceY
+				raw = true
+			} else {
+				// A confirmed failed open cannot have injected a contact. Every
+				// other failure may be partial and must retain a cleanup owner.
+				noWrites := errors.Is(err, errADBPointerNotOpened) || errors.Is(err, errADBPointerSetup)
+				if noWrites || errors.Is(err, errADBPointerReplaced) {
+					p.clearLivePointerLocked()
+				} else {
+					cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					cleanupErr := p.writeLivePointerUp(cleanup, deviceX, deviceY)
+					cancel()
+					if errors.Is(cleanupErr, errADBPointerReplaced) {
+						return cleanupErr
+					}
+					if cleanupErr != nil {
+						return fmt.Errorf("adb live pointer down failed: %w; release pending: %v", err, cleanupErr)
+					}
+					p.clearLivePointerLocked()
+				}
+				if errors.Is(err, errADBPointerReplaced) {
+					return err
+				}
+				lower := strings.ToLower(err.Error())
+				if !noWrites && !strings.Contains(lower, "permission denied") && !strings.Contains(lower, "operation not permitted") {
+					return fmt.Errorf("adb live pointer down failed: %w", err)
+				}
+				p.cachedTouchDevice = adbTouchDevice{}
+				p.touchDeviceExpires = time.Time{}
+				p.liveDescriptor = adbTouchDevice{}
+				p.liveDescriptorInstance = ""
+				p.rawTouchBlockedTil = time.Now().Add(adbTouchDeviceTTL)
+			}
+		}
+	}
+	if !raw {
+		pixelX, pixelY, err = p.normalizedToPixel(ctx, x, y)
+		if err != nil {
+			return err
+		}
+		var script strings.Builder
+		script.WriteString("set -e\n")
+		appendADBInputMotionEvent(&script, "DOWN", pixelX, pixelY)
+		p.livePointerActive, p.livePointerRaw = true, false
+		p.livePointerX, p.livePointerY = pixelX, pixelY
+		if _, err := p.runShellScriptWithTimeout(ctx, p.commandTimeout, script.String()); err != nil {
+			cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			var up strings.Builder
+			appendADBInputMotionEvent(&up, "UP", pixelX, pixelY)
+			if _, upErr := p.runShellScriptWithTimeout(cleanup, p.commandTimeout, up.String()); upErr == nil {
+				p.clearLivePointerLocked()
+			}
+			return ModuleUnavailablef("adb live pointer is unavailable through sendevent and input motionevent: %v", err)
+		}
+	}
+	p.livePointerActive = true
+	p.livePointerButton = button
+	p.livePointerDownAt = time.Now()
+	p.livePointerRaw = raw
+	p.livePointerDevice = device
+	p.livePointerX, p.livePointerY = pixelX, pixelY
+	return nil
+}
+
+// PointerMove relays one position update while retaining the Android contact.
+func (p *ADBProvider) PointerMove(ctx context.Context, x, y float64) error {
+	point := Point{X: x, Y: y}
+	if err := validateADBTouchPoint(point); err != nil {
+		return InvalidArguments(err.Error())
+	}
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	if !p.livePointerActive || p.livePinch {
+		return InvalidArguments("remote pointer move requires a button to be down")
+	}
+	px, py, err := p.livePointerPosition(ctx, point)
+	if err != nil {
+		return err
+	}
+	if err := p.writeLivePointerMove(ctx, px, py); err != nil {
+		return fmt.Errorf("adb live pointer move failed: %w", err)
+	}
+	p.livePointerX, p.livePointerY = px, py
+	return nil
+}
+
+// PointerUp releases the live Android contact at its final coordinate.
+func (p *ADBProvider) PointerUp(ctx context.Context, x, y float64) error {
+	point := Point{X: x, Y: y}
+	if err := validateADBTouchPoint(point); err != nil {
+		return InvalidArguments(err.Error())
+	}
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	if !p.livePointerActive || p.livePinch {
+		return InvalidArguments("remote pointer up requires a button to be down")
+	}
+	px, py, err := p.livePointerPosition(ctx, point)
+	if err != nil {
+		return err
+	}
+	if err := p.writeLivePointerMove(ctx, px, py); err != nil {
+		return fmt.Errorf("adb live pointer final move failed: %w", err)
+	}
+	p.livePointerX, p.livePointerY = px, py
+	if p.livePointerButton == ButtonRight {
+		if err := waitForContext(ctx, time.Until(p.livePointerDownAt.Add(600*time.Millisecond))); err != nil {
+			return err // connection owner cancels using an independent context
+		}
+	}
+	if err := p.writeLivePointerUp(ctx, px, py); err != nil {
+		return fmt.Errorf("adb live pointer up failed: %w", err)
+	}
+	p.clearLivePointerLocked()
+	return nil
+}
+
+// PointerCancel releases the contact at the last accepted position.
+func (p *ADBProvider) PointerCancel(ctx context.Context) error {
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	if !p.livePointerActive {
+		return nil
+	}
+	if err := p.writeLivePointerUp(ctx, p.livePointerX, p.livePointerY); err != nil {
+		if errors.Is(err, errADBPointerReplaced) {
+			return nil
+		}
+		return fmt.Errorf("adb live pointer cancel failed: %w", err)
+	}
+	p.clearLivePointerLocked()
+	return nil
+}
+
+// Pin the kernel boot and event-node generation, not just its reusable name.
+// An empty identity is a positively observed removal, never a transport failure.
+func (p *ADBProvider) adbPointerDeviceInstance(ctx context.Context, device adbTouchDevice) (string, error) {
+	if !adbInputEventPathPattern.MatchString(device.path) {
+		return "", InvalidArguments("invalid Android input device path")
+	}
+	path := shellSingleQuote(device.path)
+	script := "if [ ! -e " + path + " ]; then printf 'AICO_POINTER_ABSENT\n'; else " +
+		"printf 'AICO_POINTER_ID\n'; cat /proc/sys/kernel/random/boot_id && stat -c '%d:%i' " + path +
+		" && readlink -f " + shellSingleQuote("/sys/class/input/"+filepath.Base(device.path)+"/device") + "; fi"
+	output, err := p.runShellScriptWithTimeout(ctx, p.commandTimeout, script)
+	if err != nil {
+		return "", fmt.Errorf("verify Android pointer device: %w", err)
+	}
+	output = strings.TrimSpace(output)
+	if output == "AICO_POINTER_ABSENT" {
+		return "", nil
+	}
+	lines := strings.Split(output, "\n")
+	if len(lines) != 4 || lines[0] != "AICO_POINTER_ID" || lines[1] == "" || lines[2] == "" || lines[3] == "" {
+		return "", ModuleUnavailable("Android pointer device identity is unavailable")
+	}
+	return output, nil
+}
+
+var errADBPointerReplaced = errors.New("Android input device was removed or reset; reconnect control")
+var errADBPointerSetup = errors.New("Android raw pointer setup failed before sending input")
+var errADBPointerNotOpened = errors.New("Android raw pointer device could not be opened")
+
+func (p *ADBProvider) adbLiveTouchDevice(ctx context.Context) (adbTouchDevice, string, error) {
+	candidate, err := p.adbTouchDevice(ctx)
+	if err != nil {
+		return adbTouchDevice{}, "", err
+	}
+	before, err := p.adbPointerDeviceInstance(ctx, candidate)
+	if err != nil {
+		return adbTouchDevice{}, "", err
+	}
+	if before != "" && before == p.liveDescriptorInstance && candidate.path == p.liveDescriptor.path {
+		return p.liveDescriptor, before, nil
+	}
+	// An ordinary tool may have populated the shared descriptor cache without
+	// recording a generation. Bracket fresh discovery before trusting its axes.
+	p.cachedTouchDevice = adbTouchDevice{}
+	p.touchDeviceExpires = time.Time{}
+	device, err := p.adbTouchDevice(ctx)
+	if err != nil {
+		return adbTouchDevice{}, "", err
+	}
+	after, err := p.adbPointerDeviceInstance(ctx, device)
+	if err != nil {
+		return adbTouchDevice{}, "", err
+	}
+	if before == "" || before != after || candidate.path != device.path {
+		p.cachedTouchDevice = adbTouchDevice{}
+		p.touchDeviceExpires = time.Time{}
+		return adbTouchDevice{}, "", errADBPointerReplaced
+	}
+	p.liveDescriptor, p.liveDescriptorInstance = device, after
+	return device, after, nil
+}
+
+// Open once, verify that file, then write input_event packets directly to its
+// inherited descriptor. Reopening /proc/<pid>/fd/N for every sendevent would
+// still re-run a character device's open callback after device replacement.
+func adbBoundPointerScript(device adbTouchDevice, instance, program string) string {
+	path := shellSingleQuote(device.path)
+	sysPath := shellSingleQuote("/sys/class/input/" + filepath.Base(device.path) + "/device")
+	var bound strings.Builder
+	for _, line := range strings.Split(program, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 5 && fields[0] == "sendevent" && fields[1] == device.path {
+			kind, _ := strconv.Atoi(fields[2])
+			code, _ := strconv.Atoi(fields[3])
+			value, _ := strconv.ParseInt(fields[4], 10, 32)
+			packet := make([]byte, 8)
+			binary.LittleEndian.PutUint16(packet[0:2], uint16(kind))
+			binary.LittleEndian.PutUint16(packet[2:4], uint16(code))
+			binary.LittleEndian.PutUint32(packet[4:8], uint32(int32(value)))
+			var escaped strings.Builder
+			for _, value := range packet {
+				fmt.Fprintf(&escaped, "\\0%03o", value)
+			}
+			fmt.Fprintf(&bound, "printf '%%b' \"$aico_pointer_time%s\" >&8\n", escaped.String())
+		} else {
+			bound.WriteString(line + "\n")
+		}
+	}
+	zeros := strings.Repeat("\\0000", 8)
+	return "# AICO_POINTER_BOUND\nset -e\n" +
+		"if [ ! -e " + path + " ]; then printf 'AICO_POINTER_REPLACED\\n'; exit 0; fi\n" +
+		// Read-only open never creates a missing event node. Reopen that
+		// referenced file once for writing before verifying its generation.
+		"if command exec 9< " + path + " && command exec 8> /proc/$$/fd/9; then :; else printf 'AICO_POINTER_NOT_OPENED\\n'; exit 0; fi\n" +
+		"aico_pointer_fd=\"/proc/$$/fd/8\"\n" +
+		"aico_pointer_instance=$(printf 'AICO_POINTER_ID\\n'; cat /proc/sys/kernel/random/boot_id && stat -Lc '%d:%i' \"$aico_pointer_fd\" && readlink -f " + sysPath + ") || { printf 'AICO_POINTER_SETUP_FAILED\\n'; exit 0; }\n" +
+		"if [ \"$aico_pointer_instance\" != " + shellSingleQuote(instance) + " ]; then printf 'AICO_POINTER_REPLACED\\n'; exit 0; fi\n" +
+		// input_event has two native-word timestamp fields followed by the
+		// 8-byte type/code/value payload. Timestamps are ignored on injection.
+		"case $(getconf LONG_BIT) in 32) aico_pointer_time='" + zeros + "';; 64) aico_pointer_time='" + zeros + zeros + "';; *) printf 'AICO_POINTER_SETUP_FAILED\\n'; exit 0;; esac\n" +
+		bound.String()
+}
+
+// Caller holds touchMu. No old input is sent to an unverified replacement.
+func (p *ADBProvider) writeLiveRawPointer(ctx context.Context, program string) error {
+	script := adbBoundPointerScript(p.livePointerDevice, p.livePointerInstance, program)
+	output, err := p.runShellScriptWithTimeout(ctx, p.commandTimeout, script)
+	replaced := strings.Contains(output, "AICO_POINTER_REPLACED")
+	if !replaced && strings.Contains(output, "AICO_POINTER_NOT_OPENED") {
+		// A replacement can be stat-able without being writable. Do not let a
+		// failed open hide its new identity, and never write to probe it.
+		current, checkErr := p.adbPointerDeviceInstance(ctx, p.livePointerDevice)
+		replaced = checkErr == nil && current != p.livePointerInstance
+	}
+	if replaced {
+		p.clearLivePointerLocked()
+		p.cachedTouchDevice = adbTouchDevice{}
+		p.touchDeviceExpires = time.Time{}
+		p.liveDescriptor = adbTouchDevice{}
+		p.liveDescriptorInstance = ""
+		return errADBPointerReplaced
+	}
+	if strings.Contains(output, "AICO_POINTER_SETUP_FAILED") {
+		return errADBPointerSetup
+	}
+	if strings.Contains(output, "AICO_POINTER_NOT_OPENED") {
+		return errADBPointerNotOpened
+	}
+	return err
+}
+
+func (p *ADBProvider) livePointerPosition(ctx context.Context, point Point) (int, int, error) {
+	if p.livePointerRaw {
+		x, y := adbTouchPointToDevice(p.livePointerDevice, point)
+		return x, y, nil
+	}
+	return p.normalizedToPixel(ctx, point.X, point.Y)
+}
+
+func (p *ADBProvider) writeLivePointerMove(ctx context.Context, x, y int) error {
+	var script strings.Builder
+	script.WriteString("set -e\n")
+	if p.livePointerRaw {
+		appendADBTouchPosition(&script, p.livePointerDevice, x, y, true)
+		return p.writeLiveRawPointer(ctx, script.String())
+	} else {
+		appendADBInputMotionEvent(&script, "MOVE", x, y)
+	}
+	_, err := p.runShellScriptWithTimeout(ctx, p.commandTimeout, script.String())
+	return err
+}
+
+func (p *ADBProvider) writeLivePointerUp(ctx context.Context, x, y int) error {
+	var script strings.Builder
+	script.WriteString("set -e\n")
+	if p.livePointerRaw {
+		if p.livePinch {
+			appendADBPinch(&script, p.livePointerDevice, [2]Point{}, "up", 0)
+		} else {
+			appendADBTouchUp(&script, p.livePointerDevice)
+		}
+		return p.writeLiveRawPointer(ctx, script.String())
+	} else {
+		appendADBInputMotionEvent(&script, "UP", x, y)
+	}
+	_, err := p.runShellScriptWithTimeout(ctx, p.commandTimeout, script.String())
+	return err
+}
+
+func (p *ADBProvider) clearLivePointerLocked() {
+	p.livePointerActive = false
+	p.livePinch = false
+	p.livePointerButton = ""
+	p.livePointerDownAt = time.Time{}
+	p.livePointerRaw = false
+	p.livePointerDevice = adbTouchDevice{}
+	p.livePointerInstance = ""
+	p.livePointerX, p.livePointerY = 0, 0
+}
+
 // DragRelease completes the persistent contact with a direct move, a 200ms
 // dwell, and an UP event. Failed releases remain active so callers can retry.
 func (p *ADBProvider) DragRelease(ctx context.Context, x, y float64) error {
@@ -392,8 +767,10 @@ func (p *ADBProvider) DragActive() bool {
 }
 
 func (p *ADBProvider) rejectActiveDrag(operation string) error {
-	if p.DragActive() {
-		return InvalidArgumentsf("drag_start is active; call drag_release before %s", operation)
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	if p.dragActive || p.livePointerActive {
+		return InvalidArgumentsf("a pointer contact is active; release it before %s", operation)
 	}
 	return nil
 }
@@ -414,8 +791,8 @@ func (p *ADBProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 
 	p.touchMu.Lock()
 	defer p.touchMu.Unlock()
-	if p.dragActive {
-		return InvalidArguments("drag_start is active; call drag_release before atomic touch actions")
+	if p.dragActive || p.livePointerActive {
+		return InvalidArguments("a pointer contact is active; release it before atomic touch actions")
 	}
 	if time.Now().Before(p.rawTouchBlockedTil) {
 		return p.runADBInputMotionActions(ctx, actions)
@@ -619,6 +996,8 @@ func parseADBTouchDevices(output string) []adbTouchDevice {
 			yMax:          yRange[1],
 			mt:            hasMT,
 			protocolB:     protocolB,
+			slotMin:       ranges["ABS_MT_SLOT"][0],
+			slotMax:       ranges["ABS_MT_SLOT"][1],
 			hasAbsXY:      hasAbsX && hasAbsY,
 			hasTrackingID: hasTrackingID,
 			hasTouchMajor: hasTouchMajor,
@@ -1624,4 +2003,18 @@ func runADBCommand(ctx context.Context, adbPath string, args ...string) ([]byte,
 
 	err := cmd.Run()
 	return []byte(stdout.String()), []byte(stderr.String()), err
+}
+
+func (p *ADBProvider) PointerRightClickMode() string { return "long_press" }
+
+func (p *ADBProvider) CheckConfigReload() error {
+	p.touchMu.Lock()
+	defer p.touchMu.Unlock()
+	if p.livePointerActive {
+		return fmt.Errorf("wait for live pointer release recovery before applying input configuration")
+	}
+	if p.dragActive {
+		return fmt.Errorf("finish drag_release before applying input configuration")
+	}
+	return nil
 }

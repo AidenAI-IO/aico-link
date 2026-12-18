@@ -8,6 +8,14 @@
 
 namespace aico {
 
+bool frame_dma_capture_enabled();
+// The caller retains the aligned NV12 MB until this synchronous encode returns.
+bool encode_nv12_dma_to_jpeg(void* block, uint32_t width, uint32_t height,
+                             uint32_t virtual_width, uint32_t virtual_height,
+                             uint64_t pts, int quality, std::vector<uint8_t>* output,
+                             uint32_t crop_x = 0, uint32_t crop_y = 0,
+                             uint32_t crop_width = 0, uint32_t crop_height = 0);
+
 /**
  * Encode frame data to JPEG using opencv-mobile hardware encoder.
  * Automatically crops black bars from the left and right edges before encoding.

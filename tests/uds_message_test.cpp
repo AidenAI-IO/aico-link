@@ -1,5 +1,6 @@
 #include "doctest.h"
 #include "uds_message.h"
+#include <chrono>
 #include <string>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -65,6 +66,24 @@ TEST_CASE("uds message rejects oversized payload without retaining partial outpu
     CHECK(read_uds_message(sockets.fds[1], &message) == FrameServiceStatus::TRANSPORT_ERROR);
     CHECK(message.header_json.empty());
     CHECK(message.payload.empty());
+}
+
+TEST_CASE("uds message cancellation interrupts a stalled prefix header or payload") {
+    size_t partial = 3;
+    SUBCASE("partial prefix") {}
+    SUBCASE("partial header") { partial = 14; }
+    SUBCASE("partial payload") { partial = 19; }
+    SocketPair sockets;
+    std::vector<uint8_t> wire = aico::encode_frame_wire_prefix(5, 8);
+    wire.insert(wire.end(), 13, 'x');
+    REQUIRE(::write(sockets.fds[0], wire.data(), partial) == static_cast<ssize_t>(partial));
+    const auto started = std::chrono::steady_clock::now();
+    const auto deadline = started + std::chrono::milliseconds(100);
+    UdsMessage message;
+    CHECK(read_uds_message(sockets.fds[1], &message, [&]() {
+        return std::chrono::steady_clock::now() < deadline;
+    }) == FrameServiceStatus::TIMEOUT);
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(500));
 }
 
 TEST_CASE("uds message writer reports transport error instead of terminating on closed peer") {

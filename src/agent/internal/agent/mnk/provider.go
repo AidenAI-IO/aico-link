@@ -1,6 +1,9 @@
 package mnk
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 const (
 	defaultSwipeGestureDurationMs = 300
@@ -172,6 +175,43 @@ func validateTouchActionLimits(actions []TouchAction) error {
 // backend or device cannot represent an independent touch contact.
 type TouchActionProvider interface {
 	TouchActions(ctx context.Context, actions []TouchAction) error
+}
+
+// LivePointerProvider forwards native pointer button and motion events while
+// retaining the contact between requests. It is used by the remote preview so
+// browser clicks, double-clicks, drags, and secondary clicks keep their timing.
+type LivePointerProvider interface {
+	PointerDown(ctx context.Context, x, y float64, button string) error
+	PointerMove(ctx context.Context, x, y float64) error
+	PointerUp(ctx context.Context, x, y float64) error
+	PointerCancel(ctx context.Context) error
+}
+
+// LivePinchProvider keeps two independent contacts down across preview events.
+// PointerCancel on the same provider must release both, including partial DOWNs.
+type LivePinchProvider interface {
+	SupportsLivePinch() bool
+	PinchDown(context.Context, [2]Point) error
+	PinchMove(context.Context, [2]Point) error
+	PinchUp(context.Context, [2]Point) error
+}
+
+func validatePinchPoints(points [2]Point) error {
+	for _, point := range points {
+		if err := validateADBTouchPoint(point); err != nil {
+			return InvalidArguments(err.Error())
+		}
+	}
+	return nil
+}
+
+func validatePointerButton(button string) error {
+	switch strings.ToLower(strings.TrimSpace(button)) {
+	case ButtonLeft, ButtonRight, ButtonMiddle:
+		return nil
+	default:
+		return InvalidArgumentsf("pointer button must be left, right, or middle, got %q", button)
+	}
 }
 
 // Point represents a normalized coordinate point.
