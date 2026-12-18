@@ -81,11 +81,12 @@ class OperationHarness(Protocol):
 class OperationAdapter:
     def __init__(self, *, daemon: AidenAdapter, environment_url: str,
                  external: ExternalHarness | None = None, platform: str = "android",
-                 tool_layer: str = AIDEN_TOOL_LAYER,
+                 tool_layer: str = AIDEN_TOOL_LAYER, setup_timeout_sec: int = 120,
                  global_reset: dict | None = None, prompt_prefix: str = ""):
         if tool_layer not in TOOL_LAYERS or (tool_layer == RAW_TOOL_LAYER and external is None):
             raise ValueError("Raw tools are available only to external harnesses")
         self.daemon, self.environment_url, self.external = daemon, environment_url, external
+        self.setup_timeout_sec = setup_timeout_sec
         self.platform, self.tool_layer = platform, tool_layer
         self.global_reset, self.prompt_prefix = global_reset, prompt_prefix
 
@@ -113,7 +114,7 @@ class OperationAdapter:
             if stop.is_set():
                 return Execution(canceled=True)
             setup = call_environment_setup(
-                self.environment_url, timeout=120, task_id=route,
+                self.environment_url, timeout=self.setup_timeout_sec, task_id=route,
                 app_ids=task.app_ids, foreground_app_id=task.foreground_app_id,
                 aico_app=task.aico_app, initial_state=task.initial_state,
             )

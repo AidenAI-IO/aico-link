@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,8 +27,26 @@ class PhoneError(RuntimeError):
         super().__init__(f"MobileGym {operation} returned HTTP {status}")
 
 
+def _retry_delay(exc: Exception, deadline: float) -> int | None:
+    # Only failed connections and explicit admission refusals are safe to
+    # retry. A read timeout may already have created a session.
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        delay = 3
+    elif isinstance(exc, PhoneError) and (exc.status == 429 or (exc.status == 503 and exc.retry_after)):
+        delay = max(1, int(exc.retry_after)) if exc.retry_after.isdecimal() else 1
+    else:
+        return None
+    if time.monotonic() + delay > deadline:
+        return None
+    logger.info("MobileGym unavailable, retrying allocation in %ds", delay)
+    return delay
+
+
 class RemotePhone:
-    def __init__(self, client: httpx.AsyncClient, key: str):
+    def __init__(self, client: httpx.AsyncClient, key: str, *, retry_seconds: int = POOL_RETRY_SECONDS):
+        self.retry_seconds = retry_seconds
+        self.on_replaced: Callable[[], None] | None = None
+        self._replacement: asyncio.Task[None] | None = None
         self.commit = ""
         self._client = client
         self._key = key
@@ -37,12 +56,9 @@ class RemotePhone:
         self._request_lock = asyncio.Lock()
 
     async def _send(self, method: str, endpoint: str, body=None) -> httpx.Response:
-        # A phone accepts one operation at a time, including Launcher renewals.
-        async with self._request_lock:
-            return await self._send_locked(method, endpoint, body)
-
-    async def _send_locked(self, method: str, endpoint: str, body) -> httpx.Response:
         create = method == "POST" and not endpoint
+        if not create and not self._path:
+            raise PhoneError(endpoint or method, 404)
         path = "v1/sessions" if create else self._path + endpoint
         token = self._key if create else self._token
         started = time.monotonic()
@@ -72,6 +88,14 @@ class RemotePhone:
         self._renew_at = started + LEASE_SECONDS / 2
 
     async def close(self) -> None:
+        async with self._request_lock:
+            if self._replacement is not None:
+                self._replacement.cancel()
+                await asyncio.gather(self._replacement, return_exceptions=True)
+                self._replacement = None
+            await self._release()
+
+    async def _release(self) -> None:
         if not self._path:
             return
         try:
@@ -79,50 +103,85 @@ class RemotePhone:
         except PhoneError as exc:
             if exc.status != 404:
                 raise
-        self._path = self._token = ""
+        finally:
+            self._path = self._token = ""
+
+    async def _replace(self) -> None:
+        deadline = time.monotonic() + self.retry_seconds
+        while True:
+            try:
+                await self.allocate()
+                break
+            except (PhoneError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                delay = _retry_delay(exc, deadline)
+                if delay is None:
+                    raise
+                await asyncio.sleep(delay)
+        try:
+            if self.commit:
+                self.commit = await _service_commit(self._client)
+            if self.on_replaced is not None:
+                # The service already resets a new session with empty app_ids.
+                self.on_replaced()
+        except BaseException:
+            await self._release()
+            raise
+
+    async def _join_replacement(self) -> None:
+        # A short Launcher command deadline can expire during a drain. Let
+        # allocation finish independently, but never replay a canceled command.
+        if self._replacement is not None:
+            try:
+                await asyncio.shield(self._replacement)
+            finally:
+                if self._replacement.done():
+                    self._replacement = None
+
+    async def _renew_if_due(self) -> None:
+        started = time.monotonic()
+        if started >= self._renew_at:
+            await self._send("POST", "/renew", {"ttl_sec": LEASE_SECONDS})
+            self._renew_at = started + LEASE_SECONDS / 2
 
     async def keep_alive(self) -> None:
         """Launcher chats can leave an active screen idle for more than one lease."""
         while True:
             await asyncio.sleep(LEASE_SECONDS / 3)
             try:
-                if time.monotonic() < self._renew_at:
-                    continue
-                await self._send("POST", "/renew", {"ttl_sec": LEASE_SECONDS})
-                self._renew_at = time.monotonic() + LEASE_SECONDS / 2
-            except PhoneError as exc:
-                if exc.status == 404:
-                    return
-                logger.warning("Phone lease renewal returned HTTP %s", exc.status)
-            except (httpx.HTTPError, TimeoutError):
-                logger.warning("Could not renew idle phone lease")
+                async with self._request_lock:
+                    await self._join_replacement()
+                    try:
+                        await self._renew_if_due()
+                    except PhoneError as exc:
+                        if exc.status != 404:
+                            raise
+                        await self._replace()
+            except (httpx.HTTPError, RuntimeError, TimeoutError, ValueError) as exc:
+                logger.warning("Could not renew idle phone lease: %s", exc)
 
     async def _request(self, method: str, endpoint: str, body=None) -> httpx.Response:
-        # BridgeEpisodeState serializes calls for this phone. Renew on use so
-        # idle slots eventually return capacity without a background heartbeat.
-        started = time.monotonic()
-        if started >= self._renew_at:
-            await self._send("POST", "/renew", {"ttl_sec": LEASE_SECONDS})
-            self._renew_at = started + LEASE_SECONDS / 2
-        return await self._send(method, endpoint, body)
+        # Serialize renewal, replacement and use with the Launcher heartbeat.
+        async with self._request_lock:
+            await self._join_replacement()
+            try:
+                await self._renew_if_due()
+                return await self._send(method, endpoint, body)
+            except PhoneError as exc:
+                if exc.status != 404:
+                    raise
+                if self.on_replaced is not None:
+                    # Session lookup returned 404 before executing the operation.
+                    self._replacement = asyncio.create_task(self._replace())
+                    await self._join_replacement()
+                elif endpoint == "/reset":
+                    # Benchmark tasks must never switch phones mid-episode.
+                    await self._replace()
+                else:
+                    raise
+                return await self._send(method, endpoint, body)
 
     async def reset(self, app_ids: list[str] | None = None) -> None:
-        body = {"app_ids": app_ids or []}
-        try:
-            await self._request("POST", "/reset", body)
-        except PhoneError as exc:
-            if exc.status != 404:
-                raise
-            # Only an episode boundary may replace an expired phone.
-            await self.allocate()
-            if self.commit:
-                try:
-                    if self.commit != await _service_commit(self._client):
-                        raise RuntimeError("MobileGym version changed. Restart the bridge before continuing.")
-                except BaseException:
-                    await self.close()
-                    raise
-            await self._send("POST", "/reset", body)
+        await self._request("POST", "/reset", {"app_ids": app_ids or []})
 
     async def apply_initial_state(self, initial_state: dict[str, Any]) -> None:
         await self._request("PATCH", "/state", initial_state)
@@ -208,31 +267,22 @@ async def remote_phones(url: str, key: str, count: int, *, retry_seconds: int | 
     async with httpx.AsyncClient(
         base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,
     ) as client:
-        deadline = time.monotonic() + (POOL_RETRY_SECONDS if retry_seconds is None else retry_seconds)
+        if retry_seconds is None:
+            retry_seconds = POOL_RETRY_SECONDS
+        deadline = time.monotonic() + retry_seconds
         while True:
             # Never wait for capacity while holding a partial pool. Two jobs
             # starting together could otherwise block each other indefinitely.
             async with AsyncExitStack() as leases:
-                phones = [RemotePhone(client, key) for _ in range(count)]
+                phones = [RemotePhone(client, key, retry_seconds=retry_seconds) for _ in range(count)]
                 try:
                     for phone in phones:
                         await phone.allocate()
                         leases.push_async_callback(phone.close)
-                except (httpx.ConnectError, httpx.ConnectTimeout):
-                    # A new API container or SSH tunnel may still be coming up.
-                    # A failed connection has not submitted a lease request.
-                    delay = 3
-                    if time.monotonic() + delay > deadline:
+                except (PhoneError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                    delay = _retry_delay(exc, deadline)
+                    if delay is None:
                         raise
-                except PhoneError as exc:
-                    # Only retry explicit admission refusals. A timeout or an
-                    # action failure may have already changed the phone.
-                    if exc.status != 429 and not (exc.status == 503 and exc.retry_after):
-                        raise
-                    delay = max(1, int(exc.retry_after)) if exc.retry_after.isdecimal() else 1
-                    if time.monotonic() + delay > deadline:
-                        raise
-                    logger.info("MobileGym capacity unavailable, retrying in %ds", delay)
                 else:
                     commit = await _service_commit(client)
                     for phone in phones:

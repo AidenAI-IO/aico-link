@@ -5,7 +5,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .aico_app import AicoAppSession
+from .aico_app import AicoAppConfig, AicoAppSession
 from .input import SimulatorInput
 
 BENCHMARK_TASK_ID_HEADER = "benchmark-task-id"
@@ -131,8 +131,17 @@ class BridgeEpisodeState:
         self.action_log: list[dict[str, Any]] = []
         # Set by /api/setup for tasks that configure the simulated Aico App.
         self.aico_app: AicoAppSession | None = None
+        self.use_default_aico_app = False
         self._action_counter = 0
         self._env_lock = asyncio.Lock()
+
+    def restore_launcher(self) -> None:
+        self.input.contact_active = False
+        if self.active_episode_id and self.use_default_aico_app:
+            # Keep a connected session's command results, including any command
+            # that triggered recovery and is still waiting for its response.
+            if self.aico_app is None or not self.aico_app.status()["connected"]:
+                self.aico_app = AicoAppSession(AicoAppConfig())
 
     async def start_episode(self, episode_id: str) -> dict[str, str]:
         episode_id = str(episode_id or "").strip()

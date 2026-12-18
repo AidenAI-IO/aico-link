@@ -82,6 +82,14 @@ def test_task_planning_reuses_preflight_health_in_both_run_paths(tmp_path, monke
     assert health_calls == ["http://env"]
 
 
+def test_mobilegym_manifest_uses_episode_versions_after_deploy():
+    health = {"bridge_type": "mobilegym", "mobilegym_commit": "initial"}
+    old = SimpleNamespace(metrics={"mobilegym_commit": "abc1234"})
+    new = SimpleNamespace(metrics={"mobilegym_commit": "def5678"})
+    assert main._mobilegym_version(health, [new]) == {"mobilegym_commit": "def5678"}
+    assert main._mobilegym_version(health, [old, new, old]) == {"mobilegym_commit": "abc1234, def5678"}
+
+
 def test_execution_environment_uses_selected_tasks_and_explicit_run_context(monkeypatch):
     from types import SimpleNamespace
     mocked = SimpleNamespace(id="mock", mock_environment={"tools": {}})
@@ -250,13 +258,17 @@ def test_resolve_target_platform_infers_mobilegym_android(monkeypatch):
     assert main._resolve_target_platform(args) == "android"
 
 
-def test_preflight_mobilegym_environment_exercises_setup_and_release(monkeypatch):
-    monkeypatch.setattr(preflight_module, "_verify_mobilegym_scroll", lambda *args, **kwargs: None)
+@pytest.mark.parametrize("advertised,expected", [(None, 7), (1320, 1320)])
+def test_preflight_mobilegym_environment_exercises_setup_and_release(monkeypatch, advertised, expected):
     calls = []
+    monkeypatch.setattr(
+        preflight_module, "_verify_mobilegym_scroll",
+        lambda url, timeout, task_id: calls.append(("scroll", url, timeout, task_id)),
+    )
     monkeypatch.setattr(
         preflight_module,
         "read_environment_health",
-        lambda environment_url: {"bridge_type": "mobilegym", "platform": "android"},
+        lambda environment_url: {"bridge_type": "mobilegym", "platform": "android", "setup_timeout_sec": advertised},
     )
     monkeypatch.setattr(
         preflight_module,
@@ -275,11 +287,13 @@ def test_preflight_mobilegym_environment_exercises_setup_and_release(monkeypatch
 
     main._preflight_mobilegym_environment("http://127.0.0.1:19090", timeout=7)
 
-    assert [call[0] for call in calls] == ["setup", "release"]
-    assert calls[0][1:3] == ("http://127.0.0.1:19090", 7)
-    assert calls[1][1:3] == ("http://127.0.0.1:19090", 7)
-    assert calls[0][3] == calls[1][3]
-    assert calls[0][3].startswith("benchmark-preflight:")
+    task_id = calls[0][3]
+    assert task_id.startswith("benchmark-preflight:")
+    assert calls == [
+        ("setup", "http://127.0.0.1:19090", expected, task_id),
+        ("scroll", "http://127.0.0.1:19090", 7, task_id),
+        ("release", "http://127.0.0.1:19090", 7, task_id),
+    ]
 
 
 def test_preflight_mobilegym_environment_checks_every_pool_slot(monkeypatch):
@@ -1309,7 +1323,7 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(main, "wait_for_agent_ready", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "wait_for_agent_clock", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "_read_environment_health",
-                        lambda url: {"bridge_type": bridge_type, "mobilegym_commit": "abc1234"})
+                        lambda url: {"bridge_type": bridge_type, "mobilegym_commit": "abc1234", "setup_timeout_sec": 1320})
     monkeypatch.setattr(main, "generate_report_html", lambda run_dir: "<html></html>")
     monkeypatch.setattr(preflight_module, "call_environment_setup", lambda *args, **kwargs: None)
     monkeypatch.setattr(preflight_module, "_verify_mobilegym_scroll", lambda *args, **kwargs: None)
@@ -1406,6 +1420,7 @@ def test_auto_agent_setup_injects_environment_url_as_bridge_endpoint(
     assert captured["kwargs"]["host_port"] == 0
     assert captured["kwargs"]["environment_bridge_endpoint"] == "http://host.docker.internal:19090"
     assert captured["kwargs"]["environment_bridge_mode"] is True
+    assert captured["task_kwargs"]["setup_timeout_sec"] == (1320 if bridge_type == "mobilegym" else 180)
     assert "active_skills" not in captured["task_kwargs"]
     assert "device_type" not in captured["prepare_config_kwargs"]
     assert captured["kwargs"]["device_type"] == "android"

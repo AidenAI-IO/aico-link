@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import socket
 import threading
 import time
@@ -41,6 +42,7 @@ from .protocol import (
     parse_initial_state,
 )
 from .relay_websocket import ServerWebSocket, WebSocketClosed, WebSocketProtocolError, accept_key
+from .remote import RemotePhone
 from .tools_api import ToolsAPIHandler, future_result
 
 
@@ -105,6 +107,12 @@ class BridgeServer:
         self.tools_api = ToolsAPIHandler(self.router, request_timeout_sec)
         self.setup_tokens = SetupTokenRegistry()
         self.default_aico_app = default_aico_app
+        self.setup_timeout_sec = request_timeout_sec
+        for slot in self.router.states:
+            if isinstance(slot.env, RemotePhone):
+                self.setup_timeout_sec = max(self.setup_timeout_sec, request_timeout_sec + slot.env.retry_seconds)
+                if default_aico_app:
+                    slot.env.on_replaced = slot.restore_launcher
 
     def start(self) -> str:
         if self._httpd is not None:
@@ -296,10 +304,12 @@ def _handler_for(bridge: BridgeServer):
 
             def setup() -> dict[str, Any]:
                 state = bridge.router.state_for_task_id(task_id)
+                state.use_default_aico_app = False
                 state.aico_app = None
                 result = bridge.submit_to_state(
                     state,
                     state.reset_episode(episode_id, app_ids=app_ids),
+                    timeout=bridge.setup_timeout_sec,
                 )
                 if initial_state is not None:
                     # Seed before the foreground app opens so it renders the data.
@@ -314,6 +324,9 @@ def _handler_for(bridge: BridgeServer):
                     )
                 if aico_app is not None:
                     state.aico_app = AicoAppSession(aico_app)
+                state.use_default_aico_app = bridge.default_aico_app and "aico_app" not in payload
+                if commit := getattr(state.env, "commit", ""):
+                    result["mobilegym_commit"] = commit
                 return result
 
             if setup_token:
@@ -336,6 +349,7 @@ def _handler_for(bridge: BridgeServer):
             task_id = benchmark_task_id_from_headers(self.headers)
             state = bridge.router.existing_state_for_task_id(task_id)
             if state is not None:
+                state.use_default_aico_app = False
                 state.aico_app = None
             if state is not None and state.active_episode_id:
                 try:
@@ -580,10 +594,12 @@ def _handler_for(bridge: BridgeServer):
 
 
 def _health_payload(bridge: BridgeServer) -> dict[str, Any]:
+    commits = {getattr(slot.env, "commit", "") for slot in bridge.router.states}
     return {
         "status": "ok",
         "bridge_type": "mobilegym",
-        "mobilegym_commit": bridge.mobilegym_commit,
+        "mobilegym_commit": ", ".join(sorted(commits - {""})) or bridge.mobilegym_commit,
+        "setup_timeout_sec": math.ceil(bridge.setup_timeout_sec),
         "platform": "android",
         "env_count": len(bridge.router.states),
         "concurrent": len(bridge.router.states),

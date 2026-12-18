@@ -704,6 +704,7 @@ class ExperimentManager:
                 prepared = Path(scratch) / "config"
                 from runner.platform import read_environment_health
                 from runner.operations import OperationAdapter
+                from runner.recovery import environment_setup_timeout
                 from runner.webui import ensure_daemon_image, prepare_run_config
                 health = read_environment_health(manifest["environment_url"])
                 data = health.get("data", health)
@@ -748,7 +749,7 @@ class ExperimentManager:
                         # External harnesses use this daemon only as their Aiden-layer tool server.
                         daemon=AidenAdapter(image=image_id, prepared_config=prepared),
                         environment_url=manifest["environment_url"], external=external,
-                        tool_layer=agent["tool_layer"],
+                        tool_layer=agent["tool_layer"], setup_timeout_sec=environment_setup_timeout(data, 120),
                         global_reset=suite.global_reset, prompt_prefix=suite.prompt_prefix,
                     )
                 if stop.is_set():

@@ -98,12 +98,14 @@ def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status):
     asyncio.run(exercise())
 
 
-def test_ci_can_outwait_drain_and_reconnect_before_allocating(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_ci_can_outwait_drain_and_reconnect_before_allocating(monkeypatch, expired):
     import types
     from mobilegym.bridge import remote
 
-    now = 0
+    now = -3600 if expired else 0
     attempts = 0
+    resets = []
 
     async def wait(seconds):
         nonlocal now
@@ -113,14 +115,25 @@ def test_ci_can_outwait_drain_and_reconnect_before_allocating(monkeypatch):
         nonlocal attempts
         if method == "GET":
             return httpx.Response(200, request=httpx.Request("GET", "http://service/health"),
-                                  json={"api_version": 1, "commit": "abcd"})
+                                  json={"api_version": 1, "commit": "old" if now < 0 else "abcd"})
         if method == "DELETE":
+            return httpx.Response(204)
+        if now < 0:
+            return httpx.Response(201, json={"id": "expired", "token": "old"})
+        if path.startswith("v1/sessions/expired/"):
+            return httpx.Response(404)
+        if path.endswith("/reset"):
+            resets.append((path, kwargs["json"]))
             return httpx.Response(204)
         attempts += 1
         if now < 600:
             return httpx.Response(503, headers={"Retry-After": "30"})
         if now == 600:
             raise httpx.ConnectError("restarting")
+        if now == 603:
+            raise httpx.ConnectTimeout("reconnecting")
+        if now == 606:
+            return httpx.Response(429)
         return httpx.Response(201, json={"id": "new", "token": "lease"})
 
     monkeypatch.setattr(remote, "time", types.SimpleNamespace(monotonic=lambda: now))
@@ -128,9 +141,82 @@ def test_ci_can_outwait_drain_and_reconnect_before_allocating(monkeypatch):
     monkeypatch.setattr(asyncio, "sleep", wait)
 
     async def exercise():
-        async with remote_phones("http://service", "service", 1, retry_seconds=900) as phones:
+        nonlocal now
+        async with remote_phones("http://service", "service", 1, retry_seconds=1140) as phones:
+            if expired:
+                assert phones[0].commit == "old"
+                now = 0  # The startup deadline is well past.
+                await phones[0].reset(["clock"])
+                assert resets == [("v1/sessions/new/reset", {"app_ids": ["clock"]})]
             assert phones[0].commit == "abcd"
-            assert now > 600 and attempts > 2
+            assert now == 607 and attempts > 2
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("status,headers", [(429, {"Retry-After": "10"}), (503, {})])
+def test_replacement_respects_retry_budget_and_permanent_failures(status, headers):
+    async def exercise():
+        calls = []
+
+        def serve(request):
+            calls.append(request.url.path)
+            if len(calls) == 1:
+                return httpx.Response(201, json={"id": "old", "token": "lease"})
+            if len(calls) == 2:
+                return httpx.Response(404)
+            assert len(calls) == 3
+            return httpx.Response(status, headers=headers)
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service", retry_seconds=5)
+            await phone.allocate()
+            with pytest.raises(PhoneError, match=str(status)):
+                await phone.reset()
+
+    asyncio.run(exercise())
+
+
+def test_launcher_command_cancellation_leaves_one_recovery_and_no_late_action(monkeypatch):
+    async def exercise():
+        draining = asyncio.Event()
+        ready = asyncio.Event()
+        restored = []
+        calls = []
+
+        async def serve(request):
+            path = request.url.path
+            calls.append(path)
+            if path == "/v1/sessions/old/actions":
+                return httpx.Response(404)
+            if path == "/v1/sessions":
+                if len(calls) == 2:
+                    return httpx.Response(503, headers={"Retry-After": "30"})
+                return httpx.Response(201, json={"id": "new", "token": "lease"})
+            assert path == "/v1/sessions/new/route"
+            return httpx.Response(200, json={"app": "launcher"})
+
+        async def wait(seconds):
+            assert seconds == 30
+            draining.set()
+            await ready.wait()
+
+        monkeypatch.setattr(asyncio, "sleep", wait)
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone._path = "v1/sessions/old"
+            phone._renew_at = float("inf")
+            phone.on_replaced = lambda: restored.append(True)
+            task = asyncio.create_task(phone.step(build_action("tap", {"x": 12, "y": 34})))
+            await asyncio.wait_for(draining.wait(), 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            ready.set()
+            assert await phone.get_route() == {"app": "launcher"}
+            assert restored == [True]
+            assert calls.count("/v1/sessions") == 2
+            assert "/v1/sessions/new/actions" not in calls
 
     asyncio.run(exercise())
 
@@ -150,6 +236,7 @@ def test_split_drag_aborts_on_expiry_and_preserves_original_failure():
 
         async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
             phone = RemotePhone(client, "service")
+            phone._path = "v1/sessions/test"
             phone._renew_at = float("inf")
             controls = SimulatorInput(phone)
             await controls.contact("drag_start", {"x": 980, "y": 500})
@@ -177,6 +264,7 @@ def test_future_notification_is_recorded_without_early_delivery():
 
         async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
             phone = RemotePhone(client, "service")
+            phone._path = "v1/sessions/test"
             phone._renew_at = float("inf")
             command = {"type": "notification_send", "title": "Hello"}
             future = await evaluate_operation(phone, {**command, "schedule_ts": 101})

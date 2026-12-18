@@ -42,8 +42,12 @@ Keep this unauthenticated bridge on a trusted host.
 Each slot leases one phone. Check `GET /health` for API v1 and authenticated
 `GET /v1/capacity` for available slots. A partial allocation releases all
 successful leases. Benchmark phones renew on use and expire after ten idle
-minutes. A new setup can replace a lost phone. Failed actions are never
-replayed. Launcher keeps idle chat sessions alive until the instance stops.
+minutes. Only a new setup can replace a lost benchmark phone. A failed
+benchmark action is never replayed. Launcher keeps idle chat sessions alive
+until the instance stops. On a missing lease (HTTP 404), Launcher acquires
+a fresh phone, restores the default Aico App and retries the rejected request
+once. The previous screen and phone data are lost. A command can time out
+while recovery continues. Canceled commands are never replayed.
 
 ## CI and timing
 
@@ -62,14 +66,16 @@ zero free phones can still accept work later. On HTTP 429 or a drain response
 with `Retry-After`, the bridge releases partial allocations before retrying
 within the startup budget. CI allows 20 minutes including a final minute for
 startup and cleanup. Interactive clients normally retry for 60 seconds.
-An API restart can invalidate leases, and operation timeouts invalidate the
-affected phone. Start a new episode before using it again. Stop idle Launcher
-instances before deploying. A drain caps renewals at ten minutes from its
-start, even for persistent clients.
+A drain caps renewals at ten minutes from its start. Each replacement gets
+a fresh allocation budget (`--pool-retry-sec`), including retries for failed
+connections. The bridge advertises `setup_timeout_sec` in its health response
+so the runner can wait through a drain at the next episode boundary. A task
+in progress can still fail if the service restarts or a phone operation times out.
 
-The bridge reads the service commit from `/health`. The runner records
-`mobilegym_commit` in `manifest.json`, the summary and the HTML report.
-If a replacement phone comes from a different commit, restart the bridge.
+The bridge reads the service commit from `/health` and reports it at setup.
+The runner records `mobilegym_commit` in each task's metrics. If a deployment
+changes the version between tasks, `manifest.json`, the summary and the HTML
+report list the distinct commits used in the run, separated by commas.
 Manual Benchmark runs with `validation_only` skip Langfuse telemetry and
 publication and require no Langfuse credentials. Agent and Judge credentials
 are still required. Inspect case logs and traces in the workflow artifact.

@@ -9,11 +9,13 @@ from concurrent.futures import Future
 import urllib.error
 import urllib.request
 
+import httpx
 import pytest
 from PIL import Image
 
 from mobilegym.bridge.episode import BridgeEpisodeState, BridgeTaskRouter
 from mobilegym.bridge.actions import action_to_dict
+from mobilegym.bridge.remote import RemotePhone
 from mobilegym.bridge.server import (
     BridgeServer,
     DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC,
@@ -22,6 +24,8 @@ from mobilegym.bridge.server import (
 from mobilegym.bridge.tools_api import future_result
 
 
+# Keep loopback checks independent of the process-wide opener and system proxies.
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 PNG_BYTES = b"\x89PNG\r\n\x1a\nmobilegym-png"
 JPEG_BYTES = b"\xff\xd8\xff\xe0mobilegym-jpeg"
 
@@ -155,7 +159,7 @@ def request_json(base_url, method, path, payload=None, timeout=2):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read().decode("utf-8"))
@@ -164,7 +168,7 @@ def request_json(base_url, method, path, payload=None, timeout=2):
 def request_text(base_url, method, path, timeout=2):
     req = urllib.request.Request(f"{base_url}{path}", method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8")
@@ -297,11 +301,13 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
             bridge.base_url,
             "POST",
             "/api/providers/screenshot",
-            {"format": "jpeg", "quality": 80},
+            # This auth check uses a synthetic frame. JPEG conversion is tested
+            # separately with valid PNG bytes.
+            {"format": "png"},
         )
         assert status == 200
         assert body["ok"] is True
-        assert body["data"]["meta"]["pixel_format"] in {"jpeg", "png"}
+        assert body["data"]["meta"]["pixel_format"] == "png"
         assert body["data"]["capture_info"]["capture_backend"] == "mobilegym"
         assert body["data"]["image"]
 
@@ -318,6 +324,71 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
 
         assert bridge.env.loop_matches and all(bridge.env.loop_matches)
         assert bridge.env.threads and set(bridge.env.threads) == {"mobilegym-owner-loop"}
+
+
+@pytest.mark.parametrize("trigger", ["idle", "route", "command"])
+def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigger):
+    from mobilegym.bridge import remote
+
+    leases = iter(["old", "new"])
+    renewed = threading.Event()
+
+    def serve(request):
+        path = request.url.path
+        if path == "/v1/sessions":
+            name = next(leases)
+            return httpx.Response(201, json={"id": name, "token": name})
+        if path == "/health":
+            return httpx.Response(200, json={"api_version": 1, "commit": "new-version"})
+        if path.endswith("/reset") or request.method == "DELETE":
+            return httpx.Response(204)
+        if "/old/" in path:
+            return httpx.Response(404)
+        assert request.headers["Authorization"] == "Bearer new"
+        if path.endswith("/renew"):
+            renewed.set()
+            return httpx.Response(200)
+        if path.endswith("/clipboard"):
+            return httpx.Response(200, json={"text": "recovered"})
+        assert path.endswith("/route")
+        return httpx.Response(200, json={"app": "launcher"})
+
+    with OwnerLoop() as owner:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "key", retry_seconds=1140)
+        phone.commit = "initial-version"
+        state = BridgeEpisodeState(phone, owner.loop)
+        server = BridgeServer(state, default_aico_app=True)
+        keeper = None
+        try:
+            server.submit(phone.allocate())
+            url = server.start()
+            status, setup = request_json(url, "POST", "/api/setup", {"episode_id": "chat"})
+            assert status == 200 and setup["data"]["mobilegym_commit"] == "initial-version"
+            state.input.contact_active = True
+            if trigger != "command":
+                state.aico_app = None
+            if trigger == "idle":
+                monkeypatch.setattr(remote, "LEASE_SECONDS", 0.09)
+                phone._renew_at = 0
+                keeper = asyncio.run_coroutine_threadsafe(phone.keep_alive(), owner.loop)
+                assert renewed.wait(timeout=2), "replacement must keep renewing"
+            if trigger == "command":
+                result = server.run_aico_app_command("", {"id": "read", "type": "clipboard_read"})
+                assert result["data"]["text"] == "recovered"
+                assert state.aico_app.result("read") == result
+            assert request_json(url, "POST", "/route")[1]["data"]["app"] == "launcher"
+            assert state.aico_app.status()["app_state"] == "active"
+            assert state.active_episode_id == "chat" and not state.input.contact_active
+            health = request_json(url, "GET", "/health")[1]["data"]
+            assert health["mobilegym_commit"] == "new-version"
+            assert health["setup_timeout_sec"] >= 1140 + server.request_timeout_sec
+        finally:
+            if keeper is not None:
+                keeper.cancel()
+            server.stop()
+            server.submit(phone.close())
+            server.submit(client.aclose())
 
 
 def test_setup_rejects_invalid_app_ids():
@@ -511,7 +582,7 @@ def test_release_frees_task_route_when_episode_end_fails(failure):
                 headers={"Content-Type": "application/json", "benchmark-task-id": task_id},
                 method="POST",
             )
-            with urllib.request.urlopen(request, timeout=2) as response:
+            with LOCAL_HTTP.open(request, timeout=2) as response:
                 return response.status, json.loads(response.read())
 
         try:
