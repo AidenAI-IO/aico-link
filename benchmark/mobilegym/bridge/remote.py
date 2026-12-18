@@ -123,6 +123,7 @@ class RemotePhone:
             if self.on_replaced is not None:
                 # The service already resets a new session with empty app_ids.
                 self.on_replaced()
+                logger.warning("MobileGym phone replaced. The new phone is on the home screen.")
         except BaseException:
             await self._release()
             raise
@@ -159,10 +160,20 @@ class RemotePhone:
             except (httpx.HTTPError, RuntimeError, TimeoutError, ValueError) as exc:
                 logger.warning("Could not renew idle phone lease: %s", exc)
 
+    async def _after_launcher_replacement(self, method: str, endpoint: str, body) -> httpx.Response:
+        await self._join_replacement()
+        # Coordinates and intent belong to the previous phone's screen.
+        if method != "GET":
+            raise RuntimeError("MobileGym phone was replaced. Capture the screen again before retrying.")
+        return await self._send(method, endpoint, body)
+
     async def _request(self, method: str, endpoint: str, body=None) -> httpx.Response:
-        # Serialize renewal, replacement and use with the Launcher heartbeat.
+        original_path = self._path
         async with self._request_lock:
-            await self._join_replacement()
+            # A request may be queued behind a heartbeat or a replacement
+            # that outlived a canceled Launcher command.
+            if self._replacement is not None or original_path != self._path:
+                return await self._after_launcher_replacement(method, endpoint, body)
             try:
                 await self._renew_if_due()
                 return await self._send(method, endpoint, body)
@@ -170,14 +181,12 @@ class RemotePhone:
                 if exc.status != 404:
                     raise
                 if self.on_replaced is not None:
-                    # Session lookup returned 404 before executing the operation.
                     self._replacement = asyncio.create_task(self._replace())
-                    await self._join_replacement()
-                elif endpoint == "/reset":
-                    # Benchmark tasks must never switch phones mid-episode.
-                    await self._replace()
-                else:
+                    return await self._after_launcher_replacement(method, endpoint, body)
+                # Benchmark tasks may switch phones only at reset.
+                if endpoint != "/reset":
                     raise
+                await self._replace()
                 return await self._send(method, endpoint, body)
 
     async def reset(self, app_ids: list[str] | None = None) -> None:

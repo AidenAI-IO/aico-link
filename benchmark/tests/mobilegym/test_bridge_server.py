@@ -326,7 +326,7 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
         assert bridge.env.threads and set(bridge.env.threads) == {"mobilegym-owner-loop"}
 
 
-@pytest.mark.parametrize("trigger", ["idle", "route", "command"])
+@pytest.mark.parametrize("trigger", ["idle", "route", "command", "tap"])
 def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigger):
     from mobilegym.bridge import remote
 
@@ -373,6 +373,11 @@ def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigg
                 phone._renew_at = 0
                 keeper = asyncio.run_coroutine_threadsafe(phone.keep_alive(), owner.loop)
                 assert renewed.wait(timeout=2), "replacement must keep renewing"
+            if trigger == "tap":
+                status, error = request_json(url, "POST", "/api/providers/mnk", {
+                    "operation": "click", "click": {"x": 12, "y": 34},
+                })
+                assert status == 500 and "Capture the screen again" in error["error"]
             if trigger == "command":
                 result = server.run_aico_app_command("", {"id": "read", "type": "clipboard_read"})
                 assert result["data"]["text"] == "recovered"

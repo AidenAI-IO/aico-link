@@ -275,7 +275,11 @@ def _handler_for(bridge: BridgeServer):
             except TimeoutError as exc:
                 self._send_error(504, "timeout", str(exc) or "bridge request timed out")
             except Exception as exc:
-                self._send_error(500, "bridge_error", str(exc))
+                if path == "api/providers/mnk":
+                    # The Agent decodes a string error for failed input operations.
+                    self._send_json(500, {"error": str(exc)})
+                else:
+                    self._send_error(500, "bridge_error", str(exc))
 
         def log_message(self, format: str, *args: Any) -> None:
             return

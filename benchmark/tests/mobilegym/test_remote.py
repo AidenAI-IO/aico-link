@@ -177,6 +177,48 @@ def test_replacement_respects_retry_budget_and_permanent_failures(status, header
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("operation", ["tap", "input", "os", "clipboard", "state", "renew", "screenshot"])
+def test_launcher_replays_only_reads_after_replacement(operation, caplog):
+    async def exercise():
+        leases = iter(["old", "new"])
+        new_requests = []
+
+        def serve(request):
+            path = request.url.path
+            if path == "/v1/sessions":
+                name = next(leases)
+                return httpx.Response(201, json={"id": name, "token": name})
+            if "/old/" in path:
+                return httpx.Response(404)
+            new_requests.append((request.method, path))
+            return httpx.Response(200, content=b"fresh screen")
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone.on_replaced = lambda: None
+            await phone.allocate()
+            if operation == "renew":
+                phone._renew_at = 0
+            if operation != "screenshot":
+                with pytest.raises(RuntimeError, match="phone was replaced.*Capture the screen again"):
+                    if operation == "input":
+                        await phone.send_input("text", text="draft")
+                    elif operation == "os":
+                        await phone.os_operation({"type": "notification_send"})
+                    elif operation == "clipboard":
+                        await phone.write_clipboard("draft")
+                    elif operation == "state":
+                        await phone.apply_initial_state({"os": {}})
+                    else:
+                        await phone.step(build_action("tap", {"x": 10, "y": 20}))
+                assert not new_requests
+            assert await phone.capture_png() == b"fresh screen"
+            assert new_requests == [("GET", "/v1/sessions/new/screenshot")]
+            assert "phone replaced" in caplog.text
+
+    asyncio.run(exercise())
+
+
 def test_launcher_command_cancellation_leaves_one_recovery_and_no_late_action(monkeypatch):
     async def exercise():
         draining = asyncio.Event()
@@ -213,6 +255,8 @@ def test_launcher_command_cancellation_leaves_one_recovery_and_no_late_action(mo
             with pytest.raises(asyncio.CancelledError):
                 await task
             ready.set()
+            with pytest.raises(RuntimeError, match="phone was replaced"):
+                await phone.write_clipboard("queued for the old phone")
             assert await phone.get_route() == {"app": "launcher"}
             assert restored == [True]
             assert calls.count("/v1/sessions") == 2
