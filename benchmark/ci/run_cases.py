@@ -190,6 +190,20 @@ def _record_setup_failure(
     return log_path
 
 
+def _archive_mixed_run(run_dir: Path, attempt: int) -> Path:
+    """Keep each rejected attempt outside the prefix used for publication."""
+    from runner.services import _service_id
+
+    rejected = run_dir.with_name(f"mixed-{run_dir.name}-{attempt}")
+    run_dir.rename(rejected)
+    # The bridge appends to the same log on retry. Move the closed log first.
+    service_dir = run_dir.parent / "cli-services" / _service_id("mobilegym", run_dir.name)
+    bridge_log = service_dir / "mobilegym-env.log"
+    if bridge_log.is_file():
+        bridge_log.replace(rejected / bridge_log.name)
+    return rejected
+
+
 def run_cases(
     cases: tuple[SuiteCase, ...],
     *,
@@ -307,12 +321,10 @@ def run_cases(
                 # directory that predates this invocation.
                 if environment.get("GATE") == "1" or existing_run:
                     break
-                # Keep rejected measurements outside the prefix scanned by
-                # history and publication jobs. The retry keeps the case ID.
-                rejected = run_dir.with_name(f".{run_id}-mixed-{attempt}")
-                run_dir.rename(rejected)
+                rejected = _archive_mixed_run(run_dir, attempt)
                 remaining = case.timeout_minutes * 60 - (time.monotonic() - case_started)
                 if attempt == 2 or remaining <= 0:
+                    final_log_path = rejected / "ci-case.log"
                     break
                 if staged_log_path.is_file():
                     staged_log_path.replace(rejected / "ci-case.log")

@@ -845,6 +845,10 @@ jobs:
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/workers/*/runner.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/auto-agent-setup.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
             benchmark/runs/cli-services/adb-android-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/adb-android-env.log
             benchmark/runs/cli-services/mobilegym-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
           if-no-files-found: warn
@@ -889,6 +893,10 @@ jobs:
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/workers/*/runner.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/auto-agent-setup.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
             benchmark/runs/cli-services/adb-android-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/adb-android-env.log
             benchmark/runs/cli-services/mobilegym-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
           if-no-files-found: warn

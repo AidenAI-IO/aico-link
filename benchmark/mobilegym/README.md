@@ -85,7 +85,12 @@ CI marks a case with multiple task versions as incomplete and reports
 all verdicts from that pass and includes the affected tasks in its usual
 retry. Regular Benchmark jobs rerun the affected case once within its
 original time limit. Only the replacement run is eligible for publication.
-If the retry also spans versions, the case remains incomplete.
+If the retry also spans versions, the case remains incomplete. For each
+discarded regular attempt, the workflow artifact includes `manifest.json`,
+`results.jsonl`, `ci-case.log` and `mobilegym-env.log` under
+`runs/mixed-<run-id>-<attempt>/`. Gate retries keep their original pass
+directories. If the first attempt spans two versions and the retry passes,
+the gate excludes the task from its list of flaky results.
 
 Manual Benchmark runs with `validation_only` skip Langfuse telemetry and
 publication and require no Langfuse credentials. Agent and Judge credentials

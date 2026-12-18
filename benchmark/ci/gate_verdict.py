@@ -59,7 +59,7 @@ class TaskVerdict:
 
     @property
     def flaky(self) -> bool:
-        return self.passed and self.statuses[0] != "passed"
+        return self.passed and self.statuses[0] not in {"passed", MOBILEGYM_VERSION_MIXED}
 
     @property
     def kind(self) -> str:

@@ -6,6 +6,7 @@ process, which an in-process fake publisher could not reveal.
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,34 @@ def test_find_manifests_selects_only_this_attempt(tmp_path: Path):
     found = find_manifests(tmp_path, "ci-100-1")
 
     assert [path.name for path in found] == ["ci-100-1-memory", "ci-100-1-shell"]
+
+
+def test_existing_mixed_runs_are_excluded_from_publication_and_local_history(tmp_path):
+    from ci.fetch_langfuse_history import _read_local_runs
+    from ci.publish_reports import publish_reports
+
+    runs = tmp_path / "runs"
+    mixed = _make_run(runs, "ci-100-1-mixed")
+    (mixed / "results.jsonl").write_text("".join(
+        json.dumps({"metrics": {"mobilegym_commit": version}}) + "\n"
+        for version in ("abc", "def")
+    ))
+    (mixed / "report.html").write_text("mixed")
+    partial = _make_run(runs, "ci-100-1-interrupted")
+    (partial / "manifest.json").write_text(json.dumps({"mobilegym_commit": "abc, def"}))
+    # Neither incomplete fixture should reach the dashboard artifact loader.
+    warnings = []
+    assert _read_local_runs(runs, "ci-100-1", None, warnings) == []
+    assert not warnings
+
+    clean = _make_run(runs, "ci-100-1-clean")
+    (clean / "results.jsonl").write_text(json.dumps({"metrics": {"mobilegym_commit": "abc"}}))
+    (clean / "report.html").write_text("clean")
+
+    assert find_manifests(runs, "ci-100-1") == [clean]
+    assert publish_reports(runs_dir=runs, run_id_prefix="ci-100-1",
+                           publish_dir=tmp_path / "reports", base_url="https://reports.example") == 1
+    assert (tmp_path / "reports/ci-100-1/clean/report.html").read_text() == "clean"
 
 
 def test_find_manifests_tolerates_missing_runs_dir(tmp_path: Path):

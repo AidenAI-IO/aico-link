@@ -327,6 +327,33 @@ def mixed_mobilegym_versions(commits: list[str | None]) -> bool:
     return len({value.strip() for value in commits if isinstance(value, str) and value.strip()}) > 1
 
 
+def mixed_mobilegym_run(run_dir: Path) -> bool:
+    """Check existing artifacts even if the driver never moved a rejected run."""
+    try:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {}
+    version = manifest.get("mobilegym_commit") if isinstance(manifest, dict) else None
+    if isinstance(version, str) and mixed_mobilegym_versions(version.split(",")):
+        return True
+
+    # An interrupted or older run may lack an aggregated version in its manifest.
+    commits = []
+    try:
+        with (run_dir / "results.jsonl").open(encoding="utf-8") as results:
+            for line in results:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                metrics = row.get("metrics") if isinstance(row, dict) else None
+                if isinstance(metrics, dict):
+                    commits.append(metrics.get("mobilegym_commit"))
+    except (OSError, UnicodeError):
+        pass
+    return mixed_mobilegym_versions(commits)
+
+
 def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
     """Describe incomplete run artifacts that should fail benchmark CI."""
     if not manifest_path.is_file():

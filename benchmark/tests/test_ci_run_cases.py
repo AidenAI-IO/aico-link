@@ -270,7 +270,11 @@ def test_mixed_mobilegym_run_retries_the_whole_case_and_only_publishes_clean_res
         run_dir = runs / run_id
         run_dir.mkdir(parents=True)
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text("case output")
+        log_path.write_text(f"case {len(started)}")
+        bridge_log = runs / "cli-services" / f"mobilegym-{run_id}" / "mobilegym-env.log"
+        bridge_log.parent.mkdir(parents=True, exist_ok=True)
+        with bridge_log.open("a") as stream:
+            stream.write(f"bridge {len(started)}")
         mixed = len(started) == 1 or retry_mixed
         versions = ["abc", "def"] if mixed else ["def", "def"]
         rows = [
@@ -312,10 +316,20 @@ def test_mixed_mobilegym_run_retries_the_whole_case_and_only_publishes_clean_res
         code = batch("ci-test-retry", retry_matrix((case,), first))
         final = judge((case,), runs_dir=runs, run_id_prefixes=["ci-test", "ci-test-retry"])
         assert all(v.blocking == retry_mixed for v in final)
+        assert not any(v.flaky for v in final)
         assert not published
     else:
         assert published == ([] if retry_mixed else [runs / "ci-test-phone"])
         assert find_manifests(runs, "ci-test") == published
+        for attempt in range(1, 3 if retry_mixed else 2):
+            archive = runs / f"mixed-ci-test-phone-{attempt}"
+            assert (archive / "ci-case.log").read_text() == f"case {attempt}"
+            assert (archive / "mobilegym-env.log").read_text() == f"bridge {attempt}"
+            assert run_case_module._incomplete_run_reasons(0, archive / "manifest.json") == [
+                "mobilegym_version_mixed"
+            ]
+        if not retry_mixed:
+            assert (runs / "cli-services/mobilegym-ci-test-phone/mobilegym-env.log").read_text() == "bridge 2"
     assert code == int(retry_mixed)
     assert started == [["a", "b"], ["a", "b"]]
 
