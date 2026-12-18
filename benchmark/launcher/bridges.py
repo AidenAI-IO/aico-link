@@ -20,7 +20,6 @@ from typing import Any, Callable
 
 from adbandroid.bridge.adb import DEFAULT_UNICODE_INPUT_METHOD, SUPPORTED_UNICODE_INPUT_METHODS
 from runner.environment import bridge_environment
-from mobilegym.standalone import COLD_START_SEC, REVISION
 from mobilegym.bridge.remote import validate_service
 
 from . import BENCHMARK_ROOT, pyenv, validation
@@ -1156,13 +1155,10 @@ class MobileGymBridge(HostProcessBridge):
 
     def availability(self, host: "HostFacts") -> tuple[bool, str]:
         env = host.system.environ()
-        if url := env.get("MOBILEGYM_PHONE_API_URL"):
-            try:
-                validate_service(url, env.get("MOBILEGYM_API_KEY", ""))
-            except ValueError as exc:
-                return False, str(exc)
-        elif not host.docker_cli:
-            return False, "Docker is required to start a private MobileGym service."
+        try:
+            validate_service(env.get("MOBILEGYM_PHONE_API_URL", ""), env.get("MOBILEGYM_API_KEY", ""))
+        except ValueError as exc:
+            return False, str(exc)
         return True, ""
 
     def fields(self, host: "HostFacts") -> list[dict[str, Any]]:
@@ -1190,31 +1186,23 @@ class MobileGymBridge(HostProcessBridge):
         if not ok:
             return probe_result([check("MobileGym", False, reason)])
         url = host.system.environ().get("MOBILEGYM_PHONE_API_URL", "")
-        if url:
-            try:
-                health = host.system.read_health(url, timeout=5)
-                checks = [check("MobileGym API", health.get("api_version") == 1, "Requires phone API v1")]
-            except Exception as exc:
-                checks = [check("MobileGym API", False, str(exc))]
-        else:
-            docker = host.docker_info()
-            checks = [check("Docker", docker["available"], docker.get("error") or f"Private service {REVISION[:12]}")]
+        try:
+            health = host.system.read_health(url, timeout=5)
+            checks = [check("MobileGym API", health.get("api_version") == 1, "Requires phone API v1")]
+        except Exception as exc:
+            checks = [check("MobileGym API", False, str(exc))]
         return probe_result(checks, device_type="Android")
 
     def start(self, ctx: BridgeContext) -> BridgeStart:
         bind_host = ctx.system.bridge_bind_host()
         port = ctx.system.free_port()
         env = bridge_environment(ctx.system.environ())
-        external = bool(env.get("MOBILEGYM_PHONE_API_URL"))
-        node = (ctx.settings.get("build") or {}).get("mobilegym_node_image")
-        if node and not external:
-            env["MOBILEGYM_NODE_IMAGE"] = node
+        validate_service(env.get("MOBILEGYM_PHONE_API_URL", ""), env.get("MOBILEGYM_API_KEY", ""))
         command = self.python_command(
             self.launcher_python(), self.module, "--bridge-host", bind_host, "--bridge-port", port,
             "--parallel-envs", ctx.config.get("envs", 1), "--default-aico-app",
         )
-        self.launch(ctx, command, bind_host=bind_host, port=port, process_env=env,
-                    timeout_sec=BRIDGE_READY_TIMEOUT_SEC + (0 if external else COLD_START_SEC))
+        self.launch(ctx, command, bind_host=bind_host, port=port, process_env=env)
         return BridgeStart(endpoint=f"http://host.docker.internal:{port}", device_type="Android")
 
 

@@ -45,8 +45,8 @@ treating the change as tested.
 ## Setup and repository map
 
 A normal Git clone includes the `pico-sdk/` BSP. MobileGym runs as a phone
-service. See `benchmark/mobilegym/README.md` for the private Compose default
-and the settings for an existing service.
+service. See `benchmark/mobilegym/README.md` for the required phone API
+URL and client key. The Aico Environment Bridge runs in this repository.
 
 The main areas are:
 

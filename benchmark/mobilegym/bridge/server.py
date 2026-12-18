@@ -98,7 +98,9 @@ class BridgeServer:
         request_timeout_sec: float = DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC,
         *,
         default_aico_app: bool = False,
+        mobilegym_commit: str = "",
     ):
+        self.mobilegym_commit = mobilegym_commit
         self.router = BridgeTaskRouter.from_state(state)
         self.state = self.router.default_state
         self.host = host
@@ -589,6 +591,7 @@ def _health_payload(bridge: BridgeServer) -> dict[str, Any]:
     return {
         "status": "ok",
         "bridge_type": "mobilegym",
+        "mobilegym_commit": bridge.mobilegym_commit,
         "platform": "android",
         "env_count": len(bridge.router.states),
         "concurrent": len(bridge.router.states),

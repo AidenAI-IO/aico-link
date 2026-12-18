@@ -603,11 +603,14 @@ def test_phone_service_key_only_reaches_mobilegym_bridge(monkeypatch):
     assert stopped == [service]
 
 
-@pytest.mark.skipif(not hasattr(run_case_module.os, "pidfd_open"), reason="Linux CI process lifecycle")
-def test_ci_waits_for_detached_bridge_cleanup_before_stopping_api(tmp_path):
+@pytest.mark.skipif(run_case_module.sys.platform != "linux", reason="Linux CI process lifecycle")
+@pytest.mark.parametrize("fallback", [False, True])
+def test_ci_waits_for_detached_bridge_to_release_phones(tmp_path, monkeypatch, fallback):
     import subprocess
     import sys
 
+    if fallback:
+        monkeypatch.delattr(run_case_module.os, "pidfd_open", raising=False)
     released = tmp_path / "released"
     program = """
 import signal, sys, time

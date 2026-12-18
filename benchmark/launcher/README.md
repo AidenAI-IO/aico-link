@@ -124,7 +124,7 @@ fixed ports under the instance's advanced options.
 | Type | What it controls | Prerequisites |
 | --- | --- | --- |
 | No device | Nothing. Chat only. | None |
-| MobileGym simulator | A simulated Android phone accessed through the [phone API](../mobilegym/README.md) | Git and Docker Compose for a private service, or set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY` before starting Launcher. |
+| MobileGym simulator | A simulated Android phone accessed through the [phone API](../mobilegym/README.md) | Set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY` before starting Launcher. |
 | Android (ADB) | An Android phone, emulator, or VM | [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and an authorized device. **Check** lists devices from `adb devices` and reports a missing or wrong **adb path**. |
 | Host desktop | This computer's screen, mouse, and keyboard | macOS or Linux with a graphical session. See [Host desktop](#host-desktop). |
 | iPhone Mirroring | A real iPhone through Apple's iPhone Mirroring app | macOS with iPhone Mirroring set up and Xcode Command Line Tools. See [iPhone Mirroring](#iphone-mirroring). |
@@ -177,7 +177,7 @@ container first, which releases that route, and then stops the bridge the
 launcher started on this computer. A bridge process is signalled only while its command line still
 runs the bridge module, so a recycled process id is never stopped. The iOS
 device bridge receives a cooperative stop request on Windows and POSIX and gets 15 seconds to stop WebDriverAgent and close its device
-tunnel before it is killed; MobileGym gets 90 seconds to release phones and stop private containers. Other bridges get 5 seconds. iOS stop
+tunnel before it is killed; MobileGym gets 90 seconds to release phones. Other bridges get 5 seconds. iOS stop
 requests also cancel startup downloads and wait for their child processes to be
 reaped. Forced iOS stops verify the unique per-start stop-file argument as well
 as the module. If a recovered process cannot be identified, its shutdown request,
@@ -354,7 +354,7 @@ Everything the launcher keeps is under the state directory
 | `launcher.lock` | Held by the running launcher so only one uses this directory |
 | `builds/<id>.log` | Image build output |
 | `instances/<id>/launcher.log` | Lifecycle steps and errors for one instance |
-| `instances/<id>/bridge.log` | Bridge process output, bridge dependency installs, or MobileGym image build output |
+| `instances/<id>/bridge.log` | Bridge process output, bridge dependency installs, or MobileGym connection errors |
 | `pyenv/<name>/` | Python environments for the desktop and iOS device bridges |
 
 Only one launcher can use a state directory at a time; a second one exits
@@ -405,7 +405,6 @@ The **Settings** panel applies to image builds and new starts:
 | --- | --- |
 | Base image | Passed as `BASE_IMAGE` to `docker build`. Use a mirror of the pinned Debian image, for example `docker.1ms.run/library/debian:trixie-slim@sha256:<digest>`. Keep the same digest. |
 | Go download base | Passed as `GO_DOWNLOAD_BASE`, for example `https://golang.google.cn/dl`. The archive checksum is still verified. |
-| MobileGym Node image | Passed as `MOBILEGYM_NODE_IMAGE` when the private web image is built, for example `docker.1ms.run/library/node:22-bookworm`. |
 | Pass host proxy settings | Passes the launcher's `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` (and lowercase forms) to builds and to Agent containers. `NO_PROXY` always includes `localhost`, `127.0.0.1`, and `host.docker.internal`. A proxy on the host's loopback is rewritten to `host.docker.internal`. On Linux that name reaches the Docker bridge gateway, not `127.0.0.1`, so the proxy must listen on `0.0.0.0` or the gateway address. |
 
 Empty fields keep the Dockerfile defaults. Images that Docker pulls by name
@@ -460,5 +459,5 @@ such as `registry-mirrors` in Docker Desktop's Docker Engine configuration.
 - **The instance shows an error after the launcher restarted.** A container or
   bridge exited while the launcher was not running. Open **Logs**, then start
   the instance again; the launcher removes leftovers first.
-- **The MobileGym start takes a long time.** The first start builds the
-  private service. Follow the bridge log. Later starts can reuse Docker build layers.
+- **MobileGym fails to start.** Check the API root and client key in the Launcher
+  environment. Check the bridge log for capacity limits or a service upgrade.

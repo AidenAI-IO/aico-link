@@ -1308,7 +1308,8 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(main, "AgentClient", FakeClient)
     monkeypatch.setattr(main, "wait_for_agent_ready", lambda *args, **kwargs: True)
     monkeypatch.setattr(main, "wait_for_agent_clock", lambda *args, **kwargs: True)
-    monkeypatch.setattr(main, "_read_environment_health", lambda url: {"bridge_type": bridge_type})
+    monkeypatch.setattr(main, "_read_environment_health",
+                        lambda url: {"bridge_type": bridge_type, "mobilegym_commit": "abc1234"})
     monkeypatch.setattr(main, "generate_report_html", lambda run_dir: "<html></html>")
     monkeypatch.setattr(preflight_module, "call_environment_setup", lambda *args, **kwargs: None)
     monkeypatch.setattr(preflight_module, "_verify_mobilegym_scroll", lambda *args, **kwargs: None)
@@ -1390,6 +1391,7 @@ def test_auto_agent_setup_injects_environment_url_as_bridge_endpoint(
 
     assert rc == 0
     manifest = json.loads((tmp_path / "runs/auto-run/manifest.json").read_text())
+    assert manifest.get("mobilegym_commit") == ("abc1234" if bridge_type == "mobilegym" else None)
     assert manifest["totals"]["skipped"] == {"none": 0, "background_only": 1, "all": 2}[skip_mode]
     if skip_mode == "all":
         assert captured == {}

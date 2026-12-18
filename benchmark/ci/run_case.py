@@ -252,7 +252,7 @@ def _stop_service(payload: dict[str, Any] | None) -> None:
 
 
 def _stop_phone_bridge(pid: int) -> None:
-    """Wait for lease cleanup before the workflow tears down its API.
+    """Wait for lease cleanup before the next case can reserve these slots.
 
     start-mobilegym-env detaches the bridge, so this process cannot waitpid it.
     Linux pidfds also report exit when an orphan has not yet been reaped.
@@ -274,6 +274,16 @@ def _stop_phone_bridge(pid: int) -> None:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 os.kill(pid, 0)  # ProcessLookupError is handled by _stop_service.
+                # Some Linux runtimes expose pidfd_open but return ENOSYS.
+                # A zombie still answers kill(0), even after cleanup completed.
+                if sys.platform == "linux":
+                    try:
+                        stat = Path(f"/proc/{pid}/stat").read_bytes()
+                    except OSError:
+                        pass  # A restricted procfs can still be polled with kill(0).
+                    else:
+                        if stat.rpartition(b") ")[2].startswith(b"Z "):
+                            return
                 time.sleep(0.1)
     finally:
         if fd is not None:

@@ -1078,6 +1078,7 @@ def _cmd_run_auto_agent_setup_inner(
         "run_id": run_id, "git_sha": sha, "git_dirty": dirty,
         "suite_path": str(suite.source_path), "suite_sha256": suite.sha256,
         "suite_snapshot_path": suite_snapshot_path,
+        **_mobilegym_version(environment_health),
         "selected_task_ids": selected_task_ids,
         "agent_url": None,
         "environment_url": display_environment_url or None,
@@ -1201,6 +1202,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             bridge_type = str(health.get("bridge_type") or "")
             if bridge_type != str((environment_health or {}).get("bridge_type") or ""):
                 raise ValueError(f"{url} is a {bridge_type or 'untyped'} bridge, unlike --environment-url")
+            if _mobilegym_version(health) != _mobilegym_version(environment_health):
+                raise ValueError("All MobileGym bridges must use the same service commit")
             platform = resolve_environment_platform(health, constraint=target_platform or None)
             if platform is None or platform.value != target_platform:
                 raise ValueError(f"{url} does not serve the {target_platform or 'resolved'} platform")
@@ -1419,6 +1422,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "run_id": run_id, "git_sha": sha, "git_dirty": dirty,
         "suite_path": str(suite.source_path), "suite_sha256": suite.sha256,
         "suite_snapshot_path": suite_snapshot_path,
+        **_mobilegym_version(environment_health),
         "selected_task_ids": selected_task_ids,
         "agent_url": args.agent_url,
         "environment_url": args.environment_url or None,
@@ -1503,6 +1507,12 @@ def _execution_environment(suite: Suite, selected_task_ids: list[str]) -> str | 
     if any(mocked):
         return "mixed"
     return os.environ.get("BENCHMARK_EXECUTION_ENVIRONMENT") or None
+
+
+def _mobilegym_version(health: dict | None) -> dict[str, str]:
+    if health and health.get("bridge_type") == "mobilegym":
+        return {"mobilegym_commit": health.get("mobilegym_commit") or "unknown"}
+    return {}
 
 
 def _mock_environment_manifest(suite: Suite) -> dict[str, object] | None:

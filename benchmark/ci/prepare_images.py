@@ -32,6 +32,32 @@ def _matrix_environments(matrix_json: str) -> set[str]:
     }
 
 
+def mobilegym_capacity(url: str, key: str) -> int:
+    """Return total phone slots. A busy service can have zero free slots."""
+    validate_service(url, key)
+    try:
+        response = httpx.get(
+            url.rstrip("/") + "/v1/capacity", trust_env=False,
+            headers={"Authorization": f"Bearer {key}"}, timeout=10,
+        )
+        response.raise_for_status()
+        usage = response.json()
+    except httpx.HTTPStatusError as exc:
+        raise ValueError(f"MobileGym capacity check returned HTTP {exc.response.status_code}") from exc
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
+        raise ValueError(f"MobileGym capacity check failed ({type(exc).__name__})") from exc
+    if not isinstance(usage, dict):
+        raise ValueError("MobileGym returned an invalid capacity response")
+    capacity = usage.get("capacity")
+    available = usage.get("available")
+    if type(capacity) is not int or capacity < 1:
+        raise ValueError("MobileGym returned an invalid capacity")
+    if type(available) is not int or not 0 <= available <= capacity:
+        raise ValueError("MobileGym returned an invalid available phone count")
+    print(f"MobileGym available phones: {available}/{capacity}")
+    return capacity
+
+
 def prepare_images(
     *,
     matrix_json: str,
@@ -40,13 +66,14 @@ def prepare_images(
 ) -> None:
     daemon_environment = dict(os.environ)
     key = daemon_environment.pop("MOBILEGYM_API_KEY", "")
-    url = daemon_environment.get("MOBILEGYM_PHONE_API_URL")
-    if "mobilegym" in _matrix_environments(matrix_json) and url:
-        validate_service(url, key)
-        response = httpx.get(url.rstrip("/") + "/v1/capacity", trust_env=False,
-                             headers={"Authorization": f"Bearer {key}"}, timeout=10)
-        response.raise_for_status()
-        print("MobileGym available phones:", response.json()["available"])
+    url = daemon_environment.pop("MOBILEGYM_PHONE_API_URL", "")
+    # Fail before building only when every case needs the phone service.
+    # Mixed jobs check capacity in run_cases on each pass, including gate retries.
+    if _matrix_environments(matrix_json) == {"mobilegym"}:
+        capacity = mobilegym_capacity(url, key)
+        if github_env := os.getenv("GITHUB_ENV"):
+            with open(github_env, "a") as stream:
+                print(f"BENCHMARK_MOBILEGYM_CAPACITY={capacity}", file=stream)
     daemon_environment["AICO_DAEMON_IMAGE"] = daemon_image
     daemon_environment["DAEMON_DOCKERFILE"] = daemon_dockerfile
     subprocess.run(
@@ -69,7 +96,7 @@ def cli(argv: list[str] | None = None) -> int:
             daemon_image=args.daemon_image,
             daemon_dockerfile=args.daemon_dockerfile,
         )
-    except (httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
+    except (OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
     return 0

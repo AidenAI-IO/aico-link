@@ -24,7 +24,7 @@ on:
       concurrency:
         description: Parallel attempts, one MobileGym environment each
         required: true
-        default: '3'
+        default: '2'
         type: string
 
 permissions:
@@ -151,17 +151,18 @@ jobs:
         uses: docker/setup-buildx-action@v3
         with:
           driver: docker
-      - name: Start private MobileGym service
+      - name: Connect to MobileGym
         id: phone
         if: ${{ !vars.MOBILEGYM_PHONE_API_URL }}
-        uses: ./.github/actions/mobilegym
-        with:
-          capacity: ${{ inputs.concurrency }}
+        env:
+          MOBILEGYM_SSH_KEY: ${{ secrets.MOBILEGYM_SSH_KEY }}
+          MOBILEGYM_SSH_KNOWN_HOSTS: ${{ secrets.MOBILEGYM_SSH_KNOWN_HOSTS }}
+        run: bash benchmark/ci/mobilegym_tunnel.sh
       - name: Prepare benchmark images
         working-directory: benchmark
         env:
           MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
-          MOBILEGYM_API_KEY: ${{ vars.MOBILEGYM_PHONE_API_URL && secrets.MOBILEGYM_API_KEY || steps.phone.outputs.key }}
+          MOBILEGYM_API_KEY: ${{ secrets.MOBILEGYM_API_KEY }}
         run: >-
           uv run python -m ci.prepare_images
           --matrix-json '{"include":[{"environment":"mobilegym"}]}'
@@ -171,7 +172,7 @@ jobs:
         working-directory: benchmark
         env:
           MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
-          MOBILEGYM_API_KEY: ${{ vars.MOBILEGYM_PHONE_API_URL && secrets.MOBILEGYM_API_KEY || steps.phone.outputs.key }}
+          MOBILEGYM_API_KEY: ${{ secrets.MOBILEGYM_API_KEY }}
         run: >-
           uv run python -m ci.run_experiment
           --suite "$SUITE"
@@ -181,11 +182,15 @@ jobs:
           --runs-dir "runs/$RUN_ID"
           --run-id "$RUN_ID"
           --daemon-image "$DAEMON_IMAGE"
-      - name: Stop private MobileGym service
-        if: ${{ always() && steps.phone.outcome != 'skipped' && hashFiles('.mobilegym-service/service/compose.yaml') != '' }}
-        working-directory: .mobilegym-service
+      - name: Close the MobileGym tunnel
+        if: ${{ always() && steps.phone.outputs.socket != '' }}
+        env:
+          SOCKET: ${{ steps.phone.outputs.socket }}
         run: |
-          MOBILEGYM_API_KEY=unused docker compose -p "aico-ci-phone-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -f service/compose.yaml down --remove-orphans --rmi local
+          if [[ -S "$SOCKET" ]]; then
+            ssh -F /dev/null -S "$SOCKET" -O exit localhost
+            rmdir "$(dirname "$SOCKET")" 2>/dev/null || true
+          fi
       - name: Upload experiment reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

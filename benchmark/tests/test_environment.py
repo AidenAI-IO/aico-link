@@ -51,9 +51,16 @@ def test_managed_remote_bridge_releases_phone_without_docker(tmp_path, monkeypat
     released = []
 
     class PhoneAPI(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/health"
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"api_version":1,"commit":"ac12345"}')
+
         def do_POST(self):
             assert self.path == "/v1/sessions"
             assert self.headers["Authorization"] == "Bearer service-key"
+            self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(201)
             self.end_headers()
             self.wfile.write(b'{"id":"one","token":"session-key"}')
@@ -75,7 +82,8 @@ def test_managed_remote_bridge_releases_phone_without_docker(tmp_path, monkeypat
             env = manager.start_mobilegym("remote", parallel_envs=1)
             assert manager.list_all() == [env]
             assert env.status == "running"
-            assert environment._check_endpoint_health(env.public_endpoint + "/health")
+            from runner.platform import read_environment_health
+            assert read_environment_health(env.public_endpoint)["mobilegym_commit"] == "ac12345"
             manager.stop(env.id)
             assert not environment._check_endpoint_health(env.public_endpoint + "/health")
             assert released == [("/v1/sessions/one", "Bearer session-key")]

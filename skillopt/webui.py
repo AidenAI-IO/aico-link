@@ -2252,7 +2252,7 @@ INDEX_HTML = r"""<!doctype html>
       mobilegymEnvironments.forEach(env => {
         const selectable = envCanRun(env);
         const displayEndpoint = env.public_endpoint || env.endpoint;
-        const endpointDetail = `${env.endpoint || ''} · ${env.parallel_envs || 5} envs`;
+        const endpointDetail = `${env.endpoint || ''} · ${env.parallel_envs || 1} envs`;
         const status = env.status || 'mobilegym';
         const actionHtml = ['building', 'starting', 'running', 'stopping'].includes(status)
           ? `<button class="danger" data-stop="${escapeHtml(env.id)}" ${status === 'stopping' ? 'disabled' : ''}>Stop</button>`

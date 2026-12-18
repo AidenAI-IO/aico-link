@@ -82,7 +82,7 @@ def add_service_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
 
     p_mobilegym = subparsers.add_parser(
         "start-mobilegym-env",
-        help="Start a MobileGym Bridge with a private or existing phone service.",
+        help="Start a local bridge to the configured MobileGym phone API.",
     )
     p_mobilegym.add_argument("--name", default="", help="Stable name suffix for the environment")
     p_mobilegym.add_argument("--runs-dir", default=str(DEFAULT_CLI_RUNS_DIR))

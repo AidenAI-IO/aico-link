@@ -1321,11 +1321,9 @@ def test_an_errored_instance_keeps_its_device_and_bridge_until_its_bridge_stops(
     assert wait_settled(app, second["id"])["status"] == "running"
 
 
-@pytest.mark.parametrize("external", [False, True])
-def test_launcher_starts_mobilegym_with_the_simulated_app(app: Launcher, fake: FakeSystem, external):
+def test_launcher_starts_mobilegym_with_the_simulated_app(app: Launcher, fake: FakeSystem):
     fake.env["BENCHMARK_AGENT_API_KEY"] = "model-key"
-    if external:
-        fake.env.update(MOBILEGYM_PHONE_API_URL="http://phone", MOBILEGYM_API_KEY="phone-key")
+    fake.env.update(MOBILEGYM_PHONE_API_URL="http://phone", MOBILEGYM_API_KEY="phone-key")
     created = app.instances.create(body("Sim", "mobilegym"))
     app.instances.start(created["id"])
     instance = wait_settled(app, created["id"])
@@ -1333,8 +1331,7 @@ def test_launcher_starts_mobilegym_with_the_simulated_app(app: Launcher, fake: F
     (argv,) = fake.started
     assert "--default-aico-app" in argv and "phone-key" not in argv
     assert "BENCHMARK_AGENT_API_KEY" not in fake.bridge_env
-    if external:
-        assert fake.bridge_env["MOBILEGYM_API_KEY"] == "phone-key"
+    assert fake.bridge_env["MOBILEGYM_API_KEY"] == "phone-key"
     assert fake.pids
     app.instances.stop(created["id"])
     assert wait_settled(app, created["id"])["status"] == "stopped"

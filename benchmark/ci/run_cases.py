@@ -33,6 +33,7 @@ from ci.plan import (
     CatalogError,
     SuiteCase,
 )
+from ci.prepare_images import mobilegym_capacity
 from ci.publish_langfuse import DEFAULT_RUN_TIMEOUT_SEC, publish_run
 from ci.run_case import _incomplete_run_reasons, android_serials, run_case
 
@@ -43,7 +44,7 @@ AIDENBRIDGE_READY_ENV = "AIDENBRIDGE_READY"
 
 
 class DevicePool:
-    """Lease ADB serials to cases first come, first served.
+    """Lease ADB serials or MobileGym slots to cases first come, first served.
 
     A case takes all of its devices at once, so two multi-device cases can never
     each hold part of what the other needs. Strict arrival order keeps a case
@@ -167,7 +168,7 @@ def _record_setup_failure(
         "suite_snapshot_path": _write_suite_snapshot(run_dir, suite),
         "selected_task_ids": case.task_ids,
         "target_platform": case.target_platform,
-        "execution_environment": "adb_aidenbridge",
+        "execution_environment": "adb_aidenbridge" if case.android_phone_bridge else case.environment,
         "agent_model": runtime.get("AICO_BENCHMARK_AGENT_MODEL"),
         "judge_config": {"provider": judge.provider,
                          "model": runtime.get("AICO_BENCHMARK_JUDGE_MODEL", judge.model),
@@ -203,6 +204,24 @@ def run_cases(
     # emulators from the pool instead; container-backed ones touch neither.
     external_lock = threading.Lock()
     devices = DevicePool(android_serials(environment))
+    # A service may have fewer phones than this job can run in parallel.
+    # These local reservations only coordinate siblings. The server arbitrates
+    # contention with other workflows and interactive users.
+    demand = sum(case.max_concurrency for case in cases if case.environment == "mobilegym")
+    capacity = 0
+    if demand:
+        try:
+            prepared = environment.get("BENCHMARK_MOBILEGYM_CAPACITY")
+            capacity = int(prepared) if prepared else mobilegym_capacity(
+                environment.get("MOBILEGYM_PHONE_API_URL", ""),
+                environment.get("MOBILEGYM_API_KEY", ""),
+            )
+            if capacity < 1:
+                raise ValueError("MobileGym capacity must be positive")
+        except ValueError as exc:
+            print(f"::warning title=MobileGym setup::{exc}", flush=True)
+            capacity = 0
+    phones = DevicePool([f"phone-{n}" for n in range(min(capacity, demand))])
     print_lock = threading.Lock()
     started = time.monotonic()
 
@@ -213,10 +232,13 @@ def run_cases(
 
     def execute(case: SuiteCase) -> CaseOutcome:
         run_id = f"{run_id_prefix}-{case.id}"
+        summary = ""
         if case.android_phone_bridge and environment.get(AIDENBRIDGE_READY_ENV) == "0":
-            # The workflow installs Aico App once for every case that needs it.
-            # Retain invalid setup attempts without attributing them to the Agent.
             summary = "aidenbridge_setup_failed"
+        elif case.environment == "mobilegym" and not phones.size:
+            summary = "mobilegym_setup_failed"
+        if summary:
+            # Retain invalid setup attempts without attributing them to the Agent.
             log_path = BENCHMARK_ROOT / "runs" / run_id / "ci-case.log"
             try:
                 log_path = _record_setup_failure(case, run_id, environment, summary)
@@ -226,7 +248,7 @@ def run_cases(
                 emit(f"ERROR   {case.id}: could not record setup failure: {exc}")
             with print_lock:
                 print(f"::error title=Benchmark case {case.id}::{summary}", flush=True)
-            emit(f"SKIP    {case.id}: Aico App device setup failed")
+            emit(f"SKIP    {case.id}: {summary}")
             return CaseOutcome(
                 case_id=case.id,
                 run_id=run_id,
@@ -243,6 +265,7 @@ def run_cases(
         )
         final_log_path = BENCHMARK_ROOT / "runs" / run_id / "ci-case.log"
         leased: list[str] = []
+        pool = devices
         case_environment = environment
         needs_external = case.environment == "external"
         if needs_external:
@@ -252,6 +275,11 @@ def run_cases(
             emit(f"WAIT    {case.id} (needs {min(case.max_concurrency, devices.size)} Android device(s))")
             leased = devices.acquire(case.max_concurrency)
             case_environment = {**environment, "ANDROID_SERIAL": ",".join(leased)}
+        elif case.environment == "mobilegym":
+            pool = phones
+            emit(f"WAIT    {case.id} (needs {min(case.max_concurrency, pool.size)} MobileGym phone(s))")
+            leased = pool.acquire(case.max_concurrency)
+            case = dc.replace(case, max_concurrency=len(leased))
         case_started = time.monotonic()
         on_devices = f", {','.join(leased)}" if leased else ""
         emit(f"START   {case.id} ({case.environment}, {case.suite}{on_devices})")
@@ -277,7 +305,7 @@ def run_cases(
             if needs_external:
                 external_lock.release()
             if leased:
-                devices.release(leased)
+                pool.release(leased)
         outcome_log_path = staged_log_path
         if staged_log_path.is_file():
             try:

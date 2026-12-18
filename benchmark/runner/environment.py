@@ -22,7 +22,7 @@ from typing import Any, Mapping
 
 
 DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC = 120
-DEFAULT_MOBILEGYM_PARALLEL_ENVS = 5
+DEFAULT_MOBILEGYM_PARALLEL_ENVS = 1
 LOG_TAIL_BYTES = 96 * 1024
 
 
@@ -48,10 +48,7 @@ def bridge_environment(source: Mapping[str, str]) -> dict[str, str]:
     return {k: v for k, v in source.items() if k in {
         "PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "TMPDIR", "MOBILEGYM_API_KEY",
         "MOBILEGYM_PHONE_API_URL", "SSL_CERT_FILE", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-        "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
-        "MOBILEGYM_SERVICE_DIR", "MOBILEGYM_NODE_IMAGE", "MOBILEGYM_PYTHON_IMAGE",
-        "MOBILEGYM_DEBIAN_MIRROR", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT",
-        "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "XDG_RUNTIME_DIR", "RUNNER_TRACKING_ID",
+        "RUNNER_TRACKING_ID",
     }}
 
 
@@ -71,13 +68,9 @@ def start_remote_bridge(
 ) -> tuple[subprocess.Popen, str]:
     """Start the local Bridge only. The phone service owns all browsers."""
     from mobilegym.bridge.remote import validate_service
-    from mobilegym.standalone import COLD_START_SEC
 
     phone_api_url = phone_api_url or os.getenv("MOBILEGYM_PHONE_API_URL", "")
-    if phone_api_url:
-        validate_service(phone_api_url, os.getenv("MOBILEGYM_API_KEY", ""))
-    else:
-        ready_timeout_sec += COLD_START_SEC
+    validate_service(phone_api_url, os.getenv("MOBILEGYM_API_KEY", ""))
     host = mobilegym_bridge_bind_host()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Use a fresh readiness file per launch. Probing a fixed port alone could
@@ -140,7 +133,7 @@ class EnvironmentManager:
 
     @property
     def default_parallel_envs(self) -> int:
-        return 1 if self.phone_api_url else DEFAULT_MOBILEGYM_PARALLEL_ENVS
+        return DEFAULT_MOBILEGYM_PARALLEL_ENVS
 
     def list_all(self) -> list[MobileGymEnvironment]:
         with self._lock:

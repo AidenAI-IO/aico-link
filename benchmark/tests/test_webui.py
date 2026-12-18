@@ -2323,7 +2323,7 @@ def test_start_daemon_compose_leaves_auto_host_port_for_docker(tmp_path: Path, m
     assert captured["command"][-1] == "daemon"
 
 
-@pytest.mark.parametrize("settings,count", [({}, 5), ({"parallel_envs": 2}, 2)])
+@pytest.mark.parametrize("settings,count", [({}, 1), ({"parallel_envs": 2}, 2)])
 def test_webui_manages_phone_bridge(tmp_path, monkeypatch, settings, count):
     from runner import environment
 

@@ -46,23 +46,54 @@ def test_lost_phone_is_only_replaced_during_reset():
     asyncio.run(exercise())
 
 
-def test_pool_releases_allocated_phones_if_another_slot_is_full(monkeypatch):
+@pytest.mark.parametrize("status,delay", [(429, 1), (503, 30)])
+def test_pool_releases_partial_leases_before_retrying_admission(monkeypatch, status, delay):
     released = []
-    responses = iter([httpx.Response(201, json={"id": "one", "token": "lease"}), httpx.Response(429)])
+    waits = []
+    responses = iter([
+        httpx.Response(201, json={"id": "one", "token": "lease"}),
+        httpx.Response(status, headers={"Retry-After": str(delay)}),
+        httpx.Response(201, json={"id": "two", "token": "second"}),
+        httpx.Response(201, json={"id": "three", "token": "third"}),
+    ])
 
     async def request(self, method, path, **kwargs):
         if method == "DELETE":
             released.append((path, kwargs["headers"]["Authorization"]))
             return httpx.Response(204)
+        if method == "GET":
+            return httpx.Response(200, request=httpx.Request("GET", "http://service/health"),
+                                  json={"api_version": 1, "commit": "aabbccd"})
         return next(responses)
 
+    async def wait(seconds):
+        assert released == [("v1/sessions/one", "Bearer lease")]
+        waits.append(seconds)
+
     monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    monkeypatch.setattr(asyncio, "sleep", wait)
 
     async def exercise():
-        with pytest.raises(PhoneError, match="429"):
-            async with remote_phones("http://service", "service", 2):
-                pytest.fail("A partially allocated pool must not start the bridge")
-        assert released == [("v1/sessions/one", "Bearer lease")]
+        async with remote_phones("http://service", "service", 2) as phones:
+            assert waits == [delay]
+            assert [p.commit for p in phones] == ["aabbccd", "aabbccd"]
+        assert len(released) == 3
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status):
+    async def request(self, method, path, **kwargs):
+        return httpx.Response(status)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    monkeypatch.setattr("mobilegym.bridge.remote.POOL_RETRY_SECONDS", 0)
+
+    async def exercise():
+        with pytest.raises(PhoneError, match=str(status)):
+            async with remote_phones("http://service", "service", 1):
+                pytest.fail("No phone was acquired")
 
     asyncio.run(exercise())
 

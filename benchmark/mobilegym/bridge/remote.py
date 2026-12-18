@@ -16,16 +16,19 @@ from .actions import action_to_dict
 
 logger = logging.getLogger(__name__)
 LEASE_SECONDS = 600
+POOL_RETRY_SECONDS = 60
 
 
 class PhoneError(RuntimeError):
-    def __init__(self, operation: str, status: int):
+    def __init__(self, operation: str, status: int, retry_after: str = ""):
         self.status = status
+        self.retry_after = retry_after
         super().__init__(f"MobileGym {operation} returned HTTP {status}")
 
 
 class RemotePhone:
     def __init__(self, client: httpx.AsyncClient, key: str):
+        self.commit = ""
         self._client = client
         self._key = key
         self._path = ""
@@ -56,7 +59,7 @@ class RemotePhone:
         if response.status_code == 504:
             raise TimeoutError(f"MobileGym {endpoint or method} returned HTTP 504")
         if not response.is_success:
-            raise PhoneError(endpoint or method, response.status_code)
+            raise PhoneError(endpoint or method, response.status_code, response.headers.get("Retry-After", ""))
         return response
 
     async def allocate(self) -> None:
@@ -110,6 +113,13 @@ class RemotePhone:
                 raise
             # Only an episode boundary may replace an expired phone.
             await self.allocate()
+            if self.commit:
+                try:
+                    if self.commit != await _service_commit(self._client):
+                        raise RuntimeError("MobileGym version changed. Restart the bridge before continuing.")
+                except BaseException:
+                    await self.close()
+                    raise
             await self._send("POST", "/reset", body)
 
     async def apply_initial_state(self, initial_state: dict[str, Any]) -> None:
@@ -171,6 +181,8 @@ class RemotePhone:
 
 
 def validate_service(url: str, key: str) -> None:
+    if not url:
+        raise ValueError("Set MOBILEGYM_PHONE_API_URL to the MobileGym API root")
     parsed = urlsplit(url)
     if (parsed.scheme not in {"http", "https"} or not parsed.hostname
             or parsed.username is not None or parsed.query or parsed.fragment):
@@ -179,17 +191,44 @@ def validate_service(url: str, key: str) -> None:
         raise ValueError("Set MOBILEGYM_API_KEY to the service key")
 
 
+async def _service_commit(client: httpx.AsyncClient) -> str:
+    response = await client.get("health", timeout=5)
+    response.raise_for_status()
+    health = response.json()
+    if health.get("api_version") != 1:
+        raise RuntimeError("MobileGym phone API v1 is required")
+    return str(health.get("commit") or "unknown")
+
+
 @asynccontextmanager
 async def remote_phones(url: str, key: str, count: int):
     validate_service(url, key)
-    async with AsyncExitStack() as stack:
-        client = await stack.enter_async_context(httpx.AsyncClient(
-            base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,
-        ))
-        phones = []
-        for _ in range(count):
-            phone = RemotePhone(client, key)
-            await phone.allocate()
-            stack.push_async_callback(phone.close)
-            phones.append(phone)
-        yield phones
+    async with httpx.AsyncClient(
+        base_url=url, timeout=httpx.Timeout(95, connect=5), trust_env=False,
+    ) as client:
+        deadline = time.monotonic() + POOL_RETRY_SECONDS
+        while True:
+            # Never wait for capacity while holding a partial pool. Two jobs
+            # starting together could otherwise block each other indefinitely.
+            async with AsyncExitStack() as leases:
+                phones = [RemotePhone(client, key) for _ in range(count)]
+                try:
+                    for phone in phones:
+                        await phone.allocate()
+                        leases.push_async_callback(phone.close)
+                except PhoneError as exc:
+                    # Only retry explicit admission refusals. A timeout or an
+                    # action failure may have already changed the phone.
+                    if exc.status != 429 and not (exc.status == 503 and exc.retry_after):
+                        raise
+                    delay = max(1, int(exc.retry_after)) if exc.retry_after.isdecimal() else 1
+                    if time.monotonic() + delay > deadline:
+                        raise
+                    logger.info("MobileGym capacity unavailable, retrying in %ds", delay)
+                else:
+                    commit = await _service_commit(client)
+                    for phone in phones:
+                        phone.commit = commit
+                    yield phones
+                    return
+            await asyncio.sleep(delay)

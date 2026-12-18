@@ -7,7 +7,6 @@ import asyncio
 import logging
 import os
 import signal
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -17,7 +16,6 @@ import httpx
 BENCHMARK_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BENCHMARK_ROOT))
 from mobilegym.bridge.remote import remote_phones
-from mobilegym.standalone import phone_service
 
 DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC = 180
 
@@ -33,22 +31,22 @@ async def run_simulator(args: argparse.Namespace) -> int:
         logging.basicConfig()
         logging.getLogger("mobilegym.bridge.remote").setLevel(logging.DEBUG)
 
-    # Before the HTTP listener starts, still unwind a partial Compose startup.
+    # Release any acquired phones if stopped before the listener starts.
     def interrupt(*_):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        with phone_service(args.phone_api_url, args.parallel_envs) as (url, key):
-            async with remote_phones(url, key, args.parallel_envs) as phones:
-                keepers = [asyncio.create_task(p.keep_alive()) for p in phones] if args.default_aico_app else []
-                try:
-                    return await serve_bridge(args, phones)
-                finally:
-                    for task in keepers:
-                        task.cancel()
-                    await asyncio.gather(*keepers, return_exceptions=True)
-    except (ValueError, RuntimeError, httpx.HTTPError, OSError, subprocess.SubprocessError) as exc:
+        key = os.getenv("MOBILEGYM_API_KEY", "")
+        async with remote_phones(args.phone_api_url, key, args.parallel_envs) as phones:
+            keepers = [asyncio.create_task(p.keep_alive()) for p in phones] if args.default_aico_app else []
+            try:
+                return await serve_bridge(args, phones)
+            finally:
+                for task in keepers:
+                    task.cancel()
+                await asyncio.gather(*keepers, return_exceptions=True)
+    except (ValueError, RuntimeError, httpx.HTTPError, OSError) as exc:
         raise SimulatorError(f"MobileGym startup or shutdown failed: {exc}") from exc
 
 
@@ -64,6 +62,7 @@ async def serve_bridge(args: argparse.Namespace, envs: list[Any]) -> int:
     bridge_state = bridge_states[0] if len(bridge_states) == 1 else BridgeTaskRouter(bridge_states)
     bridge = BridgeServer(
         bridge_state,
+        mobilegym_commit=envs[0].commit,
         host=args.bridge_host,
         port=args.bridge_port,
         public_host=args.bridge_public_host or None,
@@ -126,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     mobilegym.add_argument(
         "--phone-api-url",
         default=os.getenv("MOBILEGYM_PHONE_API_URL", ""),
-        help="Use an existing phone API with MOBILEGYM_API_KEY. Omit to start a private service.",
+        help="Phone API root (defaults to MOBILEGYM_PHONE_API_URL). Requires MOBILEGYM_API_KEY.",
     )
     mobilegym.add_argument(
         "--phone-api-timing",

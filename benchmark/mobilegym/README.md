@@ -7,6 +7,20 @@ serves the runner and Agent through the [Environment Bridge API](../environment_
 Its HTTP service manages Chromium, simulated OS operations and session limits.
 Other clients can use that service directly.
 
+## Connect to a phone service
+
+Use the API root provided by the operator, without `/v1`. Set
+`MOBILEGYM_PHONE_API_URL` and inject `MOBILEGYM_API_KEY` into the process
+starting Launcher, SkillOpt WebUI, benchmark WebUI or the CLI. The CLI and
+benchmark WebUI also accept `--phone-api-url`. The Agent uses only the local
+bridge URL. Keep the service key out of command lines, reports and Agent settings.
+
+Aico Link never builds, starts or stops the phone service. For deployment or
+local service development, follow the MobileGym
+[service guide](https://github.com/AidenAI-IO/mobilegym/blob/main/service/README.md).
+Keep the API private. Use a tunnel or an authenticated HTTPS proxy between
+hosts. For comparable runs, set `MOBILEGYM_ACTION_DELAY_SEC=1.0` on the server.
+
 ## Start the bridge
 
 From `benchmark/`, choose a CLI bridge or the WebUI.
@@ -21,30 +35,9 @@ The Agent container uses `docker_environment_url`. Run the printed
 bridge interactively, use `uv run --locked python -m runner webui` and
 select **Start MobileGym**. Use the task screen for screenshots.
 
-Without a configured API, the bridge fetches the commit in [service-revision](service-revision)
-into `~/.cache/aico/mobilegym/` and runs its Compose project with a random key
-and a dynamic loopback port. Set `MOBILEGYM_SERVICE_DIR` to an existing checkout
-to test local service changes. Git and Docker Compose are required for automatic
-provisioning. Shutdown removes the private containers, network and project images.
-Stop old Launcher instances before upgrading. A previous checkout with its original
-dependencies can still reproduce historical runs.
-
-## Use an existing service
-
-Deploy the pinned revision using the MobileGym repository's
-[service guide](https://github.com/AidenAI-IO/mobilegym/blob/271fc684b1875243c4370a0c296467f83f6d0c49/service/README.md).
-Use the host Compose override for restart on boot. Keep port 9090 private,
-using a tunnel or authenticated HTTPS proxy for access from another machine.
-For comparable runs, configure `MOBILEGYM_ACTION_DELAY_SEC=1.0` on the server.
-
-Set `MOBILEGYM_PHONE_API_URL` and inject `MOBILEGYM_API_KEY` into the process
-starting Launcher, SkillOpt WebUI, benchmark WebUI or the CLI. The CLI and
-benchmark WebUI also accept `--phone-api-url`. Supply the API root without `/v1`. The Agent uses the bridge URL and needs no service key. The bridge never
-starts or stops a configured external service. Unset both variables to return
-to private Compose. On native Linux the bridge binds to the Docker gateway so
-containerized agents can reach it. For a host-only client set
-`AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1`. Keep this unauthenticated bridge
-on a trusted host.
+On native Linux the bridge binds to the Docker gateway so containerized agents
+can reach it. For a host-only client set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1`.
+Keep this unauthenticated bridge on a trusted host.
 
 Each slot leases one phone. Check `GET /health` for API v1 and authenticated
 `GET /v1/capacity` for available slots. A partial allocation releases all
@@ -54,30 +47,74 @@ replayed. Launcher keeps idle chat sessions alive until the instance stops.
 
 ## CI and timing
 
-Benchmark, Agent Experiment and Auto-Improve use the same service revision.
-By default each job that starts a pool owns its private Compose project.
-Configure the repository variable `MOBILEGYM_PHONE_API_URL` and secret
-`MOBILEGYM_API_KEY` together to use a shared pool. Reserve capacity for concurrent
-jobs and cases. Use `validation_only` for manual benchmark runs without
-publishing to history. Inspect case logs and traces in the workflow artifact.
+Benchmark, Agent Experiment and Auto-Improve use the repository secret
+`MOBILEGYM_API_KEY` and either an SSH tunnel or a private API URL (see below).
+Jobs that run only MobileGym check capacity before building the daemon.
+For mixed Benchmark jobs, the case driver checks capacity on each pass.
+If the check fails, it records `mobilegym_setup_failed` for the affected cases
+and runs the other cases. The batch stays incomplete. A baseline gate retry
+checks the service again if any MobileGym task needs another attempt.
 
-Task wall time includes HTTP calls. Service startup precedes task timing.
+Benchmark queues cases within each job using the total service capacity.
+It caps individual case concurrency at that limit. Agent Experiment defaults
+to two phones and rejects requests above the service capacity. A service with
+zero free phones can still accept work later. On HTTP 429 or a drain response
+with `Retry-After`, the bridge releases partial allocations before retrying
+within a 60-second startup budget.
+Stop idle Launcher instances before a planned deployment.
+
+The bridge reads the service commit from `/health`. The runner records
+`mobilegym_commit` in `manifest.json`, the summary and the HTML report.
+If a replacement phone comes from a different commit, restart the bridge.
+Manual Benchmark runs with `validation_only` skip Langfuse telemetry and
+publication and require no Langfuse credentials. Agent and Judge credentials
+are still required. Inspect case logs and traces in the workflow artifact.
+
+Task wall time includes HTTP calls. Initial phone allocation precedes task timing.
 `--phone-api-timing` records client elapsed milliseconds and the service's
 `Server-Timing` in the bridge log. The difference includes transport,
 response transfer and scheduling. Compare identical actions to isolate that
 cost. Model inference, tool counts and verdicts can vary between runs.
 
+## Connect GitHub Actions to the deployment host
+
+Deploy the persistent service using the MobileGym
+[service guide](https://github.com/AidenAI-IO/mobilegym/blob/main/service/README.md#operate-a-persistent-instance).
+Leave the API on host loopback. Store its client key in the Aico Link secret
+`MOBILEGYM_API_KEY`. Keep deployment credentials off the benchmark runner.
+
+For a separate host, leave the Aico Link variable `MOBILEGYM_PHONE_API_URL`
+unset. Configure these Aico Link repository secrets.
+
+- `MOBILEGYM_SSH_KEY` is a dedicated OpenSSH private key for `mg-benchmark`.
+  Restrict this account to local forwarding to `127.0.0.1:9090` and disable
+  shell sessions, remote forwarding and Unix socket forwarding.
+- `MOBILEGYM_SSH_KNOWN_HOSTS` is a single verified known_hosts line of the
+  form `hostname ssh-ed25519 public-key`. Use a plain hostname or IPv4 address
+  reachable on port 22. Verify the host fingerprint out of band.
+
+The job opens a loopback port on the runner, checks the service version and
+closes the tunnel after the last pass. For a runner on the same host, or an
+existing private network, set `MOBILEGYM_PHONE_API_URL` to the reachable API
+root instead. A direct URL takes precedence and skips the SSH step.
+
+To verify a switch, dispatch Benchmark with `validation_only`, one repeat and
+`suites/mobilegym_scroll_regression.json`. Confirm the reported
+`mobilegym_commit` and that the leases are released. For a move, provision
+and check the new host before changing the secrets between jobs. Keep the
+old host running until its last lease closes.
+
 ## Test definitions
 
 Suites live in [benchmark/suites](../suites). The [Scroll Lab fixture](scroll_lab.json)
 contains the Chinese titles and previews from MobileGym's
-`apps/ScrollLab/data/defaults.json` at the pinned revision. On a revision
-change, check the fixture against the new data, regenerate the suites from
-`benchmark/` and review the diff.
+`apps/ScrollLab/data/defaults.json`. When that data changes, set
+`MOBILEGYM_CHECKOUT` to the corresponding MobileGym checkout, regenerate the
+suites from `benchmark/` and review the diff.
 
 ```bash
 jq '[.items[] | {title: .title.zh, preview: .preview.zh}]' \
-  "$MOBILEGYM_SERVICE_DIR/apps/ScrollLab/data/defaults.json" > mobilegym/scroll_lab.json
+  "$MOBILEGYM_CHECKOUT/apps/ScrollLab/data/defaults.json" > mobilegym/scroll_lab.json
 uv run python scripts/generate_mobilegym_scroll_sweep.py
 ```
 

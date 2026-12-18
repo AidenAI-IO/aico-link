@@ -377,7 +377,7 @@ If a MobileGym environment's env pool capacity is `N` and the suite has more tha
 - The excess tasks wait in the runner's worker queue.
 - After a finished task calls `/api/release`, its env can be reused by later tasks.
 
-The WebUI defaults to five private phones or one phone on a configured service.
+The WebUI leases one phone by default. Increase the pool size only within the available capacity.
 
 ### 1.6 Suite structure
 
@@ -1213,9 +1213,9 @@ Common parameters:
 | `--phone-api-timing` | off | Log client and server timings in the Bridge log |
 | `--json` | false | Print machine-readable JSON |
 
-The [MobileGym bridge](mobilegym/README.md) starts a private API with Git and
-Docker Compose by default. Set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY`
-to use an existing service. The preview is internal.
+The [MobileGym bridge](mobilegym/README.md) requires a running phone service.
+Set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY` before starting it.
+The preview is internal to the service.
 On Linux, the bridge binds to the Docker gateway so containers can reach it.
 Set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1` for host-only testing.
 

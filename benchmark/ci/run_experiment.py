@@ -83,12 +83,17 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--agents", required=True, help="Comma-separated: aiden, pi, openclaw, claude-code, codex, <external>-raw")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--concurrency", type=int, default=3,
+    parser.add_argument("--concurrency", type=int, default=2,
                         help="Parallel attempts; starts this many MobileGym environments")
     parser.add_argument("--runs-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--daemon-image", required=True)
     args = parser.parse_args(argv)
+    capacity = os.environ.get("BENCHMARK_MOBILEGYM_CAPACITY")
+    if args.concurrency < 1:
+        parser.error("--concurrency must be positive")
+    if capacity and args.concurrency > int(capacity):
+        parser.error(f"--concurrency exceeds MobileGym service capacity ({capacity})")
     # Workflow variables use the benchmark workflow's names; the runner reads the
     # AICO_* names for Aiden's config template and the Judge credential.
     for action_name, runtime_name in ACTION_ENVIRONMENT_ALIASES.items():

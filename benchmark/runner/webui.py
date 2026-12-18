@@ -44,6 +44,7 @@ from runner.suite import load_suite
 
 try:
     from benchmark.runner.environment import (
+        DEFAULT_MOBILEGYM_PARALLEL_ENVS,
         EnvironmentManager,
         MobileGymEnvironment,
     )
@@ -63,6 +64,7 @@ try:
     )
 except ImportError:
     from runner.environment import (
+        DEFAULT_MOBILEGYM_PARALLEL_ENVS,
         EnvironmentManager,
         MobileGymEnvironment,
     )
@@ -93,7 +95,6 @@ BENCHMARK_DOCKER_DIR = BENCHMARK_ROOT / "docker"
 AGENT_DAEMON_COMPOSE_FILE = BENCHMARK_DOCKER_DIR / "docker-compose.agent-daemon.yml"
 DEFAULT_DAEMON_READY_TIMEOUT_SEC = 90
 DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC = 120
-DEFAULT_MOBILEGYM_PARALLEL_ENVS = 5
 DOCKER_DIAGNOSTIC_TIMEOUT_SEC = 5
 DEFAULT_JUDGE_MODEL = JudgeConfig().model
 DEFAULT_JUDGE_BASE_URL = JudgeConfig().base_url
@@ -4320,7 +4321,7 @@ INDEX_HTML = r"""<!doctype html>
         const isManaged = env.type === 'mobilegym' || env.type === 'adb_android';
         const displayEndpoint = isManaged ? (env.public_endpoint || env.endpoint) : env.endpoint;
         let endpointDetail = 'manual';
-        if(env.type === 'mobilegym') endpointDetail = `${env.endpoint} · ${env.parallel_envs || 5} envs`;
+        if(env.type === 'mobilegym') endpointDetail = `${env.endpoint} · ${env.parallel_envs || 1} envs`;
         if(env.type === 'adb_android') endpointDetail = `adb ${env.serial || ''}`;
         const status = isManaged ? (env.status || env.type) : 'device';
         const actionHtml = env.type === 'device'
@@ -4855,10 +4856,10 @@ INDEX_HTML = r"""<!doctype html>
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             endpoint: env.endpoint,
-            environment: {id: env.id, name: env.name, type: env.type, public_endpoint: env.public_endpoint || '', web_url: env.web_url || '', serial: env.serial || '', parallel_envs: env.parallel_envs || 5},
+            environment: {id: env.id, name: env.name, type: env.type, public_endpoint: env.public_endpoint || '', web_url: env.web_url || '', serial: env.serial || '', parallel_envs: env.parallel_envs || 1},
             environment_type: env.type,
             suites: Array.from(selectedSuites),
-            parallel_tasks: env.type === 'mobilegym' ? (env.parallel_envs || 5) : 1,
+            parallel_tasks: env.type === 'mobilegym' ? (env.parallel_envs || 1) : 1,
             no_judge: !judge.enabled,
             judge_model: judge.model,
             judge_base_url: judge.baseUrl,

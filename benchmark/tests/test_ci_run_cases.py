@@ -6,6 +6,7 @@ import threading
 from types import SimpleNamespace
 from pathlib import Path
 
+import httpx
 import pytest
 
 from ci import run_case as run_case_module
@@ -74,6 +75,7 @@ def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
 
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
     monkeypatch.setattr(run_cases_module, "run_case", fake_run_case)
+    monkeypatch.setattr(run_cases_module, "mobilegym_capacity", lambda url, key: 2)
 
     outcomes = run_cases_module.run_cases(
         cases,
@@ -89,6 +91,31 @@ def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
         assert outcome.log_path.read_text(encoding="utf-8") == (
             f"log for {outcome.case_id}\n"
         )
+
+
+def test_mobilegym_cases_reserve_whole_pools_and_release_on_failure(monkeypatch, tmp_path):
+    cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
+                            max_concurrency=3) for i in range(2))
+    active = threading.Lock()
+    started = []
+
+    def run(case, **kwargs):
+        assert case.max_concurrency == 2
+        assert active.acquire(blocking=False)
+        try:
+            started.append(case.id)
+            if len(started) == 1:
+                raise RuntimeError("failed to start")
+            return 0
+        finally:
+            active.release()
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    results = run_cases_module.run_cases(cases, run_id_prefix="test", max_parallel=2,
+                                         environment={"BENCHMARK_MOBILEGYM_CAPACITY": "2"})
+    assert sorted(started) == ["0", "1"]
+    assert sum(result.ok for result in results) == 1
 
 
 def test_run_cases_emits_an_annotation_for_an_interrupted_run(
@@ -115,10 +142,17 @@ def test_run_cases_emits_an_annotation_for_an_interrupted_run(
     )
 
 
-@pytest.mark.parametrize("ready", ["0", "1", None])
-def test_failed_aidenbridge_setup_loses_only_bridge_cases(monkeypatch, tmp_path: Path, ready) -> None:
-    bridge = SuiteCase(id="bridge", suite="suites/bridge.json", environment="adb",
-                       target_platform="android", android_phone_bridge=True)
+@pytest.mark.parametrize("environment,settings,failure", [
+    ("adb", {"AIDENBRIDGE_READY": "0"}, "aidenbridge_setup_failed"),
+    ("adb", {"AIDENBRIDGE_READY": "1"}, None),
+    ("adb", {}, None),
+    ("mobilegym", {}, "mobilegym_setup_failed"),
+    ("mobilegym", {"BENCHMARK_MOBILEGYM_CAPACITY": "0"}, "mobilegym_setup_failed"),
+    ("mobilegym", {"AIDENBRIDGE_READY": "0", "BENCHMARK_MOBILEGYM_CAPACITY": "1"}, None),
+])
+def test_setup_failure_loses_only_affected_cases(monkeypatch, tmp_path, environment, settings, failure):
+    bridge = SuiteCase(id="bridge", suite="suites/bridge.json", environment=environment,
+                       target_platform="android", android_phone_bridge=environment == "adb")
     suite_path = tmp_path / bridge.suite
     suite_path.parent.mkdir(parents=True)
     suite_path.write_text(json.dumps({"name": "bridge", "tasks": [
@@ -135,14 +169,14 @@ def test_failed_aidenbridge_setup_loses_only_bridge_cases(monkeypatch, tmp_path:
     outcomes = run_cases_module.run_cases(
         (bridge, _case("plain-adb", "adb"), _case("memory", "isolated")),
         run_id_prefix="ci-test",
-        environment={"BENCHMARK_REPEATS": "2", **({} if ready is None else {"AIDENBRIDGE_READY": ready})},
+        environment={"BENCHMARK_REPEATS": "2", **settings},
         max_parallel=1,
     )
 
     by_id = {outcome.case_id: outcome for outcome in outcomes}
-    if ready == "0":
+    if failure:
         assert sorted(started) == ["memory", "plain-adb"]
-        assert not by_id["bridge"].ok and by_id["bridge"].error_summary == "aidenbridge_setup_failed"
+        assert not by_id["bridge"].ok and by_id["bridge"].error_summary == failure
         from ci.fetch_langfuse_history import _read_local_runs
         from ci.generate_dashboard import _group_into_runs
         from ci.weekly_report import _totals
@@ -153,7 +187,8 @@ def test_failed_aidenbridge_setup_loses_only_bridge_cases(monkeypatch, tmp_path:
             ("selected", 1), ("selected", 2)]
         assert all(row["status"] == "skipped" and row["metrics"]["agent_eligible"] is False
                    and row["metrics"]["failure_class"] == "environment" for row in artifacts.results)
-        assert _experiment_metadata(artifacts)["execution_environment"] == "adb_aidenbridge"
+        expected = "adb_aidenbridge" if environment == "adb" else "mobilegym"
+        assert _experiment_metadata(artifacts)["execution_environment"] == expected
         assert {s["name"]: s["value"] for s in _run_scores(artifacts.metrics["aggregate"])}[
             "coverage.agent_eligible_attempts"] == 0
         warnings = []
@@ -171,6 +206,41 @@ def test_failed_aidenbridge_setup_loses_only_bridge_cases(monkeypatch, tmp_path:
     else:
         assert sorted(started) == ["bridge", "memory", "plain-adb"]
     assert by_id["plain-adb"].ok and by_id["memory"].ok
+
+
+@pytest.mark.parametrize("failure", ["timeout", "unauthorized"])
+def test_mobilegym_outage_fails_batch_and_retry_rechecks_capacity(monkeypatch, tmp_path, failure):
+    phone = _case("phone", "mobilegym")
+    independent = _case("independent", "isolated")
+    started = []
+    probes = []
+
+    def get(url, **kwargs):
+        probes.append(url)
+        if len(probes) == 1:
+            if failure == "timeout":
+                raise httpx.ConnectTimeout("unreachable")
+            return httpx.Response(401, request=httpx.Request("GET", url))
+        return httpx.Response(200, json={"available": 0, "capacity": 1}, request=httpx.Request("GET", url))
+
+    def run(prefix, *cases):
+        matrix = {"include": [case.matrix_entry() for case in cases]}
+        return run_cases_module.cli(["--matrix-json", json.dumps(matrix), "--run-id-prefix", prefix])
+
+    monkeypatch.setattr(httpx, "get", get)
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", lambda case, **kw: started.append(case.id) or 0)
+    monkeypatch.setattr(run_cases_module, "_record_setup_failure", lambda *args: tmp_path / "log")
+    monkeypatch.delenv("BENCHMARK_MOBILEGYM_CAPACITY", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setenv("MOBILEGYM_PHONE_API_URL", "https://example.org")
+    monkeypatch.setenv("MOBILEGYM_API_KEY", "service-key")
+    assert run("first", phone, independent) == 1
+    assert started == ["independent"]
+    assert run("retry", phone) == 0
+    assert started == ["independent", "phone"]
+    assert run("isolated", independent) == 0
+    assert len(probes) == 2
 
 
 def test_setup_report_failure_does_not_abort_independent_cases(monkeypatch, tmp_path):

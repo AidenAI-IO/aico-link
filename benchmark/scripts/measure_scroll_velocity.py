@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -20,7 +21,6 @@ sys.path.insert(0, str(BENCHMARK_ROOT))
 
 from mobilegym.bridge.actions import Action, ActionType
 from mobilegym.bridge.remote import remote_phones
-from mobilegym.standalone import phone_service
 
 DURATIONS_MS = [120, 300, 600, 1200, 2400]
 FINGER_START_Y = 800
@@ -29,11 +29,10 @@ FINGER_END_Y = 400  # fixed 400 normalized units of travel in every trial
 
 async def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--phone-api-url", default="")
+    parser.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""))
     args = parser.parse_args()
-    with phone_service(args.phone_api_url, 1) as (url, key):
-        async with remote_phones(url, key, 1) as (env,):
-            await measure(env)
+    async with remote_phones(args.phone_api_url, os.getenv("MOBILEGYM_API_KEY", ""), 1) as (env,):
+        await measure(env)
     return 0
 
 
