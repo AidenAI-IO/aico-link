@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"aico-agent/internal/logging"
 	"nhooyr.io/websocket"
 )
 
@@ -13,6 +14,10 @@ const (
 	debugMicRate     = 16000
 	debugMicLimit    = 60 * time.Second
 	debugMicMaxBytes = pcmWAVHeaderSize + 2*debugMicRate*int(debugMicLimit/time.Second)
+	// A full uncompressed WAV takes about a minute at 32 KB/s.
+	debugMicWriteTimeout = 75 * time.Second
+	// Allow for the last chunk read including fallback, stop and drain.
+	debugMicFinalizeTimeout = 40 * time.Second
 )
 
 // One same-origin socket owns one board recording. A text "stop" or the
@@ -24,12 +29,18 @@ func (s *Server) handleDebugMicrophone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	conn, err := websocket.Accept(w, r, nil)
+	// Apple's WebSocket client can reject the compressed WAV as a protocol
+	// error even though the short "recording" message succeeds.
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+		CompressionMode: websocket.CompressionDisabled,
+	})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(16)
-	ctx, cancel := context.WithTimeout(r.Context(), debugMicLimit+20*time.Second)
+	// On automatic stop the pending socket read must outlive the WAV write.
+	const sessionTimeout = 15*time.Second + debugMicLimit + debugMicFinalizeTimeout + debugMicWriteTimeout
+	ctx, cancel := context.WithTimeout(r.Context(), sessionTimeout)
 	defer cancel()
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	wav, err := s.recordDebugMicrophone(ctx, conn, mode)
@@ -37,7 +48,11 @@ func (s *Server) handleDebugMicrophone(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Write(ctx, websocket.MessageText, []byte(err.Error()))
 		return
 	}
-	_ = conn.Write(ctx, websocket.MessageBinary, wav)
+	writeCtx, cancelWrite := context.WithTimeout(ctx, debugMicWriteTimeout)
+	defer cancelWrite()
+	if err := conn.Write(writeCtx, websocket.MessageBinary, wav); err != nil {
+		logging.Warnf("agent", "audio", "Failed to send debug microphone WAV: %v", err)
+	}
 }
 
 func (s *Server) recordDebugMicrophone(ctx context.Context, conn *websocket.Conn, mode string) ([]byte, error) {

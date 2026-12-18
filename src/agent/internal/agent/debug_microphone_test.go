@@ -63,11 +63,17 @@ func TestDebugMicrophone(t *testing.T) {
 			defer srv.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/debug/microphone?mode="+tc.mode, nil)
+			url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/debug/microphone?mode=" + tc.mode
+			conn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+				CompressionMode: websocket.CompressionNoContextTakeover,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer conn.Close(websocket.StatusNormalClosure, "")
+			if ext := resp.Header.Get("Sec-WebSocket-Extensions"); strings.Contains(ext, "permessage-deflate") {
+				t.Errorf("unexpected compression negotiated for board recording: %s", ext)
+			}
 			kind, msg, err := conn.Read(ctx)
 			if err != nil || kind != websocket.MessageText || string(msg) != "recording" {
 				t.Fatalf("start: %q, %v", msg, err)
