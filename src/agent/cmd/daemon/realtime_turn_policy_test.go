@@ -162,6 +162,25 @@ func TestRealtimeGatedFinalMayBePreLatchAck(t *testing.T) {
 	}
 }
 
+func TestRealtimeGatedFinalRetainForHistory(t *testing.T) {
+	t.Parallel()
+	if !realtimeGatedFinalRetainForHistory(true, false, true, "好的，已安排") {
+		t.Fatal("delayed ack with no post-latch output must retain")
+	}
+	if realtimeGatedFinalRetainForHistory(true, true, true, "已经完成了") {
+		t.Fatal("final after suppressed post-latch output must not retain")
+	}
+	if realtimeGatedFinalRetainForHistory(false, false, true, "已经完成了") {
+		t.Fatal("non-ack response must not retain")
+	}
+	if realtimeGatedFinalRetainForHistory(true, false, false, "已经完成了") {
+		t.Fatal("non-empty transcript already holds pre-latch text")
+	}
+	if realtimeGatedFinalRetainForHistory(true, false, true, "  ") {
+		t.Fatal("blank final must not retain")
+	}
+}
+
 func TestRealtimePruneTouchedTaskIDsDropsTerminal(t *testing.T) {
 	t.Parallel()
 	store := map[string]agenttask.Task{

@@ -2237,9 +2237,21 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// outcomeSuppressHistoryAnonymous means an anonymous in-flight response.
 	var outcomeSuppressHistoryResponseID string
 	var outcomeSuppressHistoryAnonymous bool
+	// outcomeSuppressSawPostLatchOutput is set when gated egress drops
+	// delta/audio for that history response. A later final is then tainted.
+	var outcomeSuppressSawPostLatchOutput bool
 	clearOutcomeSuppressHistory := func() {
 		outcomeSuppressHistoryResponseID = ""
 		outcomeSuppressHistoryAnonymous = false
+		outcomeSuppressSawPostLatchOutput = false
+	}
+	notePostLatchSuppressedOutput := func(responseID string) {
+		if !outcomeSuppressLatched || outcomeSuppressSawPostLatchOutput {
+			return
+		}
+		if realtimeGatedFinalMayBePreLatchAck(responseID, outcomeSuppressHistoryResponseID, outcomeSuppressHistoryAnonymous) {
+			outcomeSuppressSawPostLatchOutput = true
+		}
 	}
 	taskQuery := func(id string) (agenttask.Task, bool) {
 		if tasks == nil {
@@ -2306,6 +2318,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		outcomeSuppressHistoryResponseID = responseID
 		outcomeSuppressHistoryAnonymous = responseID == "" && (turnState.responseActive || turnState.responseTerminalPending)
+		outcomeSuppressSawPostLatchOutput = false
 		outcomeSuppressLatched = true
 		logging.Infof("agent", "realtime", "Result gate active: dropping later freeform for unfinished touched tasks ids=%v", turnTouchedTaskIDs)
 	}
@@ -3437,11 +3450,16 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						continue
 					}
 					if suppressUnverifiedOutcomeSpeech() {
-						// Keep a delayed pre-latch ack for the mutate-bearing
-						// response only. Fully suppressed continuations must not
-						// enter history as assistant speech.
-						if realtimeGatedFinalMayBePreLatchAck(event.ResponseID, outcomeSuppressHistoryResponseID, outcomeSuppressHistoryAnonymous) &&
-							responseTranscript.Len() == 0 && strings.TrimSpace(event.Text) != "" {
+						// Keep a delayed pre-latch ack only when this response
+						// has not already emitted suppressed post-latch output.
+						// Same-response Gemini continuations finish with a final
+						// that can include "done" claims after the latch.
+						if realtimeGatedFinalRetainForHistory(
+							realtimeGatedFinalMayBePreLatchAck(event.ResponseID, outcomeSuppressHistoryResponseID, outcomeSuppressHistoryAnonymous),
+							outcomeSuppressSawPostLatchOutput,
+							responseTranscript.Len() == 0,
+							event.Text,
+						) {
 							responseTranscript.WriteString(event.Text)
 						}
 						continue
@@ -3589,6 +3607,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if suppressUnverifiedOutcomeSpeech() {
 					// Drop unverified freeform text at the egress; task-update
 					// speech is excluded by suppressUnverifiedOutcomeSpeech.
+					if event.Text != "" {
+						notePostLatchSuppressedOutput(event.ResponseID)
+					}
 					continue
 				}
 				if !supportsText && (!turnState.responseActive || playback.suppressDeltas) {
@@ -3641,6 +3662,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 				if suppressUnverifiedOutcomeSpeech() {
 					if len(event.PCM) > 0 {
+						notePostLatchSuppressedOutput(event.ResponseID)
 						watchdog.progress()
 					}
 					continue

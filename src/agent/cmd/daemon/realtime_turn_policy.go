@@ -223,3 +223,11 @@ func realtimeGatedFinalMayBePreLatchAck(finalResponseID, historyResponseID strin
 	}
 	return historyAnonymous && finalResponseID == ""
 }
+
+// realtimeGatedFinalRetainForHistory keeps a delayed pre-latch ack when the
+// mutate-bearing response has not yet emitted any suppressed post-latch
+// delta/audio. Once post-latch freeform was dropped, a matching final is
+// treated as tainted (it may include "done" claims) and stays out of history.
+func realtimeGatedFinalRetainForHistory(mayBeAck, sawPostLatchOutput, transcriptEmpty bool, text string) bool {
+	return mayBeAck && !sawPostLatchOutput && transcriptEmpty && strings.TrimSpace(text) != ""
+}
