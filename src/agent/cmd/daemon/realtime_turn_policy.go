@@ -163,8 +163,8 @@ func realtimeResolveTouchedTasks(ids []string, query func(string) (agenttask.Tas
 }
 
 // realtimePruneTouchedTaskIDs keeps IDs that still resolve to a non-terminal
-// task. Terminal or missing entries drop out so a later user turn does not
-// clear unfinished work, and finished work does not keep suppressing forever.
+// task. Terminal or missing entries drop out so finished work does not keep
+// the mutate-turn latch armed.
 func realtimePruneTouchedTaskIDs(ids []string, query func(string) (agenttask.Task, bool)) []string {
 	if len(ids) == 0 {
 		return nil

@@ -120,7 +120,7 @@ func TestRealtimeMutateTaskIDAndResolve(t *testing.T) {
 	}
 }
 
-func TestRealtimePruneTouchedTaskIDsPersistsAcrossTurns(t *testing.T) {
+func TestRealtimePruneTouchedTaskIDsDropsTerminal(t *testing.T) {
 	t.Parallel()
 	store := map[string]agenttask.Task{
 		"delivery": {ID: "delivery", Status: agenttask.StatusRunning},
@@ -131,14 +131,12 @@ func TestRealtimePruneTouchedTaskIDsPersistsAcrossTurns(t *testing.T) {
 		return task, ok
 	}
 
-	// After create, IDs stick even when a later user turn would previously have
-	// cleared them; only terminal/missing entries drop out.
 	kept := realtimePruneTouchedTaskIDs([]string{"delivery", "done", "missing", "delivery"}, query)
 	if len(kept) != 1 || kept[0] != "delivery" {
 		t.Fatalf("prune = %v, want [delivery]", kept)
 	}
 	if !realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(kept, query)) {
-		t.Fatal("cross-turn unfinished touch must still suppress freeform")
+		t.Fatal("unfinished touch must suppress on the mutate turn")
 	}
 
 	store["delivery"] = agenttask.Task{ID: "delivery", Status: agenttask.StatusCancelled}

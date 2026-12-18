@@ -2148,17 +2148,17 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// as an answer to noise. Unlike one the user interrupted, it is not saved.
 	responseDiscarded := false
 	interruptedSuffix := realtimeInterruptedReplySuffix(cfg.LocaleOrDefault())
-	// turnTouchedTaskIDs are create/cancel/update targets that still need a
-	// verified outcome. They persist across later user turns until each ID is
-	// terminal or gone; only then is the gate released. This blocks cross-turn
-	// freeform "already done" claims without waiting on unrelated outstanding
-	// work.
+	// turnTouchedTaskIDs are create/cancel/update targets from the mutate turn.
+	// The result gate only drops freeform on that same user input turn (tool
+	// continuation included). A later user turn may chitchat while the worker
+	// still runs; false follow-up claims are out of scope for this latch.
 	var turnTouchedTaskIDs []string
 	// outcomeSuppressArmed waits for the mutate-tool response to finish so an
-	// in-flight ack can play. Once that response ends (or already ended),
-	// unfinished touched IDs keep dropping freeform — including later user
-	// turns — until each ID is terminal. No provider response_id required.
+	// in-flight ack can play. outcomeSuppressLatched then drops freeform until
+	// the user starts a new input turn or touched work goes terminal.
 	var outcomeSuppressArmed bool
+	var outcomeSuppressLatched bool
+	var outcomeSuppressInputSeq uint64
 	taskQuery := func(id string) (agenttask.Task, bool) {
 		if tasks == nil {
 			return agenttask.Task{}, false
@@ -2169,6 +2169,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		turnTouchedTaskIDs = realtimePruneTouchedTaskIDs(turnTouchedTaskIDs, taskQuery)
 		if len(turnTouchedTaskIDs) == 0 {
 			outcomeSuppressArmed = false
+			outcomeSuppressLatched = false
 		}
 	}
 	noteTouchedTaskID := func(id string, inputSeq uint64) {
@@ -2190,16 +2191,20 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	armOutcomeSuppress := func() {
 		if !touchedTasksUnfinished() {
 			outcomeSuppressArmed = false
+			outcomeSuppressLatched = false
 			return
 		}
+		outcomeSuppressInputSeq = turnState.inputTurnSequence
 		// If the tool-bearing response already ended (common when the provider
 		// completes before tool results return), drop freeform from here on.
 		if turnState.responseActive || turnState.responseTerminalPending {
 			outcomeSuppressArmed = true
+			outcomeSuppressLatched = false
 			logging.Infof("agent", "realtime", "Result gate armed: waiting for response end before dropping freeform ids=%v", turnTouchedTaskIDs)
 			return
 		}
 		outcomeSuppressArmed = false
+		outcomeSuppressLatched = true
 		logging.Infof("agent", "realtime", "Result gate active: dropping later freeform for unfinished touched tasks ids=%v", turnTouchedTaskIDs)
 	}
 	activateOutcomeSuppressAfterResponse := func() {
@@ -2208,28 +2213,37 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		outcomeSuppressArmed = false
 		if !touchedTasksUnfinished() {
+			outcomeSuppressLatched = false
 			return
 		}
+		outcomeSuppressLatched = true
 		logging.Infof("agent", "realtime", "Result gate active after response end: dropping later freeform ids=%v", turnTouchedTaskIDs)
 	}
-	// suppressUnverifiedOutcomeSpeech drops freeform model delivery after the
-	// mutate-tool response has ended while touched tasks are still non-terminal,
-	// including later user turns that ask about that work. Task-update and
-	// notification speech stay audible.
+	// suppressUnverifiedOutcomeSpeech drops freeform only on the mutate input
+	// turn after the tool-bearing response ends. New user speech/chat is not
+	// silenced while the worker runs. Task-update and notification speech stay
+	// audible.
 	suppressUnverifiedOutcomeSpeech := func() bool {
 		if activeNotificationToken != "" || len(responseUpdateIDs) > 0 || len(pendingResponseUpdateIDs) > 0 {
 			return false
 		}
+		if !outcomeSuppressLatched && !outcomeSuppressArmed {
+			return false
+		}
+		// Later user turns may chitchat; do not hold the latch across them.
+		if turnState.inputTurnSequence != outcomeSuppressInputSeq {
+			return false
+		}
 		if !touchedTasksUnfinished() {
+			outcomeSuppressLatched = false
+			outcomeSuppressArmed = false
 			return false
 		}
 		// Still inside the mutate-tool response: let the in-flight ack play.
 		if outcomeSuppressArmed && (turnState.responseActive || turnState.responseTerminalPending) {
 			return false
 		}
-		// Unfinished touched work outside the ack window — including cross-turn
-		// follow-ups — drops freeform until a terminal update arrives.
-		return true
+		return outcomeSuppressLatched
 	}
 	// saveAssistantReply stores the current response's text once. An
 	// interrupted reply is kept, marked as such, so the user still sees what
@@ -2735,8 +2749,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	startChat := func(command realtimeChatCommand) error {
 		activeChat = &command
 		currentTurnID = command.request.RequestID
-		// Each typed chat is its own user turn for tool ownership, but unfinished
-		// touched tasks keep the result gate across this follow-up.
+		// Each typed chat is its own user turn; the result gate does not follow
+		// into this follow-up so chitchat stays audible while the worker runs.
 		turnState.inputTurnSequence++
 		pruneTouchedTasks()
 		turnState.recall = realtimeRecallInput{before: time.Now()}
