@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"unicode"
 
@@ -90,64 +91,6 @@ var realtimeConversationExitPhrases = map[string]struct{}{
 }
 
 
-// realtimeOutcomeClaim is a terminal-result statement detected in realtime
-// output. Detection only selects which status rule to apply; approval still
-// comes from task status fields.
-type realtimeOutcomeClaim int
-
-const (
-	realtimeOutcomeNone realtimeOutcomeClaim = iota
-	realtimeOutcomeCompleted
-	realtimeOutcomeCancelled
-	realtimeOutcomeFailed
-)
-
-// realtimeOutcomeRule binds one class of terminal claim to the task status
-// evidence required before that claim may be delivered. Add rows here to cover
-// new terminal outcomes without changing the gate loop.
-type realtimeOutcomeRule struct {
-	Claim                 realtimeOutcomeClaim
-	RequiredStatus        agenttask.Status
-	Phrases               []string
-	ForbidWhileUnfinished bool
-}
-
-// Order matters for detection: more specific terminal claims first.
-var realtimeOutcomeRules = []realtimeOutcomeRule{
-	{
-		Claim:          realtimeOutcomeCancelled,
-		RequiredStatus: agenttask.StatusCancelled,
-		Phrases: []string{
-			"icancelled", "ihavecancelled", "cancelledthe", "canceledthe",
-			"itwascancelled", "itwascanceled", "hasbeencancelled", "hasbeencanceled",
-			"wontbeposted", "willnotbeposted", "wonotpost", "wontpost",
-			"已取消", "已经取消", "取消了", "取消成功", "不会发送", "不会再发", "已停止",
-		},
-	},
-	{
-		Claim:          realtimeOutcomeFailed,
-		RequiredStatus: agenttask.StatusFailed,
-		Phrases: []string{
-			"ifailed", "ithasfailed", "taskfailed", "failedto",
-			"失败了", "已经失败", "未能完成", "没能完成",
-		},
-	},
-	{
-		Claim:                 realtimeOutcomeCompleted,
-		RequiredStatus:        agenttask.StatusCompleted,
-		ForbidWhileUnfinished: true,
-		Phrases: []string{
-			"iveposted", "ihaveposted", "iposted", "postedthe", "postedasilent",
-			"ivesent", "ihavesent", "isent", "sentthe",
-			"ivedone", "ihavedone", "itsdone", "itisdone", "alldone",
-			"completedthe", "ifinished", "ivefinished",
-			"已发送", "已经发送", "已发出", "发完了", "发出去了",
-			"已完成", "已经完成", "做完了", "弄好了",
-			"已发布", "已经发布", "通知已发", "通知发了",
-		},
-	},
-}
-
 func realtimeTaskIsTerminal(status agenttask.Status) bool {
 	switch status {
 	case agenttask.StatusCancelled, agenttask.StatusFailed, agenttask.StatusCompleted:
@@ -168,69 +111,89 @@ func realtimeNonTerminalTasks(tasks []agenttask.Task) []agenttask.Task {
 	return out
 }
 
-func realtimeHasStatus(tasks []agenttask.Task, status agenttask.Status) bool {
-	for _, task := range tasks {
-		if task.Status == status {
-			return true
+// realtimeMutateTaskID returns the task id a create/cancel/update tool call
+// acted on. Failed calls contribute nothing.
+func realtimeMutateTaskID(name, arguments, output string, isError bool) (string, bool) {
+	if isError {
+		return "", false
+	}
+	switch name {
+	case realtimeCreateTaskTool:
+		var body struct {
+			ID string `json:"id"`
 		}
-	}
-	return false
-}
-
-func realtimeOutcomeRuleForClaim(claim realtimeOutcomeClaim) (realtimeOutcomeRule, bool) {
-	for _, rule := range realtimeOutcomeRules {
-		if rule.Claim == claim {
-			return rule, true
+		if err := json.Unmarshal([]byte(output), &body); err != nil || strings.TrimSpace(body.ID) == "" {
+			return "", false
 		}
-	}
-	return realtimeOutcomeRule{}, false
-}
-
-// realtimeDetectOutcomeClaim reports whether output explicitly claims a
-// terminal task outcome. Acceptance / "working on it" language is ignored.
-func realtimeDetectOutcomeClaim(text string) realtimeOutcomeClaim {
-	normalized := normalizeRealtimeExitTranscript(text)
-	if normalized == "" {
-		return realtimeOutcomeNone
-	}
-	for _, rule := range realtimeOutcomeRules {
-		for _, phrase := range rule.Phrases {
-			if strings.Contains(normalized, phrase) {
-				return rule.Claim
-			}
+		return body.ID, true
+	case realtimeCancelTaskTool, realtimeUpdateTaskTool:
+		var args struct {
+			TaskID string `json:"task_id"`
 		}
+		if err := json.Unmarshal([]byte(arguments), &args); err != nil || strings.TrimSpace(args.TaskID) == "" {
+			return "", false
+		}
+		return args.TaskID, true
+	default:
+		return "", false
 	}
-	return realtimeOutcomeNone
 }
 
-func realtimeOutcomeClaimAllowed(claim realtimeOutcomeClaim, tasks []agenttask.Task) bool {
-	rule, ok := realtimeOutcomeRuleForClaim(claim)
-	if !ok {
-		return true
+// realtimeResolveTouchedTasks maps mutate-tool task IDs to their current
+// manager records. Missing IDs are ignored (already gone).
+func realtimeResolveTouchedTasks(ids []string, query func(string) (agenttask.Task, bool)) []agenttask.Task {
+	if len(ids) == 0 || query == nil {
+		return nil
 	}
-	if !realtimeHasStatus(tasks, rule.RequiredStatus) {
-		return false
+	seen := make(map[string]bool, len(ids))
+	var out []agenttask.Task
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		task, ok := query(id)
+		if !ok {
+			continue
+		}
+		out = append(out, task)
 	}
-	if rule.ForbidWhileUnfinished && len(realtimeNonTerminalTasks(tasks)) > 0 {
-		return false
-	}
-	return true
+	return out
 }
 
-// realtimeApplyResultGate validates a candidate realtime delivery against task
-// status. Unverified terminal claims are rewritten so the user only receives
-// status-backed statements.
-func realtimeApplyResultGate(text string, tasks []agenttask.Task) (string, bool) {
-	claim := realtimeDetectOutcomeClaim(text)
-	if claim == realtimeOutcomeNone {
-		return text, false
+// realtimePruneTouchedTaskIDs keeps IDs that still resolve to a non-terminal
+// task. Terminal or missing entries drop out so a later user turn does not
+// clear unfinished work, and finished work does not keep suppressing forever.
+func realtimePruneTouchedTaskIDs(ids []string, query func(string) (agenttask.Task, bool)) []string {
+	if len(ids) == 0 {
+		return nil
 	}
-	if realtimeOutcomeClaimAllowed(claim, tasks) {
-		return text, false
+	seen := make(map[string]bool, len(ids))
+	var out []string
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if query == nil {
+			out = append(out, id)
+			continue
+		}
+		task, ok := query(id)
+		if !ok || realtimeTaskIsTerminal(task.Status) {
+			continue
+		}
+		out = append(out, id)
 	}
-	return realtimeSafeProgressReply(), true
+	return out
 }
 
-func realtimeSafeProgressReply() string {
-	return "I am still working on that. I will confirm once it actually finishes."
+// realtimeShouldSuppressUnverifiedOutcome is per-task and status-only: when a
+// previously mutated task is still non-terminal, freeform model speech must not
+// be delivered. Other outstanding work does not suppress (WeChat running must
+// not silence an Alipay create). No substitute phrase — drop, do not rewrite.
+func realtimeShouldSuppressUnverifiedOutcome(touched []agenttask.Task) bool {
+	return len(realtimeNonTerminalTasks(touched)) > 0
 }

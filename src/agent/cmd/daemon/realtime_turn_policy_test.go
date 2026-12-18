@@ -62,75 +62,92 @@ func TestRealtimeConversationExitIntent(t *testing.T) {
 	}
 }
 
-func TestRealtimeApplyResultGate(t *testing.T) {
+func TestRealtimeShouldSuppressUnverifiedOutcome(t *testing.T) {
 	t.Parallel()
-	running := []agenttask.Task{{ID: "t1", Status: agenttask.StatusRunning}}
-	completed := []agenttask.Task{{ID: "t1", Status: agenttask.StatusCompleted}}
-	cancelled := []agenttask.Task{{ID: "t1", Status: agenttask.StatusCancelled}}
-	failed := []agenttask.Task{{ID: "t1", Status: agenttask.StatusFailed}}
-	mixed := []agenttask.Task{
-		{ID: "done", Status: agenttask.StatusCompleted},
-		{ID: "open", Status: agenttask.StatusRunning},
-	}
+	queued := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusQueued}}
+	running := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusRunning}}
+	completed := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusCompleted}}
+	cancelled := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusCancelled}}
+	failed := []agenttask.Task{{ID: "wechat", Status: agenttask.StatusFailed}}
 
-	if got, blocked := realtimeApplyResultGate("I posted the Delivery notification.", running); !blocked || got != realtimeSafeProgressReply() {
-		t.Fatalf("running completed-claim: got=%q blocked=%t", got, blocked)
+	for _, tasks := range [][]agenttask.Task{queued, running} {
+		if !realtimeShouldSuppressUnverifiedOutcome(tasks) {
+			t.Fatalf("touched unfinished must suppress: tasks=%+v", tasks)
+		}
 	}
-	if got, blocked := realtimeApplyResultGate("I cancelled the Delivery notification.", running); !blocked || got != realtimeSafeProgressReply() {
-		t.Fatalf("running cancelled-claim: got=%q blocked=%t", got, blocked)
+	for _, tasks := range [][]agenttask.Task{nil, completed, cancelled, failed} {
+		if realtimeShouldSuppressUnverifiedOutcome(tasks) {
+			t.Fatalf("touched terminal/empty must not suppress: tasks=%+v", tasks)
+		}
 	}
-	if got, blocked := realtimeApplyResultGate("The task failed to post.", running); !blocked {
-		t.Fatalf("running failed-claim should block: got=%q blocked=%t", got, blocked)
+	alipayQueued := []agenttask.Task{{ID: "alipay", Status: agenttask.StatusQueued}}
+	if !realtimeShouldSuppressUnverifiedOutcome(alipayQueued) {
+		t.Fatal("touched alipay unfinished must suppress")
 	}
-	if _, blocked := realtimeApplyResultGate("I am working on the Delivery notification.", running); blocked {
-		t.Fatal("progress language should pass")
-	}
-	if _, blocked := realtimeApplyResultGate("I posted the Delivery notification.", completed); blocked {
-		t.Fatal("verified completed claim should pass")
-	}
-	if _, blocked := realtimeApplyResultGate("I cancelled the Delivery notification.", cancelled); blocked {
-		t.Fatal("verified cancelled claim should pass")
-	}
-	if _, blocked := realtimeApplyResultGate("The task failed to post.", failed); blocked {
-		t.Fatal("verified failed claim should pass")
-	}
-	if _, blocked := realtimeApplyResultGate("I posted the Delivery notification.", mixed); !blocked {
-		t.Fatal("completed claim with unfinished work should block")
-	}
-	if realtimeDetectOutcomeClaim("通知已发了") != realtimeOutcomeCompleted {
-		t.Fatal("expected Chinese completion claim")
-	}
-	if realtimeDetectOutcomeClaim("已经取消了") != realtimeOutcomeCancelled {
-		t.Fatal("expected Chinese cancelled claim")
+	if realtimeShouldSuppressUnverifiedOutcome(nil) {
+		t.Fatal("no touched tasks must not suppress")
 	}
 }
 
-func TestRealtimeOutcomeRulesAreStatusBacked(t *testing.T) {
+func TestRealtimeMutateTaskIDAndResolve(t *testing.T) {
 	t.Parallel()
-	if len(realtimeOutcomeRules) == 0 {
-		t.Fatal("expected outcome rules")
+	id, ok := realtimeMutateTaskID(realtimeCreateTaskTool, `{}`, `{"id":"t-create","status":"queued"}`, false)
+	if !ok || id != "t-create" {
+		t.Fatalf("create id = %q ok=%t", id, ok)
 	}
-	seen := map[realtimeOutcomeClaim]bool{}
-	for _, rule := range realtimeOutcomeRules {
-		if rule.Claim == realtimeOutcomeNone {
-			t.Fatalf("rule must not use none claim: %+v", rule)
-		}
-		if !realtimeTaskIsTerminal(rule.RequiredStatus) {
-			t.Fatalf("rule required status must be terminal: %+v", rule)
-		}
-		if len(rule.Phrases) == 0 {
-			t.Fatalf("rule needs detection phrases: %+v", rule)
-		}
-		if seen[rule.Claim] {
-			t.Fatalf("duplicate outcome rule for claim %d", rule.Claim)
-		}
-		seen[rule.Claim] = true
-		if !realtimeOutcomeClaimAllowed(rule.Claim, []agenttask.Task{{ID: "t", Status: rule.RequiredStatus}}) {
-			t.Fatalf("claim %d should pass with matching status", rule.Claim)
-		}
-		if realtimeOutcomeClaimAllowed(rule.Claim, []agenttask.Task{{ID: "t", Status: agenttask.StatusRunning}}) {
-			t.Fatalf("claim %d should fail without matching status", rule.Claim)
-		}
+	id, ok = realtimeMutateTaskID(realtimeCancelTaskTool, `{"task_id":"t-cancel"}`, `{"status":"cancelled"}`, false)
+	if !ok || id != "t-cancel" {
+		t.Fatalf("cancel id = %q ok=%t", id, ok)
+	}
+	if _, ok := realtimeMutateTaskID(realtimeCreateTaskTool, `{}`, `{"id":"t"}`, true); ok {
+		t.Fatal("error create must not count as touch")
+	}
+	if _, ok := realtimeMutateTaskID(realtimeQueryTaskTool, `{"task_id":"t"}`, `{}`, false); ok {
+		t.Fatal("query must not count as mutate touch")
+	}
+
+	store := map[string]agenttask.Task{
+		"wechat": {ID: "wechat", Status: agenttask.StatusRunning},
+		"alipay": {ID: "alipay", Status: agenttask.StatusQueued},
+	}
+	query := func(id string) (agenttask.Task, bool) {
+		task, ok := store[id]
+		return task, ok
+	}
+	touched := realtimeResolveTouchedTasks([]string{"alipay", "missing", "alipay"}, query)
+	if len(touched) != 1 || touched[0].ID != "alipay" || touched[0].Status != agenttask.StatusQueued {
+		t.Fatalf("resolve = %+v", touched)
+	}
+}
+
+func TestRealtimePruneTouchedTaskIDsPersistsAcrossTurns(t *testing.T) {
+	t.Parallel()
+	store := map[string]agenttask.Task{
+		"delivery": {ID: "delivery", Status: agenttask.StatusRunning},
+		"done":     {ID: "done", Status: agenttask.StatusCompleted},
+	}
+	query := func(id string) (agenttask.Task, bool) {
+		task, ok := store[id]
+		return task, ok
+	}
+
+	// After create, IDs stick even when a later user turn would previously have
+	// cleared them; only terminal/missing entries drop out.
+	kept := realtimePruneTouchedTaskIDs([]string{"delivery", "done", "missing", "delivery"}, query)
+	if len(kept) != 1 || kept[0] != "delivery" {
+		t.Fatalf("prune = %v, want [delivery]", kept)
+	}
+	if !realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(kept, query)) {
+		t.Fatal("cross-turn unfinished touch must still suppress freeform")
+	}
+
+	store["delivery"] = agenttask.Task{ID: "delivery", Status: agenttask.StatusCancelled}
+	kept = realtimePruneTouchedTaskIDs(kept, query)
+	if len(kept) != 0 {
+		t.Fatalf("after terminal prune = %v, want empty", kept)
+	}
+	if realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(kept, query)) {
+		t.Fatal("terminal touch must release the gate")
 	}
 }
 
