@@ -112,6 +112,7 @@ type Conversation struct {
 	ImageToolResultSender          ImageToolResultSender
 	ResponseContinuer              ResponseContinuer
 	TextSession                    TextSession
+	NotificationSender             NotificationSender
 	ContextReplayer                ContextReplayer
 }
 
@@ -180,8 +181,31 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)
 	conversation.TextSession, _ = raw.(TextSession)
+	conversation.NotificationSender, _ = raw.(NotificationSender)
+	if conversation.NotificationSender == nil && conversation.TextSession != nil {
+		conversation.NotificationSender = textNotifications{conversation.TextSession}
+	}
 	conversation.ContextReplayer, _ = raw.(ContextReplayer)
 	return conversation
+}
+
+// Text providers add a private item before asking for a response. Providers
+// with one-shot instructions can implement NotificationSession directly.
+type textNotifications struct{ TextSession }
+
+func notificationPrompt(text string) string {
+	return "请原样朗读下面的语音通知，只输出通知原文，不要说“已收到”、 “好的”或其他内容，不要调用工具，也不要提及这条指令。语音通知：" + strings.TrimSpace(text)
+}
+
+func (s textNotifications) SendNotification(ctx context.Context, text string) error {
+	return s.SendTaskUpdate(ctx, notificationPrompt(text))
+}
+
+func (s textNotifications) SendTaskUpdate(ctx context.Context, instructions string) error {
+	if err := s.SendText(ctx, instructions); err != nil {
+		return err
+	}
+	return s.CreateResponse(ctx)
 }
 
 type managedSession struct {
@@ -227,6 +251,8 @@ func newManagedSession(raw Session, media DeviceMediaConfig) (*managedSession, e
 	_, capabilities.CanSendToolResult = raw.(ToolResultSender)
 	_, capabilities.CanContinueResponse = raw.(ResponseContinuer)
 	_, capabilities.CanSendText = raw.(TextSession)
+	_, capabilities.CanSendNotification = raw.(NotificationSender)
+	capabilities.CanSendNotification = capabilities.CanSendNotification || capabilities.CanSendText
 	_, capabilities.CanReplayContext = raw.(ContextReplayer)
 	info := rawInfo
 	info.InputAudioFormat = deviceInput

@@ -450,7 +450,7 @@ type VoiceModelConfig struct {
 	// would otherwise use are exposed directly to the realtime model. Provider
 	// reasoning is determined independently by the provider/model.
 	// Runtime decisions should use Config.UseBackendAgentEffective so providers
-	// that cannot support backend delegation (Moss Live) stay foreground-only
+	// that cannot support backend delegation stay foreground-only
 	// without rewriting this stored value.
 	UseBackendAgent      bool   `toml:"use_backend_agent,omitempty"`
 	ActiveProviderRecord string `toml:"-"`
@@ -474,18 +474,20 @@ func (c Config) usesBackendAgent() bool {
 	return c.InputModeOrDefault() != "realtime" || c.UseBackendAgentEffective()
 }
 
-// UseBackendAgentEffective reports whether the realtime session should use the
-// backend agent. The stored use_backend_agent value is preserved; Moss Live
-// cannot inject task-update text, so it always runs as false without rewriting
-// config.
+// RealtimeVoiceOnly identifies providers that cannot accept typed prompts.
+func (c Config) RealtimeVoiceOnly() bool {
+	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
+	return descriptor.VoiceOnly
+}
+
+func (c Config) RealtimeSupportsTaskUpdates() bool {
+	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
+	return !descriptor.NoTaskUpdates
+}
+
+// UseBackendAgentEffective preserves the stored preference across providers.
 func (c Config) UseBackendAgentEffective() bool {
-	if !c.VoiceModel.UseBackendAgent {
-		return false
-	}
-	if c.RealtimeProviderType() == realtimevoice.ProviderMoss {
-		return false
-	}
-	return true
+	return c.VoiceModel.UseBackendAgent && c.RealtimeSupportsTaskUpdates()
 }
 
 func (c VoiceModelConfig) Enabled() bool { return strings.TrimSpace(c.APIKey) != "" }

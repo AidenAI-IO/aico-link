@@ -1,7 +1,7 @@
-"""Instance lifecycle: create, start, stop, delete, and reconcile on launcher start.
+"""Instance lifecycle: create, start, stop, reload, delete, and reconcile on launcher start.
 
 An instance is one Agent container (Config Web on 80, Agent Web UI on 8080)
-plus the environment bridge it is connected to. Start and stop run in
+plus the environment bridge it is connected to. Start, stop and reload run in
 background threads; the UI follows progress through ``status`` and ``step``.
 Running instances outlive the launcher process: on the next start
 :meth:`InstanceManager.reconcile` re-attaches to them by container label and
@@ -29,6 +29,7 @@ from .bridges import (
     route_id,
 )
 from .docker import Docker, DockerError
+from .images import ImageManager
 from .net import host_proxy_args, no_proxy_value
 from .store import Store, now_iso
 from .system import ProcessQueryError, System
@@ -111,10 +112,11 @@ class InstanceManager:
         host: HostFacts,
         state_dir: Path,
         repo_root: Path,
-        image_present: Callable[[str], bool] | None = None,
+        images: ImageManager,
     ) -> None:
         self.store = store
         self.docker = docker
+        self.images = images
         self.system = system
         self.host = host
         self.state_dir = Path(state_dir)
@@ -172,6 +174,7 @@ class InstanceManager:
             "ports": {"config_web": ports.get("config_web"), "agent_web": ports.get("agent_web")},
             "enable_terminal": bool(record.get("enable_terminal")),
             "status": status,
+            "reload_build_id": record.get("reload_build_id", ""),
             "step": record.get("step", "") if status in {"starting", "stopping"} else "",
             "error": record.get("error", "") if status == "error" else "",
             "urls": urls,
@@ -345,11 +348,15 @@ class InstanceManager:
 
     # -- start --------------------------------------------------------------
 
-    def start(self, instance_id: str) -> dict[str, Any]:
+    def start(self, instance_id: str, *, rebuild: bool = False) -> dict[str, Any]:
+        # Git status can take seconds on a large checkout. Keep Stop responsive
+        # while resolving the tag, then check the current instance under lock.
+        build = self.images.prepare_build() if rebuild else None
         with self._lock:
             record = self._record(instance_id)
-            if record.get("status") not in EDITABLE_STATUSES:
-                raise Conflict(f"The instance is already {record.get('status')}.")
+            status = record.get("status")
+            if status not in EDITABLE_STATUSES and not (rebuild and status == "running"):
+                raise Conflict(f"The instance is already {status}.")
             worker = self._workers.get(record["id"])
             if worker is not None and worker.is_alive():
                 raise Conflict("The instance is still busy; try again in a moment.")
@@ -357,19 +364,36 @@ class InstanceManager:
             # Records saved by an older launcher may lack a confirmation.
             bridge.require_complete(dict((record.get("bridge") or {}).get("config") or {}), self.host)
             self._check_device(record)
-            record = self.store.patch_instance(
-                record["id"], status="starting", step="Preparing", error="",
-                device_type="", bridge_endpoint="",
-            )
             cancel = threading.Event()
-            self._cancel[record["id"]] = cancel
             thread = threading.Thread(
-                target=self._run_start, args=(record["id"], cancel), daemon=True,
-                name=f"launcher-start-{record['id']}",
+                target=self._run_start, args=(instance_id, cancel, build), daemon=True,
+                name=f"launcher-start-{instance_id}",
             )
-            self._workers[record["id"]] = thread
-            thread.start()
-        return self.payload(record)
+            starting = dict(
+                record, status="starting", step="Preparing to reload" if build else "Preparing", error="",
+                reload_build_id=build["id"] if build else "",
+                device_type="", bridge_endpoint="", updated_at=now_iso(),
+            )
+            if build:
+                # A failed state save cannot leave a reservation without a worker.
+                self.images.reserve_build(build, instance=starting)
+            else:
+                self.store.put_instance(starting)
+            try:
+                self._cancel[instance_id] = cancel
+                self._workers[instance_id] = thread
+                thread.start()
+            except Exception as exc:
+                # Until start() succeeds no worker can release the reservation
+                # or restore the still-running instance after a failed handoff.
+                self._workers.pop(instance_id, None)
+                self._cancel.pop(instance_id, None)
+                if build:
+                    self.images.fail_build(build, exc, restore_instance=record)
+                else:
+                    self.store.put_instance(record)
+                raise
+        return self.payload(starting)
 
     def _check_device(self, record: dict[str, Any]) -> None:
         bridge_record = record.get("bridge") or {}
@@ -402,14 +426,17 @@ class InstanceManager:
             claim_lock=self._lock,
         )
 
-    def _run_start(self, instance_id: str, cancel: threading.Event) -> None:
+    def _run_start(self, instance_id: str, cancel: threading.Event, build: dict[str, Any] | None) -> None:
         record = self.store.instance(instance_id) or {}
-        self.bridge_log(instance_id).parent.mkdir(parents=True, exist_ok=True)
         ctx = self._context(record, cancel)
+        # Until reload reaches startup, there's no new runtime to clean up.
+        # In particular, don't tear down the bridge if stopping the Agent failed.
+        needs_cleanup = build is None
         try:
-            # Leftovers from an earlier failed run would block names and ports.
-            # When that fails the runtime stays saved (see below) so a stop can retry.
-            if not self._teardown(record, quiet=True):
+            if build:
+                self._teardown(record)
+            elif not self._teardown(record, quiet=True):
+                # Leftovers from an earlier failed run would block names and ports.
                 info = self.docker.info()
                 raise RuntimeError(
                     (info["error"] or "Docker is not available.") if not info["available"]
@@ -417,6 +444,19 @@ class InstanceManager:
                 )
             ctx.runtime.clear()
             self.store.patch_instance(instance_id, runtime=None)
+            if build:
+                if cancel.is_set():
+                    raise Cancelled()
+                self._step(instance_id, f"Building {build['image_ref']} from this checkout. See Logs > Launcher.")
+                succeeded = self.images.run_build(build, should_stop=cancel.is_set)
+                if succeeded:
+                    record = self.store.patch_instance(instance_id, image=build["image_ref"])
+                if cancel.is_set():
+                    raise Cancelled()
+                if not succeeded:
+                    raise RuntimeError(f"Build failed for {build['image_ref']}. See Logs > Launcher.")
+                needs_cleanup = True
+            self.bridge_log(instance_id).parent.mkdir(parents=True, exist_ok=True)
             self._step(instance_id, "Checking Docker")
             record = self._preflight(record, ctx, cancel)
             bridge = get_bridge((record.get("bridge") or {}).get("type"))
@@ -432,12 +472,12 @@ class InstanceManager:
                 # stop() takes the same lock, so a Stop now cannot be lost.
                 if cancel.is_set():
                     raise Cancelled()
-                self.store.patch_instance(instance_id, status="running", step="")
+                self.store.patch_instance(instance_id, status="running", step="", reload_build_id="")
             self.log(instance_id, "Running")
         except Cancelled:
             self.log(instance_id, "Start cancelled")
-            if self._cleanup_after_start(instance_id, ctx):
-                self.store.patch_instance(instance_id, status="stopped", step="", runtime=None)
+            if not needs_cleanup or self._cleanup_after_start(instance_id, ctx):
+                self.store.patch_instance(instance_id, status="stopped", step="", runtime=None, reload_build_id="")
             else:
                 self.store.patch_instance(
                     instance_id, status="error", step="", error=f"The start was cancelled. {CLEANUP_FAILED}",
@@ -445,13 +485,20 @@ class InstanceManager:
         except Exception as exc:  # noqa: BLE001 - every failure becomes instance.error
             message = str(exc) or exc.__class__.__name__
             self.log(instance_id, f"ERROR: {message}")
-            if self._cleanup_after_start(instance_id, ctx):
+            if not needs_cleanup:
+                self.store.patch_instance(instance_id, status="error", step="", error=message)
+            elif self._cleanup_after_start(instance_id, ctx):
                 self.store.patch_instance(instance_id, status="error", step="", error=message, runtime=None)
             else:
                 self.store.patch_instance(
                     instance_id, status="error", step="", error=f"{message}\n\n{CLEANUP_FAILED}",
                 )
         finally:
+            # Teardown can fail or be cancelled before Docker ever starts the build.
+            if build and (self.store.build(build["id"]) or {}).get("status") == "running":
+                self.store.patch_build(
+                    build["id"], status="failed", finished_at=now_iso(), error="Reload stopped before the build.",
+                )
             with self._lock:
                 self._workers.pop(instance_id, None)
                 self._cancel.pop(instance_id, None)
@@ -832,6 +879,10 @@ class InstanceManager:
         max_bytes = tail * 400
         if source == "launcher":
             text = tail_lines(tail_text(self.launcher_log(record["id"]), max_bytes), tail)
+            if record.get("reload_build_id") and record["status"] in {"starting", "error"}:
+                build = self.images.get_build(record["reload_build_id"])
+                if build and build["status"] != "succeeded":
+                    text += f"\n--- Build {build['image_ref']} ---\n" + tail_lines(build["log_tail"], tail)
         elif source == "bridge":
             text = tail_text(self.bridge_log(record["id"]), max_bytes)
             container = (record.get("runtime") or {}).get("bridge_container")

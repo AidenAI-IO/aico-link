@@ -2,15 +2,69 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"strings"
 	"testing"
 
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agent/screen"
 
 	"github.com/tmc/langchaingo/llms"
 	langtools "github.com/tmc/langchaingo/tools"
 )
+
+func TestAgentLoopStopsUnresponsiveDeviceCLI(t *testing.T) {
+	state := &screen.ScreenState{}
+	state.UpdateScreenshot([]byte("seen"), 200, 400)
+	shot := &stubTool{name: "screenshot", output: terminationPolicyScreenshotObservation(t, 200, 400, image.Rectangle{})}
+	gesture := &stubTool{name: "touch_gesture", output: "ok"}
+	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
+		"screenshot":    shot,
+		"touch_gesture": newPostActionScreenshotTool(gesture, shot, 0).(*postActionScreenshotTool).withTurnedScreenGuard(state),
+	}}}
+	// Replay a model that ignores the warning, changes coordinates and adds waits.
+	commands := [][]string{
+		{"tap", "734", "618"}, {"wait", "0"}, {"tap", "736", "617"},
+		{"look"}, {"long-press", "734", "617"}, {"tap", "736", "618"},
+	}
+	model := &scriptedModel{}
+	for i, args := range commands {
+		input := jsonString(map[string]string{"command": "device-cli " + strings.Join(args, " ")})
+		model.responses = append(model.responses, toolCallResponse(fmt.Sprint(i), "shell", input))
+	}
+	model.responses = append(model.responses, contentResponse("Unexpected continuation"))
+	shell := &stubTool{name: "shell"}
+	shell.callFn = func(ctx context.Context, _ string) (string, error) {
+		c := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture)
+		c.deferObservation = true
+		if res, err := executeDeviceCLI(ctx, &Server{runtime: rt}, commands[len(shell.inputs)-1], c); err != nil || res.IsError {
+			t.Fatalf("CLI dispatch failed: %v %v", err, res.Error)
+		}
+		return "(no output)", c.finishShell(ctx, rt, true)
+	}
+	manager, err := freshNewContextManager("system", "open app", nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := NewAgentLoop(model, RoleProfile{Tools: []langtools.Tool{shell}}, 10, nil, nil, manager)
+	answer, err := loop.Run(context.WithValue(context.Background(), deviceCLIRuntimeKey{}, rt), "open app")
+	if got, want := len(shot.inputs), len(commands)+len(gesture.inputs); got != want {
+		t.Fatalf("got %d screenshots, want %d including orientation baselines", got, want)
+	}
+	if err != nil || model.callCount != len(commands) || len(gesture.inputs) != 4 || !strings.Contains(answer, "touch mode") {
+		t.Fatalf("calls=%d gestures=%d answer=%q err=%v", model.callCount, len(gesture.inputs), answer, err)
+	}
+	warnings := 0
+	for _, notice := range collectMessagesByRole(manager.MessageListDump().Messages, messages.MessageRoleNotice) {
+		if strings.Contains(notice.Content, "Loop guard:") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("got %d warnings, want one", warnings)
+	}
+}
 
 type loopGuardEchoTool struct {
 	output string

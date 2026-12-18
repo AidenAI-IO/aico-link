@@ -649,6 +649,7 @@ func TestWebConfigDTOMapsTerminationPolicy(t *testing.T) {
 	policy := agent.TerminationPolicyConfig{
 		Enabled:                 &enabled,
 		MaxSeconds:              12.5,
+		DeviceNoEffectLimit:     5,
 		RepeatActionLimit:       7,
 		SameResultLimit:         8,
 		SoftNoticeStallScore:    10,

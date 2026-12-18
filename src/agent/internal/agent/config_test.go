@@ -184,7 +184,7 @@ turn_detection_silence_ms = 900
 
 func TestVoiceModelProviderRecordsPreserveSettingsAcrossSwitches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
-	if err := os.WriteFile(path, []byte(`[voice_settings.mode]
+	const config = `[voice_settings.mode]
 input_mode = "realtime"
 
 [voice_settings.realtime.providers.qwen-main]
@@ -210,9 +210,16 @@ endpoint = "wss://gateway.example/v1/realtime"
 realtime_protocol = "legacy"
 voice = "alloy"
 
+[voice_settings.realtime.providers.seed]
+type = "volcengine"
+api_key = "$TEST_SEED_KEY"
+endpoint = "wss://gateway.example/seed"
+
 [voice_settings.realtime]
-provider = "speko-main"
-`), 0o600); err != nil {
+provider = %q
+use_backend_agent = true
+`
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(config, "speko-main")), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -239,6 +246,22 @@ provider = "speko-main"
 	}
 	if got := runtime.VoiceModel; got.Provider != "speko" || got.APIKey != "speko-secret" || got.Model != "grok-voice-latest" || got.Voice != "eve" || got.UpstreamProvider != "xai" {
 		t.Fatalf("runtime did not resolve selected Speko record: %+v", got)
+	}
+
+	t.Setenv("TEST_SEED_KEY", "speech-key")
+	if err := os.WriteFile(path, []byte(fmt.Sprintf(config, "seed")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err = LoadRuntimeConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runtime.VoiceModel
+	if runtime.InputModeOrDefault() != "realtime" || got.Provider != "volcengine" || got.APIKey != "speech-key" || got.Endpoint != "wss://gateway.example/seed" {
+		t.Fatal("runtime did not select the Seed speech record")
+	}
+	if got.Model != "" || got.Voice != "" || got.TurnDetection != "" || !runtime.RealtimeVoiceOnly() || !runtime.UseBackendAgentEffective() {
+		t.Fatal("Seed should keep native audio defaults and allow delegation without text input")
 	}
 }
 
@@ -384,6 +407,7 @@ provider = "fake"
 [conversation_settings.termination_policy]
 enabled = false
 max_seconds = 12.5
+device_no_effect_limit = 5
 repeat_action_limit = 7
 same_result_limit = 8
 soft_notice_stall_score = 10
@@ -403,7 +427,7 @@ parse_failure_limit = 13
 	if policy.Enabled == nil || *policy.Enabled {
 		t.Fatalf("termination policy enabled = %#v, want false", policy.Enabled)
 	}
-	if policy.MaxSeconds != 12.5 || policy.RepeatActionLimit != 7 || policy.SameResultLimit != 8 ||
+	if policy.MaxSeconds != 12.5 || policy.DeviceNoEffectLimit != 5 || policy.RepeatActionLimit != 7 || policy.SameResultLimit != 8 ||
 		policy.SoftNoticeStallScore != 10 ||
 		policy.RestrictToolsStallScore != 11 || policy.TerminateStallScore != 12 ||
 		policy.ParseFailureLimit != 13 {

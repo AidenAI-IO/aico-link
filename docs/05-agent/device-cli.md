@@ -29,6 +29,16 @@ it takes a normal screenshot. Stability does not prove the target app opened.
 A shell that only observes the screen (`look` or `wait`) skips this check.
 The separate 50 ms pause after a successful `tap` still paces chained input.
 
+The backend Agent [loop guard](configuration.md#conversation_settingstermination_policy)
+checks for a visible effect once per shell. It compares the unmarked final
+screenshot with the first action's existing baseline, falling back to the
+previous unmarked frame in this run. It takes no extra screenshots. The
+caption includes `screen_changed` when comparable. The guard ignores status
+bar and pointer movement, but counts even a single changed grid block or
+feedback around a tap as progress. Missing images, an unsettled final screen
+and a held drag do not count as ineffective input. A visible change alone
+does not confirm task completion.
+
 A shell command that runs `device-cli` defaults to a 120-second timeout instead
 of 30 seconds, so app launch and URL fallbacks can finish.
 Split calls when the next step depends on the current layout. If a chain fails

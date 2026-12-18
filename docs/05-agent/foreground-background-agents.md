@@ -150,8 +150,10 @@ In Classic and Realtime, `create_agent_task`, `update_agent_task`, and
 `cancel_agent_task` keep their top-level response fields. When the task
 executor has a manager, it includes a `tasks` array even if it rejects the
 operation. The array lists the same outstanding work as `query_agent_task`
-without `task_id`, or `[]` when none remains. This snapshot does not request
-progress summaries or trigger another model call.
+without `task_id`, or `[]` when none remains. For invalid IDs, query, cancel
+and update return only IDs, statuses and short prompts; update also excludes
+tasks that cannot accept a new goal. These snapshots do not request progress
+summaries or trigger another model call.
 
 An error without `tasks` does not mean the list is empty. The task manager
 may be unavailable, or Realtime may have blocked the call before execution
@@ -354,7 +356,8 @@ delivery retain their own lifecycle.
 | Model reached its output token limit, usually while reasoning, before a reply or tool call | `Interrupt [output_truncated]`. The empty model turn is not stored, so the next request can resume the conversation. |
 | Context budget, compaction, or other execution failure | `Interrupt [execution_error]`. A model turn with no reply and no tool call is not stored in history. |
 | Iteration or time budget exhausted, or repeated parsing failures | `Interrupt` with the stop reason. |
-| Repeated actions or stalled tool results | The loop guard adds a notice and the run continues. |
+| Device CLI reaches the unchanged screen limit or loses HID input | `Interrupt [device_no_effect]` or `Interrupt [hid_disconnected]`. |
+| Other repeated actions or stalled tool results | The loop guard adds a notice and the run continues. |
 | Incompatible device touch mode | `Interrupt [device_mode_mismatch]`. |
 | Runtime panic | `Interrupt [panic]`, when persistence remains possible; the panic is rethrown. |
 | Abrupt process exit with no recorded end | `Interrupt [agent_restart]`, recovered before the next backend input; completion is unknown. |

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agenttask"
@@ -205,6 +206,85 @@ func taskNoticeText(task agenttask.Task) string {
 		return result
 	}
 	return string(task.Status) + ": " + task.Prompt
+}
+
+// A commentary event has one status and a bounded user-facing body. Leave
+// tasks that need another event in the queue until this one has played.
+func realtimeCommentaryBatch(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string, limit int) (content, status string, count int) {
+	var body strings.Builder
+	used := 0
+	for i, task := range tasks {
+		state := "completed"
+		switch {
+		case realtimeTaskAwaitsUserAction(task):
+			state = "in_progress"
+		case task.Status == agenttask.StatusFailed || task.Error != "":
+			state = "failed"
+		}
+		if i > 0 && status != state {
+			break
+		}
+		part := spokenRealtimeTaskUpdates(tasks[i:i+1], unheard, locale)
+		size := utf8.RuneCountInString(part)
+		if i > 0 {
+			size++ // separator
+		}
+		if limit > 0 && used+size > limit {
+			if i == 0 {
+				return limitRealtimeTaskField(part, limit-1), state, 1
+			}
+			break
+		}
+		if i > 0 {
+			body.WriteByte(' ')
+		}
+		body.WriteString(part)
+		used += size
+		status, count = state, i+1
+	}
+	return body.String(), status, count
+}
+
+// Direct speech and commentary need user-facing content. Never read the
+// task prompt, identifiers or raw errors aloud.
+func spokenRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string) string {
+	localized := func(zh, en string) string {
+		if strings.HasPrefix(strings.ToLower(locale), "zh") {
+			return zh
+		}
+		return en
+	}
+	var parts []string
+	ask := false
+	for _, task := range tasks {
+		var text string
+		switch {
+		case realtimeTaskAwaitsUserAction(task):
+			text = speech.FallbackText(taskNoticeText(task))
+			text = strings.TrimSpace(text + " " + localized("完成后请告诉我。", "Let me know when you're done."))
+		case unheard[task.ID] == realtimeAskToRetell:
+			ask = true
+			continue
+		case task.Status == agenttask.StatusCancelled:
+			text = localized("已取消刚才的任务。", "I've canceled the task.")
+		case task.Status == agenttask.StatusFailed || task.Error != "":
+			text = localized("刚才的任务没能完成。", "I couldn't complete the task.")
+		case task.Status == agenttask.StatusCompleted:
+			if strings.TrimSpace(task.Result) != "" {
+				text = speech.FallbackText(taskNoticeText(task))
+			}
+			if text == "" {
+				text = localized("刚才的任务已完成。", "The task is complete.")
+			}
+		}
+		if text != "" {
+			parts = append(parts, text)
+		}
+	}
+	if ask {
+		parts = append(parts, classicAskToRetell(locale))
+	}
+	return strings.Join(parts, " ")
 }
 
 func (s *standbyDelivery) finish(events *realtimeTaskEvents) {

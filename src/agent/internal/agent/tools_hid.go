@@ -272,11 +272,7 @@ func (t *KeyboardTextTool) Call(ctx context.Context, input string) (string, erro
 	} else {
 		err = typeText()
 	}
-	if err != nil {
-		return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
-	}
-
-	return "ok", nil
+	return mapMNKAdapterResult(ctx, "ok", err)
 }
 
 // MouseMoveTool moves the mouse to coordinates without clicking.
@@ -567,6 +563,8 @@ func mapMNKAdapterResult(ctx context.Context, output string, err error) (string,
 	}
 	if mnkErr := mnk.AsError(err); mnkErr != nil {
 		switch mnkErr.Kind {
+		case mnk.ErrHIDDisconnected:
+			return toolErrorResultString(ctx, CodeHIDDisconnected, mnkErr.Error()), nil
 		case mnk.ErrInvalidArguments:
 			return toolErrorResultString(ctx, CodeInvalidArguments, mnkErr.Error()), nil
 		case mnk.ErrModuleUnavailable:

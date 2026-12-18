@@ -425,9 +425,17 @@ func TestMossBuildToolsTrimsToAPILimit(t *testing.T) {
 		{Name: "skill_manage"},
 		{Name: "config_update"},
 	}
-	for i := 0; len(input) < mossMaxClientTools+3; i++ {
+	for i := 0; len(input) < 128; i++ {
 		input = append(input, Tool{Name: "tool_" + strconv.Itoa(i)})
 	}
+	full, _ := buildMossTools(input)
+	if len(full) != len(input) {
+		t.Fatalf("valid Moss catalog was trimmed to %d tools", len(full))
+	}
+	for i := 0; i < 3; i++ {
+		input = append(input, Tool{Name: "extra_" + strconv.Itoa(i)})
+	}
+	input = append(input, Tool{Name: "shell"})
 	tools, aliases := buildMossTools(input)
 	if len(tools) != mossMaxClientTools {
 		t.Fatalf("trimmed tools = %d, want %d", len(tools), mossMaxClientTools)
@@ -437,7 +445,7 @@ func TestMossBuildToolsTrimsToAPILimit(t *testing.T) {
 		name, _ := tool["name"].(string)
 		names[name] = struct{}{}
 	}
-	for _, required := range []string{"get_current_time", "open_app", "aico_web_search"} {
+	for _, required := range []string{"get_current_time", "open_app", "aico_web_search", "shell"} {
 		if _, ok := names[required]; !ok {
 			t.Fatalf("missing required tool %q in %#v", required, names)
 		}
@@ -504,7 +512,7 @@ func TestMossFunctionCallMapsAliasedToolName(t *testing.T) {
 	}
 }
 
-func TestMossOpenAttachesClientDelegationForTools(t *testing.T) {
+func TestMossOpenRegistersToolsWithoutProviderDelegation(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	attachCh := make(chan map[string]any, 1)
 	updateCh := make(chan map[string]any, 1)
@@ -521,7 +529,7 @@ func TestMossOpenAttachesClientDelegationForTools(t *testing.T) {
 		var attach map[string]any
 		_ = json.Unmarshal(body, &attach)
 		attachCh <- attach
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-tools", "delegation": "client"}})
+		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-tools", "delegation": "none"}})
 		_, body, err = conn.ReadMessage()
 		if err != nil {
 			return
@@ -531,7 +539,7 @@ func TestMossOpenAttachesClientDelegationForTools(t *testing.T) {
 		updateCh <- update
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": "", "tools": []string{"open_app"}}})
 		_, _, _ = conn.ReadMessage() // mic
-		select {}
+		_, _, _ = conn.ReadMessage() // wait for session close
 	}))
 	defer server.Close()
 
@@ -553,7 +561,7 @@ func TestMossOpenAttachesClientDelegationForTools(t *testing.T) {
 	select {
 	case attach := <-attachCh:
 		delegation, _ := attach["delegation"].(map[string]any)
-		if attach["action"] != "attach_session" || delegation["type"] != "client" {
+		if attach["action"] != "attach_session" || (delegation != nil && delegation["type"] != "none") {
 			t.Fatalf("attach = %#v", attach)
 		}
 	case <-time.After(2 * time.Second):
@@ -592,6 +600,11 @@ func TestMossToolResultContinuesRunWithResponseCreate(t *testing.T) {
 		_, _, _ = conn.ReadMessage()
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
 		_, _, _ = conn.ReadMessage()
+		_ = conn.WriteJSON(map[string]any{
+			"action": "response.function_call_arguments.done",
+			"data":   map[string]any{"call_id": "old", "name": "get_time", "arguments": `{}`, "response_id": "run-0"},
+		})
+		_ = conn.WriteJSON(map[string]any{"action": "response.audio.stop", "data": map[string]any{"run_id": "run-0"}})
 		for _, callID := range []string{"call-1", "call-2"} {
 			_ = conn.WriteJSON(map[string]any{
 				"action": "response.function_call_arguments.done",
@@ -599,6 +612,13 @@ func TestMossToolResultContinuesRunWithResponseCreate(t *testing.T) {
 					"item_id": "item-" + callID, "response_id": "run-1"},
 			})
 		}
+		// A late summary and terminal for the interrupted run must not replay
+		// its tool or clear the next run's continuation state.
+		_ = conn.WriteJSON(map[string]any{"action": "response.done", "data": map[string]any{"response": map[string]any{
+			"id": "run-0", "output": []any{map[string]any{"type": "function_call", "call_id": "old", "name": "get_time"}},
+		}}})
+		_ = conn.WriteJSON(map[string]any{"action": "response.interrupted", "data": map[string]any{"run_id": "run-0"}})
+		_ = conn.WriteJSON(map[string]any{"action": "response.ended", "data": map[string]any{"run_id": "run-0", "status": "aborted"}})
 		_ = conn.WriteJSON(map[string]any{"action": "response.done", "data": map[string]any{"response": map[string]any{
 			"id": "run-1", "status": "completed", "output": []any{
 				map[string]any{"type": "function_call", "call_id": "call-1", "name": "get_time", "arguments": `{}`},
@@ -638,7 +658,7 @@ func TestMossToolResultContinuesRunWithResponseCreate(t *testing.T) {
 
 	var calls []string
 	deadline := time.After(2 * time.Second)
-	for len(calls) < 2 {
+	for len(calls) < 3 {
 		select {
 		case <-deadline:
 			t.Fatalf("tool calls = %v", calls)
@@ -660,6 +680,16 @@ func TestMossToolResultContinuesRunWithResponseCreate(t *testing.T) {
 			t.Fatal("timeout waiting for client action")
 			return nil
 		}
+	}
+	if action := nextAction()["action"]; action != "playback.stopped" {
+		t.Fatalf("barge-in action = %v", action)
+	}
+	if err := sender.SendToolResult(context.Background(), "old", `{"ok":0}`); err != nil {
+		t.Fatal(err)
+	}
+	late := nextAction()
+	if late["action"] != "conversation.item.create" || digString(late, "item", "call_id") != "old" {
+		t.Fatalf("late tool output = %#v", late)
 	}
 	if err := sender.SendToolResult(context.Background(), "call-1", `{"ok":1}`); err != nil {
 		t.Fatal(err)
@@ -725,6 +755,7 @@ func TestMossSessionAdvertisesToolResultSender(t *testing.T) {
 
 func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	commentary := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
@@ -736,10 +767,9 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 		_, _, _ = conn.ReadMessage() // update
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
 		_, _, _ = conn.ReadMessage() // mic
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err == nil {
+			commentary <- digString(frame, "content")
 		}
 	}))
 	defer server.Close()
@@ -760,8 +790,23 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 	if !conversation.Info().Capabilities.CanSendToolResult {
 		t.Fatal("expected CanSendToolResult after ToolResultSender stub")
 	}
+	if _, ok := conversation.NotificationSender.(CommentarySender); !conversation.Info().Capabilities.CanSendNotification || !ok {
+		t.Fatal("voice-only Moss session cannot announce updates")
+	}
 	if conversation.Info().Capabilities.CanSendText || conversation.TextSession != nil {
 		t.Fatal("Moss must remain voice-only until text injection exists")
+	}
+	text := strings.Repeat("提醒", mossMaxCommentaryRunes/2+1)
+	if err := conversation.NotificationSender.SendNotification(t.Context(), text); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-commentary:
+		if len([]rune(got)) != mossMaxCommentaryRunes || !strings.HasPrefix(got, "提醒") || !strings.HasSuffix(got, "…") {
+			t.Fatalf("unexpected bounded notification: %d runes", len([]rune(got)))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Moss did not send the long reminder")
 	}
 }
 

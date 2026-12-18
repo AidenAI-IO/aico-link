@@ -607,6 +607,8 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		ResultObserver: l.ToolResultObserver,
 	})
 	name := toolExecution.Call.Spec.Name
+	// Evaluate the raw device frame before assembling the model's screenshot caption.
+	decision := policy.afterExecution(&toolExecution)
 	memoryTurn := l.conact != nil && isConactTool(name) && !toolExecution.Result.IsError() && toolExecution.Error == nil
 	if l.Recorder != nil && memoryTurn && name == conactFold {
 		// A successful fold replaces its own tool exchange with the memory block.
@@ -733,12 +735,6 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			}
 		}
 
-		decision := policy.AfterToolCall(
-			toolExecution.Call.Spec.Name,
-			toolExecution.Call.Input,
-			toolExecution.Error.Error(),
-			true,
-		)
 		if decision.Stop {
 			return l.finishStopDecision(ctx, policy, decision)
 		}
@@ -761,15 +757,6 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		answer, err = l.finishRun(ctx, answer)
 		return answer, iterationDone, err
 	}
-
-	// Record tool execution in termination policy BEFORE checking steer
-	// This ensures all tool calls are tracked for loop detection
-	decision := policy.AfterToolCall(
-		toolExecution.Call.Spec.Name,
-		toolExecution.Call.Input,
-		toolExecution.Step.Observation,
-		toolExecution.Result.IsError(),
-	)
 
 	// Check for pending steer after tool execution (soft interrupt decision point)
 	if _, hasPending, err := l.consumeAndPersistSteer(ctx, llmExecutor); err != nil {

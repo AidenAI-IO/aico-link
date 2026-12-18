@@ -2,7 +2,7 @@
 
 守护进程拥有一个统一的 User Agent，提供 Classic 和 Realtime 两种引擎适配器。
 `input_mode = "stt"` 选择 Classic，`input_mode = "realtime"` 选择 Realtime，没有灰度开关或第二套前台实现。
-两种适配器共用 `sessions/user/` 作为展示对话。Classic 使用主模型和完整的运行时过滤 Agent 工具目录。Realtime 使用单独的、面向服务商的语音工具目录；backend 模式暴露任务协调工具，直接工具模式则将支持的运行时工具转移到 realtime 会话中。Realtime 需要服务商支持文本/上下文注入；当前 Moss 适配器不支持该契约。
+两种适配器共用 `sessions/user/` 作为展示对话。Classic 使用主模型和完整的运行时过滤 Agent 工具目录。Realtime 使用单独的、面向服务商的语音工具目录；backend 模式暴露任务协调工具，直接工具模式则将支持的运行时工具转移到 realtime 会话中。共享的 Worker 管理器不会覆盖这一选择。Moss Live 与其他提供商遵循相同的 `use_backend_agent` 设置。它可以播报队列中的 Worker 结果和系统提醒，无需支持文字聊天或重放对话历史。
 
 ## 归属关系
 
@@ -24,6 +24,8 @@ GUI Worker 在每次执行期间持有共享设备权限，覆盖观察和后续
 ## 现有任务与投递契约
 
 Classic 和 Realtime backend 模式都暴露 `create_agent_task`、`update_agent_task`、`query_agent_task`、`cancel_agent_task` 和 `response_user_action`。Classic 默认直接执行普通请求，只为需要在当前轮次之外继续的工作创建任务，例如用户明确要求放到后台的查找。Realtime backend 模式还会委托普通的设备操作和查找。两种模式下，任务被接受都不代表已经完成，续跑均使用现有的 `action_id` 和 `goal_revision`。
+
+如果 `query_agent_task`、`cancel_agent_task` 或 `update_agent_task` 找不到指定的 `task_id`，错误结果会附带 `tasks` 数组，列出候选任务的 ID、状态和简短的任务描述。查询和取消会列出未完成的任务及结果尚未送达的任务，更新则只列出仍可修改目标的任务。没有候选任务时返回空数组。查询时省略 `task_id` 仍会正常返回待处理任务报告。
 
 持久化 EventQueue（`realtime-events.json`）保存 Worker 和定时任务的结果以及用户操作请求。活跃的 Realtime 会话（包括纯文字会话）按原有的合批和播放规则处理事件。Classic 在语音会话期间或前台轮次结束后记录 notice 消息并广播到聊天通道。配置了 TTS 服务商和播放通道时，它还会播报结果的前几句，需要用户操作的请求优先，并且只有播完才算已送达。被打断或播放失败的结果会留在队列中，延迟后再次尝试；普通结果连续失败三次后视为已送达，需要用户操作的请求则持续重试。没有扬声器时，notice 即是送达。Classic 不会为此打开语音会话。语音会话正在监听时到达的结果会在会话内播报，用户可以插话打断；与 Realtime 一样，根据用户说的话决定该结果是重播、只询问是否要听，还是放弃。相近时间完成的结果会合并为一次播报。
 

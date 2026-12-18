@@ -676,7 +676,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.model_max_output_tokens.label': 'Provider output limit (tokens)',
     'config.fields.voice_model.use_backend_agent.label': 'Use Backend Agent',
     'config.fields.voice_model.use_backend_agent.help':
-      'Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for Moss Live, which always runs without the backend agent without rewriting this stored value.',
+      'Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for providers that cannot deliver task updates.',
     'config.fields.voice_model.provider.label': 'Realtime provider record',
     'config.fields.voice_model.provider.help':
       'Select the configured provider record used for realtime voice mode.',
@@ -738,6 +738,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI Realtime',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
+    'config.fields.voice_model_providers.type.options.volcengine':
+      'Volcengine · Doubao Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': 'Realtime engine',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',
     'config.fields.voice_model_providers.upstream_provider.options.xai': 'xAI Grok Voice',
@@ -1059,6 +1061,7 @@ export const messages: Record<string, Record<string, string>> = {
       'MCP clients using this token disconnect immediately. This cannot be undone.',
     'mcp.revoked': 'Revoked',
     'advanced.terminal_hint': 'Device command line',
+    'advanced.terminal_password_required': 'Set a device password first',
     'model.delete_title': 'Delete the {{name}} configuration?',
     'model.delete_body':
       'Its saved API key and other connection details are removed too; you will need to set it up again.',
@@ -2026,7 +2029,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.model_max_output_tokens.label': '提供商输出上限（token）',
     'config.fields.voice_model.use_backend_agent.label': '使用后端代理',
     'config.fields.voice_model.use_backend_agent.help':
-      '后端模型已配置凭据时默认开启。开启时启用后端 Agent，并向实时模型提供 Agent 通信工具；关闭时禁用 Agent 通信工具，并将后端 Agent 原本使用的运行时工具直接交给实时模型。此开关不影响模型推理能力。Moss Live 不显示此开关，始终以前台工具运行，且不改写已保存的配置值。',
+      '后端模型已配置凭据时默认开启。开启时启用后端 Agent，并向实时模型提供 Agent 通信工具；关闭时禁用 Agent 通信工具，并将后端 Agent 原本使用的运行时工具直接交给实时模型。此开关不影响模型推理能力。不支持任务结果通知的提供商不显示此开关。',
     'config.fields.voice_model.provider.label': '实时语音 Provider 配置',
     'config.fields.voice_model.provider.help': '选择实时语音模式使用的已配置提供商记录。',
     'config.fields.voice_model.model.label': '实时模型',
@@ -2084,6 +2087,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI Realtime',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
+    'config.fields.voice_model_providers.type.options.volcengine': '火山引擎 · 豆包 Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': '实时语音引擎',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',
     'config.fields.voice_model_providers.upstream_provider.options.xai': 'xAI Grok Voice',
@@ -2386,6 +2390,7 @@ export const messages: Record<string, Record<string, string>> = {
     'mcp.revoke_body': '用这个令牌的 MCP 客户端会立即断开，且无法恢复。',
     'mcp.revoked': '已撤销',
     'advanced.terminal_hint': '设备命令行',
+    'advanced.terminal_password_required': '请先设置设备密码',
     'model.delete_title': '删除 {{name}} 的配置？',
     'model.delete_body': '已保存的 API Key 等连接信息会一并删除，之后需要重新配置。',
     'model.in_use': '使用中',

@@ -118,6 +118,10 @@ type Capabilities struct {
 	// ExplicitToolContinuation means the caller must invoke CreateResponse
 	// after all results for a tool-bearing response have been sent.
 	ExplicitToolContinuation bool
+	// ToolsSurviveInterruption means a barge-in stops the reply, not its
+	// running tools. The adapter can accept their results by original call ID
+	// without resuming the interrupted reply.
+	ToolsSurviveInterruption bool
 	// ServerAuthoritativeInterruption means response output must remain active
 	// until the provider reports an interruption. A local microphone energy
 	// gate must not classify anonymous response output as stale on its own.
@@ -126,12 +130,18 @@ type Capabilities struct {
 	// buffered input became a user turn. The caller must not promote local audio
 	// energy into a pending input turn for admission decisions.
 	ServerAuthoritativeTurnDetection bool
-	CanCommitInputTurn               bool
-	CanInterruptResponse             bool
-	CanSendToolResult                bool
-	CanContinueResponse              bool
-	CanSendText                      bool
-	CanReplayContext                 bool
+	// InputTranscriptDisplayOnly keeps ASR captions out of turn admission,
+	// response suppression and local conversation-exit decisions.
+	InputTranscriptDisplayOnly bool
+	CanCommitInputTurn         bool
+	CanInterruptResponse       bool
+	CanSendToolResult          bool
+	CanContinueResponse        bool
+	CanSendText                bool
+	CanSendNotification        bool
+	CanReplayContext           bool
+	// MaxCommentaryRunes bounds the user-facing content of one update.
+	MaxCommentaryRunes int
 }
 
 type SessionInfo struct {
@@ -259,6 +269,26 @@ type ToolResultSender interface {
 	SendToolResult(context.Context, string, string) error
 }
 
+// NotificationSender submits a user-facing reminder. Sending is not delivery:
+// the caller still tracks playback.
+type NotificationSender interface {
+	SendNotification(context.Context, string) error
+}
+
+// NotificationSession can also generate a task report from private
+// instructions. Direct speech providers must only receive prepared text.
+type NotificationSession interface {
+	NotificationSender
+	SendTaskUpdate(ctx context.Context, instructions string) error
+}
+
+// CommentarySender shares user-facing progress or results. Unlike direct
+// synthesis, the provider decides whether and how to voice the update.
+type CommentarySender interface {
+	NotificationSender
+	SendCommentary(ctx context.Context, content, status string) error
+}
+
 // ResponseContinuer is an optional capability for providers that require an
 // explicit follow-up after client tool results (or similar deferred turns).
 // It is independent from text injection: a voice-only adapter may continue
@@ -287,6 +317,9 @@ type ContextReplayer interface {
 type ContextItem struct {
 	Role    string
 	Content string
+	// ReplayReference marks daemon-generated notices, transcripts and time notes.
+	// Pair-only providers must not mistake these for unanswered user turns.
+	ReplayReference bool
 	// Images go with a user message, after Content, for a session whose
 	// model SupportsImageInput reports. Other adapters ignore them.
 	Images    []Image

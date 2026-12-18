@@ -322,10 +322,15 @@ func (p *HIDProvider) DragRelease(ctx context.Context, x, y float64) error {
 	})
 }
 
-func (p *HIDProvider) rejectActiveDrag(operation string) error {
+// DragActive includes the outcome of cleanup even when the gesture returned an error.
+func (p *HIDProvider) DragActive() bool {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()
-	if p.dragActive {
+	return p.dragActive
+}
+
+func (p *HIDProvider) rejectActiveDrag(operation string) error {
+	if p.DragActive() {
 		return InvalidArgumentsf("drag_start is active; call drag_release before %s", operation)
 	}
 	return nil

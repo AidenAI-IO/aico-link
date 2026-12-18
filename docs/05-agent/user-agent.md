@@ -7,8 +7,10 @@ Both adapters use `sessions/user/` for the displayed conversation. Classic runs
 with the main model and the complete runtime-filtered agent tool catalog. Realtime
 uses a separate provider-facing voice catalog; in backend mode it exposes task
 coordination tools, while direct-tool mode transfers the supported runtime tools
-into the realtime session. Realtime requires provider support for text/context
-injection; the current Moss adapter does not support that contract.
+into the realtime session. The shared Worker manager does not override this
+choice. Moss Live follows the same `use_backend_agent` setting as other
+providers. It can announce queued Worker results and system reminders without
+supporting typed chat or replaying conversation history.
 
 ## Ownership
 
@@ -69,6 +71,13 @@ creates a task for work that should continue outside the current turn, such as
 an explicitly requested background lookup. Realtime backend mode delegates
 ordinary device work and lookups as well. In either mode, acceptance is not
 completion, and continuation uses the existing `action_id` and `goal_revision`.
+
+If `query_agent_task`, `cancel_agent_task`, or `update_agent_task` cannot find
+the supplied `task_id`, the error includes a `tasks` array of candidate IDs,
+statuses, and short prompts. Query and cancel list outstanding work, including
+results awaiting delivery. Update lists only tasks that can still take a new
+goal. The list is empty when no candidates remain. Omitting `task_id` on a
+query still requests the normal outstanding-work report.
 
 The persistent EventQueue (`realtime-events.json`) holds Worker and scheduled
 outcomes and requests for user action. An active Realtime session, including a

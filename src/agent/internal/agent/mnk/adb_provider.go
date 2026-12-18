@@ -384,10 +384,15 @@ func (p *ADBProvider) DragRelease(ctx context.Context, x, y float64) error {
 	return nil
 }
 
-func (p *ADBProvider) rejectActiveDrag(operation string) error {
+// DragActive reports whether a split drag still needs a release.
+func (p *ADBProvider) DragActive() bool {
 	p.touchMu.Lock()
 	defer p.touchMu.Unlock()
-	if p.dragActive {
+	return p.dragActive
+}
+
+func (p *ADBProvider) rejectActiveDrag(operation string) error {
+	if p.DragActive() {
 		return InvalidArgumentsf("drag_start is active; call drag_release before %s", operation)
 	}
 	return nil
