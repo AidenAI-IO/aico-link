@@ -174,7 +174,9 @@ func (s *Server) passwordOwner(w http.ResponseWriter, r *http.Request, current s
 func (s *Server) writeLANAccessResult(w http.ResponseWriter, r *http.Request) {
 	systemSynced := true
 	if !s.lanAccess.Enabled() || !s.lanAccess.PasswordSet() {
-		if _, err := os.Stat(s.options.TailscaleEnabledPath); err == nil {
+		// A failed stop may already have removed the autostart marker. The
+		// installed helper is idempotent, so retry on every security change.
+		if _, err := os.Stat(s.options.TailscaleControlScript); err == nil {
 			if err := s.controlTailscale(context.WithoutCancel(r.Context()), "stop"); err != nil {
 				systemSynced = false
 				logging.Warnf("config_web", "lan_access", "could not stop remote access after security settings changed")

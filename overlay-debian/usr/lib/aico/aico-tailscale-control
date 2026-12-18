@@ -11,7 +11,13 @@ case "${1:-}" in
         marker=$(mktemp "$state/.enabled.XXXXXX")
         printf '1\n' > "$marker"
         mv -f "$marker" "$state/enabled"
-        exec "$systemctl" start aico-tailscale.service
+        if "$systemctl" start aico-tailscale.service; then
+            exit 0
+        else
+            result=$?
+            rm -f "$state/enabled"
+            exit "$result"
+        fi
         ;;
     stop)
         rm -f "$state/enabled"

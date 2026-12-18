@@ -21,6 +21,7 @@ import (
 const DefaultSocket = "/run/aico-tailscale/tailscaled.sock"
 
 type Peer struct {
+	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Connection string `json:"connection"`
 }
@@ -89,6 +90,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 		Health       []string
 		Self         *struct{ DNSName string }
 		Peer         map[string]struct {
+			ID        string
 			HostName  string
 			DNSName   string
 			CurAddr   string
@@ -119,7 +121,7 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 		status.LoginURL = u.String()
 	}
 	for _, p := range raw.Peer {
-		if !p.Active || !p.Online {
+		if !p.Active || !p.Online || p.ID == "" {
 			continue
 		}
 		connection := "unknown"
@@ -135,9 +137,14 @@ func (c *Client) Status(ctx context.Context) (Status, error) {
 		if name == "" {
 			name = strings.TrimSuffix(p.DNSName, ".")
 		}
-		status.Peers = append(status.Peers, Peer{Name: name, Connection: connection})
+		status.Peers = append(status.Peers, Peer{ID: p.ID, Name: name, Connection: connection})
 	}
-	sort.Slice(status.Peers, func(i, j int) bool { return status.Peers[i].Name < status.Peers[j].Name })
+	sort.Slice(status.Peers, func(i, j int) bool {
+		if status.Peers[i].Name == status.Peers[j].Name {
+			return status.Peers[i].ID < status.Peers[j].ID
+		}
+		return status.Peers[i].Name < status.Peers[j].Name
+	})
 	if len(status.Peers) > 16 {
 		status.Peers = status.Peers[:16]
 	}

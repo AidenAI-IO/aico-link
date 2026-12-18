@@ -366,7 +366,7 @@ use `Cache-Control: no-store` and never include node keys or reusable auth keys.
 The status object contains `installed`, `supported`, `enabled`, `can_connect`,
 `state`, and `peers`. When available, `ipv4`, `dns_name`, `agent_url`, and
 `settings_url` describe the node. `login_url` is an HTTPS URL on an allowlisted
-Tailscale authorization host. Each active peer contains `name` and `connection`
+Tailscale authorization host. Each active peer contains a stable `id`, `name`, and `connection`
 (`direct`, `relay`, `peer-relay`, or `unknown`). A running daemon is not itself
 proof of a connected node; use `state: "Running"` and its assigned IPv4.
 

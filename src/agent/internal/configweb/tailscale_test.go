@@ -166,7 +166,7 @@ func TestTailscaleMissingFirmwareAndMaintenance(t *testing.T) {
 	}
 }
 
-func TestTailscaleStopsWhenRequiredSecurityIsRemoved(t *testing.T) {
+func TestTailscaleRetriesStopWhenRequiredSecurityIsRemoved(t *testing.T) {
 	for _, password := range []bool{false, true} {
 		t.Run(map[bool]string{false: "LAN disabled", true: "password cleared"}[password], func(t *testing.T) {
 			s, _, marker := tailscaleTestServer(t)
@@ -179,6 +179,18 @@ func TestTailscaleStopsWhenRequiredSecurityIsRemoved(t *testing.T) {
 			if err := os.WriteFile(s.options.TailscaleEnabledPath, []byte("1"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			failOnce := filepath.Join(t.TempDir(), "fail-stop")
+			if err := os.WriteFile(failOnce, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			script, err := os.ReadFile(s.options.TailscaleControlScript)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script = append(script, []byte("if [ -f '"+failOnce+"' ]; then rm -f '"+failOnce+"'; exit 1; fi\n")...)
+			if err := os.WriteFile(s.options.TailscaleControlScript, script, 0755); err != nil {
+				t.Fatal(err)
+			}
 			if password {
 				if err := s.lanAccess.ClearPassword(); err != nil {
 					t.Fatal(err)
@@ -189,11 +201,38 @@ func TestTailscaleStopsWhenRequiredSecurityIsRemoved(t *testing.T) {
 				}
 			}
 			r := httptest.NewRequest("POST", "http://192.168.42.1/", nil)
-			s.writeLANAccessResult(httptest.NewRecorder(), r)
+			for _, wantSynced := range []bool{false, true} {
+				response := httptest.NewRecorder()
+				s.writeLANAccessResult(response, r)
+				var status map[string]any
+				if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
+					t.Fatal(err)
+				}
+				if status["system_synced"] != wantSynced {
+					t.Fatalf("stop retry reported incorrect sync state: %s", response.Body.String())
+				}
+				if _, err := os.Stat(s.options.TailscaleEnabledPath); !os.IsNotExist(err) {
+					t.Fatal("stop failure retained the autostart marker")
+				}
+			}
 			data, _ := os.ReadFile(marker)
-			if string(data) != "stop\n" {
-				t.Fatalf("security change did not stop remote access: %s", data)
+			if string(data) != "stop\nstop\n" {
+				t.Fatalf("security change did not retry stopping remote access: %s", data)
 			}
 		})
+	}
+}
+
+func TestTailscaleSettingsURLUsesListenerPort(t *testing.T) {
+	s, _, _ := tailscaleTestServer(t)
+	for _, test := range []struct {
+		port int
+		url  string
+	}{{80, "http://100.100.1.2/"}, {8081, "http://100.100.1.2:8081/"}} {
+		s.options.Port = test.port
+		status := s.tailscaleStatus(context.Background())
+		if status.SettingsURL != test.url || status.AgentURL != "http://100.100.1.2:8080/" {
+			t.Fatalf("port %d returned incorrect access links: %+v", test.port, status)
+		}
 	}
 }

@@ -34,21 +34,24 @@ class TailscaleControlTest(unittest.TestCase):
             self.assertEqual((state / "tailscaled.state").read_text(), "private-node-key")
             self.assertEqual(calls.read_text().splitlines(), [f"{action} aico-tailscale.service" for action in ("stop", "start", "stop", "stop", "start")])
 
-    def test_stop_failure_is_reported_but_cannot_reenable_autostart(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            state = root / "state"
-            state.mkdir()
-            (state / "enabled").write_text("1")
-            (state / "tailscaled.state").write_text("private-node-key")
-            control = root / "systemctl"
-            control.write_text("#!/bin/sh\nexit 1\n")
-            control.chmod(0o755)
-            env = {**os.environ, "AICO_SYSTEMCTL_BIN": str(control), "AICO_TAILSCALE_STATE_DIR": str(state)}
-            result = subprocess.run([str(HELPER), "stop"], env=env, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse((state / "enabled").exists())
-            self.assertTrue((state / "tailscaled.state").exists())
+    def test_service_failure_is_reported_but_cannot_reenable_autostart(self):
+        for action in ("start", "stop"):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as directory:
+                self.check_service_failure(Path(directory), action)
+
+    def check_service_failure(self, root, action):
+        state = root / "state"
+        state.mkdir()
+        (state / "enabled").write_text("1")
+        (state / "tailscaled.state").write_text("private-node-key")
+        control = root / "systemctl"
+        control.write_text("#!/bin/sh\nexit 7\n")
+        control.chmod(0o755)
+        env = {**os.environ, "AICO_SYSTEMCTL_BIN": str(control), "AICO_TAILSCALE_STATE_DIR": str(state)}
+        result = subprocess.run([str(HELPER), action], env=env, capture_output=True)
+        self.assertEqual(result.returncode, 7)
+        self.assertFalse((state / "enabled").exists())
+        self.assertEqual((state / "tailscaled.state").read_text(), "private-node-key")
 
 
 if __name__ == "__main__":

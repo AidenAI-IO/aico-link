@@ -3,9 +3,11 @@ package configweb
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"time"
 
 	"aico-agent/internal/tailscale"
@@ -54,7 +56,11 @@ func (s *Server) tailscaleStatus(ctx context.Context) tailscaleStatus {
 	status.Status = current
 	if current.State == "Running" && current.IPv4 != "" {
 		status.AgentURL = "http://" + current.IPv4 + ":8080/"
-		status.SettingsURL = "http://" + current.IPv4 + "/"
+		host := current.IPv4
+		if s.options.Port > 0 && s.options.Port != 80 {
+			host = net.JoinHostPort(host, strconv.Itoa(s.options.Port))
+		}
+		status.SettingsURL = "http://" + host + "/"
 	}
 	return status
 }

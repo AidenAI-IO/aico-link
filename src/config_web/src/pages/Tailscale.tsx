@@ -80,8 +80,8 @@ export function TailscalePage({ model, navigate }: PageProps) {
         {state.error && <InlineStatus error message={state.error} />}
         {data?.dns_name && <Row label={msg('remote.node', '节点名称')} value={data.dns_name} />}
         {data?.ipv4 && <Row label={msg('remote.ip', '组网 IP')} value={data.ipv4} />}
-        {data?.health?.slice(0, 3).map((message, index) => (
-          <InlineStatus key={index} message={message} />
+        {[...new Set(data?.health)].slice(0, 3).map((message) => (
+          <InlineStatus key={message} message={message} />
         ))}
       </Group>
       {data?.supported && !data.can_connect && (
@@ -162,9 +162,9 @@ export function TailscalePage({ model, navigate }: PageProps) {
       )}
       {!!data?.peers.length && (
         <Group caption={msg('remote.active_peers', '活动连接')}>
-          {data.peers.map((peer, index) => (
+          {data.peers.map((peer) => (
             <Row
-              key={index}
+              key={peer.id}
               label={peer.name}
               value={connections[peer.connection] || connections.unknown}
             />

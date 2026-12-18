@@ -140,7 +140,7 @@ export interface TailscaleData {
   agent_url?: string;
   settings_url?: string;
   health?: string[];
-  peers: { name: string; connection: string }[];
+  peers: { id: string; name: string; connection: string }[];
 }
 export interface MirroringData {
   ok?: boolean;

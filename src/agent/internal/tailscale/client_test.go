@@ -40,7 +40,7 @@ func TestStatusExposesOnlyPrivateAccessDetails(t *testing.T) {
 		if r.URL.Path != "/localapi/v0/status" {
 			t.Errorf("unexpected request: %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"BackendState":"Running","Version":"1.106.6","AuthURL":"https://login.tailscale.com/a/owner-only","TailscaleIPs":["127.0.0.1","fd7a:115c:a1e0::1","100.100.1.2"],"PrivateKey":"never-expose","Self":{"DNSName":"board.example.ts.net."},"Peer":{"a":{"HostName":"laptop","CurAddr":"203.0.113.4:1234","Active":true,"Online":true},"b":{"HostName":"phone","Relay":"sin","Active":true,"Online":true},"c":{"HostName":"tablet","PeerRelay":"100.100.1.3:40000:vni:1","Active":true,"Online":true},"d":{"HostName":"offline","Active":false,"Online":false}}}`))
+		_, _ = w.Write([]byte(`{"BackendState":"Running","Version":"1.106.6","AuthURL":"https://login.tailscale.com/a/owner-only","TailscaleIPs":["127.0.0.1","fd7a:115c:a1e0::1","100.100.1.2"],"PrivateKey":"never-expose","Self":{"DNSName":"board.example.ts.net."},"Peer":{"map-key-not-for-browser":{"ID":"node-a","HostName":"laptop","CurAddr":"203.0.113.4:1234","Active":true,"Online":true},"b":{"ID":"node-b","HostName":"phone","Relay":"sin","Active":true,"Online":true},"c":{"ID":"node-c","HostName":"tablet","PeerRelay":"100.100.1.3:40000:vni:1","Active":true,"Online":true},"d":{"HostName":"offline","Active":false,"Online":false}}}`))
 	}))
 	defer server.Close()
 	c := &Client{http: server.Client(), base: server.URL}
@@ -51,11 +51,11 @@ func TestStatusExposesOnlyPrivateAccessDetails(t *testing.T) {
 	if status.IPv4 != "100.100.1.2" || status.DNSName != "board.example.ts.net" || status.LoginURL != "https://login.tailscale.com/a/owner-only" {
 		t.Fatalf("incorrect status: %+v", status)
 	}
-	if !reflect.DeepEqual(status.Peers, []Peer{{"laptop", "direct"}, {"phone", "relay"}, {"tablet", "peer-relay"}}) {
+	if !reflect.DeepEqual(status.Peers, []Peer{{ID: "node-a", Name: "laptop", Connection: "direct"}, {ID: "node-b", Name: "phone", Connection: "relay"}, {ID: "node-c", Name: "tablet", Connection: "peer-relay"}}) {
 		t.Fatalf("incorrect connections: %+v", status.Peers)
 	}
 	data, _ := json.Marshal(status)
-	if strings.Contains(string(data), "203.0.113.4") || strings.Contains(string(data), "never-expose") {
+	if strings.Contains(string(data), "203.0.113.4") || strings.Contains(string(data), "never-expose") || strings.Contains(string(data), "map-key-not-for-browser") {
 		t.Fatal("status leaked daemon identity or endpoints")
 	}
 }

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TailscalePage } from '../pages/Tailscale';
@@ -42,7 +42,7 @@ afterEach(() => {
   devices.splice(0).forEach((model) => model.dispose());
 });
 
-it('requires device security settings before connecting and explains unsupported firmware', () => {
+it('requires device security settings before connecting', () => {
   const app = mount(status({ can_connect: false }));
   const button = screen.getByRole('button', { name: 'Connect Tailscale' }) as HTMLButtonElement;
   expect(button.disabled).toBe(true);
@@ -53,11 +53,10 @@ it('requires device security settings before connecting and explains unsupported
       'Enable LAN access and set a device password before connecting. Remote access uses the same device password.',
     ),
   ).toBeTruthy();
-  act(() =>
-    app.model.resources.tailscale.publish(
-      status({ supported: false, state: 'NeedsFirmwareUpdate' }),
-    ),
-  );
+});
+
+it('explains unsupported firmware and hides the connect action', () => {
+  mount(status({ supported: false, can_connect: false, state: 'NeedsFirmwareUpdate' }));
   expect(screen.getByText('Update the system firmware to enable remote access')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Connect Tailscale' })).toBeNull();
 });
@@ -87,8 +86,8 @@ it('shows IP access and distinguishes direct and relayed peers without a DNS lin
       agent_url: 'http://100.100.1.2:8080/',
       settings_url: 'http://100.100.1.2/',
       peers: [
-        { name: 'laptop', connection: 'direct' },
-        { name: 'phone', connection: 'relay' },
+        { id: 'node-a', name: 'laptop', connection: 'direct' },
+        { id: 'node-b', name: 'phone', connection: 'relay' },
       ],
     }),
   );
