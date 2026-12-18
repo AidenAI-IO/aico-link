@@ -19,6 +19,15 @@ func (s *Server) handleDebug(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(debugHTML))
 }
 
+// handleCoordinateDebugRedirect keeps existing preview bookmarks usable.
+func (s *Server) handleCoordinateDebugRedirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	http.Redirect(w, r, "/debug#coordinate", http.StatusTemporaryRedirect)
+}
+
 type coordinateDebugTapRequest struct {
 	X             int    `json:"x"`
 	Y             int    `json:"y"`

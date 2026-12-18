@@ -32,6 +32,11 @@ type CropHint struct {
 }
 
 type FrameMetadata struct {
+	ActiveX      uint32 `json:"active_x,omitempty"`
+	ActiveY      uint32 `json:"active_y,omitempty"`
+	ActiveWidth  uint32 `json:"active_width,omitempty"`
+	ActiveHeight uint32 `json:"active_height,omitempty"`
+	CaptureTSNS  uint64 `json:"capture_ts_ns,omitempty"`
 	Seq          uint64 `json:"seq"`
 	Width        uint32 `json:"width"`
 	Height       uint32 `json:"height"`

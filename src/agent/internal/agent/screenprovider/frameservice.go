@@ -41,6 +41,11 @@ func NewFrameService(socketPath string) *FrameService {
 
 func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 	var raw struct {
+		ActiveX      json.RawMessage `json:"active_x"`
+		ActiveY      json.RawMessage `json:"active_y"`
+		ActiveWidth  json.RawMessage `json:"active_width"`
+		ActiveHeight json.RawMessage `json:"active_height"`
+		CaptureTSNS  json.RawMessage `json:"capture_ts_ns"`
 		Seq          json.RawMessage `json:"seq"`
 		Width        json.RawMessage `json:"width"`
 		Height       json.RawMessage `json:"height"`
@@ -108,6 +113,21 @@ func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("stale: %w", err)
 	}
 
+	captureTS, err := parseFlexibleUint64(raw.CaptureTSNS)
+	if err != nil {
+		return fmt.Errorf("capture_ts_ns: %w", err)
+	}
+	m.CaptureTSNS = captureTS
+	for _, field := range []struct {
+		raw json.RawMessage
+		out *uint32
+	}{{raw.ActiveX, &m.ActiveX}, {raw.ActiveY, &m.ActiveY}, {raw.ActiveWidth, &m.ActiveWidth}, {raw.ActiveHeight, &m.ActiveHeight}} {
+		value, err := parseFlexibleUint32(field.raw)
+		if err != nil {
+			return fmt.Errorf("active area: %w", err)
+		}
+		*field.out = value
+	}
 	m.Seq = seq
 	m.Width = width
 	m.Height = height
@@ -419,6 +439,8 @@ func normalizeCropHint(hint CropHint) CropHint {
 	return hint
 }
 
+var errInvalidUDSLength = errors.New("invalid UDS envelope length")
+
 // Wire protocol: [header_len LE32][payload_len LE64][header bytes][payload bytes]
 func WriteUDSMessage(w io.Writer, header, payload []byte) error {
 	prefix := make([]byte, 12)
@@ -453,7 +475,7 @@ func ReadUDSMessage(r io.Reader) (header []byte, payload []byte, err error) {
 	const maxHeader = 1024 * 1024
 	const maxPayload = 64 * 1024 * 1024
 	if headerLen > maxHeader || payloadLen > maxPayload {
-		return nil, nil, fmt.Errorf("message too large: header=%d payload=%d", headerLen, payloadLen)
+		return nil, nil, fmt.Errorf("%w: header=%d payload=%d", errInvalidUDSLength, headerLen, payloadLen)
 	}
 
 	header = make([]byte, headerLen)

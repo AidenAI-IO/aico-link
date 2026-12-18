@@ -93,7 +93,7 @@ static bool supported_crop_format(const FrameMetadata& metadata) {
 }
 
 static bool valid_crop_frame(const FrameMetadata& metadata,
-                             const std::vector<uint8_t>& frame) {
+                             size_t frame_bytes) {
     if (metadata.width == 0 || metadata.height == 0 ||
         (metadata.width & 1U) != 0 || !supported_crop_format(metadata)) {
         return false;
@@ -108,7 +108,12 @@ static bool valid_crop_frame(const FrameMetadata& metadata,
     } else {
         required += required / 2U;
     }
-    return frame.size() >= required;
+    return frame_bytes >= required;
+}
+
+static bool valid_crop_frame(const FrameMetadata& metadata,
+                             const std::vector<uint8_t>& frame) {
+    return valid_crop_frame(metadata, frame.size());
 }
 
 static uint8_t frame_luma_at(const FrameMetadata& metadata,
@@ -230,13 +235,13 @@ static AxisCrop detect_axis_crop(int length, IsBorder is_border) {
 }
 
 static bool resolve_crop_metadata(const FrameMetadata& metadata,
-                                  const std::vector<uint8_t>& frame,
+                                  size_t frame_bytes,
                                   uint32_t crop_x,
                                   uint32_t crop_y,
                                   uint32_t crop_width,
                                   uint32_t crop_height,
                                   FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame) ||
+    if (!cropped_metadata || !valid_crop_frame(metadata, frame_bytes) ||
         crop_width == 0 || crop_height == 0 || crop_x + crop_width > metadata.width ||
         crop_y + crop_height > metadata.height || (crop_x & 1U) != 0 ||
         (crop_width & 1U) != 0) {
@@ -293,7 +298,7 @@ static bool crop_frame_rect(const FrameMetadata& metadata,
                             FrameMetadata* cropped_metadata,
                             std::vector<uint8_t>* cropped_frame) {
     if (!cropped_metadata || !cropped_frame ||
-        !resolve_crop_metadata(metadata, frame, crop_x, crop_y, crop_width, crop_height,
+        !resolve_crop_metadata(metadata, frame.size(), crop_x, crop_y, crop_width, crop_height,
                                cropped_metadata)) {
         return false;
     }
@@ -405,7 +410,16 @@ bool resolve_frame_center_crop(const FrameMetadata& metadata,
                                uint32_t target_width,
                                uint32_t target_height,
                                FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame) ||
+    return resolve_frame_center_crop(metadata, frame.size(), target_width, target_height,
+                                      cropped_metadata);
+}
+
+bool resolve_frame_center_crop(const FrameMetadata& metadata,
+                               size_t frame_bytes,
+                               uint32_t target_width,
+                               uint32_t target_height,
+                               FrameMetadata* cropped_metadata) {
+    if (!cropped_metadata || !valid_crop_frame(metadata, frame_bytes) ||
         target_width == 0 || target_height == 0) {
         return false;
     }
@@ -413,7 +427,7 @@ bool resolve_frame_center_crop(const FrameMetadata& metadata,
     if (!centered_crop_rect(metadata, target_width, target_height, &rect)) {
         return false;
     }
-    return resolve_crop_metadata(metadata, frame, rect.x, rect.y, rect.width, rect.height,
+    return resolve_crop_metadata(metadata, frame_bytes, rect.x, rect.y, rect.width, rect.height,
                                  cropped_metadata);
 }
 
@@ -669,7 +683,7 @@ bool resolve_frame_black_bars_crop(const FrameMetadata& metadata,
             crop_height = bottom - crop_y + 1U;
         }
     }
-    return resolve_crop_metadata(metadata, frame, crop_x, crop_y, crop_width, crop_height,
+    return resolve_crop_metadata(metadata, frame.size(), crop_x, crop_y, crop_width, crop_height,
                                  cropped_metadata);
 }
 

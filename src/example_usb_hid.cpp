@@ -947,6 +947,15 @@ void send_touchscreen_report(const Options& options, bool touching, int x, int y
     report[3] = static_cast<uint8_t>((x >> 8) & 0xff);
     report[4] = static_cast<uint8_t>(y & 0xff);
     report[5] = static_cast<uint8_t>((y >> 8) & 0xff);
+    // Keep single-contact CLI actions compatible with the two-contact gadget.
+    std::ifstream length_file((options.gadget_root + "/" + options.gadget_name +
+                              "/functions/hid.usb1/report_length").c_str());
+    int report_length = 0;
+    if (length_file >> report_length && report_length == 13) {
+        report.resize(13, 0);
+        report[7] = 2;  // second contact ID, lifted
+        report[12] = touching ? 1 : 0;
+    }
     write_report(options.touch_dev, report);
     save_pointer_xy(options, x, y);
 }
