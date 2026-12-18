@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import urllib.parse
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 import uuid
 
 from runner.harness import AidenAdapter
@@ -329,11 +329,43 @@ Missing cost is unknown.</p>
 </section></main></body></html>"""
 
 
+def _mobilegym_versions(items: Iterable[TaskResult]) -> set[str]:
+    return {value.strip() for row in items
+            if isinstance(value := row.metrics.get("mobilegym_commit"), str) and value.strip()}
+
+
+def _write_agent_artifacts(suite: Suite, directory: Path, agent: dict, items: list[TaskResult],
+                           repeats: int, manifest: dict) -> None:
+    """Persist evidence for one agent, including attempts rejected before publication."""
+    versions = sorted(_mobilegym_versions(items))
+    directory.mkdir(parents=True, exist_ok=True)
+    if not (directory / "suite.json").exists():
+        (directory / "suite.json").write_bytes(suite.source_bytes)
+    run_manifest = {
+        "experiment_id": manifest["id"], "run_id": agent["id"], "suite": suite.name,
+        **({"mobilegym_commit": ", ".join(versions)} if versions else {}),
+        "suite_sha256": suite.sha256, "agent_model": agent.get("model", agent["kind"]),
+        "agent": agent, "repeats": repeats, "metrics_k": repeats,
+        "judge_config": manifest.get("judge_config"), "started_at": manifest["created_at"],
+        "experiment_track": manifest.get("track", "native"), "status": manifest["status"],
+        "suite_path": str(suite.source_path), "finished_at": manifest.get("finished_at", ""),
+        "totals": {"tasks": len(items), **{
+            status: sum(row.status == status for row in items)
+            for status in ("passed", "failed", "skipped", "timeout", "judge_error")
+        }},
+    }
+    atomic_write(directory / "manifest.json", lambda path: write_manifest(path, run_manifest))
+    atomic_write(directory / "results.jsonl", lambda path: write_jsonl(path, items))
+    atomic_write(directory / "metrics.json",
+                 lambda path: write_metrics(path, suite.name, run_manifest, items))
+    atomic_write(directory / "summary.md",
+                 lambda path: write_summary(path, suite.name, run_manifest, items))
+
+
 def write_experiment_results(suite: Suite, root: Path, agents: list[dict],
                              rows: dict[str, list[TaskResult]], repeats: int, manifest: dict,
                              *, changed_agent: str | None = None) -> None:
-    versions = sorted({value.strip() for items in rows.values() for row in items
-                       if isinstance(value := row.metrics.get("mobilegym_commit"), str) and value.strip()})
+    versions = sorted(_mobilegym_versions(itertools.chain.from_iterable(rows.values())))
     if versions:
         manifest["mobilegym_commit"] = ", ".join(versions)
     if len(versions) > 1:
@@ -351,28 +383,7 @@ def write_experiment_results(suite: Suite, root: Path, agents: list[dict],
         if changed_agent is not None and run_id != changed_agent:
             continue
         directory = root / "runs" / run_id
-        directory.mkdir(parents=True, exist_ok=True)
-        if not (directory / "suite.json").exists():
-            (directory / "suite.json").write_bytes(suite.source_bytes)
-        run_manifest = {
-            "experiment_id": manifest["id"], "run_id": run_id, "suite": suite.name,
-            **({"mobilegym_commit": versions[0]} if versions else {}),
-            "suite_sha256": suite.sha256, "agent_model": agent.get("model", agent["kind"]),
-            "agent": agent, "repeats": repeats, "metrics_k": repeats,
-            "judge_config": manifest.get("judge_config"), "started_at": manifest["created_at"],
-            "experiment_track": manifest.get("track", "native"), "status": manifest["status"],
-            "suite_path": str(suite.source_path), "finished_at": manifest.get("finished_at", ""),
-            "totals": {"tasks": len(rows[run_id]), **{
-                status: sum(row.status == status for row in rows[run_id])
-                for status in ("passed", "failed", "skipped", "timeout", "judge_error")
-            }},
-        }
-        atomic_write(directory / "manifest.json", lambda path: write_manifest(path, run_manifest))
-        atomic_write(directory / "results.jsonl", lambda path: write_jsonl(path, rows[run_id]))
-        atomic_write(directory / "metrics.json",
-                     lambda path: write_metrics(path, suite.name, run_manifest, rows[run_id]))
-        atomic_write(directory / "summary.md",
-                     lambda path: write_summary(path, suite.name, run_manifest, rows[run_id]))
+        _write_agent_artifacts(suite, directory, agent, rows[run_id], repeats, manifest)
         atomic_write(directory / "report.html",
                      lambda path: path.write_text(generate_report_html(directory), encoding="utf-8"))
     data = comparison(suite, agents, rows, repeats)
@@ -552,16 +563,19 @@ def run_experiment(suite: Suite, root: Path, agents: list[dict], adapters: dict[
         # Retry the entire paired schedule once with a fresh results directory.
         rejected = root / f"mixed-{pass_number}"
         runs = root / "runs"
-        runs.rename(rejected)
-        for agent_id, items in rows.items():
+        rejected_manifest = {**manifest, "finished_at": now_iso()}
+        for agent in agents:
+            items = rows[agent["id"]]
             for row in items:
                 row.artifact_dir = str(rejected / Path(row.artifact_dir).relative_to(runs))
-            write_jsonl(rejected / agent_id / "results.jsonl", items)
+            _write_agent_artifacts(suite, runs / agent["id"], agent, items, repeats, rejected_manifest)
+        runs.rename(rejected)
+        for items in rows.values():
             items.clear()
         manifest.setdefault("rejected_mobilegym_versions", []).append(manifest["mobilegym_commit"])
         manifest.update(completed=0, stage="Incomplete")
         if pass_number == 2 or stop.is_set():
-            manifest["finished_at"] = now_iso()
+            manifest["finished_at"] = rejected_manifest["finished_at"]
             atomic_json(root / "manifest.json", manifest)
             return manifest
         manifest.pop("mobilegym_commit")

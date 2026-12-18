@@ -520,7 +520,8 @@ def test_report_shows_overview_matrix_task_badges_and_exclusions(tmp_path):
 
 
 @pytest.mark.parametrize("retry_mixed", [True, False])
-def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, retry_mixed):
+@pytest.mark.parametrize("agent_count", [1, 2])
+def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, retry_mixed, agent_count):
     calls = []
     versions = iter(["abc", "def", "def", "ghi" if retry_mixed else "def"])
 
@@ -530,19 +531,29 @@ def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, re
             result.metrics["mobilegym_commit"] = next(versions)
             return result
 
-    agents = [{"id": "aiden", "kind": "aiden"}, {"id": "pi", "kind": "pi"}]
+    agents = [{"id": "aiden", "kind": "aiden"}, {"id": "pi", "kind": "pi"}][:agent_count]
+    repeats = 2 if agent_count == 1 else 1
     adapters = {a["id"]: VersionedAgent(calls, a["id"]) for a in agents}
-    result = run_experiment(tiny_suite(), tmp_path, agents, adapters, 1, 42, threading.Event(),
+    result = run_experiment(tiny_suite(), tmp_path, agents, adapters, repeats, 42, threading.Event(),
                             manifest(), JudgeConfig())
     assert len(calls) == 4
     assert result["rejected_mobilegym_versions"][0] == "abc, def"
     for number in range(1, 3 if retry_mixed else 2):
         for agent in agents:
             archived = tmp_path / f"mixed-{number}" / agent["id"]
-            row = json.loads((archived / "results.jsonl").read_text())
-            artifacts = Path(row["artifact_dir"])
-            assert artifacts.is_relative_to(archived)
-            assert (artifacts / "history.json").is_file()
+            recorded = [json.loads(line) for line in (archived / "results.jsonl").read_text().splitlines()]
+            info = json.loads((archived / "manifest.json").read_text())
+            assert info["status"] == "incomplete" and info["finished_at"]
+            assert info["totals"]["tasks"] == len(recorded) == repeats
+            assert info["totals"]["passed"] == sum(row["status"] == "passed" for row in recorded)
+            commits = {row["metrics"]["mobilegym_commit"] for row in recorded}
+            assert info["mobilegym_commit"] == ", ".join(sorted(commits))
+            assert json.loads((archived / "metrics.json").read_text())["aggregate"]["tasks"] == len(recorded)
+            assert not (archived / "report.html").exists()
+            for row in recorded:
+                artifacts = Path(row["artifact_dir"])
+                assert artifacts.is_relative_to(archived)
+                assert (artifacts / "history.json").is_file()
     assert result["status"] == ("incomplete" if retry_mixed else "completed")
     for name in ("comparison.json", "report.html"):
         assert (tmp_path / name).is_file() == (not retry_mixed)
@@ -551,6 +562,10 @@ def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, re
         assert result["error"] == "mobilegym_version_mixed"
     else:
         for agent in agents:
-            row = json.loads((tmp_path / "runs" / agent["id"] / "results.jsonl").read_text())
-            assert row["metrics"]["mobilegym_commit"] == "def"
-            assert Path(row["artifact_dir"]).is_relative_to(tmp_path / "runs" / agent["id"])
+            current = tmp_path / "runs" / agent["id"]
+            info = json.loads((current / "manifest.json").read_text())
+            assert info["status"] == "completed" and info["mobilegym_commit"] == "def"
+            for line in (current / "results.jsonl").read_text().splitlines():
+                row = json.loads(line)
+                assert row["metrics"]["mobilegym_commit"] == "def"
+                assert Path(row["artifact_dir"]).is_relative_to(current)
