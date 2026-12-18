@@ -234,7 +234,7 @@ The page renders the following config sections. The Language & Time Zone control
 
 - `[basic_settings.language_timezone]`: UI and response language plus controller time zone
 - `[conversation_settings.agent]`: Agent prompt, iteration and context controls
-- `[model_settings.model]`: provider, model, api_mode, temperature, max_response_tokens, context_window, model_max_output_tokens
+- `[model_settings.model]`: provider, model, helper_model, api_mode, temperature, max_response_tokens, context_window, model_max_output_tokens
 - `[model_settings.decision]`: optional decision model switch, provider, write-only API key, minimum confidence, and connection test; OpenRouter also exposes its model ID and Base URL
 - `[voice_settings.classic.stt]`: provider, language and STT options
 - `[voice_settings.classic.tts]`: provider and playback options
@@ -652,10 +652,26 @@ credentials from TOML. Reading the file or previewing a change does not rewrite 
 
 ## `[model_settings.model]`
 
+The main model runs the Agent loop, including Classic conversations and
+Worker turns. Set **Helper model** under **Main model** in Config Web, or
+set `helper_model` here, to use a different model for standalone requests:
+
+- [Live delegation routing](realtime-voice.md), interrupted-report checks and on-demand Worker progress summaries.
+- Screenshot checks for device automation, Quick Capture and UI landmark extraction.
+- Memory ranking, sensitive-save checks, profile generation, episode extraction and review, skill merges and local context summaries.
+
+Choose a model that supports image input and JSON, with enough context for
+the transcripts it summarizes. These requests can include screenshots, memory
+contents and user messages. The helper shares the main provider's endpoint,
+credentials and API mode but uses its own model defaults. Switching provider
+records in Config Web clears the helper selection. Tasks that run an Agent
+loop, including memory recap Workers, still use the main model.
+
 | Field                     | Description                                                                                                                                                                                                                                          |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                | A provider type, or the name of a `[model_settings.providers.<name>]` section. Types: `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`. `kimi` targets the Moonshot global site (`https://api.moonshot.ai/v1`) and `kimi-cn` targets the mainland China site (`https://api.moonshot.cn/v1`); `volcengine` targets Volcengine Ark (`https://ark.cn-beijing.volces.com/api/v3`); `deepseek` targets DeepSeek's OpenAI-compatible endpoint (`https://api.deepseek.com`); `gemini` targets the native Interactions endpoint (`https://generativelanguage.googleapis.com/v1beta`) and has no OpenAI-compatible transport. |
 | `model`                   | Model name; usually required except for `fake`                                                                                                                                                                                                       |
+| `helper_model` | Optional model ID for standalone workflows. Omit or leave blank to follow the main model. |
 | `api_key`                 | API key written directly                                                                                                                                                                                                                             |
 | `api_mode`                | Wire protocol. For providers with a Chat Completions transport, omit it (or use `chat_completions`) for that path; `responses` sends full local context to OpenAI, OpenRouter, Volcengine Ark, or DeepSeek. `responses_stateful` chains stored Responses with `previous_response_id` where supported. Gemini defaults an omitted value to `interactions` (native local StepList, `store=false`) and also supports `interactions_stateful` (native stored interaction, `previous_interaction_id`); it rejects `chat_completions`. The local transcript remains authoritative for audit, compaction, session rotation, and recovery. |
 | `responses_context_management` | Provider-side Responses context policy. `compaction` sends OpenAI's token-based compaction array; `ark_context_edit` sends Volcengine Ark's object-shaped `context_management.edits` policy; empty/`disabled` omits provider context management. DeepSeek does not support provider-side context management. This policy is independent from local historical state/tool-result pruning. |
@@ -858,8 +874,8 @@ Official references: [model capabilities and limits](https://api-docs.deepseek.c
 An optional decision model that answers fixed-choice questions (choice, yes/no,
 box in an image) inside deterministic workflows. It is separate from the main
 model: it returns typed answers without planning or user-facing text. It is off
-by default; turning it on requires `api_key`. When it is off, workflows with a
-main-model decision keep using it.
+by default; turning it on requires `api_key`. When it is off, the helper
+model handles the checks in the table below on its own.
 One provider is active at a time; its key is independent of the main model key.
 The following providers are supported:
 
@@ -868,17 +884,17 @@ The following providers are supported:
 - `openai`: OpenAI's Decisions API (GPT-6 Luna, public beta). Answers choice
   and yes/no (predicate) questions but has no box answer, so the tap-target
   decisions (`app_search`, `paste_menu`, the Android search field) always stay
-  with the main model.
+  with the helper model.
 - `gemini`: Google's Gemini Decisions API (`gemini-decision-1`). Answers
   choice, yes/no, and score questions but has no box answer, so the same
-  tap-target decisions stay with the main model.
+  tap-target decisions stay with the helper model.
 - `openrouter`: OpenRouter's native `/api/alpha/decisions` API. The default is
   Jev (`~typesafe/jev-latest`), which currently resolves to Jev 1.14 and answers
   choice, yes/no, score, and box questions. Other models are drawn from the
   [Decisions model catalog](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly).
   Entries that only serve Extractions are excluded. Non-Jev models and Jev
   versions before 1.14 omit box questions, leaving tap-target decisions to the
-  main model. Screenshot decisions require image input; unsupported
+  helper model. Screenshot decisions require image input; unsupported
   capabilities retain the existing fallback behavior. The native Decisions
   endpoint is currently an alpha API.
 
@@ -889,7 +905,7 @@ The following providers are supported:
 | `api_key`        | empty                        | Provider API key. Config Web treats it as write-only and reports `has_api_key`. |
 | `base_url`       | provider default             | Provider endpoint; must be an absolute `http(s)` URL. Defaults to `https://api.typesafe.ai/v1`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, or `https://openrouter.ai/api/alpha`. |
 | `model`          | provider default             | Decision model name. Defaults to `jev-preview` (Jev 1.14, which box questions need), `gpt-6-luna`, `gemini-decision-1`, or `~typesafe/jev-latest`. |
-| `min_confidence` | `0.8`                        | Answers below this confidence (0 to 1) are handed back to the main model. A yes/no answer counts as confident at `p >= min_confidence` or `p <= 1 - min_confidence`. `0` selects the default. |
+| `min_confidence` | `0.8`                        | Answers below this confidence (0 to 1) are handed back to the helper model. A yes/no answer counts as confident at `p >= min_confidence` or `p <= 1 - min_confidence`. `0` selects the default. |
 
 ```toml
 [model_settings.decision]
@@ -908,25 +924,21 @@ api_key = "sk-or-..."
 # base_url = "https://openrouter.ai/api/alpha"
 ```
 
-The decisions below ask both models at once when the decision model is enabled,
-except screen analysis with `req.InsertionBefore` set: that path compares two
-frames on the main model and bypasses the decision model. For racing decisions, a decision-model answer that
-reaches `min_confidence` is used as soon as it arrives and the main-model call
-is canceled; otherwise the main model's answer is used, so an unsure decision
-model adds no latency. When the main-model call fails, the decision model is
-still awaited and its confident answer is used. `screen_analysis` merges answers
-instead: after the main model succeeds, it waits at most two seconds for the
-decision model. A timeout, failure, or low confidence leaves the main-model answer
-unchanged. If the main-model call fails, it returns that error without waiting
-for or using the decision-model answer.
+When enabled, the decision model runs alongside the helper for the checks below.
+The first successful helper answer or confident decision-model answer wins.
+If the helper fails, the Agent still waits for a confident decision-model answer.
+`screen_analysis` instead uses the helper's transcription and waits up to two
+seconds for the decision model to refine its flags. If the helper fails, this
+check returns the error immediately. When `req.InsertionBefore` is set, the
+helper compares two frames without consulting the decision model.
 
 | Op in the log           | Decision                                          | What the decision model may decide       |
 | ----------------------- | ------------------------------------------------- | ---------------------------------------- |
 | `ime_probe`             | Input method state after typing the probe letter  | The state                                |
 | `probe_cleanup`         | Whether the probe letter is still in the field    | Whether to delete it                     |
-| `screen_analysis`       | Whether the entered text matched and composition is pending | Only confident match and pending flags merge; wait at most two seconds after the main model succeeds. Field text always comes from the main model; `req.InsertionBefore` bypasses the decision model |
-| `app_search`            | Direct app result on the search page, and its tap point | Only a confident "found" with a confident tap box; "not found" always goes to the main model |
-| `app_open_confirmation` | Whether the app opened                            | Only a confident "opened"; otherwise the main model decides |
+| `screen_analysis`       | Whether the entered text matched and composition is pending | Only confident match and pending flags merge; field text always comes from the helper |
+| `app_search`            | Direct app result on the search page, and its tap point | Only a confident "found" with a confident tap box; "not found" always goes to the helper |
+| `app_open_confirmation` | Whether the app opened                            | Only a confident "opened"; otherwise the helper decides |
 | `android_search_entry`  | Whether Android launcher search opened            | The answer and the search field position |
 | `paste_menu`            | The Paste action in the long-press menu           | The tap point                            |
 
@@ -938,13 +950,13 @@ model.
 
 `app_open_confirmation` trusts only "opened": Jev was confidently wrong saying
 "not opened" on app-switch transitions (dimmed screen, "opening app" overlay),
-and never wrong saying "opened". Otherwise the main model compares the search
+and never wrong saying "opened". Otherwise the helper model compares the search
 page the result was tapped on with the screen after the tap and answers
 whether the screen left the search page, without having to recognize the app:
 Settings reopening on its own search page and Safari's start page read as "not
 opened" from the second screenshot alone. `app_search` trusts only "found": a
 screenshot taken before the results settle, or after the app already opened,
-reads as "not found", and the main model then rechecks.
+reads as "not found", and the helper model then rechecks.
 
 The `step_gate` op is different: it has no main-model counterpart. It checks
 a multi-step `quick_action` between steps. A step in `quick_actions.json` may
@@ -972,7 +984,7 @@ bounded at 4 seconds; a request that fails or times out counts as unchecked.
 Every decision writes one Agent log line under the `decision` component:
 `op=... provider=... dm={...} conf=... llm={...} agree=... dm_ms=... llm_ms=... fallback=...`,
 where `dm` is the decision model's answer; `llm` and `agree` are filled in
-when the main model's answer was also used.
+when the helper model's answer was also used.
 
 Each user turn also asks the decision model once, from the utterance text
 and the exchange before it (the previous request, the tools it used and the
@@ -999,7 +1011,7 @@ When the user speaks over a background-task result in a realtime session,
 their words are judged once they are transcribed (`interrupted_report`): do
 they still want the rest of the result? Like the decisions in the table, both
 models are asked and a confident decision-model answer wins; without a
-decision model the main model answers alone, bounded at 8 seconds. The answer
+decision model the helper model answers alone, bounded at 8 seconds. The answer
 is "wanted", "unwanted", or "unsure", and a failed request counts as unsure.
 The result text and the user's words are sent to the model providers. See
 [Realtime Voice](realtime-voice.md) for what each answer does.
@@ -1049,8 +1061,10 @@ offline; it reads the key from `TYPESAFE_API_KEY`.
 ## `[voice_settings.realtime]`
 
 This section selects a named realtime provider record used after a GPIO wakeup.
-The shipped profile selects Qwen Realtime using `$DASHSCOPE_API_KEY`. You can
-also enter a key in Config Web. An explicit `input_mode = "stt"` keeps Classic
+The shipped profile prefers Qwen Live when configured. Set `DASHSCOPE_WORKSPACE_ID`
+to the Beijing workspace ID and `DASHSCOPE_API_KEY` to its matching key,
+or enter both in Config Web.
+An explicit `input_mode = "stt"` keeps Classic
 active even when a Realtime key is available. In Realtime mode, the daemon
 streams microphone PCM to the selected adapter and plays its
 response PCM through the board audio path.
@@ -1059,7 +1073,7 @@ Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen, Speko S2S, OpenAI Realtime, Google Gemini Live, xAI Grok Voice, Moss Live, and Volcengine Seed Realtime.
+The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, and Volcengine Seed Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
@@ -1067,10 +1081,12 @@ base instruction; it does not replace it.
 | Field | Default | Description |
 | ----- | ------- | ----------- |
 | `provider` | `qwen` | Named `[voice_settings.realtime.providers.<name>]` record. Bare adapter types remain accepted for compatibility. |
-| `enable_speech_emotion` | `true` | Enable realtime speech emotion (sent to Qwen). When omitted, the daemon sends `true`; set `false` to disable it. |
 | `input_audio_format` / `output_audio_format` | `pcm` | Audio formats accepted by the realtime API. |
 
-Legacy Qwen `turn_detection*` fields under this section are migrated to the selected Qwen provider record when the configuration is loaded or next saved.
+Existing `qwen` records now use [Qwen Live](https://help.aliyun.com/zh/model-studio/qwen-audio-live-api-reference).
+Known old model and voice defaults and Qwen VAD settings are removed on the
+next save. Check custom model, voice and gateway values for Live compatibility.
+Without a valid workspace ID or a custom endpoint, automatic mode skips Qwen.
 
 ## `[voice_settings.realtime.providers.<name>]`
 
@@ -1082,11 +1098,9 @@ Realtime provider records follow the same named-record pattern as
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
-model = "qwen-audio-3.0-realtime-plus"
-region = "cn-beijing"
-voice = "longanqian"
-turn_detection = "smart_turn_v2"
-turn_detection_threshold = 0.5
+workspace_id = "ws-example"
+model = "qwen-audio-4.0-realtime-preview"
+voice = "zhixia"
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -1107,10 +1121,8 @@ voice = "Puck"
 [voice_settings.realtime.providers.openai-gateway]
 type = "openai"
 api_key = "$OPENAI_API_KEY"
-model = "gpt-realtime"
-endpoint = "wss://gateway.example/v1/realtime"
-realtime_protocol = "legacy"
-voice = "alloy"
+model = "gpt-live-1.1"
+voice = "marin"
 
 [voice_settings.realtime.providers.moss-main]
 type = "moss"
@@ -1127,6 +1139,20 @@ voice = "zh_female_xiaohe_jupiter_bigtts"
 provider = "speko-main"
 ```
 
+To use [GPT-Live](https://developers.openai.com/api/docs/guides/live), select
+`provider = "openai-gateway"` above. The `openai` adapter now connects to
+`wss://api.openai.com/v1/live/sessions`. The model and voice shown are the
+defaults. Old `gpt-realtime*` models and Realtime-only voices fall back to
+these defaults. The GA/legacy selector and VAD settings are retired. A custom
+gateway must support Live; the adapter keeps its host and changes the standard
+`/v1/realtime` path to `/v1/live/sessions`.
+
+Configure the main model for Worker execution. [GPT-Live, Qwen Live and
+Moss Live](realtime-voice.md) use client delegation without any foreground
+tools. Other realtime providers expose only `delegate` and use the same helper
+model for routing. Missing backend credentials
+do not transfer device tools to the voice model.
+
 To use [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md),
 select `provider = "seed"` above or choose **Volcengine · Doubao Seed Realtime**
 in Config Web. Use a **Volcengine Speech API key**, not an Ark model key.
@@ -1142,18 +1168,11 @@ for both task reports and voice notifications, without another user turn.
 | `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, or `volcengine`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
-| `voice` | Qwen | The default voice is `Tina` for `qwen3.8-omni-flash-realtime` and `longanqian` for older models. |
-| `workspace_id` / `region` | Qwen | Optional DashScope routing settings. |
-| `turn_detection` | Qwen | Choose `smart_turn_v2` (default), `smart_turn`, or `server_vad` in the provider's Advanced Settings. On `qwen3.8-omni-flash-realtime`, both smart modes use `semantic_vad`. `server_vad` ends a turn after a fixed silence. On older models, the smart modes judge whether the utterance is semantically complete and ignore fillers. `smart_turn_v2` adds conversation context to filter nearby speech. |
-| `turn_detection` | OpenAI | OpenAI turn detector: `semantic_vad` (default) or `server_vad`. `semantic_vad` uses a turn detection model to judge whether the user has finished, so a trailing "uhm" waits longer. |
-| `turn_detection_threshold` | Qwen and OpenAI `server_vad` | Optional detection threshold; lower is more sensitive. Qwen accepts [-1, 1], OpenAI [0, 1]. Leave unset to use the service default. |
-| `turn_detection_silence_ms` | Qwen and OpenAI `server_vad` | Optional silence duration before the service completes a turn; leave unset to use the service default. Not sent in the Qwen smart modes. |
-| `turn_detection_eagerness` | OpenAI `semantic_vad` | `auto` (default, same as `medium`), `low`, `medium`, or `high`. `low` lets the user take their time; `high` ends turns sooner. Settings for the mode that is not selected stay stored but are not sent. |
+| `model` / `voice` | Qwen Live | Foreground model: `qwen-audio-4.0-realtime-preview` (default, duplex) or `qwen-audio-3.1-realtime-flash`. The adapter defaults to `zhixia`. The URL always selects `qwen-audio-3.1-live`. |
+| `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
-| `realtime_protocol` | OpenAI | OpenAI Realtime wire schema: empty or `ga` (default) uses the current GA session payload; `legacy` (alias `beta`) uses the older `modalities`, `input_audio_format`, and `output_audio_format` fields required by some compatible gateways. Set this explicitly; the endpoint URL is never used to infer the protocol. |
-| `use_backend_agent` | realtime mode (`[voice_settings.realtime]`) | Controls tool ownership for every realtime provider, including Moss Live. `true` enables the backend agent and exposes its communication tools (`*_agent_task`). `false` gives the realtime model the supported runtime tools directly, including `shell`, instead of task delegation tools. When omitted, the runtime enables delegation only if the backend model (`[model_settings.model]`) has a usable credential or needs none. This setting does not control provider reasoning. |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |

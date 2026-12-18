@@ -117,32 +117,6 @@ func TestConfigMeta_VoiceProviderRulesKeyOnRecordType(t *testing.T) {
 	}
 }
 
-func TestConfigMeta_TurnDetectionFieldsAreAdvanced(t *testing.T) {
-	idx := fieldIndex(t)
-	for _, path := range []string{
-		"voice_model_providers.turn_detection",
-		"voice_model_providers.turn_detection_threshold",
-		"voice_model_providers.turn_detection_silence_ms",
-		"voice_model_providers.turn_detection_eagerness",
-	} {
-		field, ok := idx[path]
-		if !ok {
-			t.Errorf("missing metadata field %s", path)
-			continue
-		}
-		if !field.Advanced {
-			t.Errorf("%s must be under Advanced Settings", path)
-		}
-	}
-	turn := idx["voice_model_providers.turn_detection"]
-	if turn.Widget != WidgetSelect || turn.Default != DefaultConfig().VoiceModel.TurnDetection {
-		t.Errorf("turn detection metadata = %+v, want select defaulting to %q", turn, DefaultConfig().VoiceModel.TurnDetection)
-	}
-	if threshold := idx["voice_model_providers.turn_detection_threshold"]; threshold.Widget != WidgetNumber || !threshold.Nullable {
-		t.Errorf("turn detection threshold metadata = %+v, want nullable number", threshold)
-	}
-}
-
 // The flat sections keep only the reference plus the genuinely global settings.
 // Leaving the per-provider fields here too would give every credential two
 // editors that disagree.

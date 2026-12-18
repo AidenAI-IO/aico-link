@@ -58,11 +58,12 @@ model = "${CONFIG_WEB_ALICLOUD_TTS_MODEL:-qwen3-tts-flash-realtime}"
 [voice_settings.classic.tts]
 provider = "alicloud"
 
-# Realtime: Qwen (C group). An empty endpoint selects the provider default.
+# Qwen Live (C group). A custom gateway can replace the Beijing workspace route.
 [voice_settings.realtime.providers.qwen]
 type = "qwen"
 api_key = "${CONFIG_WEB_QWEN_API_KEY}"
-endpoint = "${CONFIG_WEB_QWEN_REALTIME_ENDPOINT:-}"
+workspace_id = "${CONFIG_WEB_QWEN_WORKSPACE_ID:-}"
+endpoint = "${CONFIG_WEB_QWEN_LIVE_ENDPOINT:-}"
 
 [voice_settings.realtime]
 provider = "qwen"

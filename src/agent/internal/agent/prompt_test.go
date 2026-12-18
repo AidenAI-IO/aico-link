@@ -20,7 +20,7 @@ import (
 )
 
 func testPromptProfile(cfg AgentConfig) RoleProfile {
-	return buildProfile(cfg, NewSkillManager(NewSkillIndex()), nil, agentRoleRules())
+	return buildProfile(cfg, NewSkillManager(NewSkillIndex()), nil, deviceCLIRoleRules())
 }
 
 func newPromptTestContextManager(t *testing.T) *contextmanager.ContextManager {
@@ -45,14 +45,6 @@ func TestRolePromptCarriesNoDate(t *testing.T) {
 	}
 }
 
-func TestRolePromptRoutesDeviceControlThroughCLI(t *testing.T) {
-	rt := NewRuntimeWithDeps(Config{ConfigDir: t.TempDir()}, nil, nil, nil, NewSkillIndex())
-	prompt := rt.buildAgentProfile(rt.skills, nil, "").SystemPrompt
-	if strings.Contains(prompt, "device-operator") || !strings.Contains(prompt, deviceCLICommandReference) {
-		t.Fatal("runtime prompt must route device work through the inline Device CLI reference")
-	}
-}
-
 func TestConactFoldGuidanceFollowsSessionEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -60,8 +52,7 @@ func TestConactFoldGuidanceFollowsSessionEligibility(t *testing.T) {
 		want bool
 	}{
 		{name: "backend", want: true},
-		{name: "realtime with backend", cfg: Config{InputMode: "realtime", VoiceModel: VoiceModelConfig{UseBackendAgent: true}}, want: true},
-		{name: "standalone realtime", cfg: Config{InputMode: "realtime"}},
+		{name: "realtime", cfg: Config{InputMode: "realtime"}, want: true},
 		{name: "headless benchmark", cfg: Config{Benchmark: BenchmarkConfig{Headless: true}}},
 		{name: "scripted benchmark", cfg: Config{Benchmark: BenchmarkConfig{MockTools: true}}},
 	} {
@@ -212,9 +203,8 @@ func TestJqCommandFormPatternMatchesInvocationsNotProse(t *testing.T) {
 }
 
 func TestRolePromptIncludesConfiguredResponseLocaleInSystemPrompt(t *testing.T) {
-	manager := NewSkillManager(NewSkillIndex())
-	zh := buildProfile(AgentConfig{Locale: "zh-CN"}, manager, nil, agentRoleRules())
-	en := buildProfile(AgentConfig{Locale: "en-US"}, manager, nil, agentRoleRules())
+	zh := testPromptProfile(AgentConfig{Locale: "zh-CN"})
+	en := testPromptProfile(AgentConfig{Locale: "en-US"})
 
 	if zh.SystemPrompt == en.SystemPrompt {
 		t.Fatalf("system prompt did not change with locale:\nzh=%q\nen=%q", zh.SystemPrompt, en.SystemPrompt)
@@ -464,56 +454,6 @@ func TestCombinedAgentInstructionFallsBackWhenEmpty(t *testing.T) {
 	}
 }
 
-func TestRolePromptsGuideSkillCatalogAndPreloadedSkills(t *testing.T) {
-	index := NewSkillIndex()
-	index.skills["planner"] = &SkillDefinition{Name: "planner", Description: "Plan before acting", Instructions: "Make a plan."}
-	manager := NewSkillManager(index)
-	profile := buildProfile(AgentConfig{}, manager, nil, agentRoleRules())
-
-	if !strings.Contains(profile.SystemPrompt, "- planner: Plan before acting") {
-		t.Fatalf("system prompt missing configured skill summary:\n%s", profile.SystemPrompt)
-	}
-}
-
-func TestRolePromptPrioritizesClearlyVisibleAppTargetOverOpenApp(t *testing.T) {
-	profile := testPromptProfile(AgentConfig{})
-	for _, expected := range []string{
-		"inspect the latest screenshot first",
-		"you MUST call touch_gesture",
-		"overrides any general preference for open_app or system search",
-		"Call open_app with a semantic app name only when the target is not clearly and reliably tappable",
-	} {
-		if !strings.Contains(profile.SystemPrompt, expected) {
-			t.Fatalf("system prompt missing visible app-target rule %q:\n%s", expected, profile.SystemPrompt)
-		}
-	}
-	if strings.Contains(profile.SystemPrompt, "For app launch requests, call open_app with a semantic app name") {
-		t.Fatalf("system prompt retained unconditional open_app rule:\n%s", profile.SystemPrompt)
-	}
-}
-
-func TestRolePromptRequiresVerifiedAppLaunchCompletion(t *testing.T) {
-	profile := testPromptProfile(AgentConfig{})
-	for _, expected := range []string{
-		"report completion only after post-action verification",
-		"require screen_changed=true or equivalent visual confirmation",
-		"ok=true only confirms that the OS accepted the launch",
-		"screen_changed=false or an omitted screen_changed field without visual confirmation is not proof",
-	} {
-		if !strings.Contains(profile.SystemPrompt, expected) {
-			t.Fatalf("system prompt missing launch verification rule %q:\n%s", expected, profile.SystemPrompt)
-		}
-	}
-	for _, outdated := range []string{
-		"success from the matching direct tool is enough",
-		"treat the launch as complete unless the user requested additional actions",
-	} {
-		if strings.Contains(profile.SystemPrompt, outdated) {
-			t.Fatalf("system prompt retained unverified launch completion rule %q:\n%s", outdated, profile.SystemPrompt)
-		}
-	}
-}
-
 func TestRolePromptOmitsRuntimeAndMemoryContext(t *testing.T) {
 	profile := testPromptProfile(AgentConfig{})
 
@@ -565,7 +505,7 @@ func TestStateHookInjectsUTGLandmarksOnlyAtConversationStart(t *testing.T) {
 	}
 }
 
-func TestStateHookDoesNotInjectUTGLandmarksInStandaloneRealtime(t *testing.T) {
+func TestRealtimeWorkerGetsUTGLandmarks(t *testing.T) {
 	cfg := Config{ConfigDir: t.TempDir(), InputMode: "realtime"}
 	runtime := NewRuntimeWithDeps(cfg, nil, nil, &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
 	if err := saveSkillUTG(skillUTGPath(cfg, runtime.devicePlatformFromState()), skillUTG{Nodes: map[string]*utgNode{
@@ -575,15 +515,16 @@ func TestStateHookDoesNotInjectUTGLandmarksInStandaloneRealtime(t *testing.T) {
 	}
 	manager := newPromptTestContextManager(t)
 	runtime.contextManager = manager
-	manager.AddAppendMessageHook(runtime.foregroundStateHook(manager))
+	manager.AddAppendMessageHook(runtime.workerStateHook(manager))
 	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "Hello"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, msg := range manager.CloneMessageList() {
-		if strings.Contains(msg.Content, "Optional Skill-UTG landmarks") {
-			t.Fatalf("standalone realtime injected a UTG banner: %q", msg.Content)
+		if msg.Role == messages.MessageRoleState && strings.Contains(msg.Content, "phone_home") {
+			return
 		}
 	}
+	t.Fatal("realtime Worker did not receive device landmarks")
 }
 
 // The inline reference replaces a skill_read before App commands, so a flag

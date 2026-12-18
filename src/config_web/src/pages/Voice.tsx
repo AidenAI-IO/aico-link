@@ -28,7 +28,7 @@ export const KINDS = {
     records: 'voice_model_providers',
     ref: 'voice_model',
     mode: 'realtime',
-    prefs: ['use_backend_agent'],
+    prefs: [],
   },
   stt: { records: 'stt_providers', ref: 'stt', mode: 'stt', prefs: ['language'] },
   tts: { records: 'tts_providers', ref: 'tts', mode: 'stt', prefs: ['speed'] },

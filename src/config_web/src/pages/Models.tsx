@@ -146,6 +146,7 @@ export async function selectModel(
   const previousRecord = config?.model_providers?.[previous];
   const targetRecord = config?.model_providers?.[provider];
   const previousType = previousRecord?.type || previous;
+  if (previous !== provider && config?.model?.helper_model) selection.helper_model = null;
   if (
     config?.model?.api_mode &&
     previous !== provider &&
@@ -695,7 +696,7 @@ export function ProvidersPage(props: PageProps) {
     </div>
   );
 }
-/** Combobox model field: type to filter the provider catalogue (decision-model style). */
+/** Both model IDs use the selected provider's catalogue and credentials. */
 function MainModelField({
   props,
   saver,
@@ -774,6 +775,24 @@ function MainModelField({
           return outcome;
         }}
       />
+      {!switching && (
+        <ValueField
+          key={`helper:${provider}`}
+          label={msg('config.fields.model.helper_model.label', '辅助模型')}
+          saved={model.helper_model}
+          action="helper-model"
+          placeholder={String(model.model || resolve(msg('model.main', '主模型')))}
+          description={msg(
+            'config.fields.model.helper_model.help',
+            '处理委派路由、视觉判断、记忆和摘要。请选择支持图像和 JSON 的模型，留空时使用主模型。',
+          )}
+          suggestions={suggestions}
+          showAllOnFocus
+          onCommit={(value) =>
+            saver.change('model.helper_model', { model: { helper_model: value || null } })
+          }
+        />
+      )}
     </>
   );
 }
@@ -841,7 +860,7 @@ export function DecisionPage(props: PageProps) {
       <Group
         note={msg(
           'model.decision_enabled_help',
-          '开启后，固定流程里的判断同时问决策模型和主模型，决策模型有把握时直接采用，否则用主模型的结果。',
+          '开启后，固定流程里的判断同时问决策模型和辅助模型，优先采用决策模型有把握的答案。',
         )}
       >
         <ConfigField
@@ -923,7 +942,7 @@ export function DecisionPage(props: PageProps) {
           inline
           description={msg(
             'model.decision_min_confidence_help',
-            '低于该值的判断交回主模型，默认 0.8',
+            '低于该值的判断交回辅助模型，默认 0.8',
           )}
           label={msg('model.decision_min_confidence', '最低置信度')}
           saved={decision.min_confidence}

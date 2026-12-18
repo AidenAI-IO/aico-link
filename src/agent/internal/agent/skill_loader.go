@@ -45,8 +45,8 @@ func NewSkillIndex() *SkillIndex {
 	}
 }
 
-// LoadSkillsFromDirs scans the given directories for SKILL.md files
-// and builds an index with name + description only (progressive disclosure phase 1)
+// LoadSkillsFromDirs indexes each SKILL.md, including its instruction body.
+// The prompt builder selects which instructions to expose up front.
 func LoadSkillsFromDirs(dirs []string) (*SkillIndex, error) {
 	index := NewSkillIndex()
 

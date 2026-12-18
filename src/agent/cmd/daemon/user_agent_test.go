@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,77 +149,13 @@ func TestUserAgentModeSwitchReleasesIdleRealtimeTextConnection(t *testing.T) {
 	}
 }
 
-func TestUserAgentUsesExistingQueueAndActionSchemaInBothModes(t *testing.T) {
-	cfg := agent.DefaultConfig()
-	cfg.ConfigDir = t.TempDir()
-	cfg.Model.Provider = "fake"
-	cfg.Model.Model = "fake"
-	cfg.QuickCapture.Enabled = new(bool)
-	runtime, err := agent.NewUserAgent(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer runtime.Close()
-	server := agent.NewServer(runtime, ":0")
-	defer server.Close()
-	lifecycle := newInputLifecycle(runtime, server)
-	lifecycle.classicVoiceDisabled = true
-	lifecycle.runVoice = func(_ agent.Config, _ *agent.AudioDialog, shutdown chan os.Signal, stop <-chan struct{}) {
-		select {
-		case <-shutdown:
-		case <-stop:
-		}
-	}
-	if err := lifecycle.Start(cfg); err != nil {
-		t.Fatal(err)
-	}
-	defer lifecycle.Close()
-	tasks := lifecycle.tasks
-	queue := tasks.DeliveryQueue()
-	if queue == nil {
-		t.Fatal("daemon did not reuse the existing EventQueue")
-	}
-	var classicAction map[string]any
-	for _, tool := range classicTaskTools(runtime, tasks) {
-		if tool.Name() == realtimeResponseUserActionTool {
-			classicAction = tool.(classicTaskTool).ArgsSchema()
-		}
-	}
-	next := cfg
-	next.InputMode = "realtime"
-	next.VoiceModel.UseBackendAgent = true
-	var realtimeAction map[string]any
-	for _, definition := range realtimeVoiceToolDefinitions(next, runtime) {
-		if definition.Name == realtimeResponseUserActionTool {
-			if err := json.Unmarshal(definition.Parameters, &realtimeAction); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if classicAction == nil || !reflect.DeepEqual(classicAction, realtimeAction) {
-		t.Fatalf("Classic and Realtime must share the same Worker continuation schema, got %v and %v", classicAction, realtimeAction)
-	}
-	// Equality alone would accept both adapters losing the same field.
-	properties, _ := classicAction["properties"].(map[string]any)
-	required, _ := classicAction["required"].([]any)
-	for _, field := range []string{"action_id", "goal_revision"} {
-		if _, ok := properties[field]; !ok || !slices.Contains(required, any(field)) {
-			t.Errorf("continuation requires %s", field)
-		}
-	}
-	if lifecycle.tasks != tasks || tasks.DeliveryQueue() != queue {
-		t.Fatal("engine selection replaced the task queue")
-	}
-}
-
-func TestUserAgentMossMatchesRealtimeToolsWithSharedWorkers(t *testing.T) {
+func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 	cfg := agent.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
 	cfg.InputMode = "realtime"
 	cfg.Model.Provider = "fake"
-	cfg.VoiceModel.Provider = "moss-main"
-	cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"moss-main": {Type: "moss"}}
-	cfg.VoiceModel.UseBackendAgent = true
+	cfg.VoiceModel.Provider = "Voice"
+	cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: "moss"}}
 	r, err := agent.NewUserAgent(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -235,41 +168,32 @@ func TestUserAgentMossMatchesRealtimeToolsWithSharedWorkers(t *testing.T) {
 	defer tasks.Close()
 	r.SetWorkerTasks(tasks, classicTaskTools(r, tasks)...)
 
-	for _, backend := range []bool{true, false} {
-		cfg.VoiceModel.UseBackendAgent = backend
-		reference := cfg
-		reference.VoiceModel.Provider = "gemini"
-		session, executor := realtimeSessionSetup(cfg, r, tasks, false)
-		want := realtimeProviderSessionConfig(reference, r)
-		if !reflect.DeepEqual(session.Tools, want.Tools) {
-			t.Fatalf("Moss and Gemini differ in tools with use_backend_agent=%t", backend)
-		}
-		reference.VoiceModel.Provider = "volcengine"
-		if session.Instructions != realtimeProviderSessionConfig(reference, r).Instructions {
-			t.Fatalf("Moss and Seed differ in voice-only instructions with use_backend_agent=%t", backend)
-		}
-		if containsRealtimeVoiceTool(session.Tools, realtimeCreateTaskTool) != backend ||
-			containsRealtimeVoiceTool(session.Tools, "shell") == backend {
-			t.Fatalf("wrong tool ownership with use_backend_agent=%t", backend)
-		}
-		var schedules int
-		for _, tool := range session.Tools {
-			if tool.Name == "schedule" {
-				schedules++
+	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine"} {
+		t.Run(provider, func(t *testing.T) {
+			cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: provider}}
+			session, executor := realtimeSessionSetup(cfg, r, tasks, false)
+			if session.InputSampleRate != 0 || session.OutputSampleRate != 0 || session.Voice != cfg.VoiceModel.Voice {
+				t.Fatal("provider adapters own the default audio rates and voice")
 			}
-		}
-		if schedules != 1 {
-			t.Fatalf("got %d schedule declarations, want one", schedules)
-		}
-		if backend {
-			output := executor.call(context.Background(), realtimeCreateTaskTool, `{"task":"prepare report"}`)
-			var created agenttask.Task
-			if err := json.Unmarshal([]byte(output), &created); err != nil || created.ID == "" {
-				t.Fatalf("create_agent_task result: %s", output)
+			if executor.tasks != tasks {
+				t.Fatal("lost the shared Worker manager")
 			}
-		} else if output := executor.call(context.Background(), "shell", `{"command":"printf moss-shell-ok"}`); !strings.Contains(output, "moss-shell-ok") {
-			t.Fatalf("shell result: %s", output)
-		}
+			switch provider {
+			case "moss", "qwen", "openai":
+				if !executor.clientDelegation || len(session.Tools) != 0 {
+					t.Fatal("Live must use delegation without registering any foreground tools")
+				}
+			default:
+				if executor.clientDelegation || len(session.Tools) != 1 || session.Tools[0].Name != realtimeDelegateTool {
+					t.Fatalf("expected only the delegation function, got %+v", session.Tools)
+				}
+			}
+			for _, name := range []string{"get_current_time", "recall_memory", "end_conversation", realtimeCreateTaskTool, realtimeQueryTaskTool, realtimeUpdateTaskTool, realtimeCancelTaskTool} {
+				if strings.Contains(session.Instructions, name) {
+					t.Fatalf("instructions refer to unavailable tool %s", name)
+				}
+			}
+		})
 	}
 }
 
@@ -581,36 +505,6 @@ func TestReaderKeepsOwedAcksAcrossAReopenedQueue(t *testing.T) {
 	}
 }
 
-func TestUserAgentRecallMemoryDescriptionIncludesNotificationsAndScreenSnapshots(t *testing.T) {
-	findRecallDesc := func(cfg agent.Config) string {
-		for _, def := range realtimeVoiceToolDefinitions(cfg, nil) {
-			if def.Name == "recall_memory" {
-				return def.Description
-			}
-		}
-		return ""
-	}
-
-	backendDesc := findRecallDesc(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: true}})
-	if backendDesc == "" {
-		t.Fatal("recall_memory definition missing from User Agent tools")
-	}
-	if want := agent.RecallMemoryDescription(false); backendDesc != want {
-		t.Fatalf("backend-mode recall_memory description mismatch:\ngot:  %q\nwant: %q", backendDesc, want)
-	}
-	if strings.Contains(backendDesc, "use shell") {
-		t.Fatalf("backend-mode recall_memory description should not tell foreground to use shell: %q", backendDesc)
-	}
-	if !strings.Contains(backendDesc, "create_agent_task") || !strings.Contains(backendDesc, "memory_scope=temporary") || !strings.Contains(backendDesc, "screen_snapshot") {
-		t.Fatalf("backend-mode recall_memory description missing expected guidance: %q", backendDesc)
-	}
-
-	directDesc := findRecallDesc(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: false}})
-	if want := agent.NewRecallMemoryTool(nil).Description(); directDesc != want {
-		t.Fatalf("non-backend recall_memory description drifted from RecallMemoryTool:\ngot:  %q\nwant: %q", directDesc, want)
-	}
-}
-
 // classicReportFixture is a Classic lifecycle with a queue-backed task
 // manager and a scripted speaker.
 type classicReportFixture struct {
@@ -709,9 +603,9 @@ func (f *classicReportFixture) notices(text string) int {
 
 func shortenClassicReportRetries(t *testing.T) {
 	t.Helper()
-	retry, action := classicReportRetryDelay, classicReportActionRetryDelay
+	retry := classicReportRetryDelay
 	classicReportRetryDelay = 10 * time.Millisecond
-	t.Cleanup(func() { classicReportRetryDelay, classicReportActionRetryDelay = retry, action })
+	t.Cleanup(func() { classicReportRetryDelay = retry })
 }
 
 // With a speaker, a Classic result is delivered only after it played: it
@@ -772,133 +666,6 @@ func TestClassicReportIsDeliveredOnlyAfterPlayback(t *testing.T) {
 	}
 }
 
-// A request for the user's action is told before an ordinary result, is marked
-// as prompted only once it played, and is never counted as delivered for
-// failing to play.
-func TestClassicActionRequestIsToldFirstAndNeverGivenUp(t *testing.T) {
-	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
-		if prompt == "log in" {
-			return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
-		}
-		return "unique report", nil
-	})
-	t.Run("order and prompt timing", func(t *testing.T) {
-		f := newClassicReportFixture(t, runner)
-		f.create(t, "report")
-		f.create(t, "log in")
-		var mu sync.Mutex
-		var spoken []string
-		promptedEarly := false
-		f.c.speakReport = func(_ context.Context, text string) error {
-			mu.Lock()
-			defer mu.Unlock()
-			spoken = append(spoken, text)
-			for _, task := range f.tasks.PendingUserActionTasks() {
-				if strings.Contains(text, "authentication") && f.tasks.ActionDelivery(task.ID, task.PendingUserAction.ID) != agenttask.ActionNeedsPrompt {
-					promptedEarly = true
-				}
-			}
-			return nil
-		}
-		defer f.run(t)()
-		deadline := time.Now().Add(4 * time.Second)
-		for time.Now().Before(deadline) {
-			mu.Lock()
-			n := len(spoken)
-			mu.Unlock()
-			if n >= 2 {
-				break
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if len(spoken) != 2 || !strings.Contains(spoken[0], "authentication") || !strings.Contains(spoken[1], "unique report") {
-			t.Fatalf("spoken=%q, want the action request first", spoken)
-		}
-		if promptedEarly {
-			t.Fatal("action request was marked prompted before it played")
-		}
-	})
-	t.Run("never given up", func(t *testing.T) {
-		shortenClassicReportRetries(t)
-		// Long enough that no attempt follows the ones counted below.
-		classicReportActionRetryDelay = time.Minute
-		f := newClassicReportFixture(t, runner)
-		f.create(t, "log in")
-		var mu sync.Mutex
-		calls := 0
-		f.c.speakReport = func(context.Context, string) error {
-			mu.Lock()
-			defer mu.Unlock()
-			calls++
-			return errors.New("playback failed")
-		}
-		defer f.run(t)()
-		time.Sleep(2500 * time.Millisecond)
-		mu.Lock()
-		defer mu.Unlock()
-		if calls != realtimeTaskUpdateTellings {
-			t.Fatalf("attempts=%d, want %d before the slow retry", calls, realtimeTaskUpdateTellings)
-		}
-		if len(f.q.ListPending()) != 1 {
-			t.Fatal("action request left the queue without playing")
-		}
-		for _, task := range f.tasks.PendingUserActionTasks() {
-			if f.tasks.ActionDelivery(task.ID, task.PendingUserAction.ID) != agenttask.ActionNeedsPrompt {
-				t.Fatal("action request was marked prompted without playing")
-			}
-		}
-	})
-}
-
-// An action request leaves the batch as soon as idle playback starts, but its
-// queue record stays pending until settlement. A session that prepares in
-// that window must not choose the same request again.
-func TestClassicActionRequestIsNotPreparedAgainWhileSpeaking(t *testing.T) {
-	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
-		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
-	})
-	f := newClassicReportFixture(t, runner)
-	f.create(t, "log in")
-	f.c.speakReport = func(context.Context, string) error { return nil }
-	reports := f.c.classicReportState()
-	delivery := followDeliveryQueue(nil, f.tasks)
-
-	f.c.mu.Lock()
-	next := f.c.prepareClassicReports(context.Background(), delivery, reports)
-	f.c.mu.Unlock()
-	if next == nil || len(next.told) != 1 || next.told[0].PendingUserAction == nil {
-		t.Fatalf("prepared=%v, want the action request", next)
-	}
-
-	f.c.mu.Lock()
-	again := f.c.prepareClassicReports(context.Background(), delivery, reports)
-	f.c.mu.Unlock()
-	if again != nil {
-		t.Fatalf("action request was prepared again while the first telling was unsettled: %q", again.text)
-	}
-
-	f.c.mu.Lock()
-	f.c.cfg.InputMode = "realtime"
-	f.c.mu.Unlock()
-	f.c.settleClassicReport(context.Background(), delivery, reports, next, nil, false, "")
-	f.c.mu.Lock()
-	f.c.cfg.InputMode = "stt"
-	f.c.mu.Unlock()
-	if len(f.q.ListPending()) != 1 {
-		t.Fatal("mode switch settled the action request")
-	}
-
-	f.c.mu.Lock()
-	retried := f.c.prepareClassicReports(context.Background(), delivery, reports)
-	f.c.mu.Unlock()
-	if retried == nil || len(retried.told) != 1 {
-		t.Fatalf("prepared=%v, want the action request offered again after settlement gave up", retried)
-	}
-	f.c.settleClassicReport(context.Background(), delivery, reports, retried, nil, false, "")
-}
-
 // Playback runs outside the lifecycle lock, so the mode can change meanwhile.
 // A result that finishes playing after the switch to Realtime is left in the
 // queue for Realtime, not acknowledged by Classic.
@@ -934,8 +701,7 @@ func TestClassicReportPlaybackFinishingAfterModeSwitchIsNotAcknowledged(t *testi
 
 // Results that finish close together are told in one telling, and a result
 // the user speaks over steps down as in Realtime: told again, then only asked
-// about, then dropped. A clear "I don't want it" drops it at once, and a
-// request for the user's action is always told again.
+// about, then dropped. A clear "I don't want it" drops it at once.
 func TestClassicReportsBatchAndStepDownWhenSpokenOver(t *testing.T) {
 	verdict := agent.InterruptedReportUnsure
 	original := decideClassicInterruptedResult
@@ -993,15 +759,11 @@ func TestClassicReportsBatchAndStepDownWhenSpokenOver(t *testing.T) {
 		t.Fatal("unwanted answer did not drop the result")
 	}
 
-	// A clear refusal drops at once; a request for the user's action never is.
+	// A clear refusal drops at once.
 	verdict = agent.InterruptedReportUnwanted
-	action := agenttask.Task{ID: "c", Status: agenttask.StatusRunning, PendingUserAction: &agenttask.UserAction{ID: "act", Reason: "sign in"}}
-	c.interruptClassicReport(reports, tell(task("d"), action), "stop")
+	c.interruptClassicReport(reports, tell(task("d")), "stop")
 	if _, still := reports.retelling["d"]; still {
 		t.Fatal("a clear refusal did not drop the result")
-	}
-	if reports.retelling["c"] != realtimeRetell {
-		t.Fatalf("action request retelling=%v, want told again", reports.retelling["c"])
 	}
 	_ = delivery
 }
@@ -1039,14 +801,13 @@ func TestClassicReportsFinishingTogetherAreToldOnce(t *testing.T) {
 // A result reserved for idle playback stays pending, but the session listen
 // must keep waiting instead of restarting every readiness check.
 func TestClassicDueSkipsResultAlreadyBeingSpoken(t *testing.T) {
-	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
-		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
-	})
-	f := newClassicReportFixture(t, runner)
+	f := newClassicReportFixture(t, staticTaskRunner{result: "Please sign in."})
 	f.create(t, "log in")
 	f.c.speakReport = func(context.Context, string) error { return nil }
 	reports := f.c.classicReportState()
 	delivery := followDeliveryQueue(nil, f.tasks)
+	reports.batch.collect(delivery)
+	reports.batch.expire()
 	f.c.mu.Lock()
 	next := f.c.prepareClassicReports(context.Background(), delivery, reports)
 	f.c.mu.Unlock()
@@ -1072,10 +833,7 @@ func TestClassicDueSkipsResultAlreadyBeingSpoken(t *testing.T) {
 // Recognition that fails after the user speaks over a result settles that
 // interruption, so the session can tell the result again.
 func TestClassicInterruptedResultIsToldAgainAfterRecognitionFails(t *testing.T) {
-	runner := userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
-		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "authentication needed"})
-	})
-	f := newClassicReportFixture(t, runner)
+	f := newClassicReportFixture(t, staticTaskRunner{result: "Please sign in."})
 	f.create(t, "log in")
 	vad := newTestAudioVAD(t, nil)
 	frame := make([]int16, vad.FrameSamples())

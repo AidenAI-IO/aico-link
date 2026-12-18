@@ -194,14 +194,15 @@ def test_weekly_comparison_includes_experiments_across_metadata_versions():
     assert report["change"] == 0.4375
 
 
-def test_environment_and_diagnostic_observations_survive_history_fetch():
+@pytest.mark.parametrize("skill", ["device_cli", "device_operator"])
+def test_environment_and_diagnostic_observations_survive_history_fetch(skill):
     def handler(request):
         if request.url.path.endswith("/experiments"):
             return _response([_experiment(execution_environment="mobilegym")])
-        assert "observations.skill_read_device_operator.observed_tasks" in request.url.params["name"]
+        assert f"observations.skill_read_{skill}.observed_tasks" in request.url.params["name"]
         return _response(_metrics() + [
-            _score("observations.skill_read_device_operator.passed_tasks", 0),
-            _score("observations.skill_read_device_operator.observed_tasks", 4),
+            _score(f"observations.skill_read_{skill}.passed_tasks", 0),
+            _score(f"observations.skill_read_{skill}.observed_tasks", 4),
         ])
     record = history.fetch_benchmark_history(client=_client(handler), now=NOW).records[0]
     assert record["execution_environment"] == "mobilegym"

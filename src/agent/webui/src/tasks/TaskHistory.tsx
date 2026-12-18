@@ -99,12 +99,12 @@ function HistoryDetail({
         </div>
       )}
       <TaskTimeline
-        heading="Agent call path"
+        heading="Execution timeline"
         timeline={{
           omitted: data.omitted,
           steps: (data.steps || []).map((step) => ({
-            kind: "tool",
-            title: step.tool,
+            kind: step.kind || "tool",
+            title: step.kind === "progress" ? "Progress" : step.tool,
             at: step.at,
             status: step.status,
             detail: step.detail,

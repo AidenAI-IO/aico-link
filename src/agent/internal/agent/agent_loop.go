@@ -51,6 +51,7 @@ const emptyModelTurnRetryNotice = "Your previous response was empty: it containe
 type runIterationState struct {
 	contextOverflowRecoveryUsed bool
 	emptyTurnRetries            int
+	workerProgressReminded      bool
 }
 
 // noReturnError wraps agents.ErrAgentNoReturn with which case produced it and
@@ -462,8 +463,18 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	if len(contentResp.Choices) > 0 && contentResp.Choices[0] != nil {
 		// Classify on visible text before publishing it: a turn whose content
 		// is only tagged reasoning is empty once the tags are stripped.
-		normalizeChoiceThinking(contentResp.Choices[0])
-		absorbTruncatedThinkingBlock(contentResp.Choices[0])
+		choice := contentResp.Choices[0]
+		normalizeChoiceThinking(choice)
+		absorbTruncatedThinkingBlock(choice)
+		if l.Profile.Worker && l.prepareWorkerReply(ctx, choice) {
+			// A standalone progress report consumes a turn, not the task.
+			if err := llmExecutor.AppendMessage(messages.ConvertChoiceToContextManagerMessage(*choice)); err != nil {
+				return "", iterationContinue, err
+			}
+			return "", iterationContinue, l.contextManager.AppendMessage(messages.Message{
+				Role: messages.MessageRoleNotice, Content: "Progress noted. Continue with the next tool call or give your final answer.",
+			})
+		}
 	}
 	l.emitRoleOutputWithReasoning(ctx, contentResp)
 	if answer := l.touchPointerModeMismatchContentFinalAnswer(contentResp); answer != "" {
@@ -775,11 +786,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		}
 		if err := l.contextManager.AppendMessage(messages.Message{
 			Role:    messages.MessageRoleNotice,
-			Content: fmt.Sprintf("Pause [%s]: Execution is intentionally paused. This is not confirmation that the task is complete. Continue when the requested user action or wakeup input arrives.", toolExecution.Call.Action.Tool),
+			Content: fmt.Sprintf("Pause [%s]: Execution is intentionally paused. This is not confirmation that the task is complete. Continue when wakeup input arrives.", toolExecution.Call.Action.Tool),
 		}); err != nil {
 			return "", iterationContinue, err
 		}
-		answer := runPausingToolFinalAnswer(&toolExecution.Step)
+		answer := waitForWakeupFinalAnswer(&toolExecution.Step)
 		l.modelCompleted = true
 		if l.Recorder != nil {
 			l.Recorder.RecordDefaultFinish(answer)
@@ -793,6 +804,10 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	l.applyLoopGuardDecision(decision)
 	if memoryTurn {
 		return "", iterationUncharged, nil
+	}
+	if l.onWorkerRequest != nil && !state.workerProgressReminded && (iteration >= 2 || time.Since(iterationStartTime) >= 10*time.Second) {
+		state.workerProgressReminded = true
+		return "", iterationContinue, l.remindWorkerProgress(ctx)
 	}
 	return "", iterationContinue, nil
 }
@@ -1379,49 +1394,7 @@ func toolNameEqual(got, want string) bool {
 }
 
 func isRunPausingTool(name string) bool {
-	return toolNameEqual(name, toolWaitForWakeup) || toolNameEqual(name, toolUserActionStep)
-}
-
-func runPausingToolFinalAnswer(step *schema.AgentStep) string {
-	if step != nil && toolNameEqual(step.Action.Tool, toolUserActionStep) {
-		return humanHandoffFinalAnswer(step)
-	}
-	return waitForWakeupFinalAnswer(step)
-}
-
-func humanHandoffFinalAnswer(step *schema.AgentStep) string {
-	if step != nil {
-		if content := toolContentFromAction(step.Action); content != "" {
-			return content
-		}
-		if message := humanHandoffMessageFromInput(step.Action.ToolInput); message != "" {
-			return message
-		}
-		if message := humanHandoffMessageFromObservation(step.Observation); message != "" {
-			return message
-		}
-	}
-	return waitForWakeupFinalAnswer(step)
-}
-
-func humanHandoffMessageFromInput(input string) string {
-	var req HumanHandoffRequest
-	if err := json.Unmarshal([]byte(strings.TrimSpace(input)), &req); err != nil {
-		return ""
-	}
-	return firstNonEmptyString([]string{req.SuggestedAction, req.Details})
-}
-
-func humanHandoffMessageFromObservation(observation string) string {
-	var payload struct {
-		Message         string `json:"message"`
-		SuggestedAction string `json:"suggested_action"`
-		Details         string `json:"details"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(observation)), &payload); err != nil {
-		return ""
-	}
-	return firstNonEmptyString([]string{payload.Message, payload.SuggestedAction, payload.Details})
+	return toolNameEqual(name, toolWaitForWakeup)
 }
 
 func waitForWakeupFinalAnswer(step *schema.AgentStep) string {

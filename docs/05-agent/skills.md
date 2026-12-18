@@ -62,8 +62,18 @@ The business package installs bundled skills under `/usr/share/aico/skills/`.
 At startup the Agent copies them into `/userdata/agent/skills/` and records the
 sync state in `/userdata/agent/skill-state/.bundled_manifest.json`.
 
+The default GUI Worker system prompt includes the full instructions from the
+installed `device-cli` skill. The Worker can operate the device without first
+calling `skill_read`. Other skills load on demand. Archived or incompatible
+skills are not preloaded.
+
+`device-cli` includes the app launch and URL instructions previously provided
+by `deeplink`. The package no longer includes `deeplink` or `device-operator`.
+On upgrade, startup sync removes each old `SKILL.md` only if it still matches
+the previously installed bundle. Local edits are preserved.
+
 - `SKILL.md` is copied when missing, updated while unedited, and merged with the
-  configured model when both the bundled and local copies changed.
+  helper model when both the bundled and local copies changed.
 - Supporting files under `references/`, `templates/`, `scripts/`, and `assets/`
   are copied when missing and updated while the local copy still matches the
   last synced version. A file the user edited or deleted is left alone, and a

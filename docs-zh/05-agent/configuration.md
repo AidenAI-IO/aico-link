@@ -162,7 +162,7 @@ http://192.168.42.1
 
 - `[basic_settings.language_timezone]`：UI 和回复语言，以及控制器时区
 - `[conversation_settings.agent]`：Agent 提示词、迭代和上下文控制
-- `[model_settings.model]`：provider、model、api_mode、temperature、max_response_tokens、context_window、model_max_output_tokens
+- `[model_settings.model]`：provider、model、helper_model、api_mode、temperature、max_response_tokens、context_window、model_max_output_tokens
 - `[model_settings.decision]`：可选的决策模型开关、提供商、只写的 API key、最低置信度和连接测试；OpenRouter 还会暴露其模型 ID 和 Base URL
 - `[voice_settings.classic.stt]`：提供商、语言和 STT 选项
 - `[voice_settings.classic.tts]`：提供商和播放选项
@@ -523,10 +523,23 @@ model = "gpt-5.5"
 
 ## `[model_settings.model]`
 
+主模型负责 Agent 循环，包括 Classic 对话和 Worker 的执行轮次。在 Config Web 的
+**主模型**页面设置**辅助模型**，或在本节设置 `helper_model`，即可为以下独立请求指定其他模型：
+
+- [Live 委派路由](realtime-voice.md)、播报被打断后的意图判断，以及按需生成的 Worker 进度摘要。
+- 设备自动化中的截图判断、快速捕获和 UI 地标提取。
+- 记忆重排、敏感记忆保存检查、用户画像生成、Episode 提取与审核、Skill 合并和本地上下文摘要。
+
+请选择支持图像输入和 JSON、上下文窗口足以容纳待总结对话的模型。这些请求可能包含截图、
+记忆内容和用户消息。辅助模型使用主模型的提供商地址、凭据和 API 模式，采用自身的模型默认参数。
+在 Config Web 中切换提供商记录会清空辅助模型选择。运行 Agent 循环的任务仍使用主模型，
+包括负责记忆整理的 Recap Worker。
+
 | 字段 | 说明 |
 | --- | --- |
 | `provider`                | 提供商类型，或某个 `[model_settings.providers.<name>]` 小节的名称。类型：`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake`。`kimi` 指向 Moonshot 国际站（`https://api.moonshot.ai/v1`），`kimi-cn` 指向中国大陆站（`https://api.moonshot.cn/v1`）；`volcengine` 指向火山方舟（`https://ark.cn-beijing.volces.com/api/v3`）；`deepseek` 指向 DeepSeek 的 OpenAI 兼容端点（`https://api.deepseek.com`）；`gemini` 指向原生 Interactions 端点（`https://generativelanguage.googleapis.com/v1beta`），没有 OpenAI 兼容传输。 |
 | `model`                   | 模型名称；除 `fake` 外通常必填 |
+| `helper_model` | 可选的独立工作流模型 ID。省略或留空时跟随主模型。 |
 | `api_key`                 | 直接写入的 API key |
 | `api_mode`                | 线路协议。对于具有 Chat Completions 传输的提供商，省略它（或使用 `chat_completions`）即走该路径；`responses` 会将完整的本地上下文发送给 OpenAI、OpenRouter、火山方舟或 DeepSeek。`responses_stateful` 在支持的地方通过 `previous_response_id` 串联已存储的 Responses。Gemini 在省略时默认使用 `interactions`（原生本地 StepList，`store=false`），也支持 `interactions_stateful`（原生存储的 interaction，`previous_interaction_id`）；它会拒绝 `chat_completions`。本地对话记录在审计、压缩、会话轮换和恢复中始终是权威来源。 |
 | `responses_context_management` | 提供商侧的 Responses 上下文策略。`compaction` 发送 OpenAI 基于 token 的压缩数组；`ark_context_edit` 发送火山方舟对象形式的 `context_management.edits` 策略；空值/`disabled` 表示不发送提供商上下文管理。DeepSeek 不支持提供商侧上下文管理。该策略独立于本地的历史状态/工具结果清理。 |
@@ -637,12 +650,12 @@ api_mode = "responses"
 
 ## `[model_settings.decision]`
 
-可选的决策模型，用于在确定性工作流中回答固定选项的问题（选择题、是/否题、图像中的框选）。它与主模型相互独立：只返回类型化的答案，不做规划，也不输出面向用户的文本。它默认关闭；开启需要 `api_key`。关闭时，原本支持由主模型决策的工作流继续使用主模型。同一时间只有一个提供商生效；其密钥独立于主模型的密钥。支持以下提供商：
+可选的决策模型，用于在确定性工作流中回答固定选项的问题（选择题、是/否题、图像中的框选）。它与主模型相互独立：只返回类型化的答案，不做规划，也不输出面向用户的文本。它默认关闭；开启需要 `api_key`。关闭时，下表中的判断由辅助模型独立完成。同一时间只有一个提供商生效；其密钥独立于主模型的密钥。支持以下提供商：
 
 - `typesafe`：TypeSafe 的 System One API（Jev）。可回答选择、是/否和框选问题，因此也能定位点按目标。
-- `openai`：OpenAI 的 Decisions API（GPT-6 Luna，公开测试版）。可回答选择和是/否（谓词）问题，但没有框选答案，因此点按目标类决策（`app_search`、`paste_menu`、Android 搜索框）始终由主模型完成。
-- `gemini`：Google 的 Gemini Decisions API（`gemini-decision-1`）。可回答选择、是/否和评分问题，但没有框选答案，因此同样的点按目标类决策仍由主模型完成。
-- `openrouter`：OpenRouter 原生的 `/api/alpha/decisions` API。默认使用 Jev（`~typesafe/jev-latest`），目前解析为 Jev 1.14，可回答选择、是/否、评分和框选问题。其他模型来自 [Decisions 模型目录](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly)。只提供 Extractions 的条目会被排除。非 Jev 模型和 1.14 之前的 Jev 版本不处理框选问题，点按目标类决策交给主模型。截图类决策需要图像输入；不支持的能力保留现有的回退行为。原生 Decisions 端点目前是 alpha API。
+- `openai`：OpenAI 的 Decisions API（GPT-6 Luna，公开测试版）。可回答选择和是/否（谓词）问题，但没有框选答案，因此点按目标类决策（`app_search`、`paste_menu`、Android 搜索框）始终由辅助模型完成。
+- `gemini`：Google 的 Gemini Decisions API（`gemini-decision-1`）。可回答选择、是/否和评分问题，但没有框选答案，因此同样的点按目标类决策仍由辅助模型完成。
+- `openrouter`：OpenRouter 原生的 `/api/alpha/decisions` API。默认使用 Jev（`~typesafe/jev-latest`），目前解析为 Jev 1.14，可回答选择、是/否、评分和框选问题。其他模型来自 [Decisions 模型目录](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly)。只提供 Extractions 的条目会被排除。非 Jev 模型和 1.14 之前的 Jev 版本不处理框选问题，点按目标类决策交给辅助模型。截图类决策需要图像输入；不支持的能力保留现有的回退行为。原生 Decisions 端点目前是 alpha API。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -651,7 +664,7 @@ api_mode = "responses"
 | `api_key`        | 空                        | 提供商 API key。Config Web 将其视为只写字段，并报告 `has_api_key`。 |
 | `base_url`       | 提供商默认值             | 提供商端点；必须是绝对的 `http(s)` URL。默认分别为 `https://api.typesafe.ai/v1`、`https://api.openai.com/v1`、`https://generativelanguage.googleapis.com/v1beta` 或 `https://openrouter.ai/api/alpha`。 |
 | `model`          | 提供商默认值             | 决策模型名称。默认分别为 `jev-preview`（Jev 1.14，框选问题需要它）、`gpt-6-luna`、`gemini-decision-1` 或 `~typesafe/jev-latest`。 |
-| `min_confidence` | `0.8`                        | 置信度低于此值（0 到 1）的答案会交还给主模型。是/否答案在 `p >= min_confidence` 或 `p <= 1 - min_confidence` 时视为置信。`0` 表示使用默认值。 |
+| `min_confidence` | `0.8`                        | 置信度低于此值（0 到 1）的答案会交还给辅助模型。是/否答案在 `p >= min_confidence` 或 `p <= 1 - min_confidence` 时视为置信。`0` 表示使用默认值。 |
 
 ```toml
 [model_settings.decision]
@@ -670,21 +683,21 @@ api_key = "sk-or-..."
 # base_url = "https://openrouter.ai/api/alpha"
 ```
 
-开启决策模型后，下列决策会同时询问两个模型，但设置了 `req.InsertionBefore` 的屏幕分析除外：该路径由主模型比较两帧，跳过决策模型。对于竞速决策，达到 `min_confidence` 的决策模型答案一到达就会被采用，并取消主模型调用；否则使用主模型的答案，因此不确定的决策模型不会增加延迟。主模型调用失败时，仍会等待决策模型，并采用它达到置信度的答案。`screen_analysis` 则合并答案：主模型成功后，最多再等待决策模型两秒；超时、调用失败或置信度不足时，保留主模型答案。主模型调用失败时，直接返回该错误，不会等待或采用决策模型的答案。
+开启决策模型后，下列判断会同时询问决策模型和辅助模型。辅助模型成功返回的答案与决策模型达到置信度的答案，先到者生效。辅助模型失败时，仍会等待决策模型达到置信度的答案。`screen_analysis` 则使用辅助模型转写的文本，最多等待决策模型两秒来修正标志位。辅助模型失败时，该检查直接返回错误。设置了 `req.InsertionBefore` 时，由辅助模型比较两帧，跳过决策模型。
 
 | 日志中的 Op | 决策 | 决策模型可以决定的内容 |
 | --- | --- | --- |
 | `ime_probe`             | 输入探测字母后的输入法状态  | 该状态 |
 | `probe_cleanup`         | 探测字母是否仍在输入框中    | 是否删除它 |
-| `screen_analysis`       | 输入的文本是否匹配、是否有待上屏的组字 | 仅合并置信的匹配和待上屏标志；主模型成功后最多等待两秒。输入框文本始终来自主模型；`req.InsertionBefore` 跳过决策模型 |
-| `app_search`            | 搜索页面上的直接应用结果及其点按位置 | 仅限置信的“找到”且带有置信的点按框；“未找到”始终交给主模型 |
-| `app_open_confirmation` | 应用是否已打开 | 仅限置信的“已打开”；否则由主模型决定 |
+| `screen_analysis`       | 输入的文本是否匹配、是否有待上屏的组字 | 仅合并置信的匹配和待上屏标志；输入框文本始终来自辅助模型 |
+| `app_search`            | 搜索页面上的直接应用结果及其点按位置 | 仅限置信的“找到”且带有置信的点按框；“未找到”始终交给辅助模型 |
+| `app_open_confirmation` | 应用是否已打开 | 仅限置信的“已打开”；否则由辅助模型决定 |
 | `android_search_entry`  | Android 启动器搜索是否已打开 | 答案和搜索框位置 |
 | `paste_menu`            | 长按菜单中的“粘贴”操作 | 点按位置 |
 
 这些决策是在设备上的运行（2026-10，iOS 和 Android）中，决策模型的置信答案与主模型一致或纠正了主模型的那些。没有从中获益的决策，例如输入法候选词选择、对话框检查、循环防护建议和记忆保留，不会发送给决策模型。
 
-`app_open_confirmation` 只信任“已打开”：在应用切换的过渡过程中（屏幕变暗、“正在打开应用”浮层），Jev 曾经很有把握地错误判断为“未打开”，但从未在判断“已打开”时出错。否则，由主模型比较点按结果时所在的搜索页面和点按后的屏幕，并回答屏幕是否离开了搜索页面，无需识别应用本身：设置在其自身搜索页面重新打开、Safari 的起始页，仅凭第二张截图都会被判断为“未打开”。`app_search` 只信任“找到”：在结果稳定之前或应用已经打开之后截取的截图会被判断为“未找到”，此时由主模型重新检查。
+`app_open_confirmation` 只信任“已打开”：在应用切换的过渡过程中（屏幕变暗、“正在打开应用”浮层），Jev 曾经很有把握地错误判断为“未打开”，但从未在判断“已打开”时出错。否则，由辅助模型比较点按结果时所在的搜索页面和点按后的屏幕，并回答屏幕是否离开了搜索页面，无需识别应用本身：设置在其自身搜索页面重新打开、Safari 的起始页，仅凭第二张截图都会被判断为“未打开”。`app_search` 只信任“找到”：在结果稳定之前或应用已经打开之后截取的截图会被判断为“未找到”，此时由辅助模型重新检查。
 
 `step_gate` op 有所不同：它没有对应的主模型调用。它在多步 `quick_action` 的步骤之间进行检查。`quick_actions.json` 中的步骤可以声明 `expect`，描述该步骤应该留下的屏幕状态；例如，`spotlight_search` 的第一步期望在 Cmd+A 和 Backspace 清空其输入框之前，Spotlight 已经打开。决策模型开启时，运行时会在该步骤之后截图，并询问截图是否显示了预期状态。批次执行中途无法回退到主模型，因此只有置信的“是”才会继续；“否”或不确定的答案会以 `step_expectation_unmet` 停止序列，并列出已运行的步骤。该结果不带截图，因此主模型会在继续之前先截一张图。请求或截图失败，或决策模型已禁用时，序列不做检查。最后一步上的 `expect` 没有效果。
 
@@ -692,13 +705,13 @@ api_key = "sk-or-..."
 
 每个决策都会在 `decision` 组件下写入一行 Agent 日志：
 `op=... provider=... dm={...} conf=... llm={...} agree=... dm_ms=... llm_ms=... fallback=...`，
-其中 `dm` 是决策模型的答案；当主模型的答案也被使用时，会填写 `llm` 和 `agree`。
+其中 `dm` 是决策模型的答案；当辅助模型的答案也被使用时，会填写 `llm` 和 `agree`。
 
 每个用户轮次还会在截取该轮截图（`turn_screenshot`）的同时，根据话语文本和之前的一次交互（上一个请求、它使用的工具以及回复）询问决策模型一次：回应是否需要手机屏幕？之前的交互使得像打开应用后说“现在按等号”这样的追问会被判断为需要屏幕。只有置信的“否”（例如闲聊、算术或天气）才会从该轮中去掉截图；主模型仍然可以调用 `screenshot`。该请求限时 4 秒，不确定的答案、失败的请求或已禁用的决策模型都会保留截图。
 
 同一个请求还会决定哪些已保存的记忆与该请求有关（`memory_recall`）。画像、偏好和规则记忆已经通过系统提示词中的用户画像传给主模型，因此只提供事实和操作流程记忆：最多提供优先级最高的 20 条，其中最多 5 条被置信判定为相关的记忆会被加入该轮的状态消息。敏感记忆以及由通知写入的记忆永远不会以这种方式提供，因为通知文本由第三方控制；`recall_memory` 仍然可以按主题找到它们，以及任何没有被自动召回的记忆。不确定的答案或失败的请求不会召回任何内容。提供的记忆文本会被发送给决策模型提供商。
 
-在实时会话中，当用户在后台任务结果播报时插话，用户的话被转写后会接受判断（`interrupted_report`）：用户是否还想听剩下的结果？与表格中的决策一样，两个模型会同时被询问，决策模型置信的答案优先；没有决策模型时只由主模型回答，限时 8 秒。答案为 "wanted"、"unwanted" 或 "unsure"，请求失败视为 unsure。结果文本和用户的话会被发送给模型提供商。每种答案的处理方式见 [实时语音](realtime-voice.md)。
+在实时会话中，当用户在后台任务结果播报时插话，用户的话被转写后会接受判断（`interrupted_report`）：用户是否还想听剩下的结果？与表格中的决策一样，两个模型会同时被询问，决策模型置信的答案优先；没有决策模型时只由辅助模型回答，限时 8 秒。答案为 "wanted"、"unwanted" 或 "unsure"，请求失败视为 unsure。结果文本和用户的话会被发送给模型提供商。每种答案的处理方式见 [实时语音](realtime-voice.md)。
 
 TypeSafe API 有地区限制（在受支持地区之外返回 HTTP 451）；Agent 通过与其他模型提供商相同的代理环境访问所有决策提供商。
 
@@ -727,20 +740,21 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 
 ## `[voice_settings.realtime]`
 
-本小节选择 GPIO 唤醒后使用的具名实时语音提供商记录。随附配置默认选择 Qwen Realtime，使用 `$DASHSCOPE_API_KEY`，也可以在 Config Web 中填写密钥。显式设置 `input_mode = "stt"` 时，即使实时语音密钥可用，仍会使用 Classic。实时语音模式下，守护进程将麦克风 PCM 流式发送给所选适配器，并通过开发板音频路径播放其响应 PCM。
+本小节选择 GPIO 唤醒后使用的具名实时语音提供商记录。随附配置优先使用配置完整的 Qwen Live。请将 `DASHSCOPE_WORKSPACE_ID` 设为北京地域的业务空间 ID，`DASHSCOPE_API_KEY` 设为对应空间的密钥，也可以在 Config Web 中填写这两项。显式设置 `input_mode = "stt"` 时，即使实时语音密钥可用，仍会使用 Classic。实时语音模式下，守护进程将麦克风 PCM 流式发送给所选适配器，并通过开发板音频路径播放其响应 PCM。
 对于具备文本输入能力的提供商，`/api/chat` 可以启动会话，并将排队的文本作为其第一条用户消息发送。Speko S2S 以音频为先；它所委托的原生提供商可能暴露可选的文本能力，但开发板麦克风路径仍是标准的全双工路径。所选的直连提供商负责轮次检测和打断；Speko 不中继 PCM，也不会另外合成一个 VAD 循环。
 使用 `input_mode = "stt"` 可选择现有的 VAD/STT/LLM/TTS 唤醒循环。
 当 `agent.input_mode = "realtime"` 时，Config Web 会渲染选择器。提供商凭据和模型设置位于 `[voice_settings.realtime.providers.<name>]` 中，因此切换选择器永远不会覆盖其他提供商已保存的配置。
-当前的适配器包括 Qwen、Speko S2S、OpenAI Realtime、Google Gemini Live、xAI Grok Voice、Moss Live 和火山引擎 Seed Realtime。
+当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、Google Gemini Live、xAI Grok Voice、Moss Live 和火山引擎 Seed Realtime。
 会话始终以内置的实时语音指令开始。如果 `[conversation_settings.agent].prompt` 非空，它会被追加在该基础指令之后，而不会替换它。
 
 | 字段 | 默认值 | 说明 |
 | ----- | ------- | ----------- |
 | `provider` | `qwen` | 具名的 `[voice_settings.realtime.providers.<name>]` 记录。为了兼容，仍可直接填写适配器类型。 |
-| `enable_speech_emotion` | `true` | 启用实时语音情感（发送给 Qwen）。省略时守护进程发送 `true`；设为 `false` 可关闭。 |
 | `input_audio_format` / `output_audio_format` | `pcm` | 实时语音 API 接受的音频格式。 |
 
-本小节下旧版的 Qwen `turn_detection*` 字段会在加载配置或下次保存时迁移到所选的 Qwen 提供商记录中。
+原有 `qwen` 记录现使用 [Qwen Live](https://help.aliyun.com/zh/model-studio/qwen-audio-live-api-reference)。
+下次保存会清除已知的旧版默认模型、音色及 Qwen 轮次检测设置。请检查自定义模型、音色和网关是否兼容 Live。
+缺少有效的业务空间 ID 且未指定自定义接入地址时，自动模式会跳过 Qwen。
 
 ## `[voice_settings.realtime.providers.<name>]`
 
@@ -750,11 +764,9 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
-model = "qwen-audio-3.0-realtime-plus"
-region = "cn-beijing"
-voice = "longanqian"
-turn_detection = "smart_turn_v2"
-turn_detection_threshold = 0.5
+workspace_id = "ws-example"
+model = "qwen-audio-4.0-realtime-preview"
+voice = "zhixia"
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -775,10 +787,8 @@ voice = "Puck"
 [voice_settings.realtime.providers.openai-gateway]
 type = "openai"
 api_key = "$OPENAI_API_KEY"
-model = "gpt-realtime"
-endpoint = "wss://gateway.example/v1/realtime"
-realtime_protocol = "legacy"
-voice = "alloy"
+model = "gpt-live-1.1"
+voice = "marin"
 
 [voice_settings.realtime.providers.moss-main]
 type = "moss"
@@ -795,6 +805,16 @@ voice = "zh_female_xiaohe_jupiter_bigtts"
 provider = "speko-main"
 ```
 
+要使用 [GPT-Live](https://developers.openai.com/api/docs/guides/live)，请在上面选择
+`provider = "openai-gateway"`。`openai` 适配器现在连接到 `wss://api.openai.com/v1/live/sessions`。
+示例中的模型和音色均为默认值。旧的 `gpt-realtime*` 模型和 Realtime 专属音色会回退到
+这些默认值。GA/旧版协议选择和 VAD 设置已移除。自定义网关必须支持 Live；适配器保留网关
+主机，将标准的 `/v1/realtime` 路径改为 `/v1/live/sessions`。
+
+请配置主模型来执行 Worker 任务。[GPT-Live、Qwen Live 和 Moss Live](realtime-voice.md)
+使用客户端委派，不提供任何前台工具。其他实时提供商仅提供 `delegate` 函数，由同一辅助模型路由。缺少后端凭据时，
+系统也不会将设备操作工具转交给语音模型。
+
 要使用[豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)，
 请将上面的选择改为 `provider = "seed"`，或在 Config Web 中选择**火山引擎 · 豆包 Seed Realtime**。
 请使用**火山引擎语音服务的 API Key**，而不是方舟模型的密钥。
@@ -809,18 +829,11 @@ provider = "speko-main"
 | `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss` 或 `volcengine`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
-| `voice` | Qwen | `qwen3.8-omni-flash-realtime` 的默认音色为 `Tina`，旧模型的默认音色为 `longanqian`。 |
-| `workspace_id` / `region` | Qwen | 可选的 DashScope 路由设置。 |
-| `turn_detection` | Qwen | 在提供商的高级设置中选择 `smart_turn_v2`（默认）、`smart_turn` 或 `server_vad`。`qwen3.8-omni-flash-realtime` 的两种智能模式均使用 `semantic_vad`。`server_vad` 在固定静音时长后结束轮次。旧模型的智能模式会判断这句话在语义上是否完整，并忽略“嗯”“啊”等附和声。`smart_turn_v2` 额外结合对话上下文，过滤身边其他人的说话。 |
-| `turn_detection` | OpenAI | OpenAI 轮次检测器：`semantic_vad`（默认）或 `server_vad`。`semantic_vad` 用轮次检测模型判断用户是否说完，结尾拖着“嗯……”时会多等一会儿。 |
-| `turn_detection_threshold` | Qwen 与 OpenAI 的 `server_vad` | 可选的检测阈值，越低越灵敏。Qwen 取值 [-1, 1]，OpenAI 取值 [0, 1]。不设置则使用服务默认值。 |
-| `turn_detection_silence_ms` | Qwen 与 OpenAI 的 `server_vad` | 可选的结束一个轮次之前的静音时长；不设置则使用服务默认值。Qwen 智能模式下不会发送此项。 |
-| `turn_detection_eagerness` | OpenAI 的 `semantic_vad` | `auto`（默认，等同 `medium`）、`low`、`medium` 或 `high`。`low` 让用户慢慢说，`high` 更快结束轮次。未选中模式的设置会保留，但不会发送。 |
+| `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）或 `qwen-audio-3.1-realtime-flash`。适配器默认音色为 `zhixia`。URL 始终选择 `qwen-audio-3.1-live` 服务。 |
+| `workspace_id` / `region` | Qwen Live | 未通过 `endpoint` 指定路由时，必须填写北京地域的业务空间 ID。地域可留空或填 `cn-beijing`。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
 | `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
-| `realtime_protocol` | OpenAI | OpenAI Realtime 线路 schema：空值或 `ga`（默认）使用当前 GA 会话负载；`legacy`（别名 `beta`）使用某些兼容网关所需的较旧的 `modalities`、`input_audio_format` 和 `output_audio_format` 字段。请显式设置；永远不会根据端点 URL 推断协议。 |
-| `use_backend_agent` | 实时模式（`[voice_settings.realtime]`） | 控制所有实时提供商（包括 Moss Live）的工具归属。`true` 启用后端 Agent 并暴露其通信工具（`*_agent_task`）。`false` 将 `shell` 等受支持的运行时工具直接交给实时模型，不提供任务委派工具。省略时，只有后端模型（`[model_settings.model]`）配置了可用凭据或无需凭据时才启用委派。此设置不控制提供商的推理能力。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |

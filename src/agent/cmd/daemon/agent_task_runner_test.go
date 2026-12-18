@@ -17,10 +17,6 @@ func (f fakeWorkerRuntime) RunWorker(_ context.Context, _ string, req agent.RunR
 	return agent.RunResult{Output: "answer"}, nil
 }
 
-func (fakeWorkerRuntime) WorkerSessionID(string) string { return "" }
-
-func (fakeWorkerRuntime) ValidateWorkerContext(string, string) error { return nil }
-
 func TestWorkerRunsSubmittedDefinitionForEveryKind(t *testing.T) {
 	runtime := fakeWorkerRuntime{requests: make(chan agent.RunRequest, 1)}
 	manager := agenttask.NewManager(runtimeAgentTaskRunner{runtime: runtime})

@@ -49,8 +49,9 @@ type taskHistoryPage struct {
 
 type taskHistoryStep struct {
 	At         string `json:"at"`
-	Tool       string `json:"tool"`
-	Status     string `json:"status"`
+	Kind       string `json:"kind,omitempty"`
+	Tool       string `json:"tool,omitempty"`
+	Status     string `json:"status,omitempty"`
 	DurationMS *int64 `json:"duration_ms,omitempty"`
 	Error      string `json:"error,omitempty"`
 	Detail     string `json:"detail,omitempty"`
@@ -425,6 +426,13 @@ func lastHistoryToolError(events []TaskEpisodeEvent) string {
 
 func (d *taskHistoryDetail) appendSteps(events []TaskEpisodeEvent) {
 	for _, event := range events {
+		if event.Type == "progress" {
+			step := agenttask.ProgressStep(event.Content)
+			if step.Detail != "" {
+				d.Steps = append(d.Steps, taskHistoryStep{At: event.Ts, Kind: step.Kind, Detail: step.Detail})
+			}
+			continue
+		}
 		step := taskHistoryStep{At: event.Ts, Tool: event.ToolName, DurationMS: event.DurationMs}
 		if step.Tool == "" {
 			continue

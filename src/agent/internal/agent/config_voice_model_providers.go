@@ -3,7 +3,6 @@ package agent
 import (
 	"aico-agent/internal/agent/realtimevoice"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 
@@ -14,25 +13,20 @@ import (
 // [voice_model] section keeps the selected record name and session-wide
 // behavior; credentials and provider-specific routing stay on the record.
 type VoiceModelProvider struct {
-	Type                   string   `toml:"type"`
-	UpstreamProvider       string   `toml:"upstream_provider,omitempty"`
-	AgentID                string   `toml:"agent_id,omitempty"`
-	APIKey                 string   `toml:"api_key,omitempty"`
-	Model                  string   `toml:"model,omitempty"`
-	WorkspaceID            string   `toml:"workspace_id,omitempty"`
-	Region                 string   `toml:"region,omitempty"`
-	AuthMode               string   `toml:"auth_mode,omitempty"`
-	ProjectID              string   `toml:"project_id,omitempty"`
-	Location               string   `toml:"location,omitempty"`
-	Endpoint               string   `toml:"endpoint,omitempty"`
-	BaseURL                string   `toml:"base_url,omitempty"`
-	RealtimeProtocol       string   `toml:"realtime_protocol,omitempty"`
-	ThinkingLevel          string   `toml:"thinking_level,omitempty"`
-	Voice                  string   `toml:"voice,omitempty"`
-	TurnDetection          string   `toml:"turn_detection,omitempty"`
-	TurnDetectionThreshold *float64 `toml:"turn_detection_threshold,omitempty"`
-	TurnDetectionSilenceMs int      `toml:"turn_detection_silence_ms,omitempty"`
-	TurnDetectionEagerness string   `toml:"turn_detection_eagerness,omitempty"`
+	Type             string `toml:"type"`
+	UpstreamProvider string `toml:"upstream_provider,omitempty"`
+	AgentID          string `toml:"agent_id,omitempty"`
+	APIKey           string `toml:"api_key,omitempty"`
+	Model            string `toml:"model,omitempty"`
+	WorkspaceID      string `toml:"workspace_id,omitempty"`
+	Region           string `toml:"region,omitempty"`
+	AuthMode         string `toml:"auth_mode,omitempty"`
+	ProjectID        string `toml:"project_id,omitempty"`
+	Location         string `toml:"location,omitempty"`
+	Endpoint         string `toml:"endpoint,omitempty"`
+	BaseURL          string `toml:"base_url,omitempty"`
+	ThinkingLevel    string `toml:"thinking_level,omitempty"`
+	Voice            string `toml:"voice,omitempty"`
 }
 
 func normalizeVoiceModelProviderType(providerType string) string {
@@ -48,7 +42,6 @@ func defaultVoiceModelProviderRecord(providerType string) VoiceModelProvider {
 	record := VoiceModelProvider{Type: providerType}
 	if providerType == defaultVoiceModelProvider {
 		record.Model = defaultVoiceModelModel
-		record.TurnDetection = defaultVoiceModelTurnDetection
 	}
 	return record
 }
@@ -75,7 +68,7 @@ func migrateLegacyVoiceModelProvider(cfg *Config, metadata toml.MetaData) {
 	}
 	copyDefinedLegacyVoiceModelFields(&record, cfg.VoiceModel, metadata)
 	if !exists && record.Type == defaultVoiceModelProvider && !metadata.IsDefined("voice_model", "voice") {
-		record.Voice = realtimevoice.QwenRealtimeDefaultVoice(record.Model)
+		record.Voice = defaultVoiceModelVoice
 	}
 	if cfg.VoiceModelProviders == nil {
 		cfg.VoiceModelProviders = make(map[string]VoiceModelProvider)
@@ -118,23 +111,8 @@ func copyDefinedLegacyVoiceModelFields(record *VoiceModelProvider, legacy VoiceM
 	if metadata.IsDefined("voice_model", "base_url") {
 		record.BaseURL = legacy.BaseURL
 	}
-	if metadata.IsDefined("voice_model", "realtime_protocol") {
-		record.RealtimeProtocol = legacy.RealtimeProtocol
-	}
 	if metadata.IsDefined("voice_model", "voice") {
 		record.Voice = legacy.Voice
-	}
-	if normalizeVoiceModelProviderType(record.Type) != realtimevoice.ProviderQwen {
-		return
-	}
-	if metadata.IsDefined("voice_model", "turn_detection") {
-		record.TurnDetection = legacy.TurnDetection
-	}
-	if metadata.IsDefined("voice_model", "turn_detection_threshold") {
-		record.TurnDetectionThreshold = legacy.TurnDetectionThreshold
-	}
-	if metadata.IsDefined("voice_model", "turn_detection_silence_ms") {
-		record.TurnDetectionSilenceMs = legacy.TurnDetectionSilenceMs
 	}
 }
 
@@ -150,12 +128,7 @@ func clearVoiceModelProviderFields(config *VoiceModelConfig) {
 	config.Location = ""
 	config.Endpoint = ""
 	config.BaseURL = ""
-	config.RealtimeProtocol = ""
 	config.Voice = ""
-	config.TurnDetection = ""
-	config.TurnDetectionThreshold = nil
-	config.TurnDetectionSilenceMs = 0
-	config.TurnDetectionEagerness = ""
 }
 
 // resolveVoiceModelProvider expands the selected record into the legacy flat
@@ -214,33 +187,11 @@ func fillVoiceModelProviderFields(config *VoiceModelConfig, record VoiceModelPro
 	if config.BaseURL == "" {
 		config.BaseURL = record.BaseURL
 	}
-	if config.RealtimeProtocol == "" {
-		config.RealtimeProtocol = record.RealtimeProtocol
-	}
 	if config.ThinkingLevel == "" {
 		config.ThinkingLevel = record.ThinkingLevel
 	}
 	if config.Voice == "" {
 		config.Voice = record.Voice
-	}
-	if !supportsTurnDetectionSettings(normalizeVoiceModelProviderType(record.Type)) {
-		config.TurnDetection = ""
-		config.TurnDetectionThreshold = nil
-		config.TurnDetectionSilenceMs = 0
-		config.TurnDetectionEagerness = ""
-		return
-	}
-	if config.TurnDetection == "" {
-		config.TurnDetection = record.TurnDetection
-	}
-	if config.TurnDetectionThreshold == nil {
-		config.TurnDetectionThreshold = record.TurnDetectionThreshold
-	}
-	if config.TurnDetectionSilenceMs == 0 {
-		config.TurnDetectionSilenceMs = record.TurnDetectionSilenceMs
-	}
-	if config.TurnDetectionEagerness == "" {
-		config.TurnDetectionEagerness = record.TurnDetectionEagerness
 	}
 }
 
@@ -252,10 +203,7 @@ func applyVoiceModelTypeDefaults(config *VoiceModelConfig) {
 		config.Model = defaultVoiceModelModel
 	}
 	if config.Voice == "" {
-		config.Voice = realtimevoice.QwenRealtimeDefaultVoice(config.Model)
-	}
-	if config.TurnDetection == "" {
-		config.TurnDetection = defaultVoiceModelTurnDetection
+		config.Voice = defaultVoiceModelVoice
 	}
 }
 
@@ -283,94 +231,10 @@ func validateVoiceModelProviderRecords(cfg Config) error {
 		if !isKnownVoiceModelProviderType(providerType) {
 			return fmt.Errorf("voice_model_providers.%s: unsupported provider type %q", ref, record.Type)
 		}
-		if err := validateVoiceModelRealtimeProtocol(record.RealtimeProtocol, providerType, fmt.Sprintf("voice_model_providers.%s.realtime_protocol", ref)); err != nil {
-			return err
-		}
-		providerFieldPrefix := fmt.Sprintf("voice_model_providers.%s", ref)
-		return validateTurnDetection(providerType, record.TurnDetection, record.TurnDetectionThreshold,
-			record.TurnDetectionSilenceMs, record.TurnDetectionEagerness, providerFieldPrefix)
+		return nil
 	}
 	if !isKnownVoiceModelProviderType(ref) {
 		return fmt.Errorf("voice_model.provider %q is neither a [voice_model_providers] record nor a known realtime provider type", ref)
-	}
-	return nil
-}
-
-// supportsTurnDetectionSettings reports whether a realtime provider type takes
-// the turn_detection settings; other providers keep their service defaults.
-func supportsTurnDetectionSettings(providerType string) bool {
-	return providerType == realtimevoice.ProviderQwen || providerType == realtimevoice.ProviderOpenAI
-}
-
-func validateTurnDetection(providerType, turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
-	switch providerType {
-	case realtimevoice.ProviderQwen:
-		if eagerness != "" {
-			return fmt.Errorf("%s.turn_detection_eagerness is only supported for provider=openai", fieldPrefix)
-		}
-		return validateQwenTurnDetection(turnType, threshold, silenceMs, fieldPrefix)
-	case realtimevoice.ProviderOpenAI:
-		return validateOpenAITurnDetection(turnType, threshold, silenceMs, eagerness, fieldPrefix)
-	}
-	if turnType != "" || threshold != nil || silenceMs != 0 || eagerness != "" {
-		return fmt.Errorf("%s.turn_detection settings are only supported for provider=qwen or provider=openai", fieldPrefix)
-	}
-	return nil
-}
-
-// validateOpenAITurnDetection follows the OpenAI Realtime VAD guide:
-// an empty type selects semantic_vad, threshold
-// and silence tune server_vad, and eagerness tunes semantic_vad. Settings for the other mode
-// stay stored so switching back restores them; the session sends only the
-// selected mode's settings.
-func validateOpenAITurnDetection(turnType string, threshold *float64, silenceMs int, eagerness, fieldPrefix string) error {
-	switch turnType {
-	case "", "server_vad", "semantic_vad":
-	default:
-		return fmt.Errorf("%s.turn_detection: unsupported type %q", fieldPrefix, turnType)
-	}
-	if threshold != nil && (math.IsNaN(*threshold) || *threshold < 0 || *threshold > 1) {
-		return fmt.Errorf("%s.turn_detection_threshold must be between 0 and 1", fieldPrefix)
-	}
-	if silenceMs < 0 {
-		return fmt.Errorf("%s.turn_detection_silence_ms must be >= 0", fieldPrefix)
-	}
-	switch eagerness {
-	case "", "auto", "low", "medium", "high":
-	default:
-		return fmt.Errorf("%s.turn_detection_eagerness: unsupported value %q", fieldPrefix, eagerness)
-	}
-	return nil
-}
-
-func validateQwenTurnDetection(turnType string, threshold *float64, silenceMs int, fieldPrefix string) error {
-	switch turnType {
-	case "", "server_vad", "smart_turn", "smart_turn_v2":
-	default:
-		return fmt.Errorf("%s.turn_detection: unsupported type %q", fieldPrefix, turnType)
-	}
-	if silenceMs < 0 {
-		return fmt.Errorf("%s.turn_detection_silence_ms must be >= 0", fieldPrefix)
-	}
-	if threshold != nil && (math.IsNaN(*threshold) || math.IsInf(*threshold, 0) || *threshold < -1 || *threshold > 1) {
-		return fmt.Errorf("%s.turn_detection_threshold must be a finite value between -1 and 1", fieldPrefix)
-	}
-	// Qwen applies the silence duration to server_vad only.
-	if turnType == "server_vad" && silenceMs != 0 && (silenceMs < 200 || silenceMs > 6000) {
-		return fmt.Errorf("%s.turn_detection_silence_ms must be 0 or between 200 and 6000", fieldPrefix)
-	}
-	return nil
-}
-
-func validateVoiceModelRealtimeProtocol(protocol, providerType, field string) error {
-	normalized := strings.ToLower(strings.TrimSpace(protocol))
-	switch normalized {
-	case "", "ga", "legacy", "beta":
-	default:
-		return fmt.Errorf("%s: unsupported protocol %q (expected ga or legacy)", field, protocol)
-	}
-	if normalized != "" && normalizeVoiceModelProviderType(providerType) != "openai" {
-		return fmt.Errorf("%s is only supported for provider=openai", field)
 	}
 	return nil
 }

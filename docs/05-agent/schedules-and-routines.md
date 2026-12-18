@@ -4,11 +4,9 @@ The Agent `schedule` tool creates one-off tasks and repeating routines. It uses
 the MCU's single wakeup countdown and resumes work through the existing backend
 runtime. It does not keep an Agent turn open or use a shell sleep to wait.
 
-The daemon installs the tool in every input mode. In realtime voice mode with a
-backend agent, the foreground delegates scheduling requests through
-`create_agent_task`, just like other device work. Scheduled execution requires
-the backend agent; creation is rejected in realtime mode with that agent
-disabled.
+The daemon installs the tool in every input mode. Realtime providers with
+client delegation hand scheduling requests to a Worker. Other realtime
+providers can call `schedule` directly. The backend runs scheduled work.
 
 ## Tool interface
 

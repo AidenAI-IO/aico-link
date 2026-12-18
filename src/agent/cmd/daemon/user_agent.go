@@ -35,7 +35,7 @@ func (t classicTaskTool) Call(ctx context.Context, input string) (string, error)
 func classicTaskTools(runtime *agent.Runtime, tasks *agenttask.Manager) []langtools.Tool {
 	executor := realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks}
 	var tools []langtools.Tool
-	for _, definition := range agentTaskToolDefinitions(true) {
+	for _, definition := range agentTaskToolDefinitions() {
 		tools = append(tools, classicTaskTool{definition: definition, executor: executor})
 	}
 	return tools
@@ -175,10 +175,6 @@ var (
 	// classicReportRetryDelay spaces the attempts to speak a result that did
 	// not play, so a failing speaker is not retried on every tick.
 	classicReportRetryDelay = 30 * time.Second
-	// classicReportActionRetryDelay applies once a request for the user's
-	// action has failed realtimeTaskUpdateTellings times. Such a request is
-	// never counted as delivered, as in Realtime.
-	classicReportActionRetryDelay = 5 * time.Minute
 )
 
 // classicReports remembers what the loop already did with each queued event.
@@ -445,7 +441,7 @@ func (c *inputLifecycle) prepareClassicReports(ctx context.Context, delivery *re
 			continue
 		}
 		next.tasks = append(next.tasks, task)
-		if reports.retelling[task.ID] == realtimeAskToRetell && !realtimeTaskAwaitsUserAction(task) {
+		if reports.retelling[task.ID] == realtimeAskToRetell {
 			next.asked = append(next.asked, task)
 		} else {
 			next.told = append(next.told, task)
@@ -502,8 +498,6 @@ func classicAskToRetell(locale string) string {
 // sentence or two of what the notice shows.
 func classicReportSpeech(task agenttask.Task) string {
 	switch {
-	case task.PendingUserAction != nil:
-		return speech.FallbackText(task.PendingUserAction.Reason)
 	case task.Error != "":
 		return speech.FallbackText(task.Error)
 	default:
@@ -624,16 +618,11 @@ func (c *inputLifecycle) failClassicReport(delivery *realtimeTaskEvents, reports
 		reports.attempts[id] = attempt
 	}
 	attempt.tellings++
-	action := task.PendingUserAction != nil
-	switch {
-	case attempt.tellings >= realtimeTaskUpdateTellings && !action:
+	if attempt.tellings >= realtimeTaskUpdateTellings {
 		logging.Warnf("agent", "user_agent", "Worker report told %d times without playing out, counted as delivered: %v", attempt.tellings, err)
 		delete(reports.attempts, id)
 		delivery.delivered([]agenttask.Task{task})
-	case attempt.tellings >= realtimeTaskUpdateTellings:
-		attempt.retryAt = time.Now().Add(classicReportActionRetryDelay)
-		logging.Warnf("agent", "user_agent", "Worker action request did not play: %v", err)
-	default:
+	} else {
 		attempt.retryAt = time.Now().Add(classicReportRetryDelay)
 		logging.Warnf("agent", "user_agent", "Worker report did not play, keeping it queued: %v", err)
 	}
@@ -641,8 +630,7 @@ func (c *inputLifecycle) failClassicReport(delivery *realtimeTaskEvents, reports
 
 // interruptClassicReport applies the Realtime step-down to results the user
 // spoke over: clear words that do not want the rest drop it, unclear words
-// bring it back once more, and the second interruption only asks. A request
-// for the user's action is always told again, since the task waits for it.
+// bring it back once more, and the second interruption only asks.
 func (c *inputLifecycle) interruptClassicReport(reports *classicReports, next *classicSpokenReport, words string) {
 	verdict := agent.InterruptedReportUnsure
 	if strings.TrimSpace(words) != "" {
@@ -650,10 +638,6 @@ func (c *inputLifecycle) interruptClassicReport(reports *classicReports, next *c
 	}
 	var dropped []agenttask.Task
 	for _, task := range next.tasks {
-		if realtimeTaskAwaitsUserAction(task) {
-			reports.retelling[task.ID] = realtimeRetell
-			continue
-		}
 		// Speaking over it is one step; words that do not clearly want it
 		// are one more, as Realtime counts them.
 		reports.interruptions[task.ID]++
@@ -726,7 +710,7 @@ func (c *inputLifecycle) dropClassicReports(reports *classicReports, dropped []a
 		delivery = followDeliveryQueue(delivery, c.tasks)
 		c.classicDelivery = delivery
 	}
-	delivery.settle(dropped)
+	delivery.delivered(dropped)
 }
 
 // decideClassicInterruptedResult judges, from the user's words over a result,

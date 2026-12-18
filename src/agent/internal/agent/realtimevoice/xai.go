@@ -146,7 +146,6 @@ type xAISessionSettings struct {
 	OutputModalities []string         `json:"output_modalities,omitempty"`
 	Instructions     string           `json:"instructions,omitempty"`
 	Voice            string           `json:"voice,omitempty"`
-	TurnDetection    any              `json:"turn_detection,omitempty"`
 	Audio            xAIAudioSettings `json:"audio"`
 	Tools            []xAITool        `json:"tools,omitempty"`
 }
@@ -200,11 +199,6 @@ func buildXAISessionUpdate(cfg SessionConfig, model string) xAISessionUpdate {
 			Input:  xAIAudioInput{Format: xAIAudioFormat{Type: "audio/pcm", Rate: inputRate}, Transcription: &xAITranscription{Model: "grok-transcribe"}},
 			Output: xAIAudioOutput{Format: xAIAudioFormat{Type: "audio/pcm", Rate: outputRate}},
 		},
-	}
-	if cfg.TurnDetection == "disabled" {
-		settings.TurnDetection = json.RawMessage("null")
-	} else if turnDetection := turnDetectionConfig(cfg); turnDetection != nil {
-		settings.TurnDetection = turnDetection
 	}
 	for _, tool := range cfg.Tools {
 		settings.Tools = append(settings.Tools, xAITool{Type: "function", Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters})

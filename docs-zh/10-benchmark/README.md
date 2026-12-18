@@ -277,7 +277,7 @@ Docker 网桥网关接口上；模拟器的 Web UI 仍绑定在回环地址。�
 ```json
 "skills_fingerprint": {
   "sha256": "...",
-  "skills": {"device-operator": "..."},
+  "skills": {"device-cli": "..."},
   "source": "worker-config"
 }
 ```

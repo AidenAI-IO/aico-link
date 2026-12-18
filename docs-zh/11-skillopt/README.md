@@ -44,14 +44,14 @@ SkillOpt WebUI 可以从 `skillopt/suites` 中发现目标、管理 MobileGym �
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend mobilegym \
   --environment-url http://127.0.0.1:19090 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
   --edit-budget 2 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 请传入 `start-mobilegym-env` 输出的 `environment_url`；在原生 Linux 上它是 Docker 网桥网关，而不是 `127.0.0.1`。
@@ -59,7 +59,7 @@ uv run --project skillopt python -m skillopt \
 应用前先审阅：
 
 ```bash
-diff src/agent/config/skills/device-operator/SKILL.md /tmp/device-operator-best.md
+diff src/agent/config/skills/device-cli/SKILL.md /tmp/device-cli-best.md
 ```
 
 ## SkillOpt 的产出
@@ -110,15 +110,15 @@ skillopt/runs/<run_id>/
 当前仓库包含一个 SkillOpt 目标族：
 
 ```text
-skillopt/suites/device-operator/
-|-- device_operator_train.json
-|-- device_operator_verification.json
+skillopt/suites/device-cli/
+|-- device_cli_train.json
+|-- device_cli_verification.json
 |-- shopping_scenario_train.json
 `-- shopping_scenario_verification.json
 ```
 
 传给 CLI 的套件标签省略 `suites/` 和 `.json`，例如
-`skillopt/device-operator/device_operator_train`。
+`skillopt/device-cli/device_cli_train`。
 
 ## 相关文档
 

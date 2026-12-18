@@ -139,5 +139,5 @@ P95 of 816 ms per screenshot, excluding initialization (median 233 ms) and image
 decoding. With the setting on, every user message and every input, text-entry
 and launch action pays this once. Turn the setting off to save that time; the
 model can still ask for grounding with the `screenshot` tool. The system
-prompt's role rules and the device-operator skill tell the model to tap a
+prompt's role rules tell the model to tap a
 numbered element's center, unchanged, when one box covers the target.

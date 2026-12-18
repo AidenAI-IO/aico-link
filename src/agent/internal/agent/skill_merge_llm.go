@@ -20,7 +20,7 @@ func NewLLMSkillMergeModel(models model.Model) *LLMSkillMergeModel {
 
 func (m *LLMSkillMergeModel) MergeSkill(ctx context.Context, input SkillMergeInput) (*SkillMergeResult, error) {
 	prompt := buildMergePrompt(input)
-	raw, err := llms.GenerateFromSinglePrompt(ctx, m.model, prompt, llms.WithMaxTokens(4096))
+	raw, err := llms.GenerateFromSinglePrompt(ctx, workflowModel(m.model), prompt, llms.WithMaxTokens(4096))
 	if err != nil {
 		return nil, fmt.Errorf("LLM call: %w", err)
 	}

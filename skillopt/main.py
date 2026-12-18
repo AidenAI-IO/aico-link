@@ -2,7 +2,7 @@
 
 Usage:
     python -m skillopt \\
-        --skill device-operator \\
+        --skill device-cli \\
         --suite phone_control_v1 \\
         --budget 10 \\
         --edit-budget 4 \\
@@ -218,7 +218,7 @@ def cli(argv: list[str] | None = None) -> int:
         prog="python -m skillopt",
         description="SkillOpt: optimize a skill for Aico through rollout reflection.",
     )
-    parser.add_argument("--skill", required=True, help="Skill name (e.g. device-operator)")
+    parser.add_argument("--skill", required=True, help="Skill name (e.g. device-cli)")
     parser.add_argument(
         "--backend",
         choices=["device", "mobilegym"],
@@ -226,7 +226,7 @@ def cli(argv: list[str] | None = None) -> int:
         help="Rollout backend: device uses the current Aico daemon unless --environment-url is set; mobilegym requires --environment-url and reuses benchmark runner workers.",
     )
     parser.add_argument("--suite", help="Suite name to split 70/30 (e.g. phone_control_v1)")
-    parser.add_argument("--train-suite", help="Explicit train suite name (e.g. skillopt/device-operator/device_operator_train)")
+    parser.add_argument("--train-suite", help="Explicit train suite name (e.g. skillopt/device-cli/device_cli_train)")
     parser.add_argument(
         "--selection-suite",
         "--validation-suite",

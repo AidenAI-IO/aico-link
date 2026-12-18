@@ -44,11 +44,12 @@ missing required value stops the run and names it.
 | `CONFIG_WEB_TENCENT_ASR_SECRET_ID` | secret | STT `tencent-asr` |
 | `CONFIG_WEB_TENCENT_ASR_SECRET_KEY` | secret | STT `tencent-asr` |
 | `CONFIG_WEB_ALICLOUD_API_KEY` | secret | TTS `alicloud` |
-| `CONFIG_WEB_QWEN_API_KEY` | secret | realtime `qwen` |
+| `CONFIG_WEB_QWEN_API_KEY` | secret | Qwen Live |
 | `CONFIG_WEB_TENCENT_ASR_APP_ID` | variable | STT `tencent-asr` app ID |
 | `CONFIG_WEB_TENCENT_ASR_REGION` | variable, optional | default `ap-guangzhou` |
 | `CONFIG_WEB_ALICLOUD_TTS_MODEL` | variable, optional | default `qwen3-tts-flash-realtime` |
-| `CONFIG_WEB_QWEN_REALTIME_ENDPOINT` | variable, optional | default: the provider's endpoint |
+| `CONFIG_WEB_QWEN_WORKSPACE_ID` | variable | Beijing workspace ID matching the API key, unless using a custom endpoint |
+| `CONFIG_WEB_QWEN_LIVE_ENDPOINT` | variable, optional | custom Qwen Live WebSocket endpoint |
 
 Only `results.json`, `summary.txt` and `key_problems.json` are uploaded; the
 rendered configuration and Agent logs are not. Key values, and the masked key

@@ -15,21 +15,16 @@ type Provider interface {
 type SessionConfig struct {
 	APIKey string
 	// SessionID is an optional control-plane identifier. Provider-direct brokers such as Speko mint it before opening the media connection.
-	SessionID              string
-	Model                  string
-	Voice                  string
-	Instructions           string
-	InputAudioFormat       string
-	OutputAudioFormat      string
-	InputSampleRate        int
-	OutputSampleRate       int
-	MaxHistoryTurns        int
-	TurnDetection          string
-	TurnDetectionThresh    *float64
-	TurnDetectionSilenceMs int
-	// TurnDetectionEagerness tunes OpenAI semantic_vad (low/medium/high/auto).
-	TurnDetectionEagerness string
-	EnableSpeechEmotion    *bool
+	SessionID    string
+	Model        string
+	Voice        string
+	Instructions string
+	// InitialMessages seed providers that accept history only at startup.
+	InitialMessages   []DelegationMessage
+	InputAudioFormat  string
+	OutputAudioFormat string
+	InputSampleRate   int
+	OutputSampleRate  int
 	// ThinkingLevel sets thinkingConfig; only models that support thinking use it.
 	ThinkingLevel string
 	// TextOutputOnly asks the provider for text replies instead of speech.
@@ -75,26 +70,6 @@ func normalizedSequence(primary, alternate uint64) uint64 {
 	return alternate
 }
 
-// turnDetectionConfig keeps optional VAD values out of provider payloads
-// when the user did not configure them. Providers may still encode a disabled
-// detector using their own wire-level representation.
-func turnDetectionConfig(cfg SessionConfig) map[string]any {
-	if cfg.TurnDetection == "" || cfg.TurnDetection == "disabled" {
-		return nil
-	}
-	settings := map[string]any{"type": cfg.TurnDetection}
-	if cfg.TurnDetectionThresh != nil {
-		settings["threshold"] = *cfg.TurnDetectionThresh
-	}
-	if cfg.TurnDetectionSilenceMs > 0 {
-		settings["silence_duration_ms"] = cfg.TurnDetectionSilenceMs
-	}
-	if cfg.TurnDetectionEagerness != "" {
-		settings["eagerness"] = cfg.TurnDetectionEagerness
-	}
-	return settings
-}
-
 type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
@@ -111,10 +86,6 @@ type Capabilities struct {
 	// for a valid speech turn. Keep admission closed between speech stop and
 	// response start so a manual response cannot race the automatic one.
 	SpeechStopExpectsResponse bool
-	// ClientSideTurnDetection means the caller must detect the end of an
-	// input turn and invoke TurnCommitter. Provider-side VAD remains the
-	// default.
-	ClientSideTurnDetection bool
 	// ExplicitToolContinuation means the caller must invoke CreateResponse
 	// after all results for a tool-bearing response have been sent.
 	ExplicitToolContinuation bool
@@ -140,8 +111,6 @@ type Capabilities struct {
 	CanSendText                bool
 	CanSendNotification        bool
 	CanReplayContext           bool
-	// MaxCommentaryRunes bounds the user-facing content of one update.
-	MaxCommentaryRunes int
 }
 
 type SessionInfo struct {
@@ -257,10 +226,6 @@ type InterruptionAckTimeoutProvider interface {
 type ResponseInterruption struct {
 	ItemID     string
 	AudioEndMS int
-	// ServerDetected is set when the provider's VAD reported the barge-in.
-	// Adapters use it only where that provider's protocol defines additional
-	// server-side interruption behavior.
-	ServerDetected bool
 }
 
 // ToolResultSender is an optional session capability for sessions that expose
@@ -269,8 +234,8 @@ type ToolResultSender interface {
 	SendToolResult(context.Context, string, string) error
 }
 
-// NotificationSender submits a user-facing reminder. Sending is not delivery:
-// the caller still tracks playback.
+// NotificationSender submits a user-facing reminder. The caller tracks
+// playback unless the session accepts commentary.
 type NotificationSender interface {
 	SendNotification(context.Context, string) error
 }
@@ -282,11 +247,32 @@ type NotificationSession interface {
 	SendTaskUpdate(ctx context.Context, instructions string) error
 }
 
-// CommentarySender shares user-facing progress or results. Unlike direct
-// synthesis, the provider decides whether and how to voice the update.
+// CommentarySender sends silent Worker progress or a user-facing result.
+// The provider decides whether and how to voice the result. The returned
+// client event IDs identify the writes, not acceptance or a spoken reply.
 type CommentarySender interface {
-	NotificationSender
-	SendCommentary(ctx context.Context, content, status string) error
+	SendCommentary(ctx context.Context, content, status, delegationID string) ([]string, error)
+}
+
+// Live progress updates the current delegation without announcing or closing it.
+func liveUpdateEvent(status string) string {
+	if status == "in_progress" {
+		return "session.thinking.append"
+	}
+	return "session.commentary.append"
+}
+
+func liveCommentaryReceipt(kind, clientEventID string) []Event {
+	if kind != "session.commentary.appended" || clientEventID == "" {
+		return nil
+	}
+	return []Event{{Kind: EventCommentaryAccepted, ItemID: clientEventID}}
+}
+
+// DelegationCanceller is optional: not every Live protocol accepts an
+// explicit client command to retire a delegation.
+type DelegationCanceller interface {
+	CancelDelegation(ctx context.Context, id string) error
 }
 
 // ResponseContinuer is an optional capability for providers that require an
@@ -347,9 +333,12 @@ const (
 	EventInterruption      EventKind = "interruption"
 	EventToolCall          EventKind = "tool_call"
 	// EventToolCallCancelled cancels only the invocation identified by CallID.
-	EventToolCallCancelled EventKind = "tool_call_cancelled"
-	EventUsage             EventKind = "usage"
-	EventError             EventKind = "error"
+	EventToolCallCancelled  EventKind = "tool_call_cancelled"
+	EventDelegationCreated  EventKind = "delegation_created"
+	EventDelegationCancel   EventKind = "delegation_cancel"
+	EventCommentaryAccepted EventKind = "commentary_accepted"
+	EventUsage              EventKind = "usage"
+	EventError              EventKind = "error"
 	// EventResponseRejected reports that the provider refused a requested
 	// response because its own response (for example to speech it just
 	// detected) is already running. The session is still healthy; the
@@ -363,8 +352,29 @@ const (
 	EventClosed             EventKind = "closed"
 )
 
+// Delegation IDs are scoped to a live session, not Worker task or tool call IDs.
+type Delegation struct {
+	ID string `json:"delegation_id"`
+	// Local chat attribution, not a provider event ID or input to the router.
+	TurnID string `json:"-"`
+	// Metadata-only delegations have no separate cancellation event. The
+	// router must infer the requested action from fresh caller input.
+	FromTranscript bool `json:"from_transcript,omitempty"`
+	// Supplement marks a new, deduplicated update for the same delegation.
+	Supplement bool                `json:"supplement,omitempty"`
+	Objective  string              `json:"objective,omitempty"`
+	Reason     string              `json:"reason,omitempty"`
+	Context    []DelegationMessage `json:"context,omitempty"`
+}
+
+type DelegationMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
 type Event struct {
 	Kind           EventKind
+	Delegation     *Delegation
 	SessionID      string
 	ResponseID     string
 	ItemID         string

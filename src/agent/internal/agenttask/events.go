@@ -2,6 +2,7 @@ package agenttask
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"aico-agent/internal/eventqueue"
@@ -23,18 +24,27 @@ type FinishedEvent struct {
 func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Retire pre-upgrade action prompts and checkpoints. They must never
+	// restart device work or leave an undeliverable event in the queue.
+	if queue != nil {
+		for _, pending := range queue.ListPending() {
+			if pending.Kind == "task.user_action_required" {
+				if err := queue.Withdraw(pending.ID); err != nil {
+					return err
+				}
+			}
+		}
+		for key := range queue.Checkpoints() {
+			if strings.HasPrefix(key, "task-action/") {
+				if err := queue.SaveCheckpoint(key, nil); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	m.deliveryQueue = queue
 	if queue == nil {
 		return nil
-	}
-	if err := m.restoreActionsLocked(); err != nil {
-		return err
-	}
-	// A task whose checkpoint did not come back, as after a queue reset, is
-	// gone: wake whoever still waits for it.
-	for id, done := range m.releasedWaits {
-		close(done)
-		delete(m.releasedWaits, id)
 	}
 	if m.paused {
 		m.paused = false
@@ -47,8 +57,7 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 // be reset or reopened, as closing a per-session manager did, while the
 // manager itself stays open for the next queue. Queued and running tasks are
 // cancelled, silent recaps included: their producers retry the material
-// later, and cancellation does not count against it. A task waiting for a
-// user action is left to its checkpoint. Suspend returns once every runner
+// later, and cancellation does not count against it. Suspend returns once every runner
 // has returned, so nothing runs while the queue is detached. Tasks submitted
 // meanwhile wait until a queue is attached again.
 func (m *Manager) Suspend() {
@@ -61,14 +70,6 @@ func (m *Manager) Suspend() {
 		if item.task.Status.terminal() {
 			continue
 		}
-		if item.hasResumableAction() && m.deliveryQueue != nil {
-			// A runner still returning from its action stops without
-			// settling the task; see runTask.
-			if item.cancel != nil {
-				item.cancel()
-			}
-			continue
-		}
 		if stop := m.cancelLocked(item); stop != nil {
 			stop()
 		}
@@ -77,30 +78,9 @@ func (m *Manager) Suspend() {
 	m.runs.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.deliveryQueue != nil {
-		for id, item := range m.tasks {
-			if !item.task.Status.terminal() && item.hasResumableAction() {
-				m.releaseToCheckpointLocked(id)
-			}
-		}
-	}
 	// A result whose write is still being retried settles in memory once its
 	// queue is detached.
 	m.deliveryQueue = nil
-}
-
-// releaseToCheckpointLocked removes a waiting task from memory; its action
-// checkpoint restores it when a queue is attached again.
-func (m *Manager) releaseToCheckpointLocked(id string) {
-	if item := m.tasks[id]; item != nil && item.done != nil {
-		if m.releasedWaits == nil {
-			m.releasedWaits = make(map[string]chan struct{})
-		}
-		m.releasedWaits[id] = item.done
-	}
-	m.dequeueLocked(id)
-	delete(m.tasks, id)
-	delete(m.timelines, id)
 }
 
 func (m *Manager) DeliveryQueue() *eventqueue.Queue {
@@ -113,12 +93,16 @@ func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 }
 
 func finishedEvent(task Task) eventqueue.Event {
+	payload, err := json.Marshal(FinishedEvent{Task: task, Revision: task.GoalRevision})
+	if err != nil {
+		panic(err) // Task snapshots contain only JSON values.
+	}
 	return eventqueue.Event{
 		ID:         FinishedEventID(task.ID),
 		Kind:       EventFinished,
 		Version:    1,
 		OccurredAt: task.UpdatedAt,
-		Payload:    encodeEvent(FinishedEvent{Task: task, Revision: task.GoalRevision}),
+		Payload:    payload,
 	}
 }
 
@@ -148,13 +132,7 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	item.finishing = true
 	m.persistResultLocked(task.ID, func() error {
 		if queue != nil && m.deliveryQueue == queue {
-			var err error
-			if item.silent {
-				err = m.saveActionLocked(item, nil)
-			} else {
-				err = queue.PublishWithCheckpoint(event, actionCheckpointPrefix+task.ID, nil)
-			}
-			if err != nil {
+			if err := queue.Publish(event); err != nil {
 				return err
 			}
 		}

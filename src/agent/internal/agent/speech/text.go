@@ -35,6 +35,22 @@ func HasTag(output string) bool {
 	return start >= 0
 }
 
+// SplitLeadingBlock separates a Classic spoken prefix from the written
+// answer. Leave literal tags elsewhere in the answer alone.
+func SplitLeadingBlock(output string) (spoken, written string) {
+	text := strings.TrimSpace(output)
+	start, tag := asciiIndexFoldAny(text, ttsStartTags)
+	if start != 0 {
+		return "", output
+	}
+	text = text[len(tag):]
+	end, closeTag := asciiIndexFoldAny(text, ttsEndTags)
+	if end < 0 {
+		return strings.TrimSpace(trimPartialTTSEndTagSuffix(text)), ""
+	}
+	return strings.TrimSpace(text[:end]), strings.TrimSpace(text[end+len(closeTag):])
+}
+
 // fallbackMaxRunes bounds the spoken form derived from untagged output. It is
 // a spoken acknowledgement, not a read-aloud of the visible answer.
 const fallbackMaxRunes = 100

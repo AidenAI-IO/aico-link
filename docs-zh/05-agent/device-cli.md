@@ -4,7 +4,7 @@ sidebar_position: 4
 
 # Device CLI
 
-后台 Agent 和独立实时会话通过前台 `shell` 调用使用 `device-cli`。CLI 会将操作转发给现有的 [Tools HTTP API](tools-http-api.md)。支持图片的实时提供商会随 shell 结果收到最终截图。
+后台 Agent 通过前台 `shell` 调用使用 `device-cli`。CLI 会将操作转发给现有的 [Tools HTTP API](tools-http-api.md)。实时会话中，由 Worker 而不是语音模型执行命令并接收截图。
 
 ```sh
 device-cli tap 500 650
@@ -91,7 +91,7 @@ device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
 
 ## ConAct 与 Skill-UTG
 
-在连接设备的后台 Device CLI 运行中，ConAct 和 Skill-UTG 始终启用，包括 MobileGym 等环境桥接。独立 CLI、独立实时会话、无设备和脚本化基准测试不启用这两项功能。
+在连接设备的后台 Device CLI 运行中，ConAct 和 Skill-UTG 始终启用，包括 MobileGym 等环境桥接。独立 CLI、无设备和脚本化基准测试不启用这两项功能。
 
 - **`fold_subtask`** 在明确的子任务边界记录经验证的事实和下一目标。它用这些内容和一张新截图替换当前子任务，保留磁盘上的原始会话修订版本以及用户消息和附件。自上一个边界以来至少需要派发一次 UI 操作。当已验证的视觉子任务完成且还有目标待执行时，系统提示会要求 Agent 折叠。截图观察达到十四张时，备用机制保留最新的六张。提供商溢出和输入预算保护继续生效。
 - **`utg_search` 和 `utg_goto`** 提供查找结果和路线指导。图谱区分 `nav`、`create`、`edit`、`commit`、`cancel` 和 `delete`。默认路线仅使用导航边，其他指导需要显式指定末段意图。只有观察到的应用启动和回主页操作才可建立导航边。执行操作前，Agent 必须在实时画面中验证地标。可用地标的简短列表只出现在新对话的初始状态消息。成功的记忆工具调用使用单独的有限额度。

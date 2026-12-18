@@ -259,9 +259,8 @@ type geminiSetup struct {
 	// omitempty would drop an empty map and silently disable transcription, so
 	// these are always serialized. A nil map still marshals as null, which the
 	// API treats as "not requested".
-	InputAudioTranscription  map[string]any             `json:"inputAudioTranscription"`
-	OutputAudioTranscription map[string]any             `json:"outputAudioTranscription"`
-	RealtimeInputConfig      *geminiRealtimeInputConfig `json:"realtimeInputConfig,omitempty"`
+	InputAudioTranscription  map[string]any `json:"inputAudioTranscription"`
+	OutputAudioTranscription map[string]any `json:"outputAudioTranscription"`
 }
 
 type geminiGenerationConfig struct {
@@ -306,14 +305,6 @@ type geminiFunctionDeclaration struct {
 	ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema,omitempty"`
 }
 
-type geminiRealtimeInputConfig struct {
-	AutomaticActivityDetection *geminiAutomaticActivityDetection `json:"automaticActivityDetection,omitempty"`
-}
-
-type geminiAutomaticActivityDetection struct {
-	Disabled bool `json:"disabled,omitempty"`
-}
-
 func buildGeminiSetup(cfg SessionConfig, model string) geminiSetupMessage {
 	if !strings.HasPrefix(model, "models/") && !strings.HasPrefix(model, "projects/") {
 		model = "models/" + model
@@ -353,9 +344,6 @@ func buildGeminiSetup(cfg SessionConfig, model string) geminiSetupMessage {
 			declaration.ParametersJSONSchema = tool.Parameters
 		}
 		setup.Tools = append(setup.Tools, geminiTool{FunctionDeclarations: []geminiFunctionDeclaration{declaration}})
-	}
-	if cfg.TurnDetection == "disabled" {
-		setup.RealtimeInputConfig = &geminiRealtimeInputConfig{AutomaticActivityDetection: &geminiAutomaticActivityDetection{Disabled: true}}
 	}
 	return geminiSetupMessage{Setup: setup}
 }
