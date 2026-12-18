@@ -120,6 +120,27 @@ func TestRealtimeMutateTaskIDAndResolve(t *testing.T) {
 	}
 }
 
+func TestRealtimeMutateResultMatchesInputTurn(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		toolSeq, current uint64
+		speech           bool
+		want             bool
+	}{
+		{0, 1, false, false},
+		{1, 1, false, true},
+		{1, 2, true, true},   // barge-in may still be turn_invalid
+		{1, 2, false, false}, // accepted newer chat/speech
+		{1, 3, true, false},
+		{2, 1, true, false},
+	}
+	for _, tc := range cases {
+		if got := realtimeMutateResultMatchesInputTurn(tc.toolSeq, tc.current, tc.speech); got != tc.want {
+			t.Fatalf("tool=%d current=%d speech=%t -> %t, want %t", tc.toolSeq, tc.current, tc.speech, got, tc.want)
+		}
+	}
+}
+
 func TestRealtimePruneTouchedTaskIDsDropsTerminal(t *testing.T) {
 	t.Parallel()
 	store := map[string]agenttask.Task{

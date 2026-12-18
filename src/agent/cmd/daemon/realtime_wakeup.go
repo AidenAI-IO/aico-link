@@ -2246,8 +2246,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	}
 	noteTouchedTaskID := func(id string, inputSeq uint64) {
 		id = strings.TrimSpace(id)
-		// Only accept mutates from the user turn that issued the tool call.
-		if id == "" || inputSeq != turnState.inputTurnSequence {
+		// Keep the record on the turn that issued the tool call, including while
+		// a short barge-in temporarily bumps the sequence (may still be
+		// turn_invalid). Reject mutates once a newer chat/accepted speech turn
+		// has moved the sequence past that tool.
+		if id == "" || !realtimeMutateResultMatchesInputTurn(inputSeq, turnState.inputTurnSequence, turnState.inputSpeechActive) {
 			return
 		}
 		if inputSeq != outcomeSuppressInputSeq {
@@ -2268,8 +2271,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		return realtimeShouldSuppressUnverifiedOutcome(realtimeResolveTouchedTasks(turnTouchedTaskIDs, taskQuery))
 	}
 	armOutcomeSuppress := func(inputSeq uint64) {
-		// Stale tool results must not latch a newer typed chat / speech turn.
-		if inputSeq != turnState.inputTurnSequence {
+		if !realtimeMutateResultMatchesInputTurn(inputSeq, turnState.inputTurnSequence, turnState.inputSpeechActive) {
 			return
 		}
 		if !touchedTasksUnfinished() {
@@ -2288,6 +2290,18 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		// Speech already buffered before this point (acceptance acks) stays.
 		outcomeSuppressLatched = true
 		logging.Infof("agent", "realtime", "Result gate active: dropping later freeform for unfinished touched tasks ids=%v", turnTouchedTaskIDs)
+	}
+	restoreOutcomeSuppressAfterInvalidTurn := func() {
+		// turn_invalid rolled the sequence back onto the mutate turn; re-arm if
+		// that turn still has unfinished touched work.
+		if outcomeSuppressInputSeq == 0 || outcomeSuppressInputSeq != turnState.inputTurnSequence {
+			return
+		}
+		if !touchedTasksUnfinished() {
+			outcomeSuppressLatched = false
+			return
+		}
+		outcomeSuppressLatched = true
 	}
 	// suppressUnverifiedOutcomeSpeech drops freeform on the mutate input turn
 	// after the mutate tool result is accepted. New user speech/chat is not
@@ -3307,6 +3321,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					armInterruptedWordsTimer()
 				}
 				if event.Status == "turn_invalid" {
+					restoreOutcomeSuppressAfterInvalidTurn()
 					if err := restoreRealtimePlaybackAfterInvalidTurn(&turnState, &playback, playbackAudio, outputFormat); err != nil {
 						return fmt.Errorf("restore realtime playback after invalid turn: %w", err)
 					}
@@ -3402,6 +3417,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						continue
 					}
 					if suppressUnverifiedOutcomeSpeech() {
+						// Gemini (and similar) may deliver the acceptance ack only
+						// as a final transcript after the mutate result latches the
+						// gate. Keep that text for history; skip chat/playback.
+						if responseTranscript.Len() == 0 && strings.TrimSpace(event.Text) != "" {
+							responseTranscript.WriteString(event.Text)
+						}
 						continue
 					}
 					if chat := chatOutput(); chat != nil {

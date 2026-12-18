@@ -196,3 +196,17 @@ func realtimePruneTouchedTaskIDs(ids []string, query func(string) (agenttask.Tas
 func realtimeShouldSuppressUnverifiedOutcome(touched []agenttask.Task) bool {
 	return len(realtimeNonTerminalTasks(touched)) > 0
 }
+
+// realtimeMutateResultMatchesInputTurn reports whether a mutate tool result
+// still belongs to the issuing input turn. A short barge-in bumps the sequence
+// by one while speech is active; turn_invalid rolls it back. Accepted chat or
+// speech that advances the sequence permanently rejects the older mutate.
+func realtimeMutateResultMatchesInputTurn(toolSeq, currentSeq uint64, speechActive bool) bool {
+	if toolSeq == 0 {
+		return false
+	}
+	if toolSeq == currentSeq {
+		return true
+	}
+	return speechActive && toolSeq+1 == currentSeq
+}
