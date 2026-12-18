@@ -61,8 +61,10 @@ func TestDeliverProactiveMessageRoutesByAppState(t *testing.T) {
 				NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}),
 				NewSkillIndex(),
 			)
+			defer runtime.Close()
 			runtime.phoneBridge = bridge
 			server := newServerForTest(runtime)
+			defer server.Close() // Drain conversation writes before t.TempDir cleanup.
 
 			var notified []BridgeCommand
 			done := make(chan struct{})
@@ -126,6 +128,7 @@ func TestAppendProactiveMessageWaitsForRunningTask(t *testing.T) {
 		NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}),
 		NewSkillIndex(),
 	)
+	defer runtime.Close()
 	unlock, err := runtime.lockRun(context.Background())
 	if err != nil {
 		t.Fatal(err)
