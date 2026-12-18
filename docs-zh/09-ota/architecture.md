@@ -11,7 +11,7 @@ OTA 由三层完成：`debian_build.sh` 编排 Debian 应用/系统镜像和签�
 生产镜像使用 A/B 布局：
 
 ```text
-32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)
+32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),-(ota)
 ```
 
 | 分区 | A/B | OTA 行为 |
@@ -117,8 +117,8 @@ Debian 构建根据签名清单生成该配置，通过系统镜像构建器安�
 专用存储的标识不可配置：生产 OTA 始终要求 `/dev/disk/by-partlabel/ota` 以 ext4 文件系统、以 `/`
 为根挂载在 `/userdata/ota` 上。测试代码可以注入合成的挂载信息，而无需暴露设备端的配置绕过手段。
 
-Debian 构建根据同一份布局约定推导目标槽位的下载上限。当前的 300 MiB 分区为 ext4 元数据和保留块
-保守预留 30 MiB，再加上 16 MiB 的运行时安全余量，得到 254 MiB 的最大压缩下载集合。
+最后一个分区 `-(ota)` 一直延伸到设备末尾。Debian 构建以最低支持的 eMMC 容量（7456 MiB）为基准，
+将单个目标槽位的 boot 和 rootfs 压缩资源总量[限制为 641 MiB](no-space-plan.md)。
 
 出厂基线必须区分槽位，因为 `boot_a.img` 和 `boot_b.img` 的哈希不同。缺少基线时 OTA 初始化必须失败；不应猜测当前分区的版本。
 

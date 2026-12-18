@@ -281,10 +281,12 @@ The production image uses an A/B partition layout:
 | `boot_b` | 32 MB | Slot B FIT boot image, points to `rootfs_b` |
 | `rootfs_a` | 1792 MiB | Slot A root filesystem |
 | `rootfs_b` | 1792 MiB | Slot B root filesystem |
-| `userdata` | 3 GB | Shared non-OTA persistent data |
-| `ota` | 300 MiB | Dedicated OTA state, health markers, and download cache |
+| `userdata` | 3 GiB | Shared non-OTA persistent data |
+| `ota` | Remaining eMMC space | Dedicated OTA state, health markers, and download cache |
 
 `upgrade_tool` supports updating individual partitions; a full upgrade generally uses `uf update.img`.
+
+To switch from a fixed-size OTA layout, back up `/userdata` and flash the full `update.img`. An online OTA update cannot perform this migration. The release budget assumes at least 7,818,182,656 bytes (7456 MiB) on `/dev/mmcblk0`. At that capacity, `-(ota)` gets 731.22 MiB. Larger devices give all extra space to `ota`.
 
 The production image uses an A/B partition layout. Online OTA only writes to the inactive slot's `boot_*` and `rootfs_*` partitions; `env`, `idblock`, and `uboot` are used only for factory or USB recovery flashing and are not updated via OTA. The `misc` partition holds the Rockchip SPL A/B metadata, which is located at byte offset `2048`.
 

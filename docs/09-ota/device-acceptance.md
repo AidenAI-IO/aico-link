@@ -41,6 +41,12 @@ After device boots, check:
 cat /proc/cmdline
 findmnt /
 ota_device="$(readlink -f /dev/disk/by-partlabel/ota)"
+disk_bytes=$(blockdev --getsize64 /dev/mmcblk0)
+ota_start=$(cat /sys/class/block/"${ota_device##*/}"/start)
+ota_bytes=$(blockdev --getsize64 "$ota_device")
+test "$disk_bytes" -ge 7818182656
+test "$ota_start" -eq 13772352
+test "$ota_bytes" -eq "$((disk_bytes - ota_start * 512))"
 ota_mount_device="$(awk '$2 == "/userdata/ota" && $3 == "ext4" { print $1 }' /proc/mounts)"
 userdata_mount_device="$(awk '$2 == "/userdata" { print $1 }' /proc/mounts)"
 test -n "$ota_mount_device"
@@ -57,6 +63,7 @@ Expected:
 - Factory boot is in slot A.
 - `/proc/cmdline` contains `aico.slot_suffix=_a` and `root=PARTLABEL=rootfs_a`.
 - `/` is mounted from `rootfs_a` (`/dev/mmcblk0p7`); `/oem` is absent.
+- `ota` starts at sector `13772352` and extends to the end of `mmcblk0` (766,738,432 bytes on a 7456 MiB device). `df` reports less because ext4 uses some of that space.
 - `/userdata/ota` is an ext4 mount whose source resolves to `/dev/disk/by-partlabel/ota`, and it reports an independent filesystem from `/userdata`.
 - `misc` metadata can be parsed normally from byte offset `2048`, slot A is successful.
 - `/userdata/debian/ota/config.json` exists, `ota status` does not report missing factory baseline.

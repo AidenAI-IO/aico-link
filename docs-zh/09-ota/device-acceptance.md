@@ -39,6 +39,12 @@ sudo scripts/flash.sh flash --tool "${FLASH_TOOL}" \
 cat /proc/cmdline
 findmnt /
 ota_device="$(readlink -f /dev/disk/by-partlabel/ota)"
+disk_bytes=$(blockdev --getsize64 /dev/mmcblk0)
+ota_start=$(cat /sys/class/block/"${ota_device##*/}"/start)
+ota_bytes=$(blockdev --getsize64 "$ota_device")
+test "$disk_bytes" -ge 7818182656
+test "$ota_start" -eq 13772352
+test "$ota_bytes" -eq "$((disk_bytes - ota_start * 512))"
 ota_mount_device="$(awk '$2 == "/userdata/ota" && $3 == "ext4" { print $1 }' /proc/mounts)"
 userdata_mount_device="$(awk '$2 == "/userdata" { print $1 }' /proc/mounts)"
 test -n "$ota_mount_device"
@@ -55,6 +61,7 @@ df -h /userdata /userdata/ota
 - 出厂启动位于槽位 A。
 - `/proc/cmdline` 包含 `aico.slot_suffix=_a` 和 `root=PARTLABEL=rootfs_a`。
 - `/` 挂载自 `rootfs_a`（`/dev/mmcblk0p7`）；不存在 `/oem`。
+- `ota` 从扇区 `13772352` 一直延伸到 `mmcblk0` 末尾（在 7456 MiB 的设备上为 766,738,432 字节）。由于 ext4 占用部分空间，`df` 显示的容量会略小。
 - `/userdata/ota` 是 ext4 挂载，其来源解析为 `/dev/disk/by-partlabel/ota`，并且显示为独立于 `/userdata` 的文件系统。
 - 可以从字节偏移 `2048` 处正常解析 `misc` 元数据，槽位 A 为成功状态。
 - `/userdata/debian/ota/config.json` 存在，`ota status` 不报告缺少出厂基线。

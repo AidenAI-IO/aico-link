@@ -11,7 +11,7 @@ layout = re.search(r'RK_PARTITION_CMD_IN_ENV="([^"]+)"', board)[1]
 parts = re.findall(r'([^,]+)\(([^)]+)\)', layout)
 expected = [('32K','env'),('512K@32K','idblock'),('256K','uboot'),('4M','misc'),
             ('32M','boot_a'),('32M','boot_b'),('1792M','rootfs_a'),('1792M','rootfs_b'),
-            ('3G','userdata'),('300M','ota')]
+            ('3G','userdata'),('-','ota')]
 assert parts == expected, parts
 slot = read('overlay-debian/usr/lib/aico/aico-slot-resolve')
 for number, (_, name) in enumerate(parts, 1):

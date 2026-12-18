@@ -15,6 +15,8 @@ readonly ROOTFS_CLI_TOOLS_DIR=/rootfs-cli-tools
 
 # shellcheck source=../rootfs_cli_tool_catalog.sh
 source "${REPO_ROOT}/scripts/rootfs_cli_tool_catalog.sh"
+# shellcheck source=../ota_partition_layout.sh
+source "${REPO_ROOT}/scripts/ota_partition_layout.sh"
 
 
 readonly TTYD_SHA256=b0784080bd78f0a5916462672f461542c607f8ea7cee56b075e8cd04e1ffcc4d
@@ -508,6 +510,9 @@ main() {
     : >"${REPORT}"
     printf 'image\tfeatures\n' >"${OUTPUT_DIR}/ext4-features.tsv"
 
+    local partition_layout ota_bytes
+    partition_layout=$(aico_board_partition_layout)
+    ota_bytes=$(aico_ota_partition_size_bytes)
     declare -A limits=(
         [env.img]=$((32 * 1024))
         [idblock.img]=$((512 * 1024))
@@ -517,7 +522,7 @@ main() {
         [boot_b.img]=$((32 * 1024 * 1024))
         [rootfs.img]=$((1792 * 1024 * 1024))
         [userdata.img]=$((3 * 1024 * 1024 * 1024))
-        [ota.img]=$((300 * 1024 * 1024))
+        [ota.img]=${ota_bytes}
     )
     printf 'image\tsize_bytes\tlimit_bytes\theadroom_bytes\n' \
         >"${OUTPUT_DIR}/partition-size-audit.tsv"
@@ -531,8 +536,7 @@ main() {
         printf '%s\t%s\t%s\t%s\n' "${image}" "${size}" "${limit}" \
             "$((limit - size))" >>"${OUTPUT_DIR}/partition-size-audit.tsv"
     done
-    grep -qx \
-        'blkdevparts=mmcblk0:32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)' \
+    grep -Fqx "blkdevparts=mmcblk0:${partition_layout}" \
         "${OUTPUT_DIR}/bsp-env.txt" || fail "BSP partition layout changed"
 
     test ! -e "${IMAGE_DIR}/oem.img" || fail "retired OEM image is present"

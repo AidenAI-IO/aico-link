@@ -71,7 +71,7 @@ macOS 开发机不直接运行 Debian/armhf 构建。请将仓库同步到 Linux
 | OTA Ed25519 公钥 | `/usr/share/keyrings/aico-ota.pem` | 基础 rootfs |
 
 rootfs A/B 各 1792 MiB，位于分区节点 p7/p8；userdata 为 p9，ota 为 p10。原 OEM 槽位合计的
-512 MiB 平均分给了两个 rootfs 槽位。userdata 仍为 3 GiB，OTA 仍为 300 MiB。新清单使用
+512 MiB 平均分给了两个 rootfs 槽位。userdata 分区为 3 GiB，OTA 分区占用 eMMC 的全部剩余空间。新清单使用
 schema 2，必须完整包含 boot 和 rootfs。发布资源为 `boot_a.img.tar.gz`、`boot_b.img.tar.gz`、
 `rootfs.img.tar.gz`、`update.img.tar.gz` 和 `manifest.json`；`.deb` 也可以单独发布。
 
