@@ -41,7 +41,11 @@ For a grounded screenshot:
    On supported NV12 DMA frames, RGA crops, scales and converts the same
    source to RGB for the detector. Frame Service keeps a separate NV12 crop
    for marking, releases the capture slot and sends the resized RGB to
-   `ui_grounding_helper`. No JPEG decode is needed. If the hardware path,
+   `ui_grounding_helper`. No JPEG decode is needed. The Agent reserves the
+   shared detector only if it is already loaded and idle. Otherwise it captures
+   the original JPEG first and attempts marking on that same image. A busy
+   detector never queues the screenshot behind a model load.
+   If the hardware path,
    contiguous scratch allocation or helper negotiation fails, the helper
    receives the original JPEG instead.
 2. The helper drops boxes that cover more than half the screen (a page or

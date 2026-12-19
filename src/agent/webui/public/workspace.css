@@ -363,6 +363,7 @@ textarea:focus-visible {
   line-height: 1.4;
 }
 .device-stage {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -370,6 +371,17 @@ textarea:focus-visible {
   overflow: hidden;
   place-items: center;
   container-type: size;
+}
+#videoViewOnly {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  pointer-events: none;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 65%);
+  color: white;
+  font-size: 12px;
 }
 .device-surface {
   position: relative;

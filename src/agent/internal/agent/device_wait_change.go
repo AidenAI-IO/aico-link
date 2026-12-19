@@ -16,10 +16,12 @@ import (
 )
 
 type changeWaitResult struct {
-	Changed   bool  `json:"changed"`
-	Stable    bool  `json:"stable"`
-	TimedOut  bool  `json:"timed_out"`
-	ElapsedMs int64 `json:"elapsed_ms"`
+	Changed   bool   `json:"changed"`
+	Stable    bool   `json:"stable"`
+	TimedOut  bool   `json:"timed_out"`
+	ElapsedMs int64  `json:"elapsed_ms"`
+	Samples   int    `json:"samples"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // Keep only the last unmarked observation for this runtime. A worker shares
@@ -110,7 +112,6 @@ func (t *WaitStableScreenTool) waitChange(ctx context.Context, budget time.Durat
 	var bounds image.Rectangle
 	var quietSince time.Time
 	seq := baseline.seq
-	samples := 0
 	if budget > 0 {
 		reference, bounds = baseline.waitMeans()
 	}
@@ -126,7 +127,7 @@ func (t *WaitStableScreenTool) waitChange(ctx context.Context, budget time.Durat
 		}
 		if !meta.Stale && meta.Seq > seq && len(current.means) > 0 {
 			seq = meta.Seq
-			samples++
+			result.Samples++
 			if !reference.comparable(current) {
 				reference = current
 				bounds = image.Rect(0, 0, int(meta.Width), int(meta.Height))
@@ -162,8 +163,11 @@ func (t *WaitStableScreenTool) waitChange(ctx context.Context, budget time.Durat
 		return changeWaitResult{}, err
 	}
 	result.ElapsedMs = time.Since(start).Milliseconds()
+	if budget > 0 && result.Samples == 0 {
+		result.Reason = "capture_unavailable"
+	}
 	logging.Infof("agent", "device_cli", "wait_change: changed=%t stable=%t timed_out=%t samples=%d elapsed_ms=%d",
-		result.Changed, result.Stable, result.TimedOut, samples, result.ElapsedMs)
+		result.Changed, result.Stable, result.TimedOut, result.Samples, result.ElapsedMs)
 	return result, nil
 }
 

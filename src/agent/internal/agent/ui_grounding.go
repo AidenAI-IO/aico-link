@@ -140,16 +140,17 @@ func (g *helperUIGrounder) Detect(ctx context.Context, rgb []byte, width, height
 
 var errGroundingRGBOnly = errors.New("grounding helper requires RGB")
 
-// Hold the same lease as pipe inference while Frame Service talks directly
-// to the helper. This also covers explicit requests when residency is off.
-func (g *helperUIGrounder) reserveShared() (func(bool), bool) {
-	g.mu.Lock()
-	g.stopIdleCloseLocked()
-	if err := g.ensureStartedLocked(); err != nil || !g.shared {
-		g.scheduleIdleCloseLocked()
+// Never wait for another inference or a model load before acquiring pixels.
+// A cold helper can still start on demand after we have the original JPEG.
+func (g *helperUIGrounder) reserveShared(ctx context.Context) (func(bool), bool) {
+	if ctx.Err() != nil || !g.mu.TryLock() {
+		return nil, false
+	}
+	if g.cmd == nil || !g.shared {
 		g.mu.Unlock()
 		return nil, false
 	}
+	g.stopIdleCloseLocked()
 	return func(failed bool) {
 		if failed {
 			_ = g.closeLocked()
@@ -163,7 +164,12 @@ func (g *helperUIGrounder) reserveShared() (func(bool), bool) {
 }
 
 func (g *helperUIGrounder) detect(ctx context.Context, data []byte, width, height int, jpeg bool) ([]uiElementBox, error) {
-	g.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !g.mu.TryLock() {
+		return nil, errors.New("grounding detector busy")
+	}
 	defer g.mu.Unlock()
 	g.stopIdleCloseLocked()
 	defer g.scheduleIdleCloseLocked()
@@ -184,7 +190,7 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := g.ensureStartedLocked(); err != nil {
+	if err := g.ensureStartedLocked(ctx); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -203,6 +209,17 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width,
 		header = binary.LittleEndian.AppendUint32(header, uint32(len(data)))
 	}
 	start := time.Now()
+	// The pipe protocol cannot resume after a partial write or reply. Stop
+	// this process on cancellation, including while stdin is blocked.
+	process := g.cmd.Process
+	stop := context.AfterFunc(ctx, func() { _ = process.Kill() })
+	defer func() {
+		if !stop() {
+			// Cancellation can race with a complete reply. Do not advertise a
+			// killed helper as ready for the next capture.
+			_ = g.closeLocked()
+		}
+	}()
 	if _, err := g.stdin.Write(header); err != nil {
 		g.closeLocked()
 		return nil, fmt.Errorf("write grounding request: %w", err)
@@ -213,11 +230,7 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width,
 	}
 
 	sent := time.Now()
-	timeout := uiGroundingDetectTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(deadline))
-	}
-	line, err := readHelperLineWithTimeout(g.cmd, g.stdout, "read grounding result", timeout)
+	line, err := readHelperLine(ctx, g.cmd, g.stdout, "read grounding result", uiGroundingDetectTimeout)
 	if err != nil {
 		g.closeLocked()
 		return nil, err
@@ -239,7 +252,7 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width,
 	}
 	boxes := make([]uiElementBox, 0, count)
 	for i := 0; i < count; i++ {
-		line, err := readHelperLineWithTimeout(g.cmd, g.stdout, "read grounding element", uiGroundingDetectTimeout)
+		line, err := readHelperLine(ctx, g.cmd, g.stdout, "read grounding element", uiGroundingDetectTimeout)
 		if err != nil {
 			g.closeLocked()
 			return nil, err
@@ -286,7 +299,7 @@ func parseUIElementBox(line string, width, height int) (uiElementBox, error) {
 // ensureStartedLocked starts the helper unless it is running and waits for
 // READY, which includes the model load. The caller holds g.mu. The process is
 // recorded in g.starting meanwhile, so SetResident(false) can abort the load.
-func (g *helperUIGrounder) ensureStartedLocked() error {
+func (g *helperUIGrounder) ensureStartedLocked(ctx context.Context) error {
 	if g.cmd != nil {
 		return nil
 	}
@@ -324,7 +337,7 @@ func (g *helperUIGrounder) ensureStartedLocked() error {
 	go logUIGroundingHelperStderr(stderrPipe)
 
 	reader := bufio.NewReader(stdoutPipe)
-	line, err := readHelperLineWithTimeout(cmd, reader, "wait for grounding helper readiness", uiGroundingReadinessTimeout)
+	line, err := readHelperLine(ctx, cmd, reader, "wait for grounding helper readiness", uiGroundingReadinessTimeout)
 	if err != nil {
 		_ = stdin.Close()
 		_ = terminateCommand(cmd)
@@ -395,7 +408,7 @@ func (g *helperUIGrounder) warm() {
 		return
 	}
 	g.stopIdleCloseLocked()
-	if err := g.ensureStartedLocked(); err != nil {
+	if err := g.ensureStartedLocked(context.Background()); err != nil {
 		logging.Warnf("agent", "ui_grounding", "preload grounding helper: %v", err)
 		return
 	}

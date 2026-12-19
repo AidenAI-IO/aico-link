@@ -213,10 +213,13 @@ small persistent animations. More than 1% of blocks must differ, and the
 screen must then remain quiet for the configured stability interval.
 
 The command prints JSON, for example
-`{"changed":true,"stable":true,"timed_out":false,"elapsed_ms":360}`.
+`{"changed":true,"stable":true,"timed_out":false,"elapsed_ms":360,"samples":5}`.
 `changed` describes the last sample relative to the reference, not whether
 the preceding action succeeded. A quiet but unchanged screen times out with
-`changed=false`. A timeout is not an error. The Agent shell still attaches
+`changed=false`. `samples` counts usable fresh frames in this wait. If a
+positive budget expires with no usable frames, `samples` is `0` and `reason`
+is `capture_unavailable`. In that case `changed=false` means **unknown**, not
+unchanged. A zero budget skips polling. A timeout is not an error. The Agent shell still attaches
 one final screenshot, with grounding if enabled; that capture is outside
 `elapsed_ms`. Standalone `--change` prints the result without saving an image.
 

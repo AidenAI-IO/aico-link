@@ -90,6 +90,9 @@ function LiveScreen({ close }: { close: () => void }) {
             <span id="videoPinchCenter" />
           </div>
         </div>
+        <span id="videoViewOnly" role="status" hidden>
+          Agent in control · View only
+        </span>
       </div>
       <input type="checkbox" hidden defaultChecked id="videoControlEnabled" />
       <div id="videoNavigation" hidden>

@@ -3,6 +3,17 @@
     window.AicoVideoControl = (canvas, signal) => {
         const enabled = document.getElementById('videoControlEnabled');
         const status = document.getElementById('videoControlStatus');
+        const watermark = document.getElementById('videoViewOnly');
+        let viewOnly = false;
+        function setViewOnly(value) {
+            if (viewOnly === value) return;
+            viewOnly = value;
+            if (watermark) watermark.hidden = !value;
+            status.hidden = value;
+            canvas.inert = value;
+            if (value) closeControl();
+            else reconnectAt = 0;
+        }
         const navigation = document.getElementById('videoNavigation');
         const pinchOverlay = document.getElementById('videoPinchOverlay');
         const pinchDots = [document.getElementById('videoPinchFirst'), document.getElementById('videoPinchSecond')];
@@ -132,7 +143,7 @@
         }
 
         function connect() {
-            if (socket || !enabled.checked || !playing || document.hidden || !focused || performance.now() < reconnectAt) return;
+            if (viewOnly || socket || !enabled.checked || !playing || document.hidden || !focused || performance.now() < reconnectAt) return;
             const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/coordinate-debug/control/ws');
             socket = ws;
             status.textContent = 'Connecting remote control…';
@@ -216,6 +227,7 @@
 
         function frame(data) {
             if (!playing || !enabled.checked) return;
+            setViewOnly(data.headers['x-frame-view-only'] === '1');
             const next = readFrame(data);
             if (!next) { disconnected(); status.textContent = 'Control unavailable: invalid coordinate mapping.'; return; }
             if (displayed && !currentFrame() && (pointer || inFlight || queue.length)) {
@@ -228,6 +240,7 @@
             }
             if (displayed?.key !== next.key) fitPhone(next);
             displayed = next;
+            if (viewOnly) return;
             connect();
             if (ready) canvas.classList.add('controllable');
             showPinch(pointer?.pinch ? pointer.last : optionHeld ? hover : null, pointer?.frame || displayed, pointer?.points);
@@ -442,13 +455,14 @@
             send({ type: 'navigation', action, frame_seq: displayed.sequence, mapping: displayed.mapping });
         });
         enabled.addEventListener('change', () => {
+            setViewOnly(false);
             disconnected();
             status.textContent = enabled.checked ? 'Start or restart playback to enable control mapping.' : 'Control is off.';
         });
         updateButtons();
         return { enabled: () => enabled.checked, frame, disconnected, playing(value) {
             playing = value;
-            if (!value) disconnected();
+            if (!value) { setViewOnly(false); disconnected(); }
         } };
     };
 })();

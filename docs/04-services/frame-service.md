@@ -148,7 +148,11 @@ the tool obtains one immediately before the action.
 
 The Web Inspector polls only Phone Bridge status. **Play and control device**
 expands the black card and starts a WebRTC video subscription with synchronized
-pointer controls. Shrink, Escape, hiding the tab or leaving the page closes the
+pointer controls. While a GUI worker owns the device, video continues with an
+**Agent in control · View only** watermark. The viewer disconnects input and
+hides navigation until a fresh frame indicates the device is available again.
+The server also checks device ownership before accepting a gesture.
+Shrink, Escape, hiding the tab or leaving the page closes the
 subscription and releases remote input. Returning does not restart playback.
 The standalone `/video-preview` page has its own playback controls.
 

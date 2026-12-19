@@ -53,12 +53,8 @@ func (c *Fallback) LatestFrame() (*FrameMetadata, []byte, CaptureInfo, error) {
 	})
 }
 
-// StabilityFrame uses the same source selection and freshness checks as a
+// StabilityFrameContext uses the same source selection and freshness checks as a
 // screenshot. ADB and older Frame Services can still return a full image.
-func (c *Fallback) StabilityFrame(grid LumaGrid) (*FrameMetadata, []byte, CaptureInfo, error) {
-	return c.StabilityFrameContext(context.Background(), grid)
-}
-
 func (c *Fallback) StabilityFrameContext(ctx context.Context, grid LumaGrid) (*FrameMetadata, []byte, CaptureInfo, error) {
 	return c.captureWithFallbackContext(ctx, false, func(source Source) (*FrameMetadata, []byte, error) {
 		if service, ok := source.(*FrameService); ok {
@@ -140,7 +136,11 @@ func (c *Fallback) captureFromSource(ctx context.Context, source Source, waitFor
 	var health *HealthResult
 	if rs, ok := source.(readySource); waitForReady && ok {
 		var healthErr error
-		health, healthErr = rs.WaitUntilReady(frameServiceStartupWaitTimeout)
+		if service, ok := source.(*FrameService); ok {
+			health, healthErr = service.waitUntilReady(ctx, frameServiceStartupWaitTimeout)
+		} else {
+			health, healthErr = rs.WaitUntilReady(frameServiceStartupWaitTimeout)
+		}
 		if healthErr != nil {
 			return nil, nil, CaptureInfo{}, fmt.Errorf("frame service health: %w", healthErr)
 		}
@@ -169,7 +169,13 @@ func (c *Fallback) captureFromSource(ctx context.Context, source Source, waitFor
 			state, captureMode, age,
 		)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, CaptureInfo{}, err
+	}
 	meta, frame, err := call(source)
+	if ctx.Err() != nil {
+		return nil, nil, CaptureInfo{}, ctx.Err()
+	}
 	if err != nil {
 		return nil, nil, CaptureInfo{}, err
 	}

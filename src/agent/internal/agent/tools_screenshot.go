@@ -446,31 +446,37 @@ type deferredGroundingKey struct{}
 type deferredGrounding struct{ frame *screenprovider.GroundedFrame }
 
 type observationFrameClient interface {
-	ObservationJPEG(waitForReady, cropBlack bool, hint screenprovider.CropHint, options screenprovider.ObservationOptions) (*frameMetadata, []byte, screenCaptureInfo, error)
+	ObservationJPEG(ctx context.Context, waitForReady, cropBlack bool, hint screenprovider.CropHint, options screenprovider.ObservationOptions) (*frameMetadata, []byte, screenCaptureInfo, error)
 }
 
-func (t *ScreenshotTool) captureJPEG(waitForReady, cropBlack, ground bool, progress *progressSample) (*frameMetadata, []byte, screenCaptureInfo, error) {
-	if client, ok := t.client.(observationFrameClient); ok && (ground || progress != nil) {
+func (t *ScreenshotTool) captureJPEG(ctx context.Context, waitForReady, cropBlack, ground bool, progress *progressSample) (*frameMetadata, []byte, screenCaptureInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, screenCaptureInfo{}, err
+	}
+	if client, ok := t.client.(observationFrameClient); ok {
 		options := screenprovider.ObservationOptions{Grounding: ground}
 		if progress != nil {
 			options.Progress = &progress.request
 		}
 		var release func(bool)
 		if helper, ok := t.grounder.(*helperUIGrounder); ok && ground {
-			release, options.Grounding = helper.reserveShared()
+			release, options.Grounding = helper.reserveShared(ctx)
 		}
-		if options.Grounding || progress != nil {
-			meta, data, info, err := captureWithProbe(t.screen, cropBlack, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
-				return client.ObservationJPEG(waitForReady, cropBlack, hint, options)
-			}, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
-				// A cache-only reprobe is discarded; never run the NPU for it.
-				return t.client.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, cropBlack, hint)
-			})
-			if release != nil {
-				release(meta != nil && meta.Grounding != nil && meta.Grounding.Error == "detector unavailable")
-			}
-			return meta, data, info, err
+		meta, data, info, err := captureWithProbe(t.screen, cropBlack, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
+			return client.ObservationJPEG(ctx, waitForReady, cropBlack, hint, options)
+		}, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
+			// A cache-only reprobe is discarded; never run the NPU for it.
+			return client.ObservationJPEG(ctx, false, cropBlack, hint, screenprovider.ObservationOptions{})
+		})
+		if release != nil {
+			release(meta != nil && meta.Grounding != nil && meta.Grounding.Error == "detector unavailable")
 		}
+		return meta, data, info, err
+	}
+	if remote, ok := t.client.(*screenprovider.HTTP); ok {
+		return captureWithCropHint(t.screen, cropBlack, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
+			return remote.LatestFrameWithFormatContext(ctx, "jpeg", screenshotJPEGQuality, cropBlack, hint)
+		})
 	}
 	if waitForReady {
 		return captureScreenshotJPEGWhenReady(t.client, t.screen, cropBlack)
@@ -484,7 +490,7 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	deferred, _ := ctx.Value(deferredGroundingKey{}).(*deferredGrounding)
 	wantGround := args.Grounding || (args.autoGround || deferred != nil) && t.grounder != nil
 	progress, _ := ctx.Value(progressSampleKey{}).(*progressSample)
-	meta, jpegData, captureInfo, err := t.captureJPEG(waitForReady, cropBlack, wantGround, progress)
+	meta, jpegData, captureInfo, err := t.captureJPEG(ctx, waitForReady, cropBlack, wantGround, progress)
 	if err != nil {
 		return "", err
 	}

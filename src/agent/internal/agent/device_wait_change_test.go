@@ -64,7 +64,8 @@ func TestDeviceCLIWaitChangePolling(t *testing.T) {
 				wait.pointer = &pointerTracker{last: &normalizedPoint{X: 500, Y: 500}}
 				got, err := wait.waitChange(t.Context(), 1500*time.Millisecond, progressSample{}, nil)
 				early := tc.changed && tc.stable
-				if err != nil || got.Changed != tc.changed || got.Stable != tc.stable ||
+				if err != nil || got.Samples != frames.calls || got.Samples == 0 || got.Reason != "" ||
+					got.Changed != tc.changed || got.Stable != tc.stable ||
 					got.TimedOut == early || (got.ElapsedMs < 1500) != early || got.ElapsedMs > 1500 {
 					t.Fatalf("change result=%+v error=%v", got, err)
 				}
@@ -74,6 +75,20 @@ func TestDeviceCLIWaitChangePolling(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDeviceCLIWaitChangeUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frames := &changeFrames{frame: func(int) lumaFrame { return lumaFrame{} }}
+		wait := NewWaitStableScreenTool(frames, ScreenStableDefaults{})
+		rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"wait_for_stable_screen": wait}}}
+		resp, err := executeDeviceCLI(t.Context(), &Server{runtime: rt}, []string{"wait", "--change", "300"}, &deviceCLICapture{})
+		var got changeWaitResult
+		if err != nil || json.Unmarshal([]byte(resp.Output), &got) != nil || frames.calls == 0 ||
+			got.Samples != 0 || got.Reason != "capture_unavailable" || !got.TimedOut || got.Stable || got.Changed {
+			t.Fatalf("unavailable wait: %q, err=%v", resp.Output, err)
+		}
+	})
 }
 
 func TestDeviceCLIWaitChangePreviousObservation(t *testing.T) {

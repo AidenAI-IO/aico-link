@@ -56,14 +56,17 @@ func validJPEGSize(data []byte, width, height int) bool {
 
 // ObservationJPEG uses normal source selection. Older services ignore the
 // options and ADB returns a plain screenshot for Agent-side processing.
-func (c *Fallback) ObservationJPEG(waitForReady, cropBlack bool, hint CropHint, options ObservationOptions) (*FrameMetadata, []byte, CaptureInfo, error) {
-	return c.captureWithFallback(waitForReady, func(source Source) (*FrameMetadata, []byte, error) {
+func (c *Fallback) ObservationJPEG(ctx context.Context, waitForReady, cropBlack bool, hint CropHint, options ObservationOptions) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.captureWithFallbackContext(ctx, waitForReady, func(source Source) (*FrameMetadata, []byte, error) {
 		if service, ok := source.(*FrameService); ok {
 			request, err := frameRequestJSON("jpeg", DefaultJPEGQuality, cropBlack, hint, options)
 			if err != nil {
 				return nil, nil, err
 			}
-			return service.readFrameWithOptions(request, options)
+			return service.readFrameContext(ctx, request, options)
+		}
+		if adb, ok := source.(*ADB); ok {
+			return adb.capture(ctx, "jpeg", DefaultJPEGQuality)
 		}
 		return source.LatestFrameWithFormat("jpeg", DefaultJPEGQuality, cropBlack, hint)
 	})

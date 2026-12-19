@@ -100,7 +100,7 @@ device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
 
 `--change` 的取值范围和默认值与普通 `wait` 相同，但时长是包括等待稳定在内的轮询上限。Agent 将最新亮度网格与上一次未标注的观察进行比较，因此也能发现模型思考期间发生的变化。独立运行 `--change` 时会联系守护进程，以第一帧新样本为基准；Agent 没有可用基准时也采用这一方式。比较会排除状态栏、已知指针位置和持续运动的小区域。超过 1% 的网格块发生变化后，画面还须在配置的稳定时长内保持平静。
 
-命令输出 JSON，例如 `{"changed":true,"stable":true,"timed_out":false,"elapsed_ms":360}`。`changed` 表示最后一个样本相对基准是否变化，不代表上一步操作成功。画面稳定但未发生变化时会超时并返回 `changed=false`。超时不算错误。Agent shell 仍只附加一张最终截图，开启标注时只对这张图标注；最终截图耗时不计入 `elapsed_ms`。独立运行 `--change` 只打印结果，不保存图片。
+命令输出 JSON，例如 `{"changed":true,"stable":true,"timed_out":false,"elapsed_ms":360,"samples":5}`。`changed` 表示最后一个样本相对基准是否变化，不代表上一步操作成功。画面稳定但未发生变化时会超时并返回 `changed=false`。`samples` 是本次等待中可用的新帧数。若预算大于零但超时前没有可用帧，`samples` 为 `0`，`reason` 为 `capture_unavailable`，此时 `changed=false` 表示**未知**，并不意味着画面未变化。预算为零时跳过轮询。超时不算错误。Agent shell 仍只附加一张最终截图，开启标注时只对这张图标注；最终截图耗时不计入 `elapsed_ms`。独立运行 `--change` 只打印结果，不保存图片。
 
 ## ConAct 与 Skill-UTG
 

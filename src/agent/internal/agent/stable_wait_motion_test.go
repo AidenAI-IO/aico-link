@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"image"
 	"net"
 	"path/filepath"
@@ -14,6 +15,75 @@ import (
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
 )
+
+func TestStabilityBlockedCapture(t *testing.T) {
+	for _, mode := range []string{"cancel", "timeout", "observation"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "frame.sock")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			listener.SetDeadline(time.Now().Add(3 * time.Second))
+			client := screenprovider.NewFallbackFromSources(screenprovider.NewFrameService(path), nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			var result waitStableScreenResult
+			go func() {
+				if mode == "observation" {
+					shot := NewScreenshotTool(client, &screen.ScreenState{})
+					_, err := shot.Call(withProgressSample(ctx, &progressSample{}, nil), "{}")
+					done <- err
+					return
+				}
+				tool := NewWaitStableScreenTool(client, ScreenStableDefaults{TimeoutMs: 500})
+				var err error
+				result, err = tool.wait(ctx, "{}")
+				done <- err
+			}()
+			for _, method := range []string{"health", "latest_frame"} {
+				conn, err := listener.Accept()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				conn.SetDeadline(time.Now().Add(3 * time.Second))
+				header, _, err := readUDSMessage(conn)
+				var request struct {
+					Method    string
+					TimeoutMS int `json:"timeout_ms"`
+				}
+				if err != nil || json.Unmarshal(header, &request) != nil || request.Method != method {
+					t.Fatalf("request %q: %v", header, err)
+				}
+				if method == "health" {
+					if err := writeUDSMessage(conn, []byte(`{"status":"OK","capture_mode":"on_demand","state":"RUNNING"}`), nil); err != nil {
+						t.Fatal(err)
+					}
+				} else if mode != "observation" && (request.TimeoutMS <= 0 || request.TimeoutMS > 500) {
+					t.Fatalf("missing remaining budget: %s", header)
+				}
+			}
+			if mode != "timeout" {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if mode == "timeout" {
+					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 {
+						t.Fatalf("timeout result=%+v err=%v", result, err)
+					}
+				} else if !errors.Is(err, context.Canceled) {
+					t.Fatalf("canceled capture: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("blocked read outlived cancellation or stability deadline")
+			}
+		})
+	}
+}
 
 func TestStabilityGridMatchesLocalMeansDuringSessionRecovery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "frame.sock")
@@ -72,7 +142,7 @@ func TestStabilityGridMatchesLocalMeansDuringSessionRecovery(t *testing.T) {
 	state.UpdateActiveArea(200, 100, screen.ScreenActiveArea{X: 10, Width: 160, Height: 100, Valid: true})
 	client := screenprovider.NewFallbackFromSources(screenprovider.NewFrameService(path), nil)
 	tool := NewWaitStableScreenTool(client, ScreenStableDefaults{}, state)
-	meta, got, err := tool.newWaitFrameCapture()()
+	meta, got, err := tool.waitFrameCapture(t.Context(), false)()
 	<-serverDone
 	if err != nil || meta.Seq != 9 {
 		t.Fatalf("capture = %v, err = %v", meta, err)

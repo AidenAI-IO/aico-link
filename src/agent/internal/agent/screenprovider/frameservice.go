@@ -314,11 +314,7 @@ func (c *FrameService) stabilityFrame(ctx context.Context, grid LumaGrid) (*Fram
 }
 
 func (c *FrameService) readFrame(request string) (*FrameMetadata, []byte, error) {
-	return c.readFrameWithOptions(request, ObservationOptions{})
-}
-
-func (c *FrameService) readFrameWithOptions(request string, options ObservationOptions) (*FrameMetadata, []byte, error) {
-	return c.readFrameContext(context.Background(), request, options)
+	return c.readFrameContext(context.Background(), request, ObservationOptions{})
 }
 
 func (c *FrameService) readFrameContext(ctx context.Context, request string, options ObservationOptions) (*FrameMetadata, []byte, error) {
@@ -403,8 +399,12 @@ func (c *FrameService) healthContext(ctx context.Context, timeout time.Duration)
 // socket may not exist yet. Buffered capture also waits for a fresh frame;
 // on-demand capture cannot do that because the screenshot request creates it.
 func (c *FrameService) WaitUntilReady(timeout time.Duration) (*HealthResult, error) {
+	return c.waitUntilReady(context.Background(), timeout)
+}
+
+func (c *FrameService) waitUntilReady(ctx context.Context, timeout time.Duration) (*HealthResult, error) {
 	if timeout <= 0 {
-		return c.Health()
+		return c.healthContext(ctx, 5*time.Second)
 	}
 
 	deadline := time.Now().Add(timeout)
@@ -420,7 +420,10 @@ func (c *FrameService) WaitUntilReady(timeout time.Duration) (*HealthResult, err
 		if probeTimeout > frameServiceReadyProbeTimeout {
 			probeTimeout = frameServiceReadyProbeTimeout
 		}
-		health, err := c.healthWithTimeout(probeTimeout)
+		health, err := c.healthContext(ctx, probeTimeout)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
 			lastHealth = health
 			lastErr = nil
@@ -442,7 +445,11 @@ func (c *FrameService) WaitUntilReady(timeout time.Duration) (*HealthResult, err
 		if wait > remaining {
 			wait = remaining
 		}
-		time.Sleep(wait)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 }
 

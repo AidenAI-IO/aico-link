@@ -40,6 +40,8 @@ UI grounding: the numbered boxes in this image are these elements, with center a
 旧版服务忽略该选项时只返回原图，Agent 使用这张原图调用辅助程序，再用 `render_grounding`
 或本地渲染，不重新截图。ADB、远端截图及更大的图片仍由 Agent 处理。普通截图、基准图和稳定性探测不请求标注。
 
+仅当共享检测器已加载且空闲时，Agent 才会预留它。否则先获取 JPEG 原图，再尝试标注同一张图，不会为了截图而排队等待模型加载。
+
 如果检测失败，会返回普通截图，并由 `grounding.error` 给出原因，元素列表为空；状态消息会说明 grounding 失败，因此观察结果绝不会丢失。在没有辅助程序和模型的主机或基准测试容器上进行显式请求时，错误会说明 grounding 不可用。
 
 ## 检测器

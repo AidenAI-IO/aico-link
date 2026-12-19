@@ -602,7 +602,10 @@ type inlineScreenshotClient struct {
 	requests int
 }
 
-func (c *inlineScreenshotClient) ObservationJPEG(_ bool, crop bool, hint screenprovider.CropHint, options screenprovider.ObservationOptions) (*frameMetadata, []byte, screenCaptureInfo, error) {
+func (c *inlineScreenshotClient) ObservationJPEG(_ context.Context, _ bool, crop bool, hint screenprovider.CropHint, options screenprovider.ObservationOptions) (*frameMetadata, []byte, screenCaptureInfo, error) {
+	if !options.Grounding {
+		return c.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, crop, hint)
+	}
 	c.requests++
 	meta, data, info, err := c.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, crop, hint)
 	meta.Grounding = c.pair
@@ -654,6 +657,64 @@ func TestScreenshotGroundingIsOptInAndCompatible(t *testing.T) {
 	}
 	if client.calls != 4 {
 		t.Fatalf("unexpected recapture: %d calls", client.calls)
+	}
+}
+
+func TestHelperUIGrounderColdStartAfterCapture(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "helper")
+	// Keep stdout open without sending READY. The marking deadline, not
+	// EOF or the helper's 30s startup limit, must end this attempt.
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nread -r line\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helper := newHelperUIGrounder(path, dir)
+	defer helper.Close()
+	plain, err := encodeJPEG(make([]byte, 60*120*3), 60, 120, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &inlineScreenshotClient{fakeScreenshotFrameClient: &fakeScreenshotFrameClient{
+		meta: frameMetadata{Width: 60, Height: 120, PixelFormat: "jpeg"}, data: plain,
+	}}
+	shot := &ScreenshotTool{client: client, grounder: helper}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, data, _, err := shot.captureJPEG(ctx, false, false, true, nil)
+	if err != nil || !bytes.Equal(data, plain) || client.requests != 0 || helper.cmd != nil {
+		t.Fatalf("cold capture: err=%v, grounded requests=%d", err, client.requests)
+	}
+	if _, err := helper.detect(ctx, data, 60, 120, true); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cold marking: %v", err)
+	}
+}
+
+func TestDeviceCLIObservationWithBusyGrounder(t *testing.T) {
+	plain, err := encodeJPEG(make([]byte, 60*120*3), 60, 120, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &inlineScreenshotClient{fakeScreenshotFrameClient: &fakeScreenshotFrameClient{
+		meta: frameMetadata{Width: 60, Height: 120, PixelFormat: "jpeg"}, data: plain,
+	}}
+	helper := &helperUIGrounder{}
+	shot := &ScreenshotTool{client: client, grounder: helper, deviceTypeFn: func() string { return "macos" }}
+	tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+	tools.SetUIGroundingFunc(func() bool { return true })
+	capture := deviceCLICapture{needsScreenshot: true}
+	helper.mu.Lock() // Simulate preload or another in-flight detection.
+	defer helper.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- capture.finishShell(t.Context(), &Runtime{tools: tools}, true) }()
+	select {
+	case err := <-done:
+		g := capture.frame.Result.Grounding
+		if err != nil || client.calls != 1 || client.requests != 0 || !bytes.Equal(capture.frame.ImageBytes, plain) ||
+			g == nil || !strings.Contains(g.Error, "busy") {
+			t.Fatalf("plain fallback: err=%v, captures=%d grounded=%d result=%+v", err, client.calls, client.requests, g)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("screenshot waited for a busy detector")
 	}
 }
 
