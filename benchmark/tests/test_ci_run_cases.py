@@ -97,10 +97,10 @@ def test_mobilegym_cases_start_with_remaining_slots(monkeypatch, tmp_path):
     cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
                             max_concurrency=3) for i in range(2))
     both_running = threading.Barrier(2)
-    counts = []
+    counts = {}
 
     def run(case, **kwargs):
-        counts.append(case.max_concurrency)
+        counts[case.id] = case.max_concurrency
         both_running.wait(timeout=5)
         return 0
 
@@ -108,8 +108,78 @@ def test_mobilegym_cases_start_with_remaining_slots(monkeypatch, tmp_path):
     monkeypatch.setattr(run_cases_module, "run_case", run)
     results = run_cases_module.run_cases(cases, run_id_prefix="test", max_parallel=2,
                                          environment={"BENCHMARK_MOBILEGYM_CAPACITY": "5"})
-    assert sorted(counts) == [2, 3]
+    assert counts == {"0": 3, "1": 2}
     assert all(result.ok for result in results)
+
+
+def test_mobilegym_reserves_larger_cases_first_and_keeps_other_workers_busy(monkeypatch, tmp_path):
+    suite = tmp_path / "suites" / "phone.json"
+    suite.parent.mkdir()
+    tasks = [{"id": str(i)} for i in range(8)]
+    suite.write_text(json.dumps({"tasks": tasks}))
+
+    def phone(name, count, limit):
+        return SuiteCase(id=name, suite="suites/phone.json", environment="mobilegym",
+                         task_ids=[str(i) for i in range(count)], max_concurrency=limit)
+
+    cases = (
+        phone("small", 1, 3), phone("medium", 4, 3), _case("other", "isolated"),
+        phone("large", 8, 3), phone("next", 6, 4),
+    )
+    # The three largest cases fill the phones. A worker waiting for the
+    # small case would prevent the independent case from reaching the barrier.
+    first_wave = threading.Barrier(4)
+    allocations = {}
+
+    def run(case, **kwargs):
+        allocations[case.id] = case.max_concurrency
+        if case.id == "small":
+            assert len(allocations) == 5
+        else:
+            first_wave.wait(timeout=5)
+        return 0
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    outcomes = run_cases_module.run_cases(
+        cases, run_id_prefix="test", max_parallel=4,
+        environment={"BENCHMARK_MOBILEGYM_CAPACITY": "10"},
+    )
+    assert allocations == {"large": 3, "next": 4, "medium": 3, "small": 1, "other": 1}
+    assert [outcome.case_id for outcome in outcomes] == [case.id for case in cases]
+
+
+@pytest.mark.parametrize("override,expected", [
+    ("", {"repeated": 3, "pair": 1}),
+    ("1", {"pair": 2, "repeated": 1}),
+])
+def test_mobilegym_counts_runnable_attempts_for_partial_allocation(monkeypatch, tmp_path, override, expected):
+    suite = tmp_path / "suites" / "phone.json"
+    suite.parent.mkdir()
+    suite.write_text(json.dumps({"tasks": [
+        {"id": "a"}, {"id": "b"}, {"id": "c", "repeats": 3},
+        {"id": "ios", "platforms": ["ios"]},
+    ]}))
+    cases = tuple(
+        SuiteCase(id=name, suite="suites/phone.json", environment="mobilegym",
+                  target_platform="android", task_ids=ids, max_concurrency=3)
+        for name, ids in [("pair", ["a", "b"]), ("repeated", ["c", "ios"])]
+    )
+    both_running = threading.Barrier(2)
+    counts = {}
+
+    def run(case, **kwargs):
+        counts[case.id] = case.max_concurrency
+        both_running.wait(timeout=5)
+        return 0
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    run_cases_module.run_cases(
+        cases, run_id_prefix="test", max_parallel=2,
+        environment={"BENCHMARK_MOBILEGYM_CAPACITY": "4", "BENCHMARK_REPEATS": override},
+    )
+    assert counts == expected
 
 
 def test_mobilegym_cases_release_slots_on_failure(monkeypatch, tmp_path):

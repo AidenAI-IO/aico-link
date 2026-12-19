@@ -72,12 +72,19 @@ If the check fails, it records `mobilegym_setup_failed` for the affected cases
 and runs the other cases. The batch stays incomplete. A baseline gate retry
 checks the service again if any MobileGym task needs another attempt.
 
-Benchmark CI queues MobileGym cases in arrival order within each job.
-Each case takes the available slots up to its `max_concurrency`. For example,
-if eight of ten slots are in use, a case with a limit of three starts with
-two. CI also passes `--allow-partial` in case another job is using the service.
-The runner uses the bridge's actual phone count for the lifetime of the case.
-A case with no slots waits. ADB continues to reserve its entire group.
+Benchmark CI schedules MobileGym cases with the most runnable task attempts
+first. It counts only selected tasks, accounts for repeats and excludes tasks
+incompatible with the target platform or bridge. Ties follow matrix order.
+The dispatcher reserves phones before starting a worker, up to the case's
+`max_concurrency` and the number of runnable attempts. An all-skipped case
+still uses one phone to record its results.
+
+If eight of ten slots are in use, a case with a limit of three can start with
+two. If no slots are free, independent cases can use the available workers.
+CI passes `--allow-partial` in case another job is using the service. The
+bridge's actual phone count stays fixed for the lifetime of the case. When
+the case finishes, its slots become available to queued cases. ADB continues
+to reserve its entire group.
 
 Agent Experiment defaults to two phones and rejects requests above the
 service capacity. A full service with no leases acquired (HTTP 429) or a
