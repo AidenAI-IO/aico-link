@@ -17,8 +17,6 @@ TEST_CASE("frame_service library defaults avoid unconditional EDID retriggering"
     CHECK(aico::kDefaultFrameServiceRingSize == 3);
     CHECK(aico::kDefaultFrameServiceFps == 3.0);
     CHECK(aico::kDefaultScreenshotMaxEdge == 960);
-    CHECK(aico::default_frame_service_warmup_frames(false) == 0);
-    CHECK(aico::default_frame_service_warmup_frames(true) == 6);
 }
 
 TEST_CASE("automatic capture format follows the detected bridge on each open") {

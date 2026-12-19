@@ -12,6 +12,11 @@ commands. Local applications use
 `/run/mcu_service/mcu_service.sock` (`0660 root:aico`); the Agent exposes the
 same operations over USB ECM or loopback HTTP.
 
+The UART reader waits for data or close through the Linux poller. The link
+waits for incoming frames, requests or the next protocol deadline rather
+than polling while idle. The separate USB charging check still runs every
+500 ms. The final shutdown hook has its own read deadline for READY retries.
+
 The MCU implementation is maintained in `aico-mcu`. To use all features, install
 both the updated RV business package and an SCH V2 MCU image with the LED and
 charging extensions. Older MCU images continue to support battery/timer/wake

@@ -50,9 +50,7 @@ AudioServiceServer::~AudioServiceServer() {
 }
 
 AicoServiceStatus AudioServiceServer::start() {
-    const AicoServiceStatus status = uds_server_->start();
-    if (status == AicoServiceStatus::OK) manager_.preload_denoiser();
-    return status;
+    return uds_server_->start();
 }
 
 void AudioServiceServer::stop() {

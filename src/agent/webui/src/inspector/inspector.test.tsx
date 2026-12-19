@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("React inspector", () => {
-  it("reuses the device frame element, releases replaced blob URLs and supports keyboard expansion", () => {
+  it("starts interactive video only on Play and releases it on shrink, Escape, hiding or unmount", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -40,18 +40,8 @@ describe("React inspector", () => {
           ),
       ),
     );
-    const create = vi
-      .fn()
-      .mockReturnValueOnce("blob:first")
-      .mockReturnValueOnce("blob:second");
-    const revoke = vi.fn();
-    vi.stubGlobal(
-      "URL",
-      class extends URL {
-        static createObjectURL = create;
-        static revokeObjectURL = revoke;
-      },
-    );
+    const preview = vi.fn((_signal: AbortSignal) => {});
+    vi.stubGlobal("AicoVideoPreview", preview);
     const store = createStore();
     const view = render(
       <Provider store={store}>
@@ -63,7 +53,6 @@ describe("React inspector", () => {
     act(() =>
       store.set(deviceAtom, {
         statusLoading: false,
-        frameLoading: false,
         status: {
           connected: true,
           environment: {
@@ -72,63 +61,49 @@ describe("React inspector", () => {
           },
         },
         statusStale: false,
-        frame: {
-          blob: new Blob(["first"]),
-          stale: false,
-          receivedAt: "2026-12-02T12:00:00Z",
-        },
       }),
     );
-    const frame = screen.getByRole("img", {
-      name: "Latest screen of the connected device",
-    });
-    expect(frame.getAttribute("src")).toBe("blob:first");
+    expect(preview).not.toHaveBeenCalled();
+    expect(view.container.querySelector("video")).toBeNull();
     expect(screen.getByText("80% · charging")).toBeTruthy();
     act(() =>
       store.set(deviceAtom, (current) => ({
         ...current,
         statusStale: true,
-        frame: { ...current.frame!, stale: true },
       })),
     );
     expect(screen.getByText("Connection status unavailable")).toBeTruthy();
     expect(screen.getByText("Phone")).toBeTruthy();
-    expect(screen.getByText("Stale frame")).toBeTruthy();
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(revoke).not.toHaveBeenCalled();
-    const button = screen.getByRole("button");
-    fireEvent.keyDown(button, { key: "Enter" });
+    const play = () =>
+      fireEvent.click(screen.getByRole("button", { name: /Play and control/ }));
+    play();
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(
+      view.container.querySelector<HTMLInputElement>("#videoControlEnabled")
+        ?.checked,
+    ).toBe(true);
+    fireEvent.click(screen.getByLabelText("Live device screen"));
+    expect(preview.mock.calls[0][0].aborted).toBe(false);
     expect(
       view.container
         .querySelector("aside")
         ?.classList.contains("screen-expanded"),
     ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /shrink screen/ }));
+    expect(preview.mock.calls[0][0].aborted).toBe(true);
+    play();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-    act(() =>
-      store.set(deviceAtom, {
-        statusLoading: false,
-        frameLoading: false,
-        status: null,
-        statusStale: false,
-        frame: {
-          blob: new Blob(["second"]),
-          stale: true,
-          receivedAt: "2026-12-02T12:00:01Z",
-        },
-      }),
-    );
-    expect(
-      screen.getByRole("img", {
-        name: "Latest screen of the connected device",
-      }),
-    ).toBe(frame);
-    expect(frame.getAttribute("src")).toBe("blob:second");
-    expect(revoke).toHaveBeenCalledWith("blob:first");
-    expect(screen.queryByText("Phone")).toBeNull();
-    expect(screen.getByText("Stale frame")).toBeTruthy();
+    expect(preview.mock.calls[1][0].aborted).toBe(true);
+    play();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(preview.mock.calls[2][0].aborted).toBe(true);
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(preview).toHaveBeenCalledTimes(3);
+    play();
     view.unmount();
-    expect(revoke).toHaveBeenCalledWith("blob:second");
+    expect(preview.mock.calls[3][0].aborted).toBe(true);
   });
 
   it("keeps service and incident controls stable while refreshing, and displays one latest unit log", async () => {

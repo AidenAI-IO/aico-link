@@ -6,6 +6,97 @@
 
 namespace aico {
 
+bool crop_nv12_view(FrameNV12View* v, const FrameMetadata& jpeg) {
+    const uint32_t x = jpeg.crop_x, y = jpeg.crop_y, w = jpeg.width, h = jpeg.height;
+    if (!v->y || !v->uv || v->stride < v->width || !w || !h || w > 2048 || h > 2048 ||
+        w*h > 1920*1080 || ((x|y|w|h) & 1U) || x > v->width || w > v->width-x ||
+        y > v->height || h > v->height-y) return false;
+    v->y += y*v->stride + x;
+    v->uv += (y/2)*v->stride + x;
+    v->width = w;
+    v->height = h;
+    return true;
+}
+
+void copy_nv12_view(const FrameNV12View& v, std::vector<uint8_t>* output) {
+    const size_t pixels = static_cast<size_t>(v.width)*v.height;
+    output->resize(pixels*3/2);
+    for (uint32_t y = 0; y < v.height; ++y)
+        memcpy(output->data() + y*v.width, v.y + y*v.stride, v.width);
+    for (uint32_t y = 0; y < v.height/2; ++y)
+        memcpy(output->data() + pixels + y*v.width, v.uv + y*v.stride, v.width);
+}
+
+// progress_v1: preserve the Agent's per-block sampling origin and strict
+// threshold by transmitting sums, not rounded means. Never sample annotations.
+void sample_progress(const FrameNV12View& v, int tap_x, int tap_y,
+                     std::vector<uint8_t>* output) {
+    const int w = v.width, h = v.height, skip = (h*8+99)/100;
+    if (w < 40 || h-skip < 80) return;
+    output->reserve(40*80*12);
+    for (int row = 0; row < 80; ++row) {
+        const int y0 = skip + (h-skip)*row/80, y1 = skip + (h-skip)*(row+1)/80;
+        for (int col = 0; col < 40; ++col) {
+            const int x0 = w*col/40, x1 = w*(col+1)/40;
+            uint32_t sums[3] = {};
+            for (int y = y0; y < y1; y += 2) {
+                const auto* luma = v.y + y*v.stride;
+                const auto* uv = v.uv + (y/2)*v.stride;
+                for (int x = x0; x < x1; x += 2) {
+                    sums[0] += luma[x];
+                    sums[1] += uv[x & ~1];
+                    sums[2] += uv[x | 1];
+                }
+            }
+            for (auto sum : sums)
+                for (int shift = 0; shift < 32; shift += 8)
+                    output->push_back(static_cast<uint8_t>(sum >> shift));
+        }
+    }
+    if (tap_x < 0 || tap_y < 0 || tap_x > 1000 || tap_y > 1000) return;
+    const int cx = (tap_x*(w-1)+500)/1000, cy = (tap_y*(h-1)+500)/1000;
+    const int inner = (w*3+50)/100, outer = (w*5+50)/100;
+    for (int y = std::max(0, cy-outer); y <= std::min(h-1, cy+outer); ++y)
+        for (int x = std::max(0, cx-outer); x <= std::min(w-1, cx+outer); ++x)
+            if (std::max(std::abs(x-cx), std::abs(y-cy)) > inner)
+                output->push_back(v.y[y*v.stride+x]);
+}
+
+bool sample_luma_grid(const uint8_t* y, size_t bytes, uint32_t stride,
+                      const LumaGrid& grid, std::vector<uint8_t>* payload) {
+    if (!y || !payload || !grid.step || grid.step > 16 ||
+        !grid.columns || grid.columns > 128 || grid.columns > grid.width ||
+        !grid.rows || grid.rows > 128 || grid.rows > grid.height ||
+        grid.width > 4096 || grid.height > 4096 ||
+        grid.x > stride || grid.width > stride - grid.x ||
+        (static_cast<uint64_t>(grid.y) + grid.height) * stride > bytes) return false;
+    payload->clear();
+    payload->reserve(grid.rows * grid.columns * 8);
+    const auto append = [payload](uint32_t value) {
+        for (int shift = 0; shift < 32; shift += 8)
+            payload->push_back(static_cast<uint8_t>(value >> shift));
+    };
+    for (uint32_t row = 0; row < grid.rows; ++row) {
+        const uint32_t top = grid.height * row / grid.rows;
+        const uint32_t bottom = grid.height * (row + 1) / grid.rows;
+        for (uint32_t col = 0; col < grid.columns; ++col) {
+            const uint32_t left = grid.width * col / grid.columns;
+            const uint32_t right = grid.width * (col + 1) / grid.columns;
+            uint32_t sum = 0, count = 0;
+            for (uint32_t j = top; j < bottom; j += grid.step) {
+                const uint8_t* line = y + (static_cast<size_t>(grid.y) + j) * stride + grid.x;
+                for (uint32_t i = left; i < right; i += grid.step) {
+                    sum += line[i];
+                    ++count;
+                }
+            }
+            append(sum);
+            append(count);
+        }
+    }
+    return true;
+}
+
 static uint8_t clamp_u8(int value) {
     if (value < 0) return 0;
     if (value > 255) return 255;
@@ -116,52 +207,46 @@ static bool valid_crop_frame(const FrameMetadata& metadata,
     return valid_crop_frame(metadata, frame.size());
 }
 
-static uint8_t frame_luma_at(const FrameMetadata& metadata,
-                             const std::vector<uint8_t>& frame,
-                             uint32_t x,
-                             uint32_t y) {
-    if (metadata.pixel_format == "uyvy") {
-        return frame[(static_cast<size_t>(y) * metadata.width + x) * 2U + 1U];
-    }
-    if (metadata.pixel_format == "yuyv") {
-        return frame[(static_cast<size_t>(y) * metadata.width + x) * 2U];
-    }
-    return frame[static_cast<size_t>(y) * metadata.width + x];
+static FrameLumaView compact_luma(const FrameMetadata& metadata,
+                                  const std::vector<uint8_t>& frame) {
+    const uint32_t step = metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv" ? 2 : 1;
+    const size_t offset = metadata.pixel_format == "uyvy" ? 1 : 0;
+    return {frame.data() + offset, frame.size() - offset, metadata.width * step, step};
 }
 
 static bool is_black_luma_line(const FrameMetadata& metadata,
-                               const std::vector<uint8_t>& frame,
+                               const FrameLumaView& frame,
                                bool vertical,
                                uint32_t position) {
-    double sum = 0.0;
-    double squared_sum = 0.0;
+    const uint8_t* line = frame.data + static_cast<size_t>(position) *
+        (vertical ? frame.pixel_step : frame.stride);
+    const size_t step = vertical ? frame.stride : frame.pixel_step;
     const uint32_t length = vertical ? metadata.height : metadata.width;
+    uint64_t sum = 0, squared_sum = 0;
     for (uint32_t i = 0; i < length; ++i) {
-        const uint8_t luma = vertical
-                                 ? frame_luma_at(metadata, frame, position, i)
-                                 : frame_luma_at(metadata, frame, i, position);
+        const uint32_t luma = line[i * step];
         sum += luma;
-        squared_sum += static_cast<double>(luma) * luma;
+        squared_sum += luma * luma;
+        // A partial sum can disprove a black border, never prove one. Dark
+        // and ambiguous content still gets the full mean/variance test.
+        if (sum > 30ULL * length) return false;
     }
-    const double mean = sum / length;
-    const double variance = std::max(0.0, squared_sum / length - mean * mean);
-    // Limited-range YUV black is normally 16. Keep a little headroom for
-    // capture noise while still rejecting dark, detailed UI content.
-    return mean <= 30.0 && std::sqrt(variance) <= 6.0;
+    // Standard deviation <= 6, with no per-pixel floating point work.
+    return squared_sum * length <= sum * sum + 36ULL * length * length;
 }
 
 // Counts pixels in [x0, x1) x [y0, y1) that are clearly brighter than a
 // black border. Used to measure how much visible content a crop removes.
-static uint64_t count_content_pixels(const FrameMetadata& metadata,
-                                     const std::vector<uint8_t>& frame,
+static uint64_t count_content_pixels(const FrameLumaView& frame,
                                      uint32_t x0,
                                      uint32_t x1,
                                      uint32_t y0,
                                      uint32_t y1) {
     uint64_t count = 0;
     for (uint32_t y = y0; y < y1; ++y) {
+        const uint8_t* line = frame.data + static_cast<size_t>(y) * frame.stride;
         for (uint32_t x = x0; x < x1; ++x) {
-            count += frame_luma_at(metadata, frame, x, y) >= 48U;
+            count += line[x * frame.pixel_step] >= 48U;
         }
     }
     return count;
@@ -459,7 +544,7 @@ struct BorderScore {
 };
 
 static void score_black_border_band(const FrameMetadata& metadata,
-                                    const std::vector<uint8_t>& frame,
+                                    const FrameLumaView& frame,
                                     bool vertical,
                                     uint32_t begin,
                                     uint32_t end,
@@ -483,7 +568,7 @@ static void score_black_border_band(const FrameMetadata& metadata,
 }
 
 static BorderScore centered_crop_border_score(const FrameMetadata& metadata,
-                                               const std::vector<uint8_t>& frame,
+                                               const FrameLumaView& frame,
                                                uint32_t crop_width,
                                                uint32_t crop_height) {
     BorderScore score = {0, 0};
@@ -506,7 +591,7 @@ static BorderScore centered_crop_border_score(const FrameMetadata& metadata,
 // ties. Bounds come from centered_crop_rect so the measured regions match
 // the even-aligned rectangles that are actually cropped.
 static bool cross_region_cut_content(const FrameMetadata& metadata,
-                                     const std::vector<uint8_t>& frame,
+                                     const FrameLumaView& frame,
                                      uint32_t portrait_width,
                                      uint32_t portrait_height,
                                      uint32_t landscape_width,
@@ -524,24 +609,17 @@ static bool cross_region_cut_content(const FrameMetadata& metadata,
     const uint32_t ly0 = landscape_rect.y;
     const uint32_t ly1 = landscape_rect.y + landscape_rect.height;
     // Portrait removes side columns; measure them inside the landscape rows.
-    *portrait_cut = count_content_pixels(metadata, frame, 0, px0, ly0, ly1) +
-                    count_content_pixels(metadata, frame, px1, metadata.width, ly0, ly1);
+    *portrait_cut = count_content_pixels(frame, 0, px0, ly0, ly1) +
+                    count_content_pixels(frame, px1, metadata.width, ly0, ly1);
     // Landscape removes top and bottom rows; measure them inside the portrait columns.
-    *landscape_cut = count_content_pixels(metadata, frame, px0, px1, 0, ly0) +
-                     count_content_pixels(metadata, frame, px0, px1, ly1, metadata.height);
+    *landscape_cut = count_content_pixels(frame, px0, px1, 0, ly0) +
+                     count_content_pixels(frame, px0, px1, ly1, metadata.height);
     return true;
 }
 
-bool resolve_frame_center_aspect_auto_crop(const FrameMetadata& metadata,
-                                           const std::vector<uint8_t>& frame,
-                                           uint32_t screen_width,
-                                           uint32_t screen_height,
-                                           FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame) ||
-        screen_width == 0 || screen_height == 0) {
-        return false;
-    }
-
+static bool resolve_aspect_crop(const FrameMetadata& metadata, const FrameLumaView& frame,
+                                size_t frame_bytes, uint32_t screen_width,
+                                uint32_t screen_height, FrameMetadata* cropped_metadata) {
     const uint32_t short_side = std::min(screen_width, screen_height);
     const uint32_t long_side = std::max(screen_width, screen_height);
     uint32_t portrait_width = metadata.width;
@@ -553,16 +631,13 @@ bool resolve_frame_center_aspect_auto_crop(const FrameMetadata& metadata,
     centered_aspect_crop_size(metadata.width, metadata.height, long_side, short_side,
                               &landscape_width, &landscape_height);
 
-    if (portrait_width == landscape_width && portrait_height == landscape_height) {
-        return resolve_frame_center_crop(metadata, frame, portrait_width, portrait_height,
-                                         cropped_metadata);
-    }
-    if (portrait_width == metadata.width && portrait_height == metadata.height) {
-        return resolve_frame_center_crop(metadata, frame, portrait_width, portrait_height,
+    if ((portrait_width == landscape_width && portrait_height == landscape_height) ||
+        (portrait_width == metadata.width && portrait_height == metadata.height)) {
+        return resolve_frame_center_crop(metadata, frame_bytes, portrait_width, portrait_height,
                                          cropped_metadata);
     }
     if (landscape_width == metadata.width && landscape_height == metadata.height) {
-        return resolve_frame_center_crop(metadata, frame, landscape_width, landscape_height,
+        return resolve_frame_center_crop(metadata, frame_bytes, landscape_width, landscape_height,
                                          cropped_metadata);
     }
 
@@ -605,10 +680,21 @@ bool resolve_frame_center_aspect_auto_crop(const FrameMetadata& metadata,
     }
 
     return use_landscape
-               ? resolve_frame_center_crop(metadata, frame, landscape_width, landscape_height,
+               ? resolve_frame_center_crop(metadata, frame_bytes, landscape_width, landscape_height,
                                            cropped_metadata)
-               : resolve_frame_center_crop(metadata, frame, portrait_width, portrait_height,
+               : resolve_frame_center_crop(metadata, frame_bytes, portrait_width, portrait_height,
                                            cropped_metadata);
+}
+
+bool resolve_frame_center_aspect_auto_crop(const FrameMetadata& metadata,
+                                           const std::vector<uint8_t>& frame,
+                                           uint32_t screen_width,
+                                           uint32_t screen_height,
+                                           FrameMetadata* cropped_metadata) {
+    if (!cropped_metadata || !valid_crop_frame(metadata, frame) ||
+        !screen_width || !screen_height) return false;
+    return resolve_aspect_crop(metadata, compact_luma(metadata, frame), frame.size(),
+                               screen_width, screen_height, cropped_metadata);
 }
 
 bool crop_frame_center_aspect_auto(const FrameMetadata& metadata,
@@ -637,13 +723,8 @@ bool crop_frame_horizontal_center(const FrameMetadata& metadata,
                              cropped_metadata, cropped_frame);
 }
 
-bool resolve_frame_black_bars_crop(const FrameMetadata& metadata,
-                                   const std::vector<uint8_t>& frame,
-                                   FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame)) {
-        return false;
-    }
-
+static bool resolve_black_bars(const FrameMetadata& metadata, const FrameLumaView& frame,
+                               size_t frame_bytes, FrameMetadata* cropped_metadata) {
     const AxisCrop horizontal = detect_axis_crop(
         static_cast<int>(metadata.width), [&](int x) {
             return is_black_luma_line(metadata, frame, true, static_cast<uint32_t>(x));
@@ -683,8 +764,30 @@ bool resolve_frame_black_bars_crop(const FrameMetadata& metadata,
             crop_height = bottom - crop_y + 1U;
         }
     }
-    return resolve_crop_metadata(metadata, frame.size(), crop_x, crop_y, crop_width, crop_height,
+    return resolve_crop_metadata(metadata, frame_bytes, crop_x, crop_y, crop_width, crop_height,
                                  cropped_metadata);
+}
+
+bool resolve_frame_black_bars_crop(const FrameMetadata& metadata,
+                                   const std::vector<uint8_t>& frame,
+                                   FrameMetadata* cropped_metadata) {
+    if (!cropped_metadata || !valid_crop_frame(metadata, frame)) return false;
+    return resolve_black_bars(metadata, compact_luma(metadata, frame), frame.size(), cropped_metadata);
+}
+
+bool resolve_luma_crop(const FrameMetadata& metadata, const FrameLumaView& luma,
+                       uint32_t screen_width, uint32_t screen_height,
+                       FrameMetadata* cropped_metadata) {
+    if (!cropped_metadata || !luma.data || luma.pixel_step != 1 ||
+        metadata.pixel_format != "nv12" || metadata.width > 4096 || metadata.height > 4096 ||
+        metadata.bytes > SIZE_MAX || !valid_crop_frame(metadata, static_cast<size_t>(metadata.bytes)) ||
+        luma.stride < metadata.width ||
+        static_cast<uint64_t>(luma.stride) * (metadata.height - 1) + metadata.width > luma.bytes)
+        return false;
+    if (screen_width && screen_height)
+        return resolve_aspect_crop(metadata, luma, static_cast<size_t>(metadata.bytes),
+                                   screen_width, screen_height, cropped_metadata);
+    return resolve_black_bars(metadata, luma, static_cast<size_t>(metadata.bytes), cropped_metadata);
 }
 
 bool crop_frame_black_bars(const FrameMetadata& metadata,

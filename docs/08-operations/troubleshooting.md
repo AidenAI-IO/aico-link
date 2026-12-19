@@ -46,11 +46,17 @@ systemctl status aico-frame.service --no-pager
 frame_service_cli --socket /run/frame_service/frame_service.sock health
 ```
 
-The service is intentionally socket-ready even when no HDMI source is present.
-In that state `health` returns `state=RECOVERING` (or `STARTING`) and a
-screenshot is unavailable until a frame arrives; a missing socket indicates a
-real service/startup failure. Connecting HDMI later causes the capture manager
-to retry automatically and transition to `RUNNING`.
+An idle service reports `RUNNING` without probing HDMI. Check
+`active_capture_sessions`, `active_video_streams` and whether `latest_seq`
+advances under demand. While a session is active, `RECOVERING` can mean
+the input is not ready. With no session, issue a new screenshot request
+after connecting HDMI. A missing socket indicates a service/startup failure.
+
+`STALLED` means the socket is responding but the capture worker has been
+blocked for at least 15 seconds. If the block lasts 30 seconds, systemd
+restarts Frame Service. Check the service log for `capture worker stalled`
+and the last operation before it. The UDS `restart` request alone cannot
+unblock a thread stuck in the vendor SDK.
 
 ## Frame Service keeps restarting
 
@@ -195,12 +201,6 @@ for task in "/proc/$pid"/task/*; do
   } >> /tmp/rk628-incident/frame-thread-stacks.txt 2>&1
 done
 cp /etc/aico_frame_service.conf /tmp/rk628-incident/
-awk '
-  /^\[advanced_settings\.hardware\.frame_service\]$/ { copy = 1 }
-  copy && /^\[/ && $0 !~ /^\[advanced_settings\.hardware\.frame_service\]$/ { exit }
-  copy { print }
-' /userdata/agent/agent.toml \
-  > /tmp/rk628-incident/frame-agent-config.txt 2>/dev/null || true
 ```
 
 Do not run `i2cdetect`, `i2cget`, or `i2cdump` against a bus that is already

@@ -17,17 +17,20 @@
  * helpers is not involved.
  *
  * Protocol (stdin binary, little-endian; stdout text lines):
- *   startup                          -> "READY <model_width> <model_height>"
+ *   startup                          -> "READY <model_width> <model_height> JPEG"
+ *   'J' u32 w u32 h u32 len JPEG     -> same response as 'D'
  *   'D' u32 w u32 h u8[w*h*3] (RGB)  -> "OK <n> <infer_ms>", then n lines
  *                                       "<x1> <y1> <x2> <y2> <score>" in
  *                                       source pixels, highest score first
  *   'Q'                              -> exit
  *   on errors                        -> "ERR <message>"
  */
+#define _GNU_SOURCE
 #define _DEFAULT_SOURCE /* sync() */
 #define _POSIX_C_SOURCE 200809L
 #include <dlfcn.h>
 #include <math.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,19 +39,16 @@
 #include <unistd.h>
 
 #include "rknn_api.h"
+#include "grounding_jpeg.h"
+#include "grounding_socket.h"
 
-#define MAX_KEPT 50
+#define MAX_KEPT GROUNDING_BOX_LIMIT
 #define MAX_SIDE 8192
 
 typedef struct {
     float x1, y1, x2, y2, score;
     int raw_index;
 } Detection;
-
-typedef struct {
-    int w, h;
-    double scale;
-} Letterbox;
 
 static struct {
     int (*init)(rknn_context *, void *, uint32_t, uint32_t, rknn_init_extend *);
@@ -289,14 +289,30 @@ static int open_model_with_retry(const char *model_path, char *err, size_t err_l
     }
 }
 
-/* Half-pixel bilinear letterbox, RGB padding 114, centered. */
-static Letterbox preprocess(const uint8_t *src, int sw, int sh, uint8_t *dst) {
-    Letterbox b;
-    b.scale = fmin((double)model_w / sw, (double)model_h / sh);
-    b.w = (int)nearbyint(sw * b.scale);
-    b.h = (int)nearbyint(sh * b.scale);
+/* Compute the half-pixel transform once per column instead of repeating
+ * double division and floor for every output pixel. Keep float weights and
+ * operation order identical to the detector's reference input. */
+typedef struct {
+    int left, right;
+    float fraction;
+} ResizeColumn;
+
+static void preprocess(const uint8_t *src, int sw, int sh, Letterbox b, uint8_t *dst, int resized) {
     int padx = (model_w - b.w) / 2, pady = (model_h - b.h) / 2;
     memset(dst, 114, in_size);
+    if (resized) {
+        for (int y = 0; y < b.h; ++y)
+            memcpy(dst + ((size_t)(y + pady) * in_row_pixels + padx) * 3,
+                   src + (size_t)y * b.w * 3, b.w * 3);
+        return;
+    }
+    ResizeColumn columns[1280]; /* model width checked at load */
+    for (int x = 0; x < b.w; x++) {
+        double sx = (x + 0.5) * (double)sw / b.w - 0.5;
+        int x0 = (int)floor(sx);
+        columns[x] = (ResizeColumn){3 * (x0 < 0 ? 0 : x0),
+                                   3 * (x0 + 1 >= sw ? sw - 1 : x0 + 1), (float)(sx - x0)};
+    }
     for (int y = 0; y < b.h; y++) {
         double sy = (y + 0.5) * (double)sh / b.h - 0.5;
         int y0 = (int)floor(sy);
@@ -304,22 +320,18 @@ static Letterbox preprocess(const uint8_t *src, int sw, int sh, uint8_t *dst) {
         int y1 = y0 + 1;
         if (y0 < 0) y0 = 0;
         if (y1 >= sh) y1 = sh - 1;
-        for (int x = 0; x < b.w; x++) {
-            double sx = (x + 0.5) * (double)sw / b.w - 0.5;
-            int x0 = (int)floor(sx);
-            float fx = (float)(sx - x0);
-            int x1 = x0 + 1;
-            if (x0 < 0) x0 = 0;
-            if (x1 >= sw) x1 = sw - 1;
+        const uint8_t *a = src + (size_t)y0 * sw * 3, *d = src + (size_t)y1 * sw * 3;
+        uint8_t *pixel = dst + ((size_t)(y + pady) * in_row_pixels + padx) * 3;
+        for (int x = 0; x < b.w; x++, pixel += 3) {
+            int l = columns[x].left, r = columns[x].right;
+            float fx = columns[x].fraction;
             for (int c = 0; c < 3; c++) {
-                float top = src[((size_t)y0 * sw + x0) * 3 + c] * (1 - fx) + src[((size_t)y0 * sw + x1) * 3 + c] * fx;
-                float bot = src[((size_t)y1 * sw + x0) * 3 + c] * (1 - fx) + src[((size_t)y1 * sw + x1) * 3 + c] * fx;
-                dst[((size_t)(y + pady) * in_row_pixels + x + padx) * 3 + c] =
-                    (uint8_t)floorf(top * (1 - fy) + bot * fy + 0.5f);
+                float top = a[l+c] * (1 - fx) + a[r+c] * fx;
+                float bot = d[l+c] * (1 - fx) + d[r+c] * fx;
+                pixel[c] = (uint8_t)(top * (1 - fy) + bot * fy + 0.5f);
             }
         }
     }
-    return b;
 }
 
 /* Heads already hold sigmoid probabilities; dequantize and clamp to [0,1]. */
@@ -377,7 +389,9 @@ static void postprocess(Letterbox b, int sw, int sh) {
             for (int x = 0; x < w; x++)
                 for (int k = 0; k < 3; k++) {
                     int off = k * 6;
-                    float score = head_value(a, buf, off + 4, y, x, h, w, ch) * head_value(a, buf, off + 5, y, x, h, w, ch);
+                    float objectness = head_value(a, buf, off + 4, y, x, h, w, ch);
+                    if (objectness < min_confidence) continue; /* class is at most 1 */
+                    float score = objectness * head_value(a, buf, off + 5, y, x, h, w, ch);
                     if (score < min_confidence) continue;
                     float cx = (head_value(a, buf, off, y, x, h, w, ch) * 2 - 0.5f + x) * stride;
                     float cy = (head_value(a, buf, off + 1, y, x, h, w, ch) * 2 - 0.5f + y) * stride;
@@ -405,15 +419,27 @@ static void postprocess(Letterbox b, int sw, int sh) {
     }
 }
 
-/* Runs one image through preprocess, the NPU and postprocess. */
-static int detect(const uint8_t *rgb, int sw, int sh, double *infer_ms) {
-    Letterbox b = preprocess(rgb, sw, sh, in_mem->virt_addr);
+/* The shared socket and pipe use the same detector. Only the socket needs
+ * a substage log: the pipe has its own stdout response protocol. */
+static int detect_timed(const uint8_t *rgb, int sw, int sh, double *infer_ms, double decode_start, int resized) {
+    double prepare = now_ms();
+    Letterbox b = grounding_letterbox(sw, sh, model_w, model_h);
+    preprocess(rgb, sw, sh, b, in_mem->virt_addr, resized);
     double start = now_ms();
     int ret = api.run(ctx, NULL);
-    *infer_ms = now_ms() - start;
+    double end = now_ms();
+    *infer_ms = end - start;
     if (ret != RKNN_SUCC) return ret;
     postprocess(b, sw, sh);
+    if (decode_start > 0)
+        fprintf(stderr, "grounding_timing: decode_ms=%.2f resize_ms=%.2f inference_ms=%.2f postprocess_ms=%.2f input=%s\n",
+                resized ? 0.0 : prepare - decode_start, start - prepare, *infer_ms, now_ms() - end,
+                resized ? "rga_rgb" : "jpeg");
     return 0;
+}
+
+static int detect(const uint8_t *rgb, int sw, int sh, double *infer_ms) {
+    return detect_timed(rgb, sw, sh, infer_ms, 0, 0);
 }
 
 static void print_detections(double infer_ms) {
@@ -425,6 +451,94 @@ static void print_detections(double infer_ms) {
 
 /* Reads exactly n bytes from stdin; false on a short read. */
 static int read_exact(void *dst, size_t n) { return fread(dst, 1, n, stdin) == n; }
+
+// Only the packaged Agent's helper advertises a shared detector. Standalone
+// self-tests and legacy pipe-only clients do not claim a system endpoint.
+static int open_detector_socket(void) {
+#ifdef __linux__
+    if (!getenv("AICO_GROUNDING_SHARE")) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un addr = {0};
+    socklen_t len = grounding_address(&addr);
+    if (bind(fd, (struct sockaddr *)&addr, len) == 0 && listen(fd, 1) == 0) return fd;
+    close(fd);
+#endif
+    return -1;
+}
+
+#ifdef __linux__
+static void serve_detector(int fd) {
+    struct timeval timeout = {.tv_sec = 2};
+    if (!grounding_same_user(fd) ||
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout)) return;
+    uint8_t command;
+    uint32_t header[3];
+    if (recv(fd, &command, 1, 0) != 1 || (command != 'J' && command != 'R')) return;
+    const int resized = command == 'R';
+    if (resized && (model_w != GROUNDING_MODEL_SIDE || model_h != GROUNDING_MODEL_SIDE ||
+                    send(fd, "R", 1, MSG_NOSIGNAL) != 1)) return;
+    if (recv(fd, header, sizeof header, MSG_WAITALL) != sizeof header) return;
+    const uint32_t w = header[0], h = header[1], len = header[2];
+    if (!w || !h || w > 2048 || h > 2048 || w*h > 1920*1080 || !len || len > GROUNDING_MAX_JPEG) return;
+    if (resized) {
+        Letterbox b = grounding_letterbox(w, h, model_w, model_h);
+        if (len != (uint32_t)(b.w * b.h * 3)) return;
+    }
+    uint8_t *data = malloc(len);
+    if (!data) return;
+    if (recv(fd, data, len, MSG_WAITALL) != (ssize_t)len) {
+        free(data);
+        return;
+    }
+    double decode_start = now_ms();
+    uint8_t *rgb = data;
+    if (!resized) {
+        rgb = decode_grounding_jpeg(data, len, w, h);
+        free(data);
+    }
+    if (!rgb) return;
+    double infer_ms;
+    int ret = detect_timed(rgb, (int)w, (int)h, &infer_ms, decode_start, resized);
+    free(rgb);
+    if (ret) {
+        // Same as a failed pipe request: discard a suspect RKNN context.
+        fprintf(stderr, "shared grounding inference failed: %d\n", ret);
+        exit(1);
+    }
+    GroundingDetections reply = {0};
+    reply.inference_us = (uint32_t)(infer_ms * 1000);
+    for (int i = 0; i < kept_count; ++i) {
+        Detection d = kept[i];
+        if (!(0 <= d.x1 && d.x1 < d.x2 && d.x2 <= w &&
+              0 <= d.y1 && d.y1 < d.y2 && d.y2 <= h)) continue;
+        if ((d.x2 - d.x1) * (d.y2 - d.y1) > 0.5f * w * h) continue;
+        reply.boxes[reply.count++] = (GroundingBox){
+            (uint16_t)d.x1, (uint16_t)d.y1, (uint16_t)ceilf(d.x2), (uint16_t)ceilf(d.y2)};
+    }
+    send(fd, &reply, sizeof reply, MSG_NOSIGNAL);
+}
+#endif
+
+// One thread owns the NPU. The Agent pipe also controls helper lifetime;
+// give it priority over incoming requests (notably shutdown or parent exit).
+static int next_command(int listener, char *command) {
+#ifdef __linux__
+    if (listener >= 0) {
+        struct pollfd inputs[] = {{STDIN_FILENO, POLLIN, 0}, {listener, POLLIN, 0}};
+        while (poll(inputs, 2, -1) > 0) {
+            if (inputs[0].revents) return read_exact(command, 1);
+            int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+            if (fd < 0) return 0;
+            serve_detector(fd);
+            close(fd);
+        }
+        return 0;
+    }
+#endif
+    return read_exact(command, 1);
+}
 
 /* Parses a decimal in [0,1]; returns -1 on anything else. */
 static int unit_interval(const char *text, float *out) {
@@ -477,12 +591,14 @@ int main(int argc, char **argv) {
 
     uint8_t *rgb = NULL;
     size_t capacity = 0;
-    printf("READY %d %d\n", model_w, model_h);
+    int listener = open_detector_socket();
+    if (listener >= 0) setvbuf(stdin, NULL, _IONBF, 0);
+    printf("READY %d %d%s JPEG\n", model_w, model_h, listener >= 0 ? " SHARED" : "");
     fflush(stdout);
     for (;;) {
         char command;
-        if (!read_exact(&command, 1) || command == 'Q') break;
-        if (command != 'D') {
+        if (!next_command(listener, &command) || command == 'Q') break;
+        if (command != 'D' && command != 'J') {
             printf("ERR unknown command\n");
             fflush(stdout);
             break; /* the stream is out of sync; let the caller restart us */
@@ -493,6 +609,31 @@ int main(int argc, char **argv) {
             printf("ERR image size %ux%u out of range\n", w, h);
             fflush(stdout);
             break;
+        }
+        if (command == 'J') {
+            uint32_t len;
+            if (!read_exact(&len, sizeof len) || !len || len > GROUNDING_MAX_JPEG) break;
+            uint8_t *jpeg = malloc(len);
+            if (!jpeg || !read_exact(jpeg, len)) {
+                free(jpeg);
+                break;
+            }
+            uint8_t *decoded = decode_grounding_jpeg(jpeg, len, w, h);
+            free(jpeg);
+            if (!decoded) {
+                puts("ERR invalid JPEG");
+                fflush(stdout);
+                continue;
+            }
+            int ret = detect(decoded, (int)w, (int)h, &infer_ms);
+            free(decoded);
+            if (ret) {
+                printf("ERR inference failed: %d\n", ret);
+                fflush(stdout);
+            } else {
+                print_detections(infer_ms);
+            }
+            continue;
         }
         size_t n = (size_t)w * h * 3;
         if (n > capacity) {
@@ -514,6 +655,7 @@ int main(int argc, char **argv) {
         }
         print_detections(infer_ms);
     }
+    if (listener >= 0) close(listener);
     free(rgb);
     close_model();
     return 0;

@@ -126,7 +126,7 @@ static int cmd_record_stream(aico::AudioServiceClient& client, int seconds) {
                 read_failed = true;
                 break;
             }
-            // stop is asynchronous: consume queued PCM and the denoiser tail.
+            // Stop is asynchronous: consume queued PCM through EOF.
             deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         }
         aico::AudioChunkResult chunk;

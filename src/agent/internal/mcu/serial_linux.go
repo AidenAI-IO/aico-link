@@ -5,6 +5,7 @@ package mcu
 import (
 	"errors"
 	"io"
+	"os"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 )
 
 type serialPort struct {
+	*os.File
 	mu sync.Mutex
 	fd int
 }
@@ -38,12 +40,20 @@ func OpenSerial(path string) (io.ReadWriteCloser, error) {
 	t.Cflag = unix.B115200 | unix.CS8 | unix.CREAD | unix.CLOCAL
 	t.Ispeed = unix.B115200
 	t.Ospeed = unix.B115200
-	t.Cc[unix.VMIN] = 0
+	// An empty nonblocking read must return EAGAIN, not zero bytes (EOF).
+	// os.File can then park the reader on the runtime poller until RX or Close.
+	t.Cc[unix.VMIN] = 1
 	t.Cc[unix.VTIME] = 0
 	if err := unix.IoctlSetTermios(fd, unix.TCSETS, t); err != nil {
 		return fail(err)
 	}
-	return &serialPort{fd: fd}, nil
+	file := os.NewFile(uintptr(fd), path)
+	if err := file.SetReadDeadline(time.Time{}); err != nil {
+		_ = unix.IoctlSetInt(fd, unix.TIOCNXCL, 0)
+		_ = file.Close()
+		return nil, err
+	}
+	return &serialPort{File: file, fd: fd}, nil
 }
 func (p *serialPort) Close() error {
 	p.mu.Lock()
@@ -52,38 +62,9 @@ func (p *serialPort) Close() error {
 		return nil
 	}
 	_ = unix.IoctlSetInt(p.fd, unix.TIOCNXCL, 0)
-	err := unix.Close(p.fd)
+	err := p.File.Close()
 	p.fd = -1
 	return err
-}
-func (p *serialPort) Read(b []byte) (int, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.fd < 0 {
-		return 0, io.ErrClosedPipe
-	}
-	poll := []unix.PollFd{{Fd: int32(p.fd), Events: unix.POLLIN}}
-	_, err := unix.Poll(poll, 10)
-	if errors.Is(err, unix.EINTR) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	if poll[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	if poll[0].Revents&unix.POLLIN == 0 {
-		return 0, nil
-	}
-	n, err := unix.Read(p.fd, b)
-	if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-		return 0, nil
-	}
-	if n < 0 {
-		n = 0
-	}
-	return n, err
 }
 func (p *serialPort) Write(b []byte) (int, error) {
 	p.mu.Lock()

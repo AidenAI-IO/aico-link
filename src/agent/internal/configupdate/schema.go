@@ -25,7 +25,6 @@ type Config struct {
 	Audio               Audio                         `json:"audio"`
 	VoiceModel          VoiceModel                    `json:"voice_model"`
 	AudioArchive        AudioArchive                  `json:"audio_archive"`
-	FrameService        FrameService                  `json:"frame_service"`
 	QuickCapture        QuickCapture                  `json:"quick_capture"`
 	Storage             Storage                       `json:"storage"`
 	VoiceNotifications  VoiceNotifications            `json:"voice_notifications"`
@@ -339,10 +338,6 @@ type QuickCapture struct {
 	ScreenMemoryTTL string `json:"screen_memory_ttl"`
 }
 
-type FrameService struct {
-	KeepStreamOn bool `json:"keep_streamon"`
-}
-
 type Storage struct {
 	MonitorEnabled       bool                `json:"monitor_enabled"`
 	MountPoint           string              `json:"mount_point"`
@@ -633,9 +628,6 @@ func (d Config) ToAgentConfig() agent.Config {
 			MaxFiles:    d.AudioArchive.MaxFiles,
 			MaxSizeMB:   d.AudioArchive.MaxSizeMB,
 			StoragePath: d.AudioArchive.StoragePath,
-		},
-		FrameService: agent.FrameServiceConfig{
-			KeepStreamOn: d.FrameService.KeepStreamOn,
 		},
 		QuickCapture: agent.QuickCaptureConfig{
 			Enabled:         boolPtr(d.QuickCapture.Enabled),
@@ -1033,9 +1025,6 @@ func FromAgentConfig(cfg agent.Config) Config {
 			MaxFiles:    audioArchive.MaxFilesOrDefault(),
 			MaxSizeMB:   audioArchive.MaxSizeMBOrDefault(),
 			StoragePath: audioArchive.StoragePathOrDefault(),
-		},
-		FrameService: FrameService{
-			KeepStreamOn: cfg.FrameService.KeepStreamOn,
 		},
 		QuickCapture: QuickCapture{
 			Enabled:         cfg.QuickCapture.EnabledOrDefault(),

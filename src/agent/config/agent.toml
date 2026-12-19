@@ -445,11 +445,6 @@ provider = "ekho-local"
 # frame_socket = "/run/frame_service/frame_service.sock"
 # input_backend = "hid"         # "hid" writes USB HID reports; "adb" uses adb shell input for Android taps/keys/text
 
-# Keep the RK628 CSI capture stream enabled between screenshots. Enabling this
-# reduces screenshot latency but increases idle power consumption.
-[advanced_settings.hardware.frame_service]
-# keep_streamon = false
-
 [advanced_settings.runtime.ota]
 # HTTPS base for both firmware and business packages. Blank restores the default.
 # gateway_url = "https://ota.aico.link"

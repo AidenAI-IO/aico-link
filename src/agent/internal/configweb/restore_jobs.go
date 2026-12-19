@@ -1781,7 +1781,6 @@ func (s *Server) applyRestoredConfig(job *restoreJob, components []backup.Compon
 		return
 	}
 	s.configMu.Lock()
-	s.frameApplyPending = true
 	s.storageApplyPending = true
 	s.configMu.Unlock()
 	if err := s.applyConfigServices(); err != nil {

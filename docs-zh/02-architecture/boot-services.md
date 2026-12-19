@@ -105,9 +105,8 @@ device`）是更底层的控制传输失败。
 
 配置：`/etc/aico_frame_service.conf`
 
-该单元启动 `/usr/lib/aico/aico-frame-start`，它会选择 HDMI 桥接芯片，应用 EDID 和触发策略，从
-`/userdata/agent/agent.toml` 读取 `[advanced_settings.hardware.frame_service].keep_streamon`，
-然后执行 `/usr/lib/aico/frame_service`。
+该单元启动 `/usr/lib/aico/aico-frame-start`，它会选择 HDMI 桥接芯片，应用 EDID 和触发策略，
+然后执行 `/usr/lib/aico/frame_service`。User Agent 会话和视频订阅通过 UDS 控制持续采集。
 
 ```bash
 systemctl start aico-frame.service
@@ -121,7 +120,7 @@ RK628 输入默认为 1080p60。使用 `sudo aico-hdmi-mode 1080p30` 切换到�
 [RK628 输入模式](../03-hardware/rk628f-adaptation.md#持久化输入模式)。
 
 
-HDMI 未就绪时，该服务会无限期重试。其持久化输出为 `/var/log/frame_service/frame_service.log`。
+服务只在有采集需求时重试 HDMI，空闲时不重试。其持久化输出为 `/var/log/frame_service/frame_service.log`。
 
 ## 音频服务
 
@@ -306,7 +305,7 @@ systemd 单元执行：
 /usr/lib/aico/agent config-web --bind=0.0.0.0 --port=80 --config=/userdata/agent/agent.toml --wifi-config=/userdata/debian/wifi/wpa_supplicant-wlan0.conf --wifi-interface=wlan0 --wifi-backend=systemd-networkd --system-env=/userdata/system/env --web-root=/usr/share/aico/config-web
 ```
 
-Config Web 使用 Debian 控制辅助脚本重启 Agent 和 frame 服务。它从不调用 SysV 服务脚本。
+Config Web 使用 Debian 控制辅助脚本重启 Agent。它从不调用 SysV 服务脚本。
 
 ## 系统环境变量
 

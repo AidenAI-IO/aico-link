@@ -19,15 +19,15 @@ Agent 可以标注它在屏幕上检测到的界面组件，让模型按编号�
 
 `screenshot` 工具是一个普通的截图工具：无论设置如何，只有在模型传入 `grounding: true` 时才进行 grounding。
 
-操作后的 grounding 在 `screen_changed` 比较（需要普通图像）之后、绘制触摸标记之前运行，因此检测器永远不会看到这些标记。在没有检测器的设备上，Agent 自行截取的截图保持普通，不带 grounding 也不带错误；只有显式的 `screenshot` 请求才会报告 grounding 不可用。
+操作后的 `screen_changed` 比较和局部放大都使用原图，只有面向模型的观察使用标注图。触摸标记最后绘制，检测器不会看到这些标记。在没有检测器的设备上，Agent 自行截取的截图保持普通，不带 grounding 也不带错误；只有显式的 `screenshot` 请求才会报告 grounding 不可用。
 
 ## 观察
 
-对于带 grounding 的截图，Agent 会：
+带 grounding 的截图流程如下：
 
-1. 解码裁剪后的手机截图，并以 RGB888 格式发送给 `ui_grounding_helper`。
-2. 丢弃覆盖超过半个屏幕的框（那是页面或面板，而不是控件），然后把剩余的每个组件绘制为彩色框，并在框左上角正上方标注编号（Set-of-Mark），使标签不会遮挡控件。在屏幕顶部边缘，标签会放在角内。标签大小随截图尺寸缩放。
-3. 将标注后的图像作为观察结果返回，并在工具输出中添加一个 `grounding` 字段。工具的 `action_output` 不变，模型读取的工具结果也不变。元素列表放在携带图像的状态消息中，位于其说明文字之后（对于用户消息截图，位于设备状态行之后）：
+1. Agent 请求 `latest_frame`，指定 `format: "jpeg"` 和 `grounding: true`。对于支持的 NV12 DMA 帧，RGA 从同一源帧裁剪、缩放并转换为检测器使用的 RGB。Frame Service 单独保留 NV12 裁剪副本用于标注，释放采集帧后将缩放后的 RGB 发送给 `ui_grounding_helper`，无需解码 JPEG。若硬件处理、连续缓冲区分配或辅助程序协商失败，则改为发送原始 JPEG。
+2. 辅助程序丢弃覆盖超过半个屏幕的框（那是页面或面板，而不是控件），Frame Service 把剩余的每个组件绘制为彩色框，并在框左上角正上方标注编号（Set-of-Mark），使标签不会遮挡控件。在屏幕顶部边缘，标签会放在角内。标签大小随截图尺寸缩放。
+3. Frame Service 在同一次响应中返回两张 JPEG 及像素坐标。若检测或渲染超过 4 秒预算，则返回未标注原图。CLI 最终观察的 5 秒预算只限制标注，不丢弃迟到的原图；父任务取消和传输超时仍然生效。成功时 Agent 将标注图作为观察结果，并在工具输出中添加 `grounding` 字段。工具的 `action_output` 不变，模型读取的工具结果也不变。元素列表放在携带图像的状态消息中，位于其说明文字之后（对于用户消息截图，位于设备状态行之后）：
 
 ```text
 UI grounding: the numbered boxes in this image are these elements, with center and box in touch_gesture coordinates: {"elements":[{"id":1,"center":[500.0,260.4],"box":[62.5,231.7,961.7,289.2]}]}
@@ -35,13 +35,18 @@ UI grounding: the numbered boxes in this image are these elements, with center a
 
 坐标遵循 `touch_gesture`，因此中心点可以原样传给它。截图工具报告的是返回截图的 0-1000 归一化坐标（`pixel / (size - 1) × 1000`，保留一位小数），这也是 `touch_gesture` 和 HTTP API 所接受的格式。当视觉坐标协议生效时（Anthropic 模型），`touch_gesture` 改为接受截图像素，Agent 会在模型读取之前把 grounding 字段转换为相同的像素坐标。元素按检测器得分排序，最多 50 个，通常更少。标注后的图像也会成为 shell 导出（`$AICO_SCREENSHOT_JPEG`/`PPM`）和坐标检查所用的最新截图。
 
+合并返回支持像素数不超过 1920×1080 的横竖屏图片（单边不超过 2048，JPEG 不超过 4 MiB），
+不加载第二个模型。Frame Service 的 `grounding_us` 包含检测和绘制，`inference_us` 仅统计 NPU 推理。
+旧版服务忽略该选项时只返回原图，Agent 使用这张原图调用辅助程序，再用 `render_grounding`
+或本地渲染，不重新截图。ADB、远端截图及更大的图片仍由 Agent 处理。普通截图、基准图和稳定性探测不请求标注。
+
 如果检测失败，会返回普通截图，并由 `grounding.error` 给出原因，元素列表为空；状态消息会说明 grounding 失败，因此观察结果绝不会丢失。在没有辅助程序和模型的主机或基准测试容器上进行显式请求时，错误会说明 grounding 不可用。
 
 ## 检测器
 
 检测器是 UI-DETR V6 学生模型：一个单类别 YOLOv5 模型，输入为 960×960，针对 RV1106 NPU 量化为 INT8。它只查找“界面组件”。它不识别文字，也不对控件分类，并且可能漏掉某个控件，或对同一个控件框出多次，因此模型仍需通过阅读图像来选择目标。模型、锚框和来源信息位于 [`assets/business/models/ui-detr/`](../../assets/business/models/ui-detr/README.md)。
 
-预处理和解码与经过验证的开发板运行器一致：半像素双线性 letterbox，填充值为 114，得分等于 objectness 乘以类别概率，在归一化的源坐标上做 NMS，最多 50 个框。该运行器针对召回率调优（置信度 0，NMS IoU 0.8），会在一个控件上留下多个几乎相同的框。Agent 改为传入 `--confidence 0.5
+两条路径都将缩放后的内容居中放入 960×960 的张量，填充值为 114。RGA 在 JPEG 压缩前从 NV12 采样，因此得分和检测结果可能与 JPEG 路径的半像素双线性缩放略有差异。两条路径使用相同的坐标变换，得分等于 objectness 乘以类别概率，在归一化的源坐标上做 NMS，最多 50 个框。参考运行器针对召回率调优（置信度 0，NMS IoU 0.8），会在一个控件上留下多个几乎相同的框。Agent 改为传入 `--confidence 0.5
 --nms-iou 0.5`，使每个标记都彼此区分。部分控件可能不会被标注。
 
 ## 辅助进程
@@ -59,10 +64,17 @@ NPU 缓冲区来自 CMA，CMA 有足够空间容纳它们，但内核还需要�
 
 | 请求 | 响应 |
 | --- | --- |
-| 启动（`--confidence C --nms-iou T`，均为 0 到 1，默认 0 和 0.8） | `READY <model_width> <model_height>` |
+| 启动（`--confidence C --nms-iou T`，均为 0 到 1，默认 0 和 0.8） | `READY <model_width> <model_height> [SHARED] JPEG` |
+| `'J'` u32 宽度、u32 高度、u32 长度、JPEG 字节 | 与 `'D'` 相同 |
 | `'D'` u32 宽度、u32 高度、RGB888 字节 | `OK <n> <inference_ms>`，然后是 `n` 行源像素坐标 `<x1> <y1> <x2> <y2> <score>` |
 | `'Q'` | 退出 |
 | 任何失败 | `ERR <message>` |
+
+Linux 上的打包版 Agent 启用 `AICO_GROUNDING_SHARE=1`。`SHARED` 表示同一辅助程序也通过抽象 Unix
+套接字 `aico.ui-grounding.v1` 接受 Frame Service 请求。双方均校验对端 UID。模型驻留和关闭仍由 Agent 管理。
+只有此套接字接受 `R`：辅助程序回复 `R` 确认后，Frame Service 依次发送原裁剪宽度、高度和数据字节数
+（三个小端 uint32），再发送不带填充的紧凑 RGB888。旧版辅助程序收到 `R` 后会关闭连接，
+Frame Service 在发送像素前改用 `J` 重新连接。标准输入协议不变。
 
 在设备上检查辅助程序和模型：
 

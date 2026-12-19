@@ -18,9 +18,12 @@ sidebar_position: 2
 | op / command | 说明 |
 | --- | --- |
 | `health` | 返回服务健康状态、采集模式、最新请求序列号、错误信息、平均延迟等 |
-| `latest_frame` | 启动采集，返回一帧新画面，然后再次暂停采集 |
-| `get_frame` | 兼容性操作；由于按需采集的帧不会保留，返回 `FRAME_NOT_FOUND` |
-| `list_frames` | 兼容性操作；由于生产环境没有帧历史，返回空列表 |
+| `latest_frame` | 空闲时单次采集，持续采集时从流中读取 |
+| `capture_session` | 通过专用连接保持采集运行，不传输视频 |
+| `video_stream` | 通过专用连接订阅 raw/JPEG/H.264/H.265 帧 |
+| `render_grounding` | 在传入的 JPEG 上绘制标注，不请求新帧 |
+| `get_frame` | 按序号读取持续采集的最新帧，否则返回 `FRAME_NOT_FOUND` |
+| `list_frames` | 列出持续采集的最新帧，未持续采集时返回空列表 |
 | `restart` | 请求服务重启采集管理器 |
 
 `latest_frame` 接受 `format: "jpeg"` 或 `format: "raw"`、可选的 JPEG `quality`（默认为 `20`）、
@@ -32,9 +35,54 @@ sidebar_position: 2
 完整的色度采样。省略 `crop_black` 或为 false 时不做裁剪。响应中包含 `source_width`、
 `source_height` 以及 `crop_*` 矩形，用于坐标映射。
 
+检测屏幕稳定性时，Agent 发送不裁剪的 `latest_frame`，使用 `format: "raw"`、`fresh: true`
+以及可选的 `luma_grid` 对象：
+
+```json
+{"columns":40,"rows":80,"step":2,"ignore_top_percent":8,"source_width":1920,"source_height":1080,"x":716,"y":0,"width":488,"height":1080}
+```
+
+仅当源尺寸匹配时使用指定的活动区域，否则使用整帧。忽略顶部指定比例后，各块分别从左上角开始按指定步长
+在两个方向上采样。`pixel_format: "luma_grid"` 响应的 `width` 和 `height` 为网格尺寸，不超过区域尺寸。
+每块按行优先顺序提供两个小端 uint32，分别为亮度总和和采样数。40×80 网格共 25,600 字节。
+旧服务或不支持的布局返回原始像素，由 Agent 在本地计算相同的均值。视频订阅不使用此格式。
+
 生产服务在 `health` 中报告 `capture_mode: "on_demand"` 以及 `ring_buffer_size: 0`、
-`ring_buffer_used: 0`。为了协议兼容，`since_seq` 仍被接受，但每个成功的 `latest_frame`
-请求都会分配一个新的序列号并触发一次新的采集。并发的采集请求会被串行化。
+`ring_buffer_used: 0`。非持续采集时，`latest_frame` 请求串行执行，每次采集新帧并分配新序号。
+持续采集时默认返回最新帧，传入 `since_seq` 则等待更新的帧。设置 `fresh: true` 时，帧序号必须同时
+大于 `since_seq` 和请求时的最新序号；如果驱动提供时间戳，还要求采集时间不早于请求时间。默认为 `false`。
+
+`{"type":"request","method":"capture_session"}` 被接受后只返回一次 `OK`，不返回帧，也不保证采集已就绪。
+保持该连接，使用其他 socket 请求截图，断开连接即可释放会话。会话和视频订阅共享采集线程，
+健康检查分别报告 `active_capture_sessions` 和 `active_video_streams`。两者都结束后，线程释放最新帧并暂停采集。
+视频订阅最多八个。RK628 在相同时序下恢复时可保留连接，完整重开设备或服务停止则返回
+`SERVICE_RECOVERING`；等待帧超时返回 `TIMEOUT`。
+
+`render_grounding` 接受 `width`、`height` 和 `rect_count`（1–2048）。载荷以指定数量的
+11 字节填充指令开头：四个小端 u16 像素坐标（左、上、右、下，右下边界不包含在内），
+再接三个 RGB 字节。其余字节为原始 JPEG。成功时返回尺寸不变的带标注 JPEG。
+输入无效或渲染器繁忙时返回 `INTERNAL_ERROR`，Agent 可在本地绘制。
+
+JPEG `latest_frame` 接受可选的布尔值 `grounding`。省略或设为 `false` 时仍只返回原图。示例：
+
+```json
+{"type":"request","method":"latest_frame","format":"jpeg","fresh":true,"crop_black":true,"grounding":true}
+```
+
+成功时载荷依次为原图 JPEG（`frame.bytes` 字节）和标注图 JPEG（`grounding.bytes` 字节）。
+两图帧序号、裁剪和尺寸相同。响应头 `grounding.elements` 列出 `id`、`center` 和 `box`，
+使用裁剪后的像素坐标，右下边界不包含在内。`inference_us` 为 NPU 推理耗时。
+没有控件时第二张 JPEG 与第一张相同，列表为空。标注失败时截图仍返回 `OK`，只携带原图，
+`grounding.bytes` 为 0，`elements` 为空，`grounding.error` 给出原因。旧版服务完全省略
+`grounding` 字段。该选项不适用于原始帧或视频流。
+
+JPEG `latest_frame` 也接受 `progress_v1: {}` 或带有 `tap_x`、`tap_y`（0–1000 整数）的
+`progress_v1` 对象。支持的 NV12 DMA 采集路径会在两张 JPEG 之后（无标注图时在原图之后）
+追加 `progress_v1_bytes` 字节。前 38,400 字节为原始裁剪区域的 40×80 行优先网格，
+每块依次为小端 uint32 的 Y、Cb、Cr 总和。先跳过顶部 8%（向上取整），再从各块左上角
+开始按横纵步长 2 采样。有效点按坐标还会附加以点按位置为中心、裁剪至画面内的方环区域的
+行优先 Y 字节，内半径 3%（不含），外半径 5%（含），均按裁剪宽度计算并四舍五入。
+省略长度表示没有特征。
 
 ### FrameMetadata
 

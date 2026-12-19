@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/binary"
+	"fmt"
 	"image"
 )
 
@@ -25,9 +27,31 @@ type lumaBlockMeans struct {
 	means         []float64
 }
 
+func decodeLumaGrid(meta *frameMetadata, data []byte) (lumaBlockMeans, error) {
+	if meta.Width == 0 || meta.Width > screenshotProgressGridColumns ||
+		meta.Height == 0 || meta.Height > screenshotProgressGridRows ||
+		meta.Stride != 8*meta.Width || len(data) != int(meta.Stride*meta.Height) {
+		return lumaBlockMeans{}, fmt.Errorf("invalid luma grid dimensions or payload")
+	}
+	means := make([]float64, len(data)/8)
+	for i := range means {
+		sum := binary.LittleEndian.Uint32(data[i*8:])
+		count := binary.LittleEndian.Uint32(data[i*8+4:])
+		if count == 0 || uint64(sum) > 255*uint64(count) {
+			return lumaBlockMeans{}, fmt.Errorf("invalid luma grid sample at block %d", i)
+		}
+		means[i] = float64(sum) / float64(count)
+	}
+	return lumaBlockMeans{columns: int(meta.Width), rows: int(meta.Height), means: means}, nil
+}
+
 func newLumaBlockMeans(frame lumaFrame, region image.Rectangle) lumaBlockMeans {
 	region = region.Intersect(image.Rect(0, 0, frame.width, frame.height))
 	region.Min.Y += int(float64(region.Dy()) * screenshotProgressIgnoreTopFraction)
+	return sampleLumaBlocks(frame, region)
+}
+
+func sampleLumaBlocks(frame lumaFrame, region image.Rectangle) lumaBlockMeans {
 	width, height := region.Dx(), region.Dy()
 	if !frame.valid() || width <= 0 || height <= 0 {
 		return lumaBlockMeans{}

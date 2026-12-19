@@ -13,6 +13,8 @@ namespace {
 struct RockitSystemState {
     std::mutex mutex;
     unsigned int users = 0;
+    bool initialized = false;
+    bool retain = false;
 };
 
 RockitSystemState& rockit_system_state() {
@@ -25,11 +27,18 @@ RockitSystemState& rockit_system_state() {
 
 }  // namespace
 
+void retain_rockit_system_for_process() {
+    RockitSystemState& state = rockit_system_state();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    state.retain = true;
+}
+
 bool acquire_rockit_system() {
     RockitSystemState& state = rockit_system_state();
     std::lock_guard<std::mutex> lock(state.mutex);
-    if (state.users == 0 && RK_MPI_SYS_Init() != RK_SUCCESS) {
-        return false;
+    if (!state.initialized) {
+        if (RK_MPI_SYS_Init() != RK_SUCCESS) return false;
+        state.initialized = true;
     }
     ++state.users;
     return true;
@@ -42,8 +51,9 @@ void release_rockit_system() {
         return;
     }
     --state.users;
-    if (state.users == 0) {
+    if (state.users == 0 && !state.retain) {
         RK_MPI_SYS_Exit();
+        state.initialized = false;
     }
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"time"
 )
@@ -65,6 +66,7 @@ type WaitStableScreenTool struct {
 	client       screenprovider.Provider
 	defaults     ScreenStableDefaults
 	screen       *screen.ScreenState
+	pointer      *pointerTracker
 	deviceTypeFn func() string
 }
 
@@ -274,13 +276,16 @@ func (t *WaitStableScreenTool) captureScreenshot() (screenshotResult, error) {
 	return result, nil
 }
 
-func (t *WaitStableScreenTool) captureWaitFrame() (*frameMetadata, []byte, screenCaptureInfo, error) {
+func (t *WaitStableScreenTool) captureWaitFrame(ctx context.Context) (*frameMetadata, []byte, screenCaptureInfo, error) {
 	if t == nil || t.client == nil {
 		return nil, nil, screenCaptureInfo{}, fmt.Errorf("screen capture client not configured")
 	}
 	hint := screenprovider.CropHint{}
 	if t.cropBlack() {
 		hint = screenshotCropHint(t.screen)
+	}
+	if remote, ok := t.client.(*screenprovider.HTTP); ok {
+		return remote.LatestFrameWithFormatContext(ctx, "jpeg", screenshotJPEGQuality, t.cropBlack(), hint)
 	}
 	return t.client.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, t.cropBlack(), hint)
 }
@@ -336,6 +341,8 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 	tracker := stableMotionTracker{threshold: diffThreshold}
 	var last stableMotionComparison
 	var lastDiff *float64
+	samples := 1
+	sampling := captureTook
 
 	finish := func(stable bool) waitStableScreenResult {
 		result := waitStableScreenResult{
@@ -348,7 +355,7 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 		if stable {
 			result.IgnoredMotionBlocks = last.ignored
 		}
-		logging.Infof("agent", "wait_stable", "wait done: stable=%v elapsed_ms=%d frames_differed=%v ignored_motion_blocks=%d last_changed_blocks=%d", result.Stable, result.ElapsedMs, framesDiffered, last.ignored, last.changed)
+		logging.Infof("agent", "wait_stable", "wait done: stable=%v elapsed_ms=%d frames_differed=%v ignored_motion_blocks=%d last_changed_blocks=%d samples=%d sampling_ms=%d", result.Stable, result.ElapsedMs, framesDiffered, last.ignored, last.changed, samples, sampling.Milliseconds())
 		return result
 	}
 
@@ -371,15 +378,24 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 		if captureTook > 0 && time.Until(deadline) < captureTook/2 {
 			return finish(false), nil
 		}
-		// Frame capture already takes hundreds of milliseconds on the
-		// board; only pace providers that answer instantly.
 		polled := time.Now()
 		meta, means, err := capture()
 		if err != nil {
 			return waitStableScreenResult{}, err
 		}
 		captureTook = time.Since(polled)
-		if pause := stableWaitMinPollInterval - time.Since(polled); pause > 0 {
+		samples++
+		sampling += captureTook
+		// Pace small grids more closely during transitions. A quiet sample
+		// need not wait out a full extra poll once the stability window ends.
+		interval := stableWaitMinPollInterval
+		if meta.PixelFormat == "luma_grid" {
+			interval = min(interval, max(80*time.Millisecond, stableFor/3))
+		}
+		if pause := interval - captureTook; pause > 0 {
+			if quietSeen {
+				pause = min(pause, time.Until(stableSince.Add(stableFor)))
+			}
 			if err := sleepWithContext(ctx, min(pause, max(time.Until(deadline), 0))); err != nil {
 				return waitStableScreenResult{}, err
 			}
@@ -409,10 +425,15 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 	}
 }
 
-// newWaitFrameCapture returns block means of the current frame. It asks for
-// raw frames, whose luminance plane needs no decoding on the board, and falls
-// back to JPEG for providers without raw output.
+// Only Frame Service supports a compact stability grid. Keep the raw/JPEG
+// comparison path for older boards, ADB and remote screen providers.
 func (t *WaitStableScreenTool) newWaitFrameCapture() func() (*frameMetadata, lumaBlockMeans, error) {
+	return t.waitFrameCapture(context.Background(), false)
+}
+
+// Conditional waits compare against progress_v1, which rounds the status
+// bar up. Ordinary stability waits keep their existing floor and cadence.
+func (t *WaitStableScreenTool) waitFrameCapture(ctx context.Context, change bool) func() (*frameMetadata, lumaBlockMeans, error) {
 	useJPEG := false
 	return func() (*frameMetadata, lumaBlockMeans, error) {
 		if t == nil || t.client == nil {
@@ -422,13 +443,47 @@ func (t *WaitStableScreenTool) newWaitFrameCapture() func() (*frameMetadata, lum
 		var data []byte
 		var err error
 		if !useJPEG {
-			meta, data, _, err = t.client.LatestFrameWithFormat("raw", 0, false, screenprovider.CropHint{})
+			if client, ok := t.client.(interface {
+				StabilityFrame(screenprovider.LumaGrid) (*frameMetadata, []byte, screenCaptureInfo, error)
+			}); ok {
+				grid := screenprovider.LumaGrid{
+					Columns: screenshotProgressGridColumns, Rows: screenshotProgressGridRows,
+					Step: tapSequenceSampleStep, IgnoreTopPercent: int(100 * screenshotProgressIgnoreTopFraction),
+				}
+				if t.screen != nil {
+					if w, h, area, _, valid := t.screen.ActiveAreaWithAge(); valid && area.Valid {
+						grid.SourceWidth, grid.SourceHeight = w, h
+						grid.X, grid.Y, grid.Width, grid.Height = area.X, area.Y, area.Width, area.Height
+						if change {
+							skip := screenshotProgressBounds(image.Rect(0, 0, area.Width, area.Height)).Min.Y
+							grid.Y += skip
+							grid.Height -= skip
+							grid.IgnoreTopPercent = 0
+						}
+					}
+				}
+				if bounded, ok := client.(*screenprovider.Fallback); change && ok {
+					meta, data, _, err = bounded.StabilityFrameContext(ctx, grid)
+					if err != nil {
+						return nil, lumaBlockMeans{}, err
+					}
+				} else {
+					meta, data, _, err = client.StabilityFrame(grid)
+				}
+			} else if remote, ok := t.client.(*screenprovider.HTTP); ok {
+				meta, data, _, err = remote.LatestFrameWithFormatContext(ctx, "raw", 0, false, screenprovider.CropHint{})
+			} else {
+				meta, data, _, err = t.client.LatestFrameWithFormat("raw", 0, false, screenprovider.CropHint{})
+			}
 			if err != nil {
+				if change && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded)) {
+					return nil, lumaBlockMeans{}, err
+				}
 				useJPEG = true
 			}
 		}
 		if useJPEG {
-			meta, data, _, err = t.captureWaitFrame()
+			meta, data, _, err = t.captureWaitFrame(ctx)
 			if err != nil {
 				return nil, lumaBlockMeans{}, err
 			}
@@ -436,12 +491,20 @@ func (t *WaitStableScreenTool) newWaitFrameCapture() func() (*frameMetadata, lum
 		if meta == nil {
 			return nil, lumaBlockMeans{}, fmt.Errorf("frame service returned no metadata")
 		}
+		if meta.PixelFormat == "luma_grid" {
+			means, err := decodeLumaGrid(meta, data)
+			return meta, means, err
+		}
 		frame, err := frameLuma(meta, data)
 		if err != nil {
 			// An undecodable frame cannot be compared; it counts as change.
 			return meta, lumaBlockMeans{}, nil
 		}
-		return meta, newLumaBlockMeans(frame, tapSequenceCompareRegion(t.screen, frame)), nil
+		region := tapSequenceCompareRegion(t.screen, frame)
+		if change {
+			return meta, sampleLumaBlocks(frame, screenshotProgressBounds(region)), nil
+		}
+		return meta, newLumaBlockMeans(frame, region), nil
 	}
 }
 

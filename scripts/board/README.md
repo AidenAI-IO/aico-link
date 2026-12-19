@@ -62,6 +62,47 @@ library only). Details and pass conditions:
 | `board_jpeg_smoke.py` | frame_service JPEG requests: formats, crops, latency |
 | `setup_audio_volume.sh` | Sets the DAC output mixers to maximum (operations helper, not a test) |
 
+### Benchmark screenshots without keeping SSH connected
+
+Copy `board_jpeg_smoke.py` to `/home/aico/` and run this on the board:
+
+```bash
+sudo systemd-run --unit=aico-frame-bench --collect --uid=aico \
+  /usr/bin/python3 /home/aico/board_jpeg_smoke.py --session-benchmark \
+  --iterations 100 --output-dir /home/aico/frame-bench
+```
+
+Once systemd starts the unit, disconnect SSH and connect the phone. The test
+holds a capture session, waits up to five minutes for HDMI frames, and times
+one initial screenshot separately from 100 fresh Q20 JPEG requests. Keep the
+board powered and the phone awake. No phone interaction or model call is
+required. `~/frame-bench/summary.json` reports client-side UDS latency,
+including socket delivery, and `timings.jsonl` contains per-request timings
+and dimensions, not images. Use a different output directory to retain a
+previous run.
+
+For the same orientation-aware crop as an Agent with phone geometry, add
+`--screen-size 440 956` (replace with the phone's reported dimensions). Omit
+it to measure automatic black-bar detection. The summary separates the first
+request from the timed samples and reports P95, P99, `at_or_over_100ms` and
+`p95_under_100ms`. The benchmark starts after HDMI produces frames, so these
+numbers do not include opening the receiver.
+
+### Video-only disconnect regression
+
+On a freshly started Frame Service with locked HDMI, before opening any
+preview, conversation or screenshot, run on the board:
+
+```bash
+python3 board_jpeg_smoke.py --video-reopen --iterations 5
+```
+
+Each iteration reads 30 H.264 frames, disconnects, then does the same for
+H.265. No capture lease or JPEG encoder holds Rockit open between streams.
+Only after all cycles does the test require a fresh JPEG. It saves no images.
+An old build can hang after the first disconnect even though `health` still
+responds; a later stream must deliver actual frames to pass.
+
 ## Not here
 
 - `scripts/board_rtc_test.sh` runs on a **host** and drives the board over USB.

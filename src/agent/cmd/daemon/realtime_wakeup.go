@@ -694,7 +694,12 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 	// same audio endpoint, mute state and stop request. It stays nil without
 	// an agent server, where sessions use the device and have no controls.
 	var voice *agent.RealtimeVoiceSession
+	var endCapture func()
 	endVoice := func(reason string) {
+		if endCapture != nil {
+			endCapture()
+			endCapture = nil
+		}
 		if voice != nil {
 			if server != nil {
 				server.EndRealtimeVoiceSession(voice, reason)
@@ -777,6 +782,9 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 					}
 				} else if !cfg.Benchmark.RealtimeText && requested == agent.RealtimeAudioRouteDevice {
 					voice = agent.NewRealtimeVoiceSession(agent.NewDeviceRealtimeAudioIO(cfg))
+				}
+				if voice != nil {
+					endCapture = runtime.BeginUserCapture()
 				}
 				if voice.Route() == agent.RealtimeAudioRouteText {
 					activations.SetTextSession(voice.RequestStop)

@@ -176,9 +176,6 @@ func DefaultConfig() Config {
 			MaxSizeMB:   defaultAudioArchiveMaxSizeMB,
 			StoragePath: defaultAudioArchiveStoragePath,
 		},
-		FrameService: FrameServiceConfig{
-			KeepStreamOn: false,
-		},
 		QuickCapture: QuickCaptureConfig{
 			Enabled:         defaultBoolPtr(true),
 			GPIOPin:         defaultQuickCaptureGPIOPin,

@@ -2,12 +2,90 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
 	"image"
+	"net"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
 )
+
+func TestStabilityGridMatchesLocalMeansDuringSessionRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frame.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		listener.SetDeadline(time.Now().Add(3 * time.Second))
+		for _, method := range []string{"health", "latest_frame"} {
+			conn, err := listener.Accept()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			header, _, err := readUDSMessage(conn)
+			var request struct {
+				Method string
+				Format string
+				Fresh  bool
+				Grid   screenprovider.LumaGrid `json:"luma_grid"`
+			}
+			if err != nil || json.Unmarshal(header, &request) != nil || request.Method != method {
+				t.Errorf("request %q: %v", header, err)
+				return
+			}
+			if method == "health" {
+				err = writeUDSMessage(conn, []byte(`{"status":"OK","capture_mode":"on_demand","state":"RECOVERING","active_capture_sessions":1}`), nil)
+			} else {
+				grid := request.Grid
+				if !request.Fresh || request.Format != "raw" || grid.SourceWidth != 200 || grid.SourceHeight != 100 ||
+					grid.X != 10 || grid.Y != 0 || grid.Width != 160 || grid.Height != 100 ||
+					grid.Step != 2 || grid.IgnoreTopPercent != 8 || grid.Columns != 40 || grid.Rows != 80 {
+					t.Errorf("unexpected grid request %s", header)
+				}
+				// A horizontal ramp sampled twice per 4-pixel block, once
+				// per row, after removing the top eight status rows.
+				payload := make([]byte, 40*80*8)
+				for i := 0; i < 40*80; i++ {
+					binary.LittleEndian.PutUint32(payload[i*8:], uint32(21+8*(i%40)))
+					binary.LittleEndian.PutUint32(payload[i*8+4:], 2)
+				}
+				err = writeUDSMessage(conn, []byte(`{"status":"OK","frame":{"seq":9,"pixel_format":"luma_grid","width":40,"height":80,"stride":320,"bytes":25600}}`), payload)
+			}
+			if err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	state := &screen.ScreenState{}
+	state.UpdateActiveArea(200, 100, screen.ScreenActiveArea{X: 10, Width: 160, Height: 100, Valid: true})
+	client := screenprovider.NewFallbackFromSources(screenprovider.NewFrameService(path), nil)
+	tool := NewWaitStableScreenTool(client, ScreenStableDefaults{}, state)
+	meta, got, err := tool.newWaitFrameCapture()()
+	<-serverDone
+	if err != nil || meta.Seq != 9 {
+		t.Fatalf("capture = %v, err = %v", meta, err)
+	}
+	frame := lumaFrame{width: 200, height: 100, stride: 200, y: make([]byte, 200*100)}
+	for i := range frame.y {
+		frame.y[i] = byte(i%200 - (i%4)/2)
+	}
+	want := newLumaBlockMeans(frame, tapSequenceCompareRegion(state, frame))
+	if !got.comparable(want) || !slices.Equal(got.means, want.means) {
+		t.Fatal("grid means differ from raw-frame comparison")
+	}
+}
 
 // stableTestFrame is an 80x160 luminance frame with rect painted at value.
 func stableTestFrame(rect image.Rectangle, value byte) lumaFrame {

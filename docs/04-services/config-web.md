@@ -275,7 +275,6 @@ separate from `[voice_settings.classic.stt].language`, which only configures spe
 | Ordinary settings: locale/prompts, iteration and context limits, screenshot retention, telemetry, log retention, notifications, Live Activity, quick-capture TTL | Published online for subsequent tasks/operations; shared managers keep their identity |
 | Model Settings: ordinary model/provider, credentials, endpoint, and model options | Wait for the current Agent task to finish, then replace the model client; subsequent tasks use the new settings even while a voice session remains open |
 | Components: input mode, STT/TTS/realtime voice and their provider credentials, audio/VAD, HID clients, capture backend, search, quick-capture GPIO, storage policies | Drain affected work, prepare replacements, and switch components without restarting Agent; HTTP and Phone Bridge remain alive |
-| `frame_service.keep_streamon` | Restart only `frame_service`, wait for its listening socket, then queue the Agent snapshot; capture is briefly unavailable |
 
 Existing exceptions remain: Android/non-Android USB pointer descriptor changes
 and `hid.keyboard_layout` need a device reboot. Other device-type changes can

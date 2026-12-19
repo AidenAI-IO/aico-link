@@ -2,8 +2,6 @@
 #include "audio_volume_state.h"
 #include "aico_log.h"
 #include <chrono>
-#include <cstdlib>
-#include <cstring>
 #include <stdio.h>
 #include <vector>
 
@@ -37,11 +35,6 @@ AudioSessionManager::AudioSessionManager(const char* volume_state_path)
                            volume_state_path_.c_str(), error.c_str());
         }
     }
-    const char* enabled = std::getenv("AUDIO_SERVICE_DENOISE");
-    if (!enabled || std::strcmp(enabled, "0") != 0) {
-        const char* directory = std::getenv("AUDIO_SERVICE_DTLN_DIR");
-        denoise_model_dir_ = directory && *directory ? directory : "/usr/lib/aico/models/dtln";
-    }
     reaper_thread_ = std::thread([this]() { reaper_loop(); });
 }
 
@@ -61,22 +54,6 @@ AudioSessionManager::~AudioSessionManager() {
 
 uint64_t AudioSessionManager::next_session_id() {
     return next_id_++;
-}
-
-void AudioSessionManager::load_denoiser() {
-    std::string error;
-    auto model = create_dtln_denoiser(denoise_model_dir_, &error);
-    if (!model) {
-        denoiser_.reset();
-        AICO_LOG_WARN("recording", "dtln_unavailable", "fallback=vqe error=%s", error.c_str());
-        return;
-    }
-    denoiser_ = std::make_shared<AudioDenoiser>(std::move(model));
-    AICO_LOG_INFO("recording", "dtln_loaded", "path=%s", denoise_model_dir_.c_str());
-}
-
-void AudioSessionManager::preload_denoiser() {
-    if (!denoise_model_dir_.empty()) preload_denoiser_requested_.store(true);
 }
 
 bool AudioSessionManager::persist_playback_volume_if_changed(int volume) {
@@ -137,18 +114,7 @@ AicoServiceStatus AudioSessionManager::start_recording(const AudioFormat& fmt,
     }
     const bool raw = mode == RecordingMode::DebugRaw;
     auto session = std::make_shared<AudioRecordSession>(id, fmt, raw);
-    std::shared_ptr<AudioDenoiser> denoiser;
-    if (!raw && !denoise_model_dir_.empty()) {
-        if (fmt.channels == 1 && fmt.bit_width == 16 &&
-            (fmt.sample_rate == 16000 || fmt.sample_rate == 24000)) {
-            if (!denoiser_ || !denoiser_->active()) load_denoiser();
-            denoiser = denoiser_;
-        } else {
-            AICO_LOG_WARN("recording", "dtln_format_bypassed", "rate=%u channels=%u bits=%u",
-                          fmt.sample_rate, fmt.channels, fmt.bit_width);
-        }
-    }
-    if (!session->start(std::move(denoiser))) {
+    if (!session->start()) {
         return AicoServiceStatus::INTERNAL_ERROR;
     }
     out->session_id = id;
@@ -374,10 +340,6 @@ void AudioSessionManager::fill_health(AudioHealthResult* out) const {
 
 void AudioSessionManager::reaper_loop() {
     while (!stop_reaper_.load()) {
-        if (preload_denoiser_requested_.exchange(false)) {
-            std::lock_guard<std::mutex> lock(record_lifecycle_mutex_);
-            if (!denoiser_) load_denoiser();
-        }
         std::this_thread::sleep_for(std::chrono::seconds(1));
         reap_idle_sessions(true);
     }
@@ -389,8 +351,7 @@ void AudioSessionManager::reap_idle_sessions(bool reap_records) {
 	std::vector<std::pair<uint64_t, std::shared_ptr<AudioRecordSession>>> expired_records;
 	std::vector<std::pair<uint64_t, std::shared_ptr<AudioPlaybackSession>>> expired_playbacks;
 
-	// An expired capture must finish touching the shared denoiser before a
-	// replacement starts, even if another reader still owns that session.
+	// Finish releasing the capture device before a replacement starts.
 	std::unique_lock<std::mutex> lifecycle_lock(record_lifecycle_mutex_, std::defer_lock);
 	if (reap_records) lifecycle_lock.lock();
 	{

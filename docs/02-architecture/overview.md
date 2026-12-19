@@ -63,7 +63,7 @@ board. The official website is [aico.link](https://aico.link).
 ### Screenshot / Visual Observation
 
 ```text
-Go screenshot request → frame_service STREAMON + one fresh /dev/video0 frame → STREAMOFF → LLM image input
+User Agent session → frame_service STREAMON → fresh /dev/video0 frames for screenshots → LLM image input
 ```
 
 ### Device Control

@@ -1,12 +1,22 @@
 (() => {
     'use strict';
-    window.AicoVideoControl = canvas => {
+    window.AicoVideoControl = (canvas, signal) => {
         const enabled = document.getElementById('videoControlEnabled');
         const status = document.getElementById('videoControlStatus');
         const navigation = document.getElementById('videoNavigation');
         const pinchOverlay = document.getElementById('videoPinchOverlay');
         const pinchDots = [document.getElementById('videoPinchFirst'), document.getElementById('videoPinchSecond')];
         const pinchCenter = document.getElementById('videoPinchCenter');
+        // Only the narrow Inspector needs to fit the active phone rather
+        // than the whole HDMI desktop. Keep the video and pinch overlay in
+        // the same scaled coordinate space; point() still uses the full rect.
+        const surface = canvas.closest?.('.device-surface');
+        function fitPhone({ crop, mapping: { active_area: area } }) {
+            if (!surface) return;
+            const width = Math.min(crop.width, area.width), height = Math.min(crop.height, area.height);
+            surface.style.width = `min(${100 * crop.width / width}cqw, ${100 * crop.width / height}cqh)`;
+            surface.style.transform = `translate(${100 * ((crop.width - width) / 2 + crop.x - area.x) / crop.width}%, ${100 * ((crop.height - height) / 2 + crop.y - area.y) / crop.height}%)`;
+        }
         const buttons = { back: document.getElementById('videoBack'), home: document.getElementById('videoHome'),
             app_switch: document.getElementById('videoAppSwitch') };
         let playing = false, displayed = null, pointer = null, socket = null, ready = null;
@@ -216,6 +226,7 @@
             if (displayed && displayed.key !== next.key && (pointer || inFlight || queue.length)) {
                 closeControl('Pointer canceled: screen geometry or touchpad direction changed.');
             }
+            if (displayed?.key !== next.key) fitPhone(next);
             displayed = next;
             connect();
             if (ready) canvas.classList.add('controllable');
@@ -401,9 +412,9 @@
         for (const name of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(name, event => {
             if (pointer && pointer.id === event.pointerId) closeControl('Pointer canceled; release requested.');
         });
-        window.addEventListener('blur', () => { focused = false; closeControl('Control paused while the window is unfocused.'); });
-        window.addEventListener('focus', () => { focused = true; });
-        window.addEventListener('pagehide', () => closeControl());
+        window.addEventListener('blur', () => { focused = false; closeControl('Control paused while the window is unfocused.'); }, { signal });
+        window.addEventListener('focus', () => { focused = true; }, { signal });
+        window.addEventListener('pagehide', () => closeControl(), { signal });
         window.addEventListener('keydown', event => {
             if (event.key === 'Escape') closeControl('Pointer canceled; release requested.');
             if (event.key === 'Alt') {
@@ -411,7 +422,7 @@
                 optionHeld = true;
                 if (!pointer) showPinch(hover);
             }
-        });
+        }, { signal });
         window.addEventListener('keyup', event => {
             if (event.key !== 'Alt' || event.getModifierState?.('Alt')) return;
             optionHeld = false;
@@ -422,10 +433,10 @@
                 send(pointerEvent('pointer_up', current, current.last));
             }
             showPinch(null);
-        });
+        }, { signal });
         document.addEventListener('visibilitychange', () => {
             if (document.hidden) closeControl('Control paused while the page is hidden.');
-        });
+        }, { signal });
         for (const [action, button] of Object.entries(buttons)) button.addEventListener('click', () => {
             if (button.disabled || !ready?.actions.includes(action) || !currentFrame()) return;
             send({ type: 'navigation', action, frame_seq: displayed.sequence, mapping: displayed.mapping });

@@ -4,15 +4,15 @@ sidebar_position: 4
 
 # Frame Service: HDMI Frame Capture Service
 
-`frame_service` is a long-running C++ service that exclusively owns `/dev/video0` and provides screenshots and video subscriptions through a Unix domain socket. It keeps the device and V4L2 MMAP buffers open. By default it pauses streaming between requests instead of continuously dequeuing frames; an `agent.toml` setting can keep STREAMON active for latency and power measurements.
+`frame_service` is a long-running C++ service that exclusively owns `/dev/video0` and provides screenshots and video subscriptions through a Unix domain socket. It keeps the device and V4L2 MMAP buffers open. Capture runs continuously during a User Agent session or video subscription and pauses between standalone requests otherwise.
 
 ## Why Frame Service is Needed
 
 Allowing multiple processes to directly open `/dev/video0` can lead to resource conflicts and unstable states. `frame_service` centralizes video device management:
 
-- Completes HDMI sync / EDID / DV timings / VI initialization at startup;
-- Calls `VIDIOC_STREAMOFF` while idle, then requeues buffers and calls `VIDIOC_STREAMON` for each frame request;
-- Keeps one latest frame while video subscribers are active; on-demand requests retain bytes only for their lifetime;
+- Defers HDMI sync, EDID, DV timings and VI initialization until capture is requested;
+- Calls `VIDIOC_STREAMOFF` while idle and `VIDIOC_STREAMON` when capture resumes;
+- Keeps one latest frame during continuous capture; standalone requests retain bytes only for their lifetime;
 - Provides frames to consumers (Agent, CLI, HTTP examples, etc.) through a socket;
 - Supports restarting the capture manager on errors.
 
@@ -23,8 +23,8 @@ Allowing multiple processes to directly open `/dev/video0` can lead to resource 
 | Socket (development direct run) | `/tmp/frame_service.sock` | Default value in `frame_service_main.cpp` |
 | Socket (Debian service) | `/run/frame_service/frame_service.sock` | Default value in systemd configuration |
 | EDID | Bridge-aware | RK628D keeps its driver-provided 1080p60 EDID; TC358743 loads `/usr/share/aico/edid/hdmi_1080p30_cta.hex` |
-| Capture mode | `on_demand` | One fresh capture for each `latest_frame` / screenshot request |
-| Warm-up frames | Mode-aware | `6` with persistent STREAMON; `0` when streaming restarts per request |
+| Capture mode | `on_demand` | Sessions and video subscribers share continuous capture |
+| Warm-up frames | `0` | Additional frames to discard after STREAMON |
 | Production ring usage | `0` | Health reports `ring_buffer_size=0`, `ring_buffer_used=0` |
 | Pixel format | `auto` | RK628 uses NV16 capture with NV12 output. TC358743 and unidentified bridges use native NV12. |
 
@@ -36,8 +36,7 @@ Development mode:
 /usr/lib/aico/frame_service --socket /tmp/frame_service.sock
 ```
 
-The service initializes HDMI/V4L2 once, pauses the stream, and waits for a
-capture request.
+The service waits for capture demand before opening HDMI/V4L2.
 
 Debian service:
 
@@ -58,7 +57,6 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
               [--ring-size N] [--fps N] [--no-hdmi-sync]
               [--force-trigger|--no-force-trigger]
               [--warmup-frames N]
-              [--keep-streamon|--pause-between-captures]
               [--allow-uniform-frames|--reject-uniform-frames]
               [--require-exact-resolution|--allow-resolution-mismatch]
 ```
@@ -75,8 +73,7 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
 | `--force-trigger` / `--no-force-trigger` | Enable or disable one-shot startup EDID/HPD renegotiation. The Debian start helper defaults to bridge-aware `auto`: disabled for RK628D and enabled for TC358743. Before starting capture on TC358743, the helper also holds HPD low for 2 seconds and allows 5 seconds for the HDMI source to settle on 1080p30 |
 | `--ring-size N` | Deprecated compatibility option; ignored by production on-demand capture |
 | `--fps N` | Deprecated compatibility option; ignored by production on-demand capture |
-| `--warmup-frames N` | Override frames dequeued/released before copying the response. Without an override, defaults to `6` with `--keep-streamon` and `0` with `--pause-between-captures` |
-| `--keep-streamon` / `--pause-between-captures` | Keep capture STREAMON between requests, or restore the default per-request STREAMON/STREAMOFF lifecycle |
+| `--warmup-frames N` | Discard N additional frames after starting capture, not before every screenshot in a session |
 | `--allow-uniform-frames` | Accept black or single-colour frames after warm-up; this is the default because they are valid screenshots |
 | `--reject-uniform-frames` | Reject all-same packed UYVY/YUYV frames after warm-up for diagnostics |
 | `--no-hdmi-sync` | Skip HDMI sync helper flow |
@@ -90,14 +87,11 @@ export FRAME_SERVICE_SOCKET=/tmp/frame_service.sock
 
 The Debian start helper leaves `FRAME_SERVICE_SUBDEV` empty by default and
 discovers a subdevice whose sysfs name contains `rk628-csi` or `tc358743`.
-The service creates its Unix socket before capture initialization. If the
-bridge, video node, HDMI signal, EDID, or DV timings are unavailable, the
-capture manager remains in `RECOVERING` and retries with a bounded backoff;
-the socket and health endpoint remain available. Once a source is connected,
-the manager transitions to `RUNNING` without a systemd restart. `RUNNING` is
-published as soon as the source opens, not after the first frame is served:
-on-demand clients gate their first `latest_frame` on this state, so a service
-that waited for a capture before advancing would never receive one. Set an
+The socket reports `RUNNING` when it can accept on-demand requests, even
+before the first HDMI open. This is not proof of signal lock. Health probes
+and idle restarts never initiate capture. A failed one-shot request does not
+schedule further opens. During a capture session the worker retries a failed
+open with bounded backoff until a frame arrives or the session ends. Set an
 explicit path in `/etc/aico_frame_service.conf` only when automatic discovery
 is not suitable.
 
@@ -112,7 +106,7 @@ mapped NV16 frame. The payload has `width * height * 3 / 2` bytes. An explicit
 
 Screenshots default to JPEG quality `20`. The RV1106 Rockit MPI VENC
 hardware encoder uses 4:2:0 chroma subsampling and is the default for compact
-NV12. The service copies the frame into an MMZ buffer using the vendor-calculated
+NV12. For CPU-backed frames the service copies into an MMZ buffer using the vendor-calculated
 horizontal and vertical alignment, synchronizes caches, and retains the channel
 between requests. JPEG requests share the encoder
 lock, including during background warm-up, so concurrent clients continue to
@@ -146,40 +140,67 @@ execution.
 
 ## On-Demand Capture Lifecycle
 
-With the default `keep_streamon = false`, service startup and each request use
-the following lifecycle.
+Outside a User Agent session or video subscription, capture works as follows.
 
-At service startup:
+At startup the capture worker sleeps. The Agent no longer takes a startup
+screenshot. If a touchscreen action needs a mapping before any screenshot,
+the tool obtains one immediately before the action.
 
-1. HDMI timing/EDID synchronization runs as before.
-2. `/dev/video0` is opened and V4L2 buffers are requested and mapped.
-3. The service immediately calls `VIDIOC_STREAMOFF` and waits without dequeuing frames.
+The Web Inspector polls only Phone Bridge status. **Play and control device**
+expands the black card and starts a WebRTC video subscription with synchronized
+pointer controls. Shrink, Escape, hiding the tab or leaving the page closes the
+subscription and releases remote input. Returning does not restart playback.
+The standalone `/video-preview` page has its own playback controls.
+
+On resume after a known good RK628 input, two snapshots 30 ms apart with
+no locks, measured dimensions or clock skip the potentially blocking
+`STREAMON` and enter normal recovery. Missing diagnostics or partially
+locked inputs do not block resume. This is not a kernel ioctl timeout.
 
 For each `latest_frame` request:
 
-1. The mapped buffers are queued and capture restarts with `VIDIOC_STREAMON`.
-2. The camera layer discards its initial transitional frame. No additional frames are discarded in the default pause-between-captures mode.
-3. One frame is copied, optionally cropped/encoded, and sent to the requester. Uniform content is accepted by default, so a black screen or single-colour page is not reported as a capture failure.
-4. The service calls `VIDIOC_STREAMOFF` again.
+1. The first request synchronizes HDMI, opens `/dev/video0`, maps buffers and starts capture. Subsequent requests requeue the mapped buffers and call `VIDIOC_STREAMON`.
+2. The camera layer discards its initial transitional frame.
+3. The service copies one frame and calls `VIDIOC_STREAMOFF` again.
+4. The service optionally crops/encodes the frame and sends it. A black screen or single-colour page is valid.
 
 This avoids old completed buffers after a long idle interval and removes the
 continuous VI/DDR traffic caused by the previous drain loop. Requests are
 serialized, so multiple clients do not race the V4L2 queue.
 
-The Debian start helper reads the persistent setting from
-`/userdata/agent/agent.toml`:
+The User Agent opens a dedicated UDS connection with
+`{"type":"request","method":"capture_session"}` for a conversation, including
+across realtime provider rotations. A standalone Classic turn holds it for
+that turn. GUI workers do not extend the session. `OK` confirms admission, not
+HDMI readiness. No video is sent on this connection. Closing it, including on
+Agent exit, releases the session. The Agent reconnects if Frame Service restarts.
 
-```toml
-[advanced_settings.hardware.frame_service]
-keep_streamon = false
-```
-
-When set to `true`, the stream remains active after initialization and requests
-skip the STREAMOFF/STREAMON pair. Each request dequeues six frames before the
-response: four clear the completed V4L2 MMAP queue observed on RK628D, with two
-additional frames of margin. Saving a changed value in Config Web restarts
-Frame Service so the new policy takes effect immediately. An explicit
-`--warmup-frames` value overrides this mode-aware default for diagnostics.
+The capture worker continuously dequeues frames and primes the DMA JPEG encoder
+on supported boards. Agent `latest_frame` requests set `fresh: true` to wait for
+a new sequence with a capture timestamp at or after the request (sequence only
+if the driver supplies no timestamp). `capture_response_completed.total_ms`
+measures the request through the socket write; `capture_elapsed_ms` stops
+before crop, encoding and delivery. For detailed timing, match the completion
+event by `request_id`. `total_us` includes frame wait and delivery. The other
+microsecond fields measure `frame_wait_us`, `dma_sync_us`, `raw_copy_us`,
+`crop_us`, `encoder_lock_us`, `encoder_config_us`, `encoder_send_us`,
+`encoder_wait_us`, `jpeg_copy_us`, `grounding_us` and `socket_write_us`.
+For opted-in [UI grounding](../05-agent/ui-grounding.md), `total_us` includes
+detection and marking; compare plain and grounded screenshots separately.
+`progress_us` measures progress sampling. `grounding_us` includes `detector_us`
+(including `inference_us`) and `render_us`. Subtract `inference_us` from
+`grounding_us` on successful detections to measure non-inference latency.
+`rga_us` measures the hardware resize attempt, including any allocation and
+row packing. `rga_rgb=1` means Frame Service prepared RGB; `rga_reused=1`
+means it reused the destination buffer and imported handle, not the pixels.
+Check the helper's
+`grounding_timing` for the actual `input` (`rga_rgb` or `jpeg`), decode,
+resize/padding, inference and postprocessing. On the RGB path `resize_ms`
+measures tensor preparation, not the RGA operation.
+The individual stages do not include
+all scheduling and metadata overhead. The encoder fields describe DMA JPEG
+work only. `dma=1` describes the source; check `dma_jpeg=1` and
+`raw_copy_us=0` to verify direct JPEG output without a full-frame CPU copy.
 
 ## Video Streaming and Concurrent Screenshots
 
@@ -208,10 +229,20 @@ the hardware crop rectangle; changing output dimensions does not recreate the
 channel or copy cropped pixels into another allocation. Process-wide channel
 ownership keeps the DMA encoder separate from the encoder for CPU-backed
 screenshots, including Rockit versions that accept a second creation of an
-existing channel. Raw responses and crop detection materialize compact NV12
-when needed. An exact centered `minimal_width` JPEG crop resolves its geometry
+existing channel. Automatic JPEG crops inspect the current DMA luma plane
+using its physical row stride, without copying full NV12. Cache synchronization
+is shared only by readers of the same immutable image. Dark or ambiguous
+screens retain the full orientation comparison. Raw pixel responses and
+software fallback can still materialize compact NV12.
+An exact centered `minimal_width` JPEG crop resolves its geometry
 from metadata and never reads raw pixels on the CPU. Wire metadata and payload
 layout remain unchanged.
+
+The first grounded resize reserves one separate contiguous RGB buffer per DMA
+pool (about 1.23 MiB for a 498×1080 crop, at most 2.64 MiB for the 960×960
+detector). Each resize writes fresh pixels. A larger layout replaces the
+allocation; a failed resize discards it and falls back to JPEG. The buffer
+is released with the pool, so a continuing video stream can keep it resident.
 
 The DMA pool consumes about 18 MiB at 1080p and is bounded independently of the
 subscriber count. Frame references keep a slot alive until its readers finish;
@@ -236,11 +267,17 @@ across video and screenshot responses.
 Slow subscribers skip old frames and have independent socket send timeouts;
 they do not occupy the screenshot payload send slot. At most eight video
 subscriptions are accepted. Closing a subscription connection releases it.
-After the last subscriber exits, the latest raw frame is released and the
-configured idle policy resumes: STREAMOFF by default, or STREAMON with no
-background dequeues when `keep_streamon = true`. HDMI failures terminate
-subscriptions with `SERVICE_RECOVERING`; clients reconnect after recovery.
-`health.active_video_streams` exposes the active count. `capture_mode` remains
+After the last video subscriber and User Agent session exit, the latest raw
+frame is released and capture returns to STREAMOFF. During an established
+RK628 stream, a read timeout invalidates the last frame. After STREAMOFF,
+if the receiver has regained lock with matching timings, the worker tries one
+resume using the existing mappings. Video clients can stay connected within
+their frame timeout. A changed mode, unavailable diagnostics or failed retry
+requires a full reopen. Full recovery terminates video subscriptions with
+`SERVICE_RECOVERING`; clients reconnect after recovery. Fresh screenshot
+requests can wait through recovery up to their existing deadline while a
+capture session is active. `health.active_video_streams` and
+`health.active_capture_sessions` report independent counts. `capture_mode` remains
 `on_demand` for compatibility with existing screenshot clients.
 
 Example: record MJPEG for ten seconds, and take a concurrent screenshot in
@@ -475,25 +512,41 @@ playback with an error instead of retrying. The Agent logs interruptions with
 the delivered frame count, last sequence, duration, and transport/service error.
 
 For RK628 sources, Frame Service records `hdmi signal_snapshot` after opening
-capture and before recovering from a failed frame wait. It reads only selected
+capture and before recovering from a failed frame wait. With a valid baseline
+the DMA path also samples a `stream_gap` after a 120 ms wait, before the
+500 ms timeout. `stream_rearm` reports the post-stop timing check. It reads only selected
 status registers through Linux regmap debugfs: clock/data locks before and after
 the sample, measured active dimensions and totals, raw clock count, and AVI VIC.
 The last successful open snapshot is included as a comparison baseline. These
 are sequential observations after the failure, not an atomic record of the
 initial signal loss. AVI metadata alone does not prove valid pixel transport.
 Missing, unreadable, or incompatible debugfs produces
-`signal_snapshot_unavailable` and never blocks normal capture/recovery decisions.
+`signal_snapshot_unavailable` and falls back to normal full recovery.
 
 ## Resource and Power Boundary
 
-Without video subscribers, on-demand mode removes retained production frame
+Frame Service initializes the process-wide Rockit SYS runtime lazily on the
+first successful media acquisition. It keeps that runtime until process exit,
+even when video was the only client. Calling `RK_MPI_SYS_Exit` on the last
+disconnect can block indefinitely joining Rockit's log monitor. This policy
+does not keep a video encoder, the DMA pool or HDMI streaming alive. Other
+SDK processes still release SYS on the last reference.
+
+`health.state` becomes `STALLED` after 15 seconds without progress in a
+capture operation, including pause or close after the last disconnect.
+Idle waits and recovery backoff do not count. At 30 seconds the process
+exits unsuccessfully without joining the blocked worker. On Debian,
+`aico-frame.service` restarts it; subscriptions must reconnect. A long
+`frame_age_ms` alone is normal when idle and never triggers a restart.
+
+Without sessions or video subscribers, on-demand mode removes retained production frame
 copies and continuous frame dequeue/copy work. It intentionally keeps the video fd and four driver MMAP
 buffers allocated so HDMI does not need full EDID/timing reinitialization on
 every screenshot. The HDMI bridge itself also remains configured. Therefore:
 
 - userspace ring-buffer memory and continuous memory bandwidth should drop;
-- screenshot latency increases by stream restart, the mode-aware warm-up policy, and requested crop/encode work;
-- `keep_streamon = true` removes the per-request stream restart latency but keeps capture hardware active while idle;
+- standalone screenshot latency includes stream restart and requested crop/encode work;
+- continuous capture avoids per-request restarts but uses memory and bandwidth throughout the session;
 - total board power savings depend on whether the active RK628D/TC358743 and VI drivers gate clocks after `VIDIOC_STREAMOFF` and must be measured on hardware.
 
 ## CLI
@@ -513,7 +566,7 @@ frame_service_cli --socket /tmp/frame_service.sock list-frames
 frame_service_cli --socket /tmp/frame_service.sock restart
 ```
 
-`list-frames` returns an empty list when no video subscriptions are active.
+`list-frames` returns an empty list outside continuous capture.
 During streaming it lists the latest frame, which `get_frame` can retrieve.
 Older sequences return `FRAME_NOT_FOUND`.
 
@@ -524,9 +577,6 @@ The Go Agent's `screenshot` tool accesses `frame_service` through `FrameServiceC
 ```toml
 [advanced_settings.hardware.hid]
 frame_socket = "/run/frame_service/frame_service.sock"
-
-[advanced_settings.hardware.frame_service]
-keep_streamon = false
 ```
 
 When health reports `capture_mode=on_demand`, the Agent treats an old

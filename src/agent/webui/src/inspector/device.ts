@@ -17,30 +17,19 @@ export interface DeviceStatus {
     battery?: { level?: number; charging?: boolean };
   };
 }
-interface DeviceFrame {
-  blob: Blob;
-  stale: boolean;
-  receivedAt: string;
-}
 export interface DeviceState {
   statusLoading: boolean;
-  frameLoading: boolean;
   status: DeviceStatus | null;
   statusStale: boolean;
-  frame: DeviceFrame | null;
 }
 export const deviceAtom = atom<DeviceState>({
   statusLoading: true,
-  frameLoading: true,
   status: null,
   statusStale: false,
-  frame: null,
 });
-export const deviceExpandedAtom = atom(false);
 
 deviceAtom.onMount = (set) => {
   let statusFailures = 0;
-  let frameFailures = 0;
   const stopStatus = startPolling({
     interval: 5000,
     read: (signal) =>
@@ -64,58 +53,12 @@ deviceAtom.onMount = (set) => {
       }));
     },
   });
-  const stopFrame = startPolling({
-    interval: 5000,
-    async read(signal) {
-      const response = await readJSON<{
-        data?: {
-          image?: string;
-          meta?: { stale?: boolean };
-        };
-      }>("/api/providers/screenshot", signal, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format: "jpeg", quality: 55, crop_black: true }),
-      });
-      if (!response.data?.image) throw new Error("No frame");
-      const bytes = Uint8Array.from(atob(response.data.image), (character) =>
-        character.charCodeAt(0),
-      );
-      return {
-        blob: new Blob([bytes], { type: "image/jpeg" }),
-        stale: Boolean(response.data.meta?.stale),
-        receivedAt: new Date().toISOString(),
-      };
-    },
-    sample: (frame) => {
-      frameFailures = 0;
-      set((current) => ({
-        ...current,
-        frameLoading: false,
-        frame,
-      }));
-    },
-    failed: () => {
-      frameFailures++;
-      set((current) => ({
-        ...current,
-        frameLoading: false,
-        frame:
-          frameFailures < 3 && current.frame
-            ? { ...current.frame, stale: true }
-            : null,
-      }));
-    },
-  });
   return () => {
     stopStatus();
-    stopFrame();
     set({
       status: null,
       statusStale: false,
-      frame: null,
       statusLoading: true,
-      frameLoading: true,
     });
   };
 };

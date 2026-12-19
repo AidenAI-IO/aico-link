@@ -1,6 +1,7 @@
 package screenprovider
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -29,7 +30,7 @@ type Fallback struct {
 	primary  Source
 	fallback Source
 
-	captureMu           sync.Mutex
+	captureSlot         chan struct{} // serialize source selection, with cancellable admission
 	mu                  sync.Mutex
 	preferFallbackUntil time.Time
 }
@@ -40,14 +41,33 @@ func NewFallback(socketPath string) *Fallback {
 
 func NewFallbackFromSources(primary, fallback Source) *Fallback {
 	return &Fallback{
-		primary:  primary,
-		fallback: fallback,
+		primary:     primary,
+		fallback:    fallback,
+		captureSlot: make(chan struct{}, 1),
 	}
 }
 
 func (c *Fallback) LatestFrame() (*FrameMetadata, []byte, CaptureInfo, error) {
 	return c.captureWithFallback(false, func(source Source) (*FrameMetadata, []byte, error) {
 		return source.LatestFrame()
+	})
+}
+
+// StabilityFrame uses the same source selection and freshness checks as a
+// screenshot. ADB and older Frame Services can still return a full image.
+func (c *Fallback) StabilityFrame(grid LumaGrid) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.StabilityFrameContext(context.Background(), grid)
+}
+
+func (c *Fallback) StabilityFrameContext(ctx context.Context, grid LumaGrid) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.captureWithFallbackContext(ctx, false, func(source Source) (*FrameMetadata, []byte, error) {
+		if service, ok := source.(*FrameService); ok {
+			return service.stabilityFrame(ctx, grid)
+		}
+		if adb, ok := source.(*ADB); ok {
+			return adb.capture(ctx, "raw", 0)
+		}
+		return source.LatestFrameWithFormat("raw", 0, false, CropHint{})
 	})
 }
 
@@ -64,11 +84,19 @@ func (c *Fallback) LatestFrameWithFormatWhenReady(format string, quality int, cr
 }
 
 func (c *Fallback) captureWithFallback(waitForReady bool, call func(Source) (*FrameMetadata, []byte, error)) (*FrameMetadata, []byte, CaptureInfo, error) {
-	if c == nil {
+	return c.captureWithFallbackContext(context.Background(), waitForReady, call)
+}
+
+func (c *Fallback) captureWithFallbackContext(ctx context.Context, waitForReady bool, call func(Source) (*FrameMetadata, []byte, error)) (*FrameMetadata, []byte, CaptureInfo, error) {
+	if c == nil || c.captureSlot == nil {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("screen capture client not configured")
 	}
-	c.captureMu.Lock()
-	defer c.captureMu.Unlock()
+	select {
+	case c.captureSlot <- struct{}{}:
+		defer func() { <-c.captureSlot }()
+	case <-ctx.Done():
+		return nil, nil, CaptureInfo{}, ctx.Err()
+	}
 
 	var fallbackMeta *FrameMetadata
 	var fallbackFrame []byte
@@ -76,7 +104,7 @@ func (c *Fallback) captureWithFallback(waitForReady bool, call func(Source) (*Fr
 	var fallbackErr error
 	fallbackTried := false
 	if c.shouldPreferFallback() {
-		fallbackMeta, fallbackFrame, fallbackInfo, fallbackErr = c.captureFromSource(c.fallback, false, call)
+		fallbackMeta, fallbackFrame, fallbackInfo, fallbackErr = c.captureFromSource(ctx, c.fallback, false, call)
 		fallbackTried = true
 		if fallbackErr == nil {
 			c.markFallbackPreferred()
@@ -84,14 +112,14 @@ func (c *Fallback) captureWithFallback(waitForReady bool, call func(Source) (*Fr
 		}
 	}
 
-	primaryMeta, primaryFrame, primaryInfo, primaryErr := c.captureFromSource(c.primary, waitForReady, call)
+	primaryMeta, primaryFrame, primaryInfo, primaryErr := c.captureFromSource(ctx, c.primary, waitForReady, call)
 	if primaryErr == nil {
 		c.clearFallbackPreference()
 		return primaryMeta, primaryFrame, primaryInfo, nil
 	}
 
 	if !fallbackTried {
-		fallbackMeta, fallbackFrame, fallbackInfo, fallbackErr = c.captureFromSource(c.fallback, false, call)
+		fallbackMeta, fallbackFrame, fallbackInfo, fallbackErr = c.captureFromSource(ctx, c.fallback, false, call)
 		fallbackTried = true
 	}
 	if fallbackTried && fallbackErr == nil {
@@ -102,7 +130,10 @@ func (c *Fallback) captureWithFallback(waitForReady bool, call func(Source) (*Fr
 	return nil, nil, CaptureInfo{}, primaryErr
 }
 
-func (c *Fallback) captureFromSource(source Source, waitForReady bool, call func(Source) (*FrameMetadata, []byte, error)) (*FrameMetadata, []byte, CaptureInfo, error) {
+func (c *Fallback) captureFromSource(ctx context.Context, source Source, waitForReady bool, call func(Source) (*FrameMetadata, []byte, error)) (*FrameMetadata, []byte, CaptureInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, CaptureInfo{}, err
+	}
 	if source == nil {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("screen capture source not configured")
 	}
@@ -115,7 +146,11 @@ func (c *Fallback) captureFromSource(source Source, waitForReady bool, call func
 		}
 	} else if hs, ok := source.(healthSource); ok {
 		var healthErr error
-		health, healthErr = hs.Health()
+		if service, ok := source.(*FrameService); ok && ctx.Done() != nil {
+			health, healthErr = service.healthContext(ctx, 5*time.Second)
+		} else {
+			health, healthErr = hs.Health()
+		}
 		if healthErr != nil {
 			return nil, nil, CaptureInfo{}, fmt.Errorf("frame service health: %w", healthErr)
 		}
@@ -155,7 +190,7 @@ func frameServiceCaptureAllowed(health *HealthResult, waitForReady bool) bool {
 		return true
 	}
 	if health.CaptureMode == "on_demand" {
-		if health.State == "RUNNING" {
+		if health.State == "RUNNING" || (health.State == "RECOVERING" && health.ActiveCaptureSessions > 0) {
 			return true
 		}
 		return waitForReady && (health.State == "STARTING" || health.State == "RECOVERING")

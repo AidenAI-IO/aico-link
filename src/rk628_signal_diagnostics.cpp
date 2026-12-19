@@ -41,6 +41,24 @@ int read_register(int fd, const std::vector<RegisterRange>& ranges,
 
 }  // namespace
 
+bool rk628_signal_absent(const Rk628SignalSnapshot& current) {
+    return ((current.scdc_before | current.scdc_after) & 0xf00) == 0 &&
+           !current.width && !current.height && !current.clock_count;
+}
+
+bool rk628_same_locked_mode(const Rk628SignalSnapshot& baseline,
+                            const Rk628SignalSnapshot& current) {
+    const uint32_t locks = 0xf00;
+    return (baseline.scdc_before & baseline.scdc_after &
+            current.scdc_before & current.scdc_after & locks) == locks &&
+           baseline.width && baseline.height && baseline.htotal && baseline.vtotal &&
+           baseline.width == current.width && baseline.height == current.height &&
+           baseline.htotal == current.htotal && baseline.vtotal == current.vtotal &&
+           baseline.avi_vic == current.avi_vic && baseline.clock_count && current.clock_count &&
+           baseline.clock_count <= current.clock_count + 1 &&
+           current.clock_count <= baseline.clock_count + 1;
+}
+
 int read_rk628_signal_snapshot(const std::string& directory, Rk628SignalSnapshot* snapshot) {
     if (!snapshot) return EINVAL;
     FILE* file = fopen((directory + "/range").c_str(), "r");

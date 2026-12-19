@@ -10,6 +10,10 @@ sidebar_position: 7
 `/run/mcu_service/mcu_service.sock`（`0660 root:aico`）；Agent 通过 USB ECM 或回环 HTTP
 提供相同的操作。
 
+UART 读取线程通过 Linux 事件机制等待数据到达或端口关闭。链路空闲时不轮询，而是等待
+收到帧、收到应用请求或到达下一次协议时限。独立的 USB 充电检查仍每 500 毫秒执行一次。
+最终关机钩子单独设置读取截止时间，用于重发 READY。
+
 MCU 的实现维护在 `aico-mcu` 中。要使用全部功能，需要同时安装更新后的 RV 业务软件包和包含 LED 及充电控制扩展的 SCH V2 MCU 镜像。
 旧版 MCU 镜像仍支持电池/定时器/唤醒处理；不支持 LED 的镜像会对 GET_LED 返回 `UNSUPPORTED`。本页描述的是源码实现和离线验证，
 并不代表某块开发板已经烧录或已经测量过其关机时序。

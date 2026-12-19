@@ -8,7 +8,7 @@ import (
 // Keep the root listing and subcommand help on the same command reference.
 var commandUsage = []string{
 	"look [--region X1 Y1 X2 Y2] [--save] [--dir DIRECTORY]",
-	"wait [milliseconds]",
+	"wait [--change] [milliseconds]",
 	"home", "back", "enter",
 	"tap X Y", "double-tap X Y", "long-press X Y",
 	"swipe X1 Y1 X2 Y2 [milliseconds]", "drag X1 Y1 X2 Y2",
@@ -31,9 +31,10 @@ Run device-cli COMMAND --help for a focused command reference.
 App commands use the available companion routes. Calendar and scheduled notification times use RFC3339 with a timezone.
 Repeat --phone-number or --email to supply multiple values.
 For chords, use key meta+a or key meta a. Use key '+' for a literal plus.
-Coordinates are integers from 0 to 1000. Quote text as one shell argument.
+Coordinates range from 0 to 1000; decimals round to the nearest integer (ties up). Quote text as one shell argument.
 look attaches the screen to the shell result; --region adds a detail crop, and --save
-or --dir saves a JPEG and prints its path instead. wait pauses for 0–30000 ms (default: 2000 ms).
+or --dir saves a JPEG and prints its path instead. wait pauses for 0–30000 ms (default: 2000 ms);
+wait --change returns early when a meaningful screen change settles.
 Exit status 0 means success; failures exit nonzero and report errors on stderr.
 Stdout is empty for acknowledgements, prints a single string verbatim or a single
 non-string value as JSON, and uses a JSON object for multiple result fields.`
@@ -50,7 +51,7 @@ var helpNotes = map[string]string{
 	"app health":         "Read-only. Metrics: steps, distance, active_energy, heart_rate, resting_heart_rate, sleep, body_mass, workouts. Granularity defaults to day (at most 92 days); hour covers at most 7 days, total at most 366. --start aliases --from and --end aliases --to.",
 	"look":               "Attach the screen to the shell result at shell exit; --region also attaches a detail crop. --save (or --dir) saves a JPEG (default directory /tmp) and prints its path instead. Region coordinates are normalized to 0–1000.",
 	"type":               "Enter text in the focused field through native insertion when available, otherwise the companion clipboard when usable, otherwise device input; native and clipboard entry verify the field. --at X Y taps the field first and waits for it to settle (at most 1 second).",
-	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. In an Agent shell, request a screenshot at shell exit.",
+	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. With --change this is a maximum polling time: wait for a meaningful screen change to settle and print changed, stable, timed_out and elapsed_ms as JSON. An Agent shell attaches one final screenshot. Standalone --change compares against its first fresh sample.",
 	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap.",
 	"key":                "All keys are pressed together as one chord: key meta+a or key meta a. Use separate key commands for a sequence. Use key '+' for a literal plus.",
 	"quick":              "Use a semantic action such as app_switch, dismiss_panel, copy, or paste.",

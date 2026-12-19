@@ -7,7 +7,7 @@ func TestLookOptionsRejectInvalidRegions(t *testing.T) {
 		{"--region", "0", "0", "1001", "1000"},
 		{"--region", "0", "0", "0", "1000"},
 		{"--region", "500", "0", "100", "1000"},
-		{"--region", "0", "0", "1.5", "1000"},
+		{"--region", "1.5", "0", "2.4", "1000"},
 		{"--region", "0", "0", "500"},
 	} {
 		if _, err := Calls(append([]string{"look"}, args...)); err == nil {

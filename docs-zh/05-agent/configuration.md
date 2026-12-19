@@ -80,7 +80,6 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 - [`[voice_settings.classic.audio]`](#voice_settingsclassicaudio)
 - [`[voice_settings.realtime]`](#voice_settingsrealtime)
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
-- [`[advanced_settings.hardware.frame_service]`](#advanced_settingshardwareframe_service)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
@@ -93,7 +92,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 
 ## 在线应用更改
 
-通过 Config Web 保存会将运行时应用加入队列。参见 [应用策略](../04-services/config-web.md#配置应用策略) 和 [状态 API](../04-services/device-management-api.md#配置保存响应)。模式、模型/提供商、音频/VAD 和硬件客户端的更改，会在当前工作完成后重建受影响的组件。普通的限制和策略会应用于之后的工作。USB 指针描述符和键盘布局的更改会跨 Agent 重启保持待处理状态，直到显式重启开发板；修改 `frame_service.keep_streamon` 只会重启帧服务。每次排队的应用都会向 `log/agent.log` 写入一行结果：带有已应用 revision 和耗时的 `config_applied`，或带有错误的 `config_apply_failed`。在 Config Web 之外编辑 TOML 需要显式的重新加载请求或重启服务；没有文件监视器。
+通过 Config Web 保存会将运行时应用加入队列。参见 [应用策略](../04-services/config-web.md#配置应用策略) 和 [状态 API](../04-services/device-management-api.md#配置保存响应)。模式、模型/提供商、音频/VAD 和硬件客户端的更改，会在当前工作完成后重建受影响的组件。普通的限制和策略会应用于之后的工作。USB 指针描述符和键盘布局的更改会跨 Agent 重启保持待处理状态，直到显式重启开发板。每次排队的应用都会向 `log/agent.log` 写入一行结果：带有已应用 revision 和耗时的 `config_applied`，或带有错误的 `config_apply_failed`。在 Config Web 之外编辑 TOML 需要显式的重新加载请求或重启服务；没有文件监视器。
 
 ## Agent 自我配置
 
@@ -169,7 +168,6 @@ http://192.168.42.1
 - `[voice_settings.classic.audio]`：socket、sample_rate、channels、bit_width、backend、mic_sensitivity
 - `[voice_settings.classic.audio_archive]`：可选的 STT 录音归档设置
 - `[voice_settings.realtime]`：所选的实时语音提供商和会话选项
-- `[advanced_settings.hardware.frame_service]`：Frame Service 是否在两次截图之间保持采集 STREAMON
 - `[memory_settings.screen]`：GPIO 采集和屏幕记忆保留时长
 - `[memory_settings.notification]`：通知保留时长和过期策略
 - `[advanced_settings.log]`：LLM HTTP 日志保留时长
@@ -824,12 +822,6 @@ provider = "speko-main"
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |
-
-## `[advanced_settings.hardware.frame_service]`
-
-| 字段 | 默认值 | 说明 |
-| --- | --- | --- |
-| `keep_streamon` | `false` | 为 `true` 时，Frame Service 在两次截图之间保持采集 STREAMON，并为每个请求丢弃 6 个预热帧。为 `false` 时，它会在两次截图之间暂停，并使用 0 个预热帧。 |
 
 ## `[memory_settings.notification]`
 

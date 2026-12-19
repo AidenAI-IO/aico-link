@@ -154,9 +154,9 @@ camera.pause();
 
 `frame_service` uses this lifecycle for request-driven screenshots. Resume
 resets `skip_frames`, then the service performs additional zero-copy warm-up
-dequeues before the response frame is copied. The deployed default is zero
-additional warm-up frames when streaming restarts per request and six when
-`keep_streamon` keeps the stream active.
+dequeues before the response frame is copied. The default is zero additional
+frames. During User Agent sessions and video subscriptions the same worker
+keeps streaming, so subsequent screenshots do not restart capture.
 
 One-shot capture and copy to caller-owned buffer:
 

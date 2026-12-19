@@ -211,6 +211,8 @@ func (c *conactRun) fold(ctx context.Context, m *contextmanager.ContextManager, 
 	}
 	shotCtx, cancel := context.WithTimeout(context.WithValue(ctx, deviceCLICaptureKey{}, &deviceCLICapture{}), 5*time.Second)
 	defer cancel()
+	var sample progressSample
+	shotCtx = withProgressSample(shotCtx, &sample, nil)
 	res, err := invokeDeviceHTTP(shotCtx, &Server{runtime: c.runtime, logger: c.runtime.logger}, devicecli.Call{Tool: "screenshot", Input: map[string]any{}})
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -219,6 +221,7 @@ func (c *conactRun) fold(ctx context.Context, m *contextmanager.ContextManager, 
 	if err != nil || res.IsError || !ok || len(frame.ImageBytes) == 0 {
 		return "error: no fresh screenshot; context was not changed", nil
 	}
+	plain := frame.ImageBytes
 	frame = compressCLIFrame(frame)
 	state := visualFollowupMessageFromLLMContent(m, deviceCLIStateMessages(frame, deviceCLIZoom{})[0])
 	if len(state.Attachments) != 1 {
@@ -241,6 +244,7 @@ func (c *conactRun) fold(ctx context.Context, m *contextmanager.ContextManager, 
 	c.revision = m.GetSessionID()
 	c.anchor = len(prefix)
 	c.hasAction = false
+	c.runtime.rememberWaitReference(c.runtime.toolSnapshot(), sample, plain)
 	c.last, c.hasLast = fingerprintUI(frame.ImageBytes)
 	return "Subtask folded.", nil
 }

@@ -265,9 +265,7 @@ textarea:focus-visible {
   padding-top: 12px;
 }
 
-/* The latest screen is letterboxed into a fixed 16:9 black frame, so landscape
-   and portrait phones keep the same footprint. Device details sit on a
-   gradient along the frame's bottom edge. */
+/* No capture until Play. The collapsed card only shows Bridge status. */
 .device-screen {
   position: relative;
   aspect-ratio: 16 / 9;
@@ -277,16 +275,23 @@ textarea:focus-visible {
   background: #000;
 }
 
-/* Clicking the screen enlarges it to the whole free area right of the
-   conversation column: the card grows left over the empty margin beside the
-   980px conversation, fills the column's height, and hides the other
-   sections. Clicking again (or Escape) restores the normal card. */
-.device-screen {
-  cursor: zoom-in;
+.device-play {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  background: black;
+  color: white;
+  border: 0;
+  cursor: pointer;
 }
-.device-screen:focus-visible {
+.device-play:hover svg {
+  color: var(--accent);
+}
+.device-screen button:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: -3px;
 }
 
 .inspector.screen-expanded {
@@ -317,15 +322,88 @@ textarea:focus-visible {
   flex: 1;
   min-height: 0;
   aspect-ratio: auto;
-  cursor: zoom-out;
 }
 
-.device-screen img {
+.device-live {
   position: absolute;
   inset: 0;
+  display: flex;
+  flex-direction: column;
+  color: #ddd;
+  font-size: 12px;
+}
+.device-toolbar,
+.device-live #videoNavigation:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+}
+.device-live button {
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: white;
+  background: #222;
+  font: inherit;
+}
+.device-live button:hover {
+  background: #393939;
+}
+.device-live button:disabled {
+  opacity: 0.55;
+}
+.device-live #videoControlStatus {
+  padding: 4px 10px 10px;
+  color: #aaa;
+  line-height: 1.4;
+}
+.device-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+  place-items: center;
+  container-type: size;
+}
+.device-surface {
+  position: relative;
+}
+/* Keep the actual video rectangle (not a letterboxed container) as the
+   coordinate surface for both pointer events and the pinch overlay. */
+.device-surface video {
+  display: block;
   width: 100%;
-  height: 100%;
-  object-fit: contain;
+  height: auto;
+}
+.device-surface video.controllable {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.device-surface #videoPinchOverlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.device-surface #videoPinchOverlay span {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #4389ec99;
+  transform: translate(-50%, -50%);
+}
+.device-surface #videoPinchOverlay #videoPinchCenter {
+  width: 12px;
+  height: 12px;
+  background: #ffd36a;
 }
 
 .device-overlay {
@@ -386,23 +464,6 @@ textarea:focus-visible {
 .device-subtitle:empty,
 .device-facts:empty {
   display: none;
-}
-
-.device-screen-caption {
-  flex: 0 0 auto;
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 0.66rem;
-  white-space: nowrap;
-}
-
-.device-screen[data-state="empty"] .device-overlay {
-  background: none;
-}
-.device-screen[data-state="empty"] .device-screen-caption {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
 }
 
 .resource-panel-head {

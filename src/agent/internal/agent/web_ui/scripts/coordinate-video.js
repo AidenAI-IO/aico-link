@@ -1,4 +1,5 @@
-(() => {
+// The inspector mounts the same player only after Play, and owns its lifetime.
+window.AicoVideoPreview = function mountPreview(lifetime) {
     'use strict';
     const toggle = document.getElementById('videoToggle');
     const fps = document.getElementById('videoFPS');
@@ -7,7 +8,7 @@
     const stats = document.getElementById('videoStats');
     const panel = document.getElementById('videoPanel');
     const video = document.getElementById('videoCanvas');
-    const remote = window.AicoVideoControl?.(video);
+    const remote = window.AicoVideoControl?.(video, lifetime);
     let active = null;
     class RetryableVideoError extends Error {}
     class CodecUnavailableError extends Error {}
@@ -34,8 +35,8 @@
     }
 
     function controls(playing) {
-        toggle.textContent = playing ? 'Stop preview' : 'Start video preview';
-        fps.disabled = bitrate.disabled = playing;
+        if (toggle) toggle.textContent = playing ? 'Stop preview' : 'Start video preview';
+        if (fps && bitrate) fps.disabled = bitrate.disabled = playing;
         remote?.playing(playing);
     }
     function stop(message = 'Stopped') {
@@ -188,7 +189,7 @@
         }
     }
     async function start() {
-        const requestedFPS = Number(fps.value), requestedBitrate = Number(bitrate.value);
+        const requestedFPS = Number(fps?.value ?? 30), requestedBitrate = Number(bitrate?.value ?? 4000000);
         if (!Number.isInteger(requestedFPS) || requestedFPS < 1 || requestedFPS > 30 || !Number.isInteger(requestedBitrate) || requestedBitrate < 128000 || requestedBitrate > 20000000) {
             status.textContent = 'Choose 1–30 FPS and a valid video bitrate.';
             return;
@@ -224,6 +225,12 @@
         catch (error) { if (!session.signal.aborted) status.textContent = 'Preview stopped: ' + error.message; }
         finally { if (active === session) { active = null; controls(false); } }
     }
-    toggle.addEventListener('click', () => active ? stop() : void start());
-    window.addEventListener('pagehide', () => stop());
-})();
+    if (lifetime) {
+        lifetime.addEventListener('abort', () => stop(), { once: true });
+        void start();
+    } else {
+        toggle.addEventListener('click', () => active ? stop() : void start());
+        window.addEventListener('pagehide', () => stop());
+    }
+};
+if (document.getElementById('videoToggle')) window.AicoVideoPreview();

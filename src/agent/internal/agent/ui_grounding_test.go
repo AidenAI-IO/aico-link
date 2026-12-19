@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/screen"
+	"aico-agent/internal/agent/screenprovider"
 
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/schema"
@@ -154,6 +156,9 @@ func TestHelperUIGrounderProtocol(t *testing.T) {
 	grounder := newHelperUIGrounder(helper, dir)
 	defer grounder.Close()
 
+	if _, err := grounder.detect(context.Background(), []byte("jpeg"), 4, 2, true); !errors.Is(err, errGroundingRGBOnly) {
+		t.Fatalf("legacy helper must not receive JPEG requests: %v", err)
+	}
 	rgb := make([]byte, 4*2*3)
 	for request := 1; request <= 2; request++ {
 		boxes, err := grounder.Detect(context.Background(), rgb, 4, 2)
@@ -229,19 +234,94 @@ func TestHelperUIGrounderResidency(t *testing.T) {
 	waitFor(false)
 }
 
+func TestGroundingNativeAndLocalRenderUseSameCapture(t *testing.T) {
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "helper")
+	script := fmt.Sprintf("#!/bin/sh\nAICO_UI_GROUNDING_HELPER=1 AICO_TEST_JPEG=1 exec %q -test.run='^TestUIGroundingHelperProcess$'\n", os.Args[0])
+	if err := os.WriteFile(helper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	grounder := newHelperUIGrounder(helper, dir)
+	defer grounder.Close()
+	const width, height = 60, 120
+	plain, err := encodeJPEG(bytes.Repeat([]byte{245}, width*height*3), width, height, screenshotJPEGQuality)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "render.sock")
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	renderer := screenprovider.NewFallback(sock)
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		header, data, err := readUDSMessage(conn)
+		var req struct {
+			Method        string
+			Width, Height int
+			Count         int `json:"rect_count"`
+		}
+		if err != nil || json.Unmarshal(header, &req) != nil || req.Method != "render_grounding" ||
+			req.Width != width || req.Height != height || req.Count < 9 || len(data) != req.Count*11+len(plain) ||
+			!bytes.Equal(data[req.Count*11:], plain) || !bytes.Equal(data[:11], []byte{10, 0, 20, 0, 50, 0, 21, 0, 0, 229, 255}) {
+			done <- fmt.Errorf("unexpected render request %s: %v", header, err)
+			return
+		}
+		done <- writeUDSMessage(conn, []byte(`{"method":"render_grounding","status":"OK"}`), plain)
+	}()
+	out, elements, err := groundScreenshot(context.Background(), grounder, renderer, plain)
+	if err != nil || !bytes.Equal(out, plain) || len(elements) != 1 || elements[0].Center != [2]float64{30, 30} {
+		t.Fatalf("native render: %v, %+v", err, elements)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	listener.Close()
+	out, local, err := groundScreenshot(context.Background(), grounder, renderer, plain)
+	if err != nil || bytes.Equal(out, plain) || len(local) != 1 || local[0] != elements[0] {
+		t.Fatalf("local fallback: %v, %+v", err, local)
+	}
+}
+
 // TestUIGroundingHelperProcess is the fake helper started by TestHelperUIGrounderProtocol.
 func TestUIGroundingHelperProcess(t *testing.T) {
 	if os.Getenv("AICO_UI_GROUNDING_HELPER") != "1" {
 		t.Skip("helper process only")
 	}
 	in := bufio.NewReader(os.Stdin)
-	fmt.Println("READY 960 960")
+	jpegMode := os.Getenv("AICO_TEST_JPEG") == "1"
+	if jpegMode {
+		fmt.Println("READY 960 960 JPEG")
+	} else {
+		fmt.Println("READY 960 960")
+	}
 	for requests := 1; ; requests++ {
 		command, err := in.ReadByte()
 		if err != nil || command == 'Q' {
 			os.Exit(0)
 		}
 		var size [2]uint32
+		if jpegMode {
+			var n uint32
+			if command != 'J' || binary.Read(in, binary.LittleEndian, &size) != nil ||
+				binary.Read(in, binary.LittleEndian, &n) != nil || n > 4<<20 {
+				os.Exit(1)
+			}
+			frame, err := jpeg.Decode(io.LimitReader(in, int64(n)))
+			if err != nil || uint32(frame.Bounds().Dx()) != size[0] || uint32(frame.Bounds().Dy()) != size[1] {
+				os.Exit(1)
+			}
+			fmt.Print("OK 1 1.0\n10 20 50 40 0.9\n")
+			continue
+		}
 		if command != 'D' || binary.Read(in, binary.LittleEndian, &size) != nil {
 			fmt.Println("ERR bad request")
 			os.Exit(1)
@@ -511,6 +591,182 @@ func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
 			}
 			if !strings.Contains(state.Content, "UI grounding:") || !strings.Contains(state.Content, tc.wantCenter) {
 				t.Fatalf("state content %q, want grounding with %s", state.Content, tc.wantCenter)
+			}
+		})
+	}
+}
+
+type inlineScreenshotClient struct {
+	*fakeScreenshotFrameClient
+	pair     *screenprovider.GroundedFrame
+	requests int
+}
+
+func (c *inlineScreenshotClient) ObservationJPEG(_ bool, crop bool, hint screenprovider.CropHint, options screenprovider.ObservationOptions) (*frameMetadata, []byte, screenCaptureInfo, error) {
+	c.requests++
+	meta, data, info, err := c.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, crop, hint)
+	meta.Grounding = c.pair
+	return meta, data, info, err
+}
+
+func TestScreenshotGroundingIsOptInAndCompatible(t *testing.T) {
+	plain, err := encodeJPEG(bytes.Repeat([]byte{245}, 32*64*3), 32, 64, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, err := encodeJPEG(make([]byte, 32*64*3), 32, 64, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &inlineScreenshotClient{fakeScreenshotFrameClient: &fakeScreenshotFrameClient{
+		meta: frameMetadata{Width: 32, Height: 64, PixelFormat: "jpeg"}, data: plain,
+	}, pair: &screenprovider.GroundedFrame{JPEG: marked, Elements: []uiGroundingElement{}}}
+	local := &fakeUIGrounder{}
+	tool := &ScreenshotTool{client: client, grounder: local, deviceTypeFn: func() string { return "macos" }}
+	for _, tc := range []struct {
+		input                   string
+		auto, old               bool
+		wantRequests, wantLocal int
+	}{
+		{`{}`, false, false, 0, 0},
+		{`{"grounding":true}`, false, false, 1, 0},
+		{`{}`, true, false, 2, 0},
+		{`{"grounding":true}`, false, true, 3, 1},
+	} {
+		if tc.old {
+			client.pair = nil
+		}
+		var out string
+		if tc.auto {
+			out, err = tool.CallWithoutStartupWait(context.Background(), true)
+		} else {
+			out, err = tool.Call(context.Background(), tc.input)
+		}
+		v, ok := parseScreenshotObservation(out)
+		wantImage := plain
+		if tc.wantRequests > 0 && !tc.old {
+			wantImage = marked
+		}
+		if err != nil || !ok || !bytes.Equal(v.ImageBytes, wantImage) || client.requests != tc.wantRequests || local.calls != tc.wantLocal ||
+			(v.Result.Grounding != nil) != (tc.wantRequests > 0) {
+			t.Fatalf("%+v: requests=%d local=%d result=%+v err=%v", tc, client.requests, local.calls, v.Result.Grounding, err)
+		}
+	}
+	if client.calls != 4 {
+		t.Fatalf("unexpected recapture: %d calls", client.calls)
+	}
+}
+
+func TestDeviceCLICombinedGrounding(t *testing.T) {
+	const width, height = 60, 120
+	plain, err := encodeJPEG(bytes.Repeat([]byte{240}, width*height*3), width, height, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked, err := encodeJPEG(make([]byte, width*height*3), width, height, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name            string
+		enabled, failed bool
+	}{
+		{"plain", false, false},
+		{"grounded", true, false},
+		{"detector error", true, true},
+		{"late success", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			late := tc.name == "late success"
+			if late && testing.Short() {
+				t.Skip("exercises the five-second final observation deadline")
+			}
+			path := filepath.Join(t.TempDir(), "frame.sock")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				listener.SetDeadline(time.Now().Add(5 * time.Second))
+				for _, method := range []string{"health", "latest_frame"} {
+					conn, err := listener.Accept()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					header, _, err := readUDSMessage(conn)
+					var req struct {
+						Method, Format string
+						Fresh          bool
+						Grounding      *bool
+						Progress       *screenprovider.ProgressRequest `json:"progress_v1"`
+					}
+					if err != nil || json.Unmarshal(header, &req) != nil || req.Method != method {
+						t.Errorf("bad request %q: %v", header, err)
+						return
+					}
+					if method == "health" {
+						err = writeUDSMessage(conn, []byte(`{"status":"OK","capture_mode":"on_demand","state":"RUNNING"}`), nil)
+					} else {
+						if req.Progress == nil || req.Format != "jpeg" || !req.Fresh || (req.Grounding != nil) != tc.enabled || (req.Grounding != nil && !*req.Grounding) {
+							t.Errorf("unexpected request %q", header)
+						}
+						body := plain
+						resp := map[string]any{"status": "OK", "frame": frameMetadata{Width: width, Height: height, PixelFormat: "jpeg", Seq: 4, Bytes: uint64(len(plain))}}
+						if tc.failed {
+							resp["grounding"] = map[string]any{"bytes": 0, "elements": []any{}, "error": "detector busy"}
+						} else if tc.enabled {
+							body = append(append([]byte{}, plain...), marked...)
+							resp["grounding"] = map[string]any{"bytes": len(marked), "elements": []uiGroundingElement{{ID: 1, Center: [2]float64{30, 30}, Box: [4]float64{10, 20, 50, 40}}}}
+						}
+						resp["progress_v1_bytes"] = progressGridBytes
+						body = append(body, make([]byte, progressGridBytes)...)
+						reply, _ := json.Marshal(resp)
+						if late {
+							time.Sleep(5100 * time.Millisecond)
+						}
+						err = writeUDSMessage(conn, reply, body)
+					}
+					if err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}()
+			detector := &fakeUIGrounder{}
+			shot := &ScreenshotTool{client: newScreenCaptureClient(NewFrameServiceClient(path), nil), grounder: detector, deviceTypeFn: func() string { return "macos" }}
+			tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+			tools.SetUIGroundingFunc(func() bool { return tc.enabled })
+			capture := deviceCLICapture{needsScreenshot: true}
+			if err := capture.finishShell(context.Background(), &Runtime{tools: tools}, true); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if detector.calls != 0 || !bytes.Equal(capture.progress.finalJPEG, plain) || len(capture.progress.final.data) != progressGridBytes {
+				t.Fatal("inline response repeated detection or replaced the plain comparison frame")
+			}
+			g := capture.frame.Result.Grounding
+			switch {
+			case late:
+				if g == nil || !strings.Contains(g.Error, "deadline") || !bytes.Equal(capture.frame.ImageBytes, plain) {
+					t.Fatalf("lost plain JPEG after annotation deadline: %+v", g)
+				}
+			case tc.failed:
+				if g == nil || !strings.Contains(g.Error, "detector busy") || !bytes.Equal(capture.frame.ImageBytes, plain) {
+					t.Fatalf("lost plain error fallback: %+v", g)
+				}
+			case tc.enabled:
+				if g == nil || len(g.Elements) != 1 || g.Elements[0].Center != [2]float64{508.5, 252.1} || !bytes.Equal(capture.frame.ImageBytes, marked) {
+					t.Fatalf("bad combined observation: %+v", g)
+				}
+			default:
+				if g != nil || !bytes.Equal(capture.frame.ImageBytes, plain) {
+					t.Fatal("plain capture was modified")
+				}
 			}
 		})
 	}

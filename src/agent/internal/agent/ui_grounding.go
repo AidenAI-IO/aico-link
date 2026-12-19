@@ -61,12 +61,14 @@ type helperUIGrounder struct {
 	// mu serializes helper use: start, detection and shutdown. A start can
 	// hold it for the whole model load, so nothing that must stay responsive
 	// (config apply, shutdown) waits on it; those use stateMu instead.
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    *bufio.Reader
-	waitErr   chan error
-	idleTimer *time.Timer
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	stdout      *bufio.Reader
+	acceptsJPEG bool
+	shared      bool
+	waitErr     chan error
+	idleTimer   *time.Timer
 
 	// stateMu guards resident and starting, never held across blocking work.
 	stateMu sync.Mutex
@@ -133,11 +135,39 @@ func (g *helperUIGrounder) Detect(ctx context.Context, rgb []byte, width, height
 	if width <= 0 || height <= 0 || len(rgb) != width*height*3 {
 		return nil, fmt.Errorf("grounding input must be %dx%d RGB888", width, height)
 	}
+	return g.detect(ctx, rgb, width, height, false)
+}
+
+var errGroundingRGBOnly = errors.New("grounding helper requires RGB")
+
+// Hold the same lease as pipe inference while Frame Service talks directly
+// to the helper. This also covers explicit requests when residency is off.
+func (g *helperUIGrounder) reserveShared() (func(bool), bool) {
+	g.mu.Lock()
+	g.stopIdleCloseLocked()
+	if err := g.ensureStartedLocked(); err != nil || !g.shared {
+		g.scheduleIdleCloseLocked()
+		g.mu.Unlock()
+		return nil, false
+	}
+	return func(failed bool) {
+		if failed {
+			_ = g.closeLocked()
+			if g.isResident() {
+				go g.warm()
+			}
+		}
+		g.scheduleIdleCloseLocked()
+		g.mu.Unlock()
+	}, true
+}
+
+func (g *helperUIGrounder) detect(ctx context.Context, data []byte, width, height int, jpeg bool) ([]uiElementBox, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.stopIdleCloseLocked()
 	defer g.scheduleIdleCloseLocked()
-	boxes, err := g.detectLocked(ctx, rgb, width, height)
+	boxes, err := g.detectLocked(ctx, data, width, height, jpeg)
 	if err != nil && g.cmd == nil && g.isResident() {
 		// The helper was stopped by this failure; load it again in the
 		// background so the next grounded screenshot does not wait for it.
@@ -148,7 +178,7 @@ func (g *helperUIGrounder) Detect(ctx context.Context, rgb []byte, width, height
 
 // detectLocked sends one request and reads its reply. The caller holds g.mu.
 // Any protocol error stops the helper, since the stream is then out of sync.
-func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, height int) ([]uiElementBox, error) {
+func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width, height int, jpeg bool) ([]uiElementBox, error) {
 	// A request nobody waits for must not reach the helper: its read would
 	// time out at once and kill a resident model that then has to reload.
 	if err := ctx.Err(); err != nil {
@@ -165,15 +195,24 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, 
 	header[0] = 'D'
 	binary.LittleEndian.PutUint32(header[1:5], uint32(width))
 	binary.LittleEndian.PutUint32(header[5:9], uint32(height))
+	if jpeg {
+		if !g.acceptsJPEG {
+			return nil, errGroundingRGBOnly
+		}
+		header[0] = 'J'
+		header = binary.LittleEndian.AppendUint32(header, uint32(len(data)))
+	}
+	start := time.Now()
 	if _, err := g.stdin.Write(header); err != nil {
 		g.closeLocked()
 		return nil, fmt.Errorf("write grounding request: %w", err)
 	}
-	if _, err := g.stdin.Write(rgb); err != nil {
+	if _, err := g.stdin.Write(data); err != nil {
 		g.closeLocked()
 		return nil, fmt.Errorf("write grounding image: %w", err)
 	}
 
+	sent := time.Now()
 	timeout := uiGroundingDetectTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		timeout = min(timeout, time.Until(deadline))
@@ -212,6 +251,12 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, 
 		}
 		boxes = append(boxes, box)
 	}
+	if len(fields) >= 3 {
+		if inference, err := strconv.ParseFloat(fields[2], 64); err == nil {
+			logging.Infof("agent", "ui_grounding", "detector_timing: format=%c bytes=%d send_ms=%d inference_ms=%.2f total_ms=%d boxes=%d",
+				header[0], len(data), sent.Sub(start).Milliseconds(), inference, time.Since(start).Milliseconds(), count)
+		}
+	}
 	return boxes, nil
 }
 
@@ -247,6 +292,9 @@ func (g *helperUIGrounder) ensureStartedLocked() error {
 	}
 	cmd := exec.Command(g.helperPath, "--runtime", g.runtimePath, "--model", g.modelPath, "--anchors", g.anchorsPath,
 		"--confidence", uiGroundingConfidence, "--nms-iou", uiGroundingNMSIoU)
+	if g.helperPath == defaultUIGroundingHelperPath {
+		cmd.Env = append(os.Environ(), "AICO_GROUNDING_SHARE=1")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open grounding helper stdin: %w", err)
@@ -294,6 +342,8 @@ func (g *helperUIGrounder) ensureStartedLocked() error {
 	waitErr := make(chan error, 1)
 	go func() { waitErr <- cmd.Wait() }()
 	g.cmd, g.stdin, g.stdout, g.waitErr = cmd, stdin, reader, waitErr
+	g.acceptsJPEG = strings.HasSuffix(line, " JPEG")
+	g.shared = strings.HasSuffix(line, " SHARED JPEG")
 	return nil
 }
 
@@ -422,6 +472,10 @@ func logUIGroundingHelperStderr(stderr io.Reader) {
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		if line := strings.TrimSpace(scanner.Text()); line != "" {
+			if strings.HasPrefix(line, "grounding_timing: ") {
+				logging.Infof("agent", "ui_grounding", "%s", line)
+				continue
+			}
 			logging.Warnf("agent", "ui_grounding", "helper stderr: %s", line)
 		}
 	}
