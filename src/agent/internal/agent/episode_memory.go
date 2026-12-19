@@ -1002,7 +1002,7 @@ func (p *episodeMemoryProcessor) generateEpisodeMemoryRetentionAudit(ctx context
 	callCtx, cancel := context.WithTimeout(ctx, episodeMemoryModelCallTimeout)
 	defer cancel()
 	maxTokens := episodeMemoryRetentionAuditTokenBudget(attempt)
-	response, err := p.model.GenerateContent(callCtx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
+	response, err := workflowModel(p.model).GenerateContent(callCtx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
 	if err != nil {
 		return episodeMemoryRetentionAudit{}, fmt.Errorf("audit episode memory retention: %w", err)
 	}
@@ -1358,7 +1358,7 @@ func (p *episodeMemoryProcessor) generateEpisodeMemoryProposal(ctx context.Conte
 	callCtx, cancel := context.WithTimeout(ctx, episodeMemoryModelCallTimeout)
 	defer cancel()
 	maxTokens := episodeMemoryBatchTokenBudget(1, attempt)
-	response, err := p.model.GenerateContent(callCtx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
+	response, err := workflowModel(p.model).GenerateContent(callCtx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
 	if err != nil {
 		return episodeMemoryProposal{}, fmt.Errorf("extract episode memory: %w", err)
 	}

@@ -8,9 +8,7 @@ import (
 
 // backgroundWorkerToolNames are the runtime tools of background work the
 // foreground creates: lookups and read-only recall. None touches a device, so
-// the work never waits for the device lane and runs alongside GUI work. None
-// asks the user to act: a background conversation is in memory and does not
-// survive a pause.
+// the work never waits for the device lane and runs alongside GUI work.
 var backgroundWorkerToolNames = []string{
 	"web_search",
 	"web_scraper",

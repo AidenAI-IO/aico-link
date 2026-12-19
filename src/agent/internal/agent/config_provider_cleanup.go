@@ -56,7 +56,7 @@ func pruneUnknownProviders(grouped map[string]any) []configdoc.Operation {
 	}
 
 	prune([]string{"model_settings", "model"}, []string{"model_settings", "providers"},
-		defaultModelProvider, isKnownProviderType, "api_mode", "reasoning_effort", "reasoning_budget_tokens")
+		defaultModelProvider, isKnownProviderType, "helper_model", "api_mode", "reasoning_effort", "reasoning_budget_tokens")
 	// Classic providers are opt-in, unlike the main and Realtime defaults.
 	stt := prune([]string{"voice_settings", "classic", "stt"}, []string{"voice_settings", "classic", "stt", "providers"},
 		"", isKnownSTTProviderType, "app_id", "secret_id", "secret_key", "region", "engine_model_type")
@@ -64,8 +64,49 @@ func pruneUnknownProviders(grouped map[string]any) []configdoc.Operation {
 		"", isKnownTTSProviderType, "voice_id", "emotion", "reference_id")
 	realtime := prune([]string{"voice_settings", "realtime"}, []string{"voice_settings", "realtime", "providers"},
 		defaultVoiceModelProvider, isKnownVoiceModelProviderType, "upstream_provider", "agent_id", "workspace_id",
-		"region", "auth_mode", "project_id", "location", "endpoint", "realtime_protocol", "thinking_level", "voice",
-		"turn_detection", "turn_detection_threshold", "turn_detection_silence_ms", "turn_detection_eagerness")
+		"region", "auth_mode", "project_id", "location", "endpoint", "thinking_level", "voice")
+	// Retired options belong only to the on-disk migration. Keep custom
+	// endpoints: removing a gateway could redirect its credential.
+	voicePath := []string{"voice_settings", "realtime"}
+	clear(voicePath, "enable_speech_emotion", "use_backend_agent")
+	voice, _ := tableAt(grouped, voicePath...)
+	selected, _ := voice["provider"].(string)
+	if selected == "" {
+		selected = defaultVoiceModelProvider
+	}
+	selectedType := selected
+	cleanVoice := func(path []string, record map[string]any, kind string) {
+		clear(path, "realtime_protocol", "turn_detection", "turn_detection_threshold", "turn_detection_silence_ms", "turn_detection_eagerness")
+		switch normalizeVoiceModelProviderType(kind) {
+		case "openai":
+			if model, _ := record["model"].(string); strings.HasPrefix(strings.TrimSpace(model), "gpt-realtime") {
+				clear(path, "model")
+			}
+			switch record["voice"] {
+			case "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "cedar":
+				clear(path, "voice")
+			}
+		case "qwen":
+			switch record["model"] {
+			case "qwen3.8-omni-flash-realtime", "qwen-audio-3.0-realtime-plus", "qwen-audio-3.0-realtime-flash":
+				clear(path, "model")
+			}
+			switch record["voice"] {
+			case "Tina", "longanqian":
+				clear(path, "voice")
+			}
+		}
+	}
+	records, _ := voice["providers"].(map[string]any)
+	for name, value := range records {
+		record, _ := value.(map[string]any)
+		kind, _ := providerRecordType(record)
+		if name == selected {
+			selectedType = kind
+		}
+		cleanVoice([]string{"voice_settings", "realtime", "providers", name}, record, kind)
+	}
+	cleanVoice(voicePath, voice, selectedType)
 	mode, _ := tableAt(grouped, "voice_settings", "mode")
 	input, _ := mode["input_mode"].(string)
 	input = strings.ToLower(strings.TrimSpace(input))

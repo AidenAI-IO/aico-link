@@ -166,8 +166,8 @@ func main() {
 		}
 	}
 	if *benchmarkRealtimeText {
-		if cfg.Benchmark.Token == "" || cfg.InputModeOrDefault() != "realtime" || !cfg.UseBackendAgentEffective() {
-			fmt.Fprintln(os.Stderr, "benchmark-realtime-text requires a benchmark token, realtime input mode and use_backend_agent=true")
+		if cfg.Benchmark.Token == "" || cfg.InputModeOrDefault() != "realtime" {
+			fmt.Fprintln(os.Stderr, "benchmark-realtime-text requires a benchmark token and realtime input mode")
 			os.Exit(1)
 		}
 		cfg.Benchmark.RealtimeText = true
@@ -225,7 +225,7 @@ func main() {
 	if err := runtime.StartStorageMonitor(); err != nil {
 		logging.Warnf("agent", "storage_monitor", "startup check failed: %v", err)
 	}
-	// Install tools before any Worker can resume. Start queued occurrences
+	// Install tools before any Worker can start. Start queued occurrences
 	// only once the input lifecycle has attached the persistent EventQueue.
 	startRoutines, err := runtime.PrepareRoutines()
 	if err != nil {

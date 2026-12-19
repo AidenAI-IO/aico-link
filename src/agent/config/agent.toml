@@ -181,6 +181,10 @@ api_key = "$OPENAI_API_KEY"
 [model_settings.model]
 provider = "openai-main"
 model = "gpt-5.5"
+# Optional model ID on the same provider for standalone workflows such as
+# Live routing, device vision, memory and summaries. Choose a model supporting
+# images and JSON. Leave blank or omit to follow the main model.
+# helper_model = ""
 # temperature = 0.2
 # max_response_tokens = 1000
 # Responses API experiments: "responses" uses local history with store=false;
@@ -199,8 +203,8 @@ model = "gpt-5.5"
 
 # Optional decision model: TypeSafe Jev ("typesafe"), OpenAI Luna ("openai"),
 # Gemini Decision 1 ("gemini"), or OpenRouter ("openrouter"). It answers
-# fixed-choice checks in deterministic workflows, asked together with the main model; confident
-# answers are used, the rest come from the main model. Off by default;
+# fixed-choice checks in deterministic workflows alongside the helper model;
+# confident answers are used, the rest come from the helper. Off by default;
 # enabling it requires an API key. Pick one provider; the key is independent
 # of the main model key.
 # base_url and model default per provider (api.typesafe.ai/v1 + jev-preview,
@@ -209,7 +213,7 @@ model = "gpt-5.5"
 # ~typesafe/jev-latest through the native Decisions API. Its model list comes
 # from OpenRouter's decisions-output catalog.
 # OpenAI and Gemini have no box answers, so tap-target decisions stay with the
-# main model.
+# helper model.
 [model_settings.decision]
 # enabled = false
 # provider = "typesafe"
@@ -228,31 +232,27 @@ model = "gpt-5.5"
 # - stt: device audio -> STT -> LLM -> TTS (Classic Mode)
 # - realtime: run the realtime voice model directly (Realtime Mode)
 [voice_settings.mode]
-input_mode = "realtime"
+# Auto-select Realtime when the selected provider is configured, otherwise Classic.
+# input_mode = "realtime"
 
 # Realtime voice configuration
 # Realtime voice model. When input_mode = "realtime", GPIO wakeup opens a
 # continuous PCM duplex session through realtimevoice. The legacy STT/LLM/TTS loop is
 # used when input_mode = "stt". In realtime mode, the voice model is
 # the non-blocking foreground agent; device and multi-step work is queued to
-# the legacy agent loop through create_agent_task.
-# Set DASHSCOPE_API_KEY or enter a key in Config Web. Without a usable key,
-# the runtime falls back to the configured Classic pair below.
+# Workers via client delegation (native events or a single delegate function).
+# For OpenAI GPT-Live use type = "openai" (defaults: gpt-live-1.1, marin).
+# For Qwen Live set the Beijing workspace ID and its matching API key.
 [voice_settings.realtime.providers.qwen]
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
-# model = "qwen3.8-omni-flash-realtime"
-# workspace_id = ""
-# region = "cn-beijing" # or "ap-southeast-1"
-# endpoint = ""         # optional ws/wss endpoint override
-# voice = "Tina"
-# turn_detection = "smart_turn_v2" # or "smart_turn", "server_vad"
-# turn_detection_threshold = 0.5
-# turn_detection_silence_ms = 800
+workspace_id = "$DASHSCOPE_WORKSPACE_ID"
+# model = "qwen-audio-4.0-realtime-preview" # duplex; or qwen-audio-3.1-realtime-flash
+# endpoint = "" # optional Live WebSocket gateway override
+# voice = "zhixia"
 
 [voice_settings.realtime]
 provider = "qwen"
-# enable_speech_emotion = true
 # input_audio_format = "pcm"
 # output_audio_format = "pcm"
 

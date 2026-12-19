@@ -133,7 +133,7 @@ func (e *MemoryMergeEngine) Extract(ctx context.Context, req MemoryMergeRequest)
 	if maxTokens <= 0 {
 		maxTokens = 2200
 	}
-	response, err := e.model.GenerateContent(callCtx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
+	response, err := workflowModel(e.model).GenerateContent(callCtx, messages, llms.WithJSONMode(), llms.WithMaxTokens(maxTokens))
 	if err != nil {
 		return references, "", fmt.Errorf("%w: %w", errMemoryMergeModelCall, err)
 	}

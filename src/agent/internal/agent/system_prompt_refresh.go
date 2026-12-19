@@ -141,7 +141,7 @@ func startTaskConversation(ctx context.Context, manager *contextmanager.ContextM
 	return manager.Activate(candidate)
 }
 
-// Restore the suspended task's transcript, but keep the current session as the
+// Restore a schedule's source transcript, but keep the current session as the
 // revision parent so schedules created by intervening tasks retain their lineage.
 func restoreTaskConversation(ctx context.Context, manager *contextmanager.ContextManager, id string, writer *SessionChunkWriter) error {
 	id, err := manager.LatestTaskSession(id)
@@ -160,7 +160,7 @@ func restoreTaskConversation(ctx context.Context, manager *contextmanager.Contex
 	if len(current) == 0 || len(restored) == 0 || current[0].Role != messages.MessageRoleSystem || restored[0].Role != messages.MessageRoleSystem {
 		return fmt.Errorf("task session has no system message")
 	}
-	// Settings may have changed while the task was paused.
+	// Settings may have changed since the schedule was created.
 	restored[0] = current[0]
 	for i := range restored {
 		restored[i].ResponsesResponseID = ""

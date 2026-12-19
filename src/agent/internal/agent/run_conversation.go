@@ -9,29 +9,12 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
-// runConversation is the transcript a run appends to: the conversation of
-// the Runtime executing it. The user agent and each Worker execution session
-// have their own Runtime and therefore their own conversation.
-type runConversation struct {
-	manager *contextmanager.ContextManager
-	// done settles the conversation after the run. Nil means nothing to do.
-	done func(runErr error) error
-}
-
-func (c runConversation) finish(runErr error) error {
-	if c.done == nil {
-		return nil
-	}
-	return c.done(runErr)
-}
-
 // openExecutionConversation prepares this Runtime's conversation: it settles
 // an offline model change, recovers an interrupted run, applies a pending
-// rotation or system prompt refresh, restores the conversation a schedule or
-// a paused task continues, starts a fresh task conversation, and brings the
-// user profile up to date. A Worker carries its own system prompt; the user
-// profile reaches it in its first state message instead.
-func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest, cfg Config, systemPrompt, userProfile string, profileErr error) (runConversation, error) {
+// rotation or system prompt refresh and brings the user profile up to date.
+// Only scheduled work needs an explicit anchor. Each GUI Worker already
+// has its own Runtime and keeps its conversation across goal revisions.
+func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest, cfg Config, systemPrompt, userProfile string, profileErr error) (*contextmanager.ContextManager, error) {
 	folder := r.executionSessionFolder()
 	// At startup, settle an offline model change before interrupted-run
 	// recovery loads the previous conversation. Recovery then sees the new
@@ -41,15 +24,15 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 	if startup {
 		if r.userController != nil {
 			if err := portableUserContext(folder); err != nil {
-				return runConversation{}, err
+				return nil, err
 			}
 		}
 		if err := startConversationForIdentity(folder, r.conversationIdentity(), systemPrompt); err != nil {
-			return runConversation{}, err
+			return nil, err
 		}
 	}
 	if recovered, err := recoverPendingBackendRunManager(folder, r.contextManager); err != nil {
-		return runConversation{}, err
+		return nil, err
 	} else if recovered != nil {
 		if recovered != r.contextManager {
 			recovered.AddAppendMessageHook(r.stateHookFor(recovered))
@@ -64,17 +47,17 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 	if r.contextManager == nil {
 		manager, err := r.initializeContextManager(cfg, systemPrompt)
 		if err != nil {
-			return runConversation{}, err
+			return nil, err
 		}
 		r.contextManager = manager
 	}
 	if r.configContextRotate.Load() && hadContextManager {
 		candidate, err := contextmanager.NewContextManagerCandidate(folder, systemPrompt)
 		if err != nil {
-			return runConversation{}, err
+			return nil, err
 		}
 		if err := r.contextManager.Activate(candidate); err != nil {
-			return runConversation{}, err
+			return nil, err
 		}
 	} else if (r.configPromptRefresh.Load() || startup) && hadContextManager {
 		// A prompt setting saved since the last task, such as the response
@@ -83,7 +66,7 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 		// recovery skipped InitializeContextManager, and no live flag reports a
 		// change saved while the Agent was stopped, so compare it here.
 		if err := syncSessionSystemPrompt(r.contextManager, systemPrompt); err != nil {
-			return runConversation{}, fmt.Errorf("refresh session system prompt: %w", err)
+			return nil, fmt.Errorf("refresh session system prompt: %w", err)
 		}
 	}
 	r.configContextRotate.Store(false)
@@ -92,19 +75,15 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 		// Scheduled work continues the latest revision of the conversation it
 		// was created in. A history clear breaks that lineage and fails it.
 		if err := restoreTaskConversation(ctx, r.contextManager, req.ResumeSessionID, r.sessionChunkWriter()); err != nil {
-			return runConversation{}, fmt.Errorf("restore scheduled task conversation: %w", err)
-		}
-	case req.TaskConversationID != "":
-		if err := restoreTaskConversation(ctx, r.contextManager, req.TaskConversationID, r.sessionChunkWriter()); err != nil {
-			return runConversation{}, fmt.Errorf("restore task conversation: %w", err)
+			return nil, fmt.Errorf("restore scheduled task conversation: %w", err)
 		}
 	case req.FreshConversation:
 		if err := startTaskConversation(ctx, r.contextManager, r.sessionChunkWriter()); err != nil {
-			return runConversation{}, fmt.Errorf("start task conversation: %w", err)
+			return nil, fmt.Errorf("start task conversation: %w", err)
 		}
 	}
 	if err := recordConversationIdentity(folder, r.conversationIdentity()); err != nil {
-		return runConversation{}, err
+		return nil, err
 	}
 	r.configPromptRefresh.Store(false)
 	// The profile only enriches the prompt, so a read or refresh failure keeps
@@ -114,15 +93,7 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 			r.logger.Warn("[memory] refresh user profile section failed: %v", err)
 		}
 	}
-	manager := r.contextManager
-	conversation := runConversation{manager: manager}
-	if req.OnTaskConversationComplete != nil {
-		conversation.done = func(error) error {
-			req.OnTaskConversationComplete(manager.GetSessionID())
-			return nil
-		}
-	}
-	return conversation, nil
+	return r.contextManager, nil
 }
 
 // runTools resolves the tools a run exposes. A Worker gets the tools its task

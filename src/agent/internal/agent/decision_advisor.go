@@ -16,7 +16,7 @@ import (
 // decision model ([model_settings.decision]). It reads the config through a
 // closure on every decision, so enabling it or switching mode applies to the
 // next decision without rebuilding the tools. A nil advisor, or a disabled
-// config, leaves every decision to the main model exactly as before.
+// config, leaves the decision to the helper model.
 type decisionAdvisor struct {
 	mu     sync.Mutex
 	cfg    func() DecisionModelConfig
@@ -81,7 +81,7 @@ func newDecisionClient(cfg DecisionModelConfig) *decision.Client {
 type decisionOutcome[T any] struct {
 	Value T
 	// Confident is true when the answer clears min_confidence and may replace
-	// the main model's decision in active mode.
+	// the helper model's decision in active mode.
 	Confident  bool
 	Confidence float64
 }
@@ -89,7 +89,7 @@ type decisionOutcome[T any] struct {
 // decisionPoint describes one workflow decision for decide.
 type decisionPoint[T any] struct {
 	op string
-	// llm is the existing main-model decision.
+	// llm asks the helper model.
 	llm func(ctx context.Context) (T, error)
 	// ask poses the same decision to the decision model.
 	ask func(ctx context.Context, client *decision.Client, minConfidence float64) (decisionOutcome[T], error)
@@ -98,16 +98,12 @@ type decisionPoint[T any] struct {
 	// agree compares the two decisions; nil compares summaries.
 	agree func(jev, llm T) bool
 	// merge, when set, lets an active decision model correct only part of the
-	// main model's answer: both are awaited and a confident decision-model
-	// answer is merged into the main model's. Used where the main model's
-	// answer also carries text the decision model cannot produce.
+	// helper's answer, e.g. when it also contains transcribed text.
 	merge func(jev, llm T) T
 }
 
-// decide runs one decision. Without a decision model it is the main model's
-// decision. Otherwise both models are asked at once (see decideRace, or
-// decideMerge for a point that only corrects part of the main model's
-// answer). usedLLM reports whether the main model's answer was used.
+// decide asks the helper alone or both models at once. usedLLM reports
+// whether the helper's answer was used.
 func decide[T any](ctx context.Context, a *decisionAdvisor, p decisionPoint[T]) (value T, usedLLM bool, err error) {
 	cfg, client, ok := a.settings()
 	if !ok {
@@ -138,7 +134,7 @@ func agreement[T any](p decisionPoint[T], jev decisionOutcome[T], jevErr error, 
 }
 
 // logDecision writes one comparable line per decision: the decision model's
-// answer (dm) next to the main model's (llm). Grep the Agent log for
+// answer (dm) next to the helper model's (llm). Grep the Agent log for
 // "[decision]" to read agreement, confidence and latency by op.
 func logDecision(op, provider, dm string, confidence float64, llm, agree string, dmMS, llmMS int64, fallback string) {
 	logging.Infof("agent", "decision", "op=%s provider=%s dm={%s} conf=%.2f llm={%s} agree=%s dm_ms=%d llm_ms=%d fallback=%q",
@@ -207,12 +203,8 @@ type jevResult[T any] struct {
 	ms      int64
 }
 
-// decideRace asks the decision model and the main model at the same time. A
-// confident decision-model answer is used as soon as it arrives and the main
-// model call is canceled; otherwise the main model's answer is used. An
-// unconfident answer therefore never adds latency over the main model alone.
-// A main model that fails is no answer, however fast it fails: the decision
-// model is still awaited, and its confident answer is used.
+// decideRace uses the first successful helper answer or confident decision
+// answer. A failed helper call still waits for the decision model.
 func decideRace[T any](ctx context.Context, p decisionPoint[T], cfg DecisionModelConfig, client *decision.Client) (T, bool, error) {
 	minConfidence := cfg.MinConfidenceOrDefault()
 	type llmResult struct {
@@ -267,7 +259,7 @@ func decideRace[T any](ctx context.Context, p decisionPoint[T], cfg DecisionMode
 			logComparison(p, provider, jev.outcome, jev.err, jev.ms, llm.value, llm.err, llm.ms, fallback)
 			return llm.value, true, llm.err
 		}
-		// The main model answered first; its answer stands. The decision
+		// The helper answered first; its answer stands. The decision
 		// model's answer is still logged for comparison once it arrives.
 		go func() {
 			got := <-jevDone
@@ -296,11 +288,11 @@ func logComparison[T any](p decisionPoint[T], provider string, outcome decisionO
 }
 
 // decisionMergeGrace is how long decideMerge waits for the decision model
-// after the main model has answered. Jev usually answers first; this only
+// after the helper has answered. Jev usually answers first; this only
 // bounds a stalled endpoint.
 const decisionMergeGrace = 2 * time.Second
 
-// decideMerge asks both models at once and waits for both. The main model's
+// decideMerge asks both models at once and waits for both. The helper model's
 // answer is used, with a confident decision-model answer merged into it.
 func decideMerge[T any](ctx context.Context, p decisionPoint[T], cfg DecisionModelConfig, client *decision.Client) (T, bool, error) {
 	minConfidence := cfg.MinConfidenceOrDefault()
@@ -317,7 +309,7 @@ func decideMerge[T any](ctx context.Context, p decisionPoint[T], cfg DecisionMod
 	if err != nil {
 		return value, true, err
 	}
-	// The main model has answered; a slow decision model may refine that
+	// The helper has answered; a slow decision model may refine that
 	// answer but not hold it up for long.
 	grace := time.NewTimer(decisionMergeGrace)
 	defer grace.Stop()

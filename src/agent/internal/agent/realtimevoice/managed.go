@@ -113,6 +113,7 @@ type Conversation struct {
 	ResponseContinuer              ResponseContinuer
 	TextSession                    TextSession
 	NotificationSender             NotificationSender
+	CommentarySender               CommentarySender
 	ContextReplayer                ContextReplayer
 }
 
@@ -157,10 +158,6 @@ func (r *ProviderRegistry) Open(
 	}
 	conversation := newConversation(managed, raw)
 	capabilities := conversation.Info().Capabilities
-	if capabilities.ClientSideTurnDetection && !capabilities.CanCommitInputTurn {
-		_ = conversation.Close()
-		return nil, fmt.Errorf("realtime provider %s requires client-side turn detection without input commit support", name)
-	}
 	if len(sessionConfig.Tools) > 0 && !capabilities.CanSendToolResult {
 		_ = conversation.Close()
 		return nil, fmt.Errorf("realtime provider %s cannot send configured tool results", name)
@@ -181,6 +178,7 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)
 	conversation.TextSession, _ = raw.(TextSession)
+	conversation.CommentarySender, _ = raw.(CommentarySender)
 	conversation.NotificationSender, _ = raw.(NotificationSender)
 	if conversation.NotificationSender == nil && conversation.TextSession != nil {
 		conversation.NotificationSender = textNotifications{conversation.TextSession}
@@ -252,7 +250,8 @@ func newManagedSession(raw Session, media DeviceMediaConfig) (*managedSession, e
 	_, capabilities.CanContinueResponse = raw.(ResponseContinuer)
 	_, capabilities.CanSendText = raw.(TextSession)
 	_, capabilities.CanSendNotification = raw.(NotificationSender)
-	capabilities.CanSendNotification = capabilities.CanSendNotification || capabilities.CanSendText
+	_, commentary := raw.(CommentarySender)
+	capabilities.CanSendNotification = capabilities.CanSendNotification || capabilities.CanSendText || commentary
 	_, capabilities.CanReplayContext = raw.(ContextReplayer)
 	info := rawInfo
 	info.InputAudioFormat = deviceInput

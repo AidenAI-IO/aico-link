@@ -4,10 +4,10 @@ sidebar_position: 4
 
 # Device CLI
 
-Backend Agent and standalone realtime sessions use `device-cli` through a
-foreground `shell` call. The CLI forwards actions to the existing
-[Tools HTTP API](tools-http-api.md). Realtime providers that support images
-receive the final screenshot with the shell result.
+The backend Agent uses `device-cli` through a foreground `shell` call.
+The CLI forwards actions to the existing [Tools HTTP API](tools-http-api.md).
+In realtime sessions a Worker runs the command and receives the screenshot,
+not the voice model.
 
 For a single literal foreground command such as `device-cli tap 500 650`
 or `device-cli wait 800`,
@@ -226,8 +226,8 @@ one final screenshot, with grounding if enabled; that capture is outside
 ## ConAct and Skill-UTG
 
 ConAct and Skill-UTG are always enabled for backend Device CLI runs with a
-device, including environment-bridge runs such as MobileGym. The standalone CLI,
-standalone realtime, and headless or scripted benchmarks run without ConAct
+device, including environment-bridge runs such as MobileGym. The standalone CLI
+and headless or scripted benchmarks run without ConAct
 and Skill-UTG.
 
 - **`fold_subtask`** records verbatim facts and the next goal at an explicit

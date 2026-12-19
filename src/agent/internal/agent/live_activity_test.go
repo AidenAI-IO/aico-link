@@ -221,38 +221,6 @@ func TestLiveActivityOpenURLDetailFollowsTheScheme(t *testing.T) {
 	}
 }
 
-func TestLiveActivityManagerKeepsHumanHandoffVisible(t *testing.T) {
-	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
-	manager.StartTask("req-handoff", "Complete login")
-	handoff := `{"reason":"verification_code","details":"A verification code is required","suggested_action":"请在手机上输入验证码"}`
-
-	for _, event := range []RunEvent{
-		{Type: runEventToolCall, ToolName: toolUserActionStep, ToolInput: handoff},
-		{Type: "tool_result", ToolName: toolUserActionStep, Content: `{"status":"HUMAN_HANDOFF_REQUESTED","suggested_action":"请在手机上输入验证码"}`},
-		{Type: runEventModelTurnStart},
-		{Type: "assistant_output", Role: "assistant", Content: "Please enter the code"},
-	} {
-		state := manager.UpdateFromRunEvent("req-handoff", event)
-		if state.Status != LiveActivityStatusNeedsApp || state.Display.Stage != LiveActivityStageWaitingUser ||
-			state.Display.Detail != "请在手机上输入验证码" || state.ShowsProgress || state.Display.TimerStartedAt != nil {
-			t.Fatalf("after %s: state = %#v, want takeover instructions", event.Type, state)
-		}
-	}
-
-	state := manager.CompleteTask("req-handoff", "请在手机上输入验证码")
-	if state.Status != LiveActivityStatusNeedsApp || state.Display.Stage != LiveActivityStageWaitingUser || state.CanStop || state.EndedAt != nil {
-		t.Fatalf("handoff completion = %#v, want paused non-terminal state", state)
-	}
-
-	// A rejected request does not make the task wait for the user.
-	manager.StartTask("req-rejected", "Complete login")
-	manager.UpdateFromRunEvent("req-rejected", RunEvent{Type: runEventToolCall, ToolName: toolUserActionStep, ToolInput: `{"details":""}`})
-	manager.UpdateFromRunEvent("req-rejected", RunEvent{Type: "tool_result", ToolName: toolUserActionStep, IsError: true, Content: "details is required"})
-	if state := manager.CompleteTask("req-rejected", "Done"); state.Status != LiveActivityStatusCompleted {
-		t.Fatalf("rejected handoff completion = %#v, want completed", state)
-	}
-}
-
 // The phone draws catalog words as given, so each must exist in both Agent
 // languages and the compact word must fit the compact Dynamic Island.
 func TestLiveActivityCatalogWordsFitThePhone(t *testing.T) {
@@ -841,24 +809,23 @@ func TestChatResultErrorIncludesQueuedMessages(t *testing.T) {
 }
 
 // A user turn replaces retained completed, failed, and canceled outcomes, as a
-// new task would; running work and an unresolved handoff stay, and a silent
+// new task would; running work stays, and a silent
 // turn changes nothing.
 func TestUserTurnReleasesRetainedOutcomes(t *testing.T) {
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 	server := &Server{logger: newTestLogger(), liveActivity: manager}
-	for _, id := range []string{"done", "stopped", "running", "handoff"} {
+	for _, id := range []string{"done", "stopped", "running"} {
 		manager.StartTask(id, id)
 	}
 	manager.CompleteTask("done", "ok")
 	manager.CancelTask("stopped")
-	manager.pauseForHumanHandoff("handoff", "Please sign in")
 
 	server.observeSemanticEvent(conversationEvent(stream.EventTranscriptFinal, " "))
 	if manager.Snapshot("stopped") == nil {
 		t.Fatal("an empty transcript released a retained outcome")
 	}
 	server.observeSemanticEvent(conversationEvent(stream.EventTranscriptFinal, "what's the weather"))
-	for id, kept := range map[string]bool{"done": false, "stopped": false, "running": true, "handoff": true} {
+	for id, kept := range map[string]bool{"done": false, "stopped": false, "running": true} {
 		if (manager.Snapshot(id) != nil) != kept {
 			t.Errorf("%s kept = %t, want %t", id, !kept, kept)
 		}

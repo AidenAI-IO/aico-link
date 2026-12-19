@@ -117,17 +117,17 @@ The WebUI discovers suite pairs by filename:
 <prefix>_validation.json
 ```
 
-For example, these files become two selectable targets for `device-operator`:
+For example, these files become two selectable targets for `device-cli`:
 
 ```text
-device_operator_train.json
-device_operator_verification.json
+device_cli_train.json
+device_cli_verification.json
 shopping_scenario_train.json
 shopping_scenario_verification.json
 ```
 
 CLI labels use the logical form `skillopt/<skill>/<suite_stem>`, such as
-`skillopt/device-operator/device_operator_train`.
+`skillopt/device-cli/device_cli_train`.
 
 Benchmark suites can also be passed through `--suite`; SkillOpt then splits the
 suite 70/30 into train and selection tasks. SkillOpt suites are preferred

@@ -140,7 +140,7 @@ def test_phone_control_suite_defines_skill_read_observation():
     suite = load_suite(suite_path)
 
     assert any(
-        obs.id == "skill_read_device_operator" and obs.skill_name == "device-operator"
+        obs.id == "skill_read_device_cli" and obs.skill_name == "device-cli"
         for obs in suite.trace_observations
     )
 

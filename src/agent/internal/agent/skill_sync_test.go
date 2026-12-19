@@ -275,6 +275,39 @@ func TestSyncBundledSkills_StaleManifestCleaned(t *testing.T) {
 	}
 }
 
+func TestSyncBundledSkillsRetiresOnlyUneditedDeviceSkills(t *testing.T) {
+	retired := []string{"device-operator", "deeplink"}
+	for _, edited := range []bool{false, true} {
+		opts := SkillSyncOptions{ConfigDir: t.TempDir(), BundledSkillsDir: t.TempDir(), Quiet: true}
+		for _, name := range retired {
+			writeSKILL(t, opts.BundledSkillsDir, name, "original")
+		}
+		if _, err := SyncBundledSkills(t.Context(), opts); err != nil {
+			t.Fatal(err)
+		}
+		opts.BundledSkillsDir = t.TempDir()
+		writeSKILL(t, opts.BundledSkillsDir, "device-cli", "replacement")
+		skills := filepath.Join(opts.ConfigDir, "skills")
+		if edited {
+			for _, name := range retired {
+				writeSKILL(t, skills, name, "local edits")
+			}
+		}
+		if _, err := SyncBundledSkills(t.Context(), opts); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range retired {
+			if edited {
+				if readSKILL(t, skills, name) != "local edits" {
+					t.Fatalf("local %s was overwritten", name)
+				}
+			} else if fileExists(filepath.Join(skills, name, "SKILL.md")) {
+				t.Fatalf("old bundled %s is still discoverable", name)
+			}
+		}
+	}
+}
+
 func TestSyncBundledSkills_BaseSavedOnCopy(t *testing.T) {
 	configDir := t.TempDir()
 	bundledDir := t.TempDir()

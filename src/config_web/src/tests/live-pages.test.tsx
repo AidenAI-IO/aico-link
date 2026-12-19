@@ -281,7 +281,7 @@ describe('live React views', () => {
       config: {
         agent: { input_mode: 'stt' },
         voice_model: { provider: 'qwen', has_api_key: false },
-        voice_model_providers: { qwen: { type: 'qwen', model: 'qwen-realtime' } },
+        voice_model_providers: { qwen: { type: 'qwen', model: 'qwen-audio-4.0-realtime-preview' } },
       },
     },
     {
@@ -437,7 +437,7 @@ describe('live React views', () => {
         expect(screen.getByRole('tab', { name: '实时模式' }).getAttribute('aria-selected')).toBe(
           'true',
         );
-      for (const label of ['提供商 demo (Qwen)', '模型 realtime-model', '更多设置']) {
+      for (const label of ['提供商 demo (Qwen Live)', '模型 realtime-model', '更多设置']) {
         fireEvent.click(screen.getByRole('button', { name: label }));
         await act(flush);
         if (label.startsWith('提供商')) expect(screen.getByText('提供商')).toBeTruthy();
@@ -507,9 +507,9 @@ describe('live React views', () => {
       mount(value, <App model={value} />);
       await act(flush);
       fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
-      fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen)' }));
+      fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen Live)' }));
       await act(flush);
-      fireEvent.click(screen.getByRole('button', { name: 'demo (Qwen)' }));
+      fireEvent.click(screen.getByRole('button', { name: 'demo (Qwen Live)' }));
       await act(flush);
       expect(send.mock.calls.some(([, options]) => options?.method)).toBe(false);
       expect(screen.queryByText('删除配置')).toBe(null);

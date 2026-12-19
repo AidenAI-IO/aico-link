@@ -18,12 +18,12 @@ type RecallMemoryTool struct {
 	store     *LongTermMemoryStore
 	temporary *LongTermMemoryStore
 	// rerankModel optionally reorders a wide topical candidate set with the
-	// main chat model. Without one, recall keeps the deterministic score order.
+	// helper model. Without one, recall keeps the deterministic score order.
 	rerankModel llms.Model
 }
 
 const (
-	// memoryRecallRerankTimeout bounds the optional main-model rerank so a slow
+	// memoryRecallRerankTimeout bounds the optional helper-model rerank so a slow
 	// provider cannot stall the tool call.
 	memoryRecallRerankTimeout = 5 * time.Second
 	// memoryRecallCandidateMultiplier expands the search window before rerank.
@@ -110,7 +110,7 @@ func NewRecallMemoryToolWithTemporary(store, temporary *LongTermMemoryStore) *Re
 	return &RecallMemoryTool{store: store, temporary: temporary}
 }
 
-// SetRerankModel enables main-model reranking of wide topical recall candidates.
+// SetRerankModel enables helper-model reranking of wide topical recall candidates.
 func (t *RecallMemoryTool) SetRerankModel(model llms.Model) {
 	t.rerankModel = model
 }
@@ -267,7 +267,7 @@ func (t *RecallMemoryTool) rerankRecallResults(ctx context.Context, query Memory
 	}
 	callCtx, cancel := context.WithTimeout(ctx, memoryRecallRerankTimeout)
 	defer cancel()
-	raw, err := llms.GenerateFromSinglePrompt(callCtx, t.rerankModel, b.String(), llms.WithJSONMode(), llms.WithMaxTokens(256))
+	raw, err := llms.GenerateFromSinglePrompt(callCtx, workflowModel(t.rerankModel), b.String(), llms.WithJSONMode(), llms.WithMaxTokens(256))
 	if err != nil {
 		return nil, err
 	}

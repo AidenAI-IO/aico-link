@@ -70,7 +70,7 @@ func (p VolcengineProvider) Open(ctx context.Context, cfg SessionConfig) (Sessio
 		stopped: make(chan struct{}),
 	}
 	transport.start(s.translate)
-	// Unlike OpenAI, the client creates the session before the first ack.
+	// The client creates the session before the first ack.
 	if err := s.writeJSON(ctx, seedSessionCreate(cfg)); err != nil {
 		_ = transport.Close()
 		return nil, err

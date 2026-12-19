@@ -4,7 +4,7 @@
 This script launches MobileGym environment and Bridge HTTP server WITHOUT
 using MobileGym's test framework (SerialRunner, agent registration, etc.).
 The Bridge exposes device operations via HTTP endpoints that Aico daemon
-can call through the device-operator skill.
+can call through device-cli.
 
 Usage:
     python start_simulator.py --env-url http://localhost:4173 --bridge-port 8888

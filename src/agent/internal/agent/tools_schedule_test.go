@@ -44,7 +44,7 @@ func (f *scheduleTestMCU) EventsSince(ctx context.Context, _, _ string, _, _ int
 
 func TestScheduleToolCreateListUpdateCancel(t *testing.T) {
 	configDir := t.TempDir()
-	config := Config{ConfigDir: configDir, InputMode: "realtime", VoiceModel: VoiceModelConfig{UseBackendAgent: true}}
+	config := Config{ConfigDir: configDir, InputMode: "realtime"}
 	session, err := contextmanager.NewContextManager(agentpath.ContextManagerSessionFolder(configDir), "system")
 	if err != nil {
 		t.Fatal(err)
@@ -106,19 +106,6 @@ func TestScheduleToolRejectsInvalidInput(t *testing.T) {
 		if _, err := tool.Call(context.Background(), input); err == nil {
 			t.Errorf("accepted %s", input)
 		}
-	}
-}
-
-func TestScheduleToolRequiresBackendForRealtime(t *testing.T) {
-	manager, err := routines.Open(filepath.Join(t.TempDir(), "state.json"), &scheduleTestMCU{}, func(context.Context, routines.Routine) (string, error) { return "", nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer manager.Close()
-	tool := &ScheduleTool{manager: manager, runtime: &Runtime{config: Config{ConfigDir: t.TempDir(), InputMode: "realtime"}}, now: time.Now}
-	_, err = tool.Call(context.Background(), `{"action":"create","task":"x","delay_s":10}`)
-	if err == nil || !strings.Contains(err.Error(), "backend agent") {
-		t.Fatalf("error=%v", err)
 	}
 }
 

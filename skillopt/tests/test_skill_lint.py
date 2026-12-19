@@ -62,10 +62,10 @@ Never use plan mode for any cross-app data transfer task; plan mode is prohibite
     assert [issue.code for issue in issues] == ["overbroad_plan_mode_ban"]
 
 
-def test_lint_detects_plan_mode_scope_leak_in_device_operator():
+def test_lint_detects_plan_mode_scope_leak_in_device_cli():
     skill = """
 ---
-name: device-operator
+name: device-cli
 ---
 
 ## Core Loop
@@ -75,7 +75,7 @@ Reserve plan mode for complex UI tasks.
 
     issues = lint_skill_text(skill)
 
-    assert [issue.code for issue in issues] == ["device_operator_plan_mode_scope_leak"]
+    assert [issue.code for issue in issues] == ["device_cli_plan_mode_scope_leak"]
 
 
 def test_lint_allows_plan_mode_in_other_skills_when_not_overbroad():

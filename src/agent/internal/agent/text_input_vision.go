@@ -78,7 +78,7 @@ type textInputProbeCleanupVision interface {
 type llmTextInputVision struct {
 	models model.Model
 	// decider optionally routes fixed-choice decisions to the decision model;
-	// nil keeps every decision on the main model.
+	// nil keeps every decision on the helper model.
 	decider *decisionAdvisor
 }
 
@@ -92,7 +92,7 @@ func newDecidingTextInputVision(models model.Model, decider *decisionAdvisor) te
 func (v *llmTextInputVision) AnalyzeScreen(ctx context.Context, screenshot screenshotResult, req textInputScreenAnalysisRequest) (textInputScreenAnalysis, error) {
 	if req.InsertionBefore != nil {
 		// The decision model's single-frame question cannot verify a change at
-		// the original caret/selection. Compare both frames on the main model.
+		// the original caret/selection. Compare both frames on the helper model.
 		return v.analyzeScreenLLM(ctx, screenshot, req)
 	}
 	analysis, _, err := decide(ctx, v.decider, v.screenAnalysisDecision(screenshot, req))
@@ -615,7 +615,7 @@ func (v *llmTextInputVision) visionJSONWithScreenshots(ctx context.Context, oper
 
 func (v *llmTextInputVision) generateContent(ctx context.Context, operation string, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
 	finish := beginTextInputVLLMCall(ctx, operation)
-	response, err := v.models.GenerateContent(ctx, messages, options...)
+	response, err := workflowModel(v.models).GenerateContent(ctx, messages, options...)
 	finish(err)
 	return response, err
 }

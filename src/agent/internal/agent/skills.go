@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -181,10 +182,17 @@ func (r ResolvedSkills) CatalogSummary() string {
 }
 
 func (m *SkillManager) CatalogSummary() string {
+	summary, _ := m.promptSkills("")
+	return summary
+}
+
+// Select preloaded instructions and discovery entries from the same snapshot.
+// A preloaded skill is not a discovery entry and does not consume a catalog slot.
+func (m *SkillManager) promptSkills(preload string) (summary, instructions string) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.index == nil || len(m.index.skills) == 0 {
-		return "No skills available."
+		return "No skills available.", ""
 	}
 	usage := map[string]SkillUsageEntry{}
 	if m.usagePath != "" {
@@ -206,6 +214,13 @@ func (m *SkillManager) CatalogSummary() string {
 		if !skillSupportsDeviceType(skill, deviceType) {
 			continue
 		}
+		if name == preload {
+			body := strings.TrimSpace(skill.Instructions)
+			if body != "" && len(body) <= maxSkillReadBytes && utf8.ValidString(body) {
+				instructions = body
+				continue
+			}
+		}
 		if len(lines) >= maxSkillCatalogEntries {
 			hidden++
 			continue
@@ -217,12 +232,15 @@ func (m *SkillManager) CatalogSummary() string {
 		lines = append(lines, fmt.Sprintf("- %s: %s", name, desc))
 	}
 	if len(lines) == 0 {
-		return "No skills available."
+		if instructions != "" {
+			return "", instructions
+		}
+		return "No skills available.", ""
 	}
 	if hidden > 0 {
 		lines = append(lines, fmt.Sprintf("... %d more skills hidden. Use skill_list to search.", hidden))
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), instructions
 }
 
 func (m *SkillManager) deviceTypeLocked() string {

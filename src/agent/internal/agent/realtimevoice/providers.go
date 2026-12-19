@@ -17,17 +17,19 @@ type ProviderDescriptor struct {
 	VoicePlaceholder string
 	// A voice-only provider can still speak asynchronous task updates
 	// through NotificationSender, without accepting arbitrary user text.
-	VoiceOnly     bool
-	NoTaskUpdates bool
+	VoiceOnly bool
+	// ClientDelegation means native delegation events instead of the
+	// delegate function. Delivery depends on the session's CommentarySender.
+	ClientDelegation bool
 }
 
 var providerDescriptors = []ProviderDescriptor{
-	{Name: ProviderQwen, Label: "Qwen", ModelPlaceholder: DefaultQwenRealtimeModel, VoicePlaceholder: DefaultQwenRealtimeVoice},
+	{Name: ProviderQwen, Label: "Qwen Live", ModelPlaceholder: DefaultQwenLiveModel, VoicePlaceholder: DefaultQwenLiveVoice, ClientDelegation: true},
 	{Name: ProviderSpeko, Label: "Speko S2S", VoicePlaceholder: "auto"},
-	{Name: ProviderOpenAI, Label: "OpenAI Realtime", ModelPlaceholder: DefaultOpenAIRealtimeModel, VoicePlaceholder: "alloy"},
+	{Name: ProviderOpenAI, Label: "OpenAI GPT-Live", ModelPlaceholder: DefaultOpenAILiveModel, VoicePlaceholder: DefaultOpenAILiveVoice, ClientDelegation: true},
 	{Name: ProviderGemini, Label: "Google Gemini Live", ModelPlaceholder: DefaultGeminiLiveModel, VoicePlaceholder: "Puck"},
 	{Name: ProviderXAI, Label: "xAI Grok Voice", ModelPlaceholder: DefaultXAIRealtimeModel, VoicePlaceholder: "eve"},
-	{Name: ProviderMoss, Label: "MOSS Live", ModelPlaceholder: DefaultMossLiveModel, VoiceOnly: true},
+	{Name: ProviderMoss, Label: "MOSS Live", ModelPlaceholder: DefaultMossLiveModel, VoiceOnly: true, ClientDelegation: true},
 	{Name: ProviderVolcengine, Label: "Volcengine · Doubao Seed Realtime", ModelPlaceholder: DefaultSeedRealtimeModel, VoicePlaceholder: DefaultSeedRealtimeVoice, VoiceOnly: true},
 }
 

@@ -10,6 +10,7 @@ export interface Configuration {
     provider?: string;
     has_saved_provider?: boolean;
     model?: string;
+    helper_model?: string;
     reasoning_effort?: string;
     [key: string]: unknown;
   };

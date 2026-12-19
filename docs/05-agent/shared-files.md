@@ -149,7 +149,7 @@ caption naming the file and stating that it is not the connected display, so
 its coordinates are not used for `touch_gesture`; it is also not recorded as
 the latest display screenshot. The transcript keeps only the
 path, size, and format. `read_image` is available only to the backend Agent, not through Tools HTTP,
-MCP, or the standalone realtime foreground.
+MCP, or the realtime foreground.
 
 Each user turn's state message also carries a `shared_files` entry that lists
 the 20 most recently modified files below `/share`, newest first, with size,

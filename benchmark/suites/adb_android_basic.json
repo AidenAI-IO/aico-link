@@ -6,9 +6,9 @@
   "global_reset": {},
   "trace_observations": [
     {
-      "id": "skill_read_device_operator",
-      "description": "Agent loaded device-operator via skill_read before operating the phone UI (informational only).",
-      "skill_name": "device-operator"
+      "id": "skill_read_device_cli",
+      "description": "Agent explicitly read device-cli during the task (informational only).",
+      "skill_name": "device-cli"
     }
   ],
   "tasks": [

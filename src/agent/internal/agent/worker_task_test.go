@@ -89,20 +89,6 @@ func TestIdleMemoryDocsDoesNotEnqueueWhenNothingIsPending(t *testing.T) {
 	}
 }
 
-func TestWorkerUserMessageKeepsAFollowUpWithItsGoal(t *testing.T) {
-	if got := WorkerUserMessage("open the app", "open the app"); got != "open the app" {
-		t.Fatalf("first run = %q", got)
-	}
-	got := WorkerUserMessage("open the app", "The user finished signing in.")
-	if !strings.Contains(got, "open the app") || !strings.Contains(got, "finished signing in") {
-		t.Fatalf("follow-up = %q", got)
-	}
-	updated := "The task goal has been updated. Replace the previous goal with this complete new goal:\nopen settings"
-	if got := WorkerUserMessage("open settings", updated); got != updated {
-		t.Fatalf("goal update was wrapped again: %q", got)
-	}
-}
-
 // The producing transaction must retain its material when it cannot run
 // its own task, even if some other task finishes successfully.
 func TestIdleMemoryRetriesAfterQueueContention(t *testing.T) {
@@ -204,23 +190,59 @@ func (m *workerReplayModel) GenerateContentFromMessageList(ctx context.Context, 
 	return m.GenerateContent(ctx, messages.ConvertMessageList(list), opts...)
 }
 
+func TestWorkerProgressReplaysNativeHistoryOnlyOnSameModel(t *testing.T) {
+	for _, id := range []string{"", "main", "helper"} {
+		manager := NewModelManager(ModelConfig{Provider: "fake", Model: "main", HelperModel: id}, ProxyConfig{})
+		target := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary")}}}
+		if id == "helper" {
+			configuredHelper(manager).model = target
+		} else {
+			manager.model = target
+		}
+		rt := &Runtime{}
+		rt.workerProgress.set("task", newWorkerProgressTurn(manager, func(prompt string) []messages.Message {
+			return []messages.Message{
+				{Role: messages.MessageRoleAssistant, Content: "visible milestone", ReasoningContent: "private reasoning"},
+				{Role: messages.MessageRoleUser, Content: prompt},
+			}
+		}, nil))
+		got, _, err := rt.SummarizeWorkerProgress(t.Context(), agenttask.Task{ID: "task"})
+		if err != nil || got != "summary" || !runtimeModelCallContains(target.messages[0], "visible milestone") {
+			t.Fatalf("helper %q: summary = %q, err = %v", id, got, err)
+		}
+		if (target.history != nil) != (id != "helper") || runtimeModelCallContains(target.messages[0], "private reasoning") {
+			t.Fatalf("helper %q: unexpected provider history replay", id)
+		}
+	}
+}
+
 func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	lookup := toolCallResponse("lookup", "lookup", `{}`)
+	lookup.Choices[0].Content = "<tts>Checking.</tts><progress>Found the release page.</progress>"
 	lookup.Choices[0].ReasoningContent = "provider reasoning for lookup"
 	model := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{lookup, contentResponse("ready")}}}
 	manager := testWorkerTasks(t, model, nil)
 	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Check the release.", Prompt: "Get the status.", Tools: []agenttask.Tool{agenttask.Bind(memoryTool{
 		name: "lookup", description: "Look up the release", schema: objectArgsSchema(nil),
-		call: func(context.Context, string) (string, error) { return "release-available", nil },
+		call: func(ctx context.Context, _ string) (string, error) {
+			observation, _ := agenttask.TaskObservationFromContext(ctx)
+			if observation.Task.Progress != "Found the release page." || observation.Task.Status != agenttask.StatusRunning {
+				t.Errorf("missing live progress: %+v", observation.Task)
+			}
+			return "release-available", nil
+		},
 	})}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result, err := manager.Wait(ctx, task.ID)
-	if err != nil || result.Result != "ready" || len(model.messages) != 2 || !runtimeModelCallToolResponseContains(model.messages[1], "release-available") {
+	if err != nil || result.Result != "ready" || result.Progress != "" || len(model.messages) != 2 || !runtimeModelCallToolResponseContains(model.messages[1], "release-available") {
 		t.Fatalf("background task=%+v calls=%d err=%v", result, len(model.messages), err)
+	}
+	if runtimeModelCallContains(model.messages[1], "<tts>") {
+		t.Fatal("background Worker replayed a spoken prefix from a tool call")
 	}
 	for _, msg := range model.history {
 		if msg.ReasoningContent == lookup.Choices[0].ReasoningContent {
@@ -228,6 +250,47 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 		}
 	}
 	t.Fatal("second tool turn lost the provider's reasoning content")
+}
+
+func TestWorkerProgressReminderDuringToolSequence(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		first := toolCallResponse("first", "lookup", `{"page":1}`)
+		if early {
+			first.Choices[0].Content = "<progress>Found the index.</progress>"
+		}
+		m := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{
+			first, toolCallResponse("second", "lookup", `{"page":2}`),
+			toolCallResponse("third", "lookup", `{"page":3}`), contentResponse("Finished."),
+		}}}
+		manager := testWorkerTasks(t, m, nil)
+		task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Read the pages.", Prompt: "Check the index.", Tools: []agenttask.Tool{agenttask.Bind(memoryTool{
+			name: "lookup", description: "Read a page", schema: objectArgsSchema(nil),
+			call: func(context.Context, string) (string, error) { return "Page found.", nil },
+		})}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		result, err := manager.Wait(ctx, task.ID)
+		cancel()
+		if err != nil || result.Result != "Finished." || len(m.messages) != 4 {
+			t.Fatalf("unexpected Worker result: %+v, err=%v", result, err)
+		}
+		var reminders int
+		for _, msg := range m.history {
+			if msg.Role == messages.MessageRoleNotice && msg.Content == workerProgressReminder {
+				reminders++
+			}
+		}
+		want := 1
+		if early {
+			want = 0
+		}
+		if reminders != want || runtimeModelCallContains(m.messages[1], workerProgressReminder) ||
+			runtimeModelCallContains(m.messages[2], workerProgressReminder) != (want == 1) {
+			t.Fatalf("early progress=%t, reminders=%d; want one reminder after two unreported steps only", early, reminders)
+		}
+	}
 }
 
 // A goal update reaches the running worker as a steer in its own transcript,
@@ -269,56 +332,38 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	t.Fatal("persisted worker episode is missing the goal update")
 }
 
-func TestGUIWorkerAttachesStateHookAndResumesUserActionConversation(t *testing.T) {
+func TestGUIWorkerProgressAndFinalRequestForHelpReleaseDevice(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	const help = "Please approve sign-in on your phone. I couldn't open the statement."
 	m := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("handoff-1", "request_user_action", `{"reason":"authentication","details":"approve sign-in on phone"}`),
-		contentResponse("sign-in finished"),
+		contentResponse("<progress>Opened the banking app.</progress>"),
+		contentResponse("<progress>Reached sign-in.</progress>\n" + help),
+		contentResponse("Opened settings."),
 	}}
-	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
 	rt.stateManager.SetState("device_battery", "88%")
-
-	var paused string
-	var handoffReason string
-	req := RunRequest{
-		Input: "open the banking app",
-		Worker: &agenttask.Request{
-			Kind:         agenttask.KindGUI,
-			SystemPrompt: "Operate the banking app.",
-			Tools:        agenttask.NamedTools("request_user_action"),
-		},
-		UserActionHandler: func(_ context.Context, h HumanHandoffRequest) error {
-			handoffReason = h.Reason
-			return nil
-		},
-		FreshConversation:          true,
-		OnTaskConversationComplete: func(id string) { paused = id },
+	manager := rt.TaskManager()
+	first, err := manager.Create("Open the statement.")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := rt.RunWorker(context.Background(), "task-bank", req); err != nil {
-		t.Fatalf("first GUI run error = %v", err)
+	second, err := manager.Create("Open settings.")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if handoffReason != "authentication" || paused == "" || paused != rt.WorkerSessionID("task-bank") {
-		t.Fatalf("handoff=%q checkpoint=%q worker session=%q", handoffReason, paused, rt.WorkerSessionID("task-bank"))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done, err := manager.Wait(ctx, second.ID)
+	if err != nil || done.Result != "Opened settings." {
+		t.Fatalf("next device task: %+v, %v", done, err)
+	}
+	result, _ := manager.Query(first.ID)
+	if result.Status != agenttask.StatusCompleted || result.Result != help || result.Progress != "" {
+		t.Fatalf("worker did not finish with only the instructions: %+v", result)
 	}
 	if !runtimeModelCallContains(m.messages[0], "device_battery: 88%") {
 		t.Fatalf("GUI worker missed state hook injection: %+v", m.messages[0])
-	}
-
-	resumed, err := rt.RunWorker(context.Background(), "task-bank", RunRequest{
-		Input:              "user finished sign-in",
-		TaskConversationID: paused,
-		Worker:             req.Worker,
-	})
-	if err != nil || resumed.Output != "sign-in finished" {
-		t.Fatalf("resumed run = %+v, err = %v", resumed, err)
-	}
-	if !runtimeModelCallContains(m.messages[1], "open the banking app") || !runtimeModelCallContains(m.messages[1], "user finished sign-in") {
-		t.Fatalf("resumed GUI run lost prior conversation: %+v", m.messages[1])
-	}
-	if err := rt.ValidateWorkerContext("task-bank", paused); err != nil {
-		t.Fatalf("paused checkpoint no longer validates: %v", err)
 	}
 }
 
@@ -621,7 +666,7 @@ func TestGUIWorkerWithoutAToolListUsesTheCurrentCatalog(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Opened.")}}
 	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
+		&ToolSet{tools: map[string]langtools.Tool{"weather": namedTestTool("weather", "sunny")}}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
 	request := RunRequest{Input: "open settings", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Prompt: "open settings"}}
 	if _, err := rt.RunWorker(context.Background(), "task-catalog", request); err != nil {
@@ -631,11 +676,54 @@ func TestGUIWorkerWithoutAToolListUsesTheCurrentCatalog(t *testing.T) {
 	for _, tool := range model.tools[0] {
 		names = append(names, tool.Function.Name)
 	}
-	if !slices.Contains(names, "request_user_action") {
+	if !slices.Contains(names, "weather") {
 		t.Fatalf("worker tools = %v, want the current catalog", names)
 	}
 	if !runtimeModelCallContains(model.messages[0], rt.WorkerSystemPrompt()) {
 		t.Fatal("worker did not use the current GUI system prompt")
+	}
+}
+
+func TestGUIWorkerPreloadsInstalledDeviceCLI(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	dir := filepath.Join(cfg.ConfigDir, "skills")
+	cfg.SkillsDirs = []string{dir}
+	const body = "Use the installed command reference.\n\n### Output\nCheck the exit status."
+	writeSKILL(t, dir, "device-cli", "---\nname: device-cli\ndescription: Read CLI details\n---\n"+body)
+	writeSKILL(t, dir, "other", "---\nname: other\ndescription: Other workflow\n---\nOnly on demand.")
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Opened."), contentResponse("Done.")}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	// A new GUI task can be the first run after a skill edit.
+	rt.MarkSkillsDirty()
+	run := func(id string) string {
+		t.Helper()
+		req := RunRequest{Input: "Open settings", Worker: &agenttask.Request{Kind: agenttask.KindGUI, Prompt: "Open settings"}}
+		if _, err := rt.RunWorker(t.Context(), id, req); err != nil {
+			t.Fatal(err)
+		}
+		first := model.messages[len(model.messages)-1][0]
+		if first.Role != llms.ChatMessageTypeSystem {
+			t.Fatalf("first message role = %s", first.Role)
+		}
+		return first.Parts[0].(llms.TextContent).Text
+	}
+	prompt := run("task-cli")
+	if strings.Count(prompt, body) != 1 || strings.Contains(prompt, "- device-cli:") {
+		t.Fatal("GUI Worker must receive the full installed skill once, not a discovery entry")
+	}
+	if !strings.Contains(prompt, "- other: Other workflow") || strings.Contains(prompt, "Only on demand.") {
+		t.Fatal("other skills must remain on demand")
+	}
+	classic := rt.buildAgentProfile(rt.skills, nil, "").SystemPrompt
+	if strings.Contains(classic, body) || !strings.Contains(classic, "- device-cli:") {
+		t.Fatal("GUI preloading changed the Classic skill catalog")
+	}
+	saveSkillUsage(filepath.Join(cfg.ConfigDir, "skill-state", "usage.json"), map[string]SkillUsageEntry{
+		"device-cli": {State: SkillUsageStateArchived},
+	})
+	if prompt := run("task-archived"); strings.Contains(prompt, body) || !strings.Contains(prompt, deviceCLICommandReference) {
+		t.Fatal("archived skill should leave only the inline CLI reference")
 	}
 }
 

@@ -47,8 +47,6 @@ type LiveActivityState struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 	EndedAt     *time.Time `json:"ended_at,omitempty"`
 
-	// handoff marks a request_user_action that the task's end must keep visible.
-	handoff         bool
 	observingScreen bool
 }
 
@@ -274,21 +272,13 @@ func (s *LiveActivityState) apply(event RunEvent, locale string) bool {
 		}
 		s.show(locale, LiveActivityStageThinking, nil, detail, timer)
 	case "steer":
-		s.handoff = false
 		s.observingScreen = false
 		s.show(locale, LiveActivityStageThinking, nil, liveActivityUpdatingPlan.in(locale), &now)
 	case runEventToolCall:
 		s.observingScreen = false
 		name := strings.ToLower(strings.TrimSpace(event.ToolName))
 		tool := liveActivityToolForCall(name, event.ToolInput)
-		// Only an accepted request (its tool_result) makes the task's end wait
-		// for the user; a rejected one must not.
-		s.handoff = false
-		timer := &now
-		if tool.stage == LiveActivityStageWaitingUser {
-			timer = nil
-		}
-		s.show(locale, tool.stage, &tool, liveActivityToolCallDetail(name, event.ToolInput, tool, locale), timer)
+		s.show(locale, tool.stage, &tool, liveActivityToolCallDetail(name, event.ToolInput, tool, locale), &now)
 		s.Progress = bumpLiveActivityProgress(s.Progress)
 	case runEventToolProgress:
 		step, ok := liveActivityProgressSteps[event.ProgressKey]
@@ -316,14 +306,6 @@ func (s *LiveActivityState) applyToolResult(event RunEvent, locale string) {
 	tool := liveActivityToolFor(name)
 	if !liveActivityEventHasError(event) {
 		switch name {
-		case toolUserActionStep:
-			s.handoff = true
-			s.show(locale, LiveActivityStageWaitingUser, nil, firstNonEmptyString([]string{
-				liveActivityHumanHandoffStep(event.Content),
-				liveActivityHumanHandoffStep(event.ToolInput),
-				s.Display.Detail,
-				tool.step.in(locale),
-			}), nil)
 		case toolOpenApp, toolOpenURL, toolBridgeOpenApp, toolSearchLaunchApp:
 			// An accepted launch does not prove the target app is on screen;
 			// the next screen observation does.
@@ -370,7 +352,7 @@ func (s *LiveActivityState) show(locale, stage string, tool *liveActivityTool, d
 	}
 	s.Display = display
 	switch stage {
-	case LiveActivityStageWaitingApp, LiveActivityStageWaitingUser:
+	case LiveActivityStageWaitingApp:
 		s.Status = LiveActivityStatusNeedsApp
 		s.ShowsProgress = false
 	case LiveActivityStageCompleted:
@@ -390,52 +372,14 @@ func (s *LiveActivityState) show(locale, stage string, tool *liveActivityTool, d
 
 // waiting reports whether the phone is asking the user to act.
 func (s *LiveActivityState) waiting() bool {
-	return s.Display.Stage == LiveActivityStageWaitingApp || s.Display.Stage == LiveActivityStageWaitingUser
+	return s.Display.Stage == LiveActivityStageWaitingApp
 }
 
 func (m *LiveActivityManager) CompleteTask(requestID, output string) *LiveActivityState {
-	if state := m.pauseForHumanHandoff(requestID, output); state != nil {
-		return state
-	}
-	return m.completeTask(requestID, output)
-}
-
-// completeTask settles the task as completed without checking for a pending
-// human handoff.
-func (m *LiveActivityManager) completeTask(requestID, output string) *LiveActivityState {
 	return m.finishTask(requestID, LiveActivityStageCompleted, firstNonEmptyString([]string{
 		truncateLiveActivityText(liveActivityResultText(output), 120),
 		liveActivityCompleted.in(m.currentLocale()),
 	}), false)
-}
-
-func (m *LiveActivityManager) pauseForHumanHandoff(requestID, output string) *LiveActivityState {
-	if m == nil || strings.TrimSpace(requestID) == "" {
-		return nil
-	}
-	requestID = strings.TrimSpace(requestID)
-	locale := m.currentLocale()
-	m.mu.Lock()
-	state, ok := m.states[requestID]
-	if !ok || !state.handoff {
-		m.mu.Unlock()
-		return nil
-	}
-	state.Locale = locale
-	state.show(locale, LiveActivityStageWaitingUser, nil, truncateLiveActivityText(firstNonEmptyString([]string{
-		liveActivityResultText(output),
-		state.Display.Detail,
-		liveActivityToolFor(toolUserActionStep).step.in(locale),
-	}), 120), nil)
-	state.Progress = 0
-	state.CanStop = false
-	state.UpdatedAt = time.Now()
-	state.EndedAt = nil
-	m.states[requestID] = state
-	m.activeRequestID = requestID
-	m.mu.Unlock()
-	m.publish(requestID, false)
-	return &state
 }
 
 var liveActivityTTSTagPattern = regexp.MustCompile(`(?i)</?tts>|\[/?tts\]`)
@@ -513,7 +457,6 @@ func (m *LiveActivityManager) finishTask(requestID, stage, detail string, onlyIf
 	}
 	state.Locale = locale
 	state.show(locale, stage, nil, detail, nil)
-	state.handoff = false
 	state.Progress = 1
 	state.CanStop = false
 	state.UpdatedAt = now
@@ -581,10 +524,6 @@ func liveActivityToolCallDetail(name, input string, tool liveActivityTool, local
 			return liveActivityCheckingNotices.in(locale)
 		}
 		return liveActivitySendingNotice.in(locale)
-	case toolUserActionStep:
-		if step := liveActivityHumanHandoffStep(input); step != "" {
-			return step
-		}
 	}
 	return tool.step.in(locale)
 }
@@ -607,18 +546,6 @@ func liveActivityOpenURLStep(value string, tool liveActivityTool, locale string)
 	default:
 		return tool.step.in(locale)
 	}
-}
-
-func liveActivityHumanHandoffStep(input string) string {
-	payload, ok := liveActivityJSONObject(input)
-	if !ok {
-		return ""
-	}
-	return firstNonEmptyString([]string{
-		liveActivityString(payload, "suggested_action"),
-		liveActivityString(payload, "details"),
-		liveActivityString(payload, "message"),
-	})
 }
 
 func liveActivityStepFromRoleOutput(event RunEvent, locale string) string {
@@ -863,8 +790,7 @@ func (m *LiveActivityManager) scheduleCleanup(requestID string, endedAt time.Tim
 
 // ReleaseSettled drops retained completed, failed, and canceled outcomes. A
 // new user turn replaces them as a new task does: retention is only the
-// longest an outcome stays when nothing else happens. Running work and
-// unresolved handoffs stay.
+// longest an outcome stays when nothing else happens. Running work stays.
 func (m *LiveActivityManager) ReleaseSettled() {
 	if m == nil {
 		return

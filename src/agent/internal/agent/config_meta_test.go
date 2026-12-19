@@ -485,7 +485,6 @@ func TestConfigMeta_RuntimeDefaultsMatch(t *testing.T) {
 		{"voice_model.provider", defaults.VoiceModel.Provider},
 		{"voice_model_providers.model", defaults.VoiceModel.Model},
 		{"voice_model_providers.region", defaults.VoiceModel.Region},
-		{"voice_model_providers.turn_detection", defaults.VoiceModel.TurnDetection},
 		{"voice_model_providers.voice", defaults.VoiceModel.Voice},
 		{"audio_archive.enabled", defaults.AudioArchive.Enabled},
 		{"audio_archive.max_files", defaults.AudioArchive.MaxFilesOrDefault()},
@@ -968,27 +967,8 @@ func TestConfigMeta_VoiceModelRequiresRealtimeInputMode(t *testing.T) {
 	idx := fieldIndex(t)
 	for _, section := range ConfigMeta().Sections {
 		if section.Name == "voice_model" {
-			want := map[string]bool{"provider": true, "use_backend_agent": true}
-			if len(section.Fields) != len(want) || section.Fields[0].Key != "provider" {
-				t.Fatalf("voice_model fields = %#v, want provider + use_backend_agent", section.Fields)
-			}
-			for _, field := range section.Fields {
-				want[field.Key] = false
-			}
-			for key, seen := range want {
-				if seen {
-					t.Errorf("voice_model missing metadata field %s", key)
-				}
-			}
-			agentSwitch := idx["voice_model.use_backend_agent"]
-			if !agentSwitch.Advanced {
-				t.Fatal("voice_model.use_backend_agent must be an advanced field")
-			}
-			if enabled, ok := agentSwitch.Default.(bool); !ok || !enabled {
-				t.Fatalf("voice_model.use_backend_agent default = %#v, want true", agentSwitch.Default)
-			}
-			if !reflect.DeepEqual(agentSwitch.VisibleWhen, idx["voice_model.provider"].VisibleWhen) {
-				t.Fatal("backend agent selection should be available for every realtime provider")
+			if len(section.Fields) != 1 || section.Fields[0].Key != "provider" {
+				t.Fatalf("voice_model should only select a provider: %#v", section.Fields)
 			}
 		}
 	}
@@ -1011,9 +991,7 @@ providerVisible:
 		"voice_model_providers.model", "voice_model_providers.workspace_id",
 		"voice_model_providers.region", "voice_model_providers.auth_mode",
 		"voice_model_providers.project_id", "voice_model_providers.location", "voice_model_providers.endpoint",
-		"voice_model_providers.realtime_protocol", "voice_model_providers.base_url", "voice_model_providers.voice",
-		"voice_model_providers.turn_detection", "voice_model_providers.turn_detection_threshold",
-		"voice_model_providers.turn_detection_silence_ms",
+		"voice_model_providers.base_url", "voice_model_providers.voice",
 	} {
 		if _, ok := idx[path]; !ok {
 			t.Errorf("missing metadata field %s", path)
@@ -1038,11 +1016,9 @@ providerVisible:
 		t.Fatalf("voice_model_providers.upstream_provider enum = %#v, want %#v", upstream.Enum, wantUpstreams)
 	}
 	for _, path := range []string{
-		"voice_model_providers.agent_id", "voice_model_providers.workspace_id",
+		"voice_model_providers.agent_id",
 		"voice_model_providers.endpoint", "voice_model_providers.base_url",
-		"voice_model_providers.region", "voice_model_providers.realtime_protocol",
-		"voice_model_providers.turn_detection", "voice_model_providers.turn_detection_threshold",
-		"voice_model_providers.turn_detection_silence_ms",
+		"voice_model_providers.region",
 	} {
 		if !idx[path].Advanced {
 			t.Errorf("%s must be collapsed under advanced settings", path)
@@ -1050,6 +1026,7 @@ providerVisible:
 	}
 	for _, path := range []string{
 		"voice_model_providers.type", "voice_model_providers.upstream_provider",
+		"voice_model_providers.workspace_id",
 		"voice_model_providers.api_key", "voice_model_providers.model",
 		"voice_model_providers.auth_mode", "voice_model_providers.project_id",
 		"voice_model_providers.location", "voice_model_providers.voice",
@@ -1068,11 +1045,12 @@ providerVisible:
 		value    interface{}
 	}{
 		{path: "voice_model_providers.model", provider: "qwen", value: DefaultConfig().VoiceModel.Model},
-		{path: "voice_model_providers.model", provider: "openai", value: realtimevoice.DefaultOpenAIRealtimeModel},
+		{path: "voice_model_providers.voice", provider: "qwen", value: DefaultConfig().VoiceModel.Voice},
+		{path: "voice_model_providers.model", provider: "openai", value: realtimevoice.DefaultOpenAILiveModel},
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
-		{path: "voice_model_providers.voice", provider: "openai", value: "alloy"},
+		{path: "voice_model_providers.voice", provider: "openai", value: realtimevoice.DefaultOpenAILiveVoice},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
 		{path: "voice_model_providers.voice", provider: "xai", value: "eve"},
 	} {
@@ -1085,38 +1063,6 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
-	}
-}
-
-func TestConfigMeta_QwenVoicePlaceholderMatchesRuntime(t *testing.T) {
-	field := fieldIndex(t)["voice_model_providers.voice"]
-	for _, model := range []string{"", realtimevoice.DefaultQwenRealtimeModel, "qwen-audio-3.0-realtime-plus"} {
-		values := map[string]string{
-			"voice_model_providers.type":  realtimevoice.ProviderQwen,
-			"voice_model_providers.model": model,
-		}
-		var got any
-		for _, candidate := range field.PlaceholderWhen {
-			if slices.ContainsFunc(candidate.When.All, func(condition Condition) bool {
-				value := values[condition.Field]
-				switch condition.Op {
-				case "eq":
-					return value != condition.Value
-				case "in":
-					return !slices.Contains(condition.Values, value)
-				default:
-					t.Fatalf("unsupported voice placeholder condition: %+v", condition)
-					return true
-				}
-			}) {
-				continue
-			}
-			got = candidate.Value
-			break
-		}
-		if want := realtimevoice.QwenRealtimeDefaultVoice(model); got != want {
-			t.Errorf("model %q voice placeholder = %q, want runtime default %q", model, got, want)
-		}
 	}
 }
 
@@ -1217,9 +1163,6 @@ func TestConfigMeta_CoversConfigFields(t *testing.T) {
 	}
 	for _, s := range recordSections {
 		for name := range tomlKeys(s.typ) {
-			if s.skip[name] {
-				continue
-			}
 			path := s.name + "." + name
 			if _, ok := idx[path]; !ok {
 				t.Errorf("voice provider record field %s has no metadata entry", path)

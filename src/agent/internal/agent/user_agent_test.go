@@ -81,7 +81,6 @@ func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	next := r.ConfigSnapshot()
 	next.InputMode = "realtime"
 	next.VoiceModel.Provider = "moss"
-	next.VoiceModel.UseBackendAgent = true
 	if err := r.ApplyConfigSnapshot(next); err != nil {
 		r.Close()
 		t.Fatal(err)
@@ -91,9 +90,6 @@ func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	r.Close()
 	if mode != useragent.Realtime || applied.RealtimeProviderType() != "moss" {
 		t.Fatalf("applied mode %q, provider %q", mode, applied.RealtimeProviderType())
-	}
-	if !applied.UseBackendAgentEffective() {
-		t.Fatal("switching to Moss disabled the configured backend agent")
 	}
 
 	restarted, err := NewUserAgent(applied)
@@ -834,7 +830,9 @@ func TestRuntimeLogCleanupProtectsItsExecutingConversation(t *testing.T) {
 func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		contentResponse("<tts>Drink water.</tts>Drink water!"), contentResponse("Time for another drink."),
+		contentResponse("<tts>Reminder.</tts>Drink water!"),
+		contentResponse("[tts]Time for another drink.[/tts]"),
+		contentResponse("Refill your bottle."),
 	}}
 	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
 	defer r.Close()
@@ -855,11 +853,14 @@ func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 	}
 	r.SetWorkerTasks(tasks)
 	routine := routines.Routine{ID: "water", SessionID: user.GetSessionID(), Task: "Remind me to drink water", RunAt: time.Now().UTC(), IntervalS: 60}
-	for _, want := range []string{"Drink water.", "Time for another drink."} {
+	for i, want := range []string{"Drink water!", "Time for another drink.", "Refill your bottle."} {
 		routine.LastRunAt = routine.RunAt
 		output, err := r.runRoutine(context.Background(), routine)
-		if err != nil || !strings.Contains(output, want) {
+		if err != nil || output != want {
 			t.Fatalf("output=%q err=%v", output, err)
+		}
+		if runtimeModelCallContains(model.messages[i], "<tts>") || runtimeModelCallContains(model.messages[i], "[tts]") {
+			t.Fatal("scheduled Worker inherited a speech prompt or replayed speech markup")
 		}
 		pending := q.ListPending()
 		if len(pending) != 1 {

@@ -61,7 +61,7 @@ export function TasksPanel() {
               key={task.id}
               data-key={task.id}
               data-task-id={task.id}
-              data-status={task.pending_user_action ? "action" : task.status}
+              data-status={task.status}
               draggable={draggable}
               aria-roledescription={draggable ? "Reorderable task" : undefined}
               onDragStart={(event) => {
@@ -229,17 +229,10 @@ function TaskModalContent({ id }: { id: string }) {
                 <div className="message-role">Goal</div>
                 <p className="state-detail-copy">{task.prompt}</p>
               </section>
-              {task.pending_user_action && (
-                <section className="task-modal-section task-modal-action">
-                  <div className="message-role">Waiting for you</div>
-                  <p className="state-detail-copy">
-                    {[
-                      task.pending_user_action.reason,
-                      task.pending_user_action.suggested_action,
-                    ]
-                      .filter(Boolean)
-                      .join("\n")}
-                  </p>
+              {task.progress && (
+                <section className="task-modal-section">
+                  <div className="message-role">Progress</div>
+                  <p className="state-detail-copy">{task.progress}</p>
                 </section>
               )}
               <TaskTimeline timeline={data?.timeline} heading="Recent steps" />

@@ -53,7 +53,7 @@ type conactRun struct {
 }
 
 func (cfg Config) supportsConact() bool {
-	return cfg.usesBackendAgent() && !cfg.Benchmark.Headless && !cfg.Benchmark.MockTools
+	return !cfg.Benchmark.Headless && !cfg.Benchmark.MockTools
 }
 
 func skillUTGPath(cfg Config, platform string) string {
@@ -426,9 +426,8 @@ func (c *conactRun) startReflection(ctx context.Context, manager *contextmanager
 		return
 	}
 	transcript := manager.CloneMessageList()
-	// Use the runtime model directly. The foreground wrapper writes to the
-	// completed run's metrics and prompt capture.
-	reflectionModel := rt.models
+	// Bypass the foreground wrapper: it writes to the completed run's metrics.
+	reflectionModel := workflowModel(rt.models)
 	forkOpts := append([]llms.CallOption(nil), opts...)
 	go func() {
 		defer rt.episodeMaintenance.done()

@@ -91,10 +91,14 @@ def _check(spec: dict[str, Any], daemon_events: list[dict[str, Any]], fixture: d
                   and event["payload"].get("operation") == spec["operation"]
                   and dict_contains(event["payload"].get("input", {}), input_contains)]
         return bool(failed), [event["event_id"] for event in failed]
-    if kind == "tasks_created":
+    if kind in {"tasks_created", "no_delegation"}:
         created = [event for event in daemon_events if event.get("kind") == "task.updated"
                    and (event.get("payload") or {}).get("phase") == "created"
                    and event.get("turn_id") == turns[spec["turn"]]]
+        if kind == "no_delegation":
+            requests = [event for event in daemon_events if event.get("kind") == "delegation.received"
+                        and event.get("turn_id") == turns[spec["turn"]]]
+            return not (created or requests), [event["event_id"] for event in requests + created]
         return len(created) == spec["count"], [event["event_id"] for event in created]
     if kind == "task_state":
         task_id = tasks[spec["task"]]
@@ -145,6 +149,44 @@ def _binding_failure(found: dict[str, Any], tasks: dict[str, str]) -> str | None
     return None
 
 
+def _live_receipt(events, injection, update):
+    """All chunks must be accepted in the session that received the result."""
+    pending = set(update.get("client_event_ids") or [])
+    session = injection["collaboration"].get("provider_session_id")
+    if not session or not pending:
+        return None
+    for event in events:
+        if (event["sequence"] > injection["sequence"] and event["kind"] == "commentary.received"
+                and event["collaboration"].get("provider_session_id") == session):
+            pending.discard(event["payload"].get("client_event_id"))
+            if not pending:
+                return event
+    return None
+
+
+def _live_feedback_candidates(events, receipt):
+    """Live does not link replies to appends. Only offer the judge text first
+    seen after acceptance, even if the duplex response began before it."""
+    if not receipt:
+        return []
+    session = receipt["collaboration"]["provider_session_id"]
+    deltas: dict[str, list[str]] = {}
+    candidates = []
+    for event in events:
+        meta = event.get("collaboration") or {}
+        if (event["sequence"] <= receipt["sequence"] or meta.get("actor") != "foreground"
+                or meta.get("provider_session_id") != session):
+            continue
+        payload = event.get("payload") or {}
+        if event["kind"] == "text.delta" and event.get("response_id"):
+            deltas.setdefault(event["response_id"], []).append(payload.get("Text") or "")
+        elif event["kind"] == "response.feedback_terminal":
+            text = "".join(deltas.pop(payload.get("response_id"), [])).strip()
+            if payload.get("status") == "completed" and text and text in _response_text(event):
+                candidates.append({"event_id": event["event_id"], "text": text})
+    return candidates
+
+
 def _milestones(events: list[dict[str, Any]], task_id: str, revision: int | None) -> dict[str, Any]:
     terminal = next((e for e in reversed(events) if e.get("kind") == "task.updated"
                      and e.get("task_id") == task_id and e.get("payload", {}).get("phase") == "terminal"
@@ -155,12 +197,18 @@ def _milestones(events: list[dict[str, Any]], task_id: str, revision: int | None
     for injection in events:
         if injection.get("kind") != "task.result_injected" or injection["sequence"] <= terminal["sequence"]:
             continue
-        ids = {u["update_id"] for u in injection.get("payload", {}).get("updates", [])
-               if u.get("task_id") == task_id and u.get("status") == terminal["payload"]["status"]
-               and u.get("goal_revision") == terminal["collaboration"]["goal_revision"]}
-        if not ids:
+        updates = [u for u in injection.get("payload", {}).get("updates", [])
+                   if u.get("task_id") == task_id and u.get("status") == terminal["payload"]["status"]
+                   and u.get("goal_revision") == terminal["collaboration"]["goal_revision"]]
+        if not updates:
             continue
         found["result_injected"] = injection
+        if injection["payload"].get("delivery") == "live":
+            found["commentary_received"] = _live_receipt(events, injection, updates[0])
+            if found["commentary_received"]:
+                break
+            continue
+        ids = {u["update_id"] for u in updates}
         feedback = next((e for e in events if e.get("kind") == "response.feedback_terminal"
                          and e["sequence"] > injection["sequence"]
                          and ids.intersection(e.get("collaboration", {}).get("update_ids", []))
@@ -170,6 +218,13 @@ def _milestones(events: list[dict[str, Any]], task_id: str, revision: int | None
             found["foreground_feedback"] = feedback
             break
     return found
+
+
+def _feedback(events, milestones):
+    linked = milestones.get("foreground_feedback")
+    if linked:
+        return [{"event_id": linked["event_id"], "text": _response_text(linked)}]
+    return _live_feedback_candidates(events, milestones.get("commentary_received"))
 
 
 def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: JudgeConfig | None,
@@ -187,9 +242,10 @@ def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: Judge
     execution_available = evidence["complete"] and not provider_failed
     if provider_failed:
         checks.append({"id": "provider_available", "verdict": "unscored", "reason": "foreground provider/request failed"})
-    # Recompute delivery gates from raw evidence during both live and offline
-    # scoring. A semantic judge cannot replace missing causal milestones.
+    # Recompute delivery gates from raw events, including on offline rejudge.
     targets = list(scenario.completion.get("tasks", []))
+    required_feedback = {}
+    live_delivery = {}
     for target in targets:
         alias = target["task"]
         task_id = evidence.get("task_aliases", {}).get(alias)
@@ -198,15 +254,24 @@ def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: Judge
             revision = evidence.get("revisions", {}).get(revision.removeprefix("$revision."))
         milestones = _milestones(events, task_id, revision) if task_id else {}
         terminal = milestones.get("backend_terminal")
+        feedback = _feedback(events, milestones)
+        if target.get("feedback") == "required":
+            required_feedback[alias] = feedback
         if terminal is None:
             verdict = "unscored" if not execution_available else "fail"
         elif not _status_accepted(terminal.get("payload", {}).get("status"), target["status"]):
             verdict = "fail"
         else:
-            verdict = "pass" if milestones.get("result_injected") and milestones.get("foreground_feedback") else (
-                "unscored" if not execution_available else "fail")
-        checks.append({"id": f"delivery.{alias}", "verdict": verdict,
-                       "evidence_refs": [e["event_id"] for e in milestones.values() if e]})
+            verdict = "pass" if feedback else ("unscored" if not execution_available else "fail")
+        check = {"id": f"delivery.{alias}", "kind": "delivery", "verdict": verdict,
+                 "evidence_refs": [e["event_id"] for e in milestones.values() if e]}
+        if verdict == "pass" and milestones.get("commentary_received"):
+            # A receipt proves acceptance, not speech. Only the per-task
+            # feedback judge can promote an unlinked candidate to delivery.
+            check["verdict"] = "unscored"
+            check["evidence_refs"].extend(reply["event_id"] for reply in feedback)
+            live_delivery[f"feedback.{alias}"] = check
+        checks.append(check)
     if not evidence["complete"]:
         checks.append({"id": "evidence_complete", "verdict": "unscored", "reason": "capture unavailable or incomplete"})
     if execution_available:
@@ -228,29 +293,23 @@ def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: Judge
             if target.get("feedback") == "required":
                 alias = target["task"]
                 rubric.append(RubricItem(id=f"feedback.{alias}", check=
-                    f"The foreground response linked by milestones[{alias}] accurately communicates the actual outcome of "
-                    "that task and current goal, including failures. An unrelated reply or generic acknowledgement is not delivery. "
-                    "Use task_aliases, task events, linked response and fixture evidence; do not credit backend text as a foreground reply."))
+                    f"Only consider replies in required_feedback[{alias}] as possible delivery. At least one must accurately "
+                    "communicate this task's actual outcome and current goal, including failures. Replies may concern other tasks. "
+                    "Reject unrelated replies, generic acknowledgements, and missing feedback. Check task_aliases, task events "
+                    "and fixture evidence; do not credit backend text or a receipt as a foreground reply."))
         if rubric:
             try:
                 if judge_cfg is None:
                     raise ValueError("feedback/rubric judge disabled")
-                linked_feedback = {
-                    target["task"]: _milestones(
-                        events, evidence.get("task_aliases", {}).get(target["task"]),
-                        evidence.get("revisions", {}).get(target.get("goal_revision", "").removeprefix("$revision."))
-                        if isinstance(target.get("goal_revision"), str) else target.get("goal_revision"),
-                    ).get("foreground_feedback")
-                    for target in targets if target.get("feedback") == "required"
-                }
-                scoped_evidence = {**evidence, "required_feedback": {
-                    alias: event for alias, event in linked_feedback.items() if event is not None
-                }}
-                replies = [_response_text(event) for event in linked_feedback.values() if event is not None]
+                scoped_evidence = {**evidence, "required_feedback": required_feedback}
+                replies = dict.fromkeys(reply["text"] for group in required_feedback.values() for reply in group)
                 verdict = judge_task(description=task.description_for_judge, rubric=rubric,
                     pre_screenshot=None, post_screenshot=None, trace=scoped_evidence,
                     final_response="\n\n".join(replies), cfg=judge_cfg, task_prompt=task.prompt)
                 rubric_verdicts = [dict(id=v.id, verdict=v.verdict, reason=v.reason) for v in verdict.verdicts]
+                for item in verdict.verdicts:
+                    if item.id in live_delivery:
+                        live_delivery[item.id]["verdict"] = "pass" if item.verdict == "yes" else "fail"
                 checks.extend({"id": v.id, "verdict": "pass" if v.verdict == "yes" else "fail", "reason": v.reason}
                               for v in verdict.verdicts)
             except Exception as exc:
@@ -374,6 +433,18 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
             return any(_match(e, m, tasks, turns, revisions) for m in (match, *alternatives))
         return collector.wait_for(predicate, remaining(limit))
 
+    def wait_feedback(task_id, revision, timeout=30):
+        # The collector holds its condition while testing the predicate.
+        # Recompute once per snapshot, not for every event in the replay.
+        def ready(event):
+            events = collector.events
+            if event is not events[-1]:
+                return False
+            return bool(_feedback(events, _milestones(events, task_id, revision)))
+        collector.wait_for(ready, remaining(timeout))
+        events = collector.snapshot()
+        return _feedback(events, _milestones(events, task_id, revision))[0]
+
     def append_check(check, check_id):
         snapshot = collector.barrier()
         state = client.fixture_state(environment_url, fixture_token)
@@ -392,7 +463,7 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
             raise CollaborationEvidenceError("realtime scenario requires a controlled fixture")
         prepare_task_isolation(client, suite, task, environment_url=environment_url, benchmark_task_id=benchmark_task_id)
         capability = client.collaboration_status()
-        if capability.get("execution_mode") != "realtime-text" or capability.get("use_backend_agent") is not True or not capability.get("handler_ready"):
+        if capability.get("execution_mode") != "realtime-text" or not capability.get("handler_ready"):
             raise CollaborationEvidenceError("realtime foreground/backend handler is not ready")
         result.metrics["collaboration_models"] = {"foreground": [capability.get("foreground_provider"), capability.get("foreground_model")],
                                                  "backend": [capability.get("backend_provider"), capability.get("backend_model")]}
@@ -413,7 +484,9 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
                 steps.append({"id": stage, "gate": step["gate"], "daemon_watermark": checkpoint["cursor"]})
             elif step["type"] == "await":
                 match = step["match"]
-                if match["kind"].startswith("fixture."):
+                if match["kind"] == "task.feedback":
+                    found = wait_feedback(tasks[match["task"]], None, step.get("timeout_sec", 30))
+                elif match["kind"].startswith("fixture."):
                     wait_end = time.monotonic() + remaining(step.get("timeout_sec", 60))
                     while True:
                         collector.snapshot()  # propagate collector failures, including during fixture waits
@@ -459,7 +532,7 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
             checks.append({"id": f"{alias}.terminal", "verdict": "pass" if status_ok and revision_ok else "fail",
                            "evidence_refs": [terminal["event_id"]]})
             if target.get("feedback") == "required":
-                collector.wait_for(lambda _: bool(_milestones(collector.events, task_id, revision)["foreground_feedback"]), remaining(30))
+                wait_feedback(task_id, revision)
             milestones[alias] = {k: v["event_id"] if v else None for k, v in _milestones(collector.snapshot(), task_id, revision).items()}
         # Watch for late effects after any cancellation, including a goal update
         # that dropped part of the work instead of cancelling the whole task.
@@ -473,7 +546,7 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
                 time.sleep(.05)
             steps.append({"id": stage, "duration_sec": time.monotonic() - observation_started})
         if scenario.completion.get("delegation") == "none":
-            append_check({"kind": "tasks_created", "turn": "initial", "count": 0}, "no_delegation")
+            append_check({"kind": "no_delegation", "turn": "initial"}, "no_delegation")
         for check in scenario.assertions:
             append_check(check, check["id"])
         # Bindings declared as singular must remain singular through scenario end.

@@ -19,6 +19,7 @@ import (
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/model"
+	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/useragent"
 
@@ -196,6 +197,73 @@ func TestModelConfigReplacementUpdatesExistingConsumers(t *testing.T) {
 	after := manager.Spec()
 	if before.Name == after.Name || after.Name != "second" || after.ContextWindow != 8192 {
 		t.Fatalf("stale model spec: %+v", after)
+	}
+}
+
+func TestWorkflowsUseCurrentHelperModel(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+			Tools []any  `json:"tools"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.URL.Path != "/v1/chat/completions" || req.Header.Get("Authorization") != "Bearer test" || len(body.Tools) != 0 {
+			t.Error("unexpected endpoint, credential or tools")
+		}
+		// Echo the selected model through each workflow's normal response.
+		content := fmt.Sprintf(`{"action":"create","kind":"gui","task":%[1]q,"summary":%[1]q,"ids":[%[1]q],"field_text":%[1]q,"observed_mode":"ascii","target_matched":true,"composition_pending":false}`, body.Model)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, content)
+	}))
+	defer provider.Close()
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Model = ModelConfig{Provider: "openai", Model: "main", BaseURL: provider.URL + "/v1", APIKey: "test",
+		APIMode: "chat_completions", ContextWindow: 8192, ModelMaxOutputTokens: 1024}
+	manager := NewModelManager(cfg.Model, ProxyConfig{})
+	rt := NewRuntimeWithDeps(cfg, manager, nil, nil, NewSkillIndex())
+	defer rt.Close()
+	// These consumers live across saves. They must not pin the first helper.
+	vision := newDecidingTextInputVision(manager, nil)
+	merge := NewLLMSkillMergeModel(manager)
+	recall := &RecallMemoryTool{}
+	recall.SetRerankModel(manager)
+	candidates := []MemoryResult{{ID: "main"}, {ID: "fast"}, {ID: "other"}}
+	event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "request", Objective: "open settings"}}
+	for _, tc := range []struct{ main, helper, want string }{
+		{"main", "", "main"},
+		{"main", "fast", "fast"},
+		{"other", "fast", "fast"},
+		{"other", "other", "other"},
+		{"other", "", "other"},
+	} {
+		cfg.Model.Model, cfg.Model.HelperModel = tc.main, tc.helper
+		if err := rt.ApplyConfigSnapshot(cfg); err != nil {
+			t.Fatal(err)
+		}
+		decision, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
+		if err != nil || decision.Task != tc.want {
+			t.Fatalf("routing model = %q, error = %v; want %q", decision.Task, err, tc.want)
+		}
+		screen, err := vision.AnalyzeScreen(t.Context(), screenshotResult{Data: "AQID"}, textInputScreenAnalysisRequest{})
+		if err != nil || screen.FieldText != tc.want {
+			t.Fatalf("vision model = %q, error = %v; want %q", screen.FieldText, err, tc.want)
+		}
+		merged, err := merge.MergeSkill(t.Context(), SkillMergeInput{})
+		if err != nil || merged.Summary != tc.want {
+			t.Fatalf("skill merge = %+v, error = %v; want %q", merged, err, tc.want)
+		}
+		ranked, err := recall.rerankRecallResults(t.Context(), MemoryQuery{}, candidates, 1)
+		if err != nil || len(ranked) != 1 || ranked[0].ID != tc.want {
+			t.Fatalf("rerank = %+v, error = %v; want %q", ranked, err, tc.want)
+		}
+		if manager.Spec().Name != tc.main {
+			t.Fatal("routing changed the main model")
+		}
 	}
 }
 

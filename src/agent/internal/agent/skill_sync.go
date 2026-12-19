@@ -87,7 +87,7 @@ func SyncBundledSkills(ctx context.Context, opts SkillSyncOptions) (*SkillSyncRe
 		syncSupportFiles(name, filepath.Dir(bundledPath), filepath.Join(userSkillsDir, name), manifest, false)
 	}
 
-	cleanStaleManifestEntries(manifest, bundled, report)
+	cleanStaleManifestEntries(userSkillsDir, manifest, bundled, report)
 	manifest.UpdatedAt = time.Now().Format(time.RFC3339)
 	saveManifest(manifestPath, manifest)
 
@@ -332,9 +332,17 @@ func discoverBundledSkills(bundledDir string) map[string]string {
 	return result
 }
 
-func cleanStaleManifestEntries(manifest *BundledManifest, bundled map[string]string, report *SkillSyncReport) {
-	for name := range manifest.Skills {
+func cleanStaleManifestEntries(userSkillsDir string, manifest *BundledManifest, bundled map[string]string, report *SkillSyncReport) {
+	for name, entry := range manifest.Skills {
 		if _, ok := bundled[name]; !ok {
+			// Retire only unedited skills superseded by device-cli. Keep
+			// the manifest entry on I/O failure so the next sync can retry.
+			if (name == "device-operator" || name == "deeplink") && bundled["device-cli"] != "" && entry.Status == StatusSynced {
+				if err := removeUneditedSkill(userSkillsDir, name, entry.OriginHash); err != nil && !os.IsNotExist(err) {
+					logging.Warnf("agent", "skill_sync", "retire %s: %v", name, err)
+					continue
+				}
+			}
 			report.Stale = append(report.Stale, name)
 			delete(manifest.Skills, name)
 		}
@@ -344,6 +352,23 @@ func cleanStaleManifestEntries(manifest *BundledManifest, bundled map[string]str
 			delete(manifest.SupportFiles, name)
 		}
 	}
+}
+
+func removeUneditedSkill(skillsDir, name, originHash string) error {
+	dir := filepath.Join(skillsDir, name)
+	path := filepath.Join(dir, "SKILL.md")
+	// A linked directory or file is not a copy installed by sync.
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return err
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return err
+	}
+	content, err := os.ReadFile(path)
+	if err != nil || hashContent(content) != originHash {
+		return err
+	}
+	return os.Remove(path)
 }
 
 // syncSupportFiles mirrors a bundled skill's supporting files (references/,
