@@ -83,6 +83,11 @@ value as `device_type`. A pre-started external daemon must receive the same
 option from its caller. For compatibility with older bridges, known
 `bridge_type` values may still be used as a fallback.
 
+MobileGym also reports `data.mobilegym_commit` for the leased phones and
+`data.setup_timeout_sec` for setup requests. The latter includes the time
+allowed to acquire a replacement phone during a deployment. Other operations
+keep their own timeouts.
+
 ### `GET /api/tools` (compatibility)
 
 Returns the bridge's legacy tool catalog for benchmark/debug clients. The Go
@@ -266,6 +271,10 @@ the foreground app opens. MobileGym passes its `apps` and `os` patches to
 phone storage through `window.__SIM_FS__.write`. The reset clears storage, so a
 seeded file exists only for that task.
 
+A successful MobileGym setup returns `data.mobilegym_commit` for the phone
+assigned to this episode. Use this value for task results because a replacement
+phone can run a different version from the one observed at startup.
+
 For bridges that do not need setup, return success with `setup: false`.
 
 `setup_token` is optional. When present, a bridge runs at most one concurrent
@@ -278,6 +287,15 @@ execute the same token once to recreate a lost route.
 After `/api/release`, a client that starts a new logical session must use a new
 token. Bridges may discard completed token entries for the released task, so an
 old token no longer identifies an idempotent operation after release.
+
+### `POST /api/prepare`
+
+After setup, send the same `benchmark-task-id` and a recipe with its parameters.
+MobileGym accepts `{"recipe":"mobilegym_sparse_home","params":{}}` and returns
+`data.page` with the verified zero-based launcher page index. The page must
+contain an ordinary app icon and an empty grid cell. An unsupported recipe,
+a stale episode or an unconfirmed state returns an error. The runner can then
+use the original setup prompt.
 
 ### `POST /api/release`
 

@@ -35,7 +35,7 @@ def start_episode(base_url: str, episode_id: str) -> None:
         method="POST",
         headers={"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    with urllib.request.urlopen(req, timeout=180) as resp:
         return json.loads(resp.read().decode())
 
 
@@ -168,8 +168,9 @@ if __name__ == "__main__":
         print("Usage: python demo_unified_api.py")
         print()
         print("Prerequisites:")
-        print("1. Start MobileGym Bridge Server:")
-        print("   python benchmark/mobilegym/scripts/start_simulator.py --bridge-port 8888")
+        print("1. Set MOBILEGYM_PHONE_API_URL and MOBILEGYM_API_KEY.")
+        print("2. From benchmark/, start a single-phone bridge in a separate terminal.")
+        print("   uv run --locked python -m mobilegym.scripts.start_simulator --bridge-port 8888")
         print()
         sys.exit(0)
 

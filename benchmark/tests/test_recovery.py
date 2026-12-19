@@ -141,6 +141,7 @@ def test_prepare_task_isolation_runs_agent_prompt_after_environment_setup(monkey
 
     def fake_environment_setup(environment_url, task_id=None, timeout=30, app_ids=None, foreground_app_id=None, aico_app=None, initial_state=None):
         setup_calls.append((environment_url, task_id, timeout, app_ids, foreground_app_id))
+        return {"data": {"mobilegym_commit": "new-version"}}
 
     monkeypatch.setattr(
         "runner.recovery.call_environment_setup",
@@ -167,7 +168,7 @@ def test_prepare_task_isolation_runs_agent_prompt_after_environment_setup(monkey
         foreground_app_id="settings",
     )
 
-    prepare_task_isolation(
+    result = prepare_task_isolation(
         client,
         suite,
         task,
@@ -175,10 +176,12 @@ def test_prepare_task_isolation_runs_agent_prompt_after_environment_setup(monkey
         benchmark_task_id="suite.json:open_settings",
         ready_timeout_sec=10,
         setup_attempts=1,
+        setup_timeout_sec=1320,
     )
 
+    assert result["mobilegym_commit"] == "new-version"
     assert setup_calls == [
-        ("http://127.0.0.1:9090", "suite.json:open_settings", 180, ["settings"], "settings")
+        ("http://127.0.0.1:9090", "suite.json:open_settings", 1320, ["settings"], "settings")
     ]
     assert client.chats == [("ADB benchmark rules\n\nopen a settings sub-page", 45)]
     assert client.clears == 2

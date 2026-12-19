@@ -116,7 +116,8 @@ def test_raw_layer_serves_external_harness_without_starting_a_daemon(tmp_path, b
                                                           method="POST"), timeout=10).read()
             return Execution(history=[{"type": "assistant", "content": "Done"}])
 
-    task = comparison_suite(SUITE.with_name("mobilegym_basic.json")).tasks[0]
+    suite = comparison_suite(SUITE.with_name("mobilegym_basic.json"))
+    task = next(t for t in suite.tasks if not t.environment_assertions)
     adapter = operations.OperationAdapter(daemon=Daemon(), environment_url=bridge, external=External(),
                                           tool_layer="raw")
     result = adapter.execute_operation("task", 10, tmp_path, threading.Event(), task)

@@ -27,7 +27,7 @@ from runner.analysis import AnalysisConfig, _int_env, analyze_run
 from runner.config import BENCHMARK_AGENT_MODEL_ENV
 from runner.html_report import generate_report_html, upload_report
 from runner.judge import DEFAULT_JUDGE_BASE_URL, JUDGE_PROMPT_VERSION, JudgeConfig
-from runner.models import HardAssertionFailure
+from runner.models import HardAssertionFailure, TaskResult
 from runner.platform import (
     TargetPlatform,
     read_environment_health,
@@ -48,6 +48,7 @@ from runner.report import (
 )
 from runner.recovery import (
     DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC,
+    environment_setup_timeout,
     recover_agent_after_timeout,
     wait_for_agent_ready,
 )
@@ -235,9 +236,9 @@ def cli(argv: list[str] | None = None) -> int:
     p_webui.add_argument("--base-config-dir", default=str(REPO_ROOT / "benchmark" / "config"))
     p_webui.add_argument("--agent-config", default="")
     p_webui.add_argument("--daemon-image", default="aico-agent-daemon:local")
-    p_webui.add_argument("--mobilegym-image", default="aico-mobilegym-simulator:py311")
+    p_webui.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""), help="Allocate phones from a standalone MobileGym API")
+    p_webui.add_argument("--phone-api-timing", action="store_true")
     p_webui.add_argument("--no-build-daemon-image", action="store_true")
-    p_webui.add_argument("--no-build-mobilegym-image", action="store_true")
     from runner.services import add_service_parsers
     add_service_parsers(sub)
     args = parser.parse_args(argv)
@@ -284,14 +285,15 @@ def cli(argv: list[str] | None = None) -> int:
             "--runs-dir", args.runs_dir,
             "--base-config-dir", args.base_config_dir,
             "--daemon-image", args.daemon_image,
-            "--mobilegym-image", args.mobilegym_image,
         ]
+        if args.phone_api_url:
+            forwarded.extend(["--phone-api-url", args.phone_api_url])
+        if args.phone_api_timing:
+            forwarded.append("--phone-api-timing")
         if args.agent_config:
             forwarded.extend(["--agent-config", args.agent_config])
         if args.no_build_daemon_image:
             forwarded.append("--no-build-daemon-image")
-        if args.no_build_mobilegym_image:
-            forwarded.append("--no-build-mobilegym-image")
         return webui_cli(forwarded)
     if args.cmd == "start-agent-daemon":
         from runner.services import cmd_start_agent_daemon
@@ -919,6 +921,7 @@ def _cmd_run_auto_agent_setup_inner(
                     run_id,
                     environment_url=environment_url or None,
                     benchmark_task_id=route_id,
+                    setup_timeout_sec=environment_setup_timeout(environment_health),
                     **({"execution_mode": "realtime-text", "fixture_token": mock_server.control_token if mock_server else ""}
                        if getattr(args, "execution_mode", "backend-text") == "realtime-text" else {}),
                     after_setup=(
@@ -1077,6 +1080,7 @@ def _cmd_run_auto_agent_setup_inner(
         "run_id": run_id, "git_sha": sha, "git_dirty": dirty,
         "suite_path": str(suite.source_path), "suite_sha256": suite.sha256,
         "suite_snapshot_path": suite_snapshot_path,
+        **_mobilegym_version(environment_health, results),
         "selected_task_ids": selected_task_ids,
         "agent_url": None,
         "environment_url": display_environment_url or None,
@@ -1200,10 +1204,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
             bridge_type = str(health.get("bridge_type") or "")
             if bridge_type != str((environment_health or {}).get("bridge_type") or ""):
                 raise ValueError(f"{url} is a {bridge_type or 'untyped'} bridge, unlike --environment-url")
+            if _mobilegym_version(health) != _mobilegym_version(environment_health):
+                raise ValueError("All MobileGym bridges must use the same service commit")
             platform = resolve_environment_platform(health, constraint=target_platform or None)
             if platform is None or platform.value != target_platform:
                 raise ValueError(f"{url} does not serve the {target_platform or 'resolved'} platform")
             additional_environment_health[url] = health
+            if bridge_type == "mobilegym":
+                environment_health["setup_timeout_sec"] = max(
+                    environment_setup_timeout(environment_health), environment_setup_timeout(health)
+                )
     except Exception as exc:
         print(f"Error: failed to resolve target platform: {exc}", file=sys.stderr)
         return 2
@@ -1384,7 +1394,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     r = run_one_task(client, suite, task, attempt, art_dir,
                                       judge_cfg, judge_cache, run_id,
                                       environment_url=args.environment_url or None,
-                                      benchmark_task_id=task_benchmark_id)
+                                      benchmark_task_id=task_benchmark_id,
+                                      setup_timeout_sec=environment_setup_timeout(environment_health))
                 except Exception as e:
                     print(f"[{progress}] ERROR      {task.id} attempt={attempt} — {e}", flush=True)
                     r = skipped_task_result(suite, task, attempt, art_dir, run_id, str(e))
@@ -1418,6 +1429,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "run_id": run_id, "git_sha": sha, "git_dirty": dirty,
         "suite_path": str(suite.source_path), "suite_sha256": suite.sha256,
         "suite_snapshot_path": suite_snapshot_path,
+        **_mobilegym_version(environment_health, results),
         "selected_task_ids": selected_task_ids,
         "agent_url": args.agent_url,
         "environment_url": args.environment_url or None,
@@ -1502,6 +1514,14 @@ def _execution_environment(suite: Suite, selected_task_ids: list[str]) -> str | 
     if any(mocked):
         return "mixed"
     return os.environ.get("BENCHMARK_EXECUTION_ENVIRONMENT") or None
+
+
+def _mobilegym_version(health: dict | None, results: list[TaskResult] | None = None) -> dict[str, str]:
+    if health and health.get("bridge_type") == "mobilegym":
+        # Successful setups identify the actual version for each episode.
+        commits = {r.metrics["mobilegym_commit"] for r in results or [] if r.metrics.get("mobilegym_commit")}
+        return {"mobilegym_commit": ", ".join(sorted(commits)) or health.get("mobilegym_commit") or "unknown"}
+    return {}
 
 
 def _mock_environment_manifest(suite: Suite) -> dict[str, object] | None:

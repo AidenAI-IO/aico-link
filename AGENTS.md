@@ -44,17 +44,9 @@ treating the change as tested.
 
 ## Setup and repository map
 
-Clone the repository with its MobileGym submodule:
-
-```bash
-git clone --recursive <repository-url>
-```
-
-For an existing checkout, initialize MobileGym with
-`git submodule update --init --recursive benchmark/mobilegym/vendor/mobilegym`.
-The `pico-sdk/` BSP is vendored directly in this repository; it requires no
-submodule initialization. Avoid editing vendored or submodule contents unless
-the task explicitly targets those dependencies.
+A normal Git clone includes the `pico-sdk/` BSP. MobileGym runs as a phone
+service. See `benchmark/mobilegym/README.md` for the required phone API
+URL and client key. The Aico Environment Bridge runs in this repository.
 
 The main areas are:
 

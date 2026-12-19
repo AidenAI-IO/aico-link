@@ -6,19 +6,20 @@ scrolls back. Run this script after editing the deterministic fixture.
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
 BENCHMARK_ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = BENCHMARK_ROOT / "mobilegym/vendor/mobilegym/apps/ScrollLab/data/defaults.json"
+FIXTURE = BENCHMARK_ROOT / "mobilegym/scroll_lab.json"
 SUITE_DIR = BENCHMARK_ROOT / "suites"
 REGRESSION_ORDINALS = (24, 83)
 
 
 def build_task(ordinal: int, item: dict, *, calibration: bool = False) -> dict:
     padded = f"{ordinal:03d}"
-    title = item["title"]["zh"]
-    preview = item["preview"]["zh"]
+    title = item["title"]
+    preview = item["preview"]
     return {
         "id": f"find_item_{padded}",
         "category": "multi_step",
@@ -53,7 +54,7 @@ def build_task(ordinal: int, item: dict, *, calibration: bool = False) -> dict:
 
 
 def build_suite(*, calibration: bool = False) -> dict:
-    items = json.loads(FIXTURE.read_text(encoding="utf-8"))["items"]
+    items = json.loads(FIXTURE.read_text(encoding="utf-8"))
     if len(items) != 100:
         raise ValueError("Scroll Lab fixture must have 100 items")
     ordinals = range(1, 101) if calibration else REGRESSION_ORDINALS
@@ -73,6 +74,18 @@ def build_suite(*, calibration: bool = False) -> dict:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-source", type=Path, metavar="MOBILEGYM_CHECKOUT",
+                        help="Check the fixture against a MobileGym checkout without writing suites")
+    args = parser.parse_args()
+    if args.check_source:
+        source = args.check_source / "apps/ScrollLab/data/defaults.json"
+        rows = json.loads(source.read_text(encoding="utf-8"))["items"]
+        expected = [{"title": row["title"]["zh"], "preview": row["preview"]["zh"]} for row in rows]
+        if expected != json.loads(FIXTURE.read_text(encoding="utf-8")):
+            parser.error("Scroll Lab data changed. Refresh the fixture and suites per mobilegym/README.md")
+        print(f"Scroll Lab fixture matches {source}")
+        return
     for calibration, filename in (
         (False, "mobilegym_scroll_regression.json"),
         (True, "mobilegym_scroll_sweep.json"),

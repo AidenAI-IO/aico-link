@@ -32,9 +32,11 @@ from ci.plan import (
     HARDWARE_ENVIRONMENTS,
     CatalogError,
     SuiteCase,
+    _suite_tasks,
 )
+from ci.prepare_images import mobilegym_capacity
 from ci.publish_langfuse import DEFAULT_RUN_TIMEOUT_SEC, publish_run
-from ci.run_case import _incomplete_run_reasons, android_serials, run_case
+from ci.run_case import MOBILEGYM_VERSION_MIXED, _incomplete_run_reasons, android_serials, mixed_mobilegym_run, run_case
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
@@ -43,12 +45,7 @@ AIDENBRIDGE_READY_ENV = "AIDENBRIDGE_READY"
 
 
 class DevicePool:
-    """Lease ADB serials to cases first come, first served.
-
-    A case takes all of its devices at once, so two multi-device cases can never
-    each hold part of what the other needs. Strict arrival order keeps a case
-    that needs several devices from being overtaken indefinitely.
-    """
+    """Lease whole groups of ADB serials to cases first come, first served."""
 
     def __init__(self, serials: list[str]) -> None:
         self._free = list(serials)
@@ -86,6 +83,7 @@ class CaseOutcome:
     duration_seconds: float
     log_path: Path
     error_summary: str = ""
+    retry_reason: str = ""
 
     @property
     def ok(self) -> bool:
@@ -167,7 +165,7 @@ def _record_setup_failure(
         "suite_snapshot_path": _write_suite_snapshot(run_dir, suite),
         "selected_task_ids": case.task_ids,
         "target_platform": case.target_platform,
-        "execution_environment": "adb_aidenbridge",
+        "execution_environment": "adb_aidenbridge" if case.android_phone_bridge else case.environment,
         "agent_model": runtime.get("AICO_BENCHMARK_AGENT_MODEL"),
         "judge_config": {"provider": judge.provider,
                          "model": runtime.get("AICO_BENCHMARK_JUDGE_MODEL", judge.model),
@@ -188,6 +186,47 @@ def _record_setup_failure(
     return log_path
 
 
+def _archive_mixed_run(run_dir: Path, attempt: int) -> Path:
+    """Keep each rejected attempt outside the prefix used for publication."""
+    from runner.services import _service_id
+
+    rejected = run_dir.with_name(f"mixed-{run_dir.name}-{attempt}")
+    run_dir.rename(rejected)
+    # The bridge appends to the same log on retry. Move the closed log first.
+    service_dir = run_dir.parent / "cli-services" / _service_id("mobilegym", run_dir.name)
+    bridge_log = service_dir / "mobilegym-env.log"
+    if bridge_log.is_file():
+        bridge_log.replace(rejected / bridge_log.name)
+    return rejected
+
+
+def _mobilegym_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[SuiteCase]:
+    """Prioritize more runnable attempts, preserving matrix order for ties."""
+    planned = []
+    for case in cases:
+        try:
+            tasks = _suite_tasks(BENCHMARK_ROOT / "suites", case)
+            attempts = 0
+            for task_id in case.task_ids or tasks:
+                task = tasks[task_id]
+                platforms = task.get("platforms")
+                bridges = task.get("environment_bridge_types")
+                if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
+                    continue
+                if bridges and "mobilegym" not in bridges:
+                    continue
+                attempts += max(1, int(repeats or task.get("repeats", 1)))
+        except (ValueError, KeyError, TypeError, OverflowError):
+            # Keep the original limit and let the runner report invalid inputs.
+            attempts = 0
+        else:
+            # Even an entirely skipped suite needs a bridge to record its results.
+            case = dc.replace(case, max_concurrency=min(case.max_concurrency, max(1, attempts)))
+        planned.append((attempts, case))
+    planned.sort(key=lambda item: -item[0])
+    return collections.deque(case for _, case in planned)
+
+
 def run_cases(
     cases: tuple[SuiteCase, ...],
     *,
@@ -203,6 +242,23 @@ def run_cases(
     # emulators from the pool instead; container-backed ones touch neither.
     external_lock = threading.Lock()
     devices = DevicePool(android_serials(environment))
+    # A service may have fewer phones than this job can run in parallel.
+    # These local reservations only coordinate siblings. The server arbitrates
+    # contention with other workflows and interactive users.
+    phone_cases = [case for case in cases if case.environment == "mobilegym"]
+    capacity = 0
+    if phone_cases:
+        try:
+            prepared = environment.get("BENCHMARK_MOBILEGYM_CAPACITY")
+            capacity = int(prepared) if prepared else mobilegym_capacity(
+                environment.get("MOBILEGYM_PHONE_API_URL", ""),
+                environment.get("MOBILEGYM_API_KEY", ""),
+            )
+            if capacity < 1:
+                raise ValueError("MobileGym capacity must be positive")
+        except ValueError as exc:
+            print(f"::warning title=MobileGym setup::{exc}", flush=True)
+            capacity = 0
     print_lock = threading.Lock()
     started = time.monotonic()
 
@@ -213,10 +269,13 @@ def run_cases(
 
     def execute(case: SuiteCase) -> CaseOutcome:
         run_id = f"{run_id_prefix}-{case.id}"
+        summary = ""
         if case.android_phone_bridge and environment.get(AIDENBRIDGE_READY_ENV) == "0":
-            # The workflow installs Aico App once for every case that needs it.
-            # Retain invalid setup attempts without attributing them to the Agent.
             summary = "aidenbridge_setup_failed"
+        elif case.environment == "mobilegym" and not capacity:
+            summary = "mobilegym_setup_failed"
+        if summary:
+            # Retain invalid setup attempts without attributing them to the Agent.
             log_path = BENCHMARK_ROOT / "runs" / run_id / "ci-case.log"
             try:
                 log_path = _record_setup_failure(case, run_id, environment, summary)
@@ -226,7 +285,7 @@ def run_cases(
                 emit(f"ERROR   {case.id}: could not record setup failure: {exc}")
             with print_lock:
                 print(f"::error title=Benchmark case {case.id}::{summary}", flush=True)
-            emit(f"SKIP    {case.id}: Aico App device setup failed")
+            emit(f"SKIP    {case.id}: {summary}")
             return CaseOutcome(
                 case_id=case.id,
                 run_id=run_id,
@@ -254,18 +313,45 @@ def run_cases(
             case_environment = {**environment, "ANDROID_SERIAL": ",".join(leased)}
         case_started = time.monotonic()
         on_devices = f", {','.join(leased)}" if leased else ""
+        if case.environment == "mobilegym":
+            on_devices = f", {case.max_concurrency} MobileGym phone(s) reserved"
         emit(f"START   {case.id} ({case.environment}, {case.suite}{on_devices})")
+        run_dir = final_log_path.parent
+        retry_reason = ""
+        reasons = []
+        remaining = case.timeout_minutes * 60
         try:
-            returncode = run_case(
-                case,
-                run_id=run_id,
-                environment=case_environment,
-                log_path=staged_log_path,
-                timeout_seconds=case.timeout_minutes * 60,
-            )
+            for attempt in (1, 2):
+                existing_run = run_dir.exists()
+                returncode = run_case(
+                    case,
+                    run_id=run_id,
+                    environment=case_environment,
+                    log_path=staged_log_path,
+                    timeout_seconds=remaining,
+                )
+                reasons = _incomplete_run_reasons(returncode, run_dir / "manifest.json") if returncode else []
+                if MOBILEGYM_VERSION_MIXED not in reasons:
+                    break
+                # run_case already converted the runner exit to a CI failure.
+                reasons = [reason for reason in reasons if not reason.startswith("runner_exit=")]
+                # The gate schedules its own retry. Never relocate a run
+                # directory that predates this invocation.
+                if environment.get("GATE") == "1" or existing_run:
+                    break
+                rejected = _archive_mixed_run(run_dir, attempt)
+                remaining = case.timeout_minutes * 60 - (time.monotonic() - case_started)
+                if attempt == 2 or remaining <= 0:
+                    final_log_path = rejected / "ci-case.log"
+                    break
+                if staged_log_path.is_file():
+                    staged_log_path.replace(rejected / "ci-case.log")
+                retry_reason = MOBILEGYM_VERSION_MIXED
+                emit(f"RETRY   {case.id} ({retry_reason}, rerunning the full case)")
         except (RuntimeError, KeyError, OSError, subprocess.SubprocessError) as exc:
             # A case that cannot even start must not abort its siblings.
             returncode = 2
+            reasons = _incomplete_run_reasons(returncode, run_dir / "manifest.json")
             try:
                 staged_log_path.parent.mkdir(parents=True, exist_ok=True)
                 with staged_log_path.open("a", encoding="utf-8") as handle:
@@ -295,10 +381,6 @@ def run_cases(
         duration = time.monotonic() - case_started
         error_summary = ""
         if returncode:
-            reasons = _incomplete_run_reasons(
-                returncode,
-                BENCHMARK_ROOT / "runs" / run_id / "manifest.json",
-            )
             error_summary = ", ".join(reasons) or f"runner_exit={returncode}"
             with print_lock:
                 print(
@@ -314,6 +396,7 @@ def run_cases(
             duration_seconds=duration,
             log_path=outcome_log_path,
             error_summary=error_summary,
+            retry_reason=retry_reason,
         )
 
     publish_executor = (
@@ -328,9 +411,9 @@ def run_cases(
     def execute_and_publish(case: SuiteCase) -> CaseOutcome:
         outcome = execute(case)
         run_dir = BENCHMARK_ROOT / "runs" / outcome.run_id
-        # Any run with a manifest is publishable, including one that failed or
-        # only recorded a setup failure; the workflow publishes the same set.
-        if publish_executor is not None and (run_dir / "manifest.json").is_file():
+        # Retain setup failures for coverage, but never publish mixed measurements.
+        if (publish_executor is not None and (run_dir / "manifest.json").is_file()
+                and MOBILEGYM_VERSION_MIXED not in outcome.error_summary and not mixed_mobilegym_run(run_dir)):
             publish_futures.append(publish_executor.submit(
                 publish_run, run_dir, run_timeout_sec=publish_run_timeout_sec,
                 emit=lambda message: print(message, flush=True), output_lock=print_lock,
@@ -344,14 +427,17 @@ def run_cases(
         (case for case in cases if case.environment in HARDWARE_ENVIRONMENTS),
         key=lambda case: -case.max_concurrency,
     )
-    container_cases = sorted(
-        (case for case in cases if case.environment not in HARDWARE_ENVIRONMENTS),
-        key=lambda case: case.environment != "mobilegym",
+    # The bridge cannot grow after launch. Reserve phones for the largest
+    # workloads before worker timing can affect their allocation.
+    pending_phones = _mobilegym_queue(phone_cases, environment.get("BENCHMARK_REPEATS", "").strip())
+    independent = collections.deque(
+        case for case in cases
+        if case.environment not in HARDWARE_ENVIRONMENTS and case.environment != "mobilegym"
     )
-    workers = max(1, min(max_parallel, len(container_cases)))
+    workers = max(1, min(max_parallel, len(pending_phones) + len(independent)))
     emit(
         f"fan-out: {len(cases)} case(s), up to {workers} container case(s) at a time, "
-        f"{devices.size} Android device(s)"
+        f"{devices.size} Android device(s), {capacity} MobileGym phone(s)"
     )
     outcomes: list[CaseOutcome] = []
     with concurrent.futures.ThreadPoolExecutor(
@@ -359,10 +445,30 @@ def run_cases(
     ) as device_executor, concurrent.futures.ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="bench-ci"
     ) as container_executor:
-        futures = [device_executor.submit(execute_and_publish, case) for case in device_cases]
-        futures += [container_executor.submit(execute_and_publish, case) for case in container_cases]
-        for future in concurrent.futures.as_completed(futures):
-            outcomes.append(future.result())
+        device_futures = [device_executor.submit(execute_and_publish, case) for case in device_cases]
+        # With no service, execute still needs to record each setup failure.
+        free = capacity
+        running: dict[concurrent.futures.Future, int] = {}
+        while pending_phones or independent or running:
+            while len(running) < workers:
+                reserved = 0
+                if pending_phones and (free or not capacity):
+                    case = pending_phones.popleft()
+                    if capacity:
+                        reserved = min(free, case.max_concurrency)
+                        free -= reserved
+                        case = dc.replace(case, max_concurrency=reserved)
+                elif independent:
+                    # Waiting for a phone must not occupy a container worker.
+                    case = independent.popleft()
+                else:
+                    break
+                running[container_executor.submit(execute_and_publish, case)] = reserved
+            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                free += running.pop(future)
+                outcomes.append(future.result())
+        outcomes.extend(future.result() for future in device_futures)
     if publish_executor is not None:
         pending = sum(1 for future in publish_futures if not future.done())
         if pending:
@@ -390,6 +496,10 @@ def _write_step_summary(outcomes: list[CaseOutcome]) -> None:
     lines = ["## Benchmark cases", "", "| Case | Result | Judge errors | Duration |", "| --- | --- | --- | --- |"]
     for outcome in outcomes:
         verdict = "complete" if outcome.ok else f"error ({outcome.error_summary})"
+        if outcome.retry_reason:
+            verdict += " after rerun"
+            if outcome.retry_reason not in outcome.error_summary:
+                verdict += f" ({outcome.retry_reason})"
         count_label = "—"
         manifest = BENCHMARK_ROOT / "runs" / outcome.run_id / "manifest.json"
         try:

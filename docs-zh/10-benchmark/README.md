@@ -76,9 +76,14 @@ WebUI 可以启动 MobileGym 环境、从 `/api/concurrent` 读取桥接并发�
 
 ### 通过 CLI 运行 MobileGym
 
+桥接进程从独立部署的 MobileGym 服务租用手机。启动桥接进程或 WebUI 前，
+请将 `MOBILEGYM_PHONE_API_URL` 设为不含 `/v1` 的 API 根地址，并设置 `MOBILEGYM_API_KEY`。
+`--envs` 不能超过可用手机数。后续命令使用桥接进程输出的 `environment_url`，
+完成后执行 `stop_command` 释放手机。
+
 ```bash
 cd benchmark
-uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
+uv run python -m runner start-mobilegym-env --envs 2 --bridge-port 19090
 
 uv run python -m runner run \
   --suite suites/mobilegym_basic.json \
@@ -261,7 +266,7 @@ uv run python -m runner run --suite <suite.json> [options]
 MobileGym 端点在创建 worker 之前，还需通过一次功能性的 `setup` / `release` 预检。
 
 在 Linux 上，MobileGym 的桥接端口必须能通过 Docker 主机网关访问。固定的和自动分配的桥接端口都绑定在
-Docker 网桥网关接口上；模拟器的 Web UI 仍绑定在回环地址。该桥接没有身份验证。绑定在网关上并不能将其与同一主机上的
+Docker 网桥网关接口上；模拟器的 Web UI 仅在服务内部使用。该桥接没有身份验证。绑定在网关上并不能将其与同一主机上的
 其他容器隔离；请使用一台可信的基准测试主机，不要让不可信的工作负载共享 Docker 守护进程。
 对于自定义 Linux 网桥、守护进程的 `host-gateway-ip`，或 Linux 上的 Docker Desktop（`127.0.0.1`），
 请覆盖 `AICO_MOBILEGYM_BRIDGE_BIND_HOST`。仅凭主机侧 `/health` 成功并不能证明 worker 可以连通。
@@ -416,7 +421,7 @@ Actions 摘要会提供仪表盘链接。
 
 | 触发方式 | Profile | 用途 |
 | --- | --- | --- |
-| 每日定时 | `runnable` | 自动运行的 isolated、MobileGym 和 ADB 模拟器用例（18 个） |
+| 每日定时 | `runnable` | 自动运行的 isolated、MobileGym 和 ADB 模拟器用例 |
 | 手动分派 | `runnable` | 重新运行同样的自动用例，或显式选择一个或多个套件 |
 | 手动分派 | `hardware` | ADB、VPhone、桌面和真实手机桥接用例（16 个） |
 | 手动分派 | `adb` | 在配置的模拟器上进行原生 Android 对比、内置 App 工作流和 Bridge 能力测试 |
@@ -429,7 +434,14 @@ Actions 摘要会提供仪表盘链接。
 且目录中 `runnable` 标志为 true 的所有用例。这包括两组 ADB 对比（四个用例），以及在 runner 所配置的 Android
 模拟器上运行的内置 App 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
 Android 设备池租用设备。`all` profile 会将每个目录用例各运行一次，不会重复。
-工作流在 Docker 中启动 Android MobileGym 环境；isolated 和 mock 套件使用隔离的 Agent worker 运行，不需要外部设备。
+MobileGym 用例需要设置仓库密钥 `MOBILEGYM_API_KEY`。未设置变量 `MOBILEGYM_PHONE_API_URL` 时，
+工作流使用 `MOBILEGYM_SSH_KEY` 和 `MOBILEGYM_SSH_KNOWN_HOSTS` 将本机回环端口转发到部署主机。
+指定 API 地址后会直接连接并跳过隧道。
+桥接进程从 `/health` 读取服务版本，运行器将其记录在 `manifest.json` 的 `mobilegym_commit` 字段。
+只有使用 Android Phone Bridge 的 ADB 用例需要安装 Aico App APK。MobileGym 在本地桥接进程中模拟
+App，无需操作 ADB 设备。手动运行时启用 `validation_only` 会跳过 Langfuse 遥测和发布，
+只需提供 Agent、Judge 和所选环境的凭据。工作流仍会上传诊断产物。
+isolated 和 mock 套件使用隔离的 Agent worker 运行，不需要外部设备。
 VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple Silicon 桥接；一旦
 `BENCHMARK_VPHONE_ENVIRONMENT_URL` 指向一个可达的桥接，仍可通过手动 `hardware`/`all` 分派运行。
 
@@ -438,7 +450,7 @@ VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple 
 `suites/quick_capture_v1.json,suites/notification_memory_v1.json`；每个路径都按同样的 profile 规则、按给定顺序选择。
 
 要在 MobileGym 中建立 phone-control 基线，请以 profile `runnable`、套件 `suites/phone_control_v1.json`、
-重复次数 `1` 手动分派。CI 会自动准备 Android 风格的 MobileGym 模拟器；不需要外部 iOS 桥接。该用例只能通过手动分派运行。
+重复次数 `1` 手动分派。CI 从已配置的 MobileGym 服务租用模拟 Android 手机，无需外部 iOS 桥接。该用例只能通过手动分派运行。
 仅适用于 iOS 的蓝牙搜索任务会被过滤掉，剩下 17 个适用任务。模拟器支持问题和 setup 失败必须与 Agent 能力失败分开审阅。
 同一套件以 profile `hardware` 运行时会选择外部 iOS 用例；profile `all` 会同时选择两种环境。
 
@@ -510,14 +522,14 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 - Variables：`BENCHMARK_REPEATS`、`BENCHMARK_AGENT_PROVIDER`、
   `BENCHMARK_AGENT_BASE_URL`、`BENCHMARK_JUDGE_MODEL`、
   `BENCHMARK_JUDGE_BASE_URL`、`DAEMON_IMAGE`、`BENCHMARK_ANDROID_SERIAL`、
-  `BENCHMARK_ANDROID_SDK_DIR`、
+  `BENCHMARK_ANDROID_SDK_DIR`、`MOBILEGYM_PHONE_API_URL`、
   `LANGFUSE_BASE_URL`、`BENCHMARK_PHONE_ENVIRONMENT_URL`、
   `BENCHMARK_IOS_ENVIRONMENT_URL`、`BENCHMARK_MAC_ENVIRONMENT_URL`、
   `BENCHMARK_VPHONE_ENVIRONMENT_URL`、
   `BENCHMARK_AICO_APP_IOS_ENVIRONMENT_URL` 和
   `BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL`。
-- Secrets：`BENCHMARK_AGENT_API_KEY`、`BENCHMARK_JUDGE_API_KEY`、
-  `LANGFUSE_PUBLIC_KEY` 和 `LANGFUSE_SECRET_KEY`。
+- Secrets：`BENCHMARK_AGENT_API_KEY`、`BENCHMARK_JUDGE_API_KEY`、`MOBILEGYM_API_KEY`、
+  `MOBILEGYM_SSH_KEY`、`MOBILEGYM_SSH_KNOWN_HOSTS`、`LANGFUSE_PUBLIC_KEY` 和 `LANGFUSE_SECRET_KEY`。
 
 实时协作套件还会使用
 [实时协作基准测试](./realtime-text-collaboration.md#ci)中所述的 `BENCHMARK_REALTIME_*` 设置。
@@ -613,8 +625,13 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 或每一种权限/后台失败模式。定时通知投递和可选的日历提醒还需要单独的设备侧断言。
 
 基准测试用例、自动改进分析和 Agent 实验在 `self-hosted-02`（标签 `aiden-hosted-02`）上运行，
-与固件构建机分开。MobileGym 和 agent-daemon 路径都需要 Docker。一个作业只执行一次检出、依赖和 Docker 设置，准备可复用的镜像，然后将选中的用例分发出去。
-`BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的基于容器（isolated 和 MobileGym）的用例数量，其中 MobileGym 用例优先调度。
+与固件构建机分开。每个作业只构建一次 Agent 守护进程镜像。运行 MobileGym 用例时，runner 连接独立的手机服务。
+`BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的 isolated 和 MobileGym 用例数量，其中 MobileGym 用例优先调度。
+作业按手机 API 返回的总容量为每个 MobileGym 用例一次性分配名额。名额不足时用例排队等待，
+单个用例所需的手机数量超过服务总容量时会降低并发度。
+仅运行 MobileGym 的作业会在构建守护进程镜像前检查容量。混合作业中，如果容量检查失败，
+MobileGym 用例会标记为环境失败，整批结果显示未完成，其他用例仍会运行。
+门禁重试中如果包含 MobileGym 任务，工作流会再次检查容量。
 基于设备的用例不占用这些槽位，会立即开始，因为它们通常处于关键路径上：ADB 用例只等待 Android 池中的空闲设备，
 外部硬件用例共享一把互斥锁以避免设备/桥接争用。需要设备最多的设备用例优先申请；数量相同时按目录顺序决定，
 因此目录把耗时最长的单设备用例排在最前。在有五个模拟器时，`adb_android_builtin_apps` 使用三个，其余每个 ADB 用例各使用一个，

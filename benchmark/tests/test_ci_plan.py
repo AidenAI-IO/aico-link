@@ -265,28 +265,6 @@ def test_ci_uses_prepared_images_only_when_explicitly_enabled() -> None:
     assert _images_prepared({}) is False
 
 
-def test_mobilegym_case_reuses_prepared_image(monkeypatch) -> None:
-    case = next(
-        item for item in load_catalog().cases if item.environment == "mobilegym"
-    )
-    captured = {}
-
-    def fake_run_json(command, *, environment, log_file=None, timeout_seconds=None):
-        captured["command"] = command
-        captured["environment"] = environment
-        return {"environment_url": "http://127.0.0.1:19090"}
-
-    monkeypatch.setattr(run_case_module, "_run_json", fake_run_json)
-
-    _environment_url(
-        case,
-        run_id="ci-test",
-        environment={"BENCHMARK_CI_IMAGES_PREPARED": "1"},
-    )
-
-    assert "--no-build-mobilegym-image" in captured["command"]
-
-
 def test_realtime_case_is_explicitly_selectable_but_not_automatic() -> None:
     case = SuiteCase(id="realtime", suite="suites/realtime.json", environment="isolated",
                      execution_mode="realtime-text", runnable=False)
@@ -425,6 +403,28 @@ def test_ci_allows_complete_run_with_task_execution_error(
 
     assert _effective_exit_code(0, manifest) == 0
     assert _incomplete_run_reasons(0, manifest) == []
+
+
+@pytest.mark.parametrize("versions,mixed", [
+    (["abc", "abc", None], False),
+    (["abc", "def", "abc"], True),
+    (["abc", None, "def"], True),
+])
+def test_ci_checks_mobilegym_versions_across_task_attempts(tmp_path, versions, mixed):
+    manifest = tmp_path / "manifest.json"
+    # Startup metadata cannot override the versions of the phones actually used.
+    manifest.write_text(json.dumps({"mobilegym_commit": "abc", "totals": {
+        "tasks": 3, "passed": 3, "failed": 0, "skipped": 0,
+    }}))
+    rows = [
+        {"task_id": "clock", "attempt": attempt, "status": "passed",
+         "metrics": {"mobilegym_commit": version} if version else {}}
+        for attempt, version in enumerate(versions, 1)
+    ]
+    (tmp_path / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    _write_generated_reports(tmp_path)
+    assert _incomplete_run_reasons(0, manifest) == (["mobilegym_version_mixed"] if mixed else [])
+    assert _effective_exit_code(0, manifest) == int(mixed)
 
 
 def test_ci_rejects_results_that_do_not_match_manifest_totals(tmp_path: Path) -> None:
@@ -597,3 +597,68 @@ def test_workflow_artifacts_upload_only_named_files_from_benchmark_runs() -> Non
         # image globs or directories that might sweep in credentials.
         assert (re.fullmatch(r"[\w.-]+\.(json|jsonl|md|html|log)", name)
                 or name in {"pre.jpg", "post.jpg"}), f"{workflow}: {path}"
+
+
+def test_phone_service_key_only_reaches_mobilegym_bridge(monkeypatch):
+    case = SuiteCase(id="phone", suite="suites/example.json", environment="mobilegym")
+    service = {"environment_url": "http://bridge", "pid": 42}
+    stopped = []
+
+    def startup(command, *, environment, **kwargs):
+        assert command[command.index("--phone-api-url") + 1] == "http://phone"
+        assert environment["MOBILEGYM_API_KEY"] == "service-key"
+        assert "service-key" not in command
+        return service
+
+    def runner(command, *, env, **kwargs):
+        assert command[command.index("--environment-url") + 1] == "http://bridge"
+        assert "MOBILEGYM_API_KEY" not in env
+        return run_case_module.subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(run_case_module, "_run_json", startup)
+    monkeypatch.setattr(run_case_module.subprocess, "run", runner)
+    monkeypatch.setattr(run_case_module, "_stop_daemon_projects_by_run_id", lambda _: None)
+    monkeypatch.setattr(run_case_module, "_stop_service", stopped.append)
+    monkeypatch.setattr(run_case_module, "_effective_exit_code", lambda code, _: code)
+    env = {"MOBILEGYM_PHONE_API_URL": "http://phone", "MOBILEGYM_API_KEY": "service-key"}
+    assert run_case_module.run_case(case, run_id="remote", environment=env) == 0
+    assert stopped == [service]
+
+
+@pytest.mark.skipif(run_case_module.sys.platform != "linux", reason="Linux CI process lifecycle")
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("already_stopping", [False, True])
+def test_ci_waits_for_detached_bridge_to_release_phones(tmp_path, monkeypatch, fallback, already_stopping):
+    import subprocess
+    import sys
+
+    if fallback:
+        monkeypatch.delattr(run_case_module.os, "pidfd_open", raising=False)
+    released = tmp_path / "released"
+    program = """
+import signal, sys, time
+from pathlib import Path
+
+def stop(*_):
+    time.sleep(0.15)
+    Path(sys.argv[1]).touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+if sys.argv[2] == "True":
+    stop()
+signal.pause()
+"""
+    with subprocess.Popen([sys.executable, "-c", program, str(released), str(already_stopping)],
+                          stdout=subprocess.PIPE) as bridge:
+        try:
+            assert bridge.stdout.readline() == b"ready\n"
+            service = {"type": "mobilegym-env", "pid": bridge.pid}
+            if already_stopping:
+                service["lifetime_file"] = str(tmp_path / "already-removed")
+            run_case_module._stop_service(service)
+            assert released.exists()
+        finally:
+            if bridge.poll() is None:
+                bridge.kill()

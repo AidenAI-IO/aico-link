@@ -17,8 +17,8 @@ from runner.capture import take_environment_screenshot
 from runner.environment_state import read_environment_state
 from runner.harness import AidenAdapter, Execution, ExternalHarness, record_catalog, refresh_gateway_evidence
 from runner.raw_tools import RAW_TOOL_CATALOG, TOOL_LAYER as RAW_TOOL_LAYER, RawToolBackend
-from runner.reset import call_environment_release, call_environment_setup, prepare_environment_tools
-from runner.suite import SETUP_KEYS, TaskSpec
+from runner.reset import call_environment_release, call_environment_setup, prepare_environment_tools, try_device_prepare
+from runner.suite import SETUP_KEYS, TaskSpec, validate_setup_device_prepare
 from runner.tool_gateway import ToolGateway
 from runner.trace import extract_trace
 
@@ -58,14 +58,11 @@ def preparation_steps(setup) -> list[dict]:
             if not step.get("tools") or set(step) - SETUP_KEYS["environment_tools"]:
                 raise ValueError("Comparison environment_tools requires tools and optional expected_state")
             continue
-        if step.get("type") == "agent_prompt" and step.get("device_prepare"):
-            # Every harness here is driven by the daemon, which never calls the
-            # bridge's prepare recipe; keeping the key would silently give the
-            # comparison a different starting state than a normal run.
-            raise ValueError(
-                "Comparison preparation does not support device_prepare: it is a bridge "
-                "recipe, and comparison preparation runs every harness through the agent"
-            )
+        if step.get("type") == "agent_prompt" and "device_prepare" in step:
+            validate_setup_device_prepare(step)
+            # Comparisons run on MobileGym. Keep rejecting recipes for other bridges.
+            if step["device_prepare"]["recipe"] != "mobilegym_sparse_home":
+                raise ValueError("Comparison preparation does not support device_prepare for this recipe")
         if (step.get("type") != "agent_prompt" or not step.get("prompt")
                 or step.get("clear_history_after", True) is not True or step.get("evaluate")
                 or set(step) - (SETUP_KEYS["agent_prompt"] | {"evaluate"})):
@@ -81,11 +78,12 @@ class OperationHarness(Protocol):
 class OperationAdapter:
     def __init__(self, *, daemon: AidenAdapter, environment_url: str,
                  external: ExternalHarness | None = None, platform: str = "android",
-                 tool_layer: str = AIDEN_TOOL_LAYER,
+                 tool_layer: str = AIDEN_TOOL_LAYER, setup_timeout_sec: int = 120,
                  global_reset: dict | None = None, prompt_prefix: str = ""):
         if tool_layer not in TOOL_LAYERS or (tool_layer == RAW_TOOL_LAYER and external is None):
             raise ValueError("Raw tools are available only to external harnesses")
         self.daemon, self.environment_url, self.external = daemon, environment_url, external
+        self.setup_timeout_sec = setup_timeout_sec
         self.platform, self.tool_layer = platform, tool_layer
         self.global_reset, self.prompt_prefix = global_reset, prompt_prefix
 
@@ -113,13 +111,16 @@ class OperationAdapter:
             if stop.is_set():
                 return Execution(canceled=True)
             setup = call_environment_setup(
-                self.environment_url, timeout=120, task_id=route,
+                self.environment_url, timeout=self.setup_timeout_sec, task_id=route,
                 app_ids=task.app_ids, foreground_app_id=task.foreground_app_id,
                 aico_app=task.aico_app, initial_state=task.initial_state,
             )
             (artifacts / "setup.json").write_text(json.dumps(setup), encoding="utf-8")
+            data = (setup or {}).get("data")
+            commit = data.get("mobilegym_commit") if isinstance(data, dict) else None
+            setup_metrics = {"mobilegym_commit": commit} if commit else {}
             if stop.is_set():
-                return Execution(canceled=True)
+                return Execution(canceled=True, metrics=setup_metrics)
             # The same frozen preparer runs before either evaluated harness.
             # Separate daemons prevent preparation memory from leaking to Aiden.
             steps = preparation_steps(self.global_reset) + preparation_steps(task.setup)
@@ -130,13 +131,19 @@ class OperationAdapter:
                     prepared = prepare_environment_tools(self.environment_url, route, step)
                     (directory / "actions.json").write_text(json.dumps(prepared, ensure_ascii=False), encoding="utf-8")
                     continue
+                record = try_device_prepare(step, self.environment_url, route)
+                if record is not None:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / "setup.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+                    if "device_prepare" in record:
+                        continue
                 prepared = self.daemon.execute(
                     f"{self.prompt_prefix}\n\n{step['prompt']}".strip(), max(int(step.get("timeout_sec", 90)), PREPARATION_MIN_TIMEOUT_SEC),
                     directory, stop, environment_url=self.environment_url,
                     benchmark_task_id=route, select_tools=self.select_tools,
                 )
                 if prepared.canceled or stop.is_set():
-                    return Execution(canceled=True)
+                    return Execution(canceled=True, metrics=setup_metrics)
                 (directory / "history.json").write_text(json.dumps(prepared.history, ensure_ascii=False), encoding="utf-8")
                 if prepared.timed_out or prepared.metrics.get("agent_error"):
                     raise ValueError("Shared environment preparation failed; inspect preparation artifacts")
@@ -155,6 +162,7 @@ class OperationAdapter:
                     prompt, timeout, artifacts, stop, environment_url=self.environment_url,
                     benchmark_task_id=route, external=self.external, select_tools=self.select_tools,
                 )
+            result.metrics.update(setup_metrics)
             result.pre_screenshot = pre
             if not result.canceled and task.environment_assertions:
                 try:

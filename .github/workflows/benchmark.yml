@@ -12,6 +12,10 @@ on:
         type: string
   workflow_dispatch:
     inputs:
+      validation_only:
+        description: Run without publishing benchmark history
+        type: boolean
+        default: false
       report_pr:
         description: Optional pull request number for the result comment
         required: false
@@ -195,11 +199,7 @@ jobs:
       BENCHMARK_JUDGE_API_KEY: ${{ secrets.BENCHMARK_JUDGE_API_KEY }}
       DAEMON_IMAGE: ${{ vars.DAEMON_IMAGE || 'aico-agent-daemon:local' }}
       DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
-      MOBILEGYM_IMAGE: aico-mobilegym-simulator:py311
-      MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
-      MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
       BENCHMARK_CI_IMAGES_PREPARED: '1'
-      PREPARE_LOG: runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-prepare-images/mobilegym-image.log
       # The runner reaches openrouter.ai, the Cloudflare-fronted Langfuse host and
       # GitHub artifact storage through this proxy. Only https is proxied because all
       # three endpoints are https. Docker builds never inherit it. Realtime-text
@@ -211,12 +211,11 @@ jobs:
       no_proxy: localhost,127.0.0.1,::1,host.docker.internal
       # A publish that cannot reach Langfuse must not burn the default 11 minutes.
       LANGFUSE_PUBLISH_VERIFY_TIMEOUT_SECONDS: '90'
-      LANGFUSE_PUBLIC_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_PUBLIC_KEY || '' }}
-      LANGFUSE_SECRET_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.LANGFUSE_SECRET_KEY || '' }}
-      LANGFUSE_BASE_URL: ${{ needs.plan.outputs.profile != 'baseline-gate' && vars.LANGFUSE_BASE_URL || '' }}
-      BENCHMARK_TELEMETRY: ${{ needs.plan.outputs.profile == 'baseline-gate' && '0' || '1' }}
-      LANGFUSE_HTTPS_PROXY: ${{ needs.plan.outputs.profile != 'baseline-gate' && secrets.BENCHMARK_HTTPS_PROXY || '' }}
-      ANDROID_SERIAL: ${{ vars.BENCHMARK_ANDROID_SERIAL }}
+      LANGFUSE_PUBLIC_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && !inputs.validation_only && secrets.LANGFUSE_PUBLIC_KEY || '' }}
+      LANGFUSE_SECRET_KEY: ${{ needs.plan.outputs.profile != 'baseline-gate' && !inputs.validation_only && secrets.LANGFUSE_SECRET_KEY || '' }}
+      LANGFUSE_BASE_URL: ${{ needs.plan.outputs.profile != 'baseline-gate' && !inputs.validation_only && vars.LANGFUSE_BASE_URL || '' }}
+      BENCHMARK_TELEMETRY: ${{ (needs.plan.outputs.profile == 'baseline-gate' || inputs.validation_only) && '0' || '1' }}
+      LANGFUSE_HTTPS_PROXY: ${{ needs.plan.outputs.profile != 'baseline-gate' && !inputs.validation_only && secrets.BENCHMARK_HTTPS_PROXY || '' }}
       AIDENBRIDGE_APK_URL: https://foxwallet.oss-cn-hongkong.aliyuncs.com/downloads/aidenbridge.apk
       AIDENBRIDGE_PACKAGE: link.aico.app
       BENCHMARK_PHONE_ENVIRONMENT_URL: ${{ vars.BENCHMARK_PHONE_ENVIRONMENT_URL }}
@@ -246,8 +245,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # The command handler resolves this SHA before any benchmark job starts.
-          ref: ${{ inputs.pr_head_sha || '' }}
+          # For a gate, load the tunnel helper from the command workflow's trusted revision.
+          sparse-checkout: ${{ inputs.pr_head_sha != '' && 'benchmark/ci' || '' }}
+      - name: Connect to MobileGym
+        # Mixed jobs still run their other cases if MobileGym is unavailable.
+        continue-on-error: true
+        id: phone
+        if: ${{ !vars.MOBILEGYM_PHONE_API_URL && contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') }}
+        env:
+          MOBILEGYM_SSH_KEY: ${{ secrets.MOBILEGYM_SSH_KEY }}
+          MOBILEGYM_SSH_KNOWN_HOSTS: ${{ secrets.MOBILEGYM_SSH_KNOWN_HOSTS }}
+        run: bash benchmark/ci/mobilegym_tunnel.sh
+      - uses: actions/checkout@v4
+        if: ${{ inputs.pr_head_sha != '' }}
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.pr_head_sha }}
       - name: Reap orphaned benchmark containers and run directories
         # Every other cleanup is keyed to this job's RUN_ID, so a cancelled job or a
         # SIGKILLed runner leaks containers and run directories that nothing collects.
@@ -259,19 +272,17 @@ jobs:
         run: |
           set -uo pipefail
           cutoff=$(( $(date +%s) - REAP_AGE_HOURS * 3600 ))
-          for prefix in aico-benchmark-agent- aico-mobilegym-env-; do
-            for id in $(docker ps -aq --filter "name=$prefix"); do
-              # .Created is plain RFC3339. `docker ps --format CreatedAt` instead ends
-              # in a timezone abbreviation that GNU date refuses to parse.
-              created="$(docker inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
-              [[ -n "$created" ]] || continue
-              created_epoch="$(date -d "$created" +%s 2>/dev/null)" || continue
-              if (( created_epoch < cutoff )); then
-                name="$(docker inspect -f '{{.Name}}' "$id" 2>/dev/null)"
-                echo "Reaping stale container ${name#/} (created $created)"
-                docker rm -f "$id" >/dev/null 2>&1 || true
-              fi
-            done
+          for id in $(docker ps -aq --filter "name=^/aico-benchmark-agent-"); do
+            # .Created is plain RFC3339. `docker ps --format CreatedAt` instead ends
+            # in a timezone abbreviation that GNU date refuses to parse.
+            created="$(docker inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
+            [[ -n "$created" ]] || continue
+            created_epoch="$(date -d "$created" +%s 2>/dev/null)" || continue
+            if (( created_epoch < cutoff )); then
+              name="$(docker inspect -f '{{.Name}}' "$id" 2>/dev/null)"
+              echo "Reaping stale container ${name#/} (created $created)"
+              docker rm -f "$id" >/dev/null 2>&1 || true
+            fi
           done
           for id in $(docker network ls -q --filter "label=com.docker.compose.project"); do
             project="$(docker network inspect -f '{{ index .Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)" || continue
@@ -330,7 +341,7 @@ jobs:
             BENCHMARK_AGENT_BASE_URL
             BENCHMARK_AGENT_API_KEY
             BENCHMARK_JUDGE_API_KEY
-            ${{ env.GATE != '1' && 'LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY LANGFUSE_BASE_URL' || '' }}
+            ${{ env.BENCHMARK_TELEMETRY == '1' && 'LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY LANGFUSE_BASE_URL' || '' }}
         run: |
           set -euo pipefail
           missing=()
@@ -358,6 +369,7 @@ jobs:
         # dropped from the pool, and the job fails only when none is left.
         if: ${{ contains(needs.plan.outputs.matrix, '"environment":"adb"') }}
         env:
+          ANDROID_SERIAL: ${{ vars.BENCHMARK_ANDROID_SERIAL }}
           ANDROID_SDK_DIR: ${{ vars.BENCHMARK_ANDROID_SDK_DIR || '~/android-sdk' }}
           # A fresh emulator service cgroup is about 7 GiB (4 GiB guest RAM plus
           # SwiftShader) and grows about 120 MiB per Android process death; see
@@ -580,15 +592,16 @@ jobs:
               adb -s "$serial" shell pm grant "$AIDENBRIDGE_PACKAGE" android.permission.POST_NOTIFICATIONS
             fi
           done
-      - name: Prepare benchmark images
+      - name: Prepare benchmark daemon image
         working-directory: benchmark
+        env:
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && secrets.MOBILEGYM_API_KEY || '' }}
         run: >-
           uv run python -m ci.prepare_images
           --matrix-json "$MATRIX"
           --daemon-image "$DAEMON_IMAGE"
           --daemon-dockerfile "$DAEMON_DOCKERFILE"
-          --mobilegym-image "$MOBILEGYM_IMAGE"
-          --mobilegym-log "$PREPARE_LOG"
       - name: Run benchmark cases
         # Each run is published to Langfuse as soon as its case finishes, while
         # later cases still run; the step ends once those publications finish.
@@ -601,16 +614,18 @@ jobs:
           MATRIX: ${{ needs.plan.outputs.matrix }}
           RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
           # Only the devices that passed validation; unset when no ADB case runs.
-          ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials || env.ANDROID_SERIAL }}
+          ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials }}
           # 0 only when Aico App cases are planned and their device setup failed.
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && secrets.MOBILEGYM_API_KEY || '' }}
         run: >-
           BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
           uv run python -m ci.run_cases
           --matrix-json "$MATRIX"
           --run-id-prefix "$RUN_ID_PREFIX"
           --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
-          ${{ env.GATE != '1' && '--publish-langfuse' || '' }}
+          ${{ env.BENCHMARK_TELEMETRY == '1' && '--publish-langfuse' || '' }}
           --publish-max-parallel 8
           --publish-run-timeout-sec 300
       - name: Judge baseline gate first pass
@@ -632,8 +647,10 @@ jobs:
         env:
           MATRIX: ${{ steps.gate_first.outputs.retry_matrix }}
           RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}-retry
-          ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials || env.ANDROID_SERIAL }}
+          ANDROID_SERIAL: ${{ steps.android_devices.outputs.serials }}
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ contains(steps.gate_first.outputs.retry_matrix, '"environment":"mobilegym"') && secrets.MOBILEGYM_API_KEY || '' }}
         run: >-
           BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
           uv run python -m ci.run_cases
@@ -651,30 +668,43 @@ jobs:
           --run-id-prefix "$RUN_ID_PREFIX-retry"
           --summary-path "$GITHUB_STEP_SUMMARY"
           --enforce
+      - name: Close the MobileGym tunnel
+        if: ${{ always() && steps.phone.outputs.stop != '' }}
+        env:
+          STOP: ${{ steps.phone.outputs.stop }}
+        run: touch "$STOP"
+      - name: Clean up Android services
+        if: ${{ always() && contains(needs.plan.outputs.matrix, '"environment":"adb"') }}
+        env:
+          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
+          # Only validated devices with a working Aico App can have board routing.
+          ANDROID_SERIAL: ${{ steps.aidenbridge_routing.outcome == 'success' && steps.android_devices.outputs.serials || '' }}
+        run: |
+          set -uo pipefail
+          if [[ -n "$ANDROID_SERIAL" ]]; then
+            IFS=',' read -r -a serials <<< "$ANDROID_SERIAL"
+            for serial in "${serials[@]}"; do
+              adb -s "$serial" shell iptables -t nat -D OUTPUT \
+                -d 192.168.42.1/32 -p tcp --dport 8080 \
+                -j DNAT --to-destination 127.0.0.1:8080 >/dev/null 2>&1 || true
+              adb -s "$serial" reverse --remove tcp:8080 >/dev/null 2>&1 || true
+              # A terminated runner cannot execute its board-network context cleanup.
+              adb -s "$serial" shell ip link del eth1 >/dev/null 2>&1 || true
+            done
+          fi
+          for pid_file in benchmark/runs/cli-services/adb-android-"${RUN_ID_PREFIX}-"*/adb-android.pid; do
+            [[ -s "$pid_file" ]] || continue
+            kill -TERM "$(cat "$pid_file")" >/dev/null 2>&1 || true
+          done
       - name: Clean up benchmark services
         if: ${{ always() }}
         env:
           RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
         run: |
           set -uo pipefail
-          # Every configured device, including any dropped during validation.
-          IFS=',' read -r -a serials <<< "${ANDROID_SERIAL:-}"
-          for serial in "${serials[@]}"; do
-            serial="$(echo "$serial" | xargs)"
-            [[ -n "$serial" ]] || continue
-            adb -s "$serial" shell iptables -t nat -D OUTPUT \
-              -d 192.168.42.1/32 -p tcp --dport 8080 \
-              -j DNAT --to-destination 127.0.0.1:8080 >/dev/null 2>&1 || true
-            adb -s "$serial" reverse --remove tcp:8080 >/dev/null 2>&1 || true
-            # A terminated runner cannot execute its board-network context cleanup.
-            adb -s "$serial" shell ip link del eth1 >/dev/null 2>&1 || true
-          done
           # Every run id in this job starts with the prefix, so one prefix sweep
           # covers all the cases the fan-out started.
-          for id in $(docker ps -aq --filter "name=aico-mobilegym-env-mobilegym-${RUN_ID_PREFIX}"); do
-            docker rm -f "$id" >/dev/null 2>&1 || true
-          done
-          for id in $(docker ps -aq --filter "name=aico-benchmark-agent-${RUN_ID_PREFIX}"); do
+          for id in $(docker ps -aq --filter "name=^/aico-benchmark-agent-${RUN_ID_PREFIX}-"); do
             project="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)"
             if [[ -n "$project" ]]; then
               docker compose \
@@ -683,10 +713,6 @@ jobs:
                 >/dev/null 2>&1 || true
             fi
             docker rm -f "$id" >/dev/null 2>&1 || true
-          done
-          for pid_file in benchmark/runs/cli-services/adb-android-"${RUN_ID_PREFIX}"*/adb-android.pid; do
-            [[ -s "$pid_file" ]] || continue
-            kill -TERM "$(cat "$pid_file")" >/dev/null 2>&1 || true
           done
       - name: Recycle Android emulators
         # The emulator never frees the host RenderThreads of an Android process
@@ -698,6 +724,8 @@ jobs:
         # next job's device check waits for the boot.
         if: ${{ always() && contains(needs.plan.outputs.matrix, '"environment":"adb"') }}
         continue-on-error: true
+        env:
+          ANDROID_SERIAL: ${{ vars.BENCHMARK_ANDROID_SERIAL }}
         run: |
           set -uo pipefail
           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -727,7 +755,7 @@ jobs:
           done
           wait
       - name: Publish runs missed during the cases
-        if: ${{ always() && env.GATE != '1' }}
+        if: ${{ always() && env.BENCHMARK_TELEMETRY == '1' }}
         # "Run benchmark cases" publishes each run when its case finishes and
         # marks it published. This step only publishes runs without that
         # marker: a failed publication, or every run when the case step was
@@ -752,7 +780,7 @@ jobs:
           --summary-path "$GITHUB_STEP_SUMMARY"
       - name: Generate benchmark dashboard
         id: generate_dashboard
-        if: ${{ always() && env.GATE != '1' }}
+        if: ${{ always() && env.BENCHMARK_TELEMETRY == '1' }}
         # The dashboard is a reporting side channel: losing it must not turn a
         # passing benchmark into a failed job.
         continue-on-error: true
@@ -788,7 +816,6 @@ jobs:
           path: |
             benchmark/dashboard.html
             benchmark/dashboard-data.json
-            benchmark/${{ env.PREPARE_LOG }}
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/metrics.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
@@ -818,7 +845,12 @@ jobs:
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/workers/*/runner.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/auto-agent-setup.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
             benchmark/runs/cli-services/adb-android-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/adb-android-env.log
+            benchmark/runs/cli-services/mobilegym-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
           if-no-files-found: warn
           retention-days: 14
           compression-level: 9
@@ -832,7 +864,6 @@ jobs:
           path: |
             benchmark/dashboard.html
             benchmark/dashboard-data.json
-            benchmark/${{ env.PREPARE_LOG }}
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/metrics.json
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
@@ -862,7 +893,12 @@ jobs:
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/workers/*/runner.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/auto-agent-setup.log
             benchmark/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/manifest.json
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/results.jsonl
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/ci-case.log
+            benchmark/runs/mixed-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
             benchmark/runs/cli-services/adb-android-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/adb-android-env.log
+            benchmark/runs/cli-services/mobilegym-ci-${{ github.run_id }}-${{ github.run_attempt }}-*/mobilegym-env.log
           if-no-files-found: warn
           retention-days: 14
           compression-level: 9
@@ -873,7 +909,7 @@ jobs:
         working-directory: benchmark
         env:
           RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
-          BENCHMARK_REPORT_PUBLISH_DIR: ${{ vars.BENCHMARK_REPORT_PUBLISH_DIR }}
+          BENCHMARK_REPORT_PUBLISH_DIR: ${{ !inputs.validation_only && vars.BENCHMARK_REPORT_PUBLISH_DIR || '' }}
           BENCHMARK_REPORT_BASE_URL: ${{ vars.BENCHMARK_REPORT_BASE_URL }}
           PRIMARY_ARTIFACT_URL: ${{ steps.upload_benchmark_artifacts.outputs.artifact-url }}
           RETRY_ARTIFACT_URL: ${{ steps.retry_benchmark_artifacts.outputs.artifact-url }}

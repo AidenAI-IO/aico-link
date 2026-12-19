@@ -54,11 +54,16 @@ SkillOpt 自己的阶段记录，包括当前阶段、任务数量、失败的�
 
 ## MobileGym CLI 运行
 
+桥接进程从独立部署的 MobileGym 服务租用手机。启动桥接进程或 WebUI 前，
+请将 `MOBILEGYM_PHONE_API_URL` 设为不含 `/v1` 的 API 根地址，并设置 `MOBILEGYM_API_KEY`。
+`--envs` 不能超过可用手机数。后续命令使用桥接进程输出的 `environment_url`，
+完成后执行 `stop_command` 释放手机。
+
 在 benchmark 项目中启动 MobileGym 桥接：
 
 ```bash
 cd benchmark
-uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
+uv run python -m runner start-mobilegym-env --envs 2 --bridge-port 19090
 ```
 
 在另一个 shell 中，从仓库根目录通过 benchmark runner 后端运行 SkillOpt：

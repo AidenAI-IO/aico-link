@@ -769,3 +769,24 @@ def test_stale_work_directories_are_swept_without_touching_the_current_run(tmp_p
         (tmp_path / name / "source").mkdir(parents=True)
     assert execution.cleanup_stale_work(tmp_path, "auto-improve-3-1") == ["auto-improve-1-1", "auto-improve-2-1"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["auto-improve-3-1", "auto-improve-x", "other"]
+
+
+def test_prepare_uses_selected_revision_and_refuses_legacy_phones(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(execution, "command", lambda args, **kw: calls.append(args))
+    benchmark = tmp_path / "benchmark"
+    parser = benchmark / "ci/prepare_images.py"
+    parser.parent.mkdir(parents=True)
+    parser.write_text('parser.add_argument("--mobilegym-log", required=True)')
+    out = tmp_path / "build"
+    with pytest.raises(ValueError, match="pre-migration"):
+        execution.prepare(tmp_path, "image", {"mobilegym"}, out, 30)
+    assert not calls
+    execution.prepare(tmp_path, "image", {"isolated"}, out, 30)
+    assert calls[-1][calls[-1].index("--mobilegym-log") + 1] == str((out / "mobilegym.log").resolve())
+    parser.write_text("")
+    bridge = benchmark / "mobilegym/bridge/remote.py"
+    bridge.parent.mkdir(parents=True)
+    bridge.touch()
+    execution.prepare(tmp_path, "image", {"mobilegym"}, out, 30)
+    assert "--mobilegym-log" not in calls[-1]

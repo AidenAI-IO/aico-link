@@ -50,7 +50,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          submodules: recursive
       - name: Set persistent work directory
         env:
           AUTO_IMPROVE_WORK_ROOT: ${{ runner.tool_cache }}/aico-auto-improve/${{ github.repository }}
@@ -105,6 +104,13 @@ jobs:
           prefix="$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/cli"
           npm install --global --prefix "$prefix" --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
           echo "AUTO_IMPROVE_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+      - name: Connect to MobileGym
+        id: phone
+        if: ${{ !vars.MOBILEGYM_PHONE_API_URL && steps.discover.outputs.found == 'true' }}
+        env:
+          MOBILEGYM_SSH_KEY: ${{ secrets.MOBILEGYM_SSH_KEY }}
+          MOBILEGYM_SSH_KNOWN_HOSTS: ${{ secrets.MOBILEGYM_SSH_KNOWN_HOSTS }}
+        run: bash benchmark/ci/mobilegym_tunnel.sh
       - name: Diagnose, reproduce and audit findings
         id: driver
         if: steps.discover.outputs.found == 'true'
@@ -126,16 +132,20 @@ jobs:
           BENCHMARK_JUDGE_BASE_URL: ${{ vars.BENCHMARK_JUDGE_BASE_URL || 'https://openrouter.ai/api/v1' }}
           BENCHMARK_JUDGE_API_KEY: ${{ secrets.BENCHMARK_JUDGE_API_KEY }}
           DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
-          MOBILEGYM_IMAGE: aico-mobilegym-simulator:py311
-          MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
-          MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
           https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
           no_proxy: localhost,127.0.0.1,::1,host.docker.internal
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_API_KEY: ${{ secrets.MOBILEGYM_API_KEY }}
         run: >-
           uv run python -m ci.auto_improve.driver
           --repo "$GITHUB_WORKSPACE"
           --source "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/source"
           --out "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/result"
+      - name: Close the MobileGym tunnel
+        if: ${{ always() && steps.phone.outputs.stop != '' }}
+        env:
+          STOP: ${{ steps.phone.outputs.stop }}
+        run: touch "$STOP"
       - name: Publish job summary
         if: always() && steps.discover.outputs.found == 'true'
         run: |
@@ -175,7 +185,6 @@ jobs:
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/audit-*.json
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/audit-*-error.log
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/build/build.log
-            ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/build/mobilegym-build.log
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/reproduction-runs/*/*/evidence/**
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/daily-observations.json
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/reproduction-runs/*/*/runner.log

@@ -13,7 +13,7 @@ from runner.judge import JudgeConfig
 from runner.matching import dict_contains, value_matches
 from runner.metrics import combine_episode_metrics, count_backend_actions
 from runner.models import TaskResult
-from runner.recovery import prepare_task_isolation
+from runner.recovery import DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC, prepare_task_isolation
 from runner.report import now_iso
 from runner.suite import Suite, TaskSpec
 
@@ -331,7 +331,8 @@ def submit_user_turn(client: Any, collector: Any, text: str,
 
 def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt: int,
                      artifact_dir: Path, run_id: str, environment_url: str, judge_cfg: JudgeConfig | None,
-                     benchmark_task_id: str | None = None, fixture_token: str = "") -> TaskResult:
+                     benchmark_task_id: str | None = None, fixture_token: str = "",
+                     setup_timeout_sec: int = DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC) -> TaskResult:
     from runner.models import HardAssertionFailure, RubricVerdict
 
     scenario = task.scenario
@@ -390,7 +391,12 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
     try:
         if not environment_url or not fixture_token:
             raise CollaborationEvidenceError("realtime scenario requires a controlled fixture")
-        prepare_task_isolation(client, suite, task, environment_url=environment_url, benchmark_task_id=benchmark_task_id)
+        setup = prepare_task_isolation(
+            client, suite, task, environment_url=environment_url, benchmark_task_id=benchmark_task_id,
+            setup_timeout_sec=setup_timeout_sec,
+        )
+        if setup and setup.get("mobilegym_commit"):
+            result.metrics["mobilegym_commit"] = setup["mobilegym_commit"]
         capability = client.collaboration_status()
         if capability.get("execution_mode") != "realtime-text" or capability.get("use_backend_agent") is not True or not capability.get("handler_ready"):
             raise CollaborationEvidenceError("realtime foreground/backend handler is not ready")

@@ -1,6 +1,8 @@
 import argparse
 import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,96 +10,36 @@ import pytest
 from runner import services, webui
 
 
-def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch, capsys):
-    commands = []
-    health_urls = []
-    monkeypatch.setattr(services, "mobilegym_bridge_bind_host", lambda: "127.0.0.1")
+@pytest.mark.parametrize("url,allow_partial", [("", False), ("http://phone", True)])
+def test_start_mobilegym_env_prints_environment_urls(tmp_path: Path, monkeypatch, capsys, url, allow_partial):
+    captured = {}
 
-    monkeypatch.setattr(services, "ensure_mobilegym_image", lambda *args, **kwargs: None)
-    monkeypatch.setattr(services, "wait_for_http_health", lambda url, timeout: health_urls.append((url, timeout)))
+    def launch(**kwargs):
+        captured.update(kwargs)
+        return argparse.Namespace(pid=129), "http://127.0.0.1:19090"
 
-    def fake_check_output(command, cwd=None, text=False):
-        commands.append((command, cwd, text))
-        return "mobilegym-container\n"
-
-    monkeypatch.setattr(services.subprocess, "check_output", fake_check_output)
-
-    args = _ns(
-        name="smoke",
-        runs_dir=str(tmp_path),
-        parallel_envs=3,
-        web_port=18173,
-        bridge_port=19090,
-        mobilegym_image="aico-mobilegym-simulator:test",
-        no_build_mobilegym_image=True,
-        ready_timeout_sec=12,
-        json=True,
-    )
-
+    monkeypatch.setattr(services, "start_remote_bridge", launch)
+    args = _ns(name="smoke", runs_dir=str(tmp_path), parallel_envs=3, bridge_port=19090,
+               phone_api_url=url, phone_api_timing=True, ready_timeout_sec=30, json=True,
+               inherit_process_group=True, allow_partial=allow_partial)
+    monkeypatch.setattr(services, "read_environment_bridge_concurrency", lambda url: 2)
     assert services.cmd_start_mobilegym_env(args) == 0
-
     payload = json.loads(capsys.readouterr().out)
     assert payload["environment_url"] == "http://127.0.0.1:19090"
     assert payload["docker_environment_url"] == "http://host.docker.internal:19090"
-    assert payload["web_url"] == "http://127.0.0.1:18173"
-    assert "screen_url" not in payload
-    assert payload["container_name"] == "aico-mobilegym-env-mobilegym-smoke"
-    assert payload["parallel_envs"] == 3
-    assert payload["agent_daemon_command"] == (
-        "uv run python -m runner start-agent-daemon "
-        "--environment-bridge-endpoint http://127.0.0.1:19090"
-    )
-    assert payload["stop_command"] == "docker rm -f aico-mobilegym-env-mobilegym-smoke"
-    assert health_urls == [("http://127.0.0.1:19090/health", 12)]
-    command, cwd, text = commands[0]
-    assert cwd == services.BENCHMARK_ROOT.parent
-    assert text is True
-    assert "aico-mobilegym-simulator:test" in command
-    assert "127.0.0.1:18173:4173" in command
-    assert "127.0.0.1:19090:9090" in command
-    assert "--parallel-envs 3" in command[-1]
-
-
-def test_start_mobilegym_env_uses_docker_assigned_ports_when_auto(tmp_path: Path, monkeypatch, capsys):
-    commands = []
-    health_urls = []
-    monkeypatch.setattr(services, "mobilegym_bridge_bind_host", lambda: "127.0.0.1")
-
-    monkeypatch.setattr(services, "ensure_mobilegym_image", lambda *args, **kwargs: None)
-    monkeypatch.setattr(services, "wait_for_http_health", lambda url, timeout: health_urls.append((url, timeout)))
-    monkeypatch.setattr(
-        services,
-        "docker_published_port",
-        lambda container_name, container_port: 18173 if container_port == 4173 else 19090,
-    )
-
-    def fake_check_output(command, cwd=None, text=False):
-        commands.append((command, cwd, text))
-        return "mobilegym-container\n"
-
-    monkeypatch.setattr(services.subprocess, "check_output", fake_check_output)
-
-    args = _ns(
-        name="auto",
-        runs_dir=str(tmp_path),
-        parallel_envs=2,
-        web_port=0,
-        bridge_port=0,
-        mobilegym_image="aico-mobilegym-simulator:test",
-        no_build_mobilegym_image=True,
-        ready_timeout_sec=12,
-        json=True,
-    )
-
+    assert captured["allow_partial"] == allow_partial
+    assert payload["parallel_envs"] == (2 if allow_partial else 3)
+    lifetime = captured["lifetime_file"]
+    lifetime.touch()
     assert services.cmd_start_mobilegym_env(args) == 0
-
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["environment_url"] == "http://127.0.0.1:19090"
-    assert payload["web_url"] == "http://127.0.0.1:18173"
-    assert health_urls == [("http://127.0.0.1:19090/health", 12)]
-    command = commands[0][0]
-    assert "127.0.0.1::4173" in command
-    assert "127.0.0.1::9090" in command
+    capsys.readouterr()
+    current = captured["lifetime_file"]
+    current.touch()
+    for _ in range(2):
+        subprocess.run(shlex.split(payload["stop_command"]), check=True)
+        assert not lifetime.exists() and current.exists()
+    assert captured["phone_api_url"] == url
+    assert captured["parallel_envs"] == 3 and captured["timing"] and captured["inherit_process_group"]
 
 
 @pytest.mark.parametrize("bridge_type", ["", "mobilegym", "adb_android"])
