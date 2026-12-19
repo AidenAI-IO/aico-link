@@ -823,9 +823,6 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.voice.label': 'Voice',
     'config.fields.audio_archive.enabled.help':
       'After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit.',
-    'config.fields.frame_service.keep_streamon.label': 'Keep STREAMON',
-    'config.fields.frame_service.keep_streamon.help':
-      'Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption.',
     'config.fields.quick_capture.enabled.label': 'Enabled',
     'config.fields.quick_capture.enabled.help':
       'Enable GPIO-triggered Screen Memory capture. This does not affect double-tap or keyword wakeup.',
@@ -2196,9 +2193,6 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.voice.label': '音色',
     'config.fields.audio_archive.enabled.help':
       '启用后保存 STT 语音录音 WAV，供 Web UI 回放；超过数量或容量限制时自动删除旧文件。',
-    'config.fields.frame_service.keep_streamon.label': '永久保持 STREAMON',
-    'config.fields.frame_service.keep_streamon.help':
-      '在两次截图之间保持 RK628 CSI 采集流开启。可降低截图延迟，但会增加空闲功耗。',
     'config.fields.quick_capture.enabled.label': '启用',
     'config.fields.quick_capture.enabled.help':
       '启用 GPIO 触发的屏幕记忆抓取，不影响双击唤醒和关键词唤醒。',

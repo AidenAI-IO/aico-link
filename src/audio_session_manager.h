@@ -25,8 +25,6 @@ public:
     explicit AudioSessionManager(const char* volume_state_path);
     ~AudioSessionManager();
 
-    void preload_denoiser();
-
     // --- Recording ---
 
     // Debug sessions only acquire an idle microphone; regular voice sessions
@@ -76,16 +74,12 @@ private:
     };
 
     uint64_t next_session_id();
-    void load_denoiser();
     bool persist_playback_volume_if_changed(int volume);
     void reaper_loop();
     void reap_idle_sessions(bool reap_records);
 
     mutable std::mutex mutex_;
     std::mutex record_lifecycle_mutex_;  // serializes start_recording hardware access
-    std::atomic<bool> preload_denoiser_requested_{false};
-    std::string denoise_model_dir_;
-    std::shared_ptr<AudioDenoiser> denoiser_;
     std::atomic<bool> stop_reaper_;
     std::thread reaper_thread_;
     std::shared_ptr<DrainingPlaybackState> draining_playback_state_;

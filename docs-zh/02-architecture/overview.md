@@ -62,7 +62,7 @@ Aico Link 是硬件平台。它将 HDMI 视频采集、音频录制/播放和 US
 ### 截图 / 视觉观察
 
 ```text
-Go screenshot request → frame_service STREAMON + one fresh /dev/video0 frame → STREAMOFF → LLM image input
+User Agent session → frame_service STREAMON → fresh /dev/video0 frames for screenshots → LLM image input
 ```
 
 ### 设备控制

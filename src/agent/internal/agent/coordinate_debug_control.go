@@ -100,6 +100,12 @@ func (s *Server) handleCoordinateDebugControl(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	release, _, _ := s.runtime.devicePermission.tryAcquire("")
+	if release == nil {
+		writeCoordinateDebugTapError(w, http.StatusConflict, "device input is busy")
+		return
+	}
+	defer release()
 	ctx := mnk.WithCoordinateMapping(r.Context(), req.Mapping)
 	body, _ := json.Marshal(req.Gesture)
 	request := r.Clone(ctx)

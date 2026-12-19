@@ -195,7 +195,7 @@ type TerminationPolicy struct {
 
 	lastToolName     string
 	deviceNoEffect   int
-	lastDeviceScreen image.Image
+	lastDeviceScreen *progressFrame
 }
 
 func NewTerminationPolicy(cfg TerminationPolicyConfig) *TerminationPolicy {
@@ -265,8 +265,9 @@ func (p *TerminationPolicy) RecordParseFailure() TerminationDecision {
 // frame of their own, so a chain can advance the counter only once.
 type deviceCLIProgress struct {
 	started, pointerStarted, dragHeld bool
-	baseline                          image.Image
+	baselineJPEG                      []byte
 	finalJPEG                         []byte
+	baseline, final                   progressSample
 	pointerBefore, pointerAfter, tap  *normalizedPoint
 }
 
@@ -316,22 +317,11 @@ func (p *TerminationPolicy) observeDeviceCLI(result *ToolResult) TerminationDeci
 		return TerminationDecision{}
 	}
 	start := time.Now()
-	after, err := jpeg.Decode(bytes.NewReader(progress.finalJPEG))
-	if err != nil {
-		p.lastDeviceScreen = nil
-		return TerminationDecision{}
-	}
-	before := progress.baseline
-	if before == nil {
-		before = p.lastDeviceScreen
-	}
-	p.lastDeviceScreen = after
-	excluded := pointerExclusionRects(after.Bounds(), progress.pointerBefore, progress.pointerAfter)
-	ratio, ok := screenshotProgressChangeRatio(before, after, excluded)
+	ratio, feedback, ok := progress.compare(p.lastDeviceScreen)
+	p.lastDeviceScreen = &progressFrame{progress.finalJPEG, progress.final}
 	if !ok {
 		return TerminationDecision{}
 	}
-	feedback, _ := tapFeedbackDiff(before, after, progress.tap)
 	changed := ratio > 0 || feedback > tapFeedbackLumaThreshold
 	result.deviceFrame.Result.ScreenChanged = &changed
 	// A delayed transition observed by look/wait resolves a previous stall.

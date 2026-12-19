@@ -1,7 +1,12 @@
 #include "frame_jpeg_encoder.h"
+#include "frame_processing.h"
 #include "frame_video_encoder.h"
 
 #include <atomic>
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 
 namespace {
 
@@ -15,10 +20,16 @@ std::atomic<uint32_t> g_last_warmup_height(0);
 
 namespace aico {
 
-bool encode_frame_to_jpeg_hw(const uint8_t*, uint32_t, uint32_t, int,
-                             std::vector<uint8_t>*, uint32_t*, uint32_t*,
-                             uint32_t*, uint32_t*, uint32_t, bool, bool) {
-    return false;
+bool encode_frame_to_jpeg_hw(const uint8_t* rgb, uint32_t width, uint32_t height, int quality,
+                             std::vector<uint8_t>* out, uint32_t*, uint32_t*,
+                             uint32_t*, uint32_t*, uint32_t, bool crop, bool) {
+    if (crop || !rgb || !out) return false;
+    out->clear();
+    return stbi_write_jpg_to_func([](void* ctx, void* data, int size) {
+        auto& bytes = *static_cast<std::vector<uint8_t>*>(ctx);
+        auto* p = static_cast<uint8_t*>(data);
+        bytes.insert(bytes.end(), p, p + size);
+    }, out, width, height, 3, rgb, quality) != 0;
 }
 
 bool encode_yuv_to_jpeg_hw(const std::vector<uint8_t>&, uint32_t, uint32_t,
@@ -27,11 +38,15 @@ bool encode_yuv_to_jpeg_hw(const std::vector<uint8_t>&, uint32_t, uint32_t,
     return false;
 }
 
-bool encode_yuv_to_jpeg_hw(const std::vector<uint8_t>&, const FrameMetadata&,
-                           int, std::vector<uint8_t>*,
+bool encode_yuv_to_jpeg_hw(const std::vector<uint8_t>& input, const FrameMetadata& metadata,
+                           int quality, std::vector<uint8_t>* output,
                            uint32_t*, uint32_t*, uint32_t*, uint32_t*,
-                           uint32_t, bool) {
-    return false;
+                           uint32_t, bool crop) {
+    std::vector<uint8_t> rgb;
+    return !crop && metadata.pixel_format == "nv12" &&
+           convert_frame_to_rgb(metadata, input, &rgb) &&
+           encode_frame_to_jpeg_hw(rgb.data(), metadata.width, metadata.height, quality,
+                                   output, nullptr, nullptr, nullptr, nullptr, 0, false);
 }
 
 bool encode_yuv_to_jpeg_hw_with_crop(const std::vector<uint8_t>& yuv_data,

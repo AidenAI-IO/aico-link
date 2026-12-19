@@ -33,7 +33,6 @@ install -m 0644 "${REPO_ROOT}/scripts/generate_agent_files_report.py" \
   "${PKG_ROOT}/usr/share/aico/agent-tools/"
 install -m 0755 "${REPO_ROOT}/scripts/view_agent_files.sh" "${PKG_ROOT}/usr/share/aico/agent-tools/"
 rsync -aH --chown=0:0 "${REPO_ROOT}/assets/business/audio/" "${PKG_ROOT}/usr/share/aico/audio/"
-(cd "${REPO_ROOT}/assets/business/models/dtln" && sha256sum --check SHA256SUMS)
 (cd "${REPO_ROOT}/assets/business/models/ui-detr" && sha256sum --check SHA256SUMS)
 rsync -aH --chown=0:0 "${REPO_ROOT}/assets/business/models/" "${PKG_ROOT}/usr/lib/aico/models/"
 # Vendor libraries are supplied by the platform rootfs through ld.so.conf.d.

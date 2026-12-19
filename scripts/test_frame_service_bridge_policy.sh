@@ -15,9 +15,6 @@ grep -q '^# FRAME_SERVICE_VENC_CHANNEL=63$' "$debian_config"
 grep -q '^FRAME_SERVICE_WARMUP_FRAMES=$' "$debian_config"
 grep -q '^FRAME_SERVICE_ALLOW_UNIFORM_FRAMES=1$' "$debian_config"
 grep -q -- '--pixel-format "${pixel_format}"' "$debian_start"
-grep -q '^configured_keep_streamon() {' "$debian_start"
-grep -q -- '--keep-streamon' "$debian_start"
-grep -q -- '--pause-between-captures' "$debian_start"
 grep -q -- '--warmup-frames' "$debian_start"
 grep -q -- '--allow-uniform-frames' "$debian_start"
 grep -q -- '--reject-uniform-frames' "$debian_start"
@@ -50,16 +47,13 @@ FRAME_SERVICE_PIXEL_FORMAT= \
 grep -q -- '--auto-subdev' "$mock_root/args"
 grep -q -- '--no-force-trigger' "$mock_root/args"
 grep -q -- '--pixel-format auto' "$mock_root/args"
-grep -q -- '--pause-between-captures' "$mock_root/args"
 grep -q -- '--allow-uniform-frames' "$mock_root/args"
 
 # The explicit `auto` sentinel behaves identically to an empty subdevice, and
-# a compatibility pixel format and the Agent stream policy are forwarded.
-printf '[advanced_settings.hardware.frame_service]\nkeep_streamon = true\n' >"$mock_root/agent.toml"
+# a compatibility pixel format and the warm-up override are forwarded.
 FRAME_SERVICE_BIN="$mock_root/frame_service" \
 FRAME_SERVICE_TEST_ARGS="$mock_root/args-auto" \
 SOCKET_PATH="$mock_root/frame-auto.sock" \
-AGENT_CONFIG="$mock_root/agent.toml" \
 FRAME_SERVICE_SUBDEV=auto \
 FRAME_SERVICE_FORCE_TRIGGER=auto \
 FRAME_SERVICE_EDID=auto \
@@ -71,7 +65,6 @@ grep -q -- '--auto-subdev' "$mock_root/args-auto"
 grep -q -- '--no-force-trigger' "$mock_root/args-auto"
 grep -q -- '--pixel-format uyvy' "$mock_root/args-auto"
 grep -q -- '--warmup-frames 4' "$mock_root/args-auto"
-grep -q -- '--keep-streamon' "$mock_root/args-auto"
 grep -q -- '--reject-uniform-frames' "$mock_root/args-auto"
 
 # Invalid formats fail closed before starting the service binary.

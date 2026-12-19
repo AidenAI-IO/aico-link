@@ -2,6 +2,7 @@
 
 #include "frame_service_server.h"
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -25,6 +26,9 @@ public:
     virtual bool resume() { return true; }
     virtual bool capture(CapturedFrame* frame) = 0;
     virtual bool capture_stream(CapturedFrame* frame) { return capture(frame); }
+    // True only when a timed-out stream was paused and the receiver has
+    // regained the same input mode. Otherwise the worker must close it.
+    virtual bool pause_for_rearm() { return false; }
     // Dequeue and release a warm-up frame without copying its payload.
     virtual bool discard() {
         CapturedFrame frame;
@@ -36,13 +40,10 @@ public:
 struct FrameCaptureManagerOptions {
     int recovery_initial_backoff_ms = 1000;
     int recovery_max_backoff_ms = 30000;
-    // Use a slower cap until this open session has produced a valid frame.
-    // Rebuilding an unavailable HDMI pipeline at the normal recovery cadence
-    // wastes CPU while the board is otherwise idle.
+    // Cap retries before the first frame of an active session. Idle never retries.
     int recovery_idle_max_backoff_ms = 30000;
     int request_timeout_ms = 4000;
     int warmup_frames = 0;
-    bool keep_streamon = false;
 };
 
 class FrameCaptureManager {
@@ -65,7 +66,8 @@ private:
     void recover(int* backoff_ms,
                  int max_backoff_ms,
                  const char* error,
-                 bool count_failure);
+                 bool count_failure,
+                 std::chrono::steady_clock::time_point failed_at = std::chrono::steady_clock::now());
     int initial_backoff_ms() const {
         return options_.recovery_initial_backoff_ms > 0
             ? options_.recovery_initial_backoff_ms
@@ -83,6 +85,7 @@ private:
     uint64_t received_requests_;
     uint64_t recovery_count_;
     bool have_jpeg_warmup_key_;
+    bool jpeg_warmup_dma_ = false;
     uint32_t jpeg_warmup_width_;
     uint32_t jpeg_warmup_height_;
     std::mutex request_mutex_;
@@ -90,6 +93,9 @@ private:
     std::condition_variable work_cv_;
     std::condition_variable capture_cv_;
     bool streaming_;
+    bool demand_locked() const {
+        return streaming_ || completed_generation_ < requested_generation_;
+    }
     uint64_t requested_generation_;
     uint64_t completed_generation_;
     FrameServiceStatus completed_status_;

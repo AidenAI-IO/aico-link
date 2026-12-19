@@ -31,25 +31,41 @@ type CropHint struct {
 	ScreenHeight int `json:"screen_height,omitempty"`
 }
 
+type ObservationOptions struct {
+	Grounding bool
+	Progress  *ProgressRequest
+}
+
+// ProgressRequest selects the v1 color grid, plus a tap feedback ring
+// for normalized positions. Negative coordinates request the grid alone.
+type ProgressRequest struct {
+	TapX int `json:"tap_x"`
+	TapY int `json:"tap_y"`
+}
+
 type FrameMetadata struct {
-	ActiveX      uint32 `json:"active_x,omitempty"`
-	ActiveY      uint32 `json:"active_y,omitempty"`
-	ActiveWidth  uint32 `json:"active_width,omitempty"`
-	ActiveHeight uint32 `json:"active_height,omitempty"`
-	CaptureTSNS  uint64 `json:"capture_ts_ns,omitempty"`
-	Seq          uint64 `json:"seq"`
-	Width        uint32 `json:"width"`
-	Height       uint32 `json:"height"`
-	SourceWidth  uint32 `json:"source_width,omitempty"`
-	SourceHeight uint32 `json:"source_height,omitempty"`
-	CropX        uint32 `json:"crop_x,omitempty"`
-	CropY        uint32 `json:"crop_y,omitempty"`
-	CropWidth    uint32 `json:"crop_width,omitempty"`
-	CropHeight   uint32 `json:"crop_height,omitempty"`
-	PixelFormat  string `json:"pixel_format"`
-	Stride       uint32 `json:"stride"`
-	Bytes        uint64 `json:"bytes"`
-	Stale        bool   `json:"stale"`
+	// Only present for an opted-in local JPEG. Not part of ordinary metadata
+	// serialization (e.g. the screenshot provider HTTP response).
+	Grounding    *GroundedFrame `json:"-"`
+	Progress     []byte         `json:"-"`
+	ActiveX      uint32         `json:"active_x,omitempty"`
+	ActiveY      uint32         `json:"active_y,omitempty"`
+	ActiveWidth  uint32         `json:"active_width,omitempty"`
+	ActiveHeight uint32         `json:"active_height,omitempty"`
+	CaptureTSNS  uint64         `json:"capture_ts_ns,omitempty"`
+	Seq          uint64         `json:"seq"`
+	Width        uint32         `json:"width"`
+	Height       uint32         `json:"height"`
+	SourceWidth  uint32         `json:"source_width,omitempty"`
+	SourceHeight uint32         `json:"source_height,omitempty"`
+	CropX        uint32         `json:"crop_x,omitempty"`
+	CropY        uint32         `json:"crop_y,omitempty"`
+	CropWidth    uint32         `json:"crop_width,omitempty"`
+	CropHeight   uint32         `json:"crop_height,omitempty"`
+	PixelFormat  string         `json:"pixel_format"`
+	Stride       uint32         `json:"stride"`
+	Bytes        uint64         `json:"bytes"`
+	Stale        bool           `json:"stale"`
 }
 
 type DeviceInfo struct {
@@ -66,6 +82,7 @@ type CaptureInfo struct {
 type HealthResult struct {
 	State                   string  `json:"state"`
 	CaptureMode             string  `json:"capture_mode"`
+	ActiveCaptureSessions   uint32  `json:"active_capture_sessions"`
 	LatestSeq               uint64  `json:"latest_seq"`
 	FrameAgeMs              uint64  `json:"frame_age_ms"`
 	RingBufferSize          uint32  `json:"ring_buffer_size"`

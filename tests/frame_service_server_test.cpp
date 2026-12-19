@@ -1,6 +1,9 @@
 #include "doctest.h"
 #include "aico_log.h"
 #include "frame_ipc.h"
+#include "frame_jpeg_encoder.h"
+#include "ui_grounding/grounding_jpeg.h"
+#include "frame_processing.h"
 #include "frame_service_client.h"
 #include "frame_service_server.h"
 #include "cJSON/cJSON.h"
@@ -149,6 +152,46 @@ TEST_CASE("FrameServiceServer serves health over UDS") {
     CHECK(health.ring_buffer_size == 4);
     CHECK(health.ring_buffer_used == 0);
 
+    server.stop();
+}
+
+TEST_CASE("FrameServiceServer renders only the supplied grounding JPEG without acquiring a frame") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    std::atomic<int> captures(0);
+    server.set_capture_handler([&](uint32_t, FrameMetadata*, std::vector<uint8_t>*) {
+        ++captures;
+        return FrameServiceStatus::INTERNAL_ERROR;
+    });
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    std::vector<uint8_t> white(32 * 32 * 3, 255), jpeg;
+    REQUIRE(aico::encode_frame_to_jpeg_hw(white.data(), 32, 32, 80, &jpeg,
+                                          nullptr, nullptr, nullptr, nullptr, 0, false));
+    std::vector<uint8_t> request{0,0, 0,0, 16,0, 16,0, 240,0,0};
+    request.insert(request.end(), jpeg.begin(), jpeg.end());
+    const char* header = R"({"method":"render_grounding","width":32,"height":32,"rect_count":1})";
+    bool valid = true;
+    SUBCASE("red top-left quadrant") {}
+    SUBCASE("off-screen fill") { request[4] = 33; valid = false; }
+    SUBCASE("truncated list") { request.resize(10); valid = false; }
+    SUBCASE("wrong dimensions") {
+        header = R"({"method":"render_grounding","width":31,"height":32,"rect_count":1})";
+        valid = false;
+    }
+    aico::UdsMessage response;
+    REQUIRE(aico::uds_request_once(socket_path.path, header, request, &response) == FrameServiceStatus::OK);
+    CHECK(captures == 0);
+    if (valid) {
+        std::unique_ptr<uint8_t, decltype(&free)> rgb(
+            decode_grounding_jpeg(response.payload.data(), response.payload.size(), 32, 32), free);
+        REQUIRE(rgb != nullptr);
+        CHECK(rgb.get()[0] > 180);
+        CHECK(rgb.get()[1] < 60);
+        CHECK(rgb.get()[31 * 3 + 1] > 200);
+    } else {
+        CHECK(response.header_json.find("INTERNAL_ERROR") != std::string::npos);
+        CHECK(response.payload.empty());
+    }
     server.stop();
 }
 
@@ -856,26 +899,48 @@ namespace {
 class RetainedImage : public aico::FrameImage {
 public:
     std::vector<uint8_t> raw;
+    std::vector<uint8_t> jpeg;
     mutable std::atomic<int> raw_copies{0};
     mutable std::atomic<int> encodes{0};
     mutable std::atomic<int> quality{0};
     bool encoder_available = true;
     bool crop_available = false;
+    uint32_t luma_stride = 0;
+    uint32_t nv12_height = 0;
+    bool resize_available = false;
     mutable std::atomic<uint32_t> crop_x{0}, crop_y{0}, crop_width{0}, crop_height{0};
     bool copy_raw(std::vector<uint8_t>* output) const override {
         ++raw_copies;
         *output = raw;
         return true;
     }
-    bool encode_jpeg(int requested_quality, std::vector<uint8_t>* output) const override {
+    bool luma_view(aico::FrameLumaView* view) const override {
+        if (!luma_stride) return false;
+        *view = {raw.data(), raw.size(), luma_stride, 1};
+        return true;
+    }
+    bool nv12_view(aico::FrameNV12View* view) const override {
+        if (!nv12_height || raw.size() != luma_stride*nv12_height*3/2) return false;
+        *view = {raw.data(), raw.data()+luma_stride*nv12_height, luma_stride, nv12_height, luma_stride};
+        return true;
+    }
+    bool resize_rgb(const FrameMetadata& crop, uint32_t w, uint32_t h,
+                    std::vector<uint8_t>* output, aico::FrameTiming*) const override {
+        if (!resize_available || crop.width != 100 || crop.height != 200) return false;
+        output->assign(w*h*3, 235);
+        return true;
+    }
+    bool encode_jpeg(int requested_quality, std::vector<uint8_t>* output,
+                     aico::FrameTiming*) const override {
         ++encodes;
         quality = requested_quality;
         if (!encoder_available) return false;
-        *output = {0xff, 0xd8, 0xff, 0xd9};
+        if (jpeg.empty()) *output = {0xff, 0xd8, 0xff, 0xd9};
+        else *output = jpeg;
         return true;
     }
     bool encode_jpeg_crop(int, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
-                          std::vector<uint8_t>* output) const override {
+                          std::vector<uint8_t>* output, aico::FrameTiming*) const override {
         if (!crop_available) return false;
         crop_x = x;
         crop_y = y;
@@ -885,6 +950,199 @@ public:
         return true;
     }
 };
+}
+
+TEST_CASE("latest_frame opt-in returns matching ordinary and annotated JPEGs in one response") {
+    TempSocketPath path;
+    auto image = std::make_shared<RetainedImage>();
+    std::vector<uint8_t> white(64 * 64 * 3, 255);
+    REQUIRE(aico::encode_frame_to_jpeg_hw(white.data(), 64, 64, 80, &image->jpeg,
+                                          nullptr, nullptr, nullptr, nullptr, 0, false));
+    std::atomic<int> detections(0);
+    std::atomic<bool> active(false);
+    bool fail = false, empty = false;
+    SUBCASE("detected control") {}
+    SUBCASE("no controls") { empty = true; }
+    SUBCASE("unavailable detector") { fail = true; }
+    FrameServiceServer server(path.path.c_str(), 1,
+        [&](const aico::DetectorImage& input, GroundingDetections* result) {
+            ++detections;
+            if (input.jpeg != image->jpeg || !input.resized_rgb.empty() ||
+                input.width != 64 || input.height != 64 || fail) return false;
+            result->count = empty ? 0 : 1;
+            result->boxes[0] = {8, 20, 40, 42};
+            return true;
+        });
+    server.set_stream_handler([&](bool enabled) { active = enabled; });
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    ScopedClient stream(connect_raw_client(path.path));
+    REQUIRE(aico::write_uds_message(stream, R"({"method":"capture_session"})", {}) == FrameServiceStatus::OK);
+    std::vector<uint8_t> ack;
+    REQUIRE(read_response(stream, &ack).find("\"status\":\"OK\"") != std::string::npos);
+    REQUIRE(active);
+    server.publish_stream_frame(metadata(64,64,"nv12",100), {}, image);
+    for (const char* header : {R"({"method":"latest_frame","format":"jpeg"})",
+                               R"({"method":"latest_frame","format":"jpeg","grounding":false})"}) {
+        aico::UdsMessage plain;
+        REQUIRE(aico::uds_request_once(path.path, header, {}, &plain) == FrameServiceStatus::OK);
+        CHECK(plain.header_json.find("grounding") == std::string::npos);
+        CHECK(plain.payload == image->jpeg);
+        CHECK(detections == 0);
+    }
+    aico::UdsMessage response;
+    REQUIRE(aico::uds_request_once(path.path,
+        R"({"method":"latest_frame","format":"jpeg","quality":80,"grounding":true})",
+        {}, &response) == FrameServiceStatus::OK);
+    CHECK(image->raw_copies == 0);
+    CHECK(image->encodes == 3);
+    CHECK(detections == 1);
+    const size_t n = image->jpeg.size();
+    REQUIRE(response.payload.size() >= n);
+    CHECK(std::equal(image->jpeg.begin(), image->jpeg.end(), response.payload.begin()));
+    CHECK(response.header_json.find("\"status\":\"OK\"") != std::string::npos);
+    CHECK(response.header_json.find("\"grounding\":{\"bytes\":" +
+          std::to_string(response.payload.size() - n) + ",") != std::string::npos);
+    if (fail) {
+        CHECK(response.payload.size() == n);
+        CHECK(response.header_json.find("detector unavailable") != std::string::npos);
+    } else if (empty) {
+        REQUIRE(response.payload.size() == 2*n);
+        CHECK(std::equal(image->jpeg.begin(), image->jpeg.end(), response.payload.begin()+n));
+        CHECK(response.header_json.find("\"elements\":[]") != std::string::npos);
+    } else {
+        CHECK(response.header_json.find(R"("id":1,"center":[24,31],"box":[8,20,40,42])") != std::string::npos);
+        std::unique_ptr<uint8_t, decltype(&free)> marked(
+            decode_grounding_jpeg(response.payload.data()+n, response.payload.size()-n,64,64),free);
+        REQUIRE(marked != nullptr);
+        CHECK(marked.get()[3*(20*64+8)] < 180);
+    }
+    stream.close();
+    server.stop();
+}
+
+TEST_CASE("grounded progress response appends unmarked samples and never paints the DMA frame") {
+    TempSocketPath path;
+    auto image = std::make_shared<RetainedImage>();
+    image->luma_stride = 100;
+    image->nv12_height = 200;
+    SUBCASE("hardware resize") { image->resize_available = true; }
+    SUBCASE("unavailable RGA uses JPEG") {}
+    image->raw.assign(100*200*3/2, 128);
+    std::fill(image->raw.begin(), image->raw.begin()+100*200, 235);
+    const auto original = image->raw;
+    std::vector<uint8_t> white(100*200*3, 255);
+    REQUIRE(aico::encode_frame_to_jpeg_hw(white.data(), 100, 200, 90, &image->jpeg,
+                                          nullptr, nullptr, nullptr, nullptr, 0, false));
+    FrameServiceServer server(path.path.c_str(), 1,
+        [&](const aico::DetectorImage& input, GroundingDetections* result) {
+            if (input.width != 100 || input.height != 200 || input.jpeg != image->jpeg ||
+                input.resized_rgb.size() != (image->resize_available ? 480*960*3 : 0)) return false;
+            result->count = 1;
+            result->boxes[0] = {0, 16, 40, 42};
+            return true;
+        });
+    server.set_stream_handler([](bool) {});
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    ScopedClient stream(connect_raw_client(path.path));
+    REQUIRE(aico::write_uds_message(stream, R"({"method":"capture_session"})", {}) == FrameServiceStatus::OK);
+    std::vector<uint8_t> ack;
+    REQUIRE(read_response(stream, &ack).find("\"status\":\"OK\"") != std::string::npos);
+    server.publish_stream_frame(metadata(100,200,"nv12",100), {}, image);
+    aico::UdsMessage response;
+    REQUIRE(aico::uds_request_once(path.path,
+        R"({"method":"latest_frame","format":"jpeg","quality":90,"grounding":true,"progress_v1":{}})",
+        {}, &response) == FrameServiceStatus::OK);
+    CHECK(image->raw == original);
+    CHECK(image->raw_copies == 0);
+    REQUIRE(response.header_json.find("\"progress_v1_bytes\":38400") != std::string::npos);
+    const size_t n = image->jpeg.size();
+    REQUIRE(response.payload.size() > n+38400);
+    const size_t end = response.payload.size()-38400;
+    CHECK(response.payload[end] == 235);
+    CHECK(response.payload[end+4] == 128);
+    std::unique_ptr<uint8_t, decltype(&free)> marked(
+        decode_grounding_jpeg(response.payload.data()+n, end-n, 100, 200), free);
+    REQUIRE(marked != nullptr);
+    CHECK(marked.get()[3*(16*100+8)] < 180);
+    stream.close();
+    server.stop();
+}
+
+TEST_CASE("stability requests sample a padded DMA image without copying raw pixels or disturbing video") {
+    TempSocketPath socket_path;
+    std::atomic<bool> active(false);
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    server.set_stream_handler([&](bool enabled) { active = enabled; });
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    ScopedClient stream(connect_raw_client(socket_path.path));
+    REQUIRE(aico::write_uds_message(stream, R"({"method":"video_stream","format":"jpeg"})", {}) == FrameServiceStatus::OK);
+    for (int i = 0; i < 100 && !active; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(active);
+    auto image = std::make_shared<RetainedImage>();
+    image->luma_stride = 12;
+    image->raw.assign(12 * 6, 255);
+    for (int y = 0; y < 6; ++y)
+        for (int x = 0; x < 10; ++x) image->raw[y * 12 + x] = 10 * y + x;
+    auto meta = metadata(10, 6, "nv12", 100);
+    meta.bytes = 90;
+    meta.stride = 10;
+    server.publish_stream_frame(meta, {}, image);
+    std::vector<uint8_t> jpeg;
+    REQUIRE(read_response(stream, &jpeg).find("\"status\":\"OK\"") != std::string::npos);
+    aico::UdsMessage grid;
+    REQUIRE(aico::uds_request_once(socket_path.path,
+        R"({"method":"latest_frame","format":"raw","luma_grid":{"source_width":10,"source_height":6,"x":1,"y":1,"width":7,"height":5,"ignore_top_percent":20,"columns":2,"rows":2,"step":2}})",
+        {}, &grid) == FrameServiceStatus::OK);
+    CHECK(grid.header_json.find("\"pixel_format\":\"luma_grid\"") != std::string::npos);
+    // Each column restarts its step at its own left edge (1,3 and 4,6).
+    CHECK(grid.payload == payload({44,0,0,0,2,0,0,0, 50,0,0,0,2,0,0,0,
+                                   84,0,0,0,2,0,0,0, 90,0,0,0,2,0,0,0}));
+    CHECK(image->raw_copies == 0);
+    meta.capture_ts_ns++;
+    server.publish_stream_frame(meta, {}, image);
+    REQUIRE(read_response(stream, &jpeg).find("\"status\":\"OK\"") != std::string::npos);
+    CHECK(image->encodes == 2);
+    stream.close();
+    server.stop();
+}
+
+TEST_CASE("automatic JPEG crops read only the current DMA luma, including after rotation") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    server.set_stream_handler([](bool) {});
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    ScopedClient lease(connect_raw_client(socket_path.path));
+    REQUIRE(aico::write_uds_message(lease, R"({"method":"capture_session"})", {}) == FrameServiceStatus::OK);
+    aico::UdsMessage reply;
+    REQUIRE(aico::read_uds_message(lease, &reply) == FrameServiceStatus::OK);
+    for (int orientation = 0; orientation < 2; ++orientation) {
+        auto image = std::make_shared<RetainedImage>();
+        image->luma_stride = 16;
+        image->crop_available = true;
+        image->raw.assign(16 * 8, 255);  // Bright padding must not influence the crop.
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 12; ++x) {
+                const bool content = orientation ? y < 6 : x >= 4 && x < 8;
+                image->raw[16 * y + x] = content ? 180 : 16;
+            }
+        }
+        auto meta = metadata(12, 8, "nv12", 100 + orientation);
+        meta.bytes = 12 * 8 * 3 / 2;
+        meta.stride = 12;
+        server.publish_stream_frame(meta, {}, image);
+        REQUIRE(aico::uds_request_once(socket_path.path,
+            R"({"method":"latest_frame","format":"jpeg","crop_black":true,"screen_width":2,"screen_height":4})",
+            {}, &reply) == FrameServiceStatus::OK);
+        CHECK(reply.payload == payload({0xff, 0xd8, 0xff, 0xd9}));
+        CHECK(image->crop_x == (orientation ? 0 : 4));
+        CHECK(image->crop_width == (orientation ? 12 : 4));
+        CHECK(image->crop_height == (orientation ? 6 : 8));
+        REQUIRE(aico::uds_request_once(socket_path.path,
+            R"({"method":"latest_frame","format":"jpeg","crop_black":true})",
+            {}, &reply) == FrameServiceStatus::OK);
+        CHECK(image->crop_width == (orientation ? 12 : 4));
+        CHECK(image->raw_copies == 0);
+    }
 }
 
 TEST_CASE("omitted video JPEG quality uses 80 while screenshots keep 20") {

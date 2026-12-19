@@ -225,6 +225,7 @@ FrameServiceStatus FrameServiceClient::health(HealthResult* out) {
         out->state = json_string(root, "state");
         out->capture_mode = json_string(root, "capture_mode");
         out->active_video_streams = json_u32(root, "active_video_streams");
+        out->active_capture_sessions = json_u32(root, "active_capture_sessions");
         out->latest_seq = json_u64(root, "latest_seq");
         out->frame_age_ms = json_u64(root, "frame_age_ms");
         out->ring_buffer_size = json_u32(root, "ring_buffer_size");

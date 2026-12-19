@@ -94,13 +94,6 @@ type AudioArchiveConfig struct {
 	StoragePath string `toml:"storage_path,omitempty"`
 }
 
-// FrameServiceConfig controls the board-side HDMI capture service lifecycle.
-// The Agent preserves this section so the setup portal can own the setting,
-// while frame_service itself reads the persisted TOML at service startup.
-type FrameServiceConfig struct {
-	KeepStreamOn bool `toml:"keep_streamon"`
-}
-
 // MaxFilesOrDefault returns MaxFiles if positive, else 500.
 func (c AudioArchiveConfig) MaxFilesOrDefault() int {
 	if c.MaxFiles <= 0 {
@@ -272,7 +265,6 @@ type Config struct {
 	Audio               AudioConfig                   `toml:"audio,omitempty"`
 	VoiceModel          VoiceModelConfig              `toml:"voice_model,omitempty"`
 	AudioArchive        AudioArchiveConfig            `toml:"audio_archive,omitempty"`
-	FrameService        FrameServiceConfig            `toml:"frame_service,omitempty"`
 	Storage             StorageConfig                 `toml:"storage,omitempty"`
 	VoiceNotifications  VoiceNotificationsConfig      `toml:"voice_notifications,omitempty"`
 	QuickCapture        QuickCaptureConfig            `toml:"quick_capture,omitempty"`
@@ -1573,7 +1565,6 @@ func groupedConfigToRuntime(grouped map[string]interface{}) map[string]interface
 		}
 		mergeTable(result, "log", logRuntime)
 	}
-	moveTable([]string{"advanced_settings", "hardware", "frame_service"}, "frame_service")
 	moveTable([]string{"advanced_settings", "runtime", "live_activity"}, "live_activity")
 	moveTable([]string{"advanced_settings", "runtime", "telemetry"}, "telemetry")
 	moveTable([]string{"advanced_settings", "runtime", "ota"}, "ota")

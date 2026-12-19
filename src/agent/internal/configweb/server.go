@@ -59,7 +59,6 @@ type Server struct {
 	configSavePending        bool
 	configApplyError         string
 	configApplyErrorRevision uint64
-	frameApplyPending        bool
 	storageApplyPending      bool
 	wifiOpMu                 sync.Mutex
 	wifiMu                   sync.Mutex

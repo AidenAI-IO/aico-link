@@ -362,7 +362,6 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 		"TTSProviders":               "resolved into TTS / the shared TTS provider manager",
 		"STTProviders":               "resolved into STT at config load time",
 		"VoiceModelProviders":        "resolved into VoiceModel at config load time",
-		"FrameService":               "frame service restart only",
 		"Storage":                    "storage monitor and manager are reconfigured in place",
 		"VoiceNotifications":         "notification manager is reconfigured in place",
 		"QuickCapture":               "watcher replaced separately; TTL read at capture time",

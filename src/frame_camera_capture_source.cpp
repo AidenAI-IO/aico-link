@@ -326,6 +326,7 @@ bool FrameCameraCaptureSource::open() {
         lock_fd_ = -1;
     }
     if (opened) {
+        signal_baseline_valid_ = false;
         log_signal_snapshot("open", 0);
         AICO_LOG_INFO("camera_source", "open_completed",
                        "attempt=%llu ok=1 phase=ready elapsed_ms=%llu lock_fd=%d",
@@ -349,6 +350,22 @@ bool FrameCameraCaptureSource::pause() {
 }
 
 bool FrameCameraCaptureSource::resume() {
+    // On a previously locked RK628 a missing input can block STREAMON for
+    // five PHY retries. Recheck before falling back to normal reopen/recovery.
+    // Never gate initial capture or a receiver without working diagnostics.
+    if (signal_baseline_valid_) {
+        Rk628SignalSnapshot signal;
+        if (!read_rk628_signal_snapshot(signal_regmap_directory_, &signal) &&
+            rk628_signal_absent(signal)) {
+            usleep(30000);
+            if (!read_rk628_signal_snapshot(signal_regmap_directory_, &signal) &&
+                rk628_signal_absent(signal)) {
+                AICO_LOG_WARN("hdmi", "resume_no_signal", "skipping STREAMON: no lock or measured timing");
+                errno = ENOLINK;
+                return false;
+            }
+        }
+    }
     return camera_.resume();
 }
 
@@ -373,9 +390,19 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
     if (!frame || output_format_ != "nv12" || !frame_dma_capture_enabled())
         return capture(frame);
     VideoFrame video_frame{};
-    if (!camera_.get_frame_timeout(video_frame, 500)) {
-        log_signal_snapshot("capture_failed", errno);
-        return false;
+    // The receiver may have reset its lock registers by the end of a
+    // 500 ms timeout. Sample only on a gap, never on healthy frames.
+    const int first_wait = signal_baseline_valid_ ? 120 : 500;
+    if (!camera_.get_frame_timeout(video_frame, first_wait)) {
+        if (first_wait == 500 || errno != ETIMEDOUT) {
+            log_signal_snapshot("capture_failed", errno);
+            return false;
+        }
+        log_signal_snapshot("stream_gap", errno);
+        if (!camera_.get_frame_timeout(video_frame, 500 - first_wait)) {
+            log_signal_snapshot("capture_failed", errno);
+            return false;
+        }
     }
     frame->image = dma_pool_.copy_frame(video_frame, camera_.frame_dma_fd(), downsample_nv16_);
     bool ok = true;
@@ -389,6 +416,24 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
     const uint64_t bytes = static_cast<uint64_t>(video_frame.width) * video_frame.height * 3U / 2U;
     return ok && bytes <= std::numeric_limits<size_t>::max() &&
            fill_metadata(video_frame, static_cast<size_t>(bytes), frame);
+}
+
+bool FrameCameraCaptureSource::pause_for_rearm() {
+    if (!signal_baseline_valid_) return false;
+    const auto start = std::chrono::steady_clock::now();
+    if (!pause()) return false;
+    // RK628 serializes STREAMOFF with receiver retraining. Keep the V4L2
+    // mappings only if the recovered timing matches the last good input.
+    Rk628SignalSnapshot current;
+    const int error = read_rk628_signal_snapshot(signal_regmap_directory_, &current);
+    const bool same_mode = !error && rk628_same_locked_mode(signal_baseline_, current);
+    AICO_LOG_INFO("hdmi", "stream_rearm",
+                   "same_mode=%d snapshot_errno=%d scdc_before=%#x scdc_after=%#x width=%u height=%u pause_ms=%lld",
+                   same_mode ? 1 : 0, error, current.scdc_before, current.scdc_after,
+                   current.width, current.height, static_cast<long long>(
+                       std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - start).count()));
+    return same_mode;
 }
 
 void FrameCameraCaptureSource::log_signal_snapshot(const char* phase, int capture_errno) {

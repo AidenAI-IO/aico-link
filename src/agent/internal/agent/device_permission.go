@@ -14,6 +14,14 @@ type devicePermission struct {
 	taskID string
 }
 
+// workerActive is a display hint only. Input still has to acquire permission
+// because the owner can change between showing a frame and receiving a click.
+func (p *devicePermission) workerActive() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.taskID != ""
+}
+
 func (p *devicePermission) tryAcquire(taskID string) (release func(), busy <-chan struct{}, owner string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

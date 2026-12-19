@@ -2,6 +2,7 @@ package screenprovider
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,10 @@ type httpResponseBody struct {
 }
 
 func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool, hint CropHint) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.LatestFrameWithFormatContext(context.Background(), format, quality, cropBlack, hint)
+}
+
+func (c *HTTP) LatestFrameWithFormatContext(ctx context.Context, format string, quality int, cropBlack bool, hint CropHint) (*FrameMetadata, []byte, CaptureInfo, error) {
 	if c == nil || c.endpoint == "" {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("remote screen provider not configured")
 	}
@@ -81,7 +86,7 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 		return nil, nil, CaptureInfo{}, fmt.Errorf("marshal screenshot provider request: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, c.endpoint+Path, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+Path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("create screenshot provider request: %w", err)
 	}

@@ -58,15 +58,15 @@ func (c *ADB) LastCaptureInfo() CaptureInfo {
 }
 
 func (c *ADB) LatestFrame() (*FrameMetadata, []byte, error) {
-	return c.capture("raw", 0)
+	return c.capture(context.Background(), "raw", 0)
 }
 
 func (c *ADB) LatestFrameWithFormat(format string, quality int, _ bool, _ CropHint) (*FrameMetadata, []byte, error) {
-	return c.capture(format, quality)
+	return c.capture(context.Background(), format, quality)
 }
 
-func (c *ADB) capture(format string, quality int) (*FrameMetadata, []byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), adbScreenCaptureTimeout)
+func (c *ADB) capture(parent context.Context, format string, quality int) (*FrameMetadata, []byte, error) {
+	ctx, cancel := context.WithTimeout(parent, adbScreenCaptureTimeout)
 	defer cancel()
 
 	adbPath, err := c.ADBPath()

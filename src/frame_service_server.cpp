@@ -3,9 +3,11 @@
 #include "frame_jpeg_encoder.h"
 #include "frame_video_encoder.h"
 #include "frame_processing.h"
+#include "frame_timing.h"
 #include "frame_service_defaults.h"
 #include "cJSON/cJSON.h"
 #include "uds_message.h"
+#include "ui_grounding/grounding_jpeg.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -19,18 +21,18 @@
 
 namespace aico {
 
-FrameServiceServer::FrameServiceServer(const char* socket_path, size_t ring_capacity)
+FrameServiceServer::FrameServiceServer(const char* socket_path, size_t ring_capacity,
+                                       FrameDetector detector)
     : uds_server_(new UdsServer(socket_path ? socket_path : "",
                                 [this](const UdsMessage& request, int fd) {
                                     handle_request(request, fd);
                                 })),
       ring_(ring_capacity),
-      // The IPC endpoint is ready before the capture source has a frame.  A
-      // caller must not mistake that short (or long, when HDMI is absent)
-      // period for a healthy capture stream.
+      detector_(std::move(detector)),
       state_("STARTING"),
       running_(false),
       active_video_streams_(0),
+      active_capture_sessions_(0),
       stream_generation_(0),
       recovery_generation_(0),
       on_demand_latest_seq_(0),
@@ -297,7 +299,7 @@ void FrameServiceServer::publish_stream_frame(const FrameMetadata& metadata,
     frame->image = std::move(image);
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_ || active_video_streams_ == 0 ||
+        if (!running_ || !active_stream_handler_ ||
             (generation != 0 && generation != stream_generation_.load())) return;
         frame->metadata.seq = ++on_demand_latest_seq_;
         on_demand_capture_ts_ns_ = metadata.capture_ts_ns;
@@ -311,6 +313,11 @@ void FrameServiceServer::publish_stream_frame(const FrameMetadata& metadata,
 void FrameServiceServer::set_restart_handler(const std::function<void()>& handler) {
     std::lock_guard<std::mutex> lock(mutex_);
     restart_handler_ = handler;
+}
+
+void FrameServiceServer::invalidate_stream_frame() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stream_frame_.reset();
 }
 
 void FrameServiceServer::record_recovery(const std::string& error, bool count_failure) {
@@ -402,9 +409,40 @@ FrameServiceStatus FrameServiceServer::write_payload_message(int fd,
     return status;
 }
 
+static bool requested_luma_grid(cJSON* options, const FrameMetadata& meta, LumaGrid* grid) {
+    if (!meta.width || !meta.height || meta.width > 4096 || meta.height > 4096) return false;
+    const uint64_t columns = json_u64(options, "columns");
+    const uint64_t rows = json_u64(options, "rows");
+    const uint64_t step = json_u64(options, "step");
+    const uint64_t ignore = json_u64(options, "ignore_top_percent");
+    if (!columns || columns > 128 || !rows || rows > 128 || !step || step > 16 || ignore >= 100)
+        return false;
+
+    // As on the Agent, never apply a cached active area to a new source size.
+    uint64_t x = 0, y = 0, w = meta.width, h = meta.height;
+    if (json_u64(options, "source_width") == meta.width &&
+        json_u64(options, "source_height") == meta.height) {
+        x = json_u64(options, "x");
+        y = json_u64(options, "y");
+        w = json_u64(options, "width");
+        h = json_u64(options, "height");
+        if (!w || !h || x >= meta.width || y >= meta.height ||
+            w > meta.width - x || h > meta.height - y) return false;
+    }
+    const uint64_t skip = h * ignore / 100;
+    grid->x = x;
+    grid->y = y + skip;
+    grid->width = w;
+    grid->height = h - skip;
+    grid->columns = std::min(columns, w);
+    grid->rows = std::min(rows, h - skip);
+    grid->step = step;
+    return true;
+}
+
 FrameServiceStatus FrameServiceServer::write_frame_response(
-    int fd, const char* method, const std::shared_ptr<const FrameBufferFrame>& frame,
-    bool stale, cJSON* request) {
+    int fd, const char* method, std::shared_ptr<const FrameBufferFrame> frame,
+    bool stale, cJSON* request, FrameTiming* timing) {
     const bool original_frame = strcmp(method, "get_frame") == 0;
     std::string format = original_frame ? "raw" : json_string(request, "format");
     if (format.empty()) format = "raw";
@@ -419,6 +457,113 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
     if (stale) {
         metadata.stale = true;
     }
+    const auto send = [&](const std::vector<uint8_t>& payload, const std::string& extra) {
+        const std::string header = std::string("{\"type\":\"response\",\"method\":\"") + method +
+            "\",\"status\":\"OK\",\"frame\":" + frame_metadata_json(metadata) + extra + "}";
+        if (timing) {
+            timing->width = metadata.width;
+            timing->height = metadata.height;
+            timing->last = FrameTiming::Clock::now();
+        }
+        // Video subscribers have independent send deadlines and never hold
+        // the screenshot payload slot.
+        const auto status = strcmp(method, "video_stream") == 0
+            ? write_uds_message(fd, header, payload) : write_payload_message(fd, header, payload);
+        if (timing) timing->mark(timing->write_us);
+        if (status == FrameServiceStatus::OK) record_serve_latency(started_ns);
+        return status;
+    };
+    const auto send_jpeg = [&](std::vector<uint8_t>& jpeg) {
+        if (strcmp(method, "latest_frame") != 0) return send(jpeg, "");
+        const bool ground = json_bool(request, "grounding");
+        auto* options = cJSON_GetObjectItem(request, "progress_v1");
+        const bool progress = options && options->type == cJSON_Object && !metadata.stale;
+        if (!ground && !progress) return send(jpeg, "");
+        // The resident helper accepts one image at a time. Reserve it before
+        // allocating any RGA scratch or annotation memory, never queue frames.
+        static std::mutex detector_mutex;
+        std::unique_lock<std::mutex> detector_lock(detector_mutex, std::defer_lock);
+        const bool prepare = ground && !metadata.stale && detector_lock.try_lock();
+        std::vector<uint8_t> features, canvas, resized_rgb;
+        FrameNV12View view{};
+        if (timing) timing->last = FrameTiming::Clock::now();
+        if ((progress || prepare) && frame->image && frame->image->nv12_view(&view) &&
+            crop_nv12_view(&view, metadata)) {
+            if (progress) {
+                const auto* x = cJSON_GetObjectItem(options, "tap_x");
+                const auto* y = cJSON_GetObjectItem(options, "tap_y");
+                const bool tap = x && y && x->type == cJSON_Number && y->type == cJSON_Number;
+                sample_progress(view, tap ? x->valueint : -1, tap ? y->valueint : -1, &features);
+                if (timing) timing->mark(timing->progress_us);
+            }
+            if (prepare) {
+                const auto box = grounding_letterbox(metadata.width, metadata.height,
+                                                     GROUNDING_MODEL_SIDE, GROUNDING_MODEL_SIDE);
+                const auto start = FrameTiming::Clock::now();
+                const bool ok = frame->image->resize_rgb(metadata, box.w, box.h, &resized_rgb, timing) &&
+                                resized_rgb.size() == static_cast<size_t>(box.w) * box.h * 3;
+                if (!ok) resized_rgb.clear();
+                if (timing) {
+                    timing->rga_rgb = ok;
+                    timing->rga_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        FrameTiming::Clock::now() - start).count();
+                }
+                copy_nv12_view(view, &canvas);
+            }
+        }
+        // Return the immutable DMA slot before inference. Only the private
+        // cropped canvas can be painted; the original JPEG stays untouched.
+        frame.reset();
+        std::string extra;
+        if (ground) {
+            std::string result;
+            if (metadata.stale) {
+                result = R"({"bytes":0,"elements":[],"error":"stale frame"})";
+            } else if (!prepare) {
+                result = R"({"bytes":0,"elements":[],"error":"detector busy"})";
+            } else {
+                result = ground_frame_jpeg(detector_, metadata.width, metadata.height, resized_rgb,
+                                           quality, &jpeg, &canvas, timing);
+                detector_lock.unlock();
+            }
+            if (timing) timing->mark(timing->grounding_us);
+            extra = ",\"grounding\":" + result;
+        }
+        if (!features.empty()) {
+            extra += ",\"progress_v1_bytes\":" + std::to_string(features.size());
+            jpeg.insert(jpeg.end(), features.begin(), features.end());
+        }
+        return send(jpeg, extra);
+    };
+    const auto read_luma = [&](FrameLumaView* view) {
+        if (timing) timing->last = FrameTiming::Clock::now();
+        const bool ok = frame->image->luma_view(view);
+        if (timing) timing->mark(timing->sync_us);
+        return ok;
+    };
+    // An optional raw-request extension: old services and unsupported layouts
+    // return the ordinary raw frame for the Agent to sample locally.
+    cJSON* options = cJSON_GetObjectItem(request, "luma_grid");
+    if (options && format == "raw" && !crop_black && strcmp(method, "latest_frame") == 0 &&
+        (metadata.pixel_format == "nv12" || metadata.pixel_format == "nv16")) {
+        LumaGrid grid{};
+        if (!requested_luma_grid(options, metadata, &grid)) return FrameServiceStatus::INTERNAL_ERROR;
+        std::vector<uint8_t> samples;
+        FrameLumaView view{frame->data.data(), frame->data.size(), metadata.stride, 1};
+        const bool sampled = (!frame->image || read_luma(&view)) &&
+            sample_luma_grid(view.data, view.bytes, view.stride, grid, &samples);
+        if (sampled) {
+            metadata.source_width = metadata.width;
+            metadata.source_height = metadata.height;
+            metadata.width = grid.columns;
+            metadata.height = grid.rows;
+            metadata.pixel_format = "luma_grid";
+            metadata.stride = grid.columns * 8;
+            metadata.planes.clear();
+            metadata.bytes = samples.size();
+            return send(samples, "");
+        }
+    }
     const uint32_t minimal_width = requested_minimal_width > metadata.width
                                        ? metadata.width
                                        : static_cast<uint32_t>(requested_minimal_width);
@@ -429,42 +574,56 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
                                        ? 0
                                        : static_cast<uint32_t>(requested_screen_height);
 
+    bool tried_dma = false;
     if (frame->image && format == "jpeg") {
         std::vector<uint8_t> jpeg;
         FrameMetadata encoded_metadata = metadata;
         bool encoded = false;
         if (!crop_black) {
-            encoded = frame->image->encode_jpeg(quality, &jpeg);
+            tried_dma = true;
+            if (timing) timing->last = FrameTiming::Clock::now();
+            encoded = frame->image->encode_jpeg(quality, &jpeg, timing);
             encoded_metadata.source_width = metadata.width;
             encoded_metadata.source_height = metadata.height;
             encoded_metadata.crop_x = encoded_metadata.crop_y = 0;
             encoded_metadata.crop_width = metadata.width;
             encoded_metadata.crop_height = metadata.height;
-        } else if (minimal_width > 0 && !(screen_width > 0 && screen_height > 0) &&
-                   metadata.bytes <= SIZE_MAX &&
+        } else {
+            // Geometry-only crops need no CPU access. Auto crops read only
+            // the current DMA image's Y plane, never a previous screen.
+            FrameLumaView luma{};
+            if (timing) timing->last = FrameTiming::Clock::now();
+            const bool centered = minimal_width && !(screen_width && screen_height);
+            const bool resolved = centered
+                ? (metadata.bytes <= SIZE_MAX &&
                    resolve_frame_center_crop(metadata, static_cast<size_t>(metadata.bytes),
-                                               minimal_width, metadata.height, &encoded_metadata)) {
-            encoded = frame->image->encode_jpeg_crop(
-                quality, encoded_metadata.crop_x, encoded_metadata.crop_y,
-                encoded_metadata.crop_width, encoded_metadata.crop_height, &jpeg);
+                                             minimal_width, metadata.height, &encoded_metadata))
+                : (read_luma(&luma) &&
+                   resolve_luma_crop(metadata, luma, screen_width, screen_height, &encoded_metadata));
+            if (timing) timing->mark(timing->crop_us);
+            if (resolved) {
+                tried_dma = true;
+                encoded = frame->image->encode_jpeg_crop(
+                    quality, encoded_metadata.crop_x, encoded_metadata.crop_y,
+                    encoded_metadata.crop_width, encoded_metadata.crop_height, &jpeg, timing);
+            }
         }
         if (encoded) {
+            if (timing) timing->dma_jpeg = true;
             metadata = encoded_metadata;
             metadata.stride = 0;
             metadata.planes.clear();
             metadata.pixel_format = "jpeg";
             metadata.bytes = jpeg.size();
-            const std::string header = std::string("{\"type\":\"response\",\"method\":\"") + method +
-                "\",\"status\":\"OK\",\"frame\":" + frame_metadata_json(metadata) + "}";
-            const FrameServiceStatus status = strcmp(method, "video_stream") == 0
-                ? write_uds_message(fd, header, jpeg) : write_payload_message(fd, header, jpeg);
-            if (status == FrameServiceStatus::OK) record_serve_latency(started_ns);
-            return status;
+            return send_jpeg(jpeg);
         }
     }
     std::vector<uint8_t> materialized;
-    if (frame->image && !frame->image->copy_raw(&materialized))
-        return FrameServiceStatus::INTERNAL_ERROR;
+    if (frame->image) {
+        if (timing) timing->last = FrameTiming::Clock::now();
+        if (!frame->image->copy_raw(&materialized)) return FrameServiceStatus::INTERNAL_ERROR;
+        if (timing) timing->mark(timing->copy_us);
+    }
     const std::vector<uint8_t>& raw_data = frame->image ? materialized : frame->data;
 
     std::vector<uint8_t> transformed_payload;
@@ -506,6 +665,7 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
                                      &cropped_raw_payload);
     };
 
+    if (timing) timing->last = FrameTiming::Clock::now();
     if (crop_black && format == "jpeg") {
         if (!resolve_requested_crop()) {
             crop_black = false;
@@ -519,6 +679,7 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
             payload = &cropped_raw_payload;
         }
     }
+    if (timing && crop_black) timing->mark(timing->crop_us);
     if (format == "jpeg") {
         const uint32_t source_width = metadata.width;
         const uint32_t source_height = metadata.height;
@@ -533,9 +694,9 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
                                               ? transformed_metadata.crop_height
                                               : metadata.height;
         const bool venc_encoded =
-            (frame->image && frame->image->encode_jpeg_crop(
+            (!tried_dma && frame->image && frame->image->encode_jpeg_crop(
                 quality, venc_crop_x, venc_crop_y, venc_crop_width, venc_crop_height,
-                &transformed_payload)) ||
+                &transformed_payload, timing)) ||
             ((metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv") &&
             encode_yuv_to_jpeg_hw_with_crop(
                 raw_data, metadata.width, metadata.height,
@@ -543,6 +704,7 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
                 venc_crop_x, venc_crop_y, venc_crop_width, venc_crop_height,
                 &transformed_payload));
         if (venc_encoded) {
+            if (timing) timing->dma_jpeg = static_cast<bool>(frame->image);
             encoded_width = venc_crop_width;
             encoded_height = venc_crop_height;
             crop_x = venc_crop_x;
@@ -581,21 +743,12 @@ FrameServiceStatus FrameServiceServer::write_frame_response(
         metadata.planes.clear();
         metadata.pixel_format = "jpeg";
         metadata.bytes = payload->size();
+        return send_jpeg(transformed_payload);
     } else if (format == "raw" && crop_black) {
         metadata = transformed_metadata;
     }
 
-    std::string header = std::string("{\"type\":\"response\",\"method\":\"") + method +
-                         "\",\"status\":\"OK\",\"frame\":" + frame_metadata_json(metadata) + "}";
-    // Video sockets have their own bounded send timeout. A stalled
-    // subscriber must never occupy the screenshot payload send slot.
-    FrameServiceStatus status = strcmp(method, "video_stream") == 0
-        ? write_uds_message(fd, header, *payload)
-        : write_payload_message(fd, header, *payload);
-    if (status == FrameServiceStatus::OK) {
-        record_serve_latency(started_ns);
-    }
-    return status;
+    return send(*payload, "");
 }
 
 // Subscription options are bounded before allocating capture work or waiting.
@@ -610,6 +763,62 @@ static bool stream_option(cJSON* request, const char* name, uint32_t fallback,
         !(item->valuedouble <= maximum)) return false;
     *out = static_cast<uint32_t>(item->valuedouble);
     return item->valuedouble == *out;
+}
+
+// Video clients and User Agent sessions share one capture worker. A session
+// holds the stream open without continuously encoding or transmitting video.
+bool FrameServiceServer::begin_stream(uint32_t& count, uint64_t* recovery_generation) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_ || count >= 8 || (!active_stream_handler_ && !stream_handler_)) return false;
+    ++count;
+    if (recovery_generation) *recovery_generation = recovery_generation_;
+    if (!active_stream_handler_) {
+        ++stream_generation_;
+        stream_frame_.reset();
+        active_stream_handler_ = stream_handler_;
+        active_stream_handler_(true);
+    }
+    return true;
+}
+
+void FrameServiceServer::end_stream(uint32_t& count) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        --count;
+        if (active_capture_sessions_ == 0 && active_video_streams_ == 0) {
+            active_stream_handler_(false);
+            active_stream_handler_ = {};
+            stream_frame_.reset();
+        }
+    }
+    frame_cv_.notify_all();
+}
+
+bool FrameServiceServer::has_capture_sessions() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_capture_sessions_ != 0;
+}
+
+void FrameServiceServer::serve_capture_session(int fd) {
+    if (!begin_stream(active_capture_sessions_)) {
+        write_uds_message(fd, status_response("capture_session", FrameServiceStatus::SERVICE_RECOVERING), {});
+        return;
+    }
+    AICO_LOG_INFO("server", "capture_session_started", "fd=%d", fd);
+    // Connection lifetime is the lease, including when the Agent crashes.
+    // Acknowledge admission, not HDMI readiness: capture can recover in place.
+    if (write_uds_message(fd, R"({"type":"response","method":"capture_session","status":"OK"})",
+                          {}) == FrameServiceStatus::OK) {
+        struct pollfd peer = {fd, POLLIN, 0};
+        while (true) {
+            const int result = ::poll(&peer, 1, 100);
+            if (result > 0 || (result < 0 && errno != EINTR)) break;
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!running_) break;
+        }
+    }
+    end_stream(active_capture_sessions_);
+    AICO_LOG_INFO("server", "capture_session_ended", "fd=%d", fd);
 }
 
 void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
@@ -631,19 +840,9 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     }
     if (!cJSON_GetObjectItem(request, "quality")) cJSON_AddNumberToObject(request, "quality", quality);
     uint64_t recovery_generation;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!running_ || (!stream_handler_ && active_video_streams_ == 0) || active_video_streams_ >= 8) {
-            write_uds_message(fd, status_response("video_stream", FrameServiceStatus::SERVICE_RECOVERING), {});
-            return;
-        }
-        if (++active_video_streams_ == 1) {
-            ++stream_generation_;
-            stream_frame_.reset();
-            active_stream_handler_ = stream_handler_;
-            active_stream_handler_(true);
-        }
-        recovery_generation = recovery_generation_;
+    if (!begin_stream(active_video_streams_, &recovery_generation)) {
+        write_uds_message(fd, status_response("video_stream", FrameServiceStatus::SERVICE_RECOVERING), {});
+        return;
     }
 
     // Per-subscriber backpressure cannot hold the screenshot send semaphore.
@@ -722,18 +921,46 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         // A low requested FPS is intentional, not a frame timeout.
         deadline = std::max(next_frame, Clock::now()) + std::chrono::milliseconds(timeout_ms);
     }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (--active_video_streams_ == 0) {
-            active_stream_handler_(false);
-            active_stream_handler_ = {};
-            stream_frame_.reset();
-        }
-    }
-    frame_cv_.notify_all();
+    end_stream(active_video_streams_);
     if (status != FrameServiceStatus::OK && status != FrameServiceStatus::TRANSPORT_ERROR) {
         write_uds_message(fd, status_response("video_stream", status), {});
     }
+}
+
+// The detector runs in its own resident process. Paint its display list on
+// the *supplied* JPEG, never a new capture or a shared video buffer.
+static bool render_grounding(cJSON* root, const std::vector<uint8_t>& payload,
+                             std::vector<uint8_t>* output) {
+    const uint64_t width = json_u64(root, "width"), height = json_u64(root, "height");
+    const uint64_t count = json_u64(root, "rect_count");
+    if (!width || !height || width > 2048 || height > 2048 || !count || count > 2048)
+        return false;
+    const size_t offset = count * 11; // four LE uint16 coordinates + RGB
+    if (payload.size() <= offset || payload.size() - offset > GROUNDING_MAX_JPEG) return false;
+    // Limit temporary image memory even when several clients request marks.
+    // Busy clients can use their local renderer instead of blocking capture.
+    static std::mutex render_mutex;
+    std::unique_lock<std::mutex> lock(render_mutex, std::try_to_lock);
+    if (!lock) return false;
+    std::unique_ptr<uint8_t, decltype(&free)> rgb(
+        decode_grounding_jpeg(payload.data() + offset, payload.size() - offset, width, height), free);
+    if (!rgb) return false;
+    size_t remaining = 4 * 1920 * 1080;
+    for (size_t pos = 0; pos < offset; pos += 11) {
+        const uint8_t* op = payload.data() + pos;
+        const auto coord = [op](size_t i) -> size_t { return op[i] | (op[i + 1] << 8); };
+        const size_t left = coord(0), top = coord(2), right = coord(4), bottom = coord(6);
+        if (left >= right || top >= bottom || right > width || bottom > height) return false;
+        const size_t pixels = (right - left) * (bottom - top);
+        if (pixels > remaining) return false;
+        remaining -= pixels;
+        for (size_t y = top; y < bottom; ++y) {
+            uint8_t* row = rgb.get() + (y * width + left) * 3;
+            for (size_t x = left; x < right; ++x, row += 3) memcpy(row, op + 8, 3);
+        }
+    }
+    return encode_frame_to_jpeg_hw(rgb.get(), width, height, kDefaultScreenshotJpegQuality,
+                                    output, nullptr, nullptr, nullptr, nullptr, 0, false);
 }
 
 void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
@@ -744,7 +971,17 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
     }
 
     std::string method = json_string(root, "method");
-    if (method == "health") {
+    if (method == "render_grounding") {
+        const uint64_t start = monotonic_ns();
+        std::vector<uint8_t> jpeg;
+        if (render_grounding(root, request.payload, &jpeg)) {
+            write_uds_message(fd, R"({"type":"response","method":"render_grounding","status":"OK"})", jpeg);
+            AICO_LOG_INFO("server", "grounding_rendered", "elapsed_us=%llu bytes=%zu",
+                          static_cast<unsigned long long>((monotonic_ns() - start) / 1000), jpeg.size());
+        } else {
+            write_uds_message(fd, status_response("render_grounding", FrameServiceStatus::INTERNAL_ERROR), {});
+        }
+    } else if (method == "health") {
         std::string state;
         uint32_t consecutive_failures = 0;
         std::string last_error;
@@ -753,11 +990,13 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         uint64_t capture_ts_ns = 0;
         bool on_demand = false;
         uint32_t active_video_streams = 0;
+        uint32_t active_capture_sessions = 0;
         double avg_capture_copy_latency_ms = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             state = state_;
             active_video_streams = active_video_streams_;
+            active_capture_sessions = active_capture_sessions_;
             consecutive_failures = consecutive_failures_;
             last_error = last_error_;
             last_recovery_ts = last_recovery_ts_;
@@ -774,6 +1013,12 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             }
             avg_capture_copy_latency_ms = avg_capture_copy_latency_ms_;
         }
+        // A responsive socket does not imply the capture worker can deliver
+        // frames. Do not overwrite recovery history for a transient stall.
+        if (capture_watchdog_.status() != FrameCaptureWatchdog::Status::Healthy) {
+            state = "STALLED";
+            last_error = "capture worker stalled";
+        }
         const uint64_t now = monotonic_ns();
         const uint64_t frame_age_ms = capture_ts_ns != 0 && now > capture_ts_ns
             ? (now - capture_ts_ns) / 1000000ULL : 0;
@@ -781,6 +1026,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         header += ",\"state\":\"" + escape_json(state) + "\"";
         header += ",\"capture_mode\":\"" + std::string(on_demand ? "on_demand" : "buffered") + "\"";
         header += ",\"active_video_streams\":" + std::to_string(active_video_streams);
+        header += ",\"active_capture_sessions\":" + std::to_string(active_capture_sessions);
         header += ",\"latest_seq\":" + std::to_string(latest_seq);
         header += ",\"frame_age_ms\":" + std::to_string(frame_age_ms);
         header += ",\"ring_buffer_size\":" + std::to_string(on_demand ? 0 : ring_.capacity());
@@ -792,18 +1038,28 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         header += ",\"avg_capture_copy_latency_ms\":" + std::to_string(avg_capture_copy_latency_ms);
         header += "}";
         write_uds_message(fd, header, std::vector<uint8_t>());
-    } else if (method == "video_stream") {
-        serve_video_stream(root, fd);
+    } else if (method == "video_stream" || method == "capture_session") {
+        if (method == "capture_session") serve_capture_session(fd);
+        else serve_video_stream(root, fd);
         // A subscription owns this connection until it ends. Do not allow a
         // partially written stream message to be followed by another request.
         ::shutdown(fd, SHUT_RDWR);
     } else if (method == "latest_frame") {
+        const uint64_t request_started_ns = monotonic_ns();
         const PeerIdentity peer = peer_identity(fd);
         uint64_t since_seq = json_u64(root, "since_seq");
         uint32_t timeout_ms = json_u32(root, "timeout_ms");
         std::string format = json_string(root, "format");
         if (format.empty()) {
             format = "raw";
+        }
+        if (format == "raw" && cJSON_GetObjectItem(root, "luma_grid")) format = "luma_grid";
+        const auto* grounding = cJSON_GetObjectItem(root, "grounding");
+        if (grounding && grounding->type != cJSON_False &&
+            (grounding->type != cJSON_True || format != "jpeg")) {
+            cJSON_Delete(root);
+            write_uds_message(fd, status_response("latest_frame", FrameServiceStatus::INTERNAL_ERROR), {});
+            return;
         }
 
         std::shared_ptr<const FrameBufferFrame> frame;
@@ -824,7 +1080,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                        request_state.c_str(),
                        capture_handler ? "on_demand" : "buffered",
                        timeout_ms, format.c_str());
-        const uint64_t request_started_ns = monotonic_ns();
+        const bool fresh = json_bool(root, "fresh");
         FrameServiceStatus status = FrameServiceStatus::NO_NEW_FRAME;
         bool streaming = false;
         bool waited_for_stream = false;
@@ -833,21 +1089,32 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
             std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 4000);
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            streaming = active_video_streams_ > 0;
+            streaming = static_cast<bool>(active_stream_handler_);
             if (streaming) {
                 waited_for_stream = true;
+                // A frame already queued by V4L2 can be published after a tap
+                // even though it was captured before the screenshot request.
+                if (fresh) since_seq = std::max(since_seq, on_demand_latest_seq_);
+                const auto frame_ready = [&]() {
+                    return stream_frame_ && stream_frame_->metadata.seq > since_seq &&
+                           (!fresh || !stream_frame_->metadata.capture_ts_ns ||
+                            stream_frame_->metadata.capture_ts_ns >= request_started_ns);
+                };
+                // Only a capture session guarantees that recovery will keep
+                // running. A video-only recovery terminates its subscribers.
+                const auto unavailable = [&]() {
+                    return state_ == "RECOVERING" && (!fresh || !active_capture_sessions_);
+                };
                 frame_cv_.wait_until(lock, capture_deadline, [&]() {
-                    return !running_ || state_ == "RECOVERING" || active_video_streams_ == 0 ||
-                           (stream_frame_ && stream_frame_->metadata.seq > since_seq);
+                    return !running_ || unavailable() || !active_stream_handler_ || frame_ready();
                 });
-                streaming = active_video_streams_ > 0;
+                streaming = static_cast<bool>(active_stream_handler_);
                 if (state_ == "RECOVERING" || !running_) {
                     status = FrameServiceStatus::SERVICE_RECOVERING;
                     streaming = true;
                 } else if (streaming) {
-                    frame = stream_frame_;
-                    status = frame && frame->metadata.seq > since_seq
-                        ? FrameServiceStatus::OK : FrameServiceStatus::TIMEOUT;
+                    if (frame_ready()) frame = stream_frame_;
+                    status = frame ? FrameServiceStatus::OK : FrameServiceStatus::TIMEOUT;
                 }
             }
         }
@@ -904,8 +1171,8 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                 }
             }
         }
-        const uint64_t request_capture_elapsed_ms =
-            (monotonic_ns() - request_started_ns) / 1000000ULL;
+        const uint64_t capture_us = (monotonic_ns() - request_started_ns) / 1000ULL;
+        const uint64_t request_capture_elapsed_ms = capture_us / 1000ULL;
         if (status == FrameServiceStatus::OK) {
             AICO_LOG_INFO("server", "capture_request_resolved",
                            "request_id=%llu status=%s capture_elapsed_ms=%llu bytes=%zu",
@@ -921,7 +1188,25 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
                            static_cast<unsigned long long>(request_capture_elapsed_ms));
         }
         if (status == FrameServiceStatus::OK) {
-            status = write_frame_response(fd, "latest_frame", frame, recovering, root);
+            FrameTiming timing;
+            const bool dma = static_cast<bool>(frame->image);
+            status = write_frame_response(fd, "latest_frame", std::move(frame), recovering, root, &timing);
+            const auto total_us = static_cast<unsigned long long>((monotonic_ns() - request_started_ns) / 1000ULL);
+            AICO_LOG_INFO("server", "capture_response_completed",
+                           "request_id=%llu status=%s streaming=%d dma=%d total_ms=%llu format=%s "
+                           "width=%u height=%u dma_jpeg=%d frame_wait_us=%llu dma_sync_us=%u raw_copy_us=%u "
+                           "crop_us=%u encoder_lock_us=%u encoder_config_us=%u encoder_send_us=%u "
+                           "encoder_wait_us=%u jpeg_copy_us=%u grounding_us=%u progress_us=%u "
+                           "rga_rgb=%d rga_us=%u rga_reused=%d detector_us=%u inference_us=%u render_us=%u "
+                           "socket_write_us=%u total_us=%llu",
+                           static_cast<unsigned long long>(request_id),
+                           frame_service_status_to_string(status), streaming ? 1 : 0, dma ? 1 : 0,
+                           total_us / 1000ULL, format.c_str(), timing.width, timing.height, timing.dma_jpeg ? 1 : 0,
+                           static_cast<unsigned long long>(capture_us), timing.sync_us, timing.copy_us,
+                           timing.crop_us, timing.lock_us, timing.config_us, timing.send_us, timing.wait_us,
+                           timing.jpeg_copy_us, timing.grounding_us, timing.progress_us,
+                           timing.rga_rgb ? 1 : 0, timing.rga_us, timing.rga_reused ? 1 : 0, timing.detector_us,
+                           timing.inference_us, timing.render_us, timing.write_us, total_us);
             if (status != FrameServiceStatus::OK && status != FrameServiceStatus::TRANSPORT_ERROR) {
                 write_uds_message(fd, status_response("latest_frame", status), std::vector<uint8_t>());
             }

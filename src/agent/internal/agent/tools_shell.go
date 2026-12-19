@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"aico-agent/internal/devicecli"
 	"aico-agent/internal/logging"
 	"bytes"
 	"context"
@@ -8,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -103,6 +106,61 @@ func (t *ShellTool) ArgsSchema() map[string]any {
 	})
 }
 
+// Intentionally not a shell parser. Only literal words with no expansion,
+// quoting, pipes, newlines or redirection may bypass the process. The wait
+// parser explicitly validates its only supported flag.
+var literalDeviceCommand = regexp.MustCompile(`^[ \t]*device-cli[ \t]+[a-z-]+([ \t]+[[:alnum:]_.+-]+)*[ \t]*$`)
+
+func directDeviceArgs(command string) []string {
+	if len(command) > 4096 || !literalDeviceCommand.MatchString(command) {
+		return nil
+	}
+	args := strings.Fields(command)[1:]
+	switch args[0] {
+	case "wait":
+		if _, err := devicecli.ParseWaitOptions(args[1:]); err != nil {
+			return nil
+		}
+		return args
+	case "tap", "double-tap", "long-press", "move", "swipe", "open", "home", "back", "quick", "look":
+	default:
+		return nil
+	}
+	if args[0] == "look" && len(args) != 1 {
+		return nil // --save and regional captures belong to the CLI
+	}
+	for _, arg := range args[1:] {
+		if strings.HasPrefix(arg, "-") {
+			return nil
+		}
+	}
+	if _, err := devicecli.Calls(args); err != nil {
+		return nil
+	}
+	return args
+}
+
+func directDeviceResult(response ToolInvokeResponse) (string, error) {
+	var out strings.Builder
+	var err error
+	if response.IsError {
+		message := response.Error
+		if message == "" {
+			message = response.Output
+		}
+		err = errors.New(message)
+	} else {
+		err = devicecli.WriteResult(&out, response.Output)
+	}
+	if err != nil {
+		return "Error: exit status 1\nStderr:\n" + err.Error() + "\n", err
+	}
+	if out.Len() == 0 {
+		return "(no output)", nil
+	}
+	return out.String(), nil
+}
+
 func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	arguments := map[string]interface{}{}
 	trimmed := strings.TrimSpace(input)
@@ -147,27 +205,51 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	defer cancel()
 
 	execution := t.execution
+	start := time.Now()
+	var direct func() (string, error)
 	var finishDeviceCLI func(bool) error
 	var cliKeyError, cliPermissionError *ToolError
 	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
-			capture.deferObservation = true
-			u, token, closeScope, err := openDeviceCLIScope(execCtx, rt, capture)
-			if err != nil {
-				return toolErrorResultf(ctx, CodeToolExecutionFailed, "device CLI setup: %v", err), nil
+			var closeScope func()
+			if args := directDeviceArgs(command); t.deviceCLI && args != nil && workdir == "" && !usePTY && os.Getenv("AICO_DEVICE_CLI_DISABLED") == "" {
+				capture.beginShell(rt)
+				direct = func() (string, error) {
+					return directDeviceResult(capture.command(execCtx, &Server{runtime: rt, logger: rt.logger}, args))
+				}
+			} else {
+				u, token, closeFn, err := openDeviceCLIScope(execCtx, rt, capture)
+				if err != nil {
+					return toolErrorResultf(ctx, CodeToolExecutionFailed, "device CLI setup: %v", err), nil
+				}
+				closeScope = closeFn
+				execution.deviceCLIURL, execution.deviceCLIToken = u, token
 			}
 			finishDeviceCLI = func(succeeded bool) error {
-				closeScope()
+				if closeScope != nil {
+					closeScope()
+				}
 				cliKeyError = capture.keyError
 				cliPermissionError = capture.permissionError
 				return capture.finishShell(ctx, rt, succeeded && cliKeyError == nil)
 			}
-			execution.deviceCLIURL, execution.deviceCLIToken = u, token
 		}
 	}
-	result, runErr := shellRunForeground(execCtx, command, workdir, usePTY, execution)
+	var result string
+	var runErr error
+	ready := time.Now()
+	if direct != nil {
+		result, runErr = direct()
+	} else {
+		result, runErr = shellRunForeground(execCtx, command, workdir, usePTY, execution)
+	}
 	commandContextErr := contextError(execCtx, runErr)
 	if finishDeviceCLI != nil {
+		done := time.Now()
+		defer func() {
+			logging.Infof("agent", "device_cli", "shell_timing: direct=%t setup_ms=%d run_ms=%d finish_ms=%d", direct != nil,
+				ready.Sub(start).Milliseconds(), done.Sub(ready).Milliseconds(), time.Since(done).Milliseconds())
+		}()
 		if err := finishDeviceCLI(runErr == nil && commandContextErr == nil); err != nil && commandContextErr == nil {
 			if runErr == nil && cliKeyError == nil {
 				return toolErrorResultf(ctx, CodeToolExecutionFailed, "%s\n%s", result, err), nil

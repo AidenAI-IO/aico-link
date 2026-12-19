@@ -4,15 +4,15 @@ sidebar_position: 4
 
 # Frame Service：HDMI 帧采集服务
 
-`frame_service` 是一个常驻运行的 C++ 服务，独占 `/dev/video0`，并通过 Unix 域 socket 提供最新截图。它会保持设备和 V4L2 MMAP 缓冲区处于打开状态。默认情况下，它在两次请求之间暂停数据流，而不是持续出队帧；可以通过 `agent.toml` 中的一项设置让 STREAMON 一直保持激活，以便进行延迟和功耗测量。
+`frame_service` 是一个常驻运行的 C++ 服务，独占 `/dev/video0`，通过 Unix 域 socket 提供截图和视频订阅，并保持设备和 V4L2 MMAP 缓冲区打开。User Agent 会话或视频订阅期间持续采集，其余时间在单次请求之间暂停采集。
 
 ## 为什么需要 Frame Service
 
 允许多个进程直接打开 `/dev/video0` 可能导致资源冲突和状态不稳定。`frame_service` 对视频设备进行集中管理：
 
-- 在启动时完成 HDMI 同步 / EDID / DV timings / VI 初始化；
-- 空闲时调用 `VIDIOC_STREAMOFF`，每次帧请求时重新入队缓冲区并调用 `VIDIOC_STREAMON`；
-- 原始帧字节只在当前请求的生命周期内保留，而不维护生产环境的环形缓冲区；
+- 收到采集请求后才进行 HDMI 同步、EDID、DV timings 和 VI 初始化；
+- 空闲时调用 `VIDIOC_STREAMOFF`，恢复采集时调用 `VIDIOC_STREAMON`；
+- 持续采集时保留最新一帧；单次请求只在请求期间保留帧数据；
 - 通过 socket 向消费者（Agent、CLI、HTTP 示例等）提供帧；
 - 支持在出错时重启采集管理器。
 
@@ -23,8 +23,8 @@ sidebar_position: 4
 | Socket（开发时直接运行） | `/tmp/frame_service.sock` | `frame_service_main.cpp` 中的默认值 |
 | Socket（Debian 服务） | `/run/frame_service/frame_service.sock` | systemd 配置中的默认值 |
 | EDID | 按桥接芯片区分 | RK628D 保留驱动提供的 1080p60 EDID；TC358743 加载 `/usr/share/aico/edid/hdmi_1080p30_cta.hex` |
-| 采集模式 | `on_demand` | 每个 `latest_frame` / 截图请求进行一次全新采集 |
-| 预热帧数 | 按模式区分 | 持续 STREAMON 时为 `6`；每次请求重启数据流时为 `0` |
+| 采集模式 | `on_demand` | 会话和视频订阅共享持续采集 |
+| 预热帧数 | `0` | STREAMON 后额外丢弃的帧数 |
 | 生产环境环形缓冲区占用 | `0` | 健康检查报告 `ring_buffer_size=0`、`ring_buffer_used=0` |
 | 像素格式 | `auto` | RK628 使用 NV16 采集并输出 NV12。TC358743 和未识别的桥接芯片使用原生 NV12。 |
 
@@ -36,7 +36,7 @@ sidebar_position: 4
 /usr/lib/aico/frame_service --socket /tmp/frame_service.sock
 ```
 
-服务只初始化一次 HDMI/V4L2，然后暂停数据流并等待采集请求。
+服务等待采集请求后才打开 HDMI/V4L2。
 
 Debian 服务：
 
@@ -56,7 +56,6 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
               [--ring-size N] [--fps N] [--no-hdmi-sync]
               [--force-trigger|--no-force-trigger]
               [--warmup-frames N]
-              [--keep-streamon|--pause-between-captures]
               [--allow-uniform-frames|--reject-uniform-frames]
               [--require-exact-resolution|--allow-resolution-mismatch]
 ```
@@ -73,8 +72,7 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
 | `--force-trigger` / `--no-force-trigger` | 启用或禁用启动时一次性的 EDID/HPD 重新协商。Debian 启动辅助脚本默认使用按桥接芯片区分的 `auto`：RK628D 禁用，TC358743 启用。在 TC358743 上开始采集之前，辅助脚本还会将 HPD 拉低 2 秒，并留出 5 秒让 HDMI 信号源稳定在 1080p30 |
 | `--ring-size N` | 已弃用的兼容选项；生产环境的按需采集会忽略它 |
 | `--fps N` | 已弃用的兼容选项；生产环境的按需采集会忽略它 |
-| `--warmup-frames N` | 覆盖在复制响应之前出队/释放的帧数。未覆盖时，`--keep-streamon` 下默认为 `6`，`--pause-between-captures` 下默认为 `0` |
-| `--keep-streamon` / `--pause-between-captures` | 在两次请求之间保持采集 STREAMON，或恢复默认的每次请求 STREAMON/STREAMOFF 生命周期 |
+| `--warmup-frames N` | 开启采集后额外丢弃 N 帧，会话内无需每次截图都预热 |
 | `--allow-uniform-frames` | 预热后接受全黑或纯色帧；这是默认行为，因为它们是有效的截图 |
 | `--reject-uniform-frames` | 预热后拒绝所有像素相同的紧凑 UYVY/YUYV 帧，用于诊断 |
 | `--no-hdmi-sync` | 跳过 HDMI 同步辅助流程 |
@@ -88,11 +86,9 @@ export FRAME_SERVICE_SOCKET=/tmp/frame_service.sock
 
 Debian 启动辅助脚本默认将 `FRAME_SERVICE_SUBDEV` 留空，并自动发现 sysfs 名称中包含
 `rk628-csi` 或 `tc358743` 的子设备。服务会在采集初始化之前创建其 Unix socket。
-如果桥接芯片、视频节点、HDMI 信号、EDID 或 DV timings 不可用，采集管理器会保持在
-`RECOVERING` 状态，并以有上限的退避间隔重试；socket 和健康检查端点仍然可用。
-一旦连接了信号源，管理器会在无需 systemd 重启的情况下转入 `RUNNING`。`RUNNING`
-在信号源打开后立即发布，而不是在提供第一帧之后：按需客户端会以该状态作为发出第一个
-`latest_frame` 的前提，因此如果服务要等到采集一帧之后才推进状态，就永远等不到请求。
+服务可以接受按需请求时就报告 `RUNNING`，即使尚未打开 HDMI。这并不意味着信号已锁定。
+健康检查和空闲时重启都不会触发采集，单次截图失败后也不会自动重试。采集会话期间打开失败时，
+采集线程按有上限的退避间隔重试，直到收到帧或会话结束。
 只有在自动发现不适用时，才在 `/etc/aico_frame_service.conf` 中设置显式路径。
 
 在 `auto` 模式下，frame_service 在识别 HDMI 桥接芯片后，每次打开采集时选择格式。
@@ -102,7 +98,7 @@ TC358743 和未识别的桥接芯片保留原生 NV12 采集。在 RK628 上，�
 `width * height * 3 / 2` 字节。显式指定 `nv16` 会请求原生 NV16 输出，`nv12` 会请求原生 NV12 采集。
 
 截图的默认 JPEG 质量为 `20`。RV1106 Rockit MPI VENC 硬件编码器使用 4:2:0 色度子采样，
-是紧凑 NV12 的默认编码器。服务会按厂商计算的水平和垂直对齐方式
+是紧凑 NV12 的默认编码器。对于 CPU 内存中的帧，服务会按厂商计算的水平和垂直对齐方式
 将帧复制到 MMZ 缓冲区，同步缓存，并在请求之间保留编码通道。JPEG 请求共享编码器锁（包括后台预热期间），
 因此并发客户端仍会使用硬件编码。尺寸变化会重新创建通道。在 `/etc/aico_frame_service.conf` 中设置
 `FRAME_SERVICE_JPEG_ENCODER=software` 可禁用硬件编码。编码器不可用和临时失败时会保留软件回退，
@@ -125,44 +121,86 @@ TC358743 和未识别的桥接芯片保留原生 NV12 采集。在 RK628 上，�
 
 ## 按需采集生命周期
 
-在默认的 `keep_streamon = false` 下，服务启动和每次请求遵循以下生命周期。
+没有 User Agent 会话或视频订阅时，采集流程如下。
 
-服务启动时：
+服务启动时采集线程休眠。Agent 不再在启动时截图。若首次触屏操作前还没有截图，
+工具会在执行该操作前按需获取屏幕映射。
 
-1. 照常执行 HDMI timing/EDID 同步。
-2. 打开 `/dev/video0`，申请并映射 V4L2 缓冲区。
-3. 服务立即调用 `VIDIOC_STREAMOFF`，并在不出队任何帧的情况下等待。
+Web Inspector 仅轮询 Phone Bridge 状态。点击黑色卡片上的播放按钮才会展开画面，
+建立 WebRTC 视频订阅并启用与画面同步的指针控制。GUI Worker 占用设备时，视频继续播放，
+画面显示 **Agent in control · View only**（Agent 控制中，仅供观看）水印。预览会断开输入连接并隐藏导航按钮，
+直到新画面表明设备已可用。服务端也会在接受手势前检查设备使用权。
+缩小、按 Escape、隐藏标签页或离开页面
+都会断开订阅并释放远程输入；返回时不会自动播放。独立的 `/video-preview` 页面保留自己的播放控件。
+
+RK628 曾正常锁定后，恢复采集前若间隔 30 ms 的两次采样均无锁定、无实测宽高且时钟计数为零，
+则跳过可能阻塞的 `STREAMON` 并进入常规恢复流程。诊断不可用或部分锁定不会阻止恢复。
+这并非内核 ioctl 超时机制。
 
 对于每个 `latest_frame` 请求：
 
-1. 将已映射的缓冲区入队，并通过 `VIDIOC_STREAMON` 重新开始采集。
-2. 摄像头层丢弃其初始的过渡帧。在默认的 pause-between-captures 模式下不会额外丢弃帧。
-3. 复制一帧，按需裁剪/编码，然后发送给请求方。默认接受内容均匀的帧，因此黑屏或纯色页面不会被报告为采集失败。
-4. 服务再次调用 `VIDIOC_STREAMOFF`。
+1. 首次请求时同步 HDMI、打开 `/dev/video0`、映射缓冲区并开始采集。后续请求将已映射的缓冲区重新入队，并调用 `VIDIOC_STREAMON`。
+2. 摄像头层丢弃初始过渡帧。
+3. 服务复制一帧并再次调用 `VIDIOC_STREAMOFF`。
+4. 服务按需裁剪、编码并发送帧。黑屏或纯色页面也是有效帧。
 
 这样可以避免长时间空闲后拿到旧的已完成缓冲区，并消除之前的排空循环所造成的持续 VI/DDR 流量。
 请求是串行处理的，因此多个客户端不会争抢 V4L2 队列。
 
-Debian 启动辅助脚本从 `/userdata/agent/agent.toml` 读取持久化设置：
+User Agent 会话通过专用 UDS 连接发送 `{"type":"request","method":"capture_session"}`，
+实时模型连接轮换时保持该连接。独立的 Classic 请求仅在本轮持有连接。GUI Worker 不会延长会话。
+`OK` 表示已接受请求，不代表 HDMI 已就绪。该连接不传输视频。关闭连接或 Agent 退出都会释放会话；
+Frame Service 重启后 Agent 会重新连接。
 
-```toml
-[advanced_settings.hardware.frame_service]
-keep_streamon = false
-```
+采集线程持续出队帧，并在支持的设备上预热 DMA JPEG 编码器。Agent 的 `latest_frame` 请求设置
+`fresh: true`，等待序号更新且采集时间不早于请求时间的帧（驱动未提供时间戳时仅检查序号）。
+`capture_response_completed.total_ms` 计时到 socket 写入结束，`capture_elapsed_ms` 不含裁剪、编码与发送。
+按 `request_id` 匹配完成事件。`total_us` 包含等待帧和发送，其余微秒字段为 `frame_wait_us`、
+`dma_sync_us`、`raw_copy_us`、`crop_us`、`encoder_lock_us`、`encoder_config_us`、
+`encoder_send_us`、`encoder_wait_us`、`jpeg_copy_us`、`grounding_us` 和 `socket_write_us`，未覆盖全部调度和元数据开销。
+请求 [UI grounding](../05-agent/ui-grounding.md) 时，`total_us` 包含检测和标注耗时，统计时应区分普通截图与标注截图。
+`progress_us` 记录进度采样耗时。`grounding_us` 包含 `detector_us`（其中含 `inference_us`）和
+`render_us`。对检测成功的请求，用 `grounding_us` 减去 `inference_us` 可得到推理以外的耗时。
+`rga_us` 记录硬件缩放尝试的耗时，包括必要时分配缓冲区和逐行打包。`rga_rgb=1` 表示 Frame Service
+已生成 RGB；`rga_reused=1` 表示复用了目标缓冲区及其导入句柄，而非像素内容。
+辅助程序的 `grounding_timing` 日志记录实际使用的 `input`（`rga_rgb` 或 `jpeg`）、
+解码、缩放和填充、推理及后处理耗时。RGB 路径的 `resize_ms` 只统计张量准备，不含 RGA 操作。
+编码器字段只统计 DMA JPEG 路径。`dma=1` 表示源帧位于 DMA 缓冲区；检查 `dma_jpeg=1` 和
+`raw_copy_us=0` 可以确认直接编码、没有整帧 CPU 复制。
+最后一个会话和视频订阅都结束后，服务释放最新帧并执行 STREAMOFF。
 
-设为 `true` 时，数据流在初始化后保持激活，请求会跳过 STREAMOFF/STREAMON 这一对操作。
-每个请求在响应之前会出队六帧：其中四帧用于清空在 RK628D 上观察到的已完成 V4L2 MMAP 队列，
-另外两帧作为余量。在 Config Web 中保存修改后的值会重启 Frame Service，使新策略立即生效。
-显式的 `--warmup-frames` 值会覆盖这一按模式区分的默认值，用于诊断。
+每个 DMA 池首次为标注缩放时会单独分配一个连续的 RGB 缓冲区（498×1080 裁剪约需 1.23 MiB，
+960×960 检测器最多需要 2.64 MiB）。每次缩放都写入新像素。容量不足时替换缓冲区，缩放失败时
+释放并回退到 JPEG。缓冲区随 DMA 池释放，因此视频流持续运行时它可能仍驻留在内存中。
+
+自动 JPEG 裁剪按实际行跨度读取当前 DMA 帧的亮度平面，不复制整帧 NV12。
+只有读取同一不可变图像的请求才共享缓存同步。暗屏或判断不明确时仍进行完整的方向比较。
+原始像素响应和软件回退仍可按需生成紧凑 NV12。
+
+RK628 持续采集超时时，服务会立即作废上一帧。已有有效基线的 DMA 路径会在等待 120 ms 时记录
+`stream_gap`，在 500 ms 超时后执行 STREAMOFF，并通过 `stream_rearm` 记录信号检查结果。
+若重新锁定且时序一致，服务尝试复用原映射恢复一次，视频订阅在帧超时前可保持连接。
+模式改变、缺少诊断数据或恢复失败时，服务完整重开设备，视频订阅收到 `SERVICE_RECOVERING` 后需重连。
+采集会话期间，要求新帧的截图可在原超时限制内等待恢复。`health.active_video_streams` 和
+`health.active_capture_sessions` 分别显示视频订阅数和采集会话数。
 
 ## 资源与功耗边界
+
+Frame Service 在首次成功获取媒体资源时按需初始化进程级 Rockit SYS，保留到进程退出。
+即使只有视频订阅，也不在最后一次断开时调用 `RK_MPI_SYS_Exit`，以免无限等待 Rockit 日志监听线程退出。
+这不会让视频编码器、DMA 池或 HDMI 流在空闲时继续运行。其他 SDK 进程仍在最后一个引用释放时关闭 SYS。
+
+采集操作连续 15 秒没有进展时，`health.state` 变为 `STALLED`。这包括最后一个订阅断开后的暂停和关闭操作，
+不包括空闲等待或恢复退避。若达到 30 秒，进程不等待被阻塞的线程，直接以失败状态退出。
+Debian 上的 `aico-frame.service` 会将其重启，订阅端需重新连接。空闲时 `frame_age_ms`
+很大是正常现象，不会单独触发重启。
 
 按需模式去掉了保留的生产环境帧副本以及持续的帧出队/复制工作。它有意保留视频 fd 和四个驱动 MMAP 缓冲区的分配，
 这样每次截图时无需对 HDMI 进行完整的 EDID/timing 重新初始化。HDMI 桥接芯片本身也保持配置状态。因此：
 
 - 用户态环形缓冲区内存和持续的内存带宽占用应当下降；
-- 截图延迟会因数据流重启、按模式区分的预热策略以及所请求的裁剪/编码工作而增加；
-- `keep_streamon = true` 去掉了每次请求重启数据流的延迟，但空闲时采集硬件仍保持激活；
+- 单次截图的延迟包括数据流重启和所请求的裁剪、编码工作；
+- 持续采集避免了每次请求重启数据流，但会在整个会话期间占用内存和带宽；
 - 整板功耗的节省取决于当前使用的 RK628D/TC358743 和 VI 驱动在 `VIDIOC_STREAMOFF` 之后是否关闭时钟，必须在硬件上实测。
 
 ## CLI
@@ -181,8 +219,8 @@ frame_service_cli --socket /tmp/frame_service.sock list-frames
 frame_service_cli --socket /tmp/frame_service.sock restart
 ```
 
-在按需模式下，`list-frames` 返回空列表。`get_frame` 为了兼容仍保留在线路协议中，但会返回
-`FRAME_NOT_FOUND`，因为原始帧在其请求连接结束后就会被释放。
+没有持续采集时，`list-frames` 返回空列表。持续采集时只列出最新一帧，可通过 `get_frame` 读取；
+更早的序号会返回 `FRAME_NOT_FOUND`。
 
 ## 与 Agent 的关系
 
@@ -191,9 +229,6 @@ Go Agent 的 `screenshot` 工具通过 `FrameServiceClient` 访问 `frame_servic
 ```toml
 [advanced_settings.hardware.hid]
 frame_socket = "/run/frame_service/frame_service.sock"
-
-[advanced_settings.hardware.frame_service]
-keep_streamon = false
 ```
 
 当健康检查报告 `capture_mode=on_demand` 时，Agent 会将较旧的 `frame_age_ms` 视为正常的空闲状态，

@@ -94,7 +94,6 @@ type Options struct {
 
 	AgentBinary            string
 	AgentInitScript        string
-	FrameServiceInitScript string
 	WiFiProxyInitScript    string
 	AgentHTTPBaseURL       string
 	OTABinary              string
@@ -163,7 +162,6 @@ func DefaultOptions() Options {
 		TailscaleTUNPath:          "/dev/net/tun",
 		TailscaleEnabledPath:      "/userdata/system/tailscale/enabled",
 		AgentInitScript:           envOrDefault("AICO_AGENT_INIT_SCRIPT", "/usr/lib/aico/aico-agent-control"),
-		FrameServiceInitScript:    envOrDefault("AICO_FRAME_SERVICE_INIT_SCRIPT", "/usr/lib/aico/aico-frame-control"),
 		WiFiProxyInitScript:       envOrDefault("AICO_WIFI_PROXY_INIT_SCRIPT", "/usr/lib/aico/aico-wifi-proxy-control"),
 		// Leave the Agent HTTP target empty by default so the portal follows the
 		// address reported by the agent control helper. AICO_AGENT_HTTP_BASE_URL

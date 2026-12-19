@@ -97,7 +97,7 @@ changes only on factory reset completion. HTTP 423 means a reset is pending.
 
 The legacy body `{"confirm":"reset-config"}` performs the limited configuration
 reset. It restores `agent.toml` to an unset setup state
-while preserving device identity, storage, and frame-service tables; clears
+while preserving device identity, storage, and OTA tables; clears
 conversation/memory, task episodes, schedules/routines, and Agent sidecar files
 such as `mcp-servers.json`; strips credential variables from
 `/userdata/system/env` while keeping proxy settings; and restarts the Agent.

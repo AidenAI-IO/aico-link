@@ -11,6 +11,7 @@ struct HealthResult {
     std::string state;
     std::string capture_mode;
     uint32_t active_video_streams = 0;
+    uint32_t active_capture_sessions = 0;
     uint64_t latest_seq = 0;
     uint64_t frame_age_ms = 0;
     uint32_t ring_buffer_size = 0;
