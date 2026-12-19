@@ -1,6 +1,8 @@
 #include "frame_dma_buffer.h"
 #include "aico_log.h"
 #include "frame_jpeg_encoder.h"
+#include "frame_processing.h"
+#include "frame_timing.h"
 #include "rockit_system.h"
 #include "im2d.h"
 #include <algorithm>
@@ -27,7 +29,38 @@ public:
         bool used = false;
     };
 
+    // RGA2 has no MMU. Keep one contiguous RGB destination per live pool,
+    // independent of the camera/video slots. The handle imports a byte range,
+    // not a layout, so a smaller crop can reuse it with a different pitch.
+    struct RgbScratch {
+        MB_BLK block = nullptr;
+        rga_buffer_handle_t handle = 0;
+        uint32_t capacity = 0;
+
+        void reset() {
+            if (handle) releasebuffer_handle(handle);
+            if (block) RK_MPI_SYS_MmzFree(block);
+            handle = 0;
+            block = nullptr;
+            capacity = 0;
+        }
+
+        bool allocate(uint32_t bytes) {
+            reset();  // Never hold both sizes against the limited CMA budget.
+            if (RK_MPI_SYS_MmzAlloc_Cached(&block, nullptr, nullptr, bytes) == RK_SUCCESS && block) {
+                handle = importbuffer_fd(RK_MPI_MB_Handle2Fd(block), static_cast<int>(bytes));
+            }
+            if (!handle) {
+                reset();
+                return false;
+            }
+            capacity = bytes;
+            return true;
+        }
+    };
+
     ~State() {
+        scratch.reset();
         for (size_t i = 0; i < kSlots; ++i) {
             if (slots[i].handle) releasebuffer_handle(slots[i].handle);
             if (slots[i].block) RK_MPI_MB_ReleaseMB(slots[i].block);
@@ -94,12 +127,24 @@ public:
         }
 
         bool active_area(FrameActiveArea* area) const override {
+            FrameLumaView view{};
+            return luma_view(&view) && detect_luma_active_area(view.data, view.bytes,
+                state_->width, state_->height, view.stride, area);
+        }
+
+        bool luma_view(FrameLumaView* view) const override {
+            // RGA has finished writing before publication. All subsequent
+            // readers share one cache invalidation for this immutable image,
+            // never for the slot's next occupant.
             std::lock_guard<std::mutex> lock(mutex_);
-            const MB_BLK block = state_->slots[index_].block;
-            if (RK_MPI_SYS_MmzFlushCache(block, RK_TRUE) != RK_SUCCESS) return false;
-            const uint8_t* luma = static_cast<const uint8_t*>(RK_MPI_MB_Handle2VirAddr(block));
-            return detect_luma_active_area(luma, static_cast<size_t>(state_->stride) * state_->height,
-                                           state_->width, state_->height, state_->stride, area);
+            if (!cpu_data_) {
+                const MB_BLK block = state_->slots[index_].block;
+                if (RK_MPI_SYS_MmzFlushCache(block, RK_TRUE) != RK_SUCCESS) return false;
+                cpu_data_ = static_cast<const uint8_t*>(RK_MPI_MB_Handle2VirAddr(block));
+                if (!cpu_data_) return false;
+            }
+            *view = {cpu_data_, static_cast<size_t>(state_->stride) * state_->height, state_->stride, 1};
+            return true;
         }
 
         bool dma_view(FrameDmaView* view) const override {
@@ -110,28 +155,62 @@ public:
             return true;
         }
 
-        bool copy_raw(std::vector<uint8_t>* output) const override {
-            if (!output) return false;
-            std::lock_guard<std::mutex> lock(mutex_);
-            const MB_BLK block = state_->slots[index_].block;
-            if (RK_MPI_SYS_MmzFlushCache(block, RK_TRUE) != RK_SUCCESS) return false;
-            const uint8_t* source = static_cast<const uint8_t*>(RK_MPI_MB_Handle2VirAddr(block));
-            if (!source) return false;
-            const size_t y_bytes = static_cast<size_t>(state_->width) * state_->height;
-            output->resize(y_bytes * 3U / 2U);
-            for (uint32_t y = 0; y < state_->height; ++y) {
-                std::memcpy(output->data() + static_cast<size_t>(y) * state_->width,
-                            source + static_cast<size_t>(y) * state_->stride, state_->width);
-            }
-            const uint8_t* uv = source + static_cast<size_t>(state_->stride) * state_->virtual_height;
-            for (uint32_t y = 0; y < state_->height / 2U; ++y) {
-                std::memcpy(output->data() + y_bytes + static_cast<size_t>(y) * state_->width,
-                            uv + static_cast<size_t>(y) * state_->stride, state_->width);
-            }
+        bool nv12_view(FrameNV12View* view) const override {
+            FrameLumaView luma{};
+            if (!luma_view(&luma)) return false;
+            *view = {luma.data, luma.data + static_cast<size_t>(luma.stride) * state_->virtual_height,
+                     state_->width, state_->height, luma.stride};
             return true;
         }
 
-        bool encode_jpeg(int quality, std::vector<uint8_t>* output) const override {
+        bool copy_raw(std::vector<uint8_t>* output) const override {
+            FrameNV12View view{};
+            if (!output || !nv12_view(&view)) return false;
+            copy_nv12_view(view, output);
+            return true;
+        }
+
+        bool resize_rgb(const FrameMetadata& crop, uint32_t w, uint32_t h,
+                        std::vector<uint8_t>* output, FrameTiming* timing) const override {
+            if (w < 2 || h < 2 || w > 1280 || h > 1280 ||
+                !crop.width || !crop.height || crop.width > state_->width || crop.height > state_->height ||
+                crop.crop_x > state_->width - crop.width || crop.crop_y > state_->height - crop.height ||
+                ((crop.crop_x | crop.crop_y | crop.width | crop.height) & 1U)) return false;
+
+            // Serialize through the last row copy, without taking the slot
+            // mutex that the capture worker needs to publish the next frame.
+            std::lock_guard<std::mutex> lock(state_->scratch_mutex);
+            auto& scratch = state_->scratch;
+            const uint32_t pitch = (w + 15U) & ~15U;
+            const uint32_t bytes = pitch * h * 3;
+            const bool reused = scratch.capacity >= bytes;
+            if (!reused && !scratch.allocate(bytes)) return false;
+            const auto src = wrapbuffer_handle(state_->slots[index_].handle, state_->width, state_->height,
+                                               RK_FORMAT_YCbCr_420_SP, state_->stride, state_->virtual_height);
+            auto dst = wrapbuffer_handle(scratch.handle, w, h, RK_FORMAT_RGB_888, pitch, h);
+            dst.color_space_mode = IM_YUV_TO_RGB_BT601_LIMIT;
+            const im_rect from = {static_cast<int>(crop.crop_x), static_cast<int>(crop.crop_y),
+                                  static_cast<int>(crop.width), static_cast<int>(crop.height)};
+            const im_rect to = {0, 0, static_cast<int>(w), static_cast<int>(h)};
+            if (imcheck(src, dst, from, to) != IM_STATUS_NOERROR ||
+                improcess(src, dst, {}, from, to, {}, IM_SYNC) != IM_STATUS_SUCCESS ||
+                RK_MPI_SYS_MmzFlushCache(scratch.block, RK_TRUE) != RK_SUCCESS) {
+                scratch.reset();
+                return false;
+            }
+            const auto* rgb = static_cast<const uint8_t*>(RK_MPI_MB_Handle2VirAddr(scratch.block));
+            if (!rgb) {
+                scratch.reset();
+                return false;
+            }
+            output->resize(w * h * 3);
+            for (uint32_t row = 0; row < h; ++row)
+                std::memcpy(output->data() + row*w*3, rgb + row*pitch*3, w*3);
+            if (timing) timing->rga_reused = reused;
+            return true;
+        }
+
+        bool encode_jpeg(int quality, std::vector<uint8_t>* output, FrameTiming* timing) const override {
             if (!output) return false;
             // One encoded result per immutable frame bounds memory and shares
             // work between subscribers and screenshots with matching quality.
@@ -142,7 +221,7 @@ public:
                 if (!encode_nv12_dma_to_jpeg(state_->slots[index_].block,
                                               state_->width, state_->height,
                                               state_->virtual_width, state_->virtual_height,
-                                              pts_, quality, &encoded)) return false;
+                                              pts_, quality, &encoded, 0, 0, 0, 0, timing)) return false;
                 jpeg_.swap(encoded);
                 quality_ = quality;
             }
@@ -152,18 +231,18 @@ public:
 
         bool encode_jpeg_crop(int quality, uint32_t x, uint32_t y,
                               uint32_t width, uint32_t height,
-                              std::vector<uint8_t>* output) const override {
-            std::lock_guard<std::mutex> lock(mutex_);
+                              std::vector<uint8_t>* output, FrameTiming* timing) const override {
             return encode_nv12_dma_to_jpeg(state_->slots[index_].block,
                                            state_->width, state_->height,
                                            state_->virtual_width, state_->virtual_height,
-                                           pts_, quality, output, x, y, width, height);
+                                           pts_, quality, output, x, y, width, height, timing);
         }
     private:
         std::shared_ptr<State> state_;
         size_t index_;
         uint64_t pts_;
         mutable std::mutex mutex_;
+        mutable const uint8_t* cpu_data_ = nullptr;
         mutable int quality_;
         mutable std::vector<uint8_t> jpeg_;
     };
@@ -210,6 +289,8 @@ public:
     bool system_acquired = false;
     Slot slots[kSlots];
     std::mutex mutex;
+    RgbScratch scratch;
+    std::mutex scratch_mutex;
 };
 
 FrameDmaPool::FrameDmaPool() : unavailable_(false) {}

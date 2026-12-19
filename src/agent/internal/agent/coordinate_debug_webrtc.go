@@ -250,6 +250,10 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		}
 		headers := videoFrameHeaders(meta, len(unit))
 		if control {
+			viewOnly := s.runtime.devicePermission.workerActive()
+			if viewOnly {
+				headers.Set("X-Frame-View-Only", "1")
+			}
 			if meta.ActiveWidth > 1 && meta.ActiveHeight > 1 &&
 				uint64(meta.ActiveX)+uint64(meta.ActiveWidth) <= uint64(meta.Width) &&
 				uint64(meta.ActiveY)+uint64(meta.ActiveHeight) <= uint64(meta.Height) {
@@ -257,7 +261,7 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 				headers.Set("X-Frame-Active-Y", strconv.FormatUint(uint64(meta.ActiveY), 10))
 				headers.Set("X-Frame-Active-Width", strconv.FormatUint(uint64(meta.ActiveWidth), 10))
 				headers.Set("X-Frame-Active-Height", strconv.FormatUint(uint64(meta.ActiveHeight), 10))
-				if tools := s.runtime.toolSnapshot(); tools != nil && tools.touchpadTurn != nil {
+				if tools := s.runtime.toolSnapshot(); !viewOnly && tools != nil && tools.touchpadTurn != nil {
 					tools.touchpadTurn.observeScreenshot(int(meta.ActiveWidth), int(meta.ActiveHeight))
 				}
 			}

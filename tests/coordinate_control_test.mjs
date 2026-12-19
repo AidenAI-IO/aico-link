@@ -11,6 +11,7 @@ function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pin
     const target = () => ({ listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } });
     for (const id of ['videoControlEnabled', 'videoControlStatus', 'videoNavigation', 'videoBack', 'videoHome', 'videoAppSwitch', 'videoPinchOverlay', 'videoPinchFirst', 'videoPinchSecond', 'videoPinchCenter']) nodes.set(id, {...target(), style:{}});
     nodes.get('videoControlEnabled').checked = true;
+    nodes.set('videoViewOnly', { hidden: true });
     const canvas = { ...target(), classList: { add() {}, remove() {} },
         getBoundingClientRect: () => ({ left: 10, top: 20, width: 960, height: 540 }),
         setPointerCapture(id) { captured = id; }, hasPointerCapture: id => captured === id,
@@ -43,6 +44,25 @@ function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pin
     return { remote, nodes, canvas, document, window, requests, sockets, timers, frame, pointer, ack, ready,
         advance(ms) { now += ms; }, get status() { return nodes.get('videoControlStatus').textContent; } };
 }
+
+test('worker frames keep playback view-only until a new controllable frame arrives', () => {
+    const app = setup();
+    app.frame({ 'x-frame-view-only': '1' });
+    assert.ok(app.sockets[0].closed);
+    assert.equal(app.nodes.get('videoViewOnly').hidden, false);
+    assert.equal(app.nodes.get('videoNavigation').hidden, true);
+    app.advance(1500);
+    app.frame({ 'x-frame-view-only': '1' });
+    app.pointer('pointerdown');
+    assert.equal(app.sockets.length, 1);
+    assert.equal(app.requests.length, 0);
+    app.frame({ 'x-frame-seq': '45' });
+    assert.equal(app.nodes.get('videoViewOnly').hidden, true);
+    assert.equal(app.sockets.length, 2);
+    app.ready();
+    app.pointer('pointerdown');
+    assert.equal(app.requests[0].frame_seq, '45');
+});
 
 test('single click sends down immediately and exactly one up with pinned CSS mapping', () => {
     const app = setup();

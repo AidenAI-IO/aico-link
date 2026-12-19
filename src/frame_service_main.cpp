@@ -4,6 +4,7 @@
 #include "frame_capture_manager.h"
 #include "frame_service_defaults.h"
 #include "frame_service_server.h"
+#include "rockit_system.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -25,8 +26,7 @@ struct Options {
     Options() : socket_path("/tmp/frame_service.sock"),
                 ring_size(aico::kDefaultFrameServiceRingSize),
                 fps(aico::kDefaultFrameServiceFps),
-                warmup_frames(-1),
-                keep_streamon(false),
+                warmup_frames(0),
                 auto_subdev(false) {
         aico_demo::set_default_camera_config(&camera);
         // A uniformly black or single-colour phone screen is a valid
@@ -54,7 +54,6 @@ struct Options {
     size_t ring_size;
     double fps;
     int warmup_frames;
-    bool keep_streamon;
     bool auto_subdev;
     aico::CameraConfig camera;
 };
@@ -65,12 +64,10 @@ void usage(const char* program) {
             "[--pixel-format FMT] [--subdev PATH|--auto-subdev] [--edid PATH] [--ring-size N] "
             "[--fps N] [--no-hdmi-sync] [--force-trigger|--no-force-trigger] "
             "[--warmup-frames N] "
-            "[--keep-streamon|--pause-between-captures] "
             "[--allow-uniform-frames|--reject-uniform-frames] "
             "[--require-exact-resolution|--allow-resolution-mismatch]\n"
             "  --ring-size and --fps are accepted for compatibility but ignored in on-demand mode.\n"
-            "  --warmup-frames defaults to 6 with --keep-streamon and 0 with "
-            "--pause-between-captures.\n",
+            "  --warmup-frames defaults to 0 additional frames after STREAMON.\n",
             program);
 }
 
@@ -127,10 +124,10 @@ bool parse_options(int argc, char** argv, Options* options) {
         } else if (arg == "--warmup-frames" && i + 1 < argc) {
             if (!parse_int_arg(argv[++i], &options->warmup_frames) ||
                 options->warmup_frames < 0) return false;
-        } else if (arg == "--keep-streamon") {
-            options->keep_streamon = true;
-        } else if (arg == "--pause-between-captures") {
-            options->keep_streamon = false;
+        } else if (arg == "--keep-streamon" || arg == "--pause-between-captures") {
+            // Older rootfs launchers always pass one of these. Only live
+            // sessions and video subscriptions now control continuous capture.
+            continue;
         } else if (arg == "--allow-uniform-frames") {
             options->camera.reject_uniform_frames = false;
         } else if (arg == "--reject-uniform-frames") {
@@ -152,10 +149,6 @@ bool parse_options(int argc, char** argv, Options* options) {
             return false;
         }
     }
-    if (options->warmup_frames < 0) {
-        options->warmup_frames =
-            aico::default_frame_service_warmup_frames(options->keep_streamon);
-    }
     options->sync();
     return true;
 }
@@ -174,6 +167,11 @@ int main(int argc, char** argv) {
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 
+    // RK_MPI_SYS_Exit joins a log monitor that can block in inotify_read.
+    // Never do that on last-video disconnect or from a static destructor.
+    // The DMA pools and VENC channels still have their normal scoped owners.
+    aico::retain_rockit_system_for_process();
+
     aico::FrameServiceServer server(options.socket_path.c_str(), options.ring_size);
     if (server.start() != aico::FrameServiceStatus::OK) {
         AICO_LOG_ERROR("server", "socket_start_failed",
@@ -184,9 +182,7 @@ int main(int argc, char** argv) {
     aico::FrameCameraCaptureSource source(options.camera);
     aico::FrameCaptureManagerOptions manager_options;
     manager_options.warmup_frames = options.warmup_frames;
-    manager_options.keep_streamon = options.keep_streamon;
-    // Keep hot-plug recovery responsive while bounding retries and log volume
-    // when a board boots without an HDMI source.
+    // Bound hot-plug retries while capture is requested. Idle never probes.
     manager_options.recovery_initial_backoff_ms = 1000;
     manager_options.recovery_max_backoff_ms = 5000;
     manager_options.recovery_idle_max_backoff_ms = 10000;
@@ -216,11 +212,19 @@ int main(int argc, char** argv) {
     }
 
     AICO_LOG_INFO("server", "listening",
-                   "socket_path=%s capture_mode=on_demand warmup_frames=%d keep_streamon=%d reject_uniform_frames=%d deprecated_fps=%.3f",
+                   "socket_path=%s capture_mode=on_demand warmup_frames=%d reject_uniform_frames=%d deprecated_fps=%.3f",
                    options.socket_path.c_str(), options.warmup_frames,
-                   options.keep_streamon ? 1 : 0,
                    options.camera.reject_uniform_frames ? 1 : 0, options.fps);
     while (!g_quit) {
+        if (server.capture_watchdog().status() == aico::FrameCaptureWatchdog::Status::Restart) {
+            // A stuck SDK call cannot service request_restart() or join().
+            // Bypass locks/destructors and let systemd Restart=on-failure
+            // replace the process, not just the UDS listener.
+            static const char message[] = "frame_service: capture worker stalled for 30s; exiting for restart\n";
+            const ssize_t ignored = write(STDERR_FILENO, message, sizeof(message) - 1);
+            (void)ignored;
+            _exit(EXIT_FAILURE);
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 

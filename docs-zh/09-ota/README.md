@@ -38,10 +38,10 @@ boot/rootfs A/B 槽位，每个 rootfs 槽位 1792 MiB，OTA 清单 schema 版�
 
 - OTA 不更新 `env`、`idblock` 或 `uboot`；它们只能通过工厂烧录或 USB 恢复更新。
 - OTA 只写入非活动槽位的 `boot_*` 和 `rootfs_*`。
-- 专用的 300 MiB `ota` 分区挂载在 `/userdata/ota`，用于存储 OTA 状态、下载缓存和健康标记。出厂配置仍保存在持久化 userdata 文件系统中的 `/userdata/debian/ota/config.json`。
+- `ota` 分区占用 `userdata` 之后的全部 eMMC 空间，挂载在 `/userdata/ota`，用于存储 OTA 状态、下载缓存和健康标记。出厂配置仍保存在持久化 userdata 文件系统中的 `/userdata/debian/ota/config.json`。
 - `boot_a.img` 和 `boot_b.img` 包含不同的槽位 bootargs；清单必须使用对应槽位的 boot 资源。
 - 当缺少出厂基线，或清单签名/哈希校验失败时，设备必须按故障关闭（fail closed）原则拒绝继续。
-- 除非 `/userdata/ota` 是以 `/dev/disk/by-partlabel/ota` 为根的 ext4 挂载，否则 OTA 命令会直接拒绝执行（fail closed）；并且要求实际可用空间足以容纳剩余下载内容再加 16 MiB 余量。对于当前的 300 MiB 分区，`debian_build.sh` 还会将目标槽位的下载集合上限设为 254 MiB。
+- 除非 `/userdata/ota` 是以 `/dev/disk/by-partlabel/ota` 为根的 ext4 挂载，否则 OTA 命令会直接拒绝执行（fail closed）；并且要求实际可用空间足以容纳剩余下载内容再加 16 MiB 余量。`debian_build.sh` 根据[最低 eMMC 容量](no-space-plan.md)将每个目标槽位的下载总量限制为 641 MiB。
 
 ## 常用命令
 

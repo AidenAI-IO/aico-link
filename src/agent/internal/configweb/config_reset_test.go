@@ -60,9 +60,8 @@ keep_streamon = true
 	if storage["mount_point"] != "/mnt/sdcard" {
 		t.Fatalf("storage = %#v", storage)
 	}
-	frame := grouped["advanced_settings"].(map[string]any)["hardware"].(map[string]any)["frame_service"].(map[string]any)
-	if frame["keep_streamon"] != true {
-		t.Fatalf("frame_service = %#v", frame)
+	if strings.Contains(string(reset), "frame_service") {
+		t.Fatal("handoff retained the obsolete capture setting")
 	}
 	if err := validateCanonicalConfigBackup(reset); err != nil {
 		t.Fatal(err)

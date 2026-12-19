@@ -30,6 +30,36 @@ uint32_t le32_at(const std::vector<uint8_t>& bytes, size_t off) {
            (static_cast<uint32_t>(bytes[off + 3]) << 24);
 }
 
+TEST_CASE("progress features sample the cropped NV12 planes before marking") {
+    const unsigned stride = 224, height = 416;
+    std::vector<uint8_t> image(stride*height*3/2, 0);
+    auto* uv = image.data() + stride*height;
+    aico::FrameNV12View view{image.data(), uv, 208, 404, stride};
+    FrameMetadata jpeg{};
+    jpeg.width = 200;
+    jpeg.height = 400;
+    jpeg.crop_x = 4;
+    jpeg.crop_y = 2;
+    REQUIRE(aico::crop_nv12_view(&view, jpeg));
+    image[34*stride+4] = 101;
+    image[34*stride+5] = 250; // skipped
+    uv[17*stride+4] = 42;
+    uv[17*stride+5] = 93;
+    image[2*stride+11] = 155; // top edge of the clipped ring, dx=7
+    std::vector<uint8_t> features;
+    aico::sample_progress(view, 0, 0, &features);
+    REQUIRE(features.size() == 40*80*12 + 11*11 - 7*7);
+    CHECK(le32_at(features, 0) == 101);
+    CHECK(le32_at(features, 4) == 42);
+    CHECK(le32_at(features, 8) == 93);
+    CHECK(features[40*80*12] == 155);
+    std::vector<uint8_t> canvas;
+    aico::copy_nv12_view(view, &canvas);
+    REQUIRE(canvas.size() == 200*400*3/2);
+    CHECK(canvas[32*200] == 101);
+    CHECK(canvas[200*400+16*200] == 42);
+}
+
 uint32_t be32_at(const std::vector<uint8_t>& bytes, size_t off) {
     return (static_cast<uint32_t>(bytes[off]) << 24) |
            (static_cast<uint32_t>(bytes[off + 1]) << 16) |
@@ -356,6 +386,12 @@ TEST_CASE("dark portrait screen keeps portrait when the sampled border score tie
     CHECK(resolved.crop_y == 0);
     CHECK(resolved.crop_height == height);
     CHECK(resolved.crop_width < 520);
+    aico::FrameLumaView view{frame.data(), width * height, width, 1};
+    FrameMetadata dma;
+    REQUIRE(aico::resolve_luma_crop(metadata, view, 440, 956, &dma));
+    check_crop_metadata_matches(resolved, dma);
+    --view.bytes;
+    CHECK_FALSE(aico::resolve_luma_crop(metadata, view, 440, 956, &dma));
 }
 
 TEST_CASE("dark landscape screen keeps landscape when the sampled border score ties") {

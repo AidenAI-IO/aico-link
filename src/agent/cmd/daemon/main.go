@@ -225,10 +225,6 @@ func main() {
 	if err := runtime.StartStorageMonitor(); err != nil {
 		logging.Warnf("agent", "storage_monitor", "startup check failed: %v", err)
 	}
-	if err := runtime.PrimeScreenMappingOnStartup(context.Background()); err != nil {
-		logging.Warnf("agent", "init", "screen mapping prime failed: %v", err)
-	}
-
 	// Install tools before any Worker can start. Start queued occurrences
 	// only once the input lifecycle has attached the persistent EventQueue.
 	startRoutines, err := runtime.PrepareRoutines()
@@ -890,6 +886,7 @@ func runVoiceSession(cfg agent.Config, dialog audioDialogRunner, runtime *agent.
 // runVoiceSessionWithReports runs a Classic voice session that also tells task
 // results while it listens. Without reports it only converses.
 func runVoiceSessionWithReports(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, events chan voiceEvent, reports *classicSessionReports) (exit bool) {
+	defer runtime.BeginUserCapture()()
 	maxTurns := cfg.VoiceMaxTurns
 	turns := 0
 	firstTurn := true

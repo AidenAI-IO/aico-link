@@ -2,15 +2,12 @@ package configweb
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -318,13 +315,6 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, "agent config update omitted persisted state")
 		return
 	}
-	frameServiceChanged := containsAnyString(changed,
-		"frame_service.keep_streamon",
-		"advanced_settings.hardware.frame_service.keep_streamon",
-	)
-	if frameServiceChanged {
-		s.frameApplyPending = true
-	}
 	_, storageRequested := object["storage"]
 	if hasConfigPathPrefixAny(changed, "storage", "storage_settings.storage") || storageRequested {
 		s.storageApplyPending = true
@@ -366,21 +356,20 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		apply = string(agent.MaxApplyLevel(agent.ApplyLevel(apply), agent.ApplyReboot))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                              true,
-		"config":                          update["config"],
-		"persisted":                       persisted,
-		"applied":                         applied,
-		"pending":                         pending,
-		"state":                           payload["state"],
-		"revision":                        revision,
-		"changed_paths":                   changed,
-		"reboot_required":                 rebootRequired,
-		"reboot_reasons":                  update["reboot_reasons"],
-		"apply":                           apply,
-		"apply_reasons":                   update["apply_reasons"],
-		"agent_restart_scheduled":         false,
-		"frame_service_restart_scheduled": frameServiceChanged,
-		"message":                         message,
+		"ok":                      true,
+		"config":                  update["config"],
+		"persisted":               persisted,
+		"applied":                 applied,
+		"pending":                 pending,
+		"state":                   payload["state"],
+		"revision":                revision,
+		"changed_paths":           changed,
+		"reboot_required":         rebootRequired,
+		"reboot_reasons":          update["reboot_reasons"],
+		"apply":                   apply,
+		"apply_reasons":           update["apply_reasons"],
+		"agent_restart_scheduled": false,
+		"message":                 message,
 	})
 }
 
@@ -435,97 +424,29 @@ func (s *Server) handlePutLocale(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// applyConfigServices serializes service replacement while keeping configMu
-// available to status requests during slow frame-service restarts.
+// Keep configMu available to status requests during storage reconfiguration.
 func (s *Server) applyConfigServices() error {
 	s.configServiceMu.Lock()
 	defer s.configServiceMu.Unlock()
 
 	s.configMu.Lock()
-	framePending := s.frameApplyPending
 	storagePending := s.storageApplyPending
-	if framePending {
-		s.frameApplyPending = false
-	}
-	if storagePending {
-		s.storageApplyPending = false
-	}
+	s.storageApplyPending = false
 	s.configMu.Unlock()
 
-	var failures []string
-	if framePending {
-		if err := s.restartFrameService(); err != nil {
-			failures = append(failures, err.Error())
-			s.configMu.Lock()
-			s.frameApplyPending = true
-			s.configMu.Unlock()
-		}
-	}
+	var err error
 	if storagePending {
-		if err := s.reconfigureStorage(); err != nil {
-			failures = append(failures, err.Error())
-			s.configMu.Lock()
-			s.storageApplyPending = true
-			s.configMu.Unlock()
-		}
+		err = s.reconfigureStorage()
 	}
 	s.configMu.Lock()
-	s.configApplyError = strings.Join(failures, "; ")
-	s.configApplyErrorRevision = 0
-	applyError := s.configApplyError
-	s.configMu.Unlock()
-	if applyError != "" {
-		return fmt.Errorf("%s", applyError)
-	}
-	return nil
-}
-
-func (s *Server) restartFrameService() error {
-	path := strings.TrimSpace(s.options.FrameServiceInitScript)
-	if path == "" {
-		return fmt.Errorf("frame service init script path is empty")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "restart")
-	cmd.Env = append(os.Environ(), "AGENT_CONFIG="+s.options.AgentConfigPath)
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("frame service restart: %w", ctx.Err())
-		}
-		if _, ok := err.(*exec.ExitError); ok {
-			return fmt.Errorf("frame service restart: %w", err)
-		}
-		cmd = exec.CommandContext(ctx, "/bin/sh", path, "restart")
-		cmd.Env = append(os.Environ(), "AGENT_CONFIG="+s.options.AgentConfigPath)
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("frame service restart: %w", err)
-		}
-	}
-	cfg, err := agent.LoadRuntimeConfig(s.options.AgentConfigPath)
+	s.configApplyError = ""
 	if err != nil {
-		return fmt.Errorf("read frame service config: %w", err)
+		s.storageApplyPending = true
+		s.configApplyError = err.Error()
 	}
-	return waitForFrameService(ctx, cfg.HID.FrameSocketOrDefault())
-}
-
-func waitForFrameService(ctx context.Context, socket string) error {
-	// The init script launches a watchdog before the HDMI service starts.
-	// TC358743 EDID negotiation alone takes several seconds.
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		conn, err := (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(ctx, "unix", socket)
-		if err == nil {
-			_ = conn.Close()
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("frame service not ready: %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
+	s.configApplyErrorRevision = 0
+	s.configMu.Unlock()
+	return err
 }
 
 func stringSlice(value any) []string {
@@ -559,27 +480,9 @@ func uint64Value(value any) uint64 {
 	}
 }
 
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
 func hasConfigPathPrefix(values []string, prefix string) bool {
 	for _, value := range values {
 		if value == prefix || strings.HasPrefix(value, prefix+".") {
-			return true
-		}
-	}
-	return false
-}
-
-func containsAnyString(values []string, targets ...string) bool {
-	for _, target := range targets {
-		if containsString(values, target) {
 			return true
 		}
 	}

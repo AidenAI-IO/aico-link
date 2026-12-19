@@ -59,6 +59,26 @@ TEST_CASE("RK628 snapshots read sparse register ranges and decode live lock and 
     CHECK(snapshot.vtotal == 1125);
     CHECK(snapshot.clock_count == 2985);
     CHECK(snapshot.avi_vic == 16);
+
+    auto recovered = snapshot;
+    recovered.clock_count++;
+    CHECK(aico::rk628_same_locked_mode(snapshot, recovered));
+    SUBCASE("lock dropped during sample") { recovered.scdc_after = 0x700; }
+    SUBCASE("receiver still training") { recovered.scdc_before = 0; }
+    SUBCASE("same dimensions, different frame rate") { recovered.clock_count = 1492; }
+    SUBCASE("changed total timing") { recovered.htotal = 2640; }
+    SUBCASE("different AVI mode") { recovered.avi_vic = 31; }
+    CHECK_FALSE(aico::rk628_same_locked_mode(snapshot, recovered));
+}
+
+TEST_CASE("Only a complete loss of both locks and timing can skip RK628 stream resume") {
+    aico::Rk628SignalSnapshot signal;
+    CHECK(aico::rk628_signal_absent(signal));
+    SUBCASE("clock present") { signal.clock_count = 2985; }
+    SUBCASE("measured input") { signal.width = 1920; }
+    SUBCASE("training") { signal.scdc_after = 0x100; }
+    SUBCASE("transient lock") { signal.scdc_before = 0xf00; }
+    CHECK_FALSE(aico::rk628_signal_absent(signal));
 }
 
 TEST_CASE("RK628 diagnostics reject invalid layouts and preserve the previous snapshot on read errors") {

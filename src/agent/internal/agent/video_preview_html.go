@@ -65,7 +65,8 @@ const videoPreviewHTML = `<!DOCTYPE html>
 <p class="video-intro">Click, double-click, hold or drag directly on the phone image. Pinch with two fingers on your trackpad to zoom at the cursor. For mouse zoom, place the cursor at the desired center, hold Option (Alt) to lock it, then left-drag to move both fingers around the yellow center marker. Release Option or the mouse to lift both fingers. Right-click opens the context action (a long press on touch devices). Escape cancels held fingers. Black bars are excluded. For an iPhone in landscape, calibrate its direction in coordinate debug first.</p>
 <p class="video-status" id="videoControlStatus" role="status">Control is off.</p>
 <p class="video-stats" id="videoStats" role="status">Waiting for frames…</p>
-<div class="video-stage"><div class="video-surface"><video id="videoCanvas" aria-label="Live HDMI video" autoplay muted playsinline disablepictureinpicture></video><div id="videoPinchOverlay" class="video-pinch-overlay" aria-hidden="true" hidden><span id="videoPinchFirst" class="video-pinch-dot"></span><span id="videoPinchSecond" class="video-pinch-dot"></span><span id="videoPinchCenter" class="video-pinch-center"></span></div></div></div>
+<div class="video-stage"><div class="video-surface"><video id="videoCanvas" aria-label="Live HDMI video" autoplay muted playsinline disablepictureinpicture></video><div id="videoPinchOverlay" class="video-pinch-overlay" aria-hidden="true" hidden><span id="videoPinchFirst" class="video-pinch-dot"></span><span id="videoPinchSecond" class="video-pinch-dot"></span><span id="videoPinchCenter" class="video-pinch-center"></span></div>
+<span id="videoViewOnly" role="status" hidden>Agent in control · View only</span></div></div>
 </section>
 </main>
 <script src="/web-ui/scripts/coordinate-control.js"></script>

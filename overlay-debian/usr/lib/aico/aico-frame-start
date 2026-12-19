@@ -3,7 +3,6 @@ set -eu
 
 binary=${FRAME_SERVICE_BIN:-/usr/lib/aico/frame_service}
 socket=${SOCKET_PATH:-/run/frame_service/frame_service.sock}
-agent_config=${AGENT_CONFIG:-/userdata/agent/agent.toml}
 fps=${FRAME_SERVICE_FPS:-30}
 width=${FRAME_SERVICE_WIDTH:-1920}
 height=${FRAME_SERVICE_HEIGHT:-1080}
@@ -26,22 +25,6 @@ detect_subdev() {
         esac
     done
     return 1
-}
-
-configured_keep_streamon() {
-    [ -r "${agent_config}" ] || {
-        echo 0
-        return
-    }
-    value=$(awk '
-        /^[[:space:]]*\[advanced_settings\.hardware\.frame_service\][[:space:]]*$/ { in_section = 1; next }
-        /^[[:space:]]*\[/ { in_section = 0 }
-        in_section && $1 == "keep_streamon" && $2 == "=" { print $3; exit }
-    ' "${agent_config}")
-    case "${value}" in
-        true|1) echo 1 ;;
-        *) echo 0 ;;
-    esac
 }
 
 # Do not make the HDMI bridge a systemd start-up prerequisite.  A bridge can be
@@ -141,11 +124,6 @@ fi
 [ -z "${width}" ] || set -- "$@" --width "${width}"
 [ -z "${height}" ] || set -- "$@" --height "${height}"
 [ -z "${warmup_frames}" ] || set -- "$@" --warmup-frames "${warmup_frames}"
-if [ "$(configured_keep_streamon)" = 1 ]; then
-    set -- "$@" --keep-streamon
-else
-    set -- "$@" --pause-between-captures
-fi
 if [ "${allow_uniform_frames}" = 1 ]; then
     set -- "$@" --allow-uniform-frames
 else

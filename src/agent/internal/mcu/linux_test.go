@@ -142,17 +142,38 @@ func TestLinuxSerialPTY(t *testing.T) {
 	if _, err := io.ReadFull(port, got); err != nil || !bytes.Equal(got, wire) {
 		t.Fatalf("RX %x %v", got, err)
 	}
+	// With no RX traffic the reader should stay parked, without holding
+	// the TX lock. Closing the port must release it on link teardown.
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := port.Read(got)
+		readDone <- err
+	}()
+	select {
+	case err := <-readDone:
+		t.Fatalf("idle read returned before data or close: %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
 	if _, err := port.Write(wire); err != nil {
 		t.Fatal(err)
 	}
 	_ = master.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := io.ReadFull(master, got); err != nil || !bytes.Equal(got, wire) {
-		t.Fatalf("TX %x %v", got, err)
+	tx := make([]byte, len(wire))
+	if _, err := io.ReadFull(master, tx); err != nil || !bytes.Equal(tx, wire) {
+		t.Fatalf("TX %x %v", tx, err)
 	}
 	if err := DrainSerial(port); err != nil {
 		t.Fatal(err)
 	}
 	port.Close()
+	select {
+	case err := <-readDone:
+		if err == nil {
+			t.Fatal("blocked read succeeded on close")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("close did not interrupt the idle reader")
+	}
 	if _, err := port.Read(got); err == nil {
 		t.Fatal("closed serial read accepted")
 	}

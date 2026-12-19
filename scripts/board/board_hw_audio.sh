@@ -35,7 +35,7 @@ Measures the board's audio hardware:
     per frequency (300 Hz .. 6 kHz), response spread and round-trip latency
   - the same loopback through audio_service (the product playback path,
     including the speaker amplifier enable) and the volume curve
-  - the audio_service recording path (VQE/DTLN processing)
+  - the audio_service recording path (VQE/AEC processing)
   - with --interactive: a spoken-voice capture played back for listening
 
 Options:

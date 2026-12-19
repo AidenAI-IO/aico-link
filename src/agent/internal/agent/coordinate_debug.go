@@ -111,6 +111,12 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		http.Error(w, `{"ok":false,"error":"touch_gesture tool unavailable"}`, http.StatusServiceUnavailable)
 		return
 	}
+	release, _, _ := s.runtime.devicePermission.tryAcquire("")
+	if release == nil {
+		writeCoordinateDebugTapError(w, http.StatusConflict, "device input is busy")
+		return
+	}
+	defer release()
 	currentScreen := s.coordinateDebugScreen()
 	mappingState := screen.ScreenMappingState{}
 	if currentScreen != nil {

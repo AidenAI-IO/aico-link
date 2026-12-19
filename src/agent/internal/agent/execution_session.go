@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"aico-agent/internal/agent/agentpath"
@@ -25,6 +26,43 @@ import (
 // execution engine reused by Worker sessions, embedders and component tests.
 func NewUserAgent(cfg Config) (*Runtime, error) {
 	return newRuntime(cfg, (*Runtime).initializeUserAgent)
+}
+
+type userSessionCapture struct {
+	mu     sync.Mutex
+	users  int
+	cancel context.CancelFunc
+}
+
+// BeginUserCapture spans a conversation, not a provider connection or a GUI
+// worker. A standalone Classic turn owns its session; turns inside a continuous
+// voice conversation share the outer session's socket.
+func (r *Runtime) BeginUserCapture() func() {
+	if r == nil {
+		return func() {}
+	}
+	cfg := r.ConfigSnapshot()
+	if cfg.EnvironmentBridge.Enabled || cfg.Benchmark.RealtimeText {
+		return func() {}
+	}
+	c := &r.userCapture
+	c.mu.Lock()
+	if c.users == 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		c.cancel = cancel
+		go NewFrameServiceClient(cfg.HID.FrameSocketOrDefault()).MaintainCapture(ctx)
+	}
+	c.users++
+	c.mu.Unlock()
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.users--
+		if c.users == 0 {
+			c.cancel()
+			c.cancel = nil
+		}
+	})
 }
 
 func (r *Runtime) executionSessionFolder() string {
@@ -73,6 +111,7 @@ func (r *Runtime) initializeUserAgent() error {
 	r.contextManager = nil
 	r.userController = useragent.New[RunRequest, RunResult](userAgentMode(r.ConfigSnapshot()))
 	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
+		defer r.BeginUserCapture()()
 		r.classicTurns.Add(1)
 		defer r.classicTurns.Add(1)
 		return r.runOwned(ctx, req)

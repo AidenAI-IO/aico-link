@@ -130,10 +130,8 @@ and host port; it is not explained by the descriptor fix.
 Configuration: `/etc/aico_frame_service.conf`
 
 The unit starts `/usr/lib/aico/aico-frame-start`, which selects the HDMI
-bridge, applies EDID and trigger policy, reads
-`[advanced_settings.hardware.frame_service].keep_streamon` from
-`/userdata/agent/agent.toml`, and
-executes `/usr/lib/aico/frame_service`.
+bridge, applies EDID and trigger policy, and executes `/usr/lib/aico/frame_service`.
+User Agent sessions and video subscriptions control continuous capture over UDS.
 
 ```bash
 systemctl start aico-frame.service
@@ -149,7 +147,7 @@ capture and preserves the choice in userdata across reboots. See
 [RK628 input modes](../03-hardware/rk628f-adaptation.md#persistent-input-mode).
 
 
-The service retries indefinitely when HDMI is not ready. Its persistent output
+The service retries HDMI only while capture is requested, never while idle. Its persistent output
 is `/var/log/frame_service/frame_service.log`.
 
 ## Audio Service
@@ -393,7 +391,7 @@ The systemd unit executes:
 /usr/lib/aico/agent config-web --bind=0.0.0.0 --port=80 --config=/userdata/agent/agent.toml --wifi-config=/userdata/debian/wifi/wpa_supplicant-wlan0.conf --wifi-interface=wlan0 --wifi-backend=systemd-networkd --system-env=/userdata/system/env --web-root=/usr/share/aico/config-web
 ```
 
-Config Web uses Debian control helpers for Agent and frame-service restarts.
+Config Web uses a Debian control helper for Agent restarts.
 It never invokes a SysV service script.
 
 ## System Environment

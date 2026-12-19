@@ -6,10 +6,6 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <unistd.h>
-#include <cstdlib>
-#include <cstring>
-#include <pthread.h>
-#include <sched.h>
 
 namespace aico {
 
@@ -151,12 +147,7 @@ void AudioRecordSession::apply_capture_gain(std::vector<uint8_t>& pcm) const {
     }
 }
 
-bool AudioRecordSession::start(std::shared_ptr<AudioDenoiser> denoiser) {
-    denoiser_ = std::move(denoiser);
-    if (denoiser_) {
-        denoiser_->reset();
-        AICO_LOG_INFO("recording", "dtln_enabled", "rate=16000 hop=128 delay_samples=384");
-    }
+bool AudioRecordSession::start() {
     AudioConfig cfg = hardware_capture_config();
     if (cfg.sample_rate != static_cast<int>(fmt_.sample_rate)) {
         AICO_LOG_INFO("recording", "capture_rate_resampled",
@@ -231,19 +222,7 @@ void AudioRecordSession::maybe_update_hw_sample_rate(uint64_t timestamp_us,
 }
 
 void AudioRecordSession::enqueue_pcm(std::vector<uint8_t> chunk) {
-    if (denoiser_ && !denoiser_->active() && !denoise_failure_logged_) {
-        AICO_LOG_WARN("recording", "dtln_failed", "fallback=vqe error=%s",
-                      denoiser_->error().c_str());
-        denoise_failure_logged_ = true;
-    }
     if (chunk.empty()) return;
-    if (denoiser_ && fmt_.sample_rate != 16000) {
-        // DTLN runs before the existing 16 -> 24 kHz provider conversion.
-        std::vector<int16_t> samples(chunk.size() / 2);
-        std::memcpy(samples.data(), chunk.data(), samples.size() * sizeof(int16_t));
-        chunk = convert_to_target_mono_pcm16(samples.data(), samples.size(), 1,
-                                             16000, static_cast<int>(fmt_.sample_rate));
-    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (queue_.size() < kMaxQueueChunks) {
         queue_.push(std::move(chunk));
@@ -252,16 +231,6 @@ void AudioRecordSession::enqueue_pcm(std::vector<uint8_t> chunk) {
 }
 
 void AudioRecordSession::capture_loop() {
-    if (denoiser_) {
-        const char* setting = std::getenv("AUDIO_SERVICE_CAPTURE_RT_PRIORITY");
-        const int priority = setting ? std::atoi(setting) : 10;
-        if (priority > 0 && priority <= 99) {
-            sched_param param = {};
-            param.sched_priority = priority;
-            const int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
-            if (rc != 0) AICO_LOG_WARN("recording", "capture_rt_unavailable", "error=%d", rc);
-        }
-    }
     int consecutive_failures = 0;
 
     while (!stopped_.load()) {
@@ -274,7 +243,6 @@ void AudioRecordSession::capture_loop() {
                                static_cast<unsigned long long>(session_id_),
                                consecutive_failures);
                 capture_.stop();
-                if (denoiser_) enqueue_pcm(denoiser_->finish());
                 AudioConfig cfg = hardware_capture_config();
                 if (!capture_.init(cfg)) {
                     AICO_LOG_ERROR("recording", "capture_reinit_failed", "session_id=%llu",
@@ -327,13 +295,9 @@ void AudioRecordSession::capture_loop() {
 
             std::vector<uint8_t> chunk = convert_to_target_mono_pcm16(
                 src, total_samples, hw_channels_, hw_sample_rate_,
-                denoiser_ ? 16000 : static_cast<int>(fmt_.sample_rate));
-            // Release the hardware buffer before running four NPU graphs.
+                static_cast<int>(fmt_.sample_rate));
             capture_.release_frame();
             apply_capture_gain(chunk);
-            if (denoiser_) {
-                chunk = denoiser_->process(chunk);
-            }
             enqueue_pcm(std::move(chunk));
             continue;
         }
@@ -341,8 +305,7 @@ void AudioRecordSession::capture_loop() {
     }
 
     capture_.stop();
-    if (denoiser_) enqueue_pcm(denoiser_->finish());
-    // EOF is visible only after the delayed DTLN tail has been queued.
+    // The last in-flight frame must reach the queue before EOF.
     {
         std::lock_guard<std::mutex> lock(mutex_);
         capture_done_.store(true);

@@ -75,6 +75,7 @@ type Runtime struct {
 	userConversationID      string
 	userEngineEpoch         atomic.Uint64
 	classicTurns            atomic.Uint64
+	userCapture             userSessionCapture
 	config                  Config
 	configReloadMu          sync.Mutex
 	configOperations        sync.RWMutex
@@ -124,6 +125,7 @@ type Runtime struct {
 	storage                 *StorageManager
 	screenState             *screen.ScreenState
 	deviceCLIFocus          deviceCLIFocusMemory
+	waitReference           atomic.Pointer[waitReference]
 	phoneBridge             *PhoneBridge
 	storageMonitor          *StorageMonitor
 	ttsManager              *tts.ProviderManager
@@ -1840,7 +1842,7 @@ func (r *Runtime) uiGroundingEnabled() bool {
 // A steer runs between tool calls and can reuse the current Classic lease.
 // Before the first device command, borrow permission only for the capture.
 // GUI Workers already own their device for the execution segment.
-func (r *Runtime) readStateScreenshot(tool langtools.Tool, ground bool) (string, error) {
+func (r *Runtime) readStateScreenshot(ctx context.Context, tool langtools.Tool, ground bool) (string, error) {
 	if r.userController != nil && !r.activeClassicLease.held() {
 		release, _, _ := r.devicePermission.tryAcquire("")
 		if release == nil {
@@ -1851,9 +1853,9 @@ func (r *Runtime) readStateScreenshot(tool langtools.Tool, ground bool) (string,
 	if fastTool, ok := tool.(interface {
 		CallWithoutStartupWait(context.Context, bool) (string, error)
 	}); ok {
-		return fastTool.CallWithoutStartupWait(context.Background(), ground)
+		return fastTool.CallWithoutStartupWait(ctx, ground)
 	}
-	return tool.Call(context.Background(), "{}")
+	return tool.Call(ctx, "{}")
 }
 
 // captureStateScreenshot captures the screenshot attached to a user turn and,
@@ -1871,7 +1873,9 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		return nil, nil
 	}
 
-	output, err := r.readStateScreenshot(screenshotTool, tools.UIGroundingEnabled())
+	r.waitReference.Store(nil)
+	var sample progressSample
+	output, err := r.readStateScreenshot(withProgressSample(context.Background(), &sample, nil), screenshotTool, tools.UIGroundingEnabled())
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot unavailable: %v", err)
@@ -1897,6 +1901,7 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		return nil, nil
 	}
 	attachment.Source = messages.AttachmentSourceScreenshotObservation
+	r.rememberWaitReference(tools, sample, sample.plain)
 	return &attachment, observation.Result.Grounding
 }
 

@@ -98,7 +98,6 @@ creating another top-level section.
 - [`[voice_settings.classic.audio]`](#voice_settingsclassicaudio)
 - [`[voice_settings.realtime]`](#voice_settingsrealtime)
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
-- [`[advanced_settings.hardware.frame_service]`](#advanced_settingshardwareframe_service)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
@@ -117,8 +116,7 @@ and [status API](../04-services/device-management-api.md#configuration-save-resp
 Mode, model/provider, audio/VAD, and hardware-client changes rebuild the affected
 components after current work drains. Ordinary limits and policies apply to
 subsequent work. USB pointer descriptor and keyboard layout changes remain
-pending across Agent restarts until an explicit board reboot; changing `frame_service.keep_streamon`
-restarts only the frame service. Every queued application logs one outcome line
+pending across Agent restarts until an explicit board reboot. Every queued application logs one outcome line
 to `log/agent.log`: `config_applied` with the applied revision and duration, or
 `config_apply_failed` with the error. Editing the TOML outside Config Web
 requires an explicit reload request or service restart; there is no file watcher.
@@ -241,7 +239,6 @@ The page renders the following config sections. The Language & Time Zone control
 - `[voice_settings.classic.audio]`: socket, sample_rate, channels, bit_width, backend, mic_sensitivity
 - `[voice_settings.classic.audio_archive]`: optional STT recording archive settings
 - `[voice_settings.realtime]`: selected realtime provider and session options
-- `[advanced_settings.hardware.frame_service]`: whether Frame Service keeps capture STREAMON between screenshots
 - `[memory_settings.screen]`: GPIO capture and Screen Memory retention
 - `[memory_settings.notification]`: notification retention and expiration policies
 - `[advanced_settings.log]`: LLM HTTP log retention
@@ -1176,12 +1173,6 @@ for both task reports and voice notifications, without another user turn.
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |
-
-## `[advanced_settings.hardware.frame_service]`
-
-| Field | Default | Description |
-| --- | --- | --- |
-| `keep_streamon` | `false` | When `true`, Frame Service keeps capture STREAMON between screenshots and discards 6 warm-up frames for each request. When `false`, it pauses between screenshots and uses 0 warm-up frames. |
 
 ## `[memory_settings.notification]`
 

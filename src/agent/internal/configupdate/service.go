@@ -1248,8 +1248,6 @@ func tomlPathForWebPath(path []string) []string {
 		} else {
 			prefix = []string{"advanced_settings", "hardware", "hid"}
 		}
-	case "frame_service":
-		prefix = []string{"advanced_settings", "hardware", "frame_service"}
 	case "search":
 		prefix = []string{"conversation_settings", "search"}
 	case "termination_policy":

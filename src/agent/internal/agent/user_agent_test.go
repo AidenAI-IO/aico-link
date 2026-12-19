@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +22,52 @@ import (
 	"github.com/tmc/langchaingo/llms"
 	langtools "github.com/tmc/langchaingo/tools"
 )
+
+func TestUserAgentSessionCapture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	r := &Runtime{config: Config{HID: HIDConfig{FrameSocket: path}}}
+	endSession := r.BeginUserCapture()
+	defer endSession()
+	accept := func() net.Conn {
+		t.Helper()
+		listener.SetDeadline(time.Now().Add(4 * time.Second))
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		header, _, err := readUDSMessage(conn)
+		var request struct{ Method string }
+		if err != nil || json.Unmarshal(header, &request) != nil || request.Method != "capture_session" {
+			t.Fatalf("capture request = %s, err = %v", header, err)
+		}
+		if err := writeUDSMessage(conn, []byte(`{"status":"OK"}`), nil); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	first := accept()
+	endTurn := r.BeginUserCapture()
+	endTurn()
+	// A nested Classic turn must not end the conversation's capture.
+	first.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	var b [1]byte
+	if _, err := first.Read(b[:]); !os.IsTimeout(err) {
+		t.Fatalf("capture ended between turns: %v", err)
+	}
+	first.Close() // Frame Service restarts during the same conversation.
+	second := accept()
+	endSession()
+	if _, err := second.Read(b[:]); err != io.EOF {
+		t.Fatalf("capture not released on session end: %v", err)
+	}
+}
 
 func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	cfg := DefaultConfig()

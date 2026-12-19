@@ -28,6 +28,23 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+func TestDirectDeviceCommands(t *testing.T) {
+	if directDeviceArgs("device-cli wait --change 1500") == nil || directDeviceArgs("device-cli wait --change") == nil ||
+		directDeviceArgs("device-cli wait --change 0; true") != nil || directDeviceArgs("device-cli wait --change 30001") != nil {
+		t.Fatal("wait --change must only bypass the shell for a valid literal command")
+	}
+	for _, command := range []string{"device-cli tap 12 34", "device-cli tap 493 766.5", "device-cli wait", "device-cli wait 0", "device-cli wait 800", "device-cli swipe 500 800 500 300 200", "device-cli open Maps", "device-cli look", "device-cli home"} {
+		if directDeviceArgs(command) == nil {
+			t.Errorf("expected direct dispatch for %q", command)
+		}
+	}
+	for _, command := range []string{"device-cli", "device-cli wait 30001", "device-cli wait 1; true", "device-cli tap 12 34; true", "device-cli tap 12 $Y", "device-cli open 'Two Words'", "device-cli look --save", "device-cli key --help", "device-cli home\npwd", "device-cli open *", "device-cli look | cat", "device-cli tap 1 1001"} {
+		if directDeviceArgs(command) != nil {
+			t.Errorf("command must go through shell: %q", command)
+		}
+	}
+}
+
 func TestDeviceCLIShellCapturesRealRequestsNotText(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl required")
@@ -90,7 +107,7 @@ func TestUserAgentClassicDeviceCLISharesWorkerPermission(t *testing.T) {
 	ctx = context.WithValue(ctx, deviceCLIRuntimeKey{}, rt)
 	call := func(command string) ToolResult {
 		return executeToolCall(ctx, ToolCallExecution{
-			Specs:  NewToolSpecs([]langtools.Tool{&ShellTool{}}),
+			Specs:  NewToolSpecs([]langtools.Tool{&ShellTool{deviceCLI: true}}),
 			Action: schema.AgentAction{Tool: "shell", ToolInput: jsonString(map[string]string{"command": command})},
 		}).Result
 	}
@@ -98,11 +115,17 @@ func TestUserAgentClassicDeviceCLISharesWorkerPermission(t *testing.T) {
 		t.Fatalf("Worker blocked a non-device command: %+v", got)
 	}
 	const look = `curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["look"]' "$AICO_DEVICE_CLI_URL/command"; true`
+	if got := call("device-cli look"); got.Error == nil || got.Error.Code != CodeDeviceBusy || len(shot.inputs) != 0 {
+		t.Fatalf("direct dispatch bypassed the worker lease: %+v", got)
+	}
 	got := call(look)
 	if got.Error == nil || got.Error.Code != CodeDeviceBusy || got.Error.Details["task_id"] != "gui-123" || len(shot.inputs) != 0 {
 		t.Fatalf("busy call reached the device or lost the owner: %+v", got)
 	}
 	workerDone()
+	if got := call("device-cli look"); got.IsError() || len(got.deviceFrame.ImageBytes) == 0 || got.Output != "(no output)" {
+		t.Fatalf("direct look lost CLI output or screenshot: %+v", got)
+	}
 	if got := call(look); got.IsError() || len(got.deviceFrame.ImageBytes) == 0 {
 		t.Fatalf("Classic could not observe the released device: %+v", got)
 	}

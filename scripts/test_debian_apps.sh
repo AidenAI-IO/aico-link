@@ -312,6 +312,8 @@ touch \
     "${apps_dir}/bin/mcu_service" \
     "${apps_dir}/bin/frame_service" \
     "${apps_dir}/bin/ota" \
+    "${apps_dir}/bin/tailscale" \
+    "${apps_dir}/bin/tailscaled" \
     "${apps_dir}/bin/rknn_vad" \
     "${apps_dir}/bin/smart_turn_helper" \
     "${apps_dir}/bin/ui_grounding_helper" \
@@ -326,7 +328,9 @@ chmod +x \
     "${apps_dir}/bin/device-cli" \
     "${apps_dir}/bin/ble_service" \
     "${apps_dir}/bin/mcu_service" \
-    "${apps_dir}/bin/ota"
+    "${apps_dir}/bin/ota" \
+    "${apps_dir}/bin/tailscale" \
+    "${apps_dir}/bin/tailscaled"
 chmod +x "${apps_dir}/bin/ttyd"
 chmod +x "${apps_dir}/bin/ekho"
 printf 'Mandarin fixture\n' >"${apps_dir}/share/ekho-data/pinyin.voice"
@@ -358,7 +362,7 @@ mode=${1:-}
 file=${!#}
 is_go=no
 case "${file}" in
-*/bin/abctl | */bin/agent | */bin/device-cli | */bin/ble_service | */bin/mcu_service | */bin/ota | */bin/ttyd) is_go=yes ;;
+*/bin/abctl | */bin/agent | */bin/device-cli | */bin/ble_service | */bin/mcu_service | */bin/ota | */bin/tailscale | */bin/tailscaled | */bin/ttyd) is_go=yes ;;
 esac
 case "${mode}" in
 -hW)

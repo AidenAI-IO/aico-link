@@ -1,7 +1,12 @@
 package screenprovider
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/jpeg"
 	"net"
 	"path/filepath"
 	"strings"
@@ -9,6 +14,27 @@ import (
 	"testing"
 	"time"
 )
+
+func TestGroundingSuffixValidation(t *testing.T) {
+	var jpegData bytes.Buffer
+	if err := jpeg.Encode(&jpegData, image.NewGray(image.Rect(0, 0, 32, 64)), nil); err != nil {
+		t.Fatal(err)
+	}
+	element := GroundedElement{ID: 1, Center: [2]float64{8, 8}, Box: [4]float64{0, 0, 16, 16}}
+	g := GroundedFrame{Bytes: uint64(jpegData.Len()), Elements: []GroundedElement{element}}
+	data := jpegData.Bytes()
+	if !g.valid(data, 32, 64) || g.valid(data, 64, 32) || g.valid(data[:len(data)-1], 32, 64) {
+		t.Fatal("expected a complete marked JPEG matching the original dimensions and declared length")
+	}
+	g.Elements[0].Box[2] = 33
+	if g.valid(data, 32, 64) {
+		t.Fatal("accepted off-image grounding box")
+	}
+	g = GroundedFrame{Error: "busy", Elements: []GroundedElement{}}
+	if !g.valid(nil, 32, 64) || g.valid(data, 32, 64) {
+		t.Fatal("an error must not carry a marked suffix")
+	}
+}
 
 func TestFrameServiceWaitUntilReadyRetriesUntilSocketExists(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "frame.sock")
@@ -158,6 +184,56 @@ func startFrameServiceTestSocket(t *testing.T, response func() string) string {
 		<-done
 	})
 	return socketPath
+}
+
+func TestStabilityFrameContextInterruptsBlockedCapture(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "frame.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_ = listener.SetDeadline(time.Now().Add(3 * time.Second))
+	client := NewFallbackFromSources(NewFrameService(socketPath), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, err := client.StabilityFrameContext(ctx, LumaGrid{Columns: 40, Rows: 80, Step: 2})
+		done <- err
+	}()
+	for _, method := range []string{"health", "latest_frame"} {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		header, _, err := ReadUDSMessage(conn)
+		if err != nil || !strings.Contains(string(header), `"method":"`+method+`"`) {
+			t.Fatalf("expected %s request: %s, %v", method, header, err)
+		}
+		if method == "health" {
+			if err := WriteUDSMessage(conn, []byte(`{"status":"OK","capture_mode":"on_demand","state":"RUNNING"}`), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A second wait must respect its own deadline while queued behind the first.
+	short, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if _, _, _, err := client.StabilityFrameContext(short, LumaGrid{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued capture: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("canceled capture succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled capture still waiting for a frame")
+	}
 }
 
 func TestFrameServiceLatestFrameOutlastsASlowCapture(t *testing.T) {
@@ -310,7 +386,7 @@ func TestLatestFrameRequestJSONEscapesFormat(t *testing.T) {
 	if payload["format"] != `jpeg","evil":true` {
 		t.Fatalf("format = %#v, want the original string as one JSON value", payload["format"])
 	}
-	if payload["method"] != "latest_frame" || payload["quality"] != float64(80) ||
+	if payload["method"] != "latest_frame" || payload["fresh"] != true || payload["quality"] != float64(80) ||
 		payload["minimal_width"] != float64(16) || payload["screen_width"] != float64(2608) ||
 		payload["screen_height"] != float64(1200) {
 		t.Fatalf("unexpected request payload: %#v", payload)

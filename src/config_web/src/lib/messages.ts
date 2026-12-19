@@ -1,5 +1,35 @@
 export const messages: Record<string, Record<string, string>> = {
   'en-US': {
+    'remote.title': 'Remote access',
+    'remote.entry': 'Access this device from other networks with Tailscale',
+    'remote.not_installed': 'Tailscale is not installed in this firmware',
+    'remote.update_required': 'Update the system firmware to enable remote access',
+    'remote.stopped': 'Disconnected',
+    'remote.unavailable': 'Service unavailable. Try again.',
+    'remote.needs_login': 'Waiting for Tailscale sign-in',
+    'remote.needs_approval': 'Approve this device in the Tailscale admin console',
+    'remote.starting': 'Connecting…',
+    'remote.running': 'Connected',
+    'remote.logout': 'Sign out of Tailscale',
+    'remote.disconnect': 'Disconnect',
+    'remote.logout_help':
+      'This device will sign out of Tailscale. Connecting again requires authorization. Pages opened through its remote address will disconnect.',
+    'remote.disconnect_help':
+      'Stop remote access and keep the device binding. Pages opened through its remote address will disconnect. Local USB and Wi-Fi access remain available.',
+    'remote.direct': 'Direct',
+    'remote.relay': 'Relay',
+    'remote.peer_relay': 'Peer relay',
+    'remote.help':
+      'Install Tailscale on your remote computer or phone and join the same network to access this device through its Tailscale IP.',
+    'remote.node': 'Node name',
+    'remote.ip': 'Tailscale IP',
+    'remote.requirements':
+      'Enable LAN access and set a device password before connecting. Remote access uses the same device password.',
+    'remote.connect': 'Connect Tailscale',
+    'remote.authorize': 'Open Tailscale sign-in',
+    'remote.open_agent': 'Open Agent',
+    'remote.open_settings': 'Remote settings address',
+    'remote.active_peers': 'Active connections',
     'lan.password_min_length': 'Use at least {{n}} characters.',
     'config.invalid_value': 'Enter a valid value.',
     'action.confirm': 'Confirm',
@@ -769,9 +799,6 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.voice.label': 'Voice',
     'config.fields.audio_archive.enabled.help':
       'After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit.',
-    'config.fields.frame_service.keep_streamon.label': 'Keep STREAMON',
-    'config.fields.frame_service.keep_streamon.help':
-      'Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption.',
     'config.fields.quick_capture.enabled.label': 'Enabled',
     'config.fields.quick_capture.enabled.help':
       'Enable GPIO-triggered Screen Memory capture. This does not affect double-tap or keyword wakeup.',
@@ -1389,6 +1416,35 @@ export const messages: Record<string, Record<string, string>> = {
     'basic.save_failed': 'Failed to save.',
   },
   'zh-CN': {
+    'remote.not_installed': '当前固件未安装 Tailscale',
+    'remote.update_required': '请更新系统固件以支持远程访问',
+    'remote.stopped': '未连接',
+    'remote.unavailable': '服务暂不可用，请重试',
+    'remote.needs_login': '等待 Tailscale 登录授权',
+    'remote.needs_approval': '请在 Tailscale 管理台批准这台设备',
+    'remote.starting': '正在连接…',
+    'remote.running': '已连接',
+    'remote.logout': '退出 Tailscale 登录',
+    'remote.disconnect': '断开连接',
+    'remote.logout_help':
+      '设备将退出当前 Tailscale 账号，再次连接需要重新授权。通过远程地址打开的页面会断开。',
+    'remote.disconnect_help':
+      '停止远程访问并保留设备绑定。通过远程地址打开的页面会断开，USB 和 Wi-Fi 本地访问不受影响。',
+    'remote.direct': '直连',
+    'remote.relay': '中继',
+    'remote.peer_relay': '节点中继',
+    'remote.help':
+      '在远程电脑或手机上安装 Tailscale，并加入同一网络，即可通过组网 IP 访问这台设备。',
+    'remote.node': '节点名称',
+    'remote.ip': '组网 IP',
+    'remote.requirements': '连接前，请开启局域网访问并设置设备密码。远程访问沿用同一设备密码。',
+    'remote.connect': '连接 Tailscale',
+    'remote.authorize': '打开 Tailscale 登录授权',
+    'remote.open_agent': '打开 Agent',
+    'remote.open_settings': '远程设置地址',
+    'remote.active_peers': '活动连接',
+    'remote.title': '远程访问',
+    'remote.entry': '通过 Tailscale 从其他网络访问设备',
     'lan.password_min_length': '请使用至少 {{n}} 个字符。',
     'config.invalid_value': '请输入有效值。',
     'action.confirm': '确认',
@@ -2093,9 +2149,6 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.voice.label': '音色',
     'config.fields.audio_archive.enabled.help':
       '启用后保存 STT 语音录音 WAV，供 Web UI 回放；超过数量或容量限制时自动删除旧文件。',
-    'config.fields.frame_service.keep_streamon.label': '永久保持 STREAMON',
-    'config.fields.frame_service.keep_streamon.help':
-      '在两次截图之间保持 RK628 CSI 采集流开启。可降低截图延迟，但会增加空闲功耗。',
     'config.fields.quick_capture.enabled.label': '启用',
     'config.fields.quick_capture.enabled.help':
       '启用 GPIO 触发的屏幕记忆抓取，不影响双击唤醒和关键词唤醒。',

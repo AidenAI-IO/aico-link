@@ -76,7 +76,7 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 | 扬声器到麦克风，直接走 ALSA | 通过将各频率电平与测试音计划（300 Hz 到 6 kHz，-12 dBFS）进行匹配，在每个有效通道上找到该计划，这种方法能容忍直流偏移和启动时的爆音；500 Hz 到 4 kHz 的 SNR >= 15 dB；1 kHz 处 THD <= 10%；频响差 <= 20 dB；往返时延 <= 600 ms（近似值，因为 arecord 的启动时间不精确）；各通道相差在 6 dB 以内 |
 | 经 audio_service 的同一回环 | 同上，但走产品播放路径并启用扬声器功放 |
 | 音量曲线 | 在 audio_service 的每个音量档（30、60、90）上，1 kHz 电平都上升超过 1 dB |
-| audio_service 录音 | 2 s 经过处理（VQE/DTLN）的音频，非空且不全为零 |
+| audio_service 录音 | 2 s 经过处理（VQE/AEC）的音频，非空且不全为零 |
 | 语音（交互式） | 语音比最安静窗口高出 15 dB；操作员确认回放清晰 |
 
 回环测试在同一房间内用开发板扬声器播放、用开发板麦克风录音，因此请保持房间安静。ALSA 采集与 audio_service

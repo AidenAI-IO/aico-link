@@ -60,7 +60,7 @@ describe("inspector request ownership", () => {
     expect(requests).toHaveLength(3);
   });
 
-  it("shares device requests and discards an old screenshot after resuming a hidden tab", async () => {
+  it("shares only status requests and discards obsolete responses after resuming a hidden tab", async () => {
     const requests: Array<{
       url: string;
       signal: AbortSignal;
@@ -82,111 +82,62 @@ describe("inspector request ownership", () => {
     const store = createStore();
     const first = store.sub(deviceAtom, () => {});
     const second = store.sub(deviceAtom, () => {});
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(1);
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     document.dispatchEvent(new Event("visibilitychange"));
     expect(requests.every((request) => request.signal.aborted)).toBe(true);
     vi.spyOn(document, "hidden", "get").mockReturnValue(false);
     document.dispatchEvent(new Event("visibilitychange"));
-    requests[2].resolve(
+    requests[1].resolve(
       response({
         connected: true,
         environment: { device_name: "Current phone" },
       }),
     );
-    requests[3].resolve(
-      response({ data: { image: "aGVsbG8=", meta: { stale: false } } }),
-    );
     await vi.advanceTimersByTimeAsync(0);
     requests[0].resolve(response({ connected: false }));
-    requests[1].resolve(
-      response({ data: { image: "b2xk", meta: { stale: true } } }),
-    );
     await vi.advanceTimersByTimeAsync(0);
     expect(store.get(deviceAtom).status?.environment?.device_name).toBe(
       "Current phone",
     );
-    expect(store.get(deviceAtom).frame?.blob.size).toBe(5);
-    expect(store.get(deviceAtom).frame?.stale).toBe(false);
     first();
     await vi.advanceTimersByTimeAsync(5000);
-    expect(requests).toHaveLength(6);
+    expect(requests).toHaveLength(3);
+    expect(
+      requests.every(({ url }) => url === "/api/phone-bridge/status"),
+    ).toBe(true);
     second();
-    expect(requests[4].signal.aborted).toBe(true);
-    expect(requests[5].signal.aborted).toBe(true);
-    expect(store.get(deviceAtom).frame).toBeNull();
+    expect(requests[2].signal.aborted).toBe(true);
+    expect(store.get(deviceAtom).status).toBeNull();
   });
 
-  it.each(["status", "screenshot"])(
-    "retains device data across transient %s failures and recovers after repeated failures",
-    async (endpoint) => {
-      let unavailable = false;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string) => {
-          if (unavailable && url.endsWith(endpoint))
-            throw new Error("Temporarily unavailable");
-          return response(
-            url.endsWith("status")
-              ? { connected: true, environment: { device_name: "Phone" } }
-              : { data: { image: "aGVsbG8=" } },
-          );
-        }),
-      );
-      const store = createStore();
-      const stop = store.sub(deviceAtom, () => {});
-      await vi.advanceTimersByTimeAsync(0);
-      const original = store.get(deviceAtom);
-      unavailable = true;
-      await vi.advanceTimersByTimeAsync(10000);
-      const retained = store.get(deviceAtom);
-      expect(retained.status).toEqual(original.status);
-      if (endpoint === "status") expect(retained.statusStale).toBe(true);
-      else {
-        expect(retained.frame?.blob).toBe(original.frame?.blob);
-        expect(retained.frame?.stale).toBe(true);
-      }
-      await vi.advanceTimersByTimeAsync(5000);
-      if (endpoint === "status") {
-        expect(store.get(deviceAtom).status).toBeNull();
-        expect(store.get(deviceAtom).frame?.stale).toBe(false);
-      } else expect(store.get(deviceAtom).frame).toBeNull();
-      unavailable = false;
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(store.get(deviceAtom).status?.connected).toBe(true);
-      expect(store.get(deviceAtom).statusStale).toBe(false);
-      expect(store.get(deviceAtom).frame?.stale).toBe(false);
-      stop();
-    },
-  );
-
-  it("keeps the current frame and accepts new screenshots while the app is disconnected", async () => {
-    let connected = true;
-    let releaseFrame: ((value: Response) => void) | undefined;
+  it("retains device data across transient status failures and recovers after repeated failures", async () => {
+    let unavailable = false;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string) => {
-        if (url.endsWith("status")) return response({ connected });
-        if (!connected)
-          return new Promise<Response>((resolve) => {
-            releaseFrame = resolve;
-          });
-        return response({ data: { image: "aGVsbG8=" } });
+      vi.fn(async () => {
+        if (unavailable) throw new Error("Temporarily unavailable");
+        return response({
+          connected: true,
+          environment: { device_name: "Phone" },
+        });
       }),
     );
     const store = createStore();
     const stop = store.sub(deviceAtom, () => {});
     await vi.advanceTimersByTimeAsync(0);
-    const initial = store.get(deviceAtom).frame;
-    expect(initial?.blob.size).toBe(5);
-    connected = false;
+    const original = store.get(deviceAtom);
+    unavailable = true;
+    await vi.advanceTimersByTimeAsync(10000);
+    const retained = store.get(deviceAtom);
+    expect(retained.status).toEqual(original.status);
+    expect(retained.statusStale).toBe(true);
     await vi.advanceTimersByTimeAsync(5000);
-    expect(store.get(deviceAtom).status?.connected).toBe(false);
-    expect(store.get(deviceAtom).frame).toBe(initial);
-    expect(releaseFrame).toBeTypeOf("function");
-    releaseFrame!(response({ data: { image: "b2xk" } }));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(store.get(deviceAtom).frame?.blob.size).toBe(3);
+    expect(store.get(deviceAtom).status).toBeNull();
+    unavailable = false;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(store.get(deviceAtom).status?.connected).toBe(true);
+    expect(store.get(deviceAtom).statusStale).toBe(false);
     stop();
   });
 

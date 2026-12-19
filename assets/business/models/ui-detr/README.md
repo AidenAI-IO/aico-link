@@ -13,9 +13,10 @@ These deployment inputs were copied from the UI-DETR-1 final bundle
 - `RK_anchors.txt`: the anchors fitted for this model only; never mix with
   anchors from another version.
 - `librknnmrt.so`: private ARM hard-float RKNN Mini Runtime 2.5.0,
-  `74ea630ce8@2026-09-30T09:43:19`, identical to the copy in `../dtln/`. See
-  that directory's README for its upstream source. Rockchip copyright and
-  upstream terms apply.
+  `74ea630ce8@2026-09-30T09:43:19`, from
+  [airockchip/rknn-toolkit2](https://github.com/airockchip/rknn-toolkit2/tree/2c723177a94fac65cbc036d722907ddbc91980cf/rknpu2/runtime/Linux/librknn_api)
+  (`armhf/librknnmrt.so`, Git blob `99b78f9dacd63559120228feb59437c4a6c99231`).
+  Rockchip copyright and upstream terms apply.
 
 The business package installs this directory at `/usr/lib/aico/models/ui-detr`.
 `ui_grounding_helper` loads the runtime by that private path, so it does not

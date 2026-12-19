@@ -17,6 +17,7 @@ public:
     bool resume() override;
     bool capture(CapturedFrame* frame) override;
     bool capture_stream(CapturedFrame* frame) override;
+    bool pause_for_rearm() override;
     bool discard() override;
     void close() override;
 

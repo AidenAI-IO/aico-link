@@ -46,7 +46,7 @@ sidebar_position: 4
 | --- | --- |
 | `/usr/lib/aico/` | 打包的应用程序和由基础系统负责的服务辅助脚本 |
 | `/usr/lib/aico/platform/lib/` | 厂商和应用程序运行时库 |
-| `/usr/lib/aico/models/` | VAD、轮次检测、降噪和 UI grounding 模型 |
+| `/usr/lib/aico/models/` | VAD、轮次检测、说话人验证和 UI grounding 模型 |
 | `/usr/share/aico/config-web/` | 由 `agent config-web` 提供的 Config Web 静态资源 |
 | `/userdata/agent/agent.toml` | Agent 配置 |
 | `/userdata/agent/python/` | 持久化的 pip userbase |
