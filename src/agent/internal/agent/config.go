@@ -415,55 +415,39 @@ type AudioConfig struct {
 // VoiceModelConfig configures the realtime audio model used by the realtime
 // voice path. The path is selected by agent.input_mode, not by API key presence.
 type VoiceModelConfig struct {
-	Provider               string   `toml:"provider,omitempty"`
-	UpstreamProvider       string   `toml:"upstream_provider,omitempty"`
-	AgentID                string   `toml:"agent_id,omitempty"`
-	APIKey                 string   `toml:"api_key,omitempty"`
-	Model                  string   `toml:"model,omitempty"`
-	WorkspaceID            string   `toml:"workspace_id,omitempty"`
-	Region                 string   `toml:"region,omitempty"`
-	AuthMode               string   `toml:"auth_mode,omitempty"`
-	ProjectID              string   `toml:"project_id,omitempty"`
-	Location               string   `toml:"location,omitempty"`
-	Endpoint               string   `toml:"endpoint,omitempty"`
-	BaseURL                string   `toml:"base_url,omitempty"`
-	RealtimeProtocol       string   `toml:"realtime_protocol,omitempty"`
-	ThinkingLevel          string   `toml:"thinking_level,omitempty"`
-	Voice                  string   `toml:"voice,omitempty"`
-	EnableSpeechEmotion    *bool    `toml:"enable_speech_emotion,omitempty"`
-	InputAudioFormat       string   `toml:"input_audio_format,omitempty"`
-	OutputAudioFormat      string   `toml:"output_audio_format,omitempty"`
-	TurnDetection          string   `toml:"turn_detection,omitempty"`
-	TurnDetectionThreshold *float64 `toml:"turn_detection_threshold,omitempty"`
-	TurnDetectionSilenceMs int      `toml:"turn_detection_silence_ms,omitempty"`
-	TurnDetectionEagerness string   `toml:"turn_detection_eagerness,omitempty"`
-	// UseBackendAgent controls whether the realtime model can delegate work to
-	// the backend agent. When disabled, the runtime tools that the backend agent
-	// would otherwise use are exposed directly to the realtime model. Provider
-	// reasoning is determined independently by the provider/model.
-	// Runtime decisions should use Config.UseBackendAgentEffective so providers
-	// that cannot support backend delegation stay foreground-only
-	// without rewriting this stored value.
-	UseBackendAgent      bool   `toml:"use_backend_agent,omitempty"`
+	Provider             string `toml:"provider,omitempty"`
+	UpstreamProvider     string `toml:"upstream_provider,omitempty"`
+	AgentID              string `toml:"agent_id,omitempty"`
+	APIKey               string `toml:"api_key,omitempty"`
+	Model                string `toml:"model,omitempty"`
+	WorkspaceID          string `toml:"workspace_id,omitempty"`
+	Region               string `toml:"region,omitempty"`
+	AuthMode             string `toml:"auth_mode,omitempty"`
+	ProjectID            string `toml:"project_id,omitempty"`
+	Location             string `toml:"location,omitempty"`
+	Endpoint             string `toml:"endpoint,omitempty"`
+	BaseURL              string `toml:"base_url,omitempty"`
+	ThinkingLevel        string `toml:"thinking_level,omitempty"`
+	Voice                string `toml:"voice,omitempty"`
+	InputAudioFormat     string `toml:"input_audio_format,omitempty"`
+	OutputAudioFormat    string `toml:"output_audio_format,omitempty"`
 	ActiveProviderRecord string `toml:"-"`
+	ScreenVideo          bool   `toml:"-"`
 }
 
 // RealtimeProviderType returns the canonical realtime provider type for the
 // active voice_model.provider reference, or the bare provider name when no
 // named record is selected.
 func (c Config) RealtimeProviderType() string {
-	provider := strings.ToLower(strings.TrimSpace(c.VoiceModel.Provider))
-	if record, ok := c.VoiceModelProviders[provider]; ok {
-		if typ := strings.ToLower(strings.TrimSpace(record.Type)); typ != "" {
-			return typ
+	provider := strings.TrimSpace(c.VoiceModel.Provider)
+	// At runtime Provider already holds the type. A different record named
+	// after that type must not change the adapter or its tool policy.
+	if c.VoiceModel.ActiveProviderRecord == "" {
+		if record, ok := c.VoiceModelProviders[provider]; ok {
+			return normalizeVoiceModelProviderType(record.Type)
 		}
 	}
-	return provider
-}
-
-// usesBackendAgent reports whether this session runs device work through the backend.
-func (c Config) usesBackendAgent() bool {
-	return c.InputModeOrDefault() != "realtime" || c.UseBackendAgentEffective()
+	return normalizeVoiceModelProviderType(provider)
 }
 
 // RealtimeVoiceOnly identifies providers that cannot accept typed prompts.
@@ -472,17 +456,16 @@ func (c Config) RealtimeVoiceOnly() bool {
 	return descriptor.VoiceOnly
 }
 
-func (c Config) RealtimeSupportsTaskUpdates() bool {
-	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())
-	return !descriptor.NoTaskUpdates
+func (c VoiceModelConfig) validateRouting() error {
+	if normalizeVoiceModelProviderType(c.Provider) == realtimevoice.ProviderQwen {
+		return (realtimevoice.QwenProvider{Endpoint: c.Endpoint, Region: c.Region, WorkspaceID: resolveProviderAPIKey(c.WorkspaceID)}).ValidateRouting()
+	}
+	return nil
 }
 
-// UseBackendAgentEffective preserves the stored preference across providers.
-func (c Config) UseBackendAgentEffective() bool {
-	return c.VoiceModel.UseBackendAgent && c.RealtimeSupportsTaskUpdates()
+func (c VoiceModelConfig) Enabled() bool {
+	return strings.TrimSpace(c.APIKey) != "" && c.validateRouting() == nil
 }
-
-func (c VoiceModelConfig) Enabled() bool { return strings.TrimSpace(c.APIKey) != "" }
 
 func (c VoiceModelConfig) Validate() error {
 	provider := strings.ToLower(strings.TrimSpace(c.Provider))
@@ -533,11 +516,6 @@ func (c VoiceModelConfig) Validate() error {
 		u, err := url.Parse(base)
 		if err != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && netproxy.IsLoopbackHost(u.Hostname()))) {
 			return fmt.Errorf("voice_model.base_url: invalid HTTP URL %q", c.BaseURL)
-		}
-	}
-	if supportsTurnDetectionSettings(provider) {
-		if err := validateTurnDetection(provider, c.TurnDetection, c.TurnDetectionThreshold, c.TurnDetectionSilenceMs, c.TurnDetectionEagerness, "voice_model"); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -844,10 +822,11 @@ func (h HIDConfig) InputBackendADB() bool {
 }
 
 type ModelConfig struct {
-	Provider string `toml:"provider"`
-	Model    string `toml:"model"`
-	BaseURL  string `toml:"-"`
-	APIKey   string `toml:"api_key,omitempty"`
+	Provider    string `toml:"provider"`
+	Model       string `toml:"model"`
+	HelperModel string `toml:"helper_model,omitempty"`
+	BaseURL     string `toml:"-"`
+	APIKey      string `toml:"api_key,omitempty"`
 	// APIMode selects the model wire protocol. Empty and "chat_completions"
 	// preserve the historical default; "responses" and "responses_stateful"
 	// select OpenAI-compatible Responses transports. Gemini also supports its
@@ -900,10 +879,12 @@ func (m ModelConfig) ResponsesProviderCompactionEnabled() bool {
 
 // AgentConfig is used internally by the runtime prompt builder.
 type AgentConfig struct {
-	Instruction string
-	Prompt      string
-	Locale      string
-	Timezone    string
+	Instruction  string
+	Prompt       string
+	Locale       string
+	Timezone     string
+	Worker       bool
+	PreloadSkill string
 }
 
 // MemoryConfig is used internally by the memory manager.
@@ -1017,6 +998,9 @@ func LoadRuntimeConfig(path string) (Config, error) {
 	resolveSTTProvider(&cfg)
 	resolveVoiceModelProvider(&cfg)
 	cfg.VoiceModel.APIKey = resolveProviderAPIKey(cfg.VoiceModel.APIKey)
+	if cfg.VoiceModel.Provider == realtimevoice.ProviderQwen {
+		cfg.VoiceModel.WorkspaceID = resolveProviderAPIKey(cfg.VoiceModel.WorkspaceID)
+	}
 	// A stale persisted realtime mode must not brick the daemon when its
 	// credential was removed or never configured. Runtime startup falls back to
 	// automatic mode selection so Config Web can repair the persisted value. The
@@ -1033,7 +1017,6 @@ func LoadRuntimeConfig(path string) (Config, error) {
 	if err := applyRuntimeModelProviders(&cfg); err != nil {
 		return Config{}, err
 	}
-	applyBackendAgentDefault(&cfg, metadata)
 
 	// base_url belongs to [model_providers.*]. Drop provider-record values for
 	// provider types whose model builders pin their own endpoint.
@@ -1223,42 +1206,6 @@ func applyVoiceModelProviderDefaults(cfg *Config, metadata toml.MetaData) {
 	if !metadata.IsDefined("voice_model", "region") {
 		cfg.VoiceModel.Region = ""
 	}
-	if !metadata.IsDefined("voice_model", "turn_detection") {
-		cfg.VoiceModel.TurnDetection = ""
-	}
-	if !metadata.IsDefined("voice_model", "turn_detection_threshold") {
-		cfg.VoiceModel.TurnDetectionThreshold = nil
-	}
-	if !metadata.IsDefined("voice_model", "turn_detection_silence_ms") {
-		cfg.VoiceModel.TurnDetectionSilenceMs = 0
-	}
-}
-
-// applyBackendAgentDefault keeps realtime tools on the realtime model when
-// voice_model.use_backend_agent is omitted and the backend model has no
-// credential, because delegated tasks would fail when the backend model starts.
-// An explicit use_backend_agent value is always preserved.
-func applyBackendAgentDefault(cfg *Config, metadata toml.MetaData) {
-	if cfg == nil || metadata.IsDefined("voice_model", "use_backend_agent") {
-		return
-	}
-	if !modelCredentialConfigured(cfg.Model) {
-		cfg.VoiceModel.UseBackendAgent = false
-	}
-}
-
-// modelCredentialConfigured reports whether the resolved backend model can
-// authenticate. Local providers need no credential; Anthropic also accepts its
-// standard environment variables.
-func modelCredentialConfigured(m ModelConfig) bool {
-	switch strings.ToLower(strings.TrimSpace(m.Provider)) {
-	case "ollama", "fake":
-		return true
-	case "anthropic":
-		token, _ := resolveAnthropicToken(m.APIKey)
-		return token != ""
-	}
-	return ProviderAPIKeyConfigured(m.APIKey)
 }
 
 func clearNonAllowedModelBaseURL(m *ModelConfig) {
@@ -1939,8 +1886,11 @@ func (c Config) Validate() error {
 				return errors.New("stt.provider is required when input_mode=stt")
 			}
 		case "realtime":
-			if !c.VoiceModel.Enabled() {
+			if strings.TrimSpace(c.VoiceModel.APIKey) == "" {
 				return errors.New("voice_model.api_key is required when input_mode=realtime")
+			}
+			if err := c.VoiceModel.validateRouting(); err != nil {
+				return err
 			}
 		case "text", "audio":
 			return fmt.Errorf("invalid input_mode: %s (text and audio modes have been removed; use stt or realtime)", c.InputMode)
@@ -2304,7 +2254,10 @@ func (c Config) InputModeOrDefault() string {
 	}
 	if c.VoiceModel.ActiveProviderRecord == "" {
 		if record, ok := c.VoiceModelProviders[strings.TrimSpace(c.VoiceModel.Provider)]; ok && ProviderAPIKeyConfigured(record.APIKey) {
-			return defaultInputMode
+			resolveVoiceModelProvider(&c)
+			if c.VoiceModel.Enabled() {
+				return defaultInputMode
+			}
 		}
 	}
 	if strings.TrimSpace(c.STT.Provider) != "" && strings.TrimSpace(c.TTS.Provider) != "" {

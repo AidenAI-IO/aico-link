@@ -874,10 +874,6 @@ textarea:focus-visible {
   border-color: var(--accent);
   color: var(--accent);
 }
-.task-row[data-status="action"] .task-status {
-  border-color: var(--tool-call-text);
-  color: var(--tool-call-text);
-}
 .task-row[data-status="cancelling"] {
   opacity: 0.6;
 }
@@ -1232,11 +1228,6 @@ textarea:focus-visible {
 .task-modal-section .message-role {
   margin-bottom: 6px;
 }
-.task-modal-action {
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  background: var(--tool-call);
-}
 
 .task-timeline {
   display: flex;
@@ -1255,6 +1246,14 @@ textarea:focus-visible {
 
 .task-step[data-kind="tool"] {
   border-left-color: var(--tool-call-text);
+}
+.task-step[data-kind="progress"] {
+  border-left-color: var(--accent);
+}
+.task-step[data-kind="progress"] .task-step-detail {
+  font: inherit;
+  line-height: 1.5;
+  color: inherit;
 }
 .task-step[data-status="done"] {
   border-left-color: var(--tool-ok-text);

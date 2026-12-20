@@ -34,15 +34,14 @@ func TestRegistryRetriesSetupButNeverLiveMedia(t *testing.T) {
 					return
 				}
 				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
 				if failure == "setup" && n == 1 {
 					_ = conn.WriteJSON(map[string]any{"type": "error", "error": map[string]any{"type": "server_error", "message": "busy"}})
 					return
 				}
-				_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"id": "s"}})
-				if _, _, err := conn.ReadMessage(); err != nil {
-					return
-				}
-				_ = conn.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "s"}})
+				_ = conn.WriteJSON(map[string]any{"type": "session.started", "session": map[string]any{"id": "s", "delegation": map[string]string{"type": "client"}}})
 				for {
 					_, body, err := conn.ReadMessage()
 					if err != nil {
@@ -52,7 +51,10 @@ func TestRegistryRetriesSetupButNeverLiveMedia(t *testing.T) {
 						Type string `json:"type"`
 					}
 					_ = json.Unmarshal(body, &ev)
-					if ev.Type == "input_audio_buffer.append" {
+					if ev.Type == "session.close" {
+						return
+					}
+					if ev.Type == "session.input_audio.append" {
 						media.Add(1)
 						_ = conn.WriteJSON(map[string]any{"type": "error", "error": map[string]any{"code": "rate_limit_exceeded", "message": "busy live"}})
 					}
@@ -97,8 +99,8 @@ func TestRegistryRetriesSetupButNeverLiveMedia(t *testing.T) {
 
 func TestRealtimeStructuredErrorClassification(t *testing.T) {
 	body := []byte(`{"type":"error","error":{"code":"rate_limit_exceeded","message":"busy"}}`)
-	openai, _ := translateOpenAIEvent(body)
-	qwen, _ := translateQwenEvent(body)
+	openai := (&openAISession{}).translate(body)[0]
+	qwen := (&qwenSession{}).translate(body)[0]
 	xai, _ := translateXAIEventBase(body)
 	gemini := (&geminiSession{}).translate([]byte(`{"error":{"code":503,"status":"UNAVAILABLE","message":"busy"}}`))[0]
 	for _, ev := range []Event{openai, qwen, xai, gemini} {
@@ -164,7 +166,7 @@ func TestMossSetupFrameErrorHonorsRetryClassification(t *testing.T) {
 						return
 					}
 					if frame == "session.updated" {
-						_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s"}})
+						_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s", "delegation": "client"}})
 						if _, _, err := conn.ReadMessage(); err != nil {
 							return
 						}

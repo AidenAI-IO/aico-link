@@ -47,14 +47,14 @@ Use the CLI for scripted runs and debugging:
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend mobilegym \
   --environment-url http://127.0.0.1:19090 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
   --edit-budget 2 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 Pass the `environment_url` printed by `start-mobilegym-env`; on native Linux it
@@ -63,7 +63,7 @@ is the Docker bridge gateway rather than `127.0.0.1`.
 Review before applying:
 
 ```bash
-diff src/agent/config/skills/device-operator/SKILL.md /tmp/device-operator-best.md
+diff src/agent/config/skills/device-cli/SKILL.md /tmp/device-cli-best.md
 ```
 
 ## What SkillOpt Produces
@@ -117,15 +117,15 @@ links for task-level evidence.
 The current repository includes one SkillOpt target family:
 
 ```text
-skillopt/suites/device-operator/
-|-- device_operator_train.json
-|-- device_operator_verification.json
+skillopt/suites/device-cli/
+|-- device_cli_train.json
+|-- device_cli_verification.json
 |-- shopping_scenario_train.json
 `-- shopping_scenario_verification.json
 ```
 
 Suite labels passed to the CLI omit `suites/` and `.json`, for example
-`skillopt/device-operator/device_operator_train`.
+`skillopt/device-cli/device_cli_train`.
 
 ## Related Documentation
 

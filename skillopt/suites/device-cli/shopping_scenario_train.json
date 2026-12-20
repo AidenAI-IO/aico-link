@@ -1,6 +1,6 @@
 {
   "suite_name": "shopping_scenario_train",
-  "description": "Progressive training tasks for device-operator skill optimization. Each task is small and focused on a specific capability, with relaxed hard assertions to let rubric evaluation always run.",
+  "description": "Progressive training tasks for device-cli skill optimization. Each task is small and focused on a specific capability, with relaxed hard assertions to let rubric evaluation always run.",
   "tasks": [
     {
       "id": "p1_open_ebay",

@@ -103,12 +103,14 @@ input_mode = "realtime"
 
 [voice_settings.realtime]
 provider = "benchmark-foreground"
-use_backend_agent = true
 
 [voice_settings.realtime.providers.benchmark-foreground]
 type = "openai"
 model = "realtime-model"
 api_key = "realtime-key"
+
+[voice_settings.realtime.providers.openai]
+type = "gemini"
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -120,7 +122,7 @@ api_key = "realtime-key"
 	if cfg.Model.Provider != "openai" || cfg.Model.Model != "fixed-backend-model" || cfg.Model.APIKey != "backend-key" {
 		t.Fatalf("backend model changed: %+v", cfg.Model)
 	}
-	if cfg.InputModeOrDefault() != "realtime" || !cfg.VoiceModel.UseBackendAgent || cfg.VoiceModel.Provider != "openai" || cfg.VoiceModel.ActiveProviderRecord != "benchmark-foreground" {
+	if cfg.InputModeOrDefault() != "realtime" || cfg.RealtimeProviderType() != "openai" || cfg.VoiceModel.ActiveProviderRecord != "benchmark-foreground" {
 		t.Fatalf("realtime delegation was not resolved: mode=%s voice=%+v", cfg.InputModeOrDefault(), cfg.VoiceModel)
 	}
 	record, ok := cfg.VoiceModelProviders["benchmark-foreground"]
@@ -129,12 +131,13 @@ api_key = "realtime-key"
 	}
 }
 
-func TestLoadResolvedConfigMigratesLegacyQwenTurnDetectionToProvider(t *testing.T) {
+func TestLoadResolvedConfigMigratesLegacyQwenToLive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	body := `
 [voice_settings.realtime]
 provider = "qwen"
 api_key = "qwen-secret"
+workspace_id = "ws-sample"
 model = "qwen-audio-3.0-realtime-plus"
 turn_detection = "smart_turn"
 turn_detection_threshold = 0.35
@@ -152,22 +155,16 @@ turn_detection_silence_ms = 900
 	if !ok {
 		t.Fatalf("Qwen provider record was not created: %+v", resolved.VoiceModelProviders)
 	}
-	if record.Voice != "longanqian" {
-		t.Fatalf("legacy model default voice = %q", record.Voice)
-	}
-	if record.TurnDetection != "smart_turn" || record.TurnDetectionThreshold == nil || *record.TurnDetectionThreshold != 0.35 || record.TurnDetectionSilenceMs != 900 {
-		t.Fatalf("Qwen turn detection was not migrated: %+v", record)
-	}
-	if resolved.VoiceModel.TurnDetection != "" || resolved.VoiceModel.TurnDetectionThreshold != nil || resolved.VoiceModel.TurnDetectionSilenceMs != 0 {
-		t.Fatalf("legacy flat turn detection fields were not cleared: %+v", resolved.VoiceModel)
+	if record.Model != defaultVoiceModelModel || record.Voice != defaultVoiceModelVoice || record.WorkspaceID != "ws-sample" || record.APIKey != "qwen-secret" {
+		t.Fatalf("wrong migrated Live record: %+v", record)
 	}
 
 	runtime, err := LoadRuntimeConfig(path)
 	if err != nil {
 		t.Fatalf("LoadRuntimeConfig: %v", err)
 	}
-	if runtime.VoiceModel.Provider != "qwen" || runtime.VoiceModel.TurnDetection != "smart_turn" || runtime.VoiceModel.TurnDetectionThreshold == nil || *runtime.VoiceModel.TurnDetectionThreshold != 0.35 || runtime.VoiceModel.TurnDetectionSilenceMs != 900 {
-		t.Fatalf("runtime Qwen turn detection was not resolved: %+v", runtime.VoiceModel)
+	if runtime.VoiceModel.Provider != "qwen" || runtime.VoiceModel.Model != record.Model {
+		t.Fatalf("wrong runtime Qwen Live configuration: %+v", runtime.VoiceModel)
 	}
 	if runtime.VoiceModel.Voice != record.Voice {
 		t.Fatalf("runtime default voice = %q, want %q", runtime.VoiceModel.Voice, record.Voice)

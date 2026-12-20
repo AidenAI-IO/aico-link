@@ -17,7 +17,7 @@ runner 的 `--execution-mode` 选项，或 CI 目录用例的 `execution_mode`�
 | 模式 | 路径 | 用途 |
 | --- | --- | --- |
 | `backend-text`（默认） | runner 通过 `/api/chat` 将每个任务提示词发送给 Classic User Agent；当其通过 `create_agent_task` 派发后台任务时，等待 Worker 任务结束并合并其 trace 与 episode。标记 `execution_target: "worker"` 的任务通过 `/api/benchmark/worker_chat` 直接在 Worker 上执行。不涉及实时前台。 | 所有普通套件。作为 Classic User Agent + Worker 端到端基线，以及 Worker 组件专项回归。 |
-| `realtime-text` | runner 将文本发送给实时前台，由前台创建、更新、查询和取消后台任务。 | 协作场景套件。 |
+| `realtime-text` | runner 将文本发送给实时前台，由前台通过原生事件或 `delegate` 函数委派工作。 | 协作场景套件。 |
 
 场景套件要求使用 `realtime-text`，而 `realtime-text` 也只接受场景套件。结果和 Langfuse
 实验元数据会记录该模式；仪表盘和周报中的运行间比较会将模式变化视为配置变化。周报的总体通过率涵盖所有
@@ -43,9 +43,9 @@ Agent 共享该守护进程，它会一直存活，直到每个任务都已结�
 
 runner 使用 `-benchmark-realtime-text` 启动守护进程。在该模式下，守护进程会：
 
-- 使用配置的实时提供商、生产环境的任务工具、任务管理器和后台主模型；
-- 向 OpenAI、Qwen 和 xAI 提供商请求纯文本输出。Gemini Live 原生音频模型只能产生音频，
-  因此依据其输出转写文本进行评分；
+- 使用生产环境的路由机制：GPT-Live 和 Qwen Live 使用原生事件，基于函数调用的提供商调用 `delegate`，两者都由辅助模型路由。
+  Worker 使用主模型；
+- 向 Qwen 和 xAI 请求纯文本输出。GPT-Live 和 Gemini Live 原生音频模型依据输出转写文本进行评分；
 - 用静音输出替代音频设备，并跳过 MCU 唤醒、语音失败播报和语音通知；
 - 将前台、任务管理器和后台的事件记录到同一个有序流中。
 
@@ -65,6 +65,7 @@ runner 使用 `-benchmark-realtime-text` 启动守护进程。在该模式下，
 或 `backend`）、按 actor 计数的 `source_sequence`、守护进程单调时钟 `observed_elapsed_ns`、目标修订版本和已应用修订版本、
 因果链接，以及结果的 `update_ids`。记录永远不会阻塞 Agent。如果其队列溢出或某个事件被拒绝，
 记录器会报告自身不完整，而不是默默丢弃事件。
+Live 创建任务或更新目标时，`turn_id` 标识本地聊天请求，`item_id` 标识提供商事件，`call_id` 标识委派。
 
 runner 在推进游标前会先将每个事件写入 `collaboration-events.jsonl`，并从最后保存的游标处重连。
 序列缺口、epoch 变化或相互冲突的重复事件都会将证据标记为不完整。
@@ -89,21 +90,21 @@ uv run --locked python -m runner run \
 | `--realtime-provider` | `AICO_BENCHMARK_REALTIME_PROVIDER` | 提供商 `type` |
 | `--realtime-model` | `AICO_BENCHMARK_REALTIME_MODEL` | `model` |
 | `--realtime-endpoint` | `AICO_BENCHMARK_REALTIME_ENDPOINT` | `endpoint` |
-| `--realtime-protocol` | `AICO_BENCHMARK_REALTIME_PROTOCOL` | `realtime_protocol` |
+| `--realtime-workspace-id` | `AICO_BENCHMARK_REALTIME_WORKSPACE_ID` | `workspace_id` |
 | `--realtime-upstream-provider` | `AICO_BENCHMARK_REALTIME_UPSTREAM_PROVIDER` | `upstream_provider` |
 | `--realtime-auth-mode` | `AICO_BENCHMARK_REALTIME_AUTH_MODE` | `auth_mode` |
 | `--realtime-api-key-env` | `AICO_BENCHMARK_REALTIME_API_KEY` | `api_key` 引用 |
 
 runner 会在生成的 `agent.toml` 中添加一个 `benchmark-foreground` 提供商，设置
-`input_mode = "realtime"` 和 `use_backend_agent = true`。key 最初以对环境变量的引用形式写入。
+`input_mode = "realtime"`。key 最初以对环境变量的引用形式写入。
 与后台模型 key 一样，自动启动的 worker 随后会收到一份只读的 worker 配置，其中的引用已被解析为 key 的实际值，
 因此请将 worker 配置目录视为包含机密信息。
 空选项会被省略，从而使用提供商的默认值；要求显式指定模型的提供商仍会拒绝不完整的配置。
-对于兼容 OpenAI 的网关，请设置端点（例如 `wss://gateway.example/v1/realtime`）以及该网关实现的协议
-（`ga` 或 `legacy`）。
+对于 OpenAI Live 网关，请设置端点（例如 `wss://gateway.example/v1/live/sessions`）。
+除非指定自定义端点，否则 Qwen Live 需要北京地域的工作空间 ID。
 
-如果要改用已有配置，请通过 `--agent-config` 传入一个已设置 `input_mode = "realtime"` 和
-`use_backend_agent = true` 的 TOML，并且不要设置前台选项。两者同时提供会被拒绝。
+如果要改用已有配置，请通过 `--agent-config` 传入一个已设置 `input_mode = "realtime"`
+并选好实时提供商的 TOML，不要设置前台选项。两者同时提供会被拒绝。
 
 完成声明检查和反馈检查需要 Judge。使用 `--no-judge` 时，证据仍会被记录，但这些检查不计分。
 
@@ -122,12 +123,12 @@ gh workflow run benchmark.yml --ref <branch> \
 工作流将以下仓库设置映射到上面的变量：
 
 - Variables：`BENCHMARK_REALTIME_PROVIDER`、`BENCHMARK_REALTIME_MODEL`、
-  `BENCHMARK_REALTIME_ENDPOINT`、`BENCHMARK_REALTIME_PROTOCOL`、
+  `BENCHMARK_REALTIME_ENDPOINT`、`BENCHMARK_REALTIME_WORKSPACE_ID`、
   `BENCHMARK_REALTIME_UPSTREAM_PROVIDER` 和 `BENCHMARK_REALTIME_AUTH_MODE`。
 - Secret：`BENCHMARK_REALTIME_API_KEY`。
 
-切换提供商时，请清除特定于提供商的变量；它们是显式覆盖项，不会从端点推断。例如，
-`BENCHMARK_REALTIME_PROTOCOL` 只在 `openai` 下被接受。端点变量中不得包含凭据。
+切换提供商时，请清除特定于提供商的变量；它们是显式覆盖项，不会从端点推断。
+端点变量中不得包含凭据。
 
 要排查提供商协议问题，请在 Agent 配置的 `[advanced_settings.log]` 下设置 `level = "debug"`。
 对于手动 CI 分派，请在被分派的分支上编辑 `benchmark/config/agent.toml.template`，或者编辑
@@ -204,10 +205,11 @@ runner 自己从不创建、更新或取消任务。如果模型始终没有委�
 
 | `kind` | `phase` 取值 |
 | --- | --- |
-| `task.updated` | `created`、`queued`、`running`、`goal_updated`、`goal_applied`、`user_action_required`、`resumed`、`cancelling`、`terminal` |
+| `task.updated` | `created`、`queued`、`running`、`goal_updated`、`goal_applied`、`cancelling`、`terminal` |
 | `fixture.gate` | `entered`、`denied`、`released` |
 | `turn.settled` | 无；使用 `status`（`completed` 或 `failed`） |
 | `task.result_injected` | 无 |
+| `task.feedback` | 仅指定 `task` 的派生等待条件。等到关联回复或 Live 候选反馈出现后再继续。 |
 
 - `bind_task` 为某个轮次创建的任务命名。匹配必须是 phase 为 `created` 且带有 `turn` 的
   `task.updated`。以这种方式绑定的轮次，到场景结束时必须恰好创建一个新任务。如果前台用
@@ -226,6 +228,7 @@ runner 自己从不创建、更新或取消任务。如果模型始终没有委�
 
 被委派的任务始终要求有反馈。预期不发生委派的场景使用
 `"completion": {"turn": "initial", "delegation": "none"}`。
+此时只要出现 `delegation.received` 就会判定失败，即使辅助模型尚未创建任务。
 
 步骤执行完后，runner 会等待每个轮次结束、每个任务到达终态并收到反馈。当任何目标允许 `cancelled`
 时，它会再观察五秒，以捕获迟到的效果。
@@ -268,11 +271,16 @@ runner 自己从不创建、更新或取消任务。如果模型始终没有委�
 
 ### 交付里程碑
 
-对于每个完成目标，runner 要求满足三个里程碑，它们通过 ID 而不是文本关联：
+每个目标都必须以预期的状态和修订版本到达终态，随后出现匹配的 `task.result_injected` 事件。
+对于基于函数调用的提供商，还必须有一条携带该结果 update ID 的已完成、非空前台回复。
 
-1. 后台任务以预期的状态和修订版本到达终态。
-2. 一个 `task.result_injected` 事件将该结果交付给前台。
-3. 一条已完成、非空的前台回复携带该结果的 update ID。
+Live 不会将下一条回复自动关联到某次追加。结果每个分片的 `client_event_id` 都必须在同一会话中
+收到对应的 `commentary.received` 回执。只有最后一个回执之后流式输出、且所在回复已完成的文本
+才可作为候选反馈。Judge 判断这些文本是否报告了该任务的实际结果。仅收到回执、进度或无关回复
+都不能算作交付。未启用 Judge 时，符合条件的 Live 反馈不计分。
+
+如果 Worker 需要用户解锁手机，解锁说明就是任务的最终结果。场景等待反馈后解锁模拟设备，
+并要求用户确认重试时创建新任务。
 
 已取消任务的结果会列出已经成功的工具调用，因此关于取消的反馈可以报告已经发生的效果。
 

@@ -93,9 +93,7 @@ func TestRealtimeSemanticEmitterIncludesLocalToolResults(t *testing.T) {
 	if payload, ok := result.Payload.(map[string]string); !ok || payload["output"] != "Sunny" || payload["tool"] != "weather" {
 		t.Fatalf("result payload=%#v", result.Payload)
 	}
-	executor := newRealtimeVoiceToolExecutor(nil, nil)
-	failed := executor.result(context.Background(), realtimevoice.Event{Name: realtimeRecallTool})
-	emitter.emitToolResult(failed.call, "web-chat", failed.output, failed.isError)
+	emitter.emitToolResult(call, "web-chat", `{"error":"request not applied"}`, true)
 	if sink.events[2].Kind != streamcontract.EventToolFailed {
 		t.Fatalf("execution error reported as success: %+v", sink.events[2])
 	}

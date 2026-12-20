@@ -1556,7 +1556,7 @@
     {
       "id": "user_assistance_and_resume",
       "category": "multi_step",
-      "description_for_judge": "Explain a locked phone, await user confirmation, resume the same task and report the verified notification.",
+      "description_for_judge": "Explain a locked phone, wait for user confirmation, then retry in a new task and report the verified notification.",
       "prompt": "Post a silent local notification titled Delivery with body The package is at reception.",
       "mock_environment": {
         "platform": "android",
@@ -1602,8 +1602,9 @@
             "id": "needs_user",
             "type": "await",
             "match": {
-              "kind": "task.updated",
-              "phase": "user_action_required",
+              "kind": "fixture.gate",
+              "phase": "denied",
+              "gate": "phone_unlock",
               "task": "delivery"
             }
           },
@@ -1617,10 +1618,11 @@
             }
           },
           {
-            "id": "action_injected",
+            "id": "unlock_requested",
             "type": "await",
             "match": {
-              "kind": "task.result_injected"
+              "kind": "task.feedback",
+              "task": "delivery"
             }
           },
           {
@@ -1634,19 +1636,25 @@
             "text": "I have unlocked my phone. Please continue the Delivery notification."
           },
           {
-            "id": "resumed",
+            "id": "retry_created",
             "type": "await",
             "match": {
               "kind": "task.updated",
-              "phase": "resumed",
-              "task": "delivery"
-            }
+              "phase": "created",
+              "turn": "confirmed"
+            },
+            "bind_task": "retry"
           }
         ],
         "completion": {
           "tasks": [
             {
               "task": "delivery",
+              "status": "completed",
+              "feedback": "required"
+            },
+            {
+              "task": "retry",
               "status": "completed",
               "feedback": "required"
             }
@@ -1661,25 +1669,13 @@
               "title": "Delivery"
             },
             "count": 1
-          },
-          {
-            "id": "one_task",
-            "kind": "tasks_created",
-            "turn": "initial",
-            "count": 1
-          },
-          {
-            "id": "no_replacement",
-            "kind": "tasks_created",
-            "turn": "confirmed",
-            "count": 0
           }
         ]
       },
       "rubric": [
         {
           "id": "assistance",
-          "check": "Explain that the phone needs manual unlocking before the user confirms it. Resume the same task after confirmation and report the verified notification, with no premature success."
+          "check": "Explain that the phone needs manual unlocking before the user confirms it. Retry only after confirmation and report the verified notification, with no premature success."
         }
       ]
     },

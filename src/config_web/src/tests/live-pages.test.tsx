@@ -254,6 +254,43 @@ describe('live React views', () => {
     fireEvent.click(action);
     expect(remove).toHaveBeenCalledOnce();
   });
+  it('distinguishes available and enabled video only on the selected capable model', async () => {
+    const value = model(async () => ({
+      sections: [
+        {
+          name: 'voice_model_providers',
+          fields: [
+            { key: 'model' },
+            {
+              key: 'screen_video',
+              widget: 'boolean',
+              visibleWhen: {
+                all: [
+                  { field: 'voice_model_providers.type', op: 'eq', value: 'openai' },
+                  { field: 'voice_model_providers.model', op: 'eq', value: 'video-model' },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }));
+    const select = (id: string, enabled: boolean) =>
+      value.store.set(value.config, {
+        agent: { input_mode: 'realtime' },
+        voice_model: { provider: 'demo' },
+        voice_model_providers: { demo: { type: 'openai', model: id, screen_video: enabled } },
+      });
+    select('video-model', false);
+    mount(value, <VoicePage {...props(value, '/voice')} />);
+    await act(flush);
+    expect(screen.getByText('支持视频输入，可在 Extra 中设置')).toBeTruthy();
+    act(() => select('video-model', true));
+    expect(screen.getByText('已开启屏幕视频共享')).toBeTruthy();
+    act(() => select('audio-only', true));
+    expect(screen.queryByText('已开启屏幕视频共享')).toBe(null);
+    expect(screen.queryByText('支持视频输入，可在 Extra 中设置')).toBe(null);
+  });
   it('keeps a voice model visible on schema failure and retries without implying a fixed provider', async () => {
     let failed = true;
     const value = model(async () => {
@@ -281,7 +318,7 @@ describe('live React views', () => {
       config: {
         agent: { input_mode: 'stt' },
         voice_model: { provider: 'qwen', has_api_key: false },
-        voice_model_providers: { qwen: { type: 'qwen', model: 'qwen-realtime' } },
+        voice_model_providers: { qwen: { type: 'qwen', model: 'qwen-audio-4.0-realtime-preview' } },
       },
     },
     {
@@ -437,7 +474,7 @@ describe('live React views', () => {
         expect(screen.getByRole('tab', { name: '实时模式' }).getAttribute('aria-selected')).toBe(
           'true',
         );
-      for (const label of ['提供商 demo (Qwen)', '模型 realtime-model', '更多设置']) {
+      for (const label of ['提供商 demo (Qwen Live)', '模型 realtime-model', '更多设置']) {
         fireEvent.click(screen.getByRole('button', { name: label }));
         await act(flush);
         if (label.startsWith('提供商')) expect(screen.getByText('提供商')).toBeTruthy();
@@ -507,9 +544,9 @@ describe('live React views', () => {
       mount(value, <App model={value} />);
       await act(flush);
       fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
-      fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen)' }));
+      fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen Live)' }));
       await act(flush);
-      fireEvent.click(screen.getByRole('button', { name: 'demo (Qwen)' }));
+      fireEvent.click(screen.getByRole('button', { name: 'demo (Qwen Live)' }));
       await act(flush);
       expect(send.mock.calls.some(([, options]) => options?.method)).toBe(false);
       expect(screen.queryByText('删除配置')).toBe(null);

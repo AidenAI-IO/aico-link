@@ -15,8 +15,6 @@ import (
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
-
-	langtools "github.com/tmc/langchaingo/tools"
 )
 
 type fakeRealtimePlaybackAudio struct {
@@ -504,32 +502,6 @@ func TestRealtimeTurnStateDoesNotConsumeNewTurnForLateResponseCreated(t *testing
 	}
 }
 
-func TestRealtimeTurnStateRecallSurvivesInterruptedResponse(t *testing.T) {
-	for _, serverVAD := range []bool{false, true} {
-		state := realtimeTurnState{speechStopExpectsResponse: serverVAD}
-		state.responseStarted("old")
-		state.speechStarted()
-		state.speechStopped("")
-		state.noteRecallTranscript("new-item")
-		state.userTranscriptObserved()
-		boundary := state.recall
-		if !state.responseFinished("old") {
-			t.Fatal("old response was not settled")
-		}
-		state.finishRecallInput()
-		if !state.responseStarted("new") || boundary.before.IsZero() || boundary.itemID != "new-item" || state.recall != boundary {
-			t.Fatalf("serverVAD=%v: interrupting input lost its boundary: %+v", serverVAD, state.recall)
-		}
-		if !state.responseFinished("new") {
-			t.Fatal("new response was not settled")
-		}
-		state.finishRecallInput()
-		if state.recall != (realtimeRecallInput{}) {
-			t.Fatalf("serverVAD=%v: finished input retained its boundary: %+v", serverVAD, state.recall)
-		}
-	}
-}
-
 func TestRealtimeTurnStateKeepsTranscriptFromInterruptedTurn(t *testing.T) {
 	state := realtimeTurnState{}
 	state.responseStarted("response-old")
@@ -570,8 +542,6 @@ func TestRealtimeTurnStateRejectsStaleResponseOutput(t *testing.T) {
 
 func TestRealtimeTurnStateSuppressesCurrentResponseAfterBargeIn(t *testing.T) {
 	state := realtimeTurnState{}
-	state.noteRecallTranscript("original")
-	original := state.recall
 	state.responseStarted("response-1")
 	state.speechStarted()
 	if state.acceptsResponseEvent("response-1") {
@@ -580,9 +550,6 @@ func TestRealtimeTurnStateSuppressesCurrentResponseAfterBargeIn(t *testing.T) {
 	state.speechStopped("turn_invalid")
 	if !state.acceptsResponseEvent("response-1") {
 		t.Fatal("response output was not restored after turn_invalid")
-	}
-	if state.recall != original {
-		t.Fatal("invalid speech replaced the original turn's recall boundary")
 	}
 }
 
@@ -656,7 +623,7 @@ func TestRealtimeTurnStateLocalSpeechStopDoesNotReopenConsumedTurn(t *testing.T)
 
 func TestRealtimeAdmissionSpeechWaitsForPendingTextResponse(t *testing.T) {
 	state := realtimeTurnState{responseRequestPending: true}
-	endpoint := newRealtimeClientTurnEndpoint(800)
+	endpoint := &realtimeClientTurnEndpoint{}
 	if !endpoint.Observe(loudPCMFrame(), time.Now()) || !endpoint.speechActive {
 		t.Fatal("test endpoint did not detect its loud frame")
 	}
@@ -686,13 +653,13 @@ func TestRealtimeAdmissionSpeechWaitsForPendingTextResponse(t *testing.T) {
 
 func TestRealtimeChatAdmissionQueuesDuringServerAuthoritativeLocalSpeech(t *testing.T) {
 	state := realtimeTurnState{}
-	endpoint := newRealtimeClientTurnEndpoint(800)
+	endpoint := &realtimeClientTurnEndpoint{}
 	capabilities := realtimevoice.Capabilities{ServerAuthoritativeTurnDetection: true}
 	if !shouldTrackRealtimeAdmissionSpeech(&state, false, capabilities) {
 		t.Fatal("server-authoritative turn detection disabled the transient admission guard")
 	}
 	now := time.Now()
-	started, stopped := observeRealtimeAdmissionSpeech(endpoint, &state, capabilities, loudPCMFrame(), now, true)
+	started, stopped := observeRealtimeAdmissionSpeech(endpoint, &state, capabilities, loudPCMFrame(), now)
 	if !started || stopped || !endpoint.speechActive {
 		t.Fatalf("loud frame did not start transient speech: started=%t stopped=%t endpoint=%+v", started, stopped, endpoint)
 	}
@@ -704,7 +671,7 @@ func TestRealtimeChatAdmissionQueuesDuringServerAuthoritativeLocalSpeech(t *test
 		t.Fatalf("speech-time admission=%v, want queue without busy", admission)
 	}
 
-	started, stopped = observeRealtimeAdmissionSpeech(endpoint, &state, capabilities, nil, now.Add(endpoint.silenceDuration), true)
+	started, stopped = observeRealtimeAdmissionSpeech(endpoint, &state, capabilities, nil, now.Add(realtimeClientTurnEndpointSilence))
 	if started || !stopped || endpoint.speechActive {
 		t.Fatalf("silence did not clear transient speech: started=%t stopped=%t endpoint=%+v", started, stopped, endpoint)
 	}
@@ -720,26 +687,15 @@ func TestRealtimeChatAdmissionQueuesDuringServerAuthoritativeLocalSpeech(t *test
 
 func TestRealtimeAdmissionSpeechPreservesLegacyPendingTurn(t *testing.T) {
 	state := realtimeTurnState{}
-	endpoint := newRealtimeClientTurnEndpoint(800)
+	endpoint := &realtimeClientTurnEndpoint{}
 	now := time.Now()
-	started, stopped := observeRealtimeAdmissionSpeech(endpoint, &state, realtimevoice.Capabilities{}, loudPCMFrame(), now, true)
+	started, stopped := observeRealtimeAdmissionSpeech(endpoint, &state, realtimevoice.Capabilities{}, loudPCMFrame(), now)
 	if !started || stopped || !state.inputSpeechActive || !state.inputTurnPending {
 		t.Fatalf("legacy speech start was not promoted: started=%t stopped=%t state=%+v", started, stopped, state)
 	}
-	_, stopped = observeRealtimeAdmissionSpeech(endpoint, &state, realtimevoice.Capabilities{}, nil, now.Add(endpoint.silenceDuration), true)
+	_, stopped = observeRealtimeAdmissionSpeech(endpoint, &state, realtimevoice.Capabilities{}, nil, now.Add(realtimeClientTurnEndpointSilence))
 	if !stopped || state.inputSpeechActive || !state.inputTurnPending {
 		t.Fatalf("legacy speech stop changed pending-turn behavior: stopped=%t state=%+v", stopped, state)
-	}
-}
-
-func TestRealtimeAdmissionSpeechLeavesClientEndpointForCommitTimer(t *testing.T) {
-	state := realtimeTurnState{}
-	endpoint := newRealtimeClientTurnEndpoint(800)
-	now := time.Now()
-	observeRealtimeAdmissionSpeech(endpoint, &state, realtimevoice.Capabilities{}, loudPCMFrame(), now, false)
-	_, stopped := observeRealtimeAdmissionSpeech(endpoint, &state, realtimevoice.Capabilities{}, nil, now.Add(endpoint.silenceDuration), false)
-	if stopped || !endpoint.speechActive || !state.inputSpeechActive || !state.inputTurnPending {
-		t.Fatalf("client endpoint was cleared before its commit timer: stopped=%t endpoint=%+v state=%+v", stopped, endpoint, state)
 	}
 }
 
@@ -771,9 +727,9 @@ func TestRealtimeGeminiTextResponseKeepsNextChatAdmissible(t *testing.T) {
 		t.Fatal("anonymous Gemini text response did not start")
 	}
 
-	endpoint := newRealtimeClientTurnEndpoint(800)
+	endpoint := &realtimeClientTurnEndpoint{}
 	if shouldTrackRealtimeAdmissionSpeech(&state, false, capabilities) {
-		observeRealtimeAdmissionSpeech(endpoint, &state, capabilities, loudPCMFrame(), time.Now(), true)
+		observeRealtimeAdmissionSpeech(endpoint, &state, capabilities, loudPCMFrame(), time.Now())
 	}
 	if !state.acceptsResponseEvent("") {
 		t.Fatalf("local playback echo marked the anonymous response stale: %+v", state)
@@ -996,73 +952,6 @@ func TestRealtimeVoicePlaybackDeviceFormatKeepsMossAtBoardRate(t *testing.T) {
 	})
 	if named.SampleRate != 16000 {
 		t.Fatalf("named moss format sample rate = %d, want 16000", named.SampleRate)
-	}
-}
-
-func TestRealtimeProviderAudioFormatPrefersNegotiatedFormat(t *testing.T) {
-	got := realtimeProviderAudioFormat(realtimevoice.AudioFormat{
-		Encoding: "pcm_s16le", SampleRate: 24000, Channels: 2, BitDepth: 24,
-	}, 16000, 8000)
-	if got.SampleRate != 24000 || got.Channels != 2 || got.BitWidth != 24 {
-		t.Fatalf("format = %+v, want negotiated pcm/24000/stereo/24", got)
-	}
-}
-
-func TestRealtimeProviderAudioFormatFallsBackToLegacyRate(t *testing.T) {
-	got := realtimeProviderAudioFormat(realtimevoice.AudioFormat{}, 16000, 24000)
-	if got.SampleRate != 16000 || got.Channels != 1 || got.BitWidth != 16 {
-		t.Fatalf("format = %+v, want legacy pcm/16000/mono/16", got)
-	}
-}
-
-type blockingRealtimeTool struct {
-	started chan struct{}
-	release chan struct{}
-}
-
-func (t *blockingRealtimeTool) Name() string        { return realtimeRecallTool }
-func (t *blockingRealtimeTool) Description() string { return "blocking recall" }
-func (t *blockingRealtimeTool) Call(ctx context.Context, _ string) (string, error) {
-	close(t.started)
-	select {
-	case <-t.release:
-		return `{"status":"ok"}`, nil
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-}
-
-func TestStartRealtimeToolCallDoesNotBlockEventLoop(t *testing.T) {
-	tool := &blockingRealtimeTool{started: make(chan struct{}), release: make(chan struct{})}
-	results := make(chan realtimeToolResult, 1)
-	call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "resp-1", CallID: "call-1", Name: realtimeRecallTool, Arguments: `{}`}
-
-	executor := realtimeVoiceToolExecutor{delegated: map[string]langtools.Tool{realtimeRecallTool: tool}}
-	done := make(chan struct{})
-	startRealtimeToolCall(context.Background(), executor, call, results, func() { close(done) })
-	select {
-	case <-tool.started:
-	case <-time.After(time.Second):
-		t.Fatal("tool call did not start")
-	}
-	select {
-	case <-done:
-		t.Fatal("tool call completed before release")
-	default:
-	}
-	close(tool.release)
-	select {
-	case result := <-results:
-		if result.call.CallID != call.CallID || result.output != `{"status":"ok"}` {
-			t.Fatalf("tool result = %+v", result)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for asynchronous tool result")
-	}
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("tool did not signal completion")
 	}
 }
 
@@ -1426,12 +1315,12 @@ func (r staticTaskRunner) Run(context.Context, agenttask.Task, string) (string, 
 
 // The foreground sees the same task fields as before worker kinds existed.
 // The worker's kind, tools and system prompt are execution details.
-func TestRealtimeTaskToolsReturnOnlyForegroundFields(t *testing.T) {
+func TestClassicTaskToolsReturnOnlyForegroundFields(t *testing.T) {
 	runner := &fakeBackgroundTaskRunner{started: make(chan string, 4), release: make(chan struct{})}
 	manager := agenttask.NewManager(runner)
 	defer manager.Close()
 	defer close(runner.release)
-	executor := realtimeVoiceToolExecutor{now: time.Now, tasks: manager}
+	executor := realtimeVoiceToolExecutor{tasks: manager}
 
 	created := executor.call(context.Background(), realtimeCreateTaskTool, `{"task":"open the settings app"}`)
 	var task struct {
@@ -1467,14 +1356,14 @@ func TestRealtimeTaskToolsReturnOnlyForegroundFields(t *testing.T) {
 
 // The foreground picks the worker kind: work that needs no device can run as
 // background work beside GUI work. GUI stays the default.
-func TestRealtimeCreateTaskSubmitsTheRequestedKind(t *testing.T) {
+func TestClassicCreateTaskSubmitsTheRequestedKind(t *testing.T) {
 	// Runs block until the test ends: a finished task drops its definition, so
 	// the queued definition is inspected while the task is still outstanding.
 	runner := &fakeBackgroundTaskRunner{started: make(chan string, 4), release: make(chan struct{})}
 	manager := agenttask.NewManager(runner)
 	defer manager.Close()
 	defer close(runner.release)
-	executor := realtimeVoiceToolExecutor{now: time.Now, tasks: manager}
+	executor := realtimeVoiceToolExecutor{tasks: manager}
 
 	for _, tc := range []struct {
 		arguments string
@@ -1516,9 +1405,8 @@ func TestRealtimeCreateTaskSubmitsTheRequestedKind(t *testing.T) {
 	}
 }
 
-func TestRealtimeCreateTaskToolOffersGUIAndBackgroundKinds(t *testing.T) {
-	cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true}}
-	for _, tool := range realtimeVoiceToolDefinitions(cfg, nil) {
+func TestClassicCreateTaskToolOffersGUIAndBackgroundKinds(t *testing.T) {
+	for _, tool := range agentTaskToolDefinitions() {
 		if tool.Name != realtimeCreateTaskTool {
 			continue
 		}

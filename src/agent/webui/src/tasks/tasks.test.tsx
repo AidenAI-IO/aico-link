@@ -148,6 +148,15 @@ describe("tasks and history", () => {
         return json({
           tasks: [first, { ...first, id: "two", prompt: "Earlier run" }],
         });
+      if (url.endsWith("/two"))
+        return json({
+          ...first,
+          id: "two",
+          steps: [
+            { kind: "progress", detail: "Found the order." },
+            { tool: "lookup", status: "done", detail: "Shipped" },
+          ],
+        });
       detailSignal = options?.signal as AbortSignal;
       return new Promise<Response>((_resolve, reject) =>
         detailSignal?.addEventListener("abort", () =>
@@ -169,7 +178,17 @@ describe("tasks and history", () => {
     expect(screen.getAllByRole("button", { name: "Older run" })).toHaveLength(
       1,
     );
-    expect(screen.getByRole("button", { name: "Earlier run" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Earlier run" }));
+    await flush();
+    expect(screen.getByText("Progress").closest("li")?.textContent).toContain(
+      "Found the order.",
+    );
+    expect(screen.getByText("lookup").closest("li")?.textContent).toContain(
+      "Shipped",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to task history" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Older run" }));
     await flush();
     expect(detailSignal?.aborted).toBe(false);

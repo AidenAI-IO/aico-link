@@ -139,6 +139,31 @@ func TestAgentTaskHistoryGroupsExecutionsAndProjectsToolFailures(t *testing.T) {
 	}
 }
 
+func TestAgentTaskHistoryPreservesWorkerProgress(t *testing.T) {
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse("<progress>Found the order.</progress>"),
+		contentResponse("<progress>Checked shipping.</progress>\nIt shipped today."),
+	}}
+	rt := &Runtime{models: &testModelResolver{model: model}, memoryPlane: plane}
+	task := &agenttask.Request{Kind: agenttask.KindBackground, Prompt: "Check the order."}
+	if _, err := rt.RunWorker(t.Context(), "task_order", RunRequest{Worker: task, Input: task.Prompt}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{episodeStore: NewTaskEpisodeStore(plane.episodes.rootDir)}
+	response := httptest.NewRecorder()
+	server.handleTaskHistory(response, httptest.NewRequest(http.MethodGet, "/api/agent-tasks/history/task_order", nil))
+	var detail taskHistoryDetail
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("history response: %s, %v", response.Body, err)
+	}
+	if detail.Result != "It shipped today." || len(detail.Steps) != 2 ||
+		detail.Steps[0].Kind != "progress" || detail.Steps[0].Detail != "Found the order." ||
+		detail.Steps[1].Detail != "Checked shipping." || detail.Steps[1].At == "" {
+		t.Fatalf("unexpected saved task details: %+v", detail)
+	}
+}
+
 func TestAgentTaskHistoryUsesTelemetryCostFallback(t *testing.T) {
 	provider := map[string]any{"cost_usd": 0.0, "estimated_cost": 1.0}
 	estimate := map[string]any{"estimated_cost": 0.125}

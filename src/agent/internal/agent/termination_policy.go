@@ -450,7 +450,7 @@ func (p *TerminationPolicy) afterUIAction(signature string, screen image.Image, 
 	if p.uiRepeatStreak == 2 {
 		return TerminationDecision{
 			Tier:   p.tier,
-			Notice: "Loop guard: the same UI action was repeated and the screen stayed identical. Do not repeat it again; inspect the screenshot, try a different target or approach, or call request_user_action if blocked.",
+			Notice: "Loop guard: the same UI action was repeated and the screen stayed identical. Do not repeat it again; inspect the screenshot, try a different target or approach, or stop and explain what the user needs to do if blocked.",
 		}
 	}
 	return p.interventionDecision()
@@ -520,9 +520,9 @@ func (p *TerminationPolicy) interventionDecision() TerminationDecision {
 func (p *TerminationPolicy) noticeForTier(tier InterventionTier) string {
 	switch tier {
 	case TierSoftNotice:
-		return "Loop guard: recent tool calls are repeating without new results. Change strategy, verify with observation tools, give your final answer with the evidence you have, or call request_user_action if only the user can unblock the task on the device."
+		return "Loop guard: recent tool calls are repeating without new results. Change strategy, verify with observation tools, or give your final answer with the evidence you have and any steps the user must take on the device."
 	case TierFinalWarning:
-		return "Loop guard: tool calls are still repeating without new results. Change strategy now, give your final answer with the evidence you have, or call request_user_action if only the user can unblock the task on the device."
+		return "Loop guard: tool calls are still repeating without new results. Change strategy now or give your final answer with the evidence you have and any steps the user must take on the device."
 	default:
 		return ""
 	}
@@ -553,7 +553,7 @@ func formatLoopGuardStopMessage(decision TerminationDecision, lastTool string) s
 	if lastTool != "" {
 		parts = append(parts, fmt.Sprintf("Most recent tool: %s.", lastTool))
 	}
-	parts = append(parts, "Please review the current screen, try a different approach, or request human handoff.")
+	parts = append(parts, "Please review the current screen, try a different approach, or explain what the user needs to do.")
 	return strings.Join(parts, " ")
 }
 

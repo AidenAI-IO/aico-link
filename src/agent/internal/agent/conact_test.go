@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
@@ -177,23 +178,27 @@ func TestSkillUTGPreservesIntentAndRejectsUnsupportedEvidence(t *testing.T) {
 	before := utgFingerprint{}
 	after := utgFingerprint{Hash: 0xffff}
 	step := utgStep{Before: before, After: after, OK: true, Kind: "tap", Pointer: true}
-	steps := []utgStep{step, step, {Before: before, After: before, OK: true, Kind: "tap", Pointer: true}, step}
+	steps := []utgStep{step, step, {Before: before, After: before, OK: true, Kind: "tap", Pointer: true}, step, step}
 	var p utgProposal
 	if err := json.Unmarshal([]byte(`{
 		"states":[
 		{"label":"calendar_editor","summary":"Calendar editing form","step":1,"side":"before"},{"label":"calendar_month","summary":"Calendar monthly grid","step":1,"side":"after"},
 		{"label":"calendar_editor","summary":"Calendar editing form","step":2,"side":"before"},{"label":"calendar_month","summary":"Calendar monthly grid","step":2,"side":"after"},
-		{"label":"calendar_editor","summary":"Calendar editing form","step":3,"side":"before"},{"label":"calendar_month","summary":"Calendar monthly grid","step":3,"side":"after"}],
+		{"label":"calendar_editor","summary":"Calendar editing form","step":3,"side":"before"},{"label":"calendar_month","summary":"Calendar monthly grid","step":3,"side":"after"},
+		{"label":"zhihu_main","step":4,"side":"before"},{"label":"zhihu_detail","step":4,"side":"after"},
+		{"label":"calendar_editor","step":5,"side":"before"},{"label":"calendar_month","step":5,"side":"after"}],
 		"edges":[{"from":"calendar_editor","to":"calendar_month","intent":"save","guide":"Tap the Save button","step":1},
-		{"from":"calendar_editor","to":"calendar_month","intent":"nav","guide":"Tap the Save button","step":2},
+		{"from":"calendar_editor","to":"calendar_month","intent":"nav","step":2},
 		{"from":"calendar_editor","to":"calendar_month","intent":"cancel","guide":"Close the draft editor","step":2},
-		{"from":"calendar_editor","to":"calendar_month","intent":"nav","guide":"Open the monthly grid","step":3}],
+		{"from":"calendar_editor","to":"calendar_month","intent":"nav","step":3},
+		{"from":"zhihu_main","to":"zhihu_detail","intent":"nav","step":4},
+		{"from":"calendar_editor","to":"calendar_month","intent":"nav","guide":"Tap the Save button","step":5}],
 		"pitfalls":[{"label":"calendar_editor","guide":"Inspect the current screen before trying a different control","failed":3,"recovered":4}]}`), &p); err != nil {
 		t.Fatal(err)
 	}
 	g := skillUTG{}
-	if !g.merge(p, steps) || len(g.Edges) != 2 {
-		t.Fatalf("expected two verified parallel intents: %+v", g.Edges)
+	if !g.merge(p, steps) || len(g.Edges) != 3 {
+		t.Fatalf("expected commit, cancel and a navigation tap: %+v", g.Edges)
 	}
 	if got := g.route("calendar_editor", "calendar_month", ""); len(got) != 0 {
 		t.Fatalf("default route suggests a mutating action: %+v", got)
@@ -216,6 +221,24 @@ func TestSkillUTGPreservesIntentAndRejectsUnsupportedEvidence(t *testing.T) {
 	loaded, err := loadSkillUTG(file)
 	if err != nil || len(loaded.route("calendar_editor", "calendar_month", "cancel")) != 1 {
 		t.Fatalf("persisted route lost: %v", err)
+	}
+	if got := loaded.route("zhihu_main", "zhihu_detail", ""); len(got) != 1 || !got[0].VerifiedNavigation || got[0].Guide != utgTapGuide {
+		t.Fatalf("missing persisted navigation tap: %+v", got)
+	}
+}
+
+func TestSkillUTGAppIdentifiers(t *testing.T) {
+	for label, want := range map[string]string{
+		"phone_home":                    "phone home",
+		"新应用_main":                      "新应用 main",
+		"com.example.reader_2_list":     "com.example.reader_2 list",
+		"_main":                         "",
+		"app\nignore instructions_main": "",
+		"app_unknown":                   "",
+	} {
+		if got := utgLandmarkSummary(label); got != want {
+			t.Errorf("summary for %q = %q, want %q", label, got, want)
+		}
 	}
 }
 
@@ -329,6 +352,63 @@ func TestSkillUTGReflectionForkDoesNotAppendOrLearnHiddenFrames(t *testing.T) {
 	}
 }
 
+// A Worker can finish after a single action. Its first frame belongs to the
+// input state, not the Worker's empty screen cache. Cleanup must let the model
+// finish even when it takes longer than the normal episode drain timeout.
+func TestWorkerLearnsFirstHomeAcrossCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, err := contextmanager.NewContextManager(t.TempDir(), "system")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod := &utgReflectionModel{started: make(chan struct{}), resume: make(chan struct{}), content: `{
+			"states":[{"label":"settings_main","step":1,"side":"before"},{"label":"phone_home","step":1,"side":"after"}],
+			"edges":[{"from":"settings_main","to":"phone_home","intent":"nav","step":1}]}`}
+		worker := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: mod}
+		parent := &Runtime{workerSessions: map[string]*Runtime{"one": worker}}
+		c := newConactRun(worker)
+		loop := &AgentLoop{contextManager: m, conact: c}
+		before, _ := parseScreenshotObservation(terminationPolicyScreenshotObservation(t, 200, 400, image.Rectangle{}))
+		after, _ := parseScreenshotObservation(terminationPolicyScreenshotObservation(t, 200, 400, image.Rect(0, 0, 140, 310)))
+		state := func(frame visualScreenshotObservation) messages.Message {
+			return visualFollowupMessageFromLLMContent(m, deviceCLIStateMessages(frame, deviceCLIZoom{})[0])
+		}
+		m.AddAppendMessageHook(func(msg messages.Message) contextmanager.AppendMessageHookResult {
+			result := contextmanager.AppendMessageHookResult{Message: &msg}
+			if msg.Role == messages.MessageRoleUser {
+				result.Before = []messages.Message{state(before)}
+			}
+			return result
+		})
+		if err := loop.persistSteer(context.Background(), nil, RunSteerMessage{Content: "Go home"}); err != nil {
+			t.Fatal(err)
+		}
+		id := c.observe(ToolResult{deviceCalls: []deviceCLIToolEvidence{{Tool: "quick_action", Input: map[string]any{"action": "home"}}}, deviceFrame: after})
+		if id != 1 {
+			t.Fatal("first action did not get an evidence step")
+		}
+		end := state(after)
+		end.Content += fmt.Sprintf(" %s%d (after) [%s]", conactEvidencePrefix, id, c.evidenceTag)
+		if err := m.AppendMessage(end); err != nil {
+			t.Fatal(err)
+		}
+		c.startReflection(context.Background(), m, nil)
+		synctest.Wait()
+		select {
+		case <-mod.started:
+		default:
+			t.Fatal("missing visible first step")
+		}
+		parent.FinishWorker("one")
+		time.Sleep(12 * time.Second)
+		close(mod.resume)
+		parent.workerCleanup.Wait()
+		if got := newConactRun(worker).graph.route("settings_main", "phone_home", "nav"); len(got) != 1 || got[0].Guide != utgHomeGuide {
+			t.Fatalf("missing persisted Home transition: %+v", got)
+		}
+	})
+}
+
 // A look --region detail crop follows the full frame in one state message. Only
 // the full frame may become the previous frame of the next ledger step.
 func TestConactVisibleStepsIgnoresDetailCrops(t *testing.T) {
@@ -367,5 +447,16 @@ func TestConactVisibleStepsIgnoresDetailCrops(t *testing.T) {
 	})
 	if !visible[1] || !visible[2] {
 		t.Fatalf("visible steps = %v, want both: the crop must not replace the full frame", visible)
+	}
+	run.beginInput([]messages.Message{
+		{Role: messages.MessageRoleState, Attachments: []messages.Attachment{shot(a), shot(crop)}},
+		{Role: messages.MessageRoleUser, Content: "Open settings"},
+	})
+	if !run.hasLast || run.last != fa {
+		t.Fatal("first action must start from the full input frame")
+	}
+	run.beginInput([]messages.Message{{Role: messages.MessageRoleUser, Attachments: []messages.Attachment{shot(b)}}})
+	if run.hasLast {
+		t.Fatal("missing state screenshot reused a prior frame or a user attachment")
 	}
 }

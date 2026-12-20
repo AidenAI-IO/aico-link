@@ -25,9 +25,6 @@ type classicSessionReports struct {
 	// tell a new result.
 	changed  <-chan struct{}
 	dueCheck time.Time
-	// told reports that the last due check found a result to tell, so the
-	// session loop can tell it without asking again.
-	told bool
 	// interrupted is the telling the user spoke over, settled once their
 	// words are recognized. spokenOver marks that the next utterance is
 	// those words.
@@ -111,7 +108,6 @@ func (s *classicSessionReports) due() bool {
 		return false
 	}
 	defer c.mu.Unlock()
-	s.told = false
 	if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" || s.dialog.VoiceSession().SpeakerMuted() {
 		return false
 	}
@@ -123,7 +119,6 @@ func (s *classicSessionReports) due() bool {
 		return false
 	}
 	now := time.Now()
-	waiting := false
 	reserved := make(map[string]struct{})
 	for _, task := range c.classicTelling() {
 		reserved[deliveryEventID(task)] = struct{}{}
@@ -141,19 +136,9 @@ func (s *classicSessionReports) due() bool {
 		if reports.retelling[task.ID] == classicAwaitingAnswer {
 			continue
 		}
-		if realtimeTaskAwaitsUserAction(task) || reports.batch.deadline == nil {
-			s.told = true
-			return true
-		}
-		waiting = true
+		return reports.batch.deadline == nil || reports.batch.ready
 	}
-	s.told = waiting && reports.batch.ready
-	return s.told
-}
-
-// readyToTell reports whether the last due check found a result to tell.
-func (s *classicSessionReports) readyToTell() bool {
-	return s != nil && s.told
+	return false
 }
 
 // tell speaks every result that is ready, one telling at a time, and returns

@@ -202,7 +202,6 @@ func TestToolSpecsAgentCatalogPolicy(t *testing.T) {
 		"web_search",
 		"web_scraper",
 		"wikipedia",
-		"request_user_action",
 		"open_app",
 		"open_url",
 		"bridge_clipboard",
@@ -444,16 +443,15 @@ func TestDeviceCLICatalogDeduplicatesBridgeDataActions(t *testing.T) {
 		return ble.RuntimeStatus{BackendAvailable: true, Connected: true, ANCSSubscribed: true}, nil
 	}
 	rt.tools.RegisterPhoneBridge(bridge)
-	for _, cli := range []bool{false, true} {
-		rt.config.InputMode = "realtime"
-		rt.config.VoiceModel.UseBackendAgent = cli
+	for _, mode := range []string{"stt", "realtime"} {
+		rt.config.InputMode = mode
 		tools := NewToolSpecs(rt.AvailableTools())
 		if _, found := tools.Lookup("shell"); !found {
 			t.Fatal("model catalog is missing Device CLI shell")
 		}
 		for _, name := range []string{"open_app", "open_url", "screenshot", "touch_gesture", "enter_text", "quick_action", toolBridgeCalendar, toolBridgeContacts, toolBridgeClipboard} {
 			if _, found := tools.Lookup(name); found {
-				t.Fatalf("realtime backend=%t exposed direct device tool %s", cli, name)
+				t.Fatalf("%s exposed direct device tool %s", mode, name)
 			}
 			if _, found := rt.ToolDescriptorByName(name); !found {
 				t.Fatalf("HTTP catalog lost %s", name)
@@ -465,7 +463,7 @@ func TestDeviceCLICatalogDeduplicatesBridgeDataActions(t *testing.T) {
 		}
 		capability := notification.Tool.(*notificationCapabilityTool)
 		if !capability.allowQuery || capability.allowSend {
-			t.Fatalf("unexpected notification actions: realtime backend=%t query=%t send=%t", cli, capability.allowQuery, capability.allowSend)
+			t.Fatalf("unexpected notification actions: mode=%s query=%t send=%t", mode, capability.allowQuery, capability.allowSend)
 		}
 		ctx, _ := WithToolError(context.Background())
 		if _, err := capability.Call(ctx, `{"action":"send","title":"Test"}`); err != nil || ToolErrorFromContext(ctx) == nil {

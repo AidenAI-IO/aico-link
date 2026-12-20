@@ -4,10 +4,10 @@ sidebar_position: 4
 
 # Device CLI
 
-Backend Agent and standalone realtime sessions use `device-cli` through a
-foreground `shell` call. The CLI forwards actions to the existing
-[Tools HTTP API](tools-http-api.md). Realtime providers that support images
-receive the final screenshot with the shell result.
+The backend Agent uses `device-cli` through a foreground `shell` call.
+The CLI forwards actions to the existing [Tools HTTP API](tools-http-api.md).
+In realtime sessions a Worker runs the command and receives the screenshot,
+not the voice model.
 
 For a single literal foreground command such as `device-cli tap 500 650`
 or `device-cli wait 800`,
@@ -226,8 +226,8 @@ one final screenshot, with grounding if enabled; that capture is outside
 ## ConAct and Skill-UTG
 
 ConAct and Skill-UTG are always enabled for backend Device CLI runs with a
-device, including environment-bridge runs such as MobileGym. The standalone CLI,
-standalone realtime, and headless or scripted benchmarks run without ConAct
+device, including environment-bridge runs such as MobileGym. The standalone CLI
+and headless or scripted benchmarks run without ConAct
 and Skill-UTG.
 
 - **`fold_subtask`** records verbatim facts and the next goal at an explicit
@@ -243,8 +243,11 @@ and Skill-UTG.
 - **`utg_search` and `utg_goto`** return lookup results and route guidance, not
   device actions. The graph separates `nav`, `create`, `edit`, `commit`,
   `cancel`, and `delete` edges. A default route uses only navigation edges;
-  non-navigation guidance requires an explicit final-hop intent. Only observed app launches and Home actions can establish navigation edges. The Agent
-  must verify landmarks on the live screen before acting. When landmarks
+  non-navigation guidance requires an explicit final-hop intent. App launches,
+  Home actions, and taps can establish navigation edges. For taps, reflection
+  must identify a change of screen without another effect such as saving or
+  deleting data. The Agent must verify landmarks on the live screen before
+  acting. When landmarks
   are available, the Agent includes a short list in the initial state message
   when a conversation starts. It is not repeated in later turn-state messages.
   Successful memory
@@ -254,11 +257,18 @@ After a run produces its final answer, UTG can make one best-effort background
 reflection request with a 30-second timeout. The task can finish while reflection
 runs. Overlapping reflections on the same Agent are skipped. Reflection uses a
 snapshot of the finished transcript and a bounded ledger of individually
-attributable controller transitions;
-chained UI actions are not learned as individual edges. It saves reusable
-labels and guidance from a fixed vocabulary, plus coarse screenshot fingerprints, under
-`<config-dir>/memory/skill-utg/<platform>.json`, scoped to the local Agent
-profile and target platform. It does not store raw screenshots or command
+attributable controller transitions. A first action can be learned when the
+current user request or steering update includes a device screenshot and the
+action produces a new observation. A missing initial screenshot is not
+replaced with an earlier turn's screenshot. Chained UI actions are not
+learned as individual edges.
+
+Skill-UTG can learn landmarks for any app without prior registration. Labels
+combine a stable app identifier with a screen category, for example
+`zhihu_main` and `zhihu_detail`. Screen categories and guidance still use a
+fixed vocabulary. Labels, guidance and coarse screenshot fingerprints are
+stored under `<config-dir>/memory/skill-utg/<platform>.json`, scoped to the
+local Agent profile and target platform. It does not store raw screenshots or command
 arguments in the graph. The local graph is available in environment-bridge
 runs as well as native runs; use separate Agent profiles for unrelated targets
 or sensitive work. This

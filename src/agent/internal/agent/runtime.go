@@ -208,20 +208,12 @@ type RunRequest struct {
 	// AsyncEpisodeMaintenance keeps the episode trace write synchronous but moves
 	// lesson extraction and referenced-memory maintenance off the response path.
 	AsyncEpisodeMaintenance bool
-	UserActionHandler       UserActionHandler
 	// Worker supplies the complete definition of an isolated queued task.
 	Worker *agenttask.Request `json:"-"`
 	// FreshConversation starts the run in a conversation that keeps only the
 	// system message, so a background task does not carry earlier tasks.
 	FreshConversation bool
-	// TaskConversationID restores a task checkpoint as a revision of the current
-	// conversation. Scheduled work uses ResumeSessionID to resolve its latest
-	// task revision with the same history-clear guard.
-	TaskConversationID string
-	// OnTaskConversationComplete records the latest revision while this run
-	// still owns the runtime gate, including compaction and pause revisions.
-	OnTaskConversationComplete func(string)
-	onWorkerTurn               func(workerProgressTurn)
+	onWorkerTurn      func(workerProgressTurn)
 }
 
 type RunResult struct {
@@ -446,6 +438,36 @@ type usageTrackingModel struct {
 	promptCapture   *telemetryPromptCapture
 	contextWindowFn ContextWindowFn
 	catalogEstimate func(map[string]any) (catalogPriceEstimate, bool)
+}
+
+func newTrackedModel(inner model.Model, cfg ModelConfig, metrics *RunMetrics, capture *telemetryPromptCapture) *usageTrackingModel {
+	tracked := &usageTrackingModel{inner: inner, metrics: metrics, promptCapture: capture}
+	if inner != nil {
+		tracked.contextWindowFn = inner.Spec
+	}
+	if manager, ok := inner.(*ModelManager); ok {
+		key := modelsDevPriceKeyForConfig(cfg)
+		if key.provider != "" && key.model != "" {
+			manager.startModelsDevCatalog(manager.modelsDevEndpoint())
+			tracked.catalogEstimate = func(info map[string]any) (catalogPriceEstimate, bool) {
+				return key.estimateUsage(manager.cachedModelsDevCatalog(), info)
+			}
+		}
+	}
+	return tracked
+}
+
+// Local summaries are workflow calls. Keep the run's accounting and prompt
+// capture, but use the helper's prices. The loop still budgets for its own model.
+func newRunCompactor(cfg Config, main, tracked model.Model, metrics *RunMetrics, capture *telemetryPromptCapture) *compactor.Compactor {
+	if helper := configuredHelper(main); helper != nil {
+		tracked = newTrackedModel(helper, helper.config, metrics, capture)
+	}
+	c := compactor.NewCompactor(compactor.DefaultProtectRule, tracked)
+	if location, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil {
+		c.Location = location
+	}
+	return c
 }
 
 func (m *usageTrackingModel) CallOptions() []chains.ChainCallOption { return m.inner.CallOptions() }
@@ -1130,19 +1152,8 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 	r.configOperations.RLock()
 	defer r.configOperations.RUnlock()
 
-	// A realtime session configured without a backend agent must execute the
-	// transferred tools itself. Take the decision under the same config snapshot
-	// the rest of the run reads, so a reload cannot flip it mid-run.
-	cfg := r.ConfigSnapshot()
-	if !cfg.usesBackendAgent() && r.userController == nil && r.executionFolder == "" {
-		return RunResult{}, fmt.Errorf("backend agent is disabled for this realtime session; all processing should be handled by the realtime voice session")
-	}
-
 	// Register this run's cancel so future callers can preempt us.
 	runCtx, runCancel := context.WithCancelCause(ctx)
-	if req.UserActionHandler != nil {
-		runCtx = WithUserActionHandler(runCtx, req.UserActionHandler)
-	}
 	r.preemptMu.Lock()
 	if r.pendingSessionClears > 0 {
 		r.preemptMu.Unlock()
@@ -1285,21 +1296,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 			r.logger.Info("Resolved model context window: context_window=%d", contextWindow)
 		}
 	}
-	m := &usageTrackingModel{inner: r.models, metrics: metrics, promptCapture: promptCapture, contextWindowFn: func() model.ModelSpec {
-		if r.models != nil {
-			return r.models.Spec()
-		}
-		return model.ModelSpec{}
-	}}
-	if manager, ok := r.models.(*ModelManager); ok {
-		key := modelsDevPriceKeyForConfig(cfg.Model)
-		if key.provider != "" && key.model != "" {
-			manager.startModelsDevCatalog(manager.modelsDevEndpoint())
-			m.catalogEstimate = func(info map[string]any) (catalogPriceEstimate, bool) {
-				return key.estimateUsage(manager.cachedModelsDevCatalog(), info)
-			}
-		}
-	}
+	m := newTrackedModel(r.models, cfg.Model, metrics, promptCapture)
 
 	sessionBeginStart := time.Now()
 	beginResult, err := r.beginSession(ctx, SessionBeginRequest{
@@ -1411,12 +1408,15 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	var profileErr error
 	var profile RoleProfile
 	if req.Worker != nil {
-		// A scheduled occurrence carries no prompt and builds the same one.
+		// A foreground-delegated GUI task uses the current Worker prompt.
 		systemPrompt := strings.TrimSpace(req.Worker.SystemPrompt)
 		if systemPrompt == "" {
 			systemPrompt = r.WorkerSystemPrompt()
 		}
-		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools}
+		if req.onWorkerTurn != nil {
+			systemPrompt += "\n\n" + workerReportInstructions
+		}
+		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools, Worker: true}
 	} else {
 		userProfile, profileErr = r.runUserProfilePrompt(ctx, cfg, m)
 		if profileErr != nil {
@@ -1432,16 +1432,10 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		steerRecorder = tracker
 	}
 
-	conversation, err := r.openExecutionConversation(ctx, req, cfg, profile.SystemPrompt, userProfile, profileErr)
+	cm, err := r.openExecutionConversation(ctx, req, cfg, profile.SystemPrompt, userProfile, profileErr)
 	if err != nil {
 		return RunResult{}, err
 	}
-	defer func() {
-		if err := conversation.finish(runErr); err != nil {
-			runErr = errors.Join(runErr, err)
-		}
-	}()
-	cm := conversation.manager
 	if episodeRecorder != nil {
 		// Benchmark fixtures check original arguments even after a context fold.
 		episodeRecorder.benchmarkToolEvidence = cfg.Benchmark.Token != ""
@@ -1484,13 +1478,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// Covers preparation failures before AgentLoop starts as well as panics.
 	defer notices.finishOnReturn(ctx, &runErr)
 
-	// The compactor runs on the run's usage-tracking model so its model calls are
-	// counted and traced as part of the episode rather than disappearing from the
-	// run's token accounting.
-	contextCompactor := compactor.NewCompactor(compactor.DefaultProtectRule, m)
-	if location, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil {
-		contextCompactor.Location = location
-	}
+	contextCompactor := newRunCompactor(cfg, r.models, m, metrics, promptCapture)
 	budgetContextWindow := contextWindow
 	if budgetContextWindow <= 0 {
 		budgetContextWindow = r.models.Spec().ContextWindow
@@ -1545,6 +1533,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if conactEnabled {
 		agentLoop.conact = newConactRun(r)
+		agentLoop.conact.beginInput(appended.Messages)
 		agentLoop.conactToolNames = conactTools
 	}
 	var completed bool
@@ -2331,8 +2320,6 @@ func (r *Runtime) availableTools() []langtools.Tool {
 
 // AvailableTools returns the runtime-filtered tools exposed to the
 // conversational agent for the current device platform and bridge state.
-// Realtime providers use this same catalog when they execute tool calls
-// without the legacy backend agent.
 func (r *Runtime) AvailableTools() []langtools.Tool {
 	return r.availableTools()
 }
@@ -2354,7 +2341,7 @@ func (r *Runtime) WorkerSystemPrompt() string {
 	if r == nil {
 		return ""
 	}
-	return r.buildAgentProfile(r.skills, r.availableTools(), "").SystemPrompt
+	return r.buildExecutionProfile(r.skills, r.availableTools(), "", true).SystemPrompt
 }
 
 // MemoryTaskStarted pauses idle memory maintenance while a foreground
@@ -2712,20 +2699,35 @@ func (r *Runtime) exportEpisodeBestEffort(episode TaskEpisode, promptCapture *te
 }
 
 func (r *Runtime) buildAgentProfile(skills *SkillManager, availableTools []langtools.Tool, userProfile string) RoleProfile {
+	return r.buildExecutionProfile(skills, availableTools, userProfile, false)
+}
+
+func (r *Runtime) buildExecutionProfile(skills *SkillManager, availableTools []langtools.Tool, userProfile string, guiWorker bool) RoleProfile {
 	cfg := r.ConfigSnapshot()
+	// Scheduled and benchmark runs also have a Worker execution folder,
+	// but only GUI tasks need the full device-cli skill on every run.
+	worker := guiWorker || r.executionFolder != ""
 	rules := deviceCLIRoleRules()
-	if r.userController != nil {
-		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update, cancel, or resume delegated work. Acceptance or a running status is not completion; report the outcome only once a terminal result is available.")
+	var preloadSkill string
+	if guiWorker {
+		preloadSkill = "device-cli"
+	} else {
+		rules = append(rules, "The device-cli skill holds further detail, such as split drags, clipboard routes, exit status and output formats. Read it with skill_read when a task needs that detail; the aico skill is not a substitute.")
+	}
+	if !worker && r.userController != nil {
+		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update or cancel delegated work. Acceptance or progress is not completion. Report only what the final result confirms, including anything the user still needs to do.")
 	}
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)
 	}
 	profile := buildProfile(
 		AgentConfig{
-			Instruction: cfg.Instruction,
-			Prompt:      cfg.Prompt,
-			Locale:      cfg.LocaleOrDefault(),
-			Timezone:    cfg.TimezoneOrDefault(),
+			Instruction:  cfg.Instruction,
+			Prompt:       cfg.Prompt,
+			Locale:       cfg.LocaleOrDefault(),
+			Timezone:     cfg.TimezoneOrDefault(),
+			Worker:       worker,
+			PreloadSkill: preloadSkill,
 		},
 		skills,
 		availableTools,
@@ -3450,7 +3452,7 @@ Rules:
 
 Memory entries:
 ` + input.String()
-		result, err := llms.GenerateFromSinglePrompt(ctx, models, prompt, llms.WithMaxTokens(400))
+		result, err := llms.GenerateFromSinglePrompt(ctx, workflowModel(models), prompt, llms.WithMaxTokens(400))
 		if err != nil {
 			return ""
 		}

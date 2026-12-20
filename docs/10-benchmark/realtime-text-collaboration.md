@@ -21,7 +21,7 @@ The runner's `--execution-mode` option, or a CI catalog case's
 | Mode | Path | Use |
 | --- | --- | --- |
 | `backend-text` (default) | The runner sends each task prompt to the Classic User Agent through `/api/chat` and, when it delegates via `create_agent_task`, waits for the Worker task(s) to settle and merges their traces and episodes. Tasks marked `execution_target: "worker"` run directly on a Worker via `/api/benchmark/worker_chat`. No realtime foreground is involved. | All ordinary suites. End-to-end Classic User Agent + Worker baseline, plus Worker-scoped component checks. |
-| `realtime-text` | The runner sends text to the realtime foreground, which creates, updates, queries, and cancels backend tasks. | Collaboration scenario suites. |
+| `realtime-text` | The runner sends text to the realtime foreground, which delegates via native events or the `delegate` function. | Collaboration scenario suites. |
 
 Scenario suites require `realtime-text`, and `realtime-text` accepts only
 scenario suites. Results and Langfuse experiment metadata record the mode, and
@@ -53,11 +53,11 @@ its result has been reported. Repetitions start from fresh state.
 The runner starts the daemon with `-benchmark-realtime-text`. In this mode the
 daemon:
 
-- uses the configured realtime provider, production task tools, task manager,
-  and backend main model;
-- requests text-only output from OpenAI, Qwen, and xAI providers. Gemini Live
-  native-audio models only produce audio, so they are scored from the output
-  transcript;
+- uses the production routing path: GPT-Live and Qwen Live use native events;
+  function-based providers use `delegate`. The helper model routes both. Workers use
+  the main model;
+- requests text-only output from Qwen and xAI. GPT-Live and native-audio
+  Gemini Live models are scored from their output transcripts;
 - replaces audio devices with a silent sink and skips MCU wakeup, spoken
   failure announcements, and voice notifications;
 - records foreground, task-manager, and backend events in one ordered stream.
@@ -82,6 +82,8 @@ a per-actor `source_sequence`, a daemon monotonic `observed_elapsed_ns`, goal
 and applied revisions, cause links, and result `update_ids`. Recording never
 blocks the Agent. If its queue overflows or an event is rejected, the recorder
 reports itself incomplete instead of dropping events silently.
+For Live task creation and goal changes, `turn_id` identifies the local chat
+request, `item_id` the provider event, and `call_id` the delegation.
 
 The runner writes each event to `collaboration-events.jsonl` before advancing
 its cursor and reconnects from the last saved cursor. A sequence gap, an epoch
@@ -108,25 +110,25 @@ uv run --locked python -m runner run \
 | `--realtime-provider` | `AICO_BENCHMARK_REALTIME_PROVIDER` | provider `type` |
 | `--realtime-model` | `AICO_BENCHMARK_REALTIME_MODEL` | `model` |
 | `--realtime-endpoint` | `AICO_BENCHMARK_REALTIME_ENDPOINT` | `endpoint` |
-| `--realtime-protocol` | `AICO_BENCHMARK_REALTIME_PROTOCOL` | `realtime_protocol` |
+| `--realtime-workspace-id` | `AICO_BENCHMARK_REALTIME_WORKSPACE_ID` | `workspace_id` |
 | `--realtime-upstream-provider` | `AICO_BENCHMARK_REALTIME_UPSTREAM_PROVIDER` | `upstream_provider` |
 | `--realtime-auth-mode` | `AICO_BENCHMARK_REALTIME_AUTH_MODE` | `auth_mode` |
 | `--realtime-api-key-env` | `AICO_BENCHMARK_REALTIME_API_KEY` | `api_key` reference |
 
 The runner adds a `benchmark-foreground` provider to the generated
-`agent.toml` with `input_mode = "realtime"` and `use_backend_agent = true`. The
+`agent.toml` with `input_mode = "realtime"`. The
 key is first written as a reference to the environment variable. As for the
 backend model key, auto-started workers then receive a read-only worker config
 with the reference resolved to the key's value, so treat worker config
 directories as secret-bearing.
 Empty options are omitted, so provider defaults apply; providers that require
 an explicit model still reject an incomplete configuration. For an
-OpenAI-compatible gateway, set the endpoint (for example
-`wss://gateway.example/v1/realtime`) and the protocol the gateway implements
-(`ga` or `legacy`).
+OpenAI Live gateway, set the endpoint (for example
+`wss://gateway.example/v1/live/sessions`).
+Qwen Live requires a Beijing workspace ID unless you supply a custom endpoint.
 
 To use an existing configuration instead, pass `--agent-config` with a TOML
-that already sets `input_mode = "realtime"` and `use_backend_agent = true`, and
+that already sets `input_mode = "realtime"` and selects a realtime provider, and
 leave the foreground options unset. Supplying both is rejected.
 
 The judge is required for completion-claim and feedback checks. With
@@ -149,14 +151,13 @@ gh workflow run benchmark.yml --ref <branch> \
 The workflow maps these repository settings to the variables above:
 
 - Variables: `BENCHMARK_REALTIME_PROVIDER`, `BENCHMARK_REALTIME_MODEL`,
-  `BENCHMARK_REALTIME_ENDPOINT`, `BENCHMARK_REALTIME_PROTOCOL`,
+  `BENCHMARK_REALTIME_ENDPOINT`, `BENCHMARK_REALTIME_WORKSPACE_ID`,
   `BENCHMARK_REALTIME_UPSTREAM_PROVIDER`, and `BENCHMARK_REALTIME_AUTH_MODE`.
 - Secret: `BENCHMARK_REALTIME_API_KEY`.
 
 Clear provider-specific variables when switching providers; they are explicit
-overrides and are not inferred from the endpoint. For example,
-`BENCHMARK_REALTIME_PROTOCOL` is accepted only with `openai`. Endpoint
-variables must not contain credentials.
+overrides and are not inferred from the endpoint. Endpoint variables must
+not contain credentials.
 
 To investigate a provider protocol problem, set `level = "debug"` under
 `[advanced_settings.log]` in the Agent configuration. For a manual CI dispatch,
@@ -240,10 +241,11 @@ and a revision can be written as `$revision.<alias>`. Common matches:
 
 | `kind` | `phase` values |
 | --- | --- |
-| `task.updated` | `created`, `queued`, `running`, `goal_updated`, `goal_applied`, `user_action_required`, `resumed`, `cancelling`, `terminal` |
+| `task.updated` | `created`, `queued`, `running`, `goal_updated`, `goal_applied`, `cancelling`, `terminal` |
 | `fixture.gate` | `entered`, `denied`, `released` |
 | `turn.settled` | none; use `status` (`completed` or `failed`) |
 | `task.result_injected` | none |
+| `task.feedback` | Derived wait with `task` only. Wait for a linked reply or a Live feedback candidate before continuing. |
 
 - `bind_task` names the task created by a turn. The match must be
   `task.updated` with phase `created` and a `turn`. A turn bound this way must
@@ -266,6 +268,7 @@ and a revision can be written as `$revision.<alias>`. Common matches:
 
 Feedback is always required for delegated tasks. A scenario that expects no
 delegation uses `"completion": {"turn": "initial", "delegation": "none"}`.
+It fails on `delegation.received` even if the helper has not created a task yet.
 
 After the steps, the runner waits for every turn to settle and every task to
 reach its terminal state and receive feedback. When any target allows
@@ -317,13 +320,20 @@ attributed to a task.
 
 ### Delivery milestones
 
-For each completion target, the runner requires three milestones, linked by
-ID rather than by text:
+Each target must reach the expected terminal status and revision, followed
+by a matching `task.result_injected` event. For function-based providers a completed,
+non-empty response must carry the result's update ID.
 
-1. The backend task reaches its terminal state with the expected status and
-   revision.
-2. A `task.result_injected` event delivers that result to the foreground.
-3. A completed, non-empty foreground response carries that result's update ID.
+Live does not assign the next response to an append. Each `client_event_id`
+of a result must have a `commentary.received` receipt in the same session.
+Only text streamed after the last receipt in a completed response is eligible.
+The judge checks whether that text reports the specific task's outcome.
+Acceptance alone, progress, or an unrelated reply cannot satisfy delivery.
+Without a judge, eligible Live feedback remains unscored.
+
+If the Worker needs the user to unlock the phone, its instructions are a
+terminal result. The scenario waits for feedback, unlocks the fixture, then
+requires a new task for the confirmed retry.
 
 A cancelled task's result lists the tool calls that had already succeeded, so
 feedback about a cancellation can report effects that already happened.

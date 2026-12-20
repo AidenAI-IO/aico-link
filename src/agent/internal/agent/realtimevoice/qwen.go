@@ -2,35 +2,28 @@ package realtimevoice
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
+	"aico-agent/internal/logging"
 	"aico-agent/internal/providerretry"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
 const (
-	DefaultQwenRealtimeModel = qwenOmni38RealtimeModel
-	DefaultQwenRealtimeVoice = "Tina"
-	LegacyQwenRealtimeVoice  = "longanqian"
-	qwenOmni38RealtimeModel  = "qwen3.8-omni-flash-realtime"
+	// The URL selects the Live service, not the foreground model.
+	qwenLiveService      = "qwen-audio-3.1-live"
+	DefaultQwenLiveModel = "qwen-audio-4.0-realtime-preview"
+	DefaultQwenLiveVoice = "zhixia"
+	qwenLivePath         = "/api-ws/v1/live"
 )
-
-// QwenRealtimeDefaultVoice selects a default from the model's voice catalog.
-func QwenRealtimeDefaultVoice(model string) string {
-	switch strings.TrimSpace(model) {
-	case "", qwenOmni38RealtimeModel:
-		return DefaultQwenRealtimeVoice
-	default:
-		return LegacyQwenRealtimeVoice
-	}
-}
 
 type QwenProvider struct {
 	WorkspaceID string
@@ -40,409 +33,220 @@ type QwenProvider struct {
 	EventBuffer int
 }
 
+var qwenWorkspace = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// ValidateRouting is shared by automatic voice selection and session setup.
+func (p QwenProvider) ValidateRouting() error {
+	if strings.TrimSpace(p.Endpoint) != "" {
+		return nil
+	}
+	if p.Region != "" && p.Region != "cn-beijing" {
+		return errors.New("qwen live: only Beijing workspaces are supported")
+	}
+	if !qwenWorkspace.MatchString(strings.TrimSpace(p.WorkspaceID)) {
+		return errors.New("qwen live: a valid Beijing workspace_id is required")
+	}
+	return nil
+}
+
+func (p QwenProvider) endpoint() (string, error) {
+	if err := p.ValidateRouting(); err != nil {
+		return "", err
+	}
+	raw := strings.TrimSpace(p.Endpoint)
+	if raw == "" {
+		workspace := strings.TrimSpace(p.WorkspaceID)
+		raw = "wss://" + workspace + ".cn-beijing.maas.aliyuncs.com" + qwenLivePath
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "ws" && u.Scheme != "wss") {
+		return "", errors.New("qwen live: invalid WebSocket endpoint")
+	}
+	switch u.Path {
+	case "", "/", "/api-ws/v1/realtime":
+		u.Path = qwenLivePath
+	}
+	query := u.Query()
+	query.Set("model", qwenLiveService)
+	u.RawQuery = query.Encode()
+	return u.String(), nil
+}
+
 func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, error) {
 	if strings.TrimSpace(cfg.APIKey) == "" {
-		return nil, errors.New("qwen realtime: APIKey is required")
+		return nil, errors.New("qwen live: APIKey is required")
 	}
-	model := strings.TrimSpace(cfg.Model)
-	if model == "" {
-		model = DefaultQwenRealtimeModel
-	}
-	endpoint, err := p.endpoint(model)
+	endpoint, err := p.endpoint()
 	if err != nil {
 		return nil, err
-	}
-	header := make(http.Header, 2)
-	header.Set("Authorization", bearer(cfg.APIKey))
-	if p.WorkspaceID != "" {
-		header.Set("X-DashScope-WorkSpace", p.WorkspaceID)
 	}
 	dialer := p.Dialer
 	if dialer == nil {
 		dialer = websocket.DefaultDialer
 	}
+	header := make(http.Header)
+	header.Set("Authorization", bearer(cfg.APIKey))
 	conn, resp, err := providerretry.Dial(ctx, dialer, endpoint, header)
 	if err != nil {
-		return nil, dialError("qwen realtime", resp, err)
+		return nil, dialError("qwen live", resp, err)
 	}
-	transport := newJSONWebSocketTransport(conn, "qwen realtime", p.EventBuffer)
-	session := &qwenSession{
-		replayToolsAsText:   model == qwenOmni38RealtimeModel,
-		jsonRealtimeSession: newJSONRealtimeSession(transport, newPCM16SessionInfo(cfg.SessionID, 16000, 24000, Capabilities{EmitsSpeechEvents: true, ExplicitToolContinuation: true})),
+	transport := newJSONWebSocketTransport(conn, "qwen live", p.EventBuffer)
+	s := &qwenSession{
+		duplexSession: newDuplexSession(transport, "Qwen Live"),
+		seenEvents:    make(map[string]bool),
 	}
-	transport.start(func(body []byte) []Event {
-		event, ok := translateQwenEvent(body)
-		if !ok {
-			return nil
-		}
-		return []Event{event}
-	})
-	if err := session.waitReady(ctx, 1); err != nil {
-		_ = session.Close()
+	if err := s.start(ctx, cfg, 16000, qwenDuplex(cfg), buildQwenLiveUpdate(cfg), s.translate); err != nil {
 		return nil, err
 	}
-	cfg.Model = model
-	if err := session.writeJSON(ctx, buildQwenSessionUpdate(cfg)); err != nil {
-		_ = session.Close()
-		return nil, err
-	}
-	if err := session.waitReady(ctx, 1); err != nil {
-		_ = session.Close()
-		return nil, err
-	}
-	return session, nil
-}
-
-func (p QwenProvider) endpoint(model string) (string, error) {
-	raw := strings.TrimSpace(p.Endpoint)
-	if raw == "" {
-		host := "dashscope.aliyuncs.com"
-		switch p.Region {
-		case "cn-beijing":
-			if p.WorkspaceID != "" {
-				host = p.WorkspaceID + ".cn-beijing.maas.aliyuncs.com"
-			}
-		case "ap-southeast-1":
-			if p.WorkspaceID != "" {
-				host = p.WorkspaceID + ".ap-southeast-1.maas.aliyuncs.com"
-			} else {
-				host = "dashscope-intl.aliyuncs.com"
-			}
-		case "":
-		default:
-			return "", fmt.Errorf("qwen realtime: unsupported region %q", p.Region)
-		}
-		raw = "wss://" + host + "/api-ws/v1/realtime"
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", fmt.Errorf("qwen realtime: parse endpoint: %w", err)
-	}
-	query := u.Query()
-	query.Set("model", model)
-	u.RawQuery = query.Encode()
-	return u.String(), nil
-}
-
-type qwenSessionUpdate struct {
-	Type    string              `json:"type"`
-	Session qwenSessionSettings `json:"session"`
-}
-
-type qwenSessionSettings struct {
-	Modalities          []string           `json:"modalities,omitempty"`
-	Voice               string             `json:"voice,omitempty"`
-	EnableSpeechEmotion *bool              `json:"enable_speech_emotion,omitempty"`
-	Instructions        string             `json:"instructions,omitempty"`
-	InputAudioFormat    string             `json:"input_audio_format,omitempty"`
-	OutputAudioFormat   string             `json:"output_audio_format,omitempty"`
-	MaxHistoryTurns     int                `json:"max_history_turns,omitempty"`
-	Tools               []qwenTool         `json:"tools,omitempty"`
-	TurnDetection       *qwenTurnDetection `json:"turn_detection,omitempty"`
-}
-
-type qwenTurnDetection struct {
-	Type              string   `json:"type,omitempty"`
-	Threshold         *float64 `json:"threshold,omitempty"`
-	SilenceDurationMS int      `json:"silence_duration_ms,omitempty"`
-}
-
-type qwenTool struct {
-	Type     string                 `json:"type"`
-	Function qwenFunctionDefinition `json:"function"`
-}
-
-type qwenFunctionDefinition struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-}
-
-func buildQwenSessionUpdate(cfg SessionConfig) qwenSessionUpdate {
-	modalities := []string{"audio", "text"}
-	if cfg.TextOutputOnly {
-		modalities = []string{"text"}
-	}
-	settings := qwenSessionSettings{
-		Modalities:          modalities,
-		Voice:               cfg.Voice,
-		EnableSpeechEmotion: cfg.EnableSpeechEmotion,
-		Instructions:        cfg.Instructions,
-		InputAudioFormat:    cfg.InputAudioFormat,
-		OutputAudioFormat:   cfg.OutputAudioFormat,
-		MaxHistoryTurns:     cfg.MaxHistoryTurns,
-		Tools:               make([]qwenTool, 0, len(cfg.Tools)),
-	}
-	if settings.Voice == "" {
-		settings.Voice = QwenRealtimeDefaultVoice(cfg.Model)
-	}
-	if cfg.TurnDetection != "" {
-		turnType := cfg.TurnDetection
-		// Qwen3.8 Omni accepts only server_vad, semantic_vad and
-		// semantic_vad_ec. It silently ignores smart_turn and smart_turn_v2: the
-		// session opens, then no speech events ever arrive.
-		if cfg.Model == qwenOmni38RealtimeModel && (turnType == "smart_turn" || turnType == "smart_turn_v2") {
-			turnType = "semantic_vad"
-		}
-		settings.TurnDetection = &qwenTurnDetection{
-			Type:      turnType,
-			Threshold: cfg.TurnDetectionThresh,
-		}
-		// Only server_vad ends a turn on a fixed silence duration.
-		if turnType == "server_vad" {
-			settings.TurnDetection.SilenceDurationMS = cfg.TurnDetectionSilenceMs
-		}
-	}
-	for _, tool := range cfg.Tools {
-		settings.Tools = append(settings.Tools, qwenTool{
-			Type: "function",
-			Function: qwenFunctionDefinition{
-				Name:        tool.Name,
-				Description: tool.Description,
-				Parameters:  tool.Parameters,
-			},
-		})
-	}
-	return qwenSessionUpdate{Type: "session.update", Session: settings}
+	return s, nil
 }
 
 type qwenSession struct {
-	*jsonRealtimeSession
-	replayToolsAsText bool
+	*duplexSession
+	seenEvents map[string]bool
 }
 
-func (s *qwenSession) ReplayContext(ctx context.Context, items []ContextItem) error {
-	if !s.replayToolsAsText {
-		return s.jsonRealtimeSession.ReplayContext(ctx, items)
-	}
-	// Qwen 3.8 Omni accepts an inserted function_call item but rejects a
-	// function_call_output for its call ID. Replay the historical tool records
-	// as assistant messages so only live calls use the function protocol.
-	history := make([]ContextItem, 0, len(items))
-	for _, item := range items {
-		var text string
-		switch item.Type {
-		case "function_call":
-			text = fmt.Sprintf("Historical tool call %q: %s(%s)", item.CallID, item.Name, item.Arguments)
-		case "function_call_output":
-			text = fmt.Sprintf("Historical tool result for %q: %s", item.CallID, item.Output)
-		default:
-			history = append(history, item)
-			continue
-		}
-		history = append(history, ContextItem{Type: "message", Role: "assistant", Content: text})
-	}
-	return s.jsonRealtimeSession.ReplayContext(ctx, history)
+func qwenDuplex(cfg SessionConfig) bool {
+	model := strings.TrimSpace(cfg.Model)
+	return model == "" || model == DefaultQwenLiveModel
 }
 
-func (s *qwenSession) Interrupt(ctx context.Context, interruption ResponseInterruption) error {
-	if interruption.ServerDetected {
-		return nil
+func buildQwenLiveUpdate(cfg SessionConfig) map[string]any {
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		model = DefaultQwenLiveModel
 	}
-	return s.cancelResponse(ctx)
+	voice := strings.TrimSpace(cfg.Voice)
+	if voice == "" {
+		voice = DefaultQwenLiveVoice
+	}
+	modalities := []string{"text", "audio"}
+	if cfg.TextOutputOnly {
+		modalities = []string{"text"}
+	}
+	session := map[string]any{
+		"model": model, "voice": voice, "modalities": modalities,
+		"input_audio_format": "pcm", "output_audio_format": "pcm",
+		"delegation": map[string]string{"type": "client"},
+	}
+	if qwenDuplex(cfg) {
+		session["turn_detection"] = map[string]string{"type": "duplex"}
+	}
+	if cfg.Instructions != "" {
+		session["instructions"] = cfg.Instructions
+	}
+	return map[string]any{"type": "session.update", "event_id": uuid.NewString(), "session": session}
 }
 
-func translateQwenEvent(body []byte) (Event, bool) {
-	var envelope struct {
-		Type string `json:"type"`
+func (s *qwenSession) SendText(ctx context.Context, text string) error {
+	return s.sendItem(ctx, contextItemPayload(ContextItem{Type: "message", Role: "user", Content: text}))
+}
+
+// Live responds to session.item.create automatically. response.create is
+// reserved for the unrelated provider-managed Responses mode.
+func (s *qwenSession) CreateResponse(context.Context) error { return nil }
+
+func (s *qwenSession) sendItem(ctx context.Context, item map[string]any) error {
+	return s.writeJSON(ctx, map[string]any{"type": "session.item.create", "event_id": uuid.NewString(), "item": item})
+}
+
+func (s *qwenSession) SendCommentary(ctx context.Context, content, status, id string) ([]string, error) {
+	eventID := uuid.NewString()
+	frame := map[string]any{"type": liveUpdateEvent(status), "event_id": eventID, "content": content}
+	if id != "" {
+		frame["delegation_id"] = id
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return Event{Kind: EventError, Error: fmt.Errorf("qwen realtime: decode event: %w", err)}, true
+	if status == "failed" {
+		frame["error"] = map[string]string{"message": content}
 	}
-	switch envelope.Type {
-	case "session.created", "session.updated":
-		var event struct {
-			Session struct {
-				ID string `json:"id"`
-			} `json:"session"`
+	if err := s.writeJSON(ctx, frame); err != nil {
+		return nil, err
+	}
+	logging.Infof("agent", "realtime", "Qwen Live %s: event_id=%s delegation_id=%s status=%s", frame["type"], eventID, id, status)
+	return []string{eventID}, nil
+}
+
+type qwenContext struct {
+	Summary  string              `json:"summary"`
+	Messages []DelegationMessage `json:"messages"`
+}
+
+type qwenRequest struct {
+	Summary string      `json:"summary"`
+	Context qwenContext `json:"context"`
+}
+
+func (s *qwenSession) translate(body []byte) []Event {
+	var frame struct {
+		Type          string  `json:"type"`
+		EventID       string  `json:"event_id"`
+		ClientEventID string  `json:"client_event_id"`
+		StartMS       float64 `json:"start_ms"`
+		EndMS         float64 `json:"end_ms"`
+		Session       struct {
+			ID         string `json:"id"`
+			Delegation struct {
+				Type string `json:"type"`
+			} `json:"delegation"`
+		} `json:"session"`
+		Delta        string `json:"delta"`
+		DelegationID string `json:"delegation_id"`
+		qwenRequest
+		Supplements []qwenRequest            `json:"supplements"`
+		Arguments   string                   `json:"arguments"`
+		Reason      string                   `json:"reason"`
+		Error       struct{ Message string } `json:"error"`
+	}
+	if err := json.Unmarshal(body, &frame); err != nil {
+		return []Event{{Kind: EventError, Error: fmt.Errorf("qwen live: decode event: %w", err)}}
+	}
+	switch frame.Type {
+	case "session.updated":
+		if frame.Session.Delegation.Type != "client" {
+			return []Event{{Kind: EventError, Error: errors.New("qwen live: server did not enable client delegation")}}
 		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
+		return []Event{{Kind: EventReady, SessionID: frame.Session.ID}}
+	case "session.thinking.appended", "session.commentary.appended":
+		// Receipt means accepted, not spoken. It does not request a response.
+		logging.Infof("agent", "realtime", "Qwen Live %s: client_event_id=%s start_ms=%.0f end_ms=%.0f", frame.Type, frame.ClientEventID, frame.StartMS, frame.EndMS)
+		return liveCommentaryReceipt(frame.Type, frame.ClientEventID)
+	case "session.input_transcript.delta", "session.output_transcript.delta", "session.output_audio.delta":
+		return duplexDelta(frame.Type, frame.Delta, int(frame.StartMS), int(frame.EndMS))
+	case "session.delegation.created", "session.delegation.cancel", "session.delegation.cancelled":
+		if frame.DelegationID == "" || s.seenEvents[frame.EventID] {
+			return nil
 		}
-		return Event{Kind: EventReady, SessionID: event.Session.ID}, true
-	case "input_audio_buffer.speech_started":
-		var event struct {
-			ItemID       string `json:"item_id"`
-			AudioStartMS int    `json:"audio_start_ms"`
+		if frame.EventID != "" {
+			s.seenEvents[frame.EventID] = true
 		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
+		d := &Delegation{ID: frame.DelegationID, Reason: frame.Reason}
+		if frame.Type != "session.delegation.created" {
+			return []Event{{Kind: EventDelegationCancel, Delegation: d}}
 		}
-		return Event{Kind: EventSpeechStarted, ItemID: event.ItemID, AudioStartMS: event.AudioStartMS}, true
-	case "input_audio_buffer.speech_stopped":
-		var event struct {
-			ItemID     string `json:"item_id"`
-			AudioEndMS int    `json:"audio_end_ms"`
-			Reason     string `json:"reason"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventSpeechStopped, ItemID: event.ItemID, AudioEndMS: event.AudioEndMS, Status: event.Reason}, true
-	case "input_audio_buffer.committed":
-		var event struct {
-			ItemID         string `json:"item_id"`
-			PreviousItemID string `json:"previous_item_id"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventInputCommitted, ItemID: event.ItemID, PreviousItemID: event.PreviousItemID}, true
-	case "conversation.item.input_audio_transcription.completed":
-		var event struct {
-			ItemID     string `json:"item_id"`
-			Transcript string `json:"transcript"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventTranscriptFinal, ItemID: event.ItemID, Role: "user", Text: event.Transcript, TextSource: "audio", Final: true}, true
-	case "conversation.item.input_audio_transcription.failed":
-		var event struct {
-			ItemID string `json:"item_id"`
-			Error  struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		err := errors.New(event.Error.Message)
-		if event.Error.Code != "" {
-			err = fmt.Errorf("%s: %w", event.Error.Code, err)
-		}
-		return Event{Kind: EventTranscriptFailed, ItemID: event.ItemID, Role: "user", TextSource: "audio", Error: err}, true
-	case "response.created":
-		var event struct {
-			Response struct {
-				ID string `json:"id"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventResponseStarted, ResponseID: event.Response.ID}, true
-	case "response.text.delta", "response.audio_transcript.delta", "response.audio.delta":
-		var event struct {
-			ResponseID string `json:"response_id"`
-			ItemID     string `json:"item_id"`
-			Delta      string `json:"delta"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		if envelope.Type == "response.audio.delta" {
-			pcm, err := base64.StdEncoding.DecodeString(event.Delta)
-			if err != nil {
-				return Event{Kind: EventError, Error: err}, true
+		if frame.Summary == "" && frame.Arguments != "" {
+			var legacy qwenRequest
+			if json.Unmarshal([]byte(frame.Arguments), &legacy) == nil {
+				frame.Summary = legacy.Summary
 			}
-			return Event{Kind: EventAudio, ResponseID: event.ResponseID, ItemID: event.ItemID, PCM: pcm}, true
 		}
-		textSource := "text"
-		if envelope.Type == "response.audio_transcript.delta" {
-			textSource = "audio"
+		var goals []string
+		for _, request := range append([]qwenRequest{frame.qwenRequest}, frame.Supplements...) {
+			if summary := strings.TrimSpace(request.Summary); summary != "" && (len(goals) == 0 || goals[len(goals)-1] != summary) {
+				goals = append(goals, summary)
+			}
+			if request.Context.Summary != "" {
+				d.Context = append(d.Context, DelegationMessage{Role: "summary", Content: request.Context.Summary})
+			}
+			d.Context = append(d.Context, request.Context.Messages...)
 		}
-		return Event{Kind: EventTranscriptDelta, ResponseID: event.ResponseID, ItemID: event.ItemID, Role: "assistant", Text: event.Delta, TextSource: textSource}, true
-	case "response.audio_transcript.done":
-		var event struct {
-			ResponseID string `json:"response_id"`
-			ItemID     string `json:"item_id"`
-			Transcript string `json:"transcript"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventTranscriptFinal, ResponseID: event.ResponseID, ItemID: event.ItemID, Role: "assistant", Text: event.Transcript, TextSource: "audio", Final: true}, true
-	case "response.function_call_arguments.done":
-		var event struct {
-			ResponseID string `json:"response_id"`
-			ItemID     string `json:"item_id"`
-			CallID     string `json:"call_id"`
-			Name       string `json:"name"`
-			Arguments  string `json:"arguments"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventToolCall, ResponseID: event.ResponseID, ItemID: event.ItemID, CallID: event.CallID, Name: event.Name, Arguments: event.Arguments}, true
-	case "response.done":
-		var event struct {
-			Response struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-				Usage  *struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
-					TotalTokens  int `json:"total_tokens"`
-				} `json:"usage"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		var usage Usage
-		if event.Response.Usage != nil {
-			usage = Usage{InputTokens: event.Response.Usage.InputTokens, OutputTokens: event.Response.Usage.OutputTokens, TotalTokens: event.Response.Usage.TotalTokens}
-		}
-		return terminalResponseEvent("qwen", event.Response.ID, event.Response.Status, usage), true
+		d.Objective = strings.Join(goals, "\n")
+		d.Supplement = len(frame.Supplements) > 0 && frame.EventID != ""
+		logging.Infof("agent", "realtime", "Qwen Live delegation created: event_id=%s delegation_id=%s supplement=%t", frame.EventID, d.ID, d.Supplement)
+		return []Event{{Kind: EventDelegationCreated, Delegation: d, ItemID: frame.EventID}}
+	case "session.closed":
+		return []Event{{Kind: EventClosed}}
 	case "error":
-		var event struct {
-			Error struct {
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Param   string `json:"param"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		if isQwenNoActiveResponseCancelError(event.Error.Type, event.Error.Param, event.Error.Message) {
-			return Event{}, false
-		}
-		if isQwenResponseInProgressError(event.Error.Type, event.Error.Param, event.Error.Message) {
-			return Event{Kind: EventResponseRejected, Error: errors.New(event.Error.Message)}, true
-		}
-		if isQwenTurnResponseMissedError(event.Error.Message) {
-			return Event{Kind: EventTurnResponseMissed, Error: errors.New(event.Error.Message)}, true
-		}
-		return Event{Kind: EventError, Error: providerServerError(body, event.Error.Message)}, true
-	default:
-		return Event{}, false
+		return []Event{{Kind: EventError, Error: providerServerError(body, frame.Error.Message)}}
 	}
+	return nil
 }
-
-func isQwenNoActiveResponseCancelError(errorType, param, message string) bool {
-	if !strings.EqualFold(strings.TrimSpace(errorType), "invalid_request_error") {
-		return false
-	}
-	if param = strings.TrimSpace(param); param != "" && param != "response.cancel" {
-		return false
-	}
-	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(message)), ".")
-	return normalized == "conversation has no active response"
-}
-
-// isQwenResponseInProgressError reports a response.create refused because a
-// response, usually one the server started for detected speech, is running.
-func isQwenResponseInProgressError(errorType, param, message string) bool {
-	if !strings.EqualFold(strings.TrimSpace(errorType), "invalid_request_error") {
-		return false
-	}
-	if param = strings.TrimSpace(param); param != "" && param != "response.create" {
-		return false
-	}
-	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(message)), ".")
-	return normalized == "cannot create response while another response is in progress"
-}
-
-// isQwenTurnResponseMissedError reports a user turn the server committed
-// without answering, because a response the client created was running.
-func isQwenTurnResponseMissedError(message string) bool {
-	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(message)), ".")
-	return normalized == "server vad turn committed but no response was created because a manual response is already in progress"
-}
-
-var _ Provider = QwenProvider{}
-var _ TextSession = (*qwenSession)(nil)

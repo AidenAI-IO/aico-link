@@ -18,7 +18,7 @@ func TestSingleAgentProfileDoesNotBuildDelegatedRoles(t *testing.T) {
 		AgentConfig{Instruction: "base", Prompt: "extra"},
 		NewSkillManager(index),
 		[]langtools.Tool{&stubTool{name: "screenshot", description: "Capture screen."}},
-		agentRoleRules(),
+		deviceCLIRoleRules(),
 	)
 
 	for _, want := range []string{"base", "extra", "- ui: Inspect first"} {
@@ -153,10 +153,9 @@ func TestSingleAgentOpenAppRoutesInternallyWhenBridgeDisconnected(t *testing.T) 
 	toolSet := &ToolSet{
 		phoneBridge: bridge,
 		tools: map[string]langtools.Tool{
-			"open_app":            newPostActionScreenshotTool(NewOpenAppTool(bridge, nil, searchLaunch), postActionScreenshot, 0),
-			"shell":               &ShellTool{},
-			"request_user_action": NewHumanHandoffTool(),
-			"screenshot":          stateScreenshot,
+			"open_app":   newPostActionScreenshotTool(NewOpenAppTool(bridge, nil, searchLaunch), postActionScreenshot, 0),
+			"shell":      &ShellTool{},
+			"screenshot": stateScreenshot,
 		},
 	}
 	runtime := NewRuntimeWithDeps(

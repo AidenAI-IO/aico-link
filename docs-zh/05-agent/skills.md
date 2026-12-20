@@ -57,7 +57,14 @@ Prefer describing what you see before clicking.
 
 业务软件包会把内置 Skill 安装到 `/usr/share/aico/skills/` 下。启动时，Agent 会把它们复制到 `/userdata/agent/skills/`，并在 `/userdata/agent/skill-state/.bundled_manifest.json` 中记录同步状态。
 
-- `SKILL.md` 在缺失时复制，在未被编辑时更新；当内置副本和本地副本都发生变化时，会借助所配置的模型进行合并。
+GUI Worker 的默认系统提示词包含已安装的 `device-cli` Skill 的完整指令，可直接操作设备，
+无需先调用 `skill_read`。其他 Skill 按需加载。已归档或与当前设备不兼容的 Skill 不会被预加载。
+
+`device-cli` 已包含原 `deeplink` 中的应用启动和 URL 打开说明。软件包不再内置
+`deeplink` 和 `device-operator`。升级后，启动同步仅在旧版 `SKILL.md` 仍与上次安装的
+内置版本一致时移除相应文件，保留本地修改。
+
+- `SKILL.md` 在缺失时复制，在未被编辑时更新；当内置副本和本地副本都发生变化时，会借助辅助模型进行合并。
 - `references/`、`templates/`、`scripts/` 和 `assets/` 下的辅助文件在缺失时复制，并在本地副本仍与上次同步的版本一致时更新。用户编辑或删除过的文件保持不动；从内置包中移除的文件仅在未被编辑时才会删除。辅助文件不会合并。
 - 恢复某个内置 Skill 会用软件包中的副本覆盖 `SKILL.md` 和所有内置辅助文件。
 

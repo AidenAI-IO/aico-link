@@ -197,7 +197,7 @@ func TestInterruptNoticeSteerDuringModelAndTool(t *testing.T) {
 }
 
 func TestInterruptNoticeNormalToolErrorAndIntentionalPause(t *testing.T) {
-	for _, name := range []string{"normal", "tool_error", "request_user_action", "wait_for_wakeup"} {
+	for _, name := range []string{"normal", "tool_error", "wait_for_wakeup"} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
 			model := &interruptTestModel{generate: func(context.Context, []llms.MessageContent) (*llms.ContentResponse, error) {

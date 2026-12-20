@@ -22,7 +22,7 @@ import runner.webui as webui
 
 @pytest.mark.parametrize("explicit", [False, True])
 def test_realtime_cli_reads_provider_routing_options(monkeypatch, explicit):
-    values = {"endpoint": "wss://gateway.example/v1/realtime", "protocol": "legacy",
+    values = {"endpoint": "wss://gateway.example/v1/live/sessions", "workspace_id": "ws-demo",
               "upstream_provider": "google", "auth_mode": "api_key"}
     for key, value in values.items():
         monkeypatch.setenv("AICO_BENCHMARK_REALTIME_" + key.upper(), "" if explicit else value)

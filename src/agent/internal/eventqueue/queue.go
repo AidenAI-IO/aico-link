@@ -2,6 +2,7 @@
 package eventqueue
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +51,7 @@ type Queue struct {
 	mu            sync.Mutex
 	path          string
 	state         state
+	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
 	writeErr      error
@@ -85,11 +87,45 @@ func (q *Queue) ListPending() []Pending {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	out := slices.Clone(q.state.Pending)
+	for _, pending := range q.latest {
+		out = append(out, pending)
+	}
 	for i := range out {
 		out[i].Payload = slices.Clone(out[i].Payload)
 	}
-	slices.SortStableFunc(out, func(a, b Pending) int { return int(b.Priority) - int(a.Priority) })
+	slices.SortFunc(out, func(a, b Pending) int {
+		if order := cmp.Compare(b.Priority, a.Priority); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Sequence, b.Sequence)
+	})
 	return out
+}
+
+func (e Event) valid() bool {
+	return e.ID != "" && e.Kind != "" && e.Version != 0 && e.Priority <= High && json.Valid(e.Payload)
+}
+
+// PublishLatest replaces the in-memory event for key. Each update needs a
+// fresh ID so a late Ack of its predecessor cannot settle the replacement.
+// Unlike durable events, these IDs are not retained after settlement.
+func (q *Queue) PublishLatest(key string, event Event) error {
+	if key == "" || !event.valid() {
+		return errors.New("invalid replaceable event")
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.known(event.ID) {
+		return nil
+	}
+	if q.latest == nil {
+		q.latest = make(map[string]Pending)
+	}
+	q.state.Sequence++
+	event.Payload = slices.Clone(event.Payload)
+	q.latest[key] = Pending{Sequence: q.state.Sequence, Event: event}
+	q.notify()
+	return nil
 }
 
 func (q *Queue) Publish(event Event) error {
@@ -98,7 +134,7 @@ func (q *Queue) Publish(event Event) error {
 
 // PublishWithCheckpoint commits a producer checkpoint in the same transaction.
 func (q *Queue) PublishWithCheckpoint(event Event, key string, value json.RawMessage) error {
-	if event.ID == "" || event.Kind == "" || event.Version == 0 || event.Priority > High || !json.Valid(event.Payload) {
+	if !event.valid() {
 		return errors.New("invalid event")
 	}
 	q.mu.Lock()
@@ -106,7 +142,7 @@ func (q *Queue) PublishWithCheckpoint(event Event, key string, value json.RawMes
 	if q.writeErr != nil {
 		return q.writeErr
 	}
-	if slices.Contains(q.state.Settled, event.ID) || q.index(event.ID) >= 0 {
+	if q.known(event.ID) {
 		return nil
 	}
 	next := q.state
@@ -127,6 +163,11 @@ func (q *Queue) Withdraw(id string) error { return q.settle(id) }
 func (q *Queue) settle(id string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if key := q.latestKey(id); key != "" {
+		delete(q.latest, key)
+		q.notify()
+		return nil
+	}
 	if q.writeErr != nil {
 		return q.writeErr
 	}
@@ -176,6 +217,19 @@ func (q *Queue) index(id string) int {
 	return slices.IndexFunc(q.state.Pending, func(e Pending) bool { return e.ID == id })
 }
 
+func (q *Queue) latestKey(id string) string {
+	for key, pending := range q.latest {
+		if pending.ID == id {
+			return key
+		}
+	}
+	return ""
+}
+
+func (q *Queue) known(id string) bool {
+	return q.latestKey(id) != "" || slices.Contains(q.state.Settled, id) || q.index(id) >= 0
+}
+
 // ResetFile clears a queue after its owner has stopped. A corrupt snapshot
 // can also be reset because its contents are not needed.
 func ResetFile(path string) error {
@@ -201,9 +255,13 @@ func (q *Queue) commit(next state) error {
 		}
 	}
 	q.state = next
+	q.notify()
+	return nil
+}
+
+func (q *Queue) notify() {
 	close(q.changed)
 	q.changed = make(chan struct{})
-	return nil
 }
 
 // writeState reports whether the new snapshot replaced the previous file.

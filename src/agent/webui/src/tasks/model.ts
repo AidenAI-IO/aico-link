@@ -10,7 +10,7 @@ export interface Task {
   started_at?: string;
   result?: string;
   error?: string;
-  pending_user_action?: { reason?: string; suggested_action?: string };
+  progress?: string;
 }
 export interface TaskStep {
   id?: string;
@@ -99,8 +99,7 @@ export function taskTitle(task: Pick<Task, "prompt" | "id">) {
     .split("\n")[0];
   return first.length > 80 ? first.slice(0, 79) + "…" : first || task.id;
 }
-export function taskStatus(task: Pick<Task, "status" | "pending_user_action">) {
-  if (task.status === "running" && task.pending_user_action) return "Needs you";
+export function taskStatus(task: Pick<Task, "status">) {
   return (
     (
       {

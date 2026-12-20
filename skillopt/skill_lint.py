@@ -19,7 +19,7 @@ def lint_skill_text(skill_text: str) -> list[SkillLintIssue]:
     issues: list[SkillLintIssue] = []
     issues.extend(_lint_failed_attempt_thresholds(skill_text))
     issues.extend(_lint_benchmark_specific_language(skill_text))
-    issues.extend(_lint_device_operator_scope(skill_text))
+    issues.extend(_lint_device_cli_scope(skill_text))
     issues.extend(_lint_overbroad_plan_mode_bans(skill_text))
     issues.extend(_lint_overbroad_screenshot_bans(skill_text))
     issues.extend(_lint_overbroad_locked_device_blockers(skill_text))
@@ -82,15 +82,15 @@ def _lint_benchmark_specific_language(skill_text: str) -> list[SkillLintIssue]:
     ]
 
 
-def _lint_device_operator_scope(skill_text: str) -> list[SkillLintIssue]:
-    if _frontmatter_name(skill_text) != "device-operator":
+def _lint_device_cli_scope(skill_text: str) -> list[SkillLintIssue]:
+    if _frontmatter_name(skill_text) != "device-cli":
         return []
     normalized = " ".join(skill_text.lower().split())
     if "plan mode" in normalized:
         return [
             SkillLintIssue(
-                code="device_operator_plan_mode_scope_leak",
-                message="device-operator should describe visible device operation only; plan-mode and routing policy belongs in the agent loop/system prompt.",
+                code="device_cli_plan_mode_scope_leak",
+                message="device-cli should describe device commands; plan-mode and routing policy belong in the agent loop/system prompt.",
             )
         ]
     return []

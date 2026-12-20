@@ -8,7 +8,7 @@ import (
 )
 
 // Questions the decision model answers for each text-input and app-open
-// decision. Each mirrors the main model's prompt for the same decision, but as
+// decision. Each mirrors the helper model's prompt for the same decision, but as
 // typed questions: Jev answers choices and probabilities, never free text.
 
 func focusHint(focus *focusPointArgs) string {
@@ -108,7 +108,7 @@ func (v *llmTextInputVision) probeCleanupDecision(before, after screenshotResult
 			if err != nil {
 				return decisionOutcome[bool]{}, err
 			}
-			// A visible probe that is unsafe to delete is an error on the main
+			// A visible probe that is unsafe to delete is an error on the helper
 			// model's path; leave that case to it rather than guessing.
 			confident := visibleSure && (!visible || (safeSure && safe))
 			return decisionOutcome[bool]{Value: visible && safe, Confident: confident, Confidence: p}, nil
@@ -118,7 +118,7 @@ func (v *llmTextInputVision) probeCleanupDecision(before, after screenshotResult
 }
 
 // screenAnalysisDecision lets the decision model correct only the match and
-// pending flags: the main model also transcribes the field text, which the
+// pending flags: the helper model also transcribes the field text, which the
 // input engine reports and checks commits against. On-device runs showed the
 // main model reading IME next-word predictions and search suggestions below a
 // committed field as pending composition, where Jev was right.
@@ -211,7 +211,7 @@ func appSearchDecision(vision *llmTextInputVision, shot screenshotResult, search
 			}
 			// Only "found" is trusted. A screenshot taken before the results
 			// settle, or after the app already opened, reads as "not found";
-			// that answer goes to the main model, which then rechecks.
+			// that answer goes to the helper model, which then rechecks.
 			return decisionOutcome[bridgeSearchResult]{
 				Value:      bridgeSearchResult{Found: found, TapPoint: point, Label: "decision model"},
 				Confident:  confident && found,
@@ -245,7 +245,7 @@ func appOpenDecision(llm func(context.Context) (bridgeAppOpenResult, error), sho
 			}
 			// Only "opened" is trusted. Jev reads the dimmed app-switch
 			// transition as "not opened", sometimes confidently, so a "not
-			// opened" answer always goes to the main model.
+			// opened" answer always goes to the helper model.
 			return decisionOutcome[bridgeAppOpenResult]{
 				Value:      bridgeAppOpenResult{Opened: opened, Reason: fmt.Sprintf("decision model p=%.2f", p)},
 				Confident:  sure && opened,
