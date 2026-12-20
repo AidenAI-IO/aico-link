@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,12 +49,12 @@ func TestUserAgentSessionCapture(t *testing.T) {
 		if err != nil || json.Unmarshal(header, &request) != nil || request.Method != "capture_session" {
 			t.Fatalf("capture request = %s, err = %v", header, err)
 		}
-		if err := writeUDSMessage(conn, []byte(`{"status":"OK"}`), nil); err != nil {
-			t.Fatal(err)
-		}
 		return conn
 	}
 	first := accept()
+	if err := writeUDSMessage(first, []byte(`{"status":"OK"}`), nil); err != nil {
+		t.Fatal(err)
+	}
 	endTurn := r.BeginUserCapture()
 	endTurn()
 	// A nested Classic turn must not end the conversation's capture.
@@ -63,9 +65,25 @@ func TestUserAgentSessionCapture(t *testing.T) {
 	}
 	first.Close() // Frame Service restarts during the same conversation.
 	second := accept()
+	// End the session while admission is pending. With no unread reply
+	// the client must close cleanly, without waiting for the handshake.
 	endSession()
-	if _, err := second.Read(b[:]); err != io.EOF {
-		t.Fatalf("capture not released on session end: %v", err)
+	if n, err := second.Read(b[:]); n != 0 || err != io.EOF {
+		t.Fatalf("pending capture not released: n=%d err=%v", n, err)
+	}
+
+	// A new session must reacquire capture independently. A successful
+	// write does not mean the client has read the ACK: on Linux closing
+	// with that reply unread resets the socket. Both close the lease.
+	endNext := r.BeginUserCapture()
+	defer endNext()
+	next := accept()
+	if err := writeUDSMessage(next, []byte(`{"status":"OK"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	endNext()
+	if n, err := next.Read(b[:]); n != 0 || (err != io.EOF && !errors.Is(err, syscall.ECONNRESET)) {
+		t.Fatalf("admitted capture not released: n=%d err=%v", n, err)
 	}
 }
 
