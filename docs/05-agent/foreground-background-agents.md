@@ -432,10 +432,14 @@ A progress-only turn continues the loop. The Worker keeps the tagged text
 alongside the tool call in its own history, so findings remain available
 when older screenshots are pruned. Only visible model text is parsed, never
 reasoning or tool arguments. The latest milestone is available
-as `progress` in the running task and in its timeline. Live sessions forward
-the latest milestone for the current delegation through `session.thinking.append`
-on GPT-Live, Qwen Live and Moss Live. Progress is
-not queued as a final result.
+as `progress` in the running task and in its timeline. The task manager
+publishes `task.progress` through the same EventQueue subscription as
+`task.finished`. Each milestone replaces the previous pending one for that
+task in memory. Changing the goal, cancelling or finishing the task withdraws
+its pending milestone. Before sending `session.thinking.append` to GPT-Live,
+Qwen Live or Moss Live, the daemon checks that the milestone still belongs
+to the running goal and its active delegation. Acknowledging that milestone
+cannot retire a newer one or the final result.
 
 Text outside the tags on a final turn is the answer. A Worker that
 [needs the user to act](human-handoff.md) ends with instructions, not a pause.

@@ -298,6 +298,7 @@ type entry struct {
 	inFlight        bool
 	goalRevision    uint64
 	appliedRevision uint64
+	progressID      string
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
 }
@@ -335,7 +336,6 @@ type Manager struct {
 	terminalNotifications map[string]terminalNotificationState
 	terminalSeq           uint64
 	terminalChanged       chan struct{}
-	progressChanged       chan struct{}
 	closed                bool
 	observationSequence   uint64
 	streamSink            stream.EventSink // Optional nonblocking observer; never a network sink.
@@ -423,7 +423,6 @@ func newManager(runner Runner, queueSize int, now func() time.Time) *Manager {
 		timelines:             make(map[string]*Timeline),
 		terminalNotifications: make(map[string]terminalNotificationState),
 		terminalChanged:       make(chan struct{}, 1),
-		progressChanged:       make(chan struct{}, 1),
 	}
 	m.wg.Add(1)
 	go m.worker()
@@ -630,21 +629,9 @@ func (m *Manager) recordStep(taskID string, step Step) {
 		}
 		item.task.Progress = text
 		item.task.UpdatedAt = m.now().UTC()
-		select {
-		case m.progressChanged <- struct{}{}:
-		default:
-		}
+		m.publishProgressLocked(item)
 	}
 	m.recordStepLocked(taskID, step)
-}
-
-// ProgressNotifications signals a changed live snapshot, never a durable
-// result. Consumers read the latest progress after their session is idle.
-func (m *Manager) ProgressNotifications() <-chan struct{} {
-	if m == nil {
-		return nil
-	}
-	return m.progressChanged
 }
 
 // recordStepLocked appends step, or replaces the step with the same ID.
@@ -1006,6 +993,7 @@ func (m *Manager) cancelLocked(item *entry) context.CancelFunc {
 			m.finishLocked(item, StatusCancelled, "", "")
 			return nil
 		}
+		m.clearProgressLocked(item)
 		item.task.Status = StatusCancelling
 		item.task.UpdatedAt = m.now().UTC()
 		m.observeLocked(item, "cancelling")
@@ -1251,6 +1239,7 @@ func (m *Manager) Close() {
 				m.finishLocked(item, StatusCancelled, "", "")
 				continue
 			}
+			m.clearProgressLocked(item)
 			item.task.Status = StatusCancelling
 			item.task.UpdatedAt = m.now().UTC()
 			if item.cancel != nil {
@@ -1476,6 +1465,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	if item.finishing {
 		return
 	}
+	m.clearProgressLocked(item)
 	now := m.now().UTC()
 	task := item.task
 	task.Status = status
@@ -1483,7 +1473,6 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.Error = taskError
 	task.UpdatedAt = now
 	task.CompletedAt = &now
-	task.Progress = ""
 	if m.deliveryQueue != nil && !item.silent {
 		m.persistFinishLocked(item, task)
 		return
@@ -1578,7 +1567,7 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 
 func (m *Manager) updateGoalLocked(item *entry, prompt string) {
 	item.task.Prompt = prompt
-	item.task.Progress = ""
+	m.clearProgressLocked(item)
 	item.goalRevision++
 	item.task.GoalRevision = item.goalRevision
 	item.task.UpdatedAt = m.now().UTC()

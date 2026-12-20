@@ -12,7 +12,7 @@ import (
 )
 
 // realtimeTaskEvents owns only the current delivery attempts. The queue owns
-// all pending outcomes and retains them across provider and process restarts.
+// pending progress and retains terminal outcomes across process restarts.
 type realtimeTaskEvents struct {
 	queue  *eventqueue.Queue
 	tasks  *agenttask.Manager
@@ -51,6 +51,7 @@ func (e *realtimeTaskEvents) initialSignal() <-chan struct{} {
 	return ready
 }
 
+// Only terminal outcomes participate in batching, playback and phone notices.
 func (e *realtimeTaskEvents) pending() (out []agenttask.Task) {
 	if e.queue == nil {
 		return nil
@@ -71,12 +72,20 @@ func (e *realtimeTaskEvents) reconcile() {
 		return
 	}
 	for id := range e.acking {
-		if err := e.queue.Ack(id); err != nil {
-			logging.Warnf("agent", "realtime", "Persist acknowledgement for %s: %v", id, err)
-			continue
-		}
-		delete(e.acking, id)
+		e.acknowledge(id)
 	}
+}
+
+func (e *realtimeTaskEvents) acknowledge(id string) {
+	if err := e.queue.Ack(id); err != nil {
+		logging.Warnf("agent", "realtime", "Persist acknowledgement for %s: %v", id, err)
+		if e.acking == nil {
+			e.acking = make(map[string]struct{})
+		}
+		e.acking[id] = struct{}{}
+		return
+	}
+	delete(e.acking, id)
 }
 
 func (e *realtimeTaskEvents) delivered(updates []agenttask.Task) {
@@ -87,12 +96,8 @@ func (e *realtimeTaskEvents) delivered(updates []agenttask.Task) {
 		return
 	}
 	for _, task := range updates {
-		if e.acking == nil {
-			e.acking = make(map[string]struct{})
-		}
-		e.acking[deliveryEventID(task)] = struct{}{}
+		e.acknowledge(deliveryEventID(task))
 	}
-	e.reconcile()
 }
 
 func deliveryEventID(task agenttask.Task) string {
@@ -148,16 +153,37 @@ func taskNoticeText(task agenttask.Task) string {
 // Commentary transfers delivery to the provider one event at a time.
 // A failed write leaves that event and all later events pending.
 func (e *realtimeTaskEvents) pushCommentary(push func(agenttask.Task) error) error {
-	pending := e.pending()
 	if e.queue == nil {
-		pending = e.tasks.BeginTaskUpdateDelivery(e.tasks.DrainTerminalTasks())
+		pending := e.tasks.BeginTaskUpdateDelivery(e.tasks.DrainTerminalTasks())
+		for i, task := range pending {
+			if err := push(task); err != nil {
+				e.restore(pending[i:])
+				return err
+			}
+			e.delivered(pending[i : i+1])
+		}
+		return nil
 	}
-	for i, task := range pending {
+	for _, record := range e.queue.ListPending() {
+		if _, settling := e.acking[record.ID]; settling {
+			continue
+		}
+		var task agenttask.Task
+		var ok bool
+		switch record.Kind {
+		case agenttask.EventProgress:
+			task, ok = e.tasks.ResolveProgress(record.Event)
+		case agenttask.EventFinished:
+			task, ok = agenttask.DecodeFinished(record.Event)
+		}
+		if !ok {
+			continue
+		}
 		if err := push(task); err != nil {
-			e.restore(pending[i:])
 			return err
 		}
-		e.delivered(pending[i : i+1])
+		// A new milestone or final result may have arrived during the write.
+		e.acknowledge(record.ID)
 	}
 	return nil
 }

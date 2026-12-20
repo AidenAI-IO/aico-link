@@ -454,9 +454,12 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	send("session.delegation.created", request)
 	send("session.delegation.created", request)
 	progress := next("session.thinking.append")
-	if progress["delegation_id"] != "report-id" || progress["status"] != running || progress["content"] != "Found the records." || len(q.ListPending()) != 0 {
-		t.Fatalf("unexpected progress or premature result: %v", progress)
+	if progress["delegation_id"] != "report-id" || progress["status"] != running || progress["content"] != "Found the records." {
+		t.Fatalf("unexpected progress: %v", progress)
 	}
+	// The peer can observe the frame before the local write returns and
+	// settles the milestone. No provider receipt or playback is required.
+	waitForDelivery()
 	send("session.thinking.appended", map[string]any{"client_event_id": progress["event_id"], "delegation_id": "report-id"})
 	if outstanding := tasks.Outstanding(); len(outstanding) != 1 || outstanding[0].Kind != agenttask.KindBackground || outstanding[0].Prompt != "prepare last month's report" {
 		t.Fatalf("unexpected delegated tasks: %+v", outstanding)
@@ -842,6 +845,55 @@ func TestOpenAILiveStopRequestTargetsOnlyKnownUnfinishedWork(t *testing.T) {
 	}
 	if _, err := d.dispatch(t.Context(), event, result); err == nil {
 		t.Fatal("stale cancellation withdrew a terminal result")
+	}
+}
+
+func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		agenttask.StepRecorderFromContext(ctx)(agenttask.Step{Kind: "progress", Detail: "searching"})
+		select {
+		case <-finish:
+			return "found", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}))
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	events := newRealtimeTaskEvents(tasks)
+	changed := events.subscribe()
+	task, err := tasks.Create("find the order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("progress did not wake the delivery reader")
+	}
+	if pending := events.pending(); len(pending) != 0 {
+		t.Fatalf("progress entered the playback and standby path: %+v", pending)
+	}
+	if err := events.pushCommentary(func(update agenttask.Task) error {
+		if update.ID != task.ID || update.Progress != "searching" {
+			t.Fatalf("unexpected commentary: %+v", update)
+		}
+		// Finish while the progress write is in flight.
+		close(finish)
+		_, err := tasks.Wait(t.Context(), task.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if pending := events.pending(); len(pending) != 1 || pending[0].Result != "found" {
+		t.Fatalf("progress acknowledgement lost the final result: %+v", pending)
 	}
 }
 

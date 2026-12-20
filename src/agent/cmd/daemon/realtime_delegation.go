@@ -63,7 +63,6 @@ type realtimeDelegations struct {
 	seen     map[string]bool
 	closed   map[string]bool
 	byTask   map[string]string
-	reported map[string]string
 	// Only the latest request can end the session. Re-engagement while
 	// the router is running invalidates a close, not ordinary task work.
 	latestRequest string
@@ -111,7 +110,6 @@ func newRealtimeDelegations(session realtimevoice.CommentarySender, executor rea
 	return realtimeDelegations{
 		session: session, executor: executor, results: make(chan delegationResult, 1),
 		seen: make(map[string]bool), closed: make(map[string]bool), byTask: make(map[string]string),
-		reported: make(map[string]string),
 	}
 }
 
@@ -209,9 +207,6 @@ func (d *realtimeDelegations) apply(wg *sync.WaitGroup, result delegationResult)
 		if event.CallID != "" {
 			return false, &realtimeToolResult{call: event, output: `{"status":"noop"}`}, nil
 		}
-		if event.Kind == realtimevoice.EventDelegationCancel {
-			return false, nil, d.reportProgress(ctx)
-		}
 		return false, nil, nil
 	}
 	// Session control never owns a Worker or produces task commentary.
@@ -287,11 +282,8 @@ func (d *realtimeDelegations) reportRoutingFailure(ctx context.Context, event re
 		if zh {
 			message = "这次停止请求没能提交，之前的任务是否已完成要以实际结果为准。"
 		}
-		if _, err := d.session.SendCommentary(ctx, message, "failed", ""); err != nil {
-			return err
-		}
-		// A progress signal may have been consumed during routing.
-		return d.reportProgress(ctx)
+		_, err := d.session.SendCommentary(ctx, message, "failed", "")
+		return err
 	}
 	if event.Delegation.Supplement && d.boundTaskID(id) != "" {
 		id = "" // Keep the original Worker's result channel open.
@@ -319,7 +311,6 @@ func (d *realtimeDelegations) bind(ctx context.Context, event realtimevoice.Even
 		}
 		previous := d.byTask[op.TaskID]
 		delete(d.byTask, op.TaskID)
-		delete(d.reported, op.TaskID)
 		if err := d.retire(ctx, previous); err != nil {
 			return err
 		}
@@ -330,7 +321,6 @@ func (d *realtimeDelegations) bind(ctx context.Context, event realtimevoice.Even
 		return d.retire(ctx, id)
 	}
 	previous := d.byTask[task.ID]
-	delete(d.reported, task.ID)
 	d.byTask[task.ID] = id
 	if previous == id {
 		return nil // Supplement to a Live delegation, not a replacement ID.
@@ -416,20 +406,15 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 	return d.executor.tasks.ApplyDelegation(stops, updateID, next)
 }
 
-// A milestone is best-effort, not a result awaiting playback. Read the
-// latest live snapshot so queued progress cannot outlive the work or goal.
-func (d *realtimeDelegations) reportProgress(ctx context.Context) error {
-	for taskID, id := range d.byTask {
-		task, ok := d.executor.tasks.Query(taskID)
-		if !ok || task.Status != agenttask.StatusRunning || d.closed[id] || d.cancelling(id) || task.Progress == "" || task.Progress == d.reported[taskID] {
-			continue
-		}
-		if _, err := d.session.SendCommentary(ctx, task.Progress, "in_progress", id); err != nil {
-			return err
-		}
-		d.reported[taskID] = task.Progress
+// Only the active delegation can receive a milestone. Unlike a result,
+// progress never falls back to a session-wide announcement.
+func (d *realtimeDelegations) reportProgress(ctx context.Context, task agenttask.Task) error {
+	id := d.byTask[task.ID]
+	if id == "" || d.closed[id] || d.cancelling(id) {
+		return nil
 	}
-	return nil
+	_, err := d.session.SendCommentary(ctx, task.Progress, "in_progress", id)
+	return err
 }
 
 func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, locale string) ([]string, error) {
@@ -460,7 +445,6 @@ func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, l
 	if id != "" {
 		d.closed[id] = true
 	}
-	delete(d.reported, task.ID)
 	delete(d.byTask, task.ID)
 	return ids, nil
 }

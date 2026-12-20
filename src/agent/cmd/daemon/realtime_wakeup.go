@@ -2273,6 +2273,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			}
 		}
 		return delivery.pushCommentary(func(task agenttask.Task) error {
+			if task.Status == agenttask.StatusRunning {
+				if err := delegations.reportProgress(ctx, task); err != nil {
+					return markRealtimeProviderFailure(fmt.Errorf("push progress commentary: %w", err))
+				}
+				return nil
+			}
 			ids, err := delegations.report(ctx, task, cfg.LocaleOrDefault())
 			if err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("push task commentary: %w", err))
@@ -2653,10 +2659,6 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				delivery.reconcile() // Retry local ACK writes only.
 			} else if err := receiveTaskEvents(); err != nil {
 				return err
-			}
-		case <-tasks.ProgressNotifications():
-			if err := delegations.reportProgress(ctx); err != nil {
-				return markRealtimeProviderFailure(fmt.Errorf("push progress commentary: %w", err))
 			}
 		case <-agentTaskNotifications(tasks):
 			if commentary != nil {

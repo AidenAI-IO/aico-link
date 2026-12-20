@@ -75,8 +75,11 @@ results awaiting delivery. Update lists only tasks that can still take a new
 goal. The list is empty when no candidates remain. Omitting `task_id` on a
 query still requests the normal outstanding-work report.
 
-The persistent EventQueue (`realtime-events.json`) holds Worker and scheduled
-outcomes, not intermediate progress. Live commentary sessions push one event
+The EventQueue carries both Worker progress and final results. It keeps only
+the latest pending `task.progress` per running task in memory and persists
+Worker and scheduled outcomes in `realtime-events.json`. Only the active
+Live delegation receives progress; it never enters result batches, Classic
+speech, or standby phone notifications. Live commentary sessions push one event
 at a time and settle it on a successful write. Other Realtime sessions keep
 their batching and playback rules. Classic records notices and broadcasts them to chat during an active
 voice session or after a foreground turn. When a TTS provider and a playback

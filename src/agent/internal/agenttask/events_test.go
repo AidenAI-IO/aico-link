@@ -34,6 +34,76 @@ func TestAttachRetiresOnlyLegacyActionState(t *testing.T) {
 	}
 }
 
+func TestProgressFollowsAppliedGoalUntilTaskStops(t *testing.T) {
+	for _, terminal := range []Status{StatusCompleted, StatusCancelled} {
+		t.Run(string(terminal), func(t *testing.T) {
+			q, err := eventqueue.Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &steerAwareRunner{started: make(chan recordedRun, 1), results: make(chan string, 1)}
+			m := NewManager(runner)
+			defer m.Close()
+			if err := m.SetDeliveryQueue(q); err != nil {
+				t.Fatal(err)
+			}
+			task, err := m.Create("find the order")
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := <-runner.started
+			report := func(text string) { m.recordStep(task.ID, Step{Kind: "progress", Detail: text}) }
+			milestone := func() eventqueue.Event {
+				t.Helper()
+				pending := q.ListPending()
+				if len(pending) != 1 || pending[0].Kind != EventProgress {
+					t.Fatalf("expected one milestone: %+v", pending)
+				}
+				return pending[0].Event
+			}
+			report("searching")
+			first := milestone()
+			report("found it")
+			report("searching")
+			if _, ok := m.ResolveProgress(first); ok {
+				t.Fatal("repeated text revived a superseded event")
+			}
+			old := milestone()
+			if _, err := m.Update(task.ID, "find a different order"); err != nil {
+				t.Fatal(err)
+			}
+			report("old goal")
+			if _, ok := m.ResolveProgress(old); ok || len(q.ListPending()) != 0 {
+				t.Fatal("goal update left obsolete progress deliverable")
+			}
+			steer, ok := run.steerProvider(t.Context())
+			if !ok {
+				t.Fatal("missing updated goal")
+			}
+			run.acknowledgeSteer(steer)
+			report("searching")
+			current := milestone()
+			if got, ok := m.ResolveProgress(current); !ok || got.GoalRevision != 2 || got.Progress != "searching" {
+				t.Fatalf("new goal progress = %+v, %v", got, ok)
+			}
+			if terminal == StatusCancelled {
+				if _, _, err := m.Cancel(task.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				runner.results <- "done"
+			}
+			if got, err := m.Wait(t.Context(), task.ID); err != nil || got.Status != terminal {
+				t.Fatalf("terminal = %+v, %v", got, err)
+			}
+			pending := q.ListPending()
+			if _, ok := m.ResolveProgress(current); ok || len(pending) != 1 || pending[0].ID != FinishedEventID(task.ID) {
+				t.Fatalf("expected only the terminal outcome: %+v", pending)
+			}
+		})
+	}
+}
+
 // A result whose persistence is being retried settles in memory once the
 // queue is detached, instead of writing through a missing queue.
 func TestFinishRetryAfterQueueDetach(t *testing.T) {

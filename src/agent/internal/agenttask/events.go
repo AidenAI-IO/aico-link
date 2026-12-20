@@ -5,11 +5,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/logging"
 )
 
-const EventFinished = "task.finished"
+const (
+	EventProgress = "task.progress"
+	EventFinished = "task.finished"
+)
 
 // FinishedEventID identifies the one terminal outcome of a task.
 func FinishedEventID(taskID string) string { return EventFinished + "/" + taskID }
@@ -90,6 +95,63 @@ func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.deliveryQueue
+}
+
+type progressEvent struct {
+	TaskID   string `json:"task_id"`
+	Revision uint64 `json:"goal_revision"`
+	Progress string `json:"progress"`
+}
+
+func (m *Manager) publishProgressLocked(item *entry) {
+	if m.deliveryQueue == nil {
+		return
+	}
+	task := item.task
+	payload, err := json.Marshal(progressEvent{TaskID: task.ID, Revision: task.GoalRevision, Progress: task.Progress})
+	if err != nil {
+		panic(err)
+	}
+	key := EventProgress + "/" + task.ID
+	event := eventqueue.Event{
+		ID:         key + "/" + uuid.NewString(),
+		Kind:       EventProgress,
+		Version:    1,
+		OccurredAt: task.UpdatedAt,
+		Payload:    payload,
+	}
+	if err := m.deliveryQueue.PublishLatest(key, event); err != nil {
+		logging.Warnf("agent", "tasks", "Publish progress for %s: %v", task.ID, err)
+		return
+	}
+	item.progressID = event.ID
+}
+
+func (m *Manager) clearProgressLocked(item *entry) {
+	if item.progressID != "" && m.deliveryQueue != nil {
+		if err := m.deliveryQueue.Withdraw(item.progressID); err != nil {
+			logSettlementFailure(item.progressID, err)
+		}
+	}
+	item.progressID = ""
+	item.task.Progress = ""
+}
+
+// ResolveProgress rejects a snapshot superseded since ListPending, even if
+// the Worker has since reported the same text again.
+func (m *Manager) ResolveProgress(event eventqueue.Event) (Task, bool) {
+	var payload progressEvent
+	if event.Kind != EventProgress || event.Version != 1 || json.Unmarshal(event.Payload, &payload) != nil {
+		return Task{}, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	item := m.tasks[payload.TaskID]
+	if item == nil || item.task.Status != StatusRunning || item.progressID != event.ID ||
+		item.goalRevision != payload.Revision || item.task.Progress == "" || item.task.Progress != payload.Progress {
+		return Task{}, false
+	}
+	return item.task, true
 }
 
 func finishedEvent(task Task) eventqueue.Event {
