@@ -133,6 +133,73 @@ func TestRealtimeFunctionDelegation(t *testing.T) {
 	}
 }
 
+func TestRealtimeFunctionProgressWaitsForIdleWithoutRequestingResponse(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported, finish := make(chan struct{}), make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
+		report := agenttask.StepRecorderFromContext(ctx)
+		report(agenttask.ProgressStep("Searching records"))
+		report(agenttask.ProgressStep("Checking shipment"))
+		close(reported)
+		select {
+		case <-finish:
+			return "Order shipped", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}))
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	busyTestTasks = tasks
+	t.Cleanup(func() { busyTestTasks = nil })
+	router := &delegationTestModel{answer: func(string) string {
+		return `{"actions":[{"action":"create","kind":"gui","task":"find my order"}]}`
+	}}
+	s, bridge, done := startBusyTestSessionWithRouter(t, 5*time.Second, false, nil, 0,
+		realtimevoice.Capabilities{ExplicitToolContinuation: true}, router)
+	chat := busyTestRequest(t, s, bridge, done, "order")
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "call"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "call", CallID: "fc", Name: "delegate", Arguments: `{"objective":"find my order"}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "call"}
+	wait := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case err := <-done:
+			t.Fatalf("session ended waiting for %s: %v", what, err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	wait(s.toolResults, "delegate receipt")
+	wait(s.created, "tool continuation")
+	wait(reported, "Worker progress")
+	changed := q.Subscribe()
+	if pending := q.ListPending(); len(pending) != 1 || pending[0].Kind != agenttask.EventProgress || s.countTexts("shipment") != 0 {
+		t.Fatalf("progress interrupted the continuation: pending=%v text=%q", pending, s.lastText())
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "ack"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "ack"}
+	requireBusyEvent(t, chat, agent.RealtimeChatEventDone)
+	wait(changed, "progress acknowledgement")
+	if s.countTexts("Searching records") != 0 || s.countTexts("Checking shipment") != 1 || !strings.Contains(s.lastText(), "status=running") {
+		t.Fatalf("expected only the latest running milestone, got %q", s.lastText())
+	}
+	if len(s.created) != 0 || len(s.toolResults) != 0 || len(q.ListPending()) != 0 {
+		t.Fatal("progress requested a response, repeated the receipt or remained pending")
+	}
+	close(finish)
+	wait(s.created, "final result response")
+	if !strings.Contains(s.lastText(), "Order shipped") || s.countTexts("Checking shipment") != 1 {
+		t.Fatalf("unexpected final result: %q", s.lastText())
+	}
+}
+
 func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
 	tasks := agenttask.NewManager(staticTaskRunner{})
 	defer tasks.Close()
@@ -881,7 +948,7 @@ func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
 	if pending := events.pending(); len(pending) != 0 {
 		t.Fatalf("progress entered the playback and standby path: %+v", pending)
 	}
-	if err := events.pushCommentary(func(update agenttask.Task) error {
+	if err := events.pushUpdates(func(update agenttask.Task) error {
 		if update.ID != task.ID || update.Progress != "searching" {
 			t.Fatalf("unexpected commentary: %+v", update)
 		}
@@ -889,7 +956,7 @@ func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
 		close(finish)
 		_, err := tasks.Wait(t.Context(), task.ID)
 		return err
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if pending := events.pending(); len(pending) != 1 || pending[0].Result != "found" {
@@ -930,10 +997,10 @@ func TestRealtimeCommentaryRetriesOnlyUnsentEvents(t *testing.T) {
 				}
 				return nil
 			}
-			if err := events.pushCommentary(push); !errors.Is(err, writeErr) {
+			if err := events.pushUpdates(nil, push); !errors.Is(err, writeErr) {
 				t.Fatalf("push error: %v", err)
 			}
-			if err := events.pushCommentary(push); err != nil || strings.Join(sent, ",") != "one,two,two,three" || len(tasks.Outstanding()) != 0 {
+			if err := events.pushUpdates(nil, push); err != nil || strings.Join(sent, ",") != "one,two,two,three" || len(tasks.Outstanding()) != 0 {
 				t.Fatalf("retry: sent=%v outstanding=%v error=%v", sent, tasks.Outstanding(), err)
 			}
 		})

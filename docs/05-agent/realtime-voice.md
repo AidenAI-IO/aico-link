@@ -163,8 +163,14 @@ no failure commentary and function calls receive `{"status":"noop"}`.
 Missing or null `actions` is still an invalid response.
 
 The function response acknowledges routing, not completion. It does not wait
-for the Worker. These providers keep their existing final notification and
-playback rules, without sending progress as extra function responses.
+for the Worker. Once the foreground is idle, Gemini, xAI and Speko receive
+the latest pending milestone for each running task through `SendText()` alone.
+This updates the current session without requesting a reply, sending another
+function response or adding progress to replayable history. While the user
+or model is speaking, a newer milestone replaces the pending one. A goal
+change, cancellation or final result withdraws it. Final results still use
+`SendText()` followed by `CreateResponse()`. Volcengine supports direct
+speech only and receives final results without intermediate progress.
 
 Following the [GPT-Live prompting guide](https://developers.openai.com/api/docs/guides/live-prompting),
 the voice prompt uses the configured language (English or Simplified Chinese)

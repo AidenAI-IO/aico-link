@@ -2209,8 +2209,22 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if err := tryRetryRejectedResponse(); err != nil || rejectedResponseRetry {
 			return err
 		}
-		if !currentAdmission().canInjectTaskUpdates() {
-			return nil
+		admission := currentAdmission()
+		if !admission.canInjectTaskUpdates() {
+			// Gemini clientContent can interrupt generation even without a
+			// response request. Leave progress replaceable until the turn,
+			// including any outstanding function calls, has settled.
+			if !supportsText || !admission.canInjectBackgroundResponse() || cancelPending || len(foregroundTools) != 0 {
+				return nil
+			}
+			return delivery.pushUpdates(func(task agenttask.Task) error {
+				// Session context only: don't replay a milestone as history
+				// or request a response to it.
+				if err := textSession.SendText(ctx, formatRealtimeTaskProgress(task)); err != nil {
+					return markRealtimeProviderFailure(fmt.Errorf("send task progress: %w", err))
+				}
+				return nil
+			}, nil)
 		}
 		if !textOnly && voice.SpeakerMuted() {
 			// An update is spoken to be heard; it waits for the speaker to be
@@ -2272,13 +2286,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return nil
 			}
 		}
-		return delivery.pushCommentary(func(task agenttask.Task) error {
-			if task.Status == agenttask.StatusRunning {
-				if err := delegations.reportProgress(ctx, task); err != nil {
-					return markRealtimeProviderFailure(fmt.Errorf("push progress commentary: %w", err))
-				}
-				return nil
+		return delivery.pushUpdates(func(task agenttask.Task) error {
+			if err := delegations.reportProgress(ctx, task); err != nil {
+				return markRealtimeProviderFailure(fmt.Errorf("push progress commentary: %w", err))
 			}
+			return nil
+		}, func(task agenttask.Task) error {
 			ids, err := delegations.report(ctx, task, cfg.LocaleOrDefault())
 			if err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("push task commentary: %w", err))
@@ -4012,6 +4025,11 @@ func bindSuppressedRealtimeNotificationResponse(responseID string, pending *bool
 		return true
 	}
 	return hasSuppressedNotificationResponse(responses, responseID)
+}
+
+func formatRealtimeTaskProgress(task agenttask.Task) string {
+	return fmt.Sprintf("Private work-progress update for the assistant. This is context, not a user request or a final result. Do not reply or call tools for this update. Use it if asked about progress; never mention task IDs.\n- %s progress=%q",
+		formatRealtimeTaskLine(task), task.Progress)
 }
 
 // formatRealtimeTaskUpdates describes tasks for the foreground model. unheard

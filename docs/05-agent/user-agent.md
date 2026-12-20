@@ -77,9 +77,10 @@ query still requests the normal outstanding-work report.
 
 The EventQueue carries both Worker progress and final results. It keeps only
 the latest pending `task.progress` per running task in memory and persists
-Worker and scheduled outcomes in `realtime-events.json`. Only the active
-Live delegation receives progress; it never enters result batches, Classic
-speech, or standby phone notifications. Live commentary sessions push one event
+Worker and scheduled outcomes in `realtime-events.json`. Native Live sends
+progress to the active delegation. Gemini, xAI and Speko receive it as
+silent session context when idle. Progress never enters result batches,
+Classic speech, or standby phone notifications. Live commentary sessions push one event
 at a time and settle it on a successful write. Other Realtime sessions keep
 their batching and playback rules. Classic records notices and broadcasts them to chat during an active
 voice session or after a foreground turn. When a TTS provider and a playback

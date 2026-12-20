@@ -133,8 +133,12 @@ Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **
 返回 `{"actions":[]}`。此时 Live 不发送失败通知，函数调用收到 `{"status":"noop"}`。
 缺少 `actions` 字段或该字段为 null 仍属于无效响应。
 
-函数响应只确认路由结果，不等待 Worker 完成。这些提供商保留原有的最终通知和播放规则，
-不使用额外的函数响应发送中间进度。
+函数响应只确认路由结果，不等待 Worker 完成。前台空闲后，Gemini、xAI 和 Speko
+仅通过 `SendText()` 接收每个运行中任务最新的待处理进展。进展只更新当前会话的上下文，
+不请求回复，不再发送函数响应，也不写入可重放的历史记录。用户或模型说话期间，
+新进展会替换待处理的旧进展。目标变更、取消任务或产生最终结果时，会撤回待处理的进展。
+最终结果仍先调用 `SendText()`，再调用 `CreateResponse()`。火山引擎仅支持直接播报，
+只接收最终结果，不接收中间进展。
 
 实时语音提示词遵循 [GPT-Live 提示词指南](https://developers.openai.com/api/docs/guides/live-prompting)，
 按配置的语言选择中文或英文，保留 `Backchannel policy`、`Interruption policy` 和

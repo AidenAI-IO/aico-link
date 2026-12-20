@@ -150,13 +150,16 @@ func taskNoticeText(task agenttask.Task) string {
 	return string(task.Status) + ": " + task.Prompt
 }
 
-// Commentary transfers delivery to the provider one event at a time.
-// A failed write leaves that event and all later events pending.
-func (e *realtimeTaskEvents) pushCommentary(push func(agenttask.Task) error) error {
+// pushUpdates settles each event after a successful write. A nil handler
+// leaves that kind pending, e.g. for batched results that require playback.
+func (e *realtimeTaskEvents) pushUpdates(progress, finished func(agenttask.Task) error) error {
 	if e.queue == nil {
+		if finished == nil {
+			return nil
+		}
 		pending := e.tasks.BeginTaskUpdateDelivery(e.tasks.DrainTerminalTasks())
 		for i, task := range pending {
-			if err := push(task); err != nil {
+			if err := finished(task); err != nil {
 				e.restore(pending[i:])
 				return err
 			}
@@ -170,10 +173,13 @@ func (e *realtimeTaskEvents) pushCommentary(push func(agenttask.Task) error) err
 		}
 		var task agenttask.Task
 		var ok bool
-		switch record.Kind {
-		case agenttask.EventProgress:
+		var push func(agenttask.Task) error
+		switch {
+		case record.Kind == agenttask.EventProgress && progress != nil:
+			push = progress
 			task, ok = e.tasks.ResolveProgress(record.Event)
-		case agenttask.EventFinished:
+		case record.Kind == agenttask.EventFinished && finished != nil:
+			push = finished
 			task, ok = agenttask.DecodeFinished(record.Event)
 		}
 		if !ok {
