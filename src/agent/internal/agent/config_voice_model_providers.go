@@ -25,6 +25,7 @@ type VoiceModelProvider struct {
 	Location         string `toml:"location,omitempty"`
 	Endpoint         string `toml:"endpoint,omitempty"`
 	BaseURL          string `toml:"base_url,omitempty"`
+	ScreenVideo      bool   `toml:"screen_video,omitempty"`
 	ThinkingLevel    string `toml:"thinking_level,omitempty"`
 	Voice            string `toml:"voice,omitempty"`
 }
@@ -187,6 +188,7 @@ func fillVoiceModelProviderFields(config *VoiceModelConfig, record VoiceModelPro
 	if config.BaseURL == "" {
 		config.BaseURL = record.BaseURL
 	}
+	config.ScreenVideo = record.ScreenVideo
 	if config.ThinkingLevel == "" {
 		config.ThinkingLevel = record.ThinkingLevel
 	}

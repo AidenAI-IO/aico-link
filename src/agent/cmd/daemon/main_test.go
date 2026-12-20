@@ -24,10 +24,10 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agent/tokencounter"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	streamcontract "aico-agent/internal/stream"
-	"aico-agent/internal/util"
 )
 
 func TestDaemonDeviceTypeFlag(t *testing.T) {
@@ -53,8 +53,7 @@ func TestRealtimeSessionConfigUsesAgentPrompt(t *testing.T) {
 		},
 	}
 	got, _ := realtimeSessionSetup(cfg, nil, nil, false)
-	wantInstructionsPrefix := agent.DefaultRealtimeClientDelegationInstructions + "\n\n" + cfg.Prompt
-	if got.Voice != "custom-voice" || !strings.HasPrefix(got.Instructions, wantInstructionsPrefix) {
+	if got.Voice != "custom-voice" || strings.Count(got.Instructions, "\n\n"+cfg.Prompt+"\n\n") != 1 {
 		t.Fatalf("unexpected realtime session config: %+v", got)
 	}
 	if strings.Contains(got.Instructions, cfg.Instruction) {
@@ -63,30 +62,16 @@ func TestRealtimeSessionConfigUsesAgentPrompt(t *testing.T) {
 }
 
 func TestRealtimeSessionConfigIncludesConfiguredResponseLanguage(t *testing.T) {
-	for _, tc := range []struct {
-		locale, language string
-	}{
-		{locale: "zh-CN", language: "Simplified Chinese"},
-		{locale: "en-US", language: "English"},
+	for _, tc := range []struct{ locale, language string }{
+		{"zh-CN", "简体中文"}, {"en-US", "English"}, {"", "English"},
 	} {
-		t.Run(tc.locale, func(t *testing.T) {
-			cfg := agent.Config{Locale: tc.locale, Prompt: "speak naturally"}
-			got, _ := realtimeSessionSetup(cfg, nil, nil, false)
-			if !strings.Contains(got.Instructions, "The configured response locale is "+tc.locale+".") {
-				t.Fatalf("realtime instructions missing configured locale: %q", got.Instructions)
+		for _, provider := range []string{"openai", "qwen", "gemini"} {
+			cfg := agent.Config{Locale: tc.locale, VoiceModel: agent.VoiceModelConfig{Provider: provider}}
+			session, _ := realtimeSessionSetup(cfg, nil, nil, false)
+			if !strings.Contains(session.Instructions, tc.language) || strings.Contains(session.Instructions, "<tts>") {
+				t.Fatalf("%s/%s: expected spoken instructions in %s: %s", provider, tc.locale, tc.language, session.Instructions)
 			}
-			if !strings.Contains(got.Instructions, "Keep explanatory prose in "+tc.language) {
-				t.Fatalf("realtime instructions missing fixed response language: %q", got.Instructions)
-			}
-			// The realtime model speaks directly; a <tts> requirement belongs
-			// to the backend agent's text output only.
-			for _, provider := range []string{"qwen", "gemini"} {
-				cfg.VoiceModel.Provider = provider
-				if session, _ := realtimeSessionSetup(cfg, nil, nil, false); strings.Contains(session.Instructions, "<tts>") {
-					t.Fatalf("%s: realtime instructions require <tts>: %q", provider, session.Instructions)
-				}
-			}
-		})
+		}
 	}
 }
 
@@ -106,6 +91,16 @@ func TestRealtimeSessionConfigEndsWithUserProfile(t *testing.T) {
 	got := session.Instructions
 	if !strings.HasSuffix(got, "\n- (preference) Prefers metric units.") || !strings.Contains(got, "\n\n## User profile\n") {
 		t.Fatalf("realtime instructions do not end with the user profile:\n%s", got)
+	}
+
+	wire := agent.RealtimeProviderInstructions(got, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), "UTC", "Connected app summary.")
+	if !strings.Contains(wire, "Prefers metric units.") || !strings.Contains(wire, "2026-01-02 03:04:05") || !strings.HasSuffix(wire, "Connected app summary.") {
+		t.Fatalf("missing provider context: %q", wire)
+	}
+	for _, tool := range []string{"recall_memory", "save_memory", "recall_session_chunks"} {
+		if strings.Contains(wire, tool) {
+			t.Fatalf("realtime profile advertised backend tool %q", tool)
+		}
 	}
 
 	// A failed read keeps the section the stored user context carries rather
@@ -340,6 +335,11 @@ func TestClassicCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing.
 	if deliverable := manager.BeginTaskUpdateDelivery(claimed); len(deliverable) != 0 {
 		t.Fatalf("suppressed result remained deliverable: %+v", deliverable)
 	}
+	receipt := messages.Message{Role: messages.MessageRoleToolResult, ToolResults: []messages.ToolResult{{Name: realtimeDelegateTool, Content: realtimeToolJSON(task)}}}
+	h := buildRealtimeContext([]messages.Message{receipt}, manager, time.Now(), "UTC")
+	if !strings.Contains(h.Reference, "old request") || strings.Contains(h.Reference, "stale private result") {
+		t.Fatalf("restoring an acceptance receipt must not bypass withdrawal: %s", h.Reference)
+	}
 }
 
 func TestClassicQueryTaskAcceptsOmittedTaskID(t *testing.T) {
@@ -419,6 +419,12 @@ func TestFormatRealtimeTaskUpdatesAggregatesResults(t *testing.T) {
 			t.Fatalf("aggregated message missing %q: %s", value, message)
 		}
 	}
+	// Reconnecting after a retell must recover both outcomes, but not the
+	// live instructions to tell them again.
+	h := buildRealtimeContext([]messages.Message{{Role: messages.MessageRoleNotice, Content: message}}, nil, time.Now(), "UTC")
+	if !strings.Contains(h.Reference, "done") || !strings.Contains(h.Reference, "boom") || strings.Contains(h.Reference, "not_heard") {
+		t.Fatalf("unexpected restored outcomes: %s", h.Reference)
+	}
 	// Only the update the user did not hear in full is marked to be told again.
 	for _, line := range strings.Split(message, "\n") {
 		if strings.Contains(line, "not_heard=true") != strings.Contains(line, "task_2") {
@@ -446,7 +452,7 @@ func TestRealtimeToolCallAndResultPersistInUserContext(t *testing.T) {
 }
 
 // Older conversations can contain screenshots from direct tool execution.
-func TestRealtimeReplaysHistoricalVisualToolResults(t *testing.T) {
+func TestRealtimeDoesNotReplayHistoricalVisualToolResults(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte("jpeg-bytes"))
 	tool := &fakeRealtimeVisualTool{fakeRealtimeTool{name: "screenshot",
 		output: `{"action_output":"ok","width":120,"height":80,"format":"jpeg","size":10,"data":"` + encoded + `"}`}}
@@ -471,31 +477,17 @@ func TestRealtimeReplaysHistoricalVisualToolResults(t *testing.T) {
 		t.Fatalf("state message = %+v, want stored image attachment", got[3])
 	}
 
-	// A state message that does not follow a tool result is replayed as a
-	// message of its own.
 	if err := manager.AppendMessages([]messages.Message{
 		{Role: messages.MessageRoleAssistant, Content: "done"},
 		{Role: messages.MessageRoleState, Content: "app_connected: true"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, imageInput := range []bool{false, true} {
-		replayer := &recordingContextReplayer{}
-		if err := replayRealtimeContext(context.Background(), replayer, manager, nil, imageInput, time.Now(), "UTC"); err != nil {
-			t.Fatal(err)
-		}
-		// The fifth item is the closing time note.
-		if len(replayer.items) != 5 || replayer.items[1].Type != "function_call_output" ||
-			replayer.items[3].Role != "user" || !strings.Contains(replayer.items[3].Content, "app_connected: true") {
-			t.Fatalf("imageInput=%t replayed = %+v", imageInput, replayer.items)
-		}
-		output := replayer.items[1]
-		if imageInput && (len(output.Images) != 1 || string(output.Images[0].Data) != "jpeg-bytes" || output.Output != "ok") {
-			t.Fatalf("image replay = %+v", output)
-		}
-		if !imageInput && (output.Images != nil || !strings.Contains(output.Output, "[Image omitted: ")) {
-			t.Fatalf("text replay = %+v", output)
-		}
+	h := buildRealtimeContext(manager.MessageListDump().Messages, nil, time.Now(), "UTC")
+	items := h.Prepare("gemini", &realtimevoice.SessionConfig{})
+	if len(items) != 2 || items[0].Content != "done" || !items[1].ReplayReference ||
+		strings.Contains(h.Reference, "app_connected") || strings.Contains(h.Reference, encoded) {
+		t.Fatalf("restored visual observation instead of just the reply and clock: %+v", items)
 	}
 }
 
@@ -513,36 +505,14 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 		t.Fatalf("messages = %+v, want notice role", got)
 	}
 
-	// A recent conversation is replayed with the notice kept apart from user
-	// speech, then closed with the time since it ended.
-	replayer := &recordingContextReplayer{}
-	now := got[1].Timestamp.Add(10 * time.Minute)
-	if err := replayRealtimeContext(context.Background(), replayer, manager, nil, false, now, "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || replayer.items[0].Content != util.STag("notice", notice) {
-		t.Fatalf("replayed = %+v, want tagged notice then time note", replayer.items)
-	}
-	if note := replayer.items[1].Content; !replayer.items[1].ReplayReference || replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||
-		!strings.Contains(note, "current_time: "+agent.ControllerTimeState(now, "UTC")) {
-		t.Fatalf("time note = %q", note)
-	}
-
-	// A conversation resumed after a long gap is not replayed as live turns:
-	// it comes back as one transcript marked old, then the time note. The
-	// work update keeps its outcome, not its instructions for the live turn.
-	replayer = &recordingContextReplayer{}
-	if err := replayRealtimeContext(context.Background(), replayer, manager, nil, false, got[1].Timestamp.Add(2*time.Hour), "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	instructions, _, _ := strings.Cut(notice, "\n")
-	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || !replayer.items[1].ReplayReference ||
-		!strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
-		!strings.Contains(replayer.items[0].Content, got[1].Timestamp.UTC().Format("2006-01-02")+"\nwork update:") ||
-		!strings.Contains(replayer.items[0].Content, `work update: task_id=task_news status=completed task="read the news" result="three headlines"`) ||
-		strings.Contains(replayer.items[0].Content, instructions) ||
-		!strings.Contains(replayer.items[1].Content, "elapsed: 2h0m0s") {
-		t.Fatalf("replayed after gap = %+v, want the old transcript then the time note", replayer.items)
+	for _, gap := range []time.Duration{10 * time.Minute, 2 * time.Hour} {
+		now := got[1].Timestamp.Add(gap)
+		h := buildRealtimeContext(got, nil, now, "UTC")
+		if len(h.Recent) != 0 || !strings.Contains(h.Reference, "three headlines") ||
+			strings.Contains(h.Reference, "task_news") || strings.Contains(h.Reference, "Private work-status") ||
+			!strings.Contains(h.Reference, "elapsed: "+gap.String()) || !strings.Contains(h.Reference, "current_time: "+agent.ControllerTimeState(now, "UTC")) {
+			t.Fatalf("expected just a reference to the result and time: %+v", h)
+		}
 	}
 }
 
@@ -565,6 +535,11 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	}
 	if _, err := tasks.Update(live.ID, "check the calendar for tomorrow"); err != nil {
 		t.Fatal(err)
+	}
+	// Native Live sessions can rotate without a single persisted caption.
+	h := buildRealtimeContext(nil, tasks, time.Now(), "UTC")
+	if len(h.Recent) != 0 || !strings.Contains(h.Reference, "check the calendar for tomorrow") || strings.Contains(h.Reference, live.ID) {
+		t.Fatalf("missing current work or exposed its ID without a transcript: %+v", h)
 	}
 	manager, err := contextmanager.NewContextManager(t.TempDir(), "system")
 	if err != nil {
@@ -595,79 +570,52 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if err := appendRealtimeToolExecution(manager, query, `{"error":"agent task not found","tasks":[{"id":"task_gone","status":"completed","prompt":"browse the feed"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Long turns are kept whole in the old transcript.
-	detail := strings.Repeat("keep every detail ", 30) + "end of request"
-	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: detail}); err != nil {
-		t.Fatal(err)
-	}
-	replayer := &recordingContextReplayer{}
-	if err := replayRealtimeContext(context.Background(), replayer, manager, tasks, false, time.Now(), "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	note := replayer.items[len(replayer.items)-1].Content
-	for _, want := range []string{
-		`work: "browse the feed" stopped without a result when the device restarted`,
-		`work: "open the files" was stopped; it is not running.`,
-		`work: "read the news" finished and its result was reported earlier`,
-		`work: "check the calendar for tomorrow" status=`,
-	} {
-		if !strings.Contains(note, want) {
-			t.Fatalf("time note = %q, want %q", note, want)
+	for _, gap := range []time.Duration{0, 2 * time.Hour} {
+		h := buildRealtimeContext(manager.MessageListDump().Messages, tasks, time.Now().Add(gap), "UTC")
+		for _, want := range []string{
+			`"status":"no longer running; outcome unknown","goal":"browse the feed"`,
+			`"status":"cancelled","goal":"open the files"`,
+			`"goal":"read the news","result":"three headlines"`,
+			`"goal":"check the calendar for tomorrow"`,
+			`"goal":"inspect task_gone","result":"no change"`,
+		} {
+			if strings.Count(h.Reference, want) != 1 {
+				t.Fatalf("reference = %q, want one %q", h.Reference, want)
+			}
 		}
-	}
-
-	// After a long gap a queried outcome stays in the old transcript, since
-	// it may be the only copy of that result.
-	replayer = &recordingContextReplayer{}
-	if err := replayRealtimeContext(context.Background(), replayer, manager, tasks, false, time.Now().Add(2*time.Hour), "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	transcript := replayer.items[0].Content
-	if strings.Contains(transcript, "work update: task_id=task_gone status=completed") {
-		t.Fatalf("invalid-ID suggestion was replayed as a result: %q", transcript)
-	}
-	for _, want := range []string{
-		`work update: task_id=task_other status=completed task="inspect task_gone" result="no change"`,
-		"user: " + detail,
-	} {
-		if !strings.Contains(transcript, want) {
-			t.Fatalf("old transcript = %q, want %q", transcript, want)
+		if strings.Contains(h.Reference, "opened the app") || strings.Contains(h.Reference, "agent task not found") {
+			t.Fatalf("unexpected progress or invalid query: %q", h.Reference)
 		}
 	}
 }
 
-func TestRecentRealtimeContextMessagesKeepsLatestTenUserTurns(t *testing.T) {
+func TestRealtimeContextBoundsAndAgesHistory(t *testing.T) {
+	at := time.Date(2026, 3, 1, 18, 0, 0, 0, time.UTC)
 	var all []messages.Message
-	// Each turn's state comes before its user message; a tool image's state
-	// follows the tool result. The turn keeps its own state at the cutoff.
 	for i := 1; i <= 12; i++ {
 		all = append(all,
-			messages.Message{Role: messages.MessageRoleState, Content: fmt.Sprintf("turn-state-%d", i)},
-			messages.Message{Role: messages.MessageRoleUser, Content: fmt.Sprintf("user-%d", i)},
-			messages.Message{Role: messages.MessageRoleToolCall, ToolCalls: []messages.ToolCall{{ID: fmt.Sprintf("call-%d", i)}}},
-			messages.Message{Role: messages.MessageRoleToolResult, ToolResults: []messages.ToolResult{{ToolCallID: fmt.Sprintf("call-%d", i)}}},
-			messages.Message{Role: messages.MessageRoleState, Content: fmt.Sprintf("tool-state-%d", i)},
-			messages.Message{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("assistant-%d", i)},
+			messages.Message{Role: messages.MessageRoleUser, Content: fmt.Sprintf("user-%d", i), Timestamp: at},
+			messages.Message{Role: messages.MessageRoleToolCall, ToolCalls: []messages.ToolCall{{Arguments: "private args"}}, Timestamp: at},
+			messages.Message{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("assistant-%d", i), Timestamp: at},
 		)
 	}
-	got := recentRealtimeContextMessages(all, 10)
-	if len(got) != 60 || got[0].Content != "turn-state-3" || got[1].Content != "user-3" || got[len(got)-1].Content != "assistant-12" {
-		t.Fatalf("recent messages = %+v", got)
+	all = append(all, messages.Message{Role: messages.MessageRoleUser, Content: "synthetic summary", CompactionSummary: true, Timestamp: at})
+	h := buildRealtimeContext(all, nil, at.Add(30*time.Minute), "Asia/Shanghai")
+	if len(h.Recent) != 20 || h.Recent[0].Content != "user-3" || h.Recent[19].Content != "assistant-12" {
+		t.Fatalf("recent = %+v", h.Recent)
 	}
-	// A tool state is not taken for the next turn's state at the cutoff.
-	withoutAssistant := append([]messages.Message(nil), all[:5]...)
-	withoutAssistant = append(withoutAssistant, all[7:]...)
-	if got := recentRealtimeContextMessages(withoutAssistant, 11); got[0].Content != "user-2" {
-		t.Fatalf("cutoff after a tool state starts at %+v", got[0])
+	h = buildRealtimeContext(all, nil, at.Add(30*time.Minute+1), "Asia/Shanghai")
+	if len(h.Recent) != 0 || !strings.Contains(h.Reference, "<earlier_conversation>") || !strings.Contains(h.Reference, "2026-03-02") ||
+		!strings.Contains(h.Reference, "assistant-12") || strings.Contains(h.Reference, "private args") || strings.Contains(h.Reference, "synthetic summary") {
+		t.Fatalf("old conversation = %+v", h)
 	}
-	for i := 0; i < len(got); i++ {
-		if got[i].Role != messages.MessageRoleToolCall {
-			continue
-		}
-		if i+1 >= len(got) || got[i+1].Role != messages.MessageRoleToolResult ||
-			got[i].ToolCalls[0].ID != got[i+1].ToolResults[0].ToolCallID {
-			t.Fatalf("tool exchange was split: %+v", got[i:])
-		}
+	for i := range all {
+		all[i].Content += strings.Repeat("飞", 3000)
+	}
+	h = buildRealtimeContext(all, nil, at, "UTC")
+	encoded, _ := json.Marshal(h.Recent)
+	if tokencounter.EstimateTextTokens(string(encoded)) > realtimeTranscriptBudget || len(h.Recent) == 0 || !strings.Contains(string(encoded), "assistant-12飞") {
+		t.Fatalf("expected bounded UTF-8 ending with latest exchange: %s", encoded)
 	}
 }
 
@@ -707,13 +655,6 @@ func (t *fakeRealtimeTool) Call(_ context.Context, input string) (string, error)
 type fakeRealtimeVisualTool struct{ fakeRealtimeTool }
 
 func (t *fakeRealtimeVisualTool) ReturnsVisualObservation() bool { return true }
-
-type recordingContextReplayer struct{ items []realtimevoice.ContextItem }
-
-func (r *recordingContextReplayer) ReplayContext(_ context.Context, items []realtimevoice.ContextItem) error {
-	r.items = append(r.items, items...)
-	return nil
-}
 
 func floatPtr(value float64) *float64 { return &value }
 

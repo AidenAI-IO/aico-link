@@ -215,7 +215,7 @@ func TestWorkflowsUseCurrentHelperModel(t *testing.T) {
 			t.Error("unexpected endpoint, credential or tools")
 		}
 		// Echo the selected model through each workflow's normal response.
-		content := fmt.Sprintf(`{"action":"create","kind":"gui","task":%[1]q,"summary":%[1]q,"ids":[%[1]q],"field_text":%[1]q,"observed_mode":"ascii","target_matched":true,"composition_pending":false}`, body.Model)
+		content := fmt.Sprintf(`{"actions":[{"action":"create","kind":"gui","task":%[1]q}],"summary":%[1]q,"ids":[%[1]q],"field_text":%[1]q,"observed_mode":"ascii","target_matched":true,"composition_pending":false}`, body.Model)
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, content)
 	}))
@@ -246,8 +246,8 @@ func TestWorkflowsUseCurrentHelperModel(t *testing.T) {
 			t.Fatal(err)
 		}
 		decision, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
-		if err != nil || decision.Task != tc.want {
-			t.Fatalf("routing model = %q, error = %v; want %q", decision.Task, err, tc.want)
+		if err != nil || len(decision) != 1 || decision[0].Task != tc.want {
+			t.Fatalf("routing decision = %+v, error = %v; want %q", decision, err, tc.want)
 		}
 		screen, err := vision.AnalyzeScreen(t.Context(), screenshotResult{Data: "AQID"}, textInputScreenAnalysisRequest{})
 		if err != nil || screen.FieldText != tc.want {

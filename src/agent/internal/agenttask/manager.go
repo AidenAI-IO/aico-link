@@ -458,7 +458,7 @@ type Request struct {
 }
 
 func (m *Manager) Submit(req Request) (Task, error) {
-	return m.submit(req, false)
+	return m.ApplyTaskChanges(nil, "", &req)
 }
 
 // ErrKindBusy leaves the producer's material pending for a later submission.
@@ -466,13 +466,10 @@ var ErrKindBusy = errors.New("work of this kind is already outstanding")
 
 // SubmitIfIdle enqueues only when this kind has no outstanding task.
 func (m *Manager) SubmitIfIdle(req Request) (Task, error) {
-	return m.submit(req, true)
+	return m.applyTaskChanges(nil, "", &req, submitIfIdle)
 }
 
-func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
-	if m == nil {
-		return Task{}, errors.New("agent task manager is unavailable")
-	}
+func (m *Manager) prepareTask(req Request) (Task, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		return Task{}, errors.New("task is required")
@@ -489,39 +486,14 @@ func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
 	req.SystemPrompt = strings.TrimSpace(req.SystemPrompt)
 	req.Prompt = prompt
 	req.Tools = slices.Clone(req.Tools)
-	task := Task{
+	return Task{
 		Request:      req,
 		ID:           "task_" + uuid.NewString(),
 		Status:       StatusCreated,
 		GoalRevision: 1,
 		CreatedAt:    now,
 		UpdatedAt:    now,
-	}
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return Task{}, errors.New("agent task manager is closed")
-	}
-	// Concurrent idle maintenance requests share one outstanding recap.
-	if coalesce {
-		for _, item := range m.tasks {
-			if item.task.Kind == kind && !item.task.Status.terminal() {
-				m.mu.Unlock()
-				return Task{}, ErrKindBusy
-			}
-		}
-	}
-	if !m.enqueueLocked(task.ID) {
-		m.mu.Unlock()
-		return Task{}, errQueueFull
-	}
-	task.Status = StatusQueued
-	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: req.Silent}
-	m.observeLocked(m.tasks[task.ID], "created", req.Cause)
-	m.observeLocked(m.tasks[task.ID], "queued", req.Cause)
-	m.mu.Unlock()
-	return task, nil
+	}, nil
 }
 
 func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Task, error) {
@@ -530,15 +502,15 @@ func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Ta
 
 var errQueueFull = errors.New("agent task queue is full")
 
-// enqueueLocked appends taskID to the work order, or reports false when the
-// queue is full.
-func (m *Manager) enqueueLocked(taskID string) bool {
-	if len(m.pending) >= m.queueSize {
-		return false
-	}
-	m.pending = append(m.pending, taskID)
+// Callers check capacity under the same lock before committing changes.
+func (m *Manager) enqueueLocked(task Task) Task {
+	m.pending = append(m.pending, task.ID)
 	m.signalPending()
-	return true
+	task.Status = StatusQueued
+	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
+	m.observeLocked(m.tasks[task.ID], "created", task.Cause)
+	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
+	return task
 }
 
 func (m *Manager) signalPending() {
@@ -561,6 +533,10 @@ func (m *Manager) Active() []Task {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.activeLocked()
+}
+
+func (m *Manager) activeLocked() []Task {
 	waiting := make(map[string]bool, len(m.pending))
 	for _, id := range m.pending {
 		waiting[id] = true
@@ -905,21 +881,113 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 // check and the cancellation share the manager lock, so a task that finishes
 // first keeps its pending announcement and the call reports an error.
 func (m *Manager) CancelUnfinished(taskID string) (Task, error) {
+	return m.ApplyTaskChanges([]string{strings.TrimSpace(taskID)}, "", nil)
+}
+
+// ApplyTaskChanges stops selected unfinished tasks and optionally submits or
+// revises one goal. Check the whole plan before releasing any queue slots: a
+// stale target must not cancel half a batch, or let a queued target start.
+// Returns the new/revised task, or the last cancelled task for a stop-only plan.
+func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Request) (Task, error) {
+	return m.applyTaskChanges(stopIDs, updateID, next, submitNew)
+}
+
+// ApplyDelegation uses the current GUI Worker for additional Realtime goals.
+// Classic submissions and independent background lookups keep their own IDs.
+func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request) (Task, error) {
+	return m.applyTaskChanges(stopIDs, updateID, next, appendGUI)
+}
+
+type submissionPolicy uint8
+
+const (
+	submitNew submissionPolicy = iota
+	submitIfIdle
+	appendGUI
+)
+
+func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Request, policy submissionPolicy) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
 	}
-	taskID = strings.TrimSpace(taskID)
-	m.mu.Lock()
-	item, ok := m.tasks[taskID]
-	if !ok || item.task.Status.terminal() {
-		m.mu.Unlock()
-		return Task{}, errors.New("no unfinished agent task")
+	var task Task
+	if next == nil {
+		if len(stopIDs) == 0 || updateID != "" {
+			return Task{}, errors.New("missing task request")
+		}
+	} else if updateID == "" {
+		var err error
+		task, err = m.prepareTask(*next)
+		if err != nil {
+			return Task{}, err
+		}
 	}
-	cancel := m.cancelLocked(item)
-	task := item.task
-	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	var cancels []context.CancelFunc
+	m.mu.Lock()
+	defer func() {
+		m.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}()
+	if m.closed {
+		return Task{}, errors.New("agent task manager is closed")
+	}
+	// Concurrent idle maintenance requests share one outstanding recap.
+	if policy == submitIfIdle {
+		for _, item := range m.tasks {
+			if item.task.Kind == task.Kind && !item.task.Status.terminal() {
+				return Task{}, ErrKindBusy
+			}
+		}
+	}
+	stopping := make(map[string]bool, len(stopIDs))
+	for _, id := range stopIDs {
+		item := m.tasks[id]
+		if stopping[id] || id == updateID || item == nil || item.finishing || item.task.Status.terminal() {
+			return Task{}, errors.New("no unfinished agent task")
+		}
+		stopping[id] = true
+	}
+	var update *entry
+	var goal string
+	if updateID != "" {
+		update = m.tasks[updateID]
+		goal = strings.TrimSpace(next.Prompt)
+		if err := validateUpdate(update, goal); err != nil {
+			return Task{}, err
+		}
+	} else if policy == appendGUI && task.Kind == KindGUI {
+		// The helper's snapshot may be stale. Select in execution order and
+		// append to the latest revision under the same lock as the stops.
+		for _, current := range m.activeLocked() {
+			item := m.tasks[current.ID]
+			if current.Kind != KindGUI || stopping[current.ID] || validateUpdate(item, task.Prompt) != nil {
+				continue
+			}
+			update = item
+			goal = current.Prompt + "\n\nAdditional user goal:\n" + task.Prompt
+			break
+		}
+	}
+	if update == nil && next != nil && len(m.pending) >= m.queueSize {
+		if !slices.ContainsFunc(m.pending, func(id string) bool { return stopping[id] }) {
+			return Task{}, errQueueFull
+		}
+	}
+	for _, id := range stopIDs {
+		item := m.tasks[id]
+		if cancel := m.cancelLocked(item); cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+		if next == nil {
+			task = item.task
+		}
+	}
+	if update != nil {
+		task = m.updateLocked(update, goal, next.Cause)
+	} else if next != nil {
+		task = m.enqueueLocked(task)
 	}
 	return task, nil
 }
@@ -990,34 +1058,42 @@ func (m *Manager) Update(taskID, prompt string) (Task, error) {
 }
 
 func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, error) {
-	if m == nil {
-		return Task{}, errors.New("agent task manager is unavailable")
-	}
-	taskID, prompt = strings.TrimSpace(taskID), strings.TrimSpace(prompt)
-	if prompt == "" {
-		return Task{}, errors.New("task is required")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, ok := m.tasks[taskID]
-	if !ok {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
 		return Task{}, ErrTaskNotFound
 	}
-	if item.finishing {
-		return Task{}, errors.New("task result is being saved")
+	return m.ApplyTaskChanges(nil, taskID, &Request{Prompt: prompt, Cause: cause})
+}
+
+func validateUpdate(item *entry, prompt string) error {
+	if prompt == "" {
+		return errors.New("task is required")
 	}
-	oldPrompt := item.task.Prompt
+	if item == nil {
+		return ErrTaskNotFound
+	}
+	if item.finishing {
+		return errors.New("task result is being saved")
+	}
 	switch item.task.Status {
-	case StatusCreated, StatusQueued:
-		m.updateGoalLocked(item, prompt)
-	case StatusRunning:
-		m.updateGoalLocked(item, prompt)
-		if item.cancel == nil {
-			// Between attempts the next run reads the latest goal directly.
-			break
-		}
+	case StatusCreated, StatusQueued, StatusRunning:
+		return nil
+	case StatusCancelling:
+		return errors.New("agent task is cancelling")
+	case StatusCancelled, StatusFailed, StatusCompleted:
+		return errors.New("agent task is already finished")
+	default:
+		return fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
+	}
+}
+
+func (m *Manager) updateLocked(item *entry, prompt string, cause Cause) Task {
+	oldPrompt := item.task.Prompt
+	m.updateGoalLocked(item, prompt)
+	// Between attempts the next run reads the latest goal directly.
+	if item.task.Status == StatusRunning && item.cancel != nil {
 		message := SteerMessage{
-			ID:        fmt.Sprintf("%s_goal_%d", taskID, item.goalRevision),
+			ID:        fmt.Sprintf("%s_goal_%d", item.task.ID, item.goalRevision),
 			Content:   formatUpdatedTaskPrompt(oldPrompt, prompt),
 			Timestamp: item.task.UpdatedAt,
 			Revision:  item.goalRevision,
@@ -1026,15 +1102,9 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			close(item.steerSignal)
 		}
 		item.pendingSteer = &message
-	case StatusCancelling:
-		return Task{}, errors.New("agent task is cancelling")
-	case StatusCancelled, StatusFailed, StatusCompleted:
-		return Task{}, errors.New("agent task is already finished")
-	default:
-		return Task{}, fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
 	}
 	m.observeLocked(item, "goal_updated", cause)
-	return item.task, nil
+	return item.task
 }
 
 func (m *Manager) TerminalNotifications() <-chan struct{} {

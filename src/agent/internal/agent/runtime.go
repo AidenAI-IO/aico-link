@@ -1533,6 +1533,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if conactEnabled {
 		agentLoop.conact = newConactRun(r)
+		agentLoop.conact.beginInput(appended.Messages)
 		agentLoop.conactToolNames = conactTools
 	}
 	var completed bool

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/realtimevoice"
@@ -18,7 +19,7 @@ const realtimeDelegateTool = "delegate"
 
 func delegationTool() realtimevoice.Tool {
 	return realtimeVoiceToolDefinition(realtimeDelegateTool,
-		"Delegate one request, correction, explicit stop request, or conversation exit to the client. Give the user's intent, not a tool name, task ID or routing decision.",
+		"Delegate a request, correction, or conversation exit to the client. Include all work to stop and any replacement goal together. Give the user's intent, not a tool name, task ID or routing decision.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -69,9 +70,41 @@ type realtimeDelegations struct {
 }
 
 type delegationResult struct {
-	decision   agent.DelegationDecision
+	actions    []agent.DelegationAction
 	candidates []agent.DelegationCandidate
 	err        error
+	helperTime time.Duration
+}
+
+// Only known action names may appear in logs or receipts. The helper can
+// return arbitrary text even in the action field of a rejected plan.
+func (r delegationResult) actionNames() []string {
+	names := make([]string, 0, len(r.actions))
+	for _, op := range r.actions {
+		switch op.Action {
+		case "create", "update", "cancel", "end_conversation":
+			names = append(names, op.Action)
+		default:
+			names = append(names, "invalid")
+		}
+	}
+	return names
+}
+
+func (r delegationResult) log(event realtimevoice.Event, outcome, reason string) {
+	level := logging.Info
+	if outcome == "failed" {
+		level = logging.Warn
+	}
+	_ = logging.LogEvent(level, "agent", "realtime", "delegation_route",
+		logging.Field{Key: "delegation_id", Value: event.Delegation.ID},
+		logging.Field{Key: "kind", Value: event.Kind},
+		logging.Field{Key: "function_call", Value: event.CallID != ""},
+		logging.Field{Key: "candidates", Value: len(r.candidates)},
+		logging.Field{Key: "helper_ms", Value: r.helperTime.Milliseconds()},
+		logging.Field{Key: "actions", Value: strings.Join(r.actionNames(), ",")},
+		logging.Field{Key: "outcome", Value: outcome},
+		logging.Field{Key: "reason", Value: reason})
 }
 
 func newRealtimeDelegations(session realtimevoice.CommentarySender, executor realtimeVoiceToolExecutor) realtimeDelegations {
@@ -148,8 +181,9 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 		})
 	}
 	wg.Go(func() {
-		decision, err := d.executor.runtime.DecideRealtimeDelegation(event.ctx, event.Event, candidates)
-		d.results <- delegationResult{decision, candidates, err}
+		start := time.Now()
+		actions, err := d.executor.runtime.DecideRealtimeDelegation(event.ctx, event.Event, candidates)
+		d.results <- delegationResult{actions: actions, candidates: candidates, err: err, helperTime: time.Since(start)}
 	})
 }
 
@@ -163,90 +197,143 @@ func (d *realtimeDelegations) apply(wg *sync.WaitGroup, result delegationResult)
 			d.start(wg)
 		}
 	}()
-	if ctx.Err() != nil {
-		// A withdrawn function call owns neither a Worker nor a reply.
+	if ctx.Err() != nil || (event.Kind == realtimevoice.EventDelegationCreated && (d.closed[request.ID] || d.cancelling(request.ID))) {
+		// A withdrawn request owns neither a Worker nor a reply.
+		result.log(event, "ignored", "withdrawn")
+		return false, nil, nil
+	}
+	if result.err == nil && result.actions != nil && len(result.actions) == 0 {
+		result.log(event, "noop", "")
+		// Keep existing bindings open, including for supplements and a
+		// cancellation that selected nothing. No task result is due.
+		if event.CallID != "" {
+			return false, &realtimeToolResult{call: event, output: `{"status":"noop"}`}, nil
+		}
+		if event.Kind == realtimevoice.EventDelegationCancel {
+			return false, nil, d.reportProgress(ctx)
+		}
 		return false, nil, nil
 	}
 	// Session control never owns a Worker or produces task commentary.
-	if result.err == nil && result.decision == (agent.DelegationDecision{Action: "end_conversation"}) &&
+	if result.err == nil && len(result.actions) == 1 && result.actions[0] == (agent.DelegationAction{Action: "end_conversation"}) &&
 		event.Kind == realtimevoice.EventDelegationCreated && !request.Supplement && strings.TrimSpace(request.Objective) != "" {
-		endConversation = !d.closed[request.ID] && request.ID == d.latestRequest
+		endConversation = request.ID == d.latestRequest
 		d.closed[request.ID] = true
+		if endConversation {
+			result.log(event, "applied", "")
+		} else {
+			result.log(event, "ignored", "stale")
+		}
 		if event.CallID != "" {
 			receipt = &realtimeToolResult{call: event, output: `{"status":"ignored"}`}
 			if endConversation {
 				receipt.output = `{"status":"ending"}`
 			}
 		}
-	} else if event.CallID != "" {
-		// Function transports need exactly one response per call, not one
-		// per Worker milestone. Final outcomes use the normal delivery queue.
-		receipt = &realtimeToolResult{call: event}
-		task, dispatchErr := d.dispatch(ctx, event, result)
-		if dispatchErr != nil {
-			receipt.isError = true
-			receipt.output = `{"error":"Could not apply the request. Do not claim it started or stopped."}`
-		} else {
-			receipt.output = realtimeToolJSON(map[string]string{"status": "accepted", "action": result.decision.Action})
-			if result.decision.Action == "create" {
-				// Keep the task link for reconnects without exposing IDs or
-				// the helper's rewritten instructions in the wire receipt.
-				receipt.created = &task
-			}
-		}
-	} else if err := d.resolve(ctx, event, result); err != nil {
-		return false, nil, err
+		return endConversation, receipt, nil
 	}
-	return endConversation, receipt, nil
+
+	task, dispatchErr := d.dispatch(ctx, event, result)
+	switch {
+	case result.err != nil:
+		result.log(event, "failed", agent.DelegationFailureReason(result.err))
+	case errors.Is(dispatchErr, errInvalidDelegationPlan):
+		result.log(event, "failed", "invalid_plan")
+	case dispatchErr != nil:
+		result.log(event, "failed", "task_rejected")
+	case result.actions[len(result.actions)-1].Action == "create" && task.GoalRevision > 1:
+		// A new task always starts at revision 1. The manager appended this
+		// goal instead; logs, receipts and reconnects must reflect the update.
+		result.actions[len(result.actions)-1] = agent.DelegationAction{Action: "update", TaskID: task.ID}
+		result.log(event, "applied", "gui_append")
+	default:
+		result.log(event, "applied", "")
+	}
+	if event.CallID != "" {
+		return false, result.receipt(event, task, dispatchErr), nil
+	}
+	if dispatchErr != nil {
+		return false, nil, d.reportRoutingFailure(ctx, event)
+	}
+	return false, nil, d.bind(ctx, event, result.actions, task)
 }
 
-func (d *realtimeDelegations) resolve(ctx context.Context, event realtimevoice.Event, result delegationResult) error {
-	id := event.Delegation.ID
-	if event.Kind == realtimevoice.EventDelegationCreated && (d.closed[id] || d.cancelling(id)) {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	task, err := d.dispatch(ctx, event, result)
+func (r delegationResult) receipt(event realtimevoice.Event, task agenttask.Task, err error) *realtimeToolResult {
+	receipt := &realtimeToolResult{call: event}
 	if err != nil {
-		// Never expose model output, raw provider errors or task details to speech.
-		logging.Warnf("agent", "realtime", "Client delegation not applied: id=%s kind=%s model_error=%t", id, event.Kind, result.err != nil)
-		zh := strings.HasPrefix(strings.ToLower(d.executor.runtime.ConfigSnapshot().LocaleOrDefault()), "zh")
-		if event.Kind == realtimevoice.EventDelegationCancel {
-			message := "I couldn't confirm that the work stopped."
-			if zh {
-				message = "我没能确认任务是否已停止。"
-			}
-			if _, err := d.session.SendCommentary(ctx, message, "failed", ""); err != nil {
-				return err
-			}
-			// A progress signal may have been consumed during routing.
-			return d.reportProgress(ctx)
+		receipt.isError = true
+		receipt.output = `{"error":"The latest request was not submitted. Earlier work is unaffected. Do not infer its outcome."}`
+		return receipt
+	}
+	names := r.actionNames()
+	if len(names) == 1 {
+		receipt.output = realtimeToolJSON(map[string]string{"status": "accepted", "action": names[0]})
+	} else {
+		receipt.output = realtimeToolJSON(map[string]any{"status": "accepted", "actions": names})
+	}
+	if names[len(names)-1] == "create" {
+		// Keep the task link for reconnects without exposing IDs or
+		// the helper's rewritten instructions in the wire receipt.
+		receipt.created = &task
+	}
+	return receipt
+}
+
+func (d *realtimeDelegations) reportRoutingFailure(ctx context.Context, event realtimevoice.Event) error {
+	id := event.Delegation.ID
+	zh := strings.HasPrefix(strings.ToLower(d.executor.runtime.ConfigSnapshot().LocaleOrDefault()), "zh")
+	if event.Kind == realtimevoice.EventDelegationCancel {
+		message := "I couldn't submit the stop request. This does not tell us whether the earlier work finished."
+		if zh {
+			message = "这次停止请求没能提交，之前的任务是否已完成要以实际结果为准。"
 		}
-		if event.Delegation.Supplement && d.boundTaskID(id) != "" {
-			// A failed correction must not close the original Worker's result channel.
-			_, err := d.session.SendCommentary(ctx, "I couldn't apply that change.", "failed", "")
+		if _, err := d.session.SendCommentary(ctx, message, "failed", ""); err != nil {
 			return err
 		}
+		// A progress signal may have been consumed during routing.
+		return d.reportProgress(ctx)
+	}
+	if event.Delegation.Supplement && d.boundTaskID(id) != "" {
+		id = "" // Keep the original Worker's result channel open.
+	} else {
 		d.closed[id] = true
-		message := "I couldn't start or update that work."
-		if zh {
-			message = "我没能启动或更新这项任务。"
+	}
+	message := "I couldn't submit the latest request. Earlier work is unaffected."
+	if zh {
+		message = "这次新请求没能提交，不影响之前的任务。"
+	}
+	_, err := d.session.SendCommentary(ctx, message, "failed", id)
+	return err
+}
+
+func (d *realtimeDelegations) bind(ctx context.Context, event realtimevoice.Event, actions []agent.DelegationAction, task agenttask.Task) error {
+	id := event.Delegation.ID
+	if event.Kind == realtimevoice.EventDelegationCancel {
+		d.closed[id] = true // Don't echo the provider's own cancellation.
+	}
+	// Only the surviving goal owns the new delegation. Detach every stopped
+	// Worker so its eventual cancellation can't close the replacement channel.
+	for _, op := range actions {
+		if op.Action != "cancel" {
+			continue
 		}
-		_, err = d.session.SendCommentary(ctx, message, "failed", id)
-		return err
+		previous := d.byTask[op.TaskID]
+		delete(d.byTask, op.TaskID)
+		delete(d.reported, op.TaskID)
+		if err := d.retire(ctx, previous); err != nil {
+			return err
+		}
+	}
+	if actions[len(actions)-1].Action == "cancel" {
+		// There's no new Worker to close this request. Actual stop results
+		// arrive via the normal session-wide terminal notifications.
+		return d.retire(ctx, id)
 	}
 	previous := d.byTask[task.ID]
 	delete(d.reported, task.ID)
-	if event.Kind == realtimevoice.EventDelegationCancel {
-		d.closed[id] = true
-		delete(d.byTask, task.ID)
-	} else {
-		d.byTask[task.ID] = id
-		if previous == id {
-			return nil // Supplement to a Live delegation, not a replacement ID.
-		}
+	d.byTask[task.ID] = id
+	if previous == id {
+		return nil // Supplement to a Live delegation, not a replacement ID.
 	}
 	// A goal update takes over the existing Worker. Retire its old remote
 	// delegation, not the Worker, and ignore any cancellation echo.
@@ -264,49 +351,69 @@ func (d *realtimeDelegations) retire(ctx context.Context, id string) error {
 	return nil
 }
 
+var errInvalidDelegationPlan = errors.New("invalid delegation target or action")
+
 func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.Event, result delegationResult) (agenttask.Task, error) {
-	invalid := errors.New("invalid delegation target or action")
-	if result.err != nil || d.executor.tasks == nil {
-		return agenttask.Task{}, invalid
+	if result.err != nil || len(result.actions) == 0 || d.executor.tasks == nil || ctx.Err() != nil {
+		return agenttask.Task{}, errInvalidDelegationPlan
 	}
-	choice := result.decision
 	request := event.Delegation
-	knownTarget := slices.ContainsFunc(result.candidates, func(task agent.DelegationCandidate) bool { return task.ID == choice.TaskID })
-	if event.Kind == realtimevoice.EventDelegationCancel {
-		if choice.Action != "cancel" || !knownTarget {
-			return agenttask.Task{}, invalid
+	withdrawal := event.Kind == realtimevoice.EventDelegationCancel
+	if !withdrawal && strings.TrimSpace(request.Objective) == "" {
+		return agenttask.Task{}, errInvalidDelegationPlan
+	}
+	last := result.actions[len(result.actions)-1]
+	if request.Supplement {
+		if bound := d.boundTaskID(request.ID); bound != "" && (len(result.actions) != 1 || last.Action != "update" || last.TaskID != bound) {
+			return agenttask.Task{}, errInvalidDelegationPlan
 		}
-		// An ID-only cancellation cannot be guessed. When a binding exists
-		// the model may not redirect it to a different task.
-		if d.byTask[choice.TaskID] != request.ID && (d.seen[request.ID] ||
-			(request.Objective == "" && request.Reason == "" && len(request.Context) == 0)) {
-			return agenttask.Task{}, invalid
+	}
+	known := make(map[string]bool, len(result.candidates))
+	for _, candidate := range result.candidates {
+		known[candidate.ID] = true
+	}
+	var stops []string
+	var updateID string
+	var next *agenttask.Request
+	for i, op := range result.actions {
+		if op.Action == "cancel" {
+			if !known[op.TaskID] || op.Task != "" || op.Kind != "" {
+				return agenttask.Task{}, errInvalidDelegationPlan
+			}
+			// A provider withdrawing a bound request cannot redirect it to
+			// other work. An ID-only withdrawal must never be guessed.
+			if withdrawal && d.byTask[op.TaskID] != request.ID && (d.seen[request.ID] ||
+				(request.Objective == "" && request.Reason == "" && len(request.Context) == 0)) {
+				return agenttask.Task{}, errInvalidDelegationPlan
+			}
+			stops = append(stops, op.TaskID)
+			continue
 		}
-		task, _, err := d.executor.tasks.Cancel(choice.TaskID)
+		// One delegation can own only one ongoing progress/result channel.
+		if withdrawal || i != len(result.actions)-1 || op.Task == "" {
+			return agenttask.Task{}, errInvalidDelegationPlan
+		}
+		switch {
+		case op.Action == "create" && op.TaskID == "":
+			req, err := d.executor.taskRequest(op.Kind, op.Task)
+			if err != nil {
+				return agenttask.Task{}, errInvalidDelegationPlan
+			}
+			next = &req
+		case op.Action == "update" && known[op.TaskID]:
+			updateID = op.TaskID
+			next = &agenttask.Request{Prompt: op.Task}
+		default:
+			return agenttask.Task{}, errInvalidDelegationPlan
+		}
+		next.Cause = agenttask.Cause{TurnID: request.TurnID, ResponseID: event.ResponseID, ItemID: event.ItemID, CallID: request.ID}
+	}
+	if withdrawal && len(stops) == 1 {
+		// Only a provider withdrawal can also retract a pending result.
+		task, _, err := d.executor.tasks.Cancel(stops[0])
 		return task, err
 	}
-	if (request.FromTranscript || event.CallID != "") && choice.Action == "cancel" && knownTarget && request.Objective != "" {
-		// A new delegation can itself request a stop. Don't withdraw a
-		// result that won the race with the routing decision.
-		return d.executor.tasks.CancelUnfinished(choice.TaskID)
-	}
-	if request.Objective == "" || choice.Task == "" {
-		return agenttask.Task{}, invalid
-	}
-	if request.Supplement {
-		if taskID := d.boundTaskID(request.ID); taskID != "" && (choice.Action != "update" || choice.TaskID != taskID) {
-			return agenttask.Task{}, invalid
-		}
-	}
-	cause := agenttask.Cause{TurnID: request.TurnID, ResponseID: event.ResponseID, ItemID: event.ItemID, CallID: request.ID}
-	switch {
-	case choice.Action == "create" && choice.TaskID == "":
-		return d.executor.createTask(agenttask.WithCause(ctx, cause), choice.Kind, choice.Task)
-	case choice.Action == "update" && knownTarget:
-		return d.executor.tasks.UpdateWithCause(choice.TaskID, choice.Task, cause)
-	default:
-		return agenttask.Task{}, invalid
-	}
+	return d.executor.tasks.ApplyDelegation(stops, updateID, next)
 }
 
 // A milestone is best-effort, not a result awaiting playback. Read the

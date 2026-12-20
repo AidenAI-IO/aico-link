@@ -67,6 +67,7 @@ them:
 | --- | --- |
 | `TurnCommitter` | Send a client-side end-of-turn marker when the provider requires it |
 | `ResponseInterrupter` | Cancel/truncate a response during barge-in |
+| `VideoSender` | Stream H.264 screen video on a negotiated send-only track, independently of tool images |
 | `ToolResultSender` | Return a tool result on the live connection |
 | `NotificationSender` | Speak prepared text directly, without starting a text conversation |
 | `TextSession` | Inject text and explicitly request a response |
@@ -78,8 +79,8 @@ them:
 
 | Adapter | Transport | Notes |
 | --- | --- | --- |
-| Qwen Live | JSON WebSocket | 16 kHz PCM16 in, 24 kHz PCM16 out; duplex conversation, input and output transcripts, typed messages and client delegation. No history replay. |
-| OpenAI GPT-Live | JSON WebSocket | 24 kHz mono PCM16 both ways. Duplex speech, captions, typed input, startup text history and client delegation. No foreground function calls or image input. |
+| Qwen Live | JSON WebSocket | 16 kHz PCM16 in, 24 kHz PCM16 out; duplex conversation, input and output transcripts, typed messages and client delegation. History is supplied in the instructions. |
+| OpenAI GPT-Live | JSON WebSocket or WebRTC | Defaults to 24 kHz mono PCM16 both ways. `gpt-live-1.2` optionally uses WebRTC for Opus audio and H.264 screen video. Both support captions, typed input, startup text history and client delegation. |
 | xAI | JSON WebSocket | xAI realtime event aliases are normalized to the shared event model |
 | Volcengine | JSON WebSocket | [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) (`1.3.0.0`); 20 ms frames of 16 kHz PCM16 in, 24 kHz PCM16 out. Supports paired conversation replay, Worker delegation and spoken notifications. No typed prompts or video frames. |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` protocol; input/output transcription and function responses; server VAD does not expose Aico speech boundary events |
@@ -91,6 +92,20 @@ emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay
 the persisted realtime context.
 
 ## Event and history lifecycle
+
+Each connection starts with the same bounded [conversation snapshot](foreground-background-agents.md).
+The adapter chooses how to carry recent text and private reference data without
+requesting a response:
+
+- GPT-Live seeds `session.input` with recent dialogue only. Older transcripts,
+  timing and work data go into the instructions, not the delegation transcript.
+- Qwen Live and MOSS Live receive quoted history blocks in `session.update`
+  instructions. MOSS omits blocks that would exceed its 16,000-character limit
+  rather than truncating the base instructions.
+- Gemini and xAI replay text and a separate reference after connecting. Speko
+  uses the same upstream replay, never the broker's credential request.
+- Volcengine replays complete pairs. If the dialogue contains unpaired messages,
+  it sends the dialogue as reference text to avoid losing interrupted turns.
 
 The daemon consumes provider-neutral `Event` values. A typical audio turn is:
 
@@ -116,19 +131,64 @@ All Realtime providers use client delegation. GPT-Live, Qwen Live and Moss Live
 emit native events without tools. Gemini, xAI, Volcengine and Speko expose
 **one function**, `delegate(objective, context?)`. Both arguments are strings.
 The daemon converts the call into a delegation using the provider call ID.
-The helper chooses the action, target and Worker kind, not the voice model.
-An explicit stop request is another objective. A provider cancelling a function
-call withdraws only pending routing, never a Worker already dispatched.
+The helper chooses the actions, targets and Worker kind, not the voice model.
+A provider cancelling a function call withdraws only pending routing, never
+a Worker already dispatched.
+
+One objective can stop several tasks and optionally create or revise one goal.
+For example, “stop the search and open Maps instead” produces a cancellation
+followed by a create, not an edit of the search. The helper returns an ordered
+`actions` array. The daemon validates the whole plan against the candidate
+list, and the task manager checks live state and queue capacity under one
+lock before applying changes. An unknown, duplicate or finished target rejects
+the batch. Only the surviving goal owns the delegation's progress and result
+channel. Independent new goals require separate delegations.
+
+For each new or revised goal, the helper is prompted to state in `task`
+what evidence is enough to stop and what to report. For example, “a few
+recent posts” can mean three distinct posts, or fewer if the list ends.
+An explicit count takes precedence. The Worker can use recorded findings
+rather than scrolling back to confirm the same items.
+
+For a new device goal, the helper supplies only the added work. If a GUI
+task is running or waiting to start, the manager appends the goal to that
+task instead of queuing a second one. The Worker keeps its history and task
+ID. “After that, open Bilibili” preserves the requested order; “end navigation”
+adds a phone action without cancelling unrelated work. A correction instead
+revises the complete goal. Explicitly cancelled tasks cannot receive additions.
+If the previous task finished during routing, the new goal starts on its own.
+Background lookups remain independent. When
+nothing should change, the helper can return `{"actions":[]}`. Live sends
+no failure commentary and function calls receive `{"status":"noop"}`.
+Missing or null `actions` is still an invalid response.
 
 The function response acknowledges routing, not completion. It does not wait
 for the Worker. These providers keep their existing final notification and
 playback rules, without sending progress as extra function responses.
+
+Following the [GPT-Live prompting guide](https://developers.openai.com/api/docs/guides/live-prompting),
+the voice prompt uses the configured language (English or Simplified Chinese)
+with the headings `Backchannel policy`, `Interruption policy` and `Delegation policy`.
+An interruption stops speech, not ongoing work. A pause is time to listen,
+not a reason to repeat a question. Only video sessions answer screen questions
+from a clear current view; other sessions delegate inspection. Only function-based
+adapters receive `delegate` calling instructions. Saved preferences reach the
+voice model without backend-only memory tool instructions.
 
 The shared Live instructions describe the connected device and require
 delegation even for a single action such as opening an app. A transcript
 alone does not start a Worker or end the session. For Moss, check `agent.log` for
 `Moss Live session.delegation.created` to distinguish a request received
 by the adapter from a spoken reply without a delegation.
+
+Look for `delegation_route` in `agent.log` to see the delegation ID,
+candidate count, helper latency (`helper_ms`), action names and routing
+outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
+distinguishes provider errors, timeouts, empty or truncated replies,
+malformed JSON, invalid schemas, invalid plans and task manager rejections.
+These events omit conversation text, task goals and raw model responses.
+A failed submission says nothing about the outcome of earlier work;
+the Worker reports its own result separately.
 
 The [helper model](configuration.md#model_settingsmodel) makes all Live routing
 decisions. It defaults to the main model, not the optional fixed-choice
@@ -138,12 +198,33 @@ All Realtime providers delegate a request to end the current conversation
 separately from task work. Only a new delegation routed to
 `end_conversation` can trigger this [return to standby](foreground-background-agents.md#ending-a-conversation).
 It requires no farewell, creates no Worker and does not cancel existing work.
+For an explicit exit such as “结束对话”, a silent reply or a spoken goodbye
+without that delegation leaves the session open.
 
-GPT-Live sends `session.start` on the [primary WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
+By default, GPT-Live sends `session.start` on the [primary WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
 and waits for `session.started`. Recent user and assistant messages go in
 `session.input` at startup, never as new requests. Typed messages use
 `session.thinking.append` with a null delegation ID and a request to reply
 aloud. Text chat displays the reply transcript and still uses Live audio.
+
+With `screen_video = true` on a `gpt-live-1.2` record, voice sessions use
+[Live WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live).
+The Agent posts the session configuration and SDP offer together to
+`POST /v1/live/sessions`, negotiating bidirectional Opus audio and send-only
+H.264 video. The `oai-events` data channel carries captions, delegations and
+reports; the Agent does not send `session.start` again. Only after
+`session.started` does it subscribe to the board's hardware-encoded
+`frame_service` stream (5 fps, target 2 Mbit/s). The model can answer questions
+about clearly visible content directly. Device actions still require delegation.
+If capture fails, audio continues and the Agent tells the model to disregard
+old frames and delegate screen inspection. The subscription closes before
+session teardown or reconnect.
+
+The WebRTC microphone queue keeps at most 160 ms of audio. Capture bursts
+replace the oldest samples rather than blocking speaker playback. At session
+close, the Agent logs the peak microphone queue depth and discarded duration,
+plus inbound audio RTP packet count, loss and jitter when available. Compare
+these to distinguish local backlog from network issues.
 
 OpenAI's [client delegation](https://developers.openai.com/api/docs/guides/live-delegation)
 contains an ID, target and timeline offset, not the request. The adapter allows
@@ -158,8 +239,8 @@ Qwen requests `delegation: {"type":"client"}` in `session.update` and waits for
 `session.updated` before streaming. Moss uses `attach_session` and checks
 `session_attached.data.delegation`.
 For `session.delegation.created`, the helper model reads the objective, recent
-conversation, and editable goals. For task requests it creates a Worker task or selects
-one to update with a complete replacement goal. For `session.delegation.cancelled`
+conversation, and editable goals. It can stop selected tasks, create a Worker
+or update one with a complete replacement goal. For `session.delegation.cancelled`
 (also accepted as `session.delegation.cancel`), it selects outstanding work to
 stop. The daemon rejects invalid targets rather than guessing. Decisions run
 in order without blocking audio. A correction keeps the Worker ID and replaces
@@ -171,10 +252,9 @@ before a Worker was assigned never starts work.
 Speaking over a reply stops playback without cancelling delegated work.
 
 Workers keep screenshots in their own execution context. The voice model
-receives a report, not the Worker's tool results. Older user history can
-still contain visual tool observations. On providers that replay tool
-history, the latest image is restored only if the model supports it;
-otherwise the replay uses an `[Image omitted: ...]` placeholder.
+receives a report, not the Worker's tool results. The snapshot excludes
+historical tool calls and tool output, device state, screenshots, audio, video
+and delegation IDs. It does not affect live screen sharing.
 
 Seed Realtime keeps ASR separate from playback control. `response.created`
 opens playback; `response.canceled` immediately clears queued audio, while
@@ -226,7 +306,7 @@ instead of folding into existing work.
 Live sessions that implement `CommentarySender` handle their own announcements.
 The daemon pushes each queued result separately via `session.commentary.append`,
 even during speech, without batching, a follow-up `response.create`, or a
-playback check. A successful WebSocket write settles that event. A failed
+playback check. A successful transport write settles that event. A failed
 write leaves it and subsequent events pending. The same push rule applies to
 reminders. The server decides what to say and when; silence or an interruption
 does not cause the daemon to repeat the update or claim the next response.

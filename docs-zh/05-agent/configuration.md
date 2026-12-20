@@ -809,6 +809,14 @@ provider = "speko-main"
 这些默认值。GA/旧版协议选择和 VAD 设置已移除。自定义网关必须支持 Live；适配器保留网关
 主机，将标准的 `/v1/realtime` 路径改为 `/v1/live/sessions`。
 
+如需共享屏幕，将上面 `openai-gateway` 记录的模型改为 `model = "gpt-live-1.2"`，
+然后在同一记录中设置 `screen_video = true`，或在配置网页的语音设置 → Extra 中开启
+“共享已连接设备的屏幕”。默认关闭。开启后，该记录的每次语音会话（包括浏览器语音）
+都会将板端采集的**整个设备屏幕，包括通知**发送给提供商，而不是共享浏览器窗口。
+麦克风静音不会停止共享。结束会话即可停止传输；关闭此选项可防止下次会话共享。
+纯文字会话、环境桥接和其他模型不会发送视频。自定义网关须支持
+[Live WebRTC](realtime-voice.md) 的 HTTPS 会话创建请求，网络须允许 WebRTC 媒体传输。
+
 请配置主模型来执行 Worker 任务。[GPT-Live、Qwen Live 和 Moss Live](realtime-voice.md)
 使用客户端委派，不提供任何前台工具。其他实时提供商仅提供 `delegate` 函数，由同一辅助模型路由。缺少后端凭据时，
 系统也不会将设备操作工具转交给语音模型。

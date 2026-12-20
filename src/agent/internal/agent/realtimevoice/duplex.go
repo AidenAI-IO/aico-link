@@ -117,11 +117,15 @@ func duplexQuietPCM(pcm []byte) bool {
 	return energy <= int64(len(pcm)/2)*floor*floor
 }
 
+func (s *duplexSession) forwardTurns() {
+	forwardDuplexTurns(s.label, s.timeline, s.events, s.output, s.stop)
+}
+
 // Live sends independent, overlapping input and output deltas without
 // transcript.done or response.done. Group quiet gaps for local history and
 // typed-chat completion only; don't commit audio or interrupt the server.
-func (s *duplexSession) forwardTurns() {
-	defer close(s.output)
+func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Event, outputEvents chan<- Event, stop <-chan struct{}) {
+	defer close(outputEvents)
 	const quiet = 900 * time.Millisecond
 	inputTimer, outputTimer := time.NewTimer(quiet), time.NewTimer(quiet)
 	inputTimer.Stop()
@@ -142,8 +146,8 @@ func (s *duplexSession) forwardTurns() {
 	}
 	emit := func(e Event) {
 		select {
-		case s.output <- e:
-		case <-s.stop:
+		case outputEvents <- e:
+		case <-stop:
 		}
 	}
 	finishInput := func() {
@@ -169,7 +173,7 @@ func (s *duplexSession) forwardTurns() {
 		if output.Len() != 0 {
 			emit(Event{Kind: EventTranscriptFinal, Role: "assistant", ResponseID: responseID, Text: output.String(), TextSource: "audio", Final: true,
 				AudioStartMS: replyStart, AudioEndMS: outputEnd})
-			logging.Infof("agent", "realtime", "%s output transcript: response_id=%s start_ms=%d end_ms=%d transcript_bytes=%d", s.label, responseID, replyStart, outputEnd, output.Len())
+			logging.Infof("agent", "realtime", "%s output transcript: response_id=%s start_ms=%d end_ms=%d transcript_bytes=%d", label, responseID, replyStart, outputEnd, output.Len())
 			output.Reset()
 		}
 		emit(Event{Kind: EventResponseDone, ResponseID: responseID, Status: "completed"})
@@ -177,7 +181,7 @@ func (s *duplexSession) forwardTurns() {
 	}
 	for {
 		select {
-		case <-s.stop:
+		case <-stop:
 			return
 		case <-inputTimer.C:
 			finishInput()
@@ -185,27 +189,27 @@ func (s *duplexSession) forwardTurns() {
 			finishOutput()
 		case <-captionGrace:
 			for _, pending := range delegations {
-				s.timeline.bind(pending)
+				timeline.bind(pending)
 				emit(pending.event)
 			}
 			delegations, captionGrace = nil, nil
-		case e, ok := <-s.events:
+		case e, ok := <-events:
 			if !ok {
 				finishInput()
 				finishOutput()
 				return
 			}
-			if s.timeline != nil {
+			if timeline != nil {
 				switch e.Kind {
 				case EventTranscriptDelta:
-					s.timeline.record(e)
+					timeline.record(e)
 				case EventDelegationCreated:
 					// A caption may arrive just after its delegation. Give
 					// it a bounded window without stalling audio or the UI.
 					if captionGrace == nil {
 						captionGrace = time.After(300 * time.Millisecond)
 					}
-					delegations = append(delegations, s.timeline.pending(e))
+					delegations = append(delegations, timeline.pending(e))
 					continue
 				}
 			}

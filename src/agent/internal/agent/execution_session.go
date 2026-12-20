@@ -328,12 +328,8 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	if err := recordConversationIdentity(worker.executionFolder, worker.executionIdentity); err != nil {
 		return RunResult{}, err
 	}
-	defer func() {
-		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = worker.episodeMaintenance.closeAndWait(drainCtx)
-		_ = worker.telemetryExports.closeAndWait(drainCtx)
-	}()
+	// As with FinishWorker, do not hold device permission during reflection.
+	defer r.workerCleanup.Go(worker.drainWorker)
 	return worker.runOwned(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: sessionID, AsyncEpisodeMaintenance: true})
 }
 
@@ -347,8 +343,8 @@ func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
 		return nil, err
 	}
 	var models model.Model = r.models
-	if _, ok := models.(*ModelManager); ok {
-		manager := NewModelManager(cfg.Model, ProxyConfigFromEnvironment())
+	if parent, ok := models.(*ModelManager); ok {
+		manager := parent.forWorker(cfg.Model)
 		manager.SetStorageMonitor(r.storageMonitor)
 		manager.SetSessionIDProvider(func() string { return contextmanager.CurrentSessionID(folder) })
 		models = manager
@@ -385,10 +381,20 @@ func (r *Runtime) ReleaseWorker(taskID string) {
 		return
 	}
 	worker.Preempt()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	worker.drainWorker()
+}
+
+func (r *Runtime) drainWorker() {
+	// Reflection checks the saved frames before starting its model timeout.
+	// Allow time for both instead of canceling it at the usual 10s drain limit.
+	timeout := runtimeEpisodeMaintenanceTimeout
+	if r.utgReflectionRunning.Load() {
+		timeout += conactReflectionTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	_ = worker.episodeMaintenance.closeAndWait(ctx)
-	_ = worker.telemetryExports.closeAndWait(ctx)
+	_ = r.episodeMaintenance.closeAndWait(ctx)
+	_ = r.telemetryExports.closeAndWait(ctx)
 }
 
 func (r *Runtime) clearWorkerConversations() error {

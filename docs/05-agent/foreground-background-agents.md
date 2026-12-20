@@ -21,34 +21,30 @@ maps `Run(ctx, prompt)` to the legacy `agent.Runtime`.
 The two conversation contexts are persisted separately under the configured
 session root: `sessions/user` contains the realtime foreground conversation,
 while `sessions/workers/<task_id>` contains each Worker device-operation context.
-The user context also persists the realtime foreground's own tool calls and
-tool results, so they can be restored when a new realtime websocket session is
-opened. Worker tool traces remain isolated in `sessions/workers/<task_id>`.
-The foreground receives task reports rather than those traces.
-To keep realtime context bounded, a new websocket session replays only the
-latest 10 user turns, including the assistant/tool messages belonging to those
-turns. The full user history remains on disk.
+The user context retains foreground tool calls and results on disk. The realtime
+model gets a text snapshot, not a copy of this log or the Worker's tool trace.
 
-The realtime model gets no per-turn state, so a session tells it the time in
-three ways. The instructions sent to the provider end with the time the session
-opened; the stored system message keeps the stable instructions, so it is not
-rewritten every session. Replay ends with a state message giving the time of the
-last restored message, the current time, and the elapsed time between them.
-That message also reports what became of each task the restored turns created,
-under its current goal, because those turns only show that it was accepted: it
-may still be running, may be stopping or have been stopped from a screen, or may
-be gone after a device restart, since tasks live in memory. A task that is gone
-counts as finished when the restored turns hold its result, and as lost
-otherwise. Restored work updates are tagged `<notice>` so they do not read as
-something the user said.
+At each connection, including provider rotation, the daemon reads the last
+10 user turns from `sessions/user`. It selects user and assistant text newest
+first, within an estimated 1,800-token budget, then restores chronological
+order. If the last non-system message is more than 30 minutes old, or there
+is no timestamp, the conversation becomes an `<earlier_conversation>` reference
+instead of live turns. Dates use the phone's time zone when available. The
+model must not resume old work or announce previous results unprompted.
 
-When the last message is more than 30 minutes old, the earlier turns are not
-replayed as live turns. They are sent as one `<earlier_conversation>`
-transcript, marked as finished and for reference only, followed by the state
-message. The transcript holds the user and assistant text in full and each task
-outcome from work updates and task queries; tool calls are not restored. Replayed turns steer the model
-more strongly than its instructions, so an old topic, answer, or work update
-would otherwise carry on into a conversation resumed hours later. The transcript marks dates in the user’s timezone. Requests for older history are delegated to a Worker.
+A separate 1,024-token estimate covers work. The daemon prioritizes active,
+queued, and cancelling tasks under their latest goals, even with no transcript.
+It then includes recent outcomes from saved notices and successful task queries,
+once per task. A creation receipt can refresh a task's status, but cannot reveal
+a pending or suppressed result. If a task is gone and no outcome was recorded,
+its outcome is unknown. This snapshot never acknowledges the delivery queue.
+
+The provider receives the opening time and current device information separately
+from saved history. The snapshot includes the elapsed time since the previous
+conversation when known. Volatile information never changes the stored system
+prompt. Snapshot construction requires no extra model call, and its budgets do
+not limit the current live session. See [Realtime voice](realtime-voice.md#event-and-history-lifecycle)
+for the provider-specific transports.
 
 The backend also exposes [schedules and routines](./schedules-and-routines.md)
 through the `schedule` tool. MCU timer expiry resumes scheduled work in its
@@ -101,7 +97,10 @@ Qwen Live and Moss Live emit native events and receive no tools. Gemini, xAI,
 Volcengine and Speko receive only `delegate(objective, context?)`. The daemon
 routes both forms in order through the helper model. It chooses the Worker
 kind and target for new work, corrections and explicit cancellations.
-The voice model never calls a task-management tool.
+The voice model never calls a task-management tool. Realtime appends new
+GUI goals to the current editable GUI task. The latest delegation receives
+progress and the combined result. The router logs this as `actions=update`
+with `reason=gui_append`. Classic keeps its separate task queue.
 
 Only Classic exposes these task tools:
 
@@ -429,8 +428,10 @@ a tool call. Workers are prompted to report the first confirmed milestone,
 especially before a slow operation. If no update has arrived after two tool
 turns or a turn lasting at least ten seconds, the Worker gets one reminder
 on its next model turn. No separate model call runs while a tool is busy.
-A progress-only turn continues the loop. Only visible model text
-is parsed, never reasoning or tool arguments. The latest milestone is available
+A progress-only turn continues the loop. The Worker keeps the tagged text
+alongside the tool call in its own history, so findings remain available
+when older screenshots are pruned. Only visible model text is parsed, never
+reasoning or tool arguments. The latest milestone is available
 as `progress` in the running task and in its timeline. Live sessions forward
 the latest milestone for the current delegation through `session.thinking.append`
 on GPT-Live, Qwen Live and Moss Live. Progress is

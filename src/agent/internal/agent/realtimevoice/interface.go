@@ -32,7 +32,9 @@ type SessionConfig struct {
 	// whose models only produce audio (Gemini Live native audio) ignore it and
 	// keep reporting the output transcript.
 	TextOutputOnly bool
-	Tools          []Tool
+	// ScreenVideo requests a negotiated screen track, not image tool input.
+	ScreenVideo bool
+	Tools       []Tool
 }
 
 // AudioFormat describes the media exchanged with a realtime provider. The
@@ -109,6 +111,7 @@ type Capabilities struct {
 	CanSendToolResult          bool
 	CanContinueResponse        bool
 	CanSendText                bool
+	CanSendVideo               bool
 	CanSendNotification        bool
 	CanReplayContext           bool
 }
@@ -188,6 +191,11 @@ func contextItemPayload(item ContextItem) map[string]any {
 		payload["content"] = []map[string]string{{"type": contentType, "text": item.Content}}
 	}
 	return payload
+}
+
+// VideoSender receives one Annex B H.264 access unit per call.
+type VideoSender interface {
+	SendVideo(context.Context, []byte, time.Duration) error
 }
 
 type Session interface {

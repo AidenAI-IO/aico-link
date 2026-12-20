@@ -782,6 +782,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.project_id.label': 'Google Cloud project ID',
     'config.fields.voice_model_providers.location.label': 'Vertex location',
     'config.fields.voice_model_providers.model.label': 'Realtime model',
+    'config.fields.voice_model_providers.screen_video.label': 'Share connected screen',
+    'config.fields.voice_model_providers.screen_video.help':
+      "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
+    'voice.video_capable': 'Video input available in Extra',
+    'voice.video_enabled': 'Screen video sharing enabled',
     'config.fields.voice_model_providers.workspace_id.label': 'DashScope Workspace ID',
     'config.fields.voice_model_providers.workspace_id.help':
       'Qwen Live requires a Beijing workspace ID and an API key from that workspace unless you provide a custom endpoint.',
@@ -2132,6 +2137,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.project_id.label': 'Google Cloud 项目 ID',
     'config.fields.voice_model_providers.location.label': 'Vertex 地域',
     'config.fields.voice_model_providers.model.label': '实时模型',
+    'config.fields.voice_model_providers.screen_video.label': '共享已连接设备的屏幕',
+    'config.fields.voice_model_providers.screen_video.help':
+      '语音会话期间将已连接设备的整个屏幕（包括通知）发送给提供商。麦克风静音不会停止共享。',
+    'voice.video_capable': '支持视频输入，可在 Extra 中设置',
+    'voice.video_enabled': '已开启屏幕视频共享',
     'config.fields.voice_model_providers.workspace_id.label': 'DashScope Workspace ID',
     'config.fields.voice_model_providers.workspace_id.help':
       'Qwen Live 需要北京地域的业务空间 ID 和对应空间的 API Key，使用自定义接入地址时可省略空间 ID。',

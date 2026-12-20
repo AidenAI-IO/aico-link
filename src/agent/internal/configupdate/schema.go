@@ -181,6 +181,7 @@ type VoiceModelProvider struct {
 	Location         string `json:"location,omitempty"`
 	Endpoint         string `json:"endpoint,omitempty"`
 	BaseURL          string `json:"base_url,omitempty"`
+	ScreenVideo      bool   `json:"screen_video,omitempty"`
 	ThinkingLevel    string `json:"thinking_level,omitempty"`
 	Voice            string `json:"voice,omitempty"`
 }
@@ -880,6 +881,7 @@ func voiceModelProvidersFromConfig(providers map[string]agent.VoiceModelProvider
 			Location:         provider.Location,
 			Endpoint:         provider.Endpoint,
 			BaseURL:          provider.BaseURL,
+			ScreenVideo:      provider.ScreenVideo,
 			ThinkingLevel:    provider.ThinkingLevel,
 			Voice:            provider.Voice,
 		}
@@ -906,6 +908,7 @@ func (d Config) voiceModelProvidersToAgentConfig() map[string]agent.VoiceModelPr
 			Location:         provider.Location,
 			Endpoint:         provider.Endpoint,
 			BaseURL:          provider.BaseURL,
+			ScreenVideo:      provider.ScreenVideo,
 			ThinkingLevel:    provider.ThinkingLevel,
 			Voice:            provider.Voice,
 		}

@@ -1144,6 +1144,18 @@ these defaults. The GA/legacy selector and VAD settings are retired. A custom
 gateway must support Live; the adapter keeps its host and changes the standard
 `/v1/realtime` path to `/v1/live/sessions`.
 
+To share the screen, change the `openai-gateway` record above to
+`model = "gpt-live-1.2"` and set `screen_video = true` in that record, or enable
+**Share connected screen** under Voice → Extra in Config Web. It is off by
+default. When enabled, every voice session on this record (including browser
+voice) sends **the entire connected device screen, including notifications**
+to the provider. The source is the board, not the browser window. Muting the
+microphone does not stop sharing. End the session to stop transmission and
+turn the option off to prevent sharing on subsequent calls. Text-only sessions,
+environment bridges and other models do not stream video. Custom gateways
+must support HTTPS session creation for [Live WebRTC](realtime-voice.md),
+and the network must allow WebRTC media traffic.
+
 Configure the main model for Worker execution. [GPT-Live, Qwen Live and
 Moss Live](realtime-voice.md) use client delegation without any foreground
 tools. Other realtime providers expose only `delegate` and use the same helper

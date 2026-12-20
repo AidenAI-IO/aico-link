@@ -7,9 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +20,6 @@ import (
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	streamcontract "aico-agent/internal/stream"
-	"aico-agent/internal/util"
 
 	"github.com/google/uuid"
 )
@@ -37,7 +33,6 @@ const (
 	realtimePlaybackKeepAlive  = 10 * time.Second
 	realtimeToolCallTimeout    = 30 * time.Second
 	realtimeTaskResultDebounce = 500 * time.Millisecond
-	realtimeContextReplayTurns = 10
 	// realtimeInterruptedWordsWait bounds how long an interrupted result
 	// waits for the user's words to be transcribed before it is finished.
 	realtimeInterruptedWordsWait = 15 * time.Second
@@ -47,12 +42,7 @@ const (
 	// realtimeTaskUpdateTellings bounds how often an update is told when its
 	// response keeps failing or not finishing playback; after that it counts
 	// as delivered, so a fault never makes it repeat for the whole session.
-	realtimeTaskUpdateTellings = 3
-	// realtimeContextReplayGap ends verbatim replay: a conversation resumed
-	// after it gets the earlier turns only as one transcript marked old.
-	// Replayed turns steer the model more than its instructions do, so an old
-	// topic, an old answer, or an old work update would otherwise carry on.
-	realtimeContextReplayGap          = 30 * time.Minute
+	realtimeTaskUpdateTellings        = 3
 	realtimeClientTurnEndpointSilence = 800 * time.Millisecond
 	realtimeClientTurnSpeechThreshold = 500
 	maxRetiredRealtimeResponseIDs     = 64
@@ -892,22 +882,16 @@ func realtimeSessionSetup(cfg agent.Config, runtime *agent.Runtime, tasks *agent
 	// Native providers emit delegation events. All others can only call
 	// delegate; the four task-management functions belong to Classic.
 	provider, _ := realtimevoice.LookupProviderDescriptor(realtimeProviderType(cfg))
-	instructions := agent.DefaultRealtimeClientDelegationInstructions
+	session.ScreenVideo = voice.ScreenVideo && !textOnly && !cfg.EnvironmentBridge.Enabled &&
+		realtimevoice.SupportsVideoInput(provider.Name, voice.Model)
 	if !provider.ClientDelegation {
-		instructions = agent.DefaultRealtimeFunctionDelegationInstructions
 		session.Tools = []realtimevoice.Tool{delegationTool()}
 	}
-	session.Instructions = realtimeInstructions(cfg, runtime, instructions)
+	session.Instructions = withRealtimeUserProfile(runtime, cfg.RealtimeInstructions(provider, session.ScreenVideo))
 	return session, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks, clientDelegation: provider.ClientDelegation}
 }
 
-func realtimeInstructions(cfg agent.Config, runtime *agent.Runtime, baseInstructions string) string {
-	instructionParts := []string{baseInstructions}
-	if prompt := strings.TrimSpace(cfg.Prompt); prompt != "" {
-		instructionParts = append(instructionParts, prompt)
-	}
-	instructionParts = append(instructionParts, agent.RealtimeResponseLanguageGuidance(cfg.LocaleOrDefault()))
-	instructions := strings.TrimSpace(strings.Join(instructionParts, "\n\n"))
+func withRealtimeUserProfile(runtime *agent.Runtime, instructions string) string {
 	// The saved profile closes the instructions, as it closes the backend
 	// system prompt. Each provider session reads it when it opens, so a
 	// profile saved during a conversation applies from the next session. A
@@ -1179,9 +1163,18 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 }
 
 func (e realtimeVoiceToolExecutor) createTask(ctx context.Context, kindName, prompt string) (agenttask.Task, error) {
-	kind, err := realtimeTaskKind(kindName)
+	request, err := e.taskRequest(kindName, prompt)
 	if err != nil {
 		return agenttask.Task{}, err
+	}
+	request.Cause = agenttask.CauseFromContext(ctx)
+	return e.tasks.Submit(request)
+}
+
+func (e realtimeVoiceToolExecutor) taskRequest(kindName, prompt string) (agenttask.Request, error) {
+	kind, err := realtimeTaskKind(kindName)
+	if err != nil {
+		return agenttask.Request{}, err
 	}
 	// Background work is queued with its complete definition. A GUI task
 	// carries none: its worker builds the GUI definition when it runs.
@@ -1189,8 +1182,7 @@ func (e realtimeVoiceToolExecutor) createTask(ctx context.Context, kindName, pro
 	if kind == agenttask.KindBackground {
 		request = e.runtime.BackgroundWorkerRequest(prompt)
 	}
-	request.Cause = agenttask.CauseFromContext(ctx)
-	return e.tasks.Submit(request)
+	return request, nil
 }
 
 // Keep lookup failures actionable without running progress summaries or
@@ -1522,25 +1514,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		bridge = runtime.PhoneBridge()
 	}
 	sessionTimezone := realtimeSessionTimezone(cfg, bridge)
-	phoneSummary := bridge.CompanionAppSummary()
-	sessionConfig.Instructions = realtimeInstructionsWithSessionTime(sessionConfig.Instructions, time.Now(), sessionTimezone)
-	if phoneSummary != "" {
-		sessionConfig.Instructions += "\n\n" + phoneSummary
-	}
-
+	now := time.Now()
+	sessionConfig.Instructions = agent.RealtimeProviderInstructions(sessionConfig.Instructions, now, sessionTimezone, bridge.CompanionAppSummary())
 	providerName := realtimeProviderType(cfg)
-	if providerName == realtimevoice.ProviderOpenAI {
-		// GPT-Live accepts history only at startup. Don't present internal
-		// notices, old tool calls or device state as things the caller said.
-		recent := recentRealtimeContextMessages(userContext.MessageListDump().Messages, realtimeContextReplayTurns)
-		if time.Since(lastRealtimeMessageTime(recent)) <= realtimeContextReplayGap {
-			for _, m := range recent {
-				if m.Role == messages.MessageRoleUser || m.Role == messages.MessageRoleAssistant {
-					sessionConfig.InitialMessages = append(sessionConfig.InitialMessages, realtimevoice.DelegationMessage{Role: string(m.Role), Content: m.Content})
-				}
-			}
-		}
-	}
+	history := buildRealtimeContext(userContext.MessageListDump().Messages, tasks, now, sessionTimezone)
+	replay := history.Prepare(providerName, &sessionConfig)
 	logging.Infof("agent", "realtime", "Connecting: provider=%s model=%s region=%s workspace_configured=%t endpoint_override=%t",
 		providerName, cfg.VoiceModel.Model, cfg.VoiceModel.Region, cfg.VoiceModel.WorkspaceID != "", cfg.VoiceModel.Endpoint != "")
 	connectCtx, connectCancel := context.WithTimeout(ctx, realtimeConnectTimeout)
@@ -1579,8 +1557,6 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	canInterrupt := responseInterrupter != nil
 	toolResultSender := session.ToolResultSender
 	canSendToolResult := toolResultSender != nil
-	// Older conversations may still contain visual tool results to replay.
-	imageInput := session.ImageToolResultSender != nil && realtimevoice.SupportsImageInput(providerName, cfg.VoiceModel.Model)
 	responseContinuer := session.ResponseContinuer
 	textSession := session.TextSession
 	supportsText := textSession != nil
@@ -1592,8 +1568,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	}
 	delegations := newRealtimeDelegations(commentary, toolExecutor)
 	directSpeech := notificationSender != nil && taskReporter == nil && commentary == nil
-	if contextReplayer := session.ContextReplayer; contextReplayer != nil {
-		if err := replayRealtimeContext(ctx, contextReplayer, userContext, tasks, imageInput, time.Now(), sessionTimezone); err != nil {
+	if len(replay) > 0 && session.ContextReplayer != nil {
+		if err := session.ContextReplayer.ReplayContext(ctx, replay); err != nil {
 			return markRealtimeProviderFailure(fmt.Errorf("restore realtime user context: %w", err))
 		}
 	}
@@ -1670,6 +1646,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		logging.Infof("agent", "realtime", "Speaker opened: session_id=%d", playback.session.SessionID)
 	}
 	defer func() { _ = playback.stop(playbackAudio) }()
+	if sessionConfig.ScreenVideo && session.VideoSender != nil {
+		stopVideo := startRealtimeScreenVideo(ctx, cfg.HID.FrameSocketOrDefault(), session.VideoSender, commentary)
+		defer stopVideo()
+	}
 	playbackKeepAlive := time.NewTicker(realtimePlaybackKeepAlive)
 	defer playbackKeepAlive.Stop()
 	// Gemini Live and other providers may run server VAD without reporting the
@@ -4210,383 +4190,6 @@ func realtimeSessionTimezone(cfg agent.Config, bridge *agent.PhoneBridge) string
 		return tz
 	}
 	return cfg.TimezoneOrDefault()
-}
-
-// realtimeInstructionsWithSessionTime tells the provider when the session
-// opened. Realtime sessions get no per-turn state, so without it the model
-// knows neither the date nor that time has passed since earlier turns.
-func realtimeInstructionsWithSessionTime(instructions string, now time.Time, timezone string) string {
-	return strings.TrimSpace(instructions) + "\n\nThis conversation session opened at " + agent.ControllerTimeState(now, timezone) + "."
-}
-
-// lastRealtimeMessageTime returns when the latest non-system message was
-// written, or the zero time when there is none.
-func lastRealtimeMessageTime(recent []messages.Message) time.Time {
-	var last time.Time
-	for _, message := range recent {
-		if message.Role != messages.MessageRoleSystem && message.Timestamp.After(last) {
-			last = message.Timestamp
-		}
-	}
-	return last
-}
-
-// realtimeReplayTimeState tells the model when the earlier conversation ended
-// and what time it is now, so it can tell a reconnect from a conversation
-// resumed later. restored reports whether those messages were replayed.
-func realtimeReplayTimeState(last, now time.Time, timezone string, restored bool, work []string) string {
-	elapsed := now.Sub(last).Round(time.Minute)
-	if elapsed < 0 {
-		elapsed = 0
-	}
-	lead := "The messages above are restored from the earlier conversation."
-	if !restored {
-		lead = "The earlier conversation above ended long ago and is shown only as an old transcript."
-	}
-	state := lead + "\n" +
-		"last_message_time: " + agent.ControllerTimeState(last, timezone) + "\n" +
-		"current_time: " + agent.ControllerTimeState(now, timezone) + "\n" +
-		"elapsed: " + elapsed.String()
-	for _, line := range work {
-		state += "\nwork: " + line
-	}
-	return util.STag("state", state)
-}
-
-// replayedRealtimeWork describes, as of now, each piece of work started in the
-// restored turns. Those turns show only that it was accepted; it may since have
-// been stopped from a screen, which tells the conversation nothing, or lost to
-// a restart, since tasks live in memory. Without this the model reports work
-// as still in progress, or reports old work as new.
-func replayedRealtimeWork(recent []messages.Message, tasks *agenttask.Manager) []string {
-	if tasks == nil {
-		return nil
-	}
-	var work []string
-	for _, message := range recent {
-		if message.Role != messages.MessageRoleToolResult {
-			continue
-		}
-		for _, result := range message.ToolResults {
-			if result.Name != realtimeCreateTaskTool && result.Name != realtimeDelegateTool {
-				continue
-			}
-			var created agenttask.Task
-			if json.Unmarshal([]byte(result.Content), &created) != nil || created.ID == "" {
-				continue
-			}
-			current, ok := tasks.Query(created.ID)
-			if !ok {
-				goal := strconv.Quote(limitRealtimeTaskField(created.Prompt, 300))
-				if realtimeTaskOutcomeRecorded(recent, created.ID) {
-					work = append(work, goal+" finished and its result was reported earlier; it is not running.")
-				} else {
-					work = append(work, goal+" stopped without a result when the device restarted; it is not running.")
-				}
-				continue
-			}
-			// The goal may have been replaced since it was created.
-			goal := strconv.Quote(limitRealtimeTaskField(current.Prompt, 300))
-			switch current.Status {
-			case agenttask.StatusCancelled:
-				work = append(work, goal+" was stopped; it is not running.")
-			case agenttask.StatusCancelling:
-				work = append(work, goal+" is being stopped; the stop is not confirmed yet.")
-			default:
-				work = append(work, goal+" status="+string(current.Status)+".")
-			}
-		}
-	}
-	return work
-}
-
-// realtimeTaskOutcomeRecorded reports whether the restored turns hold a
-// finished result for the task: a work update or a query result giving that
-// task a terminal status. Tasks live in memory, so after a restart this is the
-// only sign that the work finished. A progress update is not a result.
-func realtimeTaskOutcomeRecorded(recent []messages.Message, taskID string) bool {
-	for _, message := range recent {
-		switch message.Role {
-		case messages.MessageRoleNotice:
-			for _, status := range realtimeTaskOutcomeStatuses {
-				if strings.Contains(message.Content, "- task_id="+taskID+" status="+string(status)+" ") {
-					return true
-				}
-			}
-		case messages.MessageRoleToolResult:
-			for _, task := range realtimeQueriedTaskOutcomes(message) {
-				if task.ID == taskID {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-// realtimeTaskOutcomeStatuses are the statuses that give a task its result.
-var realtimeTaskOutcomeStatuses = []agenttask.Status{agenttask.StatusCompleted, agenttask.StatusFailed, agenttask.StatusCancelled}
-
-// Only successful queries report outcomes. An invalid ID returns candidate
-// statuses, not the results the foreground would need to report them.
-func realtimeQueriedTaskOutcomes(message messages.Message) []agenttask.Task {
-	var outcomes []agenttask.Task
-	for _, result := range message.ToolResults {
-		if result.Name != realtimeQueryTaskTool {
-			continue
-		}
-		var listed struct {
-			Error string           `json:"error"`
-			Tasks []agenttask.Task `json:"tasks"`
-		}
-		if json.Unmarshal([]byte(result.Content), &listed) != nil || listed.Error != "" {
-			continue
-		}
-		for _, task := range listed.Tasks {
-			if slices.Contains(realtimeTaskOutcomeStatuses, task.Status) {
-				outcomes = append(outcomes, task)
-			}
-		}
-	}
-	return outcomes
-}
-
-// realtimeEarlierConversation renders turns from a conversation that ended
-// long ago as one dated transcript. Replayed as live turns they would steer the model into
-// resuming an old topic.
-func realtimeEarlierConversation(recent []messages.Message, timezone string) string {
-	var lines []string
-	var lastDate string
-	for _, message := range recent {
-		before := len(lines)
-		content := strings.TrimSpace(message.Content)
-		switch message.Role {
-		case messages.MessageRoleUser:
-			if content != "" {
-				lines = append(lines, "user: "+content)
-			}
-		case messages.MessageRoleAssistant:
-			if content != "" {
-				lines = append(lines, "assistant: "+content)
-			}
-		case messages.MessageRoleNotice:
-			// A work update opens with instructions for the live turn. Only its
-			// task lines belong in the transcript.
-			for _, line := range strings.Split(content, "\n") {
-				if task, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok && strings.HasPrefix(task, "task_id=") {
-					lines = append(lines, "work update: "+task)
-				}
-			}
-		case messages.MessageRoleToolResult:
-			// A queried result may be the only copy of a task's outcome, as
-			// when the device restarted before the reply was stored. Tool
-			// calls themselves are not restored.
-			for _, task := range realtimeQueriedTaskOutcomes(message) {
-				lines = append(lines, "work update: "+formatRealtimeTaskLine(task))
-			}
-		}
-		if len(lines) > before && !message.Timestamp.IsZero() {
-			date := agent.ConfiguredTime(message.Timestamp, timezone).Format("2006-01-02")
-			if date != lastDate {
-				lines[before] = date + "\n" + lines[before]
-				lastDate = date
-			}
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return util.STag("earlier_conversation", "An old conversation, kept for reference only. It is finished: do not resume, repeat, or report anything from it unless the user brings it up.\n"+strings.Join(lines, "\n"))
-}
-
-func replayRealtimeContext(ctx context.Context, session realtimevoice.ContextReplayer, manager *contextmanager.ContextManager, tasks *agenttask.Manager, imageInput bool, now time.Time, timezone string) error {
-	if session == nil || manager == nil {
-		return nil
-	}
-	recent := recentRealtimeContextMessages(manager.MessageListDump().Messages, realtimeContextReplayTurns)
-	last := lastRealtimeMessageTime(recent)
-	if last.IsZero() {
-		return nil
-	}
-	work := replayedRealtimeWork(recent, tasks)
-	reference := func(content string) realtimevoice.ContextItem {
-		return realtimevoice.ContextItem{Type: "message", Role: "user", Content: content, ReplayReference: true}
-	}
-	if now.Sub(last) > realtimeContextReplayGap {
-		var items []realtimevoice.ContextItem
-		if earlier := realtimeEarlierConversation(recent, timezone); earlier != "" {
-			items = append(items, reference(earlier))
-		}
-		items = append(items, reference(realtimeReplayTimeState(last, now, timezone, false, work)))
-		return session.ReplayContext(ctx, items)
-	}
-	toolStates := realtimeToolStateMessages(recent)
-	// Only the latest image is replayed: earlier screens are stale, and
-	// replaying every one would grow each restored context.
-	latestImage := -1
-	if imageInput {
-		for i, message := range recent {
-			if message.Role == messages.MessageRoleState && realtimeStateHasImage(message) {
-				latestImage = i
-			}
-		}
-	}
-	var items []realtimevoice.ContextItem
-	for i, message := range recent {
-		content := strings.TrimSpace(message.Content)
-		if message.Role == messages.MessageRoleSystem {
-			continue
-		}
-		if message.Role == messages.MessageRoleState {
-			text, images := replayedRealtimeState(manager, message, imageInput, i == latestImage)
-			if toolStates[i] {
-				// A state message that follows a tool result carries that
-				// result's image and is replayed with it.
-				item := &items[len(items)-1]
-				item.Output = strings.TrimSpace(item.Output + "\n" + text)
-				item.Images = append(item.Images, images...)
-			} else if text != "" || len(images) > 0 {
-				items = append(items, realtimevoice.ContextItem{Type: "message", Role: "user", Content: text, Images: images})
-			}
-			continue
-		}
-		if message.Role == messages.MessageRoleToolCall {
-			for _, call := range message.ToolCalls {
-				items = append(items, realtimevoice.ContextItem{Type: "function_call", CallID: call.ID, Name: call.Name, Arguments: call.Arguments})
-			}
-			continue
-		}
-		if message.Role == messages.MessageRoleToolResult {
-			for _, result := range message.ToolResults {
-				items = append(items, realtimevoice.ContextItem{Type: "function_call_output", CallID: result.ToolCallID, Output: result.Content})
-			}
-			continue
-		}
-		if content == "" {
-			continue
-		}
-		role := "user"
-		switch message.Role {
-		case messages.MessageRoleAssistant:
-			role = "assistant"
-		case messages.MessageRoleNotice:
-			// Realtime providers have no notice role. The tag keeps an
-			// earlier work update from reading as something the user said.
-			items = append(items, reference(util.STag("notice", content)))
-			continue
-		}
-		items = append(items, realtimevoice.ContextItem{Type: "message", Role: role, Content: content})
-	}
-	if len(items) > 0 {
-		items = append(items, reference(realtimeReplayTimeState(last, now, timezone, true, work)))
-	}
-	return session.ReplayContext(ctx, items)
-}
-
-// realtimeToolStateMessages marks the state messages that follow a tool
-// result, directly or after another such state message.
-func realtimeToolStateMessages(recent []messages.Message) map[int]bool {
-	marked := make(map[int]bool)
-	afterToolResult := false
-	for i, message := range recent {
-		switch message.Role {
-		case messages.MessageRoleSystem:
-		case messages.MessageRoleToolResult:
-			afterToolResult = len(message.ToolResults) > 0
-		case messages.MessageRoleState:
-			marked[i] = afterToolResult
-		default:
-			afterToolResult = false
-		}
-	}
-	return marked
-}
-
-func realtimeStateHasImage(message messages.Message) bool {
-	for _, attachment := range message.Attachments {
-		if strings.HasPrefix(strings.ToLower(attachment.MIMEType), "image/") {
-			return true
-		}
-	}
-	return false
-}
-
-// replayedRealtimeState restores a state message for replay: its images for
-// the latest image of a model that accepts images, otherwise its caption with
-// a placeholder for each image.
-func replayedRealtimeState(manager *contextmanager.ContextManager, state messages.Message, imageInput, latest bool) (string, []realtimevoice.Image) {
-	caption := strings.TrimSpace(state.Content)
-	if !realtimeStateHasImage(state) {
-		if caption == "" {
-			return "", nil
-		}
-		return util.STag("state", caption), nil
-	}
-	if imageInput && latest {
-		var images []realtimevoice.Image
-		for _, attachment := range state.Attachments {
-			if !strings.HasPrefix(strings.ToLower(attachment.MIMEType), "image/") {
-				continue
-			}
-			data, err := manager.ReadAttachment(filepath.Base(attachment.FilePath))
-			if err != nil || len(data) == 0 {
-				logging.Warnf("agent", "realtime", "Replay omitted a stored image: %v", err)
-				continue
-			}
-			images = append(images, realtimevoice.Image{Caption: caption, MIMEType: attachment.MIMEType, Data: data})
-		}
-		if len(images) > 0 {
-			return "", images
-		}
-	}
-	reason := agent.ImageOmittedModelUnsupported
-	if imageInput {
-		reason = agent.ImageOmittedNotReplayed
-	}
-	return agent.ToolResultWithOmittedImages("", []string{caption}, reason), nil
-}
-
-func recentRealtimeContextMessages(all []messages.Message, maxTurns int) []messages.Message {
-	// A turn starts at a user message and owns every following assistant,
-	// tool-call, and tool-result message until the next user message. Slice only
-	// at these boundaries so a tool call can never be replayed without its
-	// matching result (or vice versa).
-	if len(all) == 0 || maxTurns <= 0 {
-		return nil
-	}
-	userCount := 0
-	for _, message := range all {
-		if message.Role == messages.MessageRoleUser {
-			userCount++
-		}
-	}
-	if userCount <= maxTurns {
-		return all
-	}
-	cutoff := userCount - maxTurns
-	seen := 0
-	start := len(all)
-	for i, message := range all {
-		if message.Role != messages.MessageRoleUser {
-			continue
-		}
-		if seen == cutoff {
-			start = i
-			break
-		}
-		seen++
-	}
-	// A user turn's state message is stored before the user message, so it
-	// starts the turn with it. State that follows a tool result belongs to
-	// that earlier turn and is left out with it.
-	first := start
-	for first > 0 && all[first-1].Role == messages.MessageRoleState {
-		first--
-	}
-	if first == 0 || all[first-1].Role != messages.MessageRoleToolResult {
-		start = first
-	}
-	return all[start:]
 }
 
 func limitRealtimeTaskField(value string, maxRunes int) string {

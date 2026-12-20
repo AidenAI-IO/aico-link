@@ -97,6 +97,85 @@ func TestManagerCompletesQueuedTask(t *testing.T) {
 	}
 }
 
+func TestManagerAppliesStopsAndReplacementTogether(t *testing.T) {
+	m := newManager(&fakeRunner{}, 2, time.Now)
+	defer m.Close()
+	m.Suspend()
+	a, err := m.Create("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Create("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		stops  []string
+		update string
+	}{
+		{[]string{a.ID, "missing"}, ""},
+		{[]string{a.ID, a.ID}, ""},
+		{[]string{a.ID}, a.ID},
+		{[]string{a.ID}, "missing"},
+	} {
+		if _, err := m.ApplyTaskChanges(tc.stops, tc.update, &Request{Prompt: "replacement"}); err == nil {
+			t.Fatalf("accepted invalid batch: %+v", tc)
+		}
+		if got := m.Active(); len(got) != 2 || got[0].Prompt != a.Prompt || got[1].Prompt != b.Prompt {
+			t.Fatalf("invalid batch changed the queue: %+v", got)
+		}
+	}
+	// A stopped task makes room for its replacement even in a full queue.
+	c, err := m.ApplyTaskChanges([]string{a.ID}, "", &Request{Prompt: "third"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ApplyTaskChanges([]string{b.ID, a.ID}, "", nil); err == nil || len(m.Active()) != 2 {
+		t.Fatal("a stale cancellation removed a live task")
+	}
+	revised, err := m.ApplyTaskChanges([]string{b.ID}, c.ID, &Request{Prompt: "revised third"})
+	if err != nil || revised.ID != c.ID || revised.GoalRevision != 2 || len(m.Active()) != 1 {
+		t.Fatalf("cancel and revise: %+v, %v", revised, err)
+	}
+}
+
+func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) {
+	m := newManager(&fakeRunner{}, 2, time.Now)
+	defer m.Close()
+	m.Suspend()
+	gui, err := m.ApplyDelegation(nil, "", &Request{Prompt: "update address"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup, err := m.ApplyDelegation(nil, "", &Request{Kind: KindBackground, Prompt: "weather"})
+	if err != nil || lookup.ID == gui.ID {
+		t.Fatalf("background lookup must stay independent: %+v, %v", lookup, err)
+	}
+	// Two decisions can arrive before the Worker consumes either revision.
+	var wg sync.WaitGroup
+	for _, goal := range []string{"end navigation", "open messages"} {
+		wg.Go(func() {
+			got, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: goal})
+			if err != nil || got.ID != gui.ID {
+				t.Errorf("follow-up created a separate task: %+v, %v", got, err)
+			}
+		})
+	}
+	wg.Wait()
+	current, _ := m.Query(gui.ID)
+	if current.GoalRevision != 3 || !strings.HasPrefix(current.Prompt, gui.Prompt) ||
+		strings.Count(current.Prompt, "end navigation") != 1 || strings.Count(current.Prompt, "open messages") != 1 {
+		t.Fatalf("lost or duplicated a goal: %+v", current)
+	}
+	if _, err := m.CancelUnfinished(gui.ID); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := m.ApplyDelegation(nil, "", &Request{Prompt: "open settings"})
+	if err != nil || fresh.ID == gui.ID || fresh.GoalRevision != 1 || fresh.Prompt != "open settings" {
+		t.Fatalf("reused a terminal GUI task: %+v, %v", fresh, err)
+	}
+}
+
 func TestManagerRunsCompatibleKindsTogether(t *testing.T) {
 	runner := &fakeRunner{started: make(chan string, 8), release: make(chan struct{})}
 	manager := newManager(runner, 8, time.Now)

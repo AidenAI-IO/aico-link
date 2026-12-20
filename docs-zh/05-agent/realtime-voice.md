@@ -60,6 +60,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | --- | --- |
 | `TurnCommitter` | 在提供商要求时发送客户端侧的轮次结束标记 |
 | `ResponseInterrupter` | 在插话打断时取消/截断回复 |
+| `VideoSender` | 在协商好的发送轨道上传输 H.264 屏幕视频，与工具图片输入无关 |
 | `ToolResultSender` | 在实时连接上返回工具结果 |
 | `NotificationSender` | 直接播报准备好的文本，无需发起文字对话 |
 | `TextSession` | 注入文本并显式请求回复 |
@@ -71,8 +72,8 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 
 | 适配器 | 传输方式 | 说明 |
 | --- | --- | --- |
-| Qwen Live | JSON WebSocket | 上行 16 kHz PCM16，下行 24 kHz PCM16；支持双工对话、输入和输出转写、文本消息与客户端委派，不重放历史。 |
-| OpenAI GPT-Live | JSON WebSocket | 双向 24 kHz 单声道 PCM16。支持双工语音、字幕、文字输入、启动时载入文字历史和客户端委派。前台不支持函数调用或图片输入。 |
+| Qwen Live | JSON WebSocket | 上行 16 kHz PCM16，下行 24 kHz PCM16；支持双工对话、输入和输出转写、文本消息与客户端委派。历史通过指令提供。 |
+| OpenAI GPT-Live | JSON WebSocket 或 WebRTC | 默认双向 24 kHz 单声道 PCM16。`gpt-live-1.2` 可选用 WebRTC 传输 Opus 音频和 H.264 屏幕视频。两种方式都支持字幕、文字输入、启动时载入文字历史和客户端委派。 |
 | xAI | JSON WebSocket | xAI 实时事件别名被归一化为共享的事件模型 |
 | 火山引擎 | JSON WebSocket | [豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)（`1.3.0.0`）；上行 16 kHz PCM16，每帧 20 ms，下行 24 kHz PCM16。支持成对回放历史问答、委派 Worker 任务和主动播报通知，不支持文字提问或视频帧。 |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` 协议；输入/输出转写和函数响应；服务端 VAD 不提供 Aico 语音边界事件 |
@@ -83,6 +84,13 @@ Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约
 `ErrSessionRotated`，使守护进程可以重连并重放持久化的实时上下文。
 
 ## 事件与历史生命周期
+
+每次连接都使用相同的有界[对话快照](foreground-background-agents.md)。适配器负责传输近期文本和私有参考数据，不会因此请求回复：
+
+- GPT-Live 只把近期对话传入 `session.input`。旧对话记录、时间和任务数据放入指令，不进入委派转写上下文。
+- Qwen Live 和 MOSS Live 通过 `session.update` 的指令接收带引号的历史记录块。如果加入某个区块会超过 16,000 个字符，MOSS 会跳过该区块，不会截断基础指令。
+- Gemini 和 xAI 在连接后重放文本和独立的参考信息。Speko 复用上游的重放机制，不会把快照放入向代理申请凭证的请求。
+- 火山引擎重放完整问答对。若对话包含未配对的消息，则改用参考文本传递对话，避免丢失被打断的轮次。
 
 守护进程消费与提供商无关的 `Event` 值。一个典型的音频轮次如下：
 
@@ -104,15 +112,46 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 所有 Realtime 提供商都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不提供工具。
 Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **一个函数**，
 两个参数均为字符串。守护进程使用提供商的调用 ID 将函数调用转换为委派。
-由辅助模型而非语音模型决定操作、目标任务和 Worker 类型。用户明确要求停止工作时，
-也将该请求作为目标委派。提供商取消函数调用只会撤回尚未执行的路由，不会停止已经派发的 Worker。
+由辅助模型而非语音模型决定操作、目标任务和 Worker 类型。
+提供商取消函数调用只会撤回尚未执行的路由，不会停止已经派发的 Worker。
+
+一次委派可以停止多项任务，再按需新建或修改一项目标。例如，“停止搜索，改为打开地图”
+会先取消搜索再新建任务，而不是改写搜索目标。辅助模型返回有序的 `actions` 数组。
+守护进程对照候选列表校验整个计划，任务管理器在同一把锁内检查实时状态和队列容量后
+再执行操作。目标未知、重复或已完成时拒绝整批操作。只有保留的目标使用本次委派的
+进度和结果通道。彼此独立的新目标应分别委派。
+
+新建或修改目标时，提示词要求辅助模型在 `task` 中说明何时可以结束，以及需要汇报什么。
+例如，“最近几条动态”可以取最近三条不同的动态；如果已到列表末尾，则按实际数量汇报。
+用户明确指定数量时以用户要求为准。Worker 可以使用已记录的发现，无需回滚列表重复核对。
+
+对于新增的设备操作，辅助模型只提供新增目标。已有运行中或等待启动的 GUI 任务时，
+管理器把新目标追加到该任务中，不再排入第二个任务。Worker 保留原来的会话历史和任务 ID。
+“这些做完之后打开 B 站”会保留指定的先后顺序；“结束导航”会追加手机操作，不会取消其他工作。
+纠正原要求时则修改完整目标。被明确取消的任务不接收追加目标。如果原任务在路由期间已完成，
+则单独启动新目标。无需设备的后台查询仍独立运行。如果不需要任何变更，辅助模型可以
+返回 `{"actions":[]}`。此时 Live 不发送失败通知，函数调用收到 `{"status":"noop"}`。
+缺少 `actions` 字段或该字段为 null 仍属于无效响应。
 
 函数响应只确认路由结果，不等待 Worker 完成。这些提供商保留原有的最终通知和播放规则，
 不使用额外的函数响应发送中间进度。
 
+实时语音提示词遵循 [GPT-Live 提示词指南](https://developers.openai.com/api/docs/guides/live-prompting)，
+按配置的语言选择中文或英文，保留 `Backchannel policy`、`Interruption policy` 和
+`Delegation policy` 三个标题。用户插话时停止说话，不自动取消任务。用户停顿时等对方说完，
+不因沉默而重复提问。只有启用实时视频时才根据清晰的当前画面直接回答；其他情况下委派屏幕检查。
+只有使用函数模拟委派的适配器才会收到 `delegate` 调用说明。保存的用户偏好会发给语音模型，
+后端专用的记忆工具说明不会发给它。
+
 Live 共用的会话指令会说明设备操作能力，要求即使是打开应用这样的单步操作也要委派。
 单凭转写不会启动 Worker，也不会结束会话。排查 Moss 时，可在 `agent.log` 中查找
 `Moss Live session.delegation.created`，判断适配器是否收到委派，还是模型只做了语音回复。
+
+在 `agent.log` 中查找 `delegation_route` 可查看委派 ID、候选任务数、辅助模型耗时
+（`helper_ms`）、操作名称和路由结果（`applied`、`noop`、`ignored` 或 `failed`）。
+`reason` 字段区分提供商错误、超时、空响应、输出截断、JSON 语法错误、响应结构错误、
+无效操作计划及任务管理器拒绝等情况。这些事件不记录对话内容、任务目标或模型原始响应。
+新请求提交失败并不代表之前的任务失败，Worker 会单独报告执行结果。
 
 [辅助模型](configuration.md#model_settingsmodel) 负责所有 Live 委派路由决策。
 默认使用主模型，而非用于固定选项的可选决策模型。更换辅助模型不会改变 Worker 的执行模型。
@@ -120,12 +159,26 @@ Live 共用的会话指令会说明设备操作能力，要求即使是打开应
 所有 Realtime 提供商都会把结束当前对话作为独立请求委派，与任务操作分开。只有新的
 委派被路由为 `end_conversation` 时，才会触发这种
 [返回待机](foreground-background-agents.md#结束对话) 操作。无需告别语，不创建 Worker，
-也不取消已有任务。
+也不取消已有任务。用户明确说“结束对话”时，如果没有发出该委派，
+仅保持沉默或口头告别都不会关闭会话。
 
-GPT-Live 在[主 WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
+默认情况下，GPT-Live 在[主 WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
 上发送 `session.start` 并等待 `session.started`。最近的用户与助手消息通过启动时的
 `session.input` 传入，不会当作新请求。文字输入使用 `session.thinking.append`，
 委派 ID 为 null，并要求模型语音回复。文字聊天显示回复的转写，仍使用 Live 音频。
+
+在 `gpt-live-1.2` 的提供商记录中启用 `screen_video = true` 后，语音会话改用
+[Live WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)。
+Agent 通过 `POST /v1/live/sessions` 一次提交会话配置和 SDP offer，协商双向 Opus
+音频和仅发送的 H.264 视频。`oai-events` 数据通道传输字幕、委派和汇报，不再发送
+`session.start`。收到 `session.started` 后，Agent 才订阅板端 `frame_service` 的硬件编码
+视频流（5 帧/秒，目标码率 2 Mbit/s）。模型可以直接回答清晰可见的屏幕内容，设备操作
+仍然通过委派执行。采集失败时语音继续，模型会收到停止使用旧画面并委派屏幕检查的提示。
+会话结束或重连前会释放视频订阅。
+
+WebRTC 麦克风队列最多保留最近 160 毫秒的音频。采集数据突发时会丢弃最早的样本，
+而不会阻塞扬声器播放。会话结束时，Agent 日志记录麦克风队列峰值和丢弃时长；
+收到音频时还会记录下行 RTP 包数、丢包数和抖动，便于区分本地积压与网络问题。
 
 OpenAI 的[客户端委派](https://developers.openai.com/api/docs/guides/live-delegation)
 只提供 ID、目标和时间偏移，不含任务文本。适配器为延迟字幕预留 300 毫秒，不阻塞音频，
@@ -136,8 +189,8 @@ OpenAI 的[客户端委派](https://developers.openai.com/api/docs/guides/live-d
 Qwen 在 `session.update` 中请求 `delegation: {"type":"client"}`，等收到
 `session.updated` 后再发送音频。Moss 使用 `attach_session` 并检查
 `session_attached.data.delegation`。收到
-`session.delegation.created` 后，对于任务请求，辅助模型根据目标、近期对话和可更新的任务，决定新建
-Worker 任务还是选择一项并完整替换其目标。收到 `session.delegation.cancelled`
+`session.delegation.created` 后，辅助模型根据目标、近期对话和可更新的任务，决定停止哪些任务、
+新建 Worker 任务或完整替换某项任务的目标。收到 `session.delegation.cancelled`
 （也接受 `session.delegation.cancel`）后，辅助模型选择要停止的任务。守护进程会拒绝
 无效的目标，不会猜测。决策按顺序执行，不阻塞音频。修改目标会保留 Worker 任务 ID，
 替换委派 ID；旧 ID 的取消事件即使延迟到达，也不会停止新目标。
@@ -147,8 +200,7 @@ Worker 任务还是选择一项并完整替换其目标。收到 `session.delega
 用户插话会停止播报，但不会取消已经委派的工作。
 
 Worker 将截图保存在自己的执行上下文中。语音模型接收任务汇报，而不是 Worker 的工具结果。
-较早的用户历史中仍可能包含视觉工具的观察结果。对于支持重放工具历史的提供商，
-只有模型支持图片时才会恢复最新的一张图片，否则使用 `[Image omitted: ...]` 占位符。
+快照不包含历史工具调用和原始输出、设备状态、截图、音频、视频或委派 ID，不影响实时屏幕共享。
 
 Seed Realtime 将 ASR 与播放控制分开。`response.created` 开始播放，
 `response.canceled` 立即清空播放队列，`response.done` 则让剩余音频自然播完。
@@ -188,7 +240,7 @@ Qwen 委派请求按 `event_id` 去重，补充信息可以在不改变
 
 实现 `CommentarySender` 的 Live 会话由服务端负责播报。守护进程通过
 `session.commentary.append` 逐条推送队列中的结果，即使正在说话也不等待。
-不合批、不追加 `response.create`，也不检查播放情况。WebSocket 写入成功后即确认该事件；
+不合批、不追加 `response.create`，也不检查播放情况。传输通道写入成功后即确认该事件；
 写入失败时，该事件和后续事件仍留在队列中。提醒也按相同规则推送。服务端决定何时播报、
 如何表达；静默或插话不会触发本地重播，守护进程也不会把下一次回复认作该事件的播报。
 

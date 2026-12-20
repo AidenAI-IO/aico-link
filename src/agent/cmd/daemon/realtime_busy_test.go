@@ -474,7 +474,7 @@ func TestRealtimeFunctionEndAfterFarewell(t *testing.T) {
 	release := make(chan struct{})
 	router := &delegationTestModel{answer: func(string) string {
 		<-release
-		return `{"action":"end_conversation"}`
+		return `{"actions":[{"action":"end_conversation"}]}`
 	}}
 	s, bridge, done := startBusyTestSessionWithRouter(t, 5*time.Second, false, nil, 0, realtimevoice.Capabilities{}, router)
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -496,7 +496,7 @@ func TestRealtimeFunctionEndAfterFarewell(t *testing.T) {
 }
 
 func TestRealtimeBusyQueuedChatReleasesWhenSpeechStopsAfterResponseTerminal(t *testing.T) {
-	router := &delegationTestModel{answer: func(string) string { return `{"action":"end_conversation"}` }}
+	router := &delegationTestModel{answer: func(string) string { return `{"actions":[{"action":"end_conversation"}]}` }}
 	s, bridge, done := startBusyTestSessionWithRouter(t, time.Second, false, nil, 0, realtimevoice.Capabilities{EmitsSpeechEvents: true}, router)
 
 	// Put an otherwise idle provider response into the farewell state so the

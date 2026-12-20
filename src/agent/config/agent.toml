@@ -242,6 +242,8 @@ model = "gpt-5.5"
 # the non-blocking foreground agent; device and multi-step work is queued to
 # Workers via client delegation (native events or a single delegate function).
 # For OpenAI GPT-Live use type = "openai" (defaults: gpt-live-1.1, marin).
+# On an OpenAI record, model = "gpt-live-1.2" supports screen_video = true.
+# Off by default: sends the entire connected screen during voice sessions.
 # For Qwen Live set the Beijing workspace ID and its matching API key.
 [voice_settings.realtime.providers.qwen]
 type = "qwen"

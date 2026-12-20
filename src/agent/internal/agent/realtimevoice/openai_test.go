@@ -94,7 +94,7 @@ func TestOpenAILiveSession(t *testing.T) {
 	}
 	defer c.Close()
 	if c.Info().ID != "live_1" || c.Info().InputSampleRate != 24000 || c.Info().OutputSampleRate != 24000 ||
-		c.CommentarySender == nil || c.TextSession == nil || c.ToolResultSender != nil || c.ResponseInterrupter != nil || c.TurnCommitter != nil {
+		c.VideoSender != nil || c.Info().Capabilities.CanSendVideo || c.CommentarySender == nil || c.TextSession == nil || c.ToolResultSender != nil || c.ResponseInterrupter != nil || c.TurnCommitter != nil {
 		t.Fatalf("unexpected Live session: %+v", c.Info())
 	}
 	if err := c.SendAudio(ctx, []byte{1, 2}); err != nil || read("session.input_audio.append")["audio"] != "AQI=" {

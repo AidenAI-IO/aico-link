@@ -220,7 +220,8 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	lookup := toolCallResponse("lookup", "lookup", `{}`)
-	lookup.Choices[0].Content = "<tts>Checking.</tts><progress>Found the release page.</progress>"
+	const finding = "<progress>Found the release page.</progress>\nVersion 2 is listed."
+	lookup.Choices[0].Content = "<tts>Checking.</tts>" + finding
 	lookup.Choices[0].ReasoningContent = "provider reasoning for lookup"
 	model := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{lookup, contentResponse("ready")}}}
 	manager := testWorkerTasks(t, model, nil)
@@ -244,19 +245,23 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 	if runtimeModelCallContains(model.messages[1], "<tts>") {
 		t.Fatal("background Worker replayed a spoken prefix from a tool call")
 	}
+	if !runtimeModelCallContains(model.messages[1], finding) {
+		t.Fatal("second Worker turn lost the tagged progress or adjacent text")
+	}
 	for _, msg := range model.history {
-		if msg.ReasoningContent == lookup.Choices[0].ReasoningContent {
+		if msg.Role == messages.MessageRoleToolCall && msg.Content == finding && msg.ReasoningContent == lookup.Choices[0].ReasoningContent {
 			return
 		}
 	}
-	t.Fatal("second tool turn lost the provider's reasoning content")
+	t.Fatal("the tool call did not retain both the finding and the provider's reasoning")
 }
 
 func TestWorkerProgressReminderDuringToolSequence(t *testing.T) {
 	for _, early := range []bool{false, true} {
+		const finding = "<progress>Found the index.</progress>"
 		first := toolCallResponse("first", "lookup", `{"page":1}`)
 		if early {
-			first.Choices[0].Content = "<progress>Found the index.</progress>"
+			first.Choices[0].Content = finding
 		}
 		m := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{
 			first, toolCallResponse("second", "lookup", `{"page":2}`),
@@ -285,6 +290,9 @@ func TestWorkerProgressReminderDuringToolSequence(t *testing.T) {
 		want := 1
 		if early {
 			want = 0
+			if !runtimeModelCallContains(m.messages[3], finding) {
+				t.Fatal("tool calls with only tagged text lost the earlier finding")
+			}
 		}
 		if reminders != want || runtimeModelCallContains(m.messages[1], workerProgressReminder) ||
 			runtimeModelCallContains(m.messages[2], workerProgressReminder) != (want == 1) {
@@ -298,7 +306,8 @@ func TestWorkerProgressReminderDuringToolSequence(t *testing.T) {
 func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("old goal done"), contentResponse("new goal done")}}
+	const firstReply = "<progress>Found the first item.</progress>\nold goal done"
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(firstReply), contentResponse("new goal done")}}
 	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
 	runtime := &Runtime{models: &testModelResolver{model: model}, memoryPlane: plane}
 	const update = "The goal changed. Now complete new goal."
@@ -317,7 +326,7 @@ func TestWorkerReceivesAGoalUpdateAsASteer(t *testing.T) {
 	if err != nil || result.Output != "new goal done" {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], "old goal done") || !runtimeModelCallContains(model.messages[1], "Now complete new goal.") {
+	if len(model.messages) != 2 || !runtimeModelCallContains(model.messages[1], firstReply) || !runtimeModelCallContains(model.messages[1], "Now complete new goal.") {
 		t.Fatalf("second call lacks the earlier turn or the steer: %v", model.messages)
 	}
 	episode, err := plane.episodes.Get(ctx, result.EpisodeID)

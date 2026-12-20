@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -184,9 +185,10 @@ func (g skillUTG) route(from, to, intent string) []utgEdge {
 	return nil
 }
 
-// Only controller-owned vocabulary is persisted. The model selects reusable
-// landmarks and guides from this vocabulary using visible screen evidence.
-const utgApps = "phone settings launcher calendar contacts clock calculator messages notes browser camera photos files mail maps store music weather wechat"
+// App identifiers are open-ended, but stored labels are reused in prompts.
+// Keep the app part a short identifier rather than arbitrary screen text.
+var utgAppID = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]{0,63}$`)
+
 const utgScreens = "home screen main list grid month week day detail editor search results menu dialog picker settings permissions gallery preview compose inbox tabs recents keypad alarms account"
 
 const utgRecoveryGuide = "Inspect the current screen before trying a different control"
@@ -201,13 +203,15 @@ var utgIntentGuides = map[string]string{
 
 const utgOpenGuide = "Open the destination app"
 const utgHomeGuide = "Return to the home screen"
+const utgTapGuide = "Tap the control that opens the destination screen"
 
 func utgLandmarkSummary(label string) string {
-	app, screen, ok := strings.Cut(label, "_")
-	if !ok || !slices.Contains(strings.Fields(utgApps), app) || !slices.Contains(strings.Fields(utgScreens), screen) {
+	// Only the final underscore separates the app ID from the screen category.
+	i := strings.LastIndexByte(label, '_')
+	if i <= 0 || !utgAppID.MatchString(label[:i]) || !slices.Contains(strings.Fields(utgScreens), label[i+1:]) {
 		return ""
 	}
-	return app + " " + screen
+	return label[:i] + " " + label[i+1:]
 }
 
 func (s utgStep) verifiedNavigationGuide() string {
@@ -216,6 +220,8 @@ func (s utgStep) verifiedNavigationGuide() string {
 		return utgOpenGuide
 	case "home":
 		return utgHomeGuide
+	case "tap":
+		return utgTapGuide
 	default:
 		return ""
 	}
@@ -299,6 +305,14 @@ func (g *skillUTG) merge(p utgProposal, steps []utgStep) bool {
 			changed = true
 		}
 	}
+	// A tap can also save, delete or dismiss a draft. Never let a competing
+	// nav proposal put such a tap on a default route, regardless of order.
+	nonNav := make(map[int]bool)
+	for _, e := range p.Edges {
+		if intent := utgIntent(e.Intent); intent != "" && intent != "nav" {
+			nonNav[e.Step] = true
+		}
+	}
 	verified := make(map[int]bool)
 	for _, e := range p.Edges {
 		from, to, intent := norm(e.From), norm(e.To), utgIntent(e.Intent)
@@ -308,6 +322,9 @@ func (g *skillUTG) merge(p utgProposal, steps []utgStep) bool {
 		guide := utgIntentGuides[intent]
 		if intent == "nav" {
 			guide = steps[e.Step-1].verifiedNavigationGuide()
+			if guide == utgTapGuide && (nonNav[e.Step] || (e.Guide != "" && e.Guide != guide)) {
+				continue
+			}
 			if guide == "" {
 				continue
 			}
@@ -442,7 +459,7 @@ func loadSkillUTG(path string) (skillUTG, error) {
 			return true
 		}
 		if e.Intent == "nav" {
-			return !e.VerifiedNavigation || (e.Guide != utgOpenGuide && e.Guide != utgHomeGuide)
+			return !e.VerifiedNavigation || (e.Guide != utgOpenGuide && e.Guide != utgHomeGuide && e.Guide != utgTapGuide)
 		}
 		guide := utgIntentGuides[e.Intent]
 		return guide == "" || e.Guide != guide

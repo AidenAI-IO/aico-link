@@ -21,6 +21,7 @@ import (
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	streamcontract "aico-agent/internal/stream"
 
 	"github.com/gorilla/websocket"
@@ -69,7 +70,7 @@ func TestRealtimeFunctionDelegation(t *testing.T) {
 			if len(state.Request.Context) != 1 || state.Request.Context[0].Content != "Settings" {
 				t.Error("missing provider context")
 			}
-			return `{"action":"create","kind":"gui","task":"open Settings"}`
+			return `{"actions":[{"action":"create","kind":"gui","task":"open Settings"}]}`
 		case "change", "stop":
 			if len(state.Candidates) != 1 {
 				t.Errorf("missing previous goal: %s", input)
@@ -77,10 +78,10 @@ func TestRealtimeFunctionDelegation(t *testing.T) {
 			}
 			target := state.Candidates[0]
 			if state.Request.Objective == "change" && target.Goal == "open Settings" {
-				return `{"action":"update","task_id":"` + target.ID + `","task":"open Maps"}`
+				return `{"actions":[{"action":"update","task_id":"` + target.ID + `","task":"open Maps"}]}`
 			}
 			if state.Request.Objective == "stop" && target.Goal == "open Maps" {
-				return `{"action":"cancel","task_id":"` + target.ID + `"}`
+				return `{"actions":[{"action":"cancel","task_id":"` + target.ID + `"}]}`
 			}
 		}
 		t.Errorf("unexpected helper input: %s", input)
@@ -138,8 +139,17 @@ func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
 	tasks.Suspend()
 	cfg := agent.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
-	model := delegationTestModel{answer: func(string) string {
-		return `{"action":"create","kind":"gui","task":"open Maps"}`
+	model := delegationTestModel{answer: func(input string) string {
+		if strings.Contains(input, "end navigation") {
+			return `{"actions":[{"action":"create","task":"stop navigation"}]}`
+		}
+		if strings.Contains(input, "replace Maps") {
+			return `{"actions":[{"action":"cancel","task_id":"` + tasks.Active()[0].ID + `"},{"action":"create","kind":"gui","task":"open Settings"}]}`
+		}
+		if len(tasks.Active()) > 0 {
+			return `{"actions":[]}`
+		}
+		return `{"actions":[{"action":"create","kind":"gui","task":"open Maps"}]}`
 	}}
 	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
 	defer runtime.Close()
@@ -169,6 +179,31 @@ func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
 	if strings.Contains(receipt.output, tasks.Active()[0].ID) || strings.Contains(receipt.output, "open Maps") {
 		t.Fatal("function receipt exposed the Worker ID or rewritten prompt")
 	}
+	enqueue(t.Context(), "repeat")
+	end, receipt, err := d.apply(&wg, <-d.results)
+	if err != nil || end || receipt == nil || receipt.isError || receipt.created != nil || receipt.output != `{"status":"noop"}` || len(tasks.Active()) != 1 {
+		t.Fatalf("repeated request should receive a neutral receipt: %+v, %v", receipt, err)
+	}
+	guiID := tasks.Active()[0].ID
+	call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"end navigation"}`, CallID: "append"}
+	call.Delegation = functionDelegation(call, "turn")
+	startRealtimeToolCall(t.Context(), &d, call, nil, &wg)
+	_, receipt, err = d.apply(&wg, <-d.results)
+	if err != nil || receipt == nil || receipt.isError || receipt.created != nil || !strings.Contains(receipt.output, `"action":"update"`) {
+		t.Fatalf("appended goal should return an update, not a second creation: %+v, %v", receipt, err)
+	}
+	if active := tasks.Active(); len(active) != 1 || active[0].ID != guiID || !strings.Contains(active[0].Prompt, "open Maps") || !strings.Contains(active[0].Prompt, "stop navigation") {
+		t.Fatalf("queued GUI goal was not extended: %+v", active)
+	}
+	call = realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"replace Maps"}`, CallID: "replace"}
+	call.Delegation = functionDelegation(call, "turn")
+	startRealtimeToolCall(t.Context(), &d, call, nil, &wg)
+	_, receipt, err = d.apply(&wg, <-d.results)
+	if err != nil || receipt == nil || receipt.isError || receipt.created == nil || receipt.created.Prompt != "open Settings" ||
+		len(tasks.Active()) != 1 || tasks.Active()[0].ID != receipt.created.ID || !strings.Contains(receipt.output, `["cancel","create"]`) ||
+		strings.Contains(receipt.output, "task_") || strings.Contains(receipt.output, "Settings") {
+		t.Fatalf("expected one private, combined receipt linking the replacement: %+v, %v", receipt, err)
+	}
 }
 
 func testLiveTaskDelivery(t *testing.T, provider string) {
@@ -189,18 +224,35 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	cfg.Audio = agent.AudioConfig{Backend: "audio_service", Socket: busyTestAudio(t), SampleRate: 16000, Channels: 1, BitWidth: 16}
 	model := delegationTestModel{answer: func(input string) string {
 		if strings.Contains(input, "wrap up our chat") {
-			return `{"action":"end_conversation"}`
+			return `{"actions":[{"action":"end_conversation"}]}`
 		}
 		if strings.Contains(input, "Open Bilibili") {
-			return `{"action":"create","task":"Open Bilibili","kind":"gui"}`
+			return `{"actions":[{"action":"create","task":"Open Bilibili","kind":"gui"}]}`
 		}
 		if !strings.Contains(input, "prepare report") || !strings.Contains(input, "use last month") {
 			t.Errorf("missing objective or conversation: %s", input)
 		}
-		return `{"action":"create","task":"prepare last month's report","kind":"background"}`
+		return `{"actions":[{"action":"create","task":"prepare last month's report","kind":"background"}]}`
 	}}
 	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
 	defer runtime.Close()
+	// Reopen a persisted conversation. Neither the restored question nor
+	// the old outcome should trigger a new response or commentary append.
+	setup, _ := realtimeSessionSetup(cfg, runtime, nil, false)
+	if err := runtime.PrepareUserContext(setup.Instructions); err != nil {
+		t.Fatal(err)
+	}
+	history, err := agent.InitializeContextManager(setup.Instructions, agentpath.UserContextManagerSessionFolder(cfg.ConfigDir), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := history.AppendMessages([]messages.Message{
+		{Role: messages.MessageRoleUser, Content: "previous question"},
+		{Role: messages.MessageRoleAssistant, Content: "previous answer"},
+		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates([]agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtime.VoiceNotificationSink().Publish(context.Background(), agent.VoiceNotificationEvent{
 		Code: "storage", Severity: agent.SeverityWarning, State: agent.VoiceNotificationActive, DedupeKey: "storage:device",
 	}); err != nil {
@@ -310,6 +362,24 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		}
 	}
 	var completed, running any
+	checkInstructions := func(session map[string]any) {
+		t.Helper()
+		descriptor, _ := realtimevoice.LookupProviderDescriptor(provider)
+		instructions, _ := session["instructions"].(string)
+		if !strings.HasPrefix(instructions, cfg.RealtimeInstructions(descriptor, false)) || !strings.Contains(instructions, "flight CA1234") || strings.Contains(instructions, "private_id") {
+			t.Fatalf("%s did not receive localized instructions and a private outcome: %s", provider, instructions)
+		}
+		turns := instructions
+		if provider == "openai" {
+			turns = realtimeToolJSON(session["input"])
+			if strings.Contains(turns, "CA1234") || strings.Contains(instructions, "previous question") {
+				t.Fatal("GPT-Live mixed the reference and the delegation transcript")
+			}
+		}
+		if !strings.Contains(turns, "previous question") || !strings.Contains(turns, "previous answer") {
+			t.Fatalf("%s did not restore the previous exchange", provider)
+		}
+	}
 	if provider != "moss" {
 		setup, ready := "session.start", "session.started"
 		if provider == "qwen" {
@@ -317,6 +387,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 			send("session.created", map[string]any{"session": map[string]string{"id": "initial"}})
 		}
 		start := next(setup)["session"].(map[string]any)
+		checkInstructions(start)
 		if start["tools"] != nil || start["delegation"].(map[string]any)["type"] != "client" {
 			t.Fatalf("invalid Live setup: %v", start)
 		}
@@ -331,9 +402,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		if session["tools"] != nil {
 			t.Fatal("Moss advertised foreground tools")
 		}
-		if instructions, _ := session["instructions"].(string); !strings.HasPrefix(instructions, agent.DefaultRealtimeClientDelegationInstructions) {
-			t.Fatal("Moss did not receive the shared Live instructions")
-		}
+		checkInstructions(session)
 		send("session.updated", nil)
 		next("mic_state")
 	}
@@ -466,6 +535,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 type delegationTestSession struct {
 	retired string
 	failed  string
+	message string
 }
 
 func (s *delegationTestSession) CancelDelegation(_ context.Context, id string) error {
@@ -473,18 +543,134 @@ func (s *delegationTestSession) CancelDelegation(_ context.Context, id string) e
 	return nil
 }
 
-func (s *delegationTestSession) SendCommentary(_ context.Context, _, status, id string) ([]string, error) {
+func (s *delegationTestSession) SendCommentary(_ context.Context, content, status, id string) ([]string, error) {
+	s.message = content
 	if status == "failed" {
 		s.failed = id
 	}
 	return nil, nil
 }
 
+func TestRealtimeDelegationFollowUpWhileGUIRunning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		if prompt != "check alarms" {
+			t.Error("follow-up started a separate run")
+			return "", errors.New("unexpected run")
+		}
+		interrupt := agenttask.SteerInterruptFromContext(ctx)()
+		close(started)
+		select {
+		case <-interrupt:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		steer, ok := agenttask.SteerProviderFromContext(ctx)(ctx)
+		if !ok || !strings.Contains(steer.Content, "check alarms") || !strings.Contains(steer.Content, "open Bilibili") {
+			return "", errors.New("incomplete GUI steer")
+		}
+		agenttask.SteerAcknowledgerFromContext(ctx)(steer)
+		return "both done", nil
+	}))
+	defer tasks.Close()
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Locale = "zh-CN"
+	model := delegationTestModel{answer: func(input string) string {
+		var state struct {
+			Request    realtimevoice.Delegation    `json:"request"`
+			Candidates []agent.DelegationCandidate `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(input), &state); err != nil {
+			t.Error(err)
+			return ""
+		}
+		switch state.Request.Objective {
+		case "check alarms":
+			return `{"actions":[{"action":"create","task":"check alarms"}]}`
+		case "repeat":
+			return `{"actions":[]}`
+		case "private request":
+			return `private malformed reply`
+		case "after that open Bilibili":
+			if len(state.Candidates) != 1 || state.Candidates[0].Status != agenttask.StatusRunning || state.Candidates[0].DelegationID != "alarm" {
+				t.Error("lost running alarm task before follow-up")
+			}
+			return `{"actions":[{"action":"create","kind":"gui","task":"open Bilibili"}]}`
+		}
+		return `{"actions":[{"action":"private invalid action"}]}`
+	}}
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	defer runtime.Close()
+	session := &delegationTestSession{}
+	d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks, clientDelegation: true})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	var logs strings.Builder
+	restore := sync.OnceFunc(logging.SetOutput(&logs))
+	defer restore()
+	route := func(kind realtimevoice.EventKind, id, goal string, supplement bool) {
+		t.Helper()
+		d.enqueue(ctx, &wg, realtimevoice.Event{Kind: kind, Delegation: &realtimevoice.Delegation{ID: id, Objective: goal, Supplement: supplement}})
+		select {
+		case result := <-d.results:
+			if end, receipt, err := d.apply(&wg, result); end || receipt != nil || err != nil {
+				t.Fatalf("unexpected Live outcome: %t, %+v, %v", end, receipt, err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	route(realtimevoice.EventDelegationCreated, "alarm", "check alarms", false)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	alarm := d.boundTaskID("alarm")
+	route(realtimevoice.EventDelegationCreated, "alarm", "repeat", true)
+	route(realtimevoice.EventDelegationCancel, "alarm", "repeat", false)
+	if session.message != "" || session.retired != "" || d.closed["alarm"] || d.boundTaskID("alarm") != alarm {
+		t.Fatal("a no-op announced or retired the running task")
+	}
+	route(realtimevoice.EventDelegationCreated, "invalid", "bad plan", false)
+	route(realtimevoice.EventDelegationCreated, "failed", "private request", false)
+	if session.failed != "failed" || !strings.Contains(session.message, "没能提交") || strings.Contains(session.message, "private") {
+		t.Fatalf("expected a submission failure, got %q", session.message)
+	}
+	route(realtimevoice.EventDelegationCreated, "next", "after that open Bilibili", false)
+	active := tasks.Active()
+	if len(active) != 1 || active[0].ID != alarm || active[0].GoalRevision != 2 || active[0].Status != agenttask.StatusRunning ||
+		!strings.HasPrefix(active[0].Prompt, "check alarms") || !strings.HasSuffix(active[0].Prompt, "open Bilibili") ||
+		d.boundTaskID("next") != alarm || session.retired != "alarm" {
+		t.Fatalf("follow-up did not extend the running GUI task: %+v", active)
+	}
+	close(release)
+	if done, err := tasks.Wait(ctx, alarm); err != nil || done.Status != agenttask.StatusCompleted || done.Result != "both done" {
+		t.Fatalf("follow-up did not finish: %+v, %v", done, err)
+	}
+	restore()
+	got := logs.String()
+	if !strings.Contains(got, "outcome=noop") || !strings.Contains(got, "reason=malformed_json") ||
+		!strings.Contains(got, "reason=invalid_plan") || !strings.Contains(got, "actions=create") || !strings.Contains(got, "reason=gui_append") ||
+		strings.Contains(got, "private") || strings.Contains(got, "Bilibili") || strings.Contains(got, "check alarms") {
+		t.Fatalf("missing routing diagnostics or leaked private content: %s", got)
+	}
+}
+
 func TestUserAgentMossRoutesCorrectionsAndCancellationInOrder(t *testing.T) {
 	tasks := agenttask.NewManager(staticTaskRunner{})
 	defer tasks.Close()
 	tasks.Suspend() // Keep both goals queued while decisions are made.
-	other, err := tasks.Create("book a table")
+	other, err := tasks.CreateKind(agenttask.KindBackground, "look up restaurant hours")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,23 +685,29 @@ func TestUserAgentMossRoutesCorrectionsAndCancellationInOrder(t *testing.T) {
 		}
 		switch state.Request.Objective {
 		case "finish our conversation":
-			return `{"action":"end_conversation"}`
+			return `{"actions":[{"action":"end_conversation"}]}`
 		case "send the note":
-			return `{"action":"create","task":"send the note"}`
+			return `{"actions":[{"action":"create","task":"send the note"}]}`
 		case "wrong action":
-			return `{"action":"cancel","task_id":"` + other.ID + `"}`
+			return `{"actions":[{"action":"cancel","task_id":"` + other.ID + `"},{"action":"end_conversation"}]}`
+		case "replace the lookup with a weather check":
+			return `{"actions":[{"action":"cancel","task_id":"` + other.ID + `"},{"action":"create","kind":"background","task":"check the weather"}]}`
+		case "cancel both":
+			if len(state.Candidates) == 2 {
+				return `{"actions":[{"action":"cancel","task_id":"` + state.Candidates[0].ID + `"},{"action":"cancel","task_id":"` + state.Candidates[1].ID + `"}]}`
+			}
 		case "routing failure":
 			return `invalid JSON`
 		}
 		for _, candidate := range state.Candidates {
 			if candidate.Goal == "send the note" && state.Request.Objective == "to Alex" {
-				return `{"action":"update","task_id":"` + candidate.ID + `","task":"send the note to Alex"}`
+				return `{"actions":[{"action":"update","task_id":"` + candidate.ID + `","task":"send the note to Alex"}]}`
 			}
 			if candidate.Goal == "send the note to Alex" && state.Request.Supplement {
-				return `{"action":"update","task_id":"` + candidate.ID + `","task":"send the note to Alex tomorrow"}`
+				return `{"actions":[{"action":"update","task_id":"` + candidate.ID + `","task":"send the note to Alex tomorrow"}]}`
 			}
 			if candidate.DelegationID == state.Request.ID && candidate.Goal == "send the note to Alex tomorrow" {
-				return `{"action":"cancel","task_id":"` + candidate.ID + `"}`
+				return `{"actions":[{"action":"cancel","task_id":"` + candidate.ID + `"}]}`
 			}
 		}
 		t.Errorf("no matching candidate: %s", input)
@@ -606,6 +798,26 @@ func TestUserAgentMossRoutesCorrectionsAndCancellationInOrder(t *testing.T) {
 	if !apply() || len(tasks.Active()) != 1 || tasks.Active()[0].ID != other.ID {
 		t.Fatal("ending the conversation should leave existing work alone")
 	}
+	d.byTask[other.ID] = "lookup"
+	d.seen["lookup"] = true
+	enqueue(realtimevoice.EventDelegationCreated, "weather", "replace the lookup with a weather check")
+	apply()
+	if active := tasks.Active(); len(active) != 1 || active[0].Prompt != "check the weather" || d.boundTaskID("weather") != active[0].ID ||
+		session.retired != "lookup" || !d.closed["lookup"] {
+		t.Fatalf("replacement failed to transfer result ownership: %+v", active)
+	}
+	enqueue(realtimevoice.EventDelegationCancel, "lookup", "")
+	cancelled, _ := tasks.Query(other.ID)
+	if _, err := d.report(ctx, cancelled, "en"); err != nil || d.closed["weather"] || len(d.pending) != 0 {
+		t.Fatalf("late cancellation affected the replacement: %v", err)
+	}
+	enqueue(realtimevoice.EventDelegationCreated, "note", "send the note")
+	enqueue(realtimevoice.EventDelegationCreated, "both", "cancel both")
+	apply()
+	apply()
+	if len(tasks.Active()) != 0 || len(d.byTask) != 0 || !d.closed["weather"] || !d.closed["note"] || !d.closed["both"] {
+		t.Fatalf("batch cancellation left active work or bindings: %+v, %+v", tasks.Active(), d.byTask)
+	}
 }
 
 func TestOpenAILiveStopRequestTargetsOnlyKnownUnfinishedWork(t *testing.T) {
@@ -620,7 +832,7 @@ func TestOpenAILiveStopRequestTargetsOnlyKnownUnfinishedWork(t *testing.T) {
 	event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
 		ID: "stop", Objective: "cancel the report", FromTranscript: true,
 	}}
-	result := delegationResult{decision: agent.DelegationDecision{Action: "cancel", TaskID: task.ID}}
+	result := delegationResult{actions: []agent.DelegationAction{{Action: "cancel", TaskID: task.ID}}}
 	if _, err := d.dispatch(t.Context(), event, result); err == nil {
 		t.Fatal("cancel accepted an ID outside the router's candidate list")
 	}

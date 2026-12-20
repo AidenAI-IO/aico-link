@@ -432,6 +432,7 @@ type VoiceModelConfig struct {
 	InputAudioFormat     string `toml:"input_audio_format,omitempty"`
 	OutputAudioFormat    string `toml:"output_audio_format,omitempty"`
 	ActiveProviderRecord string `toml:"-"`
+	ScreenVideo          bool   `toml:"-"`
 }
 
 // RealtimeProviderType returns the canonical realtime provider type for the

@@ -97,13 +97,6 @@ func languageGuidance(locale, coverage string) string {
 	}, "\n")
 }
 
-// RealtimeResponseLanguageGuidance returns the response-language rule for the
-// realtime voice model. It speaks directly and never writes <tts> blocks, so
-// the rule names its spoken replies instead.
-func RealtimeResponseLanguageGuidance(locale string) string {
-	return languageGuidance(locale, "This includes spoken replies, progress updates while tools run, and final answers.")
-}
-
 func combinedAgentInstruction(cfg AgentConfig) string {
 	parts := make([]string, 0, 2)
 	if text := strings.TrimSpace(cfg.Instruction); text != "" {

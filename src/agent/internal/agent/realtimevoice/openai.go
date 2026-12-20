@@ -21,32 +21,43 @@ import (
 const (
 	DefaultOpenAILiveEndpoint = "wss://api.openai.com/v1/live/sessions"
 	DefaultOpenAILiveModel    = "gpt-live-1.1"
+	OpenAILiveVideoModel      = "gpt-live-1.2"
 	DefaultOpenAILiveVoice    = "marin"
 )
 
-// OpenAIProvider uses the primary GPT-Live WebSocket, not a sideband or
-// a provider-managed Responses backend.
+// SupportsVideoInput is independent of tool images and of the user's opt-in.
+func SupportsVideoInput(provider, model string) bool {
+	return normalizeProviderName(provider) == ProviderOpenAI && strings.TrimSpace(model) == OpenAILiveVideoModel
+}
+
+// OpenAIProvider uses the primary GPT-Live WebSocket for audio-only sessions
+// and a single WebRTC peer for video sessions.
 type OpenAIProvider struct {
 	Endpoint    string
 	Dialer      *websocket.Dialer
 	EventBuffer int
 }
 
-func (p OpenAIProvider) endpoint() (string, error) {
+func (p OpenAIProvider) endpoint(video bool) (string, error) {
 	raw := strings.TrimSpace(p.Endpoint)
 	if raw == "" {
-		return DefaultOpenAILiveEndpoint, nil
+		raw = DefaultOpenAILiveEndpoint
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
-		return "", errors.New("openai live: invalid WebSocket endpoint")
+		return "", errors.New("openai live: invalid session endpoint")
 	}
 	switch u.Scheme {
-	case "http":
+	case "http", "ws":
 		u.Scheme = "ws"
-	case "https":
+		if video {
+			u.Scheme = "http"
+		}
+	case "https", "wss":
 		u.Scheme = "wss"
-	case "ws", "wss":
+		if video {
+			u.Scheme = "https"
+		}
 	default:
 		return "", errors.New("openai live: unsupported endpoint scheme")
 	}
@@ -54,7 +65,7 @@ func (p OpenAIProvider) endpoint() (string, error) {
 	case "", "/v1", "/v1/realtime":
 		u.Path = "/v1/live/sessions"
 	}
-	// The primary socket selects the model in session.start, not the URL.
+	// Both transports select the model in the session object, not the URL.
 	q := u.Query()
 	q.Del("model")
 	u.RawQuery = q.Encode()
@@ -65,26 +76,12 @@ func (p OpenAIProvider) Open(ctx context.Context, cfg SessionConfig) (Session, e
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("openai live: APIKey is required")
 	}
-	endpoint, err := p.endpoint()
+	video := cfg.ScreenVideo && !cfg.TextOutputOnly
+	endpoint, err := p.endpoint(video)
 	if err != nil {
 		return nil, err
 	}
-	dialer := p.Dialer
-	if dialer == nil {
-		dialer = websocket.DefaultDialer
-	}
-	header := make(http.Header)
-	header.Set("Authorization", bearer(cfg.APIKey))
-	conn, resp, err := providerretry.Dial(ctx, dialer, endpoint, header)
-	if err != nil {
-		return nil, dialError("openai live", resp, err)
-	}
-	transport := newJSONWebSocketTransport(conn, "openai live", p.EventBuffer)
-	s := &openAISession{
-		duplexSession: newDuplexSession(transport, "GPT-Live"),
-		seen:          make(map[string]bool),
-	}
-	s.timeline = &liveTranscript{}
+	s := &openAISession{timeline: &liveTranscript{}, seen: make(map[string]bool)}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		model = DefaultOpenAILiveModel
@@ -93,12 +90,10 @@ func (p OpenAIProvider) Open(ctx context.Context, cfg SessionConfig) (Session, e
 	if voice == "" {
 		voice = DefaultOpenAILiveVoice
 	}
+	audio := map[string]any{"output": map[string]string{"voice": voice}}
 	session := map[string]any{
-		"model": model,
-		"audio": map[string]any{
-			"format": map[string]any{"type": "audio/pcm", "rate": 24000},
-			"output": map[string]string{"voice": voice},
-		},
+		"model":      model,
+		"audio":      audio,
 		"delegation": map[string]string{"type": "client"},
 	}
 	if cfg.Instructions != "" {
@@ -114,16 +109,52 @@ func (p OpenAIProvider) Open(ctx context.Context, cfg SessionConfig) (Session, e
 	if len(input) > 0 {
 		session["input"] = input
 	}
+	if video {
+		if !SupportsVideoInput(ProviderOpenAI, model) {
+			return nil, fmt.Errorf("openai live: %s does not support screen video", model)
+		}
+		peer, err := p.openWebRTC(ctx, endpoint, cfg.APIKey, session, s.translate)
+		if err != nil {
+			return nil, err
+		}
+		s.liveTransport = peer
+		go forwardDuplexTurns("GPT-Live", s.timeline, peer.events, peer.output, peer.done)
+		return &struct {
+			*openAISession
+			VideoSender
+		}{s, peer}, nil
+	}
+	dialer := p.Dialer
+	if dialer == nil {
+		dialer = websocket.DefaultDialer
+	}
+	header := make(http.Header)
+	header.Set("Authorization", bearer(cfg.APIKey))
+	conn, resp, err := providerretry.Dial(ctx, dialer, endpoint, header)
+	if err != nil {
+		return nil, dialError("openai live", resp, err)
+	}
+	transport := newJSONWebSocketTransport(conn, "openai live", p.EventBuffer)
+	ws := newDuplexSession(transport, "GPT-Live")
+	ws.timeline = s.timeline
+	s.liveTransport = ws
+	audio["format"] = map[string]any{"type": "audio/pcm", "rate": 24000}
 	start := map[string]any{"type": "session.start", "event_id": uuid.NewString(), "session": session}
-	if err := s.start(ctx, cfg, 24000, true, start, s.translate); err != nil {
+	if err := ws.start(ctx, cfg, 24000, true, start, s.translate); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
+type liveTransport interface {
+	Session
+	writeJSON(context.Context, any) error
+}
+
 type openAISession struct {
-	*duplexSession
-	seen map[string]bool // delegation IDs, owned by the WebSocket reader
+	liveTransport
+	timeline *liveTranscript
+	seen     map[string]bool // delegation IDs, owned by the ordered event reader
 }
 
 // Typed input is session context, not response.item.create (which would

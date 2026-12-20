@@ -110,6 +110,7 @@ type Conversation struct {
 	InterruptionAckTimeoutProvider InterruptionAckTimeoutProvider
 	ToolResultSender               ToolResultSender
 	ImageToolResultSender          ImageToolResultSender
+	VideoSender                    VideoSender
 	ResponseContinuer              ResponseContinuer
 	TextSession                    TextSession
 	NotificationSender             NotificationSender
@@ -176,6 +177,7 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.InterruptionAckTimeoutProvider, _ = raw.(InterruptionAckTimeoutProvider)
 	conversation.ToolResultSender, _ = raw.(ToolResultSender)
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
+	conversation.VideoSender, _ = raw.(VideoSender)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)
 	conversation.TextSession, _ = raw.(TextSession)
 	conversation.CommentarySender, _ = raw.(CommentarySender)
@@ -249,6 +251,7 @@ func newManagedSession(raw Session, media DeviceMediaConfig) (*managedSession, e
 	_, capabilities.CanSendToolResult = raw.(ToolResultSender)
 	_, capabilities.CanContinueResponse = raw.(ResponseContinuer)
 	_, capabilities.CanSendText = raw.(TextSession)
+	_, capabilities.CanSendVideo = raw.(VideoSender)
 	_, capabilities.CanSendNotification = raw.(NotificationSender)
 	_, commentary := raw.(CommentarySender)
 	capabilities.CanSendNotification = capabilities.CanSendNotification || capabilities.CanSendText || commentary

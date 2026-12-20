@@ -19,6 +19,7 @@ import (
 const workerReportInstructions = `## Reporting to the user
 For multi-step work, report the first useful finding while work is still underway. When another tool is needed, put one short update in your visible assistant text immediately before that tool call. For example, after locating an order and before checking its shipment: <progress>I found your order and am checking the shipping status.</progress>
 Use the user's language. Report a confirmed milestone or a real obstacle, especially before a slow operation. Do not put the tag in reasoning, tool arguments or shell output. Skip updates for quick tasks, routine actions, repeated information, or when there is no confirmed progress. Never include secrets, internal identifiers or private reasoning. No extra tool call is needed to report progress.
+If a goal is added during execution, preserve unfinished work and respect the requested order. Do not repeat completed actions. Report the outcome of each goal before finishing.
 End the task with a plain final answer outside the tags, without speech markup or a separate spoken summary. If blocked on the user, stop calling tools. State exactly what the user needs to do on the device, what remains unfinished, and any confirmed effects. Never ask for private credentials or codes in chat. Do not wait for a reply or claim that unfinished work succeeded.`
 
 const workerProgressReminder = `If more work remains and you have a confirmed finding or blocker, include <progress>one short update</progress> in the visible text accompanying your next tool call. Otherwise continue normally. If finished, give the final answer now.`
@@ -46,14 +47,13 @@ func workerReplyText(choice *llms.ContentChoice) string {
 	return written
 }
 
-// Read only complete tags from visible model text, not reasoning, tool
-// arguments or streamed fragments. A progress-only turn stays in the
-// Worker's history; otherwise strip the tags before parsing the answer.
-func (l *AgentLoop) prepareWorkerReply(ctx context.Context, choice *llms.ContentChoice) (progressOnly bool) {
-	choice.Content = workerReplyText(choice)
+// Extract milestones from visible text only. Parse and publish a separate
+// view so the Worker can still read its findings after screenshot pruning.
+func (l *AgentLoop) workerOutput(ctx context.Context, resp *llms.ContentResponse) (output *llms.ContentResponse, progressOnly bool) {
+	choice := resp.Choices[0]
 	matches := workerProgressTag.FindAllStringSubmatch(choice.Content, -1)
 	if len(matches) == 0 {
-		return false
+		return resp, false
 	}
 	record := agenttask.StepRecorderFromContext(ctx)
 	for _, match := range matches {
@@ -66,12 +66,13 @@ func (l *AgentLoop) prepareWorkerReply(ctx context.Context, choice *llms.Content
 		}
 		l.Recorder.RecordEvent(TaskEpisodeEvent{Type: step.Kind, Role: "agent", Content: step.Detail})
 	}
-	text := strings.TrimSpace(workerProgressTag.ReplaceAllString(choice.Content, ""))
-	if text == "" && len(choice.ToolCalls) == 0 && choice.FuncCall == nil {
-		return true
-	}
-	choice.Content = text
-	return false
+	visible := *choice
+	visible.Content = strings.TrimSpace(workerProgressTag.ReplaceAllString(choice.Content, ""))
+	progressOnly = visible.Content == "" && len(choice.ToolCalls) == 0 && choice.FuncCall == nil
+	parsed := *resp
+	parsed.Choices = slices.Clone(resp.Choices)
+	parsed.Choices[0] = &visible
+	return &parsed, progressOnly
 }
 
 type workerProgressTurn struct {

@@ -659,6 +659,58 @@ func TestModelManagerSpecReadsProviderMetadataFromFileCache(t *testing.T) {
 	}
 }
 
+func TestWorkerFirstTurnUsesProviderMetadata(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected metadata fetch", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	cfg := ModelConfig{Provider: "openrouter", Model: "vendor/first", BaseURL: server.URL}
+	root := NewModelManager(cfg, ProxyConfig{}, WithProviderModelMetadataCachePath(filepath.Join(t.TempDir(), "metadata.json")))
+	root.SetSessionIDProvider(func() string { return "foreground" })
+	rt := &Runtime{config: Config{ConfigDir: t.TempDir(), Model: cfg}, models: root, memories: NewMemoryManager(""), skills: NewSkillManager(NewSkillIndex())}
+	first := model.ModelSpec{ContextWindow: 1_048_576, MaxOutput: 65_536}
+	if err := root.writeProviderModelSpecCache(first); err != nil {
+		t.Fatal(err)
+	}
+	check := func(id string, want model.ModelSpec) *Runtime {
+		t.Helper()
+		worker, err := rt.newWorkerExecution(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := worker.effectiveContextWindow(); got != want.ContextWindow {
+			t.Fatalf("%s: first context window = %d, want %d", id, got, want.ContextWindow)
+		}
+		if got := worker.models.Spec().MaxOutput; got != want.MaxOutput {
+			t.Fatalf("%s: max output = %d, want %d", id, got, want.MaxOutput)
+		}
+		if root.bindings().CurrentSessionID() != "foreground" {
+			t.Fatal("worker replaced foreground session binding")
+		}
+		return worker
+	}
+	worker := check("from-disk", first)
+
+	// The active generation may have resolved metadata even if no file was written.
+	cfg.Model = "vendor/second"
+	second := model.ModelSpec{ContextWindow: 262_144, MaxOutput: 8_192}
+	next := root.replacementFor(cfg, rt.config.ConfigDir)
+	next.storeProviderModelSpec(second)
+	root.replacement.Store(next)
+	check("old-snapshot-during-reload", first)
+	rt.config.Model = cfg
+	check("after-reload", second)
+	if got := worker.effectiveContextWindow(); got != first.ContextWindow {
+		t.Fatalf("existing worker followed reload: context window = %d", got)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("unexpected metadata fetches: %d", got)
+	}
+}
+
 func TestModelManagerSpecReadsProviderMaxOutputOnlyFromFileCache(t *testing.T) {
 	cachePath := filepath.Join(t.TempDir(), "provider_model_metadata.json")
 	cfg := ModelConfig{

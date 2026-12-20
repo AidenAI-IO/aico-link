@@ -544,10 +544,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "type", Label: "Realtime Provider Type", Widget: WidgetSelect,
 						Enum:    realtimeProviderEnumOptions(),
 						Default: defaults.VoiceModel.Provider},
-					// OpenAI is absent on purpose: Speko serves that upstream over WebRTC
-					// and every adapter here speaks WebSocket, so the option could only
-					// fail after spending a mint request. Select the standalone "OpenAI
-					// GPT-Live" provider type for a direct WebSocket session instead.
+					// Speko's WebRTC route is not the direct GPT-Live API.
 					{Key: "upstream_provider", Label: "Realtime Engine", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "google", Label: "Google Gemini Live"},
@@ -580,6 +577,9 @@ func ConfigMeta() ConfigMetadata {
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
 						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine"))},
+					{Key: "screen_video", Label: "Share connected screen", Widget: WidgetBoolean, Default: false,
+						Help:        "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
+						VisibleWhen: all(eq("voice_model_providers.type", realtimevoice.ProviderOpenAI), eq("voice_model_providers.model", realtimevoice.OpenAILiveVideoModel))},
 					{Key: "thinking_level", Label: "Thinking Level", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "", Label: "LOW (default)"},
