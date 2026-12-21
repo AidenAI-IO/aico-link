@@ -723,6 +723,15 @@ def test_stability_grid_requires_opt_in_and_service_support():
             with LOCAL_HTTP.open(req, timeout=2) as response:
                 assert json.load(response)["data"]["meta"]["pixel_format"] == "png"
             phone.stability_grid_v1 = True
+            bridge.server.submit(bridge.state._env_lock.acquire())
+            try:
+                queued = urllib.request.Request(bridge.base_url + path, data=b'{"format":"raw"}',
+                                                headers={"X-Aico-Stability-Grid-Ms": "50"})
+                with LOCAL_HTTP.open(queued, timeout=1) as response:
+                    assert response.status == 204 and not response.read()
+                assert len(calls) == 1
+            finally:
+                bridge.owner.loop.call_soon_threadsafe(bridge.state._env_lock.release)
             with LOCAL_HTTP.open(req, timeout=2) as response:
                 sample = json.load(response)["data"]
             meta = sample["meta"]

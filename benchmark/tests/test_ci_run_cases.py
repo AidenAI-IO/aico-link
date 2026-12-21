@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,20 +146,24 @@ with phone_slot(Path(sys.argv[1]), 1, 'abandoned', print):
 
 def test_failed_route_cleanup_is_retried_before_a_different_case_can_start(tmp_path):
     from runner.mobilegym_slots import phone_slot
+    from runner.reset import ResetError
 
     attempts = []
 
     def release(route):
         attempts.append(route)
-        if len(attempts) == 1:
-            raise TimeoutError("bridge unavailable")
+        if route == "old" and len(attempts) <= 2:
+            raise ResetError("bridge unavailable")
 
-    with pytest.raises(TimeoutError):
-        with phone_slot(tmp_path, 1, "old", release):
-            pass
+    with phone_slot(tmp_path, 2, "old", release):
+        pass
+    with phone_slot(tmp_path, 2, "other", release):
+        # The old marker survived both failures, and only the other slot is in use.
+        assert (tmp_path / "0").read_text() == "old"
+        assert (tmp_path / "1").read_text() == "other"
     with phone_slot(tmp_path, 1, "new", release):
-        assert attempts == ["old", "old"]
-    assert attempts[-1] == "new"
+        assert attempts == ["old", "old", "other", "old"]
+    assert attempts[-1] == "new" and not (tmp_path / "0").read_text()
 
 
 def test_mobilegym_starts_larger_cases_first_and_keeps_other_workers_busy(monkeypatch, tmp_path):
@@ -288,6 +293,45 @@ def test_mobilegym_partial_pool_survives_failed_case_and_closes_once(monkeypatch
     else:
         assert attempts == {"0": 1, "1": 1}
         assert not results[0].ok and results[1].ok
+
+
+def test_short_cases_time_out_without_cancelling_shared_startup(monkeypatch, tmp_path):
+    pool = run_case_module.SharedPhones(1, tmp_path / "bridge.log")
+    entered, resume = threading.Event(), threading.Event()
+    stopped = []
+
+    def preflight(*args, **kwargs):
+        entered.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(run_case_module, "start_remote_bridge", lambda **kwargs: ("proc", "http://bridge"))
+    monkeypatch.setattr(run_case_module, "stop_remote_bridge", stopped.append)
+    monkeypatch.setattr(run_case_module, "read_environment_health",
+                        lambda url: {"bridge_type": "mobilegym", "concurrent": 1})
+    monkeypatch.setattr(run_case_module, "preflight_mobilegym_environment", preflight)
+    monkeypatch.setattr(run_case_module.subprocess, "Popen", lambda *a, **kw: pytest.fail("expired case started"))
+
+    def short_case():
+        run_case_module.run_case(_case("short", "mobilegym"), run_id="short", environment={},
+                                 shared_phones=pool, timeout_seconds=0.1)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(short_case)
+            try:
+                assert entered.wait(2)
+                second = workers.submit(short_case)
+                for case in (first, second):
+                    with pytest.raises(run_case_module.SharedPhoneSetupError, match="deadline"):
+                        case.result(timeout=1)
+                assert not stopped
+            finally:
+                resume.set()
+        url, directory = pool.start({}, deadline=time.monotonic() + 2)
+        assert url == "http://bridge" and Path(directory).is_dir()
+    finally:
+        pool.close()
+    assert stopped == ["proc"]
 
 
 def test_shared_preflight_failure_releases_phones_and_keeps_independent_cases(monkeypatch, tmp_path):

@@ -27,7 +27,7 @@ from runner.analysis import AnalysisConfig, _int_env, analyze_run
 from runner.config import BENCHMARK_AGENT_MODEL_ENV
 from runner.html_report import generate_report_html, upload_report
 from runner.judge import DEFAULT_JUDGE_BASE_URL, JUDGE_PROMPT_VERSION, JudgeConfig
-from runner.mobilegym_slots import phone_slot
+from runner.mobilegym_slots import PhoneSlotUnavailable, phone_slot
 from runner.models import HardAssertionFailure, TaskResult
 from runner.platform import (
     TargetPlatform,
@@ -790,15 +790,22 @@ def _cmd_run_auto_agent_setup_inner(
         # Distinct cases may select the same suite file, task and attempt.
         route_id = f"{run_id}:{route_id}"
         queued = time.monotonic()
-        with phone_slot(
-            slot_dir, len(slots), route_id,
-            lambda route: call_environment_release(args.environment_url, task_id=route),
-        ):
-            wait_ms = (time.monotonic() - queued) * 1000
-            print(f"[{progress}] PHONE      {route_id} acquired_at={now_iso()} slot_wait_ms={wait_ms:.0f}", flush=True)
-            return execute_unit(unit, progress, art_dir, route_id)
+        try:
+            with phone_slot(
+                slot_dir, len(slots), route_id,
+                lambda route: call_environment_release(args.environment_url, task_id=route),
+            ) as agent_marker:
+                wait_ms = (time.monotonic() - queued) * 1000
+                print(f"[{progress}] PHONE      {route_id} acquired_at={now_iso()} slot_wait_ms={wait_ms:.0f}", flush=True)
+                return execute_unit(unit, progress, art_dir, route_id, agent_marker)
+        except PhoneSlotUnavailable as exc:
+            result = skipped_task_result(suite, unit.task, unit.attempt, art_dir, run_id, str(exc))
+            # Keep collecting results but mark the run incomplete in CI.
+            result.metrics["preconditions_passed"] = False
+            return result
 
-    def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path, route_id: str):
+    def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path, route_id: str,
+                     agent_marker: Path | None = None):
         token = worker_token(str(suite.source_path), f"{unit.task.id}-{unit.attempt}")
         worker_dir = workers_dir / token
         config_dir = worker_dir / "config"
@@ -851,6 +858,10 @@ def _cmd_run_auto_agent_setup_inner(
                         "task has no mock_environment and the suite has no default",
                     )
                 mock_server.activate(task_mock_environment)
+            if agent_marker is not None:
+                # Record ownership before Compose can start a container. The
+                # slot holder also handles partial starts and process death.
+                agent_marker.write_text(job.container_name, encoding="utf-8")
             container_id = start_daemon_compose(
                 job,
                 image=args.daemon_image,
@@ -998,8 +1009,9 @@ def _cmd_run_auto_agent_setup_inner(
             )
         finally:
             try:
-                # No worker may keep operating a lease after it is released.
-                stop_daemon_compose(job)
+                # Shared slots stop the Agent under the cross-process lock.
+                if agent_marker is None:
+                    stop_daemon_compose(job)
                 if environment_url and slot_dir is None:
                     try:
                         call_environment_release(environment_url, task_id=route_id)

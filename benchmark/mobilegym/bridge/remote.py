@@ -60,6 +60,7 @@ class RemotePhone:
         self._token = ""
         self._renew_at = 0.0
         self._request_lock = asyncio.Lock()
+        self._grid_busy_until = 0.0
 
     async def _send(self, method: str, endpoint: str, body=None) -> httpx.Response:
         create = method == "POST" and not endpoint
@@ -187,8 +188,19 @@ class RemotePhone:
                     or (self._needs_capture and method != "GET")):
                 return await self._after_launcher_replacement(method, endpoint, body)
             try:
-                await self._renew_if_due()
-                return await self._send(method, endpoint, body)
+                # Cancelling an HTTP read does not stop a server-side capture.
+                # Only the next screenshot may retry a busy rejection.
+                screenshot = method == "GET" and endpoint.partition("?")[0] == "/screenshot"
+                until = self._grid_busy_until if screenshot else 0.0
+                self._grid_busy_until = 0.0
+                while True:
+                    try:
+                        await self._renew_if_due()
+                        return await self._send(method, endpoint, body)
+                    except PhoneError as exc:
+                        if exc.status != 409 or time.monotonic() >= until:
+                            raise
+                        await asyncio.sleep(0.05)
             except PhoneError as exc:
                 if exc.status != 404:
                     raise
@@ -254,16 +266,32 @@ class RemotePhone:
         return (await self._request("GET", "/screenshot?format=png")).content
 
     async def capture_stability_grid(self, deadline: float) -> bytes | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        # Bound lock contention, renewal and HTTP I/O together. wait_for
+        # waits for cancellation to unwind before the next operation runs.
+        try:
+            return await asyncio.wait_for(self._sample_grid(deadline), remaining)
+        except (asyncio.TimeoutError, TimeoutError):
+            return None
+
+    async def _sample_grid(self, deadline: float) -> bytes | None:
         # A motion sample cannot satisfy the Launcher's fresh screenshot
         # requirement or initiate a replacement during an input sequence.
         async with self._request_lock:
             if self._replacement is not None or self._needs_capture or time.monotonic() >= deadline:
                 return None
-            await self._renew_if_due()
-            remaining = int((deadline - time.monotonic()) * 1000)
-            if remaining < 1:
-                return None
-            response = await self._send("GET", f"/stability-grid?timeout_ms={remaining}")
+            try:
+                await self._renew_if_due()
+                remaining = int((deadline - time.monotonic()) * 1000)
+                if remaining < 1:
+                    return None
+                response = await self._send("GET", f"/stability-grid?timeout_ms={remaining}")
+            except (asyncio.CancelledError, TimeoutError):
+                self._grid_busy_until = time.monotonic() + 1
+                raise
+            self._grid_busy_until = 0.0
             if response.status_code == 204 or time.monotonic() >= deadline:
                 return None
             if len(response.content) != 40 * 80 * 8:

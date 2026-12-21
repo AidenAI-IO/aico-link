@@ -81,16 +81,22 @@ limits of cases that can run together. With `--allow-partial`, the bridge
 opens at most two phones at a time and can start with fewer phones if
 another job holds leases. CI checks all leased phones once before running
 tasks. Each case still has its own `max_concurrency`, timeout and results.
+Waiting for startup and preflight counts against that timeout. A case that
+times out leaves initialization running for the other cases.
 
 Each runnable attempt takes one slot before starting its Agent. After the
 Agent stops and the bridge releases the task route, any active case can
 reuse the slot. For example, a case capped at three can start with two and
 pick up a third phone when a task in another case finishes. The case log
 records the time each attempt waited for a phone as `slot_wait_ms`.
-Skipped attempts take no slots. Task routes include the run ID so cases can select the same
-task independently. The POSIX runner coordinates processes with file locks
-in a private temporary directory. If a worker dies, the next holder releases
-its abandoned route before starting a new task.
+Platform skips take no slots. Task routes include the run ID so cases can
+select the same task independently. The POSIX runner uses file locks in a
+private temporary directory to track each slot's Agent project and route.
+It confirms Agent shutdown before releasing the route. If either step fails
+or a worker dies, the next claimant retries the unfinished cleanup before
+reuse. Completed results survive cleanup failures. If cleanup still fails,
+the claimant tries another slot. If every slot fails cleanup, the attempt
+is skipped and CI marks the run incomplete.
 
 The shared bridge returns its leases to the service after the last MobileGym
 case finishes. Single-case runs keep their own bridge. ADB cases continue to
@@ -156,7 +162,10 @@ For full-screen stability polling, the bridge checks the service's
 `stability_grid_v1` capability. Each supported poll takes a fresh CSS-sized
 sample on the phone service and sends a 40×80 brightness grid to the Agent.
 The bridge deducts time spent waiting for the phone from the polling budget.
-An expired poll reports an unstable screen. Older clients and services keep
+Queueing, lease renewal and the grid request share one deadline. An expired
+poll reports an unstable screen. If the service is still finishing that read,
+the next screenshot can retry a busy response for up to one second after
+cancellation. Older clients and services keep
 the full-frame path. Conditional waits, cropped regions, tap sequence guards,
 Agent observations and evaluation screenshots continue to request pixels.
 In timing logs, compare `/stability-grid` separately from `/screenshot`.

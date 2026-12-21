@@ -472,13 +472,16 @@ def _handler_for(bridge: BridgeServer):
                     seq=seq,
                 )
 
-            result = bridge.submit_to_state(
-                state,
-                state.run_env(get_frame),
-                timeout=SCREENSHOT_PROVIDER_TIMEOUT_SEC,
-            )
-            # Keep the phone lock until the remote read settles. Aborting an
-            # in-flight request can race the final screenshot on a busy phone.
+            # Include time queued on the bridge's environment lock. The owner
+            # loop holds both locks until a cancelled read has unwound.
+            timeout = (SCREENSHOT_PROVIDER_TIMEOUT_SEC if grid_deadline is None
+                       else max(0.0, grid_deadline - time.monotonic()))
+            try:
+                result = bridge.submit_to_state(state, state.run_env(get_frame), timeout=timeout)
+            except TimeoutError:
+                if grid_deadline is None:
+                    raise
+                result = None
             try:
                 if result is None:
                     self.send_response(204)

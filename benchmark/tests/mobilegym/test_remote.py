@@ -255,6 +255,48 @@ def test_replacement_respects_retry_budget_and_permanent_failures(status, header
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("stall", ["lock", "renew", "stability-grid"])
+def test_grid_deadline_releases_phone_only_after_request_cancellation(stall):
+    async def exercise():
+        active = False
+        calls = []
+
+        async def serve(request):
+            nonlocal active
+            assert not active
+            op = request.url.path.rsplit("/", 1)[-1]
+            calls.append(op)
+            if op == stall and len(calls) == 1:
+                active = True
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0)
+                    active = False
+            if stall == "stability-grid" and op == "screenshot" and calls.count(op) == 1:
+                # The service can still be finishing a cancelled read.
+                return httpx.Response(409)
+            return httpx.Response(200, content=b"jpeg")
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone._path = "v1/sessions/test"
+            phone._renew_at = 0 if stall == "renew" else float("inf")
+            if stall == "lock":
+                await phone._request_lock.acquire()
+            sample = phone.capture_stability_grid(time.monotonic() + 0.05)
+            assert await asyncio.wait_for(sample, 1) is None
+            if stall == "lock":
+                assert phone._request_lock.locked() and not calls
+                phone._request_lock.release()
+            else:
+                assert calls == [stall] and not active
+            assert await asyncio.wait_for(phone.capture_frame("jpeg", 20), 1) == b"jpeg"
+            assert calls.count("screenshot") == (2 if stall == "stability-grid" else 1)
+
+    asyncio.run(exercise())
+
+
 def test_expired_wait_never_starts_a_capture_or_accepts_a_truncated_grid():
     async def exercise():
         calls = []

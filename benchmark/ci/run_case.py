@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import select
@@ -69,41 +70,73 @@ class SharedPhones:
         self.log_path = log_path
         self._lock = threading.Lock()
         self._resources = ExitStack()
-        self._ready: tuple[str, str] | None = None
-        self._failure = ""
+        self._closed = threading.Event()
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="phone-start")
+        self._startup: concurrent.futures.Future[tuple[str, str]] | None = None
 
-    def start(self, environment: Mapping[str, str]) -> tuple[str, str]:
-        with self._lock:
-            if self._ready:
-                return self._ready
-            if self._failure:
-                raise SharedPhoneSetupError(self._failure)
-            try:
-                proc, url = start_remote_bridge(
-                    phone_api_url=environment.get("MOBILEGYM_PHONE_API_URL", ""),
-                    parallel_envs=self.count, log_path=self.log_path, environment=environment,
-                    ready_timeout_sec=MOBILEGYM_CI_READY_TIMEOUT_SEC, managed=True,
-                    timing=True, allow_partial=True,
-                )
+    def start(self, environment: Mapping[str, str], *, deadline: float | None = None) -> tuple[str, str]:
+        # The batch owns initialization. Even the first case is only a waiter.
+        def remaining() -> float | None:
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+        expired = "Case deadline expired during shared MobileGym startup"
+        if not self._lock.acquire(timeout=-1 if deadline is None else remaining()):
+            raise SharedPhoneSetupError(expired)
+        try:
+            if remaining() == 0:
+                raise SharedPhoneSetupError(expired)
+            if self._closed.is_set():
+                raise SharedPhoneSetupError("Shared MobileGym pool is closed")
+            if self._startup is None:
+                self._startup = self._executor.submit(self._initialize, dict(environment))
+            startup = self._startup
+        finally:
+            self._lock.release()
+        try:
+            ready = startup.result(timeout=remaining())
+        except concurrent.futures.TimeoutError as exc:
+            raise SharedPhoneSetupError(expired) from exc
+        if remaining() == 0:
+            raise SharedPhoneSetupError(expired)
+        return ready
+
+    def _initialize(self, environment: Mapping[str, str]) -> tuple[str, str]:
+        try:
+            proc, url = start_remote_bridge(
+                phone_api_url=environment.get("MOBILEGYM_PHONE_API_URL", ""),
+                parallel_envs=self.count, log_path=self.log_path, environment=environment,
+                ready_timeout_sec=MOBILEGYM_CI_READY_TIMEOUT_SEC, managed=True,
+                timing=True, allow_partial=True, cancelled=self._closed,
+            )
+            with self._lock:
                 self._resources.callback(stop_remote_bridge, proc)
-                health = read_environment_health(url)
-                actual = health.get("concurrent")
-                if (health.get("bridge_type") != "mobilegym" or type(actual) is not int
-                        or not 1 <= actual <= self.count):
-                    raise RuntimeError("Invalid shared MobileGym bridge capacity")
-                # Preflight takes every phone and must finish before any suite starts.
-                preflight_mobilegym_environment(url, health=health)
+                if self._closed.is_set():
+                    raise RuntimeError("Pool closed during startup")
+            health = read_environment_health(url)
+            actual = health.get("concurrent")
+            if (health.get("bridge_type") != "mobilegym" or type(actual) is not int
+                    or not 1 <= actual <= self.count):
+                raise RuntimeError("Invalid shared MobileGym bridge capacity")
+            preflight_mobilegym_environment(url, health=health)
+            with self._lock:
+                if self._closed.is_set():
+                    raise RuntimeError("Pool closed during preflight")
                 directory = self._resources.enter_context(tempfile.TemporaryDirectory(prefix="mobilegym-slots-"))
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                self._failure = f"Shared MobileGym startup failed: {exc}. See {self.log_path}"
-                self.close()
-                raise SharedPhoneSetupError(self._failure) from exc
-            self._ready = url, directory
             print(f"Sharing {actual}/{self.count} MobileGym phones across cases", flush=True)
-            return self._ready
+            return url, directory
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            self._cleanup()
+            raise SharedPhoneSetupError(f"Shared MobileGym startup failed: {exc}. See {self.log_path}") from exc
+
+    def _cleanup(self) -> None:
+        with self._lock:
+            resources = self._resources.pop_all()
+        resources.close()
 
     def close(self) -> None:
-        self._resources.close()
+        self._closed.set()
+        self._cleanup()
+        self._executor.shutdown(wait=False)
 
 
 def _runtime_environment(environment: Mapping[str, str]) -> dict[str, str]:
@@ -602,7 +635,7 @@ def run_case(
     # A failed shared preflight has its own setup report and no case log to stage.
     slot_dir = None
     if shared_phones is not None:
-        url, slot_dir = shared_phones.start(runtime_environment)
+        url, slot_dir = shared_phones.start(runtime_environment, deadline=deadline)
         environment_urls = [url]
         runtime_environment[MOBILEGYM_PREFLIGHT_COMPLETE_ENV] = "1"
 
