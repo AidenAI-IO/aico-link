@@ -768,8 +768,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI GPT-Live',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
-    'config.fields.voice_model_providers.type.options.stepfun':
-      'StepFun · StepAudio Realtime',
+    'config.fields.voice_model_providers.type.options.stepfun': 'StepFun · StepAudio Realtime',
     'config.fields.voice_model_providers.type.options.volcengine':
       'Volcengine · Doubao Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': 'Realtime engine',
