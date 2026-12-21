@@ -660,6 +660,8 @@ class ADBAndroidDevice:
 
     def reset_home(self) -> None:
         """Return home and verify that no keyboard leaks into the next task."""
+        # Agent startup can outlast the display timeout on retained emulators.
+        self.keyevent("KEYCODE_WAKEUP")
         try:
             self.collapse_statusbar()
         except ADBCommandError:

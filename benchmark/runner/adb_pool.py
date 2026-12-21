@@ -30,13 +30,14 @@ class AndroidPool:
         self.directory = directory
         self.serials = serials
         self._waiter = threading.Lock()
+        self._next_claim = 0.0
 
     def _acquire(self) -> tuple[str, BinaryIO]:
         import fcntl
 
         # One waiter per suite competes for the next free device. Only the
         # holder of the queue lock polls, even with many idle suite workers.
-        with self._waiter, (self.directory / "queue").open("ab") as queue:
+        with (self.directory / "queue").open("ab") as queue:
             fcntl.flock(queue, fcntl.LOCK_EX)
             while True:
                 busy = False
@@ -60,7 +61,15 @@ class AndroidPool:
 
     @contextmanager
     def lease(self, owner: str) -> Iterator[str]:
-        serial, handle = self._acquire()
+        # Suite processes finish loading at slightly different times. Stagger
+        # bursts within a suite so the first process cannot claim the whole
+        # pool in milliseconds. Never sleep while holding the shared queue.
+        with self._waiter:
+            delay = self._next_claim - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            serial, handle = self._acquire()
+            self._next_claim = time.monotonic() + 0.5
         with handle:
             # Only a clean exit clears this marker. SIGKILL must not expose a
             # stale reverse port, fixture or live daemon to a sibling suite.
@@ -82,6 +91,10 @@ def task_environment(serial: str, phone_bridge: bool) -> Iterator[str]:
         if f"package:{ANDROID_BRIDGE_PACKAGE}" in packages.splitlines():
             _adb(serial, "shell", "am", "force-stop", ANDROID_BRIDGE_PACKAGE)
     with emulator_board_network(serial) if phone_bridge else nullcontext():
+        # The framework can restart during board setup. Wake the display
+        # before the companion app tries to establish its connection.
+        if phone_bridge:
+            device.keyevent("KEYCODE_WAKEUP")
         server = ADBBridgeServer(device, host=mobilegym_bridge_bind_host())
         try:
             yield server.start(wait_for_handlers=True)

@@ -609,15 +609,22 @@ jobs:
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
           MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL }}
           MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && secrets.MOBILEGYM_API_KEY || '' }}
-        run: >-
-          BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
-          uv run python -m ci.run_cases
-          --matrix-json "$MATRIX"
-          --run-id-prefix "$RUN_ID_PREFIX"
-          --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
-          ${{ env.BENCHMARK_TELEMETRY == '1' && '--publish-langfuse' || '' }}
-          --publish-max-parallel 8
-          --publish-run-timeout-sec 300
+        run: |
+          # Sample host pressure during manual validation, including when SSH
+          # access to the self-hosted runner is unavailable.
+          if [[ "${{ inputs.validation_only }}" == "true" ]] && command -v vmstat >/dev/null; then
+            vmstat -w -t 15 &
+            monitor_pid=$!
+            trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          fi
+          BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}" \
+            uv run python -m ci.run_cases \
+            --matrix-json "$MATRIX" \
+            --run-id-prefix "$RUN_ID_PREFIX" \
+            --max-parallel "$BENCHMARK_CI_MAX_PARALLEL" \
+            ${{ env.BENCHMARK_TELEMETRY == '1' && '--publish-langfuse' || '' }} \
+            --publish-max-parallel 8 \
+            --publish-run-timeout-sec 300
       - name: Judge baseline gate first pass
         id: gate_first
         if: ${{ !cancelled() && env.GATE == '1' }}

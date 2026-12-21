@@ -440,6 +440,7 @@ API 根地址（不含 `/v1`），并将客户端密钥存入仓库密钥 `MOBIL
 只有使用 Android Phone Bridge 的 ADB 用例需要安装 Aico App APK。MobileGym 在本地桥接进程中模拟
 App，无需操作 ADB 设备。手动运行时启用 `validation_only` 会跳过 Langfuse 遥测和发布，
 只需提供 Agent、Judge 和所选环境的凭据。工作流仍会上传诊断产物。
+如果主机安装了 `vmstat`，手动验证期间每 15 秒会在日志中记录一次 CPU、内存和交换区统计数据。
 isolated 和 mock 套件使用隔离的 Agent worker 运行，不需要外部设备。
 VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple Silicon 桥接；一旦
 `BENCHMARK_VPHONE_ENVIRONMENT_URL` 指向一个可达的桥接，仍可通过手动 `hardware`/`all` 分派运行。

@@ -2353,7 +2353,14 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
     args = ["--environment-url", first, "--additional-environment-url", second]
     if pooled:
         monkeypatch.setenv("ANDROID_SERIAL", "a,b,a")
-        monkeypatch.setattr(webui, "stop_daemon_project", lambda project: None)
+        shutdowns = []
+
+        def stop_project(project):
+            shutdowns.append(project)
+            if len(shutdowns) == 1:
+                raise subprocess.TimeoutExpired("compose down", 30)
+
+        monkeypatch.setattr(webui, "stop_daemon_project", stop_project)
         args = ["--adb-pool-dir", str(tmp_path)]
         if second == "phone-pool":
             args.append("--adb-pool-phone-bridge")
@@ -2389,6 +2396,7 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
     # A broken overlap barrier would turn tasks into skipped results.
     assert manifest["totals"]["passed"] == 4 and manifest["totals"]["skipped"] == 0
     if pooled:
+        assert shutdowns.count(shutdowns[0]) == 2
         assert manifest["execution_environment"] == ("adb_aidenbridge" if second == "phone-pool" else "adb")
         rows = (tmp_path / "runs" / "pool-run" / "results.jsonl").read_text().splitlines()
         assert {json.loads(row)["metrics"]["adb_serial"] for row in rows} == {"a", "b"}

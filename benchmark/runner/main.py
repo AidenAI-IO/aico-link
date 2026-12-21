@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -769,6 +770,15 @@ def _cmd_run_auto_agent_setup_inner(
         )
 
 
+    def stop_pooled_agent(job: Job, runner_log: Path) -> None:
+        project = daemon_compose_project(job)
+        try:
+            stop_daemon_project(project)
+        except subprocess.TimeoutExpired:
+            # Compose may still be removing the network under load.
+            append_log(runner_log, "Compose shutdown timed out, retrying once")
+            stop_daemon_project(project)
+
     def run_unit(unit: TaskRunUnit):
         progress = f"{unit.index}/{total_runs}"
         art_dir = run_dir / "tasks" / unit.task.id / (
@@ -1025,18 +1035,20 @@ def _cmd_run_auto_agent_setup_inner(
             )
         finally:
             try:
-                # No worker may keep operating a lease after it is released.
                 if pool is not None:
-                    stop_daemon_project(daemon_compose_project(job))
+                    # The per-task server shuts down before the lock is released,
+                    # even when a failed teardown quarantines this emulator.
+                    try:
+                        stop_pooled_agent(job, runner_log)
+                    finally:
+                        call_environment_release(environment_url, task_id=route_id)
                 else:
                     stop_daemon_compose(job)
-                if environment_url:
-                    try:
-                        call_environment_release(environment_url, task_id=route_id)
-                    except ResetError as exc:
-                        if pool is not None:
-                            raise
-                        print(f"warning: failed to release environment task route for {route_id}: {exc}", file=sys.stderr, flush=True)
+                    if environment_url:
+                        try:
+                            call_environment_release(environment_url, task_id=route_id)
+                        except ResetError as exc:
+                            print(f"warning: failed to release environment task route for {route_id}: {exc}", file=sys.stderr, flush=True)
             except Exception as exc:
                 if pool is None or completed_result is None:
                     raise
