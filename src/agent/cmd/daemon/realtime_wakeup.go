@@ -1518,6 +1518,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	sessionConfig.Instructions = agent.RealtimeProviderInstructions(sessionConfig.Instructions, now, sessionTimezone, bridge.CompanionAppSummary())
 	providerName := realtimeProviderType(cfg)
 	history := buildRealtimeContext(userContext.MessageListDump().Messages, tasks, now, sessionTimezone)
+	failures, settleFailures := agent.ServiceFailureContext(tasks)
+	if failures != "" {
+		history.Reference = strings.TrimSpace(history.Reference + "\n\n" + failures)
+	}
 	replay := history.Prepare(providerName, &sessionConfig)
 	logging.Infof("agent", "realtime", "Connecting: provider=%s model=%s region=%s workspace_configured=%t endpoint_override=%t",
 		providerName, cfg.VoiceModel.Model, cfg.VoiceModel.Region, cfg.VoiceModel.WorkspaceID != "", cfg.VoiceModel.Endpoint != "")
@@ -1572,6 +1576,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if err := session.ContextReplayer.ReplayContext(ctx, replay); err != nil {
 			return markRealtimeProviderFailure(fmt.Errorf("restore realtime user context: %w", err))
 		}
+	}
+	// A provider may omit oversized reference blocks or lack replay support.
+	if settleFailures != nil && (strings.Contains(sessionConfig.Instructions, failures) || (len(replay) > 0 && session.ContextReplayer != nil)) {
+		settleFailures()
 	}
 	if textOnly && !supportsText {
 		// Checked before the chat bridge opens, so the waiting request is

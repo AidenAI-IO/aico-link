@@ -1453,9 +1453,20 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// append user message to context manager
 	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
-	appended, err := cm.AppendMessagesWithResult([]messages.Message{userMessage})
+	var turn []messages.Message
+	var settleFailures func()
+	if req.Worker == nil && r.userController != nil {
+		if notice, settle := ServiceFailureContext(r.WorkerTasks()); notice != "" {
+			turn = append(turn, messages.Message{Role: messages.MessageRoleNotice, Content: notice})
+			settleFailures = settle
+		}
+	}
+	appended, err := cm.AppendMessagesWithResult(append(turn, userMessage))
 	if err != nil {
 		return RunResult{}, err
+	}
+	if settleFailures != nil {
+		settleFailures()
 	}
 	if streamCallbackHandler != nil && streamCallbackHandler.streamEmitter != nil {
 		contextRole := "backend"
