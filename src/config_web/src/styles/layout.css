@@ -492,6 +492,13 @@
   padding: 0;
 }
 
+.local-application__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-xs);
+}
+
 .local-application--failed .ds-inline-status__detail {
   overflow-wrap: anywhere;
 }

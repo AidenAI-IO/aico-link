@@ -81,6 +81,18 @@ it.each([
     );
     expect(screen.getByText('Agent 未运行或正在重启，暂时无法读取，请稍后重试。')).toBeTruthy();
     expect(screen.queryByText(/dial tcp/)).toBe(null);
+    // A failed apply that still needs a reboot offers the reboot as well.
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        reboot_required: true,
+        error: 'Rejected',
+      }),
+    );
+    expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    if (local || container) expect(screen.queryByRole('button', { name: '重启设备' })).toBe(null);
+    else expect(screen.getByRole('button', { name: '重启设备' })).toBeTruthy();
     act(() => value.resources.application.publish(applied));
     expect(screen.queryByRole('status')).toBe(null);
     await act(() => value.resources.application.refresh());
