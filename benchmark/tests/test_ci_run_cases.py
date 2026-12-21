@@ -563,7 +563,7 @@ def test_run_json_terminates_environment_startup_process_group_on_timeout(
     assert captured["terminated"] is not None
 
 
-@pytest.mark.parametrize("device_count,basic_workers", [(1, 1), (5, 1), (6, 2)])
+@pytest.mark.parametrize("device_count,basic_workers", [(1, 1), (5, 1), (6, 2), (8, 2)])
 def test_adb_cases_lease_disjoint_devices_outside_container_slots(
     monkeypatch, tmp_path, device_count, basic_workers,
 ):
@@ -574,6 +574,8 @@ def test_adb_cases_lease_disjoint_devices_outside_container_slots(
                       target_platform="android", max_concurrency=2)
     narrow = _case("narrow", "adb")
     cases = (basic, narrow, _case("memory", "isolated"), wide)
+    if device_count == 8:
+        cases += (_case("text", "adb"), _case("text-bridge", "adb"))
     in_use: set[str] = set()
     leases: dict[str, list[str]] = {}
     lock = threading.Lock()

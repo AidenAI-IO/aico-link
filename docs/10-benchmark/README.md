@@ -704,8 +704,8 @@ repository setting. If neither is set, the workflow uses `1`. The report derives
 ADB cases need a booted Android device or emulator reachable from the runner
 host. Set `BENCHMARK_ANDROID_SERIAL` to its adb serial, for example
 `emulator-5554`, or to a comma-separated list such as
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564` to give ADB cases a
-device pool; the workflow passes it to the runner as `ANDROID_SERIAL`. Each
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568`.
+The workflow passes the pool to the runner as `ANDROID_SERIAL`. Each
 pooled device must be a separate emulator with the same system image and the
 same root, Aico App, and SystemUI readiness as a single device. When
 `adb` is not already on the runner's `PATH`, the workflow uses
@@ -857,12 +857,12 @@ job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks
 capacity again when it includes MobileGym tasks.
 
-Isolated and MobileGym cases share six CI slots. ADB cases
-use a separate device pool, and external hardware cases share an exclusive
-lock. With six healthy emulators, `adb_android_builtin_apps` leases three,
-`adb_android_basic` leases two, and Bridge capabilities can start on the
-sixth. With fewer than six healthy devices, basic uses one so that Bridge
-capabilities can still start immediately on a five-device pool.
+Isolated and MobileGym cases share eight CI slots. ADB cases use a separate
+device pool, and external hardware cases share an exclusive lock. With eight
+healthy emulators, all five ADB cases can start together. Built-in apps leases
+three devices, basic leases two, and Bridge capabilities and the two text-editing
+cases each lease one. With fewer than six healthy devices, basic uses one so
+that Bridge capabilities can still start immediately on a five-device pool.
 
 Each run is published to Langfuse as soon as its case finishes, while later
 cases still run, and is marked as published. The separate publish step after

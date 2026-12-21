@@ -539,7 +539,7 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 
 ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android 设备或模拟器。将 `BENCHMARK_ANDROID_SERIAL`
 设为其 adb 序列号，例如 `emulator-5554`；或设为逗号分隔的列表，例如
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564`，为 ADB 用例提供一个设备池；
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568`。
 工作流会将其作为 `ANDROID_SERIAL` 传给 runner。池中的每台设备都必须是独立的模拟器，且具有与单台设备相同的系统镜像，
 以及相同的 root、Aico App 和 SystemUI 就绪状态。当 `adb` 不在 runner 的 `PATH` 中时，工作流会使用
 `<sdk>/platform-tools/adb`，其中 `<sdk>` 是可选的 `BENCHMARK_ANDROID_SDK_DIR` 变量，默认为 `~/android-sdk`。
@@ -632,9 +632,9 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 MobileGym 用例会标记为环境失败，整批结果显示未完成，其他用例仍会运行。
 门禁重试中如果包含 MobileGym 任务，工作流会再次检查容量。
 
-CI 最多同时运行六个 isolated 和 MobileGym 用例。ADB 用例使用独立的设备池，外部硬件用例共享一把互斥锁。
-当六台模拟器通过健康检查时，`adb_android_builtin_apps` 租用三台，`adb_android_basic` 租用两台，
-Bridge 能力测试可以在第六台上同时启动。通过健康检查的设备不足六台时，基础操作只使用一台，
+CI 最多同时运行八个 isolated 和 MobileGym 用例。ADB 用例使用独立的设备池，外部硬件用例共享一把互斥锁。
+当八台模拟器通过健康检查时，五个 ADB 用例可以同时启动。内置 App 测试租用三台，基础操作租用两台，
+Bridge 能力测试和两种文本编辑用例各租用一台。通过健康检查的设备不足六台时，基础操作只使用一台，
 这样即使只有五台可用，Bridge 能力测试也可以立即启动。
 
 每次运行在其用例结束后会立即发布到 Langfuse（此时后续用例仍在运行），并被标记为已发布。用例结束后的独立发布步骤只发布没有该标记的运行，
