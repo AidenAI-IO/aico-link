@@ -5,6 +5,7 @@ import { startConnectionHeartbeat } from './connectionHeartbeat';
 import { createPortal } from 'react-dom';
 import { postToHost } from '../lib/host';
 import { useExpectedRestart, type RestartKind } from '../lib/expectedRestart';
+import { useRestartProgressShown } from '../components/overlays';
 import type { TextSpec } from '../types';
 
 export type HostConnectionState = 'connected' | 'disconnected';
@@ -65,6 +66,7 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
   const heartbeatDisconnected = useRef(false);
   const guardRef = useRef<HTMLDivElement>(null);
   const expectedRestart = useExpectedRestart();
+  const restartProgressShown = useRestartProgressShown();
 
   useEffect(() => {
     const readState = (event: Event) => (event as CustomEvent<HostConnectionState>).detail;
@@ -103,8 +105,11 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     postToHost({ type: 'aico_connection_state', connected: !disconnected });
   }, [disconnected]);
 
+  // A restart's own progress dialog covers the drop; one dialog, not two.
+  const shown = disconnected && !restartProgressShown;
+
   useEffect(() => {
-    if (!disconnected || !guardRef.current) return;
+    if (!shown || !guardRef.current) return;
     const guard = guardRef.current;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -129,9 +134,9 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
       });
       if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [disconnected]);
+  }, [shown]);
 
-  if (!disconnected) return null;
+  if (!shown) return null;
   const copy = COPY[expectedRestart || 'disconnected'];
   return createPortal(
     <div
