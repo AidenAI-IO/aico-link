@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 )
 
 type playbackVolumeClient interface {
@@ -14,6 +15,7 @@ type playbackVolumeClient interface {
 // AudioVolumeTool gets or sets audio_service playback volume.
 type AudioVolumeTool struct {
 	client playbackVolumeClient
+	mu     sync.Mutex
 }
 
 func NewAudioVolumeTool(socketPath string) *AudioVolumeTool {
@@ -44,10 +46,18 @@ func (t *AudioVolumeTool) Call(ctx context.Context, input string) (string, error
 		}
 	}
 
+	if args.Volume != nil && (*args.Volume < 0 || *args.Volume > 100) {
+		return toolErrorResultString(ctx, CodeInvalidArguments, "volume must be between 0 and 100"), nil
+	}
+
+	// The service serializes writes, but set and readback are separate requests.
+	// Keep other callers of this tool from changing the volume between them.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if args.Volume != nil {
-		if *args.Volume < 0 || *args.Volume > 100 {
-			return toolErrorResultString(ctx, CodeInvalidArguments, "volume must be between 0 and 100"), nil
-		}
 		if err := t.client.SetPlaybackVolume(*args.Volume); err != nil {
 			return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
 		}

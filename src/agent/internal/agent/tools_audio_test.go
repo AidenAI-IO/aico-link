@@ -56,6 +56,19 @@ func TestAudioVolumeToolSet(t *testing.T) {
 	}
 }
 
+func TestAudioVolumeToolConcurrentReadback(t *testing.T) {
+	tool := &AudioVolumeTool{client: &fakePlaybackVolumeClient{}}
+	for _, input := range []string{`{"volume":20}`, `{"volume":80}`} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			out, err := tool.Call(t.Context(), input)
+			if err != nil || out != input {
+				t.Fatalf("set %s, read back %q, err = %v", input, out, err)
+			}
+		})
+	}
+}
+
 func TestAudioVolumeToolRejectsOutOfRange(t *testing.T) {
 	client := &fakePlaybackVolumeClient{volume: 55}
 	tool := &AudioVolumeTool{client: client}

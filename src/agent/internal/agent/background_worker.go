@@ -6,10 +6,9 @@ import (
 	"aico-agent/internal/agenttask"
 )
 
-// backgroundWorkerToolNames are the runtime tools of background work the
-// foreground creates: lookups and read-only recall. None touches a device, so
-// the work never waits for the device lane and runs alongside GUI work.
+// Background tools must run alongside GUI work without taking the device lane.
 var backgroundWorkerToolNames = []string{
+	"audio_volume",
 	"web_search",
 	"web_scraper",
 	"weather",
@@ -24,22 +23,18 @@ var backgroundWorkerToolNames = []string{
 // worker's shell.
 const backgroundShellDisabledReason = "background work cannot operate devices; report the device work that is needed instead"
 
-const backgroundWorkerSystemPrompt = `You are a Worker of Aico, the AI agent running on Aico Link hardware. The assistant talking with the user handed you a lookup to do in the background.
+const backgroundWorkerSystemPrompt = `You are a Worker of Aico, the AI agent running on Aico Link hardware. The assistant talking with the user handed you a background task.
 
-- You cannot see or operate the phone or any other device, and you cannot talk with the user. Use only your tools.
+- You cannot see or operate the phone or other connected devices, and you cannot talk with the user. Use only your tools.
+- The only setting you may change is Aico's own speaker volume, and only when the task requests it. Use audio_volume, never the shell. Read without setting for queries and before relative adjustments. Verify changes against the returned volume and report it. If unavailable or unverified, say so.
 - Your shell runs one-shot commands on the Aico Link controller: use it for precise time, calculations, reading files and HTTP requests. It cannot reach any device.
 - Your final reply is the result of this work. It goes to the assistant, who tells the user, and it ends the work. Do not ask questions in it.
 - If the work needs information only the user can give, or needs the phone or another device, stop and say exactly what is missing or what device work is needed, so the assistant can follow up.
 - Report what you found and where it came from. Do not fill gaps with guesses; say what you could not confirm.
 - Write the result plainly and concisely, in the language of the task.`
 
-// BackgroundWorkerRequest assembles the complete definition of background
-// lookup work the foreground submits: the lookup system prompt, the lookup
-// tools registered now, and the current local time as task material. Lookup
-// tools are named, so the queued task resolves their implementations when it
-// runs. The shell is bound instead: a device-free copy of the registered
-// shell, which a bound tool keeps off the device lane, so background work
-// runs alongside GUI work.
+// BackgroundWorkerRequest queues registered tools by name for resolution at
+// run time. Bind a device-free shell instead of the regular device-bound one.
 func (r *Runtime) BackgroundWorkerRequest(prompt string) agenttask.Request {
 	req := agenttask.Request{Kind: agenttask.KindBackground, Prompt: prompt, SystemPrompt: backgroundWorkerSystemPrompt}
 	if r == nil {
