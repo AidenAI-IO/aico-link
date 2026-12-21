@@ -151,17 +151,10 @@ jobs:
         uses: docker/setup-buildx-action@v3
         with:
           driver: docker
-      - name: Connect to MobileGym
-        id: phone
-        if: ${{ !vars.MOBILEGYM_PHONE_API_URL }}
-        env:
-          MOBILEGYM_SSH_KEY: ${{ secrets.MOBILEGYM_SSH_KEY }}
-          MOBILEGYM_SSH_KNOWN_HOSTS: ${{ secrets.MOBILEGYM_SSH_KNOWN_HOSTS }}
-        run: bash benchmark/ci/mobilegym_tunnel.sh
       - name: Prepare benchmark images
         working-directory: benchmark
         env:
-          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL }}
           MOBILEGYM_API_KEY: ${{ secrets.MOBILEGYM_API_KEY }}
         run: >-
           uv run python -m ci.prepare_images
@@ -171,7 +164,7 @@ jobs:
       - name: Run agent experiment
         working-directory: benchmark
         env:
-          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL || steps.phone.outputs.url }}
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL }}
           MOBILEGYM_API_KEY: ${{ secrets.MOBILEGYM_API_KEY }}
         run: >-
           uv run python -m ci.run_experiment
@@ -182,11 +175,6 @@ jobs:
           --runs-dir "runs/$RUN_ID"
           --run-id "$RUN_ID"
           --daemon-image "$DAEMON_IMAGE"
-      - name: Close the MobileGym tunnel
-        if: ${{ always() && steps.phone.outputs.stop != '' }}
-        env:
-          STOP: ${{ steps.phone.outputs.stop }}
-        run: touch "$STOP"
       - name: Upload experiment reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

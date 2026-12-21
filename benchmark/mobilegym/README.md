@@ -18,8 +18,8 @@ bridge URL. Keep the service key out of command lines, reports and Agent setting
 Aico Link never builds, starts or stops the phone service. For deployment or
 local service development, follow the MobileGym
 [service guide](https://github.com/AidenAI-IO/mobilegym/blob/main/service/README.md).
-Keep the API private. Use a tunnel or an authenticated HTTPS proxy between
-hosts. For comparable runs, set `MOBILEGYM_ACTION_DELAY_SEC=1.0` on the server.
+Use a private network or an authenticated HTTPS endpoint between hosts.
+For comparable runs, set `MOBILEGYM_ACTION_DELAY_SEC=1.0` on the server.
 
 ## Start the bridge
 
@@ -59,8 +59,8 @@ never replayed.
 
 ## CI and timing
 
-Benchmark, Agent Experiment and Auto-Improve use the repository secret
-`MOBILEGYM_API_KEY` and either an SSH tunnel or a private API URL (see below).
+Benchmark, Agent Experiment and Auto-Improve connect directly to the phone API
+using the repository variable `MOBILEGYM_PHONE_API_URL` and secret `MOBILEGYM_API_KEY`.
 Auto-Improve can reproduce daemon-only cases on earlier revisions whose
 image preparer requires a MobileGym log path. MobileGym cases require a
 revision with the standalone bridge. Auto-Improve rejects legacy simulator
@@ -143,30 +143,24 @@ captures its own frames, while direct tools still return their usual results.
 
 Deploy the persistent service using the MobileGym
 [service guide](https://github.com/AidenAI-IO/mobilegym/blob/main/service/README.md#operate-a-persistent-instance).
-Leave the API on host loopback. Store its client key in the Aico Link secret
-`MOBILEGYM_API_KEY`. Keep deployment credentials off the benchmark runner.
+Configure these settings in the Aico Link repository under **Settings → Secrets
+and variables → Actions**.
 
-For a separate host, leave the Aico Link variable `MOBILEGYM_PHONE_API_URL`
-unset. Configure these Aico Link repository secrets.
+- Set the variable `MOBILEGYM_PHONE_API_URL` to the API root reachable from
+  `aiden-hosted-02`, without `/v1`. Use a private address restricted to the runner
+  or an HTTPS endpoint with a trusted certificate. A loopback address works only
+  when the runner and service share the same host.
+- Set the secret `MOBILEGYM_API_KEY` to the service's client key. Keep deployment
+  credentials off the benchmark runner.
 
-- `MOBILEGYM_SSH_KEY` is a dedicated OpenSSH private key for `mg-benchmark`.
-  Restrict this account to local forwarding to `127.0.0.1:9090` and disable
-  shell sessions, remote forwarding and Unix socket forwarding.
-- `MOBILEGYM_SSH_KNOWN_HOSTS` is a single verified known_hosts line of the
-  form `hostname ssh-ed25519 public-key`. Use a plain hostname or IPv4 address
-  reachable on port 22. Verify the host fingerprint out of band.
-
-The job opens a loopback port on the runner, checks the service version and
-closes the tunnel after the last pass. A supervisor reconnects on the same
-port if SSH exits. A temporary SSH agent holds the forwarding identity in
-memory until shutdown. Calls in flight during a disconnect can still fail.
-For a runner on the same host, or an existing private network, set `MOBILEGYM_PHONE_API_URL` to the reachable API
-root instead. A direct URL takes precedence and skips the SSH step.
+From the runner, check that `GET /health` returns `api_version: 1` and that
+`GET /v1/capacity` succeeds with the client key. The service uses HTTP by
+default. Keep its port closed to the public internet.
 
 To verify a switch, dispatch Benchmark with `validation_only`, one repeat and
 `suites/mobilegym_scroll_regression.json`. Confirm the reported
 `mobilegym_commit` and that the leases are released. For a move, provision
-and check the new host before changing the secrets between jobs. Keep the
+and check the new host before updating the URL and key between jobs. Keep the
 old host running until its last lease closes.
 
 ## Test definitions

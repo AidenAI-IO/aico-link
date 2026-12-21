@@ -541,10 +541,10 @@ case whose environment is `isolated`, `mobilegym`, or `adb` and whose catalog
 and the built-in app case on the runner's configured Android emulator. ADB cases remain available through
 the manual `hardware` profile and lease devices from the same Android device
 pool in every profile. The `all` profile runs each catalog case once, without duplication.
-MobileGym cases require `MOBILEGYM_API_KEY`. With no `MOBILEGYM_PHONE_API_URL`
-variable, the job uses `MOBILEGYM_SSH_KEY` and `MOBILEGYM_SSH_KNOWN_HOSTS` to
-forward a private loopback port to the deployment host. A direct API URL
-skips the tunnel. The bridge reads the service commit from
+MobileGym cases connect directly to the phone service. Set the repository
+variable `MOBILEGYM_PHONE_API_URL` to the API root reachable from the runner
+without `/v1` and set the repository secret `MOBILEGYM_API_KEY` to the client key.
+Use a private network or HTTPS. The bridge reads the service commit from
 `/health` and the runner records it as `mobilegym_commit` in `manifest.json`.
 Only ADB cases that use the Android Phone Bridge require the Aico App APK.
 MobileGym simulates the app in the local bridge and leaves ADB devices untouched.
@@ -689,7 +689,7 @@ below.
   `BENCHMARK_AICO_APP_IOS_ENVIRONMENT_URL`, and
   `BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL`.
 - Secrets: `BENCHMARK_AGENT_API_KEY`, `BENCHMARK_JUDGE_API_KEY`, `MOBILEGYM_API_KEY`,
-  `MOBILEGYM_SSH_KEY`, `MOBILEGYM_SSH_KNOWN_HOSTS`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY`.
+  `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY`.
 
 The realtime collaboration suite also uses the `BENCHMARK_REALTIME_*`
 settings described in

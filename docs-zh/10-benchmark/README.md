@@ -434,9 +434,9 @@ Actions 摘要会提供仪表盘链接。
 且目录中 `runnable` 标志为 true 的所有用例。这包括两组 ADB 对比（四个用例），以及在 runner 所配置的 Android
 模拟器上运行的内置 App 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
 Android 设备池租用设备。`all` profile 会将每个目录用例各运行一次，不会重复。
-MobileGym 用例需要设置仓库密钥 `MOBILEGYM_API_KEY`。未设置变量 `MOBILEGYM_PHONE_API_URL` 时，
-工作流使用 `MOBILEGYM_SSH_KEY` 和 `MOBILEGYM_SSH_KNOWN_HOSTS` 将本机回环端口转发到部署主机。
-指定 API 地址后会直接连接并跳过隧道。
+MobileGym 用例直接连接手机服务。将仓库变量 `MOBILEGYM_PHONE_API_URL` 设为 runner 可访问的
+API 根地址（不含 `/v1`），并将客户端密钥存入仓库密钥 `MOBILEGYM_API_KEY`。
+请使用私有网络或 HTTPS。
 桥接进程从 `/health` 读取服务版本，运行器将其记录在 `manifest.json` 的 `mobilegym_commit` 字段。
 只有使用 Android Phone Bridge 的 ADB 用例需要安装 Aico App APK。MobileGym 在本地桥接进程中模拟
 App，无需操作 ADB 设备。手动运行时启用 `validation_only` 会跳过 Langfuse 遥测和发布，
@@ -529,7 +529,7 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
   `BENCHMARK_AICO_APP_IOS_ENVIRONMENT_URL` 和
   `BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL`。
 - Secrets：`BENCHMARK_AGENT_API_KEY`、`BENCHMARK_JUDGE_API_KEY`、`MOBILEGYM_API_KEY`、
-  `MOBILEGYM_SSH_KEY`、`MOBILEGYM_SSH_KNOWN_HOSTS`、`LANGFUSE_PUBLIC_KEY` 和 `LANGFUSE_SECRET_KEY`。
+  `LANGFUSE_PUBLIC_KEY` 和 `LANGFUSE_SECRET_KEY`。
 
 实时协作套件还会使用
 [实时协作基准测试](./realtime-text-collaboration.md#ci)中所述的 `BENCHMARK_REALTIME_*` 设置。

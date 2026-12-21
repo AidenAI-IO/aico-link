@@ -38,7 +38,7 @@ def mobilegym_capacity(url: str, key: str) -> int:
     """Return total phone slots. A busy service can have zero free slots."""
     validate_service(url, key)
     try:
-        # A new tunnel or container may take a few seconds to accept traffic.
+        # A restarting phone service may take a few seconds to accept traffic.
         # Only repeat the read on transport errors, never on bad credentials.
         for attempt in range(6):
             try:
