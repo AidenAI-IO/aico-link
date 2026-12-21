@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from ci import run_case as run_case_module
 from ci import run_cases as run_cases_module
 from ci.plan import SuiteCase
+from runner.adb_pool import AndroidPool, android_serials
 
 
 def _case(case_id: str, environment: str) -> SuiteCase:
@@ -443,12 +445,13 @@ def test_setup_report_failure_does_not_abort_independent_cases(monkeypatch, tmp_
     assert outcomes[1].ok
 
 
-@pytest.mark.parametrize("bridge_enabled", [False, True])
+@pytest.mark.parametrize("bridge_enabled, pooled", [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_run_case_terminates_the_runner_process_group_on_timeout(
     monkeypatch,
     tmp_path: Path,
     bridge_enabled: bool,
+    pooled: bool,
     cleanup_fails: bool,
 ) -> None:
     case = SuiteCase(
@@ -503,7 +506,8 @@ def test_run_case_terminates_the_runner_process_group_on_timeout(
     returncode = run_case_module.run_case(
         case,
         run_id="ci-timeout",
-        environment={"ANDROID_SERIAL": "emulator-5554"},
+        environment={"ANDROID_SERIAL": "a,b" if pooled else "emulator-5554"},
+        adb_pool_dir=str(tmp_path) if pooled else None,
         log_path=tmp_path / "case.log",
         timeout_seconds=1,
     )
@@ -511,9 +515,14 @@ def test_run_case_terminates_the_runner_process_group_on_timeout(
     assert returncode == 1
     assert captured["kwargs"]["start_new_session"] is True
     assert captured["terminated"] is not None
-    assert cleanup_events == (
-        [("network", "emulator-5554"), "service"] if bridge_enabled else ["service"]
-    )
+    if pooled:
+        assert not cleanup_events  # A sibling can still be using either device.
+        assert "--adb-pool-phone-bridge" in captured["command"]
+        assert "--android-phone-bridge-serial" not in captured["command"]
+    else:
+        assert cleanup_events == (
+            [("network", "emulator-5554"), "service"] if bridge_enabled else ["service"]
+        )
     assert captured["cleanup_command"] == [
         "docker",
         "compose",
@@ -563,50 +572,57 @@ def test_run_json_terminates_environment_startup_process_group_on_timeout(
     assert captured["terminated"] is not None
 
 
-@pytest.mark.parametrize("device_count,basic_workers", [(1, 1), (5, 1), (6, 2), (8, 2)])
-def test_adb_cases_lease_disjoint_devices_outside_container_slots(
-    monkeypatch, tmp_path, device_count, basic_workers,
-):
-    pool = [f"emulator-{5554 + 2 * i}" for i in range(device_count)]
-    wide = SuiteCase(id="wide", suite="suites/wide.json", environment="adb",
-                     target_platform="android", max_concurrency=3)
-    basic = SuiteCase(id="adb_android_basic", suite="suites/basic.json", environment="adb",
-                      target_platform="android", max_concurrency=2)
-    narrow = _case("narrow", "adb")
-    cases = (basic, narrow, _case("memory", "isolated"), wide)
-    if device_count == 8:
-        cases += (_case("text", "adb"), _case("text-bridge", "adb"))
-    in_use: set[str] = set()
-    leases: dict[str, list[str]] = {}
-    lock = threading.Lock()
-    # With enough devices every case overlaps, even with one container slot.
-    everyone_started = threading.Barrier(len(cases) if device_count >= 5 else 1, timeout=2)
+def test_adb_suites_reuse_devices_before_a_sibling_finishes(monkeypatch, tmp_path):
+    cases = (_case("slow", "adb"), _case("bridge", "adb"), _case("memory", "isolated"))
+    everyone_started = threading.Barrier(len(cases), timeout=5)
+    both_busy = threading.Event()
+    reused = threading.Event()
+    leased = {}
 
-    def fake_run_case(case, *, run_id, environment, log_path, timeout_seconds):
-        leased = environment["ANDROID_SERIAL"].split(",") if case.environment == "adb" else []
-        with lock:
-            assert not in_use & set(leased)
-            in_use.update(leased)
-            leases[case.id] = leased
-        if case.id == basic.id:
-            assert case.max_concurrency == basic_workers
+    def fake_run_case(case, *, environment, adb_pool_dir=None, **kwargs):
         everyone_started.wait()
-        with lock:
-            in_use.difference_update(leased)
+        if case.environment != "adb":
+            assert adb_pool_dir is None
+            return 0
+        pool = AndroidPool(Path(adb_pool_dir), android_serials(environment))
+        if case.id == "slow":
+            with pool.lease("long") as leased["long"]:
+                with pool.lease("short") as leased["short"]:
+                    both_busy.set()
+                assert reused.wait(timeout=5)
+        else:
+            assert both_busy.wait(timeout=5)
+            with pool.lease("next") as leased["next"]:
+                reused.set()
         return 0
 
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
     monkeypatch.setattr(run_cases_module, "run_case", fake_run_case)
-
     outcomes = run_cases_module.run_cases(
-        cases, run_id_prefix="ci-test", environment={"ANDROID_SERIAL": ",".join(pool)}, max_parallel=1,
+        cases, run_id_prefix="ci-test", environment={"ANDROID_SERIAL": "a, a, b"}, max_parallel=1,
     )
-
     assert all(outcome.ok for outcome in outcomes)
-    assert len(leases["wide"]) == min(3, device_count)
-    assert len(leases[basic.id]) == basic_workers
-    assert len(leases["narrow"]) == 1
-    assert set().union(*leases.values()) == set(pool)
+    assert leased["long"] != leased["short"] == leased["next"]
+
+
+def test_interrupted_adb_worker_does_not_return_a_dirty_device(tmp_path):
+    # os._exit drops the process lock without running context-manager cleanup.
+    child = subprocess.run([sys.executable, "-c", """
+import os, sys
+from pathlib import Path
+from runner.adb_pool import AndroidPool
+with AndroidPool(Path(sys.argv[1]), ["a"]).lease("crash"):
+    os._exit(23)
+""", str(tmp_path)], timeout=10)
+    assert child.returncode == 23
+    pool = AndroidPool(tmp_path, ["a", "b"])
+    with pytest.raises(ValueError, match="cleanup"):
+        with pool.lease("next") as serial:
+            assert serial == "b"
+            raise ValueError("cleanup failed")
+    with pytest.raises(RuntimeError, match="quarantined"):
+        with pool.lease("last"):
+            pytest.fail("no clean devices remain")
 
 
 def test_each_run_is_published_as_soon_as_its_case_finishes(monkeypatch, tmp_path):

@@ -2287,6 +2287,8 @@ def test_auto_agent_setup_caps_environment_concurrency(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("second", "second_platform", "accepted"), [
     ("http://127.0.0.1:19091", "android", True),
+    ("pool", "android", True),
+    ("phone-pool", "android", True),
     # Tasks could land on either bridge, so both must serve the same platform.
     ("http://127.0.0.1:19091", "ios", False),
     # The same bridge twice would let two workers lease one device at once.
@@ -2347,10 +2349,33 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
     monkeypatch.setattr(webui, "start_daemon_logs", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "stop_daemon_compose", lambda *args, **kwargs: None)
 
+    pooled = second in {"pool", "phone-pool"}
+    args = ["--environment-url", first, "--additional-environment-url", second]
+    if pooled:
+        monkeypatch.setenv("ANDROID_SERIAL", "a,b,a")
+        monkeypatch.setattr(webui, "stop_daemon_project", lambda project: None)
+        args = ["--adb-pool-dir", str(tmp_path)]
+        if second == "phone-pool":
+            args.append("--adb-pool-phone-bridge")
+        local = threading.local()
+
+        @contextmanager
+        def task_environment(serial, phone_bridge):
+            assert phone_bridge == (second == "phone-pool")
+            local.serial = serial
+            yield first if serial == "a" else second
+
+        @contextmanager
+        def connect(serial, port, client):
+            assert serial == local.serial
+            yield
+
+        monkeypatch.setattr(main, "task_environment", task_environment)
+        monkeypatch.setattr(main, "connected_android_phone_bridge", connect)
+
     rc = main.cli([
         "run", "--suite", str(suite_path), "--out", str(tmp_path / "runs"), "--run-id", "pool-run",
-        "--environment-url", first, "--additional-environment-url", second,
-        "--target-platform", "android", "--auto-agent-setup", "--no-judge",
+        *args, "--target-platform", "android", "--auto-agent-setup", "--no-judge",
     ])
 
     if not accepted:
@@ -2363,8 +2388,13 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
     assert manifest["concurrency"] == 2
     # A broken overlap barrier would turn tasks into skipped results.
     assert manifest["totals"]["passed"] == 4 and manifest["totals"]["skipped"] == 0
-    assert manifest["environment_url"] == first
-    assert manifest["additional_environment_urls"] == [second]
+    if pooled:
+        assert manifest["execution_environment"] == ("adb_aidenbridge" if second == "phone-pool" else "adb")
+        rows = (tmp_path / "runs" / "pool-run" / "results.jsonl").read_text().splitlines()
+        assert {json.loads(row)["metrics"]["adb_serial"] for row in rows} == {"a", "b"}
+    else:
+        assert manifest["environment_url"] == first
+        assert manifest["additional_environment_urls"] == [second]
 
 
 def test_auto_agent_setup_rejects_negative_max_concurrency_before_setup(monkeypatch, tmp_path, capsys):

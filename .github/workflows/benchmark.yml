@@ -489,6 +489,9 @@ jobs:
             echo "No usable Android device among ${serials[*]}" >&2
             exit 1
           fi
+          # Keep interrupted leases quarantined across the gate retry too.
+          pool_dir="$(mktemp -d "$RUNNER_TEMP/benchmark-adb.XXXXXXXX")"
+          echo "BENCHMARK_ADB_POOL_DIR=$pool_dir" >> "$GITHUB_ENV"
           # Later steps and the case driver use only the usable devices.
           echo "serials=$(IFS=','; echo "${ready[*]}")" >> "$GITHUB_OUTPUT"
           echo "Android device pool: ${ready[*]}" >> "$GITHUB_STEP_SUMMARY"

@@ -6,10 +6,9 @@ time. Fanning out here collapses that setup to once per job and overlaps the
 cases that are genuinely independent: run directories, container names and
 published ports are all keyed by run id.
 
-Container-backed cases share a bounded pool of slots. ADB cases lease Android
-devices from a pool instead, so they never use a container slot: the runner
-may host several emulators, and an ADB case can spread its tasks over more than
-one. External hardware cannot be shared, so those cases run one at a time.
+Container-backed cases share a bounded pool of slots. Each ADB task leases
+one device from a separate pool shared across suite processes.
+External hardware cannot be shared, so those cases run one at a time.
 """
 
 from __future__ import annotations
@@ -22,8 +21,10 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -36,43 +37,13 @@ from ci.plan import (
 )
 from ci.prepare_images import mobilegym_capacity
 from ci.publish_langfuse import DEFAULT_RUN_TIMEOUT_SEC, publish_run
-from ci.run_case import MOBILEGYM_VERSION_MIXED, _incomplete_run_reasons, android_serials, mixed_mobilegym_run, run_case
+from ci.run_case import MOBILEGYM_VERSION_MIXED, _incomplete_run_reasons, mixed_mobilegym_run, run_case
+from runner.adb_pool import android_serials
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
 # Set to "0" by the workflow when the shared Aico App install failed.
 AIDENBRIDGE_READY_ENV = "AIDENBRIDGE_READY"
-
-
-class DevicePool:
-    """Lease whole groups of ADB serials to cases first come, first served."""
-
-    def __init__(self, serials: list[str]) -> None:
-        self._free = list(serials)
-        self.size = len(serials)
-        self._waiting: collections.deque[object] = collections.deque()
-        self._changed = threading.Condition()
-
-    def acquire(self, count: int) -> list[str]:
-        count = min(max(1, count), self.size)
-        if count == 0:
-            return []
-        ticket = object()
-        with self._changed:
-            self._waiting.append(ticket)
-            self._changed.wait_for(
-                lambda: self._waiting[0] is ticket and len(self._free) >= count
-            )
-            self._waiting.popleft()
-            leased, self._free = self._free[:count], self._free[count:]
-            # The next waiter may fit in what is left.
-            self._changed.notify_all()
-            return leased
-
-    def release(self, serials: list[str]) -> None:
-        with self._changed:
-            self._free.extend(serials)
-            self._changed.notify_all()
 
 
 @dc.dataclass(frozen=True)
@@ -241,7 +212,7 @@ def run_cases(
     # Shared phones and Macs cannot serve two cases at once. ADB cases lease
     # emulators from the pool instead; container-backed ones touch neither.
     external_lock = threading.Lock()
-    devices = DevicePool(android_serials(environment))
+    devices = android_serials(environment)
     # A service may have fewer phones than this job can run in parallel.
     # These local reservations only coordinate siblings. The server arbitrates
     # contention with other workflows and interactive users.
@@ -301,18 +272,12 @@ def run_cases(
             BENCHMARK_ROOT / "runs" / ".ci-case-logs" / run_id / "ci-case.log"
         )
         final_log_path = BENCHMARK_ROOT / "runs" / run_id / "ci-case.log"
-        leased: list[str] = []
-        case_environment = environment
         needs_external = case.environment == "external"
         if needs_external:
             emit(f"WAIT    {case.id} (hardware is exclusive)")
             external_lock.acquire()
-        elif case.environment == "adb" and devices.size:
-            emit(f"WAIT    {case.id} (needs {min(case.max_concurrency, devices.size)} Android device(s))")
-            leased = devices.acquire(case.max_concurrency)
-            case_environment = {**environment, "ANDROID_SERIAL": ",".join(leased)}
         case_started = time.monotonic()
-        on_devices = f", {','.join(leased)}" if leased else ""
+        on_devices = f", {len(devices)} shared devices" if case.environment == "adb" else ""
         if case.environment == "mobilegym":
             on_devices = f", {case.max_concurrency} MobileGym phone(s) reserved"
         emit(f"START   {case.id} ({case.environment}, {case.suite}{on_devices})")
@@ -326,7 +291,8 @@ def run_cases(
                 returncode = run_case(
                     case,
                     run_id=run_id,
-                    environment=case_environment,
+                    environment=environment,
+                    **({"adb_pool_dir": pool_dir} if case.environment == "adb" else {}),
                     log_path=staged_log_path,
                     timeout_seconds=remaining,
                 )
@@ -362,8 +328,6 @@ def run_cases(
         finally:
             if needs_external:
                 external_lock.release()
-            if leased:
-                devices.release(leased)
         outcome_log_path = staged_log_path
         if staged_log_path.is_file():
             try:
@@ -420,15 +384,7 @@ def run_cases(
             ))
         return outcome
 
-    # With five healthy devices, leave one for Bridge capabilities
-    # alongside three for built-in apps and one for basic.
-    hardware = (case for case in cases if case.environment in HARDWARE_ENVIRONMENTS)
-    device_cases = sorted(
-        (dc.replace(case, max_concurrency=1)
-         if case.id == "adb_android_basic" and devices.size < 6 else case
-         for case in hardware),
-        key=lambda case: -case.max_concurrency,
-    )
+    device_cases = [case for case in cases if case.environment in HARDWARE_ENVIRONMENTS]
     # The bridge cannot grow after launch. Reserve phones for the largest
     # workloads before worker timing can affect their allocation.
     pending_phones = _mobilegym_queue(phone_cases, environment.get("BENCHMARK_REPEATS", "").strip())
@@ -439,10 +395,12 @@ def run_cases(
     workers = max(1, min(max_parallel, len(pending_phones) + len(independent)))
     emit(
         f"fan-out: {len(cases)} case(s), up to {workers} container case(s) at a time, "
-        f"{devices.size} Android device(s), {capacity} MobileGym phone(s)"
+        f"{len(devices)} Android device(s), {capacity} MobileGym phone(s)"
     )
     outcomes: list[CaseOutcome] = []
-    with concurrent.futures.ThreadPoolExecutor(
+    job_pool = environment.get("BENCHMARK_ADB_POOL_DIR")
+    pool_context = nullcontext(job_pool) if job_pool else tempfile.TemporaryDirectory(prefix="benchmark-adb-")
+    with pool_context as pool_dir, concurrent.futures.ThreadPoolExecutor(
         max_workers=max(1, len(device_cases)), thread_name_prefix="bench-ci-device"
     ) as device_executor, concurrent.futures.ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="bench-ci"

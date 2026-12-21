@@ -366,7 +366,7 @@ def ensure_emulator_ethernet(serial: str) -> bool:
 
 def remove_board_network(serial: str) -> None:
     """Delete the board veth; deleting one end removes its peer. Missing is fine."""
-    _adb(serial, "shell", f"ip link del {BOARD_NET_INTERFACE} 2>/dev/null; true")
+    _adb(serial, "shell", f"if [ -e /sys/class/net/{BOARD_NET_INTERFACE} ]; then ip link del {BOARD_NET_INTERFACE}; fi")
 
 
 @contextmanager

@@ -278,8 +278,9 @@ The native UI suites contain 40 distinct tasks:
   search, creation, editing, and deletion.
 
 The `adb` and daily `runnable` profiles include basic operations, built-in apps,
-text editing with and without Aico App, and Bridge capabilities. CI can split
-basic operations across two devices when at least six pass validation.
+text editing with and without Aico App, and Bridge capabilities. Each task attempt leases
+one validated emulator. All five cases can reuse any free device, including
+for Phone Bridge tasks. Complete app onboarding on every device in the pool.
 See the [benchmark guide](../../docs/10-benchmark/README.md) for pool setup.
 
 The built-in app tasks share one suite because they use the same setup.

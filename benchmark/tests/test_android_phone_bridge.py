@@ -236,7 +236,7 @@ def test_emulator_board_network_adds_and_always_removes_veth(monkeypatch) -> Non
 
     # Root is established first; the cleanup is still the last call.
     assert calls[0] == ("shell", "id", "-u")
-    assert calls[-1] == ("shell", "ip link del eth1 2>/dev/null; true")
+    assert "ip link del eth1" in calls[-1][1]
 
 
 def test_board_network_restores_root_before_veth_when_ethernet_is_current(

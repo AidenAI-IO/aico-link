@@ -583,8 +583,9 @@ and device prerequisites.
 
 Cases may declare `task_ids` to reuse a subset of an existing suite. IDs must
 exist, be unique, and support the case's target platform. An empty list selects
-the entire suite, subject to platform filtering. Android Phone Bridge cases
-require concurrency 1.
+the entire suite, subject to platform filtering. Standalone Android Phone Bridge
+runs use one worker per explicit serial. CI can run several Bridge tasks in
+parallel on different emulators.
 
 When a suite has cases in multiple environment profiles, an explicit suite
 selection runs only cases belonging to the requested profile. A selection with
@@ -771,11 +772,12 @@ environment without a Phone Bridge connection. The connected variant establishes
 Phone Bridge on each task Agent while ADB continues to provide screenshots and
 input. Both variants retain the task's prepared screen; the connected variant
 does not bring the companion App to the foreground after task setup.
-Each ADB case leases devices from the pool for its whole run, so no two cases
-share an emulator. A case's catalog `max_concurrency` is the most devices it
-leases, one task per device; it uses fewer when fewer are configured. Aico App
-cases always use one device. Cases take their devices first come, first served,
-and the cases that need the most devices ask first.
+Each runnable ADB task attempt leases one free emulator from the job pool.
+Tasks from any suite can use the device once the previous task has stopped
+its Agent, released its route and shut down the ADB bridge. The catalog
+`max_concurrency` for ADB applies only to standalone `ci.run_case` runs.
+CI records the serial and time spent waiting in `adb_serial` and
+`adb_wait_seconds` in each attempt's metrics. Reports remain per suite.
 
 The companion App reaches the board only after binding to a USB or Ethernet
 Android Network that routes to the board subnet, and the emulator has neither.
@@ -798,10 +800,10 @@ trigger this setup:
    through the existing iptables DNAT rule and `adb reverse`.
 3. Background tasks wait for the Agent to report `fgs_bridge_enabled=true`
    and fail setup otherwise, instead of silently falling back to ADB text
-   input. The runner removes the veth pair when the run ends. CI also removes
-   it in the parent case's cleanup after terminating a timed-out runner, before
-   another case can use the shared emulator. The workflow's always-run cleanup
-   provides a further backstop for job cancellation.
+   input. In CI the runner removes the veth pair before returning the device
+   to the pool. If a worker dies or cleanup fails, the job quarantines the
+   device through any gate retry. The workflow cleans up remaining routes
+   after all cases finish.
 
 While `eth1` exists, Android prefers it as the default network, so the
 emulator has no internet access. Settings text editing and the Aico App
@@ -818,8 +820,8 @@ runs with different suite hashes are not a controlled Bridge comparison.
 `aico_app/android_bridge_capabilities_v1.json` is the connected Aico App
 suite. It tests Bridge-specific APIs rather than serving as the no-Bridge
 comparison workload. It explicitly starts its tasks with the companion App in
-the foreground. It runs with a rooted Android emulator and one Agent worker, checks the
-Phone Bridge connection per task, and covers clipboard round trips, semantic
+the foreground. Each task uses a rooted emulator and its own Agent,
+checks the Phone Bridge connection, and covers clipboard round trips, semantic
 app and URL opening, calendar create/query/delete, contacts create/query/update,
 local notifications, and single-line and multiline Unicode text entry. The
 write tasks use reserved fixtures (`AidenBridgeBenchmark` local calendar,
@@ -859,10 +861,9 @@ capacity again when it includes MobileGym tasks.
 
 Isolated and MobileGym cases share eight CI slots. ADB cases use a separate
 device pool, and external hardware cases share an exclusive lock. With eight
-healthy emulators, all five ADB cases can start together. Built-in apps leases
-three devices, basic leases two, and Bridge capabilities and the two text-editing
-cases each lease one. With fewer than six healthy devices, basic uses one so
-that Bridge capabilities can still start immediately on a five-device pool.
+healthy emulators, up to eight Android attempts run concurrently across all
+five cases. A single suite can use every free emulator. Fewer healthy devices
+reduce the overall limit automatically.
 
 Each run is published to Langfuse as soon as its case finishes, while later
 cases still run, and is marked as published. The separate publish step after

@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from runner.adb_pool import AndroidPool, android_serials, task_environment
 from runner.agent_client import AgentClient
 from runner.android_phone_bridge import (
     ANDROID_BRIDGE_PACKAGE,
@@ -128,6 +129,8 @@ def cli(argv: list[str] | None = None) -> int:
                             "with --auto-agent-setup each worker holds one bridge slot at a time. Can be repeated")
     p_run.add_argument("--auto-agent-setup", action="store_true",
                        help="Start isolated agent daemons automatically and ignore --agent-url; concurrency is read from environment bridge /api/concurrent")
+    p_run.add_argument("--adb-pool-dir", type=Path, help=argparse.SUPPRESS)
+    p_run.add_argument("--adb-pool-phone-bridge", action="store_true", help=argparse.SUPPRESS)
     p_run.add_argument("--android-phone-bridge-serial", default="",
                        help="Connect a rooted Android emulator's Aico App to each isolated Agent")
     p_run.add_argument("--max-concurrency", type=int, default=0,
@@ -445,7 +448,7 @@ def _resolve_target_platform_enum(
     requested = str(getattr(args, "target_platform", "") or "").strip().lower()
     explicit = requested if requested and requested != "auto" else ""
     environment_url = str(getattr(args, "environment_url", "") or "").strip()
-    if not environment_url:
+    if not environment_url and not getattr(args, "adb_pool_dir", None):
         return None
     if health is None:
         try:
@@ -656,6 +659,9 @@ def _cmd_run_auto_agent_setup_inner(
         print(f"Error: --repeats must be positive, got {args.repeats}", file=sys.stderr)
         return 2
     bridge_serial = getattr(args, "android_phone_bridge_serial", "")
+    pool_dir = getattr(args, "adb_pool_dir", None)
+    pool = AndroidPool(pool_dir, android_serials(os.environ)) if pool_dir else None
+    pooled_bridge = getattr(args, "adb_pool_phone_bridge", False)
     if bridge_serial and args.max_concurrency != 1:
         print("Error: Android Phone Bridge requires one worker", file=sys.stderr)
         return 2
@@ -667,6 +673,7 @@ def _cmd_run_auto_agent_setup_inner(
         Job,
         append_log,
         container_boot_failure_detail,
+        daemon_compose_project,
         docker_published_port,
         endpoint_for_docker,
         ensure_daemon_image,
@@ -675,6 +682,7 @@ def _cmd_run_auto_agent_setup_inner(
         start_daemon_compose,
         start_daemon_logs,
         stop_daemon_compose,
+        stop_daemon_project,
         worker_token,
     )
 
@@ -709,11 +717,11 @@ def _cmd_run_auto_agent_setup_inner(
         slots = _environment_slots(environment_urls, read_environment_bridge_concurrency)
         for slot in slots:
             environment_slots.put(slot)
-        concurrency = len(slots) if environment_urls else 1
+        concurrency = len(pool.serials) if pool else len(slots) if environment_urls else 1
         if args.max_concurrency > 0:
             concurrency = (
                 min(concurrency, args.max_concurrency)
-                if environment_urls
+                if environment_urls or pool
                 else args.max_concurrency
             )
     else:
@@ -780,6 +788,38 @@ def _cmd_run_auto_agent_setup_inner(
                 run_id,
                 unit.skip_reason,
             )
+        if pool is None:
+            url = environment_slots.get() if environment_urls else ""
+            try:
+                return execute_unit(unit, progress, art_dir, url, bridge_serial)
+            finally:
+                if url:
+                    environment_slots.put(url)
+
+        started_waiting = time.monotonic()
+        result = None
+        serial = ""
+        try:
+            with pool.lease(f"{run_id}/{unit.task.id}/{unit.attempt}") as serial:
+                wait = time.monotonic() - started_waiting
+                print(f"[{progress}] LEASE      {unit.task.id} attempt={unit.attempt} "
+                      f"serial={serial} wait={wait:.2f}s", flush=True)
+                with task_environment(serial, pooled_bridge) as url:
+                    result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "")
+                if error := result.metrics.get("android_bridge_cleanup_error"):
+                    raise RuntimeError(error)
+        except Exception as exc:
+            message = f"ADB pool ({serial or 'no device'}): {exc}"
+            print(message, file=sys.stderr, flush=True)
+            if result is None:
+                result = skipped_task_result(suite, unit.task, unit.attempt, art_dir, run_id, message)
+            result.metrics["adb_pool_error"] = message
+        if serial:
+            result.metrics.update(adb_serial=serial, adb_wait_seconds=round(wait, 3))
+        return result
+
+    def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path,
+                     environment_url: str, bridge_serial: str) -> TaskResult:
         token = worker_token(str(suite.source_path), f"{unit.task.id}-{unit.attempt}")
         worker_dir = workers_dir / token
         config_dir = worker_dir / "config"
@@ -801,9 +841,6 @@ def _cmd_run_auto_agent_setup_inner(
             unit.attempt,
             unit.repeats,
         )
-        # The executor never runs more workers than there are slots, so this
-        # never waits; it only pins the task to one bridge from setup to release.
-        environment_url = environment_slots.get() if environment_urls else ""
         docker_environment_url = (
             endpoint_for_docker(environment_url.rstrip("/")) if environment_url else ""
         )
@@ -976,6 +1013,8 @@ def _cmd_run_auto_agent_setup_inner(
             if completed_result is not None:
                 completed_result.metrics["android_bridge_cleanup_error"] = str(exc)
                 return completed_result
+            if pool is not None:
+                raise
             return skipped_task_result(
                 suite,
                 unit.task,
@@ -987,20 +1026,26 @@ def _cmd_run_auto_agent_setup_inner(
         finally:
             try:
                 # No worker may keep operating a lease after it is released.
-                stop_daemon_compose(job)
+                if pool is not None:
+                    stop_daemon_project(daemon_compose_project(job))
+                else:
+                    stop_daemon_compose(job)
                 if environment_url:
                     try:
                         call_environment_release(environment_url, task_id=route_id)
                     except ResetError as exc:
+                        if pool is not None:
+                            raise
                         print(f"warning: failed to release environment task route for {route_id}: {exc}", file=sys.stderr, flush=True)
+            except Exception as exc:
+                if pool is None or completed_result is None:
+                    raise
+                completed_result.metrics["android_bridge_cleanup_error"] = str(exc)
+            finally:
                 if client is not None:
                     client.close()
                 if log_proc is not None:
                     log_proc.terminate()
-            finally:
-                # A lost slot would leave a later worker waiting forever.
-                if environment_url:
-                    environment_slots.put(environment_url)
 
     results = []
     completed = 0
@@ -1096,7 +1141,8 @@ def _cmd_run_auto_agent_setup_inner(
         "concurrency": max_workers,
         "mock_environment": _mock_environment_manifest(suite),
         "execution_environment": (
-            "adb_aidenbridge" if bridge_serial
+            "adb_aidenbridge" if bridge_serial or pooled_bridge
+            else "adb" if pool is not None
             else _execution_environment(suite, selected_task_ids)
         ),
         "started_at": started, "finished_at": now_iso(),
@@ -1145,6 +1191,19 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 2
         suite.tasks = [by_id[task_id] for task_id in selected_task_ids]
 
+    pool_dir = getattr(args, "adb_pool_dir", None)
+    pooled_bridge = getattr(args, "adb_pool_phone_bridge", False)
+    if pooled_bridge and not pool_dir:
+        print("Error: --adb-pool-phone-bridge requires --adb-pool-dir", file=sys.stderr)
+        return 2
+    if pool_dir and (
+        not args.auto_agent_setup or not pool_dir.is_dir() or not android_serials(os.environ)
+        or args.environment_url or getattr(args, "android_phone_bridge_serial", "")
+        or _suite_has_mock_environment(suite)
+    ):
+        print("Error: ADB pool requires --auto-agent-setup, a pool directory, ANDROID_SERIAL "
+              "and no mock or explicit environment", file=sys.stderr)
+        return 2
     if getattr(args, "android_phone_bridge_serial", "") and not (
         args.auto_agent_setup and args.environment_url
     ):
@@ -1164,7 +1223,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("Error: Android Phone Bridge runs on one device; drop --additional-environment-url", file=sys.stderr)
         return 2
     if any(task.android_bridge_input_text or task.android_bridge_fixture for task in suite.tasks):
-        if not args.auto_agent_setup or not getattr(args, "android_phone_bridge_serial", ""):
+        if not args.auto_agent_setup or not (pooled_bridge or getattr(args, "android_phone_bridge_serial", "")):
             print("Error: Android Bridge assertions/fixtures require --auto-agent-setup and --android-phone-bridge-serial", file=sys.stderr)
             return 2
 
@@ -1186,7 +1245,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
     environment_health = None
     try:
-        if args.environment_url:
+        if pool_dir:
+            environment_health = {"platform": "android", "bridge_type": "adb_android"}
+        elif args.environment_url:
             environment_health = _read_environment_health(args.environment_url)
         resolved_platform = _resolve_target_platform_enum(
             args,
