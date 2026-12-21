@@ -35,6 +35,11 @@ func (p StepFunProvider) Open(ctx context.Context, cfg SessionConfig) (Session, 
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("stepfun realtime: APIKey is required")
 	}
+	// StepFun documents modalities as fixed to text+audio, so a text-only
+	// session cannot be requested without still producing speech.
+	if cfg.TextOutputOnly {
+		return nil, fmt.Errorf("stepfun realtime: text-only output: %w", ErrUnsupportedCapability)
+	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		model = DefaultStepFunRealtimeModel
@@ -448,10 +453,26 @@ func translateStepFunEvent(body []byte) (Event, bool) {
 		if len(details) > 0 {
 			message += " (" + strings.Join(details, ", ") + ")"
 		}
+		// A late response.cancel after the server already ended the turn is
+		// reported as an error, but the session itself stays open.
+		if isStepFunIdleCancelError(event.Error.Code, message) {
+			return Event{Kind: EventResponseCancelled}, true
+		}
 		return Event{Kind: EventError, Error: providerServerError(body, message)}, true
 	default:
 		return Event{}, false
 	}
+}
+
+func isStepFunIdleCancelError(code, message string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(code + " " + message))
+	if strings.Contains(normalized, "response_cancel_not_active") {
+		return true
+	}
+	if strings.Contains(normalized, "no ongoing response") || strings.Contains(normalized, "no active response") {
+		return true
+	}
+	return strings.Contains(normalized, "no response") && strings.Contains(normalized, "cancel")
 }
 
 var _ Provider = StepFunProvider{}

@@ -1184,6 +1184,8 @@ in Config Web. The adapter connects to `wss://api.stepfun.com/v1/realtime`
 with 24 kHz mono PCM16 both ways and exposes only `delegate`. Use a StepFun
 API key. Override `endpoint` for the global `wss://api.stepfun.ai/v1/realtime`
 gateway. The `stepaudio-3-realtime-preview` ID expires on 31 December 2026.
+StepFun keeps text and audio output together, so text-only realtime sessions
+are rejected.
 
 | Field | Providers | Description |
 | ----- | --------- | ----------- |

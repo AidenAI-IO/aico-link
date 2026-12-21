@@ -79,7 +79,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` 协议；输入/输出转写和函数响应；服务端 VAD 不提供 Aico 语音边界事件 |
 | Speko S2S | HTTP 签发 + 委托给提供商的 WebSocket | 签发一个短期有效的提供商凭据，然后使用所选的 Gemini 或 xAI 适配器；有意拒绝 OpenAI/WebRTC 路由 |
 | Moss | JSON + 二进制 WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live)（兼容 ID `moss-live-1.0`）；16 kHz PCM 上行 / 48 kHz PCM 下行；立即确认播放数据块，使用客户端委派。仅支持语音输入（不支持 `/api/chat` 文本注入、配置 `voice` 或摄像头/屏幕帧）。 |
-| 阶跃 | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat)（`stepaudio-3-realtime`）；双向 24 kHz PCM16；服务端 VAD、嵌套函数工具和 `delegate` 路由。回传工具结果后需要显式 `response.create`。没有原生 Live 委派事件。 |
+| 阶跃 | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat)（`stepaudio-3-realtime`）；双向 24 kHz PCM16；服务端 VAD、嵌套函数工具和 `delegate` 路由。回传工具结果后需要显式 `response.create`。模态固定为文本加音频，纯文本会话会被拒绝。没有原生 Live 委派事件。 |
 
 Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约包装器会在过期前发出
 `ErrSessionRotated`，使守护进程可以重连并重放持久化的实时上下文。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,6 +173,106 @@ func TestStepFunSessionFillsMissingResponseID(t *testing.T) {
 func TestStepFunProviderRequiresAPIKey(t *testing.T) {
 	if _, err := (StepFunProvider{}).Open(context.Background(), SessionConfig{}); err == nil {
 		t.Fatal("expected missing API key error")
+	}
+}
+
+func TestStepFunProviderRejectsTextOutputOnly(t *testing.T) {
+	_, err := (StepFunProvider{}).Open(context.Background(), SessionConfig{APIKey: "step-key", TextOutputOnly: true})
+	if !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("text-only open error = %v, want %v", err, ErrUnsupportedCapability)
+	}
+}
+
+func TestStepFunIdleCancelErrorDoesNotEndSession(t *testing.T) {
+	event, ok := translateStepFunEvent([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"no ongoing response to cancel"}}`))
+	if !ok || event.Kind != EventResponseCancelled || event.Error != nil {
+		t.Fatalf("idle cancel error = %+v ok=%t", event, ok)
+	}
+	other, ok := translateStepFunEvent([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Incomplete audio content"}}`))
+	if !ok || other.Kind != EventError || other.Error == nil {
+		t.Fatalf("unrelated error = %+v ok=%t", other, ok)
+	}
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"id": "sess_step"}}); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, _, err := conn.ReadMessage(); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := conn.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "sess_step"}}); err != nil {
+			t.Error(err)
+			return
+		}
+		for {
+			_, body, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var incoming map[string]any
+			if err := json.Unmarshal(body, &incoming); err != nil {
+				t.Error(err)
+				return
+			}
+			switch incoming["type"] {
+			case "response.cancel":
+				if err := conn.WriteJSON(map[string]any{
+					"type":  "error",
+					"error": map[string]any{"type": "invalid_request_error", "message": "no ongoing response to cancel"},
+				}); err != nil {
+					t.Error(err)
+					return
+				}
+			case "input_audio_buffer.append":
+				if err := conn.WriteJSON(map[string]any{"type": "input_audio_buffer.speech_started", "item_id": "item_1"}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}
+	}))
+	defer server.Close()
+
+	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"
+	session, err := (StepFunProvider{Endpoint: endpoint}).Open(context.Background(), SessionConfig{APIKey: "step-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.(ResponseInterrupter).Interrupt(context.Background(), ResponseInterruption{}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-session.Events():
+		if event.Kind != EventResponseCancelled {
+			t.Fatalf("cancel event = %+v, want %s", event, EventResponseCancelled)
+		}
+	case err := <-session.Errors():
+		t.Fatalf("idle cancel closed the session: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for idle cancel acknowledgement")
+	}
+	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-session.Events():
+		if event.Kind != EventSpeechStarted {
+			t.Fatalf("follow-up event = %+v, want %s", event, EventSpeechStarted)
+		}
+	case err := <-session.Errors():
+		t.Fatalf("session ended after idle cancel: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the session to stay usable")
 	}
 }
 

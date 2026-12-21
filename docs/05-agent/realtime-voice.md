@@ -86,7 +86,7 @@ them:
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` protocol; input/output transcription and function responses; server VAD does not expose Aico speech boundary events |
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
 | Moss | JSON + binary WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live) (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acknowledgements and client delegation. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames). |
-| StepFun | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) (`stepaudio-3-realtime`); 24 kHz PCM16 both ways; server VAD, nested function tools, and `delegate` routing. Tool results require an explicit `response.create`. No native Live delegation events. |
+| StepFun | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) (`stepaudio-3-realtime`); 24 kHz PCM16 both ways; server VAD, nested function tools, and `delegate` routing. Tool results require an explicit `response.create`. Modalities stay `text` plus `audio`; text-only sessions are rejected. No native Live delegation events. |
 
 Speko is a control-plane adapter, not another PCM relay. Its lease wrapper
 emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay

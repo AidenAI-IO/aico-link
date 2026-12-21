@@ -841,6 +841,7 @@ provider = "speko-main"
 适配器连接到 `wss://api.stepfun.com/v1/realtime`，双向使用 24 kHz 单声道 PCM16，
 并且只提供 `delegate`。请使用阶跃 API Key。国际站网关可通过 `endpoint`
 覆盖为 `wss://api.stepfun.ai/v1/realtime`。`stepaudio-3-realtime-preview` 将于 2026 年 12 月 31 日失效。
+阶跃会同时输出文本和音频，因此纯文本实时会话会被拒绝。
 
 | 字段 | 提供商 | 说明 |
 | ----- | --------- | ----------- |
