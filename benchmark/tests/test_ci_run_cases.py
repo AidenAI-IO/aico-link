@@ -563,18 +563,22 @@ def test_run_json_terminates_environment_startup_process_group_on_timeout(
     assert captured["terminated"] is not None
 
 
-@pytest.mark.parametrize("serials", ["emulator-5554", "emulator-5554,emulator-5556,emulator-5558"])
-def test_adb_cases_lease_disjoint_devices_outside_container_slots(monkeypatch, tmp_path, serials):
-    pool = serials.split(",")
+@pytest.mark.parametrize("device_count,basic_workers", [(1, 1), (5, 1), (6, 2)])
+def test_adb_cases_lease_disjoint_devices_outside_container_slots(
+    monkeypatch, tmp_path, device_count, basic_workers,
+):
+    pool = [f"emulator-{5554 + 2 * i}" for i in range(device_count)]
     wide = SuiteCase(id="wide", suite="suites/wide.json", environment="adb",
-                     target_platform="android", max_concurrency=2)
+                     target_platform="android", max_concurrency=3)
+    basic = SuiteCase(id="adb_android_basic", suite="suites/basic.json", environment="adb",
+                      target_platform="android", max_concurrency=2)
     narrow = _case("narrow", "adb")
-    cases = (narrow, _case("memory", "isolated"), wide)
+    cases = (basic, narrow, _case("memory", "isolated"), wide)
     in_use: set[str] = set()
     leases: dict[str, list[str]] = {}
     lock = threading.Lock()
     # With enough devices every case overlaps, even with one container slot.
-    everyone_started = threading.Barrier(3 if len(pool) == 3 else 1, timeout=2)
+    everyone_started = threading.Barrier(len(cases) if device_count >= 5 else 1, timeout=2)
 
     def fake_run_case(case, *, run_id, environment, log_path, timeout_seconds):
         leased = environment["ANDROID_SERIAL"].split(",") if case.environment == "adb" else []
@@ -582,8 +586,9 @@ def test_adb_cases_lease_disjoint_devices_outside_container_slots(monkeypatch, t
             assert not in_use & set(leased)
             in_use.update(leased)
             leases[case.id] = leased
-        if len(pool) == 3:
-            everyone_started.wait()
+        if case.id == basic.id:
+            assert case.max_concurrency == basic_workers
+        everyone_started.wait()
         with lock:
             in_use.difference_update(leased)
         return 0
@@ -592,13 +597,14 @@ def test_adb_cases_lease_disjoint_devices_outside_container_slots(monkeypatch, t
     monkeypatch.setattr(run_cases_module, "run_case", fake_run_case)
 
     outcomes = run_cases_module.run_cases(
-        cases, run_id_prefix="ci-test", environment={"ANDROID_SERIAL": serials}, max_parallel=1,
+        cases, run_id_prefix="ci-test", environment={"ANDROID_SERIAL": ",".join(pool)}, max_parallel=1,
     )
 
     assert all(outcome.ok for outcome in outcomes)
-    assert len(leases["wide"]) == min(2, len(pool))
+    assert len(leases["wide"]) == min(3, device_count)
+    assert len(leases[basic.id]) == basic_workers
     assert len(leases["narrow"]) == 1
-    assert set(leases["wide"] + leases["narrow"]) <= set(pool)
+    assert set().union(*leases.values()) == set(pool)
 
 
 def test_each_run_is_published_as_soon_as_its_case_finishes(monkeypatch, tmp_path):

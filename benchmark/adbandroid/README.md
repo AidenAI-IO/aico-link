@@ -277,15 +277,13 @@ The native UI suites contain 40 distinct tasks:
   unsent Messages drafting and revision; Clock timer control; and Contacts
   search, creation, editing, and deletion.
 
-The `adb` CI profile runs six cases and 70 task attempts per repeat. Basic and
-text-editing each run with and without Aico App (40 attempts), built-in apps
-run without Aico App (20 attempts), and the dedicated
-`suites/aico_app/android_bridge_capabilities_v1.json` suite adds 10 tasks.
-The daily `runnable` profile includes the five UI cases (60 attempts); the
-dedicated Bridge capability case remains manual.
+The `adb` and daily `runnable` profiles include basic operations, built-in apps,
+text editing with and without Aico App, and Bridge capabilities. CI can split
+basic operations across two devices when at least six pass validation.
+See the [benchmark guide](../../docs/10-benchmark/README.md) for pool setup.
 
-The built-in app tasks share one suite because they use the same ADB device and
-setup. Task IDs carry an app prefix so results remain easy to filter by app.
+The built-in app tasks share one suite because they use the same setup.
+Task IDs carry an app prefix so results remain easy to filter by app.
 Split an app into its own suite when it needs a separate account, fixture, or
 run schedule. MobileGym's upstream app registry is a task reference, while
 this benchmark runner loads JSON suites from `benchmark/suites`.
@@ -309,7 +307,7 @@ measure the environment rather than Agent operation.
 
 The bridge returns Home and dismisses the keyboard before each task; it does
 not reset app data or launcher layout. Task setup prepares the required screen
-or search query. All ADB cases run serially on the connected device.
+or search query. Each device runs one task at a time.
 
 The three `quick_action_*` tasks require successful execution of the named
 shortcut. Other tasks accept any supported route unless the goal explicitly

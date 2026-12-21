@@ -420,11 +420,13 @@ def run_cases(
             ))
         return outcome
 
-    # Device-backed cases wait on their devices, not on a container slot, and
-    # they are usually the critical path, so they all start at once. The ones
-    # that need the most devices ask first.
+    # With five healthy devices, leave one for Bridge capabilities
+    # alongside three for built-in apps and one for basic.
+    hardware = (case for case in cases if case.environment in HARDWARE_ENVIRONMENTS)
     device_cases = sorted(
-        (case for case in cases if case.environment in HARDWARE_ENVIRONMENTS),
+        (dc.replace(case, max_concurrency=1)
+         if case.id == "adb_android_basic" and devices.size < 6 else case
+         for case in hardware),
         key=lambda case: -case.max_concurrency,
     )
     # The bridge cannot grow after launch. Reserve phones for the largest

@@ -431,8 +431,7 @@ Actions 摘要会提供仪表盘链接。
 | 手动分派 | `baseline-gate` | 在任意仓库分支上运行同样的必过任务，例如合入前的 pull request 分支 |
 
 定时全量运行每天 Asia/Shanghai 时间 02:07 执行。它会选择环境为 `isolated`、`mobilegym` 或 `adb`
-且目录中 `runnable` 标志为 true 的所有用例。这包括两组 ADB 对比（四个用例），以及在 runner 所配置的 Android
-模拟器上运行的内置 App 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
+且目录中 `runnable` 标志为 true 的所有用例。这包括全部五个 ADB 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
 Android 设备池租用设备。`all` profile 会将每个目录用例各运行一次，不会重复。
 MobileGym 用例直接连接手机服务。将仓库变量 `MOBILEGYM_PHONE_API_URL` 设为 runner 可访问的
 API 根地址（不含 `/v1`），并将客户端密钥存入仓库密钥 `MOBILEGYM_API_KEY`。
@@ -458,11 +457,11 @@ VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple 
 `suites/adb_android_basic.json`，文本编辑用
 `suites/adb_android_text_editing.json`，Chrome、地图、相机、相册、文件、信息、时钟和通讯录工作流用
 `suites/adb_android_builtin_apps.json`。
-将 suite 输入留空，则会运行两组对比、内置 App 套件以及专门的 Bridge 能力套件（六个用例）。覆盖范围和设备前提条件见
+将 suite 输入留空，则会运行基础操作、两种文本编辑用例、内置 App 和 Bridge 能力测试。覆盖范围和设备前提条件见
 [Android 套件](../../benchmark/adbandroid/README.md#test-suite)。
 
 用例可以声明 `task_ids` 来复用已有套件的一个子集。ID 必须存在、唯一，并支持该用例的目标平台。空列表表示选择整个套件
-（仍受平台过滤约束）。ADB 用例要求并发数为 1。
+（仍受平台过滤约束）。使用 Android Phone Bridge 的用例要求并发数为 1。
 
 当一个套件在多个环境 profile 中都有用例时，显式选择套件只会运行属于所请求 profile 的用例。没有匹配用例的选择仍会报错。
 
@@ -540,7 +539,7 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 
 ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android 设备或模拟器。将 `BENCHMARK_ANDROID_SERIAL`
 设为其 adb 序列号，例如 `emulator-5554`；或设为逗号分隔的列表，例如
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562`，为 ADB 用例提供一个设备池；
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564`，为 ADB 用例提供一个设备池；
 工作流会将其作为 `ANDROID_SERIAL` 传给 runner。池中的每台设备都必须是独立的模拟器，且具有与单台设备相同的系统镜像，
 以及相同的 root、Aico App 和 SystemUI 就绪状态。当 `adb` 不在 runner 的 `PATH` 中时，工作流会使用
 `<sdk>/platform-tools/adb`，其中 `<sdk>` 是可选的 `BENCHMARK_ANDROID_SDK_DIR` 变量，默认为 `~/android-sdk`。
@@ -632,10 +631,12 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 仅运行 MobileGym 的作业会在构建守护进程镜像前检查容量。混合作业中，如果容量检查失败，
 MobileGym 用例会标记为环境失败，整批结果显示未完成，其他用例仍会运行。
 门禁重试中如果包含 MobileGym 任务，工作流会再次检查容量。
-基于设备的用例不占用这些槽位，会立即开始，因为它们通常处于关键路径上：ADB 用例只等待 Android 池中的空闲设备，
-外部硬件用例共享一把互斥锁以避免设备/桥接争用。需要设备最多的设备用例优先申请；数量相同时按目录顺序决定，
-因此目录把耗时最长的单设备用例排在最前。在有五个模拟器时，`adb_android_builtin_apps` 使用三个，其余每个 ADB 用例各使用一个，
-因此 ADB 用例大约 20 分钟即可完成，而不是在一个模拟器上依次运行所需的 67 分钟。
+
+CI 最多同时运行六个 isolated 和 MobileGym 用例。ADB 用例使用独立的设备池，外部硬件用例共享一把互斥锁。
+当六台模拟器通过健康检查时，`adb_android_builtin_apps` 租用三台，`adb_android_basic` 租用两台，
+Bridge 能力测试可以在第六台上同时启动。通过健康检查的设备不足六台时，基础操作只使用一台，
+这样即使只有五台可用，Bridge 能力测试也可以立即启动。
+
 每次运行在其用例结束后会立即发布到 Langfuse（此时后续用例仍在运行），并被标记为已发布。用例结束后的独立发布步骤只发布没有该标记的运行，
 例如发布失败的运行，或用例步骤被中断后的所有运行。
 每个已完成的运行都会上传一个保留 14 天的诊断包，其中包含 manifest、指标、结果、摘要、HTML 报告、套件快照、

@@ -172,7 +172,7 @@ jobs:
       result_prefix: ${{ steps.run_identity.outputs.result_prefix }}
     env:
       MATRIX: ${{ needs.plan.outputs.matrix }}
-      BENCHMARK_CI_MAX_PARALLEL: '4'
+      BENCHMARK_CI_MAX_PARALLEL: '6'
       # The gate retries unpassed tasks itself, so each pass runs every task once.
       BENCHMARK_REPEATS: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || inputs.repeats || vars.BENCHMARK_REPEATS || '1' }}
       GATE: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || '0' }}

@@ -537,9 +537,8 @@ The execution policy is based only on whether CI can prepare the environment:
 
 The scheduled sweep runs at 02:07 Asia/Shanghai every day. It selects every
 case whose environment is `isolated`, `mobilegym`, or `adb` and whose catalog
-`runnable` flag is true. This includes both ADB comparison pairs (four cases)
-and the built-in app case on the runner's configured Android emulator. ADB cases remain available through
-the manual `hardware` profile and lease devices from the same Android device
+`runnable` flag is true. This includes all five ADB cases. ADB cases remain
+available through the manual `hardware` profile and lease devices from the same Android device
 pool in every profile. The `all` profile runs each catalog case once, without duplication.
 MobileGym cases connect directly to the phone service. Set the repository
 variable `MOBILEGYM_PHONE_API_URL` to the API root reachable from the runner
@@ -577,14 +576,15 @@ For native Android, dispatch profile `adb` with
 `suites/adb_android_text_editing.json` for text editing, or
 `suites/adb_android_builtin_apps.json` for Chrome, Maps, Camera, Photos,
 Files, Messages, Clock, and Contacts workflows.
-Leave the suite input blank to run both comparison pairs, the built-in app
-suite, and the dedicated Bridge capability suite (six cases). See
+Leave the suite input blank to run basic operations, both text-editing
+variants, built-in apps, and Bridge capabilities. See
 [Android suites](../../benchmark/adbandroid/README.md#test-suite) for coverage
 and device prerequisites.
 
 Cases may declare `task_ids` to reuse a subset of an existing suite. IDs must
 exist, be unique, and support the case's target platform. An empty list selects
-the entire suite, subject to platform filtering. ADB cases require concurrency 1.
+the entire suite, subject to platform filtering. Android Phone Bridge cases
+require concurrency 1.
 
 When a suite has cases in multiple environment profiles, an explicit suite
 selection runs only cases belonging to the requested profile. A selection with
@@ -704,7 +704,7 @@ repository setting. If neither is set, the workflow uses `1`. The report derives
 ADB cases need a booted Android device or emulator reachable from the runner
 host. Set `BENCHMARK_ANDROID_SERIAL` to its adb serial, for example
 `emulator-5554`, or to a comma-separated list such as
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562` to give ADB cases a
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564` to give ADB cases a
 device pool; the workflow passes it to the runner as `ANDROID_SERIAL`. Each
 pooled device must be a separate emulator with the same system image and the
 same root, Aico App, and SystemUI readiness as a single device. When
@@ -856,15 +856,14 @@ MobileGym-only jobs check capacity before building the daemon. In a mixed
 job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks
 capacity again when it includes MobileGym tasks.
-Device-backed cases do not use those
-slots and start immediately, because they are usually the critical path: ADB
-cases wait only for free devices in the Android pool, and external-hardware
-cases share an exclusive lock to avoid device/bridge contention. Device cases
-that need the most devices ask first; among equals, catalog order decides, so
-the catalog lists the longest single-device case first. With five emulators,
-`adb_android_builtin_apps` uses three and every other ADB case one, so the
-ADB cases finish in about 20 minutes instead of the 67 minutes they needed
-back to back on one emulator.
+
+Isolated and MobileGym cases share six CI slots. ADB cases
+use a separate device pool, and external hardware cases share an exclusive
+lock. With six healthy emulators, `adb_android_builtin_apps` leases three,
+`adb_android_basic` leases two, and Bridge capabilities can start on the
+sixth. With fewer than six healthy devices, basic uses one so that Bridge
+capabilities can still start immediately on a five-device pool.
+
 Each run is published to Langfuse as soon as its case finishes, while later
 cases still run, and is marked as published. The separate publish step after
 the cases only publishes runs without that marker, such as a failed
