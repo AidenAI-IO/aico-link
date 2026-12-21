@@ -6,7 +6,8 @@ import pytest
 from runner import android_phone_bridge
 
 
-def test_android_bridge_routes_and_cleans_up(monkeypatch) -> None:
+@pytest.mark.parametrize("cold_launch", [False, True])
+def test_android_bridge_routes_and_cleans_up(monkeypatch, cold_launch) -> None:
     commands = []
 
     def fake_adb(serial, *args):
@@ -14,13 +15,25 @@ def test_android_bridge_routes_and_cleans_up(monkeypatch) -> None:
         return "0" if args == ("shell", "id", "-u") else ""
 
     monkeypatch.setattr(android_phone_bridge, "_adb", fake_adb)
-    monkeypatch.setattr(android_phone_bridge, "wait_for_android_phone_bridge", lambda client: None)
+    launches = []
+
+    def wait(client, timeout_sec):
+        launches.append(timeout_sec)
+        if cold_launch and len(launches) == 1:
+            raise RuntimeError("disconnected")
+
+    monkeypatch.setattr(android_phone_bridge, "wait_for_android_phone_bridge", wait)
 
     with android_phone_bridge.connected_android_phone_bridge("emulator-5554", 32123, object()):
         assert commands[1][1] == ("reverse", "tcp:8080", "tcp:32123")
         assert commands[2][1][:6] == ("shell", "iptables", "-t", "nat", "-I", "OUTPUT")
-        assert commands[3][1] == ("shell", "am", "force-stop", "link.aico.app")
-        assert commands[4][1] == ("shell", "am", "start", "-n", "link.aico.app/.MainActivity")
+        assert sum(launches) <= 60
+        assert len(launches) == (2 if cold_launch else 1)
+        assert [args for _, args in commands[3:]] == [
+            ("shell", "input", "keyevent", "KEYCODE_WAKEUP"),
+            ("shell", "am", "force-stop", "link.aico.app"),
+            ("shell", "am", "start", "-n", "link.aico.app/.MainActivity"),
+        ] * len(launches)
 
     assert commands[-2][1][:6] == ("shell", "iptables", "-t", "nat", "-D", "OUTPUT")
     assert commands[-1][1] == ("reverse", "--remove", "tcp:8080")
@@ -33,7 +46,7 @@ def test_android_bridge_cleans_up_when_app_does_not_connect(monkeypatch) -> None
         commands.append(args)
         return "0" if args == ("shell", "id", "-u") else ""
 
-    def disconnected(client):
+    def disconnected(client, timeout_sec):
         raise RuntimeError("App did not connect")
 
     monkeypatch.setattr(android_phone_bridge, "_adb", fake_adb)

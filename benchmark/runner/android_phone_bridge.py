@@ -412,9 +412,20 @@ def connected_android_phone_bridge(
     try:
         _adb(serial, "shell", "iptables", "-t", "nat", "-I", "OUTPUT", "1", *NAT_RULE)
         rule_installed = True
-        _adb(serial, "shell", "am", "force-stop", ANDROID_BRIDGE_PACKAGE)
-        _adb(serial, "shell", "am", "start", "-n", ANDROID_BRIDGE_COMPONENT)
-        wait_for_android_phone_bridge(client)
+        # A cold launch can leave only the background poller connected.
+        # Split the existing readiness budget across two launches. Keep the
+        # same route and never retry a fixture or a scored task.
+        for attempt in range(2):
+            _adb(serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            _adb(serial, "shell", "am", "force-stop", ANDROID_BRIDGE_PACKAGE)
+            _adb(serial, "shell", "am", "start", "-n", ANDROID_BRIDGE_COMPONENT)
+            try:
+                wait_for_android_phone_bridge(client, timeout_sec=30)
+                break
+            except RuntimeError:
+                if attempt:
+                    raise
+                print(f"Retrying Aico App launch on {serial}", flush=True)
         yield
     finally:
         try:

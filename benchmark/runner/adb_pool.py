@@ -91,10 +91,6 @@ def task_environment(serial: str, phone_bridge: bool) -> Iterator[str]:
         if f"package:{ANDROID_BRIDGE_PACKAGE}" in packages.splitlines():
             _adb(serial, "shell", "am", "force-stop", ANDROID_BRIDGE_PACKAGE)
     with emulator_board_network(serial) if phone_bridge else nullcontext():
-        # The framework can restart during board setup. Wake the display
-        # before the companion app tries to establish its connection.
-        if phone_bridge:
-            device.keyevent("KEYCODE_WAKEUP")
         server = ADBBridgeServer(device, host=mobilegym_bridge_bind_host())
         try:
             yield server.start(wait_for_handlers=True)

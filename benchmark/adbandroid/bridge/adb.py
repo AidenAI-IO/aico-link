@@ -639,7 +639,9 @@ class ADBAndroidDevice:
 
     def keyboard_visible(self) -> bool:
         """Read current IME visibility, excluding histories and retained view state."""
-        dump = self._run_text(["shell", "dumpsys", "input_method"], timeout=5)
+        # Immediately after a framework restart the input service can take
+        # longer than five seconds to respond under concurrent emulator load.
+        dump = self._run_text(["shell", "dumpsys", "input_method"], timeout=15)
         # The dump appends request histories and client/service state. In
         # particular mIsInputViewShown can stay true after hideWindow() has
         # hidden the IME window, so it is not a visibility signal.
