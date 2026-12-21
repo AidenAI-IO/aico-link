@@ -240,6 +240,12 @@ func (s *stepFunSession) translate(body []byte) (Event, bool) {
 	if event.Kind == EventResponseDone || event.Kind == EventResponseCancelled || (event.Kind == EventError && event.Status != "") {
 		s.responseID = ""
 	}
+	// An idle cancel after the previous turn already cleared the tracked ID
+	// must not surface as an anonymous terminal event. The daemon treats that
+	// as the end of a pending user turn.
+	if event.Kind == EventResponseCancelled && event.ResponseID == "" {
+		return Event{}, false
+	}
 	return event, true
 }
 

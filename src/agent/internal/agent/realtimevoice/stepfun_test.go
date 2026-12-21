@@ -188,6 +188,15 @@ func TestStepFunIdleCancelErrorDoesNotEndSession(t *testing.T) {
 	if !ok || event.Kind != EventResponseCancelled || event.Error != nil {
 		t.Fatalf("idle cancel error = %+v ok=%t", event, ok)
 	}
+	idle := &stepFunSession{}
+	if dropped, emitted := idle.translate([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"no ongoing response to cancel"}}`)); emitted {
+		t.Fatalf("idle cancel with no active response = %+v, want suppressed", dropped)
+	}
+	active := &stepFunSession{responseID: "resp_1"}
+	acked, emitted := active.translate([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"no ongoing response to cancel"}}`))
+	if !emitted || acked.Kind != EventResponseCancelled || acked.ResponseID != "resp_1" {
+		t.Fatalf("idle cancel with tracked response = %+v emitted=%t", acked, emitted)
+	}
 	other, ok := translateStepFunEvent([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Incomplete audio content"}}`))
 	if !ok || other.Kind != EventError || other.Error == nil {
 		t.Fatalf("unrelated error = %+v ok=%t", other, ok)
@@ -250,16 +259,6 @@ func TestStepFunIdleCancelErrorDoesNotEndSession(t *testing.T) {
 	defer session.Close()
 	if err := session.(ResponseInterrupter).Interrupt(context.Background(), ResponseInterruption{}); err != nil {
 		t.Fatal(err)
-	}
-	select {
-	case event := <-session.Events():
-		if event.Kind != EventResponseCancelled {
-			t.Fatalf("cancel event = %+v, want %s", event, EventResponseCancelled)
-		}
-	case err := <-session.Errors():
-		t.Fatalf("idle cancel closed the session: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for idle cancel acknowledgement")
 	}
 	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
 		t.Fatal(err)
