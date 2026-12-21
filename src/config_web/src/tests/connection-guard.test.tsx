@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConnectionGuard } from '../app/ConnectionGuard';
 import { startConnectionHeartbeat } from '../app/connectionHeartbeat';
 import { postToHost } from '../lib/host';
+import { clearExpectedRestart, expectRestart } from '../lib/expectedRestart';
 
 vi.mock('../app/connectionHeartbeat', () => ({ startConnectionHeartbeat: vi.fn() }));
 vi.mock('../lib/host', () => ({ postToHost: vi.fn() }));
@@ -45,6 +46,8 @@ it('reports aggregate connection state to the native host', () => {
 
 afterEach(() => {
   cleanup();
+  clearExpectedRestart();
+  vi.useRealTimers();
   delete window.__aicoHostConnectionState;
 });
 
@@ -152,4 +155,45 @@ it('reloads only when a heartbeat recovers after reporting a disconnect', () => 
 
   act(() => publishHeartbeat(true));
   expect(reloadPage).toHaveBeenCalledTimes(1);
+});
+
+const disconnect = () =>
+  act(() =>
+    window.dispatchEvent(
+      new CustomEvent('aico:host-connection-changed', { detail: 'disconnected' }),
+    ),
+  );
+
+it.each([
+  ['reboot', 'Aico Link is restarting'],
+  ['agent', 'Agent is restarting'],
+  ['update', 'Updating. Aico Link will restart'],
+  ['reset', 'Aico Link is resetting'],
+] as const)('says a %s the page asked for is a restart, not a disconnect', (kind, title) => {
+  render(<ConnectionGuard />);
+  act(() => expectRestart(kind));
+  disconnect();
+  expect(screen.getByRole('alertdialog', { name: title })).toBeTruthy();
+  expect(screen.queryByText('Aico Link disconnected')).toBe(null);
+  expect(screen.queryByText(/Go back and reconnect/)).toBe(null);
+});
+
+it('falls back to the disconnected copy once the restart is cleared', () => {
+  render(<ConnectionGuard />);
+  act(() => expectRestart('reboot'));
+  disconnect();
+  act(() => clearExpectedRestart('agent'));
+  expect(screen.getByRole('alertdialog', { name: 'Aico Link is restarting' })).toBeTruthy();
+  act(() => clearExpectedRestart());
+  expect(screen.getByRole('alertdialog', { name: 'Aico Link disconnected' })).toBeTruthy();
+});
+
+it('falls back to the disconnected copy when a restart never comes back', () => {
+  vi.useFakeTimers();
+  render(<ConnectionGuard />);
+  act(() => expectRestart('agent'));
+  disconnect();
+  expect(screen.getByRole('alertdialog', { name: 'Agent is restarting' })).toBeTruthy();
+  act(() => vi.advanceTimersByTime(2 * 60_000 + 1));
+  expect(screen.getByRole('alertdialog', { name: 'Aico Link disconnected' })).toBeTruthy();
 });

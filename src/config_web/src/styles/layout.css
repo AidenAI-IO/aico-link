@@ -483,6 +483,19 @@
   border-bottom: 1px solid var(--color-separator);
 }
 
+/*
+ * The page margin already insets the banner, and it sits on the page colour,
+ * so the notice keeps the banner's text edge instead of its own inset.
+ */
+.local-application--failed .ds-inline-status {
+  margin: 0;
+  padding: 0;
+}
+
+.local-application--failed .ds-inline-status__detail {
+  overflow-wrap: anywhere;
+}
+
 @media (min-width: 900px) {
   .local-shortcuts {
     display: none;

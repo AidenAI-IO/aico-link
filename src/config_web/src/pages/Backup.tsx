@@ -6,6 +6,7 @@ import { createBackupEngine, errorText, formatBytes } from '../lib/backup';
 import type { BackupView } from '../lib/backup';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
+import { clearExpectedRestart, expectRestart } from '../lib/expectedRestart';
 import { downloadBlob } from '../lib/download';
 import { apiError } from '../api/client';
 import { msg, t } from '../lib/i18n';
@@ -151,10 +152,19 @@ export function BackupPanel({ model }: { model: DeviceState }) {
       <Group caption={msg('storage.backup_caption', '备份与还原')} joined>
         <p className="ds-group__intro">
           <Text
-            value={msg(
-              'storage.full_backup_intro',
-              '自动备份全部可用数据，包括 SD 用户文件、Python 环境和诊断日志。',
-            )}
+            value={
+              // The companion App's WebView cannot save the archive, so a full
+              // backup is made from a computer; don't promise the phone.
+              isEmbedded()
+                ? msg(
+                    'storage.full_backup_intro_embedded',
+                    '将 Agent 数据和设置（记忆、会话、设备身份等）完整备份到电脑，或从 Aico Link 备份恢复。',
+                  )
+                : msg(
+                    'storage.full_backup_intro',
+                    '自动备份全部可用数据，包括 SD 用户文件、Python 环境和诊断日志。',
+                  )
+            }
           />
         </p>
         {blocked && <InlineStatus error message={blocked} />}
@@ -245,8 +255,15 @@ export function BackupPanel({ model }: { model: DeviceState }) {
           <Row
             label={msg('action.reboot', '重启')}
             onPress={async () => {
-              if (await confirmSheet({ title: msg('action.reboot', '重启'), danger: true }))
+              if (!(await confirmSheet({ title: msg('action.reboot', '重启'), danger: true })))
+                return;
+              expectRestart('reboot');
+              try {
                 await model.send('/api/device/reboot', { method: 'POST' });
+              } catch (error) {
+                clearExpectedRestart('reboot');
+                throw error;
+              }
             }}
           />
         )}

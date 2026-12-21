@@ -5,9 +5,10 @@ import { msg } from '../lib/i18n';
 import { toast } from './overlays';
 import { postToHost } from '../lib/host';
 import { confirmRestart, performRestart } from '../lib/apply';
-import { Button, Text } from './ui';
+import { Button, InlineStatus, Text } from './ui';
 import { Loading } from './Loading';
 import { isInitialLoading } from '../state/resource';
+import { requestErrorText } from '../lib/requestErrors';
 
 export function ApplicationStatus({ model }: { model: DeviceState }) {
   const state = useAtomValue(model.resources.application.view);
@@ -51,17 +52,28 @@ export function ApplicationStatus({ model }: { model: DeviceState }) {
       !['pending', 'reboot_required'].includes(data?.state || ''))
   )
     return null;
+  // A failed apply reads as an error, like the other inline errors: the
+  // summary in the error colour, the Agent's reason under it, retry beside it.
+  // Shown as plain caption text it looked like the neutral states above.
+  if (failed)
+    return (
+      <div className="local-application local-application--failed">
+        <InlineStatus
+          error
+          message={label}
+          action={
+            <Button variant="status" disabled={busy} onClick={retry}>
+              <Text value={msg('config.apply_retry', '重试应用')} />
+            </Button>
+          }
+        >
+          {data.error && <p className="ds-inline-status__detail">{requestErrorText(data.error)}</p>}
+        </InlineStatus>
+      </div>
+    );
   return (
     <div className="local-application" role="status" aria-live="polite">
       {loading ? <Loading /> : <Text value={label} />}
-      {failed && (
-        <>
-          <p>{data.error}</p>
-          <Button variant="quiet" disabled={busy} onClick={retry}>
-            <Text value={msg('config.apply_retry', '重试应用')} />
-          </Button>
-        </>
-      )}
       {!model.local && !stale && (data?.reboot_required || data?.state === 'reboot_required') && (
         <Button
           variant="quiet"

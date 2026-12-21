@@ -15,6 +15,7 @@
 
 import { request } from './data';
 import { postToHost } from './host';
+import { clearExpectedRestart, expectRestart } from './expectedRestart';
 import { msg, resolve } from './i18n';
 import { confirmSheet, showProgress } from '../components/overlays';
 import type { ConfigPatch } from '../types';
@@ -185,6 +186,8 @@ export async function performRestart(level: string) {
   const copy = COPY[level];
   if (!copy) return true;
   postToHost({ type: 'aico_config_restart', apply: level, phase: 'started' });
+  // The page's server goes down with either restart; say so if the link drops.
+  expectRestart(level === APPLY_REBOOT ? 'reboot' : 'agent');
   const overlay = showProgress(copy.progress, copy.progressBody);
   try {
     if (level === APPLY_REBOOT) {
@@ -199,9 +202,11 @@ export async function performRestart(level: string) {
     await request('/api/agent/restart', { method: 'POST' });
     await waitForAgentRestart(before && before.ok ? before.body.runtime_id : '');
     overlay.remove();
+    clearExpectedRestart('agent');
     postToHost({ type: 'aico_config_restart', apply: level, phase: 'finished' });
     return true;
   } catch (caught) {
+    clearExpectedRestart();
     const error = apiError(caught);
     overlay.fail(
       error && error.message

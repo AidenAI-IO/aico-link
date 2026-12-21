@@ -198,7 +198,7 @@ export function VoicePage(props: PageProps) {
         ))}
       </div>
       {preview && (
-        <p className="ds-group__note" role="status">
+        <p className="ds-group__note ds-group__note--page" role="status">
           <Text
             value={
               ready
