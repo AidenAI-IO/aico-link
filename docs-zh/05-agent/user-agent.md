@@ -15,7 +15,7 @@
 统一控制器不会让两种引擎拥有完全相同的工具列表。
 Classic 保留重构前 backend agent 的工具面：每次运行都会解析完整的、按运行时过滤的工具目录，包括当前设备平台可用的设备控制、shell、搜索、MCP、记忆、调度和配置工具。该目录由 `Runtime.runTools()` 解析，因此硬件和 Bridge 变化会在下一次运行时生效。
 
-所有 Realtime 提供商都通过辅助模型进行委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不接收前台工具。Gemini、xAI、Volcengine 和 Speko 仅接收 `delegate` 函数。
+所有 Realtime 提供商都通过辅助模型进行委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不接收前台工具。Gemini、xAI、Volcengine、Speko 和 StepFun 仅接收 `delegate` 函数。
 
 Classic 在每轮用户输入时注入当前状态和相关记忆。在首次设备命令前采集截图时，Classic 会短暂获取设备权限，在等待模型响应前释放。如果用户在 Classic 已获取本轮设备权限后补充指令，Classic 会复用该权限采集新截图，并继续持有权限直到本轮结束。如果 Worker 正在使用设备，Classic 会跳过截图并保留文字状态。用户已附上图片时也会跳过截图。Realtime 使用自己的会话上下文，不逐轮注入这些状态。
 
@@ -29,7 +29,7 @@ GUI Worker 在每次执行期间持有共享设备权限，覆盖观察和后续
 
 如果 `query_agent_task`、`cancel_agent_task` 或 `update_agent_task` 找不到指定的 `task_id`，错误结果会附带 `tasks` 数组，列出候选任务的 ID、状态和简短的任务描述。查询和取消会列出未完成的任务及结果尚未送达的任务，更新则只列出仍可修改目标的任务。没有候选任务时返回空数组。查询时省略 `task_id` 仍会正常返回待处理任务报告。
 
-EventQueue 同时传递 Worker 进展和最终结果。队列在内存中为每个运行中的任务只保留最新一条待处理的 `task.progress`，将 Worker 和定时任务的结果持久化到 `realtime-events.json`。原生 Live 将进展发送给当前绑定的委派。Gemini、xAI 和 Speko 在会话空闲时将进展静默写入上下文。进展不会进入结果合批、Classic 播报或待机手机通知。支持 commentary 的 Live 会话逐条推送事件，写入成功即确认。其他 Realtime 会话保留原有合批和播放规则。Classic 在语音会话期间或前台轮次结束后记录 notice 消息并广播到聊天通道。配置了 TTS 服务商和播放通道时，它还会播报结果的前几句，只有播完才算已送达。被打断或播放失败的结果会留在队列中，延迟后再次尝试；连续失败三次后视为已送达。没有扬声器时，notice 即是送达。Classic 不会为此打开语音会话。语音会话正在监听时到达的结果会在会话内播报，用户可以插话打断；根据用户说的话决定该结果是重播、只询问是否要听，还是放弃。相近时间完成的结果会合并为一次播报。
+EventQueue 同时传递 Worker 进展和最终结果。队列在内存中为每个运行中的任务只保留最新一条待处理的 `task.progress`，将 Worker 和定时任务的结果持久化到 `realtime-events.json`。原生 Live 将进展发送给当前绑定的委派。Gemini、xAI、Speko 和 StepFun 在会话空闲时将进展静默写入上下文。进展不会进入结果合批、Classic 播报或待机手机通知。支持 commentary 的 Live 会话逐条推送事件，写入成功即确认。其他 Realtime 会话保留原有合批和播放规则。Classic 在语音会话期间或前台轮次结束后记录 notice 消息并广播到聊天通道。配置了 TTS 服务商和播放通道时，它还会播报结果的前几句，只有播完才算已送达。被打断或播放失败的结果会留在队列中，延迟后再次尝试；连续失败三次后视为已送达。没有扬声器时，notice 即是送达。Classic 不会为此打开语音会话。语音会话正在监听时到达的结果会在会话内播报，用户可以插话打断；根据用户说的话决定该结果是重播、只询问是否要听，还是放弃。相近时间完成的结果会合并为一次播报。
 
 待机时，守护进程尝试通过 Phone Bridge 的 `notification_send` 发送本地通知，不拉起 App，也不启动对话。Classic 不能播报时，App 返回成功后任务结果才算送达。Classic 能够播报时，通知不代替播放，结果要等播完才离开队列。若没有可用通道或发送失败，事件留在队列中。会话接管前，守护进程会停止正在进行的投递并核对结果。它使用同一个队列，不存在第二个收件箱或投递账本。
 

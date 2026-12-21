@@ -19,7 +19,7 @@ sidebar_position: 17
 实时音频理解和面向用户的转写是同一个提供商会话的两路独立输出。提供商直接使用
 麦克风音频生成回复；最终的用户转写文本用于 Web 历史记录，不会作为第二条文本提示词回传。
 
-GPT-Live、Qwen、xAI、Gemini 和火山引擎使用各自提供商原生的转写路径。普通的 `[stt]` 配置只适用于
+GPT-Live、Qwen、xAI、Gemini、火山引擎和阶跃使用各自提供商原生的转写路径。普通的 `[stt]` 配置只适用于
 `input_mode = "stt"`，不会配置实时会话。已配置的 Agent locale 通过会话指令控制
 实时回复的语言；它不会设置或限制提供商的输入转写语言。
 
@@ -36,7 +36,7 @@ internal/agent/realtimevoice
   device/provider media negotiation, and managed resampling
               │
               ▼
-  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go
+  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go, stepfun.go
   Broker: speko.go → mint credential, then delegate to Gemini Live or xAI
 ```
 
@@ -79,6 +79,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` 协议；输入/输出转写和函数响应；服务端 VAD 不提供 Aico 语音边界事件 |
 | Speko S2S | HTTP 签发 + 委托给提供商的 WebSocket | 签发一个短期有效的提供商凭据，然后使用所选的 Gemini 或 xAI 适配器；有意拒绝 OpenAI/WebRTC 路由 |
 | Moss | JSON + 二进制 WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live)（兼容 ID `moss-live-1.0`）；16 kHz PCM 上行 / 48 kHz PCM 下行；立即确认播放数据块，使用客户端委派。仅支持语音输入（不支持 `/api/chat` 文本注入、配置 `voice` 或摄像头/屏幕帧）。 |
+| 阶跃 | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat)（`stepaudio-3-realtime`）；双向 24 kHz PCM16；服务端 VAD、嵌套函数工具和 `delegate` 路由。回传工具结果后需要显式 `response.create`。没有原生 Live 委派事件。 |
 
 Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约包装器会在过期前发出
 `ErrSessionRotated`，使守护进程可以重连并重放持久化的实时上下文。
@@ -89,7 +90,7 @@ Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约
 
 - GPT-Live 只把近期对话传入 `session.input`。旧对话记录、时间和任务数据放入指令，不进入委派转写上下文。
 - Qwen Live 和 MOSS Live 通过 `session.update` 的指令接收带引号的历史记录块。如果加入某个区块会超过 16,000 个字符，MOSS 会跳过该区块，不会截断基础指令。
-- Gemini 和 xAI 在连接后重放文本和独立的参考信息。Speko 复用上游的重放机制，不会把快照放入向代理申请凭证的请求。
+- Gemini、xAI 和 StepFun 在连接后重放文本和独立的参考信息。Speko 复用上游的重放机制，不会把快照放入向代理申请凭证的请求。
 - 火山引擎重放完整问答对。若对话包含未配对的消息，则改用参考文本传递对话，避免丢失被打断的轮次。
 
 守护进程消费与提供商无关的 `Event` 值。一个典型的音频轮次如下：
@@ -110,7 +111,7 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 发送一个新的 `CreateResponse`。
 
 所有 Realtime 提供商都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不提供工具。
-Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **一个函数**，
+Gemini、xAI、Volcengine、Speko 和 StepFun 仅提供 `delegate(objective, context?)` **一个函数**，
 两个参数均为字符串。守护进程使用提供商的调用 ID 将函数调用转换为委派。
 由辅助模型而非语音模型决定操作、目标任务和 Worker 类型。
 提供商取消函数调用只会撤回尚未执行的路由，不会停止已经派发的 Worker。
@@ -133,7 +134,7 @@ Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **
 返回 `{"actions":[]}`。此时 Live 不发送失败通知，函数调用收到 `{"status":"noop"}`。
 缺少 `actions` 字段或该字段为 null 仍属于无效响应。
 
-函数响应只确认路由结果，不等待 Worker 完成。前台空闲后，Gemini、xAI 和 Speko
+函数响应只确认路由结果，不等待 Worker 完成。前台空闲后，Gemini、xAI、Speko 和 StepFun
 仅通过 `SendText()` 接收每个运行中任务最新的待处理进展。进展只更新当前会话的上下文，
 不请求回复，不再发送函数响应，也不写入可重放的历史记录。用户或模型说话期间，
 新进展会替换待处理的旧进展。目标变更、取消任务或产生最终结果时，会撤回待处理的进展。

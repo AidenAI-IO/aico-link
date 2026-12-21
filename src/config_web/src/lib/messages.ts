@@ -768,6 +768,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI GPT-Live',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
+    'config.fields.voice_model_providers.type.options.stepfun':
+      'StepFun · StepAudio Realtime',
     'config.fields.voice_model_providers.type.options.volcengine':
       'Volcengine · Doubao Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': 'Realtime engine',
@@ -2124,6 +2126,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.openai': 'OpenAI GPT-Live',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
+    'config.fields.voice_model_providers.type.options.stepfun': '阶跃 · StepAudio Realtime',
     'config.fields.voice_model_providers.type.options.volcengine': '火山引擎 · 豆包 Seed Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': '实时语音引擎',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',

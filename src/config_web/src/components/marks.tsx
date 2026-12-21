@@ -22,6 +22,7 @@ const marks: Record<string, { file: string; dark?: boolean; full?: boolean }> = 
   xai: { file: 'xai', dark: true },
   speko: { file: 'speko', full: true },
   moss: { file: 'moss', full: true },
+  stepfun: { file: 'stepfun', full: true },
 };
 export function ProviderMark({ type, tile = false }: { type: string; tile?: boolean }) {
   const mark = marks[type];

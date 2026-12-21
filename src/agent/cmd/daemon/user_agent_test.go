@@ -168,7 +168,7 @@ func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 	defer tasks.Close()
 	r.SetWorkerTasks(tasks, classicTaskTools(r, tasks)...)
 
-	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine"} {
+	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine", "stepfun"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: provider}}
 			session, executor := realtimeSessionSetup(cfg, r, tasks, false)

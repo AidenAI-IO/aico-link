@@ -1049,10 +1049,12 @@ providerVisible:
 		{path: "voice_model_providers.model", provider: "openai", value: realtimevoice.DefaultOpenAILiveModel},
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
+		{path: "voice_model_providers.model", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeModel},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
 		{path: "voice_model_providers.voice", provider: "openai", value: realtimevoice.DefaultOpenAILiveVoice},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
 		{path: "voice_model_providers.voice", provider: "xai", value: "eve"},
+		{path: "voice_model_providers.voice", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeVoice},
 	} {
 		t.Run(tt.path+"_"+tt.provider, func(t *testing.T) {
 			field := idx[tt.path]

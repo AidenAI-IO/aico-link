@@ -731,7 +731,7 @@ configuration:
 - **Decision models:** TypeSafe, OpenAI, Gemini, and OpenRouter share two retries
   with 400 ms and 800 ms delays and a 15-second
   overall budget (or a shorter caller deadline).
-- **Realtime:** OpenAI, Qwen, Gemini Live, xAI, Moss, and Speko retry failed
+- **Realtime:** OpenAI, Qwen, Gemini Live, xAI, Moss, StepFun, and Speko retry failed
   connection/session setup twice, with 500 ms and 1 s delays. WebSocket upgrade
   failures preserve HTTP status and `Retry-After`; setup timeouts and structured
   transient server errors are retryable. Setup remains bounded by the caller's
@@ -1070,7 +1070,7 @@ Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, and Volcengine Seed Realtime.
+The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, Volcengine Seed Realtime, and StepFun StepAudio Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
@@ -1132,6 +1132,12 @@ api_key = "$VOLCENGINE_SPEECH_API_KEY"
 model = "1.3.0.0"
 voice = "zh_female_xiaohe_jupiter_bigtts"
 
+[voice_settings.realtime.providers.stepfun-main]
+type = "stepfun"
+api_key = "$STEPFUN_API_KEY"
+model = "stepaudio-3-realtime"
+voice = "jingdiannvsheng"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -1172,16 +1178,23 @@ With a backend model configured, Seed can delegate tasks to Workers and
 announce the results during the call. It uses `speech_text_buffer.commit`
 for both task reports and voice notifications, without another user turn.
 
+To use [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/guides/models/stepaudio-3-realtime),
+select `provider = "stepfun-main"` above or choose **StepFun · StepAudio Realtime**
+in Config Web. The adapter connects to `wss://api.stepfun.com/v1/realtime`
+with 24 kHz mono PCM16 both ways and exposes only `delegate`. Use a StepFun
+API key. Override `endpoint` for the global `wss://api.stepfun.ai/v1/realtime`
+gateway. The `stepaudio-3-realtime-preview` ID expires on 31 December 2026.
+
 | Field | Providers | Description |
 | ----- | --------- | ----------- |
-| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, or `volcengine`. |
+| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
 | `model` / `voice` | Qwen Live | Foreground model: `qwen-audio-4.0-realtime-preview` (default, duplex) or `qwen-audio-3.1-realtime-flash`. The adapter defaults to `zhixia`. The URL always selects `qwen-audio-3.1-live`. |
 | `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |
