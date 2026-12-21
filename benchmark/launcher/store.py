@@ -23,7 +23,7 @@ def now_iso() -> str:
 
 def default_settings() -> dict[str, Any]:
     return {
-        "build": {"base_image": "", "go_download_base": "", "mobilegym_node_image": ""},
+        "build": {"base_image": "", "go_download_base": ""},
         "pass_host_proxy": False,
     }
 

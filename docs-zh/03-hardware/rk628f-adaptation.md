@@ -95,7 +95,7 @@ CIF 启动可能在启用其帧完成 tasklet 之前就失败，例如接收器�
 在所连接的主机处于唤醒状态时，检查以下所有项：
 
 1. 内核日志报告 `RK628F/H (20230321)`。
-2. 主机默认枚举出 1920x1080、60 Hz 的 `Linux FHD60`，或在选择兼容模式后枚举出 30 Hz 的 `Linux FHD30`。
+2. 主机枚举出名为 `Aico Link` 的显示器，默认 1920x1080、60 Hz，选择兼容模式后为 30 Hz。
 3. `v4l2-ctl -d /dev/v4l-subdev2 --query-dv-timings` 返回已锁定的非零输入时序。如果编号发生变化，
    请使用 `media-ctl -p` 找到实际的子设备。
 4. `/sys/kernel/debug/rk628/4-0050/hdmirx/status` 显示时钟和全部三个 HDMI 数据通道均已锁定。

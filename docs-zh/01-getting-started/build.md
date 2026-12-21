@@ -7,17 +7,11 @@ sidebar_position: 5
 ## 克隆项目
 
 ```bash
-git clone --recursive git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
+git clone git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
 
-BSP 直接内置在 `pico-sdk/` 中，普通克隆即可获得。`--recursive` 选项还会初始化 MobileGym 子模块。
-对于已有的检出，可以用以下命令初始化或更新 MobileGym：
-
-```bash
-git submodule sync --recursive benchmark/mobilegym/vendor/mobilegym
-git submodule update --init --recursive benchmark/mobilegym/vendor/mobilegym
-```
+BSP 直接内置在 `pico-sdk/` 中，普通克隆即可获得。MobileGym 作为独立服务运行，固件构建无需安装它。
 
 ## Docker 测试构建
 

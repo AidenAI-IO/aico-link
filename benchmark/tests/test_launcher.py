@@ -337,6 +337,7 @@ class FakeSystem(System):
         self.next_pid += 1
         self.pids[pid] = subprocess.list2cmdline(args) if sys.platform == "win32" else shlex.join(args)
         self.started.append(args)
+        self.bridge_env = env
         self.events.append(f"bridge-start {pid}")
         return pid
 
@@ -353,9 +354,6 @@ class FakeSystem(System):
     def post_json(self, url, payload, *, headers=None, timeout=10.0) -> int:
         self.posts.append((url, dict(headers or {})))
         return 200
-
-    def resolve_mobilegym_commit(self, repo_root: Path) -> str:
-        return "b" * 40
 
     def monotonic(self) -> float:
         return self.clock
@@ -1323,43 +1321,21 @@ def test_an_errored_instance_keeps_its_device_and_bridge_until_its_bridge_stops(
     assert wait_settled(app, second["id"])["status"] == "running"
 
 
-def test_launcher_starts_mobilegym_with_the_simulated_app(app: Launcher, fake: FakeSystem, monkeypatch):
-    monkeypatch.setattr(fake, "ensure_mobilegym_image", lambda *args, **kwargs: None)
-    monkeypatch.setattr(app.docker, "published_port", lambda name, port: ("127.0.0.1", port + 10000))
+def test_launcher_starts_mobilegym_with_the_simulated_app(app: Launcher, fake: FakeSystem):
+    fake.env["BENCHMARK_AGENT_API_KEY"] = "model-key"
+    fake.env.update(MOBILEGYM_PHONE_API_URL="http://phone", MOBILEGYM_API_KEY="phone-key")
     created = app.instances.create(body("Sim", "mobilegym"))
     app.instances.start(created["id"])
     instance = wait_settled(app, created["id"])
     assert instance["status"] == "running", instance["error"]
-    assert "--default-aico-app" in docker_run(fake)[-1].split()
-
-
-def test_a_failed_cleanup_keeps_the_bridge_runtime_until_a_stop_removes_it(app: Launcher, fake: FakeSystem):
-    fake.ensure_mobilegym_image = lambda *args, **kwargs: None
-    run = fake.run
-
-    def docker_lost_after_bridge_started(args, **kwargs):
-        if [str(arg) for arg in args][:2] == ["docker", "port"]:
-            fake.failing.add("rm")  # Docker goes away once the MobileGym container runs
-            return subprocess.CompletedProcess(args, 1, "", "Cannot connect to the Docker daemon")
-        return run(args, **kwargs)
-
-    fake.run = docker_lost_after_bridge_started
-    created = app.instances.create(body("Sim", "mobilegym"))
-    app.instances.start(created["id"])
-    instance = wait_settled(app, created["id"])
-    container = app.store.instance(created["id"])["runtime"].get("bridge_container")
-
-    assert instance["status"] == "error"
-    assert container and container in fake.containers
-    with pytest.raises(Conflict, match="still running"):
-        app.instances.update(created["id"], body("Sim", "none"))
-
-    fake.run = run
-    fake.failing.clear()
+    (argv,) = fake.started
+    assert "--default-aico-app" in argv and "phone-key" not in argv
+    assert "BENCHMARK_AGENT_API_KEY" not in fake.bridge_env
+    assert fake.bridge_env["MOBILEGYM_API_KEY"] == "phone-key"
+    assert fake.pids
     app.instances.stop(created["id"])
     assert wait_settled(app, created["id"])["status"] == "stopped"
-    assert container not in fake.containers
-    app.instances.update(created["id"], body("Sim", "none"))
+    assert not fake.pids
 
 
 def test_a_build_whose_log_cannot_be_written_still_ends_failed(app: Launcher, tmp_path: Path):

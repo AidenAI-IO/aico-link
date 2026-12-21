@@ -1269,9 +1269,11 @@ func (m *Manager) worker() {
 		if !m.paused {
 			taskIDs = m.takeRunnableLocked()
 		}
-		// Runs are counted under the lock that took them, so Suspend's wait
-		// covers every run dispatched before it paused the manager.
-		m.runs.Add(len(taskIDs))
+		// Register runs before Suspend can pause dispatch. Even Add(0) can
+		// race with the last Done releasing Suspend's Wait.
+		if len(taskIDs) > 0 {
+			m.runs.Add(len(taskIDs))
+		}
 		m.mu.Unlock()
 		if len(taskIDs) == 0 {
 			select {

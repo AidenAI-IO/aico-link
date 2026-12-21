@@ -57,11 +57,17 @@ report is available. Historical and failed jobs only show a report link when
 
 ## MobileGym CLI Run
 
+The bridge leases phones from an independently deployed MobileGym service.
+Set `MOBILEGYM_PHONE_API_URL` to the API root without `/v1` and provide
+`MOBILEGYM_API_KEY` before starting the bridge or WebUI. Keep `--envs` within available
+capacity. Use the printed `environment_url` for clients and `stop_command` to
+release the phones.
+
 Start a MobileGym bridge from the benchmark project:
 
 ```bash
 cd benchmark
-uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
+uv run python -m runner start-mobilegym-env --envs 2 --bridge-port 19090
 ```
 
 In another shell from the repo root, run SkillOpt through the benchmark runner

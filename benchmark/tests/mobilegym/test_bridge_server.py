@@ -2,20 +2,20 @@ import asyncio
 import base64
 import io
 import json
-import sys
 import threading
 import time
 import types
 from concurrent.futures import Future
 import urllib.error
 import urllib.request
-from enum import Enum
 
+import httpx
 import pytest
 from PIL import Image
 
 from mobilegym.bridge.episode import BridgeEpisodeState, BridgeTaskRouter
 from mobilegym.bridge.actions import action_to_dict
+from mobilegym.bridge.remote import RemotePhone
 from mobilegym.bridge.server import (
     BridgeServer,
     DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC,
@@ -24,40 +24,10 @@ from mobilegym.bridge.server import (
 from mobilegym.bridge.tools_api import future_result
 
 
+# Keep loopback checks independent of the process-wide opener and system proxies.
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 PNG_BYTES = b"\x89PNG\r\n\x1a\nmobilegym-png"
 JPEG_BYTES = b"\xff\xd8\xff\xe0mobilegym-jpeg"
-
-
-class FakeMobileGymActionType(str, Enum):
-    CLICK = "CLICK"
-    DOUBLE_TAP = "DOUBLE_TAP"
-    LONG_PRESS = "LONG_PRESS"
-    SWIPE = "SWIPE"
-    DRAG = "DRAG"
-    TYPE = "TYPE"
-    ENTER = "ENTER"
-    BACK = "BACK"
-    HOME = "HOME"
-    WAIT = "WAIT"
-
-
-class FakeMobileGymAction:
-    def __init__(self, action_type, data):
-        self.action_type = action_type
-        self.data = data
-
-
-def install_mobilegym_action_classes(monkeypatch):
-    bench_env = types.ModuleType("bench_env")
-    env = types.ModuleType("bench_env.env")
-    base = types.ModuleType("bench_env.env.base")
-    base.Action = FakeMobileGymAction
-    base.ActionType = FakeMobileGymActionType
-    bench_env.env = env
-    env.base = base
-    monkeypatch.setitem(sys.modules, "bench_env", bench_env)
-    monkeypatch.setitem(sys.modules, "bench_env.env", env)
-    monkeypatch.setitem(sys.modules, "bench_env.env.base", base)
 
 
 class OwnerLoop:
@@ -189,7 +159,7 @@ def request_json(base_url, method, path, payload=None, timeout=2):
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read().decode("utf-8"))
@@ -198,7 +168,7 @@ def request_json(base_url, method, path, payload=None, timeout=2):
 def request_text(base_url, method, path, timeout=2):
     req = urllib.request.Request(f"{base_url}{path}", method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with LOCAL_HTTP.open(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8")
@@ -331,11 +301,13 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
             bridge.base_url,
             "POST",
             "/api/providers/screenshot",
-            {"format": "jpeg", "quality": 80},
+            # This auth check uses a synthetic frame. JPEG conversion is tested
+            # separately with valid PNG bytes.
+            {"format": "png"},
         )
         assert status == 200
         assert body["ok"] is True
-        assert body["data"]["meta"]["pixel_format"] in {"jpeg", "png"}
+        assert body["data"]["meta"]["pixel_format"] == "png"
         assert body["data"]["capture_info"]["capture_backend"] == "mobilegym"
         assert body["data"]["image"]
 
@@ -352,6 +324,83 @@ def test_health_and_runner_endpoints_do_not_require_authentication():
 
         assert bridge.env.loop_matches and all(bridge.env.loop_matches)
         assert bridge.env.threads and set(bridge.env.threads) == {"mobilegym-owner-loop"}
+
+
+@pytest.mark.parametrize("trigger", ["idle", "route", "command", "tap"])
+def test_launcher_restores_default_app_and_route_after_expiry(monkeypatch, trigger):
+    from mobilegym.bridge import remote
+
+    leases = iter(["old", "new"])
+    renewed = threading.Event()
+
+    def serve(request):
+        path = request.url.path
+        if path == "/v1/sessions":
+            name = next(leases)
+            return httpx.Response(201, json={"id": name, "token": name})
+        if path == "/health":
+            return httpx.Response(200, json={"api_version": 1, "commit": "new-version"})
+        if path.endswith("/reset") or request.method == "DELETE":
+            return httpx.Response(204)
+        if "/old/" in path:
+            return httpx.Response(404)
+        assert request.headers["Authorization"] == "Bearer new"
+        if path.endswith("/renew"):
+            renewed.set()
+            return httpx.Response(200)
+        if path.endswith("/clipboard"):
+            return httpx.Response(200, json={"text": "recovered"})
+        if path.endswith("/screenshot"):
+            return httpx.Response(200, content=PNG_BYTES)
+        assert path.endswith("/route")
+        return httpx.Response(200, json={"app": "launcher"})
+
+    with OwnerLoop() as owner:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "key", retry_seconds=1140)
+        phone.commit = "initial-version"
+        state = BridgeEpisodeState(phone, owner.loop)
+        server = BridgeServer(state, default_aico_app=True)
+        keeper = None
+        try:
+            server.submit(phone.allocate())
+            url = server.start()
+            status, setup = request_json(url, "POST", "/api/setup", {"episode_id": "chat"})
+            assert status == 200 and setup["data"]["mobilegym_commit"] == "initial-version"
+            state.input.contact_active = True
+            if trigger != "command":
+                state.aico_app = None
+            if trigger == "idle":
+                monkeypatch.setattr(remote, "LEASE_SECONDS", 0.09)
+                phone._renew_at = 0
+                keeper = asyncio.run_coroutine_threadsafe(phone.keep_alive(), owner.loop)
+                assert renewed.wait(timeout=2), "replacement must keep renewing"
+            if trigger in {"tap", "idle"}:
+                status, error = request_json(url, "POST", "/api/providers/mnk", {
+                    "operation": "click", "click": {"x": 12, "y": 34},
+                })
+                assert status == 500 and "Capture the screen again" in error["error"]
+            if trigger == "command":
+                result = server.run_aico_app_command("", {"id": "read", "type": "clipboard_read"})
+                assert result["data"]["text"] == "recovered"
+                assert state.aico_app.result("read") == result
+            assert request_json(url, "POST", "/route")[1]["data"]["app"] == "launcher"
+            # Reading a route must not unblock writes against the old screen.
+            with pytest.raises(RuntimeError, match="Capture the screen again"):
+                server.submit(phone.write_clipboard("stale"))
+            assert server.submit(phone.capture_png()) == PNG_BYTES
+            server.submit(phone.write_clipboard("fresh"))
+            assert state.aico_app.status()["app_state"] == "active"
+            assert state.active_episode_id == "chat" and not state.input.contact_active
+            health = request_json(url, "GET", "/health")[1]["data"]
+            assert health["mobilegym_commit"] == "new-version"
+            assert health["setup_timeout_sec"] >= 1140 + server.request_timeout_sec
+        finally:
+            if keeper is not None:
+                keeper.cancel()
+            server.stop()
+            server.submit(phone.close())
+            server.submit(client.aclose())
 
 
 def test_setup_rejects_invalid_app_ids():
@@ -383,17 +432,18 @@ def test_setup_treats_null_app_ids_as_empty():
 
 
 def test_setup_foregrounds_only_explicit_app_id():
-    class Page:
+    class Phone:
         def __init__(self):
             self.calls = []
 
-        async def evaluate(self, script, app_id):
+        async def foreground_app(self, app_id):
             self.calls.append(app_id)
             if app_id != "scroll_lab":
                 raise RuntimeError(f"app is not installed: {app_id}")
 
     with RunningBridge() as bridge:
-        bridge.env.page = Page()
+        phone = Phone()
+        bridge.env.foreground_app = phone.foreground_app
         status, body = request_json(
             bridge.base_url, "POST", "/api/setup",
             {"app_ids": ["settings"], "foreground_app_id": "scroll_lab"},
@@ -401,30 +451,35 @@ def test_setup_foregrounds_only_explicit_app_id():
         assert status == 200
         assert body["ok"] is True
         assert bridge.env.reset_app_ids == [["settings"]]
-        assert bridge.env.page.calls == ["scroll_lab"]
+        assert phone.calls == ["scroll_lab"]
 
 
 def test_setup_fails_when_foreground_app_cannot_open():
+    async def fail(app_id):
+        raise RuntimeError("app unavailable")
+
     with RunningBridge() as bridge:
+        bridge.env.foreground_app = fail
         status, body = request_json(
             bridge.base_url, "POST", "/api/setup",
             {"foreground_app_id": "scroll_lab"},
         )
         assert status == 500
         assert body["ok"] is False
-        assert "browser page" in body["error"]["message"]
+        assert "app unavailable" in body["error"]["message"]
 
 
 def test_setup_token_cache_includes_foreground_app_id():
-    class Page:
+    class Phone:
         def __init__(self):
             self.calls = []
 
-        async def evaluate(self, script, app_id):
+        async def foreground_app(self, app_id):
             self.calls.append(app_id)
 
     with RunningBridge() as bridge:
-        bridge.env.page = Page()
+        phone = Phone()
+        bridge.env.foreground_app = phone.foreground_app
         for app_id in ("scroll_lab", "settings"):
             status, body = request_json(
                 bridge.base_url,
@@ -436,7 +491,7 @@ def test_setup_token_cache_includes_foreground_app_id():
             assert body["ok"] is True
 
         assert bridge.env.reset_calls == 2
-        assert bridge.env.page.calls == ["scroll_lab", "settings"]
+        assert phone.calls == ["scroll_lab", "settings"]
 
 
 @pytest.mark.parametrize("value", ["", " scroll_lab ", 42, []])
@@ -483,7 +538,11 @@ def test_wait_timeout_preserves_concurrent_completion(completion_phase, fails):
 
 def test_setup_timeout_preserves_mobilegym_phase_diagnostic():
     with RunningBridge() as bridge:
+        bridge.state.active_episode_id = "previous"
+        calls = []
+
         async def timeout_reset(app_ids=None):
+            calls.append(app_ids)
             raise TimeoutError("phase=waitForData timeout after 40000ms")
 
         bridge.env.reset = timeout_reset
@@ -498,6 +557,8 @@ def test_setup_timeout_preserves_mobilegym_phase_diagnostic():
         assert status == 504
         assert body["error"]["code"] == "timeout"
         assert "phase=waitForData" in body["error"]["message"]
+        assert calls == [[]]
+        assert bridge.state.active_episode_id is None
 
 
 def test_submit_to_state_cancels_work_after_wait_timeout():
@@ -533,7 +594,7 @@ def test_release_frees_task_route_when_episode_end_fails(failure):
                 headers={"Content-Type": "application/json", "benchmark-task-id": task_id},
                 method="POST",
             )
-            with urllib.request.urlopen(request, timeout=2) as response:
+            with LOCAL_HTTP.open(request, timeout=2) as response:
                 return response.status, json.loads(response.read())
 
         try:
@@ -573,18 +634,77 @@ def test_api_screen_is_removed():
         assert body["ok"] is False
 
 
+def test_prepare_home_requires_active_episode_and_confirmed_page():
+    from runner.reset import try_device_prepare
+
+    results = iter([{"data": {"page": 0}}, {"error": "unavailable"}, {"data": {}}])
+
+    async def operate(body):
+        assert body == {"type": "prepare_home"}
+        return next(results)
+
+    with RunningBridge() as bridge:
+        bridge.env.os_operation = operate
+        spec = {"recipe": "mobilegym_sparse_home"}
+        assert request_json(bridge.base_url, "POST", "/api/prepare", spec)[0] == 409
+        assert start_episode(bridge)[0] == 200
+        for invalid in ({"recipe": "other"}, {**spec, "params": {"page": 1}}):
+            assert request_json(bridge.base_url, "POST", "/api/prepare", invalid)[0] == 400
+        setup = {"device_prepare": spec}
+        assert try_device_prepare(setup, bridge.base_url, None) == {"device_prepare": {**spec, "page": 0}}
+        for _ in range(2):
+            assert "device_prepare_fallback" in try_device_prepare(setup, bridge.base_url, None)
+
+
+@pytest.mark.parametrize("supported,fmt,quality,expected", [
+    (True, "jpeg", 35, "format=jpeg&quality=35"),
+    (False, "jpeg", 80, "format=jpeg&quality=80"),
+    (False, "jpeg", 35, "format=png"),
+    (True, "png", 80, "format=png"),
+])
+def test_provider_uses_native_format_and_preserves_legacy_quality(supported, fmt, quality, expected):
+    buffer = io.BytesIO()
+    source = "jpeg" if expected.startswith("format=jpeg") else "png"
+    Image.new("RGB", (17, 23), "purple").save(buffer, format=source, quality=quality)
+    frame = buffer.getvalue()
+
+    def serve(request):
+        assert request.url.query.decode() == expected
+        return httpx.Response(200, content=frame)
+
+    with RunningBridge() as bridge:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "service")
+        phone._path = "v1/sessions/test"
+        phone._renew_at = float("inf")
+        phone.jpeg_quality = supported
+        bridge.state.env = phone
+        try:
+            status, body = request_json(bridge.base_url, "POST", "/api/providers/screenshot",
+                                        {"format": fmt, "quality": quality})
+        finally:
+            asyncio.run_coroutine_threadsafe(client.aclose(), bridge.owner.loop).result(timeout=2)
+    assert status == 200
+    meta = body["data"]["meta"]
+    assert (meta["width"], meta["height"], meta["pixel_format"]) == (17, 23, fmt)
+    encoded = base64.b64decode(body["data"]["image"])
+    if fmt == source:
+        assert encoded == frame
+    else:
+        assert Image.open(io.BytesIO(encoded)).format == "JPEG"
+
+
 def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
     png_buf = io.BytesIO()
     Image.new("RGB", (2, 1), "red").save(png_buf, format="PNG")
     png_bytes = png_buf.getvalue()
 
-    async def capture(*, type):
-        assert type == "png"
+    async def capture():
         return png_bytes
 
     with OwnerLoop() as owner:
         env = FakeEnv(owner.loop)
-        env.page = types.SimpleNamespace(screenshot=capture)
+        env.capture_png = capture
         state = BridgeEpisodeState(env, owner_loop=owner.loop)
         server = BridgeServer(state, host="127.0.0.1", port=0)
         try:
@@ -689,6 +809,38 @@ def test_provider_mnk_preserves_motion_duration_to_environment(operation, durati
                 "duration": expected_duration,
             },
         }
+
+
+def test_mnk_skips_remote_capture_but_tool_calls_keep_their_screenshot():
+    calls = []
+    image = io.BytesIO()
+    Image.new("RGB", (2, 3), "blue").save(image, format="JPEG")
+
+    def serve(request):
+        calls.append((request.url.path, request.url.query))
+        if request.url.query == b"capture=false":
+            return httpx.Response(204)
+        return httpx.Response(200, content=image.getvalue())
+
+    with RunningBridge() as bridge:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "service")
+        phone._path = "v1/sessions/test"
+        phone._renew_at = float("inf")
+        bridge.state.env = phone
+        try:
+            assert start_episode(bridge)[0] == 200
+            assert request_json(bridge.base_url, "POST", "/api/providers/mnk",
+                                {"operation": "click", "click": {"x": 12, "y": 35}}) == (200, {"success": True})
+            status, result = request_json(bridge.base_url, "POST", "/api/tools/touch_gesture",
+                                          {"input": {"type": "tap", "x": 12, "y": 35}})
+            assert status == 200 and not result["is_error"]
+            first, second = bridge.state.action_log
+            assert first["screenshot"] is None
+            assert base64.b64decode(second["screenshot"]["data"]) == image.getvalue()
+            assert calls == [("/v1/sessions/test/actions", b"capture=false"), ("/v1/sessions/test/actions", b"")]
+        finally:
+            asyncio.run_coroutine_threadsafe(client.aclose(), bridge.owner.loop).result(timeout=2)
 
 
 def test_tools_api_touch_gestures_use_active_reset_episode_and_normalized_coordinates():
@@ -855,7 +1007,15 @@ def test_tools_api_pointer_and_quick_action_inputs_map_to_mobilegym_actions():
 @pytest.mark.parametrize("home_keys", [["meta"], ["meta", "h"], ["cmd", "h"], ["super", "h"], ["win", "h"]])
 def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
     with RunningBridge() as bridge:
-        bridge.env.page = types.SimpleNamespace(keyboard=RecordingKeyboard())
+        keyboard = RecordingKeyboard()
+
+        async def send_input(operation, **params):
+            if operation == "text":
+                await keyboard.type(params["text"])
+            elif operation == "press":
+                await keyboard.press("+".join(params["keys"]))
+
+        bridge.env.send_input = send_input
         status, body = request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "reset-ep1"})
         assert status == 200
         assert body["data"] == {"episode_id": "reset-ep1", "reset": True}
@@ -868,7 +1028,7 @@ def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
         )
         assert status == 200
         assert body["is_error"] is False
-        assert bridge.env.page.keyboard.typed == ["plain text"]
+        assert keyboard.typed == ["plain text"]
         assert not bridge.env.actions  # No value-setting TYPE shortcut.
 
         status, body = request_json(
@@ -890,7 +1050,7 @@ def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
         assert status == 200
         assert body["is_error"] is False
         assert action_to_dict(bridge.env.actions[-1]) == {"action_type": "HOME", "data": {}}
-        assert bridge.env.page.keyboard.pressed == []
+        assert keyboard.pressed == []
 
         status, body = request_json(
             bridge.base_url,
@@ -900,7 +1060,7 @@ def test_tools_api_keyboard_inputs_match_agent_proxy_contract(home_keys):
         )
         assert status == 200
         assert body["is_error"] is False
-        assert bridge.env.page.keyboard.pressed == ["Control+c"]
+        assert keyboard.pressed == ["Control+c"]
 
 
 def test_tools_api_mobilegym_text_entry_tools_do_not_depend_on_hid_devices():
@@ -1023,8 +1183,7 @@ def test_device_endpoints_require_active_episode_without_authentication():
         assert set(bridge.env.threads) == {"mobilegym-owner-loop"}
 
 
-def test_key_endpoint_supports_mobilegym_action_type_without_key_and_rejects_unsupported_before_step(monkeypatch):
-    install_mobilegym_action_classes(monkeypatch)
+def test_key_endpoint_supports_mobilegym_action_type_without_key_and_rejects_unsupported_before_step():
 
     with RunningBridge() as bridge:
         assert start_episode(bridge)[0] == 200
@@ -1190,10 +1349,10 @@ def test_persistent_drag_cleans_up_on_reset_and_release():
     with RunningBridge() as bridge:
         operations = []
 
-        async def evaluate(script, args):
-            operations.append(args["operation"])
+        async def send_input(operation, **params):
+            operations.append(operation)
 
-        bridge.env.page = types.SimpleNamespace(evaluate=evaluate)
+        bridge.env.send_input = send_input
         request_json(bridge.base_url, "POST", "/api/setup", {"episode_id": "first"})
         def drag(operation):
             return request_json(bridge.base_url, "POST", "/api/providers/mnk",
@@ -1208,4 +1367,5 @@ def test_persistent_drag_cleans_up_on_reset_and_release():
         assert drag("drag_start")[0] == 200
         assert drag("drag_release")[0] == 200
         assert operations[-2:] == ["drag_start", "drag_release"]
+        assert "get_observation" not in bridge.env.calls
         assert not bridge.state.input.contact_active

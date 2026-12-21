@@ -24,6 +24,7 @@ from .episode import (
     StaleEpisodeError,
 )
 from .protocol import encode_screenshot
+from .remote import RemotePhone
 
 
 DEFAULT_SWIPE_SPEED = 2500.0
@@ -80,7 +81,9 @@ def future_result(future: Any, timeout: float) -> Any:
 class ToolsAPIHandler:
     """Handler for the environment bridge /api/tools endpoint."""
 
-    def __init__(self, state: BridgeEpisodeState | BridgeTaskRouter, request_timeout_sec: float = 30):
+    def __init__(self, state: BridgeEpisodeState | BridgeTaskRouter, request_timeout_sec: float = 30,
+                 *, capture: bool = True):
+        self.capture = capture
         self.router = BridgeTaskRouter.from_state(state)
         self.state = self.router.default_state
         self.request_timeout_sec = request_timeout_sec
@@ -773,13 +776,17 @@ class ToolsAPIHandler:
                         error=str(exc), episode_id=episode_id,
                     )
                     return {"output": str(exc), "is_error": True}
-                screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
+                screenshot = None
+                if self.capture:
+                    screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
                 state.log_action(
                     tool_name=tool_name, tool_input=tool_input,
                     mobilegym_action={"type": "input"},
                     duration_ms=int((time.monotonic() - started) * 1000),
                     error=None, episode_id=episode_id, screenshot=screenshot,
                 )
+                if screenshot is None:
+                    return {"is_error": False}
                 output = {
                     "action_output": "ok", "data": screenshot["data"],
                     "width": screenshot["width"], "height": screenshot["height"],
@@ -802,20 +809,24 @@ class ToolsAPIHandler:
         tool_name: str,
         tool_input: dict[str, Any],
     ) -> dict[str, Any]:
-        """Execute a MobileGym action and return result with screenshot."""
+        """Execute a MobileGym action and optionally return a screenshot."""
         action_payload = action_to_dict(action)
 
         async def step_env(env: Any) -> dict[str, Any]:
             state.require_active(episode_id)
             started = time.monotonic()
-            step_result = await _maybe_await(env.step(action))
+            if not self.capture and isinstance(env, RemotePhone):
+                step_result = await env.step(action, capture=False)
+            else:
+                step_result = await _maybe_await(env.step(action))
             duration_ms = int((time.monotonic() - started) * 1000)
 
-            observation = _observation_value(step_result, "observation")
-            if observation is None:
-                observation = await _maybe_await(env.get_observation())
-
-            screenshot = _encode_observation_screenshot(observation)
+            screenshot = None
+            if self.capture:
+                observation = _observation_value(step_result, "observation")
+                if observation is None:
+                    observation = await _maybe_await(env.get_observation())
+                screenshot = _encode_observation_screenshot(observation)
             state.log_action(
                 tool_name=tool_name,
                 tool_input=tool_input,
@@ -826,6 +837,8 @@ class ToolsAPIHandler:
                 screenshot=screenshot,
             )
 
+            if screenshot is None:
+                return {"is_error": False}
             # Format output as post-action screenshot result
             output_data = {
                 "action_output": "ok",
@@ -843,6 +856,8 @@ class ToolsAPIHandler:
     def _call_noop_with_screenshot(self, state: BridgeEpisodeState, episode_id: str) -> dict[str, Any]:
         async def get_screenshot(env: Any) -> dict[str, Any]:
             state.require_active(episode_id)
+            if not self.capture:
+                return {"is_error": False}
             observation = await _maybe_await(env.get_observation())
             screenshot = _encode_observation_screenshot(observation)
             output_data = {

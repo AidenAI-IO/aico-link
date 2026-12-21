@@ -76,14 +76,19 @@ def encode_screenshot(
 def encode_provider_frame(
     payload: bytes,
     *,
-    width: int,
-    height: int,
+    width: int | None = None,
+    height: int | None = None,
     pixel_format: str = "jpeg",
     backend: str = "mobilegym",
     seq: int = 1,
     source_width: int | None = None,
     source_height: int | None = None,
 ) -> dict[str, Any]:
+    if width is None or height is None:
+        dimensions = _image_dimensions(payload)
+        if dimensions is None:
+            raise ValueError("cannot determine screenshot dimensions")
+        width, height = dimensions
     source_width = int(source_width or width)
     source_height = int(source_height or height)
     return {

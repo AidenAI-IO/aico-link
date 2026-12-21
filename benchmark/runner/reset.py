@@ -357,7 +357,7 @@ def _per_task_setup(
             raise ResetError("environment_tools requires environment_url")
         return prepare_environment_tools(environment_url, benchmark_task_id or "", setup)
     if setup_type == "agent_prompt":
-        prepared = _try_device_prepare(setup, environment_url, benchmark_task_id)
+        prepared = try_device_prepare(setup, environment_url, benchmark_task_id)
         if prepared is not None and "device_prepare" in prepared:
             return prepared
         _per_task_setup_agent_prompt(client, setup, prompt_prefix=prompt_prefix)
@@ -401,7 +401,7 @@ def _validate_device_prepare(setup: dict[str, Any]) -> None:
         raise ResetError(str(e)) from e
 
 
-def _try_device_prepare(
+def try_device_prepare(
     setup: dict[str, Any], environment_url: str | None, benchmark_task_id: str | None,
 ) -> dict[str, Any] | None:
     """Build an agent_prompt's start state on the device without the Agent.

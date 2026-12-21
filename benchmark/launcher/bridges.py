@@ -19,13 +19,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from adbandroid.bridge.adb import DEFAULT_UNICODE_INPUT_METHOD, SUPPORTED_UNICODE_INPUT_METHODS
-from runner.environment import (
-    DEFAULT_MOBILEGYM_IMAGE,
-    MOBILEGYM_COMMIT_LABEL,
-    build_mobilegym_environment_command,
-)
+from runner.environment import bridge_environment
+from mobilegym.bridge.remote import validate_service
 
-from . import BENCHMARK_ROOT, LABEL_INSTANCE, LABEL_ROLE, pyenv, validation
+from . import BENCHMARK_ROOT, pyenv, validation
 from .bridgebase import (  # noqa: F401 - re-exported for callers of launcher.bridges
     BRIDGE_READY_TIMEOUT_SEC,
     BridgeContext,
@@ -47,12 +44,10 @@ from .bridgebase import (  # noqa: F401 - re-exported for callers of launcher.br
     route_id,
 )
 from .docker import Docker
-from .net import container_side_url, host_proxy_args, host_side_url
+from .net import container_side_url, host_side_url
 from .system import System
 
 ADB_READY_TIMEOUT_SEC = 180
-MOBILEGYM_WEB_PORT = 4173
-MOBILEGYM_BRIDGE_PORT = 9090
 MAX_MOBILEGYM_ENVS = 8
 PROBE_TIMEOUT_SEC = 300
 LOOPBACK = "127.0.0.1"
@@ -1139,20 +1134,31 @@ class VPhoneBridge(HostProcessBridge):
                            device_type=device_type_from_health(health) or "iOS")
 
 
-def mobilegym_container(instance_id: str) -> str:
-    return f"aico-launcher-{instance_id}-mobilegym"
-
-
-class MobileGymBridge(BridgeType):
+class MobileGymBridge(HostProcessBridge):
     type = "mobilegym"
     label = "MobileGym simulator"
-    description = "A simulated Android phone in Docker, with its own web view."
+    description = "An Android simulator leased through the MobileGym phone API."
+    module = "mobilegym.scripts.start_simulator"
+    process_label = "MobileGym bridge"
+    stop_timeout_sec = 90
+
+    def stop(self, ctx: BridgeContext) -> None:
+        # Instances saved by older Launchers can still own an all-in-one container.
+        if container := ctx.runtime.get("bridge_container"):
+            ctx.docker.remove(container)
+        super().stop(ctx)
+
+    def has_leftovers(self, runtime, containers, system):
+        if container := runtime.get("bridge_container"):
+            return container in containers
+        return super().has_leftovers(runtime, containers, system)
 
     def availability(self, host: "HostFacts") -> tuple[bool, str]:
-        if not host.docker_cli:
-            return False, "Docker CLI not found."
-        if not host.mobilegym_commit:
-            return False, host.mobilegym_error or "The MobileGym submodule commit cannot be resolved."
+        env = host.system.environ()
+        try:
+            validate_service(env.get("MOBILEGYM_PHONE_API_URL", ""), env.get("MOBILEGYM_API_KEY", ""))
+        except ValueError as exc:
+            return False, str(exc)
         return True, ""
 
     def fields(self, host: "HostFacts") -> list[dict[str, Any]]:
@@ -1163,7 +1169,7 @@ class MobileGymBridge(BridgeType):
                 "number",
                 default=1,
                 placeholder="1",
-                help=f"Simulated phones inside the container (1 to {MAX_MOBILEGYM_ENVS}). One is enough for chat.",
+                help=f"Phones leased from the service (1 to {MAX_MOBILEGYM_ENVS}). One is enough for chat.",
             )
         ]
 
@@ -1176,123 +1182,28 @@ class MobileGymBridge(BridgeType):
         return {"envs": envs}
 
     def probe(self, config: dict[str, Any], host: "HostFacts") -> dict[str, Any]:
-        docker_info = host.docker_info()
-        checks = [
-            check(
-                "Docker",
-                docker_info["available"],
-                f"Docker {docker_info['version']}" if docker_info["available"] else docker_info["error"],
-            )
-        ]
-        commit = host.mobilegym_commit
-        checks.append(
-            check(
-                "MobileGym source",
-                bool(commit),
-                f"pinned commit {commit[:12]}" if commit else host.mobilegym_error,
-            )
-        )
-        if docker_info["available"] and commit:
-            labels = host.docker.image_labels(DEFAULT_MOBILEGYM_IMAGE)
-            if labels is None:
-                detail = "not built yet; the first start builds it, which may take 10 minutes or more"
-            elif labels.get(MOBILEGYM_COMMIT_LABEL) != commit:
-                detail = "built from an older commit; the next start rebuilds it, which may take 10 minutes or more"
-            else:
-                detail = f"{DEFAULT_MOBILEGYM_IMAGE} is ready"
-            checks.append(check("Simulator image", True, detail))
-        ok = all(item["ok"] for item in checks)
-        return {"ok": ok, "checks": checks, "options": {}, "device_type": "Android"}
+        ok, reason = self.availability(host)
+        if not ok:
+            return probe_result([check("MobileGym", False, reason)])
+        url = host.system.environ().get("MOBILEGYM_PHONE_API_URL", "")
+        try:
+            health = host.system.read_health(url, timeout=5)
+            checks = [check("MobileGym API", health.get("api_version") == 1, "Requires phone API v1")]
+        except Exception as exc:
+            checks = [check("MobileGym API", False, str(exc))]
+        return probe_result(checks, device_type="Android")
 
     def start(self, ctx: BridgeContext) -> BridgeStart:
-        container = mobilegym_container(ctx.instance_id)
-        ctx.docker.remove(container)
-        build_args: dict[str, str] = {}
-        node_image = (ctx.settings.get("build") or {}).get("mobilegym_node_image")
-        if node_image:
-            build_args["MOBILEGYM_NODE_IMAGE"] = str(node_image)
-        if ctx.settings.get("pass_host_proxy"):
-            build_args.update(host_proxy_args(ctx.system.environ()))
-        ctx.step("Preparing the MobileGym simulator image (the first build may take 10 minutes or more)")
-        try:
-            ctx.system.ensure_mobilegym_image(
-                DEFAULT_MOBILEGYM_IMAGE,
-                ctx.bridge_log,
-                repo_root=ctx.repo_root,
-                build_args=build_args,
-                should_stop=ctx.cancelled,
-            )
-        except Exception as exc:
-            if ctx.cancelled():
-                raise Cancelled() from exc
-            raise
-        if ctx.cancelled():
-            raise Cancelled()
         bind_host = ctx.system.bridge_bind_host()
-        command = build_mobilegym_environment_command(
-            image=DEFAULT_MOBILEGYM_IMAGE,
-            container_name=container,
-            host_web_port=0,
-            host_bridge_port=0,
-            bridge_bind_host=bind_host,
-            benchmark_dir=ctx.repo_root / "benchmark",
-            parallel_envs=int(ctx.config.get("envs") or 1),
-            default_aico_app=True,
+        port = ctx.system.free_port()
+        env = bridge_environment(ctx.system.environ())
+        validate_service(env.get("MOBILEGYM_PHONE_API_URL", ""), env.get("MOBILEGYM_API_KEY", ""))
+        command = self.python_command(
+            self.launcher_python(), self.module, "--bridge-host", bind_host, "--bridge-port", port,
+            "--parallel-envs", ctx.config.get("envs", 1), "--default-aico-app",
         )
-        # Keep the container when it dies so its output can be read; start()
-        # and stop() remove it explicitly.
-        command = [arg for arg in command if arg != "--rm"]
-        name_index = command.index("--name")
-        command[name_index:name_index] = [
-            "--label", f"{LABEL_INSTANCE}={ctx.instance_id}",
-            "--label", f"{LABEL_ROLE}=mobilegym",
-        ]
-        ctx.step("Starting the MobileGym simulator")
-        ctx.remember(bridge_container=container)
-        with ctx.bridge_log.open("a", encoding="utf-8") as log:
-            log.write("$ " + " ".join(command) + "\n")
-        result = ctx.system.run(command, cwd=ctx.repo_root, timeout=120)
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            raise RuntimeError(f"Could not start the MobileGym container: {detail}")
-        _, bridge_port = ctx.docker.published_port(container, MOBILEGYM_BRIDGE_PORT)
-        _, web_port = ctx.docker.published_port(container, MOBILEGYM_WEB_PORT)
-        ctx.remember(bridge_port=bridge_port, bridge_host=bind_host, environment_web_port=web_port)
-
-        def died() -> str:
-            state = ctx.docker.container_state(container)
-            if state == "running":
-                return ""
-            # Save the output now: the failed start removes the container.
-            output = ctx.docker.logs(container, 200)
-            if output:
-                with ctx.bridge_log.open("a", encoding="utf-8") as log:
-                    log.write(f"--- {container} output ---\n{output}")
-                    if not output.endswith("\n"):
-                        log.write("\n")
-            return "The MobileGym container exited; see the bridge log."
-
-        ctx.step("Waiting for the MobileGym bridge")
-        ctx.wait_for_health(f"http://{bind_host}:{bridge_port}", BRIDGE_READY_TIMEOUT_SEC, alive=died)
-        return BridgeStart(
-            endpoint=f"http://host.docker.internal:{bridge_port}",
-            device_type="Android",
-            environment_web=f"http://127.0.0.1:{web_port}",
-        )
-
-    def stop(self, ctx: BridgeContext) -> None:
-        container = ctx.runtime.get("bridge_container") or mobilegym_container(ctx.instance_id)
-        ctx.docker.remove(container)
-
-    def problem(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> str:
-        container = runtime.get("bridge_container") or ""
-        if (containers.get(container) or {}).get("state") != "running":
-            return "The MobileGym container is no longer running."
-        return ""
-
-    def has_leftovers(self, runtime: dict[str, Any], containers: dict[str, dict[str, str]], system: System) -> bool:
-        container = runtime.get("bridge_container") or ""
-        return (containers.get(container) or {}).get("state") == "running"
+        self.launch(ctx, command, bind_host=bind_host, port=port, process_env=env)
+        return BridgeStart(endpoint=f"http://host.docker.internal:{port}", device_type="Android")
 
 
 BRIDGE_TYPES: dict[str, BridgeType] = {
@@ -1348,8 +1259,6 @@ class HostFacts:
         self.docker_cli = ""
         self.adb_path = ""
         self.uv = ""
-        self.mobilegym_commit = ""
-        self.mobilegym_error = ""
 
     @property
     def swiftc(self) -> str:
@@ -1374,12 +1283,6 @@ class HostFacts:
         self.docker_cli = self.system.which("docker")
         self.adb_path = self.system.which("adb") or _android_sdk_adb(self.system.environ())
         self.uv = self.system.which("uv")
-        try:
-            self.mobilegym_commit = self.system.resolve_mobilegym_commit(self.repo_root)
-            self.mobilegym_error = ""
-        except Exception as exc:  # noqa: BLE001
-            self.mobilegym_commit = ""
-            self.mobilegym_error = str(exc)
         self._expires = now + self.TTL_SEC
         return self
 

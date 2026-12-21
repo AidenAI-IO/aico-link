@@ -242,7 +242,6 @@ def cli(argv: list[str] | None = None) -> int:
         default=os.environ.get("SKILLOPT_SAMPLE_CLASSIFIER", "rules"),
         help="typesafe lets a confident Jev decision-model answer override the rule-based sample quality (key in TYPESAFE_API_KEY)",
     )
-    parser.add_argument("--mobilegym-parallel", type=int, default=1, help="Legacy MobileGym worker count")
     parser.add_argument(
         "--optimizer-model",
         default="",
@@ -304,9 +303,6 @@ def cli(argv: list[str] | None = None) -> int:
         parser.error("either --suite or --train-suite/--selection-suite is required")
     if err := _validate_skill_name(args.skill):
         print(f"Error: {err}", file=sys.stderr)
-        return 2
-    if args.mobilegym_parallel <= 0:
-        print("Error: mobilegym_parallel must be positive", file=sys.stderr)
         return 2
     if not str(args.base_config_dir or "").strip():
         args.base_config_dir = str(_default_base_config_dir())
@@ -500,8 +496,8 @@ def _write_web_artifacts(
     run_dir = cfg.artifact_root / cfg.run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     score_summary = _score_summary(result)
-    linked_reports = _linked_reports(cfg, result, backend)
-    raw_score_summary = _raw_score_summary(cfg, result, backend)
+    linked_reports = _linked_reports(cfg, result)
+    raw_score_summary = _raw_score_summary(cfg, result)
     phase_records = load_phase_records(run_dir)
     best_verification = score_summary.get("best_verification") or {}
     validation_total = int(best_verification.get("n") or len(cfg.selection_tasks))
@@ -798,20 +794,18 @@ def _score_summary(result: OptimizationResult) -> dict:
     }
 
 
-def _linked_reports(cfg: OptimizationConfig, result: OptimizationResult, backend: str) -> dict[str, str]:
+def _linked_reports(cfg: OptimizationConfig, result: OptimizationResult) -> dict[str, str]:
     out: dict[str, str] = {}
     run_dir = cfg.artifact_root / cfg.run_id
     for summary in result.phase_summaries:
         child_run_id = f"{cfg.run_id}-{summary.phase}"
         report = run_dir / "benchmark" / child_run_id / "report.html"
-        if report.exists():
+        if report.is_file():
             out[summary.phase] = f"benchmark/{child_run_id}/report.html"
-        elif backend == "mobilegym":
-            out[summary.phase] = f"/benchmark/report/{child_run_id}"
     return out
 
 
-def _raw_score_summary(cfg: OptimizationConfig, result: OptimizationResult, backend: str) -> dict[str, dict]:
+def _raw_score_summary(cfg: OptimizationConfig, result: OptimizationResult) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for summary in result.phase_summaries:
         child_run_id = f"{cfg.run_id}-{summary.phase}"
@@ -830,26 +824,6 @@ def _raw_score_summary(cfg: OptimizationConfig, result: OptimizationResult, back
             if tasks:
                 row["pass_rate"] = passed / tasks
             out[summary.phase] = row
-            continue
-
-        if backend != "mobilegym":
-            continue
-        legacy_path = cfg.artifact_root.parent / "mobilegym" / child_run_id / "summary.json"
-        try:
-            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
-        row = {
-            "passed": int(payload.get("passed") or 0),
-            "tasks": int(payload.get("tasks") or 0),
-            "failed": int(payload.get("failed") or 0),
-            "error": int(payload.get("error") or 0),
-        }
-        if payload.get("pass_rate") is not None:
-            row["pass_rate"] = payload.get("pass_rate")
-        out[summary.phase] = row
     return out
 
 

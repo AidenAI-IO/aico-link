@@ -59,12 +59,7 @@ def action_to_dict(action: Any) -> dict[str, Any]:
 
 
 def _make_action(type_name: str, data: dict[str, Any]) -> Any:
-    action_cls, action_type_cls = _action_classes()
-    action_type = getattr(action_type_cls, type_name, type_name)
-    try:
-        return action_cls(action_type=action_type, data=data)
-    except TypeError:
-        return action_cls(action_type, data)
+    return Action(ActionType(type_name), data)
 
 
 def _tap_action(payload: dict[str, Any]) -> Any:
@@ -91,16 +86,6 @@ def _key_action(payload: dict[str, Any]) -> Any:
         return _make_action("BACK", {})
 
     raise ValueError(f"unsupported key: {key}")
-
-
-def _action_classes() -> tuple[type[Any], Any]:
-    try:
-        from bench_env.env.base import Action as MobileGymAction
-        from bench_env.env.base import ActionType as MobileGymActionType
-
-        return MobileGymAction, MobileGymActionType
-    except Exception:
-        return Action, ActionType
 
 
 def _point(payload: dict[str, Any]) -> list[float]:

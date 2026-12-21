@@ -35,7 +35,10 @@ class FakeAgent:
             raise RuntimeError("adapter unavailable")
         if self.stop:
             self.stop.set()
-        return Execution(history=[
+        # Model the clock fixture. Keep Scroll Lab state unavailable to exercise
+        # the distinction between missing evidence and a retryable judge error.
+        state = {"apps": {"clock": {"alarms": [{} for _ in range(7)]}}} if task.id == "clock_count_alarms" else None
+        return Execution(environment_state=state, history=[
             {"type": "tool_call", "tool_name": "screenshot", "tool_input": "{}"},
             {"type": "tool_result", "content": "screen captured"},
             {"type": "assistant", "content": "Done"},
@@ -272,7 +275,7 @@ def test_comparison_suite_rejects_agent_specific_requirements(tmp_path, change):
 
 
 def test_comparison_suite_names_device_prepare_as_the_unsupported_preparation(tmp_path):
-    """The recipe only runs on the bridge, which comparison preparation bypasses."""
+    """The contact recipe is specific to a different bridge."""
     data = json.loads(SUITE_PATH.read_text())
     data["tasks"][0]["setup"] = {
         "type": "agent_prompt",
@@ -514,3 +517,55 @@ def test_report_shows_overview_matrix_task_badges_and_exclusions(tmp_path):
     assert "<td>Aiden</td>" in report and "badge pass" in report
     # Matched pairs stay in comparison.json for scripts and the CI summary.
     assert json.loads((tmp_path / "comparison.json").read_text())["pairwise"][0]["eligible_pairs"] == 1
+
+
+@pytest.mark.parametrize("retry_mixed", [True, False])
+@pytest.mark.parametrize("agent_count", [1, 2])
+def test_mixed_versions_across_agents_retry_all_or_suppress_reports(tmp_path, retry_mixed, agent_count):
+    calls = []
+    versions = iter(["abc", "def", "def", "ghi" if retry_mixed else "def"])
+
+    class VersionedAgent(FakeAgent):
+        def execute_operation(self, *args):
+            result = super().execute_operation(*args)
+            result.metrics["mobilegym_commit"] = next(versions)
+            return result
+
+    agents = [{"id": "aiden", "kind": "aiden"}, {"id": "pi", "kind": "pi"}][:agent_count]
+    repeats = 2 if agent_count == 1 else 1
+    adapters = {a["id"]: VersionedAgent(calls, a["id"]) for a in agents}
+    result = run_experiment(tiny_suite(), tmp_path, agents, adapters, repeats, 42, threading.Event(),
+                            manifest(), JudgeConfig())
+    assert len(calls) == 4
+    assert result["rejected_mobilegym_versions"][0] == "abc, def"
+    for number in range(1, 3 if retry_mixed else 2):
+        for agent in agents:
+            archived = tmp_path / f"mixed-{number}" / agent["id"]
+            recorded = [json.loads(line) for line in (archived / "results.jsonl").read_text().splitlines()]
+            info = json.loads((archived / "manifest.json").read_text())
+            assert info["status"] == "incomplete" and info["finished_at"]
+            assert info["totals"]["tasks"] == len(recorded) == repeats
+            assert info["totals"]["passed"] == sum(row["status"] == "passed" for row in recorded)
+            commits = {row["metrics"]["mobilegym_commit"] for row in recorded}
+            assert info["mobilegym_commit"] == ", ".join(sorted(commits))
+            assert json.loads((archived / "metrics.json").read_text())["aggregate"]["tasks"] == len(recorded)
+            assert not (archived / "report.html").exists()
+            for row in recorded:
+                artifacts = Path(row["artifact_dir"])
+                assert artifacts.is_relative_to(archived)
+                assert (artifacts / "history.json").is_file()
+    assert result["status"] == ("incomplete" if retry_mixed else "completed")
+    for name in ("comparison.json", "report.html"):
+        assert (tmp_path / name).is_file() == (not retry_mixed)
+    if retry_mixed:
+        assert not (tmp_path / "runs").exists()
+        assert result["error"] == "mobilegym_version_mixed"
+    else:
+        for agent in agents:
+            current = tmp_path / "runs" / agent["id"]
+            info = json.loads((current / "manifest.json").read_text())
+            assert info["status"] == "completed" and info["mobilegym_commit"] == "def"
+            for line in (current / "results.jsonl").read_text().splitlines():
+                row = json.loads(line)
+                assert row["metrics"]["mobilegym_commit"] == "def"
+                assert Path(row["artifact_dir"]).is_relative_to(current)
