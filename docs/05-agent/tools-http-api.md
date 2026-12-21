@@ -158,6 +158,10 @@ fields.
 ```bash
 curl http://127.0.0.1:8080/api/tools
 
+curl -X POST http://127.0.0.1:8080/api/tools/aico_status \
+  -H 'Content-Type: application/json' \
+  -d '{"input":{}}'
+
 curl -X POST http://127.0.0.1:8080/api/tools/shell \
   -H 'Content-Type: application/json' \
   -d '{"input":{"command":"pwd"}}'
@@ -174,6 +178,8 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
   -H 'Content-Type: application/json' \
   -d '{"input":{"location":"Shanghai"}}'
 ```
+
+`aico_status` takes no arguments. It reports the Aico Link controller's hardware resources, not those of the connected phone or computer. It uses the same readings as the Web UI's **Hardware resources** panel: battery level, voltage and charge state, Wi-Fi addresses and RX/TX rates in bytes per second, CPU and NPU utilization, memory, CMA and disk usage. Each call samples CPU and Wi-Fi counters twice, about 250 ms apart. Unavailable readings are `null`; other readings remain available.
 
 A successful `screenshot` output typically includes `width`, `height`, `format`, `size`, and base64 JPEG `data`.
 `screenshot` accepts an optional `{"grounding":true}`; without it the screenshot is plain whatever the UI Grounding setting. When `ui_grounding_enabled` is on (the default), the post-action screenshots of `touch_gesture`, `keyboard_tap`, `quick_action`, `mouse_move`, `mouse_scroll`, `enter_text`, `open_app` and `open_url` are grounded the same way. The Agent then runs the UI-DETR component detector on the screenshot (see [UI grounding](ui-grounding.md)), draws numbered Set-of-Mark boxes on the returned image, and adds a `grounding` object, `{"elements":[{"id":1,"center":[x,y],"box":[x1,y1,x2,y2]},...]}` in normalized 0-1000 coordinates, the units `touch_gesture` takes, at most 50 elements, highest detector score first. `action_output` stays `ok`. Low-score, duplicate and screen-sized boxes are left out, so some controls may not be marked. If detection fails, the plain screenshot is returned and `grounding.error` gives the reason; on a device without the detector it says grounding is unavailable.

@@ -130,6 +130,10 @@ Android 可见 UI 回退流程从记住的启动器搜索入口开始，首次�
 ```bash
 curl http://127.0.0.1:8080/api/tools
 
+curl -X POST http://127.0.0.1:8080/api/tools/aico_status \
+  -H 'Content-Type: application/json' \
+  -d '{"input":{}}'
+
 curl -X POST http://127.0.0.1:8080/api/tools/shell \
   -H 'Content-Type: application/json' \
   -d '{"input":{"command":"pwd"}}'
@@ -146,6 +150,8 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
   -H 'Content-Type: application/json' \
   -d '{"input":{"location":"Shanghai"}}'
 ```
+
+`aico_status` 无需参数，返回的是 Aico Link 控制器本身的硬件资源状态，而不是所连接手机或电脑的状态。它与 Web UI 的 **Hardware resources** 面板共用数据源，提供电池电量、电压和充电状态、Wi-Fi 地址和收发速率（字节/秒）、CPU 和 NPU 利用率，以及内存、CMA 和磁盘使用情况。每次调用会以约 250 毫秒的间隔对 CPU 和 Wi-Fi 计数器采样两次。无法获取的读数为 `null`，不影响其他读数。
 
 成功的 `screenshot` 输出通常包含 `width`、`height`、`format`、`size` 以及 base64 编码的 JPEG `data`。
 `screenshot` 接受可选的 `{"grounding":true}`；不传时，无论 UI Grounding 设置如何，截图都是普通截图。当 `ui_grounding_enabled` 开启时（默认），`touch_gesture`、`keyboard_tap`、`quick_action`、`mouse_move`、`mouse_scroll`、`enter_text`、`open_app` 和 `open_url` 的操作后截图也会以同样方式进行 grounding。此时 Agent 会在截图上运行 UI-DETR 组件检测器（参见 [UI grounding](ui-grounding.md)），在返回的图像上绘制带编号的 Set-of-Mark 框，并添加一个 `grounding` 对象 `{"elements":[{"id":1,"center":[x,y],"box":[x1,y1,x2,y2]},...]}`，使用 0-1000 归一化坐标（即 `touch_gesture` 接受的单位），最多 50 个元素，按检测器得分从高到低排列。`action_output` 保持为 `ok`。低分、重复以及与屏幕等大的框会被排除，因此某些控件可能不会被标注。如果检测失败，会返回普通截图，并由 `grounding.error` 给出原因；在没有检测器的设备上，错误会说明 grounding 不可用。
