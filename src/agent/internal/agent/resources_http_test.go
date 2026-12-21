@@ -124,16 +124,31 @@ func TestAicoStatusInGUIAndBackgroundWorkers(t *testing.T) {
 	}
 }
 
+func TestAicoStatusRequiresEmptyObject(t *testing.T) {
+	for _, input := range []string{"", " \n", "null", "[]", `{"target":"phone"}`} {
+		ctx, _ := WithToolError(t.Context())
+		_, err := (AicoStatusTool{}).Call(ctx, input)
+		if got := ToolErrorFromContext(ctx); err != nil || got == nil || got.Code != CodeInvalidArguments {
+			t.Fatalf("Call(%q): tool error = %+v, err = %v, want invalid arguments", input, got, err)
+		}
+	}
+}
+
 func TestAicoStatusCounterDeltas(t *testing.T) {
+	start := time.Now()
 	before := resourceSnapshot{
-		SampledAtMS: 1000, CPU: &resourceCPU{Total: 120, Idle: 30},
+		sampledAt: start, SampledAtMS: 1000, CPU: &resourceCPU{Total: 120, Idle: 30},
 		WiFi: []resourceWiFi{{Name: "wlan0", Index: 1, RXBytes: new(uint64(50)), TXBytes: new(uint64(100))}},
 	}
+	// A wall clock adjustment must not change the measured 250 ms interval.
 	current := resourceSnapshot{
-		SampledAtMS: 1250, CPU: &resourceCPU{Total: 140, Idle: 35},
+		sampledAt: start.Add(250 * time.Millisecond), SampledAtMS: 61250, CPU: &resourceCPU{Total: 140, Idle: 35},
 		WiFi: []resourceWiFi{{Name: "wlan0", Index: 1, RXBytes: new(uint64(100)), TXBytes: new(uint64(10))}},
 	}
 	status := aicoStatus(before, current)
+	if status.SampledAtMS != current.SampledAtMS {
+		t.Fatalf("lost wall clock timestamp: %d", status.SampledAtMS)
+	}
 	wifi := status.WiFi[0]
 	if status.CPUPercent == nil || *status.CPUPercent != 75 || wifi.RX == nil || *wifi.RX != 200 || wifi.TX != nil {
 		t.Fatalf("expected CPU and RX deltas but no rate for a reset TX counter: %+v", status)

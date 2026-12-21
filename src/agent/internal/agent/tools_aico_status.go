@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -21,11 +20,9 @@ func (AicoStatusTool) Description() string {
 func (AicoStatusTool) ArgsSchema() map[string]any { return objectArgsSchema(nil) }
 
 func (AicoStatusTool) Call(ctx context.Context, input string) (string, error) {
-	if input = strings.TrimSpace(input); input != "" {
-		var args map[string]json.RawMessage
-		if json.Unmarshal([]byte(input), &args) != nil || args == nil || len(args) != 0 {
-			return toolErrorResultString(ctx, CodeInvalidArguments, "aico_status takes no arguments; use {}"), nil
-		}
+	var args map[string]json.RawMessage
+	if json.Unmarshal([]byte(input), &args) != nil || args == nil || len(args) != 0 {
+		return toolErrorResultString(ctx, CodeInvalidArguments, "aico_status takes no arguments; use {}"), nil
 	}
 
 	// Unlike the polling Web UI, a single tool call needs its own baseline.
@@ -92,7 +89,7 @@ func aicoStatus(before, current resourceSnapshot) aicoStatusResult {
 		result.Disks = append(result.Disks, statusDisk{Path: disk.Path, Usage: usageStatus(disk.Usage)})
 	}
 
-	elapsed := current.SampledAtMS - before.SampledAtMS
+	elapsed := current.sampledAt.Sub(before.sampledAt)
 	if before.BootID != current.BootID || elapsed <= 0 {
 		before = resourceSnapshot{}
 	}
@@ -116,11 +113,11 @@ func aicoStatus(before, current resourceSnapshot) aicoStatusResult {
 	return result
 }
 
-func resourceByteRate(before, current *uint64, elapsedMS int64) *float64 {
-	if before == nil || current == nil || *current < *before || elapsedMS <= 0 {
+func resourceByteRate(before, current *uint64, elapsed time.Duration) *float64 {
+	if before == nil || current == nil || *current < *before || elapsed <= 0 {
 		return nil
 	}
-	return new(math.Round(float64(*current-*before) * 1000 / float64(elapsedMS)))
+	return new(math.Round(float64(*current-*before) / elapsed.Seconds()))
 }
 
 func resourcePercent(used, total uint64) float64 {

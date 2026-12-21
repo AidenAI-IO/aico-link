@@ -40,6 +40,7 @@ type resourceDisk struct {
 }
 
 type resourceSnapshot struct {
+	sampledAt   time.Time      // Retain the monotonic clock for in-process rate calculations.
 	SampledAtMS int64          `json:"sampled_at_ms"`
 	BootID      string         `json:"boot_id"`
 	WiFi        []resourceWiFi `json:"wifi"`
@@ -69,8 +70,10 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 
 // Only these counters need a second sample to measure utilization and rates.
 func readResourceCounters() resourceSnapshot {
+	now := time.Now()
 	return resourceSnapshot{
-		SampledAtMS: time.Now().UnixMilli(),
+		sampledAt:   now,
+		SampledAtMS: now.UnixMilli(),
 		BootID:      strings.TrimSpace(readResourceFile("/proc/sys/kernel/random/boot_id")),
 		WiFi:        readResourceWiFi(),
 		CPU:         parseResourceCPU(readResourceFile("/proc/stat")),
