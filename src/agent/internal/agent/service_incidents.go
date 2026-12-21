@@ -103,12 +103,14 @@ func (r *serviceIncidentReader) poll() error {
 	}
 	// The recorder trims by replacing the file with its newest suffix.
 	// Anchor on a complete record, not an inode, offset or wall clock.
-	offset := max(0, info.Size()-diagnosticsEventsReadWindow)
+	// Include the byte before the window. If it is a newline, cutting
+	// through that delimiter preserves the first complete record.
+	offset := max(0, info.Size()-diagnosticsEventsReadWindow-1)
 	data, err := io.ReadAll(io.NewSectionReader(file, offset, info.Size()-offset))
 	if err != nil {
 		return err
 	}
-	if offset > 0 {
+	if info.Size() > diagnosticsEventsReadWindow {
 		_, data, _ = bytes.Cut(data, []byte("\n"))
 	}
 	data = data[:bytes.LastIndexByte(data, '\n')+1]

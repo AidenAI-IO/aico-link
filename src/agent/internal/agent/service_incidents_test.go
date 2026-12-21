@@ -72,6 +72,40 @@ func TestUserAgentServiceIncidentCheckpoint(t *testing.T) {
 	}
 }
 
+func TestUserAgentServiceIncidentWindowBoundary(t *testing.T) {
+	const failure = `{"ts":"2026-01-01T00:00:00Z","unit":"aico-frame.service","severity":"failed","result":"timeout"}` + "\n"
+	window := failure + strings.Repeat(" ", diagnosticsEventsReadWindow-len(failure))
+	for _, tc := range []struct {
+		name, prefix string
+		want         int
+	}{
+		{"complete", "\n", 1},
+		{"partial with valid JSON suffix", "x", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.jsonl")
+			t.Setenv("AICO_DIAGNOSTICS_EVENTS", path)
+			q, err := eventqueue.Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := serviceIncidentReader{queue: q}
+			if err := reader.poll(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tc.prefix+window), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := reader.poll(); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(q.ListPending()); got != tc.want {
+				t.Fatalf("pending failures = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestUserAgentServiceFailuresReachClassicContext(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{InputMode: "stt", Model: ModelConfig{Provider: "fake"}})
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("done")}}
