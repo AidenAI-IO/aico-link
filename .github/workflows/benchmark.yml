@@ -273,10 +273,11 @@ jobs:
           for id in $(docker network ls -q --filter "label=com.docker.compose.project"); do
             project="$(docker network inspect -f '{{ index .Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)" || continue
             [[ "$project" == aico-benchmark-agent-* ]] || continue
-            created="$(docker network inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
-            created_epoch="$(date -d "$created" +%s 2>/dev/null)" || continue
+            # Network .Created renders with a trailing "+0000 UTC" that GNU date rejects.
+            created_epoch="$(docker network inspect -f '{{.Created.Unix}}' "$id" 2>/dev/null)" || continue
+            [[ "$created_epoch" =~ ^[0-9]+$ ]] || continue
             if (( created_epoch < cutoff )); then
-              echo "Reaping stale Compose network $project (created $created)"
+              echo "Reaping stale Compose network $project (created at epoch $created_epoch)"
               docker network rm "$id" >/dev/null 2>&1 || true
             fi
           done
