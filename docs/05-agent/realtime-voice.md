@@ -154,11 +154,18 @@ For a new device goal, the helper supplies only the added work. If a GUI
 task is running or waiting to start, the manager appends the goal to that
 task instead of queuing a second one. The Worker keeps its history and task
 ID. “After that, open Bilibili” preserves the requested order; “end navigation”
-adds a phone action without cancelling unrelated work. A correction instead
-revises the complete goal. Explicitly cancelled tasks cannot receive additions.
+adds a phone action without cancelling unrelated work. A correction revises
+the complete goal in place if the worker kind stays the same. If a new user
+request corrects Aico speaker volume to phone volume, the helper cancels the
+background task and creates a GUI goal instead. A bound provider supplement
+can only update its original task, not change its kind.
+Explicitly cancelled tasks cannot receive additions.
 If the previous task finished during routing, the new goal starts on its own.
-Background lookups remain independent. When
-nothing should change, the helper can return `{"actions":[]}`. Live sends
+Background lookups and standalone Aico speaker volume requests run
+independently of GUI work. The helper defaults volume requests to Aico's
+speaker unless the user or context indicates another target. Phone, app
+and call volume requests use GUI work. When nothing should change,
+the helper can return `{"actions":[]}`. Live sends
 no failure commentary and function calls receive `{"status":"noop"}`.
 Missing or null `actions` is still an invalid response.
 
