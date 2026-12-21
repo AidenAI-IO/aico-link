@@ -89,6 +89,11 @@ type toolSpecMetadata struct {
 }
 
 var builtInToolSpecMetadata = map[string]toolSpecMetadata{
+	toolAicoStatus: {
+		Category:     "general",
+		InputMode:    toolInputModeJSON,
+		ExampleInput: `{}`,
+	},
 	"audio_volume": {
 		Category:     "audio",
 		InputMode:    toolInputModeJSON,

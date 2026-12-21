@@ -274,6 +274,12 @@ var liveActivityTools = map[string]liveActivityTool{
 		short: liveActivityCopy{"查百科", "Wiki"},
 		step:  liveActivityCopy{"正在查百科", "Searching Wikipedia"},
 	},
+	toolAicoStatus: {
+		stage: LiveActivityStageActing,
+		label: liveActivityCopy{"硬件状态", "Hardware status"},
+		short: liveActivityCopy{"状态", "Status"},
+		step:  liveActivityCopy{"正在查看 Aico Link 状态", "Checking Aico Link status"},
+	},
 	"weather": {
 		stage: LiveActivityStageActing,
 		label: liveActivityCopy{"查天气", "Weather"},

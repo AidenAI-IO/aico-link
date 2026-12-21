@@ -64,25 +64,33 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	meminfo := parseResourceMeminfo(readResourceFile(resourceMeminfoPath))
-	snapshot := resourceSnapshot{
+	_ = json.NewEncoder(w).Encode(readResourceSnapshot(r.Context(), s.mcuRequest))
+}
+
+// Only these counters need a second sample to measure utilization and rates.
+func readResourceCounters() resourceSnapshot {
+	return resourceSnapshot{
 		SampledAtMS: time.Now().UnixMilli(),
 		BootID:      strings.TrimSpace(readResourceFile("/proc/sys/kernel/random/boot_id")),
 		WiFi:        readResourceWiFi(),
 		CPU:         parseResourceCPU(readResourceFile("/proc/stat")),
-		Memory:      resourceMemory(meminfo),
-		CMA:         resourceCMA(meminfo),
-		Disks:       readResourceDisks(),
 	}
+}
+
+func readResourceSnapshot(ctx context.Context, do func(context.Context, mcu.Request) (mcu.Response, error)) resourceSnapshot {
+	snapshot := readResourceCounters()
+	meminfo := parseResourceMeminfo(readResourceFile(resourceMeminfoPath))
+	snapshot.Memory = resourceMemory(meminfo)
+	snapshot.CMA = resourceCMA(meminfo)
+	snapshot.Disks = readResourceDisks()
 	for _, path := range []string{"/sys/kernel/debug/rknpu/load", "/proc/rknpu/load"} {
 		if snapshot.NPUPercent = parseResourceNPU(readResourceFile(path)); snapshot.NPUPercent != nil {
 			break
 		}
 	}
 	// An absent or unresponsive MCU must not delay the one-second refresh.
-	ctx, cancel := context.WithTimeout(r.Context(), 700*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 700*time.Millisecond)
 	defer cancel()
-	do := s.mcuRequest
 	if do == nil {
 		client := mcu.Client{Socket: strings.TrimSpace(os.Getenv("AICO_MCU_SERVICE_SOCKET"))}
 		do = client.Do
@@ -90,7 +98,7 @@ func (s *Server) handleResources(w http.ResponseWriter, r *http.Request) {
 	if response, err := do(ctx, mcu.Request{Op: "get_battery"}); err == nil && response.Status == "OK" {
 		snapshot.Battery = response.Battery
 	}
-	_ = json.NewEncoder(w).Encode(snapshot)
+	return snapshot
 }
 
 func readResourceFile(path string) string {
