@@ -87,9 +87,15 @@ screen/log records.
 
 ### MobileGym From CLI
 
+The bridge leases phones from an independently deployed MobileGym service.
+Set `MOBILEGYM_PHONE_API_URL` to the API root without `/v1` and provide
+`MOBILEGYM_API_KEY` before starting the bridge or WebUI. Keep `--envs` within available
+capacity. Use the printed `environment_url` for clients and `stop_command` to
+release the phones.
+
 ```bash
 cd benchmark
-uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
+uv run python -m runner start-mobilegym-env --envs 2 --bridge-port 19090
 
 uv run python -m runner run \
   --suite suites/mobilegym_basic.json \
@@ -313,7 +319,7 @@ host before the daemon starts. MobileGym endpoints also pass a functional
 
 MobileGym's bridge port must be reachable through the Docker host gateway on
 Linux. Fixed and automatically assigned bridge ports are bound to the Docker
-bridge gateway interface; the simulator web UI remains bound to loopback.
+bridge gateway interface. The simulator web UI is internal to the service.
 The bridge is unauthenticated. Gateway binding does not isolate it from other
 containers on the same host; use a trusted benchmark host without untrusted
 workloads sharing the Docker daemon.
@@ -520,7 +526,7 @@ The execution policy is based only on whether CI can prepare the environment:
 
 | Trigger | Profile | Purpose |
 | --- | --- | --- |
-| Daily schedule | `runnable` | Automatic isolated, MobileGym, and ADB emulator cases (18 cases) |
+| Daily schedule | `runnable` | Automatic isolated, MobileGym, and ADB emulator cases |
 | Manual dispatch | `runnable` | Rerun the same automatic cases, or explicitly select one or more suites |
 | Manual dispatch | `hardware` | ADB, VPhone, desktop, and real-phone bridge cases (16 cases) |
 | Manual dispatch | `adb` | Native Android comparisons, built-in app workflows, and Bridge capabilities on the configured emulator |
@@ -535,7 +541,16 @@ case whose environment is `isolated`, `mobilegym`, or `adb` and whose catalog
 and the built-in app case on the runner's configured Android emulator. ADB cases remain available through
 the manual `hardware` profile and lease devices from the same Android device
 pool in every profile. The `all` profile runs each catalog case once, without duplication.
-The workflow starts Android MobileGym environments in Docker; isolated and mock
+MobileGym cases connect directly to the phone service. Set the repository
+variable `MOBILEGYM_PHONE_API_URL` to the API root reachable from the runner
+without `/v1` and set the repository secret `MOBILEGYM_API_KEY` to the client key.
+Use a private network or HTTPS. The bridge reads the service commit from
+`/health` and the runner records it as `mobilegym_commit` in `manifest.json`.
+Only ADB cases that use the Android Phone Bridge require the Aico App APK.
+MobileGym simulates the app in the local bridge and leaves ADB devices untouched.
+Manual runs with `validation_only` skip Langfuse telemetry and publication,
+so they need only Agent, Judge and selected environment credentials. The
+workflow still uploads diagnostic artifacts. Isolated and mock
 suites run with isolated Agent workers and need no external device.
 VPhone is currently excluded because it requires a separately hosted macOS
 Apple Silicon bridge; it remains available through manual `hardware`/`all`
@@ -550,9 +565,8 @@ accepts comma-separated paths, such as
 selected under the same profile rule, in the order given.
 
 For a phone-control baseline in MobileGym, manually dispatch with profile
-`runnable`, suite `suites/phone_control_v1.json`, and repeats `1`. CI prepares
-the Android-style MobileGym simulator automatically; no external iOS bridge is
-required. This case is available through manual dispatch only. The iOS-only
+`runnable`, suite `suites/phone_control_v1.json`, and repeats `1`. CI leases Android phones
+from the configured MobileGym service. No external iOS bridge is required. This case is available through manual dispatch only. The iOS-only
 Bluetooth search task is filtered out, leaving 17
 applicable tasks. Simulator support and setup failures must be reviewed separately
 from Agent capability failures. The same suite with profile `hardware` selects
@@ -668,13 +682,13 @@ below.
 - Variables: `BENCHMARK_REPEATS`, `BENCHMARK_AGENT_PROVIDER`,
   `BENCHMARK_AGENT_BASE_URL`, `BENCHMARK_JUDGE_MODEL`,
   `BENCHMARK_JUDGE_BASE_URL`, `DAEMON_IMAGE`, `BENCHMARK_ANDROID_SERIAL`,
-  `BENCHMARK_ANDROID_SDK_DIR`,
+  `BENCHMARK_ANDROID_SDK_DIR`, `MOBILEGYM_PHONE_API_URL`,
   `LANGFUSE_BASE_URL`, `BENCHMARK_PHONE_ENVIRONMENT_URL`,
   `BENCHMARK_IOS_ENVIRONMENT_URL`, `BENCHMARK_MAC_ENVIRONMENT_URL`,
   `BENCHMARK_VPHONE_ENVIRONMENT_URL`,
   `BENCHMARK_AICO_APP_IOS_ENVIRONMENT_URL`, and
   `BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL`.
-- Secrets: `BENCHMARK_AGENT_API_KEY`, `BENCHMARK_JUDGE_API_KEY`,
+- Secrets: `BENCHMARK_AGENT_API_KEY`, `BENCHMARK_JUDGE_API_KEY`, `MOBILEGYM_API_KEY`,
   `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY`.
 
 The realtime collaboration suite also uses the `BENCHMARK_REALTIME_*`
@@ -832,11 +846,17 @@ and optional calendar reminders also need separate device-side assertions.
 
 Benchmark cases, auto-improve analysis, and agent experiments run on
 `self-hosted-02` (label `aiden-hosted-02`), separate from the firmware builder.
-The MobileGym and agent-daemon paths require Docker. One job performs checkout,
-dependency and Docker setup once, prepares the reusable images, and fans the
-selected cases out. `BENCHMARK_CI_MAX_PARALLEL` limits how many
-container-backed (isolated and MobileGym) cases run at once, and MobileGym
-cases are scheduled first among them. Device-backed cases do not use those
+The runner builds the Agent daemon image once per job and connects to the
+independent phone service for MobileGym cases. `BENCHMARK_CI_MAX_PARALLEL`
+limits how many isolated and MobileGym cases can run at once. The runner
+schedules MobileGym cases first. The job queues whole MobileGym cases
+against the capacity reported by the phone API. If one case requests more
+phones than the service has, the job reduces its concurrency to fit.
+MobileGym-only jobs check capacity before building the daemon. In a mixed
+job, a failed capacity check marks MobileGym cases as environment failures
+and leaves the batch incomplete. Other cases still run. A gate retry checks
+capacity again when it includes MobileGym tasks.
+Device-backed cases do not use those
 slots and start immediately, because they are usually the critical path: ADB
 cases wait only for free devices in the Android pool, and external-hardware
 cases share an exclusive lock to avoid device/bridge contention. Device cases

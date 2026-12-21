@@ -157,7 +157,7 @@ EXPERIMENT_HTML = r"""<!doctype html>
 <div id="environmentFields" hidden style="margin-top:20px">
 <label for="environmentSelect">MobileGym environment</label>
 <select id="environmentSelect"></select>
-<p><button id="startEnvironment" type="button" class="secondary">Start MobileGym</button> <a id="environmentPreview" target="_blank" rel="noopener" hidden>Open simulator</a></p>
+<p><button id="startEnvironment" type="button" class="secondary">Start MobileGym</button></p>
 <p id="environmentStatus" class="muted" role="status" aria-live="polite"></p>
 <div id="externalEnvironment" hidden><label for="environment">External MobileGym environment URL</label>
 <input id="environment" type="url" placeholder="http://127.0.0.1:9090" autocomplete="off"></div>
@@ -228,8 +228,6 @@ function estimate() {
   $('environmentStatus').textContent = external ? 'Connect a MobileGym environment managed outside this WebUI.' : environment
     ? `${environment.name}: ${environment.status}${environment.message ? ' — ' + environment.message : ''}`
     : 'No environment is selected. Start MobileGym to prepare a simulator.';
-  $('environmentPreview').hidden = !environment?.web_url || environment.status !== 'running';
-  if (environment?.web_url) $('environmentPreview').href = environment.web_url;
   $('estimate').textContent = suite ? `${suite.tasks * Number($('repeats').value) * (Number($('aiden').checked) + selectedExternal().length * ($('toolLayer').value === 'both' ? 2 : 1))} planned attempts` : '';
 }
 async function refresh() {

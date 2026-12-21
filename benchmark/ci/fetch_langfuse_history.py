@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from runner.metrics import FAILURE_CLASSES, FAILURE_STAGES
+from ci.run_case import mixed_mobilegym_run
 from ci.dashboard_metrics import DISTRIBUTION_FIELDS, DISTRIBUTION_SCORE_NAMES, distribution_score_name
 
 
@@ -326,6 +327,8 @@ def _read_local_runs(runs_dir: Path | None, prefix: str | None, branch_filter: s
             continue
         if not (run_dir / "manifest.json").exists() and not (run_dir / "metrics.json").exists():
             # Image-preparation logs share the prefix but are not suite runs.
+            continue
+        if mixed_mobilegym_run(run_dir):
             continue
         try:
             artifacts = _load_run_artifacts(run_dir)

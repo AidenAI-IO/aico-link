@@ -24,9 +24,9 @@ ADB Android Bridge (this module, local Python process)
 Android emulator / physical device
 ```
 
-Differences from MobileGym: MobileGym runs in Docker and supports multiple
-concurrent environments; the ADB bridge is a **local process driving a single
-device** (`/api/concurrent` is always 1) and needs no Docker.
+Both bridges run locally. The ADB bridge drives one device per process
+(`/api/concurrent` is always 1). The [MobileGym bridge](../mobilegym/README.md)
+can lease multiple virtual phones from an independent service.
 
 ## Prerequisites
 

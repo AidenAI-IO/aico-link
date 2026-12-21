@@ -36,7 +36,7 @@ Docker 沙箱是在没有 Aico Link 开发板的情况下运行 Aico 的最快�
 启动环境桥接，并一键运行镜像。桥接类型包括：
 
 - **No device**：仅聊天；
-- **MobileGym simulator**：在 Docker 中模拟的 Android 手机；
+- **MobileGym simulator**：通过 MobileGym API 访问的模拟 Android 手机；
 - **Android (ADB)**：通过 `adb` 连接的手机、模拟器或虚拟机；
 - **Host desktop**：这台电脑的屏幕、鼠标和键盘（macOS 和 Linux）；
 - **iOS device**：通过 WebDriverAgent 经 USB 连接的真实 iPhone（macOS 或 Windows）；
@@ -241,10 +241,14 @@ Agent 看门狗重启和 Config Web 保存都会保留已占用的桥接会话�
 
 ### MobileGym
 
+桥接进程从独立部署的 MobileGym 服务租用手机。启动桥接进程或 WebUI 前，
+请将 `MOBILEGYM_PHONE_API_URL` 设为不含 `/v1` 的 API 根地址，并设置 `MOBILEGYM_API_KEY`。
+`--envs` 不能超过可用手机数。后续命令使用桥接进程输出的 `environment_url`，
+完成后执行 `stop_command` 释放手机。
+
 在另一个终端中启动单环境的 MobileGym 桥接：
 
 ```bash
-git submodule update --init benchmark/mobilegym/vendor/mobilegym
 cd benchmark
 uv sync
 uv run python -m runner start-mobilegym-env --envs 1 --bridge-port 19090

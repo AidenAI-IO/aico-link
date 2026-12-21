@@ -520,7 +520,6 @@
     return {
       base_image: form.elements.base_image,
       go_download_base: form.elements.go_download_base,
-      mobilegym_node_image: form.elements.mobilegym_node_image,
       pass_host_proxy: form.elements.pass_host_proxy,
     };
   }
@@ -532,7 +531,6 @@
     const fields = settingsFields();
     fields.base_image.value = str(build.base_image);
     fields.go_download_base.value = str(build.go_download_base);
-    fields.mobilegym_node_image.value = str(build.mobilegym_node_image);
     fields.pass_host_proxy.checked = Boolean(settings.pass_host_proxy);
   }
 
@@ -549,7 +547,6 @@
       build: {
         base_image: fields.base_image.value.trim(),
         go_download_base: fields.go_download_base.value.trim(),
-        mobilegym_node_image: fields.mobilegym_node_image.value.trim(),
       },
       pass_host_proxy: fields.pass_host_proxy.checked,
     };

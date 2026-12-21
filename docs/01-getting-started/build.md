@@ -7,18 +7,12 @@ sidebar_position: 5
 ## Clone the Project
 
 ```bash
-git clone --recursive git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
+git clone git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
 
 The BSP is vendored directly in `pico-sdk/` and is included in a normal clone.
-The `--recursive` option also initializes the MobileGym submodule. For an
-existing checkout, initialize or update MobileGym with:
-
-```bash
-git submodule sync --recursive benchmark/mobilegym/vendor/mobilegym
-git submodule update --init --recursive benchmark/mobilegym/vendor/mobilegym
-```
+MobileGym runs as a separate service. Firmware builds do not need it.
 
 ## Docker Test Build
 

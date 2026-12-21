@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -44,7 +45,10 @@ ACTION_ENVIRONMENT_ALIASES = {
         "AICO_BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL"
     ),
 }
+# Cover the ten-minute lease horizon, replacement and a cold browser start.
+MOBILEGYM_CI_READY_TIMEOUT_SEC = 1200
 IMAGES_PREPARED_ENV = "BENCHMARK_CI_IMAGES_PREPARED"
+MOBILEGYM_VERSION_MIXED = "mobilegym_version_mixed"
 
 
 def _runtime_environment(environment: Mapping[str, str]) -> dict[str, str]:
@@ -119,14 +123,17 @@ def _environment_url(
             "-m",
             "runner",
             "start-mobilegym-env",
+            "--allow-partial",
+            "--inherit-process-group",
+            "--ready-timeout-sec", str(MOBILEGYM_CI_READY_TIMEOUT_SEC),
             "--name",
             run_id,
             "--envs",
             str(case.max_concurrency),
             "--json",
         ]
-        if _images_prepared(environment):
-            command.append("--no-build-mobilegym-image")
+        if phone_url := environment.get("MOBILEGYM_PHONE_API_URL", "").strip():
+            command.extend(["--phone-api-url", phone_url, "--phone-api-timing"])
         payload = _run_json(
             command,
             environment=environment,
@@ -232,29 +239,59 @@ def _environment_urls(
 def _stop_service(payload: dict[str, Any] | None) -> None:
     if not payload:
         return
-    container_name = str(payload.get("container_name") or "").strip()
-    if container_name:
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            cwd=BENCHMARK_ROOT,
-            check=False,
-        )
     pid = payload.get("pid")
     if isinstance(pid, int) and pid > 0:
         try:
-            os.kill(pid, signal.SIGTERM)
+            if payload.get("type") == "mobilegym-env":
+                _stop_phone_bridge(pid, payload.get("lifetime_file"))
+            else:
+                os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
 
-def _stop_mobilegym_by_run_id(run_id: str) -> None:
-    subprocess.run(
-        ["docker", "rm", "-f", f"aico-mobilegym-env-mobilegym-{run_id}"],
-        cwd=BENCHMARK_ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+def _stop_phone_bridge(pid: int, lifetime_file: str | None = None) -> None:
+    """Wait for lease cleanup before the next case can reserve these slots.
+
+    start-mobilegym-env detaches the bridge, so this process cannot waitpid it.
+    Linux pidfds also report exit when an orphan has not yet been reaped.
+    """
+    try:
+        fd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
+    except ProcessLookupError:
+        return
+    except OSError:
+        fd = None
+    try:
+        if lifetime_file:
+            # The bridge can remove the file before it finishes releasing leases.
+            Path(lifetime_file).unlink(missing_ok=True)
+        else:
+            os.kill(pid, signal.SIGTERM)
+        if fd is not None:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            if poller.poll(90_000):
+                return
+        else:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                os.kill(pid, 0)  # ProcessLookupError is handled by _stop_service.
+                # Some Linux runtimes expose pidfd_open but return ENOSYS.
+                # A zombie still answers kill(0), even after cleanup completed.
+                if sys.platform == "linux":
+                    try:
+                        stat = Path(f"/proc/{pid}/stat").read_bytes()
+                    except OSError:
+                        pass  # A restricted procfs can still be polled with kill(0).
+                    else:
+                        if stat.rpartition(b") ")[2].startswith(b"Z "):
+                            return
+                time.sleep(0.1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    raise RuntimeError(f"MobileGym bridge {pid} did not exit within 90 seconds")
 
 
 def _stop_daemon_projects_by_run_id(run_id: str) -> None:
@@ -287,6 +324,39 @@ def _stop_daemon_projects_by_run_id(run_id: str) -> None:
             )
         except (OSError, subprocess.SubprocessError):
             pass
+
+
+def mixed_mobilegym_versions(commits: list[str | None]) -> bool:
+    # Use the versions reported by individual attempts. Older runs and
+    # skipped tasks may have no version, and startup health can be stale.
+    return len({value.strip() for value in commits if isinstance(value, str) and value.strip()}) > 1
+
+
+def mixed_mobilegym_run(run_dir: Path) -> bool:
+    """Check existing artifacts even if the driver never moved a rejected run."""
+    try:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {}
+    version = manifest.get("mobilegym_commit") if isinstance(manifest, dict) else None
+    if isinstance(version, str) and mixed_mobilegym_versions(version.split(",")):
+        return True
+
+    # An interrupted or older run may lack an aggregated version in its manifest.
+    commits = []
+    try:
+        with (run_dir / "results.jsonl").open(encoding="utf-8") as results:
+            for line in results:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                metrics = row.get("metrics") if isinstance(row, dict) else None
+                if isinstance(metrics, dict):
+                    commits.append(metrics.get("mobilegym_commit"))
+    except (OSError, UnicodeError):
+        pass
+    return mixed_mobilegym_versions(commits)
 
 
 def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
@@ -329,6 +399,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
         result_identities: list[tuple[str, int]] = []
         invalid_identities = 0
         invalid_preconditions = 0
+        commits = []
         result_counts = {
             "passed": 0,
             "failed": 0,
@@ -360,6 +431,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
             metrics = row.get("metrics") or {}
             if not isinstance(metrics, dict):
                 raise TypeError("result metrics must be an object")
+            commits.append(metrics.get("mobilegym_commit"))
             if metrics.get("preconditions_passed") is False:
                 invalid_preconditions += 1
     except (
@@ -372,6 +444,8 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
     ):
         reasons.append("results_invalid")
     else:
+        if mixed_mobilegym_versions(commits):
+            reasons.append(MOBILEGYM_VERSION_MIXED)
         if invalid_preconditions:
             reasons.append(f"invalid_preconditions={invalid_preconditions}")
         manifest_counts = {
@@ -455,6 +529,8 @@ def run_case(
         runtime_environment["ANDROID_SERIAL"] = ",".join(
             android_serials(runtime_environment)[:case.max_concurrency]
         )
+    if case.environment != "mobilegym":
+        runtime_environment.pop("MOBILEGYM_API_KEY", None)
     services: list[dict[str, Any]] = []
     deadline = (
         time.monotonic() + timeout_seconds
@@ -490,6 +566,8 @@ def run_case(
                 log_file.write(f"\n{message}\n")
             print(f"Error: {message}", file=sys.stderr, flush=True)
             return 1
+        # Only the environment bridge allocates phones.
+        runtime_environment.pop("MOBILEGYM_API_KEY", None)
         command = [
             sys.executable,
             "-m",
@@ -581,8 +659,6 @@ def run_case(
         _stop_daemon_projects_by_run_id(run_id)
         for service in services:
             _stop_service(service)
-        if case.environment == "mobilegym" and not services:
-            _stop_mobilegym_by_run_id(run_id)
         if log_file is not None:
             log_file.close()
 

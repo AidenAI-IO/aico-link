@@ -55,17 +55,29 @@ def test_ci_driver_passes_run_ownership_to_runner(tmp_path, monkeypatch):
     for name in ("BENCHMARK_AGENT_PROVIDER", "BENCHMARK_AGENT_MODEL", "BENCHMARK_AGENT_BASE_URL",
                  "BENCHMARK_JUDGE_MODEL", "BENCHMARK_JUDGE_BASE_URL"):
         monkeypatch.setenv(name, "test")
-    monkeypatch.setattr(run_experiment, "start_mobilegym", lambda *args: {
-        "environment_url": "http://env", "container_name": "owned-env"})
+    requested = []
+    def start(runs_dir, run_id, envs):
+        requested.append(envs)
+        return {"environment_url": "http://env", "pid": 42}
+    monkeypatch.setattr(run_experiment, "start_mobilegym", start)
+    monkeypatch.setenv("BENCHMARK_MOBILEGYM_CAPACITY", "2")
+    monkeypatch.setenv("MOBILEGYM_API_KEY", "private")
+    stopped = []
+    monkeypatch.setattr(run_experiment, "_stop_service", stopped.append)
     calls = []
     def run(command, **kwargs):
         calls.append((command, kwargs))
         return subprocess.CompletedProcess(command, 0)
     monkeypatch.setattr(run_experiment.subprocess, "run", run)
-    assert run_experiment.cli(["--suite", "suite.json", "--agents", "aiden", "--runs-dir", str(tmp_path),
-                               "--run-id", "ci-exp-123-1", "--daemon-image", "daemon", "--mobilegym-image", "env"]) == 0
+    args = ["--suite", "suite.json", "--agents", "aiden", "--runs-dir", str(tmp_path),
+            "--run-id", "ci-exp-123-1", "--daemon-image", "daemon"]
+    with pytest.raises(SystemExit, match="2"):
+        run_experiment.cli([*args, "--concurrency", "3"])
+    assert run_experiment.cli(args) == 0
+    assert requested == [2]
     assert calls[0][1]["env"]["AICO_BENCHMARK_EXPERIMENT_RUN_ID"] == "ci-exp-123-1"
-    assert calls[1][0] == ["docker", "rm", "-f", "owned-env"]
+    assert "MOBILEGYM_API_KEY" not in calls[0][1]["env"]
+    assert stopped[0]["pid"] == 42
 
 
 def test_workflow_cleanup_only_removes_current_run_containers(tmp_path):
@@ -87,12 +99,9 @@ def test_workflow_cleanup_only_removes_current_run_containers(tmp_path):
         '''))
     shim.chmod(0o755)
     prefix = "aico-benchmark-agent-experiment-"
-    owned = ["aico-mobilegym-env-mobilegym-ci-exp-123-1",
-             prefix + "ci-exp-123-1-abcdef0123456789-daemon-1",
+    owned = [prefix + "ci-exp-123-1-abcdef0123456789-daemon-1",
              prefix + "ci-exp-123-1-fedcba9876543210-daemon-1"]
-    unrelated = ["aico-mobilegym-env-mobilegym-ci-exp-123-10",
-                 "aico-mobilegym-env-mobilegym-ci-exp-456-1",
-                 prefix + "ci-exp-123-2-abcdef0123456789-daemon-1",
+    unrelated = [prefix + "ci-exp-123-2-abcdef0123456789-daemon-1",
                  prefix + "ci-exp-123-10-abcdef0123456789-daemon-1",
                  prefix + "ci-exp-456-1-abcdef0123456789-daemon-1",
                  prefix + "abcdef0123456789-daemon-1"]

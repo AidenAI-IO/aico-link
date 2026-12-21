@@ -1355,6 +1355,7 @@ def _experiment_metadata(artifacts: _RunArtifacts) -> dict[str, str]:
         "metrics_schema_version": manifest.get("metrics_schema_version"),
         "metrics_k": manifest.get("metrics_k"),
         "git_sha": manifest.get("git_sha"),
+        "mobilegym_commit": manifest.get("mobilegym_commit"),
         "git_dirty": manifest.get("git_dirty"),
         "git_branch": manifest.get("git_branch") or os.environ.get("GITHUB_REF_NAME"),
         "benchmark_started_at": manifest.get("started_at"),
