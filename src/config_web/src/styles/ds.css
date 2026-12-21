@@ -1036,7 +1036,7 @@
   align-items: center;
   gap: var(--space-sm);
   /*
-   * Shrink with the accessory: without this a long "provider · model" kept its
+   * Shrink with the accessory: without this a long name kept its
    * full width and ran past the card, clipping the name and the chevron.
    */
   min-width: 0;
@@ -1046,16 +1046,22 @@
   flex: none;
 }
 
-/* Model names matter: wrap them (up to two lines) rather than cut them off. */
-.ds-row__value-with-mark > .ds-row__value {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: right;
+/*
+ * Lines stacked flush right, as wide as the longest one: provider over model.
+ * Wrapping one "provider · model" line instead kept the full available width
+ * and left a gap between the mark and the text.
+ */
+.ds-row__value-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
   line-height: var(--font-line-body);
+}
+
+/* Each line stays one line (see .ds-row__value), cut to the stack's width. */
+.ds-row__value-stack > .ds-row__value {
+  max-width: 100%;
 }
 
 /* An unconfigured provider: listed, but visibly not yet usable. */
