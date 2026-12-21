@@ -125,10 +125,10 @@ func resolveWorkerTools(definitions []agenttask.Tool, registered []langtools.Too
 
 // workerToolRequiresDevice reports whether a registered runtime tool touches
 // exclusive device/GUI state and must serialize with the main device runtime.
-// Pure read-only, memory, skill and web tools can run concurrently.
+// Aico playback uses a separate audio service, not the phone or GUI session.
 func workerToolRequiresDevice(name string) bool {
 	switch name {
-	case "recall_memory", "save_memory", "forget_memory",
+	case "audio_volume", "recall_memory", "save_memory", "forget_memory",
 		"recall_session_chunks", "recall_device_memory", "inspect_episode",
 		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
 		"weather", "wikipedia", "web_scraper", "web_search":

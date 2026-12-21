@@ -568,6 +568,8 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			cfg := agent.DefaultConfig()
 			cfg.ConfigDir = t.TempDir()
+			incidents := cfg.ConfigDir + "/service-events.jsonl"
+			t.Setenv("AICO_DIAGNOSTICS_EVENTS", incidents)
 			cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
 			cfg.InputMode = "realtime"
 			cfg.QuickCapture.Enabled = new(bool)
@@ -605,6 +607,12 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("initial lifecycle did not start")
 			}
+			// The board diagnostic log survives a conversation clear. The
+			// replacement queue must baseline it rather than import old events.
+			failure := `{"ts":"2026-01-01T00:01:00Z","unit":"aico-frame.service","severity":"failed","result":"timeout"}` + "\n"
+			if err := os.WriteFile(incidents, []byte(failure), 0600); err != nil {
+				t.Fatal(err)
+			}
 			response := httptest.NewRecorder()
 			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
 			if response.Code != http.StatusOK {
@@ -612,7 +620,7 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 			}
 			select {
 			case q := <-started:
-				if len(q.ListPending()) != 0 || len(q.Checkpoints()) != 0 {
+				if len(q.ListPending()) != 0 || q.Checkpoints()["action"] != nil {
 					t.Fatal("old task state survived history clear")
 				}
 			case <-time.After(time.Second):

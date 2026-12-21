@@ -97,6 +97,17 @@ func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 	return m.deliveryQueue
 }
 
+// AckDelivery settles foreground context only on the queue it came from.
+// A Classic turn can overlap a history clear that replaces the queue file.
+func (m *Manager) AckDelivery(queue *eventqueue.Queue, id string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if queue == nil || m.deliveryQueue != queue || m.paused {
+		return nil
+	}
+	return queue.Ack(id)
+}
+
 type progressEvent struct {
 	TaskID   string `json:"task_id"`
 	Revision uint64 `json:"goal_revision"`

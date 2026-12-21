@@ -56,22 +56,65 @@ func TestAudioVolumeToolSet(t *testing.T) {
 	}
 }
 
-func TestAudioVolumeToolRejectsOutOfRange(t *testing.T) {
+func TestAudioVolumeToolConcurrentReadback(t *testing.T) {
+	tool := &AudioVolumeTool{client: &fakePlaybackVolumeClient{}}
+	for _, input := range []string{`{"volume":20}`, `{"volume":80}`} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			out, err := tool.Call(t.Context(), input)
+			if err != nil || out != input {
+				t.Fatalf("set %s, read back %q, err = %v", input, out, err)
+			}
+		})
+	}
+}
+
+func TestAudioVolumeToolConcurrentAdjustments(t *testing.T) {
 	client := &fakePlaybackVolumeClient{volume: 55}
 	tool := &AudioVolumeTool{client: client}
-	ctx, _ := WithToolError(context.Background())
+	t.Cleanup(func() {
+		if client.volume != 50 {
+			t.Errorf("volume = %d, want both adjustments applied (50)", client.volume)
+		}
+	})
+	for _, input := range []string{`{"delta":5}`, `{"delta":-10}`} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			ctx, _ := WithToolError(t.Context())
+			if out, err := tool.Call(ctx, input); err != nil || ToolErrorFromContext(ctx) != nil {
+				t.Fatalf("adjust %s: output = %q, err = %v", input, out, err)
+			}
+		})
+	}
+}
 
-	out, err := tool.Call(ctx, `{"volume":101}`)
-	if err != nil {
-		t.Fatalf("Call() error = %v", err)
+func TestAudioVolumeToolClampsAdjustments(t *testing.T) {
+	for input, want := range map[string]string{`{"delta":-60}`: `{"volume":0}`, `{"delta":60}`: `{"volume":100}`} {
+		tool := &AudioVolumeTool{client: &fakePlaybackVolumeClient{volume: 55}}
+		if out, err := tool.Call(t.Context(), input); err != nil || out != want {
+			t.Fatalf("adjust %s: output = %q, err = %v, want %s", input, out, err, want)
+		}
 	}
-	if out != "volume must be between 0 and 100" {
-		t.Fatalf("Call() = %q", out)
-	}
-	if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments || got.Message != out {
-		t.Fatalf("ToolError = %+v, want invalid_arguments with output message", got)
-	}
-	if len(client.sets) != 0 {
-		t.Fatalf("set calls = %v, want none", client.sets)
+}
+
+func TestAudioVolumeToolRejectsInvalidChanges(t *testing.T) {
+	for input, want := range map[string]string{
+		`{"volume":101}`:            "volume must be between 0 and 100",
+		`{"delta":-101}`:            "delta must be between -100 and 100",
+		`{"volume":40,"delta":-10}`: "specify volume or delta, not both",
+	} {
+		client := &fakePlaybackVolumeClient{volume: 55}
+		tool := &AudioVolumeTool{client: client}
+		ctx, _ := WithToolError(t.Context())
+		out, err := tool.Call(ctx, input)
+		if err != nil || out != want {
+			t.Fatalf("Call(%s) = %q, err = %v, want %q", input, out, err, want)
+		}
+		if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeInvalidArguments || got.Message != out {
+			t.Fatalf("Call(%s): ToolError = %+v, want invalid_arguments with output message", input, got)
+		}
+		if len(client.sets) != 0 {
+			t.Fatalf("Call(%s): set calls = %v, want none", input, client.sets)
+		}
 	}
 }

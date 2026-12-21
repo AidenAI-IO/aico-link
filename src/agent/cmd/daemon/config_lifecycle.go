@@ -27,6 +27,7 @@ type inputLifecycle struct {
 	runtime           *agent.Runtime
 	server            *agent.Server
 	tasks             *agenttask.Manager
+	stopIncidents     func()
 	taskRecoveryVoice bool
 	taskRecoveryQuick bool
 	taskReportsStop   context.CancelFunc
@@ -384,6 +385,7 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 		return err
 	}
 	c.tasks = tasks
+	c.stopIncidents = agent.StartServiceIncidents(tasks.DeliveryQueue())
 	c.runtime.SetWorkerTasks(tasks, classicTaskTools(c.runtime, tasks)...)
 	c.server.SetAgentTasks(tasks)
 	if recorder := c.server.CollaborationRecorder(); recorder != nil {
@@ -394,6 +396,10 @@ func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 
 // Remove all references before retrying a failed queue reopen. Call with mu held.
 func (c *inputLifecycle) stopTasks() {
+	if c.stopIncidents != nil {
+		c.stopIncidents()
+		c.stopIncidents = nil
+	}
 	c.classicStandby.finish(c.classicDelivery)
 	c.classicStandby = standbyDelivery{}
 	if c.tasks != nil {

@@ -1024,7 +1024,7 @@ func agentTaskToolDefinitions() []realtimevoice.Tool {
 	const taskListNote = " The tasks array lists outstanding work after the call, without progress summaries."
 	const createReceipt = "Submit work asynchronously. A successful call means accepted, NOT done. Once all work is submitted, acknowledge it once and end your reply. Never report completion from this response or its tasks list. Only report success when a later work update or query_agent_task for the returned id shows status completed and the result confirms it. On error, say you could not start the work. "
 	const createDescription = "Use only for work that should continue independently of this turn. Handle ordinary device operations and lookups yourself with the available tools. Include a self-contained goal."
-	const kindDescription = "For delegated work only: use background for a device-free lookup, or gui (the default) if the work needs a device."
+	const kindDescription = "For delegated work only: use background for device-free lookups, calculations or standalone Aico speaker volume requests. Use gui (the default) for phone volume and other connected-device actions."
 	return []realtimevoice.Tool{
 		realtimeVoiceToolDefinition(
 			realtimeCreateTaskTool,
@@ -1518,6 +1518,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	sessionConfig.Instructions = agent.RealtimeProviderInstructions(sessionConfig.Instructions, now, sessionTimezone, bridge.CompanionAppSummary())
 	providerName := realtimeProviderType(cfg)
 	history := buildRealtimeContext(userContext.MessageListDump().Messages, tasks, now, sessionTimezone)
+	failures, settleFailures := agent.ServiceFailureContext(tasks)
+	if failures != "" {
+		history.Reference = strings.TrimSpace(history.Reference + "\n\n" + failures)
+	}
 	replay := history.Prepare(providerName, &sessionConfig)
 	logging.Infof("agent", "realtime", "Connecting: provider=%s model=%s region=%s workspace_configured=%t endpoint_override=%t",
 		providerName, cfg.VoiceModel.Model, cfg.VoiceModel.Region, cfg.VoiceModel.WorkspaceID != "", cfg.VoiceModel.Endpoint != "")
@@ -1572,6 +1576,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if err := session.ContextReplayer.ReplayContext(ctx, replay); err != nil {
 			return markRealtimeProviderFailure(fmt.Errorf("restore realtime user context: %w", err))
 		}
+	}
+	// A provider may omit oversized reference blocks or lack replay support.
+	if settleFailures != nil && (strings.Contains(sessionConfig.Instructions, failures) || (len(replay) > 0 && session.ContextReplayer != nil)) {
+		settleFailures()
 	}
 	if textOnly && !supportsText {
 		// Checked before the chat bridge opens, so the waiting request is
