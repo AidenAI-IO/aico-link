@@ -1,5 +1,5 @@
 #!/bin/sh
-# Attach the keyboard to the iOS touchpad USB composite while the Agent types,
+# Attach the keyboard to the iOS touchpad USB composite during GUI operations,
 # then detach it again. iOS hides its software keyboard while a hardware
 # keyboard is attached, so the composite idles without one.
 set -eu

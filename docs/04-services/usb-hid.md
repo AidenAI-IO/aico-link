@@ -228,7 +228,7 @@ A phone running iOS locks its hardware-keyboard layout at the moment the USB key
 
 1. On the phone, switch the input language to the matching one (for example French for `azerty`, German for `qwertz`).
 2. Set `keyboard_layout` in Config Web to the target layout and save.
-3. Accept the Config Web reboot prompt and wait for the board and USB composite to reconnect. On iOS the composite reconnects without a keyboard; the first keyboard action attaches it (see [On-demand keyboard](#on-demand-keyboard)), and the phone locks the hardware layout at that attach. Keep the step 1 language active until the keyboard has attached.
+3. Accept the Config Web reboot prompt and wait for the board and USB composite to reconnect. On iOS the composite reconnects without a keyboard; starting a GUI operation attaches it (see [On-demand keyboard](#on-demand-keyboard)), and the phone locks the hardware layout at that attach. Keep the step 1 language active until the keyboard has attached.
 
 The order matters: switch the language _before_ saving the configuration, because the layout is locked during enumeration. The Config Web save flow does not hot-reload or soft re-enumerate the same USB identity: iOS can retain an inconsistent keyboard and pointer session across that transition. If immediate reboot is cancelled, reboot the board manually before verifying the new layout.
 
@@ -274,16 +274,16 @@ Every HID stays before ECM: a HID after the ECM IAD makes iOS reset the bus.
 Each profile has its own product ID and serial number so iOS never reuses
 descriptors cached for the other.
 
-One conversational Agent run owns the keyboard scope. Its first keyboard action
-(`keyboard_tap`, `keyboard_text`, `enter_text`, `quick_action` shortcuts, the
-`open_app` search query) attaches the keyboard; later keyboard, touch, and
-media-key actions in the run reuse that profile without another enumeration.
-The run detaches the keyboard when it ends: success, failure, cancellation,
-preemption, and panic cleanup all leave the scope through a
-context-independent final detach. A run that never types never re-enumerates.
-A failed attach detaches immediately, and a detach that failed is retried
-(after a 5-second cooldown) before the next HID input. Direct HTTP Tool API
-calls use the same rules within one invocation. Each switch takes about two
+A GUI Worker attaches the keyboard at task start, even for touch-only tasks.
+Ordinary conversations and scheduled runs attach it only on their first HID input.
+Touch, keyboard, and media-key actions reuse the profile for the rest of the run.
+On success, failure, cancellation, preemption, or panic, cleanup detaches the
+keyboard with a timeout independent of the run context. A failed attach triggers
+immediate detach. A failed detach is retried after a 5-second cooldown before
+the next HID input. Composite HTTP tools reuse the keyboard within one call.
+Standalone low-level touch and media-key requests do not attach it, so gestures
+can span requests without a USB reset.
+Each switch takes about two
 seconds and is logged as `keyboard attach|detach ok=... ms=...`.
 
 While the keyboard is attached, the software keyboard is hidden; that is

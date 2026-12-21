@@ -636,7 +636,7 @@ type HIDConfig struct {
 	FrameSocket           string `toml:"frame_socket,omitempty"`
 	// PointerMode selects the hid.usb1 report format: "touchpad" (iOS digitizer
 	// touchpad, used as direct touch with Zoom on and AssistiveTouch off, plus
-	// limited hid.usb2 media keys; the keyboard attaches only while a run types),
+	// limited hid.usb2 media keys; the keyboard attaches during GUI operations),
 	// "touchscreen" (Android HID digitizer plus full hid.usb2 Android extension
 	// keys), or "absolute" (desktop absolute mouse plus media keys).
 	PointerMode string `toml:"pointer_mode,omitempty"`

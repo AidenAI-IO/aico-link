@@ -132,7 +132,7 @@ A normal task follows this loop:
   touchscreen semantics; `iOS` uses a touchpad that iOS treats as direct touch (no cursor, no
   hover) and needs Zoom on and AssistiveTouch off; `macOS`, `windows`, and `linux` use absolute
   pointer semantics. On iOS the board starts without a hardware keyboard so the software keyboard
-  stays usable; the keyboard attaches only while a task types and detaches when it ends. Changing it requires a full board reboot so the USB descriptor is re-enumerated; a
+  stays usable; the keyboard attaches for GUI operations and detaches when they end. Changing `device_type` requires a full board reboot so the USB descriptor is re-enumerated; a
   process or hot gadget restart is not sufficient.
 - `hid_connection_id` identifies the current physical USB HID session. A WebSocket reconnect does
   not invalidate screen-size caches; a real USB host detach does.
