@@ -154,8 +154,8 @@ receiver lock loss still needs to be evaluated independently.
 Check all of the following with the connected host awake:
 
 1. Kernel log reports `RK628F/H (20230321)`.
-2. The host enumerates `Linux FHD60` at 1920x1080, 60 Hz by default, or
-   `Linux FHD30` at 30 Hz after selecting compatibility mode.
+2. The host enumerates a display named `Aico Link` at 1920x1080, 60 Hz by
+   default, or at 30 Hz after selecting compatibility mode.
 3. `v4l2-ctl -d /dev/v4l-subdev2 --query-dv-timings` returns locked,
    nonzero input timings. Discover the actual subdevice using
    `media-ctl -p` if numbering changes.
