@@ -26,7 +26,7 @@ This page covers the shortest path to run SkillOpt. For internals, see
 3. Make sure the skill exists:
 
    ```text
-   src/agent/config/skills/device-operator/SKILL.md
+   src/agent/config/skills/device-cli/SKILL.md
    ```
 
 4. For MobileGym or bridge-backed runs, start or select an environment bridge.
@@ -75,15 +75,15 @@ backend:
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend mobilegym \
   --environment-url http://127.0.0.1:19090 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
   --edit-budget 2 \
   --min-delta 0.03 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 Pass the `environment_url` printed by `start-mobilegym-env`; on native Linux it
@@ -100,13 +100,13 @@ If an Aico Agent daemon is already running, SkillOpt can use it directly:
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend device \
   --agent-url http://127.0.0.1:8080 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 This mode temporarily overrides the target skill during rollout and reloads the
@@ -120,13 +120,13 @@ device` but provide `--environment-url`:
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend device \
   --environment-url http://127.0.0.1:19090 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 When `--environment-url` is set, SkillOpt uses the benchmark runner backend even
@@ -138,11 +138,11 @@ Print the proposed diff without writing the output file or web artifacts:
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend device \
   --agent-url http://127.0.0.1:8080 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 1 \
   --dry-run
 ```
@@ -150,7 +150,7 @@ uv run --project skillopt python -m skillopt \
 After a normal run, review before applying:
 
 ```bash
-diff src/agent/config/skills/device-operator/SKILL.md /tmp/device-operator-best.md
+diff src/agent/config/skills/device-cli/SKILL.md /tmp/device-cli-best.md
 ```
 
 To inspect artifacts:

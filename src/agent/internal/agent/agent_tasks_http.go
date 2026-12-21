@@ -11,7 +11,6 @@ import (
 )
 
 // AgentTaskController is the background task manager as seen by the HTTP API.
-// The daemon installs it only while realtime mode runs a backend agent.
 type AgentTaskController interface {
 	Active() []agenttask.Task
 	CancelAll() []agenttask.Task
@@ -195,9 +194,8 @@ func (s *Server) BackgroundTaskActivity() *BackgroundTaskActivity {
 }
 
 // Observe follows the task manager's lifecycle. A task can run the agent
-// several times (after a goal update or a human handoff), so the Live Activity
-// starts on the first "running" and settles only on "terminal", including for
-// a task cancelled while it waits for the user and no run is active.
+// several times after a goal update, so the Live Activity starts on the
+// first "running" and settles only on "terminal".
 func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
 	if a == nil || task.ID == "" || task.Kind == agenttask.KindRecap {
 		return
@@ -214,7 +212,7 @@ func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
 	case "terminal":
 		switch task.Status {
 		case agenttask.StatusCompleted:
-			live.completeTask(task.ID, task.Result)
+			live.CompleteTask(task.ID, task.Result)
 		case agenttask.StatusCancelled:
 			live.CancelTask(task.ID)
 		case agenttask.StatusFailed:

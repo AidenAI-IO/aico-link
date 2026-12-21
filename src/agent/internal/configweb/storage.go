@@ -181,9 +181,6 @@ func (s *Server) handleConfigBackupImport(w http.ResponseWriter, r *http.Request
 	revision := agent.ConfigRevision(data)
 	s.configMu.Lock()
 	s.configSavePending = true
-	if currentErr != nil || current.FrameService != candidate.FrameService {
-		s.frameApplyPending = true
-	}
 	if currentErr != nil || !reflect.DeepEqual(current.Storage, candidate.Storage) {
 		s.storageApplyPending = true
 	}
@@ -311,6 +308,7 @@ func validateCanonicalConfigBackup(data []byte) error {
 		{[]string{"storage_settings"}, []string{"storage"}},
 		{[]string{"storage_settings", "storage"}, []string{"degraded_mode", "cleanup"}},
 		{[]string{"advanced_settings"}, []string{"log", "hardware", "runtime"}},
+		// Older backups can contain the retired frame_service table. It is ignored.
 		{[]string{"advanced_settings", "hardware"}, []string{"hid", "frame_service"}},
 		{[]string{"advanced_settings", "runtime"}, []string{"live_activity", "telemetry", "ota"}},
 	}

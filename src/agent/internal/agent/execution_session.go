@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"aico-agent/internal/agent/agentpath"
@@ -25,6 +26,43 @@ import (
 // execution engine reused by Worker sessions, embedders and component tests.
 func NewUserAgent(cfg Config) (*Runtime, error) {
 	return newRuntime(cfg, (*Runtime).initializeUserAgent)
+}
+
+type userSessionCapture struct {
+	mu     sync.Mutex
+	users  int
+	cancel context.CancelFunc
+}
+
+// BeginUserCapture spans a conversation, not a provider connection or a GUI
+// worker. A standalone Classic turn owns its session; turns inside a continuous
+// voice conversation share the outer session's socket.
+func (r *Runtime) BeginUserCapture() func() {
+	if r == nil {
+		return func() {}
+	}
+	cfg := r.ConfigSnapshot()
+	if cfg.EnvironmentBridge.Enabled || cfg.Benchmark.RealtimeText {
+		return func() {}
+	}
+	c := &r.userCapture
+	c.mu.Lock()
+	if c.users == 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		c.cancel = cancel
+		go NewFrameServiceClient(cfg.HID.FrameSocketOrDefault()).MaintainCapture(ctx)
+	}
+	c.users++
+	c.mu.Unlock()
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.users--
+		if c.users == 0 {
+			c.cancel()
+			c.cancel = nil
+		}
+	})
 }
 
 func (r *Runtime) executionSessionFolder() string {
@@ -73,6 +111,7 @@ func (r *Runtime) initializeUserAgent() error {
 	r.contextManager = nil
 	r.userController = useragent.New[RunRequest, RunResult](userAgentMode(r.ConfigSnapshot()))
 	r.userController.Bind(useragent.Classic, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
+		defer r.BeginUserCapture()()
 		r.classicTurns.Add(1)
 		defer r.classicTurns.Add(1)
 		return r.runOwned(ctx, req)
@@ -144,20 +183,6 @@ func (r *Runtime) WorkerSessionID(taskID string) string {
 	return contextmanager.CurrentSessionID(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID))
 }
 
-func (r *Runtime) ValidateWorkerContext(taskID, sessionID string) error {
-	if !validWorkerTaskID(taskID) {
-		return errors.New("invalid Worker task ID")
-	}
-	folder := filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID)
-	manager, err := contextmanager.LoadContextManagerFromCurrentSession(folder)
-	if err == nil && sessionID != "" {
-		if matches, err := manager.HasSessionAncestor(sessionID); matches && err == nil {
-			return nil
-		}
-	}
-	return errors.New("the conversation for this task was cleared or replaced; start the task again")
-}
-
 func (r *Runtime) UserAgentStreamIdentity() (string, uint64) {
 	r.userConfigMu.RLock()
 	id := r.userConversationID
@@ -192,8 +217,8 @@ func (r *Runtime) WorkerTasks() *agenttask.Manager {
 }
 
 // RunWorker isolates task history and cancellation without constructing a
-// second service container. A paused task keeps its execution session; an
-// unrelated task never inherits it. The scheduler still owns serialization.
+// second service container. Goal changes keep the same execution session;
+// unrelated tasks never inherit it. The scheduler still owns serialization.
 //
 // Recap and background work run in an in-memory conversation and do not take
 // the Worker lane, which serializes device work. Only GUI work, or a request
@@ -225,7 +250,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		r.workerSessions = make(map[string]*Runtime)
 	}
 	worker := r.workerSessions[taskID]
-	resumed := worker != nil || req.TaskConversationID != ""
+	resumed := worker != nil
 	if worker == nil {
 		var err error
 		worker, err = r.newWorkerExecution(taskID)
@@ -235,8 +260,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		}
 		r.workerSessions[taskID] = worker
 	}
-	// Hardware reload waits for active Workers. A paused task may retain its
-	// model/context, but must never resume through closed device backends.
+	// A rerun can retain its model/context, but must use the current device backends.
 	worker.tools = worker.executionTools(r.toolSnapshot())
 	live := r.ConfigSnapshot()
 	worker.configMu.Lock()
@@ -304,12 +328,8 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	if err := recordConversationIdentity(worker.executionFolder, worker.executionIdentity); err != nil {
 		return RunResult{}, err
 	}
-	defer func() {
-		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = worker.episodeMaintenance.closeAndWait(drainCtx)
-		_ = worker.telemetryExports.closeAndWait(drainCtx)
-	}()
+	// As with FinishWorker, do not hold device permission during reflection.
+	defer r.workerCleanup.Go(worker.drainWorker)
 	return worker.runOwned(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: sessionID, AsyncEpisodeMaintenance: true})
 }
 
@@ -323,14 +343,18 @@ func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
 		return nil, err
 	}
 	var models model.Model = r.models
-	if _, ok := models.(*ModelManager); ok {
-		manager := NewModelManager(cfg.Model, ProxyConfigFromEnvironment())
+	if parent, ok := models.(*ModelManager); ok {
+		manager := parent.forWorker(cfg.Model)
 		manager.SetStorageMonitor(r.storageMonitor)
 		manager.SetSessionIDProvider(func() string { return contextmanager.CurrentSessionID(folder) })
 		models = manager
 	}
-	skills := NewSkillManager(r.skills.GetIndex())
-	skills.SetDeviceTypeFunc(r.deviceTypeFromState)
+	// A voice session may dispatch work without running the foreground model
+	// loop first. Refresh the parent's skill index before taking the snapshot.
+	if err := r.reloadSkillsIfDirty(); err != nil {
+		return nil, err
+	}
+	skills := r.skills.Snapshot()
 	worker := &Runtime{
 		config: cfg, models: models, memories: r.memories, tools: r.toolSnapshot(),
 		mcpClients: r.mcpClients, skills: skills, logger: r.logger,
@@ -346,7 +370,7 @@ func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {
 	return worker, nil
 }
 
-// ReleaseWorker is also used when a paused task is cancelled. It never closes
+// ReleaseWorker drops the task's execution session. It never closes
 // shared Phone Bridge, tools, memory workers, logger, or storage services.
 func (r *Runtime) ReleaseWorker(taskID string) {
 	r.workerSessionsMu.Lock()
@@ -357,10 +381,20 @@ func (r *Runtime) ReleaseWorker(taskID string) {
 		return
 	}
 	worker.Preempt()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	worker.drainWorker()
+}
+
+func (r *Runtime) drainWorker() {
+	// Reflection checks the saved frames before starting its model timeout.
+	// Allow time for both instead of canceling it at the usual 10s drain limit.
+	timeout := runtimeEpisodeMaintenanceTimeout
+	if r.utgReflectionRunning.Load() {
+		timeout += conactReflectionTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	_ = worker.episodeMaintenance.closeAndWait(ctx)
-	_ = worker.telemetryExports.closeAndWait(ctx)
+	_ = r.episodeMaintenance.closeAndWait(ctx)
+	_ = r.telemetryExports.closeAndWait(ctx)
 }
 
 func (r *Runtime) clearWorkerConversations() error {

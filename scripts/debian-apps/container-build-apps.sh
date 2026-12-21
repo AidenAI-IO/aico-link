@@ -47,6 +47,7 @@ mkdir -p "${BUILD_DIR}" "${DIST_DIR}/bin" "${DIST_DIR}/lib" \
     "${DIST_DIR}/maps" "${DIST_DIR}/metadata"
 
 bash "${REPO_ROOT}/scripts/debian-apps/container-build-ekho.sh"
+bash "${REPO_ROOT}/scripts/debian-apps/container-install-tailscale.sh" "${DIST_DIR}"
 
 ttyd_download=${BUILD_DIR}/${TTYD_ASSET}
 ttyd_cache=/work/.cache/debian-apps/${TTYD_ASSET}

@@ -267,7 +267,7 @@ class RuntimeConfigTests(unittest.TestCase):
     def test_production_packager_builds_one_verified_package(self):
         apps = self.root / "apps"
         (apps / "bin").mkdir(parents=True)
-        for name in "agent device-cli audio_service audio_service_cli ble_service mcu_service cpu_vad ekho frame_service frame_service_cli rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd".split():
+        for name in "agent device-cli audio_service audio_service_cli ble_service mcu_service cpu_vad ekho frame_service frame_service_cli rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd tailscale tailscaled".split():
             binary = apps / "bin" / name
             binary.write_text("#!/bin/sh\nexit 0\n")
             binary.chmod(0o755)
@@ -286,6 +286,8 @@ class RuntimeConfigTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content)
         (apps / "metadata").mkdir()
+        tailscale_provenance = "version=fixture\nsha256=fixture\nurl=https://example.test/tailscale.tgz\n"
+        (apps / "metadata/tailscale.txt").write_text(tailscale_provenance)
         (apps / "metadata/ekho-files.sha256").write_text("".join(
             f"{hashlib.sha256((apps / relative).read_bytes()).hexdigest()}  {relative}\n"
             for relative in ["bin/ekho", *ekho_files]))
@@ -314,6 +316,11 @@ class RuntimeConfigTests(unittest.TestCase):
         subprocess.run(["dpkg-deb", "--extract", str(package), str(extracted)], check=True)
         self.assertTrue((extracted / "usr/lib/aico/ekho").stat().st_mode & 0o111)
         self.assertTrue((extracted / "usr/lib/aico/device-cli").stat().st_mode & 0o111)
+        for name in ("tailscale", "tailscaled"):
+            installed = extracted / "usr/lib/aico" / name
+            self.assertEqual(installed.read_text(), (apps / "bin" / name).read_text())
+            self.assertTrue(installed.stat().st_mode & 0o111)
+        self.assertEqual((extracted / "usr/share/doc/aico-business/tailscale.txt").read_text(), tailscale_provenance)
         installed_web = extracted / "usr/share/aico/config-web"
         self.assertEqual((installed_web / "index.html").read_text(),
                          "<!doctype html><title>Config Web fixture</title>\n")

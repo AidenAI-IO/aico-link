@@ -1,6 +1,7 @@
 package screenprovider
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -39,8 +40,51 @@ func NewFrameService(socketPath string) *FrameService {
 	return &FrameService{socketPath: socketPath}
 }
 
+// MaintainCapture keeps the camera running without subscribing to video.
+// Losing the socket releases the session on the server. Reconnect after a
+// service restart; ordinary screenshots and ADB fallback work independently.
+func (c *FrameService) MaintainCapture(ctx context.Context) {
+	for ctx.Err() == nil {
+		c.holdCapture(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (c *FrameService) holdCapture(ctx context.Context) {
+	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", c.socketPath)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if WriteUDSMessage(conn, []byte(`{"type":"request","method":"capture_session"}`), nil) != nil {
+		return
+	}
+	header, _, err := ReadUDSMessage(conn)
+	var reply struct{ Status string }
+	if err != nil || json.Unmarshal(header, &reply) != nil || reply.Status != "OK" {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+	// No data follows the acknowledgement. EOF means the service went away.
+	var buf [1]byte
+	_, _ = conn.Read(buf[:])
+}
+
 func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 	var raw struct {
+		ActiveX      json.RawMessage `json:"active_x"`
+		ActiveY      json.RawMessage `json:"active_y"`
+		ActiveWidth  json.RawMessage `json:"active_width"`
+		ActiveHeight json.RawMessage `json:"active_height"`
+		CaptureTSNS  json.RawMessage `json:"capture_ts_ns"`
 		Seq          json.RawMessage `json:"seq"`
 		Width        json.RawMessage `json:"width"`
 		Height       json.RawMessage `json:"height"`
@@ -108,7 +152,24 @@ func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("stale: %w", err)
 	}
 
+	captureTS, err := parseFlexibleUint64(raw.CaptureTSNS)
+	if err != nil {
+		return fmt.Errorf("capture_ts_ns: %w", err)
+	}
+	m.CaptureTSNS = captureTS
+	for _, field := range []struct {
+		raw json.RawMessage
+		out *uint32
+	}{{raw.ActiveX, &m.ActiveX}, {raw.ActiveY, &m.ActiveY}, {raw.ActiveWidth, &m.ActiveWidth}, {raw.ActiveHeight, &m.ActiveHeight}} {
+		value, err := parseFlexibleUint32(field.raw)
+		if err != nil {
+			return fmt.Errorf("active area: %w", err)
+		}
+		*field.out = value
+	}
 	m.Seq = seq
+	m.Grounding = nil
+	m.Progress = nil
 	m.Width = width
 	m.Height = height
 	m.SourceWidth = sourceWidth
@@ -125,14 +186,17 @@ func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 }
 
 type frameResponse struct {
-	Status string        `json:"status"`
-	Frame  FrameMetadata `json:"frame"`
+	Status        string         `json:"status"`
+	Frame         FrameMetadata  `json:"frame"`
+	Grounding     *GroundedFrame `json:"grounding,omitempty"`
+	ProgressBytes uint64         `json:"progress_v1_bytes,omitempty"`
 }
 
 type frameHealthResponse struct {
 	Status                  string  `json:"status"`
 	State                   string  `json:"state"`
 	CaptureMode             string  `json:"capture_mode"`
+	ActiveCaptureSessions   uint32  `json:"active_capture_sessions"`
 	LatestSeq               uint64  `json:"latest_seq"`
 	FrameAgeMs              uint64  `json:"frame_age_ms"`
 	RingBufferSize          uint32  `json:"ring_buffer_size"`
@@ -149,6 +213,7 @@ func (r *frameHealthResponse) UnmarshalJSON(data []byte) error {
 		Status                  string          `json:"status"`
 		State                   string          `json:"state"`
 		CaptureMode             string          `json:"capture_mode"`
+		ActiveCaptureSessions   uint32          `json:"active_capture_sessions"`
 		LatestSeq               json.RawMessage `json:"latest_seq"`
 		FrameAgeMs              json.RawMessage `json:"frame_age_ms"`
 		RingBufferSize          uint32          `json:"ring_buffer_size"`
@@ -178,6 +243,7 @@ func (r *frameHealthResponse) UnmarshalJSON(data []byte) error {
 		Status:                  raw.Status,
 		State:                   raw.State,
 		CaptureMode:             raw.CaptureMode,
+		ActiveCaptureSessions:   raw.ActiveCaptureSessions,
 		LatestSeq:               latestSeq,
 		FrameAgeMs:              frameAgeMs,
 		RingBufferSize:          raw.RingBufferSize,
@@ -214,8 +280,45 @@ func (c *FrameService) LatestFrameWithFormat(format string, quality int, cropBla
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal latest_frame request: %w", err)
 	}
+	return c.readFrame(request)
+}
 
-	headerJSON, payload, err := c.doRequest(request, nil, frameServiceCaptureTimeout)
+// LumaGrid requests sampled sums and counts over the current active area.
+// Without a matching source size Frame Service samples the full frame.
+type LumaGrid struct {
+	Columns          int `json:"columns"`
+	Rows             int `json:"rows"`
+	Step             int `json:"step"`
+	IgnoreTopPercent int `json:"ignore_top_percent"`
+	SourceWidth      int `json:"source_width,omitempty"`
+	SourceHeight     int `json:"source_height,omitempty"`
+	X                int `json:"x,omitempty"`
+	Y                int `json:"y,omitempty"`
+	Width            int `json:"width,omitempty"`
+	Height           int `json:"height,omitempty"`
+}
+
+func (c *FrameService) stabilityFrame(ctx context.Context, grid LumaGrid) (*FrameMetadata, []byte, error) {
+	var timeoutMS int64
+	if deadline, ok := ctx.Deadline(); ok {
+		timeoutMS = max(1, time.Until(deadline).Milliseconds()+1)
+	}
+	request, err := json.Marshal(map[string]any{
+		"type": "request", "method": "latest_frame", "format": "raw", "fresh": true, "luma_grid": grid,
+		"timeout_ms": timeoutMS,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return c.readFrameContext(ctx, string(request), ObservationOptions{})
+}
+
+func (c *FrameService) readFrame(request string) (*FrameMetadata, []byte, error) {
+	return c.readFrameContext(context.Background(), request, ObservationOptions{})
+}
+
+func (c *FrameService) readFrameContext(ctx context.Context, request string, options ObservationOptions) (*FrameMetadata, []byte, error) {
+	headerJSON, payload, err := c.doRequestContext(ctx, request, nil, frameServiceCaptureTimeout)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -226,6 +329,25 @@ func (c *FrameService) LatestFrameWithFormat(format string, quality int, cropBla
 	}
 	if resp.Status != "OK" {
 		return nil, nil, fmt.Errorf("frame service: %s", resp.Status)
+	}
+	if n := resp.ProgressBytes; n != 0 {
+		if options.Progress == nil || resp.Frame.PixelFormat != "jpeg" || n > uint64(len(payload)) || n > 96<<10 {
+			return nil, nil, fmt.Errorf("invalid progress suffix")
+		}
+		end := len(payload) - int(n)
+		resp.Frame.Progress = payload[end:]
+		payload = payload[:end:end]
+	}
+	if g := resp.Grounding; g != nil {
+		n := resp.Frame.Bytes
+		if !options.Grounding || resp.Frame.PixelFormat != "jpeg" || n == 0 || n > uint64(len(payload)) ||
+			!validJPEGSize(payload[:n], int(resp.Frame.Width), int(resp.Frame.Height)) ||
+			!g.valid(payload[n:], resp.Frame.Width, resp.Frame.Height) {
+			return nil, nil, fmt.Errorf("invalid grounded frame response")
+		}
+		g.JPEG = payload[n:]
+		resp.Frame.Grounding = g
+		payload = payload[:n:n]
 	}
 	if uint64(len(payload)) != resp.Frame.Bytes {
 		return nil, nil, fmt.Errorf("payload size mismatch: got %d, expected %d", len(payload), resp.Frame.Bytes)
@@ -240,7 +362,11 @@ func (c *FrameService) Health() (*HealthResult, error) {
 }
 
 func (c *FrameService) healthWithTimeout(timeout time.Duration) (*HealthResult, error) {
-	headerJSON, _, err := c.doRequest(`{"type":"request","method":"health"}`, nil, timeout)
+	return c.healthContext(context.Background(), timeout)
+}
+
+func (c *FrameService) healthContext(ctx context.Context, timeout time.Duration) (*HealthResult, error) {
+	headerJSON, _, err := c.doRequestContext(ctx, `{"type":"request","method":"health"}`, nil, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +382,7 @@ func (c *FrameService) healthWithTimeout(timeout time.Duration) (*HealthResult, 
 	return &HealthResult{
 		State:                   resp.State,
 		CaptureMode:             resp.CaptureMode,
+		ActiveCaptureSessions:   resp.ActiveCaptureSessions,
 		LatestSeq:               resp.LatestSeq,
 		FrameAgeMs:              resp.FrameAgeMs,
 		RingBufferSize:          resp.RingBufferSize,
@@ -272,8 +399,12 @@ func (c *FrameService) healthWithTimeout(timeout time.Duration) (*HealthResult, 
 // socket may not exist yet. Buffered capture also waits for a fresh frame;
 // on-demand capture cannot do that because the screenshot request creates it.
 func (c *FrameService) WaitUntilReady(timeout time.Duration) (*HealthResult, error) {
+	return c.waitUntilReady(context.Background(), timeout)
+}
+
+func (c *FrameService) waitUntilReady(ctx context.Context, timeout time.Duration) (*HealthResult, error) {
 	if timeout <= 0 {
-		return c.Health()
+		return c.healthContext(ctx, 5*time.Second)
 	}
 
 	deadline := time.Now().Add(timeout)
@@ -289,7 +420,10 @@ func (c *FrameService) WaitUntilReady(timeout time.Duration) (*HealthResult, err
 		if probeTimeout > frameServiceReadyProbeTimeout {
 			probeTimeout = frameServiceReadyProbeTimeout
 		}
-		health, err := c.healthWithTimeout(probeTimeout)
+		health, err := c.healthContext(ctx, probeTimeout)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil {
 			lastHealth = health
 			lastErr = nil
@@ -311,7 +445,11 @@ func (c *FrameService) WaitUntilReady(timeout time.Duration) (*HealthResult, err
 		if wait > remaining {
 			wait = remaining
 		}
-		time.Sleep(wait)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
 	}
 }
 
@@ -368,13 +506,18 @@ func frameServiceReadyTimeoutError(timeout time.Duration, health *HealthResult, 
 	return fmt.Errorf("wait for frame service ready timed out after %s", timeout)
 }
 
-func (c *FrameService) doRequest(requestJSON string, requestPayload []byte, timeout time.Duration) ([]byte, []byte, error) {
-	conn, err := net.DialTimeout("unix", c.socketPath, timeout)
+func (c *FrameService) doRequestContext(ctx context.Context, requestJSON string, requestPayload []byte, timeout time.Duration) ([]byte, []byte, error) {
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "unix", c.socketPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect %s: %w", c.socketPath, err)
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+	}
 
 	if err := WriteUDSMessage(conn, []byte(requestJSON), requestPayload); err != nil {
 		return nil, nil, err
@@ -384,15 +527,26 @@ func (c *FrameService) doRequest(requestJSON string, requestPayload []byte, time
 }
 
 func latestFrameRequestJSON(format string, quality int, cropBlack bool, hint CropHint) (string, error) {
+	return frameRequestJSON(format, quality, cropBlack, hint, ObservationOptions{})
+}
+
+func frameRequestJSON(format string, quality int, cropBlack bool, hint CropHint, options ObservationOptions) (string, error) {
 	hint = normalizeCropHint(hint)
 	payload := map[string]any{
 		"type":       "request",
 		"method":     "latest_frame",
+		"fresh":      true,
 		"since_seq":  "0",
 		"timeout_ms": 0,
 		"format":     format,
 		"quality":    quality,
 		"crop_black": cropBlack,
+	}
+	if options.Grounding {
+		payload["grounding"] = true
+	}
+	if options.Progress != nil {
+		payload["progress_v1"] = options.Progress
 	}
 	if hint.MinimalWidth > 0 {
 		payload["minimal_width"] = hint.MinimalWidth
@@ -418,6 +572,8 @@ func normalizeCropHint(hint CropHint) CropHint {
 	}
 	return hint
 }
+
+var errInvalidUDSLength = errors.New("invalid UDS envelope length")
 
 // Wire protocol: [header_len LE32][payload_len LE64][header bytes][payload bytes]
 func WriteUDSMessage(w io.Writer, header, payload []byte) error {
@@ -453,7 +609,7 @@ func ReadUDSMessage(r io.Reader) (header []byte, payload []byte, err error) {
 	const maxHeader = 1024 * 1024
 	const maxPayload = 64 * 1024 * 1024
 	if headerLen > maxHeader || payloadLen > maxPayload {
-		return nil, nil, fmt.Errorf("message too large: header=%d payload=%d", headerLen, payloadLen)
+		return nil, nil, fmt.Errorf("%w: header=%d payload=%d", errInvalidUDSLength, headerLen, payloadLen)
 	}
 
 	header = make([]byte, headerLen)

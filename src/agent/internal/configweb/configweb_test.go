@@ -10,12 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2530,107 +2528,6 @@ func TestRunHelpReturnsSuccess(t *testing.T) {
 func TestRunRejectsRetiredWiFiIfaceFlag(t *testing.T) {
 	if code := Run([]string{"--wifi-iface", "wlan1"}); code != 1 {
 		t.Fatalf("Run(--wifi-iface)=%d, want 1", code)
-	}
-}
-
-func TestFrameConfigRestartsOnlyFrameServiceAndRetriesFailures(t *testing.T) {
-	options := testOptions(t)
-	socketDir, err := os.MkdirTemp("", "frame-ready-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(socketDir)
-	socket := filepath.Join(socketDir, "f.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	if err := os.WriteFile(options.AgentConfigPath, []byte("[advanced_settings.hardware.hid]\nframe_socket = "+strconv.Quote(socket)+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "restart")
-	fakeAgent := filepath.Join(dir, "agent")
-	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"ok\":true,\"config\":{},\"changed_paths\":[\"advanced_settings.hardware.frame_service.keep_streamon\"],\"reboot_required\":false,\"persisted\":true,\"revision\":11}'\n"
-	if err := os.WriteFile(fakeAgent, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
-	init := filepath.Join(dir, "frame-init")
-	t.Setenv("AICO_CONFIG_TEST_RESTART_MARKER", marker)
-	if err := os.WriteFile(init, []byte("#!/bin/sh\nprintf '%s' frame >\"$AICO_CONFIG_TEST_RESTART_MARKER\"\nexit 1\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	var reloads atomic.Int64
-	reload := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reloads.Add(1)
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "applied": false, "pending": true})
-	}))
-	defer reload.Close()
-	options.AgentBinary = fakeAgent
-	options.AgentHTTPBaseURL = reload.URL
-	options.FrameServiceInitScript = init
-	options.AgentInitScript = "/must-not-execute"
-	server, err := NewServer(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	save := func() *httptest.ResponseRecorder {
-		resp := httptest.NewRecorder()
-		server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(`{"config":{"frame_service":{"keep_streamon":true}}}`)))
-		return resp
-	}
-	failed := save()
-	if failed.Code != http.StatusServiceUnavailable || reloads.Load() != 0 {
-		t.Fatalf("failed service restart was applied: %d %s", failed.Code, failed.Body.String())
-	}
-	if err := os.WriteFile(init, []byte("#!/bin/sh\nprintf '%s' frame >\"$AICO_CONFIG_TEST_RESTART_MARKER\"\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	// An unchanged retry still has to finish the failed frame restart.
-	if err := os.WriteFile(fakeAgent, []byte(strings.ReplaceAll(script, `["advanced_settings.hardware.frame_service.keep_streamon"]`, `[]`)), 0755); err != nil {
-		t.Fatal(err)
-	}
-	applied := save()
-	if applied.Code != http.StatusOK || !strings.Contains(applied.Body.String(), `"pending":true`) || !strings.Contains(applied.Body.String(), `"agent_restart_scheduled":false`) {
-		t.Fatalf("status=%d body=%s", applied.Code, applied.Body.String())
-	}
-	if data, err := os.ReadFile(marker); err != nil || string(data) != "frame" {
-		t.Fatalf("frame restart missing: %s %v", data, err)
-	}
-	if server.agentRestartPending() {
-		t.Fatal("Agent restart was scheduled")
-	}
-}
-
-func TestFrameServiceReadinessWaitsForListener(t *testing.T) {
-	dir, err := os.MkdirTemp("", "frame-start-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	socket := filepath.Join(dir, "f.sock")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- waitForFrameService(ctx, socket) }()
-	select {
-	case err := <-done:
-		t.Fatalf("returned before listener: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	canceled, stop := context.WithCancel(context.Background())
-	stop()
-	if err := waitForFrameService(canceled, filepath.Join(dir, "missing.sock")); err == nil {
-		t.Fatal("missing service reported ready")
 	}
 }
 

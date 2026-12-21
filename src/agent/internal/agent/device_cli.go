@@ -110,6 +110,7 @@ func deviceCLIFocusHint(ctx context.Context) *focusPointArgs {
 
 type deviceCLICapture struct {
 	progress          deviceCLIProgress
+	changeWait        *changeWaitResult // only when the last command was wait --change
 	calls             []deviceCLIToolEvidence
 	deferObservation  bool // foreground shell, not standalone HTTP
 	needsScreenshot   bool
@@ -210,6 +211,42 @@ func deviceCLIPath() string {
 	return ""
 }
 
+// Both the scoped HTTP client and direct single commands use the same lease,
+// orientation guard, focus tracking and error bookkeeping.
+func (capture *deviceCLICapture) beginShell(r *Runtime) {
+	capture.deferObservation = true
+	if width, height, ok := r.screenState.ScreenshotDimensions(); ok {
+		capture.guardDimensions = [2]int{width, height}
+	}
+	capture.focus, capture.focusAt = r.deviceCLIFocus.load()
+}
+
+func (capture *deviceCLICapture) command(ctx context.Context, s *Server, args []string) ToolInvokeResponse {
+	if err := ctx.Err(); err != nil {
+		return ToolInvokeResponse{IsError: true, Error: err.Error()}
+	}
+	if lease, ok := ctx.Value(classicDeviceLeaseKey{}).(*classicDeviceLease); ok && capture.permissionError == nil {
+		capture.permissionError = lease.enter()
+	}
+	var response ToolInvokeResponse
+	if denied := capture.permissionError; denied != nil {
+		response = ToolInvokeResponse{IsError: true, Error: denied.Message, ToolError: denied}
+	} else {
+		result, err := executeDeviceCLI(ctx, s, args, capture)
+		response = result
+		if err != nil {
+			response = ToolInvokeResponse{IsError: true, Error: err.Error()}
+		}
+	}
+	if len(args) > 0 && args[0] == "key" && response.IsError && capture.keyError == nil {
+		capture.keyError = response.ToolError
+		if capture.keyError == nil {
+			capture.keyError = NewToolError(CodeToolExecutionFailed, response.Error)
+		}
+	}
+	return response
+}
+
 // A foreground shell owns a short-lived HTTP endpoint. The normal tool handler
 // performs validation and execution, but the endpoint accepts only CLI commands
 // associated with this shell, not arbitrary tool names or caller-supplied frames.
@@ -218,10 +255,7 @@ func openDeviceCLIScope(ctx context.Context, r *Runtime, capture *deviceCLICaptu
 	if err != nil {
 		return "", "", nil, err
 	}
-	if width, height, ok := r.screenState.ScreenshotDimensions(); ok {
-		capture.guardDimensions = [2]int{width, height}
-	}
-	capture.focus, capture.focusAt = r.deviceCLIFocus.load()
+	capture.beginShell(r)
 	token = uuid.NewString()
 	toolServer := &Server{runtime: r, logger: r.logger}
 	scopeCtx, cancel := context.WithCancel(ctx)
@@ -247,25 +281,7 @@ func openDeviceCLIScope(ctx context.Context, r *Runtime, capture *deviceCLICaptu
 		defer stop()
 		stopOnDisconnect := context.AfterFunc(req.Context(), stop)
 		defer stopOnDisconnect()
-		var response ToolInvokeResponse
-		if lease, ok := callCtx.Value(classicDeviceLeaseKey{}).(*classicDeviceLease); ok && capture.permissionError == nil {
-			capture.permissionError = lease.enter()
-		}
-		if denied := capture.permissionError; denied != nil {
-			response = ToolInvokeResponse{IsError: true, Error: denied.Message, ToolError: denied}
-		} else {
-			result, err := executeDeviceCLI(callCtx, toolServer, args, capture)
-			response = result
-			if err != nil {
-				response = ToolInvokeResponse{IsError: true, Error: err.Error()}
-			}
-		}
-		if len(args) > 0 && args[0] == "key" && response.IsError && capture.keyError == nil {
-			capture.keyError = response.ToolError
-			if capture.keyError == nil {
-				capture.keyError = NewToolError(CodeToolExecutionFailed, response.Error)
-			}
-		}
+		response := capture.command(callCtx, toolServer, args)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(response)
 	})
@@ -294,6 +310,12 @@ func (s *Server) handleDeviceCLIApp(w http.ResponseWriter, req *http.Request) {
 	s.handleStandaloneDeviceCLI(w, req, func(args []string) bool {
 		return len(args) >= 2 && args[0] == "app"
 	}, "Expected an app command")
+}
+
+func (s *Server) handleDeviceCLIWait(w http.ResponseWriter, req *http.Request) {
+	s.handleStandaloneDeviceCLI(w, req, func(args []string) bool {
+		return len(args) >= 2 && args[0] == "wait" && args[1] == "--change"
+	}, "Expected wait --change [milliseconds]")
 }
 
 func (s *Server) handleStandaloneDeviceCLI(w http.ResponseWriter, req *http.Request, accepts func([]string) bool, usage string) {
@@ -337,8 +359,9 @@ func (d *compositeDrag) cleanup(ctx context.Context) {
 }
 
 func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *deviceCLICapture) (ToolInvokeResponse, error) {
+	capture.changeWait = nil
 	if len(args) > 0 && args[0] == "wait" {
-		delay, err := devicecli.ParseWaitDuration(args[1:])
+		opts, err := devicecli.ParseWaitOptions(args[1:])
 		if err != nil {
 			err = devicecli.WithUsage(args, err)
 			return ToolInvokeResponse{IsError: true, Error: err.Error(), ToolError: NewToolError(CodeInvalidArguments, err.Error())}, nil
@@ -347,7 +370,17 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 			return ToolInvokeResponse{}, fmt.Errorf("device-cli action limit per shell reached; continue in a new shell call")
 		}
 		capture.reportScreenWait(ctx)
-		if err := sleepWithContext(ctx, delay); err != nil {
+		input := map[string]any{"milliseconds": opts.Duration.Milliseconds()}
+		var output string
+		if opts.Change {
+			result, err := capture.waitForChange(ctx, s.runtime, opts.Duration)
+			if err != nil {
+				return ToolInvokeResponse{}, err
+			}
+			input["change"] = true
+			output = jsonString(result)
+			capture.changeWait = &result
+		} else if err := sleepWithContext(ctx, opts.Duration); err != nil {
 			return ToolInvokeResponse{}, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -356,10 +389,8 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 		// Preserve wait 0 as a way to request a model-facing observation,
 		// but leave all capture to the existing shell finalizer.
 		capture.needsScreenshot = true
-		capture.calls = append(capture.calls, deviceCLIToolEvidence{
-			Tool: "device_cli_wait", Input: map[string]any{"milliseconds": delay.Milliseconds()},
-		})
-		return ToolInvokeResponse{}, nil
+		capture.calls = append(capture.calls, deviceCLIToolEvidence{Tool: "device_cli_wait", Input: input})
+		return ToolInvokeResponse{Output: output}, nil
 	}
 	calls, err := devicecli.Calls(args)
 	if err != nil {
@@ -527,6 +558,10 @@ func (c *deviceCLICapture) reportScreenWait(ctx context.Context) {
 // Poll once per shell that sent UI input, even if a later command failed.
 // Use the internal waiter: its public Call would also take a second screenshot.
 func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSet) waitStableScreenResult {
+	// A trailing conditional wait already checked stability within its budget.
+	if w := c.changeWait; w != nil {
+		return waitStableScreenResult{OK: true, Stable: w.Stable, ElapsedMs: w.ElapsedMs}
+	}
 	if !slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
 		return waitStableScreenResult{}
 	}
@@ -564,13 +599,26 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		c.drag.release = nil
 	}
 	tools := r.toolSnapshot()
+	start := time.Now()
 	settled := c.waitForFinalScreen(ctx, tools)
+	waited := time.Now()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// A busy screen can use the full polling budget. Keep the separate
-	// capture budget so a timeout still produces a best-effort observation.
-	shotCtx, cancel := context.WithTimeout(context.WithValue(ctx, deviceCLICaptureKey{}, c), 5*time.Second)
+	// The inline request returns the plain JPEG and optional annotation
+	// together. Bound the annotation, not the tool delivering the original:
+	// otherwise a late successful response is discarded by tool execution.
+	ground := tools.UIGroundingEnabled()
+	groundDeadline := waited.Add(5 * time.Second)
+	if ground {
+		ctx = context.WithValue(ctx, deferredGroundingKey{}, &deferredGrounding{})
+	}
+	shotCtx := withProgressSample(context.WithValue(ctx, deviceCLICaptureKey{}, c), &c.progress.final, c.progress.tap)
+	if !ground {
+		var cancel context.CancelFunc
+		shotCtx, cancel = context.WithDeadline(shotCtx, groundDeadline)
+		defer cancel()
+	}
 	s := &Server{runtime: r, logger: r.logger}
 	if c.activityReported {
 		shotCtx = withToolProgressReporter(shotCtx, func(ToolProgress) {})
@@ -580,7 +628,7 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		}
 	}
 	result, err := invokeDeviceHTTP(shotCtx, s, devicecli.Call{Tool: "screenshot", Input: map[string]any{}})
-	cancel()
+	captured := time.Now()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -588,6 +636,7 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		c.frame, _ = parseScreenshotObservation(result.Output)
 	}
 	if len(c.frame.ImageBytes) == 0 {
+		r.waitReference.Store(nil)
 		return fmt.Errorf("final screenshot unavailable; inspect the screen before retrying any action")
 	}
 	if settled.OK {
@@ -614,11 +663,18 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	}
 	// Ground only the final model-facing frame.
 	// Keep the original capture if the detector is absent or fails.
-	if tools.UIGroundingEnabled() && c.frame.Result.Grounding == nil {
+	prepared := time.Now()
+	if ground && c.frame.Result.Grounding == nil {
 		tool, _ := tools.Get("screenshot")
 		if grounder, ok := tool.(screenshotResultGrounder); ok {
 			result := &c.frame.Result.screenshotResult
-			grounder.groundResult(ctx, result)
+			groundCtx, cancel := context.WithDeadline(ctx, groundDeadline)
+			if groundCtx.Err() == nil {
+				grounder.groundResult(groundCtx, result)
+			} else {
+				result.Grounding = newScreenshotGrounding(nil, groundCtx.Err())
+			}
+			cancel()
 			if result.Grounding != nil && result.Grounding.Error == "" {
 				if marked, err := base64.StdEncoding.DecodeString(result.Data); err == nil && len(marked) > 0 {
 					c.frame.ImageBytes = marked
@@ -626,11 +682,16 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 			}
 		}
 	}
+	grounded := time.Now()
 	c.frame = compressCLIFrame(c.frame)
+	logging.Infof("agent", "device_cli", "observation_timing: wait_ms=%d screenshot_ms=%d prepare_ms=%d grounding_ms=%d compress_ms=%d total_ms=%d",
+		waited.Sub(start).Milliseconds(), captured.Sub(waited).Milliseconds(), prepared.Sub(captured).Milliseconds(),
+		grounded.Sub(prepared).Milliseconds(), time.Since(grounded).Milliseconds(), time.Since(start).Milliseconds())
 	c.frame.Result.Data = ""
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	r.rememberWaitReference(tools, c.progress.final, c.progress.finalJPEG)
 	c.drag.release = nil // a successful split start hands off to a later shell
 	return nil
 }

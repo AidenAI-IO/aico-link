@@ -8,6 +8,7 @@ import type {
   Configuration,
   DeviceData,
   LANData,
+  TailscaleData,
   MCPData,
   MirroringData,
   OTAData,
@@ -29,12 +30,14 @@ const paths = {
   usb: '/api/network/usb-internet',
   mcp: '/api/mcp/servers',
   lan: '/api/security/lan-access',
+  tailscale: '/api/network/tailscale',
   device: '/api/device/status',
   firmware: '/api/device/firmware',
   mirroring: '/api/device/iphone-mirroring',
 };
 const frequency: Partial<Record<keyof typeof paths, number>> = {
   wifi: 1000,
+  tailscale: 2000,
   application: 2000,
   storage: 3000,
   ota: 2000,
@@ -54,6 +57,15 @@ const validStatus = (name: keyof typeof paths, value: unknown): boolean => {
       return typeof value.enabled === 'boolean' && typeof value.via_usb === 'boolean';
     case 'lan':
       return typeof value.enabled === 'boolean' && typeof value.password_set === 'boolean';
+    case 'tailscale':
+      return (
+        typeof value.state === 'string' &&
+        typeof value.installed === 'boolean' &&
+        typeof value.supported === 'boolean' &&
+        typeof value.enabled === 'boolean' &&
+        typeof value.can_connect === 'boolean' &&
+        Array.isArray(value.peers)
+      );
     case 'storage':
       return record(value.card) && typeof value.card.present === 'boolean';
     case 'ota':
@@ -158,6 +170,7 @@ export function createDeviceState(
     usb: resource<USBData>('usb'),
     mcp: resource<MCPData>('mcp'),
     lan: resource<LANData>('lan'),
+    tailscale: resource<TailscaleData>('tailscale'),
     device: resource<DeviceData>('device'),
     firmware: resource<Pick<DeviceData, 'firmware'>>('firmware'),
     mirroring: resource<MirroringData>('mirroring'),
@@ -236,6 +249,7 @@ export function createDeviceState(
     }
     if (!local && route.startsWith('/advanced')) names.push('lan');
     if (!local && route === '/advanced') names.push('usb');
+    if (!local && route === '/advanced/tailscale') names.push('tailscale');
     if (route === '/advanced/logs/agent' || (local && route.startsWith('/voice')))
       names.push('device');
     if (route === '/advanced/mcp') names.push('mcp');

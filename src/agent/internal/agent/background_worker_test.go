@@ -41,11 +41,10 @@ func TestBackgroundWorkerRequestAssemblesTheLookupDefinition(t *testing.T) {
 		contentResponse("Hangzhou is sunny today."),
 	}}
 	registered := map[string]langtools.Tool{
-		"web_search":          namedTestTool("web_search", "sunny, 18C"),
-		"recall_memory":       namedTestTool("recall_memory", "no memories"),
-		"shell":               namedTestTool("shell", "ran"),
-		"schedule":            namedTestTool("schedule", "scheduled"),
-		"request_user_action": NewHumanHandoffTool(),
+		"web_search":    namedTestTool("web_search", "sunny, 18C"),
+		"recall_memory": namedTestTool("recall_memory", "no memories"),
+		"shell":         namedTestTool("shell", "ran"),
+		"schedule":      namedTestTool("schedule", "scheduled"),
 	}
 	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: registered}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
@@ -105,15 +104,11 @@ func TestBackgroundTaskWithoutADefinitionRunsWithoutTools(t *testing.T) {
 	}
 }
 
-// Background work must never wait for the device lane, and it cannot pause:
-// its in-memory conversation does not survive a user-action resume.
+// Background work must never wait for the device lane.
 func TestBackgroundWorkerToolsNeedNoDevice(t *testing.T) {
 	for _, name := range backgroundWorkerToolNames {
 		if workerToolRequiresDevice(name) {
 			t.Errorf("background tool %q requires the device", name)
-		}
-		if strings.Contains(name, "user_action") {
-			t.Errorf("background tool %q would pause an in-memory conversation", name)
 		}
 	}
 }

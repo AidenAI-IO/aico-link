@@ -69,8 +69,15 @@ describe("diagnostic views", () => {
         label.toLowerCase(),
       );
       act(() => socket.onmessage({ data: "recording" }));
-      fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
-      expect(socket.send).toHaveBeenCalledWith("stop");
+      if (label === "Processed") {
+        fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+        expect(socket.send).toHaveBeenCalledWith("stop");
+      } else {
+        act(() => vi.advanceTimersByTime(60_000));
+        expect(socket.send).not.toHaveBeenCalled();
+      }
+      act(() => vi.advanceTimersByTime(110_000));
+      expect(socket.close).not.toHaveBeenCalled();
       act(() => socket.onmessage({ data: new Blob([label]) }));
       const link = screen.getByRole("link", { name: `Download ${label} WAV` });
       expect(link.getAttribute("href")).toBe(
@@ -234,8 +241,8 @@ describe("diagnostic views", () => {
             items: [
               {
                 id: "same",
-                title: "Travel preference",
-                content: "Quiet train",
+                title: "same",
+                content: "\n\nTravel preference\nQuiet train",
                 type: "memory",
                 source: "long_term",
               },

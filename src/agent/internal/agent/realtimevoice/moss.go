@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,35 +77,25 @@ func (p MossProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	}
 	writeGate := make(chan struct{}, 1)
 	writeGate <- struct{}{}
-	// Build the session.update payload and alias map before readLoop so tool
-	// call frames cannot observe a nil toolNameLocal without synchronization.
-	update, aliases := buildMossSessionUpdate(cfg)
 	s := &mossSession{
-		conn:          conn,
-		label:         "moss live",
-		events:        make(chan Event, buffer),
-		errs:          make(chan error, 1),
-		done:          make(chan struct{}),
-		writeGate:     writeGate,
-		ready:         make(chan struct{}),
-		updated:       make(chan struct{}),
-		toolNameLocal: aliases,
+		conn:      conn,
+		label:     "moss live",
+		events:    make(chan Event, buffer),
+		errs:      make(chan error, 1),
+		done:      make(chan struct{}),
+		writeGate: writeGate,
+		ready:     make(chan struct{}),
+		updated:   make(chan struct{}),
 		info: newPCM16SessionInfo(cfg.SessionID, inputRate, outputRate, Capabilities{
 			EmitsSpeechEvents:                true,
-			ToolsSurviveInterruption:         true,
-			MaxCommentaryRunes:               mossMaxCommentaryRunes,
 			ServerAuthoritativeInterruption:  true,
 			ServerAuthoritativeTurnDetection: true,
-			// Sync client tools continue inside the same run: the adapter sends
-			// response.create itself once every result is acknowledged, so the
-			// daemon must not wait for a terminal event before continuing.
 		}),
 	}
 	go s.readLoop()
 
-	// Both Aico tool modes use session.tools. Moss's separate client
-	// delegation protocol would request work outside the Aico task manager.
-	if err := s.writeJSON(ctx, map[string]any{"action": "attach_session"}); err != nil {
+	attach := map[string]any{"action": "attach_session", "delegation": map[string]string{"type": "client"}}
+	if err := s.writeJSON(ctx, attach); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -114,7 +103,7 @@ func (p MossProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 		_ = s.Close()
 		return nil, err
 	}
-	if err := s.writeJSON(ctx, update); err != nil {
+	if err := s.writeJSON(ctx, buildMossSessionUpdate(cfg)); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -158,150 +147,13 @@ func (p MossProvider) endpoint(model string) (string, error) {
 	return u.String(), nil
 }
 
-func buildMossSessionUpdate(cfg SessionConfig) (map[string]any, map[string]string) {
+func buildMossSessionUpdate(cfg SessionConfig) map[string]any {
 	session := map[string]any{}
 	// Default persona is intentional for v1; only forward daemon instructions.
 	if instructions := strings.TrimSpace(cfg.Instructions); instructions != "" {
 		session["instructions"] = instructions
 	}
-	tools, aliases := buildMossTools(cfg.Tools)
-	if len(tools) > 0 {
-		session["tools"] = tools
-	}
-	return map[string]any{"action": "session.update", "session": session}, aliases
-}
-
-// MOSS-Live 1.1 (including the 1.0 compatibility ID) accepts up to 128
-// session.tools: https://platform.moss.cn/docs/reference/moss-live
-const mossMaxClientTools = 128
-
-// mossReservedClientToolNames are rejected by the public MOSS-LIVE API when
-// registered as client tools (built-in / reserved identifiers). Export them
-// under a stable alias and map call names back to the local catalog.
-var mossReservedClientToolNames = map[string]string{
-	"web_search": "aico_web_search",
-	"web-search": "aico_web_search",
-}
-
-// mossLowPriorityClientTools are dropped first when the local catalog exceeds
-// mossMaxClientTools. Keep voice-core and device-action tools ahead of admin /
-// housekeeping entries.
-var mossLowPriorityClientTools = []string{
-	"skill_mark_used",
-	"skill_manage",
-	"config_update",
-	"config_get",
-	"inspect_episode",
-	"web_scraper",
-	"wikipedia",
-	"read_image",
-	"wait_for_stable_screen",
-	"mouse_scroll",
-	"mouse_move",
-}
-
-func mossWireToolName(local string) string {
-	if wire, ok := mossReservedClientToolNames[local]; ok {
-		return wire
-	}
-	return local
-}
-
-func buildMossTools(tools []Tool) ([]map[string]any, map[string]string) {
-	if len(tools) == 0 {
-		return nil, nil
-	}
-	out := make([]map[string]any, 0, len(tools))
-	aliases := map[string]string{}
-	for _, tool := range tools {
-		local := strings.TrimSpace(tool.Name)
-		if local == "" {
-			continue
-		}
-		wire := mossWireToolName(local)
-		if wire != local {
-			aliases[wire] = local
-		}
-		entry := map[string]any{
-			"type": "function",
-			"name": wire,
-		}
-		if desc := strings.TrimSpace(tool.Description); desc != "" {
-			entry["description"] = desc
-		}
-		if len(tool.Parameters) > 0 {
-			entry["parameters"] = json.RawMessage(tool.Parameters)
-		}
-		out = append(out, entry)
-	}
-	if trimmed := trimMossClientTools(out); len(trimmed) != len(out) {
-		logging.Infof("agent", "realtime", "Moss Live trimmed client tools from %d to %d (API limit %d)", len(out), len(trimmed), mossMaxClientTools)
-		out = trimmed
-		aliases = filterMossToolAliases(aliases, out)
-	}
-	if len(aliases) == 0 {
-		aliases = nil
-	}
-	return out, aliases
-}
-
-func trimMossClientTools(tools []map[string]any) []map[string]any {
-	if len(tools) <= mossMaxClientTools {
-		return tools
-	}
-	drop := make(map[string]struct{}, len(mossLowPriorityClientTools))
-	for _, name := range mossLowPriorityClientTools {
-		drop[name] = struct{}{}
-	}
-	kept := make([]map[string]any, 0, mossMaxClientTools)
-	deferred := make([]map[string]any, 0)
-	for _, tool := range tools {
-		name, _ := tool["name"].(string)
-		if _, low := drop[name]; low {
-			deferred = append(deferred, tool)
-			continue
-		}
-		kept = append(kept, tool)
-	}
-	if len(kept) > mossMaxClientTools {
-		// The direct-tool instructions depend on shell for device-cli.
-		for _, tool := range kept[mossMaxClientTools:] {
-			if tool["name"] == "shell" {
-				kept[mossMaxClientTools-1] = tool
-				break
-			}
-		}
-		return kept[:mossMaxClientTools]
-	}
-	for _, tool := range deferred {
-		if len(kept) >= mossMaxClientTools {
-			break
-		}
-		kept = append(kept, tool)
-	}
-	return kept
-}
-
-func filterMossToolAliases(aliases map[string]string, tools []map[string]any) map[string]string {
-	if len(aliases) == 0 {
-		return nil
-	}
-	present := make(map[string]struct{}, len(tools))
-	for _, tool := range tools {
-		if name, _ := tool["name"].(string); name != "" {
-			present[name] = struct{}{}
-		}
-	}
-	out := make(map[string]string, len(aliases))
-	for wire, local := range aliases {
-		if _, ok := present[wire]; ok {
-			out[wire] = local
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return map[string]any{"action": "session.update", "session": session}
 }
 
 type mossChunkRef struct {
@@ -347,14 +199,6 @@ type mossSession struct {
 	// interruptedRunID is the run that issued playback.stopped. Late frames
 	// from that run must not clear suppressChunkAcks via beginNewResponse.
 	interruptedRunID string
-	// toolCalls tracks the current run's client tool calls by call_id. A sync
-	// tool keeps the run open until response.create names every call whose
-	// result the server acknowledged with conversation.item.created. Entries
-	// stay until the run ends so a late response.done cannot replay a call.
-	toolCalls map[string]mossToolCallState
-	// toolNameLocal maps Moss wire tool names back to the local catalog
-	// when a reserved identifier had to be aliased for session.update.
-	toolNameLocal map[string]string
 }
 
 func (s *mossSession) Info() SessionInfo {
@@ -375,132 +219,38 @@ func (s *mossSession) SendAudio(ctx context.Context, pcm []byte) error {
 }
 
 func (s *mossSession) SendNotification(ctx context.Context, text string) error {
-	return s.SendCommentary(ctx, text, "completed")
+	_, err := s.SendCommentary(ctx, text, "completed", "")
+	return err
 }
 
-// Aico owns the tasks, so append session-level commentary without a Moss
-// delegation_id. Don't follow it with response.create: speech is optional.
-func (s *mossSession) SendCommentary(ctx context.Context, content, status string) error {
+func (s *mossSession) CancelDelegation(ctx context.Context, id string) error {
+	return s.writeJSON(ctx, map[string]string{"action": "session.delegation.cancel", "delegation_id": id})
+}
+
+// Don't follow commentary with response.create: speech is optional.
+func (s *mossSession) SendCommentary(ctx context.Context, content, status, delegationID string) ([]string, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
-		return errors.New("moss live: empty commentary")
+		return nil, errors.New("moss live: empty commentary")
 	}
 	if utf8.RuneCountInString(content) > mossMaxCommentaryRunes {
 		content = string([]rune(content)[:mossMaxCommentaryRunes-1]) + "…"
 	}
 	eventID := uuid.NewString()
-	if err := s.writeJSON(ctx, map[string]any{
-		"action":   "session.commentary.append",
+	frame := map[string]string{
+		"action":   liveUpdateEvent(status),
 		"event_id": eventID,
 		"content":  content,
 		"status":   status,
-	}); err != nil {
-		return err
 	}
-	logging.Infof("agent", "realtime", "Moss Live session.commentary.append: event_id=%s status=%s", eventID, status)
-	return nil
-}
-
-// SendToolResult returns a client tool result. Probed wire shape matches the
-// OpenAI-style conversation.item.create / function_call_output envelope,
-// wrapped in Moss's action field.
-func (s *mossSession) SendToolResult(ctx context.Context, id, output string) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return fmt.Errorf("%s: empty tool call id", s.label)
+	if delegationID != "" {
+		frame["delegation_id"] = delegationID
 	}
-	return s.writeJSON(ctx, map[string]any{
-		"action": "conversation.item.create",
-		"item": map[string]any{
-			"type":    "function_call_output",
-			"call_id": id,
-			"output":  output,
-		},
-	})
-}
-
-type mossToolCallState uint8
-
-const (
-	// mossToolCallPending waits for its acknowledged result.
-	mossToolCallPending mossToolCallState = iota
-	// mossToolCallAcknowledged has a result confirmed by conversation.item.created.
-	mossToolCallAcknowledged
-	// mossToolCallContinued was already named in a response.create.
-	mossToolCallContinued
-)
-
-// continueAfterToolResult records the server's acknowledgement of a tool
-// result. When no call of the current run is still waiting for its result, it
-// returns the call IDs for response.create, which resumes the same run.
-func (s *mossSession) continueAfterToolResult(callID string) []string {
-	s.ctxMu.Lock()
-	defer s.ctxMu.Unlock()
-	if state, known := s.toolCalls[callID]; !known || state != mossToolCallPending {
-		return nil
+	if err := s.writeJSON(ctx, frame); err != nil {
+		return nil, err
 	}
-	s.toolCalls[callID] = mossToolCallAcknowledged
-	callIDs := make([]string, 0, len(s.toolCalls))
-	for id, state := range s.toolCalls {
-		switch state {
-		case mossToolCallPending:
-			return nil
-		case mossToolCallAcknowledged:
-			callIDs = append(callIDs, id)
-		}
-	}
-	for _, id := range callIDs {
-		s.toolCalls[id] = mossToolCallContinued
-	}
-	sort.Strings(callIDs)
-	return callIDs
-}
-
-func (s *mossSession) sendResponseCreate(callIDs []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := s.writeJSON(ctx, map[string]any{
-		"action":   "response.create",
-		"response": map[string]any{"call_ids": callIDs},
-	}); err != nil {
-		return fmt.Errorf("moss live: response.create for call_ids %v: %w", callIDs, err)
-	}
-	return nil
-}
-
-// toolCallEvent registers a tool call once per call_id. Moss announces a call
-// in response.function_call_arguments.done and may repeat it in response.done.
-func (s *mossSession) toolCallEvent(responseID, itemID, callID, name, arguments string) (Event, bool) {
-	if callID == "" {
-		return Event{}, false
-	}
-	s.ctxMu.Lock()
-	if responseID != "" && responseID == s.interruptedRunID {
-		// A late response.done must not register a second invocation or make
-		// the next run wait for an interrupted run's result.
-		s.ctxMu.Unlock()
-		return Event{}, false
-	}
-	if _, seen := s.toolCalls[callID]; seen {
-		s.ctxMu.Unlock()
-		return Event{}, false
-	}
-	if s.toolCalls == nil {
-		s.toolCalls = make(map[string]mossToolCallState)
-	}
-	s.toolCalls[callID] = mossToolCallPending
-	s.ctxMu.Unlock()
-	if local, ok := s.toolNameLocal[name]; ok {
-		name = local
-	}
-	return Event{
-		Kind:       EventToolCall,
-		ResponseID: responseID,
-		ItemID:     itemID,
-		CallID:     callID,
-		Name:       name,
-		Arguments:  arguments,
-	}, true
+	logging.Infof("agent", "realtime", "Moss Live %s: event_id=%s status=%s", frame["action"], eventID, status)
+	return []string{eventID}, nil
 }
 
 func (s *mossSession) Close() error {
@@ -776,6 +526,9 @@ func (s *mossSession) onJSON(body []byte) []Event {
 	}
 	switch action {
 	case "session_attached":
+		if digString(data, "delegation") != "client" {
+			return []Event{{Kind: EventError, Error: errors.New("moss live: client delegation not enabled by server")}}
+		}
 		sessionID, _ := data["session_id"].(string)
 		if sessionID != "" {
 			s.infoMu.Lock()
@@ -804,10 +557,44 @@ func (s *mossSession) onJSON(body []byte) []Event {
 			return []Event{{Kind: EventError, Error: failure}}
 		}
 		return nil
-	case "session.commentary.appended":
+	case "session.delegation.created", "session.delegation.cancel", "session.delegation.cancelled":
+		// The documented cancellation notification wraps its fields in data;
+		// a forwarded session.delegation.cancel request uses top-level fields.
+		if action == "session.delegation.cancel" && len(data) == 0 {
+			data = msg
+		}
+		d := &Delegation{
+			ID:        strings.TrimSpace(firstNonEmpty(digString(data, "delegation", "id"), digString(data, "delegation_id"))),
+			Objective: strings.TrimSpace(digString(data, "objective")),
+			Reason:    strings.TrimSpace(digString(data, "reason")),
+		}
+		// Log receipt before validation so a missing request can be
+		// distinguished from one the adapter rejected. Never log speech.
+		target := digString(data, "delegation", "target")
+		logging.Infof("agent", "realtime", "Moss Live %s: session_id=%s delegation_id=%s target=%s objective_bytes=%d",
+			action, s.Info().ID, d.ID, target, len(d.Objective))
+		if d.ID == "" {
+			return nil
+		}
+		kind := EventDelegationCancel
+		if action == "session.delegation.created" {
+			if target != "" && target != "client" {
+				return nil
+			}
+			kind = EventDelegationCreated
+		}
+		excerpt, _ := data["context"].([]any)
+		for _, entry := range excerpt {
+			message, _ := entry.(map[string]any)
+			if content := strings.TrimSpace(digString(message, "content")); content != "" {
+				d.Context = append(d.Context, DelegationMessage{Role: digString(message, "role"), Content: content})
+			}
+		}
+		return []Event{{Kind: kind, Delegation: d, ItemID: digString(data, "owner_turn_id")}}
+	case "session.thinking.appended", "session.commentary.appended":
 		// This confirms acceptance, not that any audio has played.
-		logging.Infof("agent", "realtime", "Moss Live session.commentary.appended: client_event_id=%s", digString(data, "client_event_id"))
-		return nil
+		logging.Infof("agent", "realtime", "Moss Live %s: client_event_id=%s", action, digString(data, "client_event_id"))
+		return liveCommentaryReceipt(action, digString(data, "client_event_id"))
 	case "input.speech.started":
 		s.lastInputText = ""
 		return []Event{{Kind: EventSpeechStarted}}
@@ -913,72 +700,12 @@ func (s *mossSession) onJSON(body []byte) []Event {
 			events = append(events, terminalResponseEvent("moss", runID, "cancelled", Usage{}))
 		}
 		return events
-	case "response.function_call_arguments.done":
-		callID, _ := data["call_id"].(string)
-		name, _ := data["name"].(string)
-		arguments, _ := data["arguments"].(string)
-		responseID, _ := data["response_id"].(string)
-		itemID, _ := data["item_id"].(string)
-		event, ok := s.toolCallEvent(responseID, itemID, callID, name, arguments)
-		if !ok {
-			return nil
-		}
-		s.rememberRun(responseID, "")
-		if !s.responseStarted && s.beginNewResponse(responseID) {
-			return []Event{{Kind: EventResponseStarted, ResponseID: responseID}, event}
-		}
-		return []Event{event}
-	case "response.done":
-		// A summary of the run's function calls, not a terminal event: the run
-		// stays open until response.ended. Only calls not already announced by
-		// response.function_call_arguments.done are new.
-		response, _ := data["response"].(map[string]any)
-		responseID, _ := response["id"].(string)
-		output, _ := response["output"].([]any)
-		var events []Event
-		for _, raw := range output {
-			item, _ := raw.(map[string]any)
-			if itemType, _ := item["type"].(string); itemType != "function_call" {
-				continue
-			}
-			callID, _ := item["call_id"].(string)
-			name, _ := item["name"].(string)
-			arguments, _ := item["arguments"].(string)
-			itemID, _ := item["item_id"].(string)
-			event, ok := s.toolCallEvent(responseID, itemID, callID, name, arguments)
-			if !ok {
-				continue
-			}
-			// A call first announced here still opens its response, as in
-			// response.function_call_arguments.done, so the daemon admits
-			// the continued answer and its terminal event.
-			s.rememberRun(responseID, "")
-			if !s.responseStarted && s.beginNewResponse(responseID) {
-				events = append(events, Event{Kind: EventResponseStarted, ResponseID: responseID})
-			}
-			events = append(events, event)
-		}
-		return events
-	case "conversation.item.created":
-		item, _ := data["item"].(map[string]any)
-		if itemType, _ := item["type"].(string); itemType != "function_call_output" {
-			return nil
-		}
-		callID, _ := item["call_id"].(string)
-		if callIDs := s.continueAfterToolResult(callID); len(callIDs) > 0 {
-			// Without response.create the run never continues and no later
-			// acknowledgement resends it; fail the session instead of stalling.
-			if err := s.sendResponseCreate(callIDs); err != nil {
-				return []Event{{Kind: EventError, Error: err}}
-			}
-		}
-		return nil
 	case "response.ended":
 		status, _ := data["status"].(string)
 		runID, _ := data["run_id"].(string)
 		turnID, _ := data["turn_id"].(string)
 		if runID != "" && runID == s.interruptedRunID && s.responseStarted {
-			// Don't clear a newer run's pending tool acknowledgements.
+			// Don't clear a newer run's playback state.
 			return nil
 		}
 		s.rememberRun(runID, turnID)
@@ -1022,9 +749,6 @@ func (s *mossSession) resetResponseTurn() {
 	s.audioContexts = nil
 	s.audioDone = false
 	s.playbackCompletedSent = false
-	// Late outputs still go to the conversation under their original call
-	// IDs. Forget their continuation state so an ack cannot restart this run.
-	s.toolCalls = nil
 	// Keep suppressChunkAcks until the next response starts so trailing binary
 	// frames after barge-in cannot emit late playback.chunk.completed.
 	s.ctxMu.Unlock()

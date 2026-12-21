@@ -120,6 +120,12 @@ export function AdvancedPage({ model, navigate }: PageProps) {
           onPress={() => navigate('/advanced/lan')}
         />
         <Row
+          label={msg('remote.title', '远程访问')}
+          description={msg('remote.entry', '通过 Tailscale 从其他网络访问设备')}
+          chevron
+          onPress={() => navigate('/advanced/tailscale')}
+        />
+        <Row
           label={msg('lan.password', '设备密码')}
           loading={isInitialLoading(lanResource)}
           value={

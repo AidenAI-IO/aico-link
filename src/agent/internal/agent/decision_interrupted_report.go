@@ -27,13 +27,13 @@ const (
 	InterruptedReportUnsure InterruptedReportVerdict = "unsure"
 )
 
-// interruptedReportTimeout bounds the main model's answer; the realtime reply
+// interruptedReportTimeout bounds the helper model's answer; the realtime reply
 // to the user is spoken meanwhile, so this only delays the follow-up.
 const interruptedReportTimeout = 8 * time.Second
 
 // DecideInterruptedReport judges whether words, which the user said while the
 // assistant was speaking report, show that they want to hear the rest of it.
-// Like other decision points it is answered by the main model, and also by
+// Like other decision points it is answered by the helper model, and also by
 // the decision model when one is configured, whose confident answer wins.
 func (r *Runtime) DecideInterruptedReport(ctx context.Context, words, report string) InterruptedReportVerdict {
 	words = strings.TrimSpace(words)
@@ -80,10 +80,10 @@ func (r *Runtime) DecideInterruptedReport(ctx context.Context, words, report str
 	return verdict
 }
 
-// interruptedReportLLM asks the main model the same question.
+// interruptedReportLLM asks the helper model the same question.
 func (r *Runtime) interruptedReportLLM(ctx context.Context, words, report string) (InterruptedReportVerdict, error) {
 	if r.models == nil {
-		return InterruptedReportUnsure, fmt.Errorf("no main model")
+		return InterruptedReportUnsure, fmt.Errorf("no model for interrupted report")
 	}
 	ctx, cancel := context.WithTimeout(ctx, interruptedReportTimeout)
 	defer cancel()
@@ -92,7 +92,7 @@ func (r *Runtime) interruptedReportLLM(ctx context.Context, words, report string
 		"Do the user's words show whether they still want to hear the rest of the report? Answer \"no\" when they ask it to stop or skip it, say they have heard enough or already know, or dismiss it; " +
 		"\"yes\" when they ask something else, ask a follow-up, or ask it to go on or repeat; \"unclear\" when the words could mean either.\n" +
 		`Return JSON only: {"wants_rest":"yes|no|unclear"}`
-	resp, err := r.models.GenerateContent(ctx, []llms.MessageContent{
+	resp, err := workflowModel(r.models).GenerateContent(ctx, []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, "You classify a user's spoken reply. Output JSON only."),
 		llms.TextParts(llms.ChatMessageTypeHuman, prompt),
 	}, llms.WithJSONMode(), llms.WithMaxTokens(textInputModelMaxTokens))

@@ -31,14 +31,16 @@ def write_collaboration_report(evidence: dict[str, Any], evaluation: dict[str, A
     (artifact_dir / "collaboration-timeline.json").write_text(
         json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     claims = evaluation.get("claims", [])
-    checks = evaluation.get("checks", [])
+    # A task alias can itself be "delivery": delivery.terminal is then
+    # a backend status check, not evidence the foreground reported it.
+    deliveries = [c for c in evaluation.get("checks", []) if c.get("kind") == "delivery"]
     summary = {
         "outcome": evaluation.get("outcome"),
         "claim_count": len(claims),
         "unsupported_claims": sum(c.get("verdict") == "unsupported" for c in claims),
         "indeterminate_claims": sum(c.get("verdict") == "indeterminate" for c in claims),
-        "delivery_passed": sum(c.get("id", "").startswith("delivery.") and c.get("verdict") == "pass" for c in checks),
-        "delivery_required": sum(c.get("id", "").startswith("delivery.") for c in checks),
+        "delivery_passed": sum(c.get("verdict") == "pass" for c in deliveries),
+        "delivery_required": len(deliveries),
         "event_count": len(events),
         "evidence_complete": evidence.get("complete", False),
         "timeline_artifact": "collaboration-timeline.json",

@@ -8,7 +8,7 @@ state_dir=$state_parent/service-transition
 config_state=$state_parent/config-transition
 watcher=aico-wifi-proxy-agent-restart.path
 restart_job=aico-wifi-proxy-agent-restart.service
-services='aico-wifi-proxy.service aico-frame.service aico-audio.service aico-ble.service aico-agent.service aico-config-web.service aico-ttyd.service aico-mcu-event.service'
+services='aico-wifi-proxy.service aico-frame.service aico-audio.service aico-ble.service aico-agent.service aico-config-web.service aico-ttyd.service aico-mcu-event.service aico-tailscale.service'
 
 live_systemd() {
     [ -z "${DPKG_ROOT:-}" ] && [ "${SYSTEMD_OFFLINE:-0}" != 1 ] &&

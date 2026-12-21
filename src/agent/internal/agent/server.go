@@ -57,6 +57,7 @@ const (
 
 // Server provides HTTP API for agent interactions
 type Server struct {
+	videoPreviewSessions    atomic.Int32
 	mirroringReconnectMu    sync.Mutex
 	configDepsMu            sync.RWMutex
 	closeOnce               sync.Once
@@ -693,6 +694,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/device-cli/drag", s.handleDeviceCLIDrag)
 	mux.HandleFunc("/api/device-cli/app", s.handleDeviceCLIApp)
 	mux.HandleFunc("/api/device-cli/type", s.handleDeviceCLIType)
+	mux.HandleFunc("/api/device-cli/wait", s.handleDeviceCLIWait)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("/api/providers/screenshot", s.handleProviderScreenshot)
 	mux.HandleFunc("/api/providers/mnk", s.handleProviderMNK)
@@ -737,6 +739,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/debug/microphone", s.handleDebugMicrophone)
 	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
+	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
+	mux.HandleFunc("/api/coordinate-debug/control", s.handleCoordinateDebugControl)
+	mux.HandleFunc("/api/coordinate-debug/control/ws", s.handleCoordinateDebugPointer)
+	mux.HandleFunc("/video-preview", s.handleVideoPreview)
+	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebugRedirect)
+	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebugRedirect)
 	mux.HandleFunc("/keyboard-tap-android-keys", s.handleKeyboardTapAndroidKeys)
 
 	mux.HandleFunc("/user_files", s.handleUserFiles)
@@ -757,7 +765,7 @@ func (s *Server) Handler() http.Handler {
 		// /mcp is intentionally omitted: long support_bundle/device_status calls must
 		// not hold configOperations for the whole request. Runtime tool paths take
 		// the lock inside mcpServerBackend.CallRuntimeTool / DescribeRuntimeTool.
-		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || strings.HasPrefix(r.URL.Path, "/api/device-cli/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/tap" || r.URL.Path == "/api/debug/coordinate/tap") {
+		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || strings.HasPrefix(r.URL.Path, "/api/device-cli/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/control" || r.URL.Path == "/api/coordinate-debug/tap" || r.URL.Path == "/api/debug/coordinate/tap") {
 			s.runtime.configOperations.RLock()
 			defer s.runtime.configOperations.RUnlock()
 		}

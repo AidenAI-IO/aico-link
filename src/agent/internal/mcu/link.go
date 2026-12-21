@@ -113,7 +113,7 @@ func (l *Link) Run(ctx context.Context) error {
 			}
 		}
 	}()
-	started := time.Now()
+	readyAt := time.Now().Add(l.Guard)
 	readySent := false
 	var seqByte [1]byte
 	_, _ = rand.Read(seqByte[:])
@@ -131,8 +131,9 @@ func (l *Link) Run(ctx context.Context) error {
 		}
 	}
 	defer func() { finish(Frame{}, errors.New("MCU link disconnected")) }()
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
+	timer := time.NewTimer(l.Guard)
+	defer timer.Stop()
+	var queued *linkRequest
 	handle := func(f Frame) error {
 		now := time.Now()
 		if l.OnRX != nil {
@@ -201,6 +202,7 @@ func (l *Link) Run(ctx context.Context) error {
 	}
 	for {
 		// Prioritize already received frames over starting an application request.
+	drain:
 		for range 8 {
 			select {
 			case f := <-rx:
@@ -208,13 +210,24 @@ func (l *Link) Run(ctx context.Context) error {
 					return err
 				}
 			default:
+				break drain
+			}
+		}
+		var wake time.Time
+		schedule := func(at time.Time) {
+			if wake.IsZero() || at.Before(wake) {
+				wake = at
 			}
 		}
 		now := time.Now()
 		for i := range cache {
-			now = time.Now()
 			c := &cache[i]
-			if !c.pending || now.Before(c.nextRetry) {
+			if !c.pending {
+				continue
+			}
+			now = time.Now()
+			if now.Before(c.nextRetry) {
+				schedule(c.nextRetry)
 				continue
 			}
 			if !now.Before(c.retryUntil) || c.retries >= 20 {
@@ -228,11 +241,15 @@ func (l *Link) Run(ctx context.Context) error {
 			c.pending = err != nil
 			c.retries++
 			c.nextRetry = now.Add(5 * time.Millisecond)
+			if c.pending {
+				schedule(c.nextRetry)
+			}
 			if err == nil && l.OnResponseSent != nil {
 				l.OnResponseSent(c.response)
 			}
 		}
-		if !readySent && now.Sub(started) >= l.Guard {
+		now = time.Now()
+		if !readySent && !now.Before(readyAt) {
 			if l.OnReady == nil || l.OnReady() {
 				err := l.write(Frame{EVENT, next, RVReady, []byte{1, 0, 0, 0}})
 				if err != nil && !errors.Is(err, ErrTransmitBusy) {
@@ -241,6 +258,8 @@ func (l *Link) Run(ctx context.Context) error {
 				if err == nil {
 					next++
 					readySent = true
+				} else {
+					readyAt = time.Now().Add(5 * time.Millisecond)
 				}
 			} else {
 				readySent = true
@@ -261,41 +280,61 @@ func (l *Link) Run(ctx context.Context) error {
 				}
 			}
 		}
-		if current == nil && readySent {
-			select {
-			case r := <-l.requests:
-				if l.AllowRequest != nil && !l.AllowRequest(r.cmd) {
-					r.result <- linkResult{err: &APIError{Status: "NOT_READY", Message: "MCU service is stopping"}}
-					break
-				}
-				if r.ctx.Err() != nil {
-					r.result <- linkResult{err: r.ctx.Err()}
-					break
-				}
-				found := false
-				for range 256 {
-					if used[next].IsZero() || now.Sub(used[next]) >= 2400*time.Millisecond {
-						found = true
-						break
-					}
-					next++
-				}
-				if !found {
-					r.result <- linkResult{err: &APIError{Status: "BUSY", Message: "MCU sequence space is quarantined"}}
-					break
-				}
-				current = &r
-				outgoing = Frame{REQ, next, r.cmd, r.payload}
-				used[next] = now
-				next++
-				began = now
-				lastAttempt = now
-				attempts = 1
-				if err := l.write(outgoing); err != nil && !errors.Is(err, ErrTransmitBusy) {
-					return err
-				}
-			default:
+		if queued != nil {
+			r := queued
+			queued = nil
+			if l.AllowRequest != nil && !l.AllowRequest(r.cmd) {
+				r.result <- linkResult{err: &APIError{Status: "NOT_READY", Message: "MCU service is stopping"}}
+				continue
 			}
+			if r.ctx.Err() != nil {
+				r.result <- linkResult{err: r.ctx.Err()}
+				continue
+			}
+			found := false
+			for range 256 {
+				if used[next].IsZero() || now.Sub(used[next]) >= 2400*time.Millisecond {
+					found = true
+					break
+				}
+				next++
+			}
+			if !found {
+				r.result <- linkResult{err: &APIError{Status: "BUSY", Message: "MCU sequence space is quarantined"}}
+				continue
+			}
+			current = r
+			outgoing = Frame{REQ, next, r.cmd, r.payload}
+			used[next] = now
+			next++
+			began = now
+			lastAttempt = now
+			attempts = 1
+			if err := l.write(outgoing); err != nil && !errors.Is(err, ErrTransmitBusy) {
+				return err
+			}
+		}
+		// A quiet, ready link has no deadline. Wake only for work, never
+		// just to scan the cache or check whether a caller queued a request.
+		var requests <-chan linkRequest
+		var canceled <-chan struct{}
+		if !readySent {
+			schedule(readyAt)
+		} else if current != nil {
+			canceled = current.ctx.Done()
+			schedule(began.Add(400 * time.Millisecond))
+			if attempts < 4 {
+				schedule(lastAttempt.Add(100 * time.Millisecond))
+			}
+		} else {
+			requests = l.requests
+		}
+		var timeout <-chan time.Time
+		if !wake.IsZero() {
+			timer.Reset(time.Until(wake))
+			timeout = timer.C
+		} else {
+			timer.Stop()
 		}
 		select {
 		case <-ctx.Done():
@@ -308,7 +347,10 @@ func (l *Link) Run(ctx context.Context) error {
 			if err := handle(f); err != nil {
 				return err
 			}
-		case <-ticker.C:
+		case r := <-requests:
+			queued = &r
+		case <-canceled:
+		case <-timeout:
 		}
 	}
 }

@@ -84,7 +84,7 @@ So a separate model call, the request judge, then reads the same user messages,
 the candidate memory, and the request the model cited, and answers whether the
 user asked to remember this information. A statement of the secret is not a request, nor is a request to
 remember something else, and a later withdrawal cancels a request. The judge
-uses the main model with a 20-second timeout. If the quote check fails, the
+uses the helper model with a 20-second timeout. If the quote check fails, the
 judge says the user did not ask, or the judge call fails or times out, the tool
 returns `status=refused`, nothing is written, and the Agent tells the user it
 was not remembered. The user can ask again, whereas a secret written by mistake

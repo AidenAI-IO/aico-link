@@ -28,7 +28,7 @@ export const KINDS = {
     records: 'voice_model_providers',
     ref: 'voice_model',
     mode: 'realtime',
-    prefs: ['use_backend_agent'],
+    prefs: [],
   },
   stt: { records: 'stt_providers', ref: 'stt', mode: 'stt', prefs: ['language'] },
   tts: { records: 'tts_providers', ref: 'tts', mode: 'stt', prefs: ['speed'] },
@@ -225,7 +225,14 @@ export function VoicePage(props: PageProps) {
         const reference = section(saver.config, KINDS[kind].ref),
           record = recordsOf(saver.config, KINDS[kind].records)[String(reference.provider || '')];
         const type = record?.type || (kind === 'realtime' ? 'qwen' : '');
-        const ctx = { [`${KINDS[kind].records}.type`]: type, 'agent.input_mode': mode };
+        const ctx = {
+          [`${KINDS[kind].records}.type`]: type,
+          [`${KINDS[kind].records}.model`]: String(record?.model || '').trim(),
+          'agent.input_mode': mode,
+        };
+        const videoCapable = sectionFields(schema.data, KINDS[kind].records).some(
+          (field) => field.key === 'screen_video' && matches(field.visibleWhen, ctx),
+        );
         const modelField = sectionFields(schema.data, KINDS[kind].records).find(
           (field) => field.key === 'model' && matches(field.visibleWhen, ctx),
         );
@@ -262,6 +269,13 @@ export function VoicePage(props: PageProps) {
             </Row>
             <Row
               label={msg('voice.model', '模型')}
+              description={
+                videoCapable
+                  ? record?.screen_video
+                    ? msg('voice.video_enabled', '已开启屏幕视频共享')
+                    : msg('voice.video_capable', '支持视频输入，可在 Extra 中设置')
+                  : undefined
+              }
               value={
                 !record
                   ? msg('voice.not_configured', '未配置')

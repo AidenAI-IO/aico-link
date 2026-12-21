@@ -131,6 +131,17 @@ def run_mode_cases(c: Container, rec: Results) -> None:
     before = c.config()
     mode0 = (before.get("agent") or {}).get("input_mode")
     rt0 = (before.get("voice_model") or {}).get("provider")
+    # Exercise both sides of Qwen Live routing validation. The failed switch
+    # must leave the saved route intact for the successful switch below.
+    s, b, _ = c.patch({"agent": {"input_mode": "realtime"}, "voice_model": {"provider": "qwen"},
+                       "voice_model_providers": {"qwen": {"workspace_id": None, "endpoint": None}}})
+    error = str(b.get("error") or "")
+    unchanged = c.config()
+    rec.record("C-03", "P0", "Qwen Live refuses a missing workspace and endpoint",
+               s == 400 and "workspace_id" in error and (unchanged.get("agent") or {}).get("input_mode") == mode0
+               and unchanged.get("voice_model_providers") == before.get("voice_model_providers"),
+               f"http={s} {error[:90]}")
+
     s, _, _ = c.patch({"agent": {"input_mode": "realtime"}, "voice_model": {"provider": "qwen"}})
     st, _ = c.wait_applied()
     now = c.config()
@@ -138,7 +149,7 @@ def run_mode_cases(c: Container, rec: Results) -> None:
                (now.get("agent") or {}).get("input_mode") == "realtime" and (now.get("voice_model") or {}).get("provider") == "qwen",
                f"http={s} state={st} input_mode={(now.get('agent') or {}).get('input_mode')} provider={(now.get('voice_model') or {}).get('provider')}")
 
-    c.patch({"voice_model_providers": {"nokey-test": {"type": "qwen"}}})
+    c.patch({"voice_model_providers": {"nokey-test": {"type": "qwen", "workspace_id": "ws-config-web-test"}}})
     c.wait_applied()
     created = "nokey-test" in (c.config().get("voice_model_providers") or {})
     s, b, _ = c.patch({"voice_model": {"provider": "nokey-test"}})

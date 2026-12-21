@@ -19,6 +19,15 @@ func (s *Server) handleDebug(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(debugHTML))
 }
 
+// handleCoordinateDebugRedirect keeps existing preview bookmarks usable.
+func (s *Server) handleCoordinateDebugRedirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	http.Redirect(w, r, "/debug#coordinate", http.StatusTemporaryRedirect)
+}
+
 type coordinateDebugTapRequest struct {
 	X             int    `json:"x"`
 	Y             int    `json:"y"`
@@ -102,6 +111,12 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		http.Error(w, `{"ok":false,"error":"touch_gesture tool unavailable"}`, http.StatusServiceUnavailable)
 		return
 	}
+	release, _, _ := s.runtime.devicePermission.tryAcquire("")
+	if release == nil {
+		writeCoordinateDebugTapError(w, http.StatusConflict, "device input is busy")
+		return
+	}
+	defer release()
 	currentScreen := s.coordinateDebugScreen()
 	mappingState := screen.ScreenMappingState{}
 	if currentScreen != nil {

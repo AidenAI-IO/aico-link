@@ -1,5 +1,35 @@
 export const messages: Record<string, Record<string, string>> = {
   'en-US': {
+    'remote.title': 'Remote access',
+    'remote.entry': 'Access this device from other networks with Tailscale',
+    'remote.not_installed': 'Tailscale is not installed in this firmware',
+    'remote.update_required': 'Update the system firmware to enable remote access',
+    'remote.stopped': 'Disconnected',
+    'remote.unavailable': 'Service unavailable. Try again.',
+    'remote.needs_login': 'Waiting for Tailscale sign-in',
+    'remote.needs_approval': 'Approve this device in the Tailscale admin console',
+    'remote.starting': 'Connecting…',
+    'remote.running': 'Connected',
+    'remote.logout': 'Sign out of Tailscale',
+    'remote.disconnect': 'Disconnect',
+    'remote.logout_help':
+      'This device will sign out of Tailscale. Connecting again requires authorization. Pages opened through its remote address will disconnect.',
+    'remote.disconnect_help':
+      'Stop remote access and keep the device binding. Pages opened through its remote address will disconnect. Local USB and Wi-Fi access remain available.',
+    'remote.direct': 'Direct',
+    'remote.relay': 'Relay',
+    'remote.peer_relay': 'Peer relay',
+    'remote.help':
+      'Install Tailscale on your remote computer or phone and join the same network to access this device through its Tailscale IP.',
+    'remote.node': 'Node name',
+    'remote.ip': 'Tailscale IP',
+    'remote.requirements':
+      'Enable LAN access and set a device password before connecting. Remote access uses the same device password.',
+    'remote.connect': 'Connect Tailscale',
+    'remote.authorize': 'Open Tailscale sign-in',
+    'remote.open_agent': 'Open Agent',
+    'remote.open_settings': 'Remote settings address',
+    'remote.active_peers': 'Active connections',
     'lan.password_min_length': 'Use at least {{n}} characters.',
     'config.invalid_value': 'Enter a valid value.',
     'action.confirm': 'Confirm',
@@ -619,6 +649,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.model.label': 'Model',
     'config.fields.model.model.help':
       'Select or enter the model name exposed by the configured provider.',
+    'config.fields.model.helper_model.label': 'Helper model',
+    'config.fields.model.helper_model.help':
+      'Handles routing, vision, memory and summaries. Choose a model with image and JSON support or leave blank to use the main model.',
     'config.fields.model.responses_context_management.label': 'Provider compaction',
     'config.fields.model.responses_context_management.help':
       'Ask a compatible provider to compact context at the threshold. This does not change who manages the conversation context.',
@@ -674,9 +707,6 @@ export const messages: Record<string, Record<string, string>> = {
       '0 = auto: use provider metadata when available.',
     'config.fields.model.context_window.label': 'Context window (tokens)',
     'config.fields.model.model_max_output_tokens.label': 'Provider output limit (tokens)',
-    'config.fields.voice_model.use_backend_agent.label': 'Use Backend Agent',
-    'config.fields.voice_model.use_backend_agent.help':
-      'Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for providers that cannot deliver task updates.',
     'config.fields.voice_model.provider.label': 'Realtime provider record',
     'config.fields.voice_model.provider.help':
       'Select the configured provider record used for realtime voice mode.',
@@ -694,16 +724,16 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.search.api_key.label': 'Search API key',
     'config.fields.decision.enabled.label': 'Enable decision model',
     'config.fields.decision.enabled.help':
-      'Fixed workflow checks ask the decision model and the main model at once; confident decision-model answers are used. Requires an API key.',
+      'Fixed workflow checks ask the decision model and the helper model at once; confident decision-model answers are used. Requires an API key.',
     'config.fields.decision.provider.label': 'Decision model provider',
     'config.fields.decision.provider.help':
-      'TypeSafe Jev, OpenAI Luna, Gemini Decision 1, or OpenRouter. Luna and Gemini have no box answers, so tap targets stay with the main model.',
+      'TypeSafe Jev, OpenAI Luna, Gemini Decision 1, or OpenRouter. Luna and Gemini have no box answers, so tap targets stay with the helper model.',
     'config.fields.decision.api_key.label': 'Decision model API key',
     'config.fields.decision.base_url.label': 'Decision model Base URL',
     'config.fields.decision.model.label': 'Decision model',
     'config.fields.decision.min_confidence.label': 'Minimum confidence',
     'config.fields.decision.min_confidence.help':
-      'Answers below this confidence (0 to 1) are handed back to the main model.',
+      'Answers below this confidence (0 to 1) are handed back to the helper model.',
     'config.fields.log.level.label': 'Log level',
     'config.fields.log.level.help':
       'Only messages at this severity or higher are written to the Agent log.',
@@ -733,9 +763,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.stt_providers.region.label': 'Region',
     'config.fields.stt_providers.engine_model_type.label': 'Recognition engine model',
     'config.fields.voice_model_providers.type.label': 'Provider type',
-    'config.fields.voice_model_providers.type.options.qwen': 'Qwen',
+    'config.fields.voice_model_providers.type.options.qwen': 'Qwen Live',
     'config.fields.voice_model_providers.type.options.speko': 'Speko S2S',
-    'config.fields.voice_model_providers.type.options.openai': 'OpenAI Realtime',
+    'config.fields.voice_model_providers.type.options.openai': 'OpenAI GPT-Live',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
     'config.fields.voice_model_providers.type.options.volcengine':
@@ -752,50 +782,28 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.project_id.label': 'Google Cloud project ID',
     'config.fields.voice_model_providers.location.label': 'Vertex location',
     'config.fields.voice_model_providers.model.label': 'Realtime model',
+    'config.fields.voice_model_providers.screen_video.label': 'Share connected screen',
+    'config.fields.voice_model_providers.screen_video.help':
+      "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
+    'voice.video_capable': 'Video input available in Extra',
+    'voice.video_enabled': 'Screen video sharing enabled',
     'config.fields.voice_model_providers.workspace_id.label': 'DashScope Workspace ID',
+    'config.fields.voice_model_providers.workspace_id.help':
+      'Qwen Live requires a Beijing workspace ID and an API key from that workspace unless you provide a custom endpoint.',
     'config.fields.voice_model_providers.endpoint.label': 'WebSocket endpoint',
-    'config.fields.voice_model_providers.realtime_protocol.label': 'Realtime protocol',
     'config.fields.voice_model_providers.thinking_level.label': 'Thinking level',
     'config.fields.voice_model_providers.thinking_level.options.default': 'LOW (default)',
     'config.fields.voice_model_providers.thinking_level.options.minimal': 'MINIMAL',
     'config.fields.voice_model_providers.thinking_level.options.low': 'LOW',
     'config.fields.voice_model_providers.thinking_level.options.medium': 'MEDIUM',
     'config.fields.voice_model_providers.thinking_level.options.high': 'HIGH',
-    'config.fields.voice_model_providers.realtime_protocol.options.default': 'OpenAI GA (default)',
-    'config.fields.voice_model_providers.realtime_protocol.options.legacy':
-      'Legacy / Beta-compatible',
     'config.fields.voice_model_providers.base_url.label': 'Provider Base URL',
     'config.fields.voice_model_providers.region.label': 'Region',
     'config.fields.voice_model_providers.region.options.default': 'Automatic',
     'config.fields.voice_model_providers.region.options.cn_beijing': 'China (Beijing)',
-    'config.fields.voice_model_providers.region.options.ap_southeast_1': 'Singapore',
-    'config.fields.voice_model_providers.turn_detection.label': 'Turn detection',
-    'config.fields.voice_model_providers.turn_detection.options.server_vad': 'Server VAD',
-    'config.fields.voice_model_providers.turn_detection.options.smart_turn': 'Smart Turn',
-    'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': 'Smart Turn v2',
-    'config.fields.voice_model_providers.turn_detection.options.semantic_vad': 'Semantic VAD',
-    'config.fields.voice_model_providers.turn_detection_threshold.label':
-      'Turn detection threshold',
-    'config.fields.voice_model_providers.turn_detection_threshold.help':
-      'Optional turn detection threshold; lower is more sensitive. Leave empty to use the provider default.',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.label':
-      'Turn detection silence (ms)',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.help':
-      'Optional server_vad silence duration before completing a turn. Leave empty to use the provider default.',
-    'config.fields.voice_model_providers.turn_detection_eagerness.label':
-      'Turn detection eagerness',
-    'config.fields.voice_model_providers.turn_detection_eagerness.help':
-      'How quickly semantic_vad ends a turn. Low lets the user take their time; high replies sooner.',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.auto': 'Auto',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.low': 'Low',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.medium': 'Medium',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.high': 'High',
     'config.fields.voice_model_providers.voice.label': 'Voice',
     'config.fields.audio_archive.enabled.help':
       'After enabling, save STT voice recording WAV for Web UI playback; Automatically delete old files when exceeding quantity or capacity limit.',
-    'config.fields.frame_service.keep_streamon.label': 'Keep STREAMON',
-    'config.fields.frame_service.keep_streamon.help':
-      'Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption.',
     'config.fields.quick_capture.enabled.label': 'Enabled',
     'config.fields.quick_capture.enabled.help':
       'Enable GPIO-triggered Screen Memory capture. This does not affect double-tap or keyword wakeup.',
@@ -1308,10 +1316,10 @@ export const messages: Record<string, Record<string, string>> = {
     'model.decision_provider_typesafe_help': 'Get an API key at typesafe.ai',
     'model.decision_provider_openai': 'OpenAI Luna',
     'model.decision_provider_openai_help':
-      "Uses OpenAI's Decisions API; it cannot locate tap targets, so those checks stay with the main model",
+      "Uses OpenAI's Decisions API; it cannot locate tap targets, so those checks stay with the helper model",
     'model.decision_provider_gemini': 'Gemini Decision 1',
     'model.decision_provider_gemini_help':
-      "Uses Google's Gemini Decisions API; it cannot locate tap targets, so those checks stay with the main model. Get an API key at aistudio.google.com/apikey",
+      "Uses Google's Gemini Decisions API; it cannot locate tap targets, so those checks stay with the helper model. Get an API key at aistudio.google.com/apikey",
     'model.decision_provider_openrouter_help':
       'Get an API key at openrouter.ai/keys; uses native Decisions models, with Jev as the default',
     'model.decision_openrouter_model_help':
@@ -1323,11 +1331,11 @@ export const messages: Record<string, Record<string, string>> = {
     'model.decision_switch_confirm': 'Switch',
     'model.decision_enabled': 'Enable decision model',
     'model.decision_enabled_help':
-      "When on, fixed workflow checks (such as the input method state or whether an app opened) go to both the decision model and the main model; a confident decision-model answer is used, otherwise the main model's answer is.",
+      'When on, fixed workflow checks go to both the decision model and the helper model. Confident decision-model answers take priority.',
     'model.decision_key_required': 'Enter an API key first',
     'model.decision_min_confidence': 'Minimum confidence',
     'model.decision_min_confidence_help':
-      'Checks below this go back to the main model. Default 0.8',
+      'Checks below this go back to the helper model. Default 0.8',
     'model.decision_min_confidence_invalid': 'Enter a number from 0 to 1',
     'model.providers': 'Providers',
     'model.use_provider': 'Use as main model provider',
@@ -1413,6 +1421,35 @@ export const messages: Record<string, Record<string, string>> = {
     'basic.save_failed': 'Failed to save.',
   },
   'zh-CN': {
+    'remote.not_installed': '当前固件未安装 Tailscale',
+    'remote.update_required': '请更新系统固件以支持远程访问',
+    'remote.stopped': '未连接',
+    'remote.unavailable': '服务暂不可用，请重试',
+    'remote.needs_login': '等待 Tailscale 登录授权',
+    'remote.needs_approval': '请在 Tailscale 管理台批准这台设备',
+    'remote.starting': '正在连接…',
+    'remote.running': '已连接',
+    'remote.logout': '退出 Tailscale 登录',
+    'remote.disconnect': '断开连接',
+    'remote.logout_help':
+      '设备将退出当前 Tailscale 账号，再次连接需要重新授权。通过远程地址打开的页面会断开。',
+    'remote.disconnect_help':
+      '停止远程访问并保留设备绑定。通过远程地址打开的页面会断开，USB 和 Wi-Fi 本地访问不受影响。',
+    'remote.direct': '直连',
+    'remote.relay': '中继',
+    'remote.peer_relay': '节点中继',
+    'remote.help':
+      '在远程电脑或手机上安装 Tailscale，并加入同一网络，即可通过组网 IP 访问这台设备。',
+    'remote.node': '节点名称',
+    'remote.ip': '组网 IP',
+    'remote.requirements': '连接前，请开启局域网访问并设置设备密码。远程访问沿用同一设备密码。',
+    'remote.connect': '连接 Tailscale',
+    'remote.authorize': '打开 Tailscale 登录授权',
+    'remote.open_agent': '打开 Agent',
+    'remote.open_settings': '远程设置地址',
+    'remote.active_peers': '活动连接',
+    'remote.title': '远程访问',
+    'remote.entry': '通过 Tailscale 从其他网络访问设备',
     'lan.password_min_length': '请使用至少 {{n}} 个字符。',
     'config.invalid_value': '请输入有效值。',
     'action.confirm': '确认',
@@ -1973,6 +2010,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.provider.help': '选择主模型使用的已配置提供商记录。',
     'config.fields.model.model.label': '模型',
     'config.fields.model.model.help': '选择或填写所选提供商提供的模型名称。',
+    'config.fields.model.helper_model.label': '辅助模型',
+    'config.fields.model.helper_model.help':
+      '处理委派路由、视觉判断、记忆和摘要。请选择支持图像和 JSON 的模型，留空时使用主模型。',
     'config.fields.model.responses_context_management.label': '服务端自动压缩',
     'config.fields.model.responses_context_management.help':
       '请求兼容服务端在达到阈值时压缩上下文；不会改变上面的上下文管理模式。',
@@ -2027,9 +2067,6 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.model.model_max_output_tokens.help': '0 = 自动：可用时使用提供商元数据。',
     'config.fields.model.context_window.label': '上下文窗口（token）',
     'config.fields.model.model_max_output_tokens.label': '提供商输出上限（token）',
-    'config.fields.voice_model.use_backend_agent.label': '使用后端代理',
-    'config.fields.voice_model.use_backend_agent.help':
-      '后端模型已配置凭据时默认开启。开启时启用后端 Agent，并向实时模型提供 Agent 通信工具；关闭时禁用 Agent 通信工具，并将后端 Agent 原本使用的运行时工具直接交给实时模型。此开关不影响模型推理能力。不支持任务结果通知的提供商不显示此开关。',
     'config.fields.voice_model.provider.label': '实时语音 Provider 配置',
     'config.fields.voice_model.provider.help': '选择实时语音模式使用的已配置提供商记录。',
     'config.fields.voice_model.model.label': '实时模型',
@@ -2046,15 +2083,15 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.search.api_key.label': '搜索 API 密钥',
     'config.fields.decision.enabled.label': '启用决策模型',
     'config.fields.decision.enabled.help':
-      '固定流程里的判断同时问决策模型和主模型，决策模型有把握时直接采用；需要先填写 API Key。',
+      '固定流程里的判断同时问决策模型和辅助模型，决策模型有把握时直接采用；需要先填写 API Key。',
     'config.fields.decision.provider.label': '决策模型提供商',
     'config.fields.decision.provider.help':
-      'TypeSafe Jev、OpenAI Luna、Gemini Decision 1 或 OpenRouter。Luna 与 Gemini 不能定位点击位置，这类判断仍交给主模型。',
+      'TypeSafe Jev、OpenAI Luna、Gemini Decision 1 或 OpenRouter。Luna 与 Gemini 不能定位点击位置，这类判断仍交给辅助模型。',
     'config.fields.decision.api_key.label': '决策模型 API Key',
     'config.fields.decision.base_url.label': '决策模型 Base URL',
     'config.fields.decision.model.label': '决策模型',
     'config.fields.decision.min_confidence.label': '最低置信度',
-    'config.fields.decision.min_confidence.help': '低于该置信度（0 到 1）的判断交回主模型。',
+    'config.fields.decision.min_confidence.help': '低于该置信度（0 到 1）的判断交回辅助模型。',
     'config.fields.log.level.label': '日志等级',
     'config.fields.log.level.help': '只记录该等级及以上的 Agent 日志。',
     'config.fields.log.level.options.debug': '调试',
@@ -2082,9 +2119,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.stt_providers.region.label': '地域',
     'config.fields.stt_providers.engine_model_type.label': '识别引擎模型',
     'config.fields.voice_model_providers.type.label': '提供商类型',
-    'config.fields.voice_model_providers.type.options.qwen': 'Qwen',
+    'config.fields.voice_model_providers.type.options.qwen': 'Qwen Live',
     'config.fields.voice_model_providers.type.options.speko': 'Speko S2S',
-    'config.fields.voice_model_providers.type.options.openai': 'OpenAI Realtime',
+    'config.fields.voice_model_providers.type.options.openai': 'OpenAI GPT-Live',
     'config.fields.voice_model_providers.type.options.gemini': 'Google Gemini Live',
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
     'config.fields.voice_model_providers.type.options.volcengine': '火山引擎 · 豆包 Seed Realtime',
@@ -2100,11 +2137,15 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.project_id.label': 'Google Cloud 项目 ID',
     'config.fields.voice_model_providers.location.label': 'Vertex 地域',
     'config.fields.voice_model_providers.model.label': '实时模型',
+    'config.fields.voice_model_providers.screen_video.label': '共享已连接设备的屏幕',
+    'config.fields.voice_model_providers.screen_video.help':
+      '语音会话期间将已连接设备的整个屏幕（包括通知）发送给提供商。麦克风静音不会停止共享。',
+    'voice.video_capable': '支持视频输入，可在 Extra 中设置',
+    'voice.video_enabled': '已开启屏幕视频共享',
     'config.fields.voice_model_providers.workspace_id.label': 'DashScope Workspace ID',
+    'config.fields.voice_model_providers.workspace_id.help':
+      'Qwen Live 需要北京地域的业务空间 ID 和对应空间的 API Key，使用自定义接入地址时可省略空间 ID。',
     'config.fields.voice_model_providers.endpoint.label': 'WebSocket 地址',
-    'config.fields.voice_model_providers.realtime_protocol.label': '实时协议',
-    'config.fields.voice_model_providers.realtime_protocol.options.default': 'OpenAI GA（默认）',
-    'config.fields.voice_model_providers.realtime_protocol.options.legacy': 'Legacy / Beta 兼容',
     'config.fields.voice_model_providers.thinking_level.label': '思考级别',
     'config.fields.voice_model_providers.thinking_level.options.default': 'LOW（默认）',
     'config.fields.voice_model_providers.thinking_level.options.minimal': 'MINIMAL',
@@ -2115,31 +2156,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.region.label': '地域',
     'config.fields.voice_model_providers.region.options.default': '自动',
     'config.fields.voice_model_providers.region.options.cn_beijing': '中国（北京）',
-    'config.fields.voice_model_providers.region.options.ap_southeast_1': '新加坡',
-    'config.fields.voice_model_providers.turn_detection.label': '回合检测',
-    'config.fields.voice_model_providers.turn_detection.options.server_vad': '服务端 VAD',
-    'config.fields.voice_model_providers.turn_detection.options.smart_turn': '智能回合检测',
-    'config.fields.voice_model_providers.turn_detection.options.smart_turn_v2': '智能回合检测 v2',
-    'config.fields.voice_model_providers.turn_detection.options.semantic_vad': '语义 VAD',
-    'config.fields.voice_model_providers.turn_detection_threshold.label': '回合检测阈值',
-    'config.fields.voice_model_providers.turn_detection_threshold.help':
-      '回合检测的可选阈值，越低越灵敏；留空则使用服务端默认值。',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.label': '回合静音时长（毫秒）',
-    'config.fields.voice_model_providers.turn_detection_silence_ms.help':
-      'server_vad 判断回合结束前的可选静音时长；留空则使用服务端默认值。',
-    'config.fields.voice_model_providers.turn_detection_eagerness.label': '回合结束积极度',
-    'config.fields.voice_model_providers.turn_detection_eagerness.help':
-      '语义 VAD 结束回合的快慢。低：让用户慢慢说；高：更快回应。',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.auto': '自动',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.low': '低',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.medium': '中',
-    'config.fields.voice_model_providers.turn_detection_eagerness.options.high': '高',
     'config.fields.voice_model_providers.voice.label': '音色',
     'config.fields.audio_archive.enabled.help':
       '启用后保存 STT 语音录音 WAV，供 Web UI 回放；超过数量或容量限制时自动删除旧文件。',
-    'config.fields.frame_service.keep_streamon.label': '永久保持 STREAMON',
-    'config.fields.frame_service.keep_streamon.help':
-      '在两次截图之间保持 RK628 CSI 采集流开启。可降低截图延迟，但会增加空闲功耗。',
     'config.fields.quick_capture.enabled.label': '启用',
     'config.fields.quick_capture.enabled.help':
       '启用 GPIO 触发的屏幕记忆抓取，不影响双击唤醒和关键词唤醒。',
@@ -2621,10 +2640,10 @@ export const messages: Record<string, Record<string, string>> = {
     'model.decision_provider_typesafe_help': '在 typesafe.ai 获取 API Key',
     'model.decision_provider_openai': 'OpenAI Luna',
     'model.decision_provider_openai_help':
-      '使用 OpenAI 的 Decisions API；它不能定位点击位置，这类判断仍交给主模型',
+      '使用 OpenAI 的 Decisions API；它不能定位点击位置，这类判断仍交给辅助模型',
     'model.decision_provider_gemini': 'Gemini Decision 1',
     'model.decision_provider_gemini_help':
-      '使用 Google Gemini Decisions API；它不能定位点击位置，这类判断仍交给主模型。在 aistudio.google.com/apikey 获取 API Key',
+      '使用 Google Gemini Decisions API；它不能定位点击位置，这类判断仍交给辅助模型。在 aistudio.google.com/apikey 获取 API Key',
     'model.decision_provider_openrouter_help':
       '在 openrouter.ai/keys 获取 API Key；使用原生 Decisions 模型，默认 Jev',
     'model.decision_openrouter_model_help':
@@ -2636,10 +2655,10 @@ export const messages: Record<string, Record<string, string>> = {
     'model.decision_switch_confirm': '切换',
     'model.decision_enabled': '启用决策模型',
     'model.decision_enabled_help':
-      '开启后，固定流程里的判断（如输入法状态、App 是否打开）同时问决策模型和主模型，决策模型有把握时直接采用，否则用主模型的结果。',
+      '开启后，固定流程里的判断同时问决策模型和辅助模型，优先采用决策模型有把握的答案。',
     'model.decision_key_required': '请先填写 API Key',
     'model.decision_min_confidence': '最低置信度',
-    'model.decision_min_confidence_help': '低于该值的判断交回主模型，默认 0.8',
+    'model.decision_min_confidence_help': '低于该值的判断交回辅助模型，默认 0.8',
     'model.decision_min_confidence_invalid': '请输入 0 到 1 之间的数',
     'model.providers': '提供商',
     'model.use_provider': '设为主模型提供商',

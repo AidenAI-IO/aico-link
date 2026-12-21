@@ -4,7 +4,13 @@ sidebar_position: 4
 
 # Device CLI
 
-后台 Agent 和独立实时会话通过前台 `shell` 调用使用 `device-cli`。CLI 会将操作转发给现有的 [Tools HTTP API](tools-http-api.md)。支持图片的实时提供商会随 shell 结果收到最终截图。
+后台 Agent 通过前台 `shell` 调用使用 `device-cli`。CLI 会将操作转发给现有的 [Tools HTTP API](tools-http-api.md)。实时会话中，由 Worker 而不是语音模型执行命令并接收截图。
+
+对于 `device-cli tap 500 650` 或 `device-cli wait 800` 这样的单条字面量前台命令，Agent 可在进程内调用相同作用域的控制器，
+无需启动 shell、导出上一张 JPEG/PPM 或监听本机端口。设备权限、方向检查和最终观察保持不变。
+使用引号、变量展开、重定向、管道、工作目录、PTY 或多步操作的命令仍走普通 shell 路径。
+Agent 记录 `shell_timing`（准备、执行、收尾）和 `observation_timing`（收尾中的稳定等待、
+截图、准备、标注和压缩）。
 
 ```sh
 device-cli tap 500 650
@@ -12,11 +18,11 @@ device-cli swipe 500 800 500 300
 device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, then type
 ```
 
-横纵坐标均归一化为 0–1000。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。
+横纵坐标均归一化为 0–1000。CLI 先检查范围，再对小数四舍五入，例如 `493 766.5` 变为 `493 767`。时长仍须使用整数毫秒。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。
 
-如果 shell 发出了一次或多次界面操作，Agent 会在截取最终画面前检查一次画面稳定性。它使用与 `wait_for_stable_screen` 相同的帧比较算法：默认要求画面连续稳定 250 毫秒，轮询超时为 2 秒。如果画面持续变化，Agent 仍会返回截图，并提示画面可能仍在变化。如果无法轮询，则直接截图。画面稳定并不代表目标 App 已打开。只观察画面的 shell（`look` 或 `wait`）会跳过此检查。成功点按后仍会单独暂停 50 毫秒，以控制连续输入的节奏。
+如果 shell 发出了一次或多次界面操作，Agent 会在截取最终画面前检查一次画面稳定性。它使用与 `wait_for_stable_screen` 相同的帧比较算法：默认要求画面连续稳定 250 毫秒，轮询超时为 2 秒。如果画面持续变化，Agent 仍会返回截图，并提示画面可能仍在变化。如果无法轮询，则直接截图。画面稳定并不代表目标 App 已打开。只观察画面的 shell（`look` 或普通 `wait`）会跳过此检查。`wait --change` 有自己的轮询预算，shell 退出时不会再次等待稳定。成功点按后仍会单独暂停 50 毫秒，以控制连续输入的节奏。
 
-后台 Agent 的[循环防护](configuration.md#conversation_settingstermination_policy) 每条 shell 最多检查一次操作效果。它将未标注的最终截图与首次操作前已有的基准图比较，缺少基准图时使用本轮任务中上一张未标注的截图，不额外截图。可以比较时，截图说明会包含 `screen_changed`。检测会排除状态栏和指针移动的干扰，哪怕只有一个网格块发生变化或点按位置周围出现反馈，也视为有进展。截图缺失、最终画面仍在变化或拖拽尚未释放时，不累计无效操作。画面有变化本身不能证明任务已完成。
+后台 Agent 的[循环防护](configuration.md#conversation_settingstermination_policy) 每条 shell 最多检查一次操作效果。它将未标注的最终截图与首次操作前已有的基准图比较，缺少基准图时使用本轮任务中上一张未标注的截图。支持 DMA 的采集路径由 Frame Service 从未标注的裁剪区域提取颜色总和及点按反馈样本；样本缺失或不兼容时，Agent 改用原始 JPEG 比较，不额外截图。可以比较时，截图说明会包含 `screen_changed`。检测会排除状态栏和指针移动的干扰，哪怕只有一个网格块发生变化或点按位置周围出现反馈，也视为有进展。截图缺失、最终画面仍在变化或拖拽尚未释放时，不累计无效操作。画面有变化本身不能证明任务已完成。
 
 运行 `device-cli` 的 shell 命令默认超时为 120 秒而不是 30 秒，以便打开 App 和 URL 的回退流程能够完成。下一步依赖新界面时，请拆成单独调用。命令链失败或超时后，先检查最终画面，因为前面的操作可能已经执行。若画面已旋转，方向检查可在派发前拒绝坐标输入。
 
@@ -80,22 +86,31 @@ device-cli app health query --metric steps --metric sleep --from 2026-11-17T00:0
 
 ```sh
 device-cli wait 0                                      # Attach the final shell screenshot without a delay
+device-cli wait --change 1500                          # Wait up to 1.5 s for a screen change to settle
 device-cli look --region 100 200 900 800               # Also attach a detail crop of that region
 device-cli look --save                                 # Save a JPEG in /tmp instead
 device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
 ```
 
-在前台 Agent shell 中，`look` 与 `wait 0` 一样附加 shell 最终截图。使用 `--region X1 Y1 X2 Y2` 时，结果还会附带该区域的全分辨率裁剪图，Agent 无需再调用一次工具即可读取小字。左上角和右下角使用归一化整数坐标（0–1000），点按坐标仍以完整截图为准。`--save`（或 `--dir DIRECTORY`）改为保存 JPEG 并输出其绝对路径；目标目录必须已经存在且可写，默认使用 `/tmp`。Agent 可使用 `read_image` 查看保存的图片。在 Agent shell 之外，`look` 总是保存文件。
+在前台 Agent shell 中，`look` 与 `wait 0` 一样附加 shell 最终截图。使用 `--region X1 Y1 X2 Y2` 时，结果还会附带该区域的全分辨率裁剪图，Agent 无需再调用一次工具即可读取小字。左上角和右下角使用归一化坐标（0–1000），点按坐标仍以完整截图为准。`--save`（或 `--dir DIRECTORY`）改为保存 JPEG 并输出其绝对路径；目标目录必须已经存在且可写，默认使用 `/tmp`。Agent 可使用 `read_image` 查看保存的图片。在 Agent shell 之外，`look` 总是保存文件。
 
-`wait N` 固定等待毫秒数（0–30000，默认 2000），不会轮询画面稳定性或拍摄中间帧。在前台 Agent shell 中，退出时会捕获最终截图。独立 `wait` 只等待，无需访问 Agent。
+`wait N` 固定等待毫秒数（0–30000，默认 2000），不会轮询画面稳定性或拍摄中间帧。在前台 Agent shell 中，退出时会捕获最终截图。独立运行普通 `wait` 只等待，无需访问 Agent。
+
+如果上一张截图仍显示过渡动画或加载中的内容，单独执行 `wait --change [milliseconds]`。目标已就绪时直接继续；只需刷新画面时用 `look`。仅在明确需要固定延迟时使用普通 `wait`。
+
+`--change` 的取值范围和默认值与普通 `wait` 相同，但时长是包括等待稳定在内的轮询上限。Agent 将最新亮度网格与上一次未标注的观察进行比较，因此也能发现模型思考期间发生的变化。独立运行 `--change` 时会联系守护进程，以第一帧新样本为基准；Agent 没有可用基准时也采用这一方式。比较会排除状态栏、已知指针位置和持续运动的小区域。超过 1% 的网格块发生变化后，画面还须在配置的稳定时长内保持平静。
+
+命令输出 JSON，例如 `{"changed":true,"stable":true,"timed_out":false,"elapsed_ms":360,"samples":5}`。`changed` 表示最后一个样本相对基准是否变化，不代表上一步操作成功。画面稳定但未发生变化时会超时并返回 `changed=false`。`samples` 是本次等待中可用的新帧数。若预算大于零但超时前没有可用帧，`samples` 为 `0`，`reason` 为 `capture_unavailable`，此时 `changed=false` 表示**未知**，并不意味着画面未变化。预算为零时跳过轮询。超时不算错误。Agent shell 仍只附加一张最终截图，开启标注时只对这张图标注；最终截图耗时不计入 `elapsed_ms`。独立运行 `--change` 只打印结果，不保存图片。
 
 ## ConAct 与 Skill-UTG
 
-在连接设备的后台 Device CLI 运行中，ConAct 和 Skill-UTG 始终启用，包括 MobileGym 等环境桥接。独立 CLI、独立实时会话、无设备和脚本化基准测试不启用这两项功能。
+在连接设备的后台 Device CLI 运行中，ConAct 和 Skill-UTG 始终启用，包括 MobileGym 等环境桥接。独立 CLI、无设备和脚本化基准测试不启用这两项功能。
 
 - **`fold_subtask`** 在明确的子任务边界记录经验证的事实和下一目标。它用这些内容和一张新截图替换当前子任务，保留磁盘上的原始会话修订版本以及用户消息和附件。自上一个边界以来至少需要派发一次 UI 操作。当已验证的视觉子任务完成且还有目标待执行时，系统提示会要求 Agent 折叠。截图观察达到十四张时，备用机制保留最新的六张。提供商溢出和输入预算保护继续生效。
-- **`utg_search` 和 `utg_goto`** 提供查找结果和路线指导。图谱区分 `nav`、`create`、`edit`、`commit`、`cancel` 和 `delete`。默认路线仅使用导航边，其他指导需要显式指定末段意图。只有观察到的应用启动和回主页操作才可建立导航边。执行操作前，Agent 必须在实时画面中验证地标。可用地标的简短列表只出现在新对话的初始状态消息。成功的记忆工具调用使用单独的有限额度。
+- **`utg_search` 和 `utg_goto`** 提供查找结果和路线指导。图谱区分 `nav`、`create`、`edit`、`commit`、`cancel` 和 `delete`。默认路线仅使用导航边，其他指导需要显式指定末段意图。启动应用、回到主页和点按都可以建立导航边。对于点按，反思模型必须判断它只切换了页面，没有保存、删除数据等其他效果。执行操作前，Agent 必须在实时画面中验证地标。可用地标的简短列表只出现在新对话的初始状态消息。成功的记忆工具调用使用单独的有限额度。
 
-运行生成最终回复后，UTG 可以发起一次尽力而为的后台反思请求，超时为 30 秒。同一个 Agent 会跳过重叠的反思。反思使用已完成对话的快照和有限的、可归因到单个操作的控制器转换记录。命令链中的多个 UI 操作不会被当成独立边学习。固定词表内的标签和指导以及粗粒度截图指纹存放在 `<config-dir>/memory/skill-utg/<platform>.json`，按本地 Agent 配置和目标平台隔离。图谱不保存原始截图或命令参数。原生和环境桥接运行均可用，建议为不同设备和敏感工作使用单独的配置。图谱不会自动返回主页或执行建议路线。
+运行生成最终回复后，UTG 可以发起一次尽力而为的后台反思请求，超时为 30 秒。同一个 Agent 会跳过重叠的反思。反思使用已完成对话的快照和有限的、可归因到单个操作的控制器转换记录。如果本次用户请求或中途追加指令附带设备截图，且第一步操作产生了新的画面观察，UTG 就可以学习这一步。缺少初始截图时不会沿用上一轮的截图。命令链中的多个 UI 操作不会被当成独立边学习。
+
+Skill-UTG 可以学习任意应用的地标，无需预先注册。标签由稳定的应用标识和页面类别组成，例如 `zhihu_main` 和 `zhihu_detail`。页面类别和操作指导仍使用固定词表。标签、操作指导和粗粒度截图指纹存放在 `<config-dir>/memory/skill-utg/<platform>.json`，按本地 Agent 配置和目标平台隔离。图谱不保存原始截图或命令参数。原生和环境桥接运行均可用，建议为不同设备和敏感工作使用单独的配置。图谱不会自动返回主页或执行建议路线。
 
 Agent Web UI 的调试链接打开 `/debug`。在 **Coordinate** 中可检查截图或发送归一化点按，在 **UTG**（`/debug#utg`）中可查看已保存的地标、转换和提示。UTG 页面只读，可在有近期截图时与其匹配。刷新页面不会触发截图或设备操作。

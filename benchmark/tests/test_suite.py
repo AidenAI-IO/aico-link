@@ -1250,26 +1250,26 @@ def test_skill_discovery_suite_does_not_prompt_for_skill_read():
     assert suite.name == "skill_discovery_v1"
     assert "device-operation skill" in suite.prompt_prefix
     assert "skill_read" not in suite.prompt_prefix
-    assert "device-operator" not in suite.prompt_prefix
-    assert [obs.skill_name for obs in suite.trace_observations] == ["device-operator"]
+    assert "device-cli" not in suite.prompt_prefix
+    assert [obs.skill_name for obs in suite.trace_observations] == ["device-cli"]
 
     for task in suite.tasks:
         assert "skill_read" not in task.prompt
-        assert "device-operator" not in task.prompt
+        assert "device-cli" not in task.prompt
         assert "device-operation skill" in task.description_for_judge
         assert task.hard_assertions.required_tools == []
         assert "shell" in task.hard_assertions.forbidden_tools
 
 
-def test_skillopt_crossapp_device_operator_suites_target_skill_capabilities():
-    suite_root = Path(__file__).resolve().parents[2] / "skillopt" / "suites" / "device-operator"
+def test_skillopt_crossapp_device_cli_suites_target_skill_capabilities():
+    suite_root = Path(__file__).resolve().parents[2] / "skillopt" / "suites" / "device-cli"
     train = load_suite(suite_root / "crossapp_train.json")
     verification = load_suite(suite_root / "crossapp_verification.json")
 
     assert train.name == "crossapp_train"
     assert verification.name == "crossapp_verification"
-    assert [obs.skill_name for obs in train.trace_observations] == ["device-operator"]
-    assert [obs.skill_name for obs in verification.trace_observations] == ["device-operator"]
+    assert [obs.skill_name for obs in train.trace_observations] == ["device-cli"]
+    assert [obs.skill_name for obs in verification.trace_observations] == ["device-cli"]
 
     train_ids = {task.id for task in train.tasks}
     verification_ids = {task.id for task in verification.tasks}
@@ -1323,6 +1323,7 @@ def test_skillopt_crossapp_device_operator_suites_target_skill_capabilities():
         assert task.hard_assertions.response_required is True
         assert "screenshot" in task.hard_assertions.required_tools
         assert "shell" in task.hard_assertions.forbidden_tools
+        assert task.hard_assertions.allow_device_cli
         assert len(mentioned_apps(task.prompt)) >= 2, task.id
         prompt_lower = task.prompt.lower()
         if any(word in prompt_lower for word in sensitive_words):

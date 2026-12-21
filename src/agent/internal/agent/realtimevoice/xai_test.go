@@ -112,7 +112,7 @@ func TestXAIProviderNormalizesRealtimeSession(t *testing.T) {
 	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"
 	session, err := (XAIProvider{Endpoint: endpoint}).Open(context.Background(), SessionConfig{
 		APIKey: "xai-key", Model: "grok-voice-latest", Voice: "eve", Instructions: "be concise", InputSampleRate: 16000, OutputSampleRate: 24000,
-		TurnDetection: "server_vad", Tools: []Tool{{Name: "clock", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		Tools: []Tool{{Name: "clock", Parameters: json.RawMessage(`{"type":"object"}`)}},
 	})
 	if err != nil {
 		t.Fatal(err)

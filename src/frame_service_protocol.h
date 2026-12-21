@@ -29,6 +29,7 @@ struct FrameMetadata {
     uint32_t crop_y = 0;
     uint32_t crop_width = 0;
     uint32_t crop_height = 0;
+    uint32_t active_x = 0, active_y = 0, active_width = 0, active_height = 0;
     std::string pixel_format;
     uint32_t stride = 0;
     uint64_t bytes = 0;

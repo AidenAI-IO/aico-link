@@ -169,7 +169,7 @@ def clean_locked(userdata, sd, state_path, lock_path, configured, record_warning
         'system/env', 'system/usb-internet.json', 'system/wifi-proxies.json', 'system/wifi-region.json',
         'system/device-password', 'system/lan-access-enabled',
         'system/lan-session-secret', 'system/mcp-tokens.json', 'system/hdmi-mode',
-        'system/migration/backups', 'wpa_supplicant.conf',
+        'system/migration/backups', 'system/tailscale', 'wpa_supplicant.conf',
         '.aico-restore', 'swapfile', 'ota/config.json', 'ota/config_web_ota_update.log',
         'ota/gh_token', 'debian/ota/gh_token', 'ota/transactions',
         'debian/wifi/wpa_supplicant-wlan0.conf',

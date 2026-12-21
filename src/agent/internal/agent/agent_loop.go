@@ -51,6 +51,7 @@ const emptyModelTurnRetryNotice = "Your previous response was empty: it containe
 type runIterationState struct {
 	contextOverflowRecoveryUsed bool
 	emptyTurnRetries            int
+	workerProgressReminded      bool
 }
 
 // noReturnError wraps agents.ErrAgentNoReturn with which case produced it and
@@ -459,11 +460,27 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationContinue, err
 	}
 	l.finishStreamingResponse(ctx)
+	historyResp := contentResp
 	if len(contentResp.Choices) > 0 && contentResp.Choices[0] != nil {
 		// Classify on visible text before publishing it: a turn whose content
 		// is only tagged reasoning is empty once the tags are stripped.
-		normalizeChoiceThinking(contentResp.Choices[0])
-		absorbTruncatedThinkingBlock(contentResp.Choices[0])
+		choice := contentResp.Choices[0]
+		normalizeChoiceThinking(choice)
+		absorbTruncatedThinkingBlock(choice)
+		var progressOnly bool
+		if l.Profile.Worker {
+			choice.Content = workerReplyText(choice)
+			contentResp, progressOnly = l.workerOutput(ctx, historyResp)
+		}
+		if progressOnly {
+			// A standalone progress report consumes a turn, not the task.
+			if err := llmExecutor.AppendMessage(messages.ConvertChoiceToContextManagerMessage(*choice)); err != nil {
+				return "", iterationContinue, err
+			}
+			return "", iterationContinue, l.contextManager.AppendMessage(messages.Message{
+				Role: messages.MessageRoleNotice, Content: "Progress noted. Continue with the next tool call or give your final answer.",
+			})
+		}
 	}
 	l.emitRoleOutputWithReasoning(ctx, contentResp)
 	if answer := l.touchPointerModeMismatchContentFinalAnswer(contentResp); answer != "" {
@@ -507,7 +524,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 
 	actions, finish, err := parser.ParseOutput(contentResp)
 	if errors.Is(err, agents.ErrUnableToParseOutput) {
-		choiceMessage := messages.ConvertChoiceToContextManagerMessage(*contentResp.Choices[0])
+		choiceMessage := messages.ConvertChoiceToContextManagerMessage(*historyResp.Choices[0])
 		if choiceMessage.Role != messages.MessageRoleToolCall {
 			if err := llmExecutor.AppendMessage(choiceMessage); err != nil {
 				return "", iterationContinue, err
@@ -539,7 +556,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		if answer == "" {
 			return "", iterationContinue, noReturnError("model finished with an empty answer", contentResp.Choices[0], iteration)
 		}
-		if err := llmExecutor.AppendMessage(messages.ConvertChoiceToContextManagerMessage(*contentResp.Choices[0])); err != nil {
+		if err := llmExecutor.AppendMessage(messages.ConvertChoiceToContextManagerMessage(*historyResp.Choices[0])); err != nil {
 			return "", iterationContinue, err
 		}
 		// A steer queued while the answer was produced follows that answer in
@@ -573,7 +590,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	}
 
 	action := actions[0]
-	toolCallMessage := messages.ConvertChoiceToContextManagerMessage(choiceWithOnlyToolCall(*contentResp.Choices[0], action.ToolID))
+	toolCallMessage := messages.ConvertChoiceToContextManagerMessage(choiceWithOnlyToolCall(*historyResp.Choices[0], action.ToolID))
 	var after AfterToolCallHook
 	if toolExecutionHooks != nil {
 		after = func(ctx context.Context, call ToolCall, result ToolResult) ToolResult {
@@ -775,11 +792,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		}
 		if err := l.contextManager.AppendMessage(messages.Message{
 			Role:    messages.MessageRoleNotice,
-			Content: fmt.Sprintf("Pause [%s]: Execution is intentionally paused. This is not confirmation that the task is complete. Continue when the requested user action or wakeup input arrives.", toolExecution.Call.Action.Tool),
+			Content: fmt.Sprintf("Pause [%s]: Execution is intentionally paused. This is not confirmation that the task is complete. Continue when wakeup input arrives.", toolExecution.Call.Action.Tool),
 		}); err != nil {
 			return "", iterationContinue, err
 		}
-		answer := runPausingToolFinalAnswer(&toolExecution.Step)
+		answer := waitForWakeupFinalAnswer(&toolExecution.Step)
 		l.modelCompleted = true
 		if l.Recorder != nil {
 			l.Recorder.RecordDefaultFinish(answer)
@@ -793,6 +810,10 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	l.applyLoopGuardDecision(decision)
 	if memoryTurn {
 		return "", iterationUncharged, nil
+	}
+	if l.onWorkerRequest != nil && !state.workerProgressReminded && (iteration >= 2 || time.Since(iterationStartTime) >= 10*time.Second) {
+		state.workerProgressReminded = true
+		return "", iterationContinue, l.remindWorkerProgress(ctx)
 	}
 	return "", iterationContinue, nil
 }
@@ -970,17 +991,17 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 	if executor != nil {
 		manager = executor.ContextManager()
 	}
-	if err := manager.AppendMessages([]messages.Message{
+	appended, err := manager.AppendMessagesWithResult([]messages.Message{
 		interruptNotice("steer", "A new instruction interrupted the current execution plan. Continue this run using the following user instruction; the previous plan is not confirmed complete."),
 		{Role: messages.MessageRoleUser, Content: steer.Content, Timestamp: steer.Timestamp},
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
 	if l.conact != nil {
 		l.conact.rebase(manager)
-		l.conact.steps = nil
-		l.conact.hasLast = false
+		l.conact.beginInput(appended.Messages)
 	}
 	// Step 2: Track the steer for session event persistence.
 	if l.SteerRecorder != nil {
@@ -1379,49 +1400,7 @@ func toolNameEqual(got, want string) bool {
 }
 
 func isRunPausingTool(name string) bool {
-	return toolNameEqual(name, toolWaitForWakeup) || toolNameEqual(name, toolUserActionStep)
-}
-
-func runPausingToolFinalAnswer(step *schema.AgentStep) string {
-	if step != nil && toolNameEqual(step.Action.Tool, toolUserActionStep) {
-		return humanHandoffFinalAnswer(step)
-	}
-	return waitForWakeupFinalAnswer(step)
-}
-
-func humanHandoffFinalAnswer(step *schema.AgentStep) string {
-	if step != nil {
-		if content := toolContentFromAction(step.Action); content != "" {
-			return content
-		}
-		if message := humanHandoffMessageFromInput(step.Action.ToolInput); message != "" {
-			return message
-		}
-		if message := humanHandoffMessageFromObservation(step.Observation); message != "" {
-			return message
-		}
-	}
-	return waitForWakeupFinalAnswer(step)
-}
-
-func humanHandoffMessageFromInput(input string) string {
-	var req HumanHandoffRequest
-	if err := json.Unmarshal([]byte(strings.TrimSpace(input)), &req); err != nil {
-		return ""
-	}
-	return firstNonEmptyString([]string{req.SuggestedAction, req.Details})
-}
-
-func humanHandoffMessageFromObservation(observation string) string {
-	var payload struct {
-		Message         string `json:"message"`
-		SuggestedAction string `json:"suggested_action"`
-		Details         string `json:"details"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(observation)), &payload); err != nil {
-		return ""
-	}
-	return firstNonEmptyString([]string{payload.Message, payload.SuggestedAction, payload.Details})
+	return toolNameEqual(name, toolWaitForWakeup)
 }
 
 func waitForWakeupFinalAnswer(step *schema.AgentStep) string {

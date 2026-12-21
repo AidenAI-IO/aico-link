@@ -61,12 +61,14 @@ type helperUIGrounder struct {
 	// mu serializes helper use: start, detection and shutdown. A start can
 	// hold it for the whole model load, so nothing that must stay responsive
 	// (config apply, shutdown) waits on it; those use stateMu instead.
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    *bufio.Reader
-	waitErr   chan error
-	idleTimer *time.Timer
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	stdout      *bufio.Reader
+	acceptsJPEG bool
+	shared      bool
+	waitErr     chan error
+	idleTimer   *time.Timer
 
 	// stateMu guards resident and starting, never held across blocking work.
 	stateMu sync.Mutex
@@ -133,11 +135,45 @@ func (g *helperUIGrounder) Detect(ctx context.Context, rgb []byte, width, height
 	if width <= 0 || height <= 0 || len(rgb) != width*height*3 {
 		return nil, fmt.Errorf("grounding input must be %dx%d RGB888", width, height)
 	}
-	g.mu.Lock()
+	return g.detect(ctx, rgb, width, height, false)
+}
+
+var errGroundingRGBOnly = errors.New("grounding helper requires RGB")
+
+// Never wait for another inference or a model load before acquiring pixels.
+// A cold helper can still start on demand after we have the original JPEG.
+func (g *helperUIGrounder) reserveShared(ctx context.Context) (func(bool), bool) {
+	if ctx.Err() != nil || !g.mu.TryLock() {
+		return nil, false
+	}
+	if g.cmd == nil || !g.shared {
+		g.mu.Unlock()
+		return nil, false
+	}
+	g.stopIdleCloseLocked()
+	return func(failed bool) {
+		if failed {
+			_ = g.closeLocked()
+			if g.isResident() {
+				go g.warm()
+			}
+		}
+		g.scheduleIdleCloseLocked()
+		g.mu.Unlock()
+	}, true
+}
+
+func (g *helperUIGrounder) detect(ctx context.Context, data []byte, width, height int, jpeg bool) ([]uiElementBox, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !g.mu.TryLock() {
+		return nil, errors.New("grounding detector busy")
+	}
 	defer g.mu.Unlock()
 	g.stopIdleCloseLocked()
 	defer g.scheduleIdleCloseLocked()
-	boxes, err := g.detectLocked(ctx, rgb, width, height)
+	boxes, err := g.detectLocked(ctx, data, width, height, jpeg)
 	if err != nil && g.cmd == nil && g.isResident() {
 		// The helper was stopped by this failure; load it again in the
 		// background so the next grounded screenshot does not wait for it.
@@ -148,13 +184,13 @@ func (g *helperUIGrounder) Detect(ctx context.Context, rgb []byte, width, height
 
 // detectLocked sends one request and reads its reply. The caller holds g.mu.
 // Any protocol error stops the helper, since the stream is then out of sync.
-func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, height int) ([]uiElementBox, error) {
+func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width, height int, jpeg bool) ([]uiElementBox, error) {
 	// A request nobody waits for must not reach the helper: its read would
 	// time out at once and kill a resident model that then has to reload.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := g.ensureStartedLocked(); err != nil {
+	if err := g.ensureStartedLocked(ctx); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -165,20 +201,36 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, 
 	header[0] = 'D'
 	binary.LittleEndian.PutUint32(header[1:5], uint32(width))
 	binary.LittleEndian.PutUint32(header[5:9], uint32(height))
+	if jpeg {
+		if !g.acceptsJPEG {
+			return nil, errGroundingRGBOnly
+		}
+		header[0] = 'J'
+		header = binary.LittleEndian.AppendUint32(header, uint32(len(data)))
+	}
+	start := time.Now()
+	// The pipe protocol cannot resume after a partial write or reply. Stop
+	// this process on cancellation, including while stdin is blocked.
+	process := g.cmd.Process
+	stop := context.AfterFunc(ctx, func() { _ = process.Kill() })
+	defer func() {
+		if !stop() {
+			// Cancellation can race with a complete reply. Do not advertise a
+			// killed helper as ready for the next capture.
+			_ = g.closeLocked()
+		}
+	}()
 	if _, err := g.stdin.Write(header); err != nil {
 		g.closeLocked()
 		return nil, fmt.Errorf("write grounding request: %w", err)
 	}
-	if _, err := g.stdin.Write(rgb); err != nil {
+	if _, err := g.stdin.Write(data); err != nil {
 		g.closeLocked()
 		return nil, fmt.Errorf("write grounding image: %w", err)
 	}
 
-	timeout := uiGroundingDetectTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		timeout = min(timeout, time.Until(deadline))
-	}
-	line, err := readHelperLineWithTimeout(g.cmd, g.stdout, "read grounding result", timeout)
+	sent := time.Now()
+	line, err := readHelperLine(ctx, g.cmd, g.stdout, "read grounding result", uiGroundingDetectTimeout)
 	if err != nil {
 		g.closeLocked()
 		return nil, err
@@ -200,7 +252,7 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, 
 	}
 	boxes := make([]uiElementBox, 0, count)
 	for i := 0; i < count; i++ {
-		line, err := readHelperLineWithTimeout(g.cmd, g.stdout, "read grounding element", uiGroundingDetectTimeout)
+		line, err := readHelperLine(ctx, g.cmd, g.stdout, "read grounding element", uiGroundingDetectTimeout)
 		if err != nil {
 			g.closeLocked()
 			return nil, err
@@ -211,6 +263,12 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, rgb []byte, width, 
 			return nil, err
 		}
 		boxes = append(boxes, box)
+	}
+	if len(fields) >= 3 {
+		if inference, err := strconv.ParseFloat(fields[2], 64); err == nil {
+			logging.Infof("agent", "ui_grounding", "detector_timing: format=%c bytes=%d send_ms=%d inference_ms=%.2f total_ms=%d boxes=%d",
+				header[0], len(data), sent.Sub(start).Milliseconds(), inference, time.Since(start).Milliseconds(), count)
+		}
 	}
 	return boxes, nil
 }
@@ -241,12 +299,15 @@ func parseUIElementBox(line string, width, height int) (uiElementBox, error) {
 // ensureStartedLocked starts the helper unless it is running and waits for
 // READY, which includes the model load. The caller holds g.mu. The process is
 // recorded in g.starting meanwhile, so SetResident(false) can abort the load.
-func (g *helperUIGrounder) ensureStartedLocked() error {
+func (g *helperUIGrounder) ensureStartedLocked(ctx context.Context) error {
 	if g.cmd != nil {
 		return nil
 	}
 	cmd := exec.Command(g.helperPath, "--runtime", g.runtimePath, "--model", g.modelPath, "--anchors", g.anchorsPath,
 		"--confidence", uiGroundingConfidence, "--nms-iou", uiGroundingNMSIoU)
+	if g.helperPath == defaultUIGroundingHelperPath {
+		cmd.Env = append(os.Environ(), "AICO_GROUNDING_SHARE=1")
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open grounding helper stdin: %w", err)
@@ -276,7 +337,7 @@ func (g *helperUIGrounder) ensureStartedLocked() error {
 	go logUIGroundingHelperStderr(stderrPipe)
 
 	reader := bufio.NewReader(stdoutPipe)
-	line, err := readHelperLineWithTimeout(cmd, reader, "wait for grounding helper readiness", uiGroundingReadinessTimeout)
+	line, err := readHelperLine(ctx, cmd, reader, "wait for grounding helper readiness", uiGroundingReadinessTimeout)
 	if err != nil {
 		_ = stdin.Close()
 		_ = terminateCommand(cmd)
@@ -294,6 +355,8 @@ func (g *helperUIGrounder) ensureStartedLocked() error {
 	waitErr := make(chan error, 1)
 	go func() { waitErr <- cmd.Wait() }()
 	g.cmd, g.stdin, g.stdout, g.waitErr = cmd, stdin, reader, waitErr
+	g.acceptsJPEG = strings.HasSuffix(line, " JPEG")
+	g.shared = strings.HasSuffix(line, " SHARED JPEG")
 	return nil
 }
 
@@ -345,7 +408,7 @@ func (g *helperUIGrounder) warm() {
 		return
 	}
 	g.stopIdleCloseLocked()
-	if err := g.ensureStartedLocked(); err != nil {
+	if err := g.ensureStartedLocked(context.Background()); err != nil {
 		logging.Warnf("agent", "ui_grounding", "preload grounding helper: %v", err)
 		return
 	}
@@ -422,6 +485,10 @@ func logUIGroundingHelperStderr(stderr io.Reader) {
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		if line := strings.TrimSpace(scanner.Text()); line != "" {
+			if strings.HasPrefix(line, "grounding_timing: ") {
+				logging.Infof("agent", "ui_grounding", "%s", line)
+				continue
+			}
 			logging.Warnf("agent", "ui_grounding", "helper stderr: %s", line)
 		}
 	}

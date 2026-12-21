@@ -28,6 +28,7 @@ export const routes: RouteDefinition[] = [
   '/advanced/logs/level',
   '/advanced/config',
   '/advanced/lan',
+  '/advanced/tailscale',
   '/advanced/password',
   '/advanced/mcp',
   '/firmware',

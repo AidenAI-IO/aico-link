@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"math"
 	"strings"
 	"testing"
 )
@@ -70,119 +69,6 @@ func TestSTTProviderTypeWhitelist(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "stt_providers.bad") {
 		t.Errorf("error %q should name the offending record", err.Error())
-	}
-}
-
-func TestVoiceModelProviderRealtimeProtocolValidation(t *testing.T) {
-	for _, protocol := range []string{"", "ga", "legacy", "beta"} {
-		cfg := Config{
-			VoiceModelProviders: map[string]VoiceModelProvider{"gateway": {Type: "openai", RealtimeProtocol: protocol}},
-			VoiceModel:          VoiceModelConfig{Provider: "gateway"},
-		}
-		if err := cfg.ValidateVoiceProviders(); err != nil {
-			t.Errorf("protocol %q rejected: %v", protocol, err)
-		}
-	}
-	for _, tc := range []struct {
-		name, provider, protocol, want string
-	}{
-		{name: "unsupported protocol", provider: "openai", protocol: "v2", want: "unsupported protocol"},
-		{name: "non-openai provider", provider: "gemini", protocol: "legacy", want: "only supported for provider=openai"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{
-				VoiceModelProviders: map[string]VoiceModelProvider{"gateway": {Type: tc.provider, RealtimeProtocol: tc.protocol}},
-				VoiceModel:          VoiceModelConfig{Provider: "gateway"},
-			}
-			err := cfg.ValidateVoiceProviders()
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("ValidateVoiceProviders() error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestVoiceModelProviderTurnDetectionValidation(t *testing.T) {
-	floatPtr := func(value float64) *float64 { return &value }
-	for _, tc := range []struct {
-		name         string
-		providerType string
-		turnType     string
-		threshold    *float64
-		silenceMs    int
-		eagerness    string
-	}{
-		{name: "omitted values"},
-		{name: "server VAD lower bounds", turnType: "server_vad", threshold: floatPtr(-1), silenceMs: 200},
-		{name: "server VAD upper bounds", turnType: "server_vad", threshold: floatPtr(1), silenceMs: 6000},
-		{name: "smart turn ignores the server VAD silence range", turnType: "smart_turn", threshold: floatPtr(0.3), silenceMs: 1},
-		{name: "smart turn v2", turnType: "smart_turn_v2", threshold: floatPtr(-1)},
-		{name: "OpenAI default server VAD tuning", providerType: "openai", threshold: floatPtr(0.8), silenceMs: 500},
-		{name: "OpenAI semantic VAD", providerType: "openai", turnType: "semantic_vad", eagerness: "low"},
-		{name: "OpenAI keeps the other mode's settings", providerType: "openai", turnType: "server_vad", threshold: floatPtr(0.6), eagerness: "high"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			providerType := tc.providerType
-			if providerType == "" {
-				providerType = "qwen"
-			}
-			cfg := Config{
-				VoiceModelProviders: map[string]VoiceModelProvider{
-					"qwen-main": {
-						Type: providerType, TurnDetection: tc.turnType,
-						TurnDetectionThreshold: tc.threshold, TurnDetectionSilenceMs: tc.silenceMs,
-						TurnDetectionEagerness: tc.eagerness,
-					},
-				},
-				VoiceModel: VoiceModelConfig{Provider: "qwen-main"},
-			}
-			if err := cfg.ValidateVoiceProviders(); err != nil {
-				t.Fatalf("valid Qwen turn detection rejected: %v", err)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name   string
-		record VoiceModelProvider
-		want   string
-	}{
-		{name: "unknown mode", record: VoiceModelProvider{Type: "qwen", TurnDetection: "semantic_vad"}, want: "unsupported type"},
-		{name: "negative silence", record: VoiceModelProvider{Type: "qwen", TurnDetectionSilenceMs: -1}, want: "must be >= 0"},
-		{name: "threshold below minimum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(-1.01)}, want: "between -1 and 1"},
-		{name: "smart turn threshold above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "smart_turn_v2", TurnDetectionThreshold: floatPtr(1.5)}, want: "between -1 and 1"},
-		{name: "default threshold above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetectionThreshold: floatPtr(1.01)}, want: "between -1 and 1"},
-		{name: "threshold is NaN", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(math.NaN())}, want: "finite value"},
-		{name: "threshold is infinite", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionThreshold: floatPtr(math.Inf(1))}, want: "finite value"},
-		{name: "silence below minimum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 199}, want: "between 200 and 6000"},
-		{name: "silence above maximum", record: VoiceModelProvider{Type: "qwen", TurnDetection: "server_vad", TurnDetectionSilenceMs: 6001}, want: "between 200 and 6000"},
-		{name: "unsupported provider", record: VoiceModelProvider{Type: "xai", TurnDetection: "server_vad"}, want: "only supported for provider=qwen or provider=openai"},
-		{name: "Qwen eagerness", record: VoiceModelProvider{Type: "qwen", TurnDetectionEagerness: "low"}, want: "only supported for provider=openai"},
-		{name: "OpenAI Qwen mode", record: VoiceModelProvider{Type: "openai", TurnDetection: "smart_turn_v2"}, want: "unsupported type"},
-		{name: "OpenAI threshold above maximum", record: VoiceModelProvider{Type: "openai", TurnDetectionThreshold: floatPtr(1.1)}, want: "between 0 and 1"},
-		{name: "OpenAI unknown eagerness", record: VoiceModelProvider{Type: "openai", TurnDetection: "semantic_vad", TurnDetectionEagerness: "eager"}, want: "unsupported value"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{
-				VoiceModelProviders: map[string]VoiceModelProvider{"voice": tc.record},
-				VoiceModel:          VoiceModelConfig{Provider: "voice"},
-			}
-			err := cfg.ValidateVoiceProviders()
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("ValidateVoiceProviders() error = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestLegacyQwenTurnDetectionValidationUsesServerVADRanges(t *testing.T) {
-	threshold := 1.01
-	err := (VoiceModelConfig{
-		Provider: "qwen", TurnDetection: "server_vad",
-		TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 800,
-	}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "voice_model.turn_detection_threshold") {
-		t.Fatalf("VoiceModelConfig.Validate() error = %v, want threshold range error", err)
 	}
 }
 

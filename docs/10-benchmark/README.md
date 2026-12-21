@@ -340,7 +340,7 @@ Because skill text changes Agent behavior, every run records a
 ```json
 "skills_fingerprint": {
   "sha256": "...",
-  "skills": {"device-operator": "..."},
+  "skills": {"device-cli": "..."},
   "source": "worker-config"
 }
 ```

@@ -42,10 +42,10 @@ OTA manifest schema version 2.
 
 - OTA does not update `env`, `idblock`, or `uboot`; these are only updated via factory or USB recovery.
 - OTA only writes to `boot_*` and `rootfs_*` of the inactive slot.
-- A dedicated 300 MiB `ota` partition is mounted at `/userdata/ota` and stores OTA state, download cache, and health markers. The factory configuration remains in the persistent userdata filesystem at `/userdata/debian/ota/config.json`.
+- The `ota` partition occupies all eMMC space after `userdata`. It is mounted at `/userdata/ota` and stores OTA state, download cache, and health markers. The factory configuration remains in the persistent userdata filesystem at `/userdata/debian/ota/config.json`.
 - `boot_a.img` and `boot_b.img` contain different slot bootargs; manifests must use slot-specific boot assets.
 - When factory baseline is missing or manifest signature/hash verification fails, devices must fail closed.
-- OTA commands fail closed unless `/userdata/ota` is the ext4 mount rooted at `/dev/disk/by-partlabel/ota`, and require actual free bytes for remaining downloads plus a 16 MiB margin. For the current 300 MiB partition, `debian_build.sh` additionally caps a target-slot download set at 254 MiB.
+- OTA commands fail closed unless `/userdata/ota` is the ext4 mount rooted at `/dev/disk/by-partlabel/ota`, and require actual free bytes for remaining downloads plus a 16 MiB margin. `debian_build.sh` caps each target-slot download at 641 MiB based on the [minimum eMMC capacity](no-space-plan.md).
 
 ## Common Commands
 

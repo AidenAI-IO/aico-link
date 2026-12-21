@@ -75,7 +75,7 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 	cfg := agent.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
 	cfg.Model = agent.ModelConfig{
-		Provider: "openai", Model: "progress-test", APIKey: "test-key",
+		Provider: "openai", Model: "progress-test", HelperModel: "summary-test", APIKey: "test-key",
 		BaseURL: provider.URL + "/v1", APIMode: "chat_completions",
 		ContextWindow: 32768, ModelMaxOutputTokens: 1024,
 	}
@@ -138,8 +138,11 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 			label = "first"
 		}
 		prefix := workerPrefixes[label]
-		if fork.Model != prefix.Model || fork.Stream != prefix.Stream || !reflect.DeepEqual(fork.Tools, prefix.Tools) || len(fork.Tools) != 1 {
-			t.Fatalf("fork changed %s worker model options or tools", label)
+		if prefix.Model != cfg.Model.Model || fork.Model != cfg.Model.HelperModel {
+			t.Fatalf("worker model = %q, summary model = %q", prefix.Model, fork.Model)
+		}
+		if fork.Stream != prefix.Stream || !reflect.DeepEqual(fork.Tools, prefix.Tools) || len(fork.Tools) != 1 {
+			t.Fatalf("fork changed %s worker streaming or tools", label)
 		}
 		if len(fork.Messages) != len(prefix.Messages)+1 || !reflect.DeepEqual(fork.Messages[:len(prefix.Messages)], prefix.Messages) {
 			t.Fatalf("fork changed %s worker message prefix: %s", label, fork.Messages)

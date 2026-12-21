@@ -44,6 +44,7 @@ type ModelManager struct {
 	config          ModelConfig
 	proxy           ProxyConfig
 	model           llms.Model
+	helper          *ModelManager
 	modelMu         sync.Mutex
 	bindingsMu      sync.Mutex
 	runtimeBindings *ModelRuntimeBindings
@@ -565,12 +566,77 @@ func newRetryHTTPClient(proxy ProxyConfig) *http.Client {
 	}
 }
 
-// replaceConfig retains the manager identity used by memory workers and tools.
+func (m *ModelManager) newSession(cfg ModelConfig) *ModelManager {
+	return NewModelManager(cfg, m.proxy, WithProviderModelMetadataCachePath(m.providerMetadataCachePath),
+		WithModelsDevURL(m.modelsDevURL), WithProviderMetadataHTTPClient(m.metadataHTTPClient))
+}
+
+// A Worker owns its model client and session bindings, but should not start its
+// first turn with the fallback budget when the foreground knows the limits.
+func (m *ModelManager) forWorker(cfg ModelConfig) *ModelManager {
+	if current := m.replacement.Load(); current != nil {
+		m = current
+	}
+	worker := m.newSession(cfg)
+	// A model reload can overlap the Worker's config snapshot.
+	if m.providerModelSpecCacheKey() == worker.providerModelSpecCacheKey() {
+		m.copyLoadedProviderSpec(worker)
+	}
+	return worker
+}
+
+func (m *ModelManager) sibling(cfg ModelConfig) *ModelManager {
+	next := m.newSession(cfg)
+	next.runtimeBindings = m.bindings()
+	next.rawHTTPLogDir = m.rawHTTPLogDir
+	return next
+}
+
+// Resolve at call time: tools and memory processors outlive config reloads.
+// An injected model without a separate helper continues to handle both roles.
+func workflowModel(main llms.Model) llms.Model {
+	if helper := configuredHelper(main); helper != nil {
+		// Expose only the standard transcript to a different model. A
+		// fork must not replay the main model's provider continuation
+		// IDs, thinking signatures or opaque reasoning items.
+		return struct{ llms.Model }{helper}
+	}
+	return main
+}
+
+// Cache one helper per generation. Nil means reuse the caller's main model
+// with its existing wrappers. A worker may already hold a pinned generation.
+func configuredHelper(primary llms.Model) *ModelManager {
+	current, ok := primary.(*ModelManager)
+	if !ok || current == nil {
+		return nil
+	}
+	if next := current.replacement.Load(); next != nil {
+		current = next
+	}
+	main := current.config
+	id := strings.TrimSpace(main.HelperModel)
+	if id == "" || id == strings.TrimSpace(main.Model) {
+		return nil
+	}
+	current.modelMu.Lock()
+	defer current.modelMu.Unlock()
+	if current.helper == nil {
+		cfg := ModelConfig{
+			Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey,
+			APIMode: main.APIMode, LogRawHTTP: main.LogRawHTTP, Model: id,
+		}
+		applyModelTemperatureDefault(&cfg)
+		applyModelReasoningEffortDefault(&cfg)
+		current.helper = current.sibling(cfg)
+	}
+	return current.helper
+}
+
+// A replacement retains the manager identity used by memory workers and tools.
 // An in-flight request owns its old generation until that request returns.
 func (m *ModelManager) replacementFor(cfg ModelConfig, configDir string) *ModelManager {
-	next := NewModelManager(cfg, m.proxy, WithProviderModelMetadataCachePath(m.providerMetadataCachePath), WithModelsDevURL(m.modelsDevURL))
-	next.runtimeBindings = m.bindings()
-	next.metadataHTTPClient = m.metadataHTTPClient
+	next := m.sibling(cfg)
 	if cfg.LogRawHTTP {
 		next.rawHTTPLogDir = filepath.Join(configDir, "log")
 	}
@@ -594,21 +660,23 @@ func (m *ModelManager) generation() *ModelManager {
 }
 
 func (m *ModelManager) cloneGeneration() *ModelManager {
-	next := NewModelManager(m.config, m.proxy, WithProviderModelMetadataCachePath(m.providerMetadataCachePath), WithModelsDevURL(m.modelsDevURL))
-	next.runtimeBindings = m.bindings()
-	next.metadataHTTPClient = m.metadataHTTPClient
-	next.rawHTTPLogDir = m.rawHTTPLogDir
+	next := m.sibling(m.config)
 	m.modelMu.Lock()
 	next.model = m.model
+	next.helper = m.helper
 	m.modelMu.Unlock()
-	// A fetch still pending on the root delivers only to the root; the clone
-	// starts its own, which reads the metadata cache first.
+	m.copyLoadedProviderSpec(next)
+	return next
+}
+
+// A pending fetch delivers only to its owner. A new manager must still be
+// able to read the disk cache or start its own fetch on a miss.
+func (m *ModelManager) copyLoadedProviderSpec(next *ModelManager) {
 	m.specMu.Lock()
+	defer m.specMu.Unlock()
 	if m.providerSpecLoaded {
 		next.providerSpec, next.providerSpecLoaded, next.providerSpecFetchStarted = m.providerSpec, true, true
 	}
-	m.specMu.Unlock()
-	return next
 }
 
 func (m *ModelManager) prepareReplacement(cfg ModelConfig, configDir string) (func(), error) {

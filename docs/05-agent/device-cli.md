@@ -4,10 +4,20 @@ sidebar_position: 4
 
 # Device CLI
 
-Backend Agent and standalone realtime sessions use `device-cli` through a
-foreground `shell` call. The CLI forwards actions to the existing
-[Tools HTTP API](tools-http-api.md). Realtime providers that support images
-receive the final screenshot with the shell result.
+The backend Agent uses `device-cli` through a foreground `shell` call.
+The CLI forwards actions to the existing [Tools HTTP API](tools-http-api.md).
+In realtime sessions a Worker runs the command and receives the screenshot,
+not the voice model.
+
+For a single literal foreground command such as `device-cli tap 500 650`
+or `device-cli wait 800`,
+the Agent can invoke the same scoped controller in process, without launching
+a shell, exporting the previous JPEG/PPM or opening a loopback listener.
+Device permissions, orientation checks and final observation still apply.
+Commands with quoting, expansion, redirection, pipes, a working directory,
+PTYs or multiple steps keep the normal shell path. The Agent logs
+`shell_timing` (setup, run and finish) and `observation_timing` (stability,
+capture, preparation, grounding and compression within finish).
 
 ```sh
 device-cli tap 500 650
@@ -15,7 +25,9 @@ device-cli swipe 500 800 500 300
 device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, then type
 ```
 
-Coordinates are normalized to 0–1000 on both axes. A foreground shell can
+Coordinates are normalized to 0–1000 on both axes. The CLI checks the range
+before rounding decimals to the nearest integer (ties up): `493 766.5` becomes
+`493 767`. Durations still require integer milliseconds. A foreground shell can
 run up to 64 device operations and attaches one final screenshot, without a
 collage or action markers. When UI Grounding is enabled and the detector is
 available, that screenshot carries numbered UI boxes and normalized coordinates.
@@ -26,13 +38,16 @@ as `wait_for_stable_screen`: by default the screen must stay quiet for 250 ms,
 with a 2-second polling timeout. If the screen keeps moving, the Agent still
 returns a screenshot and warns that it may show motion. If polling is unavailable,
 it takes a normal screenshot. Stability does not prove the target app opened.
-A shell that only observes the screen (`look` or `wait`) skips this check.
+A shell that only observes the screen (`look` or plain `wait`) skips this check.
+`wait --change` has its own polling budget and does not add a second stability wait at shell exit.
 The separate 50 ms pause after a successful `tap` still paces chained input.
 
 The backend Agent [loop guard](configuration.md#conversation_settingstermination_policy)
 checks for a visible effect once per shell. It compares the unmarked final
 screenshot with the first action's existing baseline, falling back to the
-previous unmarked frame in this run. It takes no extra screenshots. The
+previous unmarked frame in this run. On supported DMA captures Frame Service
+provides color sums and tap feedback samples from the unmarked crop. If those
+are absent or incompatible, the Agent compares the original JPEGs. It takes no extra screenshots. The
 caption includes `screen_changed` when comparable. The guard ignores status
 bar and pointer movement, but counts even a single changed grid block or
 feedback around a tap as progress. Missing images, an unsettled final screen
@@ -163,6 +178,7 @@ pipe when the next action must not run after a failure.
 
 ```sh
 device-cli wait 0                                      # Attach the final shell screenshot without a delay
+device-cli wait --change 1500                          # Wait up to 1.5 s for a screen change to settle
 device-cli look --region 100 200 900 800               # Also attach a detail crop of that region
 device-cli look --save                                 # Save a JPEG in /tmp instead
 device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
@@ -171,7 +187,7 @@ device-cli look --dir /tmp --region 100 200 900 800     # Save a cropped JPEG
 In a foreground Agent shell, `look` attaches the final shell screenshot, like
 `wait 0`. With `--region X1 Y1 X2 Y2`, the result also carries a crop of that
 region from the full-resolution capture, so the Agent can read small text
-without a second tool call. The corners use normalized integer coordinates
+without a second tool call. The corners use normalized coordinates
 (0–1000), and tap coordinates still come from the full screenshot.
 `--save` (or `--dir DIRECTORY`) saves a JPEG instead and prints its absolute
 path; the directory must already exist and be writable, and `/tmp` is the
@@ -180,13 +196,38 @@ shell, `look` always saves a file.
 `wait N` pauses for a fixed duration in milliseconds (0–30000; default 2000).
 It does not poll for screen stability or capture intermediate frames. In a
 foreground Agent shell, the usual final screenshot is captured at shell exit.
-Standalone `wait` only sleeps and does not contact the Agent.
+Standalone plain `wait` only sleeps and does not contact the Agent.
+
+Use `wait --change [milliseconds]` on its own if the last screenshot still
+shows a transition or a pending load. If the target is ready, proceed without
+waiting. For a fresh image without waiting, use `look`. Reserve plain `wait`
+for an intentional fixed delay.
+
+`--change` uses the same range and default as `wait`, but the duration is a
+maximum polling budget, including settling. The Agent compares fresh compact
+brightness grids against the previous unmarked observation, including changes
+that occurred while the model was thinking. Standalone `--change` contacts
+the daemon and uses its first fresh sample, as does an Agent without a usable
+reference. The comparison skips the status bar, known pointer positions and
+small persistent animations. More than 1% of blocks must differ, and the
+screen must then remain quiet for the configured stability interval.
+
+The command prints JSON, for example
+`{"changed":true,"stable":true,"timed_out":false,"elapsed_ms":360,"samples":5}`.
+`changed` describes the last sample relative to the reference, not whether
+the preceding action succeeded. A quiet but unchanged screen times out with
+`changed=false`. `samples` counts usable fresh frames in this wait. If a
+positive budget expires with no usable frames, `samples` is `0` and `reason`
+is `capture_unavailable`. In that case `changed=false` means **unknown**, not
+unchanged. A zero budget skips polling. A timeout is not an error. The Agent shell still attaches
+one final screenshot, with grounding if enabled; that capture is outside
+`elapsed_ms`. Standalone `--change` prints the result without saving an image.
 
 ## ConAct and Skill-UTG
 
 ConAct and Skill-UTG are always enabled for backend Device CLI runs with a
-device, including environment-bridge runs such as MobileGym. The standalone CLI,
-standalone realtime, and headless or scripted benchmarks run without ConAct
+device, including environment-bridge runs such as MobileGym. The standalone CLI
+and headless or scripted benchmarks run without ConAct
 and Skill-UTG.
 
 - **`fold_subtask`** records verbatim facts and the next goal at an explicit
@@ -202,8 +243,11 @@ and Skill-UTG.
 - **`utg_search` and `utg_goto`** return lookup results and route guidance, not
   device actions. The graph separates `nav`, `create`, `edit`, `commit`,
   `cancel`, and `delete` edges. A default route uses only navigation edges;
-  non-navigation guidance requires an explicit final-hop intent. Only observed app launches and Home actions can establish navigation edges. The Agent
-  must verify landmarks on the live screen before acting. When landmarks
+  non-navigation guidance requires an explicit final-hop intent. App launches,
+  Home actions, and taps can establish navigation edges. For taps, reflection
+  must identify a change of screen without another effect such as saving or
+  deleting data. The Agent must verify landmarks on the live screen before
+  acting. When landmarks
   are available, the Agent includes a short list in the initial state message
   when a conversation starts. It is not repeated in later turn-state messages.
   Successful memory
@@ -213,11 +257,18 @@ After a run produces its final answer, UTG can make one best-effort background
 reflection request with a 30-second timeout. The task can finish while reflection
 runs. Overlapping reflections on the same Agent are skipped. Reflection uses a
 snapshot of the finished transcript and a bounded ledger of individually
-attributable controller transitions;
-chained UI actions are not learned as individual edges. It saves reusable
-labels and guidance from a fixed vocabulary, plus coarse screenshot fingerprints, under
-`<config-dir>/memory/skill-utg/<platform>.json`, scoped to the local Agent
-profile and target platform. It does not store raw screenshots or command
+attributable controller transitions. A first action can be learned when the
+current user request or steering update includes a device screenshot and the
+action produces a new observation. A missing initial screenshot is not
+replaced with an earlier turn's screenshot. Chained UI actions are not
+learned as individual edges.
+
+Skill-UTG can learn landmarks for any app without prior registration. Labels
+combine a stable app identifier with a screen category, for example
+`zhihu_main` and `zhihu_detail`. Screen categories and guidance still use a
+fixed vocabulary. Labels, guidance and coarse screenshot fingerprints are
+stored under `<config-dir>/memory/skill-utg/<platform>.json`, scoped to the
+local Agent profile and target platform. It does not store raw screenshots or command
 arguments in the graph. The local graph is available in environment-bridge
 runs as well as native runs; use separate Agent profiles for unrelated targets
 or sensitive work. This

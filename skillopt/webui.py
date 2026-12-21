@@ -597,10 +597,10 @@ class SkillOptWebApp:
 
 
 def build_skillopt_command(payload: dict[str, Any], *, run_id: str, artifact_root: Path) -> list[str]:
-    skill = str(payload.get("skill") or "device-operator").strip()
+    skill = str(payload.get("skill") or "device-cli").strip()
     backend = str(payload.get("backend") or "mobilegym").strip()
-    train_suite = str(payload.get("train_suite") or "skillopt/device-operator/device_operator_train").strip()
-    validation_suite = str(payload.get("validation_suite") or "skillopt/device-operator/device_operator_verification").strip()
+    train_suite = str(payload.get("train_suite") or "skillopt/device-cli/device_cli_train").strip()
+    validation_suite = str(payload.get("validation_suite") or "skillopt/device-cli/device_cli_verification").strip()
     output = Path(artifact_root) / run_id / "best_skill.md"
     command = [
         sys.executable,
@@ -764,7 +764,7 @@ def _extract_suites_from_command(command: list[str]) -> dict[str, Any]:
     for i, arg in enumerate(command):
         if arg in ("--train-suite", "--validation-suite") and i + 1 < len(command):
             suite_path = command[i + 1]
-            # Extract last component for display: "skillopt/device-operator/foo" -> "foo"
+            # Extract last component for display: "skillopt/device-cli/foo" -> "foo"
             suite_name = suite_path.split("/")[-1] if "/" in suite_path else suite_path
             if suite_name not in suites:
                 suites.append(suite_name)

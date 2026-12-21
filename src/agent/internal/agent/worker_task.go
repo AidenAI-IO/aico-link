@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"strings"
 
 	"aico-agent/internal/agenttask"
 )
@@ -22,7 +21,7 @@ type runtimeWorker struct{ runtime *Runtime }
 
 func (w runtimeWorker) Run(ctx context.Context, task agenttask.Task, input string) (string, error) {
 	result, err := w.runtime.RunWorker(ctx, task.ID, RunRequest{
-		Worker: &task.Request, Input: WorkerUserMessage(task.Prompt, input),
+		Worker: &task.Request, Input: input,
 		WaitForIdle: true, TaskCreatedAt: task.CreatedAt,
 	})
 	return result.Output, err
@@ -51,15 +50,4 @@ func (r *Runtime) WakeMemoryMaintenance() {
 	if worker != nil {
 		worker.Notify()
 	}
-}
-
-// WorkerUserMessage is the user message for one fresh worker run. A follow-up that
-// does not already include the task goal is appended to that goal.
-func WorkerUserMessage(goal, prompt string) string {
-	goal = strings.TrimSpace(goal)
-	prompt = strings.TrimSpace(prompt)
-	if goal == "" || prompt == "" || prompt == goal || strings.Contains(prompt, goal) {
-		return prompt
-	}
-	return goal + "\n\n" + prompt
 }

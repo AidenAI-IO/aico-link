@@ -35,11 +35,13 @@ import { AdvancedPage, LocalOverview, MCPPage, StoragePage } from '../pages/Devi
 import { OTAPage } from '../pages/OTA';
 import { WiFiDetail, WiFiPage } from '../pages/WiFi';
 import { SecurityPage } from '../pages/Security';
+import { TailscalePage } from '../pages/Tailscale';
 import { Icon, Text } from '../components/ui';
 import { ConnectionGuard } from './ConnectionGuard';
 
 const titles: Record<string, TextSpec> = {
   '/advanced/lan': msg('lan.title', '局域网访问'),
+  '/advanced/tailscale': msg('remote.title', '远程访问'),
   '/advanced/password': msg('lan.password', '设备密码'),
   '/advanced/mcp': 'MCP',
   '/firmware/log': msg('ota.log', '更新日志'),
@@ -76,6 +78,7 @@ function Content(props: PageProps) {
   if (route.path === '/wifi') return <WiFiPage {...props} />;
   if (route.path === '/storage') return <StoragePage {...props} />;
   if (route.path === '/advanced') return <AdvancedPage {...props} />;
+  if (route.path === '/advanced/tailscale') return <TailscalePage {...props} />;
   if (route.path === '/advanced/lan' || route.path === '/advanced/password')
     return <SecurityPage {...props} password={route.path.endsWith('/password')} />;
   if (route.path === '/advanced/mcp') return <MCPPage {...props} />;

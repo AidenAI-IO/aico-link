@@ -476,14 +476,8 @@ func persistLegacyProviderFields(
 				"location":          record.Location,
 				"endpoint":          record.Endpoint,
 				"base_url":          record.BaseURL,
-				"realtime_protocol": record.RealtimeProtocol,
 				"thinking_level":    record.ThinkingLevel,
 				"voice":             record.Voice,
-			}
-			if strings.EqualFold(strings.TrimSpace(record.Type), "qwen") {
-				legacyValues["turn_detection"] = record.TurnDetection
-				legacyValues["turn_detection_threshold"] = record.TurnDetectionThreshold
-				legacyValues["turn_detection_silence_ms"] = record.TurnDetectionSilenceMs
 			}
 			values := definedLegacyValues(metadata, legacyValues, []string{"voice_model"}, []string{"voice_settings", "realtime"})
 			if len(values) > 0 {
@@ -1254,8 +1248,6 @@ func tomlPathForWebPath(path []string) []string {
 		} else {
 			prefix = []string{"advanced_settings", "hardware", "hid"}
 		}
-	case "frame_service":
-		prefix = []string{"advanced_settings", "hardware", "frame_service"}
 	case "search":
 		prefix = []string{"conversation_settings", "search"}
 	case "termination_policy":

@@ -22,7 +22,7 @@ func (c runtimeQuickCapturer) Capture(ctx context.Context) (string, error) {
 	if client == nil {
 		return "", ErrQuickCaptureUnavailable
 	}
-	pipeline := NewScreenMemoryPipeline(client, r.screenState, r.models, r.memories.longTerm, ScreenMemoryOptions{TTL: cfg.QuickCapture.ScreenMemoryTTLOrDefault()})
+	pipeline := NewScreenMemoryPipeline(client, r.screenState, workflowModel(r.models), r.memories.longTerm, ScreenMemoryOptions{TTL: cfg.QuickCapture.ScreenMemoryTTLOrDefault()})
 	return pipeline.Capture(ctx)
 }
 func newServerQuickCapture(runtime *Runtime, frameClient screenshotFrameClient) *QuickCaptureController {

@@ -219,10 +219,29 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	}
 	if !turnPending && (!deferObservation || checkOrientation) {
 		var baselineOutput string
-		baselineOutput, baselineImage = t.captureBaseline(ctx)
+		var plain []byte
+		baselineCtx := ctx
+		if deferObservation && !cli.progress.started {
+			baselineCtx = withProgressSample(ctx, &cli.progress.baseline, pointerTapPoint(t.inner.Name(), input))
+		}
+		baselineOutput, plain = t.captureBaseline(baselineCtx)
+		var bounds image.Rectangle
+		if deferObservation {
+			// The dispatch guard only needs orientation. Decode pixels later,
+			// once per shell, only if the final screen is fit for comparison.
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(plain)); err == nil {
+				bounds = image.Rect(0, 0, cfg.Width, cfg.Height)
+				if !cli.progress.started {
+					cli.progress.baselineJPEG = plain
+				}
+			}
+		} else if len(plain) != 0 {
+			if img, err := jpeg.Decode(bytes.NewReader(plain)); err == nil {
+				baselineImage, bounds = img, img.Bounds()
+			}
+		}
 		timing.mark(&timing.baselineMs)
-		if checkOrientation && baselineImage != nil {
-			bounds := baselineImage.Bounds()
+		if checkOrientation && !bounds.Empty() {
 			if (seenWidth > seenHeight) != (bounds.Dx() > bounds.Dy()) {
 				return t.turnedScreenResult(ctx, seenWidth, seenHeight, bounds, baselineOutput), nil
 			}
@@ -230,10 +249,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	}
 	pointerBefore := t.pointer.current()
 	if deferObservation {
-		if !cli.progress.started {
-			cli.progress.started = true
-			cli.progress.baseline = baselineImage
-		}
+		cli.progress.started = true
 		// A preceding keyboard action has no pointer tracker. Snapshot the
 		// shared position just before the first tool that can move it.
 		if t.pointer != nil && !cli.progress.pointerStarted {
@@ -369,6 +385,11 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 
 	touchscreenRCALogf("post_action screenshot start inner=%q", t.inner.Name())
 	reportToolProgress(ctx, ToolProgress{Key: toolProgressReadScreen})
+	grounder, canGround := t.screenshot.(screenshotResultGrounder)
+	ground := canGround && t.groundingEnabled() && !turnPending
+	if ground {
+		ctx = context.WithValue(ctx, deferredGroundingKey{}, &deferredGrounding{})
+	}
 	timing.mark(nil)
 	screenshotOutput, err := t.screenshot.Call(ctx, "{}")
 	timing.mark(&timing.finalMs)
@@ -415,7 +436,7 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	timing.mark(&timing.compareMs)
 	// Ground after the comparison, which needs the plain image, and before
 	// the touch markers, so they are drawn on top and not detected.
-	if grounder, ok := t.screenshot.(screenshotResultGrounder); ok && t.groundingEnabled() && !turnPending {
+	if ground {
 		reportToolProgress(ctx, ToolProgress{Key: toolProgressMarkScreen})
 		grounder.groundResult(ctx, &payload.screenshotResult)
 		timing.mark(&timing.groundMs)
@@ -713,7 +734,7 @@ func drawMarkerRing(img *image.RGBA, centerX, centerY, radius, thickness int, c 
 	}
 }
 
-func (t *postActionScreenshotTool) captureBaseline(ctx context.Context) (string, image.Image) {
+func (t *postActionScreenshotTool) captureBaseline(ctx context.Context) (string, []byte) {
 	baselineCtx, _ := WithToolError(ctx)
 	touchscreenRCALogf("post_action baseline start inner=%q", t.inner.Name())
 	output, err := t.screenshot.Call(baselineCtx, "{}")
@@ -725,13 +746,14 @@ func (t *postActionScreenshotTool) captureBaseline(ctx context.Context) (string,
 		touchscreenRCALogf("post_action baseline unavailable inner=%q code=%q category=%q", t.inner.Name(), te.Code, te.Category)
 		return "", nil
 	}
-	img, _ := extractScreenshotImage(output)
-	if img == nil {
+	encoded, ok := extractScreenshotData(output)
+	plain, err := base64.StdEncoding.DecodeString(encoded)
+	if !ok || err != nil || len(plain) == 0 {
 		touchscreenRCALogf("post_action baseline unavailable inner=%q reason=invalid_screenshot", t.inner.Name())
 		return "", nil
 	}
 	touchscreenRCALogf("post_action baseline completed inner=%q", t.inner.Name())
-	return output, img
+	return output, plain
 }
 
 // releasesHeldContact reports whether input ends a contact that drag_start

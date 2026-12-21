@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +43,7 @@ func TestMossProviderOpenAndFakePlaybackAck(t *testing.T) {
 		}
 		_ = conn.WriteJSON(map[string]any{
 			"action": "session_attached",
-			"data":   map[string]any{"session_id": "sess-moss-1", "memory_scope": "session", "delegation": "none"},
+			"data":   map[string]any{"session_id": "sess-moss-1", "memory_scope": "session", "delegation": "client"},
 		})
 
 		_, body, err = conn.ReadMessage()
@@ -223,7 +222,7 @@ func TestMossLateContextAfterInterruptDoesNotReack(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-late"}})
+		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-late", "delegation": "client"}})
 		_, _, _ = conn.ReadMessage()
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
 		_, _, _ = conn.ReadMessage()
@@ -300,7 +299,7 @@ func TestMossInterruptedSendsPlaybackStopped(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _, _ = conn.ReadMessage() // attach
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-int"}})
+		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-int", "delegation": "client"}})
 		_, _, _ = conn.ReadMessage() // update
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
 		_, _, _ = conn.ReadMessage() // mic
@@ -359,10 +358,7 @@ func TestMossInterruptedSendsPlaybackStopped(t *testing.T) {
 }
 
 func TestBuildMossSessionUpdateOmitsEmptyPersona(t *testing.T) {
-	payload, aliases := buildMossSessionUpdate(SessionConfig{Instructions: "x"})
-	if aliases != nil {
-		t.Fatalf("unexpected aliases: %#v", aliases)
-	}
+	payload := buildMossSessionUpdate(SessionConfig{Instructions: "x", Tools: []Tool{{Name: "shell"}}})
 	session := payload["session"].(map[string]any)
 	if _, ok := session["persona"]; ok {
 		t.Fatalf("unexpected persona: %#v", session)
@@ -375,385 +371,26 @@ func TestBuildMossSessionUpdateOmitsEmptyPersona(t *testing.T) {
 	}
 }
 
-func TestBuildMossSessionUpdateIncludesTools(t *testing.T) {
-	payload, aliases := buildMossSessionUpdate(SessionConfig{
-		Instructions: "use tools",
-		Tools: []Tool{{
-			Name:        "open_app",
-			Description: "Open an app",
-			Parameters:  json.RawMessage(`{"type":"object"}`),
-		}},
-	})
-	if aliases != nil {
-		t.Fatalf("unexpected aliases: %#v", aliases)
+func TestMossClientDelegationEvents(t *testing.T) {
+	s := &mossSession{}
+	if events := s.onJSON([]byte(`{"action":"session_attached","data":{"delegation":"none"}}`)); len(events) != 1 || events[0].Kind != EventError {
+		t.Fatal("client delegation silently downgraded")
 	}
-	session := payload["session"].(map[string]any)
-	tools, ok := session["tools"].([]map[string]any)
-	if !ok || len(tools) != 1 {
-		t.Fatalf("tools = %#v", session["tools"])
+	for _, frame := range []string{
+		`{"action":"session.delegation.cancel","delegation_id":"d-1"}`,
+		`{"action":"session.delegation.cancelled","data":{"delegation_id":"d-1","reason":"user request"}}`,
+	} {
+		events := s.onJSON([]byte(frame))
+		if len(events) != 1 || events[0].Kind != EventDelegationCancel || events[0].Delegation.ID != "d-1" {
+			t.Fatalf("unexpected cancellation: %+v", events)
+		}
 	}
-	if tools[0]["type"] != "function" || tools[0]["name"] != "open_app" {
-		t.Fatalf("tool = %#v", tools[0])
+	if events := s.onJSON([]byte(`{"action":"response.function_call_arguments.done","data":{"name":"shell","call_id":"c1"}}`)); len(events) != 0 {
+		t.Fatal("unsolicited foreground call reached the daemon")
 	}
 }
 
-func TestMossWireToolNameAliasesReservedNames(t *testing.T) {
-	tools, aliases := buildMossTools([]Tool{
-		{Name: "web_search", Description: "Search the web"},
-		{Name: "open_app", Description: "Open an app"},
-	})
-	if len(tools) != 2 {
-		t.Fatalf("tools = %#v", tools)
-	}
-	if tools[0]["name"] != "aico_web_search" {
-		t.Fatalf("web_search wire name = %#v", tools[0]["name"])
-	}
-	if tools[1]["name"] != "open_app" {
-		t.Fatalf("open_app wire name = %#v", tools[1]["name"])
-	}
-	if aliases["aico_web_search"] != "web_search" {
-		t.Fatalf("aliases = %#v", aliases)
-	}
-}
-
-func TestMossBuildToolsTrimsToAPILimit(t *testing.T) {
-	input := []Tool{
-		{Name: "get_current_time"},
-		{Name: "open_app"},
-		{Name: "web_search"},
-		{Name: "skill_mark_used"},
-		{Name: "skill_manage"},
-		{Name: "config_update"},
-	}
-	for i := 0; len(input) < 128; i++ {
-		input = append(input, Tool{Name: "tool_" + strconv.Itoa(i)})
-	}
-	full, _ := buildMossTools(input)
-	if len(full) != len(input) {
-		t.Fatalf("valid Moss catalog was trimmed to %d tools", len(full))
-	}
-	for i := 0; i < 3; i++ {
-		input = append(input, Tool{Name: "extra_" + strconv.Itoa(i)})
-	}
-	input = append(input, Tool{Name: "shell"})
-	tools, aliases := buildMossTools(input)
-	if len(tools) != mossMaxClientTools {
-		t.Fatalf("trimmed tools = %d, want %d", len(tools), mossMaxClientTools)
-	}
-	names := make(map[string]struct{}, len(tools))
-	for _, tool := range tools {
-		name, _ := tool["name"].(string)
-		names[name] = struct{}{}
-	}
-	for _, required := range []string{"get_current_time", "open_app", "aico_web_search", "shell"} {
-		if _, ok := names[required]; !ok {
-			t.Fatalf("missing required tool %q in %#v", required, names)
-		}
-	}
-	for _, dropped := range []string{"skill_mark_used", "skill_manage", "config_update"} {
-		if _, ok := names[dropped]; ok {
-			t.Fatalf("low-priority tool %q should be trimmed", dropped)
-		}
-	}
-	if aliases["aico_web_search"] != "web_search" {
-		t.Fatalf("aliases = %#v", aliases)
-	}
-}
-
-func TestMossFunctionCallMapsAliasedToolName(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-alias"}})
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{
-			"action": "response.function_call_arguments.done",
-			"data": map[string]any{
-				"call_id": "call-ws", "name": "aico_web_search", "arguments": `{"query":"aico"}`,
-				"item_id": "item-ws", "response_id": "run-ws",
-			},
-		})
-		select {}
-	}))
-	defer server.Close()
-
-	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"
-	session, err := (MossProvider{Endpoint: endpoint}).Open(context.Background(), SessionConfig{
-		APIKey: "k",
-		Tools:  []Tool{{Name: "web_search", Description: "Search the web"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
-
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case event := <-session.Events():
-			if event.Kind == EventToolCall {
-				if event.Name != "web_search" {
-					t.Fatalf("mapped tool name = %q", event.Name)
-				}
-				return
-			}
-		case err := <-session.Errors():
-			t.Fatal(err)
-		case <-deadline:
-			t.Fatal("timeout waiting for aliased tool call")
-		}
-	}
-}
-
-func TestMossOpenRegistersToolsWithoutProviderDelegation(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	attachCh := make(chan map[string]any, 1)
-	updateCh := make(chan map[string]any, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_, body, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		var attach map[string]any
-		_ = json.Unmarshal(body, &attach)
-		attachCh <- attach
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-tools", "delegation": "none"}})
-		_, body, err = conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		var update map[string]any
-		_ = json.Unmarshal(body, &update)
-		updateCh <- update
-		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": "", "tools": []string{"open_app"}}})
-		_, _, _ = conn.ReadMessage() // mic
-		_, _, _ = conn.ReadMessage() // wait for session close
-	}))
-	defer server.Close()
-
-	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"
-	session, err := (MossProvider{Endpoint: endpoint}).Open(context.Background(), SessionConfig{
-		APIKey: "k",
-		Tools:  []Tool{{Name: "open_app", Description: "Open an app"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
-	if session.Info().Capabilities.ExplicitToolContinuation {
-		t.Fatal("Moss continues tool runs itself; the daemon must not request continuation")
-	}
-	if _, ok := session.(TextSession); ok {
-		t.Fatal("Moss must not advertise TextSession without text injection")
-	}
-	select {
-	case attach := <-attachCh:
-		delegation, _ := attach["delegation"].(map[string]any)
-		if attach["action"] != "attach_session" || (delegation != nil && delegation["type"] != "none") {
-			t.Fatalf("attach = %#v", attach)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timeout attach")
-	}
-	select {
-	case update := <-updateCh:
-		sessionPayload := update["session"].(map[string]any)
-		tools, ok := sessionPayload["tools"].([]any)
-		if !ok || len(tools) != 1 {
-			t.Fatalf("update tools = %#v", sessionPayload["tools"])
-		}
-		tool, _ := tools[0].(map[string]any)
-		if tool["name"] != "open_app" {
-			t.Fatalf("tool = %#v", tool)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timeout update")
-	}
-}
-
-// The documented sync tool flow keeps the run open: the client returns each
-// result, waits for conversation.item.created, then sends response.create with
-// the acknowledged call IDs. response.done repeats calls and is not terminal.
-func TestMossToolResultContinuesRunWithResponseCreate(t *testing.T) {
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	outbound := make(chan map[string]any, 8)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s-fc"}})
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
-		_, _, _ = conn.ReadMessage()
-		_ = conn.WriteJSON(map[string]any{
-			"action": "response.function_call_arguments.done",
-			"data":   map[string]any{"call_id": "old", "name": "get_time", "arguments": `{}`, "response_id": "run-0"},
-		})
-		_ = conn.WriteJSON(map[string]any{"action": "response.audio.stop", "data": map[string]any{"run_id": "run-0"}})
-		for _, callID := range []string{"call-1", "call-2"} {
-			_ = conn.WriteJSON(map[string]any{
-				"action": "response.function_call_arguments.done",
-				"data": map[string]any{"call_id": callID, "name": "get_time", "arguments": `{}`,
-					"item_id": "item-" + callID, "response_id": "run-1"},
-			})
-		}
-		// A late summary and terminal for the interrupted run must not replay
-		// its tool or clear the next run's continuation state.
-		_ = conn.WriteJSON(map[string]any{"action": "response.done", "data": map[string]any{"response": map[string]any{
-			"id": "run-0", "output": []any{map[string]any{"type": "function_call", "call_id": "old", "name": "get_time"}},
-		}}})
-		_ = conn.WriteJSON(map[string]any{"action": "response.interrupted", "data": map[string]any{"run_id": "run-0"}})
-		_ = conn.WriteJSON(map[string]any{"action": "response.ended", "data": map[string]any{"run_id": "run-0", "status": "aborted"}})
-		_ = conn.WriteJSON(map[string]any{"action": "response.done", "data": map[string]any{"response": map[string]any{
-			"id": "run-1", "status": "completed", "output": []any{
-				map[string]any{"type": "function_call", "call_id": "call-1", "name": "get_time", "arguments": `{}`},
-				map[string]any{"type": "function_call", "call_id": "call-2", "name": "get_time", "arguments": `{}`},
-			}}}})
-		for {
-			typ, body, err := conn.ReadMessage()
-			if err != nil {
-				return
-			}
-			if typ == websocket.BinaryMessage {
-				continue
-			}
-			var event map[string]any
-			if err := json.Unmarshal(body, &event); err != nil {
-				continue
-			}
-			outbound <- event
-			if event["action"] == "conversation.item.create" {
-				item := event["item"].(map[string]any)
-				_ = conn.WriteJSON(map[string]any{"action": "conversation.item.created", "data": map[string]any{
-					"item": map[string]any{"type": "function_call_output", "call_id": item["call_id"]}}})
-			}
-		}
-	}))
-	defer server.Close()
-
-	endpoint := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/realtime"
-	session, err := (MossProvider{Endpoint: endpoint}).Open(context.Background(), SessionConfig{
-		APIKey: "k",
-		Tools:  []Tool{{Name: "get_time"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
-
-	var calls []string
-	deadline := time.After(2 * time.Second)
-	for len(calls) < 3 {
-		select {
-		case <-deadline:
-			t.Fatalf("tool calls = %v", calls)
-		case event := <-session.Events():
-			switch event.Kind {
-			case EventToolCall:
-				calls = append(calls, event.CallID)
-			case EventResponseDone, EventResponseCancelled:
-				t.Fatal("response.done must not end the run")
-			}
-		}
-	}
-	sender := session.(ToolResultSender)
-	nextAction := func() map[string]any {
-		select {
-		case event := <-outbound:
-			return event
-		case <-time.After(2 * time.Second):
-			t.Fatal("timeout waiting for client action")
-			return nil
-		}
-	}
-	if action := nextAction()["action"]; action != "playback.stopped" {
-		t.Fatalf("barge-in action = %v", action)
-	}
-	if err := sender.SendToolResult(context.Background(), "old", `{"ok":0}`); err != nil {
-		t.Fatal(err)
-	}
-	late := nextAction()
-	if late["action"] != "conversation.item.create" || digString(late, "item", "call_id") != "old" {
-		t.Fatalf("late tool output = %#v", late)
-	}
-	if err := sender.SendToolResult(context.Background(), "call-1", `{"ok":1}`); err != nil {
-		t.Fatal(err)
-	}
-	if action := nextAction()["action"]; action != "conversation.item.create" {
-		t.Fatalf("first action = %v", action)
-	}
-	if err := sender.SendToolResult(context.Background(), "call-2", `{"ok":2}`); err != nil {
-		t.Fatal(err)
-	}
-	if action := nextAction()["action"]; action != "conversation.item.create" {
-		t.Fatalf("second action = %v, want no response.create before every result is acknowledged", action)
-	}
-	create := nextAction()
-	if create["action"] != "response.create" {
-		t.Fatalf("continuation = %#v", create)
-	}
-	callIDs, _ := create["response"].(map[string]any)["call_ids"].([]any)
-	if len(callIDs) != 2 || callIDs[0] != "call-1" || callIDs[1] != "call-2" {
-		t.Fatalf("call_ids = %#v", callIDs)
-	}
-	select {
-	case event := <-session.Events():
-		if event.Kind == EventToolCall {
-			t.Fatalf("duplicate tool call from response.done: %#v", event)
-		}
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	// A response.done arriving after the continuation must not replay calls.
-	if got := session.(*mossSession).onJSON([]byte(`{"action":"response.done","data":{"response":{"id":"run-1","output":[` +
-		`{"type":"function_call","call_id":"call-1","name":"get_time","arguments":"{}"}]}}}`)); len(got) != 0 {
-		t.Fatalf("late response.done replayed a continued call: %#v", got)
-	}
-
-	// A failed response.create must surface as a provider error, not stall.
-	closed := &mossSession{done: make(chan struct{}), toolCalls: map[string]mossToolCallState{"call-x": mossToolCallPending}}
-	close(closed.done)
-	if got := closed.onJSON([]byte(`{"action":"conversation.item.created","data":{"item":` +
-		`{"type":"function_call_output","call_id":"call-x"}}}`)); len(got) != 1 || got[0].Kind != EventError {
-		t.Fatalf("failed response.create events = %#v", got)
-	}
-
-	// A call first announced by response.done must open its response too.
-	fresh := &mossSession{}
-	events := fresh.onJSON([]byte(`{"action":"response.done","data":{"response":{"id":"run-9","output":[` +
-		`{"type":"function_call","call_id":"call-9","name":"get_time","arguments":"{}"}]}}}`))
-	if len(events) != 2 || events[0].Kind != EventResponseStarted || events[0].ResponseID != "run-9" ||
-		events[1].Kind != EventToolCall || events[1].CallID != "call-9" {
-		t.Fatalf("response.done-only call events = %#v", events)
-	}
-}
-
-func TestMossSessionAdvertisesToolResultSender(t *testing.T) {
-	var session Session = &mossSession{}
-	if _, ok := session.(ToolResultSender); !ok {
-		t.Fatal("mossSession must implement ToolResultSender so managed Open accepts daemon tool catalogs")
-	}
-	if _, ok := session.(TextSession); ok {
-		t.Fatal("mossSession must not advertise TextSession until Moss exposes text injection")
-	}
-}
-
-func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
+func TestMossManagedOpenSupportsCommentaryWithoutTools(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	commentary := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -763,7 +400,7 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _, _ = conn.ReadMessage() // attach
-		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s1"}})
+		_ = conn.WriteJSON(map[string]any{"action": "session_attached", "data": map[string]any{"session_id": "s1", "delegation": "client"}})
 		_, _, _ = conn.ReadMessage() // update
 		_ = conn.WriteJSON(map[string]any{"action": "session.updated", "data": map[string]any{"error": ""}})
 		_, _, _ = conn.ReadMessage() // mic
@@ -781,14 +418,13 @@ func TestMossManagedOpenAcceptsToolCatalog(t *testing.T) {
 	})
 	conversation, err := registry.Open(context.Background(), ProviderMoss, ProviderConfig{Endpoint: endpoint}, SessionConfig{
 		APIKey: "k",
-		Tools:  []Tool{{Name: "get_current_time"}},
 	}, DeviceMediaConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conversation.Close()
-	if !conversation.Info().Capabilities.CanSendToolResult {
-		t.Fatal("expected CanSendToolResult after ToolResultSender stub")
+	if conversation.Info().Capabilities.CanSendToolResult || conversation.ToolResultSender != nil {
+		t.Fatal("Moss must not advertise foreground tools")
 	}
 	if _, ok := conversation.NotificationSender.(CommentarySender); !conversation.Info().Capabilities.CanSendNotification || !ok {
 		t.Fatal("voice-only Moss session cannot announce updates")

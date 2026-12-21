@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Run the Aico Environment Bridge against a standalone MobileGym API."""
+"""Run the Aico Environment Bridge against the standalone MobileGym API.
+
+The bridge leases phones from the service and exposes device operations to device-cli.
+"""
 from __future__ import annotations
 
 import argparse

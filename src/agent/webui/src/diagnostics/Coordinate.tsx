@@ -473,6 +473,16 @@ export function CoordinatePanel({ active }: { active: boolean }) {
             {tapStatus}
           </div>
         </section>
+        <a className="debug-preview-link" href="/video-preview">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="13" height="14" rx="3" />
+            <path d="m16 10 5-3v10l-5-3" />
+          </svg>
+          <span>Open video preview</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 12h14m-6-6 6 6-6 6" />
+          </svg>
+        </a>
       </aside>
       <section className="debug-workspace" aria-label="Screenshot preview">
         <p className="debug-intro">

@@ -12,10 +12,9 @@ target_include_directories(doctest INTERFACE
 
 set(AICO_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/aico_log.cpp
+    ${CMAKE_SOURCE_DIR}/src/rockit_system.cpp
     ${CMAKE_SOURCE_DIR}/src/audio_playback_session.cpp
     ${CMAKE_SOURCE_DIR}/src/audio_record_session.cpp
-    ${CMAKE_SOURCE_DIR}/src/audio_denoiser.cpp
-    ${CMAKE_SOURCE_DIR}/src/dtln_denoiser.cpp
     ${CMAKE_SOURCE_DIR}/src/service_status.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_service_protocol.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_ring_buffer.cpp
@@ -27,6 +26,8 @@ set(AICO_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/rk628_hdmi_mode.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_layout.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_processing.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_grounding.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui_grounding/grounding_jpeg.c
     ${CMAKE_SOURCE_DIR}/src/frame_service_client.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_service_server.cpp
     ${CMAKE_SOURCE_DIR}/src/audio_service_protocol.cpp
@@ -35,6 +36,9 @@ set(AICO_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/audio_volume_state.cpp
     ${CMAKE_SOURCE_DIR}/src/cJSON/cJSON.c
 )
+
+set_source_files_properties(${CMAKE_SOURCE_DIR}/src/rockit_system.cpp PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/rockit_stub")
 
 # Prefer system OpenCV for normal host tests. Bundled opencv-mobile is ARM/RV1106 only: use it
 # when cross-compiling or when CMAKE_C_COMPILER is the Rockchip/ARM toolchain.
@@ -119,13 +123,29 @@ add_executable(audio_service_cli_host
 )
 target_include_directories(audio_service_cli_host PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+add_executable(frame_service_cli_host
+    ${CMAKE_SOURCE_DIR}/src/frame_service_cli.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_service_client.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_service_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_processing.cpp
+    ${CMAKE_SOURCE_DIR}/src/service_status.cpp
+    ${CMAKE_SOURCE_DIR}/src/uds_client.cpp
+    ${CMAKE_SOURCE_DIR}/src/uds_message.cpp
+    ${CMAKE_SOURCE_DIR}/src/cJSON/cJSON.c
+)
+target_include_directories(frame_service_cli_host PRIVATE
+    ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/third_party/stb)
+
 add_executable(aico_tests
     test_main.cpp
     contract_fixtures_test.cpp
     aico_log_test.cpp
     frame_service_protocol_test.cpp
+    frame_active_area_test.cpp
     frame_service_defaults_test.cpp
     rk628_hdmi_mode_test.cpp
+    rk628_signal_diagnostics_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/rk628_signal_diagnostics.cpp
     uds_message_test.cpp
     uds_client_server_test.cpp
     frame_ring_buffer_test.cpp
@@ -133,6 +153,7 @@ add_executable(aico_tests
     frame_service_client_test.cpp
     frame_service_server_test.cpp
     frame_capture_manager_test.cpp
+    rockit_system_test.cpp
     frame_processing_test.cpp
     frame_layout_test.cpp
     frame_crop_bounds_test.cpp
@@ -146,7 +167,6 @@ add_executable(aico_tests
     audio_service_cli_test.cpp
     audio_playback_session_test.cpp
     audio_session_manager_test.cpp
-    audio_denoiser_test.cpp
     audio_volume_state_test.cpp
     ${CMAKE_SOURCE_DIR}/src/system_env_parser.cpp
     ${CMAKE_SOURCE_DIR}/src/system_env_generator.cpp
@@ -156,11 +176,13 @@ add_executable(aico_tests
 
 target_include_directories(aico_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/third_party/stb
 )
 
-add_dependencies(aico_tests audio_service_cli_host)
+add_dependencies(aico_tests audio_service_cli_host frame_service_cli_host)
 
 target_compile_definitions(aico_tests PRIVATE
+    AICO_FRAME_CLI_PATH="$<TARGET_FILE:frame_service_cli_host>"
     AICO_AUDIO_CLI_PATH="$<TARGET_FILE:audio_service_cli_host>"
     AICO_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 )

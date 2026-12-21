@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +25,68 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+func TestUserAgentSessionCapture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	r := &Runtime{config: Config{HID: HIDConfig{FrameSocket: path}}}
+	endSession := r.BeginUserCapture()
+	defer endSession()
+	accept := func() net.Conn {
+		t.Helper()
+		listener.SetDeadline(time.Now().Add(4 * time.Second))
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		header, _, err := readUDSMessage(conn)
+		var request struct{ Method string }
+		if err != nil || json.Unmarshal(header, &request) != nil || request.Method != "capture_session" {
+			t.Fatalf("capture request = %s, err = %v", header, err)
+		}
+		return conn
+	}
+	first := accept()
+	if err := writeUDSMessage(first, []byte(`{"status":"OK"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	endTurn := r.BeginUserCapture()
+	endTurn()
+	// A nested Classic turn must not end the conversation's capture.
+	first.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+	var b [1]byte
+	if _, err := first.Read(b[:]); !os.IsTimeout(err) {
+		t.Fatalf("capture ended between turns: %v", err)
+	}
+	first.Close() // Frame Service restarts during the same conversation.
+	second := accept()
+	// End the session while admission is pending. With no unread reply
+	// the client must close cleanly, without waiting for the handshake.
+	endSession()
+	if n, err := second.Read(b[:]); n != 0 || err != io.EOF {
+		t.Fatalf("pending capture not released: n=%d err=%v", n, err)
+	}
+
+	// A new session must reacquire capture independently. A successful
+	// write does not mean the client has read the ACK: on Linux closing
+	// with that reply unread resets the socket. Both close the lease.
+	endNext := r.BeginUserCapture()
+	defer endNext()
+	next := accept()
+	if err := writeUDSMessage(next, []byte(`{"status":"OK"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	endNext()
+	if n, err := next.Read(b[:]); n != 0 || (err != io.EOF && !errors.Is(err, syscall.ECONNRESET)) {
+		t.Fatalf("admitted capture not released: n=%d err=%v", n, err)
+	}
+}
+
 func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
@@ -33,7 +99,6 @@ func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	next := r.ConfigSnapshot()
 	next.InputMode = "realtime"
 	next.VoiceModel.Provider = "moss"
-	next.VoiceModel.UseBackendAgent = true
 	if err := r.ApplyConfigSnapshot(next); err != nil {
 		r.Close()
 		t.Fatal(err)
@@ -43,9 +108,6 @@ func TestUserAgentMossRealtimeApplyAndRestart(t *testing.T) {
 	r.Close()
 	if mode != useragent.Realtime || applied.RealtimeProviderType() != "moss" {
 		t.Fatalf("applied mode %q, provider %q", mode, applied.RealtimeProviderType())
-	}
-	if !applied.UseBackendAgentEffective() {
-		t.Fatal("switching to Moss disabled the configured backend agent")
 	}
 
 	restarted, err := NewUserAgent(applied)
@@ -786,7 +848,9 @@ func TestRuntimeLogCleanupProtectsItsExecutingConversation(t *testing.T) {
 func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		contentResponse("<tts>Drink water.</tts>Drink water!"), contentResponse("Time for another drink."),
+		contentResponse("<tts>Reminder.</tts>Drink water!"),
+		contentResponse("[tts]Time for another drink.[/tts]"),
+		contentResponse("Refill your bottle."),
 	}}
 	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
 	defer r.Close()
@@ -807,11 +871,14 @@ func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 	}
 	r.SetWorkerTasks(tasks)
 	routine := routines.Routine{ID: "water", SessionID: user.GetSessionID(), Task: "Remind me to drink water", RunAt: time.Now().UTC(), IntervalS: 60}
-	for _, want := range []string{"Drink water.", "Time for another drink."} {
+	for i, want := range []string{"Drink water!", "Time for another drink.", "Refill your bottle."} {
 		routine.LastRunAt = routine.RunAt
 		output, err := r.runRoutine(context.Background(), routine)
-		if err != nil || !strings.Contains(output, want) {
+		if err != nil || output != want {
 			t.Fatalf("output=%q err=%v", output, err)
+		}
+		if runtimeModelCallContains(model.messages[i], "<tts>") || runtimeModelCallContains(model.messages[i], "[tts]") {
+			t.Fatal("scheduled Worker inherited a speech prompt or replayed speech markup")
 		}
 		pending := q.ListPending()
 		if len(pending) != 1 {

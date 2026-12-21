@@ -6,17 +6,16 @@ import "strings"
 // it picks the colour, the icon, and whether a timer or progress bar shows.
 // All words the phone shows come with the stage from the board.
 const (
-	LiveActivityStageThinking    = "thinking"
-	LiveActivityStageActing      = "acting"
-	LiveActivityStageObserving   = "observing"
-	LiveActivityStageRecovering  = "recovering"
-	LiveActivityStageAnswering   = "answering"
-	LiveActivityStageWaitingApp  = "waiting_app"
-	LiveActivityStageWaitingUser = "waiting_user"
-	LiveActivityStageCompleted   = "completed"
-	LiveActivityStageFailed      = "failed"
-	LiveActivityStageCanceled    = "canceled"
-	LiveActivityStageCanceling   = "canceling"
+	LiveActivityStageThinking   = "thinking"
+	LiveActivityStageActing     = "acting"
+	LiveActivityStageObserving  = "observing"
+	LiveActivityStageRecovering = "recovering"
+	LiveActivityStageAnswering  = "answering"
+	LiveActivityStageWaitingApp = "waiting_app"
+	LiveActivityStageCompleted  = "completed"
+	LiveActivityStageFailed     = "failed"
+	LiveActivityStageCanceled   = "canceled"
+	LiveActivityStageCanceling  = "canceling"
 	// LiveActivityStageStandby is the idle snapshot: no task to show.
 	LiveActivityStageStandby = "standby"
 	// The phone enters its USB connection stages itself, in the words of the
@@ -65,7 +64,6 @@ var liveActivityStages = map[string]liveActivityStageCopy{
 	LiveActivityStageRecovering:   {title: liveActivityCopy{"操作受阻", "Action blocked"}, short: liveActivityCopy{"受阻", "Blocked"}},
 	LiveActivityStageAnswering:    {title: liveActivityCopy{"整理结果", "Preparing results"}, short: liveActivityCopy{"整理结果", "Summarize"}},
 	LiveActivityStageWaitingApp:   {title: liveActivityCopy{"打开 Aico App", "Open Aico App"}, short: liveActivityCopy{"点我跳转", "Open app"}},
-	LiveActivityStageWaitingUser:  {title: liveActivityCopy{"请你接管", "Your turn"}, short: liveActivityCopy{"请求接管", "Take over"}},
 	LiveActivityStageCompleted:    {title: liveActivityCopy{"任务完成", "Task completed"}, short: liveActivityCopy{"完成", "Done"}},
 	LiveActivityStageFailed:       {title: liveActivityCopy{"任务失败", "Task failed"}, short: liveActivityCopy{"失败", "Failed"}},
 	LiveActivityStageCanceled:     {title: liveActivityCopy{"已停止", "Stopped"}, short: liveActivityCopy{"已停止", "Stopped"}},
@@ -215,12 +213,6 @@ var liveActivityTools = map[string]liveActivityTool{
 		short: liveActivityCopy{"打开链接", "Link"},
 		step:  liveActivityCopy{"正在打开链接", "Opening link"},
 		done:  liveActivityCopy{"链接已打开", "Link opened"},
-	},
-	toolUserActionStep: {
-		stage: LiveActivityStageWaitingUser,
-		label: liveActivityCopy{"请你接管", "Your turn"},
-		short: liveActivityCopy{"请求接管", "Take over"},
-		step:  liveActivityCopy{"请在手机上继续操作", "Please take over on the phone"},
 	},
 	toolWaitForWakeup: {
 		stage: LiveActivityStageActing,

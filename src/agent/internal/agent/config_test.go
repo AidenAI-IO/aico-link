@@ -65,17 +65,6 @@ func TestVoiceModelConfigRejectsNonLoopbackPlaintextEndpoint(t *testing.T) {
 	}
 }
 
-func TestVoiceModelConfigDoesNotStrictlyValidateRealtimeProtocolAtBoot(t *testing.T) {
-	for _, cfg := range []VoiceModelConfig{
-		{Provider: "openai", APIKey: "key", RealtimeProtocol: "v2"},
-		{Provider: "gemini", APIKey: "key", RealtimeProtocol: "legacy"},
-	} {
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("voice protocol compatibility should be validated on config save, not boot: %v", err)
-		}
-	}
-}
-
 func TestVoiceModelConfigValidatesRealtimeProvider(t *testing.T) {
 	if err := (VoiceModelConfig{Provider: "unknown", APIKey: "key"}).Validate(); err == nil {
 		t.Fatal("expected unsupported realtime provider error")
@@ -157,9 +146,6 @@ provider = "speko"
 api_key = "secret"
 upstream_provider = "google"
 model = "gemini-live"
-turn_detection = "smart_turn"
-turn_detection_threshold = 0.25
-turn_detection_silence_ms = 900
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +154,7 @@ turn_detection_silence_ms = 900
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.VoiceModel.Model != "gemini-live" || runtime.VoiceModel.Voice != "" || runtime.VoiceModel.Region != "" || runtime.VoiceModel.TurnDetection != "" || runtime.VoiceModel.TurnDetectionThreshold != nil || runtime.VoiceModel.TurnDetectionSilenceMs != 0 {
+	if runtime.VoiceModel.Model != "gemini-live" || runtime.VoiceModel.Voice != "" || runtime.VoiceModel.Region != "" {
 		t.Fatalf("runtime Speko inherited Qwen defaults: %+v", runtime.VoiceModel)
 	}
 
@@ -177,7 +163,7 @@ turn_detection_silence_ms = 900
 		t.Fatal(err)
 	}
 	record := resolved.VoiceModelProviders["speko"]
-	if record.Model != "gemini-live" || record.Voice != "" || record.Region != "" || record.TurnDetection != "" || record.TurnDetectionThreshold != nil || record.TurnDetectionSilenceMs != 0 || resolved.VoiceModel.Model != "" {
+	if record.Model != "gemini-live" || record.Voice != "" || record.Region != "" || resolved.VoiceModel.Model != "" {
 		t.Fatalf("resolved Speko inherited Qwen defaults: selector=%+v record=%+v", resolved.VoiceModel, record)
 	}
 }
@@ -190,8 +176,8 @@ input_mode = "realtime"
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"
 api_key = "qwen-secret"
-model = "qwen-realtime"
-voice = "longanqian"
+model = "qwen-audio-3.1-realtime-flash"
+voice = "yunshu"
 region = "cn-beijing"
 
 [voice_settings.realtime.providers.speko-main]
@@ -217,7 +203,6 @@ endpoint = "wss://gateway.example/seed"
 
 [voice_settings.realtime]
 provider = %q
-use_backend_agent = true
 `
 	if err := os.WriteFile(path, []byte(fmt.Sprintf(config, "speko-main")), 0o600); err != nil {
 		t.Fatal(err)
@@ -230,14 +215,14 @@ use_backend_agent = true
 	if resolved.VoiceModel.Provider != "speko-main" {
 		t.Fatalf("resolved voice_model.provider = %q", resolved.VoiceModel.Provider)
 	}
-	if got := resolved.VoiceModelProviders["qwen-main"]; got.APIKey != "qwen-secret" || got.Model != "qwen-realtime" || got.Voice != "longanqian" {
+	if got := resolved.VoiceModelProviders["qwen-main"]; got.APIKey != "qwen-secret" || got.Model != "qwen-audio-3.1-realtime-flash" || got.Voice != "yunshu" {
 		t.Fatalf("saved Qwen record changed: %+v", got)
 	}
 	if got := resolved.VoiceModelProviders["speko-main"]; got.APIKey != "speko-secret" || got.Model != "grok-voice-latest" || got.Voice != "eve" {
 		t.Fatalf("saved Speko record changed: %+v", got)
 	}
-	if got := resolved.VoiceModelProviders["openai-gateway"]; got.RealtimeProtocol != "legacy" || got.Endpoint != "wss://gateway.example/v1/realtime" {
-		t.Fatalf("saved OpenAI compatibility record changed: %+v", got)
+	if got := resolved.VoiceModelProviders["openai-gateway"]; got.Model != "" || got.Voice != "" || got.Endpoint != "wss://gateway.example/v1/realtime" || got.APIKey != "openai-secret" {
+		t.Fatal("OpenAI Live migration must keep gateway and credential, not Realtime-only options")
 	}
 
 	runtime, err := LoadRuntimeConfig(path)
@@ -260,8 +245,8 @@ use_backend_agent = true
 	if runtime.InputModeOrDefault() != "realtime" || got.Provider != "volcengine" || got.APIKey != "speech-key" || got.Endpoint != "wss://gateway.example/seed" {
 		t.Fatal("runtime did not select the Seed speech record")
 	}
-	if got.Model != "" || got.Voice != "" || got.TurnDetection != "" || !runtime.RealtimeVoiceOnly() || !runtime.UseBackendAgentEffective() {
-		t.Fatal("Seed should keep native audio defaults and allow delegation without text input")
+	if got.Model != "" || got.Voice != "" || !runtime.RealtimeVoiceOnly() {
+		t.Fatal("Seed should keep native audio defaults without text input")
 	}
 }
 
@@ -2156,7 +2141,7 @@ turn_detection_silence_ms = 900
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.VoiceModel.Enabled() || cfg.VoiceModel.Model != "qwen-audio-3.0-realtime-plus" || cfg.VoiceModel.TurnDetection != "smart_turn" {
+	if !cfg.VoiceModel.Enabled() || cfg.VoiceModel.Model != defaultVoiceModelModel || cfg.VoiceModel.Voice != defaultVoiceModelVoice {
 		t.Fatalf("unexpected voice model config: %+v", cfg.VoiceModel)
 	}
 }

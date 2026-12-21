@@ -38,18 +38,17 @@ Agent 会合并状态变化引起的 Wake 通知，最多大约每 750 ms 发送
 - `thinking`、`acting`、`observing`、`answering`：任务正在执行。`observing` 涵盖截图及读取新截图的模型请求。纯文本模型请求会立即进入 `thinking`，而不是停留在上一个工具上。Realtime 和 Classic 模式下，`answering` 都显示“整理结果” / “Preparing results”，表示后台正在整理任务结果，不表示语音已经开始播放。
 - `recovering`：某个工具失败，任务仍在继续。不会显示错误文本，因为私密工具可能在错误中回显用户数据。
 - `waiting_app`：某个操作需要配套 App 位于前台。短状态显示 `点我跳转` / `Open app`，点击实时活动即可打开 Aico。
-- `waiting_user`：在 `request_user_action` 之后，转交说明会一直保持可见，直到用户接手，即使 Agent 回合已结束也是如此。
 - `completed` / `failed` / `canceled`：在现有实时活动中保留终态文本，而不是立即替换为待机状态。任务失败时显示固定说明（“任务没有完成，详情见 App” / “The task didn't finish; see the app”），不显示错误内容，原因与 `recovering` 相同。
 
-完成结果保留 30 秒。到期后，开发板发送合并 BLE Wake，并返回待命或下一个符合条件的任务。失败和已取消的结果最多保留五分钟。这些都是上限：新的活动会立即替换保留的 `completed`、`failed` 或 `canceled` 结果：新任务，或者用户的任意一轮输入，包括打字以及 Realtime、Classic 模式下的语音。因此对这轮输入的回复会在待命状态上播放。尚未解决的接管请求不会过期。
+完成结果保留 30 秒。到期后，开发板发送合并 BLE Wake，并返回待命或下一个符合条件的任务。失败和已取消的结果最多保留五分钟。这些都是上限：新的活动会立即替换保留的 `completed`、`failed` 或 `canceled` 结果：新任务，或者用户的任意一轮输入，包括打字以及 Realtime、Classic 模式下的语音。因此对这轮输入的回复会在待命状态上播放。
 
 App 维护返回入口时读取开发板当前快照，不再根据本地没有跟踪中的聊天就假定待命。刷新失败时保留现有显示。本地仅用于连接维护的更新不能覆盖任务或保留结果；原生更新队列也执行此规则，即使 JavaScript 错过了更新的板端状态也不会覆盖。确认物理断连时仍显示未连接。只有权威板端快照能将任务内容替换为待命。
 
-语音与任务进度相互独立。语音会话正在连接或运行时，`voice_active` 会在猫旁叠加小电话标记。Realtime 和 Classic 模式下，回复在手机上播放时，原生播放状态会将标记改为喇叭。只有 `standby` 会临时显示开发板的 `local_display.speaking_short`（“播报中” / “Speaking”）；任务步骤、保留的结果、接管请求和连接状态继续显示各自的文本。播放不改变任务的 `stage`、ID、计时或停止按钮。播放结束或被打断后，小组件显示最新的底层状态。可选的 `voice_playing` 标记属于 App 的 Activity 内容，不属于板端 API。语音开始和结束使用与任务变化相同的合并 BLE Wake；本机播放变化直接更新 ActivityKit，不依赖 JavaScript。
+语音与任务进度相互独立。语音会话正在连接或运行时，`voice_active` 会在猫旁叠加小电话标记。Realtime 和 Classic 模式下，回复在手机上播放时，原生播放状态会将标记改为喇叭。只有 `standby` 会临时显示开发板的 `local_display.speaking_short`（“播报中” / “Speaking”）；任务步骤、保留的结果和连接状态继续显示各自的文本。播放不改变任务的 `stage`、ID、计时或停止按钮。播放结束或被打断后，小组件显示最新的底层状态。可选的 `voice_playing` 标记属于 App 的 Activity 内容，不属于板端 API。语音开始和结束使用与任务变化相同的合并 BLE Wake；本机播放变化直接更新 ActivityKit，不依赖 JavaScript。
 
 待命时播放语音，展开态和锁屏可以显示本次回复前 160 个字符中的最多两行，替代通用的播报描述。Realtime 使用助手语音转写；Classic 使用送入 TTS 的文本。这是回复预览，不是逐字同步字幕。可选的 `playback_text` 消息通过本地语音连接传输；App 合并文本更新，并仅在播放期间填入 `voice_preview`。播放停止或被打断后移除可见文本。任务细节和保留结果始终优先，即使喇叭标记仍在显示。
 
-收起态和展开态顶部始终在左侧显示猫、电话标记和计时，右侧显示 `display.short`。展开态使用系统的 leading / trailing 区域避开摄像头。任务标题和有用的结果或接管说明放在下方。不单独显示跳转提示或重复的状态标题。
+收起态和展开态顶部始终在左侧显示猫、电话标记和计时，右侧显示 `display.short`。展开态使用系统的 leading / trailing 区域避开摄像头。任务标题和有用的结果放在下方。不单独显示跳转提示或重复的状态标题。
 
 在 iOS 17 及以上，展开态和锁屏右下角会按各操作的独立运行状态显示 44 pt 图标按钮：
 
@@ -58,7 +57,7 @@ App 维护返回入口时读取开发板当前快照，不再根据本地没有�
 
 Intent 在 App 进程内使用原生 USB 链路检查与 Keychain 鉴权，不需要将 App 切到前台，也不依赖 JavaScript。在网络请求或音频操作之前，App 先提交静默的本机处理中状态：对应按钮显示沙漏，任务取消显示“停止中”，隐藏旧操作的计时器，并禁用重复点击。旧快照不会覆盖处理中状态，且状态只作用于对应控制与任务 ID，不会提前宣告结束。本机语音释放与开发板请求并行执行。请求被接受后，App 获取开发板的权威组合快照；后台任务以 `canceling` 保持停止中，直到执行器真正退出，迟到的进度不会让它恢复执行状态。网络错误仅释放对应按钮的处理中状态，不会宣告成功。原生日志分别记录更新提交与请求接受的耗时；实际渲染时机由 iOS 决定。手机锁定时，iOS 可能要求先认证才能执行按钮。
 
-App 只在高价值的状态转换时请求一次性系统提醒：首次建立 USB ECM 连接、人工转交、恢复配套 App 到前台、完成和失败。普通的工具调用、进度变化和重复快照会静默更新。提醒按请求和状态转换去重；一个明确的新 USB 连接会话会获得新的连接事件 ID。
+App 只在高价值的状态转换时请求一次性系统提醒：首次建立 USB ECM 连接、恢复配套 App 到前台、完成和失败。普通的工具调用、进度变化和重复快照会静默更新。提醒按请求和状态转换去重；一个明确的新 USB 连接会话会获得新的连接事件 ID。
 
 在 App、Agent Web UI 或其他本地 Agent 入口启动的任务使用相同的快照和本地更新路径。
 
@@ -74,7 +73,6 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 | `recovering` | 操作受阻 / Action blocked | 受阻 / Blocked |
 | `answering` | 整理结果 / Preparing results | 整理结果 / Summarize |
 | `waiting_app` | 打开 Aico App / Open Aico App | 点我跳转 / Open app |
-| `waiting_user` | 请你接管 / Your turn | 请求接管 / Take over |
 | `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
 | `completed` | 任务完成 / Task completed | 完成 / Done |
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
@@ -142,7 +140,7 @@ App 按语言保留最新的 `local_display`，这是它唯一的一份文案。
 
 - `ready`：没有活动或保留任务，显示待命。
 - `running`：任务正在执行。
-- `needs_app`：用户必须在手机上操作（`waiting_app` 或 `waiting_user`）。
+- `needs_app`：配套 App 必须在前台（`waiting_app`）。
 - `completed`、`failed`、`canceled`：任务已结束。
 
 `display` 是手机显示的内容：
@@ -230,7 +228,7 @@ iOS App 可以选择设置 `LIVE_ACTIVITY_PHONE_ID`。为空时，原生层会�
 2. 通过 USB 连接手机，确认它可以访问 `http://192.168.42.1:8080/api/live-activity/current`。
 3. 将 App 切到后台，确认已存在待命实时活动：标题为 `Aico`，短词随 Agent 语言为 `待命` 或 `Ready`。
 4. 从 Agent Web UI 启动一个任务，确认卡片在不重新打开 App 的情况下变为 `running`。
-5. 触发 `request_user_action`，确认卡片只提醒一次、显示建议操作，并在 Agent 轮次停止后保持在转交状态。
+5. 尝试一项需要登录的任务，确认卡片显示最终操作说明，任务不再运行。
 6. 确认完成和失败的文本保持可见并只提醒一次；普通的进度和工具更新不得触发提醒。
 7. 检查 App 和 Agent 日志中的 `live_activity` Wake 投递和本地开发板同步记录。
 8. 从回环地址和 USB ECM 子网之外查询 `/api/live-activity/current`，确认请求被以 HTTP `403` 拒绝。

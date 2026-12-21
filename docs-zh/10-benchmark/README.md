@@ -282,7 +282,7 @@ Docker 网桥网关接口上；模拟器的 Web UI 仅在服务内部使用。�
 ```json
 "skills_fingerprint": {
   "sha256": "...",
-  "skills": {"device-operator": "..."},
+  "skills": {"device-cli": "..."},
   "source": "worker-config"
 }
 ```

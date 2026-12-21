@@ -11,17 +11,17 @@ import (
 	"image/jpeg"
 	"math"
 	"strconv"
+	"time"
+
+	"aico-agent/internal/agent/screenprovider"
+	"aico-agent/internal/logging"
 )
 
 // uiGroundingElement is one Set-of-Mark element reported to the model. The
 // screenshot tool reports it in touch_gesture's native normalized 0-1000
 // coordinates; under the visual coordinate protocol it is converted to
 // screenshot pixels, as touch_gesture's own arguments are.
-type uiGroundingElement struct {
-	ID     int        `json:"id"`
-	Center [2]float64 `json:"center"`
-	Box    [4]float64 `json:"box"`
-}
+type uiGroundingElement = screenprovider.GroundedElement
 
 // screenshotGrounding is the grounding field of a screenshot result. It is
 // set only when grounding was requested: either the marked elements or the
@@ -41,23 +41,49 @@ var somColors = []color.RGBA{
 // groundScreenshot detects interface components on a JPEG screenshot and
 // returns the JPEG with numbered Set-of-Mark boxes drawn on it, plus the
 // elements in the same pixel space and numbering.
-func groundScreenshot(ctx context.Context, grounder uiGrounder, jpegData []byte) ([]byte, []uiGroundingElement, error) {
-	img, err := jpeg.Decode(bytes.NewReader(jpegData))
+func groundScreenshot(ctx context.Context, grounder uiGrounder, renderer *screenprovider.Fallback, jpegData []byte) ([]byte, []uiGroundingElement, error) {
+	start := time.Now()
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(jpegData))
 	if err != nil {
 		return nil, nil, fmt.Errorf("decode screenshot: %w", err)
 	}
-	canvas := image.NewRGBA(image.Rect(0, 0, img.Bounds().Dx(), img.Bounds().Dy()))
-	draw.Draw(canvas, canvas.Bounds(), img, img.Bounds().Min, draw.Src)
-	width, height := canvas.Bounds().Dx(), canvas.Bounds().Dy()
-
-	rgb := make([]byte, width*height*3)
-	for i, j := 0, 0; i < len(canvas.Pix); i, j = i+4, j+3 {
-		copy(rgb[j:j+3], canvas.Pix[i:i+3])
+	width, height := cfg.Width, cfg.Height
+	bounds := image.Rect(0, 0, width, height)
+	var canvas *image.RGBA
+	decode := func() error {
+		img, err := jpeg.Decode(bytes.NewReader(jpegData))
+		if err != nil {
+			return fmt.Errorf("decode screenshot: %w", err)
+		}
+		canvas = image.NewRGBA(bounds)
+		draw.Draw(canvas, bounds, img, img.Bounds().Min, draw.Src)
+		return nil
 	}
-	boxes, err := grounder.Detect(ctx, rgb, width, height)
+	var boxes []uiElementBox
+	err = errGroundingRGBOnly
+	nativeSize := width <= 2048 && height <= 2048 && width*height <= 1920*1080 && len(jpegData) <= 4<<20
+	if helper, ok := grounder.(*helperUIGrounder); ok && nativeSize {
+		boxes, err = helper.detect(ctx, jpegData, width, height, true)
+	}
+	if err == errGroundingRGBOnly {
+		if err := decode(); err != nil {
+			return nil, nil, err
+		}
+		rgb := make([]byte, width*height*3)
+		for i, j := 0, 0; i < len(canvas.Pix); i, j = i+4, j+3 {
+			copy(rgb[j:j+3], canvas.Pix[i:i+3])
+		}
+		boxes, err = grounder.Detect(ctx, rgb, width, height)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
+	detected := time.Now()
+	nativeRender := false
+	defer func() {
+		logging.Infof("agent", "ui_grounding", "grounding_timing: detect_ms=%d render_ms=%d native_render=%t total_ms=%d",
+			detected.Sub(start).Milliseconds(), time.Since(detected).Milliseconds(), nativeRender, time.Since(start).Milliseconds())
+	}()
 	boxes = dropScreenSizedBoxes(boxes, width, height)
 
 	elements := make([]uiGroundingElement, len(boxes))
@@ -66,7 +92,7 @@ func groundScreenshot(ctx context.Context, grounder uiGrounder, jpegData []byte)
 		rect := image.Rect(
 			int(math.Floor(box.X1)), int(math.Floor(box.Y1)),
 			int(math.Ceil(box.X2)), int(math.Ceil(box.Y2)),
-		).Intersect(canvas.Bounds())
+		).Intersect(bounds)
 		rects[i] = rect
 		elements[i] = uiGroundingElement{
 			ID:     i + 1,
@@ -74,14 +100,41 @@ func groundScreenshot(ctx context.Context, grounder uiGrounder, jpegData []byte)
 			Box:    [4]float64{float64(rect.Min.X), float64(rect.Min.Y), float64(rect.Max.X), float64(rect.Max.Y)},
 		}
 	}
+	var ops []screenprovider.GroundingRect
+	fill := func(rect image.Rectangle, c color.RGBA) {
+		if rect = rect.Intersect(bounds); !rect.Empty() {
+			ops = append(ops, screenprovider.GroundingRect{Bounds: rect, Color: c})
+		}
+	}
 	// Outlines first, then tags, so later outlines do not cross earlier labels.
 	for i, rect := range rects {
-		drawSoMOutline(canvas, rect, somColors[i%len(somColors)])
+		drawSoMOutline(fill, rect, somColors[i%len(somColors)])
 	}
 	for i, rect := range rects {
-		drawSoMTag(canvas, rect, strconv.Itoa(i+1), somColors[i%len(somColors)])
+		drawSoMTag(fill, bounds, rect, strconv.Itoa(i+1), somColors[i%len(somColors)])
 	}
-
+	if len(ops) == 0 {
+		return jpegData, elements, nil
+	}
+	if renderer != nil && nativeSize {
+		marked, err := renderer.RenderGrounding(ctx, jpegData, width, height, ops)
+		if err == nil {
+			nativeRender = true
+			return marked, elements, nil
+		}
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		logging.Warnf("agent", "ui_grounding", "render locally: %v", err)
+	}
+	if canvas == nil {
+		if err := decode(); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, op := range ops {
+		draw.Draw(canvas, op.Bounds, image.NewUniform(op.Color), image.Point{}, draw.Src)
+	}
 	var out bytes.Buffer
 	if err := jpeg.Encode(&out, canvas, &jpeg.Options{Quality: screenshotJPEGQuality}); err != nil {
 		return nil, nil, fmt.Errorf("encode grounded screenshot: %w", err)
@@ -108,7 +161,7 @@ func dropScreenSizedBoxes(boxes []uiElementBox, width, height int) []uiElementBo
 }
 
 // drawSoMOutline draws a two-pixel outline just inside rect.
-func drawSoMOutline(img *image.RGBA, rect image.Rectangle, c color.RGBA) {
+func drawSoMOutline(fill func(image.Rectangle, color.RGBA), rect image.Rectangle, c color.RGBA) {
 	const thickness = 2
 	if rect.Empty() {
 		return
@@ -118,14 +171,11 @@ func drawSoMOutline(img *image.RGBA, rect image.Rectangle, c color.RGBA) {
 		if inner.Empty() {
 			return
 		}
-		for x := inner.Min.X; x < inner.Max.X; x++ {
-			img.SetRGBA(x, inner.Min.Y, c)
-			img.SetRGBA(x, inner.Max.Y-1, c)
-		}
-		for y := inner.Min.Y; y < inner.Max.Y; y++ {
-			img.SetRGBA(inner.Min.X, y, c)
-			img.SetRGBA(inner.Max.X-1, y, c)
-		}
+		x0, y0, x1, y1 := inner.Min.X, inner.Min.Y, inner.Max.X, inner.Max.Y
+		fill(image.Rect(x0, y0, x1, y0+1), c)
+		fill(image.Rect(x0, y1-1, x1, y1), c)
+		fill(image.Rect(x0, y0, x0+1, y1), c)
+		fill(image.Rect(x1-1, y0, x1, y1), c)
 	}
 }
 
@@ -139,24 +189,23 @@ var somDigits = [10][5]uint8{
 // outside the box, so it does not cover the control's own text or icon.
 // At the top edge of the screen, where there is no room above, it goes
 // inside the corner instead.
-func drawSoMTag(img *image.RGBA, rect image.Rectangle, label string, c color.RGBA) {
+func drawSoMTag(fill func(image.Rectangle, color.RGBA), bounds, rect image.Rectangle, label string, c color.RGBA) {
 	if rect.Empty() {
 		return
 	}
 	const padding = 1
 	// About 1.5% of the shorter side per digit height: 10 px on a 497 px
 	// wide phone, 15 px or more on a full-resolution one.
-	scale := max(2, min(img.Bounds().Dx(), img.Bounds().Dy())/330)
+	scale := max(2, min(bounds.Dx(), bounds.Dy())/330)
 	w, h := len(label)*4*scale-scale+2*padding, 5*scale+2*padding
 	origin := image.Pt(rect.Min.X, rect.Min.Y-h)
-	if origin.Y < img.Bounds().Min.Y {
+	if origin.Y < bounds.Min.Y {
 		origin = rect.Min
 	}
-	bounds := img.Bounds()
 	origin.X = min(max(origin.X, bounds.Min.X), bounds.Max.X-w)
 	origin.Y = min(max(origin.Y, bounds.Min.Y), bounds.Max.Y-h)
 	tag := image.Rect(origin.X, origin.Y, origin.X+w, origin.Y+h).Intersect(bounds)
-	draw.Draw(img, tag, image.NewUniform(c), image.Point{}, draw.Src)
+	fill(tag, c)
 
 	ink := color.RGBA{0x11, 0x11, 0x11, 0xFF}
 	x := origin.X + padding
@@ -168,7 +217,7 @@ func drawSoMTag(img *image.RGBA, rect image.Rectangle, label string, c color.RGB
 					continue
 				}
 				dot := image.Rect(x+col*scale, origin.Y+padding+row*scale, x+(col+1)*scale, origin.Y+padding+(row+1)*scale)
-				draw.Draw(img, dot.Intersect(bounds), image.NewUniform(ink), image.Point{}, draw.Src)
+				fill(dot, ink)
 			}
 		}
 		x += 4 * scale

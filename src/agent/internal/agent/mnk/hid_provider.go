@@ -49,6 +49,15 @@ type HIDProvider struct {
 	// gate optionally wraps keyboard/pointer writes for iOS absolute isolation.
 	gate ProfileGate
 
+	// Live pointer state is protected by dragMu, like persistent drags.
+	livePointerActive bool
+	livePointerButton string
+	livePointerDownAt time.Time
+	livePointerX      int
+	livePointerY      int
+	livePinch         bool
+	livePinchPoints   [2][2]int
+
 	// dragMu protects the contact intentionally held across drag_start and
 	// drag_release tool calls.
 	dragMu     sync.Mutex
@@ -133,16 +142,19 @@ func (p *HIDProvider) Click(ctx context.Context, x, y float64, button string, ho
 		return err
 	}
 	return runPointerGate(p.gate, ctx, func() error {
-		return p.clickLocked(x, y, button, holdMs)
+		return p.clickLocked(ctx, x, y, button, holdMs)
 	})
 }
 
-func (p *HIDProvider) clickLocked(x, y float64, button string, holdMs int) error {
+func (p *HIDProvider) clickLocked(ctx context.Context, x, y float64, button string, holdMs int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := p.validateCoordinate(x, y); err != nil {
 		return err
 	}
 
-	absX, absY, err := p.normalizedToAbsolute(x, y)
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 	if err != nil {
 		return err
 	}
@@ -166,11 +178,13 @@ func (p *HIDProvider) clickLocked(x, y float64, button string, holdMs int) error
 		return err
 	}
 
-	// Hold
-	time.Sleep(time.Duration(holdMs) * time.Millisecond)
-
-	// Release with repetition for touchscreen mode
-	return p.releasePointerRepeated(absX, absY)
+	// Canceling a remote hold must still lift the contact before returning.
+	holdErr := waitForContext(ctx, time.Duration(holdMs)*time.Millisecond)
+	releaseErr := p.releasePointerRepeated(absX, absY)
+	if holdErr != nil {
+		return holdErr
+	}
+	return releaseErr
 }
 
 // DoubleClick performs two clicks in rapid succession.
@@ -179,11 +193,13 @@ func (p *HIDProvider) DoubleClick(ctx context.Context, x, y float64, button stri
 		return err
 	}
 	return runPointerGate(p.gate, ctx, func() error {
-		if err := p.clickLocked(x, y, button, 0); err != nil {
+		if err := p.clickLocked(ctx, x, y, button, 0); err != nil {
 			return err
 		}
-		time.Sleep(time.Duration(defaultDoubleClickPauseMs) * time.Millisecond)
-		return p.clickLocked(x, y, button, 0)
+		if err := waitForContext(ctx, time.Duration(defaultDoubleClickPauseMs)*time.Millisecond); err != nil {
+			return err
+		}
+		return p.clickLocked(ctx, x, y, button, 0)
 	})
 }
 
@@ -215,6 +231,9 @@ func (p *HIDProvider) SwipeWithOptions(ctx context.Context, path [][2]float64, b
 func (p *HIDProvider) DragStart(ctx context.Context, x, y float64, button string) error {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()
+	if p.livePointerActive {
+		return InvalidArguments("a live pointer is down; release it in the preview before starting a drag")
+	}
 	if p.dragActive {
 		return InvalidArguments("drag_start is already active; call drag_release before starting another drag")
 	}
@@ -223,11 +242,11 @@ func (p *HIDProvider) DragStart(ctx context.Context, x, y float64, button string
 	}
 	start := Point{X: x, Y: y}
 	activation := dragActivationPoint(start)
-	startX, startY, err := p.normalizedToAbsolute(start.X, start.Y)
+	startX, startY, err := p.normalizedToAbsoluteInContext(ctx, start.X, start.Y)
 	if err != nil {
 		return err
 	}
-	activationX, activationY, err := p.normalizedToAbsolute(activation.X, activation.Y)
+	activationX, activationY, err := p.normalizedToAbsoluteInContext(ctx, activation.X, activation.Y)
 	if err != nil {
 		return err
 	}
@@ -291,7 +310,7 @@ func (p *HIDProvider) DragRelease(ctx context.Context, x, y float64) error {
 	if err := p.validateCoordinate(x, y); err != nil {
 		return err
 	}
-	targetX, targetY, err := p.normalizedToAbsolute(x, y)
+	targetX, targetY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 	if err != nil {
 		return err
 	}
@@ -330,7 +349,12 @@ func (p *HIDProvider) DragActive() bool {
 }
 
 func (p *HIDProvider) rejectActiveDrag(operation string) error {
-	if p.DragActive() {
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if p.livePointerActive {
+		return InvalidArgumentsf("a live pointer is down; release it in the preview before %s", operation)
+	}
+	if p.dragActive {
 		return InvalidArgumentsf("drag_start is active; call drag_release before %s", operation)
 	}
 	return nil
@@ -389,7 +413,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 				if action.Point == nil {
 					return releaseOnError(InvalidArgumentsf("touch action %d move_to requires point", index))
 				}
-				absX, absY, err := p.normalizedToAbsolute(action.Point.X, action.Point.Y)
+				absX, absY, err := p.normalizedToAbsoluteInContext(ctx, action.Point.X, action.Point.Y)
 				if err != nil {
 					return releaseOnError(InvalidArgumentsf("touch action %d: %v", index, err))
 				}
@@ -414,7 +438,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 				absX, absY := currentX, currentY
 				if action.Point != nil {
 					var err error
-					absX, absY, err = p.normalizedToAbsolute(action.Point.X, action.Point.Y)
+					absX, absY, err = p.normalizedToAbsoluteInContext(ctx, action.Point.X, action.Point.Y)
 					if err != nil {
 						return releaseOnError(InvalidArgumentsf("touch action %d: %v", index, err))
 					}
@@ -436,7 +460,7 @@ func (p *HIDProvider) TouchActions(ctx context.Context, actions []TouchAction) e
 					return releaseOnError(InvalidArgumentsf("touch action %d touch_up without an active contact", index))
 				}
 				if action.Point != nil {
-					absX, absY, err := p.normalizedToAbsolute(action.Point.X, action.Point.Y)
+					absX, absY, err := p.normalizedToAbsoluteInContext(ctx, action.Point.X, action.Point.Y)
 					if err != nil {
 						return releaseOnError(InvalidArgumentsf("touch action %d: %v", index, err))
 					}
@@ -559,7 +583,7 @@ func (p *HIDProvider) swipeLockedWithOptions(ctx context.Context, path [][2]floa
 	// Convert path to absolute coordinates
 	absPath := make([][2]int, len(path))
 	for i, point := range path {
-		absX, absY, err := p.normalizedToAbsolute(point[0], point[1])
+		absX, absY, err := p.normalizedToAbsoluteInContext(ctx, point[0], point[1])
 		if err != nil {
 			return InvalidArgumentsf("failed to convert point %d: %v", i, err)
 		}
@@ -598,7 +622,7 @@ func (p *HIDProvider) swipeLockedWithOptions(ctx context.Context, path [][2]floa
 			previous--
 		}
 		tailStart := releaseTailStart(Point{path[previous][0], path[previous][1]}, Point{path[last][0], path[last][1]})
-		x, y, convertErr := p.normalizedToAbsolute(tailStart.X, tailStart.Y)
+		x, y, convertErr := p.normalizedToAbsoluteInContext(ctx, tailStart.X, tailStart.Y)
 		if convertErr != nil {
 			_ = p.releasePointerRepeated(absPath[0][0], absPath[0][1])
 			return convertErr
@@ -762,13 +786,160 @@ func (p *HIDProvider) Move(ctx context.Context, x, y float64) error {
 			return InvalidArguments("move is unsupported in direct-touch mode (touchscreen or touchpad have no hover); use touch_gesture")
 		}
 
-		absX, absY, err := p.normalizedToAbsolute(x, y)
+		absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 		if err != nil {
 			return err
 		}
 
 		return p.movePointer(absX, absY, 0)
 	})
+}
+
+// PointerDown presses a mouse button at the event's current screen position.
+func (p *HIDProvider) PointerDown(ctx context.Context, x, y float64, button string) error {
+	if err := p.validateCoordinate(x, y); err != nil {
+		return err
+	}
+	button = strings.ToLower(strings.TrimSpace(button))
+	if err := validatePointerButton(button); err != nil {
+		return err
+	}
+	if (p.touchscreen || p.touchpad) && button == ButtonMiddle {
+		return InvalidArguments("middle button is unavailable in direct-touch mode")
+	}
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if p.livePointerActive || p.dragActive {
+		return InvalidArguments("a remote pointer button is already down")
+	}
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
+	if err != nil {
+		return err
+	}
+	err = runPointerGate(p.gate, ctx, func() error {
+		// Position the absolute cursor first so pressing at the same coordinate
+		// does not turn the initial move into an unintended drag.
+		if !p.touchscreen && !p.touchpad {
+			if err := p.movePointer(absX, absY, 0); err != nil {
+				return err
+			}
+		}
+		// Mark before writing: even a partial/failed press needs cleanup.
+		p.livePointerActive = true
+		p.livePointerButton = button
+		p.livePointerX, p.livePointerY = absX, absY
+		if err := p.pressPointer(absX, absY, p.mouseButtonByte(button)); err != nil {
+			return err
+		}
+		p.livePointerDownAt = time.Now()
+		return nil
+	})
+	if err != nil && p.livePointerActive {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = runPointerGate(p.gate, cleanup, func() error {
+			if releaseErr := p.releasePointerRepeated(absX, absY); releaseErr != nil {
+				return releaseErr
+			}
+			p.clearLivePointerLocked()
+			return nil
+		})
+	}
+	return err
+}
+
+// PointerMove forwards a native movement while retaining the active button.
+func (p *HIDProvider) PointerMove(ctx context.Context, x, y float64) error {
+	if err := p.validateCoordinate(x, y); err != nil {
+		return err
+	}
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if !p.livePointerActive || p.livePinch {
+		return InvalidArguments("remote pointer move requires a button to be down")
+	}
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
+	if err != nil {
+		return err
+	}
+	if err := runPointerGate(p.gate, ctx, func() error {
+		return p.movePointer(absX, absY, p.mouseButtonByte(p.livePointerButton))
+	}); err != nil {
+		return err
+	}
+	p.livePointerX, p.livePointerY = absX, absY
+	return nil
+}
+
+// PointerUp releases the currently pressed button at its final coordinate.
+func (p *HIDProvider) PointerUp(ctx context.Context, x, y float64) error {
+	if err := p.validateCoordinate(x, y); err != nil {
+		return err
+	}
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if !p.livePointerActive || p.livePinch {
+		return InvalidArguments("remote pointer up requires a button to be down")
+	}
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
+	if err != nil {
+		return err
+	}
+	// A digitizer has no secondary button. Its conventional context action is
+	// a long press; absolute mouse profiles keep the real right-button bit.
+	minimumHold := time.Duration(p.tapHoldMs) * time.Millisecond
+	if (p.touchscreen || p.touchpad) && p.livePointerButton == ButtonRight {
+		minimumHold = 600 * time.Millisecond
+	}
+	if err := runPointerGate(p.gate, ctx, func() error {
+		moveErr := p.movePointer(absX, absY, p.mouseButtonByte(p.livePointerButton))
+		if moveErr == nil {
+			p.livePointerX, p.livePointerY = absX, absY
+		}
+		holdErr := waitForContext(ctx, time.Until(p.livePointerDownAt.Add(minimumHold)))
+		releaseErr := p.releasePointerRepeated(p.livePointerX, p.livePointerY)
+		if releaseErr == nil {
+			p.clearLivePointerLocked()
+		}
+		if moveErr != nil {
+			return moveErr
+		}
+		if holdErr != nil {
+			return holdErr
+		}
+		return releaseErr
+	}); err != nil {
+		return err
+	}
+	p.clearLivePointerLocked()
+	return nil
+}
+
+// PointerCancel releases at the last accepted position, including when the
+// browser connection or page disappears while a button is held.
+func (p *HIDProvider) PointerCancel(ctx context.Context) error {
+	p.dragMu.Lock()
+	defer p.dragMu.Unlock()
+	if !p.livePointerActive {
+		return nil
+	}
+	if p.livePinch {
+		return p.releasePinchLocked(ctx)
+	}
+	if err := runPointerGate(p.gate, ctx, func() error {
+		return p.releasePointerRepeated(p.livePointerX, p.livePointerY)
+	}); err != nil {
+		return err
+	}
+	p.clearLivePointerLocked()
+	return nil
+}
+
+func (p *HIDProvider) clearLivePointerLocked() {
+	p.livePointerActive = false
+	p.livePointerButton = ""
+	p.livePointerX, p.livePointerY = 0, 0
+	p.livePinch = false
 }
 
 // Scroll sends wheel/scroll input.
@@ -810,6 +981,10 @@ func (p *HIDProvider) validateCoordinate(x, y float64) error {
 }
 
 func (p *HIDProvider) normalizedToAbsolute(x, y float64) (int, int, error) {
+	return p.normalizedToAbsoluteInContext(context.Background(), x, y)
+}
+
+func (p *HIDProvider) normalizedToAbsoluteInContext(ctx context.Context, x, y float64) (int, int, error) {
 	// Handles active_area for de-blackbarring and touchscreen vs absolute mode
 	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) {
 		return 0, 0, InvalidArguments("coordinates must be finite")
@@ -820,31 +995,44 @@ func (p *HIDProvider) normalizedToAbsolute(x, y float64) (int, int, error) {
 
 	// The touchpad's logical range covers the phone screen itself, not the
 	// HDMI frame, so black bars around the mirrored phone do not matter.
+	mapping, pinned := ctx.Value(coordinateMappingKey{}).(CoordinateMapping)
 	if p.touchpad {
-		px, py := p.TouchpadTurn().ToPanel(x, y)
+		turn := p.TouchpadTurn()
+		if pinned && mapping.TouchpadTurn != nil {
+			turn = *mapping.TouchpadTurn
+		}
+		px, py := turn.ToPanel(x, y)
 		return TouchpadPoint(px, py)
 	}
 
-	// Try to use active_area from screen state
-	if p.screenState != nil {
-		if width, height, active, age, ok := p.screenState.ActiveAreaWithAge(); ok && age < screenDimensionsStaleAfter && active.Valid {
-			activePixelX := (clampFloat(x, 0, 1000) / 1000.0) * float64(active.Width-1)
-			activePixelY := (clampFloat(y, 0, 1000) / 1000.0) * float64(active.Height-1)
+	// A remote gesture uses its displayed frame throughout, even if a
+	// concurrent screenshot replaces the shared calibration during a hold.
+	width, height, active := mapping.Width, mapping.Height, mapping.Active
+	if !pinned && p.screenState != nil {
+		var age time.Duration
+		var ok bool
+		width, height, active, age, ok = p.screenState.ActiveAreaWithAge()
+		if !ok || age >= screenDimensionsStaleAfter {
+			active.Valid = false
+		}
+	}
+	if active.Valid && width > 0 && height > 0 {
+		activePixelX := (clampFloat(x, 0, 1000) / 1000.0) * float64(active.Width-1)
+		activePixelY := (clampFloat(y, 0, 1000) / 1000.0) * float64(active.Height-1)
 
-			if p.touchscreen {
-				// Touchscreen mode: project to active_area, then scale against full frame
-				fullFramePixelX := float64(active.X) + activePixelX
-				fullFramePixelY := float64(active.Y) + activePixelY
-				absX := scalePixelToAbsolute(fullFramePixelX, width)
-				absY := scalePixelToAbsolute(fullFramePixelY, height)
-				return absX, absY, nil
-			}
-
-			// Absolute mouse mode: scale within active_area coordinate system
-			absX := activeLocalAxisToAbsolute(activePixelX, active.X, active.Width, width)
-			absY := activeLocalAxisToAbsolute(activePixelY, active.Y, active.Height, height)
+		if p.touchscreen {
+			// Touchscreen mode: project to active_area, then scale against full frame
+			fullFramePixelX := float64(active.X) + activePixelX
+			fullFramePixelY := float64(active.Y) + activePixelY
+			absX := scalePixelToAbsolute(fullFramePixelX, width)
+			absY := scalePixelToAbsolute(fullFramePixelY, height)
 			return absX, absY, nil
 		}
+
+		// Absolute mouse mode: scale within active_area coordinate system
+		absX := activeLocalAxisToAbsolute(activePixelX, active.X, active.Width, width)
+		absY := activeLocalAxisToAbsolute(activePixelY, active.Y, active.Height, height)
+		return absX, absY, nil
 	}
 
 	// Fallback: simple linear mapping
@@ -1067,6 +1255,10 @@ func (p *HIDProvider) TouchpadTurn() TouchpadTurn {
 	return p.touchpadTurn
 }
 
+// IsTouchpad reports whether this HID provider uses the iOS touchpad profile.
+// Ordinary mouse/touchscreen providers also expose the direction methods.
+func (p *HIDProvider) IsTouchpad() bool { return p.touchpad }
+
 // TouchpadTurnProvider is implemented by providers whose pointer is the iOS
 // touchpad.
 type TouchpadTurnProvider interface {
@@ -1086,7 +1278,7 @@ func (p *HIDProvider) HoldTouch(ctx context.Context, x, y float64, during func()
 	if err := p.validateCoordinate(x, y); err != nil {
 		return err
 	}
-	absX, absY, err := p.normalizedToAbsolute(x, y)
+	absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
 	if err != nil {
 		return err
 	}
@@ -1357,8 +1549,19 @@ func (p *HIDProvider) Close() {
 func (p *HIDProvider) CheckConfigReload() error {
 	p.dragMu.Lock()
 	defer p.dragMu.Unlock()
+	if p.livePointerActive {
+		return fmt.Errorf("wait for live pointer release recovery before applying input configuration")
+	}
 	if p.dragActive {
 		return fmt.Errorf("finish drag_release before applying input configuration")
 	}
 	return nil
+}
+
+// PointerRightClickMode describes the secondary-button behavior of this profile.
+func (p *HIDProvider) PointerRightClickMode() string {
+	if p.touchscreen || p.touchpad {
+		return "long_press"
+	}
+	return "native"
 }

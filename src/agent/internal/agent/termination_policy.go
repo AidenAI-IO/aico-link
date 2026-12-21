@@ -195,7 +195,7 @@ type TerminationPolicy struct {
 
 	lastToolName     string
 	deviceNoEffect   int
-	lastDeviceScreen image.Image
+	lastDeviceScreen *progressFrame
 }
 
 func NewTerminationPolicy(cfg TerminationPolicyConfig) *TerminationPolicy {
@@ -265,8 +265,9 @@ func (p *TerminationPolicy) RecordParseFailure() TerminationDecision {
 // frame of their own, so a chain can advance the counter only once.
 type deviceCLIProgress struct {
 	started, pointerStarted, dragHeld bool
-	baseline                          image.Image
+	baselineJPEG                      []byte
 	finalJPEG                         []byte
+	baseline, final                   progressSample
 	pointerBefore, pointerAfter, tap  *normalizedPoint
 }
 
@@ -316,22 +317,11 @@ func (p *TerminationPolicy) observeDeviceCLI(result *ToolResult) TerminationDeci
 		return TerminationDecision{}
 	}
 	start := time.Now()
-	after, err := jpeg.Decode(bytes.NewReader(progress.finalJPEG))
-	if err != nil {
-		p.lastDeviceScreen = nil
-		return TerminationDecision{}
-	}
-	before := progress.baseline
-	if before == nil {
-		before = p.lastDeviceScreen
-	}
-	p.lastDeviceScreen = after
-	excluded := pointerExclusionRects(after.Bounds(), progress.pointerBefore, progress.pointerAfter)
-	ratio, ok := screenshotProgressChangeRatio(before, after, excluded)
+	ratio, feedback, ok := progress.compare(p.lastDeviceScreen)
+	p.lastDeviceScreen = &progressFrame{progress.finalJPEG, progress.final}
 	if !ok {
 		return TerminationDecision{}
 	}
-	feedback, _ := tapFeedbackDiff(before, after, progress.tap)
 	changed := ratio > 0 || feedback > tapFeedbackLumaThreshold
 	result.deviceFrame.Result.ScreenChanged = &changed
 	// A delayed transition observed by look/wait resolves a previous stall.
@@ -460,7 +450,7 @@ func (p *TerminationPolicy) afterUIAction(signature string, screen image.Image, 
 	if p.uiRepeatStreak == 2 {
 		return TerminationDecision{
 			Tier:   p.tier,
-			Notice: "Loop guard: the same UI action was repeated and the screen stayed identical. Do not repeat it again; inspect the screenshot, try a different target or approach, or call request_user_action if blocked.",
+			Notice: "Loop guard: the same UI action was repeated and the screen stayed identical. Do not repeat it again; inspect the screenshot, try a different target or approach, or stop and explain what the user needs to do if blocked.",
 		}
 	}
 	return p.interventionDecision()
@@ -530,9 +520,9 @@ func (p *TerminationPolicy) interventionDecision() TerminationDecision {
 func (p *TerminationPolicy) noticeForTier(tier InterventionTier) string {
 	switch tier {
 	case TierSoftNotice:
-		return "Loop guard: recent tool calls are repeating without new results. Change strategy, verify with observation tools, give your final answer with the evidence you have, or call request_user_action if only the user can unblock the task on the device."
+		return "Loop guard: recent tool calls are repeating without new results. Change strategy, verify with observation tools, or give your final answer with the evidence you have and any steps the user must take on the device."
 	case TierFinalWarning:
-		return "Loop guard: tool calls are still repeating without new results. Change strategy now, give your final answer with the evidence you have, or call request_user_action if only the user can unblock the task on the device."
+		return "Loop guard: tool calls are still repeating without new results. Change strategy now or give your final answer with the evidence you have and any steps the user must take on the device."
 	default:
 		return ""
 	}
@@ -563,7 +553,7 @@ func formatLoopGuardStopMessage(decision TerminationDecision, lastTool string) s
 	if lastTool != "" {
 		parts = append(parts, fmt.Sprintf("Most recent tool: %s.", lastTool))
 	}
-	parts = append(parts, "Please review the current screen, try a different approach, or request human handoff.")
+	parts = append(parts, "Please review the current screen, try a different approach, or explain what the user needs to do.")
 	return strings.Join(parts, " ")
 }
 

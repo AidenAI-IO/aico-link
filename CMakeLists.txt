@@ -93,6 +93,8 @@ add_library(aico STATIC
     src/aico_log.cpp
     src/aico_sdk.cpp
     src/rockit_system.cpp
+    src/rockit_venc_channel.cpp
+    src/frame_video_encoder.cpp
     src/service_status.cpp
     src/uds_message.cpp
     src/uds_client.cpp
@@ -100,9 +102,13 @@ add_library(aico STATIC
     src/frame_ipc.cpp
     src/frame_capture_manager.cpp
     src/frame_camera_capture_source.cpp
+    src/frame_dma_buffer.cpp
     src/rk628_hdmi_mode.cpp
+    src/rk628_signal_diagnostics.cpp
     src/frame_layout.cpp
     src/frame_processing.cpp
+    src/frame_grounding.cpp
+    src/ui_grounding/grounding_jpeg.c
     src/frame_ring_buffer.cpp
     src/frame_service_client.cpp
     src/frame_service_protocol.cpp
@@ -110,8 +116,6 @@ add_library(aico STATIC
     src/audio_service_protocol.cpp
     src/audio_volume_state.cpp
     src/audio_record_session.cpp
-    src/audio_denoiser.cpp
-    src/dtln_denoiser.cpp
     src/audio_playback_session.cpp
     src/audio_session_manager.cpp
     src/audio_service_server.cpp
@@ -124,14 +128,9 @@ target_include_directories(aico
         ${CMAKE_SOURCE_DIR}/src
         ${AICO_ROCKIT_INCLUDE_DIR}
         ${OpenCV_INCLUDE_DIRS}
+    PRIVATE
+        ${SDK_PATH}/media/rga/release_rga_rv1106_arm-rockchip830-linux-uclibcgnueabihf/include/rga
 )
-
-# DTLN's dense DSP stages must retain the tested ARM NEON acceleration.
-set_source_files_properties(src/dtln_denoiser.cpp PROPERTIES COMPILE_OPTIONS "-O2")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|ARM)")
-    set_property(SOURCE src/dtln_denoiser.cpp APPEND PROPERTY COMPILE_OPTIONS
-        -mcpu=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard)
-endif()
 
 target_link_libraries(aico
     PRIVATE
@@ -228,9 +227,10 @@ endif()
 # UI-DETR component detector for screenshot grounding. The model was compiled
 # with RKNN 2.5.0, so the helper loads the matching private runtime by path at
 # run time instead of linking the static 2.3.2 runtime.
-add_executable(ui_grounding_helper src/ui_grounding/ui_grounding_helper.c)
+add_executable(ui_grounding_helper src/ui_grounding/ui_grounding_helper.c src/ui_grounding/grounding_jpeg.c)
 target_include_directories(ui_grounding_helper PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/rknpu2/v2.5.0/include
+    ${CMAKE_SOURCE_DIR}/third_party/stb
 )
 target_link_libraries(ui_grounding_helper PRIVATE dl m)
 

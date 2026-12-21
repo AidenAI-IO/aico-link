@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
-	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
 	"aico-agent/internal/routines"
@@ -67,12 +66,9 @@ func (r *Runtime) runRoutine(ctx context.Context, routine routines.Routine) (str
 }
 
 // Each occurrence has one stable delivery ID, even when the same Worker
-// executes a repeating schedule. Keep the full output in the routine history.
+// executes a repeating schedule. Publish the same written result as the routine history.
 func scheduledOutcome(r routines.Routine, output string, runErr error) agenttask.Task {
 	now := time.Now().UTC()
-	if spoken := speech.ExtractText(output); spoken != "" {
-		output = spoken
-	}
 	task := agenttask.Task{
 		Request:      agenttask.Request{Prompt: r.Task},
 		ID:           fmt.Sprintf("scheduled-%s-%d", r.ID, r.RunAt.UnixNano()),
@@ -149,10 +145,6 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 		}
 		if args.DelayS < 0 || args.DelayS > 604800 || (args.DelayS == 0) == (args.RunAt == "") {
 			return "", errors.New("provide exactly one of delay_s (1..604800) or run_at")
-		}
-		cfg := t.runtime.ConfigSnapshot()
-		if cfg.InputModeOrDefault() == "realtime" && !cfg.UseBackendAgentEffective() && t.runtime.userController == nil && t.runtime.executionFolder == "" {
-			return "", errors.New("scheduled execution requires the backend agent to be enabled")
 		}
 		at := t.now().Add(time.Duration(args.DelayS) * time.Second)
 		if args.RunAt != "" {

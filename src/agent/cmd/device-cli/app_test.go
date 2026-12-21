@@ -15,6 +15,7 @@ func TestSubcommandHelpDoesNotRequireDaemon(t *testing.T) {
 		want, absent string
 	}{
 		{[]string{"tap", "--help"}, "device-cli tap X Y", "device-cli swipe"},
+		{[]string{"wait", "--help"}, "wait [--change] [milliseconds]", "device-cli swipe"},
 		{[]string{"app", "contacts", "--help"}, "device-cli app contacts update --contact-id", "device-cli app calendar"},
 		{[]string{"app", "notification", "send", "-h"}, "--sound[=true|false]", "device-cli app contacts"},
 		{[]string{"help", "app", "calendar", "create"}, "--start-at TIME", "device-cli app calendar query"},
@@ -23,6 +24,40 @@ func TestSubcommandHelpDoesNotRequireDaemon(t *testing.T) {
 		if err := run(":invalid-daemon-url", tc.args, &stdout); err != nil || !strings.Contains(stdout.String(), tc.want) || strings.Contains(stdout.String(), tc.absent) {
 			t.Errorf("%v: stdout = %q, error = %v", tc.args, stdout.String(), err)
 		}
+	}
+}
+
+func TestChangeWaitRoutes(t *testing.T) {
+	args := []string{"wait", "--change", "1500"}
+	for _, tc := range []struct{ path, token string }{
+		{"/api/device-cli/wait", ""},
+		{"/command", "test-token"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			const output = `{"changed":true,"elapsed_ms":300,"stable":true,"timed_out":false}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var got []string
+				if r.URL.Path != tc.path || json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, args) {
+					t.Errorf("unexpected %s: %v", r.URL.Path, got)
+				}
+				if tc.token != "" && r.Header.Get("Authorization") != "Bearer "+tc.token {
+					t.Error("missing shell token")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"output": output})
+			}))
+			defer server.Close()
+			t.Setenv("AICO_DEVICE_CLI_URL", server.URL)
+			t.Setenv("AICO_DEVICE_CLI_TOKEN", tc.token)
+			var stdout strings.Builder
+			if err := run(server.URL, args, &stdout); err != nil || strings.TrimSpace(stdout.String()) != output {
+				t.Fatalf("stdout=%q error=%v", stdout.String(), err)
+			}
+		})
+	}
+	t.Setenv("AICO_DEVICE_CLI_TOKEN", "")
+	var stdout strings.Builder
+	if err := run(":invalid-daemon-url", []string{"wait", "0"}, &stdout); err != nil || stdout.Len() != 0 {
+		t.Fatalf("standalone fixed wait must stay local: %v", err)
 	}
 }
 

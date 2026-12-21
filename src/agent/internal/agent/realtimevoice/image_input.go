@@ -2,17 +2,15 @@ package realtimevoice
 
 import (
 	"context"
-	"encoding/base64"
 	"strings"
 )
 
 // imageInputModelPrefixes lists the realtime models that accept an image as
 // part of the conversation, after a tool result or in replayed history.
 // Models that only take images as streamed video frames or input buffers
-// (Gemini 3.1 Flash Live, Qwen Omni, MOSS Live) are not listed: their images
+// (Gemini 3.1 Flash Live, MOSS Live) are not listed: their images
 // cannot follow a tool result.
 var imageInputModelPrefixes = []string{
-	"gpt-realtime",    // OpenAI: input_image content in a user message
 	"gemini-3.8-live", // Gemini: inlineData parts in a function response or turn
 }
 
@@ -25,8 +23,6 @@ func SupportsImageInput(provider, model string) bool {
 	}
 	if model == "" {
 		switch normalizeProviderName(provider) {
-		case ProviderOpenAI:
-			model = DefaultOpenAIRealtimeModel
 		case ProviderGemini:
 			model = DefaultGeminiLiveModel
 		}
@@ -45,10 +41,6 @@ type Image struct {
 	Caption  string
 	MIMEType string
 	Data     []byte
-}
-
-func (i Image) dataURL() string {
-	return "data:" + i.mimeType() + ";base64," + base64.StdEncoding.EncodeToString(i.Data)
 }
 
 func (i Image) mimeType() string {

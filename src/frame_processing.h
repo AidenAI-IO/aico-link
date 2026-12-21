@@ -1,10 +1,45 @@
 #pragma once
 
 #include "frame_service_protocol.h"
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace aico {
+
+// Read-only view of Y samples. The caller keeps the underlying frame alive.
+// A DMA row can include padding even though IPC metadata describes packed NV12.
+struct FrameLumaView {
+    const uint8_t* data;
+    size_t bytes;
+    uint32_t stride;
+    uint32_t pixel_step;
+};
+
+// Immutable NV12 planes may be separated by bottom padding in the DMA slot.
+struct FrameNV12View {
+    const uint8_t* y;
+    const uint8_t* uv;
+    uint32_t width, height, stride;
+};
+
+bool crop_nv12_view(FrameNV12View* view, const FrameMetadata& jpeg);
+void copy_nv12_view(const FrameNV12View& view, std::vector<uint8_t>* output);
+void sample_progress(const FrameNV12View& view, int tap_x, int tap_y,
+                     std::vector<uint8_t>* output);
+
+bool resolve_luma_crop(const FrameMetadata& metadata, const FrameLumaView& luma,
+                       uint32_t screen_width, uint32_t screen_height,
+                       FrameMetadata* cropped_metadata);
+
+// Region in source pixels, after excluding the status bar. Each block is
+// sampled independently so odd block boundaries match the Agent's raw path.
+struct LumaGrid {
+    uint32_t x, y, width, height, columns, rows, step;
+};
+
+bool sample_luma_grid(const uint8_t* y, size_t bytes, uint32_t stride,
+                      const LumaGrid& grid, std::vector<uint8_t>* payload);
 
 bool convert_frame_to_rgb(const FrameMetadata& metadata,
                           const std::vector<uint8_t>& frame,
@@ -22,6 +57,13 @@ bool crop_frame_center(const FrameMetadata& metadata,
 // Resolve the centered crop metadata without copying frame pixels.
 bool resolve_frame_center_crop(const FrameMetadata& metadata,
                                const std::vector<uint8_t>& frame,
+                               uint32_t target_width,
+                               uint32_t target_height,
+                               FrameMetadata* cropped_metadata);
+
+// DMA-backed images can validate the compact layout without reading pixels.
+bool resolve_frame_center_crop(const FrameMetadata& metadata,
+                               size_t frame_bytes,
                                uint32_t target_width,
                                uint32_t target_height,
                                FrameMetadata* cropped_metadata);

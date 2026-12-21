@@ -427,7 +427,7 @@ def test_prepare_run_config_includes_bundled_skills(tmp_path: Path):
     dest = tmp_path / "dest"
     webui.prepare_run_config(base, dest)
 
-    assert (dest / "skills" / "device-operator" / "SKILL.md").exists()
+    assert (dest / "skills" / "device-cli" / "SKILL.md").exists()
 
 
 def test_prepare_run_config_merges_missing_bundled_skills_with_custom_skills(tmp_path: Path):
@@ -441,7 +441,7 @@ def test_prepare_run_config_merges_missing_bundled_skills_with_custom_skills(tmp
     webui.prepare_run_config(base, dest)
 
     assert (dest / "skills" / "custom-skill" / "SKILL.md").exists()
-    assert (dest / "skills" / "device-operator" / "SKILL.md").exists()
+    assert (dest / "skills" / "device-cli" / "SKILL.md").exists()
 
 
 def test_prepare_run_config_requires_agent_config_source(tmp_path: Path):

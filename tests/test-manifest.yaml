@@ -73,7 +73,9 @@ suites:
       go test -race -count=1 -timeout=2m ./internal/agent/tts/adapters/ekho
       go test -count=1 -timeout=2m -run '^TestShared' ./internal/ota
       go test -count=1 -timeout=2m -run '^TestSourceLstat' ./internal/backup
-      go test -count=1 -timeout=2m -run '^Test(NativeText|NativeSystemAction|QuickAction|EnterText|HandleProviderMNK|HTTPHandler|HTTPProvider|GoEnvironmentBridge|EnvironmentBridge|IPhoneMirroring)' ./internal/agent ./internal/agent/mnk
+      go test -count=1 -timeout=2m -run '^Test(NativeText|NativeSystemAction|QuickAction|EnterText|HandleProviderMNK|HTTPHandler|HTTPProvider|HIDProviderCoordinateMapping|GoEnvironmentBridge|EnvironmentBridge|IPhoneMirroring)' ./internal/agent ./internal/agent/mnk
+      go test -race -count=1 -timeout=2m ./internal/tailscale
+      go test -race -count=1 -timeout=2m -run '^TestTailscale' ./internal/configweb
       go test -race -count=1 -timeout=2m ./internal/usbuplink ./internal/wifiproxy
       go test -race -count=1 -timeout=2m -run '^Test(USBInternet|LocalAgent)' ./internal/configweb
     dependencies: [go, gcc]
@@ -94,6 +96,15 @@ suites:
     dependencies: [node]
     required: true
     timeout_seconds: 300
+
+  - name: tailscale-control
+    class: deterministic
+    paths: [tests/test_tailscale_control.py, overlay-debian/usr/lib/aico/aico-tailscale-control]
+    command: python3 tests/test_tailscale_control.py
+    quick: true
+    dependencies: [python3]
+    required: true
+    timeout_seconds: 30
 
   - name: benchmark-python
     ci_shard: benchmark

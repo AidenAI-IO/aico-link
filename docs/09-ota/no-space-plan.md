@@ -6,7 +6,7 @@ sidebar_position: 5
 
 ## Purpose
 
-OTA downloads, state, and health markers live on a dedicated 300 MiB ext4
+OTA downloads, state, and health markers live on a dedicated ext4
 partition. This replaces the former reserve-file design on `/userdata`.
 Ordinary logs, recordings, swap, and Agent state cannot consume OTA capacity,
 and OTA activity cannot make `/userdata` appear artificially full.
@@ -14,7 +14,7 @@ and OTA activity cannot make `/userdata` appear artificially full.
 The production layout appends the partition without shrinking userdata:
 
 ```text
-...,1792M(rootfs_b),3G(userdata),300M(ota)
+...,1792M(rootfs_b),3G(userdata),-(ota)
 ```
 
 The partition is mounted at `/userdata/ota`, preserving the existing OTA
@@ -26,7 +26,7 @@ The Debian board configuration defines the dedicated partition, and
 systemd mounts it with `userdata-ota.mount`:
 
 ```text
-300M(ota)
+-(ota)
 /dev/mmcblk0p10 -> /userdata/ota (ext4)
 ```
 
@@ -41,8 +41,7 @@ is rejected. If the expected mount is not active, `ota update`, `ota health`,
 and `ota status` fail instead of writing into the underlying userdata directory.
 
 There is intentionally no legacy reserve-file fallback and no SD-card OTA
-cache route. The product has not shipped with the previous layout, so factory
-images can move directly to the partition design.
+cache route. Boards with the previous layout require a [full reflash](../01-getting-started/firmware.md).
 
 ## Capacity Model
 
@@ -67,25 +66,27 @@ The default `download_safety_margin_bytes` is 16 MiB. It covers filesystem
 metadata, directory updates, and sync overhead; it is not a reserved file and
 does not reduce capacity while the device is idle.
 
-The Debian build also rejects an impossible target-slot download set. Its limit is
-derived from the shared partition layout:
+`-(ota)` takes all remaining eMMC space. The build uses the minimum capacity
+specified by `AICO_MIN_EMMC_MIB` in the Debian board configuration, not the
+build host's disk size. It subtracts the fixed partitions, rounds available
+capacity down to whole MiB and rounds the 10% ext4 allowance up:
 
 ```text
-300 MiB partition - 30 MiB ext4 unavailable-space allowance - 16 MiB runtime margin
-= 254 MiB maximum compressed target-slot download set
+7456 MiB eMMC - 6724.78125 MiB fixed partitions = 731.21875 MiB for OTA
+731 MiB - 74 MiB ext4 allowance - 16 MiB runtime margin
+= 641 MiB maximum compressed target-slot download set
 ```
 
-The 30 MiB allowance conservatively budgets 10% of the partition for ext4
-metadata and reserved blocks, based on the validated 256 MiB image exposing
-about 232.4 MiB through `statfs`. The runtime `statfs` check remains
-authoritative because filesystem metadata, cached assets, and partial downloads
-vary by device.
+Larger devices get more cache space but use the same release limit. Check
+`blockdev --getsize64 /dev/mmcblk0` before qualifying a new eMMC model.
+The runtime `statfs` check remains authoritative for actual free space.
 
 ## Factory Image Flow
 
-The firmware build generates an empty generic `ota.img` and includes it in
-`update.img`. Runtime state and downloads populate that filesystem only after
-the device boots.
+The Debian packer explicitly includes the minimized ext4 `ota.img` in
+`update.img` because the SDK wrapper skips partitions with a `-` size.
+On first boot `aico-rootfs-grow` expands the filesystem to fill the actual
+partition before `userdata-ota.mount` mounts it.
 
 After the signed manifest is generated, the Debian system config action writes
 the factory baseline into `userdata.img` at:

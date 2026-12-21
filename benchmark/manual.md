@@ -1476,7 +1476,8 @@ The internal JSON keys `capabilities` and `capability` are retained for existing
 report consumers, and now describe these test areas.
 
 **Diagnostics** is separate. `skill_discovery_v1` reports the observed
-`device-operator` skill read rate from measured attempts, with missing observations
+`device-cli` skill read rate from measured attempts (`device-operator` in older
+runs). Preloaded instructions do not count as explicit reads. Missing observations are
 shown as unavailable. Its UI task pass@1 remains accessible in dataset trends,
 and is explicitly not a skill discovery score. Diagnostic suites are excluded
 from weekly overall and test-area pass rates.

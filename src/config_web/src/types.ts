@@ -10,6 +10,7 @@ export interface Configuration {
     provider?: string;
     has_saved_provider?: boolean;
     model?: string;
+    helper_model?: string;
     reasoning_effort?: string;
     [key: string]: unknown;
   };
@@ -127,6 +128,20 @@ export interface LANData {
   via_usb?: boolean;
   min_length?: number;
   system_synced?: boolean;
+}
+export interface TailscaleData {
+  installed: boolean;
+  supported: boolean;
+  enabled: boolean;
+  can_connect: boolean;
+  state: string;
+  ipv4?: string;
+  dns_name?: string;
+  login_url?: string;
+  agent_url?: string;
+  settings_url?: string;
+  health?: string[];
+  peers: { id: string; name: string; connection: string }[];
 }
 export interface MirroringData {
   ok?: boolean;

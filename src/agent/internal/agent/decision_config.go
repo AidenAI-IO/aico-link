@@ -12,11 +12,11 @@ const (
 	// DecisionProviderTypeSafe is TypeSafe's System One API (Jev).
 	DecisionProviderTypeSafe = "typesafe"
 	// DecisionProviderOpenAI is OpenAI's Decisions API (GPT-6 Luna). It has
-	// no box questions, so tap-point decisions stay with the main model.
+	// no box questions, so tap-point decisions stay with the helper model.
 	DecisionProviderOpenAI = "openai"
 	// DecisionProviderGemini is Google's Gemini Decisions API
 	// (gemini-decision-1). Like OpenAI Luna it has no box questions, so
-	// tap-point decisions stay with the main model.
+	// tap-point decisions stay with the helper model.
 	DecisionProviderGemini = "gemini"
 	// DecisionProviderOpenRouter routes native Decisions requests through
 	// OpenRouter, with Jev as the default model.
@@ -61,7 +61,7 @@ const (
 // fixed-choice questions (choice, yes/no, score) inside deterministic workflows, such as
 // reading the input method state or confirming that an app opened. It is off
 // by default and needs an API key to be turned on; when off, or when an answer
-// falls below MinConfidence, callers keep using the main model.
+// falls below MinConfidence, callers keep using the helper model.
 type DecisionModelConfig struct {
 	Enabled       bool    `toml:"enabled"`
 	Provider      string  `toml:"provider,omitempty"`
@@ -118,7 +118,7 @@ func (c DecisionModelConfig) ModelOrDefault() string {
 }
 
 // MinConfidenceOrDefault returns the confidence below which a decision is
-// handed back to the main model. Zero selects the default.
+// handed back to the helper model. Zero selects the default.
 func (c DecisionModelConfig) MinConfidenceOrDefault() float64 {
 	if c.MinConfidence == 0 {
 		return defaultDecisionMinConfidence

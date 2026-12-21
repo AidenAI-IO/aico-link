@@ -15,6 +15,7 @@ Wants=aico-hybrid-update.service
 Wants=aico-ttyd.service
 Wants=aico-adb-host.service
 Wants=aico-wlan-guard.service
+Wants=aico-tailscale.service
 After=aico-userdata-migrate.service aico-machine-id.service aico-environment.service
 After=aico-backup-recover.service
 

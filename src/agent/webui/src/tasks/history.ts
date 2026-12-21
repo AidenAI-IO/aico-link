@@ -1,7 +1,7 @@
 import { atom } from "jotai/vanilla";
 import { pagedAtom } from "../api/paged";
 import { requestJSON } from "../api/client";
-import type { Task } from "./model";
+import type { Task, TaskStep } from "./model";
 
 export interface HistoryTask extends Task {
   duration_ms?: number;
@@ -17,7 +17,7 @@ export interface HistoryTask extends Task {
   providers?: string[];
   models?: string[];
   omitted?: number;
-  steps?: { at?: string; tool?: string; status?: string; detail?: string }[];
+  steps?: (TaskStep & { tool?: string })[];
 }
 export const historyOpenAtom = atom(false);
 export const historyAtom = pagedAtom<HistoryTask>(async (cursor, signal) => {

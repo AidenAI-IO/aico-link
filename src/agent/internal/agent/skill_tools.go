@@ -463,7 +463,7 @@ func (t *SkillManageTool) Description() string {
 	return `For any HTTP(S) or GitHub skill URL, call this tool directly with {"action":"install","source_url":"<original URL>"}; do not fetch or copy the remote contents first. The install action downloads, validates, and atomically commits the complete skill and its supported files. This tool also creates, edits, patches, deletes, archives, or restores local skills. Use it only when the user requests skill installation or maintenance, or after reading a skill with skill_read and deciding a maintenance change is needed.`
 }
 
-const skillManageInputExample = `{"action":"patch","name":"device-operator","old_string":"old instructions","new_string":"new instructions","reason":"add recovery steps"}`
+const skillManageInputExample = `{"action":"patch","name":"device-cli","old_string":"old instructions","new_string":"new instructions","reason":"add recovery steps"}`
 
 type skillManageInput struct {
 	Action      string `json:"action"`
