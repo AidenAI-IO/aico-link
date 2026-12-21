@@ -305,17 +305,35 @@ async def remote_phones(
             # starting together could otherwise block each other indefinitely.
             async with AsyncExitStack() as leases:
                 phones = []
+
+                async def acquire() -> RemotePhone:
+                    phone = RemotePhone(client, key, retry_seconds=retry_seconds)
+                    await phone.allocate()
+                    leases.push_async_callback(phone.close)
+                    return phone
+
                 try:
-                    for _ in range(count):
-                        phone = RemotePhone(client, key, retry_seconds=retry_seconds)
-                        try:
-                            await phone.allocate()
-                        except PhoneError as exc:
-                            if allow_partial and phones and exc.status == 429:
+                    # The shared CI bridge replaces several parallel launches.
+                    # Admit at most two pages at a time and settle both requests
+                    # before deciding whether to use or release a partial pool.
+                    width = 2 if allow_partial else 1
+                    while len(phones) < count:
+                        size = min(width, count - len(phones))
+                        results = await asyncio.gather(
+                            *(acquire() for _ in range(size)), return_exceptions=True,
+                        )
+                        busy = None
+                        for result in results:
+                            if isinstance(result, PhoneError) and result.status == 429:
+                                busy = result
+                            elif isinstance(result, BaseException):
+                                raise result
+                            else:
+                                phones.append(result)
+                        if busy:
+                            if allow_partial and phones:
                                 break
-                            raise
-                        leases.push_async_callback(phone.close)
-                        phones.append(phone)
+                            raise busy
                 except (PhoneError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     delay = _retry_delay(exc, deadline)
                     if delay is None:

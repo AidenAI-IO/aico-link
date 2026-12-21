@@ -66,13 +66,14 @@ def start_remote_bridge(
     *, phone_api_url: str, parallel_envs: int, log_path: Path, ready_timeout_sec: int,
     bridge_port: int = 0, timing: bool = False, managed: bool = False,
     inherit_process_group: bool = False, lifetime_file: Path | None = None,
-    allow_partial: bool = False,
+    allow_partial: bool = False, environment: Mapping[str, str] | None = None,
 ) -> tuple[subprocess.Popen, str]:
     """Start the local Bridge only. The phone service owns all browsers."""
     from mobilegym.bridge.remote import validate_service
 
-    phone_api_url = phone_api_url or os.getenv("MOBILEGYM_PHONE_API_URL", "")
-    validate_service(phone_api_url, os.getenv("MOBILEGYM_API_KEY", ""))
+    source = os.environ if environment is None else environment
+    phone_api_url = phone_api_url or source.get("MOBILEGYM_PHONE_API_URL", "")
+    validate_service(phone_api_url, source.get("MOBILEGYM_API_KEY", ""))
     host = mobilegym_bridge_bind_host()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Use a fresh readiness file per launch. Probing a fixed port alone could
@@ -100,7 +101,7 @@ def start_remote_bridge(
             proc = subprocess.Popen(
                 command, cwd=Path(__file__).resolve().parents[1], stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT,
-                env=bridge_environment(os.environ),
+                env=bridge_environment(source),
                 # CI starts the CLI in its own process group and kills that
                 # group on startup timeout, before it knows the Bridge PID.
                 start_new_session=not inherit_process_group,

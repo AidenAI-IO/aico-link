@@ -849,9 +849,12 @@ Benchmark cases, auto-improve analysis, and agent experiments run on
 The runner builds the Agent daemon image once per job and connects to the
 independent phone service for MobileGym cases. `BENCHMARK_CI_MAX_PARALLEL`
 limits how many isolated and MobileGym cases can run at once. The runner
-schedules MobileGym cases first. The job queues whole MobileGym cases
-against the capacity reported by the phone API. If one case requests more
-phones than the service has, the job reduces its concurrency to fit.
+schedules larger MobileGym cases first, based on runnable task attempts.
+Concurrent MobileGym cases share one bridge. Each task holds a phone until
+its Agent stops and its route is released. Other active cases can then use
+that phone, subject to each case's `max_concurrency` and the number of phones
+the bridge actually leased. Reports and timeouts stay separate for each case.
+The bridge returns all leases when the last MobileGym case finishes.
 MobileGym-only jobs check capacity before building the daemon. In a mixed
 job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks

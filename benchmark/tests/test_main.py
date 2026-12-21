@@ -1328,7 +1328,8 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(preflight_module, "call_environment_setup", lambda *args, **kwargs: None)
     monkeypatch.setattr(preflight_module, "_verify_mobilegym_scroll", lambda *args, **kwargs: None)
     monkeypatch.setattr(preflight_module, "call_environment_release", lambda *args, **kwargs: None)
-    monkeypatch.setattr(main, "call_environment_release", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "call_environment_release",
+                        lambda url, task_id: captured.setdefault("released", []).append(task_id))
     monkeypatch.setattr(main, "clear_stale_adb_android_owner", lambda url: stale_clears.append(url))
     monkeypatch.setattr(webui, "ensure_daemon_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "read_environment_bridge_concurrency", lambda *args, **kwargs: 1)
@@ -1391,6 +1392,23 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
              if bridge_mode != "none" else [])
     )
     return rc, captured, stale_clears, bridge_actions
+
+
+def test_shared_mobilegym_runner_scopes_routes_to_case_and_attempt(monkeypatch, tmp_path):
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    rc, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="background_only",
+        extra_args=("--mobilegym-slot-dir", str(slots), "--repeats", "2"),
+    )
+    assert rc == 0
+    # Both attempts used the same phone. Platform skips never claim a route.
+    assert captured["released"] == [
+        "auto-run:suite.json:open_clock:attempt-1",
+        "auto-run:suite.json:open_clock:attempt-2",
+    ]
+    assert captured["kwargs"]["benchmark_task_id"] == captured["released"][-1]
+    assert captured["task_kwargs"]["benchmark_task_id"] == captured["released"][-1]
 
 
 @pytest.mark.parametrize("bridge_mode", ["none", "background", "foreground"])

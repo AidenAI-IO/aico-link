@@ -122,6 +122,43 @@ def test_partial_pool_only_starts_on_capacity_refusal(monkeypatch, status):
 
 
 @pytest.mark.parametrize("status", [429, 503])
+def test_partial_pool_accounts_for_inflight_success_after_refusal(monkeypatch, status):
+    released = []
+    started = []
+    refused = asyncio.Event()
+
+    async def request(self, method, path, **kwargs):
+        if method == "DELETE":
+            released.append(path)
+            return httpx.Response(204)
+        if method == "GET":
+            return httpx.Response(200, request=httpx.Request("GET", "http://service/health"),
+                                  json={"api_version": 1, "commit": "abc1234"})
+        started.append(path)
+        if len(started) == 1:
+            await asyncio.wait_for(refused.wait(), 1)
+            return httpx.Response(201, json={"id": "late", "token": "lease"})
+        refused.set()
+        return httpx.Response(status)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+
+    async def exercise():
+        pool = remote_phones("http://service", "service", 10, retry_seconds=0, allow_partial=True)
+        if status == 429:
+            async with pool as phones:
+                assert len(phones) == 1 and not released
+        else:
+            with pytest.raises(PhoneError, match="503"):
+                async with pool:
+                    pytest.fail("A draining service cannot start a partial pool")
+        assert len(started) == 2
+        assert released == ["v1/sessions/late"]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("status", [429, 503])
 @pytest.mark.parametrize("allow_partial", [True, False])
 def test_pool_stops_on_exhausted_budget_or_browser_failure(monkeypatch, status, allow_partial):
     async def request(self, method, path, **kwargs):

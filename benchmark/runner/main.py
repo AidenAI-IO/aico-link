@@ -27,6 +27,7 @@ from runner.analysis import AnalysisConfig, _int_env, analyze_run
 from runner.config import BENCHMARK_AGENT_MODEL_ENV
 from runner.html_report import generate_report_html, upload_report
 from runner.judge import DEFAULT_JUDGE_BASE_URL, JUDGE_PROMPT_VERSION, JudgeConfig
+from runner.mobilegym_slots import phone_slot
 from runner.models import HardAssertionFailure, TaskResult
 from runner.platform import (
     TargetPlatform,
@@ -132,6 +133,7 @@ def cli(argv: list[str] | None = None) -> int:
                        help="Connect a rooted Android emulator's Aico App to each isolated Agent")
     p_run.add_argument("--max-concurrency", type=int, default=0,
                        help="Cap auto-agent-setup worker concurrency; 0 means no explicit cap")
+    p_run.add_argument("--mobilegym-slot-dir", type=Path, help=argparse.SUPPRESS)
     p_run.add_argument("--daemon-image", default=os.environ.get("AICO_DAEMON_IMAGE", "aico-agent-daemon:local"))
     p_run.add_argument("--no-build-daemon-image", action="store_true")
     p_run.add_argument("--base-config-dir", default=str(REPO_ROOT / "benchmark" / "config"))
@@ -760,6 +762,7 @@ def _cmd_run_auto_agent_setup_inner(
             auth_mode=getattr(args, "realtime_auth_mode", ""),
         )
 
+    slot_dir = getattr(args, "mobilegym_slot_dir", None)
 
     def run_unit(unit: TaskRunUnit):
         progress = f"{unit.index}/{total_runs}"
@@ -780,6 +783,22 @@ def _cmd_run_auto_agent_setup_inner(
                 run_id,
                 unit.skip_reason,
             )
+        route_id = _task_route_id(args, suite, unit.task.id, unit.attempt, unit.repeats)
+        if slot_dir is None:
+            return execute_unit(unit, progress, art_dir, route_id)
+
+        # Distinct cases may select the same suite file, task and attempt.
+        route_id = f"{run_id}:{route_id}"
+        queued = time.monotonic()
+        with phone_slot(
+            slot_dir, len(slots), route_id,
+            lambda route: call_environment_release(args.environment_url, task_id=route),
+        ):
+            wait_ms = (time.monotonic() - queued) * 1000
+            print(f"[{progress}] PHONE      {route_id} acquired_at={now_iso()} slot_wait_ms={wait_ms:.0f}", flush=True)
+            return execute_unit(unit, progress, art_dir, route_id)
+
+    def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path, route_id: str):
         token = worker_token(str(suite.source_path), f"{unit.task.id}-{unit.attempt}")
         worker_dir = workers_dir / token
         config_dir = worker_dir / "config"
@@ -794,13 +813,6 @@ def _cmd_run_auto_agent_setup_inner(
         benchmark_token = _read_optional_token(config_dir / "control_token")
         host_port = 0
         agent_url = f"http://127.0.0.1:{host_port}"
-        route_id = _task_route_id(
-            args,
-            suite,
-            unit.task.id,
-            unit.attempt,
-            unit.repeats,
-        )
         # The executor never runs more workers than there are slots, so this
         # never waits; it only pins the task to one bridge from setup to release.
         environment_url = environment_slots.get() if environment_urls else ""
@@ -988,7 +1000,7 @@ def _cmd_run_auto_agent_setup_inner(
             try:
                 # No worker may keep operating a lease after it is released.
                 stop_daemon_compose(job)
-                if environment_url:
+                if environment_url and slot_dir is None:
                     try:
                         call_environment_release(environment_url, task_id=route_id)
                     except ResetError as exc:
@@ -1216,6 +1228,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 )
     except Exception as exc:
         print(f"Error: failed to resolve target platform: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "mobilegym_slot_dir", None) is not None and (
+        not args.auto_agent_setup or additional_environment_urls
+        or (environment_health or {}).get("bridge_type") != "mobilegym"
+    ):
+        print("Error: shared phone slots require one MobileGym bridge and auto-agent setup", file=sys.stderr)
         return 2
     if getattr(args, "execution_mode", "backend-text") == "realtime-text" and not args.auto_agent_setup:
         print("Error: realtime-text requires --auto-agent-setup", file=sys.stderr)

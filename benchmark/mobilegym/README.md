@@ -75,16 +75,26 @@ checks the service again if any MobileGym task needs another attempt.
 Benchmark CI schedules MobileGym cases with the most runnable task attempts
 first. It counts only selected tasks, accounts for repeats and excludes tasks
 incompatible with the target platform or bridge. Ties follow matrix order.
-The dispatcher reserves phones before starting a worker, up to the case's
-`max_concurrency` and the number of runnable attempts. An all-skipped case
-still uses one phone to record its results.
+When several MobileGym cases can run in parallel, they share one bridge
+for the batch. CI requests at most the service capacity and the combined
+limits of cases that can run together. With `--allow-partial`, the bridge
+opens at most two phones at a time and can start with fewer phones if
+another job holds leases. CI checks all leased phones once before running
+tasks. Each case still has its own `max_concurrency`, timeout and results.
 
-If eight of ten slots are in use, a case with a limit of three can start with
-two. If no slots are free, independent cases can use the available workers.
-CI passes `--allow-partial` in case another job is using the service. The
-bridge's actual phone count stays fixed for the lifetime of the case. When
-the case finishes, its slots become available to queued cases. ADB continues
-to reserve its entire group.
+Each runnable attempt takes one slot before starting its Agent. After the
+Agent stops and the bridge releases the task route, any active case can
+reuse the slot. For example, a case capped at three can start with two and
+pick up a third phone when a task in another case finishes. The case log
+records the time each attempt waited for a phone as `slot_wait_ms`.
+Skipped attempts take no slots. Task routes include the run ID so cases can select the same
+task independently. The POSIX runner coordinates processes with file locks
+in a private temporary directory. If a worker dies, the next holder releases
+its abandoned route before starting a new task.
+
+The shared bridge returns its leases to the service after the last MobileGym
+case finishes. Single-case runs keep their own bridge. ADB cases continue to
+reserve whole groups of emulators.
 
 Agent Experiment defaults to two phones and rejects requests above the
 service capacity. A full service with no leases acquired (HTTP 429) or a
@@ -112,9 +122,12 @@ retry. Regular Benchmark jobs rerun the affected case once within its
 original time limit. Only the replacement run is eligible for publication.
 If the retry also spans versions, the case remains incomplete. For each
 discarded regular attempt, the workflow artifact includes `manifest.json`,
-`results.jsonl`, `ci-case.log` and `mobilegym-env.log` under
-`runs/mixed-<run-id>-<attempt>/`. Gate retries keep their original pass
-directories. If the first attempt spans two versions and the retry passes,
+`results.jsonl` and `ci-case.log` under `runs/mixed-<run-id>-<attempt>/`.
+Single-case bridges also archive `mobilegym-env.log` there. Shared bridges
+keep one log for the batch under
+`runs/cli-services/mobilegym-<run-id-prefix>-pool/mobilegym-env.log`.
+Gate retries keep their original pass directories. If the first attempt
+spans two versions and the retry passes,
 the gate excludes the task from its list of flaky results.
 
 Agent Experiment applies the same rule across all agents. If two versions
