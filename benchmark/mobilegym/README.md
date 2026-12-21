@@ -103,7 +103,7 @@ budget. A draining service always releases partial allocations first. CI allows 
 startup and cleanup. The CLI and WebUI default to a 200-second startup
 budget including up to 140 seconds for retries. Each create or reset request
 allows 185 seconds for queueing, browser work, cleanup and transport.
-Input and screenshot deadlines are unchanged.
+Input and full-resolution screenshot deadlines are unchanged.
 A drain caps renewals at ten minutes from its start. Each replacement gets
 a fresh allocation budget (`--pool-retry-sec`), including retries for failed
 connections. The bridge advertises `setup_timeout_sec` in its health response
@@ -151,6 +151,15 @@ services without the `jpeg_quality` capability, non-default JPEG quality
 uses lossless PNG and local conversion. Explicit PNG requests stay lossless.
 Mouse and keyboard provider calls request no post-action image. The Agent
 captures its own frames, while direct tools still return their usual results.
+
+For full-screen stability polling, the bridge checks the service's
+`stability_grid_v1` capability. Each supported poll takes a fresh CSS-sized
+sample on the phone service and sends a 40×80 brightness grid to the Agent.
+The bridge deducts time spent waiting for the phone from the polling budget.
+An expired poll reports an unstable screen. Older clients and services keep
+the full-frame path. Conditional waits, cropped regions, tap sequence guards,
+Agent observations and evaluation screenshots continue to request pixels.
+In timing logs, compare `/stability-grid` separately from `/screenshot`.
 
 ## Connect GitHub Actions to the deployment host
 

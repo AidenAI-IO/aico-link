@@ -428,8 +428,23 @@ def _handler_for(bridge: BridgeServer):
 
             requested_format = str(payload.get("format") or "jpeg")
             quality = screenshot_quality(payload) or 80
+            budget = self.headers.get("X-Aico-Stability-Grid-Ms")
+            grid_deadline = None
+            if (budget is not None and requested_format == "raw" and not payload.get("crop_black")
+                    and isinstance(state.env, RemotePhone) and state.env.stability_grid_v1):
+                if not budget.isdecimal() or not 1 <= int(budget) <= SCREENSHOT_PROVIDER_TIMEOUT_SEC * 1000:
+                    raise ValueError("Invalid stability sampling budget")
+                grid_deadline = time.monotonic() + int(budget) / 1000
 
-            async def get_frame(env: Any) -> dict[str, Any]:
+            async def get_frame(env: Any) -> dict[str, Any] | None:
+                seq = int(getattr(state, "_screenshot_seq", 0)) + 1
+                state._screenshot_seq = seq
+                if grid_deadline is not None:
+                    grid = await env.capture_stability_grid(grid_deadline)
+                    if grid is None:
+                        return None
+                    return encode_provider_frame(grid, width=40, height=80, pixel_format="luma_grid", seq=seq)
+
                 width = height = None
                 current_format = ""
                 if hasattr(env, "capture_frame"):
@@ -442,8 +457,6 @@ def _handler_for(bridge: BridgeServer):
                     image = base64.b64decode(screenshot["data"])
                     width, height = screenshot["width"], screenshot["height"]
                     current_format = screenshot["format"]
-                seq = int(getattr(state, "_screenshot_seq", 0)) + 1
-                state._screenshot_seq = seq
                 image, pixel_format = encode_image_as_format(
                     image,
                     current_format,
@@ -464,7 +477,17 @@ def _handler_for(bridge: BridgeServer):
                 state.run_env(get_frame),
                 timeout=SCREENSHOT_PROVIDER_TIMEOUT_SEC,
             )
-            self._send_json(200, bridge_ok(result))
+            # Keep the phone lock until the remote read settles. Aborting an
+            # in-flight request can race the final screenshot on a busy phone.
+            try:
+                if result is None:
+                    self.send_response(204)
+                    self.end_headers()
+                else:
+                    self._send_json(200, bridge_ok(result))
+            except (BrokenPipeError, ConnectionResetError):
+                # Never try to report a second error over a closed socket.
+                logger.info("Client disconnected during screen capture (grid=%s)", grid_deadline is not None)
 
         def _handle_provider_mnk(self, payload: dict[str, Any]) -> None:
             state = self._request_state()

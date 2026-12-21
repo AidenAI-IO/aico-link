@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -98,7 +99,7 @@ def test_partial_pool_only_starts_on_capacity_refusal(monkeypatch, status):
             return httpx.Response(204)
         if method == "GET":
             return httpx.Response(200, request=httpx.Request("GET", "http://service/health"),
-                                  json={"api_version": 1, "jpeg_quality": True})
+                                  json={"api_version": 1, "jpeg_quality": True, "stability_grid_v1": True})
         name = next(attempts)
         if name is None:
             return httpx.Response(status, headers={"Retry-After": "15"})
@@ -111,7 +112,7 @@ def test_partial_pool_only_starts_on_capacity_refusal(monkeypatch, status):
         if status == 429:
             async with pool as phones:
                 assert len(phones) == 2 and not released
-                assert all(p.jpeg_quality for p in phones)
+                assert all(p.jpeg_quality and p.stability_grid_v1 for p in phones)
         else:
             with pytest.raises(PhoneError, match="503"):
                 async with pool:
@@ -254,6 +255,27 @@ def test_replacement_respects_retry_budget_and_permanent_failures(status, header
     asyncio.run(exercise())
 
 
+def test_expired_wait_never_starts_a_capture_or_accepts_a_truncated_grid():
+    async def exercise():
+        calls = []
+
+        def serve(request):
+            calls.append(request.url.path)
+            return httpx.Response(200, content=b"short")
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve)) as client:
+            phone = RemotePhone(client, "service")
+            phone._path = "v1/sessions/test"
+            phone._renew_at = float("inf")
+            assert await phone.capture_stability_grid(time.monotonic() - 1) is None
+            assert not calls
+            with pytest.raises(ValueError, match="grid size"):
+                await phone.capture_stability_grid(time.monotonic() + 1)
+            assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("operation", ["tap", "input", "os", "clipboard", "state", "renew", "screenshot"])
 def test_launcher_replays_only_reads_after_replacement(operation, caplog):
     async def exercise():
@@ -288,6 +310,8 @@ def test_launcher_replays_only_reads_after_replacement(operation, caplog):
                         await phone.apply_initial_state({"os": {}})
                     else:
                         await phone.step(build_action("tap", {"x": 10, "y": 20}))
+                assert not new_requests
+                assert await phone.capture_stability_grid(time.monotonic() + 1) is None
                 assert not new_requests
             assert await phone.capture_png() == b"fresh screen"
             assert new_requests == [("GET", "/v1/sessions/new/screenshot")]

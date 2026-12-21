@@ -53,6 +53,7 @@ class RemotePhone:
         self._needs_capture = False
         self.commit = ""
         self.jpeg_quality = False
+        self.stability_grid_v1 = False
         self._client = client
         self._key = key
         self._path = ""
@@ -127,7 +128,7 @@ class RemotePhone:
                 await asyncio.sleep(delay)
         try:
             if self.commit:
-                self.commit, self.jpeg_quality = await _service_info(self._client)
+                self.commit, self.jpeg_quality, self.stability_grid_v1 = await _service_info(self._client)
             if self.on_replaced is not None:
                 # A heartbeat can finish the replacement before the next command.
                 # Keep the write barrier until a new screen was actually captured.
@@ -252,6 +253,23 @@ class RemotePhone:
     async def capture_png(self) -> bytes:
         return (await self._request("GET", "/screenshot?format=png")).content
 
+    async def capture_stability_grid(self, deadline: float) -> bytes | None:
+        # A motion sample cannot satisfy the Launcher's fresh screenshot
+        # requirement or initiate a replacement during an input sequence.
+        async with self._request_lock:
+            if self._replacement is not None or self._needs_capture or time.monotonic() >= deadline:
+                return None
+            await self._renew_if_due()
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if remaining < 1:
+                return None
+            response = await self._send("GET", f"/stability-grid?timeout_ms={remaining}")
+            if response.status_code == 204 or time.monotonic() >= deadline:
+                return None
+            if len(response.content) != 40 * 80 * 8:
+                raise ValueError("Invalid MobileGym stability grid size")
+            return response.content
+
     async def scroll_top(self) -> float | None:
         return (await self._request("GET", "/scroll")).json()["scroll_top"]
 
@@ -280,13 +298,14 @@ def validate_service(url: str, key: str) -> None:
         raise ValueError("Set MOBILEGYM_API_KEY to the service key")
 
 
-async def _service_info(client: httpx.AsyncClient) -> tuple[str, bool]:
+async def _service_info(client: httpx.AsyncClient) -> tuple[str, bool, bool]:
     response = await client.get("health", timeout=5)
     response.raise_for_status()
     health = response.json()
     if health.get("api_version") != 1:
         raise RuntimeError("MobileGym phone API v1 is required")
-    return str(health.get("commit") or "unknown"), health.get("jpeg_quality") is True
+    return (str(health.get("commit") or "unknown"), health.get("jpeg_quality") is True,
+            health.get("stability_grid_v1") is True)
 
 
 @asynccontextmanager
@@ -339,10 +358,9 @@ async def remote_phones(
                     if delay is None:
                         raise
                 else:
-                    commit, jpeg_quality = await _service_info(client)
+                    info = await _service_info(client)
                     for phone in phones:
-                        phone.commit = commit
-                        phone.jpeg_quality = jpeg_quality
+                        phone.commit, phone.jpeg_quality, phone.stability_grid_v1 = info
                     yield phones
                     return
             await asyncio.sleep(delay)

@@ -694,6 +694,51 @@ def test_provider_uses_native_format_and_preserves_legacy_quality(supported, fmt
         assert Image.open(io.BytesIO(encoded)).format == "JPEG"
 
 
+def test_stability_grid_requires_opt_in_and_service_support():
+    frame = io.BytesIO()
+    Image.new("L", (17, 23), 42).save(frame, format="PNG")
+    grid = b"\x2a\x00\x00\x00\x01\x00\x00\x00" * (40 * 80)
+    calls = []
+
+    def serve(request):
+        calls.append(request.url.path)
+        if request.url.path.endswith("/stability-grid"):
+            assert 0 < int(request.url.params["timeout_ms"]) <= 1500
+            if calls.count(request.url.path) == 2:
+                return httpx.Response(204)
+            return httpx.Response(200, content=grid)
+        assert request.url.params["format"] == "png"
+        return httpx.Response(200, content=frame.getvalue())
+
+    with RunningBridge() as bridge:
+        client = httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(serve))
+        phone = RemotePhone(client, "service")
+        phone._path = "v1/sessions/test"
+        phone._renew_at = float("inf")
+        bridge.state.env = phone
+        try:
+            path = "/api/providers/screenshot"
+            req = urllib.request.Request(bridge.base_url + path, data=b'{"format":"raw"}',
+                                         headers={"X-Aico-Stability-Grid-Ms": "1500"})
+            with LOCAL_HTTP.open(req, timeout=2) as response:
+                assert json.load(response)["data"]["meta"]["pixel_format"] == "png"
+            phone.stability_grid_v1 = True
+            with LOCAL_HTTP.open(req, timeout=2) as response:
+                sample = json.load(response)["data"]
+            meta = sample["meta"]
+            assert (meta["width"], meta["height"], meta["stride"], meta["pixel_format"]) == (40, 80, 320, "luma_grid")
+            assert base64.b64decode(sample["image"]) == grid
+            with LOCAL_HTTP.open(req, timeout=2) as response:
+                assert response.status == 204 and not response.read()
+            # A raw request for a tap guard still needs pixels.
+            status, result = request_json(bridge.base_url, "POST", path, {"format": "raw"})
+            assert status == 200 and base64.b64decode(result["data"]["image"]) == frame.getvalue()
+            assert result["data"]["meta"]["seq"] > meta["seq"]
+            assert len(calls) == 4
+        finally:
+            bridge.server.submit(client.aclose())
+
+
 def test_provider_screenshot_encodes_browser_capture_at_requested_quality():
     png_buf = io.BytesIO()
     Image.new("RGB", (2, 1), "red").save(png_buf, format="PNG")
