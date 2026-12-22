@@ -114,9 +114,9 @@ connection, but the tool continues running and still detaches the keyboard at
 the end. The caller may need to reconnect and observe the resulting screen if
 the response socket was lost. This applies to keyboard, pointer/touch,
 composite text/search, and quick-action tools that can participate in the
-serialized HID flow. Within one HTTP invocation, the first keyboard action
-attaches the keyboard and later ones reuse it; touch input does not detach it.
-Separate HTTP invocations each manage their own keyboard scope. Other HTTP
+serialized HID flow. Composite tools attach the keyboard on first HID input and
+reuse it within the invocation. Standalone keyboard requests detach at the end;
+standalone low-level touch and media-key requests do not attach a keyboard. Other HTTP
 tools retain normal client-cancellation behavior.
 
 The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but the following tools are never listed or callable through the default HTTP Tool API:

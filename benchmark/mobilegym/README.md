@@ -75,16 +75,33 @@ checks the service again if any MobileGym task needs another attempt.
 Benchmark CI schedules MobileGym cases with the most runnable task attempts
 first. It counts only selected tasks, accounts for repeats and excludes tasks
 incompatible with the target platform or bridge. Ties follow matrix order.
-The dispatcher reserves phones before starting a worker, up to the case's
-`max_concurrency` and the number of runnable attempts. An all-skipped case
-still uses one phone to record its results.
+When several MobileGym cases can run in parallel, they share one bridge
+for the batch. CI requests at most the service capacity and the combined
+limits of cases that can run together. With `--allow-partial`, the bridge
+opens at most two phones at a time and can start with fewer phones if
+another job holds leases. CI checks all leased phones once before running
+tasks. Each case still has its own `max_concurrency`, timeout and results.
+Waiting for startup and preflight counts against that timeout. A case that
+times out leaves initialization running for the other cases.
 
-If eight of ten slots are in use, a case with a limit of three can start with
-two. If no slots are free, independent cases can use the available workers.
-CI passes `--allow-partial` in case another job is using the service. The
-bridge's actual phone count stays fixed for the lifetime of the case. When
-the case finishes, its slots become available to queued cases. ADB continues
-to reserve its entire group.
+Each runnable attempt takes one slot before starting its Agent. After the
+Agent stops and the bridge releases the task route, any active case can
+reuse the slot. For example, a case capped at three can start with two and
+pick up a third phone when a task in another case finishes. The case log
+records the time each attempt waited for a phone as `slot_wait_ms`.
+Platform skips take no slots. Task routes include the run ID so cases can
+select the same task independently. The POSIX runner uses file locks in a
+private temporary directory to track each slot's Agent project and route.
+It confirms Agent shutdown before releasing the route. If either step fails
+or a worker dies, the next claimant retries the unfinished cleanup before
+reuse. Completed results survive cleanup failures. If cleanup still fails,
+the claimant tries another slot. If every slot fails cleanup, the attempt
+is skipped and CI marks the run incomplete.
+
+The shared bridge returns its leases to the service after the last MobileGym
+case finishes. Single-case runs keep their own bridge. ADB tasks lease emulators from
+a separate pool. CI counts concurrent MobileGym Agents up to the shared
+phone capacity when budgeting Docker networks across both pools.
 
 Agent Experiment defaults to two phones and rejects requests above the
 service capacity. A full service with no leases acquired (HTTP 429) or a
@@ -93,7 +110,7 @@ budget. A draining service always releases partial allocations first. CI allows 
 startup and cleanup. The CLI and WebUI default to a 200-second startup
 budget including up to 140 seconds for retries. Each create or reset request
 allows 185 seconds for queueing, browser work, cleanup and transport.
-Input and screenshot deadlines are unchanged.
+Input and full-resolution screenshot deadlines are unchanged.
 A drain caps renewals at ten minutes from its start. Each replacement gets
 a fresh allocation budget (`--pool-retry-sec`), including retries for failed
 connections. The bridge advertises `setup_timeout_sec` in its health response
@@ -112,9 +129,12 @@ retry. Regular Benchmark jobs rerun the affected case once within its
 original time limit. Only the replacement run is eligible for publication.
 If the retry also spans versions, the case remains incomplete. For each
 discarded regular attempt, the workflow artifact includes `manifest.json`,
-`results.jsonl`, `ci-case.log` and `mobilegym-env.log` under
-`runs/mixed-<run-id>-<attempt>/`. Gate retries keep their original pass
-directories. If the first attempt spans two versions and the retry passes,
+`results.jsonl` and `ci-case.log` under `runs/mixed-<run-id>-<attempt>/`.
+Single-case bridges also archive `mobilegym-env.log` there. Shared bridges
+keep one log for the batch under
+`runs/cli-services/mobilegym-<run-id-prefix>-pool/mobilegym-env.log`.
+Gate retries keep their original pass directories. If the first attempt
+spans two versions and the retry passes,
 the gate excludes the task from its list of flaky results.
 
 Agent Experiment applies the same rule across all agents. If two versions
@@ -138,6 +158,18 @@ services without the `jpeg_quality` capability, non-default JPEG quality
 uses lossless PNG and local conversion. Explicit PNG requests stay lossless.
 Mouse and keyboard provider calls request no post-action image. The Agent
 captures its own frames, while direct tools still return their usual results.
+
+For full-screen stability polling, the bridge checks the service's
+`stability_grid_v1` capability. Each supported poll takes a fresh CSS-sized
+sample on the phone service and sends a 40×80 brightness grid to the Agent.
+The bridge deducts time spent waiting for the phone from the polling budget.
+Queueing, lease renewal and the grid request share one deadline. An expired
+poll reports an unstable screen. If the service is still finishing that read,
+the next screenshot can retry a busy response for up to one second after
+cancellation. Older clients and services keep
+the full-frame path. Conditional waits, cropped regions, tap sequence guards,
+Agent observations and evaluation screenshots continue to request pixels.
+In timing logs, compare `/stability-grid` separately from `/screenshot`.
 
 ## Connect GitHub Actions to the deployment host
 

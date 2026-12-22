@@ -632,8 +632,10 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 基准测试用例、自动改进分析和 Agent 实验在 `self-hosted-02`（标签 `aiden-hosted-02`）上运行，
 与固件构建机分开。每个作业只构建一次 Agent 守护进程镜像。运行 MobileGym 用例时，runner 连接独立的手机服务。
 `BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的 isolated 和 MobileGym 用例数量，其中 MobileGym 用例优先调度。
-作业按手机 API 返回的总容量为每个 MobileGym 用例一次性分配名额。名额不足时用例排队等待，
-单个用例所需的手机数量超过服务总容量时会降低并发度。
+调度器按可执行任务的尝试次数排序，优先启动工作量大的 MobileGym 用例。
+并行运行的 MobileGym 用例共享一个 Bridge。每个任务独占一台手机，直到其 Agent 停止且任务路由释放。
+随后其他正在运行的用例即可使用这台手机。并发度受各用例的 `max_concurrency` 和 Bridge 实际租到的手机总数限制。
+各用例分别生成报告并独立计算超时。最后一个 MobileGym 用例结束后，Bridge 归还所有手机。
 仅运行 MobileGym 的作业会在构建守护进程镜像前检查容量。混合作业中，如果容量检查失败，
 MobileGym 用例会标记为环境失败，整批结果显示未完成，其他用例仍会运行。
 门禁重试中如果包含 MobileGym 任务，工作流会再次检查容量。

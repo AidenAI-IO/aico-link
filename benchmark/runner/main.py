@@ -30,6 +30,7 @@ from runner.analysis import AnalysisConfig, _int_env, analyze_run
 from runner.config import BENCHMARK_AGENT_MODEL_ENV
 from runner.html_report import generate_report_html, upload_report
 from runner.judge import DEFAULT_JUDGE_BASE_URL, JUDGE_PROMPT_VERSION, JudgeConfig
+from runner.mobilegym_slots import PhoneSlotUnavailable, phone_slot
 from runner.models import HardAssertionFailure, TaskResult
 from runner.platform import (
     TargetPlatform,
@@ -137,6 +138,7 @@ def cli(argv: list[str] | None = None) -> int:
                        help="Connect a rooted Android emulator's Aico App to each isolated Agent")
     p_run.add_argument("--max-concurrency", type=int, default=0,
                        help="Cap auto-agent-setup worker concurrency; 0 means no explicit cap")
+    p_run.add_argument("--mobilegym-slot-dir", type=Path, help=argparse.SUPPRESS)
     p_run.add_argument("--daemon-image", default=os.environ.get("AICO_DAEMON_IMAGE", "aico-agent-daemon:local"))
     p_run.add_argument("--no-build-daemon-image", action="store_true")
     p_run.add_argument("--base-config-dir", default=str(REPO_ROOT / "benchmark" / "config"))
@@ -770,6 +772,7 @@ def _cmd_run_auto_agent_setup_inner(
             auth_mode=getattr(args, "realtime_auth_mode", ""),
         )
 
+    slot_dir = getattr(args, "mobilegym_slot_dir", None)
 
     def stop_pooled_agent(job: Job, runner_log: Path) -> None:
         project = daemon_compose_project(job)
@@ -799,10 +802,29 @@ def _cmd_run_auto_agent_setup_inner(
                 run_id,
                 unit.skip_reason,
             )
+        route_id = _task_route_id(args, suite, unit.task.id, unit.attempt, unit.repeats)
+        if slot_dir is not None:
+            # Distinct cases may select the same suite file, task and attempt.
+            route_id = f"{run_id}:{route_id}"
+            queued = time.monotonic()
+            try:
+                with phone_slot(
+                    slot_dir, len(slots), route_id,
+                    lambda route: call_environment_release(args.environment_url, task_id=route),
+                ) as agent_marker:
+                    wait_ms = (time.monotonic() - queued) * 1000
+                    print(f"[{progress}] PHONE      {route_id} acquired_at={now_iso()} slot_wait_ms={wait_ms:.0f}", flush=True)
+                    return execute_unit(unit, progress, art_dir, args.environment_url, bridge_serial, route_id, agent_marker)
+            except PhoneSlotUnavailable as exc:
+                result = skipped_task_result(suite, unit.task, unit.attempt, art_dir, run_id, str(exc))
+                # Keep collecting results but mark the run incomplete in CI.
+                result.metrics["preconditions_passed"] = False
+                return result
+
         if pool is None:
             url = environment_slots.get() if environment_urls else ""
             try:
-                return execute_unit(unit, progress, art_dir, url, bridge_serial)
+                return execute_unit(unit, progress, art_dir, url, bridge_serial, route_id)
             finally:
                 if url:
                     environment_slots.put(url)
@@ -821,7 +843,7 @@ def _cmd_run_auto_agent_setup_inner(
                         print(f"[{progress}] LEASE      {unit.task.id} attempt={unit.attempt} "
                               f"serial={serial} wait={wait:.2f}s", flush=True)
                         with task_environment(serial, pooled_bridge) as url:
-                            result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "")
+                            result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "", route_id)
                         if error := result.metrics.get("android_bridge_cleanup_error"):
                             raise RuntimeError(error)
                     break
@@ -843,7 +865,8 @@ def _cmd_run_auto_agent_setup_inner(
         return result
 
     def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path,
-                     environment_url: str, bridge_serial: str) -> TaskResult:
+                     environment_url: str, bridge_serial: str, route_id: str,
+                     agent_marker: Path | None = None) -> TaskResult:
         token = worker_token(str(suite.source_path), f"{unit.task.id}-{unit.attempt}")
         worker_dir = workers_dir / token
         config_dir = worker_dir / "config"
@@ -858,13 +881,6 @@ def _cmd_run_auto_agent_setup_inner(
         benchmark_token = _read_optional_token(config_dir / "control_token")
         host_port = 0
         agent_url = f"http://127.0.0.1:{host_port}"
-        route_id = _task_route_id(
-            args,
-            suite,
-            unit.task.id,
-            unit.attempt,
-            unit.repeats,
-        )
         docker_environment_url = (
             endpoint_for_docker(environment_url.rstrip("/")) if environment_url else ""
         )
@@ -900,6 +916,10 @@ def _cmd_run_auto_agent_setup_inner(
                         "task has no mock_environment and the suite has no default",
                     )
                 mock_server.activate(task_mock_environment)
+            if agent_marker is not None:
+                # Record ownership before Compose can start a container. The
+                # slot holder also handles partial starts and process death.
+                agent_marker.write_text(job.container_name, encoding="utf-8")
             container_id = start_daemon_compose(
                 job,
                 image=args.daemon_image,
@@ -1056,7 +1076,7 @@ def _cmd_run_auto_agent_setup_inner(
                         stop_pooled_agent(job, runner_log)
                     finally:
                         call_environment_release(environment_url, task_id=route_id)
-                else:
+                elif agent_marker is None:
                     stop_daemon_compose(job)
                     if environment_url:
                         try:
@@ -1303,6 +1323,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 )
     except Exception as exc:
         print(f"Error: failed to resolve target platform: {exc}", file=sys.stderr)
+        return 2
+    if getattr(args, "mobilegym_slot_dir", None) is not None and (
+        not args.auto_agent_setup or additional_environment_urls
+        or (environment_health or {}).get("bridge_type") != "mobilegym"
+    ):
+        print("Error: shared phone slots require one MobileGym bridge and auto-agent setup", file=sys.stderr)
         return 2
     if getattr(args, "execution_mode", "backend-text") == "realtime-text" and not args.auto_agent_setup:
         print("Error: realtime-text requires --auto-agent-setup", file=sys.stderr)

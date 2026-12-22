@@ -5,7 +5,7 @@
 # digitizer touchpad (direct touch with Zoom on and AssistiveTouch off),
 # Android a touchscreen, and desktop hosts an absolute mouse. In touchpad mode
 # the gadget starts without the keyboard: iOS hides its software keyboard while
-# one is attached, so the Agent attaches it only while a run types (see
+# one is attached, so the Agent attaches it during GUI operations (see
 # aico-dynamic-keyboard).
 # Both USB Ethernet functions reach the config portal through usb0 at
 # 192.168.42.1/24.
@@ -244,7 +244,7 @@ start() {
 	# Keyboard HID function (8-byte boot keyboard report).
 	# Keep the boot subclass/protocol for broad host compatibility. In touchpad
 	# mode the function exists but is not linked at boot; aico-dynamic-keyboard
-	# links it while the Agent types. Bind the completed composite only once: a
+	# links it during GUI operations. Bind the completed composite only once: a
 	# same-identity soft disconnect/reconnect can leave iOS with a stale session.
 	mkdir -p "$GADGET_DIR/functions/hid.usb0"
 	echo 1 > "$GADGET_DIR/functions/hid.usb0/protocol"

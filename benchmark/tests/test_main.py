@@ -1249,7 +1249,8 @@ def test_android_bridge_serial_requires_auto_setup_and_environment(monkeypatch, 
 
 
 def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, board_network=None, extra_args=(),
-                           extra_task_ids=(), prepare_failures=0, bridge_type="mobilegym"):
+                           extra_task_ids=(), prepare_failures=0, bridge_type="mobilegym",
+                           release_route=None, mock_shutdown=True):
     suite_path = tmp_path / "suite.json"
     suite_path.write_text(
         json.dumps(
@@ -1328,7 +1329,10 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(preflight_module, "call_environment_setup", lambda *args, **kwargs: None)
     monkeypatch.setattr(preflight_module, "_verify_mobilegym_scroll", lambda *args, **kwargs: None)
     monkeypatch.setattr(preflight_module, "call_environment_release", lambda *args, **kwargs: None)
-    monkeypatch.setattr(main, "call_environment_release", lambda *args, **kwargs: None)
+    def record_release(url, task_id):
+        captured.setdefault("released", []).append(task_id)
+
+    monkeypatch.setattr(main, "call_environment_release", release_route or record_release)
     monkeypatch.setattr(main, "clear_stale_adb_android_owner", lambda url: stale_clears.append(url))
     monkeypatch.setattr(webui, "ensure_daemon_image", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "read_environment_bridge_concurrency", lambda *args, **kwargs: 1)
@@ -1346,6 +1350,8 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(webui, "docker_published_port", lambda container_id, container_port: 18081)
     monkeypatch.setattr(webui, "start_daemon_logs", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "stop_daemon_compose", lambda *args, **kwargs: None)
+    if mock_shutdown:
+        monkeypatch.setattr(webui, "stop_daemon_project", lambda project: None)
 
     def fake_start_daemon_compose(job, **kwargs):
         captured["job"] = job
@@ -1391,6 +1397,64 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
              if bridge_mode != "none" else [])
     )
     return rc, captured, stale_clears, bridge_actions
+
+
+@pytest.mark.parametrize("failure", ["compose_exit", "compose_launch", "release"])
+def test_shared_cleanup_keeps_reports_and_blocks_unsafe_reuse(monkeypatch, tmp_path, failure):
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    stopped, released = [], []
+
+    def down(command, **kwargs):
+        assert "down" in command
+        stopped.append(command[command.index("-p") + 1])
+        if failure == "compose_launch":
+            raise OSError("docker unavailable")
+        result = subprocess.CompletedProcess(command, 1 if failure == "compose_exit" else 0)
+        if kwargs.get("check"):
+            result.check_returncode()
+        return result
+
+    def release(url, task_id):
+        released.append(task_id)
+        if len(released) == 1:
+            raise main.ResetError("temporary release failure")
+
+    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(run=down, DEVNULL=subprocess.DEVNULL))
+    rc, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
+        extra_args=("--mobilegym-slot-dir", str(slots), "--repeats", "2"),
+        release_route=release, mock_shutdown=False,
+    )
+    run_dir = tmp_path / "runs" / "auto-run"
+    rows = [json.loads(line) for line in (run_dir / "results.jsonl").read_text().splitlines()]
+    assert all((run_dir / name).is_file() for name in ("manifest.json", "metrics.json", "summary.md", "report.html"))
+    assert rows[0]["status"] == "passed"
+    if failure == "release":
+        assert rc == 0 and rows[1]["status"] == "passed"
+        assert len(stopped) == 2 and stopped[0] != stopped[1]
+        assert released == [released[0], released[0], captured["kwargs"]["benchmark_task_id"]]
+    else:
+        assert not released and stopped == [captured["job"].container_name] * 2
+        assert rows[1]["status"] == "skipped" and rows[1]["metrics"]["preconditions_passed"] is False
+        assert (slots / "0").read_text() == captured["kwargs"]["benchmark_task_id"]
+
+
+def test_shared_mobilegym_runner_scopes_routes_to_case_and_attempt(monkeypatch, tmp_path):
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    rc, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="background_only",
+        extra_args=("--mobilegym-slot-dir", str(slots), "--repeats", "2"),
+    )
+    assert rc == 0
+    # Both attempts used the same phone. Platform skips never claim a route.
+    assert captured["released"] == [
+        "auto-run:suite.json:open_clock:attempt-1",
+        "auto-run:suite.json:open_clock:attempt-2",
+    ]
+    assert captured["kwargs"]["benchmark_task_id"] == captured["released"][-1]
+    assert captured["task_kwargs"]["benchmark_task_id"] == captured["released"][-1]
 
 
 @pytest.mark.parametrize("bridge_mode", ["none", "background", "foreground"])

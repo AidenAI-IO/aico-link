@@ -4,8 +4,10 @@ import json
 import subprocess
 import sys
 import threading
-from types import SimpleNamespace
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -48,52 +50,6 @@ def test_run_case_forwards_configured_repeat_count(monkeypatch, tmp_path, repeat
 
     assert len(commands) == 1
     assert commands[0][-2:] == ["--repeats", repeats]
-
-
-def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    cases = (
-        _case("isolated-first", "isolated"),
-        _case("mobilegym-one", "mobilegym"),
-        _case("isolated-second", "isolated"),
-        _case("mobilegym-two", "mobilegym"),
-    )
-    started: list[str] = []
-    started_lock = threading.Lock()
-    first_pair_started = threading.Event()
-
-    def fake_run_case(case, *, run_id, environment, log_path, timeout_seconds):
-        target_run_dir = tmp_path / "runs" / run_id
-        assert Path(log_path).parent != target_run_dir
-        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(log_path).write_text(f"log for {case.id}\n", encoding="utf-8")
-        with started_lock:
-            started.append(case.id)
-            if len(started) == 2:
-                first_pair_started.set()
-        assert first_pair_started.wait(timeout=1)
-        return 0
-
-    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
-    monkeypatch.setattr(run_cases_module, "run_case", fake_run_case)
-    monkeypatch.setattr(run_cases_module, "mobilegym_capacity", lambda url, key: 2)
-
-    outcomes = run_cases_module.run_cases(
-        cases,
-        run_id_prefix="ci-test",
-        environment={},
-        max_parallel=2,
-    )
-
-    assert set(started[:2]) == {"mobilegym-one", "mobilegym-two"}
-    assert [outcome.case_id for outcome in outcomes] == [case.id for case in cases]
-    for outcome in outcomes:
-        assert outcome.log_path == tmp_path / "runs" / outcome.run_id / "ci-case.log"
-        assert outcome.log_path.read_text(encoding="utf-8") == (
-            f"log for {outcome.case_id}\n"
-        )
 
 
 def test_isolated_queue_prioritizes_sequential_batches_and_preserves_ties(monkeypatch, tmp_path):
@@ -152,26 +108,124 @@ def test_agent_network_budget_backfills_a_gap_and_releases_capacity(monkeypatch,
     assert started[2] == ("wide", 2)
 
 
-def test_mobilegym_cases_start_with_remaining_slots(monkeypatch, tmp_path):
-    cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
-                            max_concurrency=3) for i in range(2))
-    both_running = threading.Barrier(2)
-    counts = {}
+def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    cases = (
+        _case("isolated-first", "isolated"),
+        _case("mobilegym-one", "mobilegym"),
+        _case("isolated-second", "isolated"),
+        _case("mobilegym-two", "mobilegym"),
+    )
+    started: list[str] = []
+    started_lock = threading.Lock()
+    first_pair_started = threading.Event()
 
-    def run(case, **kwargs):
-        counts[case.id] = case.max_concurrency
-        both_running.wait(timeout=5)
+    def fake_run_case(case, *, run_id, environment, log_path, timeout_seconds, shared_phones):
+        assert (shared_phones is not None) == (case.environment == "mobilegym")
+        target_run_dir = tmp_path / "runs" / run_id
+        assert Path(log_path).parent != target_run_dir
+        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(log_path).write_text(f"log for {case.id}\n", encoding="utf-8")
+        with started_lock:
+            started.append(case.id)
+            if len(started) == 2:
+                first_pair_started.set()
+        assert first_pair_started.wait(timeout=1)
         return 0
 
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
-    monkeypatch.setattr(run_cases_module, "run_case", run)
-    results = run_cases_module.run_cases(cases, run_id_prefix="test", max_parallel=2,
-                                         environment={"BENCHMARK_MOBILEGYM_CAPACITY": "5"})
-    assert counts == {"0": 3, "1": 2}
-    assert all(result.ok for result in results)
+    monkeypatch.setattr(run_cases_module, "run_case", fake_run_case)
+    monkeypatch.setattr(run_cases_module, "mobilegym_capacity", lambda url, key: 2)
+
+    outcomes = run_cases_module.run_cases(
+        cases,
+        run_id_prefix="ci-test",
+        environment={},
+        max_parallel=2,
+    )
+
+    assert set(started[:2]) == {"mobilegym-one", "mobilegym-two"}
+    assert [outcome.case_id for outcome in outcomes] == [case.id for case in cases]
+    for outcome in outcomes:
+        assert outcome.log_path == tmp_path / "runs" / outcome.run_id / "ci-case.log"
+        assert outcome.log_path.read_text(encoding="utf-8") == (
+            f"log for {outcome.case_id}\n"
+        )
 
 
-def test_mobilegym_reserves_larger_cases_first_and_keeps_other_workers_busy(monkeypatch, tmp_path):
+def test_task_can_borrow_a_phone_before_the_other_case_finishes(tmp_path):
+    from runner.mobilegym_slots import phone_slot
+
+    released = []
+    waiting = threading.Event()
+    acquired = threading.Event()
+
+    def lease(task):
+        return phone_slot(tmp_path, 2, task, released.append)
+
+    def borrower():
+        waiting.set()
+        with lease("case-b:task"):
+            acquired.set()
+
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        with lease("case-a:slow"):
+            with lease("case-a:fast"):
+                future = workers.submit(borrower)
+                assert waiting.wait(2)
+                assert not acquired.wait(0.1)
+            assert acquired.wait(2)
+            future.result(timeout=2)
+            assert released == ["case-a:fast", "case-b:task"]
+    assert released[-1] == "case-a:slow"
+
+
+def test_crashed_worker_releases_its_phone_before_reuse(tmp_path):
+    from runner.mobilegym_slots import phone_slot
+
+    # A killed runner cannot execute its finally blocks.
+    code = """
+from runner.mobilegym_slots import phone_slot
+import os, sys
+from pathlib import Path
+with phone_slot(Path(sys.argv[1]), 1, 'abandoned', print):
+    os._exit(42)
+"""
+    result = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path)],
+                            cwd=run_case_module.BENCHMARK_ROOT, timeout=10)
+    assert result.returncode == 42
+    released = []
+    with phone_slot(tmp_path, 1, "next", released.append):
+        assert released == ["abandoned"]
+    assert released == ["abandoned", "next"]
+
+
+def test_failed_route_cleanup_is_retried_before_a_different_case_can_start(tmp_path):
+    from runner.mobilegym_slots import phone_slot
+    from runner.reset import ResetError
+
+    attempts = []
+
+    def release(route):
+        attempts.append(route)
+        if route == "old" and len(attempts) <= 2:
+            raise ResetError("bridge unavailable")
+
+    with phone_slot(tmp_path, 2, "old", release):
+        pass
+    with phone_slot(tmp_path, 2, "other", release):
+        # The old marker survived both failures, and only the other slot is in use.
+        assert (tmp_path / "0").read_text() == "old"
+        assert (tmp_path / "1").read_text() == "other"
+    with phone_slot(tmp_path, 1, "new", release):
+        assert attempts == ["old", "old", "other", "old"]
+    assert attempts[-1] == "new" and not (tmp_path / "0").read_text()
+
+
+@pytest.mark.parametrize("capacity", [9, 10])
+def test_mobilegym_starts_larger_cases_first_and_keeps_other_workers_busy(monkeypatch, tmp_path, capacity):
     suite = tmp_path / "suites" / "phone.json"
     suite.parent.mkdir()
     tasks = [{"id": str(i)} for i in range(8)]
@@ -185,8 +239,8 @@ def test_mobilegym_reserves_larger_cases_first_and_keeps_other_workers_busy(monk
         phone("small", 1, 3), phone("medium", 4, 3), _case("other", "isolated"),
         phone("large", 8, 3), phone("next", 6, 4),
     )
-    # The three largest cases fill the phones. A worker waiting for the
-    # small case would prevent the independent case from reaching the barrier.
+    # Even when the three largest cases request ten phones but share nine,
+    # the last network must remain available to the isolated case.
     first_wave = threading.Barrier(4)
     allocations = {}
 
@@ -201,18 +255,18 @@ def test_mobilegym_reserves_larger_cases_first_and_keeps_other_workers_busy(monk
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
     monkeypatch.setattr(run_cases_module, "run_case", run)
     outcomes = run_cases_module.run_cases(
-        cases, run_id_prefix="test", max_parallel=4,
-        environment={"BENCHMARK_MOBILEGYM_CAPACITY": "10"},
+        cases, run_id_prefix="test", max_parallel=4, max_agents=capacity + 1,
+        environment={"BENCHMARK_MOBILEGYM_CAPACITY": str(capacity)},
     )
     assert allocations == {"large": 3, "next": 4, "medium": 3, "small": 1, "other": 1}
     assert [outcome.case_id for outcome in outcomes] == [case.id for case in cases]
 
 
 @pytest.mark.parametrize("override,expected", [
-    ("", {"repeated": 3, "pair": 1}),
+    ("", {"repeated": 3, "pair": 2}),
     ("1", {"pair": 2, "repeated": 1}),
 ])
-def test_mobilegym_counts_runnable_attempts_for_partial_allocation(monkeypatch, tmp_path, override, expected):
+def test_mobilegym_caps_workers_by_runnable_attempts(monkeypatch, tmp_path, override, expected):
     suite = tmp_path / "suites" / "phone.json"
     suite.parent.mkdir()
     suite.write_text(json.dumps({"tasks": [
@@ -229,6 +283,7 @@ def test_mobilegym_counts_runnable_attempts_for_partial_allocation(monkeypatch, 
 
     def run(case, **kwargs):
         counts[case.id] = case.max_concurrency
+        assert kwargs["shared_phones"].count == min(sum(expected.values()), 4)
         both_running.wait(timeout=5)
         return 0
 
@@ -241,29 +296,136 @@ def test_mobilegym_counts_runnable_attempts_for_partial_allocation(monkeypatch, 
     assert counts == expected
 
 
-def test_mobilegym_cases_release_slots_on_failure(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", ["launch", "mixed_version"])
+def test_mobilegym_partial_pool_survives_failed_case_and_closes_once(monkeypatch, tmp_path, failure):
     cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
                             max_concurrency=3) for i in range(2))
-    active = threading.Lock()
-    started = []
+    started, stopped, preflight = [], [], []
+    url = "http://127.0.0.1:1234"
+    health = {"bridge_type": "mobilegym", "concurrent": 1}
+    proc = object()
+    monkeypatch.setattr(run_case_module, "start_remote_bridge",
+                        lambda **kwargs: (started.append(kwargs["parallel_envs"]) or proc, url))
+    monkeypatch.setattr(run_case_module, "stop_remote_bridge", stopped.append)
+    monkeypatch.setattr(run_case_module, "read_environment_health", lambda endpoint: health)
+    monkeypatch.setattr(run_case_module, "preflight_mobilegym_environment",
+                        lambda endpoint, **kwargs: preflight.append(endpoint))
+    sharing = threading.Barrier(2, timeout=3)
+    paths = []
+    attempts = {"0": 0, "1": 0}
 
     def run(case, **kwargs):
         assert case.max_concurrency == 2
-        assert active.acquire(blocking=False)
-        try:
-            started.append(case.id)
-            if len(started) == 1:
-                raise RuntimeError("failed to start")
+        endpoint, path = kwargs["shared_phones"].start(kwargs["environment"])
+        assert endpoint == url and Path(path).is_dir()
+        paths.append(path)
+        attempts[case.id] += 1
+        assert not stopped
+        if attempts[case.id] == 1:
+            sharing.wait()
+        if case.id == "1" or attempts[case.id] == 2:
             return 0
-        finally:
-            active.release()
+        if failure == "launch":
+            raise RuntimeError("failed to start")
+        run_dir = tmp_path / "runs" / kwargs["run_id"]
+        run_dir.mkdir(parents=True)
+        (run_dir / "manifest.json").write_text(json.dumps({
+            "totals": {"tasks": 2, "passed": 2, "failed": 0, "skipped": 0},
+        }))
+        (run_dir / "results.jsonl").write_text("".join(
+            json.dumps({"task_id": task, "attempt": 1, "status": "passed",
+                        "metrics": {"mobilegym_commit": commit}}) + "\n"
+            for task, commit in (("a", "abc"), ("b", "def"))
+        ))
+        return 1
 
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
     monkeypatch.setattr(run_cases_module, "run_case", run)
     results = run_cases_module.run_cases(cases, run_id_prefix="test", max_parallel=2,
                                          environment={"BENCHMARK_MOBILEGYM_CAPACITY": "2"})
-    assert sorted(started) == ["0", "1"]
-    assert sum(result.ok for result in results) == 1
+    assert started == [2] and stopped == [proc] and preflight == [url]
+    assert len(set(paths)) == 1 and not Path(paths[0]).exists()
+    if failure == "mixed_version":
+        assert attempts == {"0": 2, "1": 1}
+        assert results[0].retry_reason == "mobilegym_version_mixed"
+        assert all(result.ok for result in results)
+    else:
+        assert attempts == {"0": 1, "1": 1}
+        assert not results[0].ok and results[1].ok
+
+
+def test_short_cases_time_out_without_cancelling_shared_startup(monkeypatch, tmp_path):
+    pool = run_case_module.SharedPhones(1, tmp_path / "bridge.log")
+    entered, resume = threading.Event(), threading.Event()
+    stopped = []
+
+    def preflight(*args, **kwargs):
+        entered.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(run_case_module, "start_remote_bridge", lambda **kwargs: ("proc", "http://bridge"))
+    monkeypatch.setattr(run_case_module, "stop_remote_bridge", stopped.append)
+    monkeypatch.setattr(run_case_module, "read_environment_health",
+                        lambda url: {"bridge_type": "mobilegym", "concurrent": 1})
+    monkeypatch.setattr(run_case_module, "preflight_mobilegym_environment", preflight)
+    monkeypatch.setattr(run_case_module.subprocess, "Popen", lambda *a, **kw: pytest.fail("expired case started"))
+
+    def short_case():
+        run_case_module.run_case(_case("short", "mobilegym"), run_id="short", environment={},
+                                 shared_phones=pool, timeout_seconds=0.1)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(short_case)
+            try:
+                assert entered.wait(2)
+                second = workers.submit(short_case)
+                for case in (first, second):
+                    with pytest.raises(run_case_module.SharedPhoneSetupError, match="deadline"):
+                        case.result(timeout=1)
+                assert not stopped
+            finally:
+                resume.set()
+        url, directory = pool.start({}, deadline=time.monotonic() + 2)
+        assert url == "http://bridge" and Path(directory).is_dir()
+    finally:
+        pool.close()
+    assert stopped == ["proc"]
+
+
+def test_shared_preflight_failure_releases_phones_and_keeps_independent_cases(monkeypatch, tmp_path):
+    started, stopped, reports = [], [], []
+
+    def start(**kwargs):
+        started.append(kwargs["parallel_envs"])
+        return "proc", "http://127.0.0.1:1234"
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("reset failed")
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_case_module, "start_remote_bridge", start)
+    monkeypatch.setattr(run_case_module, "stop_remote_bridge", stopped.append)
+    monkeypatch.setattr(run_case_module, "_stop_daemon_projects_by_run_id", lambda _: None)
+    monkeypatch.setattr(run_case_module, "read_environment_health",
+                        lambda url: {"bridge_type": "mobilegym", "concurrent": 2})
+    monkeypatch.setattr(run_case_module, "preflight_mobilegym_environment", fail)
+    monkeypatch.setattr(run_cases_module, "_record_setup_failure",
+                        lambda case, *args: reports.append(case.id) or tmp_path / case.id)
+
+    def run(case, **kwargs):
+        if case.environment == "isolated":
+            return 0
+        return run_case_module.run_case(case, **kwargs)
+
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    results = run_cases_module.run_cases(
+        (_case("a", "mobilegym"), _case("b", "mobilegym"), _case("c", "isolated")),
+        run_id_prefix="ci-test", max_parallel=3, environment={"BENCHMARK_MOBILEGYM_CAPACITY": "2"},
+    )
+    assert started == [2] and stopped == ["proc"]
+    assert sorted(reports) == ["a", "b"]
+    assert [outcome.ok for outcome in results] == [False, False, True]
 
 
 def test_run_cases_emits_an_annotation_for_an_interrupted_run(
@@ -412,7 +574,8 @@ def test_mixed_mobilegym_run_retries_the_whole_case_and_only_publishes_clean_res
     runs = tmp_path / "runs"
     summary = tmp_path / "summary.md"
 
-    def run(selected, *, run_id, environment, log_path, timeout_seconds):
+    def run(selected, *, run_id, environment, log_path, timeout_seconds, shared_phones):
+        assert shared_phones is None
         started.append(selected.task_ids)
         assert 0 < timeout_seconds <= case.timeout_minutes * 60
         run_dir = runs / run_id
@@ -694,7 +857,8 @@ def test_each_run_is_published_as_soon_as_its_case_finishes(monkeypatch, tmp_pat
     slow_may_finish = threading.Event()
     published: list[str] = []
 
-    def fake_run_case(case, *, run_id, environment, log_path, timeout_seconds):
+    def fake_run_case(case, *, run_id, environment, log_path, timeout_seconds, shared_phones):
+        assert shared_phones is None
         if case.id == "slow":
             # The fast case's run is published while this case still runs.
             assert slow_may_finish.wait(timeout=2)

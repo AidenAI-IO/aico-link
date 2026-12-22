@@ -1173,7 +1173,8 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 	if err := runCtx.Err(); err != nil {
 		return RunResult{Preempted: true}, err
 	}
-	return r.withIOSKeyboardIsolationRun(runCtx, func(isolationCtx context.Context) (RunResult, error) {
+	guiSession := req.Worker != nil && req.Worker.Kind == agenttask.KindGUI
+	return r.withIOSKeyboardIsolationRun(runCtx, guiSession, func(isolationCtx context.Context) (RunResult, error) {
 		if req.OnRunActive != nil {
 			req.OnRunActive(isolationCtx)
 		}
@@ -1187,12 +1188,20 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 
 func (r *Runtime) withIOSKeyboardIsolationRun(
 	ctx context.Context,
+	guiSession bool,
 	action func(context.Context) (RunResult, error),
 ) (result RunResult, runErr error) {
-	if r == nil || r.toolSnapshot() == nil || r.toolSnapshot().iosKeyboardIsolation == nil {
+	tools := r.toolSnapshot()
+	if tools == nil || tools.iosKeyboardIsolation == nil {
 		return action(ctx)
 	}
-	runErr = r.toolSnapshot().iosKeyboardIsolation.withBatch(ctx, func(batchCtx context.Context) error {
+	controller := tools.iosKeyboardIsolation
+	runErr = controller.withBatch(ctx, func(batchCtx context.Context) error {
+		if guiSession {
+			if err := controller.batchFromContext(batchCtx).beginGUI(batchCtx); err != nil {
+				return err
+			}
+		}
 		result, runErr = action(batchCtx)
 		return runErr
 	})
