@@ -43,6 +43,7 @@ from ci.run_case import (
 )
 from runner.adb_pool import AndroidPool, android_serials, prepare_bridge_device
 from runner.android_phone_bridge import BridgeStartupError
+from runner.environment import mobilegym_bridge_bind_host
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
@@ -281,6 +282,23 @@ def run_cases(
     pending_phones = _case_queue(phone_cases, repeats)
     independent = _case_queue(isolated, repeats)
 
+    # Every per-task ADB server binds to the same host gateway. Resolve
+    # it before the Compose burst so a Docker timeout cannot quarantine a
+    # healthy emulator. Only the ADB suites depend on this lookup.
+    adb_environment = dict(environment)
+    gateway_failed = False
+    if devices and any(case.environment == "adb" for case in device_cases):
+        for attempt in range(2):
+            try:
+                adb_environment["AICO_MOBILEGYM_BRIDGE_BIND_HOST"] = mobilegym_bridge_bind_host()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                if not attempt and isinstance(exc, subprocess.TimeoutExpired):
+                    emit("RETRY   Docker bridge lookup timed out")
+                    continue
+                emit(f"ERROR   Docker bridge lookup failed: {exc}")
+                gateway_failed = True
+            break
+
     restart_slots = threading.Semaphore(2)
 
     def prepare_device(serial: str, reserved: threading.Event) -> None:
@@ -300,6 +318,8 @@ def run_cases(
         run_id = f"{run_id_prefix}-{case.id}"
         if case.android_phone_bridge and environment.get(AIDENBRIDGE_READY_ENV) == "0":
             return setup_failed(case, run_id, "aidenbridge_setup_failed")
+        if case.environment == "adb" and gateway_failed:
+            return setup_failed(case, run_id, "adb_gateway_setup_failed")
         if case.environment == "mobilegym" and not capacity:
             return setup_failed(case, run_id, "mobilegym_setup_failed")
         # Keep each case's staging directory private.  Cases execute in parallel,
@@ -328,7 +348,7 @@ def run_cases(
                 returncode = run_case(
                     case,
                     run_id=run_id,
-                    environment=environment,
+                    environment=adb_environment if case.environment == "adb" else environment,
                     **({"adb_pool_dir": pool_dir} if case.environment == "adb" else {}),
                     log_path=staged_log_path,
                     timeout_seconds=remaining,
@@ -462,7 +482,7 @@ def run_cases(
     ) as container_executor:
         if pool:
             resources.callback(pool.close)
-        if environment.get(AIDENBRIDGE_READY_ENV) != "0" and any(
+        if not gateway_failed and environment.get(AIDENBRIDGE_READY_ENV) != "0" and any(
             case.android_phone_bridge and _planned_attempts(case, repeats) != 0 for case in device_cases
         ):
             # Claim every device before submitting any suite. Workers can

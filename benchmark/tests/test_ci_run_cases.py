@@ -84,6 +84,7 @@ def test_isolated_queue_prioritizes_sequential_batches_and_preserves_ties(monkey
 
 
 def test_agent_network_budget_backfills_a_gap_and_releases_capacity(monkeypatch, tmp_path):
+    monkeypatch.setattr(run_cases_module, "mobilegym_bridge_bind_host", lambda: "172.17.0.1")
     cases = (
         _case("device", "adb"),
         SuiteCase(id="phone", suite="suites/phone.json", environment="mobilegym", max_concurrency=2),
@@ -801,12 +802,23 @@ def test_adb_suites_reuse_devices_before_a_sibling_finishes(monkeypatch, tmp_pat
     both_busy = threading.Event()
     reused = threading.Event()
     leased = {}
+    inspections = iter([subprocess.TimeoutExpired("docker", 5), "172.19.0.1"])
+
+    def inspect():
+        result = next(inspections)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(run_cases_module, "mobilegym_bridge_bind_host", inspect)
 
     def fake_run_case(case, *, environment, adb_pool_dir=None, **kwargs):
         everyone_started.wait()
         if case.environment != "adb":
             assert adb_pool_dir is None
+            assert "AICO_MOBILEGYM_BRIDGE_BIND_HOST" not in environment
             return 0
+        assert environment["AICO_MOBILEGYM_BRIDGE_BIND_HOST"] == "172.19.0.1"
         pool = AndroidPool(Path(adb_pool_dir), android_serials(environment))
         if case.id == "slow":
             with pool.lease("long") as leased["long"]:
@@ -829,6 +841,7 @@ def test_adb_suites_reuse_devices_before_a_sibling_finishes(monkeypatch, tmp_pat
 
 
 def test_android_preparation_overlaps_containers_and_filters_unhealthy_devices(monkeypatch, tmp_path):
+    monkeypatch.setattr(run_cases_module, "mobilegym_bridge_bind_host", lambda: "172.17.0.1")
     bridge = SuiteCase(id="bridge", suite="suites/bridge.json", environment="adb",
                        target_platform="android", android_phone_bridge=True)
     started = threading.Event()

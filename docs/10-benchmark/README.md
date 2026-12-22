@@ -775,6 +775,9 @@ environment without a Phone Bridge connection. The connected variant establishes
 Phone Bridge on each task Agent while ADB continues to provide screenshots and
 input. Both variants retain the task's prepared screen; the connected variant
 does not bring the companion App to the foreground after task setup.
+CI resolves the Docker bridge gateway once before dispatch and retries a
+timeout once. A persistent lookup failure affects only ADB suites and
+leaves the emulators available for a gate retry.
 Each runnable ADB task attempt leases one free emulator from the job pool.
 Tasks from any suite can use the device once the previous task has stopped
 its Agent, released its route and shut down the ADB bridge. The catalog

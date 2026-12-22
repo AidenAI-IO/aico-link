@@ -582,6 +582,8 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 同样会运行两种变体。基线变体会在开始前停止任何残留的配套 App，并在没有 Phone Bridge 连接的情况下使用 ADB 环境。
 连接变体会在每个任务的 Agent 上建立 Phone Bridge，同时仍由 ADB 提供截图和输入。两种变体都会保留任务准备好的屏幕；
 连接变体不会在任务 setup 之后将配套 App 切到前台。
+CI 在调度前统一查询 Docker 网桥的网关地址，超时后再试一次。查询持续失败时只影响 ADB 套件，
+模拟器仍可用于门禁重试。
 每次执行可运行的 ADB 任务时，runner 都从作业共享池租用一台空闲模拟器。上一个任务停止 Agent、
 释放路由并关闭 ADB 桥接服务后，任意套件的任务都可以使用该设备。ADB 目录中的 `max_concurrency`
 仅适用于单独执行 `ci.run_case`。CI 在每次执行的指标中用 `adb_serial` 和 `adb_wait_seconds`
