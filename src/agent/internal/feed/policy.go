@@ -77,7 +77,7 @@ func NextNotificationSlot(freq Frequency, log DeliveryLog, now time.Time, loc *t
 		return time.Date(local.Year(), local.Month(), local.Day()+1, NextDayHour, 0, 0, 0, loc)
 	}
 	slot := now
-	if !log.LastAt.IsZero() && rule.minGap > 0 {
+	if !log.LastAt.IsZero() && !clockSetBack(log.LastAt, now) && rule.minGap > 0 {
 		if gapEnd := log.LastAt.Add(rule.minGap); gapEnd.After(slot) {
 			slot = gapEnd
 		}

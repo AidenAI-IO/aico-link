@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"aico-agent/internal/feed"
 )
@@ -69,4 +71,215 @@ func composeFeedNotification(items []feed.Item, locale string) feedNotification 
 	}
 	n.Body = truncateRunes(n.Body, proactiveNotificationBodyRunes)
 	return n
+}
+
+func feedItemIDs(items []feed.Item) []string {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+	return ids
+}
+
+// deliver sends the notifications that are due, as one notification when
+// several are due together, within the frequency the user chose.
+func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
+	if s.notifier == nil {
+		return
+	}
+	s.mu.Lock()
+	woke := s.mcuWake
+	s.mcuWake = false
+	s.mu.Unlock()
+	due := s.store.DueNotifications()
+	if len(due) == 0 {
+		return
+	}
+	now := s.now()
+	location := s.location(cfg)
+	// The App shows the feed itself while the user is in it.
+	if proactiveAppInForeground(s.notifier.Status()) {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		if due = s.stillPending(due); len(due) > 0 {
+			s.finishDelivery(feedItemIDs(due), feed.NotifyInApp, location)
+		}
+		return
+	}
+	slot := feed.NextNotificationSlot(cfg.ProactiveFeed.FrequencyOrDefault(), s.state().Delivery, now, location)
+	if slot.After(now) {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		s.deferNotifications(s.stillPending(due), slot)
+		return
+	}
+	if !s.waitForRoute(ctx, woke) {
+		s.setRouteBlocked(true)
+		s.info("no notification route; %d item(s) stay pending", len(due))
+		return
+	}
+	s.refreshBeforeNotify(ctx, cfg, due, location)
+	// Deletions wait for a dispatch in progress, and a dispatch sends only
+	// the items still pending once the route wait and refresh are over.
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	// A disable applied during the route wait or refresh stops the send.
+	if !s.config().ProactiveFeed.EnabledOrDefault() {
+		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
+		return
+	}
+	due = s.stillPending(due)
+	if len(due) == 0 {
+		s.info("due items were deleted or postponed before their notification")
+		return
+	}
+	ids := feedItemIDs(due)
+	// The user may have opened the App during the route wait or refresh.
+	if proactiveAppInForeground(s.notifier.Status()) {
+		s.finishDelivery(ids, feed.NotifyInApp, location)
+		return
+	}
+	notification := composeFeedNotification(due, cfg.LocaleOrDefault())
+	err := s.notifier.Send(ctx, notification)
+	var appErr *bridgeAppError
+	refused := errors.As(err, &appErr)
+	// An answer from the App, even a refusal, came over a working route.
+	s.setRouteBlocked(err != nil && !refused)
+	switch {
+	case err == nil:
+		s.finishDelivery(ids, feed.NotifySent, location)
+	case refused:
+		s.warn("notification rejected by the App: %v", err)
+		if setErr := s.store.SetNotification(ids, feed.Notification{Status: feed.NotifyFailed, Reason: err.Error()}); setErr != nil {
+			s.warn("record notification failure: %v", setErr)
+		}
+	default:
+		s.warn("send notification: %v", err)
+	}
+}
+
+func (s *proactiveFeedService) setRouteBlocked(blocked bool) {
+	s.mu.Lock()
+	s.routeBlocked = blocked
+	s.mu.Unlock()
+}
+
+// stillPending keeps the current version of each item that is still in the
+// feed, waiting for its notification, and due. An item postponed meanwhile
+// waits for its new time.
+func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
+	now := s.now()
+	current := make([]feed.Item, 0, len(items))
+	for _, item := range items {
+		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending && !stored.NotifyAt.After(now) {
+			current = append(current, stored)
+		}
+	}
+	return current
+}
+
+func (s *proactiveFeedService) finishDelivery(ids []string, status string, location *time.Location) {
+	at := s.now().UTC()
+	if err := s.store.SetNotification(ids, feed.Notification{Status: status, At: &at}); err != nil {
+		s.warn("record notification: %v", err)
+	}
+	s.stateMu.Lock()
+	s.updateLocked(func(st *feed.RunState) { st.Delivery = st.Delivery.Record(at, location) })
+	s.stateMu.Unlock()
+	s.info("delivered %d item(s) as %s", len(ids), status)
+}
+
+// deferNotifications moves due items to the next slot the frequency allows.
+// An item that expires before that slot is not notified at all.
+func (s *proactiveFeedService) deferNotifications(due []feed.Item, slot time.Time) {
+	var later, skipped []string
+	for _, item := range due {
+		if item.ExpiresAt != nil && !slot.Before(*item.ExpiresAt) {
+			skipped = append(skipped, item.ID)
+			continue
+		}
+		later = append(later, item.ID)
+	}
+	if err := s.store.Defer(later, slot); err != nil {
+		s.warn("defer notifications: %v", err)
+	}
+	if err := s.store.SetNotification(skipped, feed.Notification{Status: feed.NotifySkipped, Reason: "expires before the notification frequency allows another notification"}); err != nil {
+		s.warn("skip notifications: %v", err)
+	}
+	if len(later) > 0 {
+		s.info("deferred %d notification(s) to %s", len(later), slot.Format(time.RFC3339))
+	}
+}
+
+// waitForRoute reports whether the phone is reachable. With wait it gives
+// Wi-Fi and the App time to reconnect, as after a wake-up or a restart.
+func (s *proactiveFeedService) waitForRoute(ctx context.Context, wait bool) bool {
+	if s.notifier.RouteAvailable(ctx) {
+		return true
+	}
+	if !wait {
+		return false
+	}
+	deadline := time.NewTimer(s.routeWait)
+	defer deadline.Stop()
+	ticker := time.NewTicker(s.routePoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-ticker.C:
+			if s.notifier.RouteAvailable(ctx) {
+				return true
+			}
+		}
+	}
+}
+
+// refreshBeforeNotify re-checks the items that asked for it with current phone
+// data and stores what changed. A refresh that cannot finish in time leaves
+// the original content.
+func (s *proactiveFeedService) refreshBeforeNotify(ctx context.Context, cfg Config, due []feed.Item, location *time.Location) {
+	if s.refresh == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, feedRefreshBudget)
+	defer cancel()
+	for _, item := range due {
+		if item.RefreshBeforeNotify {
+			s.refreshItem(ctx, cfg, item, location)
+		}
+	}
+}
+
+func (s *proactiveFeedService) refreshItem(ctx context.Context, cfg Config, item feed.Item, location *time.Location) {
+	now := s.now()
+	var phone map[string]feedPhoneSnapshot
+	if s.phoneFor != nil {
+		phone = s.phoneFor(ctx, cfg, item, now, location)
+	}
+	for {
+		revised, changed, err := s.refresh(ctx, item, phone, now, location)
+		if err == nil {
+			if !changed {
+				return
+			}
+			// An evaluation that updated the item meanwhile saw newer
+			// material, so its version is the one to send.
+			if _, err := s.store.Revise(item, revised.Title, revised.Body); err != nil {
+				s.warn("revise %s: %v", item.ID, err)
+			}
+			return
+		}
+		if ctx.Err() != nil || memoryTaskFailedDefinitively(err) || s.now().Sub(now) >= feedRefreshNetworkWait {
+			s.warn("refresh %s failed; sending the original: %v", item.ID, err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(feedRefreshRetryBackoff):
+		}
+	}
 }

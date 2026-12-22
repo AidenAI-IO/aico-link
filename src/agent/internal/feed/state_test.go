@@ -17,6 +17,7 @@ func TestRunStateNextEvalAt(t *testing.T) {
 		{"earlier recheck wins", RunState{LastTickAt: now.Add(-time.Hour), RecheckAt: now.Add(time.Hour)}, now.Add(time.Hour)},
 		{"later recheck loses", RunState{LastTickAt: now.Add(-3 * time.Hour), RecheckAt: now.Add(2 * time.Hour)}, now.Add(time.Hour)},
 		{"overdue tick", RunState{LastTickAt: now.Add(-5 * time.Hour)}, now.Add(-time.Hour)},
+		{"tick ahead of a clock set back is due now", RunState{LastTickAt: now.Add(48 * time.Hour)}, now},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -37,6 +38,9 @@ func TestRunStateFullEvalDue(t *testing.T) {
 	}
 	if !(RunState{LastFullEvalAt: now.Add(-24 * time.Hour)}).FullEvalDue(now) {
 		t.Fatal("full evaluation not due after 24h")
+	}
+	if !(RunState{LastFullEvalAt: now.Add(48 * time.Hour)}).FullEvalDue(now) {
+		t.Fatal("full evaluation not due after the clock was set back")
 	}
 }
 
@@ -63,21 +67,15 @@ func TestClampRecheck(t *testing.T) {
 	}
 }
 
-func TestStateRoundTripAndClear(t *testing.T) {
+func TestStateRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	want := RunState{Cursors: map[string]string{"f": "c"}, Records: map[string]string{"memory:a": "1"}, LastTickAt: at, Failures: 2, FailedMaterial: "x"}
+	want := RunState{Progress: Progress{Cursors: map[string]string{"f": "c"}, Records: map[string]string{"memory:a": "1"}}, LastTickAt: at, Failures: 2, FailedMaterial: "x"}
 	if err := SaveState(dir, want); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadState(dir)
 	if err != nil || got.Cursors["f"] != "c" || got.Records["memory:a"] != "1" || !got.LastTickAt.Equal(at) || got.Failures != 2 {
 		t.Fatalf("LoadState = %+v, %v", got, err)
-	}
-	if err := ClearState(dir); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := LoadState(dir); err != nil || !got.LastTickAt.IsZero() {
-		t.Fatalf("after clear = %+v, %v", got, err)
 	}
 }

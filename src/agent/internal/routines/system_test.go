@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+func systemRoutine(m *Manager, owner string) (Routine, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if i := m.systemIndex(m.state.Routines, owner); i >= 0 {
+		return m.state.Routines[i], true
+	}
+	return Routine{}, false
+}
+
 func TestSystemRoutineIsHiddenFromUserOperations(t *testing.T) {
 	m, fake, clock := newTestManager(t, nil)
 	sys, err := m.SaveSystem(context.Background(), "feed", clock.now().Add(90*time.Second))
@@ -29,7 +38,7 @@ func TestSystemRoutineIsHiddenFromUserOperations(t *testing.T) {
 	if _, err := m.Save(context.Background(), Routine{ID: sys.ID, Task: "steal", SessionID: "s", RunAt: clock.now().Add(time.Hour)}); err == nil {
 		t.Fatal("user update reached a system routine")
 	}
-	got, ok := m.System("feed")
+	got, ok := systemRoutine(m, "feed")
 	if !ok || got.ID != sys.ID {
 		t.Fatalf("System(feed) = %+v, %v", got, ok)
 	}
@@ -110,7 +119,7 @@ func TestSystemRoutineWakeCallsHandlerWithoutRunner(t *testing.T) {
 	}
 	deadline := time.After(3 * time.Second)
 	for {
-		got, _ := m.System("feed")
+		got, _ := systemRoutine(m, "feed")
 		if got.Status == "scheduled" && got.RunAt.Equal(clock.now().Add(time.Hour).UTC()) {
 			break
 		}
@@ -133,7 +142,7 @@ func TestCancelSystemReleasesTimer(t *testing.T) {
 	if fake.cancels != 1 {
 		t.Fatalf("cancels = %d, want 1", fake.cancels)
 	}
-	if got, ok := m.System("feed"); ok && got.Status == "scheduled" {
+	if got, ok := systemRoutine(m, "feed"); ok && got.Status == "scheduled" {
 		t.Fatalf("system routine still scheduled: %+v", got)
 	}
 	if err := m.CancelSystem(context.Background(), "missing"); err != nil {
@@ -149,7 +158,7 @@ func TestClearRemovesSystemRoutines(t *testing.T) {
 	if err := m.Clear(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.System("feed"); ok {
+	if _, ok := systemRoutine(m, "feed"); ok {
 		t.Fatal("Clear kept the system routine")
 	}
 }
@@ -186,7 +195,7 @@ func TestSystemOwnerPersistsAndLegacyRoutinesStayUserOwned(t *testing.T) {
 	if items, _ := resumed.List(); len(items) != 1 || items[0].ID != user.ID {
 		t.Fatalf("user routines after reload = %+v", items)
 	}
-	if got, ok := resumed.System("feed"); !ok || got.Owner != "feed" {
+	if got, ok := systemRoutine(resumed, "feed"); !ok || got.Owner != "feed" {
 		t.Fatalf("system routine after reload = %+v, %v", got, ok)
 	}
 }
@@ -231,7 +240,7 @@ func TestOpenRestoresSystemRoutinesStrippedByOlderFirmware(t *testing.T) {
 	if items, _ := resumed.List(); len(items) != 1 || items[0].ID != user.ID {
 		t.Fatalf("user routines = %+v, want only the user routine", items)
 	}
-	if got, ok := resumed.System("feed"); !ok || got.ID != "current" || got.Status != "scheduled" {
+	if got, ok := systemRoutine(resumed, "feed"); !ok || got.ID != "current" || got.Status != "scheduled" {
 		t.Fatalf("System(feed) = %+v, %v, want the scheduled deadline", got, ok)
 	}
 	resumed.mu.Lock()
@@ -259,7 +268,7 @@ func TestOpenRestoresStrippedSystemRoutineAsItsOwnersDeadline(t *testing.T) {
 	if items, _ := resumed.List(); len(items) != 0 {
 		t.Fatalf("user routines = %+v", items)
 	}
-	if got, ok := resumed.System("feed"); !ok || got.ID != "only" || !got.RunAt.Equal(runAt) {
+	if got, ok := systemRoutine(resumed, "feed"); !ok || got.ID != "only" || !got.RunAt.Equal(runAt) {
 		t.Fatalf("System(feed) = %+v, %v", got, ok)
 	}
 }

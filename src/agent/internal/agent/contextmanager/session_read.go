@@ -5,6 +5,7 @@ import (
 	"aico-agent/internal/logging"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -53,6 +54,45 @@ func VisitConversationText(ctx context.Context, folder string, visit func(string
 		id = meta.ParentSessionID
 	}
 	return readErr
+}
+
+// VisitRevisions reads the conversation text of the current revision and then
+// of the revisions it was derived from, newest first, until visit returns
+// false. Compaction and a task switch start a revision that retains only part
+// of the earlier messages, with their timestamps and text unchanged, so a
+// reader that needs all of them must look at its ancestors too. createdAt is
+// when the revision was made; its ancestors hold nothing later. An ancestor
+// that cannot be read ends the walk without an error.
+func VisitRevisions(ctx context.Context, folder string, visit func(createdAt time.Time, text []messages.Message) bool) error {
+	id, err := ReadCurrentSessionID(folder)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for id != "" && !seen[id] {
+		if _, err := validateArtifactSessionID(id); err != nil {
+			return err
+		}
+		seen[id] = true
+		var text []messages.Message
+		err := VisitStoredMessages(ctx, filepath.Join(folder, id+".jsonl"), func(m messages.Message) { text = append(text, m) })
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			if ctx.Err() != nil || len(seen) == 1 {
+				return err
+			}
+			logging.Warnf("agent", "session_read", "failed to read conversation revision %s: %v", id, err)
+			return nil
+		}
+		meta, _, err := loadSessionMetadata(folder, id)
+		if err != nil {
+			logging.Warnf("agent", "session_read", "earlier conversation revisions are unreachable: %v", err)
+		}
+		if !visit(meta.CreatedAt, text) {
+			return nil
+		}
+		id = meta.ParentSessionID
+	}
+	return nil
 }
 
 // VisitStoredMessages streams the user and assistant text of a transcript or archive.

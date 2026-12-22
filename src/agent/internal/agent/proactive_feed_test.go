@@ -141,8 +141,8 @@ func newFeedHarness(t *testing.T) *feedHarness {
 	service.gate = &foregroundGate{}
 	service.gather = func(context.Context, Config, feedCollectRequest) (*feedMaterial, error) {
 		m := h.material()
-		if m.cursors == nil {
-			m.cursors, m.records, m.signatures = map[string]string{"f": "c"}, map[string]string{}, map[string]string{}
+		if m.progress.Cursors == nil {
+			m.progress.Cursors = map[string]string{"f": "c"}
 		}
 		return m, nil
 	}
@@ -831,7 +831,7 @@ func TestComposeFeedNotification(t *testing.T) {
 
 func TestProactiveFeedClearItemsKeepsProgress(t *testing.T) {
 	h := newFeedHarness(t)
-	h.saveState(feed.RunState{Cursors: map[string]string{"f": "kept"}, LastTickAt: h.clock.now()})
+	h.saveState(feed.RunState{Progress: feed.Progress{Cursors: map[string]string{"f": "kept"}}, LastTickAt: h.clock.now()})
 	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
 		t.Fatal(err)
 	}
@@ -886,7 +886,7 @@ func TestProactiveFeedWaitsForPhoneBeforeReadingIt(t *testing.T) {
 	var routeAtGather bool
 	h.service.gather = func(ctx context.Context, _ Config, _ feedCollectRequest) (*feedMaterial, error) {
 		routeAtGather = h.notifier.RouteAvailable(ctx)
-		return &feedMaterial{newReasons: []string{"conversation"}, cursors: map[string]string{}, records: map[string]string{}, signatures: map[string]string{}}, nil
+		return &feedMaterial{newReasons: []string{"conversation"}}, nil
 	}
 	h.service.evaluateOnce(context.Background())
 	if !routeAtGather {
@@ -964,5 +964,118 @@ func TestDisablingTheFeedWaitsForANotificationBeingSent(t *testing.T) {
 	}
 	if r.ConfigSnapshot().ProactiveFeed.EnabledOrDefault() {
 		t.Fatal("the feed is still enabled")
+	}
+}
+
+func TestProactiveFeedBlockedRouteStillWakesForLaterItems(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now, LastFullEvalAt: now})
+	later := stagedFeedItem("Parcel")
+	later.NotifyAt = now.Add(time.Hour)
+	for _, item := range []feed.Item{stagedFeedItem("Trip"), later} {
+		if _, err := h.store.Publish(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.notifier.sendErr = errors.New("send timed out")
+	h.service.deliver(context.Background(), h.cfg)
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(later.NotifyAt) {
+		t.Fatalf("wake-up = %s, want the later item at %s", got, later.NotifyAt)
+	}
+	h.notifier.sendErr = nil
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || h.service.routeBlocked {
+		t.Fatalf("sent = %d routeBlocked = %t, want the route open after a send", len(h.notifier.sent), h.service.routeBlocked)
+	}
+}
+
+func TestProactiveFeedAppOpenedDuringDeliveryGetsNoSystemNotification(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		h.notifier.mu.Lock()
+		h.notifier.status = PhoneBridgeStatus{Connected: true, AppState: "active"}
+		h.notifier.mu.Unlock()
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	items, _ := h.store.List(10, "")
+	if len(h.notifier.sent) != 0 || items[0].Notification.Status != feed.NotifyInApp {
+		t.Fatalf("sent = %d notification = %+v, want the item shown in the App", len(h.notifier.sent), items[0].Notification)
+	}
+}
+
+func TestProactiveFeedRefreshDoesNotOverwriteANewerEvaluation(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, old feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		h.clock.add(time.Second)
+		newer := item
+		newer.Body = "newer plan"
+		if _, err := h.store.Publish(newer); err != nil {
+			t.Error(err)
+		}
+		old.Body = "revision of the old plan"
+		return old, true, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || h.notifier.sent[0].Body != "newer plan" {
+		t.Fatalf("sent = %+v, want the newer evaluation", h.notifier.sent)
+	}
+	if items, _ := h.store.List(10, ""); items[0].Body != "newer plan" {
+		t.Fatalf("stored body = %q", items[0].Body)
+	}
+}
+
+func TestProactiveFeedKeepsAWakeUpWhileEvaluating(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.service.evaluating = true
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.MinRecheck)) || h.system.cancels != 0 {
+		t.Fatalf("wake-up = %s cancels = %d, want one kept during the evaluation", got, h.system.cancels)
+	}
+	h.clock.add(time.Minute)
+	h.service.reschedule()
+	if len(h.system.saved) != 1 {
+		t.Fatalf("wake-up saved %d times, want it left alone until it passes", len(h.system.saved))
+	}
+	h.clock.add(feed.MinRecheck)
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(h.clock.now().Add(feed.MinRecheck)) {
+		t.Fatalf("wake-up = %s, want a passed one moved ahead", got)
+	}
+}
+
+func TestProactiveFeedCappedFullEvaluationStaysFull(t *testing.T) {
+	h := newFeedHarness(t)
+	var full []bool
+	gather := h.service.gather
+	h.service.gather = func(ctx context.Context, cfg Config, req feedCollectRequest) (*feedMaterial, error) {
+		full = append(full, req.full)
+		return gather(ctx, cfg, req)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.followUp = work.now.Add(feed.MinRecheck)
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	h.clock.add(feed.MinRecheck)
+	h.service.evaluateOnce(context.Background())
+	if len(full) != 2 || !full[1] {
+		t.Fatalf("full evaluations = %v, want the follow-up to read the daily sources again", full)
+	}
+	if state := h.state(); !state.LastFullEvalAt.Equal(h.clock.now()) {
+		t.Fatalf("state = %+v, want the full evaluation done after the follow-up", state)
 	}
 }

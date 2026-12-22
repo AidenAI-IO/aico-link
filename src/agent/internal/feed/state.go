@@ -22,8 +22,17 @@ const (
 	MaxRecheck   = 4 * time.Hour
 )
 
-// RunState is the evaluator's progress, kept apart from the items.
-type RunState struct {
+// maxClockSkew is how far ahead of the clock a recorded time may be before it
+// means the clock was set back. Such a time no longer paces anything, or the
+// feed would stall until the clock caught up with it.
+const maxClockSkew = 5 * time.Minute
+
+func clockSetBack(recorded, now time.Time) bool {
+	return recorded.After(now.Add(maxClockSkew))
+}
+
+// Progress is the material already evaluated.
+type Progress struct {
 	// Cursors maps each conversation folder to the timestamp of the last
 	// message already evaluated.
 	Cursors map[string]string `json:"cursors,omitempty"`
@@ -33,6 +42,11 @@ type RunState struct {
 	// Signatures fingerprint sources compared as a whole, such as the memory
 	// documents and phone snapshots. Raw phone data is never stored.
 	Signatures map[string]string `json:"signatures,omitempty"`
+}
+
+// RunState is the evaluator's state, kept apart from the items.
+type RunState struct {
+	Progress
 	// LastTickAt is the last scheduled check, whether or not it called the
 	// model; the next regular check is a tick interval after it.
 	LastTickAt time.Time `json:"last_tick_at,omitzero"`
@@ -54,9 +68,10 @@ type RunState struct {
 }
 
 // NextEvalAt is when the next check is due: a tick interval after the last
-// one, or an earlier requested recheck. A state that never ticked is due now.
+// one, or an earlier requested recheck. A state that never ticked is due now,
+// and so is one whose last tick lies ahead because the clock was set back.
 func (s RunState) NextEvalAt(now time.Time) time.Time {
-	if s.LastTickAt.IsZero() {
+	if s.LastTickAt.IsZero() || clockSetBack(s.LastTickAt, now) {
 		return now
 	}
 	next := s.LastTickAt.Add(TickInterval)
@@ -69,7 +84,7 @@ func (s RunState) NextEvalAt(now time.Time) time.Time {
 // FullEvalDue reports whether the next evaluation must include the daily
 // sources and run without new material.
 func (s RunState) FullEvalDue(now time.Time) bool {
-	return s.LastFullEvalAt.IsZero() || now.Sub(s.LastFullEvalAt) >= FullInterval
+	return s.LastFullEvalAt.IsZero() || clockSetBack(s.LastFullEvalAt, now) || now.Sub(s.LastFullEvalAt) >= FullInterval
 }
 
 // RecheckDue reports whether a recheck the model asked for has come.
@@ -106,13 +121,4 @@ func LoadState(dir string) (RunState, error) {
 
 func SaveState(dir string, state RunState) error {
 	return writeJSONAtomic(filepath.Join(dir, stateFile), state)
-}
-
-// ClearState forgets all progress, as after a history clear.
-func ClearState(dir string) error {
-	err := os.Remove(filepath.Join(dir, stateFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
 }

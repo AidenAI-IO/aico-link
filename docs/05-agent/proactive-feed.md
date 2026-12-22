@@ -24,9 +24,9 @@ An evaluation commits only when the model ends with `DONE`. A run that is not co
 The next check is armed in two ways:
 
 - While the board is awake, a timer runs. It is capped at 5 minutes so that a wall-clock jump is noticed.
-- While the board sleeps, the hidden `feed` system routine sets the MCU wakeup countdown (see [Schedules and Routines](schedules-and-routines.md#system-routines)).
+- While the board sleeps, the hidden `feed` system routine sets the MCU wakeup countdown (see [Schedules and Routines](schedules-and-routines.md#system-routines)). While an evaluation runs or waits, a wake-up 30 minutes ahead is kept in case the board is suspended before it finishes.
 
-After waking, every step re-checks against the wall clock.
+After waking, every step re-checks against the wall clock. If the clock was set back and the last check or full evaluation now lies in the future, it is due at once.
 
 ## Material
 
@@ -34,14 +34,14 @@ Each evaluation sees the following:
 
 | Material | Scope | Counts as new |
 | --- | --- | --- |
-| Conversation | The conversation after the feed's own cursor, in order: the user's messages and the assistant's text replies, each reply shortened to 300 characters. Tool calls are left out. It keeps the latest 40 user messages with the replies between them. This is the voice conversation in Realtime mode. Compaction summaries, scheduled-task prompts and the replies to them are skipped. The replies show what was already answered or done, and let the evaluation reuse what the assistant found. | Only a new user message |
+| Conversation | The conversation after the feed's own cursor, in order: the user's messages and the assistant's text replies, each reply shortened to 300 characters. Tool calls are left out. It keeps the latest 40 user messages with the replies between them. This is the voice conversation in Realtime mode. Messages that context compaction removed since the last evaluation are read from the earlier session revisions. Compaction summaries, scheduled-task prompts and the replies to them are skipped. The replies show what was already answered or done, and let the evaluation reuse what the assistant found. | Only a new user message |
 | `user.md`, `now.md` | Full text | When either changed |
 | Saved memories | Records added or revised since the last evaluation, at most 30. Records over the limit stay new and are shown by a follow-up evaluation 30 minutes later. | Yes |
 | Notification facts | Facts written by [Notification Memory](notification-context-memory.md) that are new, or that expire within 48 hours. At most 30, new facts first; the same follow-up applies. | When new or revised |
 | Calendar | Events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
 | Location | A coarse fix (`location_get`), reduced to city and district | When the city changed |
 | Health | Full evaluation only: 7 days of daily sleep, steps, workouts and resting heart rate, plus the latest weight and its 30-day change (`health_query`, two calls) | Never |
-| Existing items | The newest 20 live feed items | — |
+| Existing items | The newest 20 live feed items, with their full body | — |
 
 The board reads phone data itself; the model has no phone tools. A phone source is read only when both of these hold:
 
@@ -59,7 +59,7 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 | Tool | Effect |
 | --- | --- |
 | `feed_list` | Lists live items and the items staged in this run |
-| `feed_publish` | Stages an item. An item with an existing `dedupe_key` replaces it. Zero items is normal. A run stages at most 10 items, as a guard against a runaway model; an item over the cap is rejected and a follow-up evaluation is scheduled 30 minutes later for the rest. The capped run stores its items but leaves the material unevaluated, so the follow-up sees it again; a second capped run on the same material commits it. |
+| `feed_publish` | Stages an item. An item with an existing `dedupe_key` replaces it. Zero items is normal. A run stages at most 10 items, as a guard against a runaway model; an item over the cap is rejected and a follow-up evaluation is scheduled 30 minutes later for the rest. The capped run stores its items but leaves the material unevaluated, so the follow-up sees it again; a capped full evaluation is followed by another full one, so the follow-up also reads health data. A second capped run on the same material commits it. |
 | `feed_recheck` | Requests the next evaluation, clamped to 30 minutes–4 hours |
 
 `feed_publish` rejects the following:
@@ -95,7 +95,7 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "id": "feed_…",
   "created_at": "2026-12-21T10:00:00Z",
   "updated_at": "2026-12-21T10:00:00Z",
-  "title": "Tomorrow: flight to Tokyo",
+  "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
   "priority": "normal",
   "dedupe_key": "trip:2026-12-22:tokyo",
@@ -144,9 +144,9 @@ Delivery outcomes:
 
 | Situation | Result |
 | --- | --- |
-| The App is in the foreground | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
+| The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
 | A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. An evaluation that publishes during a send waits for it to finish. |
-| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. |
+| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. Items that become due later still wake the board. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 
 A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
@@ -154,7 +154,7 @@ A single item is sent as its title and the first 200 characters of its body. Sev
 When an item has `refresh_before_notify`, a single-item refresh runs before sending:
 
 - It re-reads the calendar and location the item cites.
-- It may revise the title and body.
+- It may revise the title and body. If an evaluation updated the item meanwhile, the revision is discarded and the newer version is sent.
 - It is limited to 2 minutes.
 - It retries an outage for up to 60 seconds.
 
@@ -197,7 +197,7 @@ In Config Web, Memory settings show these controls:
 - A toggle for each phone source the user connected in the App. The source section is hidden when none is connected.
 - A button to clear the feed.
 
-On a PC agent, only the switch is available.
+On a PC agent, only the switch and the clear button are available.
 
 ## Companion App requirements
 

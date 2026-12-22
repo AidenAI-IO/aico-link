@@ -38,6 +38,7 @@ func TestNextNotificationSlot(t *testing.T) {
 		{"medium capped late at night waits for the morning", FrequencyMedium, DeliveryLog{LastAt: at(20, 23, 30), Day: "2026-12-20", Count: 4}, at(20, 23, 45), tomorrowMorning},
 		{"medium below cap late at night keeps the gap", FrequencyMedium, DeliveryLog{LastAt: at(20, 23, 30), Day: "2026-12-20", Count: 3}, at(20, 23, 45), at(21, 1, 30)},
 		{"low second today", FrequencyLow, DeliveryLog{LastAt: at(20, 8, 0), Day: "2026-12-20", Count: 1}, at(20, 18, 0), tomorrowMorning},
+		{"clock set back ignores the gap", FrequencyMedium, DeliveryLog{LastAt: at(22, 9, 0), Day: "2026-12-22", Count: 1}, at(20, 10, 0), at(20, 10, 0)},
 		{"low new day", FrequencyLow, DeliveryLog{LastAt: at(20, 8, 0), Day: "2026-12-20", Count: 1}, at(21, 7, 0), at(21, 7, 0)},
 	}
 	for _, tc := range cases {

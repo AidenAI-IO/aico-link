@@ -182,16 +182,6 @@ func (m *Manager) List() ([]Routine, string) {
 	return out, m.timerErr
 }
 
-// System returns the deadline kept for a system owner.
-func (m *Manager) System(owner string) (Routine, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if i := m.systemIndex(m.state.Routines, owner); i >= 0 {
-		return m.state.Routines[i], true
-	}
-	return Routine{}, false
-}
-
 // HandleSystem registers the callback for an owner's due deadline. The
 // routine is already settled when the callback runs, so the callback may call
 // SaveSystem for the next deadline; it must return promptly. A deadline that

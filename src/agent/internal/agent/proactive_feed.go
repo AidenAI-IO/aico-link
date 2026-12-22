@@ -4,13 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
-	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/feed"
 	"aico-agent/internal/routines"
 
@@ -85,10 +81,15 @@ type proactiveFeedService struct {
 	// the user deleted or cleared is never sent afterwards.
 	dispatchMu sync.Mutex
 
-	mu           sync.Mutex
-	timer        *time.Timer
-	evaluating   bool
-	evalCancel   context.CancelFunc
+	mu         sync.Mutex
+	timer      *time.Timer
+	evaluating bool
+	evalCancel context.CancelFunc
+	// evalWakeAt is the wake-up kept while an evaluation runs or waits, in
+	// case the board is suspended before it finishes.
+	evalWakeAt time.Time
+	// routeBlocked: the last notification found no working route. The due
+	// items wait for the phone; only later ones still get a wake-up.
 	routeBlocked bool
 	mcuWake      bool
 	systemAt     time.Time
@@ -123,9 +124,7 @@ func (s *proactiveFeedService) start() {
 	}
 	if s.notifier != nil {
 		s.notifier.OnAvailabilityChange(func() {
-			s.mu.Lock()
-			s.routeBlocked = false
-			s.mu.Unlock()
+			s.setRouteBlocked(false)
 			s.kick()
 		})
 	}
@@ -203,49 +202,38 @@ func (s *proactiveFeedService) reschedule() {
 	now := s.now()
 	state := s.state()
 	s.mu.Lock()
-	var next time.Time
-	if !s.evaluating {
-		next = state.NextEvalAt(now)
+	next := state.NextEvalAt(now)
+	if s.evaluating {
+		if !s.evalWakeAt.After(now) {
+			s.evalWakeAt = now.Add(feed.MinRecheck)
+		}
+		next = s.evalWakeAt
 	}
-	// Without a phone route there is nothing to wake up for; items wait in
-	// the feed.
-	if s.notifier != nil && !s.routeBlocked {
-		if at := s.store.NextNotifyAt(); !at.IsZero() && (next.IsZero() || at.Before(next)) {
+	if s.notifier != nil {
+		var after time.Time
+		if s.routeBlocked {
+			after = now
+		}
+		if at := s.store.NextNotifyAt(after); !at.IsZero() && at.Before(next) {
 			next = at
 		}
 	}
-	delay := feedTimerCap
-	if !next.IsZero() {
-		delay = min(max(next.Sub(now), time.Second), feedTimerCap)
-	}
+	delay := min(max(next.Sub(now), time.Second), feedTimerCap)
 	if s.timer != nil {
 		s.timer.Stop()
 	}
 	s.timer = time.AfterFunc(delay, s.kick)
-	arm := !next.IsZero() && (!s.systemArmed || !next.Equal(s.systemAt))
-	disarm := next.IsZero() && s.systemArmed
-	if arm {
-		s.systemAt, s.systemArmed = next, true
-	}
-	if disarm {
-		s.systemAt, s.systemArmed = time.Time{}, false
-	}
+	arm := !s.systemArmed || !next.Equal(s.systemAt)
+	s.systemAt, s.systemArmed = next, true
 	s.mu.Unlock()
-	if s.system == nil {
+	if s.system == nil || !arm {
 		return
 	}
-	if arm {
-		if _, err := s.system.SaveSystem(s.ctx, proactiveFeedOwner, next); err != nil {
-			s.warn("arm wake-up at %s: %v", next.Format(time.RFC3339), err)
-			s.mu.Lock()
-			s.systemArmed = false
-			s.mu.Unlock()
-		}
-	}
-	if disarm {
-		if err := s.system.CancelSystem(s.ctx, proactiveFeedOwner); err != nil {
-			s.warn("cancel wake-up: %v", err)
-		}
+	if _, err := s.system.SaveSystem(s.ctx, proactiveFeedOwner, next); err != nil {
+		s.warn("arm wake-up at %s: %v", next.Format(time.RFC3339), err)
+		s.mu.Lock()
+		s.systemArmed = false
+		s.mu.Unlock()
 	}
 }
 
@@ -265,7 +253,7 @@ func (s *proactiveFeedService) maybeEvaluate() {
 		defer cancel()
 		s.runEvaluation(ctx)
 		s.mu.Lock()
-		s.evaluating, s.evalCancel = false, nil
+		s.evaluating, s.evalCancel, s.evalWakeAt = false, nil, time.Time{}
 		s.mu.Unlock()
 		s.kick()
 	}()
@@ -313,8 +301,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 		s.info("phone not reachable; evaluating without phone data")
 	}
 	material, err := s.gather(ctx, cfg, feedCollectRequest{
-		now: now, full: full, trigger: trigger,
-		cursors: state.Cursors, records: state.Records, signatures: state.Signatures,
+		now: now, full: full, trigger: trigger, previous: state.Progress,
 	})
 	if err != nil {
 		if foregroundPreempted(ctx) {
@@ -331,7 +318,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	if !material.hasNew() && !recheck && !full {
 		s.info("tick skipped: no new material")
 		s.update(generation, func(st *feed.RunState) {
-			commitFeedProgress(st, material)
+			st.Progress = material.progress
 			st.LastTickAt = now
 		})
 		return false
@@ -340,7 +327,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	if state.FailedMaterial == key && state.Failures >= feedMaxFailures {
 		s.warn("dropping material after %d failed evaluations", state.Failures)
 		s.update(generation, func(st *feed.RunState) {
-			commitFeedProgress(st, material)
+			st.Progress = material.progress
 			st.LastTickAt, st.Failures, st.FailedMaterial = now, 0, ""
 			st.RecheckAt = time.Time{}
 		})
@@ -423,16 +410,17 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	key := material.key()
 	if !work.followUp.IsZero() && state.CappedMaterial != key {
 		// The cap rejected part of the work; the follow-up sees the same
-		// material again, with the items stored so far in the feed.
+		// material again, with the items stored so far in the feed. A full
+		// evaluation stays due, so the follow-up reads the daily sources too.
 		state.CappedMaterial = key
 	} else {
-		commitFeedProgress(&state, material)
+		state.Progress = material.progress
 		state.CappedMaterial = ""
+		if full {
+			state.LastFullEvalAt = now
+		}
 	}
 	state.LastTickAt, state.LastEvalAt = now, now
-	if full {
-		state.LastFullEvalAt = now
-	}
 	state.RecheckAt = work.nextRecheck()
 	if material.truncated {
 		// New records over the limit were left for a follow-up review.
@@ -445,10 +433,6 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		s.warn("save run state: %v", err)
 	}
 	s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(state.RecheckAt))
-}
-
-func commitFeedProgress(state *feed.RunState, material *feedMaterial) {
-	state.Cursors, state.Records, state.Signatures = material.cursors, material.records, material.signatures
 }
 
 func formatOptionalTime(at time.Time) string {
@@ -498,26 +482,15 @@ func (s *proactiveFeedService) updateLocked(fn func(*feed.RunState)) {
 // Clear removes every item and the evaluation progress, cancels a running
 // evaluation and the wake-up. The next regular check is a tick interval away.
 func (s *proactiveFeedService) Clear(ctx context.Context) error {
-	s.dispatchMu.Lock()
-	s.stateMu.Lock()
-	s.generation++
-	err := s.store.Clear()
-	if stateErr := feed.SaveState(s.dir, feed.RunState{LastTickAt: s.now()}); stateErr != nil && err == nil {
-		err = stateErr
-	}
-	s.stateMu.Unlock()
-	s.dispatchMu.Unlock()
+	err := s.replaceFeed(func() error {
+		return errors.Join(s.store.Clear(), feed.SaveState(s.dir, feed.RunState{LastTickAt: s.now()}))
+	})
 	s.mu.Lock()
-	if s.evalCancel != nil {
-		s.evalCancel()
-	}
 	armed := s.systemArmed
-	s.routeBlocked, s.systemArmed, s.systemAt = false, false, time.Time{}
+	s.systemArmed, s.systemAt = false, time.Time{}
 	s.mu.Unlock()
 	if armed && s.system != nil {
-		if cancelErr := s.system.CancelSystem(ctx, proactiveFeedOwner); cancelErr != nil && err == nil {
-			err = cancelErr
-		}
+		err = errors.Join(err, s.system.CancelSystem(ctx, proactiveFeedOwner))
 	}
 	s.kick()
 	if err != nil {
@@ -530,10 +503,21 @@ func (s *proactiveFeedService) Clear(ctx context.Context) error {
 // progress is kept, so material already evaluated does not bring the cleared
 // items back; an evaluation in flight is discarded.
 func (s *proactiveFeedService) ClearItems() error {
+	err := s.replaceFeed(s.store.DismissAll)
+	s.kick()
+	if err != nil {
+		return fmt.Errorf("clear proactive feed: %w", err)
+	}
+	return nil
+}
+
+// replaceFeed applies a change to the whole feed while no notification is
+// being sent, and discards an evaluation in flight.
+func (s *proactiveFeedService) replaceFeed(change func() error) error {
 	s.dispatchMu.Lock()
 	s.stateMu.Lock()
 	s.generation++
-	err := s.store.DismissAll()
+	err := change()
 	s.stateMu.Unlock()
 	s.dispatchMu.Unlock()
 	s.mu.Lock()
@@ -542,11 +526,7 @@ func (s *proactiveFeedService) ClearItems() error {
 	}
 	s.routeBlocked = false
 	s.mu.Unlock()
-	s.kick()
-	if err != nil {
-		return fmt.Errorf("clear proactive feed: %w", err)
-	}
-	return nil
+	return err
 }
 
 // Delete removes one item; a pending notification for it is dropped with it.
@@ -590,346 +570,4 @@ func (s *proactiveFeedService) warn(format string, args ...any) {
 	if s.logger != nil {
 		s.logger.Warn("[proactive-feed] "+format, args...)
 	}
-}
-
-// deliver sends the notifications that are due, as one notification when
-// several are due together, within the frequency the user chose.
-func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
-	if s.notifier == nil {
-		return
-	}
-	s.mu.Lock()
-	woke := s.mcuWake
-	s.mcuWake = false
-	s.mu.Unlock()
-	due := s.store.DueNotifications()
-	if len(due) == 0 {
-		return
-	}
-	now := s.now()
-	location := s.location(cfg)
-	// The App shows the feed itself while the user is in it.
-	if proactiveAppInForeground(s.notifier.Status()) {
-		s.dispatchMu.Lock()
-		defer s.dispatchMu.Unlock()
-		if due = s.stillPending(due); len(due) > 0 {
-			s.finishDelivery(feedItemIDs(due), feed.NotifyInApp, "", location)
-		}
-		return
-	}
-	slot := feed.NextNotificationSlot(cfg.ProactiveFeed.FrequencyOrDefault(), s.state().Delivery, now, location)
-	if slot.After(now) {
-		s.dispatchMu.Lock()
-		defer s.dispatchMu.Unlock()
-		s.deferNotifications(s.stillPending(due), slot)
-		return
-	}
-	if !s.waitForRoute(ctx, woke) {
-		s.mu.Lock()
-		s.routeBlocked = true
-		s.mu.Unlock()
-		s.info("no notification route; %d item(s) stay pending", len(due))
-		return
-	}
-	due = s.refreshBeforeNotify(ctx, cfg, due, location)
-	// Deletions wait for a dispatch in progress, and a dispatch sends only
-	// the items still pending once the route wait and refresh are over.
-	s.dispatchMu.Lock()
-	defer s.dispatchMu.Unlock()
-	// A disable applied during the route wait or refresh stops the send.
-	if !s.config().ProactiveFeed.EnabledOrDefault() {
-		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
-		return
-	}
-	due = s.stillPending(due)
-	if len(due) == 0 {
-		s.info("due items were deleted before their notification")
-		return
-	}
-	ids := feedItemIDs(due)
-	notification := composeFeedNotification(due, cfg.LocaleOrDefault())
-	if err := s.notifier.Send(ctx, notification); err != nil {
-		var appErr *bridgeAppError
-		if errors.As(err, &appErr) {
-			s.warn("notification rejected by the App: %v", err)
-			if setErr := s.store.SetNotification(ids, feed.Notification{Status: feed.NotifyFailed, Reason: err.Error()}); setErr != nil {
-				s.warn("record notification failure: %v", setErr)
-			}
-			return
-		}
-		s.warn("send notification: %v", err)
-		s.mu.Lock()
-		s.routeBlocked = true
-		s.mu.Unlock()
-		return
-	}
-	s.finishDelivery(ids, feed.NotifySent, "", location)
-}
-
-// stillPending keeps the current version of each item that is still in the
-// feed, waiting for its notification, and due. An item postponed meanwhile
-// waits for its new time.
-func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
-	now := s.now()
-	current := make([]feed.Item, 0, len(items))
-	for _, item := range items {
-		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending && !stored.NotifyAt.After(now) {
-			current = append(current, stored)
-		}
-	}
-	return current
-}
-
-func (s *proactiveFeedService) finishDelivery(ids []string, status, reason string, location *time.Location) {
-	at := s.now().UTC()
-	if err := s.store.SetNotification(ids, feed.Notification{Status: status, At: &at, Reason: reason}); err != nil {
-		s.warn("record notification: %v", err)
-	}
-	s.stateMu.Lock()
-	s.updateLocked(func(st *feed.RunState) { st.Delivery = st.Delivery.Record(at, location) })
-	s.stateMu.Unlock()
-	s.info("delivered %d item(s) as %s", len(ids), status)
-}
-
-// deferNotifications moves due items to the next slot the frequency allows.
-// An item that expires before that slot is not notified at all.
-func (s *proactiveFeedService) deferNotifications(due []feed.Item, slot time.Time) {
-	var later, skipped []string
-	for _, item := range due {
-		if item.ExpiresAt != nil && !slot.Before(*item.ExpiresAt) {
-			skipped = append(skipped, item.ID)
-			continue
-		}
-		later = append(later, item.ID)
-	}
-	if err := s.store.Defer(later, slot); err != nil {
-		s.warn("defer notifications: %v", err)
-	}
-	if err := s.store.SetNotification(skipped, feed.Notification{Status: feed.NotifySkipped, Reason: "expires before the notification frequency allows another notification"}); err != nil {
-		s.warn("skip notifications: %v", err)
-	}
-	if len(later) > 0 {
-		s.info("deferred %d notification(s) to %s", len(later), slot.Format(time.RFC3339))
-	}
-}
-
-// waitForRoute reports whether the phone is reachable. With wait it gives
-// Wi-Fi and the App time to reconnect, as after a wake-up or a restart.
-func (s *proactiveFeedService) waitForRoute(ctx context.Context, wait bool) bool {
-	if s.notifier.RouteAvailable(ctx) {
-		return true
-	}
-	if !wait {
-		return false
-	}
-	deadline := time.NewTimer(s.routeWait)
-	defer deadline.Stop()
-	ticker := time.NewTicker(s.routePoll)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-deadline.C:
-			return false
-		case <-ticker.C:
-			if s.notifier.RouteAvailable(ctx) {
-				return true
-			}
-		}
-	}
-}
-
-// refreshBeforeNotify re-checks the items that asked for it with current phone
-// data. A refresh that cannot finish in time leaves the original content.
-func (s *proactiveFeedService) refreshBeforeNotify(ctx context.Context, cfg Config, due []feed.Item, location *time.Location) []feed.Item {
-	if s.refresh == nil || !slices.ContainsFunc(due, func(item feed.Item) bool { return item.RefreshBeforeNotify }) {
-		return due
-	}
-	ctx, cancel := context.WithTimeout(ctx, feedRefreshBudget)
-	defer cancel()
-	refreshed := slices.Clone(due)
-	for i, item := range refreshed {
-		if !item.RefreshBeforeNotify {
-			continue
-		}
-		now := s.now()
-		var phone map[string]feedPhoneSnapshot
-		if s.phoneFor != nil {
-			phone = s.phoneFor(ctx, cfg, item, now, location)
-		}
-		started := now
-		for {
-			revised, changed, err := s.refresh(ctx, item, phone, now, location)
-			if err == nil {
-				if changed {
-					if stored, reviseErr := s.store.Revise(item.ID, revised.Title, revised.Body); reviseErr != nil {
-						s.warn("revise %s: %v", item.ID, reviseErr)
-					} else {
-						refreshed[i] = stored
-					}
-				}
-				break
-			}
-			if ctx.Err() != nil || memoryTaskFailedDefinitively(err) || s.now().Sub(started) >= feedRefreshNetworkWait {
-				s.warn("refresh %s failed; sending the original: %v", item.ID, err)
-				break
-			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(feedRefreshRetryBackoff):
-			}
-		}
-	}
-	return refreshed
-}
-
-// refreshPhone re-reads the calendar and location an item cites. Health is
-// not re-read for a refresh.
-func (c feedCollector) refreshPhone(ctx context.Context, item feed.Item, now time.Time, location *time.Location) map[string]feedPhoneSnapshot {
-	if c.phone == nil {
-		return nil
-	}
-	connected := c.phone.CompanionAppFacts().ConnectedApps
-	ctx, cancel := context.WithTimeout(ctx, feedPhoneBudget)
-	defer cancel()
-	snapshots := map[string]feedPhoneSnapshot{}
-	if item.HasSource(feed.SourceCalendar) && c.sources.CalendarOrDefault() && slices.Contains(connected, feedPhoneCalendar) {
-		snapshots[feedPhoneCalendar], _, _ = readFeedCalendar(ctx, c.phone, now, location)
-	}
-	if item.HasSource(feed.SourceLocation) && c.sources.LocationOrDefault() && slices.Contains(connected, feedPhoneLocation) {
-		snapshots[feedPhoneLocation], _, _ = readFeedLocation(ctx, c.phone)
-	}
-	if len(snapshots) == 0 {
-		return nil
-	}
-	return snapshots
-}
-
-func feedItemIDs(items []feed.Item) []string {
-	ids := make([]string, 0, len(items))
-	for _, item := range items {
-		ids = append(ids, item.ID)
-	}
-	return ids
-}
-
-// StartProactiveFeed starts the proactive feed. Call it after the routines
-// manager is prepared so the feed can wake the board from sleep.
-func (r *Runtime) StartProactiveFeed() error {
-	if r == nil {
-		return nil
-	}
-	r.proactiveFeedMu.Lock()
-	defer r.proactiveFeedMu.Unlock()
-	if r.proactiveFeed != nil {
-		return nil
-	}
-	cfg := r.ConfigSnapshot()
-	if cfg.ConfigDir == "" {
-		return errors.New("proactive feed requires a configured runtime directory")
-	}
-	plane, ok := r.memoryPlane.(*FilesystemMemoryPlane)
-	if !ok || plane.longTerm == nil {
-		return errors.New("proactive feed requires the filesystem memory plane")
-	}
-	dir := filepath.Join(cfg.ConfigDir, "feed")
-	store, err := feed.Open(dir, time.Now)
-	if err != nil {
-		return err
-	}
-	service := newProactiveFeedService(dir, store)
-	service.config = r.ConfigSnapshot
-	service.logger = r.logger
-	service.gate = plane.Foreground()
-	temporary := NewLongTermMemoryStore(filepath.Join(plane.memoryDir, "temporary"), WithLifecycleDir(filepath.Join(plane.memoryDir, "lifecycle")))
-	collector := func(cfg Config) feedCollector {
-		// Material comes from the conversation the user speaks in, as for
-		// memory documents.
-		folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
-		if r.userController != nil || cfg.InputModeOrDefault() == "realtime" {
-			folder = agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
-		}
-		collector := feedCollector{
-			folders: []string{folder}, docs: r.memoryDocStore(),
-			longTerm: plane.longTerm, temporary: temporary,
-			sources: cfg.ProactiveFeed.Sources, location: service.location(cfg),
-		}
-		if r.phoneBridge != nil {
-			collector.phone = bridgeFeedReader{bridge: r.phoneBridge}
-		}
-		return collector
-	}
-	service.gather = func(ctx context.Context, cfg Config, req feedCollectRequest) (*feedMaterial, error) {
-		return collector(cfg).collect(ctx, req)
-	}
-	service.phoneFor = func(ctx context.Context, cfg Config, item feed.Item, now time.Time, location *time.Location) map[string]feedPhoneSnapshot {
-		return collector(cfg).refreshPhone(ctx, item, now, location)
-	}
-	service.phoneWanted = func(cfg Config, full bool) bool {
-		return collector(cfg).wantsPhone(full)
-	}
-	service.evaluate = r.runFeedEvaluation
-	service.refresh = r.runFeedRefresh
-	if r.phoneBridge != nil {
-		service.notifier = bridgeFeedNotifier{bridge: r.phoneBridge}
-	}
-	if r.routines != nil {
-		service.system = r.routines
-	}
-	store.OnChange(r.proactiveFeedChanged)
-	r.proactiveFeed = service
-	service.start()
-	return nil
-}
-
-// ProactiveFeed returns the running feed, or nil before it starts.
-func (r *Runtime) ProactiveFeed() *proactiveFeedService {
-	if r == nil {
-		return nil
-	}
-	r.proactiveFeedMu.Lock()
-	defer r.proactiveFeedMu.Unlock()
-	return r.proactiveFeed
-}
-
-// OnProactiveFeedChange registers a listener for any change of the feed.
-func (r *Runtime) OnProactiveFeedChange(fn func()) {
-	if r == nil || fn == nil {
-		return
-	}
-	r.proactiveFeedMu.Lock()
-	r.proactiveFeedListeners = append(r.proactiveFeedListeners, fn)
-	r.proactiveFeedMu.Unlock()
-}
-
-func (r *Runtime) proactiveFeedChanged() {
-	r.proactiveFeedMu.Lock()
-	listeners := slices.Clone(r.proactiveFeedListeners)
-	r.proactiveFeedMu.Unlock()
-	for _, fn := range listeners {
-		fn()
-	}
-}
-
-func (r *Runtime) stopProactiveFeed() {
-	if service := r.ProactiveFeed(); service != nil {
-		service.stop()
-	}
-}
-
-// clearProactiveFeed clears the feed with the history. Without a running feed
-// it removes the files directly.
-func (r *Runtime) clearProactiveFeed(ctx context.Context) error {
-	if service := r.ProactiveFeed(); service != nil {
-		return service.Clear(ctx)
-	}
-	cfg := r.ConfigSnapshot()
-	if cfg.ConfigDir == "" {
-		return nil
-	}
-	if err := os.RemoveAll(filepath.Join(cfg.ConfigDir, "feed")); err != nil {
-		return fmt.Errorf("clear proactive feed: %w", err)
-	}
-	return nil
 }

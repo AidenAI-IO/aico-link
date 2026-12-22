@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/feed"
 )
 
 // Material limits of one proactive feed evaluation.
@@ -29,13 +31,6 @@ const (
 	feedBodyMassDays        = 30
 	feedCalendarEventLimit  = 30
 	feedHealthWorkoutsLimit = 20
-)
-
-// Phone sources. They match the connected_apps names the companion App reports.
-const (
-	feedPhoneCalendar = "calendar"
-	feedPhoneLocation = "location"
-	feedPhoneHealth   = "health"
 )
 
 // Snapshot states of a phone source.
@@ -61,6 +56,33 @@ type feedPhoneSnapshot struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// feedPhoneSource is one source of phone data.
+type feedPhoneSource struct {
+	// name is the source kind items cite. It is also the name the companion
+	// App reports in connected_apps.
+	name string
+	// enabled reports the user's toggle for the source.
+	enabled func(ProactiveFeedSourcesConfig) bool
+	// fullOnly limits the source to full evaluations; a refresh before a
+	// notification does not read it either.
+	fullOnly bool
+	// baseline marks a source whose first known value is not new material.
+	baseline bool
+	// read returns the snapshot and a signature of its content. ok is false
+	// when there is nothing to compare with the last evaluation.
+	read func(ctx context.Context, phone feedPhoneReader, now time.Time, location *time.Location) (snapshot feedPhoneSnapshot, signature string, ok bool)
+}
+
+var feedPhoneSources = []feedPhoneSource{
+	{name: feed.SourceCalendar, enabled: ProactiveFeedSourcesConfig.CalendarOrDefault, read: readFeedCalendar},
+	{name: feed.SourceLocation, enabled: ProactiveFeedSourcesConfig.LocationOrDefault, baseline: true, read: readFeedLocation},
+	{name: feed.SourceHealth, enabled: ProactiveFeedSourcesConfig.HealthOrDefault, fullOnly: true, read: readFeedHealth},
+}
+
+func isFeedPhoneSource(kind string) bool {
+	return slices.ContainsFunc(feedPhoneSources, func(s feedPhoneSource) bool { return s.name == kind })
+}
+
 // feedMaterial is everything one evaluation sees. The exported fields are the
 // model's input; the rest is the progress to commit when the run succeeds.
 type feedMaterial struct {
@@ -81,10 +103,8 @@ type feedMaterial struct {
 	newReasons []string
 	// truncated reports new records left out over the limit; they stay new
 	// for a follow-up evaluation.
-	truncated  bool
-	cursors    map[string]string
-	records    map[string]string
-	signatures map[string]string
+	truncated bool
+	progress  feed.Progress
 }
 
 func (m *feedMaterial) hasNew() bool { return len(m.newReasons) > 0 }
@@ -96,11 +116,11 @@ func (m *feedMaterial) key() string {
 	for _, turn := range m.Conversation {
 		fmt.Fprintf(h, "m\x00%s\x00%s\x00%s\x00", turn.At, turn.Role, turn.Text)
 	}
-	for _, name := range sortedKeys(m.records) {
-		fmt.Fprintf(h, "r\x00%s\x00%s\x00", name, m.records[name])
+	for _, name := range sortedKeys(m.progress.Records) {
+		fmt.Fprintf(h, "r\x00%s\x00%s\x00", name, m.progress.Records[name])
 	}
-	for _, name := range sortedKeys(m.signatures) {
-		fmt.Fprintf(h, "s\x00%s\x00%s\x00", name, m.signatures[name])
+	for _, name := range sortedKeys(m.progress.Signatures) {
+		fmt.Fprintf(h, "s\x00%s\x00%s\x00", name, m.progress.Signatures[name])
 	}
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }
@@ -162,13 +182,10 @@ type feedCollector struct {
 }
 
 type feedCollectRequest struct {
-	now     time.Time
-	full    bool
-	trigger string
-	// previous progress
-	cursors    map[string]string
-	records    map[string]string
-	signatures map[string]string
+	now      time.Time
+	full     bool
+	trigger  string
+	previous feed.Progress
 }
 
 func (c feedCollector) collect(ctx context.Context, req feedCollectRequest) (*feedMaterial, error) {
@@ -181,23 +198,19 @@ func (c feedCollector) collect(ctx context.Context, req feedCollectRequest) (*fe
 		Timezone:       location.String(),
 		Trigger:        req.trigger,
 		FullEvaluation: req.full,
-		cursors:        map[string]string{},
-		records:        map[string]string{},
-		signatures:     map[string]string{},
+		progress:       feed.Progress{Cursors: map[string]string{}, Records: map[string]string{}, Signatures: map[string]string{}},
 	}
-	for name, value := range req.signatures {
-		m.signatures[name] = value
-	}
-	if err := c.collectConversation(m, req.cursors); err != nil {
+	maps.Copy(m.progress.Signatures, req.previous.Signatures)
+	if err := c.collectConversation(ctx, m, req.previous.Cursors); err != nil {
 		return nil, err
 	}
-	if err := c.collectDocuments(m, req.signatures["docs"]); err != nil {
+	if err := c.collectDocuments(m, req.previous.Signatures["docs"]); err != nil {
 		return nil, err
 	}
-	if err := c.collectRecords(ctx, m, req.records, req.now); err != nil {
+	if err := c.collectRecords(ctx, m, req.previous.Records, req.now); err != nil {
 		return nil, err
 	}
-	c.collectPhone(ctx, m, req.now, location, req.full, req.signatures)
+	c.collectPhone(ctx, m, req, location)
 	return m, nil
 }
 
@@ -212,37 +225,25 @@ type feedConversationTurn struct {
 // collectConversation takes the conversation after each folder's cursor: the
 // user's messages and the assistant's replies, so the evaluator sees what was
 // already answered or done. It keeps the most recent feedMessageLimit user
-// messages with the replies between them. Compaction summaries, scheduled-task
-// prompts and the replies to those prompts are not part of the user's
-// conversation. Only a new user message makes the conversation new material.
-func (c feedCollector) collectConversation(m *feedMaterial, previous map[string]string) error {
-	for folder, cursor := range previous {
-		m.cursors[folder] = cursor
-	}
+// messages with the replies between them. Scheduled-task prompts and the
+// replies to those prompts are not part of the user's conversation. Only a
+// new user message makes the conversation new material.
+func (c feedCollector) collectConversation(ctx context.Context, m *feedMaterial, previous map[string]string) error {
+	maps.Copy(m.progress.Cursors, previous)
 	users := 0
 	for _, folder := range c.folders {
-		list, err := contextmanager.ReadCurrentSessionMessages(folder)
+		after, _ := time.Parse(time.RFC3339Nano, m.progress.Cursors[folder])
+		list, err := feedConversationAfter(ctx, folder, after)
 		if err != nil {
 			return err
 		}
-		after, _ := time.Parse(time.RFC3339Nano, m.cursors[folder])
-		latest := after
 		scheduled := false
 		for _, message := range list {
-			if message.Timestamp.IsZero() || !message.Timestamp.After(after) {
-				continue
-			}
-			if message.Timestamp.After(latest) {
-				latest = message.Timestamp
-			}
 			text := strings.TrimSpace(message.Content)
-			if message.CompactionSummary || text == "" {
-				continue
-			}
 			at := message.Timestamp.Format(time.RFC3339)
 			switch message.Role {
 			case messages.MessageRoleUser:
-				scheduled = strings.HasPrefix(text, "Scheduled task ")
+				scheduled = isScheduledTaskPrompt(text)
 				if !scheduled {
 					m.Conversation = append(m.Conversation, feedConversationTurn{At: at, Role: "user", Text: text})
 					users++
@@ -253,8 +254,8 @@ func (c feedCollector) collectConversation(m *feedMaterial, previous map[string]
 				}
 			}
 		}
-		if !latest.IsZero() {
-			m.cursors[folder] = latest.Format(time.RFC3339Nano)
+		if len(list) > 0 {
+			m.progress.Cursors[folder] = list[len(list)-1].Timestamp.Format(time.RFC3339Nano)
 		}
 	}
 	if users > feedMessageLimit {
@@ -275,6 +276,44 @@ func (c feedCollector) collectConversation(m *feedMaterial, previous map[string]
 	return nil
 }
 
+// feedConversationAfter returns the text messages after a time, oldest first
+// and without compaction summaries. It reads back through the revisions
+// compaction left behind until it reaches that time or has the
+// feedMessageLimit user messages an evaluation can show.
+func feedConversationAfter(ctx context.Context, folder string, after time.Time) ([]messages.Message, error) {
+	type identity struct {
+		at   int64
+		role messages.MessageRole
+		text string
+	}
+	seen := map[identity]bool{}
+	users := 0
+	var list []messages.Message
+	err := contextmanager.VisitRevisions(ctx, folder, func(createdAt time.Time, text []messages.Message) bool {
+		for _, message := range text {
+			if message.CompactionSummary || !message.Timestamp.After(after) || strings.TrimSpace(message.Content) == "" {
+				continue
+			}
+			// Revisions repeat the messages they retained.
+			id := identity{message.Timestamp.UnixNano(), message.Role, message.Content}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			list = append(list, message)
+			if message.Role == messages.MessageRoleUser && !isScheduledTaskPrompt(message.Content) {
+				users++
+			}
+		}
+		return createdAt.After(after) && users < feedMessageLimit
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(list, func(a, b messages.Message) int { return a.Timestamp.Compare(b.Timestamp) })
+	return list, nil
+}
+
 func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error {
 	docs, err := c.docs.Read()
 	if err != nil {
@@ -285,7 +324,7 @@ func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error 
 	if !docs.empty() {
 		signature = feedHash(docs.User + "\x00" + docs.Now)
 	}
-	m.signatures["docs"] = signature
+	m.progress.Signatures["docs"] = signature
 	if signature != previous {
 		m.newReasons = append(m.newReasons, "documents")
 	}
@@ -319,7 +358,7 @@ func (c feedCollector) collectRecords(ctx context.Context, m *feedMaterial, prev
 			fingerprint := fmt.Sprintf("%d@%s", record.revision, record.createdAt)
 			shown := feedRecord{ID: record.ID, Type: record.Type, Content: record.Content, ExpiresAt: record.ExpiresAt}
 			if previous[key] == fingerprint {
-				m.records[key] = fingerprint
+				m.progress.Records[key] = fingerprint
 				if store.facts && feedExpiresWithin(record.ExpiresAt, now, feedFactExpiryHorizon) {
 					expiring = append(expiring, shown)
 				}
@@ -329,11 +368,11 @@ func (c feedCollector) collectRecords(ctx context.Context, m *feedMaterial, prev
 			if len(*store.target) >= feedRecordChangeLimit {
 				m.truncated = true
 				if old, ok := previous[key]; ok {
-					m.records[key] = old
+					m.progress.Records[key] = old
 				}
 				continue
 			}
-			m.records[key] = fingerprint
+			m.progress.Records[key] = fingerprint
 			shown.New = true
 			*store.target = append(*store.target, shown)
 		}
@@ -352,56 +391,66 @@ func feedExpiresWithin(expiresAt string, now time.Time, horizon time.Duration) b
 	return err == nil && at.After(now) && !at.After(now.Add(horizon))
 }
 
-// wantsPhone reports whether collect would read any phone source.
-func (c feedCollector) wantsPhone(full bool) bool {
+// phoneSources returns the sources the user connected in the App and enabled
+// for the feed.
+func (c feedCollector) phoneSources() []feedPhoneSource {
 	if c.phone == nil {
-		return false
+		return nil
 	}
 	connected := c.phone.CompanionAppFacts().ConnectedApps
-	return (c.sources.CalendarOrDefault() && slices.Contains(connected, feedPhoneCalendar)) ||
-		(c.sources.LocationOrDefault() && slices.Contains(connected, feedPhoneLocation)) ||
-		(full && c.sources.HealthOrDefault() && slices.Contains(connected, feedPhoneHealth))
+	var sources []feedPhoneSource
+	for _, source := range feedPhoneSources {
+		if source.enabled(c.sources) && slices.Contains(connected, source.name) {
+			sources = append(sources, source)
+		}
+	}
+	return sources
 }
 
-// collectPhone reads the phone sources the user connected in the App and
-// enabled for the feed, within one shared budget. Health is read only by a
-// full evaluation and is never new material by itself.
-func (c feedCollector) collectPhone(ctx context.Context, m *feedMaterial, now time.Time, location *time.Location, full bool, previous map[string]string) {
-	if c.phone == nil {
-		return
-	}
-	connected := c.phone.CompanionAppFacts().ConnectedApps
-	enabled := func(name string, on bool) bool { return on && slices.Contains(connected, name) }
+// wantsPhone reports whether collect would read any phone source.
+func (c feedCollector) wantsPhone(full bool) bool {
+	return slices.ContainsFunc(c.phoneSources(), func(s feedPhoneSource) bool { return full || !s.fullOnly })
+}
+
+// collectPhone reads the available phone sources within one shared budget.
+func (c feedCollector) collectPhone(ctx context.Context, m *feedMaterial, req feedCollectRequest, location *time.Location) {
 	ctx, cancel := context.WithTimeout(ctx, feedPhoneBudget)
 	defer cancel()
-	snapshots := map[string]feedPhoneSnapshot{}
-	if enabled(feedPhoneCalendar, c.sources.CalendarOrDefault()) {
-		snapshot, signature, ok := readFeedCalendar(ctx, c.phone, now, location)
-		snapshots[feedPhoneCalendar] = snapshot
-		if ok {
-			m.signatures[feedPhoneCalendar] = signature
-			if signature != previous[feedPhoneCalendar] {
-				m.newReasons = append(m.newReasons, feedPhoneCalendar)
-			}
+	for _, source := range c.phoneSources() {
+		if source.fullOnly && !req.full {
+			continue
+		}
+		snapshot, signature, ok := source.read(ctx, c.phone, req.now, location)
+		if m.Phone == nil {
+			m.Phone = map[string]feedPhoneSnapshot{}
+		}
+		m.Phone[source.name] = snapshot
+		if !ok {
+			continue
+		}
+		m.progress.Signatures[source.name] = signature
+		old := req.previous.Signatures[source.name]
+		if signature != old && (old != "" || !source.baseline) {
+			m.newReasons = append(m.newReasons, source.name)
 		}
 	}
-	if enabled(feedPhoneLocation, c.sources.LocationOrDefault()) {
-		snapshot, city, ok := readFeedLocation(ctx, c.phone)
-		snapshots[feedPhoneLocation] = snapshot
-		if ok && city != "" {
-			signature := feedHash(strings.ToLower(city))
-			m.signatures[feedPhoneLocation] = signature
-			if old := previous[feedPhoneLocation]; old != "" && old != signature {
-				m.newReasons = append(m.newReasons, feedPhoneLocation)
-			}
+}
+
+// refreshPhone re-reads the sources an item cites.
+func (c feedCollector) refreshPhone(ctx context.Context, item feed.Item, now time.Time, location *time.Location) map[string]feedPhoneSnapshot {
+	ctx, cancel := context.WithTimeout(ctx, feedPhoneBudget)
+	defer cancel()
+	var snapshots map[string]feedPhoneSnapshot
+	for _, source := range c.phoneSources() {
+		if source.fullOnly || !item.HasSource(source.name) {
+			continue
 		}
+		if snapshots == nil {
+			snapshots = map[string]feedPhoneSnapshot{}
+		}
+		snapshots[source.name], _, _ = source.read(ctx, c.phone, now, location)
 	}
-	if full && enabled(feedPhoneHealth, c.sources.HealthOrDefault()) {
-		snapshots[feedPhoneHealth] = readFeedHealth(ctx, c.phone, now, location)
-	}
-	if len(snapshots) > 0 {
-		m.Phone = snapshots
-	}
+	return snapshots
 }
 
 func unavailableSnapshot(err error) feedPhoneSnapshot {
@@ -445,7 +494,8 @@ func readFeedCalendar(ctx context.Context, phone feedPhoneReader, now time.Time,
 }
 
 // readFeedLocation reads a coarse fix and keeps only the city and district.
-func readFeedLocation(ctx context.Context, phone feedPhoneReader) (feedPhoneSnapshot, string, bool) {
+// The signature covers the city.
+func readFeedLocation(ctx context.Context, phone feedPhoneReader, _ time.Time, _ *time.Location) (feedPhoneSnapshot, string, bool) {
 	data, err := phone.Read(ctx, "location_get", map[string]any{"accuracy": "coarse", "include_address": true}, 15*time.Second)
 	if err != nil {
 		return unavailableSnapshot(err), "", false
@@ -464,12 +514,13 @@ func readFeedLocation(ctx context.Context, phone feedPhoneReader) (feedPhoneSnap
 	if age, ok := data["age_seconds"]; ok {
 		kept["age_seconds"] = age
 	}
-	return feedPhoneSnapshot{Status: feedPhoneOK, Data: kept}, city, true
+	return feedPhoneSnapshot{Status: feedPhoneOK, Data: kept}, feedHash(strings.ToLower(city)), city != ""
 }
 
 // readFeedHealth reads seven days of daily sleep, steps, workouts and resting
-// heart rate, and the latest weight with its change over 30 days.
-func readFeedHealth(ctx context.Context, phone feedPhoneReader, now time.Time, location *time.Location) feedPhoneSnapshot {
+// heart rate, and the latest weight with its change over 30 days. It has no
+// signature: health is never new material by itself.
+func readFeedHealth(ctx context.Context, phone feedPhoneReader, now time.Time, location *time.Location) (feedPhoneSnapshot, string, bool) {
 	local := now.In(location)
 	dayStart := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
 	daily, err := phone.Read(ctx, "health_query", map[string]any{
@@ -479,7 +530,7 @@ func readFeedHealth(ctx context.Context, phone feedPhoneReader, now time.Time, l
 		"granularity": "day",
 	}, 20*time.Second)
 	if err != nil {
-		return unavailableSnapshot(err)
+		return unavailableSnapshot(err), "", false
 	}
 	result := map[string]any{}
 	if metrics, ok := daily["metrics"].(map[string]any); ok {
@@ -511,7 +562,7 @@ func readFeedHealth(ctx context.Context, phone feedPhoneReader, now time.Time, l
 			result["weight"] = summary
 		}
 	}
-	return feedPhoneSnapshot{Status: feedPhoneOK, Data: result}
+	return feedPhoneSnapshot{Status: feedPhoneOK, Data: result}, "", false
 }
 
 // summarizeBodyMass reduces body_mass samples, newest first, to the latest

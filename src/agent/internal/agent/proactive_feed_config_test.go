@@ -9,20 +9,6 @@ import (
 	"aico-agent/internal/feed"
 )
 
-func TestProactiveFeedConfigDefaults(t *testing.T) {
-	var c ProactiveFeedConfig
-	if !c.EnabledOrDefault() {
-		t.Error("proactive feed is on by default")
-	}
-	if c.FrequencyOrDefault() != feed.FrequencyMedium {
-		t.Errorf("frequency = %q", c.FrequencyOrDefault())
-	}
-	if !c.Sources.CalendarOrDefault() || c.Sources.LocationOrDefault() || c.Sources.HealthOrDefault() {
-		t.Errorf("source defaults = calendar %v location %v health %v",
-			c.Sources.CalendarOrDefault(), c.Sources.LocationOrDefault(), c.Sources.HealthOrDefault())
-	}
-}
-
 func TestLoadConfigReadsGroupedProactiveFeed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	const source = `

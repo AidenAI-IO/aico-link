@@ -37,6 +37,9 @@ const (
 // ErrDismissed rejects an item whose dedupe key the user deleted.
 var ErrDismissed = errors.New("the user deleted the item with this dedupe_key")
 
+// ErrChanged rejects a revision of an item that was updated meanwhile.
+var ErrChanged = errors.New("the feed item was updated meanwhile")
+
 // Source kinds an item may cite.
 const (
 	SourceConversation = "conversation"
@@ -71,9 +74,8 @@ type Source struct {
 	Type string `json:"type"`
 	// Ref identifies the cited record: a memory ID, a notification context
 	// ID, a URL, or a calendar event ID.
-	Ref   string     `json:"ref,omitempty"`
-	At    *time.Time `json:"at,omitempty"`
-	Title string     `json:"title,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	Title string `json:"title,omitempty"`
 }
 
 type Notification struct {
@@ -235,17 +237,23 @@ func Validate(in Item, now time.Time) error {
 	return err
 }
 
-// Revise replaces an item's title and body, as after a refresh before its
-// notification, keeping its identity, sources and notification state.
-func (s *Store) Revise(id, title, body string) (Item, error) {
+// Revise replaces the title and body of an item, as after a refresh before
+// its notification, keeping its identity, sources and notification state.
+// base is the version the revision was made from; ErrChanged reports that the
+// stored item has been updated since.
+func (s *Store) Revise(base Item, title, body string) (Item, error) {
 	s.mu.Lock()
 	now := s.now()
-	index := slices.IndexFunc(s.items, func(it Item) bool { return it.ID == id })
+	index := slices.IndexFunc(s.items, func(it Item) bool { return it.ID == base.ID })
 	if index < 0 {
 		s.mu.Unlock()
-		return Item{}, fmt.Errorf("feed item %s not found", id)
+		return Item{}, fmt.Errorf("feed item %s not found", base.ID)
 	}
 	revised := s.items[index]
+	if !revised.UpdatedAt.Equal(base.UpdatedAt) {
+		s.mu.Unlock()
+		return Item{}, ErrChanged
+	}
 	revised.Title, revised.Body = strings.TrimSpace(title), strings.TrimSpace(body)
 	revised.UpdatedAt = now
 	if err := validateContent(revised); err != nil {
@@ -467,11 +475,12 @@ func (s *Store) Pending() []Item {
 	return out
 }
 
-// NextNotifyAt is the earliest notify time of a live pending item, or zero.
-func (s *Store) NextNotifyAt() time.Time {
+// NextNotifyAt is the earliest notify time after the given one of a live
+// pending item, or zero. A zero time considers every pending item.
+func (s *Store) NextNotifyAt(after time.Time) time.Time {
 	var next time.Time
 	for _, it := range s.Pending() {
-		if next.IsZero() || it.NotifyAt.Before(next) {
+		if it.NotifyAt.After(after) && (next.IsZero() || it.NotifyAt.Before(next)) {
 			next = it.NotifyAt
 		}
 	}

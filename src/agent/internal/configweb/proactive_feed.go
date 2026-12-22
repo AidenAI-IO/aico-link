@@ -64,7 +64,8 @@ func (s *Server) handleProactiveFeedClear(w http.ResponseWriter, r *http.Request
 }
 
 // agentRequest sends a bodiless request to the Agent and returns its status
-// and body.
+// and body. With an error, a status other than 0 means the Agent answered but
+// its body could not be read.
 func (s *Server) agentRequest(ctx context.Context, method, agentPath string) (int, []byte, error) {
 	base, err := s.agentBaseURL()
 	if err != nil {
@@ -86,7 +87,7 @@ func (s *Server) agentRequest(ctx context.Context, method, agentPath string) (in
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxRequestBodySize+1))
 	if err != nil || len(body) > maxRequestBodySize {
-		return 0, nil, fmt.Errorf("agent response %s is unreadable", agentPath)
+		return response.StatusCode, nil, fmt.Errorf("agent response %s is unreadable", agentPath)
 	}
 	return response.StatusCode, body, nil
 }

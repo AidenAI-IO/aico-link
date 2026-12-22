@@ -15,12 +15,11 @@ import (
 const (
 	// feedMaxItemsPerRun guards against a runaway evaluation; it is not a
 	// curation limit. Notifications are merged and paced separately.
-	feedMaxItemsPerRun  = 10
-	feedEvalIterations  = 24
-	feedEvalMaxTokens   = 4096
-	feedEvalTimeout     = 5 * time.Minute
-	feedListLimit       = 20
-	feedSummaryBodyRune = 300
+	feedMaxItemsPerRun = 10
+	feedEvalIterations = 24
+	feedEvalMaxTokens  = 4096
+	feedEvalTimeout    = 5 * time.Minute
+	feedListLimit      = 20
 	// feedRefreshIterations bounds the single-item refresh before a
 	// notification.
 	feedRefreshIterations = 8
@@ -44,7 +43,7 @@ What deserves an item:
 - From conversation and notifications: a deadline or delivery that is close, follow-up on something the user said they wanted to do, information the user asked about that changed. Publish these only when they save the user real work or keep them from missing something.
 - From health data: a clear pattern worth knowing, stated without medical judgement.
 The conversation may come from voice: speech recognition also picks up background talk, other people and fragments not addressed to the assistant. Ignore anything that is not clearly the user speaking to the assistant about their own plans, tasks or interests.
-Do not publish: repeats of an existing item (update it instead by reusing its dedupe_key); the matter of a dismissed item, under any dedupe_key; a question the assistant already answered or a fact the user just heard, such as today's date; anything the user already handled; speculation without a source.
+Do not publish: repeats of an existing item (update it instead by reusing its dedupe_key; the new body replaces the old one, so carry over every detail that still holds); the matter of a dismissed item, under any dedupe_key; a question the assistant already answered or a fact the user just heard, such as today's date; anything the user already handled; speculation without a source.
 
 Prepare each item before you write it:
 - Look up what the user said about it with recall_memory or recall_session_chunks, using the event's title and key words.
@@ -78,9 +77,10 @@ Publishing:
 Stop when the work is done.`
 
 const feedRefreshInstructions = `You refresh one proactive feed item just before it is sent to the user as a notification. The input has the item and current snapshots of the phone data it relies on.
-Check whether the facts in the item still hold, using the snapshots and your tools (weather, web_search, web_scraper, recall_memory). If something changed, call feed_revise with the corrected title and body, in the same language and style. If nothing changed, do not call feed_revise.`
+Check whether the facts in the item still hold, using the snapshots and your tools (weather, web_search, web_scraper, recall_memory). If something changed, call feed_revise with the corrected title and body, in the same language and style. The new body replaces the old one: carry over every detail that still holds exactly as written, such as codes, numbers, addresses and times. Never use relative days or times (today, tomorrow, tonight). If nothing changed, do not call feed_revise.`
 
-// feedItemSummary is how an existing item is shown to the evaluator.
+// feedItemSummary is how an existing item is shown to the model. The body is
+// complete, because an update or a revision replaces all of it.
 type feedItemSummary struct {
 	ID           string     `json:"id"`
 	Title        string     `json:"title"`
@@ -112,7 +112,7 @@ func summarizeFeedItems(items []feed.Item) []feedItemSummary {
 	summaries := make([]feedItemSummary, 0, len(items))
 	for _, item := range items {
 		summaries = append(summaries, feedItemSummary{
-			ID: item.ID, Title: item.Title, Body: truncateRunes(item.Body, feedSummaryBodyRune),
+			ID: item.ID, Title: item.Title, Body: item.Body,
 			DedupeKey: item.DedupeKey, CreatedAt: item.CreatedAt, ExpiresAt: item.ExpiresAt,
 			NotifyAt: item.NotifyAt, Notification: item.Notification.Status,
 		})
@@ -172,7 +172,7 @@ var feedTools = recapTools[feedAgentRun, feedAgentAction]{
 	"feed_publish": {
 		description: "Stage a feed item. An item with the dedupe_key of an existing or staged item replaces it.",
 		schema: objectArgsSchema(map[string]any{
-			"title":      stringArgSchema("Short headline, at most 80 characters.", "Tomorrow: flight to Tokyo"),
+			"title":      stringArgSchema("Short headline, at most 80 characters.", "Thu 12/24 09:40 CA925 to Tokyo"),
 			"body":       stringArgSchema("Self-contained content, at most 2000 characters.", "CA925 departs 09:40 from PVG T2; check-in closes 08:55."),
 			"priority":   stringEnumArgSchema("high only for time-critical items.", feed.PriorityNormal, feed.PriorityHigh),
 			"dedupe_key": stringArgSchema("Stable key naming the matter.", "trip:2026-12-24:tokyo"),
@@ -218,7 +218,7 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 	}
 	for _, source := range args.Sources {
 		kind := strings.TrimSpace(source.Type)
-		if (kind == feed.SourceCalendar || kind == feed.SourceLocation || kind == feed.SourceHealth) && !w.material.phoneSourceOK(kind) {
+		if isFeedPhoneSource(kind) && !w.material.phoneSourceOK(kind) {
 			return fmt.Sprintf("Rejected: the %s source was not read in this review, so it cannot be cited.", kind)
 		}
 		if kind == feed.SourceWeb && strings.TrimSpace(source.Ref) == "" {
@@ -247,14 +247,12 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 	if err := feed.Validate(item, w.now); err != nil {
 		return "Rejected: " + err.Error() + "."
 	}
-	if item.DedupeKey != "" && slices.ContainsFunc(w.material.Dismissed, func(d feedDismissedSummary) bool { return d.DedupeKey == item.DedupeKey }) {
+	if slices.ContainsFunc(w.material.Dismissed, func(d feedDismissedSummary) bool { return d.DedupeKey == item.DedupeKey }) {
 		return "Rejected: the user deleted the item with this dedupe_key. Do not publish this matter again."
 	}
-	if item.DedupeKey != "" {
-		if index := slices.IndexFunc(w.staged, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey }); index >= 0 {
-			w.staged[index] = item
-			return fmt.Sprintf("Replaced staged item %d of %d.", index+1, feedMaxItemsPerRun)
-		}
+	if index := slices.IndexFunc(w.staged, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey }); index >= 0 {
+		w.staged[index] = item
+		return fmt.Sprintf("Replaced staged item %d of %d.", index+1, feedMaxItemsPerRun)
 	}
 	if len(w.staged) >= feedMaxItemsPerRun {
 		// The rest is picked up by a follow-up review instead of waiting for
@@ -319,7 +317,7 @@ var feedRefreshTools = recapTools[feedRefreshRun, feedRefreshAction]{
 	"feed_revise": {
 		description: "Replace the item's title and body with corrected content.",
 		schema: objectArgsSchema(map[string]any{
-			"title": stringArgSchema("Short headline, at most 80 characters.", "Tomorrow: flight to Tokyo"),
+			"title": stringArgSchema("Short headline, at most 80 characters.", "Thu 12/24 10:20 CA925 to Tokyo"),
 			"body":  stringArgSchema("Self-contained content, at most 2000 characters.", "CA925 now departs 10:20."),
 		}, "title", "body"),
 		apply: func(w *feedRefreshRun, args feedRefreshAction) string {

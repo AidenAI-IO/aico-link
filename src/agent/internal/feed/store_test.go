@@ -218,8 +218,11 @@ func TestDueNotificationsAndNextNotifyAt(t *testing.T) {
 	later := item("later")
 	later.NotifyAt = c.now().Add(2 * time.Hour)
 	l, _ := s.Publish(later)
-	if got := s.NextNotifyAt(); !got.Equal(now.NotifyAt) {
+	if got := s.NextNotifyAt(time.Time{}); !got.Equal(now.NotifyAt) {
 		t.Fatalf("next = %s", got)
+	}
+	if got := s.NextNotifyAt(c.now()); !got.Equal(l.NotifyAt) {
+		t.Fatalf("next after now = %s", got)
 	}
 	due := s.DueNotifications()
 	if len(due) != 1 || due[0].ID != now.ID {
@@ -228,7 +231,7 @@ func TestDueNotificationsAndNextNotifyAt(t *testing.T) {
 	if err := s.SetNotification([]string{now.ID}, Notification{Status: NotifySent}); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.NextNotifyAt(); !got.Equal(l.NotifyAt) {
+	if got := s.NextNotifyAt(time.Time{}); !got.Equal(l.NotifyAt) {
 		t.Fatalf("next after send = %s", got)
 	}
 	c.add(3 * time.Hour)
@@ -271,7 +274,7 @@ func TestReviseReplacesContentAndKeepsNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.add(time.Minute)
-	revised, err := s.Revise(published.ID, "Weather update", "rain later")
+	revised, err := s.Revise(published, "Weather update", "rain later")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,10 +284,13 @@ func TestReviseReplacesContentAndKeepsNotification(t *testing.T) {
 	if revised.Notification.Status != NotifyPending {
 		t.Fatalf("notification = %+v", revised.Notification)
 	}
-	if _, err := s.Revise(published.ID, "", "x"); err == nil {
+	if _, err := s.Revise(published, "Old", "x"); !errors.Is(err, ErrChanged) {
+		t.Fatalf("revision of an older version: %v", err)
+	}
+	if _, err := s.Revise(revised, "", "x"); err == nil {
 		t.Fatal("empty title accepted")
 	}
-	if _, err := s.Revise("feed_missing", "t", "b"); err == nil {
+	if _, err := s.Revise(Item{ID: "feed_missing"}, "t", "b"); err == nil {
 		t.Fatal("missing item revised")
 	}
 }

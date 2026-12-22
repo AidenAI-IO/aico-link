@@ -53,8 +53,8 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleFeedItem serves GET and DELETE /api/feed/{id}. Deleting an item only
-// removes it; it is not feedback for later evaluations.
+// handleFeedItem serves GET and DELETE /api/feed/{id}. A deleted item is
+// remembered, so later evaluations do not publish the same matter again.
 func (s *Server) handleFeedItem(w http.ResponseWriter, r *http.Request) {
 	service := s.proactiveFeed(w)
 	if service == nil {

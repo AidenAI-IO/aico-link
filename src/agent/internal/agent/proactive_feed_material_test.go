@@ -78,13 +78,60 @@ func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 		t.Fatalf("conversation = %q, want %q (scheduled task turns and tool calls left out)", got, want)
 	}
 	req := feedRequest(base.Add(time.Hour))
-	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	req.previous = first.progress
 	second, err := collector.collect(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(second.Conversation) != 0 || second.hasNew() {
 		t.Fatalf("second collect = %+v reasons=%v", second.Conversation, second.newReasons)
+	}
+}
+
+func TestFeedCollectorReadsMessagesCompactionDropped(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "session")
+	manager, err := contextmanager.NewContextManager(folder, "system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The revision is created now, so the messages lie before it.
+	base := time.Now().UTC().Add(-time.Hour)
+	message := func(role messages.MessageRole, text string, minute int) messages.Message {
+		return messages.Message{Role: role, Content: text, Timestamp: base.Add(time.Duration(minute) * time.Minute)}
+	}
+	kept := message(messages.MessageRoleUser, "And a taxi", 3)
+	if _, err := manager.AppendMessagesWithResult([]messages.Message{
+		message(messages.MessageRoleUser, "Already evaluated", 0),
+		message(messages.MessageRoleUser, "Book a table for Friday", 1),
+		message(messages.MessageRoleAssistant, "Booked", 2),
+		kept,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	revision, err := contextmanager.NewContextManagerRevisionFromMessageList(manager, []messages.Message{
+		{Role: messages.MessageRoleUser, Content: "summary", CompactionSummary: true}, kept,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Activate(revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.AppendMessagesWithResult([]messages.Message{message(messages.MessageRoleAssistant, "Taxi booked", 4)}); err != nil {
+		t.Fatal(err)
+	}
+	req := feedRequest(base.Add(2 * time.Hour))
+	req.previous.Cursors = map[string]string{folder: base.Format(time.RFC3339Nano)}
+	m, err := feedCollector{folders: []string{folder}, location: time.UTC}.collect(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, turn := range m.Conversation {
+		got = append(got, turn.Text)
+	}
+	if want := "Book a table for Friday|Booked|And a taxi|Taxi booked"; strings.Join(got, "|") != want {
+		t.Fatalf("conversation = %q, want %q", got, want)
 	}
 }
 
@@ -157,7 +204,7 @@ func TestFeedCollectorReportsNewRecordsAndExpiringFacts(t *testing.T) {
 		t.Fatalf("first = %+v / %+v", first.MemoryChanges, first.NotificationFacts)
 	}
 	req := feedRequest(now)
-	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	req.previous = first.progress
 	second, err := collector.collect(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +241,7 @@ func TestFeedCollectorKeepsRecordsOverTheLimitNewForTheNextEvaluation(t *testing
 		shown[record.ID] = true
 	}
 	req := feedRequest(now)
-	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	req.previous = first.progress
 	second, err := collector.collect(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +270,7 @@ func TestFeedCollectorReachesEveryMemoryHoweverItRanks(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := 0
-	for key := range m.records {
+	for key := range m.progress.Records {
 		if strings.HasPrefix(key, "memory:") {
 			seen++
 		}
@@ -233,7 +280,7 @@ func TestFeedCollectorReachesEveryMemoryHoweverItRanks(t *testing.T) {
 	}
 	// Every record is either shown or left new; none is skipped for good.
 	req := feedRequest(time.Now().UTC())
-	req.cursors, req.records, req.signatures = m.cursors, m.records, m.signatures
+	req.previous = m.progress
 	shown := seen
 	for shown < total {
 		next, err := feedCollector{longTerm: longTerm, location: time.UTC}.collect(ctx, req)
@@ -244,7 +291,7 @@ func TestFeedCollectorReachesEveryMemoryHoweverItRanks(t *testing.T) {
 			t.Fatalf("stopped after %d of %d memories", shown, total)
 		}
 		shown += len(next.MemoryChanges)
-		req.records = next.records
+		req.previous.Records = next.progress.Records
 	}
 }
 
@@ -267,7 +314,7 @@ func TestFeedCollectorShowsNewFactsBeforeExpiringSeenOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := feedRequest(now)
-	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	req.previous = first.progress
 	second, err := collector.collect(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -297,12 +344,12 @@ func TestFeedCollectorReadsOnlyConnectedAndEnabledPhoneSources(t *testing.T) {
 	if strings.Join(phone.calls, ",") != "calendar_query" {
 		t.Fatalf("calls = %v, want calendar only (location not connected, health off by default)", phone.calls)
 	}
-	events := m.Phone[feedPhoneCalendar].Data.(map[string]any)["events"].([]map[string]any)
+	events := m.Phone[feed.SourceCalendar].Data.(map[string]any)["events"].([]map[string]any)
 	if len(events) != 1 || events[0]["notes"] != nil || events[0]["title"] != "Dentist" ||
 		events[0]["start_at"] != "2026-12-22T09:00:00Z" || events[0]["end_at"] != "2026-12-22T10:00:00Z" {
 		t.Fatalf("events = %+v", events)
 	}
-	if !m.phoneSourceOK(feedPhoneCalendar) || m.signatures[feedPhoneCalendar] == "" {
+	if !m.phoneSourceOK(feed.SourceCalendar) || m.progress.Signatures[feed.SourceCalendar] == "" {
 		t.Fatalf("calendar snapshot = %+v", m.Phone)
 	}
 }
@@ -318,15 +365,15 @@ func TestFeedCollectorLocationChangeIsNewOnlyAfterKnownCity(t *testing.T) {
 	if first.hasNew() {
 		t.Fatalf("first known city counted as new: %v", first.newReasons)
 	}
-	data := first.Phone[feedPhoneLocation].Data.(map[string]any)
+	data := first.Phone[feed.SourceLocation].Data.(map[string]any)
 	if data["city"] != "Shanghai" || data["district"] != "Huangpu" || data["latitude"] != nil || data["name"] != nil {
 		t.Fatalf("location = %+v, want city and district only", data)
 	}
 	phone.data["location_get"] = map[string]any{"address": map[string]any{"city": "Hangzhou"}}
 	req := feedRequest(now)
-	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	req.previous = first.progress
 	second, _ := collector.collect(context.Background(), req)
-	if len(second.newReasons) != 1 || second.newReasons[0] != feedPhoneLocation {
+	if len(second.newReasons) != 1 || second.newReasons[0] != feed.SourceLocation {
 		t.Fatalf("reasons = %v, want a city change", second.newReasons)
 	}
 }
@@ -336,10 +383,10 @@ func TestFeedCollectorUnavailablePhoneSourceKeepsSignature(t *testing.T) {
 	phone := &fakeFeedPhone{apps: []string{"calendar"}, fail: map[string]error{"calendar_query": errors.New("app_backgrounded")}}
 	collector := feedCollector{phone: phone, location: time.UTC}
 	req := feedRequest(now)
-	req.signatures = map[string]string{feedPhoneCalendar: "old"}
+	req.previous.Signatures = map[string]string{feed.SourceCalendar: "old"}
 	m, _ := collector.collect(context.Background(), req)
-	if m.Phone[feedPhoneCalendar].Status != feedPhoneUnavailable || m.signatures[feedPhoneCalendar] != "old" || m.hasNew() {
-		t.Fatalf("snapshot = %+v signatures = %v reasons = %v", m.Phone, m.signatures, m.newReasons)
+	if m.Phone[feed.SourceCalendar].Status != feedPhoneUnavailable || m.progress.Signatures[feed.SourceCalendar] != "old" || m.hasNew() {
+		t.Fatalf("snapshot = %+v signatures = %v reasons = %v", m.Phone, m.progress.Signatures, m.newReasons)
 	}
 }
 
@@ -361,7 +408,7 @@ func TestFeedCollectorHealthOnlyInFullEvaluation(t *testing.T) {
 	if len(phone.calls) != 2 || m.hasNew() {
 		t.Fatalf("calls = %v reasons = %v", phone.calls, m.newReasons)
 	}
-	weight := m.Phone[feedPhoneHealth].Data.(map[string]any)["weight"].(map[string]any)
+	weight := m.Phone[feed.SourceHealth].Data.(map[string]any)["weight"].(map[string]any)
 	if weight["change_30d"] != -1.2 {
 		t.Fatalf("weight = %+v", weight)
 	}
@@ -369,7 +416,7 @@ func TestFeedCollectorHealthOnlyInFullEvaluation(t *testing.T) {
 
 func TestFeedAgentPublishValidation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
-	work := &feedAgentRun{now: now, material: &feedMaterial{Phone: map[string]feedPhoneSnapshot{feedPhoneCalendar: {Status: feedPhoneUnavailable}}}}
+	work := &feedAgentRun{now: now, material: &feedMaterial{Phone: map[string]feedPhoneSnapshot{feed.SourceCalendar: {Status: feedPhoneUnavailable}}}}
 	memory := []feedSourceArg{{Type: feed.SourceMemory, Ref: "mem_1"}}
 	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "Tomorrow 9:00", Sources: []feedSourceArg{{Type: feed.SourceCalendar, Ref: "e1"}}}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("unread calendar cited: %s", got)
@@ -428,5 +475,24 @@ func TestRunFeedEvaluationStagesItemsUntilDone(t *testing.T) {
 	}
 	if len(work.staged) != 1 || work.staged[0].DedupeKey != "trip:tokyo" || !work.recheck.Equal(now.Add(3*time.Hour)) {
 		t.Fatalf("staged = %+v recheck = %s", work.staged, work.recheck)
+	}
+}
+
+func TestRunFeedRefreshShowsTheWholeBody(t *testing.T) {
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
+	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
+		memoryPlane: NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)}
+	runtime.initRunGate()
+	defer runtime.TaskManager().Close()
+	item := stagedFeedItem("Parcel")
+	// A revision replaces the whole body, so the model must see its end.
+	item.Body = strings.Repeat("Bring your ID. ", 40) + "Pickup code 7-2-3051"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := runtime.runFeedRefresh(ctx, item, nil, time.Now(), time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	if !runtimeModelCallContains(model.messages[0], "Pickup code 7-2-3051") {
+		t.Fatal("the refresh saw a shortened body")
 	}
 }
