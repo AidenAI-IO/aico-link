@@ -10,7 +10,9 @@ import (
 func TestProactiveFeedSourcesReportCompanionConnectedApps(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/phone-bridge/status" {
-			t.Fatalf("upstream request = %s %s", r.Method, r.URL.Path)
+			t.Errorf("upstream request = %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"connected": true, "companion": map[string]any{"known": true, "connected_apps": []string{"calendar", "health"}}})
 	}))
@@ -51,7 +53,9 @@ func TestProactiveFeedClearProxiesAgentDelete(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.Method != http.MethodDelete || r.URL.Path != "/api/feed" {
-			t.Fatalf("upstream request = %s %s", r.Method, r.URL.Path)
+			t.Errorf("upstream request = %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))

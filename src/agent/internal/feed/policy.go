@@ -42,22 +42,26 @@ func ParseFrequency(value string) (Frequency, error) {
 	return Frequency(value), nil
 }
 
-// DeliveryLog counts notifications on the local day of the last one.
+// DeliveryLog counts notifications on the local day of the last one. The day
+// is derived from LastAt in the zone in effect, so a time zone change does
+// not start a new count.
 type DeliveryLog struct {
-	Day    string    `json:"day,omitempty"`
 	Count  int       `json:"count,omitempty"`
 	LastAt time.Time `json:"last_at,omitzero"`
 }
 
 // Record counts one notification sent at the given time.
 func (l DeliveryLog) Record(at time.Time, loc *time.Location) DeliveryLog {
-	day := localDay(at, loc)
-	if day != l.Day {
-		l.Day, l.Count = day, 0
+	if !l.sentOnDayOf(at, loc) {
+		l.Count = 0
 	}
 	l.Count++
 	l.LastAt = at
 	return l
+}
+
+func (l DeliveryLog) sentOnDayOf(at time.Time, loc *time.Location) bool {
+	return !l.LastAt.IsZero() && localDay(l.LastAt, loc) == localDay(at, loc)
 }
 
 // NextNotificationSlot is the earliest time at or after now when the
@@ -72,7 +76,7 @@ func NextNotificationSlot(freq Frequency, log DeliveryLog, now time.Time, loc *t
 	}
 	// A capped day waits for the next morning, even when the minimum gap
 	// alone would end shortly after midnight.
-	if rule.dailyCap > 0 && log.Count >= rule.dailyCap && log.Day == localDay(now, loc) {
+	if rule.dailyCap > 0 && log.Count >= rule.dailyCap && log.sentOnDayOf(now, loc) {
 		local := now.In(loc)
 		return time.Date(local.Year(), local.Month(), local.Day()+1, NextDayHour, 0, 0, 0, loc)
 	}

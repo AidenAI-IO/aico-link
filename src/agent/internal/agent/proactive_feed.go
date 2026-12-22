@@ -479,19 +479,18 @@ func (s *proactiveFeedService) updateLocked(fn func(*feed.RunState)) {
 	}
 }
 
-// Clear removes every item and the evaluation progress, cancels a running
-// evaluation and the wake-up. The next regular check is a tick interval away.
-func (s *proactiveFeedService) Clear(ctx context.Context) error {
+// Clear removes every item and the evaluation progress and cancels a running
+// evaluation. The next regular check is a tick interval away.
+func (s *proactiveFeedService) Clear() error {
 	err := s.replaceFeed(func() error {
 		return errors.Join(s.store.Clear(), feed.SaveState(s.dir, feed.RunState{LastTickAt: s.now()}))
 	})
 	s.mu.Lock()
-	armed := s.systemArmed
-	s.systemArmed, s.systemAt = false, time.Time{}
+	// Only the loop changes the wake-up: a cancel here could hit one it just
+	// armed. Forgetting the time makes its next step replace the wake-up, or
+	// cancel it when the feed is disabled.
+	s.systemAt = time.Time{}
 	s.mu.Unlock()
-	if armed && s.system != nil {
-		err = errors.Join(err, s.system.CancelSystem(ctx, proactiveFeedOwner))
-	}
 	s.kick()
 	if err != nil {
 		return fmt.Errorf("clear proactive feed: %w", err)

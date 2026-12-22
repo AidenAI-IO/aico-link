@@ -249,11 +249,16 @@ func TestChangeCallbackFiresOnMutations(t *testing.T) {
 	calls := 0
 	s.OnChange(func() { calls++ })
 	a, _ := s.Publish(item("a"))
+	_ = s.Defer([]string{"feed_missing"}, a.NotifyAt.Add(time.Hour))
+	if calls != 1 {
+		t.Fatalf("change callbacks = %d, want none for an unknown item", calls)
+	}
+	_ = s.Defer([]string{a.ID}, a.NotifyAt.Add(time.Hour))
 	_ = s.SetNotification([]string{a.ID}, Notification{Status: NotifySent})
 	_, _ = s.Delete(a.ID)
 	_ = s.Clear()
-	if calls != 4 {
-		t.Fatalf("change callbacks = %d, want 4", calls)
+	if calls != 5 {
+		t.Fatalf("change callbacks = %d, want 5", calls)
 	}
 }
 

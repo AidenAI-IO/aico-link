@@ -13,7 +13,7 @@ The implementation is in `internal/feed` (the store, the notification frequency 
 Evaluation runs on a schedule. It does not depend on the idle memory worker.
 
 - A regular check runs every 4 hours.
-- During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now. A follow-up the evaluation scheduled itself, for items over the cap or records over the limit, is not postponed by a later `feed_recheck`.
+- During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now. A follow-up the evaluation scheduled itself, for items over the cap or records over the limit, is not postponed by a later `feed_recheck`. When the model asks more than once, the earliest time counts.
 - At least once every 24 hours a **full evaluation** runs. It also reads health data, and it calls the model even when there is no new material.
 - A regular check calls the model only when there is new material or a recheck is due. Otherwise it records the check and waits for the next one.
 
@@ -121,7 +121,7 @@ Reads apply these limits too, so an item past them is not served even while the 
 
 When the user deletes an item, or clears the feed, the feed remembers each deleted item (its `dedupe_key` and title) until the item would have expired, or for 30 days when it had no `expires_at`. At most 50 are kept. Evaluations see them as `dismissed_items` and are told not to publish the same matter again, and `feed_publish` rejects a deleted `dedupe_key`.
 
-Clearing the conversation history (`/api/clear`) clears the feed, the deleted-item records and the run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also cancels the `feed` routine.
+Clearing the conversation history (`/api/clear`) clears the feed, the deleted-item records and the run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also moves the `feed` routine to the next regular check, or cancels it when the feed is disabled.
 
 ## Notifications
 
@@ -145,8 +145,8 @@ Delivery outcomes:
 | Situation | Result |
 | --- | --- |
 | The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
-| A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. An evaluation that publishes during a send waits for it to finish. |
-| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. Items that become due later still wake the board. |
+| A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. If the notification frequency was lowered meanwhile, the notification waits for the next allowed time. An evaluation that publishes during a send waits for it to finish. |
+| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects, or the App state or its background route changes, until the item expires. Items that become due later still wake the board. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 
 A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
@@ -168,8 +168,8 @@ The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.
 | --- | --- |
 | `GET /api/feed?limit=20&before=<id>` | `{"items": [...], "next_before": "<id>"}`, newest first, without expired items. `limit` is 1–100. `next_before` is omitted on the last page. |
 | `GET /api/feed/{id}` | The item, or `404` |
-| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification, and keeps later evaluations from publishing it again. |
-| `DELETE /api/feed` | `204`. This removes every item and keeps later evaluations from publishing them again. Evaluation progress is kept. |
+| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification. Later evaluations do not publish it again while its deletion record is kept (see [Items](#items)). |
+| `DELETE /api/feed` | `204`. This removes every item. Later evaluations do not publish them again while their deletion records are kept (see [Items](#items)). Evaluation progress is kept. |
 
 The endpoints return `503` before the feed starts. Every change publishes the semantic event `feed.updated` with an empty payload; clients reload the feed.
 

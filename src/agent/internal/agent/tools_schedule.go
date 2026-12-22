@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -50,18 +51,20 @@ func (r *Runtime) PrepareRoutines() (func(), error) {
 	return m.Start, nil
 }
 
-// scheduledTaskPromptPrefix starts the user-role message a due routine adds to
-// the conversation. Stored conversations keep it, so isScheduledTaskPrompt
-// must still recognize it after the wording changes.
-const scheduledTaskPromptPrefix = "Scheduled task "
+// scheduledTaskPromptPattern matches the start of scheduledTaskPrompt. Stored
+// conversations keep that message, so the pattern must still match the old
+// wording after a change.
+var scheduledTaskPromptPattern = regexp.MustCompile(`^\s*Scheduled task \S+ is due \(scheduled for [^)]+\)\. `)
 
+// scheduledTaskPrompt is the user-role message a due routine adds to the
+// conversation.
 func scheduledTaskPrompt(routine routines.Routine) string {
-	return fmt.Sprintf(scheduledTaskPromptPrefix+"%s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+	return fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
 }
 
 // isScheduledTaskPrompt tells a due routine's message from the user's words.
 func isScheduledTaskPrompt(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), scheduledTaskPromptPrefix)
+	return scheduledTaskPromptPattern.MatchString(text)
 }
 
 func (r *Runtime) runRoutine(ctx context.Context, routine routines.Routine) (string, error) {

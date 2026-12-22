@@ -615,8 +615,7 @@ func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
 	}
 	pb.returnEntry = strings.ToLower(strings.TrimSpace(payload.ReturnEntry))
 	if payload.PipBridgeEnabled != nil {
-		pb.pipBridgeEnabled = *payload.PipBridgeEnabled
-		pb.pipBridgeSeen = true
+		pb.setPipBridgeLocked(*payload.PipBridgeEnabled)
 	}
 	pb.lastHeartbeatAt = pb.appStateAt
 	pb.mu.Unlock()

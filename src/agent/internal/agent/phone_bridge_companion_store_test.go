@@ -198,3 +198,23 @@ func TestHandoffResetSucceedsWhileCompanionFactsAreBeingSaved(t *testing.T) {
 		}
 	}
 }
+
+func TestCompanionFactsReplaceAnUnreadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "companion.json")
+	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	if err := bridge.UseCompanionFactsFile(path); err == nil {
+		t.Fatal("malformed facts restored without an error")
+	}
+	bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment",
+		Data: json.RawMessage(`{"platform":"ios","connected_apps":["calendar"]}`)})
+	bridge.WaitCompanionFactsSaved()
+	restarted := newPhoneBridgeForTest()
+	defer restarted.queue.Stop()
+	if err := restarted.UseCompanionFactsFile(path); err != nil || !restarted.CompanionAppFacts().Known {
+		t.Fatalf("the next report did not replace the malformed file: %v", err)
+	}
+}

@@ -2040,7 +2040,7 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
-	if err := r.clearProactiveFeed(ctx); err != nil {
+	if err := r.clearProactiveFeed(); err != nil {
 		return err
 	}
 	if err := r.rotateContext(); err != nil {
@@ -2164,10 +2164,10 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
-	if err := r.clearProactiveFeed(ctx); err != nil {
-		return err
-	}
-	if err := r.memories.ClearAll(ctx, "default"); err != nil {
+	// The feed is cleared after the memory it is derived from, and even when
+	// that removal fails. An evaluation that read the memory before is
+	// discarded, and one that starts afterwards finds none.
+	if err := errors.Join(r.memories.ClearAll(ctx, "default"), r.clearProactiveFeed()); err != nil {
 		return err
 	}
 	if err := r.rotateContext(); err != nil {

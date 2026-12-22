@@ -271,13 +271,10 @@ func (pb *PhoneBridge) noteHTTPPollState(platform, phoneID, appState, pipBridgeE
 		pb.appStateAt = now
 	}
 	if enabledOK {
-		pb.pipBridgeEnabled = enabled
-		pb.pipBridgeSeen = true
+		pb.setPipBridgeLocked(enabled)
 	}
 	if fgsEnabledOK {
-		pb.fgsBridgeEnabled = fgsEnabled
-		pb.fgsBridgeSeen = true
-		pb.fgsBridgeAt = now
+		pb.setFgsBridgeLocked(fgsEnabled, now)
 	}
 	pb.mu.Unlock()
 	pb.notifyEnvironmentObserver()

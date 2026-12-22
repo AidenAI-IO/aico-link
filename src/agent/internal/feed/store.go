@@ -540,6 +540,9 @@ func (s *Store) Defer(ids []string, at time.Time) error {
 		err = s.commit(next, s.dismissed)
 	}
 	s.mu.Unlock()
+	if changed && err == nil {
+		s.changed()
+	}
 	return err
 }
 

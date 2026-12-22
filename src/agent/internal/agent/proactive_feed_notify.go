@@ -95,7 +95,6 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	if len(due) == 0 {
 		return
 	}
-	now := s.now()
 	location := s.location(cfg)
 	// The App shows the feed itself while the user is in it.
 	if proactiveAppInForeground(s.notifier.Status()) {
@@ -106,8 +105,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		}
 		return
 	}
-	slot := feed.NextNotificationSlot(cfg.ProactiveFeed.FrequencyOrDefault(), s.state().Delivery, now, location)
-	if slot.After(now) {
+	if slot, open := s.notificationSlot(cfg, location); !open {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
 		s.deferNotifications(s.stillPending(due), slot)
@@ -123,8 +121,11 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	// the items still pending once the route wait and refresh are over.
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	// A disable applied during the route wait or refresh stops the send.
-	if !s.config().ProactiveFeed.EnabledOrDefault() {
+	// The configuration may have changed during the route wait or refresh. A
+	// disable stops the send, and a lower frequency defers it.
+	cfg = s.config()
+	location = s.location(cfg)
+	if !cfg.ProactiveFeed.EnabledOrDefault() {
 		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
 		return
 	}
@@ -137,6 +138,10 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	// The user may have opened the App during the route wait or refresh.
 	if proactiveAppInForeground(s.notifier.Status()) {
 		s.finishDelivery(ids, feed.NotifyInApp, location)
+		return
+	}
+	if slot, open := s.notificationSlot(cfg, location); !open {
+		s.deferNotifications(due, slot)
 		return
 	}
 	notification := composeFeedNotification(due, cfg.LocaleOrDefault())
@@ -156,6 +161,14 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	default:
 		s.warn("send notification: %v", err)
 	}
+}
+
+// notificationSlot is the earliest time the frequency allows a notification;
+// open reports that it is now.
+func (s *proactiveFeedService) notificationSlot(cfg Config, location *time.Location) (slot time.Time, open bool) {
+	now := s.now()
+	slot = feed.NextNotificationSlot(cfg.ProactiveFeed.FrequencyOrDefault(), s.state().Delivery, now, location)
+	return slot, !slot.After(now)
 }
 
 func (s *proactiveFeedService) setRouteBlocked(blocked bool) {

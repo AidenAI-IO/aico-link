@@ -269,7 +269,10 @@ func (w *feedAgentRun) requestRecheck(args feedAgentAction) string {
 	if err != nil {
 		return "Rejected: at must be RFC3339 with a time zone."
 	}
-	w.recheck = feed.ClampRecheck(at, w.now)
+	// Several matters may each ask for a review; the earliest one counts.
+	if at := feed.ClampRecheck(at, w.now); w.recheck.IsZero() || at.Before(w.recheck) {
+		w.recheck = at
+	}
 	return "Next review at " + w.recheck.In(at.Location()).Format(time.RFC3339) + "."
 }
 

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -469,7 +471,7 @@ func TestProactiveFeedForegroundPreemptsAndRestartsEvaluation(t *testing.T) {
 func TestProactiveFeedClearDuringEvaluationDiscardsResult(t *testing.T) {
 	h := newFeedHarness(t)
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
-		if err := h.service.Clear(context.Background()); err != nil {
+		if err := h.service.Clear(); err != nil {
 			t.Fatal(err)
 		}
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
@@ -552,7 +554,7 @@ func TestProactiveFeedMergesDueItemsIntoOneNotification(t *testing.T) {
 func TestProactiveFeedFrequencyDefersAndSkipsExpiring(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
-	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Day: "2026-12-21", Count: 1, LastAt: now.Add(-time.Hour)}})
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Count: 1, LastAt: now.Add(-time.Hour)}})
 	later := stagedFeedItem("Later")
 	soon := stagedFeedItem("Soon")
 	expires := now.Add(30 * time.Minute)
@@ -749,7 +751,7 @@ func TestProactiveFeedInAppDeliveryLeavesAPostponedItemPending(t *testing.T) {
 func TestProactiveFeedDeferLeavesAPostponedItemAlone(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
-	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Day: "2026-12-21", Count: 1, LastAt: now.Add(-time.Hour)}})
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Count: 1, LastAt: now.Add(-time.Hour)}})
 	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
 		t.Fatal(err)
 	}
@@ -1077,5 +1079,85 @@ func TestProactiveFeedCappedFullEvaluationStaysFull(t *testing.T) {
 	}
 	if state := h.state(); !state.LastFullEvalAt.Equal(h.clock.now()) {
 		t.Fatalf("state = %+v, want the full evaluation done after the follow-up", state)
+	}
+}
+
+func TestProactiveFeedFrequencyLoweredDuringDeliveryDefersTheSend(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	// Outside the medium gap, but today's only notification under low.
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Count: 1, LastAt: now.Add(-3 * time.Hour)}})
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		h.cfg.ProactiveFeed.NotificationFrequency = string(feed.FrequencyLow)
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	items, _ := h.store.List(10, "")
+	if want := time.Date(2026, 12, 22, feed.NextDayHour, 0, 0, 0, time.UTC); len(h.notifier.sent) != 0 || !items[0].NotifyAt.Equal(want) {
+		t.Fatalf("sent = %d notify_at = %s, want it deferred to %s", len(h.notifier.sent), items[0].NotifyAt, want)
+	}
+}
+
+func TestProactiveFeedClearLeavesTheWakeUpToTheLoop(t *testing.T) {
+	h := newFeedHarness(t)
+	h.service.reschedule()
+	if err := h.service.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	// A cancel here could hit a wake-up the loop armed meanwhile.
+	if h.system.cancels != 0 {
+		t.Fatal("clear cancelled the wake-up outside the loop")
+	}
+	saved := len(h.system.saved)
+	h.service.reschedule()
+	if len(h.system.saved) != saved+1 {
+		t.Fatal("the wake-up was not armed again after a clear")
+	}
+	if err := h.service.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.ProactiveFeed.Enabled = boolPtr(false)
+	h.service.step()
+	if h.system.cancels != 1 {
+		t.Fatalf("cancels = %d, want a disabled feed to drop the wake-up", h.system.cancels)
+	}
+}
+
+func TestClearAllMemoryClearsTheFeedAfterTheMemory(t *testing.T) {
+	runtime, err := NewRuntime(Config{
+		ConfigDir: ensureTestConfigDir(t, t.TempDir()), Model: ModelConfig{Provider: "fake"}, SkillsDirs: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	memory := filepath.Join(runtime.memoryPlane.(*FilesystemMemoryPlane).memoryDir, "long_term")
+	if err := os.MkdirAll(memory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := feed.Open(t.TempDir(), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.proactiveFeed = newProactiveFeedService(t.TempDir(), store)
+	// An evaluation that read the memory before its removal is discarded only
+	// when the feed is cleared afterwards.
+	cleared := false
+	store.OnChange(func() {
+		cleared = true
+		if _, err := os.Stat(memory); !errors.Is(err, os.ErrNotExist) {
+			t.Error("the feed was cleared while the memory still existed")
+		}
+	})
+	if err := runtime.ClearAllMemory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !cleared {
+		t.Fatal("the feed was not cleared")
 	}
 }

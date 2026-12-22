@@ -792,3 +792,40 @@ func TestHTTPPollCarriesDeviceOrientation(t *testing.T) {
 		t.Fatalf("orientation = %q, want landscape_right from the HTTP poll", got)
 	}
 }
+
+func TestBackgroundRouteChangeNotifiesAvailability(t *testing.T) {
+	appState := func(b *PhoneBridge, data string) {
+		b.handleAppStateEvent(BridgeCommandResponse{ID: "app_state", Method: "app_state", Data: json.RawMessage(data)})
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after func(*PhoneBridge)
+	}{
+		{"poll enables PiP", func(b *PhoneBridge) { b.noteHTTPPollState("ios", "", "background", "false", "") },
+			func(b *PhoneBridge) { b.noteHTTPPollState("ios", "", "background", "true", "") }},
+		{"poll enables the foreground service", func(b *PhoneBridge) { b.noteHTTPPollState("android", "", "background", "", "false") },
+			func(b *PhoneBridge) { b.noteHTTPPollState("android", "", "background", "", "true") }},
+		{"event enables PiP", func(b *PhoneBridge) { appState(b, `{"app_state":"background","pip_bridge_enabled":false}`) },
+			func(b *PhoneBridge) { appState(b, `{"app_state":"background","pip_bridge_enabled":true}`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bridge := newPhoneBridgeForTest()
+			defer bridge.queue.Stop()
+			tc.before(bridge)
+			changes := make(chan struct{}, 4)
+			bridge.OnAvailabilityChange(func() { changes <- struct{}{} })
+			tc.after(bridge)
+			select {
+			case <-changes:
+			case <-time.After(time.Second):
+				t.Fatal("a new background route did not notify")
+			}
+			tc.after(bridge)
+			select {
+			case <-changes:
+				t.Fatal("an unchanged route notified again")
+			case <-time.After(30 * time.Millisecond):
+			}
+		})
+	}
+}

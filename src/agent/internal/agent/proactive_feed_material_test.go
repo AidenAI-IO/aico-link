@@ -13,6 +13,7 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/feed"
+	"aico-agent/internal/routines"
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -52,9 +53,9 @@ func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 		{Role: messages.MessageRoleUser, Content: "Book a table for Friday", Timestamp: base},
 		{Role: messages.MessageRoleToolCall, Timestamp: base.Add(time.Second)},
 		{Role: messages.MessageRoleAssistant, Content: "Booked for 19:00 at Lotus", Timestamp: base.Add(2 * time.Second)},
-		{Role: messages.MessageRoleUser, Content: "Scheduled task r1 is due", Timestamp: base.Add(3 * time.Second)},
+		{Role: messages.MessageRoleUser, Content: scheduledTaskPrompt(routines.Routine{ID: "r1", Task: "Remind me"}), Timestamp: base.Add(3 * time.Second)},
 		{Role: messages.MessageRoleAssistant, Content: "Reminder sent", Timestamp: base.Add(4 * time.Second)},
-		{Role: messages.MessageRoleUser, Content: "What should I bring?", Timestamp: base.Add(5 * time.Second)},
+		{Role: messages.MessageRoleUser, Content: "Scheduled task automation is due for a repair", Timestamp: base.Add(5 * time.Second)},
 		{Role: messages.MessageRoleAssistant, Content: long, Timestamp: base.Add(6 * time.Second)},
 	}); err != nil {
 		t.Fatal(err)
@@ -71,7 +72,7 @@ func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 	want := []string{
 		"user:Book a table for Friday",
 		"assistant:Booked for 19:00 at Lotus",
-		"user:What should I bring?",
+		"user:Scheduled task automation is due for a repair",
 		"assistant:" + truncateRunes(long, feedReplyRunes),
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") || !first.hasNew() {
@@ -449,6 +450,9 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	}
 	if got := work.publish(feedAgentAction{Title: "Item b v2", Body: "y", DedupeKey: "b", Sources: memory}); !strings.HasPrefix(got, "Replaced") || work.staged[1].Title != "Item b v2" {
 		t.Fatalf("dedupe replace: %s %+v", got, work.staged)
+	}
+	if got := work.requestRecheck(feedAgentAction{At: now.Add(3*time.Hour + 30*time.Minute).Format(time.RFC3339)}); !work.recheck.Equal(now.Add(3*time.Hour)) || !strings.Contains(got, now.Add(3*time.Hour).Format(time.RFC3339)) {
+		t.Fatalf("a later request replaced the earlier recheck: %s", got)
 	}
 	work.recheck, work.followUp = time.Time{}, time.Time{}
 	if got := work.requestRecheck(feedAgentAction{At: now.Add(5 * time.Minute).Format(time.RFC3339)}); !strings.Contains(got, now.Add(feed.MinRecheck).Format(time.RFC3339)) {

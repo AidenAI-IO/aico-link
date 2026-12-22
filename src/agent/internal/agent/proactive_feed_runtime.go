@@ -121,9 +121,9 @@ func (r *Runtime) stopProactiveFeed() {
 
 // clearProactiveFeed clears the feed with the history. Without a running feed
 // it removes the files directly.
-func (r *Runtime) clearProactiveFeed(ctx context.Context) error {
+func (r *Runtime) clearProactiveFeed() error {
 	if service := r.ProactiveFeed(); service != nil {
-		return service.Clear(ctx)
+		return service.Clear()
 	}
 	cfg := r.ConfigSnapshot()
 	if cfg.ConfigDir == "" {

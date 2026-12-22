@@ -49,24 +49,15 @@ type companionFactsChange struct {
 }
 
 // UseCompanionFactsFile restores the facts saved at path and saves every
-// later change there.
+// later change there. An error means the saved facts could not be restored;
+// later changes are still saved and replace the file.
 func (pb *PhoneBridge) UseCompanionFactsFile(path string) error {
 	if pb == nil || path == "" {
 		return nil
 	}
 	store := &companionFactsFile{path: path, logger: pb.logger, retryDelay: companionFactsRetryDelay}
 	store.written = sync.NewCond(&store.mu)
-	var record companionFactsRecord
-	data, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return err
-	default:
-		if err := json.Unmarshal(data, &record); err != nil {
-			return fmt.Errorf("decode companion facts: %w", err)
-		}
-	}
+	record, err := readCompanionFacts(path)
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
 	pb.companionStore = store
@@ -74,7 +65,23 @@ func (pb *PhoneBridge) UseCompanionFactsFile(path string) error {
 		pb.companionFacts = CompanionFacts{Known: true, ConnectedApps: record.ConnectedApps, TimeZone: record.TimeZone}
 		pb.companionFactsPhone = record.PhoneID
 	}
-	return nil
+	return err
+}
+
+// readCompanionFacts returns an empty record when nothing was saved.
+func readCompanionFacts(path string) (companionFactsRecord, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return companionFactsRecord{}, nil
+	}
+	if err != nil {
+		return companionFactsRecord{}, err
+	}
+	var record companionFactsRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return companionFactsRecord{}, fmt.Errorf("decode companion facts: %w", err)
+	}
+	return record, nil
 }
 
 // setCompanionFactsLocked replaces the facts and saves them. Callers hold pb.mu.
@@ -213,8 +220,8 @@ func (pb *PhoneBridge) WaitCompanionFactsSaved() {
 	}
 }
 
-// OnAvailabilityChange registers a callback for when the App connects or its
-// foreground state changes, the moments a deferred notification may become
+// OnAvailabilityChange registers a callback for when the App connects, or its
+// foreground state or background route changes, the moments a deferred notification may become
 // deliverable. The callback runs on its own goroutine.
 func (pb *PhoneBridge) OnAvailabilityChange(fn func()) {
 	if pb == nil {
@@ -231,4 +238,22 @@ func (pb *PhoneBridge) notifyAvailabilityChangeLocked() {
 	if hook := pb.availabilityHook; hook != nil {
 		go hook()
 	}
+}
+
+// setPipBridgeLocked records whether the App can take commands through
+// Picture in Picture while in the background. Callers hold pb.mu.
+func (pb *PhoneBridge) setPipBridgeLocked(enabled bool) {
+	if pb.pipBridgeEnabled != enabled {
+		pb.notifyAvailabilityChangeLocked()
+	}
+	pb.pipBridgeEnabled, pb.pipBridgeSeen = enabled, true
+}
+
+// setFgsBridgeLocked records whether the App's Android foreground service
+// takes commands in the background. Callers hold pb.mu.
+func (pb *PhoneBridge) setFgsBridgeLocked(enabled bool, now time.Time) {
+	if pb.fgsBridgeEnabled != enabled {
+		pb.notifyAvailabilityChangeLocked()
+	}
+	pb.fgsBridgeEnabled, pb.fgsBridgeSeen, pb.fgsBridgeAt = enabled, true, now
 }
