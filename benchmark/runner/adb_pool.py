@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import BinaryIO, Iterator, Mapping
+from typing import BinaryIO, Callable, Iterator, Mapping
 
 from PIL import Image
 
@@ -22,7 +22,8 @@ from adbandroid.bridge.adb import (
 )
 from adbandroid.bridge.server import ADBBridgeServer
 from runner.android_phone_bridge import (
-    ANDROID_BRIDGE_PACKAGE, BridgeStartupError, _adb, emulator_board_network, ensure_emulator_ethernet,
+    ANDROID_BRIDGE_PACKAGE, BridgeStartupError, _adb, emulator_board_network,
+    ensure_emulator_ethernet, restart_ethernet_framework,
 )
 from runner.environment import mobilegym_bridge_bind_host
 
@@ -130,18 +131,30 @@ class AndroidPool:
             handle.truncate(0)
 
 
-def prepare_bridge_device(directory: Path, serial: str) -> bool:
-    """Prepare one emulator before any ADB suite can lease it."""
-    with AndroidPool(directory, [serial]).lease("ethernet-preflight", phone_bridge=True):
-        device = ADBAndroidDevice(serial)
-        try:
+def prepare_bridge_device(
+    serial: str, restart_slots: threading.Semaphore, emit: Callable[[str], None],
+) -> None:
+    """Called under an exclusive lease. Slow UI checks need no restart slot."""
+    device = ADBAndroidDevice(serial)
+    try:
+        with restart_slots:
             restarted = ensure_emulator_ethernet(serial)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-            # Keep a working native device when only Ethernet failed.
-            _check_display(device, full=True)
-            raise BridgeStartupError(f"Ethernet setup failed: {exc}") from exc
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        # Keep a working native device when only Ethernet failed.
         _check_display(device, full=True)
-        return restarted
+        raise BridgeStartupError(f"Ethernet setup failed: {exc}") from exc
+    try:
+        _check_display(device, full=True)
+    except UnhealthyDevice as exc:
+        if not restarted:
+            raise
+        # A framework boot can leave SystemUI stuck. Retry once, before
+        # fixtures or an Agent exist, without repeating the bind mount.
+        emit(f"RETRY   {serial} framework restart after {exc}")
+        with restart_slots:
+            restart_ethernet_framework(serial)
+        _check_display(device, full=True)
+    emit(f"READY   {serial} Ethernet and UI (framework restarted={restarted})")
 
 
 @contextmanager

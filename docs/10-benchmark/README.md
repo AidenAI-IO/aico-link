@@ -806,11 +806,12 @@ trigger this setup:
    missing, it bind-mounts a copy of `/vendor/etc/permissions` that adds it.
    If the stored configuration differs, it installs the benchmark configuration.
    Either change triggers one Android framework restart so EthernetService
-   loads the configuration. The bind mount is lost on reboot. In CI the
-   emulators prepare Ethernet in parallel before any ADB suite starts.
-   Independent suites can run during preparation. Each emulator must accept
-   key events, return a UI hierarchy and show a nonblack screen. If only
-   Ethernet setup fails, the emulator can still run native tasks.
+   loads the configuration. The bind mount is lost on reboot. CI prepares
+   Ethernet before a device takes its first task, with up to two framework
+   restarts at a time. Each emulator joins the pool as soon as it accepts key
+   events, returns a UI hierarchy and shows a nonblack screen. A failed UI
+   check after a restart triggers one more framework restart and check.
+   If only Ethernet setup fails, the emulator can still run native tasks.
 2. It adds a veth pair, `eth1` with peer `aicobd` (`192.168.42.1/24`), which
    Android provisions as an Ethernet network. The App binds its board clients
    to that network. Requests to `192.168.42.1:8080` still reach the task Agent

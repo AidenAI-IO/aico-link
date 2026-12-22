@@ -354,6 +354,12 @@ def ensure_emulator_ethernet(serial: str) -> bool:
         ])
         install.append(f"restorecon -R {ETHERNET_IPCONFIG_DIRS[0]}")
     _adb(serial, "shell", " && ".join(install))
+    restart_ethernet_framework(serial)
+    return True
+
+
+def restart_ethernet_framework(serial: str) -> None:
+    """Restart Android services and check that Ethernet survived startup."""
     _adb(serial, "shell", "stop")
     _adb(serial, "shell", "start")
     time.sleep(10)
@@ -361,7 +367,6 @@ def ensure_emulator_ethernet(serial: str) -> bool:
     features = _adb(serial, "shell", "pm", "list", "features")
     if f"feature:{ETHERNET_FEATURE}" not in features.splitlines():
         raise RuntimeError("Android EthernetService did not start after enabling its feature")
-    return True
 
 
 def remove_board_network(serial: str) -> None:

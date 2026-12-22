@@ -41,7 +41,8 @@ from ci.run_case import (
     MOBILEGYM_VERSION_MIXED, SharedPhones, SharedPhoneSetupError, _incomplete_run_reasons,
     mixed_mobilegym_run, run_case,
 )
-from runner.adb_pool import android_serials, prepare_bridge_device
+from runner.adb_pool import AndroidPool, android_serials, prepare_bridge_device
+from runner.android_phone_bridge import BridgeStartupError
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
@@ -280,23 +281,23 @@ def run_cases(
     pending_phones = _case_queue(phone_cases, repeats)
     independent = _case_queue(isolated, repeats)
 
-    def prepare_device(serial: str) -> bool:
+    restart_slots = threading.Semaphore(2)
+
+    def prepare_device(serial: str, reserved: threading.Event) -> None:
         try:
-            restarted = prepare_bridge_device(Path(pool_dir), serial)
+            with AndroidPool(Path(pool_dir), [serial]).lease("ethernet-preflight", phone_bridge=True):
+                reserved.set()
+                prepare_bridge_device(serial, restart_slots, emit)
+        except BridgeStartupError as exc:
+            emit(f"WARN    {serial} native tasks only: {exc}")
         except Exception as exc:
-            emit(f"WARN    {serial} unavailable for Phone Bridge: {exc}")
-            return False
-        emit(f"READY   {serial} Ethernet and UI (framework restarted={restarted})")
-        return True
+            emit(f"WARN    {serial} unavailable for this job: {exc}")
+        finally:
+            # A gate retry may find this serial already quarantined.
+            reserved.set()
 
     def execute(case: SuiteCase) -> CaseOutcome:
         run_id = f"{run_id_prefix}-{case.id}"
-        if case.environment == "adb" and preparation:
-            # All ADB suites share these devices. Let independent cases run
-            # while the framework restarts and the UI comes back.
-            ready = [future.result() for future in preparation]
-            if case.android_phone_bridge and not any(ready):
-                return setup_failed(case, run_id, "android_ethernet_setup_failed")
         if case.android_phone_bridge and environment.get(AIDENBRIDGE_READY_ENV) == "0":
             return setup_failed(case, run_id, "aidenbridge_setup_failed")
         if case.environment == "mobilegym" and not capacity:
@@ -313,7 +314,7 @@ def run_cases(
             emit(f"WAIT    {case.id} (hardware is exclusive)")
             external_lock.acquire()
         case_started = time.monotonic()
-        on_devices = f", {len(devices)} shared devices" if case.environment == "adb" else ""
+        on_devices = ", shared device pool" if case.environment == "adb" else ""
         if case.environment == "mobilegym":
             on_devices = f", up to {case.max_concurrency} MobileGym phone(s)"
         emit(f"START   {case.id} ({case.environment}, {case.suite}{on_devices})")
@@ -455,17 +456,22 @@ def run_cases(
     job_pool = environment.get("BENCHMARK_ADB_POOL_DIR")
     pool_context = nullcontext(job_pool) if job_pool else tempfile.TemporaryDirectory(prefix="benchmark-adb-")
     with ExitStack() as resources, pool_context as pool_dir, concurrent.futures.ThreadPoolExecutor(
-        max_workers=max(1, len(device_cases), len(devices)), thread_name_prefix="bench-ci-device"
+        max_workers=max(1, len(device_cases) + len(devices)), thread_name_prefix="bench-ci-device"
     ) as device_executor, concurrent.futures.ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="bench-ci"
     ) as container_executor:
         if pool:
             resources.callback(pool.close)
-        preparation = []
         if environment.get(AIDENBRIDGE_READY_ENV) != "0" and any(
             case.android_phone_bridge and _planned_attempts(case, repeats) != 0 for case in device_cases
         ):
-            preparation = [device_executor.submit(prepare_device, serial) for serial in devices]
+            # Claim every device before submitting any suite. Workers can
+            # use each serial as soon as its preparation lease is released.
+            reservations = {serial: threading.Event() for serial in devices}
+            for serial, reserved in reservations.items():
+                device_executor.submit(prepare_device, serial, reserved)
+            for reserved in reservations.values():
+                reserved.wait()
         device_futures = [device_executor.submit(execute_and_publish, case) for case in device_cases]
         pending = []
         for case in [*first_wave, *pending_phones, *independent]:
