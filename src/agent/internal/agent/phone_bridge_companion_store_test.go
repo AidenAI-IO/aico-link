@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestCompanionFactsSurviveAgentRestart(t *testing.T) {
@@ -98,5 +99,56 @@ func TestHandoffResetForgetsLiveCompanionFactsAndPendingSaves(t *testing.T) {
 	}
 	if restarted.CompanionAppFacts().Known {
 		t.Fatal("previous phone's facts came back after the reset")
+	}
+}
+
+func TestCompanionFactsWithoutAPhoneIDAreNotServedToAPhoneThatAssociatesLater(t *testing.T) {
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment",
+		Data: json.RawMessage(`{"platform":"ios","time_zone":"Asia/Shanghai","connected_apps":["calendar"]}`)})
+	if !bridge.CompanionAppFacts().Known {
+		t.Fatal("report without a phone id was not recorded")
+	}
+	bridge.mu.Lock()
+	bridge.forgetOtherPhoneCompanionFactsLocked("phone-b")
+	bridge.mu.Unlock()
+	if facts := bridge.CompanionAppFacts(); facts.Known || facts.TimeZone != "" {
+		t.Fatalf("unowned facts served to phone-b: %#v", facts)
+	}
+}
+
+func TestCompanionFactsRetryAFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "phone-bridge", "companion.json")
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	if err := bridge.UseCompanionFactsFile(path); err != nil {
+		t.Fatal(err)
+	}
+	bridge.companionStore.retryDelay = 10 * time.Millisecond
+	// A file where the directory should be makes every write fail.
+	if err := os.WriteFile(filepath.Join(dir, "phone-bridge"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment",
+		Data: json.RawMessage(`{"platform":"ios","connected_apps":["calendar"]}`)})
+	bridge.WaitCompanionFactsSaved()
+	if err := os.Remove(filepath.Join(dir, "phone-bridge")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		restarted := newPhoneBridgeForTest()
+		err := restarted.UseCompanionFactsFile(path)
+		known := restarted.CompanionAppFacts().Known
+		restarted.queue.Stop()
+		if err == nil && known {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failed write was never retried (err=%v)", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

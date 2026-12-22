@@ -144,7 +144,8 @@ App 也可以主动发送事件消息。事件复用 `BridgeCommandResponse` 的
 状态中还有 `companion: {"known": bool, "connected_apps": [...]}`：最近一次上报的
 `connected_apps` 以及 App 是否已上报过。这些信息持久化在
 `<config_dir>/phone-bridge/companion.json`，Agent 重启后仍然保留；HID 连接断开、换了
-另一部手机或执行交接重置时会被清除。
+另一部手机或执行交接重置时会被清除。连接尚未标明手机时上报的信息，会在标明了手机的连接建立时
+清除。写入失败会在后台重试。
 
 开发板将最新的完整环境写入 `GET /api/phone-bridge/status` 的 `environment` 字段，
 并保留 `app_state`、`return_entry`、`return_entry_available`、`pip_bridge_enabled`

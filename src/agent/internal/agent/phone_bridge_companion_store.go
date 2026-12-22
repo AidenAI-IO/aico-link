@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 )
 
 // companionFactsRecord is the saved form of CompanionFacts, so the connected
@@ -18,15 +19,33 @@ type companionFactsRecord struct {
 	TimeZone      string   `json:"time_zone,omitempty"`
 }
 
+// companionFactsRetryDelay is how long a failed write waits before it is
+// tried again.
+const companionFactsRetryDelay = 5 * time.Second
+
 // companionFactsFile writes the latest facts outside the bridge lock. Each
 // change gets a generation; an older generation never overwrites a newer one.
+// A failed write is kept and retried until it succeeds or a newer change
+// replaces it, so a failed clear does not leave earlier facts on disk.
 type companionFactsFile struct {
 	path    string
 	mu      sync.Mutex
 	written *sync.Cond
-	saved   uint64
-	queued  uint64
-	logger  *Logger
+	// attempted is the newest generation written or tried; queued is the
+	// newest generation handed out.
+	attempted  uint64
+	queued     uint64
+	failed     *companionFactsChange
+	retrying   bool
+	retryDelay time.Duration
+	logger     *Logger
+}
+
+// companionFactsChange is one generation's content; a nil record removes
+// the file.
+type companionFactsChange struct {
+	generation uint64
+	record     *companionFactsRecord
 }
 
 // UseCompanionFactsFile restores the facts saved at path and saves every
@@ -35,7 +54,7 @@ func (pb *PhoneBridge) UseCompanionFactsFile(path string) error {
 	if pb == nil || path == "" {
 		return nil
 	}
-	store := &companionFactsFile{path: path, logger: pb.logger}
+	store := &companionFactsFile{path: path, logger: pb.logger, retryDelay: companionFactsRetryDelay}
 	store.written = sync.NewCond(&store.mu)
 	var record companionFactsRecord
 	data, err := os.ReadFile(path)
@@ -71,24 +90,70 @@ func (pb *PhoneBridge) setCompanionFactsLocked(facts CompanionFacts, phoneID str
 	store.queued++
 	generation := store.queued
 	store.mu.Unlock()
-	go store.save(generation, record)
+	go func() { _ = store.apply(companionFactsChange{generation: generation, record: &record}) }()
 }
 
-func (s *companionFactsFile) save(generation uint64, record companionFactsRecord) {
+// apply writes a change unless a newer one was already applied. A failure
+// keeps the change for a retry.
+func (s *companionFactsFile) apply(change companionFactsChange) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.written.Broadcast()
-	if generation <= s.saved {
+	if change.generation <= s.attempted {
+		return nil
+	}
+	s.attempted = change.generation
+	err := s.writeLocked(change)
+	if err == nil {
+		s.failed = nil
+		return nil
+	}
+	s.failed = &change
+	if s.logger != nil {
+		s.logger.Warn("phone-bridge: save companion facts (will retry): %v", err)
+	}
+	s.scheduleRetryLocked()
+	return err
+}
+
+func (s *companionFactsFile) writeLocked(change companionFactsChange) error {
+	if change.record == nil {
+		if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove companion facts: %w", err)
+		}
+		return nil
+	}
+	data, err := json.Marshal(change.record)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.path, data, 0o600)
+}
+
+func (s *companionFactsFile) scheduleRetryLocked() {
+	if s.retrying {
 		return
 	}
-	s.saved = generation
-	data, err := json.Marshal(record)
-	if err == nil {
-		err = writeFileAtomic(s.path, data, 0o600)
+	s.retrying = true
+	time.AfterFunc(s.retryDelay, s.retry)
+}
+
+// retry writes the failed change again, unless a newer change has replaced it.
+func (s *companionFactsFile) retry() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retrying = false
+	if s.failed == nil || s.failed.generation != s.attempted {
+		return
 	}
-	if err != nil && s.logger != nil {
-		s.logger.Warn("phone-bridge: save companion facts: %v", err)
+	if err := s.writeLocked(*s.failed); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("phone-bridge: save companion facts (will retry): %v", err)
+		}
+		s.scheduleRetryLocked()
+		return
 	}
+	s.failed = nil
 }
 
 // ForgetCompanionFacts drops the reported facts and their saved file, as on a
@@ -112,26 +177,13 @@ func (pb *PhoneBridge) ForgetCompanionFacts() error {
 	if store == nil {
 		return nil
 	}
-	return store.remove(generation)
+	// The removal waits for a write in progress, and older writes that have
+	// not started are skipped.
+	return store.apply(companionFactsChange{generation: generation})
 }
 
-// remove deletes the file as change generation. It waits for a save in
-// progress, and older saves that have not started are skipped.
-func (s *companionFactsFile) remove(generation uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	defer s.written.Broadcast()
-	if generation <= s.saved {
-		return nil
-	}
-	s.saved = generation
-	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove companion facts: %w", err)
-	}
-	return nil
-}
-
-// WaitCompanionFactsSaved returns once every change made so far is on disk.
+// WaitCompanionFactsSaved returns once every change made so far has been
+// written or tried; a failed write keeps retrying in the background.
 func (pb *PhoneBridge) WaitCompanionFactsSaved() {
 	pb.mu.Lock()
 	store := pb.companionStore
@@ -141,7 +193,7 @@ func (pb *PhoneBridge) WaitCompanionFactsSaved() {
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	for store.saved < store.queued {
+	for store.attempted < store.queued {
 		store.written.Wait()
 	}
 }

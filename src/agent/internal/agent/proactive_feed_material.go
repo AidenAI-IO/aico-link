@@ -21,7 +21,6 @@ const (
 	feedMessageLimit = 40
 	// feedReplyRunes shortens the assistant's replies in the material.
 	feedReplyRunes          = 300
-	feedRecordLimit         = 200
 	feedRecordChangeLimit   = 30
 	feedFactExpiryHorizon   = 48 * time.Hour
 	feedCalendarHorizon     = 48 * time.Hour
@@ -307,7 +306,9 @@ func (c feedCollector) collectRecords(ctx context.Context, m *feedMaterial, prev
 		{"memory:", c.longTerm, &m.MemoryChanges, false},
 		{"notification:", c.temporary, &m.NotificationFacts, true},
 	} {
-		records, err := loadMemoryDocsRecords(ctx, store.store, feedRecordLimit, true)
+		// Every active record is loaded: a search parses them all anyway, and
+		// a ranked limit would leave low-ranked memories out for good.
+		records, err := loadMemoryDocsRecords(ctx, store.store, math.MaxInt, true)
 		if err != nil {
 			return err
 		}

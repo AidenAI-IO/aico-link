@@ -395,3 +395,47 @@ func TestDismissalsAreBounded(t *testing.T) {
 		t.Fatalf("kept %d dismissals starting at %q, want the newest %d", len(dismissed), dismissed[0].Title, MaxDismissed)
 	}
 }
+
+func TestReadsHideItemsPastRetentionWithoutPruning(t *testing.T) {
+	s, c, _ := newTestStore(t)
+	old, err := s.Publish(item("old without expiry"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.add(RetentionWithoutExpiry + time.Hour)
+	if _, ok := s.Get(old.ID); ok {
+		t.Fatal("Get served an item past retention")
+	}
+	if page, _ := s.List(10, ""); len(page) != 0 {
+		t.Fatalf("List served %v past retention", titles(page))
+	}
+	if due := s.DueNotifications(); len(due) != 0 {
+		t.Fatalf("an item past retention is due: %v", titles(due))
+	}
+}
+
+func TestRepublishWithAnyPastNotifyTimeKeepsDelivery(t *testing.T) {
+	s, c, _ := newTestStore(t)
+	first := item("Trip")
+	first.DedupeKey = "trip"
+	a, err := s.Publish(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetNotification([]string{a.ID}, Notification{Status: NotifySent}); err != nil {
+		t.Fatal(err)
+	}
+	delivered := c.now()
+	c.add(4 * time.Hour)
+	again := item("Trip: unchanged")
+	again.DedupeKey = "trip"
+	// Later than the delivery, but already past when it is published.
+	again.NotifyAt = delivered.Add(2 * time.Hour)
+	got, err := s.Publish(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Notification.Status != NotifySent {
+		t.Fatalf("republishing a past notify time re-notified: %+v", got.Notification)
+	}
+}

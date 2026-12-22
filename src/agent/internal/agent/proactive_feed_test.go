@@ -74,6 +74,8 @@ type fakeFeedNotifier struct {
 	available bool
 	sendErr   error
 	sent      []feedNotification
+	// onSend runs while Send is in progress, without the notifier lock.
+	onSend func()
 }
 
 func (f *fakeFeedNotifier) Status() PhoneBridgeStatus {
@@ -89,6 +91,9 @@ func (f *fakeFeedNotifier) RouteAvailable(context.Context) bool {
 }
 
 func (f *fakeFeedNotifier) Send(_ context.Context, n feedNotification) error {
+	if f.onSend != nil {
+		f.onSend()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sendErr != nil {
@@ -164,7 +169,7 @@ func (h *feedHarness) saveState(state feed.RunState) {
 }
 
 func stagedFeedItem(title string) feed.Item {
-	return feed.Item{Title: title, Body: "body of " + title, Sources: []feed.Source{{Type: feed.SourceMemory, Ref: "mem_1"}}}
+	return feed.Item{Title: title, Body: "body of " + title, DedupeKey: "matter:" + title, Sources: []feed.Source{{Type: feed.SourceMemory, Ref: "mem_1"}}}
 }
 
 func TestProactiveFeedSkipsTickWithoutNewMaterial(t *testing.T) {
@@ -244,6 +249,32 @@ func TestProactiveFeedTruncatedMaterialSchedulesFollowUp(t *testing.T) {
 	h.service.evaluateOnce(context.Background())
 	if state := h.state(); !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
 		t.Fatalf("recheck = %s, want a follow-up for the records not shown", state.RecheckAt)
+	}
+}
+
+func TestProactiveFeedCappedRunKeepsMaterialForTheFollowUp(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.staged = []feed.Item{stagedFeedItem("Trip")}
+		work.followUp = work.now.Add(feed.MinRecheck)
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	state := h.state()
+	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+		t.Fatalf("state = %+v, want the capped material kept for the follow-up", state)
+	}
+	if items, _ := h.store.List(10, ""); len(items) != 1 {
+		t.Fatalf("items = %d, want the staged item stored", len(items))
+	}
+	// A follow-up that hits the cap again on the same material commits it,
+	// so a model that keeps overflowing cannot loop.
+	h.clock.add(feed.MinRecheck)
+	h.service.evaluateOnce(context.Background())
+	if state := h.state(); state.Cursors["f"] != "c" {
+		t.Fatalf("state after the second capped run = %+v", state)
 	}
 }
 
@@ -341,6 +372,18 @@ func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
 	state := h.state()
 	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
 		t.Fatalf("state = %+v, want progress kept back and a retry soon", state)
+	}
+	h.clock.add(feed.MinRecheck)
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.staged = []feed.Item{stagedFeedItem("Trip")}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if items, _ := h.store.List(10, ""); len(items) != 1 {
+		t.Fatalf("retry stored %d items, want the Trip item updated in place", len(items))
+	}
+	if state := h.state(); state.Cursors["f"] != "c" {
+		t.Fatalf("state after retry = %+v", state)
 	}
 }
 
@@ -635,6 +678,74 @@ func TestProactiveFeedSkipsSendWhenEveryDueItemWasCleared(t *testing.T) {
 	}
 	if got := h.service.state().Delivery.Count; got != 0 {
 		t.Fatalf("delivery count = %d, want nothing counted", got)
+	}
+}
+
+func TestProactiveFeedPublishWaitsForDispatchToFinish(t *testing.T) {
+	h := newFeedHarness(t)
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	later := h.clock.now().Add(time.Hour)
+	done := make(chan struct{})
+	h.notifier.onSend = func() {
+		go func() {
+			defer close(done)
+			revised := stagedFeedItem("Trip")
+			revised.Body, revised.NotifyAt = "new plan", later
+			work := &feedAgentRun{now: h.clock.now(), runID: "r2", trigger: feedTriggerScheduled, staged: []feed.Item{revised}}
+			h.service.commitEvaluation(h.service.generation, h.clock.now(), false, &feedMaterial{}, work)
+		}()
+		time.Sleep(50 * time.Millisecond)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	<-done
+	items, _ := h.store.List(10, "")
+	if len(items) != 1 || items[0].Body != "new plan" || items[0].Notification.Status != feed.NotifyPending || !items[0].NotifyAt.Equal(later) {
+		t.Fatalf("item = %+v, want the newer version still pending at its own time", items)
+	}
+}
+
+func TestProactiveFeedDisableDuringDeliveryStopsTheSend(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		disabled := false
+		h.cfg.ProactiveFeed.Enabled = &disabled
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 0 {
+		t.Fatalf("sent = %+v after the feed was disabled", h.notifier.sent)
+	}
+	if items, _ := h.store.List(10, ""); items[0].Notification.Status != feed.NotifyPending {
+		t.Fatalf("notification = %+v, want it left pending", items[0].Notification)
+	}
+}
+
+func TestProactiveFeedDoesNotSendAnItemPostponedDuringDelivery(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	later := h.clock.now().Add(time.Hour)
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		postponed := stagedFeedItem("Weather")
+		postponed.NotifyAt = later
+		if _, err := h.store.Publish(postponed); err != nil {
+			t.Error(err)
+		}
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 0 {
+		t.Fatalf("sent = %+v before the new notify time", h.notifier.sent)
 	}
 }
 

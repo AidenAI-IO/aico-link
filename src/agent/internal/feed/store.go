@@ -104,8 +104,14 @@ func (it Item) HasSource(kind string) bool {
 	return slices.ContainsFunc(it.Sources, func(s Source) bool { return s.Type == kind })
 }
 
+// expired reports whether the item is gone: past its expiry, or past the
+// retention of an item without one. Reads apply it, so retention holds even
+// before the next prune.
 func (it Item) expired(now time.Time) bool {
-	return it.ExpiresAt != nil && !it.ExpiresAt.After(now)
+	if it.ExpiresAt == nil {
+		return now.Sub(it.UpdatedAt) > RetentionWithoutExpiry
+	}
+	return !it.ExpiresAt.After(now)
 }
 
 // Dismissal remembers an item the user deleted, so the evaluator does not
@@ -181,7 +187,7 @@ func (s *Store) OnChange(fn func()) {
 
 // Publish adds an item, or updates the live item with the same dedupe key.
 // An update keeps a delivered notification unless it requests a notify time
-// later than that delivery; a requested time already past does not count. An item whose dedupe key the user deleted is
+// that is still ahead and later than that delivery. An item whose dedupe key the user deleted is
 // rejected with ErrDismissed.
 func (s *Store) Publish(in Item) (Item, error) {
 	s.mu.Lock()
@@ -203,7 +209,10 @@ func (s *Store) Publish(in Item) (Item, error) {
 		old := next[index]
 		item.ID, item.CreatedAt = old.ID, old.CreatedAt
 		delivered := old.Notification.Status == NotifySent || old.Notification.Status == NotifyInApp
-		if delivered && (in.NotifyAt.IsZero() || old.Notification.At == nil || !in.NotifyAt.After(*old.Notification.At)) {
+		// Only a requested time still ahead reschedules a delivered item; a
+		// past one, even after the delivery, is the matter already notified.
+		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
+		if delivered && !requested {
 			item.NotifyAt, item.Notification = old.NotifyAt, old.Notification
 		}
 		next[index] = item
@@ -560,7 +569,7 @@ func (s *Store) pruned(items []Item) []Item {
 	now := s.now()
 	kept := make([]Item, 0, len(items))
 	for _, it := range items {
-		if it.expired(now) || (it.ExpiresAt == nil && now.Sub(it.UpdatedAt) > RetentionWithoutExpiry) {
+		if it.expired(now) {
 			continue
 		}
 		kept = append(kept, it)

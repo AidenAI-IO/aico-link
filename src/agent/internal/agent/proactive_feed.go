@@ -383,6 +383,10 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 // commitEvaluation publishes the staged items and advances the progress, unless
 // the feed was cleared meanwhile.
 func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time, full bool, material *feedMaterial, work *feedAgentRun) {
+	// Publishing waits for a dispatch in progress, so its completion cannot
+	// mark a newer version of an item as sent.
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	if generation != s.generation {
@@ -416,7 +420,15 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		s.warn("evaluation kept for retry: published=%d failed=%d", published, failed)
 		return
 	}
-	commitFeedProgress(&state, material)
+	key := material.key()
+	if !work.followUp.IsZero() && state.CappedMaterial != key {
+		// The cap rejected part of the work; the follow-up sees the same
+		// material again, with the items stored so far in the feed.
+		state.CappedMaterial = key
+	} else {
+		commitFeedProgress(&state, material)
+		state.CappedMaterial = ""
+	}
 	state.LastTickAt, state.LastEvalAt = now, now
 	if full {
 		state.LastFullEvalAt = now
@@ -611,6 +623,11 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	// the items still pending once the route wait and refresh are over.
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
+	// A disable applied during the route wait or refresh stops the send.
+	if !s.config().ProactiveFeed.EnabledOrDefault() {
+		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
+		return
+	}
 	due = s.stillPending(due)
 	if len(due) == 0 {
 		s.info("due items were deleted before their notification")
@@ -637,11 +654,13 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 }
 
 // stillPending keeps the current version of each item that is still in the
-// feed and waiting for its notification.
+// feed, waiting for its notification, and due. An item postponed meanwhile
+// waits for its new time.
 func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
+	now := s.now()
 	current := make([]feed.Item, 0, len(items))
 	for _, item := range items {
-		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending {
+		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending && !stored.NotifyAt.After(now) {
 			current = append(current, stored)
 		}
 	}

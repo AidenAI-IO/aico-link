@@ -190,7 +190,7 @@ var feedTools = recapTools[feedAgentRun, feedAgentAction]{
 			"expires_at":            stringArgSchema("RFC3339 time when the item stops mattering.", "2026-12-24T12:00:00+08:00"),
 			"notify_at":             stringArgSchema("RFC3339 time to notify; omit to notify now.", "2026-12-23T20:00:00+08:00"),
 			"refresh_before_notify": boolArgSchema("Re-check the content just before notifying."),
-		}, "title", "body", "sources"),
+		}, "title", "body", "dedupe_key", "sources"),
 		apply: (*feedAgentRun).publish,
 	},
 	"feed_recheck": {
@@ -239,6 +239,10 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 			return "Rejected: notify_at must be RFC3339 with a time zone."
 		}
 		item.NotifyAt = at
+	}
+	if item.DedupeKey == "" {
+		// A retry of the same material must update the item, not add a copy.
+		return "Rejected: dedupe_key is required."
 	}
 	if err := feed.Validate(item, w.now); err != nil {
 		return "Rejected: " + err.Error() + "."

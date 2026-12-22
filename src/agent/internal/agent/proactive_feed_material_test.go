@@ -209,6 +209,45 @@ func TestFeedCollectorKeepsRecordsOverTheLimitNewForTheNextEvaluation(t *testing
 	}
 }
 
+func TestFeedCollectorReachesEveryMemoryHoweverItRanks(t *testing.T) {
+	ctx := context.Background()
+	longTerm := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "long_term"))
+	total := 210
+	for i := range total {
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: fmt.Sprintf("m%03d", i), Type: "fact", Content: fmt.Sprintf("Saved plan number %d.", i), EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := feedCollector{longTerm: longTerm, location: time.UTC}.collect(ctx, feedRequest(time.Now().UTC()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for key := range m.records {
+		if strings.HasPrefix(key, "memory:") {
+			seen++
+		}
+	}
+	if seen != feedRecordChangeLimit {
+		t.Fatalf("recorded %d memories as seen, want only the %d shown", seen, feedRecordChangeLimit)
+	}
+	// Every record is either shown or left new; none is skipped for good.
+	req := feedRequest(time.Now().UTC())
+	req.cursors, req.records, req.signatures = m.cursors, m.records, m.signatures
+	shown := seen
+	for shown < total {
+		next, err := feedCollector{longTerm: longTerm, location: time.UTC}.collect(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(next.MemoryChanges) == 0 {
+			t.Fatalf("stopped after %d of %d memories", shown, total)
+		}
+		shown += len(next.MemoryChanges)
+		req.records = next.records
+	}
+}
+
 func TestFeedCollectorShowsNewFactsBeforeExpiringSeenOnes(t *testing.T) {
 	ctx := context.Background()
 	temporary := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "temporary"))
@@ -338,6 +377,9 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "x", Sources: memory, NotifyAt: "tomorrow"}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("bad notify_at accepted: %s", got)
 	}
+	if got := work.publish(feedAgentAction{Title: "No key", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("item without dedupe_key accepted: %s", got)
+	}
 	work.material.Dismissed = []feedDismissedSummary{{DedupeKey: "trip:beijing", Title: "Beijing trip"}}
 	if got := work.publish(feedAgentAction{Title: "Beijing trip", Body: "x", DedupeKey: "trip:beijing", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("dismissed dedupe_key accepted: %s", got)
@@ -348,7 +390,7 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 			t.Fatalf("item %d: %s", i, got)
 		}
 	}
-	if got := work.publish(feedAgentAction{Title: "One too many", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+	if got := work.publish(feedAgentAction{Title: "One too many", Body: "x", DedupeKey: "over", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item over the cap accepted: %s", got)
 	}
 	if !work.nextRecheck().Equal(now.Add(feed.MinRecheck)) {

@@ -1260,10 +1260,12 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 }
 
 // forgetOtherPhoneCompanionFactsLocked clears facts reported by a different
-// phone. Callers hold pb.mu.
+// phone, or by no known phone. Callers hold pb.mu.
 func (pb *PhoneBridge) forgetOtherPhoneCompanionFactsLocked(phoneID string) {
 	phoneID = strings.TrimSpace(phoneID)
-	if phoneID == "" || pb.companionFactsPhone == "" || pb.companionFactsPhone == phoneID {
+	// Facts reported before any phone id was bound have no owner; they are
+	// not served to the phone that associates next.
+	if phoneID == "" || !pb.companionFacts.Known || pb.companionFactsPhone == phoneID {
 		return
 	}
 	pb.setCompanionFactsLocked(CompanionFacts{}, "")

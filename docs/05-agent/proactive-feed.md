@@ -59,13 +59,14 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 | Tool | Effect |
 | --- | --- |
 | `feed_list` | Lists live items and the items staged in this run |
-| `feed_publish` | Stages an item. An item with an existing `dedupe_key` replaces it. Zero items is normal. A run stages at most 10 items, as a guard against a runaway model; an item over the cap is rejected and a follow-up evaluation is scheduled 30 minutes later for the rest. |
+| `feed_publish` | Stages an item. An item with an existing `dedupe_key` replaces it. Zero items is normal. A run stages at most 10 items, as a guard against a runaway model; an item over the cap is rejected and a follow-up evaluation is scheduled 30 minutes later for the rest. The capped run stores its items but leaves the material unevaluated, so the follow-up sees it again; a second capped run on the same material commits it. |
 | `feed_recheck` | Requests the next evaluation, clamped to 30 minutes–4 hours |
 
 `feed_publish` rejects the following:
 
 - A citation of `calendar`, `location` or `health` when that source was not read in this run.
 - A `web` source without a URL.
+- A missing `dedupe_key`. Every item needs one, so that a retry of the same material updates the item instead of adding a copy.
 - A malformed time, or a `notify_at` that is not before `expires_at`.
 - An item over the limits: title 80 characters, body 2000, 1–10 sources.
 - A `dedupe_key` the user deleted (see [Items](#items)).
@@ -114,6 +115,8 @@ Items are stored in `<config_dir>/feed/items.json`, and the evaluation progress 
 
 - An item is removed when it expires.
 - An item without `expires_at` is removed 30 days after its last update.
+
+Reads apply these limits too, so an item past them is not served even while the feed is disabled and no prune runs.
 - The feed keeps at most 200 items.
 
 When the user deletes an item, or clears the feed, the feed remembers each deleted item (its `dedupe_key` and title) until the item would have expired, or for 30 days when it had no `expires_at`. At most 50 are kept. Evaluations see them as `dismissed_items` and are told not to publish the same matter again, and `feed_publish` rejects a deleted `dedupe_key`.
@@ -135,14 +138,14 @@ Notification frequency limits how often the phone is notified:
 | `medium` (default) | At least 2 hours between notifications, at most 4 per day |
 | `low` | One notification per day |
 
-The day is the local day in the device time zone. Items that become due while the frequency holds them back are merged into one notification at the next allowed time. When the daily cap is reached, the next notification waits until 08:00 local time the next day. An item that expires before its slot is marked `skipped`.
+The day is the local day in the device time zone. Items that become due while the frequency holds them back are merged into one notification at the next allowed time. When today's cap is reached, an item that becomes due later today waits until 08:00 local time the next day, even if the minimum gap would end shortly after midnight. The count starts again on a new local day, so an item due after midnight that was not held back by the cap is sent at once. An item that expires before its slot is marked `skipped`.
 
 Delivery outcomes:
 
 | Situation | Result |
 | --- | --- |
 | The App is in the foreground | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
-| A notification route is available | `notification_send` is sent, and the item is marked `sent`. An item deleted or cleared while the notification was being prepared is left out of it. |
+| A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. An evaluation that publishes during a send waits for it to finish. |
 | No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 

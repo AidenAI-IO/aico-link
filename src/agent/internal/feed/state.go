@@ -45,8 +45,11 @@ type RunState struct {
 	RecheckAt time.Time `json:"recheck_at,omitzero"`
 	// Failures counts consecutive definitive failures of the material named
 	// by FailedMaterial. Different material starts a new count.
-	Failures       int         `json:"failures,omitempty"`
-	FailedMaterial string      `json:"failed_material,omitempty"`
+	Failures       int    `json:"failures,omitempty"`
+	FailedMaterial string `json:"failed_material,omitempty"`
+	// CappedMaterial names material whose evaluation hit the item cap and
+	// was kept for a follow-up. A second capped run on it commits it.
+	CappedMaterial string      `json:"capped_material,omitempty"`
 	Delivery       DeliveryLog `json:"delivery,omitzero"`
 }
 
