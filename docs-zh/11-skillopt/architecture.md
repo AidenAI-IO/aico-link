@@ -111,17 +111,17 @@ WebUI 按文件名发现套件对：
 <prefix>_validation.json
 ```
 
-例如，下面这些文件会成为 `device-operator` 的两个可选目标：
+例如，下面这些文件会成为 `device-cli` 的两个可选目标：
 
 ```text
-device_operator_train.json
-device_operator_verification.json
+device_cli_train.json
+device_cli_verification.json
 shopping_scenario_train.json
 shopping_scenario_verification.json
 ```
 
 CLI 标签使用逻辑形式 `skillopt/<skill>/<suite_stem>`，例如
-`skillopt/device-operator/device_operator_train`。
+`skillopt/device-cli/device_cli_train`。
 
 也可以通过 `--suite` 传入基准测试套件；此时 SkillOpt 会将套件按 70/30 拆分为训练任务和选择任务。
 推荐使用 SkillOpt 套件，因为它们让训练集和留出验证集的边界更明确。

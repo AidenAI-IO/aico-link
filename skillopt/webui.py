@@ -82,7 +82,6 @@ class SkillOptWebApp:
         # Shared environment and config managers (no more HTTP calls to Benchmark WebUI)
         self.env_manager = EnvironmentManager(
             runs_dir=config.runs_dir,
-            repo_root=REPO_ROOT,
         )
         self.config_manager = AgentConfigManager(
             base_config_dir=config.base_config_dir,
@@ -290,8 +289,8 @@ class SkillOptWebApp:
 
     def start_mobilegym_environment(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or "SkillOpt MobileGym").strip() or "SkillOpt MobileGym"
-        parallel_raw = payload.get("parallel_envs", 5)
-        parallel_envs = 5 if parallel_raw in {None, ""} else int(parallel_raw)
+        parallel_raw = payload.get("parallel_envs")
+        parallel_envs = self.env_manager.default_parallel_envs if parallel_raw in {None, ""} else int(parallel_raw)
         if parallel_envs <= 0:
             raise ValueError("parallel_envs must be positive")
         env = self.env_manager.start_mobilegym(name=name, parallel_envs=parallel_envs)
@@ -517,6 +516,7 @@ class SkillOptWebApp:
             job.status = "running"
             job.started_at = now_iso()
         env = os.environ.copy()
+        env.pop("MOBILEGYM_API_KEY", None)
         # Inject judge API key if available
         with self._lock:
             judge_api_key = self._job_judge_api_keys.get(job.id, "")
@@ -597,10 +597,10 @@ class SkillOptWebApp:
 
 
 def build_skillopt_command(payload: dict[str, Any], *, run_id: str, artifact_root: Path) -> list[str]:
-    skill = str(payload.get("skill") or "device-operator").strip()
+    skill = str(payload.get("skill") or "device-cli").strip()
     backend = str(payload.get("backend") or "mobilegym").strip()
-    train_suite = str(payload.get("train_suite") or "skillopt/device-operator/device_operator_train").strip()
-    validation_suite = str(payload.get("validation_suite") or "skillopt/device-operator/device_operator_verification").strip()
+    train_suite = str(payload.get("train_suite") or "skillopt/device-cli/device_cli_train").strip()
+    validation_suite = str(payload.get("validation_suite") or "skillopt/device-cli/device_cli_verification").strip()
     output = Path(artifact_root) / run_id / "best_skill.md"
     command = [
         sys.executable,
@@ -764,7 +764,7 @@ def _extract_suites_from_command(command: list[str]) -> dict[str, Any]:
     for i, arg in enumerate(command):
         if arg in ("--train-suite", "--validation-suite") and i + 1 < len(command):
             suite_path = command[i + 1]
-            # Extract last component for display: "skillopt/device-operator/foo" -> "foo"
+            # Extract last component for display: "skillopt/device-cli/foo" -> "foo"
             suite_name = suite_path.split("/")[-1] if "/" in suite_path else suite_path
             if suite_name not in suites:
                 suites.append(suite_name)
@@ -931,7 +931,8 @@ def make_handler(app: SkillOptWebApp):
         def do_GET(self) -> None:
             path = urllib.parse.urlparse(self.path).path
             if path == "/":
-                self._send_bytes(200, "text/html; charset=utf-8", INDEX_HTML.encode("utf-8"))
+                html = INDEX_HTML.replace("__MOBILEGYM_ENVS__", str(app.env_manager.default_parallel_envs))
+                self._send_bytes(200, "text/html; charset=utf-8", html.encode("utf-8"))
                 return
             if path == "/api/jobs":
                 self._send_json(200, {"jobs": app.list_jobs()})
@@ -1908,7 +1909,7 @@ INDEX_HTML = r"""<!doctype html>
           <section>
             <div class="form-grid">
               <div class="field"><label for="mobilegymName">Name</label><input id="mobilegymName" placeholder="SkillOpt MobileGym" autocomplete="off"></div>
-              <div class="field"><label for="mobilegymParallelEnvs">Envs</label><input id="mobilegymParallelEnvs" type="number" min="1" step="1" value="5"></div>
+              <div class="field"><label for="mobilegymParallelEnvs">Envs</label><input id="mobilegymParallelEnvs" type="number" min="1" step="1" value="__MOBILEGYM_ENVS__"></div>
               <button id="startMobileGym" class="primary" type="button">Start MobileGym</button>
               <span id="mobilegymStatus" class="muted"></span>
             </div>
@@ -2251,9 +2252,9 @@ INDEX_HTML = r"""<!doctype html>
       mobilegymEnvironments.forEach(env => {
         const selectable = envCanRun(env);
         const displayEndpoint = env.public_endpoint || env.endpoint;
-        const endpointDetail = `${env.endpoint || ''} · ${env.parallel_envs || 5} envs`;
+        const endpointDetail = `${env.endpoint || ''} · ${env.parallel_envs || 1} envs`;
         const status = env.status || 'mobilegym';
-        const actionHtml = ['building', 'starting', 'running', 'stopping'].includes(status)
+        const actionHtml = ['building', 'starting', 'running', 'stopping', 'stop_failed'].includes(status)
           ? `<button class="danger" data-stop="${escapeHtml(env.id)}" ${status === 'stopping' ? 'disabled' : ''}>Stop</button>`
           : `<button class="danger" data-remove="${escapeHtml(env.id)}">Remove</button>`;
         const tr = document.createElement('tr');
@@ -2275,10 +2276,10 @@ INDEX_HTML = r"""<!doctype html>
       const status = document.getElementById('mobilegymStatus');
       const previous = button.textContent;
       const name = document.getElementById('mobilegymName').value.trim() || 'SkillOpt MobileGym';
-      const parallelEnvs = Math.max(1, parseInt(document.getElementById('mobilegymParallelEnvs').value || '5', 10) || 5);
+      const parallelEnvs = Math.max(1, parseInt(document.getElementById('mobilegymParallelEnvs').value, 10) || 1);
       button.disabled = true;
       button.textContent = 'Starting';
-      status.textContent = 'Starting MobileGym container';
+      status.textContent = 'Connecting to MobileGym';
       try {
         const res = await fetch('/api/environments/mobilegym', {
           method: 'POST',

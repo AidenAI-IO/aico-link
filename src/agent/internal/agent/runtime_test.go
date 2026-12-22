@@ -52,18 +52,6 @@ func TestEffectiveMaxIterationsDefaultsAndUnlimited(t *testing.T) {
 	}
 }
 
-func TestRuntimeRejectsBackendRunWhenBackendAgentDisabled(t *testing.T) {
-	runtime := &Runtime{config: Config{
-		InputMode:  "realtime",
-		VoiceModel: VoiceModelConfig{},
-	}}
-
-	_, err := runtime.Run(context.Background(), RunRequest{Input: "handled by realtime session"})
-	if err == nil || !strings.Contains(err.Error(), "backend agent is disabled for this realtime session") {
-		t.Fatalf("Run() error = %v, want backend-disabled realtime guard", err)
-	}
-}
-
 func TestRuntimeDoesNotRegisterArtifactReadTool(t *testing.T) {
 	toolSet := &ToolSet{tools: map[string]langtools.Tool{}}
 	runtime := NewRuntimeWithDeps(
@@ -186,22 +174,31 @@ func guiWorkerTestRequest(input string, tools ...string) RunRequest {
 // Each GUI task runs in its own conversation. Neither another task nor the
 // foreground conversation sees its turns.
 func TestGUIWorkersRunInTheirOwnConversations(t *testing.T) {
-	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: defaultInstruction})
+	const reply = "<tts>Found it.</tts>The featured title is Northbound Lanterns."
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		contentResponse("The featured title is Northbound Lanterns."),
+		contentResponse(reply),
 		contentResponse("Battery is 72%."),
-		contentResponse("Hello."),
+		contentResponse(reply),
 	}}
 	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
 	t.Cleanup(func() { _ = runtime.Close() })
 	ctx := context.Background()
 	for i, request := range []RunRequest{
-		guiWorkerTestRequest("Read the bookshop's featured title."),
+		{Input: "Read the bookshop's featured title.", Worker: &agenttask.Request{Kind: agenttask.KindGUI}},
 		guiWorkerTestRequest("Read the battery level."),
 		{Input: "Hi there."},
 	} {
-		if _, err := runtime.Run(ctx, request); err != nil {
+		result, err := runtime.Run(ctx, request)
+		if err != nil {
 			t.Fatalf("run %d: %v", i, err)
+		}
+		if request.Worker != nil {
+			if runtimeModelCallContains(model.messages[i], "<tts>") || runtimeModelCallContains(model.messages[i], "TTS playback") || strings.Contains(result.Output, "<tts>") {
+				t.Fatalf("Worker %d received or returned speech markup", i)
+			}
+		} else if !runtimeModelCallContains(model.messages[i], "<tts>") || result.Output != reply {
+			t.Fatal("Classic foreground lost its spoken reply")
 		}
 	}
 	secondPrompt, _ := json.Marshal(model.messages[1])
@@ -338,46 +335,6 @@ func TestGUIWorkerLeavesTheSharedConversationInPlace(t *testing.T) {
 	}
 	if !sameManager || !strings.Contains(dump, "Hi there.") || strings.Contains(dump, "Open the settings app.") {
 		t.Fatalf("shared conversation during a GUI task: same=%t dump=%s", sameManager, dump)
-	}
-}
-
-func TestGUIWorkerResumesAfterAnInterveningTask(t *testing.T) {
-	ctx := context.Background()
-	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
-	llmModel := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("login", "request_user_action", `{"reason":"authentication","details":"Log in to read order 4821."}`),
-		contentResponse("Weather is sunny."),
-		contentResponse("Order 4821 has shipped."),
-	}}
-	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: llmModel}, NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"request_user_action": NewHumanHandoffTool()}}, NewSkillIndex())
-	t.Cleanup(func() { _ = runtime.Close() })
-	var paused string
-	order := guiWorkerTestRequest("Read order 4821.", "request_user_action")
-	order.StreamScope.TaskID = "task-order"
-	order.FreshConversation = true
-	order.UserActionHandler = func(context.Context, HumanHandoffRequest) error { return nil }
-	order.OnTaskConversationComplete = func(id string) { paused = id }
-	if _, err := runtime.Run(ctx, order); err != nil || paused == "" {
-		t.Fatalf("order task did not pause: folder=%q err=%v", paused, err)
-	}
-	if _, err := runtime.Run(ctx, guiWorkerTestRequest("Read the weather.")); err != nil {
-		t.Fatal(err)
-	}
-	resume := guiWorkerTestRequest("Logged in now.", "request_user_action")
-	resume.StreamScope.TaskID = "task-order"
-	resume.TaskConversationID = paused
-	if _, err := runtime.Run(ctx, resume); err != nil {
-		t.Fatal(err)
-	}
-	prompt, _ := json.Marshal(llmModel.messages[2])
-	for _, want := range []string{"Read order 4821.", "Log in to read order 4821.", "Logged in now."} {
-		if !strings.Contains(string(prompt), want) {
-			t.Fatalf("resumed task lost %q: %s", want, prompt)
-		}
-	}
-	if strings.Contains(string(prompt), "Weather is sunny") || strings.Contains(string(prompt), "Read the weather") {
-		t.Fatalf("resumed task inherited the intervening task's turns: %s", prompt)
 	}
 }
 
@@ -556,7 +513,7 @@ func TestRuntimeDoesNotForceDeviceMemoryRecallForRelevantQuestion(t *testing.T) 
 	}
 }
 
-// A whole Agent run attaches the keyboard once, on its first keyboard action,
+// A GUI Worker attaches the keyboard before running any tools,
 // keeps it for nested composite tools, and detaches it when the run ends,
 // also when the run is canceled (the user stops the task).
 func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
@@ -566,7 +523,8 @@ func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
 		runtime := &Runtime{tools: &ToolSet{iosKeyboardIsolation: controller}}
 		ctx, cancel := context.WithCancel(context.Background())
 
-		_, err := runtime.withIOSKeyboardIsolationRun(ctx, func(runCtx context.Context) (RunResult, error) {
+		_, err := runtime.withIOSKeyboardIsolationRun(ctx, true, func(runCtx context.Context) (RunResult, error) {
+			events = append(events, "start")
 			if err := controller.withKeyboard(runCtx, false, keyboardAction(&events, "type")); err != nil {
 				return RunResult{}, err
 			}
@@ -587,7 +545,7 @@ func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
 		if canceled != errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled=%t: error = %v", canceled, err)
 		}
-		if want := []string{"attach", "type", "shortcut", "detach"}; !slices.Equal(events, want) {
+		if want := []string{"attach", "start", "type", "shortcut", "detach"}; !slices.Equal(events, want) {
 			t.Fatalf("canceled=%t: events = %v, want %v", canceled, events, want)
 		}
 	}
@@ -2640,23 +2598,20 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 		t.Fatalf("NewContextManagerFromMessageList() error = %v", err)
 	}
 
-	llmModel := &scriptedModel{
-		responses: []*llms.ContentResponse{
-			contentResponse("compacted summary"),
-			contentResponse("ok"),
-		},
-	}
+	cfg := ModelConfig{Provider: "fake", Model: "main", HelperModel: "helper", ContextWindow: 8192}
+	models := NewModelManager(cfg, ProxyConfig{})
+	main := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("ok")}}
+	helper := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("compacted summary")}}
+	models.model = main
+	configuredHelper(models).model = helper
 	runtime := NewRuntimeWithDeps(
 		Config{
 			ConfigDir:     configDir,
-			Model:         ModelConfig{Provider: "fake"},
+			Model:         cfg,
 			Instruction:   "Answer directly.",
 			MaxIterations: 1,
 		},
-		&testModelResolver{
-			model: llmModel,
-			spec:  model.ModelSpec{ContextWindow: 8_192},
-		},
+		models,
 		NewMemoryManager(""),
 		// nil tools avoids RegisterMemoryTools; this case only covers compaction
 		// with a nil logger, not memory-tool schema size.
@@ -2674,8 +2629,8 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	if result.Output != "ok" {
 		t.Fatalf("output = %q, want ok", result.Output)
 	}
-	if len(llmModel.messages) != 2 {
-		t.Fatalf("model call count = %d, want 2 (summary + planner)", len(llmModel.messages))
+	if len(helper.messages) != 1 || len(main.messages) != 1 || !runtimeModelCallContains(main.messages[0], "compacted summary") {
+		t.Fatal("expected a helper summary followed by a main-model agent turn using it")
 	}
 	if manager.GetSessionID() == beforeCompaction {
 		t.Fatal("the conversation was not compacted into a new revision")

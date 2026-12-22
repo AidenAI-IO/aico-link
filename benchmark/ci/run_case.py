@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Mapping
 
 from ci.plan import BENCHMARK_ROOT, CatalogError, SuiteCase, load_catalog
 from runner.android_phone_bridge import ANDROID_BRIDGE_PACKAGE, remove_board_network
+from runner.environment import start_remote_bridge, stop_remote_bridge
+from runner.platform import read_environment_health
+from runner.preflight import MOBILEGYM_PREFLIGHT_COMPLETE_ENV, preflight_mobilegym_environment
 from runner.process import terminate_process_tree
 
 
@@ -23,7 +31,7 @@ ACTION_ENVIRONMENT_ALIASES = {
     "BENCHMARK_REALTIME_PROVIDER": "AICO_BENCHMARK_REALTIME_PROVIDER",
     "BENCHMARK_REALTIME_MODEL": "AICO_BENCHMARK_REALTIME_MODEL",
     "BENCHMARK_REALTIME_ENDPOINT": "AICO_BENCHMARK_REALTIME_ENDPOINT",
-    "BENCHMARK_REALTIME_PROTOCOL": "AICO_BENCHMARK_REALTIME_PROTOCOL",
+    "BENCHMARK_REALTIME_WORKSPACE_ID": "AICO_BENCHMARK_REALTIME_WORKSPACE_ID",
     "BENCHMARK_REALTIME_UPSTREAM_PROVIDER": "AICO_BENCHMARK_REALTIME_UPSTREAM_PROVIDER",
     "BENCHMARK_REALTIME_AUTH_MODE": "AICO_BENCHMARK_REALTIME_AUTH_MODE",
     "BENCHMARK_REALTIME_API_KEY": "AICO_BENCHMARK_REALTIME_API_KEY",
@@ -44,7 +52,91 @@ ACTION_ENVIRONMENT_ALIASES = {
         "AICO_BENCHMARK_AICO_APP_ANDROID_ENVIRONMENT_URL"
     ),
 }
+# Cover the ten-minute lease horizon, replacement and a cold browser start.
+MOBILEGYM_CI_READY_TIMEOUT_SEC = 1200
 IMAGES_PREPARED_ENV = "BENCHMARK_CI_IMAGES_PREPARED"
+MOBILEGYM_VERSION_MIXED = "mobilegym_version_mixed"
+
+
+class SharedPhoneSetupError(RuntimeError):
+    """The batch could not prepare a usable phone pool."""
+
+
+class SharedPhones:
+    """One managed bridge per CI batch, started lazily by the first phone case."""
+
+    def __init__(self, count: int, log_path: Path):
+        self.count = count
+        self.log_path = log_path
+        self._lock = threading.Lock()
+        self._resources = ExitStack()
+        self._closed = threading.Event()
+        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="phone-start")
+        self._startup: concurrent.futures.Future[tuple[str, str]] | None = None
+
+    def start(self, environment: Mapping[str, str], *, deadline: float | None = None) -> tuple[str, str]:
+        # The batch owns initialization. Even the first case is only a waiter.
+        def remaining() -> float | None:
+            return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+        expired = "Case deadline expired during shared MobileGym startup"
+        if not self._lock.acquire(timeout=-1 if deadline is None else remaining()):
+            raise SharedPhoneSetupError(expired)
+        try:
+            if remaining() == 0:
+                raise SharedPhoneSetupError(expired)
+            if self._closed.is_set():
+                raise SharedPhoneSetupError("Shared MobileGym pool is closed")
+            if self._startup is None:
+                self._startup = self._executor.submit(self._initialize, dict(environment))
+            startup = self._startup
+        finally:
+            self._lock.release()
+        try:
+            ready = startup.result(timeout=remaining())
+        except concurrent.futures.TimeoutError as exc:
+            raise SharedPhoneSetupError(expired) from exc
+        if remaining() == 0:
+            raise SharedPhoneSetupError(expired)
+        return ready
+
+    def _initialize(self, environment: Mapping[str, str]) -> tuple[str, str]:
+        try:
+            proc, url = start_remote_bridge(
+                phone_api_url=environment.get("MOBILEGYM_PHONE_API_URL", ""),
+                parallel_envs=self.count, log_path=self.log_path, environment=environment,
+                ready_timeout_sec=MOBILEGYM_CI_READY_TIMEOUT_SEC, managed=True,
+                timing=True, allow_partial=True, cancelled=self._closed,
+            )
+            with self._lock:
+                self._resources.callback(stop_remote_bridge, proc)
+                if self._closed.is_set():
+                    raise RuntimeError("Pool closed during startup")
+            health = read_environment_health(url)
+            actual = health.get("concurrent")
+            if (health.get("bridge_type") != "mobilegym" or type(actual) is not int
+                    or not 1 <= actual <= self.count):
+                raise RuntimeError("Invalid shared MobileGym bridge capacity")
+            preflight_mobilegym_environment(url, health=health)
+            with self._lock:
+                if self._closed.is_set():
+                    raise RuntimeError("Pool closed during preflight")
+                directory = self._resources.enter_context(tempfile.TemporaryDirectory(prefix="mobilegym-slots-"))
+            print(f"Sharing {actual}/{self.count} MobileGym phones across cases", flush=True)
+            return url, directory
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            self._cleanup()
+            raise SharedPhoneSetupError(f"Shared MobileGym startup failed: {exc}. See {self.log_path}") from exc
+
+    def _cleanup(self) -> None:
+        with self._lock:
+            resources = self._resources.pop_all()
+        resources.close()
+
+    def close(self) -> None:
+        self._closed.set()
+        self._cleanup()
+        self._executor.shutdown(wait=False)
 
 
 def _runtime_environment(environment: Mapping[str, str]) -> dict[str, str]:
@@ -119,14 +211,17 @@ def _environment_url(
             "-m",
             "runner",
             "start-mobilegym-env",
+            "--allow-partial",
+            "--inherit-process-group",
+            "--ready-timeout-sec", str(MOBILEGYM_CI_READY_TIMEOUT_SEC),
             "--name",
             run_id,
             "--envs",
             str(case.max_concurrency),
             "--json",
         ]
-        if _images_prepared(environment):
-            command.append("--no-build-mobilegym-image")
+        if phone_url := environment.get("MOBILEGYM_PHONE_API_URL", "").strip():
+            command.extend(["--phone-api-url", phone_url, "--phone-api-timing"])
         payload = _run_json(
             command,
             environment=environment,
@@ -232,29 +327,59 @@ def _environment_urls(
 def _stop_service(payload: dict[str, Any] | None) -> None:
     if not payload:
         return
-    container_name = str(payload.get("container_name") or "").strip()
-    if container_name:
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            cwd=BENCHMARK_ROOT,
-            check=False,
-        )
     pid = payload.get("pid")
     if isinstance(pid, int) and pid > 0:
         try:
-            os.kill(pid, signal.SIGTERM)
+            if payload.get("type") == "mobilegym-env":
+                _stop_phone_bridge(pid, payload.get("lifetime_file"))
+            else:
+                os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
 
 
-def _stop_mobilegym_by_run_id(run_id: str) -> None:
-    subprocess.run(
-        ["docker", "rm", "-f", f"aico-mobilegym-env-mobilegym-{run_id}"],
-        cwd=BENCHMARK_ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+def _stop_phone_bridge(pid: int, lifetime_file: str | None = None) -> None:
+    """Wait for lease cleanup before the next case can reserve these slots.
+
+    start-mobilegym-env detaches the bridge, so this process cannot waitpid it.
+    Linux pidfds also report exit when an orphan has not yet been reaped.
+    """
+    try:
+        fd = os.pidfd_open(pid) if hasattr(os, "pidfd_open") else None
+    except ProcessLookupError:
+        return
+    except OSError:
+        fd = None
+    try:
+        if lifetime_file:
+            # The bridge can remove the file before it finishes releasing leases.
+            Path(lifetime_file).unlink(missing_ok=True)
+        else:
+            os.kill(pid, signal.SIGTERM)
+        if fd is not None:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            if poller.poll(90_000):
+                return
+        else:
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                os.kill(pid, 0)  # ProcessLookupError is handled by _stop_service.
+                # Some Linux runtimes expose pidfd_open but return ENOSYS.
+                # A zombie still answers kill(0), even after cleanup completed.
+                if sys.platform == "linux":
+                    try:
+                        stat = Path(f"/proc/{pid}/stat").read_bytes()
+                    except OSError:
+                        pass  # A restricted procfs can still be polled with kill(0).
+                    else:
+                        if stat.rpartition(b") ")[2].startswith(b"Z "):
+                            return
+                time.sleep(0.1)
+    finally:
+        if fd is not None:
+            os.close(fd)
+    raise RuntimeError(f"MobileGym bridge {pid} did not exit within 90 seconds")
 
 
 def _stop_daemon_projects_by_run_id(run_id: str) -> None:
@@ -287,6 +412,39 @@ def _stop_daemon_projects_by_run_id(run_id: str) -> None:
             )
         except (OSError, subprocess.SubprocessError):
             pass
+
+
+def mixed_mobilegym_versions(commits: list[str | None]) -> bool:
+    # Use the versions reported by individual attempts. Older runs and
+    # skipped tasks may have no version, and startup health can be stale.
+    return len({value.strip() for value in commits if isinstance(value, str) and value.strip()}) > 1
+
+
+def mixed_mobilegym_run(run_dir: Path) -> bool:
+    """Check existing artifacts even if the driver never moved a rejected run."""
+    try:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        manifest = {}
+    version = manifest.get("mobilegym_commit") if isinstance(manifest, dict) else None
+    if isinstance(version, str) and mixed_mobilegym_versions(version.split(",")):
+        return True
+
+    # An interrupted or older run may lack an aggregated version in its manifest.
+    commits = []
+    try:
+        with (run_dir / "results.jsonl").open(encoding="utf-8") as results:
+            for line in results:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                metrics = row.get("metrics") if isinstance(row, dict) else None
+                if isinstance(metrics, dict):
+                    commits.append(metrics.get("mobilegym_commit"))
+    except (OSError, UnicodeError):
+        pass
+    return mixed_mobilegym_versions(commits)
 
 
 def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
@@ -329,6 +487,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
         result_identities: list[tuple[str, int]] = []
         invalid_identities = 0
         invalid_preconditions = 0
+        commits = []
         result_counts = {
             "passed": 0,
             "failed": 0,
@@ -360,6 +519,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
             metrics = row.get("metrics") or {}
             if not isinstance(metrics, dict):
                 raise TypeError("result metrics must be an object")
+            commits.append(metrics.get("mobilegym_commit"))
             if metrics.get("preconditions_passed") is False:
                 invalid_preconditions += 1
     except (
@@ -372,6 +532,8 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
     ):
         reasons.append("results_invalid")
     else:
+        if mixed_mobilegym_versions(commits):
+            reasons.append(MOBILEGYM_VERSION_MIXED)
         if invalid_preconditions:
             reasons.append(f"invalid_preconditions={invalid_preconditions}")
         manifest_counts = {
@@ -447,6 +609,7 @@ def run_case(
     environment: Mapping[str, str],
     log_path: Path | None = None,
     timeout_seconds: float | None = None,
+    shared_phones: SharedPhones | None = None,
 ) -> int:
     runtime_environment = _runtime_environment(environment)
     runtime_environment["BENCHMARK_EXECUTION_ENVIRONMENT"] = case.environment
@@ -455,6 +618,8 @@ def run_case(
         runtime_environment["ANDROID_SERIAL"] = ",".join(
             android_serials(runtime_environment)[:case.max_concurrency]
         )
+    if case.environment != "mobilegym":
+        runtime_environment.pop("MOBILEGYM_API_KEY", None)
     services: list[dict[str, Any]] = []
     deadline = (
         time.monotonic() + timeout_seconds
@@ -467,6 +632,13 @@ def run_case(
             return None
         return max(0.001, deadline - time.monotonic())
 
+    # A failed shared preflight has its own setup report and no case log to stage.
+    slot_dir = None
+    if shared_phones is not None:
+        url, slot_dir = shared_phones.start(runtime_environment, deadline=deadline)
+        environment_urls = [url]
+        runtime_environment[MOBILEGYM_PREFLIGHT_COMPLETE_ENV] = "1"
+
     # Concurrent cases interleave unreadably on a shared stdout, so each one can
     # capture into its own file instead. Without log_path the output stays inherited,
     # which is what the single-case CLI wants.
@@ -476,20 +648,23 @@ def run_case(
         log_file = log_path.open("w", encoding="utf-8")
     try:
         try:
-            environment_urls = _environment_urls(
-                case,
-                run_id=run_id,
-                environment=runtime_environment,
-                services=services,
-                log_file=log_file,
-                timeout_seconds=remaining_timeout(),
-            )
+            if shared_phones is None:
+                environment_urls = _environment_urls(
+                    case,
+                    run_id=run_id,
+                    environment=runtime_environment,
+                    services=services,
+                    log_file=log_file,
+                    timeout_seconds=remaining_timeout(),
+                )
         except subprocess.TimeoutExpired:
             message = f"case {case.id} exceeded {timeout_seconds:.0f}s during environment startup"
             if log_file is not None:
                 log_file.write(f"\n{message}\n")
             print(f"Error: {message}", file=sys.stderr, flush=True)
             return 1
+        # Only the environment bridge allocates phones.
+        runtime_environment.pop("MOBILEGYM_API_KEY", None)
         command = [
             sys.executable,
             "-m",
@@ -525,6 +700,8 @@ def run_case(
             command.extend(["--repeats", str(repeat_count)])
         if environment_urls:
             command.extend(["--environment-url", environment_urls[0]])
+        if slot_dir:
+            command.extend(["--mobilegym-slot-dir", slot_dir])
         for url in environment_urls[1:]:
             command.extend(["--additional-environment-url", url])
         if case.target_platform != "auto":
@@ -581,8 +758,6 @@ def run_case(
         _stop_daemon_projects_by_run_id(run_id)
         for service in services:
             _stop_service(service)
-        if case.environment == "mobilegym" and not services:
-            _stop_mobilegym_by_run_id(run_id)
         if log_file is not None:
             log_file.close()
 

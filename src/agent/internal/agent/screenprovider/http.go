@@ -2,12 +2,15 @@ package screenprovider
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // HTTP fetches frames from an environment bridge at /api/providers/screenshot.
@@ -57,6 +60,20 @@ type httpResponseBody struct {
 }
 
 func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool, hint CropHint) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.LatestFrameWithFormatContext(context.Background(), format, quality, cropBlack, hint)
+}
+
+func (c *HTTP) LatestFrameWithFormatContext(ctx context.Context, format string, quality int, cropBlack bool, hint CropHint) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.capture(ctx, format, quality, cropBlack, hint, false)
+}
+
+// StabilityFrameContext permits an ordinary full-screen stability poll to
+// return a v1 luma grid. Older bridges ignore the header and return pixels.
+func (c *HTTP) StabilityFrameContext(ctx context.Context) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.capture(ctx, "raw", 0, false, CropHint{}, true)
+}
+
+func (c *HTTP) capture(ctx context.Context, format string, quality int, cropBlack bool, hint CropHint, stability bool) (*FrameMetadata, []byte, CaptureInfo, error) {
 	if c == nil || c.endpoint == "" {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("remote screen provider not configured")
 	}
@@ -81,11 +98,18 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 		return nil, nil, CaptureInfo{}, fmt.Errorf("marshal screenshot provider request: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, c.endpoint+Path, bytes.NewReader(bodyBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+Path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("create screenshot provider request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if deadline, ok := ctx.Deadline(); stability && ok {
+		ms := min(DefaultTimeout.Milliseconds(), time.Until(deadline).Milliseconds())
+		if ms < 1 {
+			return nil, nil, CaptureInfo{}, context.DeadlineExceeded
+		}
+		req.Header.Set("X-Aico-Stability-Grid-Ms", strconv.FormatInt(ms, 10))
+	}
 	if c.benchmarkTaskID != "" {
 		req.Header.Set(TaskIDHeader, c.benchmarkTaskID)
 	}
@@ -95,6 +119,9 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 		return nil, nil, CaptureInfo{}, fmt.Errorf("screenshot provider http call failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if stability && resp.StatusCode == http.StatusNoContent {
+		return nil, nil, CaptureInfo{}, context.DeadlineExceeded
+	}
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {

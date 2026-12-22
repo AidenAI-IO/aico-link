@@ -36,6 +36,7 @@ const (
 	maxTimelineSteps           = 40
 	maxTimelineDetailRunes     = 400
 	maxTimelineToolResultRunes = 4000
+	maxProgressRunes           = 2000
 	maxFinishedTaskTimelines   = 16
 	// Terminal tasks are evicted once delivered and outside this window so a
 	// process-lifetime manager does not grow unboundedly across idle recaps.
@@ -91,19 +92,19 @@ func normalizeKind(kind Kind) (Kind, error) {
 
 type Task struct {
 	Request
-	ID     string `json:"id"`
-	Status Status `json:"status"`
-	Result string `json:"result,omitempty"`
-	Error  string `json:"error,omitempty"`
+	ID       string `json:"id"`
+	Status   Status `json:"status"`
+	Result   string `json:"result,omitempty"`
+	Progress string `json:"progress,omitempty"`
+	Error    string `json:"error,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
 	// failure. Error is its text for observers.
-	Err               error       `json:"-"`
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
-	StartedAt         *time.Time  `json:"started_at,omitempty"`
-	CompletedAt       *time.Time  `json:"completed_at,omitempty"`
-	PendingUserAction *UserAction `json:"pending_user_action,omitempty"`
-	GoalRevision      uint64      `json:"-"` // Snapshot identity for observer-side result correlation.
+	Err          error      `json:"-"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	GoalRevision uint64     `json:"-"` // Snapshot identity for observer-side result correlation.
 }
 
 // Step is one entry in a task's observer timeline. Tool steps are keyed by
@@ -118,6 +119,11 @@ type Step struct {
 	IsError bool      `json:"is_error,omitempty"`
 }
 
+// ProgressStep bounds the same user-facing text for live and saved timelines.
+func ProgressStep(text string) Step {
+	return Step{Kind: "progress", Title: "Progress", Detail: limitText(text, maxProgressRunes)}
+}
+
 // Timeline is a bounded copy of a task's recent steps. Omitted counts older
 // steps dropped to keep the timeline short.
 type Timeline struct {
@@ -125,17 +131,6 @@ type Timeline struct {
 	Omitted int    `json:"omitted,omitempty"`
 }
 
-type UserAction struct {
-	// BackendSessionID names the conversation a resumed task continues: for a
-	// GUI task, its private worker conversation.
-	BackendSessionID string `json:"-"`
-	ID               string `json:"action_id,omitempty"`
-	Reason           string `json:"reason"`
-	Details          string `json:"details"`
-	SuggestedAction  string `json:"suggested_action,omitempty"`
-}
-
-type userActionHandlerContextKey struct{}
 type stepRecorderContextKey struct{}
 
 // StepRecorderFromContext returns the hook a runner uses to add steps to the
@@ -143,30 +138,6 @@ type stepRecorderContextKey struct{}
 func StepRecorderFromContext(ctx context.Context) func(Step) {
 	recorder, _ := ctx.Value(stepRecorderContextKey{}).(func(Step))
 	return recorder
-}
-
-type firstRunContextKey struct{}
-
-type conversationContextKey struct{}
-
-type taskConversation struct {
-	id     string
-	record func(string)
-}
-
-// ConversationFromContext returns the last backend conversation checkpoint and
-// a recorder for the checkpoint produced by this run. It stays internal to the
-// task entry rather than becoming part of the foreground task API.
-func ConversationFromContext(ctx context.Context) (string, func(string)) {
-	conversation, _ := ctx.Value(conversationContextKey{}).(taskConversation)
-	return conversation.id, conversation.record
-}
-
-// FirstRunFromContext reports whether this is a task's first run. Reruns
-// after a goal update or a user action continue the same task.
-func FirstRunFromContext(ctx context.Context) bool {
-	first, _ := ctx.Value(firstRunContextKey{}).(bool)
-	return first
 }
 
 type steerControlContextKey struct{}
@@ -182,22 +153,6 @@ type steerControl struct {
 	provider    func(context.Context) (SteerMessage, bool)
 	interrupt   func() <-chan struct{}
 	acknowledge func(SteerMessage)
-}
-
-func UserActionHandlerFromContext(ctx context.Context) func(UserAction) {
-	handler := UserActionPublisherFromContext(ctx)
-	if handler == nil {
-		return nil
-	}
-	return func(action UserAction) { _ = handler(action) }
-}
-
-func UserActionPublisherFromContext(ctx context.Context) func(UserAction) error {
-	if ctx == nil {
-		return nil
-	}
-	handler, _ := ctx.Value(userActionHandlerContextKey{}).(func(UserAction) error)
-	return handler
 }
 
 func withSteerControl(
@@ -295,6 +250,7 @@ type Observation struct {
 type Cause struct {
 	TurnID     string
 	ResponseID string
+	ItemID     string
 	CallID     string
 }
 
@@ -332,23 +288,17 @@ func (m *Manager) ObservationSnapshot(taskID string) Observation {
 }
 
 type entry struct {
-	done           chan struct{}
-	task           Task
-	cancel         context.CancelFunc
-	conversationID string
+	done   chan struct{}
+	task   Task
+	cancel context.CancelFunc
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
-	silent         bool
-	finishing      bool
-	action         *actionCheckpoint
-	nextPrompt     string
-	actionNotified bool
-	resumeQueued   bool
-	// inFlight covers dispatch through runner teardown, including a handoff
-	// that has already been queued for continuation.
+	silent          bool
+	finishing       bool
 	inFlight        bool
 	goalRevision    uint64
 	appliedRevision uint64
+	progressID      string
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
 }
@@ -373,23 +323,19 @@ type Manager struct {
 	queueSize int
 	// pending holds queued task IDs in start order. The scheduler starts the
 	// earliest task whose kind is compatible with work that already holds a
-	// slot. Queued tasks can be reordered; resumed tasks keep their position.
+	// slot. Queued tasks can be reordered.
 	pending        []string
 	pendingChanged chan struct{}
 	wg             sync.WaitGroup
 	// paused stops dispatch while Suspend releases the delivery queue.
 	paused bool
-	// releasedWaits holds the completion channels of tasks left to their
-	// checkpoints, so callers already waiting follow the restored task.
-	releasedWaits map[string]chan struct{}
-	runs          sync.WaitGroup
+	runs   sync.WaitGroup
 
 	mu                    sync.RWMutex
 	tasks                 map[string]*entry
 	terminalNotifications map[string]terminalNotificationState
 	terminalSeq           uint64
 	terminalChanged       chan struct{}
-	actionChanged         chan struct{}
 	closed                bool
 	observationSequence   uint64
 	streamSink            stream.EventSink // Optional nonblocking observer; never a network sink.
@@ -424,7 +370,8 @@ func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	}
 	payload := map[string]any{"phase": observation.Phase, "status": observation.Task.Status, "task": observation.Task}
 	identity := stream.EventIdentity{ConversationID: "agent", SessionEpoch: 1, TaskID: observation.Task.ID,
-		TurnID: observation.Cause.TurnID, ResponseID: observation.Cause.ResponseID, CallID: observation.Cause.CallID}
+		TurnID: observation.Cause.TurnID, ResponseID: observation.Cause.ResponseID,
+		ItemID: observation.Cause.ItemID, CallID: observation.Cause.CallID}
 	event := stream.NewEvent(identity, stream.EventTaskUpdated, payload)
 	event.Origin = "task_manager"
 	event.Visibility = stream.VisibilityDiagnostic
@@ -435,7 +382,7 @@ func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	_ = observation.StreamSink.Emit(context.Background(), event)
 }
 
-// SetRunner attaches the daemon's device handoff and activity reporting to
+// SetRunner attaches the daemon's device execution and activity reporting to
 // subsequent executions. Already dispatched work keeps its runner.
 func (m *Manager) SetRunner(runner Runner) {
 	m.mu.Lock()
@@ -476,7 +423,6 @@ func newManager(runner Runner, queueSize int, now func() time.Time) *Manager {
 		timelines:             make(map[string]*Timeline),
 		terminalNotifications: make(map[string]terminalNotificationState),
 		terminalChanged:       make(chan struct{}, 1),
-		actionChanged:         make(chan struct{}, 1),
 	}
 	m.wg.Add(1)
 	go m.worker()
@@ -511,7 +457,7 @@ type Request struct {
 }
 
 func (m *Manager) Submit(req Request) (Task, error) {
-	return m.submit(req, false)
+	return m.ApplyTaskChanges(nil, "", &req)
 }
 
 // ErrKindBusy leaves the producer's material pending for a later submission.
@@ -519,13 +465,10 @@ var ErrKindBusy = errors.New("work of this kind is already outstanding")
 
 // SubmitIfIdle enqueues only when this kind has no outstanding task.
 func (m *Manager) SubmitIfIdle(req Request) (Task, error) {
-	return m.submit(req, true)
+	return m.applyTaskChanges(nil, "", &req, submitIfIdle)
 }
 
-func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
-	if m == nil {
-		return Task{}, errors.New("agent task manager is unavailable")
-	}
+func (m *Manager) prepareTask(req Request) (Task, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
 		return Task{}, errors.New("task is required")
@@ -542,39 +485,14 @@ func (m *Manager) submit(req Request, coalesce bool) (Task, error) {
 	req.SystemPrompt = strings.TrimSpace(req.SystemPrompt)
 	req.Prompt = prompt
 	req.Tools = slices.Clone(req.Tools)
-	task := Task{
+	return Task{
 		Request:      req,
 		ID:           "task_" + uuid.NewString(),
 		Status:       StatusCreated,
 		GoalRevision: 1,
 		CreatedAt:    now,
 		UpdatedAt:    now,
-	}
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return Task{}, errors.New("agent task manager is closed")
-	}
-	// Concurrent idle maintenance requests share one outstanding recap.
-	if coalesce {
-		for _, item := range m.tasks {
-			if item.task.Kind == kind && !item.task.Status.terminal() {
-				m.mu.Unlock()
-				return Task{}, ErrKindBusy
-			}
-		}
-	}
-	if !m.enqueueLocked(task.ID) {
-		m.mu.Unlock()
-		return Task{}, errQueueFull
-	}
-	task.Status = StatusQueued
-	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: req.Silent}
-	m.observeLocked(m.tasks[task.ID], "created", req.Cause)
-	m.observeLocked(m.tasks[task.ID], "queued", req.Cause)
-	m.mu.Unlock()
-	return task, nil
+	}, nil
 }
 
 func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Task, error) {
@@ -583,26 +501,15 @@ func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Ta
 
 var errQueueFull = errors.New("agent task queue is full")
 
-// enqueueLocked appends taskID to the work order, or reports false when the
-// queue is full.
-func (m *Manager) enqueueLocked(taskID string) bool {
-	if len(m.pending) >= m.queueSize {
-		return false
-	}
-	m.pending = append(m.pending, taskID)
+// Callers check capacity under the same lock before committing changes.
+func (m *Manager) enqueueLocked(task Task) Task {
+	m.pending = append(m.pending, task.ID)
 	m.signalPending()
-	return true
-}
-
-// enqueueFrontLocked places a resumed task ahead of waiting work so a user who
-// just completed an interactive handoff is not preempted by a queued task.
-func (m *Manager) enqueueFrontLocked(taskID string) bool {
-	if len(m.pending) >= m.queueSize {
-		return false
-	}
-	m.pending = append([]string{taskID}, m.pending...)
-	m.signalPending()
-	return true
+	task.Status = StatusQueued
+	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
+	m.observeLocked(m.tasks[task.ID], "created", task.Cause)
+	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
+	return task
 }
 
 func (m *Manager) signalPending() {
@@ -625,6 +532,10 @@ func (m *Manager) Active() []Task {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.activeLocked()
+}
+
+func (m *Manager) activeLocked() []Task {
 	waiting := make(map[string]bool, len(m.pending))
 	for _, id := range m.pending {
 		waiting[id] = true
@@ -659,7 +570,7 @@ func taskStartTime(task Task) time.Time {
 
 // Reorder sets the order of queued tasks. taskIDs must name exactly the tasks
 // that are queued now; otherwise ErrStaleOrder is returned and nothing
-// changes. Resumed tasks waiting in the queue keep their positions.
+// changes. Silent maintenance tasks keep their positions.
 func (m *Manager) Reorder(taskIDs []string) error {
 	if m == nil {
 		return errors.New("agent task manager is unavailable")
@@ -707,6 +618,19 @@ func (m *Manager) Timeline(taskID string) (Timeline, bool) {
 func (m *Manager) recordStep(taskID string, step Step) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if step.Kind == "progress" {
+		item := m.tasks[taskID]
+		if item == nil || item.task.Silent || item.finishing || item.task.Status != StatusRunning || item.appliedRevision != item.goalRevision {
+			return
+		}
+		text := limitText(step.Detail, maxProgressRunes)
+		if text == "" || text == item.task.Progress {
+			return
+		}
+		item.task.Progress = text
+		item.task.UpdatedAt = m.now().UTC()
+		m.publishProgressLocked(item)
+	}
 	m.recordStepLocked(taskID, step)
 }
 
@@ -720,7 +644,9 @@ func (m *Manager) recordStepLocked(taskID string, step Step) {
 	}
 	step.Title = limitText(step.Title, 120)
 	detailLimit := maxTimelineDetailRunes
-	if step.Kind == "tool" && step.Status != "running" {
+	if step.Kind == "progress" {
+		detailLimit = maxProgressRunes
+	} else if step.Kind == "tool" && step.Status != "running" {
 		detailLimit = maxTimelineToolResultRunes
 	}
 	step.Detail = limitText(step.Detail, detailLimit)
@@ -760,11 +686,6 @@ func (m *Manager) recordPhaseLocked(item *entry, phase string) {
 		}
 	case "goal_updated":
 		step.Title, step.Detail = "Goal updated", item.task.Prompt
-	case "user_action_required":
-		step.Title = "Waiting for you"
-		if action := item.task.PendingUserAction; action != nil {
-			step.Detail = strings.TrimSpace(action.Reason + "\n" + action.SuggestedAction)
-		}
 	case "cancelling":
 		step.Title = "Cancelling"
 	case "terminal":
@@ -947,30 +868,119 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 // check and the cancellation share the manager lock, so a task that finishes
 // first keeps its pending announcement and the call reports an error.
 func (m *Manager) CancelUnfinished(taskID string) (Task, error) {
+	return m.ApplyTaskChanges([]string{strings.TrimSpace(taskID)}, "", nil)
+}
+
+// ApplyTaskChanges stops selected unfinished tasks and optionally submits or
+// revises one goal. Check the whole plan before releasing any queue slots: a
+// stale target must not cancel half a batch, or let a queued target start.
+// Returns the new/revised task, or the last cancelled task for a stop-only plan.
+func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Request) (Task, error) {
+	return m.applyTaskChanges(stopIDs, updateID, next, submitNew)
+}
+
+// ApplyDelegation uses the current GUI Worker for additional Realtime goals.
+// Classic submissions and independent background lookups keep their own IDs.
+func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request) (Task, error) {
+	return m.applyTaskChanges(stopIDs, updateID, next, appendGUI)
+}
+
+type submissionPolicy uint8
+
+const (
+	submitNew submissionPolicy = iota
+	submitIfIdle
+	appendGUI
+)
+
+func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Request, policy submissionPolicy) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
 	}
-	taskID = strings.TrimSpace(taskID)
-	m.mu.Lock()
-	item, ok := m.tasks[taskID]
-	if !ok || item.task.Status.terminal() {
-		m.mu.Unlock()
-		return Task{}, errors.New("no unfinished agent task")
+	var task Task
+	if next == nil {
+		if len(stopIDs) == 0 || updateID != "" {
+			return Task{}, errors.New("missing task request")
+		}
+	} else if updateID == "" {
+		var err error
+		task, err = m.prepareTask(*next)
+		if err != nil {
+			return Task{}, err
+		}
 	}
-	cancel := m.cancelLocked(item)
-	task := item.task
-	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	var cancels []context.CancelFunc
+	m.mu.Lock()
+	defer func() {
+		m.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}()
+	if m.closed {
+		return Task{}, errors.New("agent task manager is closed")
+	}
+	// Concurrent idle maintenance requests share one outstanding recap.
+	if policy == submitIfIdle {
+		for _, item := range m.tasks {
+			if item.task.Kind == task.Kind && !item.task.Status.terminal() {
+				return Task{}, ErrKindBusy
+			}
+		}
+	}
+	stopping := make(map[string]bool, len(stopIDs))
+	for _, id := range stopIDs {
+		item := m.tasks[id]
+		if stopping[id] || id == updateID || item == nil || item.finishing || item.task.Status.terminal() {
+			return Task{}, errors.New("no unfinished agent task")
+		}
+		stopping[id] = true
+	}
+	var update *entry
+	var goal string
+	if updateID != "" {
+		update = m.tasks[updateID]
+		goal = strings.TrimSpace(next.Prompt)
+		if err := validateUpdate(update, goal); err != nil {
+			return Task{}, err
+		}
+	} else if policy == appendGUI && task.Kind == KindGUI {
+		// The helper's snapshot may be stale. Select in execution order and
+		// append to the latest revision under the same lock as the stops.
+		for _, current := range m.activeLocked() {
+			item := m.tasks[current.ID]
+			if current.Kind != KindGUI || stopping[current.ID] || validateUpdate(item, task.Prompt) != nil {
+				continue
+			}
+			update = item
+			goal = current.Prompt + "\n\nAdditional user goal:\n" + task.Prompt
+			break
+		}
+	}
+	if update == nil && next != nil && len(m.pending) >= m.queueSize {
+		if !slices.ContainsFunc(m.pending, func(id string) bool { return stopping[id] }) {
+			return Task{}, errQueueFull
+		}
+	}
+	for _, id := range stopIDs {
+		item := m.tasks[id]
+		if cancel := m.cancelLocked(item); cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+		if next == nil {
+			task = item.task
+		}
+	}
+	if update != nil {
+		task = m.updateLocked(update, goal, next.Cause)
+	} else if next != nil {
+		task = m.enqueueLocked(task)
 	}
 	return task, nil
 }
 
-// cancelLocked moves an unfinished task towards cancellation. A queued task, or
-// one with no active run (it waits for the user after its run returned),
-// finishes at once. A task with an active run is marked cancelling, even when it
-// has just asked for the user, and the returned function, called after the lock
-// is released, stops that run. A task already cancelling is left as it is.
+// cancelLocked finishes queued work immediately. For an active run it marks
+// the task cancelling and returns a function to stop it after unlocking.
 func (m *Manager) cancelLocked(item *entry) context.CancelFunc {
 	if item.finishing {
 		return nil
@@ -983,6 +993,7 @@ func (m *Manager) cancelLocked(item *entry) context.CancelFunc {
 			m.finishLocked(item, StatusCancelled, "", "")
 			return nil
 		}
+		m.clearProgressLocked(item)
 		item.task.Status = StatusCancelling
 		item.task.UpdatedAt = m.now().UTC()
 		m.observeLocked(item, "cancelling")
@@ -1035,72 +1046,42 @@ func (m *Manager) Update(taskID, prompt string) (Task, error) {
 }
 
 func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, error) {
-	if m == nil {
-		return Task{}, errors.New("agent task manager is unavailable")
-	}
-	taskID, prompt = strings.TrimSpace(taskID), strings.TrimSpace(prompt)
-	if prompt == "" {
-		return Task{}, errors.New("task is required")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	item, ok := m.tasks[taskID]
-	if !ok {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
 		return Task{}, ErrTaskNotFound
 	}
-	if item.finishing {
-		return Task{}, errors.New("task result is being saved")
+	return m.ApplyTaskChanges(nil, taskID, &Request{Prompt: prompt, Cause: cause})
+}
+
+func validateUpdate(item *entry, prompt string) error {
+	if prompt == "" {
+		return errors.New("task is required")
 	}
-	oldPrompt := item.task.Prompt
+	if item == nil {
+		return ErrTaskNotFound
+	}
+	if item.finishing {
+		return errors.New("task result is being saved")
+	}
 	switch item.task.Status {
-	case StatusCreated, StatusQueued:
-		m.updateGoalLocked(item, prompt)
-	case StatusRunning:
-		if item.task.PendingUserAction != nil {
-			if !m.enqueueLocked(taskID) {
-				return Task{}, errQueueFull
-			}
-			if item.action != nil {
-				if err := m.saveActionLocked(item, nil); err != nil {
-					m.dequeueLocked(taskID)
-					return Task{}, err
-				}
-			}
-			m.updateGoalLocked(item, prompt)
-			item.task.PendingUserAction = nil
-			item.actionNotified = false
-			item.nextPrompt = formatUpdatedTaskPrompt(oldPrompt, prompt)
-			item.resumeQueued = true
-			break
-		}
-		// A continuation already waiting to run carries the new goal in its
-		// user message. An in-flight run receives it as a steer, appended to
-		// that worker's own transcript, so the work done so far is kept.
-		if item.resumeQueued || item.cancel == nil {
-			nextPrompt := formatUpdatedTaskPrompt(oldPrompt, prompt)
-			if item.nextPrompt != "" {
-				nextPrompt = item.nextPrompt + "\n\n" + nextPrompt
-			}
-			if item.resumeQueued && item.action != nil && item.action.Reply != "" {
-				next := *item.action
-				next.ResumePrompt = nextPrompt
-				next.ResumeRevision = item.goalRevision + 1
-				next.Task.Prompt = prompt
-				next.Task.UpdatedAt = m.now().UTC()
-				if err := m.saveActionLocked(item, &next); err != nil {
-					return Task{}, err
-				}
-				item.task.Prompt, item.task.UpdatedAt = next.Task.Prompt, next.Task.UpdatedAt
-				item.goalRevision, item.task.GoalRevision = next.ResumeRevision, next.ResumeRevision
-			} else {
-				m.updateGoalLocked(item, prompt)
-			}
-			item.nextPrompt = nextPrompt
-			break
-		}
-		m.updateGoalLocked(item, prompt)
+	case StatusCreated, StatusQueued, StatusRunning:
+		return nil
+	case StatusCancelling:
+		return errors.New("agent task is cancelling")
+	case StatusCancelled, StatusFailed, StatusCompleted:
+		return errors.New("agent task is already finished")
+	default:
+		return fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
+	}
+}
+
+func (m *Manager) updateLocked(item *entry, prompt string, cause Cause) Task {
+	oldPrompt := item.task.Prompt
+	m.updateGoalLocked(item, prompt)
+	// Between attempts the next run reads the latest goal directly.
+	if item.task.Status == StatusRunning && item.cancel != nil {
 		message := SteerMessage{
-			ID:        fmt.Sprintf("%s_goal_%d", taskID, item.goalRevision),
+			ID:        fmt.Sprintf("%s_goal_%d", item.task.ID, item.goalRevision),
 			Content:   formatUpdatedTaskPrompt(oldPrompt, prompt),
 			Timestamp: item.task.UpdatedAt,
 			Revision:  item.goalRevision,
@@ -1109,64 +1090,9 @@ func (m *Manager) UpdateWithCause(taskID, prompt string, cause Cause) (Task, err
 			close(item.steerSignal)
 		}
 		item.pendingSteer = &message
-	case StatusCancelling:
-		return Task{}, errors.New("agent task is cancelling")
-	case StatusCancelled, StatusFailed, StatusCompleted:
-		return Task{}, errors.New("agent task is already finished")
-	default:
-		return Task{}, fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
 	}
 	m.observeLocked(item, "goal_updated", cause)
-	return item.task, nil
-}
-
-func (m *Manager) Continue(taskID, userMessage string) (Task, error) {
-	return m.ContinueAction(taskID, "", 0, userMessage)
-}
-
-func (m *Manager) ContinueAction(taskID, actionID string, revision uint64, userMessage string) (Task, error) {
-	if m == nil {
-		return Task{}, errors.New("agent task manager is unavailable")
-	}
-	taskID, userMessage = strings.TrimSpace(taskID), strings.TrimSpace(userMessage)
-	if userMessage == "" {
-		return Task{}, errors.New("user_message is required")
-	}
-	m.mu.Lock()
-	item, ok := m.tasks[taskID]
-	if !ok {
-		m.mu.Unlock()
-		return Task{}, ErrTaskNotFound
-	}
-	if item.action != nil && item.action.ActionID == actionID && item.action.Revision == revision && item.action.Reply != "" {
-		task := item.task
-		m.mu.Unlock()
-		return task, nil
-	}
-	if item.finishing || item.task.Status != StatusRunning || item.task.PendingUserAction == nil {
-		m.mu.Unlock()
-		return Task{}, errors.New("agent task is not waiting for user action")
-	}
-	if !m.enqueueFrontLocked(taskID) {
-		m.mu.Unlock()
-		return Task{}, errQueueFull
-	}
-	if m.deliveryQueue != nil {
-		if err := m.confirmActionLocked(item, actionID, revision, userMessage); err != nil {
-			m.dequeueLocked(taskID)
-			m.mu.Unlock()
-			return Task{}, err
-		}
-	}
-	item.task.PendingUserAction = nil
-	item.actionNotified = false
-	item.nextPrompt = userMessage
-	item.resumeQueued = true
-	item.task.UpdatedAt = m.now().UTC()
-	m.observeLocked(item, "resumed")
-	task := item.task
-	m.mu.Unlock()
-	return task, nil
+	return item.task
 }
 
 func (m *Manager) TerminalNotifications() <-chan struct{} {
@@ -1174,74 +1100,6 @@ func (m *Manager) TerminalNotifications() <-chan struct{} {
 		return nil
 	}
 	return m.terminalChanged
-}
-
-func (m *Manager) UserActionNotifications() <-chan struct{} {
-	if m == nil {
-		return nil
-	}
-	return m.actionChanged
-}
-
-func (m *Manager) DrainUserActionTasks() []Task {
-	if m == nil {
-		return nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var result []Task
-	for _, item := range m.tasks {
-		if item.task.Status == StatusRunning && item.task.PendingUserAction != nil && !item.actionNotified {
-			item.actionNotified = true
-			result = append(result, item.task)
-		}
-	}
-	return result
-}
-
-// RestoreUserActionTasks makes user-action notifications eligible for delivery
-// again when a foreground session ends before it could tell the user.
-func (m *Manager) RestoreUserActionTasks(tasks []Task) {
-	if m == nil || len(tasks) == 0 {
-		return
-	}
-	ids := make(map[string]struct{}, len(tasks))
-	for _, task := range tasks {
-		ids[task.ID] = struct{}{}
-	}
-	m.mu.Lock()
-	changed := false
-	for id := range ids {
-		if item, ok := m.tasks[id]; ok && item.task.Status == StatusRunning && item.task.PendingUserAction != nil {
-			item.actionNotified = false
-			changed = true
-		}
-	}
-	if changed {
-		select {
-		case m.actionChanged <- struct{}{}:
-		default:
-		}
-	}
-	m.mu.Unlock()
-}
-
-// PendingUserActionTasks returns all running tasks waiting for user action and
-// makes them eligible for notification in a future foreground session.
-func (m *Manager) PendingUserActionTasks() []Task {
-	if m == nil {
-		return nil
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var result []Task
-	for _, item := range m.tasks {
-		if item.task.Status == StatusRunning && item.task.PendingUserAction != nil {
-			item.actionNotified = false
-			result = append(result, item.task)
-		}
-	}
-	return result
 }
 
 // DrainTerminalTasks claims all queued terminal updates for one foreground
@@ -1292,10 +1150,6 @@ func (m *Manager) BeginTaskUpdateDelivery(tasks []Task) []Task {
 			}
 			m.terminalNotifications[snapshot.ID] = terminalNotificationDelivering
 			result = append(result, item.task)
-			continue
-		}
-		if item.task.Status == StatusRunning && item.task.PendingUserAction != nil && item.actionNotified {
-			result = append(result, item.task)
 		}
 	}
 	return result
@@ -1314,10 +1168,7 @@ func (m *Manager) CompleteTaskUpdateDelivery(tasks []Task) {
 			if m.terminalNotifications[snapshot.ID] == terminalNotificationDelivering {
 				delete(m.terminalNotifications, snapshot.ID)
 			}
-			continue
 		}
-		// User-action updates remain marked as notified until the next session or
-		// until the task changes state; they need no separate terminal-style ack.
 	}
 	m.pruneTerminalTasksLocked()
 }
@@ -1369,13 +1220,6 @@ func (m *Manager) RestoreTerminalTasks(tasks []Task) {
 	m.mu.Unlock()
 }
 
-// hasResumableAction reports whether shutdown can preserve a durable wait or
-// confirmation that the worker has yet to resume.
-func (item *entry) hasResumableAction() bool {
-	return item.task.Status == StatusRunning && !item.finishing && item.action != nil &&
-		(item.task.PendingUserAction != nil || (item.resumeQueued && item.action.Reply != ""))
-}
-
 func (m *Manager) Close() {
 	if m == nil {
 		return
@@ -1387,17 +1231,15 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	for _, item := range m.tasks {
-		if item.hasResumableAction() {
-			continue
-		}
 		switch item.task.Status {
 		case StatusCreated, StatusQueued:
 			m.finishLocked(item, StatusCancelled, "", "")
 		case StatusRunning:
-			if item.task.PendingUserAction != nil || item.cancel == nil {
+			if item.cancel == nil {
 				m.finishLocked(item, StatusCancelled, "", "")
 				continue
 			}
+			m.clearProgressLocked(item)
 			item.task.Status = StatusCancelling
 			item.task.UpdatedAt = m.now().UTC()
 			if item.cancel != nil {
@@ -1427,9 +1269,11 @@ func (m *Manager) worker() {
 		if !m.paused {
 			taskIDs = m.takeRunnableLocked()
 		}
-		// Runs are counted under the lock that took them, so Suspend's wait
-		// covers every run dispatched before it paused the manager.
-		m.runs.Add(len(taskIDs))
+		// Register runs before Suspend can pause dispatch. Even Add(0) can
+		// race with the last Done releasing Suspend's Wait.
+		if len(taskIDs) > 0 {
+			m.runs.Add(len(taskIDs))
+		}
 		m.mu.Unlock()
 		if len(taskIDs) == 0 {
 			select {
@@ -1450,12 +1294,12 @@ func (m *Manager) worker() {
 }
 
 // takeRunnableLocked removes every queued task that can start now. gui blocks
-// another gui, including one that is waiting for the user. recap blocks
+// another gui. recap blocks
 // another recap. background blocks nothing and is blocked by nothing.
 func (m *Manager) takeRunnableLocked() []string {
 	blocking := map[Kind]bool{}
 	for _, item := range m.tasks {
-		if item.inFlight || (!item.resumeQueued && slotStatus(item.task.Status)) {
+		if item.inFlight || slotStatus(item.task.Status) {
 			if kind := kindSlot(item.task.Kind); kind != "" {
 				blocking[kind] = true
 			}
@@ -1512,7 +1356,7 @@ func (m *Manager) runTask(taskID string) {
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
-		if !ok || m.closed || m.paused || item.finishing || (item.task.Status != StatusQueued && (item.task.Status != StatusRunning || item.task.PendingUserAction != nil)) {
+		if !ok || m.closed || m.paused || item.finishing || (item.task.Status != StatusQueued && item.task.Status != StatusRunning) {
 			m.mu.Unlock()
 			return
 		}
@@ -1521,15 +1365,6 @@ func (m *Manager) runTask(taskID string) {
 			m.finishLocked(item, StatusFailed, "", "background agent is unavailable")
 			m.mu.Unlock()
 			return
-		}
-		if item.action != nil && item.action.Reply != "" && !item.action.Started {
-			cp := *item.action
-			cp.Started = true
-			if err := m.saveActionLocked(item, &cp); err != nil {
-				m.finishLocked(item, StatusFailed, "", fmt.Sprintf("save continuation: %v", err))
-				m.mu.Unlock()
-				return
-			}
 		}
 		var taskCtx context.Context
 		var cancel context.CancelFunc
@@ -1540,7 +1375,6 @@ func (m *Manager) runTask(taskID string) {
 		}
 		startedAt := m.now().UTC()
 		item.cancel = cancel
-		item.resumeQueued = false
 		item.task.Status = StatusRunning
 		alreadyStarted := item.task.StartedAt != nil
 		if item.task.StartedAt == nil {
@@ -1548,11 +1382,10 @@ func (m *Manager) runTask(taskID string) {
 		}
 		item.task.UpdatedAt = startedAt
 		task := item.task
-		prompt := item.nextPrompt
-		if prompt == "" {
-			prompt = item.task.Prompt
+		prompt := task.Prompt
+		if alreadyStarted {
+			prompt = formatUpdatedTaskPrompt("", task.Prompt)
 		}
-		item.nextPrompt = ""
 		// A rerun that starts from a newer goal applies that revision just as a
 		// steer would; observers waiting for goal_applied must see it.
 		advanced := alreadyStarted && item.goalRevision > item.appliedRevision
@@ -1560,7 +1393,6 @@ func (m *Manager) runTask(taskID string) {
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
 
-		conversationID := item.conversationID
 		m.observeLocked(item, "running")
 		if advanced {
 			m.observeLocked(item, "goal_applied")
@@ -1568,37 +1400,6 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Unlock()
 
 		runCtx := context.WithValue(taskCtx, taskContextKey{}, func() Observation { return m.ObservationSnapshot(taskID) })
-		runCtx = context.WithValue(runCtx, conversationContextKey{}, taskConversation{
-			id: conversationID,
-			record: func(id string) {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				if current := m.tasks[taskID]; current != nil {
-					m.recordConversationLocked(current, id)
-				}
-			},
-		})
-		runCtx = context.WithValue(runCtx, userActionHandlerContextKey{}, func(action UserAction) error {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			if current, exists := m.tasks[taskID]; exists && !m.closed && current.task.Status == StatusRunning && !current.resumeQueued {
-				if m.deliveryQueue != nil {
-					if current.appliedRevision != current.goalRevision {
-						return errors.New("task goal changed before the user action request")
-					}
-					return m.publishActionLocked(current, action)
-				}
-				current.task.PendingUserAction = &action
-				current.actionNotified = false
-				current.task.UpdatedAt = m.now().UTC()
-				m.observeLocked(current, "user_action_required")
-				select {
-				case m.actionChanged <- struct{}{}:
-				default:
-				}
-			}
-			return nil
-		})
 		runCtx = withSteerControl(runCtx, func(context.Context) (SteerMessage, bool) {
 			return m.pendingSteerMessage(taskID)
 		}, func() <-chan struct{} {
@@ -1609,11 +1410,6 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
-		// A rerun without a checkpoint (the first run failed before recording
-		// one) must still leave the previous task's conversation.
-		if !alreadyStarted || conversationID == "" {
-			runCtx = context.WithValue(runCtx, firstRunContextKey{}, true)
-		}
 		result, err := runner.Run(runCtx, task, prompt)
 		cancel()
 
@@ -1624,10 +1420,6 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
-		if (m.closed || m.paused) && item.hasResumableAction() {
-			m.mu.Unlock()
-			return
-		}
 		if item.task.Status == StatusCancelled || item.task.Status == StatusFailed || item.task.Status == StatusCompleted {
 			m.mu.Unlock()
 			return
@@ -1644,21 +1436,10 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Unlock()
 			return
 		}
-		if item.resumeQueued {
-			m.mu.Unlock()
-			return
-		}
 		if item.pendingSteer != nil || item.appliedRevision < item.goalRevision {
-			item.task.PendingUserAction = nil
-			item.actionNotified = false
 			item.pendingSteer = nil
-			item.nextPrompt = formatUpdatedTaskPrompt("", item.task.Prompt)
 			m.mu.Unlock()
 			continue
-		}
-		if item.task.PendingUserAction != nil {
-			m.mu.Unlock()
-			return
 		}
 		if err != nil {
 			item.task.Err = err
@@ -1686,6 +1467,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	if item.finishing {
 		return
 	}
+	m.clearProgressLocked(item)
 	now := m.now().UTC()
 	task := item.task
 	task.Status = status
@@ -1693,8 +1475,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.Error = taskError
 	task.UpdatedAt = now
 	task.CompletedAt = &now
-	task.PendingUserAction = nil
-	if m.deliveryQueue != nil && (!item.silent || item.action != nil) {
+	if m.deliveryQueue != nil && !item.silent {
 		m.persistFinishLocked(item, task)
 		return
 	}
@@ -1704,13 +1485,6 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	item.task = task
 	item.finishing = false
-	// A terminal task is never waiting for a user action. Clearing the field
-	// keeps the snapshot honest in both directions: the foreground is not asked
-	// to perform an action for work that already ended, and session teardown can
-	// classify a restored update as terminal instead of dropping it as an
-	// action request for a task that is no longer running.
-	item.task.PendingUserAction = nil
-	item.actionNotified = false
 	item.pendingSteer = nil
 	m.observeLocked(item, "terminal")
 	if m.deliveryQueue == nil {
@@ -1795,6 +1569,7 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 
 func (m *Manager) updateGoalLocked(item *entry, prompt string) {
 	item.task.Prompt = prompt
+	m.clearProgressLocked(item)
 	item.goalRevision++
 	item.task.GoalRevision = item.goalRevision
 	item.task.UpdatedAt = m.now().UTC()
@@ -1866,12 +1641,7 @@ func limitText(value string, maxRunes int) string {
 func (m *Manager) CommitTaskUpdate(task Task, commit func() error) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if action := task.PendingUserAction; action != nil {
-		item := m.tasks[task.ID]
-		if item == nil || item.finishing || item.task.Status != StatusRunning || item.task.PendingUserAction == nil || item.task.PendingUserAction.ID != action.ID || item.task.GoalRevision != task.GoalRevision {
-			return false, nil
-		}
-	} else if _, pending := m.pendingFinishes()[task.ID]; !pending {
+	if _, pending := m.pendingFinishes()[task.ID]; !pending {
 		return false, nil
 	}
 	return true, commit()

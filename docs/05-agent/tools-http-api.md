@@ -14,6 +14,7 @@ For MCP Streamable HTTP on the same Agent (`POST /mcp`), see [mcp.md](./mcp.md).
 | --- | --- | --- |
 | `GET` | `/api/tools` | List HTTP-visible tools with descriptions, input modes, examples, and HTTP bindings |
 | `POST` | `/api/tools/{tool_name}` | Invoke the specified tool |
+| `POST` | `/api/device-cli/wait` | Standalone conditional wait, e.g. `["wait","--change","1500"]`. Poll from the first fresh sample and return `changed`, `stable`, `timed_out`, `elapsed_ms`, `samples` and an optional `reason`. Plain waits run locally. |
 | `POST` | `/api/device-cli/drag` | Run a composite or split drag start on the controller. The standalone CLI sends a JSON array such as `["drag","100","250","800","900"]` or `["drag-start","100","250"]`. |
 | `POST` | `/api/device-cli/type` | Run `type --at` from a JSON argument array such as `["type","--at","500","650","Hello"]`: tap the field, wait for it to settle (at most 1 second), then enter the text through the same route as `enter_text` without `route`. |
 | `POST` | `/api/device-cli/app` | Run an app command from a JSON argument array, such as `["app","clipboard","read"]`. App typing requires `app_connected`, `app_fgs_enabled`, or `app_pip_enabled`. Supported app-data operations can also use BLE Wake on backgrounded iOS or a usable return-entry route. |
@@ -113,9 +114,9 @@ connection, but the tool continues running and still detaches the keyboard at
 the end. The caller may need to reconnect and observe the resulting screen if
 the response socket was lost. This applies to keyboard, pointer/touch,
 composite text/search, and quick-action tools that can participate in the
-serialized HID flow. Within one HTTP invocation, the first keyboard action
-attaches the keyboard and later ones reuse it; touch input does not detach it.
-Separate HTTP invocations each manage their own keyboard scope. Other HTTP
+serialized HID flow. Composite tools attach the keyboard on first HID input and
+reuse it within the invocation. Standalone keyboard requests detach at the end;
+standalone low-level touch and media-key requests do not attach a keyboard. Other HTTP
 tools retain normal client-cancellation behavior.
 
 The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but the following tools are never listed or callable through the default HTTP Tool API:
@@ -157,6 +158,10 @@ fields.
 ```bash
 curl http://127.0.0.1:8080/api/tools
 
+curl -X POST http://127.0.0.1:8080/api/tools/aico_status \
+  -H 'Content-Type: application/json' \
+  -d '{"input":{}}'
+
 curl -X POST http://127.0.0.1:8080/api/tools/shell \
   -H 'Content-Type: application/json' \
   -d '{"input":{"command":"pwd"}}'
@@ -173,6 +178,8 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
   -H 'Content-Type: application/json' \
   -d '{"input":{"location":"Shanghai"}}'
 ```
+
+`aico_status` takes no arguments. It reports the Aico Link controller's hardware resources, not those of the connected phone or computer. It uses the same readings as the Web UI's **Hardware resources** panel: battery level, voltage and charge state, Wi-Fi addresses and RX/TX rates in bytes per second, CPU and NPU utilization, memory, CMA and disk usage. Each call samples CPU and Wi-Fi counters twice, about 250 ms apart. Unavailable readings are `null`; other readings remain available.
 
 A successful `screenshot` output typically includes `width`, `height`, `format`, `size`, and base64 JPEG `data`.
 `screenshot` accepts an optional `{"grounding":true}`; without it the screenshot is plain whatever the UI Grounding setting. When `ui_grounding_enabled` is on (the default), the post-action screenshots of `touch_gesture`, `keyboard_tap`, `quick_action`, `mouse_move`, `mouse_scroll`, `enter_text`, `open_app` and `open_url` are grounded the same way. The Agent then runs the UI-DETR component detector on the screenshot (see [UI grounding](ui-grounding.md)), draws numbered Set-of-Mark boxes on the returned image, and adds a `grounding` object, `{"elements":[{"id":1,"center":[x,y],"box":[x1,y1,x2,y2]},...]}` in normalized 0-1000 coordinates, the units `touch_gesture` takes, at most 50 elements, highest detector score first. `action_output` stays `ok`. Low-score, duplicate and screen-sized boxes are left out, so some controls may not be marked. If detection fails, the plain screenshot is returned and `grounding.error` gives the reason; on a device without the detector it says grounding is unavailable.

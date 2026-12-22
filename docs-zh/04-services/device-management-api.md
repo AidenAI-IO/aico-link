@@ -83,7 +83,7 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 只有完成恢复出厂时才会更新编号。HTTP 423 表示重置仍在等待执行。
 
 旧版请求体 `{"confirm":"reset-config"}` 仍执行有限配置重置。它会把
-`agent.toml` 恢复为未设置状态，同时保留设备身份、存储和 frame-service 表；清除
+`agent.toml` 恢复为未设置状态，同时保留设备身份、存储和 OTA 表；清除
 对话/记忆、任务 episodes、schedules/routines，以及 `mcp-servers.json` 等 Agent
 旁路文件；从 `/userdata/system/env` 去掉凭证类变量并保留代理设置；然后重启
 Agent。Wi-Fi 配置、设备密码、OTA 身份和 MCP 访问令牌会保留。这不是整机刷机，

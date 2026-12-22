@@ -259,7 +259,7 @@ def render_agent_template(text: str) -> str:
 
 def configure_realtime_text(
     content: str, *, provider: str, model: str, api_key_env: str,
-    endpoint: str = "", realtime_protocol: str = "", upstream_provider: str = "", auth_mode: str = "",
+    endpoint: str = "", workspace_id: str = "", upstream_provider: str = "", auth_mode: str = "",
 ) -> str:
     """Select a foreground provider without changing the existing main model."""
     try:
@@ -272,10 +272,10 @@ def configure_realtime_text(
     realtime = voice.get("realtime", config.get("voice_model", {}))
     mode = voice.get("mode", {}).get("input_mode", config.get("input_mode"))
     if realtime:
-        if any((provider, model, endpoint, realtime_protocol, upstream_provider, auth_mode)):
+        if any((provider, model, endpoint, workspace_id, upstream_provider, auth_mode)):
             raise ValueError("configure the foreground in agent.toml or via CLI, not both")
-        if mode != "realtime" or realtime.get("use_backend_agent") is not True:
-            raise ValueError("realtime-text requires input_mode=realtime and use_backend_agent=true")
+        if mode != "realtime":
+            raise ValueError("realtime-text requires input_mode=realtime")
         return content
     if mode is not None or "mode" in voice:
         raise ValueError("configure realtime in agent.toml when an input mode is already declared")
@@ -285,7 +285,7 @@ def configure_realtime_text(
         raise ValueError("invalid realtime API-key environment variable name")
     if not os.environ.get(api_key_env, "").strip():
         raise ValueError(f"realtime-text requires {api_key_env}")
-    options = {"model": model, "endpoint": endpoint, "realtime_protocol": realtime_protocol,
+    options = {"model": model, "endpoint": endpoint, "workspace_id": workspace_id,
                "upstream_provider": upstream_provider, "auth_mode": auth_mode}
     return content.rstrip() + "\n\n" + "\n".join([
         "[voice_settings.mode]",
@@ -296,7 +296,6 @@ def configure_realtime_text(
         f"api_key = {json.dumps('$' + api_key_env)}",
         "[voice_settings.realtime]",
         'provider = "benchmark-foreground"',
-        "use_backend_agent = true",
         "",
     ])
 

@@ -17,7 +17,10 @@ export RK_UBOOT_DEFCONFIG_FRAGMENT="rk-emmc.config rv1106-ab.config aico-rv1106-
 
 # Fresh-flash layout. Devices using an older partition table must be reflashed;
 # OTA only updates boot/rootfs within this layout.
-export RK_PARTITION_CMD_IN_ENV="32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)"
+# Build-time capacity floor for release images. Linux gives ota all remaining
+# space on the actual eMMC, including any capacity above this minimum.
+AICO_MIN_EMMC_MIB=7456
+export RK_PARTITION_CMD_IN_ENV="32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),-(ota)"
 export RK_PARTITION_FS_TYPE_CFG=rootfs_a@IGNORE@ext4,rootfs_b@IGNORE@ext4,userdata@/userdata@ext4,ota@/userdata/ota@ext4
 
 # The SDK builds only U-Boot, the kernel, DTBs and modules. Debian rootfs and

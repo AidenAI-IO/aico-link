@@ -68,6 +68,37 @@ func TestCoordinateDebugPointerPinchMappingModeAndCleanup(t *testing.T) {
 	}
 }
 
+func TestCoordinateDebugPointerSharesDeviceWithWorker(t *testing.T) {
+	provider := mnk.NewMockProvider()
+	r := &Runtime{tools: &ToolSet{mnkProvider: provider}}
+	session := &coordinatePointerSession{runtime: r}
+	defer session.cancel()
+	release, _, _ := r.devicePermission.tryAcquire("gui-worker")
+	for _, kind := range []string{"pointer_down", "pinch_down", "navigation"} {
+		if err := session.dispatch(t.Context(), pointerTestEvent(kind)); err == nil || !strings.Contains(err.Error(), "busy") {
+			t.Fatalf("%s while worker owns device: %v", kind, err)
+		}
+	}
+	if !r.devicePermission.workerActive() || len(provider.PointerEvents()) != 0 {
+		t.Fatal("preview interfered with worker")
+	}
+	release()
+	if err := session.dispatch(t.Context(), pointerTestEvent("pointer_down")); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, _, _ := r.devicePermission.tryAcquire("next"); unlock != nil || r.devicePermission.workerActive() {
+		t.Fatal("worker took over a held pointer")
+	}
+	if err := session.cancel(); err != nil {
+		t.Fatal(err)
+	}
+	if unlock, _, _ := r.devicePermission.tryAcquire("next"); unlock == nil {
+		t.Fatal("pointer retained permission after cancellation")
+	} else {
+		unlock()
+	}
+}
+
 func TestCoordinateDebugPointerConnectionOwnsAndReleasesContact(t *testing.T) {
 	provider := mnk.NewMockProvider()
 	server := &Server{runtime: &Runtime{tools: &ToolSet{mnkProvider: provider}}}

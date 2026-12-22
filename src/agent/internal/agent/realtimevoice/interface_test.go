@@ -5,8 +5,9 @@ import "testing"
 func TestProviderInterfaceSeparatesCoreAndTextCapabilities(t *testing.T) {
 	var _ Provider = SpekoProvider{}
 	var _ TextSession = (*qwenSession)(nil)
-	var _ ContextReplayer = (*qwenSession)(nil)
-	var _ ContextReplayer = (*openAISession)(nil)
+	var _ CommentarySender = (*qwenSession)(nil)
+	var _ CommentarySender = (*openAISession)(nil)
+	var _ TextSession = (*openAISession)(nil)
 	var _ ContextReplayer = (*xAISession)(nil)
 	var _ ContextReplayer = (*geminiSession)(nil)
 	if _, ok := any((*geminiSession)(nil)).(TurnCommitter); ok {
@@ -17,25 +18,6 @@ func TestProviderInterfaceSeparatesCoreAndTextCapabilities(t *testing.T) {
 	}
 	if _, ok := any((*geminiSession)(nil)).(InterruptionAckTimeoutProvider); !ok {
 		t.Fatal("Gemini Live must bound missing interruption acknowledgements")
-	}
-}
-
-func TestTurnDetectionConfigOmitsUnsetValues(t *testing.T) {
-	if got := turnDetectionConfig(SessionConfig{TurnDetection: "disabled"}); got != nil {
-		t.Fatalf("disabled turn detection = %#v, want nil", got)
-	}
-	got := turnDetectionConfig(SessionConfig{TurnDetection: "server_vad"})
-	if len(got) != 1 || got["type"] != "server_vad" {
-		t.Fatalf("default turn detection = %#v", got)
-	}
-	threshold := 0.25
-	got = turnDetectionConfig(SessionConfig{TurnDetection: "server_vad", TurnDetectionThresh: &threshold, TurnDetectionSilenceMs: 700})
-	if len(got) != 3 || got["threshold"] != threshold || got["silence_duration_ms"] != 700 {
-		t.Fatalf("configured turn detection = %#v", got)
-	}
-	got = turnDetectionConfig(SessionConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "high"})
-	if len(got) != 2 || got["eagerness"] != "high" {
-		t.Fatalf("semantic turn detection = %#v", got)
 	}
 }
 

@@ -283,7 +283,7 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 		}
 		// These tools have no reloadable hardware dependencies; shell in
 		// particular owns background sessions that must survive a HID change.
-		for _, name := range []string{"shell", "weather", "wikipedia", "web_scraper", "request_user_action"} {
+		for _, name := range []string{"shell", "weather", "wikipedia", "web_scraper"} {
 			if tool, ok := oldTools.tools[name]; ok {
 				tools.tools[name] = tool
 			}

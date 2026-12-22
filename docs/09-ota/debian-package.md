@@ -81,7 +81,7 @@ New platform paths and package ownership:
 
 rootfs A/B are 1792 MiB each, at partition nodes p7/p8; userdata is p9 and ota is p10.
 The former OEM slots' combined 512 MiB is split equally between the rootfs slots.
-userdata remains 3 GiB and OTA remains 300 MiB.
+The userdata partition is 3 GiB and the OTA partition occupies the rest of the eMMC.
 The new manifest uses schema 2 and must include both boot and rootfs in full. Release
 assets are `boot_a.img.tar.gz`, `boot_b.img.tar.gz`, `rootfs.img.tar.gz`,
 `update.img.tar.gz`, and `manifest.json`; a `.deb` can also be published separately.

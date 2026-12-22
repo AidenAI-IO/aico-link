@@ -1,4 +1,5 @@
 #include "frame_jpeg_encoder.h"
+#include "frame_timing.h"
 #include "aico_log.h"
 #include "frame_crop_bounds.h"
 #include "frame_processing.h"
@@ -469,9 +470,10 @@ public:
                     uint32_t virtual_width, uint32_t virtual_height,
                     uint64_t pts, int quality, std::vector<uint8_t>* output,
                     uint32_t crop_x, uint32_t crop_y,
-                    uint32_t crop_width, uint32_t crop_height) {
+                    uint32_t crop_width, uint32_t crop_height, FrameTiming* timing) {
         const auto started = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(mutex_);
+        if (timing) timing->mark(timing->lock_us);
         if (!block || !output || width == 0 || height == 0 ||
             (width & 1U) || (height & 1U) || virtual_width < width ||
             virtual_height < height || (virtual_height & 15U) ||
@@ -483,7 +485,7 @@ public:
         if (ensure_channel_locked(width, height, true) &&
             set_dma_crop_locked(crop_x, crop_y, crop_width, crop_height) &&
             encode_block_locked(block, width, height, virtual_width, virtual_height,
-                                pts, quality, output)) {
+                                pts, quality, output, timing)) {
             if (++dma_encoded_frames_ == 1 || dma_encoded_frames_ % 300 == 0) {
                 AICO_LOG_INFO("jpeg", "venc_dma_encoded",
                                "channel=%d width=%u height=%u frames=%llu elapsed_us=%lld",
@@ -566,7 +568,8 @@ private:
 
     bool encode_block_locked(MB_BLK input, uint32_t width, uint32_t height,
                              uint32_t virtual_width, uint32_t virtual_height,
-                             uint64_t pts, int quality, std::vector<uint8_t>* output) {
+                             uint64_t pts, int quality, std::vector<uint8_t>* output,
+                             FrameTiming* timing = nullptr) {
         RK_S32 ret = RK_SUCCESS;
         const int qfactor = std::max(1, std::min(99, quality));
         if (qfactor != quality_) {
@@ -600,7 +603,9 @@ private:
         input_frame.stVFrame.enCompressMode = COMPRESS_MODE_NONE;
         input_frame.stVFrame.u64PTS = pts;
 
+        if (timing) timing->mark(timing->config_us);
         ret = RK_MPI_VENC_SendFrame(channel_, &input_frame, kNv12VencTimeoutMs);
+        if (timing) timing->mark(timing->send_us);
         if (ret != RK_SUCCESS) {
             AICO_LOG_ERROR("jpeg", "venc_send_failed",
                             "channel=%d status=%#x", channel_, ret);
@@ -612,6 +617,7 @@ private:
         stream.pstPack = &pack;
         stream.u32PackCount = 1;
         ret = RK_MPI_VENC_GetStream(channel_, &stream, kNv12VencTimeoutMs);
+        if (timing) timing->mark(timing->wait_us);
         if (ret != RK_SUCCESS) {
             AICO_LOG_ERROR("jpeg", "venc_stream_failed",
                             "channel=%d status=%#x", channel_, ret);
@@ -651,6 +657,7 @@ private:
             }
         }
         ret = RK_MPI_VENC_ReleaseStream(channel_, &stream);
+        if (timing) timing->mark(timing->jpeg_copy_us);
         if (ret != RK_SUCCESS) {
             AICO_LOG_ERROR("jpeg", "venc_release_stream_failed",
                             "channel=%d status=%#x", channel_, ret);
@@ -1154,13 +1161,14 @@ bool encode_nv12_dma_to_jpeg(void* block, uint32_t width, uint32_t height,
                              uint32_t virtual_width, uint32_t virtual_height,
                              uint64_t pts, int quality, std::vector<uint8_t>* output,
                              uint32_t crop_x, uint32_t crop_y,
-                             uint32_t crop_width, uint32_t crop_height) {
+                             uint32_t crop_width, uint32_t crop_height,
+                             FrameTiming* timing) {
     if (!hardware_jpeg_enabled()) return false;
     static RockitNv12JpegEncoder encoder;
     return encoder.encode_dma(block, width, height, virtual_width, virtual_height,
                               pts, quality, output, crop_x, crop_y,
                               crop_width ? crop_width : width,
-                              crop_height ? crop_height : height);
+                              crop_height ? crop_height : height, timing);
 }
 
 bool encode_yuv_to_jpeg_hw_with_crop(const std::vector<uint8_t>& yuv_data,

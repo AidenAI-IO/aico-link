@@ -199,6 +199,10 @@ func startBusyTestSessionConfigured(t *testing.T, timeout time.Duration, blockCr
 }
 
 func startBusyTestSessionWithCapabilities(t *testing.T, timeout time.Duration, blockCreate bool, interruptErr *error, ackTimeout time.Duration, capabilities realtimevoice.Capabilities, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
+	return startBusyTestSessionWithRouter(t, timeout, blockCreate, interruptErr, ackTimeout, capabilities, nil, bridges...)
+}
+
+func startBusyTestSessionWithRouter(t *testing.T, timeout time.Duration, blockCreate bool, interruptErr *error, ackTimeout time.Duration, capabilities realtimevoice.Capabilities, router *delegationTestModel, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
 	t.Helper()
 	s := &busyTestSession{events: make(chan realtimevoice.Event, 32), created: make(chan struct{}, 32), closed: make(chan struct{}), toolResults: make(chan struct{}, 32)}
 	s.blockCreate = blockCreate
@@ -220,8 +224,14 @@ func startBusyTestSessionWithCapabilities(t *testing.T, timeout time.Duration, b
 	signals := make(chan os.Signal, 1)
 	done := make(chan error, 1)
 	sink := busyTestSemanticSink
+	var runtime *agent.Runtime
+	if router != nil {
+		runtime = agent.NewRuntimeWithDeps(cfg, router, nil, nil, agent.NewSkillIndex())
+		t.Cleanup(func() { runtime.Close() })
+	}
+	tasks := busyTestTasks
 	go func() {
-		done <- runRealtimeSessionWithRegistryAndSink(cfg, signals, nil, busyTestTasks, registry, sink, timeout, nil, bridge)
+		done <- runRealtimeSessionWithRegistryAndSink(cfg, signals, runtime, tasks, registry, sink, timeout, nil, bridge)
 	}()
 	t.Cleanup(func() {
 		signals <- os.Interrupt
@@ -460,13 +470,39 @@ func TestRealtimeBusySpeechStoppedReleasesAdmission(t *testing.T) {
 	requireBusyEvent(t, next, agent.RealtimeChatEventDone)
 }
 
+func TestRealtimeFunctionEndAfterFarewell(t *testing.T) {
+	release := make(chan struct{})
+	router := &delegationTestModel{answer: func(string) string {
+		<-release
+		return `{"actions":[{"action":"end_conversation"}]}`
+	}}
+	s, bridge, done := startBusyTestSessionWithRouter(t, 5*time.Second, false, nil, 0, realtimevoice.Capabilities{}, router)
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	chat := busyTestRequest(t, s, bridge, done, "farewell")
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "end", Name: "delegate", Arguments: `{"objective":"end this conversation"}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r"}
+	requireBusyEvent(t, chat, agent.RealtimeChatEventDone)
+	unblock()
+	select {
+	case err := <-done:
+		if err != nil || len(s.toolResults) != 1 {
+			t.Fatalf("session ended with err=%v, receipts=%d", err, len(s.toolResults))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("session waited for a second farewell")
+	}
+}
+
 func TestRealtimeBusyQueuedChatReleasesWhenSpeechStopsAfterResponseTerminal(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, time.Second)
+	router := &delegationTestModel{answer: func(string) string { return `{"actions":[{"action":"end_conversation"}]}` }}
+	s, bridge, done := startBusyTestSessionWithRouter(t, time.Second, false, nil, 0, realtimevoice.Capabilities{EmitsSpeechEvents: true}, router)
 
 	// Put an otherwise idle provider response into the farewell state so the
 	// next WebUI request is parked while the response is still active.
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "farewell"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "farewell", CallID: "farewell", Name: "end_conversation", Arguments: "{}"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "farewell", CallID: "farewell", Name: "delegate", Arguments: `{"objective":"end our conversation"}`}
 	select {
 	case <-s.toolResults:
 	case err := <-done:
@@ -723,8 +759,7 @@ func TestRealtimeBusyInterruptionClearsExplicitToolContinuation(t *testing.T) {
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	oldStarter := realtimeToolCallStarter
-	realtimeToolCallStarter = func(ctx context.Context, _ realtimeVoiceToolExecutor, _ realtimevoice.Event, _ chan<- realtimeToolResult, done func()) {
-		defer done()
+	realtimeToolCallStarter = func(ctx context.Context, _ *realtimeDelegations, _ realtimevoice.Event, _ chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		close(started)
 		go func() {
 			<-ctx.Done()
@@ -764,8 +799,7 @@ func TestRealtimeBusyBargeInPreservesSessionTools(t *testing.T) {
 	})
 	var finish func()
 	started := make(chan context.Context, 2)
-	realtimeToolCallStarter = func(ctx context.Context, _ realtimeVoiceToolExecutor, call realtimevoice.Event, results chan<- realtimeToolResult, done func()) {
-		defer done()
+	realtimeToolCallStarter = func(ctx context.Context, _ *realtimeDelegations, call realtimevoice.Event, results chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		if call.CallID == "sleep" {
 			finish = func() { results <- realtimeToolResult{call: call, output: "done"} }
 		}
@@ -828,8 +862,7 @@ func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
 	}
 	started := make(chan heldTool, 2)
 	oldStarter := realtimeToolCallStarter
-	realtimeToolCallStarter = func(ctx context.Context, _ realtimeVoiceToolExecutor, call realtimevoice.Event, results chan<- realtimeToolResult, done func()) {
-		defer done()
+	realtimeToolCallStarter = func(ctx context.Context, _ *realtimeDelegations, call realtimevoice.Event, results chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		started <- heldTool{ctx, call, results}
 	}
 	defer func() { realtimeToolCallStarter = oldStarter }()
@@ -881,8 +914,7 @@ func TestRealtimeBusyToolCancellationPreservesParallelCall(t *testing.T) {
 func TestRealtimeBusyToolCancellationAfterResponseDone(t *testing.T) {
 	started := make(chan context.Context, 1)
 	oldStarter := realtimeToolCallStarter
-	realtimeToolCallStarter = func(ctx context.Context, _ realtimeVoiceToolExecutor, _ realtimevoice.Event, _ chan<- realtimeToolResult, done func()) {
-		defer done()
+	realtimeToolCallStarter = func(ctx context.Context, _ *realtimeDelegations, _ realtimevoice.Event, _ chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		started <- ctx
 	}
 	defer func() { realtimeToolCallStarter = oldStarter }()
@@ -921,8 +953,7 @@ func TestRealtimeBusyLateToolCancellationDoesNotCancelReusedCallID(t *testing.T)
 	}
 	started := make(chan startedTool, 2)
 	oldStarter := realtimeToolCallStarter
-	realtimeToolCallStarter = func(ctx context.Context, _ realtimeVoiceToolExecutor, call realtimevoice.Event, _ chan<- realtimeToolResult, done func()) {
-		defer done()
+	realtimeToolCallStarter = func(ctx context.Context, _ *realtimeDelegations, call realtimevoice.Event, _ chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		started <- startedTool{responseID: call.ResponseID, ctx: ctx}
 	}
 	defer func() { realtimeToolCallStarter = oldStarter }()
@@ -1324,7 +1355,7 @@ func TestRealtimeDisplayOnlyASRDoesNotCancelResponse(t *testing.T) {
 	for _, text := range []string{"", "goodbye"} {
 		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: text}
 	}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "clock", Name: realtimeCurrentTimeTool, Arguments: `{}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "clock", Name: "delegate", Arguments: `{"objective":"check the time"}`}
 	select {
 	case <-s.interrupted:
 		t.Fatal("ASR interrupted the response")
@@ -1344,7 +1375,7 @@ func TestRealtimeSavesToolAndInterruptedReplies(t *testing.T) {
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech-1"}
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "tool-reply"}
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, ResponseID: "tool-reply", Role: "assistant", Text: "let me check"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "tool-reply", CallID: "call-1", Name: realtimeCurrentTimeTool, Arguments: `{}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "tool-reply", CallID: "call-1", Name: "delegate", Arguments: `{"objective":"check the time"}`}
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "tool-reply", Status: "completed"}
 	select {
 	case <-s.toolResults:
@@ -1709,69 +1740,5 @@ func TestRealtimeWordsBeforeCancelledTaskResultAreJudged(t *testing.T) {
 	}
 	if last := s.lastText(); !strings.Contains(last, "tell it again briefly") {
 		t.Fatalf("result not told again in full: %q", last)
-	}
-}
-
-// userActionTaskRunner asks the user to act on the device and waits for the
-// task to end, as request_user_action does.
-type userActionTaskRunner struct{}
-
-func (userActionTaskRunner) Run(ctx context.Context, _ agenttask.Task, _ string) (string, error) {
-	if handler := agenttask.UserActionHandlerFromContext(ctx); handler != nil {
-		handler(agenttask.UserAction{Reason: "verification", Details: "approve the sign-in on the phone"})
-	}
-	<-ctx.Done()
-	return "", ctx.Err()
-}
-
-// A request for the user to act on the device is never dropped when spoken
-// over: the task waits for that action, so the request is told again even if
-// the user's words say they do not want the rest.
-func TestRealtimeInterruptedUserActionRequestIsToldAgain(t *testing.T) {
-	previous := decideRealtimeInterruptedResult
-	decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
-		return agent.InterruptedReportUnwanted
-	}
-	defer func() { decideRealtimeInterruptedResult = previous }()
-	manager := agenttask.NewManager(userActionTaskRunner{})
-	defer manager.Close()
-	busyTestTasks = manager
-	defer func() { busyTestTasks = nil }()
-	s, _, done := startBusyTestSession(t, 60*time.Second)
-	if _, err := manager.Create("sign in to the account"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-s.created:
-	case err := <-done:
-		t.Fatalf("session ended: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("user-action request was not told")
-	}
-	busyTestStillPlaying.Store(true)
-	defer busyTestStillPlaying.Store(false)
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r1", ItemID: "r1-item", PCM: make([]byte, 6400)}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted, ItemID: "speech-1"}
-	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(s.lastText(), "Private note for the assistant") {
-		if time.Now().After(deadline) {
-			t.Fatalf("no note about the interruption was added: %q", s.lastText())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	busyTestStillPlaying.Store(false)
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech-1"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", ItemID: "speech-1", Text: "stop"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reply"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reply", Status: "completed"}
-	select {
-	case <-s.created:
-	case <-time.After(3 * time.Second):
-		t.Fatal("user-action request was dropped after the user spoke over it")
-	}
-	if last := s.lastText(); !strings.Contains(last, "approve the sign-in on the phone") || !strings.Contains(last, "tell it again briefly") {
-		t.Fatalf("user-action request not told again in full: %q", last)
 	}
 }

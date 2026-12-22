@@ -44,10 +44,10 @@ from runner.suite import load_suite
 
 try:
     from benchmark.runner.environment import (
+        DEFAULT_MOBILEGYM_PARALLEL_ENVS,
+        DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
         EnvironmentManager,
         MobileGymEnvironment,
-        build_mobilegym_environment_command,
-        ensure_mobilegym_image,
     )
     from benchmark.runner.adb_android_environment import (
         ADBAndroidEnvironment,
@@ -65,10 +65,10 @@ try:
     )
 except ImportError:
     from runner.environment import (
+        DEFAULT_MOBILEGYM_PARALLEL_ENVS,
+        DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
         EnvironmentManager,
         MobileGymEnvironment,
-        build_mobilegym_environment_command,
-        ensure_mobilegym_image,
     )
     from runner.adb_android_environment import (
         ADBAndroidEnvironment,
@@ -93,13 +93,9 @@ DEFAULT_RUNS_DIR = BENCHMARK_ROOT / "runs" / "webui"
 DEFAULT_BASE_CONFIG_DIR = BENCHMARK_ROOT / "config"
 DEFAULT_BUNDLED_SKILLS_DIR = REPO_ROOT / "src" / "agent" / "config" / "skills"
 DEFAULT_DAEMON_IMAGE = "aico-agent-daemon:local"
-DEFAULT_MOBILEGYM_IMAGE = "aico-mobilegym-simulator:py311"
 BENCHMARK_DOCKER_DIR = BENCHMARK_ROOT / "docker"
-MOBILEGYM_DOCKER_DIR = BENCHMARK_ROOT / "mobilegym" / "docker"
 AGENT_DAEMON_COMPOSE_FILE = BENCHMARK_DOCKER_DIR / "docker-compose.agent-daemon.yml"
 DEFAULT_DAEMON_READY_TIMEOUT_SEC = 90
-DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC = 120
-DEFAULT_MOBILEGYM_PARALLEL_ENVS = 5
 DOCKER_DIAGNOSTIC_TIMEOUT_SEC = 5
 DEFAULT_JUDGE_MODEL = JudgeConfig().model
 DEFAULT_JUDGE_BASE_URL = JudgeConfig().base_url
@@ -137,11 +133,11 @@ class WebUIConfig:
     base_config_dir: Path = DEFAULT_BASE_CONFIG_DIR
     agent_config_path: Path | None = None
     daemon_image: str = DEFAULT_DAEMON_IMAGE
-    mobilegym_image: str = DEFAULT_MOBILEGYM_IMAGE
     build_daemon_image: bool = True
-    build_mobilegym_image: bool = True
     daemon_ready_timeout_sec: int = DEFAULT_DAEMON_READY_TIMEOUT_SEC
     mobilegym_ready_timeout_sec: int = DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC
+    phone_api_url: str = ""
+    phone_api_timing: bool = False
 
 
 @dc.dataclass
@@ -215,10 +211,9 @@ class BenchmarkWebApp:
         self._task_daemon_jobs: dict[str, list[Job]] = {}
         self.env_manager = EnvironmentManager(
             runs_dir=config.runs_dir,
-            mobilegym_image=config.mobilegym_image,
-            build_mobilegym_image=config.build_mobilegym_image,
+            phone_api_url=config.phone_api_url,
+            phone_api_timing=config.phone_api_timing,
             ready_timeout_sec=config.mobilegym_ready_timeout_sec,
-            repo_root=REPO_ROOT,
         )
         self.adb_env_manager = ADBAndroidEnvironmentManager(runs_dir=config.runs_dir)
         self.config_manager = AgentConfigManager(
@@ -410,11 +405,15 @@ class BenchmarkWebApp:
         environments.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return environments
 
+    @property
+    def default_mobilegym_envs(self) -> int:
+        return self.env_manager.default_parallel_envs
+
     def start_mobilegym_environment(self, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip() or "MobileGym"
         parallel_envs = parse_positive_int(
             payload.get("parallel_envs"),
-            default=DEFAULT_MOBILEGYM_PARALLEL_ENVS,
+            default=self.default_mobilegym_envs,
             field="parallel_envs",
         )
         env = self.env_manager.start_mobilegym(name=name, parallel_envs=parallel_envs)
@@ -576,7 +575,7 @@ class BenchmarkWebApp:
                         "and start a fresh MobileGym environment"
                     )
                 environment_endpoint = mobilegym_env.public_endpoint.rstrip("/")
-                environment_web_url = mobilegym_env.web_url
+                environment_web_url = ""
                 parallel_tasks = mobilegym_env.parallel_envs
             elif not environment_endpoint:
                 public_endpoint = str(environment_payload.get("public_endpoint") or "").strip()
@@ -615,10 +614,10 @@ class BenchmarkWebApp:
             except ValueError as exc:
                 raise ValueError("resolved environment endpoint must be an http(s) base URL") from exc
             docker_endpoint = endpoint_for_docker(environment_endpoint)
-            if normalized_requested_endpoint and normalized_requested_endpoint not in {
-                environment_endpoint,
-                docker_endpoint,
-            }:
+            accepted = {environment_endpoint, docker_endpoint}
+            if environment_type == "mobilegym" and mobilegym_env is not None:
+                accepted.add(mobilegym_env.endpoint.rstrip("/"))
+            if normalized_requested_endpoint and normalized_requested_endpoint not in accepted:
                 raise ValueError("endpoint does not match resolved environment endpoint")
             endpoint = environment_endpoint
 
@@ -1268,6 +1267,7 @@ class BenchmarkWebApp:
             if job.repeats:
                 cmd.extend(["--repeats", str(job.repeats)])
             env = os.environ.copy()
+            env.pop("MOBILEGYM_API_KEY", None)
             env[MOBILEGYM_PREFLIGHT_COMPLETE_ENV] = "1"
             if not job.no_judge:
                 with self._lock:
@@ -1475,6 +1475,7 @@ class BenchmarkWebApp:
             cmd.extend(["--repeats", str(job.repeats)])
         append_log(Path(job.runner_log), "\n$ " + " ".join(cmd))
         env = os.environ.copy()
+        env.pop("MOBILEGYM_API_KEY", None)
         env[MOBILEGYM_PREFLIGHT_COMPLETE_ENV] = "1"
         if not job.no_judge:
             with self._lock:
@@ -1569,6 +1570,7 @@ class BenchmarkWebApp:
             cmd.extend(["--repeats", str(job.repeats)])
 
         env = os.environ.copy()
+        env.pop("MOBILEGYM_API_KEY", None)
         if not job.no_judge:
             with self._lock:
                 judge_api_key = self._job_judge_api_keys.get(job.id, "")
@@ -2119,45 +2121,6 @@ def ensure_daemon_image(
     )
 
 
-def ensure_docker_image(
-    image: str,
-    build_missing: bool,
-    log_path: Path,
-    target: str,
-    *,
-    stop_requested: Callable[[], bool] | None = None,
-) -> None:
-    inspect = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    if inspect.returncode == 0:
-        return
-    if not build_missing:
-        raise RuntimeError(f"Docker image not found: {image}")
-    cmd = [
-        "docker",
-        "build",
-        "-f",
-        str(REPO_ROOT / "benchmark" / "mobilegym" / "docker" / "Dockerfile"),
-        "--target",
-        target,
-        "-t",
-        image,
-        str(REPO_ROOT),
-    ]
-    append_log(log_path, "$ " + " ".join(cmd))
-    popen_kwargs: dict[str, Any] = {}
-    if os.name == "posix":
-        popen_kwargs["start_new_session"] = True
-    with log_path.open("ab") as log:
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, **popen_kwargs)
-        while proc.poll() is None:
-            if stop_requested is not None and stop_requested():
-                terminate_process_tree(proc)
-                raise JobStopped("job stop requested")
-            time.sleep(0.25)
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, cmd)
-
-
 def daemon_compose_project(job: Job) -> str:
     return job.container_name or f"aico-benchmark-agent-{job.id}"
 
@@ -2189,6 +2152,7 @@ def daemon_compose_env(
     benchmark_realtime_text: bool = False,
 ) -> dict[str, str]:
     env = dict(os.environ)
+    env.pop("MOBILEGYM_API_KEY", None)
     realtime_proxy = (env.get("https_proxy") or env.get("HTTPS_PROXY") or "") if benchmark_realtime_text else ""
     env["AICO_BENCHMARK_REALTIME_HTTPS_PROXY"] = realtime_proxy
     # Strip general host proxies so builds and model/device traffic do not
@@ -2278,17 +2242,23 @@ def start_daemon_compose(
 
 
 def stop_daemon_compose(job: Job) -> None:
+    stop_daemon_project(daemon_compose_project(job), check=False)
+
+
+def stop_daemon_project(project: str, *, check: bool = True) -> None:
+    """Shared phones require confirmed shutdown, including after a runner crash."""
     subprocess.run(
         daemon_compose_command(
             "down",
             "--volumes",
             "--remove-orphans",
-            project=daemon_compose_project(job),
+            project=project,
         ),
         cwd=BENCHMARK_DOCKER_DIR,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        check=False,
+        check=check,
+        timeout=30 if check else None,
     )
 
 
@@ -2783,7 +2753,7 @@ class WebHandler(BaseHTTPRequestHandler):
             if handle_experiment_request(self, path):
                 return
         if path == "/":
-            self._send_html(INDEX_HTML)
+            self._send_html(INDEX_HTML.replace("__MOBILEGYM_ENVS__", str(self.server.app.default_mobilegym_envs)))
             return
         if path == "/api/suites":
             self._send_json({"suites": self.server.app.list_suites()})
@@ -3105,9 +3075,9 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-config-dir", default=str(DEFAULT_BASE_CONFIG_DIR))
     parser.add_argument("--agent-config", default="")
     parser.add_argument("--daemon-image", default=DEFAULT_DAEMON_IMAGE)
-    parser.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
+    parser.add_argument("--phone-api-url", default=os.getenv("MOBILEGYM_PHONE_API_URL", ""), help="Allocate phones from a standalone MobileGym API")
+    parser.add_argument("--phone-api-timing", action="store_true")
     parser.add_argument("--no-build-daemon-image", action="store_true")
-    parser.add_argument("--no-build-mobilegym-image", action="store_true")
     args = parser.parse_args(argv)
     serve(
         WebUIConfig(
@@ -3116,9 +3086,9 @@ def cli(argv: list[str] | None = None) -> int:
             base_config_dir=Path(args.base_config_dir),
             agent_config_path=Path(args.agent_config) if args.agent_config else None,
             daemon_image=args.daemon_image,
-            mobilegym_image=args.mobilegym_image,
+            phone_api_url=args.phone_api_url,
+            phone_api_timing=args.phone_api_timing,
             build_daemon_image=not args.no_build_daemon_image,
-            build_mobilegym_image=not args.no_build_mobilegym_image,
         ),
         args.host,
         args.port,
@@ -4114,7 +4084,7 @@ INDEX_HTML = r"""<!doctype html>
             <div id="mobilegymPanel" class="env-panel" hidden>
               <div class="form-grid">
                 <div class="field"><label for="mobilegymName">Name</label><input id="mobilegymName" placeholder="MobileGym" autocomplete="off"></div>
-                <div class="field"><label for="mobilegymParallelEnvs">Envs</label><input id="mobilegymParallelEnvs" type="number" min="1" step="1" value="5"></div>
+                <div class="field"><label for="mobilegymParallelEnvs">Envs</label><input id="mobilegymParallelEnvs" type="number" min="1" step="1" value="__MOBILEGYM_ENVS__"></div>
                 <button id="startMobileGym" class="primary" type="button">Start MobileGym</button>
               </div>
             </div>
@@ -4358,7 +4328,7 @@ INDEX_HTML = r"""<!doctype html>
         const isManaged = env.type === 'mobilegym' || env.type === 'adb_android';
         const displayEndpoint = isManaged ? (env.public_endpoint || env.endpoint) : env.endpoint;
         let endpointDetail = 'manual';
-        if(env.type === 'mobilegym') endpointDetail = `${env.endpoint} · ${env.parallel_envs || 5} envs`;
+        if(env.type === 'mobilegym') endpointDetail = `${env.endpoint} · ${env.parallel_envs || 1} envs`;
         if(env.type === 'adb_android') endpointDetail = `adb ${env.serial || ''}`;
         const status = isManaged ? (env.status || env.type) : 'device';
         const actionHtml = env.type === 'device'
@@ -4395,7 +4365,7 @@ INDEX_HTML = r"""<!doctype html>
     }
 
     function managedEnvActionHtml(env){
-      if(['building', 'starting', 'running', 'stopping'].includes(env.status)){
+      if(['building', 'starting', 'running', 'stopping', 'stop_failed'].includes(env.status)){
         return `<button class="danger" data-stop="${escapeHtml(env.id)}" ${env.status === 'stopping' ? 'disabled' : ''}>Stop</button>`;
       }
       return `<button class="danger" data-remove="${escapeHtml(env.id)}">Remove</button>`;
@@ -4435,7 +4405,8 @@ INDEX_HTML = r"""<!doctype html>
 
     async function startMobileGym(){
       const name = document.getElementById('mobilegymName').value.trim() || 'MobileGym';
-      const parallelEnvs = Math.max(1, parseInt(document.getElementById('mobilegymParallelEnvs').value || '5', 10) || 5);
+      const envCount = document.getElementById('mobilegymParallelEnvs');
+      const parallelEnvs = Math.max(1, parseInt(envCount.value || envCount.defaultValue, 10));
       const button = document.getElementById('startMobileGym');
       const previous = button.textContent;
       button.disabled = true;
@@ -4892,10 +4863,10 @@ INDEX_HTML = r"""<!doctype html>
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
             endpoint: env.endpoint,
-            environment: {id: env.id, name: env.name, type: env.type, public_endpoint: env.public_endpoint || '', web_url: env.web_url || '', serial: env.serial || '', parallel_envs: env.parallel_envs || 5},
+            environment: {id: env.id, name: env.name, type: env.type, public_endpoint: env.public_endpoint || '', web_url: env.web_url || '', serial: env.serial || '', parallel_envs: env.parallel_envs || 1},
             environment_type: env.type,
             suites: Array.from(selectedSuites),
-            parallel_tasks: env.type === 'mobilegym' ? (env.parallel_envs || 5) : 1,
+            parallel_tasks: env.type === 'mobilegym' ? (env.parallel_envs || 1) : 1,
             no_judge: !judge.enabled,
             judge_model: judge.model,
             judge_base_url: judge.baseUrl,

@@ -65,6 +65,12 @@ func captureScreenshotJPEGWhenReady(client screenshotFrameClient, screenState *s
 // (companion app closed, Agent restarted) the remembered size is used, and the
 // frame is captured again without a hint if the frame size no longer matches.
 func captureWithCropHint(screenState *screen.ScreenState, cropBlack bool, capture func(screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error)) (*frameMetadata, []byte, screenCaptureInfo, error) {
+	return captureWithProbe(screenState, cropBlack, capture, capture)
+}
+
+type captureWithHint func(screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error)
+
+func captureWithProbe(screenState *screen.ScreenState, cropBlack bool, capture, probe captureWithHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
 	if !cropBlack {
 		return capture(screenprovider.CropHint{})
 	}
@@ -98,7 +104,7 @@ func captureWithCropHint(screenState *screen.ScreenState, cropBlack bool, captur
 	if fallback.ShouldReprobe() {
 		// The hinted frame is returned; this extra capture only lets a
 		// remembered entry be corrected (another phone, a wrong detection).
-		_, _, _, _ = captureAndLearn(fallback, capture)
+		_, _, _, _ = captureAndLearn(fallback, probe)
 	}
 	return meta, data, info, err
 }
@@ -433,18 +439,58 @@ func (t *ScreenshotTool) CallWithoutStartupWait(ctx context.Context, ground bool
 	return t.call(ctx, screenshotArgs{autoGround: ground}, false)
 }
 
+// Post-action callers need the original image for progress/zoom before
+// publishing the marked one. Scope the second result to this call, never to
+// shared screen state or the model-facing JSON.
+type deferredGroundingKey struct{}
+type deferredGrounding struct{ frame *screenprovider.GroundedFrame }
+
+type observationFrameClient interface {
+	ObservationJPEG(ctx context.Context, waitForReady, cropBlack bool, hint screenprovider.CropHint, options screenprovider.ObservationOptions) (*frameMetadata, []byte, screenCaptureInfo, error)
+}
+
+func (t *ScreenshotTool) captureJPEG(ctx context.Context, waitForReady, cropBlack, ground bool, progress *progressSample) (*frameMetadata, []byte, screenCaptureInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, screenCaptureInfo{}, err
+	}
+	if client, ok := t.client.(observationFrameClient); ok {
+		options := screenprovider.ObservationOptions{Grounding: ground}
+		if progress != nil {
+			options.Progress = &progress.request
+		}
+		var release func(bool)
+		if helper, ok := t.grounder.(*helperUIGrounder); ok && ground {
+			release, options.Grounding = helper.reserveShared(ctx)
+		}
+		meta, data, info, err := captureWithProbe(t.screen, cropBlack, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
+			return client.ObservationJPEG(ctx, waitForReady, cropBlack, hint, options)
+		}, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
+			// A cache-only reprobe is discarded; never run the NPU for it.
+			return client.ObservationJPEG(ctx, false, cropBlack, hint, screenprovider.ObservationOptions{})
+		})
+		if release != nil {
+			release(meta != nil && meta.Grounding != nil && meta.Grounding.Error == "detector unavailable")
+		}
+		return meta, data, info, err
+	}
+	if remote, ok := t.client.(*screenprovider.HTTP); ok {
+		return captureWithCropHint(t.screen, cropBlack, func(hint screenprovider.CropHint) (*frameMetadata, []byte, screenCaptureInfo, error) {
+			return remote.LatestFrameWithFormatContext(ctx, "jpeg", screenshotJPEGQuality, cropBlack, hint)
+		})
+	}
+	if waitForReady {
+		return captureScreenshotJPEGWhenReady(t.client, t.screen, cropBlack)
+	}
+	return captureScreenshotJPEG(t.client, t.screen, cropBlack)
+}
+
 func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForReady bool) (string, error) {
 	// Request JPEG format directly from frame_service (hardware-encoded)
 	cropBlack := t.cropBlack()
-	var meta *frameMetadata
-	var jpegData []byte
-	var captureInfo screenCaptureInfo
-	var err error
-	if waitForReady {
-		meta, jpegData, captureInfo, err = captureScreenshotJPEGWhenReady(t.client, t.screen, cropBlack)
-	} else {
-		meta, jpegData, captureInfo, err = captureScreenshotJPEG(t.client, t.screen, cropBlack)
-	}
+	deferred, _ := ctx.Value(deferredGroundingKey{}).(*deferredGrounding)
+	wantGround := args.Grounding || (args.autoGround || deferred != nil) && t.grounder != nil
+	progress, _ := ctx.Value(progressSampleKey{}).(*progressSample)
+	meta, jpegData, captureInfo, err := t.captureJPEG(ctx, waitForReady, cropBlack, wantGround, progress)
 	if err != nil {
 		return "", err
 	}
@@ -528,7 +574,23 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 		)
 	}
 
-	if args.Grounding {
+	if progress != nil {
+		progress.seq = meta.Seq
+		if displayWidth == int(meta.Width) && displayHeight == int(meta.Height) {
+			progress.set(displayWidth, displayHeight, meta.Progress)
+		}
+		if progress.data == nil {
+			progress.plain = displayData
+		}
+	}
+	if wantGround && meta.Grounding != nil && displayWidth == int(meta.Width) && displayHeight == int(meta.Height) &&
+		meta.Grounding.Error != "unsupported image size" {
+		if deferred != nil {
+			deferred.frame = meta.Grounding
+		} else {
+			t.applyGroundedFrame(&result, meta.Grounding)
+		}
+	} else if args.Grounding {
 		result.Grounding = t.ground(ctx, &result, displayData)
 	} else if args.autoGround {
 		t.groundResult(ctx, &result)
@@ -541,12 +603,32 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	return string(out), nil
 }
 
+func (t *ScreenshotTool) applyGroundedFrame(result *screenshotResult, frame *screenprovider.GroundedFrame) {
+	logging.Infof("agent", "ui_grounding", "inline_grounding: inference_us=%d boxes=%d marked_bytes=%d failed=%t",
+		frame.InferenceUS, len(frame.Elements), frame.Bytes, frame.Error != "")
+	if frame.Error != "" {
+		result.Grounding = newScreenshotGrounding(nil, fmt.Errorf("frame service: %s", frame.Error))
+		return
+	}
+	result.Data = base64.StdEncoding.EncodeToString(frame.JPEG)
+	result.Size = len(frame.JPEG)
+	result.Grounding = newScreenshotGrounding(normalizeGroundingElements(frame.Elements, result.Width, result.Height), nil)
+	t.screen.UpdateScreenshot(frame.JPEG, result.Width, result.Height)
+}
+
 // groundResult grounds an already captured screenshot result in place, for
 // screenshots the Agent takes by itself. Unlike an explicit grounding request,
 // a device without the detector leaves the result unchanged rather than
 // reporting an error on every action.
 func (t *ScreenshotTool) groundResult(ctx context.Context, result *screenshotResult) {
-	if t == nil || t.grounder == nil || result == nil {
+	if t == nil || result == nil {
+		return
+	}
+	if deferred, ok := ctx.Value(deferredGroundingKey{}).(*deferredGrounding); ok && deferred.frame != nil {
+		t.applyGroundedFrame(result, deferred.frame)
+		return
+	}
+	if t.grounder == nil {
 		return
 	}
 	jpegData, err := base64.StdEncoding.DecodeString(result.Data)
@@ -564,7 +646,14 @@ func (t *ScreenshotTool) ground(ctx context.Context, result *screenshotResult, j
 	if t.grounder == nil {
 		return newScreenshotGrounding(nil, fmt.Errorf("UI grounding is not available on this device"))
 	}
-	marked, elements, err := groundScreenshot(ctx, t.grounder, jpegData)
+	var renderer *screenprovider.Fallback
+	if result.CaptureBackend == "frame_service" {
+		renderer, _ = t.client.(*screenprovider.Fallback)
+	}
+	marked, elements, err := groundScreenshot(ctx, t.grounder, renderer, jpegData)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		logging.Warnf("agent", "ui_grounding", "screenshot grounding failed: %v", err)
 		return newScreenshotGrounding(nil, err)

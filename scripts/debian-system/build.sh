@@ -265,7 +265,7 @@ run_bsp() {
         CONFIG_TMPFS_XATTR CONFIG_TMPFS_POSIX_ACL CONFIG_EXT4_FS \
         CONFIG_CGROUPS CONFIG_MEMCG CONFIG_BLK_CGROUP CONFIG_CGROUP_SCHED \
         CONFIG_CGROUP_PIDS CONFIG_NAMESPACES CONFIG_UTS_NS CONFIG_IPC_NS \
-        CONFIG_PID_NS CONFIG_NET_NS CONFIG_BRIDGE CONFIG_SECCOMP CONFIG_SECCOMP_FILTER \
+        CONFIG_PID_NS CONFIG_NET_NS CONFIG_TUN CONFIG_BRIDGE CONFIG_SECCOMP CONFIG_SECCOMP_FILTER \
         CONFIG_AUTOFS_FS CONFIG_INOTIFY_USER CONFIG_EPOLL CONFIG_SIGNALFD \
         CONFIG_TIMERFD CONFIG_FHANDLE CONFIG_ZSMALLOC CONFIG_ZRAM \
         CONFIG_RFKILL CONFIG_BT CONFIG_BT_BREDR CONFIG_BT_RFCOMM \
@@ -284,9 +284,6 @@ run_bsp() {
             exit 1
         }
     done
-    grep -qx \
-        'blkdevparts=mmcblk0:32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)' \
-        "${env_text}"
     for item in env.img idblock.img uboot.img misc.img boot_a.img boot_b.img download.bin; do
         test -s "${SDK_DIR}/output/image/${item}"
     done
@@ -347,16 +344,12 @@ run_images() {
 
 run_sdk_packer() {
     local image_dir=${1:-/out/image}
-    # The image assembly container may use a rootless UID mapping for image/.
-    # Run the SDK packer in that same container so it can create package-file
-    # beside the inputs without relying on host ownership of the mount. The
-    # packer only reads its tool directory, so the SDK tree is mounted read-only.
     docker run --rm \
         -v "${SDK_DIR}:/sdk:ro" \
+        -v "${SCRIPT_DIR}/pack-update.sh:/pack-update.sh:ro" \
         -v "${OUTPUT_DIR}:/out" \
         "${ROOTFS_BUILD_IMAGE}" \
-        bash -lc '/sdk/tools/linux/Linux_Pack_Firmware/mk-update_pack.sh -id rv1106 -i "$1"' \
-        pack "${image_dir}"
+        bash /pack-update.sh /sdk "${image_dir}"
 }
 
 run_config() {

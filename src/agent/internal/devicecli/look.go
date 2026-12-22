@@ -3,7 +3,6 @@ package devicecli
 import (
 	"fmt"
 	"image"
-	"strconv"
 	"strings"
 )
 
@@ -36,9 +35,9 @@ func ParseLookOptions(args []string) (LookOptions, error) {
 			}
 			var coords [4]int
 			for i, value := range args[1:5] {
-				n, err := strconv.Atoi(value)
-				if err != nil || n < 0 || n > 1000 {
-					return opts, fmt.Errorf("region coordinates must be integers between 0 and 1000")
+				n, err := coordinate(value)
+				if err != nil {
+					return opts, fmt.Errorf("region %w", err)
 				}
 				coords[i] = n
 			}

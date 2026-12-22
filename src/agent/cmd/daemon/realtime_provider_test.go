@@ -2,14 +2,20 @@ package main
 
 import (
 	"context"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"errors"
+	"os"
 	"path/filepath"
-	"runtime"
+	"strings"
 	"testing"
+	"time"
 
+	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/agentpath"
+	"aico-agent/internal/agent/contextmanager"
+	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 )
 
 type fakeRealtimeSession struct {
@@ -31,73 +37,83 @@ func (s *fakeRealtimeSession) Interrupt(context.Context, realtimevoice.ResponseI
 func (s *fakeRealtimeSession) SendToolResult(context.Context, string, string) error { return nil }
 func (s *fakeRealtimeSession) Close() error                                         { return nil }
 
-func TestRealtimeProviderTextCapabilityIsExplicit(t *testing.T) {
-	session := &fakeRealtimeSession{info: realtimevoice.SessionInfo{}}
-	conversation := &realtimevoice.Conversation{Session: session}
-	if conversation.TextSession != nil {
-		t.Fatal("core session unexpectedly exposed text injection")
+type incidentReplaySession struct {
+	*fakeRealtimeSession
+	replay []realtimevoice.ContextItem
+	err    error
+}
+
+func (s *incidentReplaySession) ReplayContext(_ context.Context, items []realtimevoice.ContextItem) error {
+	s.replay = items
+	return s.err
+}
+
+func TestUserAgentRealtimeServiceIncidentReplay(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service-events.jsonl")
+	t.Setenv("AICO_DIAGNOSTICS_EVENTS", path)
+	q, err := eventqueue.Open(filepath.Join(dir, "queue.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := agent.StartServiceIncidents(q)
+	stop()
+	const failure = `{"ts":"2026-01-01T00:01:00Z","unit":"aico-audio.service","severity":"failed","result":"timeout"}` + "\n"
+	if err := os.WriteFile(path, []byte(failure), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stop = agent.StartServiceIncidents(q)
+	defer stop()
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	if len(newRealtimeTaskEvents(tasks).pending()) != 0 {
+		t.Fatal("service failure entered Worker delivery")
+	}
+	cfg := agent.Config{ConfigDir: dir, VoiceModel: agent.VoiceModelConfig{Provider: "gemini"},
+		Audio: agent.AudioConfig{Backend: "audio_service", Socket: busyTestAudio(t), SampleRate: 16000, Channels: 1, BitWidth: 16}}
+	for _, fail := range []bool{true, false} {
+		session := &incidentReplaySession{fakeRealtimeSession: &fakeRealtimeSession{events: make(chan realtimevoice.Event), done: make(chan struct{})}}
+		close(session.events)
+		close(session.done)
+		if fail {
+			session.err = errors.New("replay failed")
+		}
+		registry := realtimevoice.NewProviderRegistry()
+		registry.Register("gemini", func(realtimevoice.ProviderConfig) realtimevoice.Provider { return busyTestProvider{session} })
+		err := runRealtimeSessionWithRegistryAndSink(cfg, nil, nil, tasks, registry, nil, time.Second, nil)
+		if (err != nil) != fail || (len(q.ListPending()) != 0) != fail {
+			t.Fatalf("replay failure=%v: err=%v, pending=%v", fail, err, q.ListPending())
+		}
+		if len(session.replay) != 1 || !session.replay[0].ReplayReference || !strings.Contains(session.replay[0].Content, "aico-audio.service: timeout") {
+			t.Fatalf("expected a private service failure reference: %+v", session.replay)
+		}
 	}
 }
 
 func TestRealtimeSessionDrainsFinalEventAfterDone(t *testing.T) {
-	events := make(chan realtimevoice.Event, 1)
-	done := make(chan struct{})
-	session := &fakeRealtimeSession{events: events, done: done}
-	events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Text: "final transcript"}
-	close(events)
-	close(done)
-
-	// runRealtimeSession deliberately terminates on Events closure rather than
-	// Done so a provider's buffered final events remain observable.
-	var received []realtimevoice.Event
-	for event := range session.Events() {
-		received = append(received, event)
+	cfg := agent.Config{ConfigDir: t.TempDir(), VoiceModel: agent.VoiceModelConfig{Provider: "gemini"},
+		Audio: agent.AudioConfig{Backend: "audio_service", Socket: busyTestAudio(t), SampleRate: 16000, Channels: 1, BitWidth: 16}}
+	session := &fakeRealtimeSession{events: make(chan realtimevoice.Event, 1), done: make(chan struct{})}
+	// A provider can close Done before the session loop receives its final event.
+	close(session.done)
+	session.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "final transcript"}
+	close(session.events)
+	registry := realtimevoice.NewProviderRegistry()
+	registry.Register("gemini", func(realtimevoice.ProviderConfig) realtimevoice.Provider { return busyTestProvider{session} })
+	if err := runRealtimeSessionWithRegistryAndSink(cfg, nil, nil, nil, registry, nil, time.Second, nil); err != nil {
+		t.Fatal(err)
 	}
-	if len(received) != 1 || received[0].Kind != realtimevoice.EventTranscriptFinal || received[0].Text != "final transcript" {
-		t.Fatalf("received events = %#v, want buffered final transcript", received)
-	}
-}
-
-func TestRunRealtimeSessionDoesNotTerminateOnSessionDone(t *testing.T) {
-	_, sourceFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(filepath.Dir(sourceFile), "realtime_wakeup.go"), nil, 0)
+	history, err := contextmanager.LoadContextManagerFromCurrentSession(agentpath.UserContextManagerSessionFolder(cfg.ConfigDir))
 	if err != nil {
-		t.Fatalf("parse realtime_wakeup.go: %v", err)
+		t.Fatal(err)
 	}
-	var run *ast.FuncDecl
-	for _, declaration := range file.Decls {
-		if function, ok := declaration.(*ast.FuncDecl); ok && function.Name.Name == "runRealtimeSessionWithIdleTimeout" {
-			run = function
-			break
+	for _, message := range history.CloneMessageList() {
+		if message.Role == messages.MessageRoleUser && message.Content == "final transcript" {
+			return
 		}
 	}
-	if run == nil {
-		t.Fatal("runRealtimeSessionWithIdleTimeout declaration not found")
-	}
-	var foundSessionDone bool
-	ast.Inspect(run.Body, func(node ast.Node) bool {
-		unary, ok := node.(*ast.UnaryExpr)
-		if !ok || unary.Op != token.ARROW {
-			return true
-		}
-		call, ok := unary.X.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "Done" {
-			return true
-		}
-		receiver, ok := selector.X.(*ast.Ident)
-		if ok && receiver.Name == "session" {
-			foundSessionDone = true
-		}
-		return true
-	})
-	if foundSessionDone {
-		t.Fatal("runRealtimeSession must drain Events() and terminate on event-stream closure, not session.Done()")
-	}
+	t.Fatal("session closed without saving the buffered final transcript")
 }

@@ -117,11 +117,10 @@ compatible environment bridge. For benchmark suites and reports, see
 
 First-time hardware users should start with [Newcomer Quickstart](docs/01-getting-started/quickstart.md). It walks through flashing, Wi-Fi setup, Agent configuration, voice verification, and troubleshooting; its wiring steps apply only to the legacy self-assembled board.
 
-Clone the repository (the BSP is included in `pico-sdk/`; `--recursive` also
-initializes the MobileGym dependency):
+The repository includes the BSP in `pico-sdk/`. Clone it with Git.
 
 ```bash
-git clone --recursive git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
+git clone git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
 

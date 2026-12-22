@@ -18,6 +18,15 @@ if TYPE_CHECKING:
 DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC = 180
 
 
+def environment_setup_timeout(health: dict | None, timeout: int = DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC) -> int:
+    """Allow a MobileGym reset to wait for admission through a deployment."""
+    if health and health.get("bridge_type") == "mobilegym":
+        advertised = health.get("setup_timeout_sec")
+        if isinstance(advertised, int):
+            return max(timeout, advertised)
+    return timeout
+
+
 def recover_agent_after_timeout(
     client: AgentClient,
     timeout_sec: int = 90,
@@ -50,6 +59,7 @@ def prepare_task_isolation(
     benchmark_task_id: str | None = None,
     ready_timeout_sec: int = 120,
     setup_attempts: int = 3,
+    setup_timeout_sec: int = DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC,
 ) -> dict[str, Any] | None:
     if not wait_for_agent_ready(client, timeout_sec=ready_timeout_sec):
         raise ResetError(f"agent not ready within {ready_timeout_sec}s")
@@ -60,6 +70,7 @@ def prepare_task_isolation(
     environment_setup_done = not environment_setup_required
     last_error: Exception | None = None
     setup_result: dict[str, Any] | None = None
+    mobilegym_commit = None
     for attempt in range(1, setup_attempts + 1):
         try:
             client.clear_history()
@@ -74,10 +85,10 @@ def prepare_task_isolation(
 
         if environment_setup_required and not environment_setup_done:
             try:
-                call_environment_setup(
+                response = call_environment_setup(
                     environment_url,
                     task_id=benchmark_task_id or task.id,
-                    timeout=DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC,
+                    timeout=setup_timeout_sec,
                     app_ids=task.app_ids,
                     foreground_app_id=task.foreground_app_id,
                     aico_app=task.aico_app,
@@ -85,6 +96,9 @@ def prepare_task_isolation(
                 )
             except (ResetError, AgentTimeoutError, AgentRequestError):
                 raise
+            data = (response or {}).get("data")
+            if isinstance(data, dict):
+                mobilegym_commit = data.get("mobilegym_commit")
             environment_setup_done = True
 
         try:
@@ -97,6 +111,8 @@ def prepare_task_isolation(
                     environment_url=environment_url,
                     benchmark_task_id=benchmark_task_id or task.id,
                 )
+            if mobilegym_commit:
+                return {**(setup_result or {}), "mobilegym_commit": mobilegym_commit}
             return setup_result
         except (ResetError, AgentTimeoutError, AgentRequestError) as e:
             last_error = e

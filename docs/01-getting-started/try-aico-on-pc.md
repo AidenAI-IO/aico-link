@@ -48,7 +48,7 @@ that builds or selects an `aico-link` image, starts an environment bridge, and
 runs the image with one click. The bridge types are:
 
 - **No device**: chat only;
-- **MobileGym simulator**: a simulated Android phone in Docker;
+- **MobileGym simulator**: a simulated Android phone accessed through the MobileGym API;
 - **Android (ADB)**: a phone, emulator, or VM through `adb`;
 - **Host desktop**: this computer's screen, mouse, and keyboard (macOS and
   Linux);
@@ -295,10 +295,15 @@ that environment value remains authoritative: stop the stack and run
 
 ### MobileGym
 
+The bridge leases phones from an independently deployed MobileGym service.
+Set `MOBILEGYM_PHONE_API_URL` to the API root without `/v1` and provide
+`MOBILEGYM_API_KEY` before starting the bridge or WebUI. Keep `--envs` within available
+capacity. Use the printed `environment_url` for clients and `stop_command` to
+release the phones.
+
 Start a one-environment MobileGym bridge from a separate terminal:
 
 ```bash
-git submodule update --init benchmark/mobilegym/vendor/mobilegym
 cd benchmark
 uv sync
 uv run python -m runner start-mobilegym-env --envs 1 --bridge-port 19090

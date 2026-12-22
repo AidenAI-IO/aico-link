@@ -32,7 +32,7 @@ func modelToolNames(tools []llms.Tool) []string {
 }
 
 // Background work the foreground submits is queued with its complete
-// definition: the lookup prompt, only the registered lookup tools, and the
+// definition: the background prompt, only the allowed registered tools, and the
 // current local time. The queued task runs with exactly that definition.
 func TestBackgroundWorkerRequestAssemblesTheLookupDefinition(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
@@ -41,11 +41,10 @@ func TestBackgroundWorkerRequestAssemblesTheLookupDefinition(t *testing.T) {
 		contentResponse("Hangzhou is sunny today."),
 	}}
 	registered := map[string]langtools.Tool{
-		"web_search":          namedTestTool("web_search", "sunny, 18C"),
-		"recall_memory":       namedTestTool("recall_memory", "no memories"),
-		"shell":               namedTestTool("shell", "ran"),
-		"schedule":            namedTestTool("schedule", "scheduled"),
-		"request_user_action": NewHumanHandoffTool(),
+		"web_search":    namedTestTool("web_search", "sunny, 18C"),
+		"recall_memory": namedTestTool("recall_memory", "no memories"),
+		"shell":         namedTestTool("shell", "ran"),
+		"schedule":      namedTestTool("schedule", "scheduled"),
 	}
 	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: registered}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
@@ -66,7 +65,7 @@ func TestBackgroundWorkerRequestAssemblesTheLookupDefinition(t *testing.T) {
 	}
 	for _, name := range names {
 		if !slices.Contains(backgroundWorkerToolNames, name) {
-			t.Fatalf("tools = %v, %q is not a lookup tool", names, name)
+			t.Fatalf("tools = %v, %q is not a background tool", names, name)
 		}
 	}
 
@@ -105,15 +104,11 @@ func TestBackgroundTaskWithoutADefinitionRunsWithoutTools(t *testing.T) {
 	}
 }
 
-// Background work must never wait for the device lane, and it cannot pause:
-// its in-memory conversation does not survive a user-action resume.
+// Background work must never wait for the device lane.
 func TestBackgroundWorkerToolsNeedNoDevice(t *testing.T) {
 	for _, name := range backgroundWorkerToolNames {
 		if workerToolRequiresDevice(name) {
 			t.Errorf("background tool %q requires the device", name)
-		}
-		if strings.Contains(name, "user_action") {
-			t.Errorf("background tool %q would pause an in-memory conversation", name)
 		}
 	}
 }
@@ -172,34 +167,43 @@ func TestBackgroundWorkerShellCannotOperateDevices(t *testing.T) {
 	}
 }
 
-// Background shell work runs while GUI work holds the device permission.
-func TestBackgroundShellRunsWhileGUIHoldsTheDeviceLane(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a POSIX shell")
-	}
-	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
-	m := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("shell-1", "shell", `{"command":"echo $((37*24))"}`),
-		contentResponse("888"),
-	}}
-	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}, NewSkillIndex())
-	t.Cleanup(func() { _ = rt.Close() })
+func TestBackgroundToolsRunWhileGUIHoldsTheDeviceLane(t *testing.T) {
+	for _, tc := range []struct {
+		tool               langtools.Tool
+		prompt, args, want string
+	}{
+		{&ShellTool{}, "Compute 37*24.", `{"command":"echo $((37*24))"}`, "888"},
+		{&AudioVolumeTool{client: &fakePlaybackVolumeClient{volume: 80}}, "Set Aico volume to 40.", `{"volume":40}`, `{"volume":40}`},
+	} {
+		t.Run(tc.tool.Name(), func(t *testing.T) {
+			if tc.tool.Name() == "shell" && runtime.GOOS == "windows" {
+				t.Skip("uses a POSIX shell")
+			}
+			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+			m := &scriptedModel{responses: []*llms.ContentResponse{
+				toolCallResponse("call-1", tc.tool.Name(), tc.args),
+				contentResponse("Done."),
+			}}
+			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""),
+				&ToolSet{tools: map[string]langtools.Tool{tc.tool.Name(): tc.tool}}, NewSkillIndex())
+			t.Cleanup(func() { _ = rt.Close() })
 
-	unlock, err := rt.devicePermission.acquire(context.Background(), "task-gui")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unlock()
+			unlock, err := rt.devicePermission.acquire(context.Background(), "task-gui")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	req := rt.BackgroundWorkerRequest("Compute 37*24.")
-	result, err := rt.RunWorker(ctx, "task-math", RunRequest{Input: req.Prompt, Worker: &req})
-	if err != nil || result.Output != "888" {
-		t.Fatalf("result = %+v, err = %v", result, err)
-	}
-	if !runtimeModelCallToolResponseContains(m.messages[1], "888") {
-		t.Fatalf("shell output did not reach the model: %+v", m.messages[1])
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			req := rt.BackgroundWorkerRequest(tc.prompt)
+			result, err := rt.RunWorker(ctx, "task-background", RunRequest{Input: req.Prompt, Worker: &req})
+			if err != nil || result.Output != "Done." {
+				t.Fatalf("result = %+v, err = %v", result, err)
+			}
+			if !runtimeModelCallToolResponseContains(m.messages[1], tc.want) {
+				t.Fatalf("expected tool output %q in %+v", tc.want, m.messages[1])
+			}
+		})
 	}
 }

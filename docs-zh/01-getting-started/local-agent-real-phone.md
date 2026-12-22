@@ -30,7 +30,7 @@ git clone https://github.com/AidenAI-IO/aico-link.git
 cd aico-link
 ```
 
-手机工作流不需要 MobileGym 子模块，也不需要构建开发板固件。为所选模式准备连接：
+手机工作流不需要 MobileGym，也不需要构建开发板固件。为所选模式准备连接：
 
 | 模式 | 电脑和手机的前提条件 | 参考 |
 | --- | --- | --- |

@@ -3,12 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"time"
-)
-
-const (
-	startupScreenMappingPrimeTimeout       = 20 * time.Second
-	startupScreenMappingPrimeRetryInterval = 300 * time.Millisecond
 )
 
 // PrimeScreenMapping captures one screenshot so shared screenState has current
@@ -32,54 +26,4 @@ func (s *ToolSet) PrimeScreenMapping(ctx context.Context) error {
 		return fmt.Errorf("screenshot did not establish screen mapping")
 	}
 	return nil
-}
-
-func (r *Runtime) PrimeScreenMappingOnStartup(ctx context.Context) error {
-	if r == nil || r.toolSnapshot() == nil {
-		return nil
-	}
-	if !r.ConfigSnapshot().HID.PointerTouchscreen() {
-		return nil
-	}
-
-	startedAt := time.Now()
-	primeCtx, cancel := context.WithTimeout(ctx, startupScreenMappingPrimeTimeout)
-	defer cancel()
-
-	var lastErr error
-	attempts := 0
-	for {
-		attempts++
-		if err := r.toolSnapshot().PrimeScreenMapping(primeCtx); err != nil {
-			lastErr = err
-		} else {
-			if r.logger != nil && r.toolSnapshot().screen != nil {
-				width, height, active, _, ok := r.toolSnapshot().screen.ActiveAreaWithAge()
-				if ok {
-					r.logger.Info(
-						"screen mapping prime succeeded: attempts=%d elapsed_ms=%d source=%dx%d active=%+v",
-						attempts,
-						time.Since(startedAt).Milliseconds(),
-						width,
-						height,
-						active,
-					)
-				} else {
-					r.logger.Info("screen mapping prime succeeded: attempts=%d elapsed_ms=%d", attempts, time.Since(startedAt).Milliseconds())
-				}
-			}
-			return nil
-		}
-
-		timer := time.NewTimer(startupScreenMappingPrimeRetryInterval)
-		select {
-		case <-primeCtx.Done():
-			timer.Stop()
-			if r.logger != nil {
-				r.logger.Warn("screen mapping prime failed: attempts=%d elapsed_ms=%d err=%v", attempts, time.Since(startedAt).Milliseconds(), lastErr)
-			}
-			return fmt.Errorf("screen mapping prime failed after %d attempts: %w", attempts, lastErr)
-		case <-timer.C:
-		}
-	}
 }

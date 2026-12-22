@@ -56,6 +56,25 @@ function preview({ supported = true, control = true, hevc = false, capabilities 
     };
 }
 
+test('Inspector closes the peer, signaling and pending reconnects with the card', async () => {
+    for (const retry of [false, true]) {
+        const app = preview();
+        app.nodes.delete('videoToggle');
+        app.nodes.delete('videoFPS');
+        app.nodes.delete('videoBitrate');
+        const lifetime = new AbortController();
+        app.window.AicoVideoPreview(lifetime.signal);
+        await settle();
+        assert.equal(app.sockets.length, 1);
+        assert.match(app.sockets[0].url, /control=1/);
+        if (retry) { app.sockets[0].close(); await settle(); }
+        lifetime.abort();
+        await settle();
+        assert.ok(app.peers[0].closed && app.sockets[0].closed);
+        assert.equal(app.timers.size, 0);
+    }
+});
+
 test('H.264 negotiates the native video receiver and binds coordinates to the displayed RTP frame', async () => {
     const app = preview(); app.start(); await settle();
     assert.equal(app.sockets.length, 1);

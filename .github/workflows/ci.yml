@@ -97,8 +97,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fetch benchmark test fixtures
-        run: git submodule update --init --depth=1 benchmark/mobilegym/vendor/mobilegym
       - uses: docker/setup-buildx-action@v3
       - name: Build Docker test image from persistent cache
         uses: docker/build-push-action@v6
@@ -169,7 +167,8 @@ jobs:
       CONFIG_WEB_TENCENT_ASR_APP_ID: ${{ vars.CONFIG_WEB_TENCENT_ASR_APP_ID }}
       CONFIG_WEB_TENCENT_ASR_REGION: ${{ vars.CONFIG_WEB_TENCENT_ASR_REGION }}
       CONFIG_WEB_ALICLOUD_TTS_MODEL: ${{ vars.CONFIG_WEB_ALICLOUD_TTS_MODEL }}
-      CONFIG_WEB_QWEN_REALTIME_ENDPOINT: ${{ vars.CONFIG_WEB_QWEN_REALTIME_ENDPOINT }}
+      CONFIG_WEB_QWEN_WORKSPACE_ID: ${{ vars.CONFIG_WEB_QWEN_WORKSPACE_ID }}
+      CONFIG_WEB_QWEN_LIVE_ENDPOINT: ${{ vars.CONFIG_WEB_QWEN_LIVE_ENDPOINT }}
     steps:
       - uses: actions/checkout@v4
         with:

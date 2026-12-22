@@ -593,6 +593,8 @@ def _parse_scenario(raw: Any, task_id: str) -> ScenarioSpec | None:
                 raise SuiteValidationError(f"task {task_id}: invalid await match")
             if match["kind"].startswith("fixture.") and set(match) - {"kind", "phase", "gate", "task"}:
                 raise SuiteValidationError(f"task {task_id}: invalid fixture match fields")
+            if match["kind"] == "task.feedback" and set(match) != {"kind", "task"}:
+                raise SuiteValidationError(f"task {task_id}: task.feedback requires a task alias only")
             for key in ("turn", "task", "gate", "actor", "phase", "status"):
                 if key in match and (not isinstance(match[key], str) or not match[key]):
                     raise SuiteValidationError(f"task {task_id}: match {key} must be nonempty text")

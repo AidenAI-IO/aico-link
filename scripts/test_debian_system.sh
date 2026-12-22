@@ -201,8 +201,6 @@ for login_path in \
 done
 audit_login_sessions
 
-grep -Fq '1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)' \
-    "${SYSTEM_DIR}/BoardConfig-EMMC-Debian13-RV1106_Luckfox_Pico_Zero-IPC.mk"
 grep -Fq 'RK_UBOOT_DEFCONFIG_FRAGMENT="rk-emmc.config rv1106-ab.config aico-rv1106-rockusb.config"' \
     "${SYSTEM_DIR}/BoardConfig-EMMC-Debian13-RV1106_Luckfox_Pico_Zero-IPC.mk"
 grep -Fq 'RK_KERNEL_DEFCONFIG_FRAGMENT="aico-zram.config rv1106-bt.config rv1106-sdiowifi.config aico-rk628.config debian-system.config rv1106-pm.config"' \

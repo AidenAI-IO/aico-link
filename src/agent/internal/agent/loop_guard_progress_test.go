@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -145,15 +146,47 @@ func TestPointerFinalPointFollowsPointerActions(t *testing.T) {
 	}
 }
 
+func TestDeviceCLIProgressSamples(t *testing.T) {
+	tap := &normalizedPoint{X: 500, Y: 500}
+	p := deviceCLIProgress{tap: tap, pointerAfter: tap, baselineJPEG: []byte("not decoded")}
+	// At width 200 the square ring extends from 6 to 10 pixels.
+	const ring = 21*21 - 13*13
+	for _, s := range []*progressSample{&p.baseline, &p.final} {
+		withProgressSample(context.Background(), s, tap)
+		s.set(200, 400, make([]byte, progressGridBytes+ring))
+	}
+	if _, _, ok := p.compare(nil); !ok {
+		t.Fatal("expected feature comparison without JPEG decoding")
+	}
+	// A change under the pointer is excluded; feedback in its ring is not.
+	binary.LittleEndian.PutUint32(p.final.data[(36*40+20)*12:], 255)
+	for i := progressGridBytes; i < len(p.final.data); i++ {
+		p.final.data[i] = 5
+	}
+	if r, f, ok := p.compare(nil); !ok || r != 0 || f != 5 {
+		t.Fatalf("pointer: ratio=%v feedback=%v comparable=%t", r, f, ok)
+	}
+	// The first 5x4 block has six samples. Exactly 8 per sample is quiet.
+	for _, sum := range []uint32{48, 49} {
+		binary.LittleEndian.PutUint32(p.final.data[4:], sum)
+		if r, _, ok := p.compare(nil); !ok || (r > 0) != (sum > 48) {
+			t.Fatalf("chroma sum %d: ratio=%v comparable=%t", sum, r, ok)
+		}
+	}
+	p.baseline.request.TapX++
+	if _, _, ok := p.compare(nil); ok {
+		t.Fatal("compared rings from different tap positions")
+	}
+}
+
 func TestDeviceCLIProgressEvidence(t *testing.T) {
 	plain, _ := parseScreenshotObservation(progressTestObservation(t))
 	changed, _ := parseScreenshotObservation(progressTestObservation(t, image.Rect(90, 190, 111, 211)))
-	before, _ := jpeg.Decode(bytes.NewReader(plain.ImageBytes))
 	tap := deviceCLIToolEvidence{Tool: "touch_gesture"}
 	wait := deviceCLIToolEvidence{Tool: "device_cli_wait"}
 	chain := ToolResult{
 		deviceCalls:    []deviceCLIToolEvidence{tap, tap, wait},
-		deviceProgress: deviceCLIProgress{baseline: before, finalJPEG: plain.ImageBytes},
+		deviceProgress: deviceCLIProgress{baselineJPEG: plain.ImageBytes, finalJPEG: plain.ImageBytes},
 		// Simulate a grounding overlay which differs from the unmarked frame.
 		deviceFrame: changed,
 	}
@@ -170,7 +203,7 @@ func TestDeviceCLIProgressEvidence(t *testing.T) {
 		}, true},
 		{"feedback inside pointer exclusion", func(p *TerminationPolicy) {
 			point := &normalizedPoint{X: 500, Y: 500}
-			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{tap}, deviceProgress: deviceCLIProgress{baseline: before, finalJPEG: changed.ImageBytes, pointerAfter: point, tap: point}})
+			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{tap}, deviceProgress: deviceCLIProgress{baselineJPEG: plain.ImageBytes, finalJPEG: changed.ImageBytes, pointerAfter: point, tap: point}})
 		}, true},
 		{"missing screenshot", func(p *TerminationPolicy) {
 			p.observeDeviceCLI(&ToolResult{deviceCalls: []deviceCLIToolEvidence{tap}})

@@ -212,7 +212,7 @@ func ShutdownHook(action, port, directory string) error {
 // Called only at systemd's final poweroff stage, after checking storage safety.
 // A normal Linux poweroff has no daemon intent: answer the MCU's GET_STATE
 // before sending SHUTDOWN_READY so it enters shutdown and clears its ON target.
-// Read must be bounded (OpenSerial polls for 10 ms), and drain must finish TX.
+// Wake the final hook for READY retransmission even when the UART is quiet.
 func finishShutdown(ctx context.Context, uart io.ReadWriter, pending bool, drain func() error) error {
 	write := func(frame Frame) error {
 		wire, err := Encode(frame)
@@ -237,7 +237,19 @@ func finishShutdown(ctx context.Context, uart io.ReadWriter, pending bool, drain
 			}
 			lastReady = time.Now()
 		}
+		if port, ok := uart.(interface{ SetReadDeadline(time.Time) error }); ok {
+			deadline, _ := ctx.Deadline()
+			if retry := lastReady.Add(100 * time.Millisecond); pending && (deadline.IsZero() || retry.Before(deadline)) {
+				deadline = retry
+			}
+			if err := port.SetReadDeadline(deadline); err != nil {
+				return err
+			}
+		}
 		n, err := uart.Read(buffer[:])
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
 		if err != nil {
 			return err
 		}

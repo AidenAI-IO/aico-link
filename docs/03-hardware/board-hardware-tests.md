@@ -90,7 +90,7 @@ New tests plug in without editing existing scripts:
 | Speaker to microphone, straight to ALSA | A tone plan (300 Hz to 6 kHz, -12 dBFS) is found on every live channel by matching per-frequency levels against the plan, which tolerates DC offset and start-up clicks; SNR >= 15 dB from 500 Hz to 4 kHz; THD at 1 kHz <= 10%; response spread <= 20 dB; round trip <= 600 ms (approximate, since the arecord start time is not exact); channels within 6 dB |
 | Same loopback through audio_service | As above, through the product playback path and speaker amplifier enable |
 | Volume curve | 1 kHz level rises by more than 1 dB at each audio_service volume step (30, 60, 90) |
-| audio_service recording | 2 s of processed (VQE/DTLN) audio, not empty and not all zero |
+| audio_service recording | 2 s of processed (VQE/AEC) audio, not empty and not all zero |
 | Voice (interactive) | Speech rises 15 dB above the quietest window; operator confirms the playback is clear |
 
 The loopback plays from the board speaker and records with the board

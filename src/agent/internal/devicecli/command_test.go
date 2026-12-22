@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+func TestGroundingCoordinates(t *testing.T) {
+	calls, err := Calls([]string{"tap", "493.4", "766.5"})
+	if err != nil || !reflect.DeepEqual(calls[0].Input["point"], map[string]int{"x": 493, "y": 767}) {
+		t.Fatalf("tap: %+v, %v", calls, err)
+	}
+	for _, invalid := range []string{"-0.1", "1000.1", "NaN", "Inf", "1e2", "0x1p2", "1_2"} {
+		if _, err := Calls([]string{"swipe", "0", "1000", invalid, "100"}); err == nil {
+			t.Errorf("accepted %q", invalid)
+		}
+	}
+}
+
 func TestKeyChord(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -96,7 +108,7 @@ func TestAppDataCommandRestrictsAction(t *testing.T) {
 	}
 }
 
-func TestParseWaitDuration(t *testing.T) {
+func TestParseWaitOptions(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		ms   int
@@ -110,13 +122,24 @@ func TestParseWaitDuration(t *testing.T) {
 		{[]string{"1s"}, -1},
 		{[]string{"1", "2"}, -1},
 	} {
-		delay, err := ParseWaitDuration(tc.args)
-		if tc.ms < 0 {
-			if err == nil {
-				t.Errorf("%q: wanted an error", tc.args)
+		for _, change := range []bool{false, true} {
+			args := tc.args
+			if change {
+				args = append([]string{"--change"}, args...)
 			}
-		} else if err != nil || delay.Milliseconds() != int64(tc.ms) {
-			t.Errorf("%q: delay=%v, err=%v; want %d ms", tc.args, delay, err, tc.ms)
+			opts, err := ParseWaitOptions(args)
+			if tc.ms < 0 {
+				if err == nil {
+					t.Errorf("%q: wanted an error", args)
+				}
+			} else if err != nil || opts.Change != change || opts.Duration.Milliseconds() != int64(tc.ms) {
+				t.Errorf("%q: options=%+v, err=%v; want %d ms", args, opts, err, tc.ms)
+			}
+		}
+	}
+	for _, args := range [][]string{{"--change", "--change"}, {"1", "--change"}, {"--unknown"}} {
+		if _, err := ParseWaitOptions(args); err == nil {
+			t.Errorf("accepted %q", args)
 		}
 	}
 }

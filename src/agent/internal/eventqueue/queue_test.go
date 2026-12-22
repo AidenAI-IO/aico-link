@@ -49,6 +49,58 @@ func TestQueueRecoversPendingAndDeduplicatesSettledEvents(t *testing.T) {
 	}
 }
 
+func TestLatestEventsShareOrderingButNotStorage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	q, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(key, id string) {
+		t.Helper()
+		changed := q.Subscribe()
+		if err := q.PublishLatest(key, Event{ID: id, Kind: "update", Version: 1, Payload: []byte(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-changed:
+		default:
+			t.Fatal("transient publish did not wake subscriber")
+		}
+	}
+	publish("a", "first")
+	publish("b", "other")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("transient publish touched queue storage: %v", err)
+	}
+	if err := q.Publish(Event{ID: "result", Kind: "result", Version: 1, Payload: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	publish("a", "replacement")
+	if err := q.Ack("first"); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.ListPending(); len(got) != 3 || got[0].ID != "other" || got[1].ID != "result" || got[2].ID != "replacement" {
+		t.Fatalf("out of order or stale ack retired the replacement: %+v", got)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.ListPending(); len(got) != 1 || got[0].ID != "result" {
+		t.Fatalf("recovered events = %+v", got)
+	}
+	q.syncDirectory = func(*os.File) error { return errors.New("unexpected disk write") }
+	if err := q.Ack("other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Withdraw("replacement"); err != nil {
+		t.Fatal(err)
+	}
+	if got := q.ListPending(); len(got) != 1 || got[0].ID != "result" {
+		t.Fatalf("pending after settlement = %+v", got)
+	}
+}
+
 func TestQueueRetainsMostRecentSettlementsAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.json")
 	q, err := Open(path)

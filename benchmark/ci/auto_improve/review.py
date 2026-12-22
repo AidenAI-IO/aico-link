@@ -64,8 +64,7 @@ CODE_SCOPES = {
     "external": (("src/", "overlay-debian/", "scripts/"), {".cpp", ".c", ".h", ".hpp", ".sh", ".service"}),
     "agent": (("src/agent/",), {".go", ".md"}),
     "benchmark": (("benchmark/runner/", "benchmark/ci/", "benchmark/docker/", "benchmark/suites/", "benchmark/adbandroid/",
-                   "benchmark/desktop/", "benchmark/vphone/", "benchmark/mobilegym/bridge/",
-                   "benchmark/mobilegym/adapter/", "benchmark/mobilegym/docker/", "benchmark/mobilegym/scripts/",
+                   "benchmark/desktop/", "benchmark/vphone/", "benchmark/mobilegym/",
                    "src/agent/cmd/benchmark-mcu/"),
                   {".py", ".sh", ".go", ".yml", ".yaml", ".md", ".mjs", ".json", ""}),
 }

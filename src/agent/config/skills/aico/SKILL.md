@@ -12,7 +12,6 @@ metadata:
     - audio_volume
     - recall_memory
     - bridge_notification
-    - request_user_action
 ---
 
 # Aico on Aico Link
@@ -35,9 +34,9 @@ and permissions must always be checked at runtime.
 - Separate three levels of completion: a command was accepted, the companion app returned a result,
   and the phone UI or structured data was actually verified. Report the highest level that was
   observed. Do not treat an acknowledgement as proof that the result has been verified.
-- Load the control skill selected by the active system profile before using its route. In
-  Device CLI mode, read `device-cli` before any device CLI command, including App data commands.
-  Use `device-operator` for visible UI work only in legacy mode. This skill is not a command reference.
+- Use the control skill selected by the active system profile. In Device CLI mode, use the
+  preloaded `device-cli` instructions when present; otherwise read the skill before using the CLI.
+  This skill is not a command reference.
 - Keep phone companion implementation private. Refer to the companion app, public operating
   system APIs, and bridge behavior; do not depend on its source files, classes, modules, or private
   implementation names.
@@ -120,7 +119,7 @@ A normal task follows this loop:
 3. Use only the route selected by the system profile. In Device CLI mode, call foreground
    `shell` with `device-cli` for UI operations and `device-cli app` for clipboard, calendar,
    contacts, and notification sending. If unsure of the syntax, use `--help` on the relevant
-   command group. In legacy mode, use only the exposed tools and follow `device-operator` for UI work.
+   command group. In legacy mode, use only the exposed tools.
 4. Make the smallest useful action and observe the result before choosing the next one.
 5. Verify the result using the evidence appropriate to the operation. If a path fails, classify the
    failure and move to an allowed fallback instead of repeating blindly.
@@ -133,7 +132,7 @@ A normal task follows this loop:
   touchscreen semantics; `iOS` uses a touchpad that iOS treats as direct touch (no cursor, no
   hover) and needs Zoom on and AssistiveTouch off; `macOS`, `windows`, and `linux` use absolute
   pointer semantics. On iOS the board starts without a hardware keyboard so the software keyboard
-  stays usable; the keyboard attaches only while a task types and detaches when it ends. Changing it requires a full board reboot so the USB descriptor is re-enumerated; a
+  stays usable; the keyboard attaches for GUI operations and detaches when they end. Changing `device_type` requires a full board reboot so the USB descriptor is re-enumerated; a
   process or hot gadget restart is not sufficient.
 - `hid_connection_id` identifies the current physical USB HID session. A WebSocket reconnect does
   not invalidate screen-size caches; a real USB host detach does.

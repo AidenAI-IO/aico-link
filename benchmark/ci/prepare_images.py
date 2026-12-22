@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
-from pathlib import Path
+import time
 from typing import Any
 
+import httpx
+
 from ci.plan import BENCHMARK_ROOT
-from runner.environment import DEFAULT_MOBILEGYM_IMAGE, ensure_mobilegym_image
+from mobilegym.bridge.remote import validate_service
 
 
 DOCKER_DIR = BENCHMARK_ROOT / "docker"
@@ -31,15 +34,61 @@ def _matrix_environments(matrix_json: str) -> set[str]:
     }
 
 
+def mobilegym_capacity(url: str, key: str) -> int:
+    """Return total phone slots. A busy service can have zero free slots."""
+    validate_service(url, key)
+    try:
+        # A restarting phone service may take a few seconds to accept traffic.
+        # Only repeat the read on transport errors, never on bad credentials.
+        for attempt in range(6):
+            try:
+                response = httpx.get(
+                    url.rstrip("/") + "/v1/capacity", trust_env=False,
+                    headers={"Authorization": f"Bearer {key}"}, timeout=10,
+                )
+                break
+            except httpx.TransportError:
+                if attempt == 5:
+                    raise
+                time.sleep(3)
+        response.raise_for_status()
+        usage = response.json()
+    except httpx.HTTPStatusError as exc:
+        raise ValueError(f"MobileGym capacity check returned HTTP {exc.response.status_code}") from exc
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as exc:
+        raise ValueError(f"MobileGym capacity check failed ({type(exc).__name__})") from exc
+    if not isinstance(usage, dict):
+        raise ValueError("MobileGym returned an invalid capacity response")
+    capacity = usage.get("capacity")
+    available = usage.get("available")
+    if type(capacity) is not int or capacity < 1:
+        raise ValueError("MobileGym returned an invalid capacity")
+    if type(available) is not int or not 0 <= available <= capacity:
+        raise ValueError("MobileGym returned an invalid available phone count")
+    if source_digest := usage.get("scroll_lab_sha256"):
+        fixture = json.loads((BENCHMARK_ROOT / "mobilegym/scroll_lab.json").read_text(encoding="utf-8"))
+        if source_digest != hashlib.sha256(json.dumps(fixture, sort_keys=True).encode()).hexdigest():
+            print("::warning::Scroll Lab data changed. Refresh the fixture and suites per benchmark/mobilegym/README.md")
+    print(f"MobileGym available phones: {available}/{capacity}")
+    return capacity
+
+
 def prepare_images(
     *,
     matrix_json: str,
     daemon_image: str,
     daemon_dockerfile: str,
-    mobilegym_image: str,
-    mobilegym_log: Path,
 ) -> None:
     daemon_environment = dict(os.environ)
+    key = daemon_environment.pop("MOBILEGYM_API_KEY", "")
+    url = daemon_environment.pop("MOBILEGYM_PHONE_API_URL", "")
+    # Fail before building only when every case needs the phone service.
+    # Mixed jobs check capacity in run_cases on each pass, including gate retries.
+    if _matrix_environments(matrix_json) == {"mobilegym"}:
+        capacity = mobilegym_capacity(url, key)
+        if github_env := os.getenv("GITHUB_ENV"):
+            with open(github_env, "a") as stream:
+                print(f"BENCHMARK_MOBILEGYM_CAPACITY={capacity}", file=stream)
     daemon_environment["AICO_DAEMON_IMAGE"] = daemon_image
     daemon_environment["DAEMON_DOCKERFILE"] = daemon_dockerfile
     subprocess.run(
@@ -49,38 +98,18 @@ def prepare_images(
         check=True,
     )
 
-    if "mobilegym" not in _matrix_environments(matrix_json):
-        return
-
-    mobilegym_log.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        ensure_mobilegym_image(
-            mobilegym_image,
-            True,
-            mobilegym_log,
-            repo_root=BENCHMARK_ROOT.parent,
-        )
-    except subprocess.CalledProcessError:
-        if mobilegym_log.is_file():
-            print(mobilegym_log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
-        raise
-
 
 def cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare benchmark CI Docker images")
     parser.add_argument("--matrix-json", required=True)
     parser.add_argument("--daemon-image", required=True)
     parser.add_argument("--daemon-dockerfile", required=True)
-    parser.add_argument("--mobilegym-image", default=DEFAULT_MOBILEGYM_IMAGE)
-    parser.add_argument("--mobilegym-log", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         prepare_images(
             matrix_json=args.matrix_json,
             daemon_image=args.daemon_image,
             daemon_dockerfile=args.daemon_dockerfile,
-            mobilegym_image=args.mobilegym_image,
-            mobilegym_log=args.mobilegym_log,
         )
     except (OSError, ValueError, subprocess.CalledProcessError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

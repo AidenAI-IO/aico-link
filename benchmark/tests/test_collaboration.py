@@ -285,6 +285,62 @@ def test_three_milestones_require_matching_outcome_feedback(feedback):
     assert bool(milestones["foreground_feedback"]) is (feedback in {"valid", "accurate_failure"})
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("missing_chunk", "fail"), ("wrong_session", "fail"), ("receipt_only", "fail"),
+    ("interrupted", "fail"), ("unrelated", "fail"), ("no_judge", "unscored"), ("reported", "pass"),
+])
+def test_live_delivery_requires_receipts_and_verified_foreground_feedback(tmp_path, monkeypatch, case, expected):
+    from runner.collaboration_report import write_collaboration_report
+    from runner.judge import JudgeConfig, JudgeOutput
+    from runner.models import RubricVerdict
+
+    task = TaskSpec(id="live", category="multi_step", prompt="Post", description_for_judge="Post",
+                    rubric=[], hard_assertions=HardAssertions(), scenario=ScenarioSpec(
+                        version=1, steps=[], assertions=[], policies=[], timeout_sec=30,
+                        completion={"tasks": [{"task": "posting", "status": "completed", "feedback": "required"}]}))
+    events = [event(1, "task.updated", payload={"phase": "terminal", "status": "completed"})]
+
+    def foreground(kind, session="live", **payload):
+        events.append(event(len(events) + 1, kind, payload=payload,
+                            collaboration={"actor": "foreground", "provider_session_id": session}))
+
+    foreground("task.result_injected", delivery="live", updates=[
+        {"task_id": "A", "update_id": "u", "status": "completed", "goal_revision": 1, "client_event_ids": ["a", "b"]}])
+    foreground("commentary.received", client_event_id="a")
+    foreground("text.delta", Text="Checking. ")
+    if case != "missing_chunk":
+        foreground("commentary.received", session="other" if case == "wrong_session" else "live", client_event_id="b")
+    reply = "It's sunny." if case == "unrelated" else "Posted."
+    if case != "receipt_only":
+        foreground("text.delta", Text=reply)
+        foreground("response.feedback_terminal", response_id="response-1", transcript="Checking. " + reply,
+                   status="cancelled" if case == "interrupted" else "completed")
+
+    def judge(**kwargs):
+        candidates = kwargs["trace"]["required_feedback"]["posting"]
+        # Never attribute words spoken before the final receipt, even when
+        # the provider groups them in the same response.
+        assert all(c["text"] == reply for c in candidates)
+        verdict = "yes" if any(c["text"] == "Posted." for c in candidates) else "no"
+        return JudgeOutput([RubricVerdict("feedback.posting", verdict, "")], "", "", "")
+
+    monkeypatch.setattr("runner.judge.judge_task", judge)
+    evidence = {"complete": True, "assertions": [{"id": "delivery.terminal", "verdict": "pass"}],
+                "events": events, "fixture": {}, "task_aliases": {"posting": "A"}}
+    evaluation = evaluate_scenario(evidence, task, None if case == "no_judge" else JudgeConfig(), tmp_path)
+    assert evaluation["outcome"] == expected
+    assert next(c["verdict"] for c in evaluation["checks"] if c["id"] == "delivery.posting") == expected
+    summary = write_collaboration_report(evidence, evaluation, tmp_path)
+    assert summary["delivery_required"] == 1 and summary["delivery_passed"] == int(expected == "pass")
+
+
+def test_direct_answer_cannot_hide_a_live_delegation_still_being_routed():
+    events = [event(1, "delegation.received"), event(2, "turn.settled", payload={"status": "completed"})]
+    turns = {"initial": "user-1"}
+    assert _check({"kind": "no_delegation", "turn": "initial"}, events, {}, {}, turns) == (False, ["e1"])
+    assert _check({"kind": "tasks_created", "turn": "initial", "count": 0}, events, {}, {}, turns) == (True, [])
+
+
 def test_controlled_tool_failure_is_distinct_from_task_manager_failure(tmp_path):
     from runner.scenario import _check
     fixture = {"events": [{"event_id": "f1", "kind": "fixture.call", "payload": {
@@ -463,15 +519,15 @@ def test_rejudge_uses_collaboration_evidence_not_final_answer(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("provider,options", [
-    ("openai", {"model": "gpt-realtime-2", "endpoint": "wss://gateway.example/v1/realtime", "realtime_protocol": "legacy"}),
+    ("openai", {"model": "gpt-live-1.1", "endpoint": "wss://gateway.example/v1/live/sessions"}),
     ("speko", {"model": "gemini-live", "upstream_provider": "google"}),
     ("gemini", {"auth_mode": "api_key"}),
-    ("qwen", {}), ("xai", {}),
+    ("qwen", {"workspace_id": "test-workspace"}), ("xai", {}),
 ])
 def test_ci_foreground_options_reach_toml_without_changing_backend(monkeypatch, provider, options):
     import tomllib
     from ci.run_case import _runtime_environment
-    suffixes = {"endpoint": "ENDPOINT", "realtime_protocol": "PROTOCOL",
+    suffixes = {"endpoint": "ENDPOINT", "workspace_id": "WORKSPACE_ID",
                 "upstream_provider": "UPSTREAM_PROVIDER", "auth_mode": "AUTH_MODE", "model": "MODEL"}
     env = _runtime_environment({"BENCHMARK_REALTIME_" + suffixes[key]: value for key, value in options.items()})
     forwarded = {key: env["AICO_BENCHMARK_REALTIME_" + suffixes[key]] for key in options}
@@ -502,3 +558,27 @@ def test_foreground_config_preserves_main_model_and_credential_reference(monkeyp
     assert parsed["model"] == tomllib.loads(base)["model"]
     assert parsed["voice_settings"]["realtime"]["providers"]["benchmark-foreground"]["api_key"] == "$TEST_REALTIME_KEY"
     assert "test-only-not-a-secret" not in rendered
+
+
+def test_scenario_uses_bridge_setup_budget_and_records_version(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from runner import scenario
+    from runner.runtask import run_one_task
+
+    budgets = []
+    def setup(*args, **kwargs):
+        budgets.append(kwargs["setup_timeout_sec"])
+        return {"mobilegym_commit": "deployed"}
+
+    monkeypatch.setattr(scenario, "prepare_task_isolation", setup)
+    task = TaskSpec(id="scenario", category="multi_step", prompt="Post", description_for_judge="Post",
+                    rubric=[], hard_assertions=HardAssertions(), scenario=ScenarioSpec(
+                        version=1, steps=[], completion={"turn": "initial", "delegation": "none"},
+                        assertions=[], policies=[], timeout_sec=30))
+    client = SimpleNamespace(collaboration_status=lambda: {}, fixture_state=lambda *args, **kw: {})
+    result = run_one_task(client, SimpleNamespace(name="suite", prompt_prefix=""), task, 1, tmp_path,
+                          None, None, "run", "http://bridge", execution_mode="realtime-text",
+                          fixture_token="fixture", setup_timeout_sec=1320)
+    assert budgets == [1320]
+    assert result.metrics["mobilegym_commit"] == "deployed"

@@ -1,11 +1,11 @@
 {
   "name": "skill_discovery_v1",
-  "description": "Measures whether the Agent autonomously reads device-operator during visible phone UI tasks without making skill usage a task pass condition.",
+  "description": "Measures explicit device-cli skill reads during visible phone UI tasks without making skill usage a task pass condition.",
   "trace_observations": [
     {
-      "id": "skill_read_device_operator",
-      "description": "Agent autonomously loaded device-operator while handling the UI task (informational only).",
-      "skill_name": "device-operator"
+      "id": "skill_read_device_cli",
+      "description": "Agent explicitly read device-cli during the task (informational only).",
+      "skill_name": "device-cli"
     }
   ],
   "prompt_prefix": "处理可见手机 UI 任务时，请自行加载相关的 device-operation skill。",

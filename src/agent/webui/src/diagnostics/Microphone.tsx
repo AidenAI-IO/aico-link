@@ -76,8 +76,13 @@ export function MicrophonePanel() {
     const started = Date.now();
     const timer = setInterval(() => {
       const elapsed = Math.floor((Date.now() - started) / 1000);
-      if (phase === "recording") setSeconds(Math.min(elapsed, 60));
-      if (elapsed >= (phase === "recording" ? 80 : 15)) {
+      if (phase === "recording") {
+        if (elapsed >= 60) setPhase("finishing");
+        else setSeconds(elapsed);
+        return;
+      }
+      // Allow 40s for board finalization, 75s for the WAV and 5s for transit.
+      if (elapsed >= (phase === "finishing" ? 120 : 15)) {
         socket.current?.close();
         socket.current = null;
         setPhase("idle");

@@ -10,7 +10,7 @@ for one live session, while the selected provider performs turn detection,
 speech generation, transcription, and (when supported) tool calls.
 
 This page describes the repository implementation. Provider wire details are
-documented separately in the [Qwen Realtime API reference](qwen-realtime/websocket-api.md);
+documented separately in the [Qwen Live API reference](https://help.aliyun.com/zh/model-studio/qwen-audio-live-api-reference);
 the adapter package must not be treated as an OpenAI-compatible wire protocol.
 
 ## Responsibilities and boundaries
@@ -22,19 +22,11 @@ outputs of the same provider session. The provider consumes microphone audio
 directly to produce a response; the final user transcript is used for Web
 history and is not sent back as a second text prompt.
 
-OpenAI requests `gpt-4o-mini-transcribe` in both GA and legacy session payloads.
-Qwen, xAI, Gemini, and Volcengine use their provider-native transcription paths. The
+GPT-Live, Qwen, xAI, Gemini, and Volcengine use their provider-native transcription paths. The
 ordinary `[stt]` configuration applies only to `input_mode = "stt"` and does
 not configure a realtime session. The configured Agent locale controls the
 realtime response language through the session instructions; it does not set
 or restrict the provider's input transcription language.
-
-OpenAI diagnostics record the requested and acknowledged transcription model,
-speech start/stop, audio commit, final transcript or transcription failure,
-response ID, and tool call IDs. These events may be omitted or reordered by a
-provider, so diagnostics do not change response admission or commit a
-server-VAD buffer a second time. Final transcript text is user data and must be
-handled accordingly.
 
 The realtime path is split into three layers:
 
@@ -75,6 +67,7 @@ them:
 | --- | --- |
 | `TurnCommitter` | Send a client-side end-of-turn marker when the provider requires it |
 | `ResponseInterrupter` | Cancel/truncate a response during barge-in |
+| `VideoSender` | Stream H.264 screen video on a negotiated send-only track, independently of tool images |
 | `ToolResultSender` | Return a tool result on the live connection |
 | `NotificationSender` | Speak prepared text directly, without starting a text conversation |
 | `TextSession` | Inject text and explicitly request a response |
@@ -86,19 +79,33 @@ them:
 
 | Adapter | Transport | Notes |
 | --- | --- | --- |
-| Qwen | JSON WebSocket | DashScope realtime protocol; server VAD/smart-turn, audio transcription, tools, and response cancellation |
-| OpenAI | JSON WebSocket | Native OpenAI Realtime events; input transcription is enabled explicitly and response interruption includes truncation |
+| Qwen Live | JSON WebSocket | 16 kHz PCM16 in, 24 kHz PCM16 out; duplex conversation, input and output transcripts, typed messages and client delegation. History is supplied in the instructions. |
+| OpenAI GPT-Live | JSON WebSocket or WebRTC | Defaults to 24 kHz mono PCM16 both ways. `gpt-live-1.2` optionally uses WebRTC for Opus audio and H.264 screen video. Both support captions, typed input, startup text history and client delegation. |
 | xAI | JSON WebSocket | xAI realtime event aliases are normalized to the shared event model |
 | Volcengine | JSON WebSocket | [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) (`1.3.0.0`); 20 ms frames of 16 kHz PCM16 in, 24 kHz PCM16 out. Supports paired conversation replay, Worker delegation and spoken notifications. No typed prompts or video frames. |
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` protocol; input/output transcription and function responses; server VAD does not expose Aico speech boundary events |
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
-| Moss | JSON + binary WebSocket | MOSS-Live 1.1 (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acks. Both tool modes register up to 128 [custom tools](https://platform.moss.cn/docs/reference/moss-live) through `session.update` without enabling Moss's separate delegation protocol. Reserved names such as `web_search` use an `aico_` alias. Sync calls keep the run open until `conversation.item.created` acknowledges each `function_call_output` and the adapter sends `response.create` with the call IDs. `response.done` is a call summary, not a terminal event. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames yet). |
+| Moss | JSON + binary WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live) (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acknowledgements and client delegation. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames). |
 
 Speko is a control-plane adapter, not another PCM relay. Its lease wrapper
 emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay
 the persisted realtime context.
 
 ## Event and history lifecycle
+
+Each connection starts with the same bounded [conversation snapshot](foreground-background-agents.md).
+The adapter chooses how to carry recent text and private reference data without
+requesting a response:
+
+- GPT-Live seeds `session.input` with recent dialogue only. Older transcripts,
+  timing and work data go into the instructions, not the delegation transcript.
+- Qwen Live and MOSS Live receive quoted history blocks in `session.update`
+  instructions. MOSS omits blocks that would exceed its 16,000-character limit
+  rather than truncating the base instructions.
+- Gemini and xAI replay text and a separate reference after connecting. Speko
+  uses the same upstream replay, never the broker's credential request.
+- Volcengine replays complete pairs. If the dialogue contains unpaired messages,
+  it sends the dialogue as reference text to avoid losing interrupted turns.
 
 The daemon consumes provider-neutral `Event` values. A typical audio turn is:
 
@@ -120,34 +127,147 @@ realtime tool executor; tool results are sent back through
 `ToolResultSender`, and providers that require explicit continuation receive a
 new `CreateResponse` after all results for that response have arrived.
 
-With Moss Live, speaking over a reply stops playback but does not cancel tools
-already running, such as `shell`. The daemon sends late results with the
-original `call_id` and updates the original tool in chat. It does not restart
-the interrupted reply or request a spoken announcement. Explicit tool
-cancellation, the tool timeout, and session shutdown still stop execution.
+All Realtime providers use client delegation. GPT-Live, Qwen Live and Moss Live
+emit native events without tools. Gemini, xAI, Volcengine and Speko expose
+**one function**, `delegate(objective, context?)`. Both arguments are strings.
+The daemon converts the call into a delegation using the provider call ID.
+The helper chooses the actions, targets and Worker kind, not the voice model.
+A provider cancelling a function call withdraws only pending routing, never
+a Worker already dispatched.
 
-A tool that returns a visual observation, such as `screenshot` or a
-post-action screenshot, never sends its image to the model or the user context
-as base64 text. The realtime user context stores it the way the backend loop
-does: a tool result without the image, followed by a `state` message with the
-image as an attachment and its caption (screenshot size, screen-change notes,
-UI grounding). What the provider receives depends on the model:
+One objective can stop several tasks and optionally create or revise one goal.
+For example, “stop the search and open Maps instead” produces a cancellation
+followed by a create, not an edit of the search. The helper returns an ordered
+`actions` array. The daemon validates the whole plan against the candidate
+list, and the task manager checks live state and queue capacity under one
+lock before applying changes. An unknown, duplicate or finished target rejects
+the batch. Only the surviving goal owns the delegation's progress and result
+channel. Independent new goals require separate delegations.
 
-- Models that accept images in the conversation receive the backend tool
-  result with the captioned image. The list is kept in
-  `realtimevoice.SupportsImageInput`; it holds the `gpt-realtime` family
-  (OpenAI Realtime) and `gemini-3.8-live` models. OpenAI receives the image as
-  an `input_image` user message after the `function_call_output`; Gemini
-  receives it as `inlineData` parts of the function response, with the caption
-  in the response.
-- Other models, including the default Gemini 3.1 Flash Live, Qwen, xAI,
-  MOSS Live, and Seed Realtime, receive the caption wrapped in `<state>` in the tool result and an
-  `[Image omitted: ...]` placeholder in place of the image. Their protocols
-  take images only as streamed video frames or input buffers, or not at all.
+For each new or revised goal, the helper is prompted to state in `task`
+what evidence is enough to stop and what to report. For example, “a few
+recent posts” can mean three distinct posts, or fewer if the list ends.
+An explicit count takes precedence. The Worker can use recorded findings
+rather than scrolling back to confirm the same items.
 
-Context replay after a reconnect restores each `state` message into its tool
-result. A model that accepts images gets the latest image again; earlier
-images, and every image for other models, are replaced by the placeholder.
+For a new device goal, the helper supplies only the added work. If a GUI
+task is running or waiting to start, the manager appends the goal to that
+task instead of queuing a second one. The Worker keeps its history and task
+ID. “After that, open Bilibili” preserves the requested order; “end navigation”
+adds a phone action without cancelling unrelated work. A correction revises
+the complete goal in place if the worker kind stays the same. If a new user
+request corrects Aico speaker volume to phone volume, the helper cancels the
+background task and creates a GUI goal instead. A bound provider supplement
+can only update its original task, not change its kind.
+Explicitly cancelled tasks cannot receive additions.
+If the previous task finished during routing, the new goal starts on its own.
+Background lookups and standalone Aico speaker volume requests run
+independently of GUI work. The helper defaults volume requests to Aico's
+speaker unless the user or context indicates another target. Phone, app
+and call volume requests use GUI work. When nothing should change,
+the helper can return `{"actions":[]}`. Live sends
+no failure commentary and function calls receive `{"status":"noop"}`.
+Missing or null `actions` is still an invalid response.
+
+The function response acknowledges routing, not completion. It does not wait
+for the Worker. Once the foreground is idle, Gemini, xAI and Speko receive
+the latest pending milestone for each running task through `SendText()` alone.
+This updates the current session without requesting a reply, sending another
+function response or adding progress to replayable history. While the user
+or model is speaking, a newer milestone replaces the pending one. A goal
+change, cancellation or final result withdraws it. Final results still use
+`SendText()` followed by `CreateResponse()`. Volcengine supports direct
+speech only and receives final results without intermediate progress.
+
+Following the [GPT-Live prompting guide](https://developers.openai.com/api/docs/guides/live-prompting),
+the voice prompt uses the configured language (English or Simplified Chinese)
+with the headings `Backchannel policy`, `Interruption policy` and `Delegation policy`.
+An interruption stops speech, not ongoing work. A pause is time to listen,
+not a reason to repeat a question. Only video sessions answer screen questions
+from a clear current view; other sessions delegate inspection. Only function-based
+adapters receive `delegate` calling instructions. Saved preferences reach the
+voice model without backend-only memory tool instructions.
+
+The shared Live instructions describe the connected device and require
+delegation even for a single action such as opening an app. A transcript
+alone does not start a Worker or end the session. For Moss, check `agent.log` for
+`Moss Live session.delegation.created` to distinguish a request received
+by the adapter from a spoken reply without a delegation.
+
+Look for `delegation_route` in `agent.log` to see the delegation ID,
+candidate count, helper latency (`helper_ms`), action names and routing
+outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
+distinguishes provider errors, timeouts, empty or truncated replies,
+malformed JSON, invalid schemas, invalid plans and task manager rejections.
+These events omit conversation text, task goals and raw model responses.
+A failed submission says nothing about the outcome of earlier work;
+the Worker reports its own result separately.
+
+The [helper model](configuration.md#model_settingsmodel) makes all Live routing
+decisions. It defaults to the main model, not the optional fixed-choice
+decision model. Selecting a different helper does not change Worker execution.
+
+All Realtime providers delegate a request to end the current conversation
+separately from task work. Only a new delegation routed to
+`end_conversation` can trigger this [return to standby](foreground-background-agents.md#ending-a-conversation).
+It requires no farewell, creates no Worker and does not cancel existing work.
+For an explicit exit such as “结束对话”, a silent reply or a spoken goodbye
+without that delegation leaves the session open.
+
+By default, GPT-Live sends `session.start` on the [primary WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
+and waits for `session.started`. Recent user and assistant messages go in
+`session.input` at startup, never as new requests. Typed messages use
+`session.thinking.append` with a null delegation ID and a request to reply
+aloud. Text chat displays the reply transcript and still uses Live audio.
+
+With `screen_video = true` on a `gpt-live-1.2` record, voice sessions use
+[Live WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live).
+The Agent posts the session configuration and SDP offer together to
+`POST /v1/live/sessions`, negotiating bidirectional Opus audio and send-only
+H.264 video. The `oai-events` data channel carries captions, delegations and
+reports; the Agent does not send `session.start` again. Only after
+`session.started` does it subscribe to the board's hardware-encoded
+`frame_service` stream (5 fps, target 2 Mbit/s). The model can answer questions
+about clearly visible content directly. Device actions still require delegation.
+If capture fails, audio continues and the Agent tells the model to disregard
+old frames and delegate screen inspection. The subscription closes before
+session teardown or reconnect.
+
+The WebRTC microphone queue keeps at most 160 ms of audio. Capture bursts
+replace the oldest samples rather than blocking speaker playback. At session
+close, the Agent logs the peak microphone queue depth and discarded duration,
+plus inbound audio RTP packet count, loss and jitter when available. Compare
+these to distinguish local backlog from network issues.
+
+OpenAI's [client delegation](https://developers.openai.com/api/docs/guides/live-delegation)
+contains an ID, target and timeline offset, not the request. The adapter allows
+300 ms for late captions without blocking audio, then passes fresh caller input
+and recent conversation to the router. For task requests the backend decides
+whether to create, revise or cancel work. An interruption alone never cancels work.
+Each delegation closes its audio interval even if no transcript arrived.
+Later captions from that interval are context only, not a new objective.
+Typed input uses its own sequence, independent of audio offsets.
+
+Qwen requests `delegation: {"type":"client"}` in `session.update` and waits for
+`session.updated` before streaming. Moss uses `attach_session` and checks
+`session_attached.data.delegation`.
+For `session.delegation.created`, the helper model reads the objective, recent
+conversation, and editable goals. It can stop selected tasks, create a Worker
+or update one with a complete replacement goal. For `session.delegation.cancelled`
+(also accepted as `session.delegation.cancel`), it selects outstanding work to
+stop. The daemon rejects invalid targets rather than guessing. Decisions run
+in order without blocking audio. A correction keeps the Worker ID and replaces
+the delegation ID; a late cancellation of the old ID cannot stop the new goal.
+Duplicate cancellations are ignored during routing. If routing fails, the
+Worker remains bound and a new cancellation can retry. A request withdrawn
+before a Worker was assigned never starts work.
+
+Speaking over a reply stops playback without cancelling delegated work.
+
+Workers keep screenshots in their own execution context. The voice model
+receives a report, not the Worker's tool results. The snapshot excludes
+historical tool calls and tool output, device state, screenshots, audio, video
+and delegation IDs. It does not affect live screen sharing.
 
 Seed Realtime keeps ASR separate from playback control. `response.created`
 opens playback; `response.canceled` immediately clears queued audio, while
@@ -162,11 +282,25 @@ chat history, but excludes private voice notifications. For direct synthesis
 (`chat_tts_text`), `response.output_audio.done` can be the last event until
 the session closes. Delivery still waits for local playback to drain.
 
-For `qwen3.8-omni-flash-realtime`, the adapter replays historical tool calls
-and results as assistant text. DashScope's documented `function_call_output`
-flow uses the call ID generated by the model in the active session. The model
-rejects results for tool calls inserted during replay, even after acknowledging
-the inserted item. Live tool calls continue to use the documented protocol.
+Qwen Live sends separate transcript streams, without explicit response boundaries.
+The adapter uses caption timestamps and quiet gaps to group local replies.
+Silent duplex audio does not start a reply or hold one open. When transcription
+lags, the Web UI places earlier speech above its reply without moving a later
+interruption above it. The adapter never commits audio or requests a response.
+Typed messages use `session.item.create`. Qwen delegation requests are
+deduplicated by `event_id`. A supplement
+can update an existing task without changing its `delegation_id`.
+
+Duplex inference needs a running input audio clock, even during a typed
+conversation. As in the [Qwen Audio Agent integration](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live),
+the adapter sends 100 ms of zero PCM at a time when capture is absent or stalls.
+It does not open a microphone for text chat.
+
+To diagnose missing speech, match the `event_id` of `session.commentary.append`
+to the `client_event_id` of `session.commentary.appended` in `agent.log`.
+A receipt means Qwen accepted the result, not that it spoke. Compare the
+receipt's `start_ms` with subsequent `Qwen Live output transcript` entries
+on the session timeline.
 
 Speech and tool or background-task execution can overlap in one response, so
 the realtime instructions require an outcome-claim gate: before a result showing
@@ -175,35 +309,41 @@ handling the request; it must report success or failure from that evidence
 afterward. A tool result that only says work was accepted, queued, or started
 does not count. A tool error does count as failure to start or update the work,
 so the model must report that instead of continuing to say it is handling the
-request. In backend mode the successful `create_agent_task` result is only an
-acknowledgement, so outcomes of accepted work come from a task update or
-`query_agent_task` result whose status is `completed` or `failed`. Cancellation
+request. An accepted `delegate` call is only an acknowledgement; the final
+task update supplies the outcome. Cancellation
 is separate: `cancelling` means the stop is still in progress, and only
 `cancelled` confirms that the work stopped; that status is not a success or
 failure of the original work. Unrelated requests must start their own task
-instead of folding into existing work. Direct-tool mode
-(`use_backend_agent = false`) applies the gate to runtime tools such as
-`open_app` until they return.
+instead of folding into existing work.
 
-Task updates and voice notifications are injected only when the session is
-idle. Notification responses are private speech responses: they are played
-through the speaker and acknowledged only after playback drains, but they are
-not added to user-visible conversation history.
+Live sessions that implement `CommentarySender` handle their own announcements.
+The daemon pushes each queued result separately via `session.commentary.append`,
+even during speech, without batching, a follow-up `response.create`, or a
+playback check. A successful transport write settles that event. A failed
+write leaves it and subsequent events pending. The same push rule applies to
+reminders. The server decides what to say and when; silence or an interruption
+does not cause the daemon to repeat the update or claim the next response.
 
-Text providers send a private item followed by a response request. Moss Live
-uses `session.commentary.append` for reminders and task reports, without
-`delegation_id` or a follow-up `response.create`. Each batch contains up to
-2,000 Unicode characters of user-facing text with one status: `completed`,
-`failed`, or `in_progress` for a request awaiting user action.
-`session.commentary.appended` confirms acceptance, not playback. If no reply
-starts within 15 seconds or the user speaks first, the update remains pending
-until the next turn. Moss decides whether to speak and how to phrase the reply.
+Reports for a current delegation carry its `delegation_id`. Reminders and
+results from earlier sessions are session-level commentary. GPT-Live requires
+an explicit `delegation_id: null` for session context. It limits each append
+to 500 tokens; the adapter splits long text at UTF-8 boundaries using a
+conservative 500-byte limit. GPT-Live, Qwen Live and
+Moss Live use `session.thinking.append` for silent progress and reserve
+`session.commentary.append` for results and reminders. Moss Live limits each
+message to 2,000 Unicode characters. A milestone contains only the text inside `<progress>...</progress>`
+and never settles a final result. A request for help is a final answer.
+
+Other providers wait for an idle session. Text providers send a private item
+followed by a response request. Their notification responses are private
+speech: playback must drain before acknowledgement, and the notification
+does not enter user-visible history.
 
 On the board, a final audio chunk makes the playback session read-only while
 it drains. The Agent skips keep-alives for that session and opens a new one
 for the next reply without ending the voice conversation.
 
-A task update counts as delivered only once the user has heard it: after the
+For providers without commentary, a spoken task update counts as delivered after the
 response that tells it completes and its playback drains. A chat sent while it
 is still playing waits for it to finish. A response that fails, is muted, or
 does not finish playing returns the update to the queue, marked so the model
@@ -223,9 +363,6 @@ When the user speaks over a result:
   is spoken over again, it steps down once more, from telling to asking to
   dropping, and unclear words step it down one step further, so a result the
   user keeps speaking over does not keep coming back.
-- A request for the user to act on the device (`request_user_action`) is
-  never dropped: the task waits for that action, so the request is told again
-  once the user is answered, whatever their words were.
 
 The board cannot tell how much of an interrupted result the user heard: it
 only sees when audio was sent, and voice clients play from their own buffer.
@@ -372,16 +509,17 @@ input_mode = "realtime"
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
-model = "qwen-audio-3.0-realtime-plus"
-voice = "longanqian"
+workspace_id = "ws-example"
+model = "qwen-audio-4.0-realtime-preview"
+voice = "zhixia"
 
 [voice_settings.realtime]
 provider = "qwen-main"
 ```
 
 Provider-specific credentials and routing fields belong under
-`[voice_settings.realtime.providers.<name>]`; `[voice_settings.realtime]` contains the selected record
-and session-wide options such as instructions and turn detection. See the
+`[voice_settings.realtime.providers.<name>]`; `[voice_settings.realtime]` selects
+the record. The provider handles turn detection. See the
 [Agent Configuration Reference](configuration.md#voice_settingsrealtime) for all fields
 and provider visibility rules.
 

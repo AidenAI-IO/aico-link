@@ -97,14 +97,12 @@ model and polling tests replace the previous fake-DOM script tests.
 
 The connected-device preview and Core services panel also render from Jotai
 atoms. Shared polling owners abort requests on unmount or a hidden tab, reject
-late responses, and apply request timeouts without overlapping polls. React owns
-the device screen's object URL and releases it when the frame changes or the
-view unmounts. A transient failed screen poll retains the last frame with a
-stale label; three consecutive failures clear it. Status failures similarly
-retain device facts briefly with an unavailable label. Phone Bridge status
-only affects device details. All previews depend on screenshot polling alone,
-regardless of whether the companion app is connected.
-Device enlargement is shared state and still supports Escape.
+late responses, and apply request timeouts without overlapping polls. Only
+Phone Bridge status is polled for device details. The black Play card does
+not request screenshots or video. Play expands it and mounts the standalone
+preview's WebRTC and pointer controllers with frame-synchronized control.
+Shrink, Escape, tab hiding, navigation and unmount abort playback, reconnects
+and remote input. Returning to the tab requires another Play.
 
 Core services poll only while their panel is expanded. The collapsed summary
 retains its last snapshot and update timestamp without keeping the polling owner
@@ -151,6 +149,9 @@ The Microphone tab opens a same-origin WebSocket to
 `/api/debug/microphone?mode=processed` or `?mode=raw` only on user request.
 The Agent sends `recording` once the board microphone opens. Sending `stop`
 or reaching 60 seconds returns one binary WAV; other text reports an error.
+This socket disables WebSocket compression so iOS browsers can receive the WAV.
+After a manual or automatic stop, the panel waits up to 120 seconds for the
+board to finalize and transfer the clip, including up to 75 seconds for the write.
 Leaving the tab closes the socket and releases the preview URLs.
 
 ## Raw conversation history

@@ -528,7 +528,6 @@ func TestWebConfigDTOTopLevelSectionsAreCovered(t *testing.T) {
 		"audio_archive",
 		"decision",
 		"device",
-		"frame_service",
 		"hid",
 		"live_activity",
 		"log",

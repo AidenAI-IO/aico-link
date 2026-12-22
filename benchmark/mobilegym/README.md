@@ -1,141 +1,221 @@
-# Aico MobileGym Integration
+# MobileGym in Aico Link
 
-MobileGym is integrated into Aico benchmarks solely as a simulator, using the unified `benchmark/runner` framework.
+The Aico Environment Bridge runs on the client host. It maps
+`benchmark-task-id` to a phone lease, implements the Aico App protocol and
+serves the runner and Agent through the [Environment Bridge API](../environment_bridge.md).
+[MobileGym](https://github.com/AidenAI-IO/mobilegym) runs independently.
+Its HTTP service manages Chromium, simulated OS operations and session limits.
+Other clients can use that service directly.
 
-## 🎯 Architecture
+## Connect to a phone service
 
-MobileGym **serves only as a device simulator**, exposed through the unified environment bridge API:
+Use the API root provided by the operator, without `/v1`. Set
+`MOBILEGYM_PHONE_API_URL` and inject `MOBILEGYM_API_KEY` into the process
+starting Launcher, SkillOpt WebUI, benchmark WebUI or the CLI. The CLI and
+benchmark WebUI also accept `--phone-api-url`. The Agent uses only the local
+bridge URL. Keep the service key out of command lines, reports and Agent settings.
 
-```text
-benchmark/runner/main.py (test orchestration)
-  ↓ /api/chat
-Aico Go Daemon (environment-bridge mode)
-  ↓ /api/providers/mnk + /api/providers/screenshot
-MobileGym Bridge Server (HTTP ↔ env.step)
-  ↓ env.step(action)
-MobileGym Simulator (bench_env)
-```
+Aico Link never builds, starts or stops the phone service. For deployment or
+local service development, follow the MobileGym
+[service guide](https://github.com/AidenAI-IO/mobilegym/blob/main/service/README.md).
+Use a private network or an authenticated HTTPS endpoint between hosts.
+For comparable runs, set `MOBILEGYM_ACTION_DELAY_SEC=1.0` on the server.
 
-**Key points**:
-- ✅ Uses `benchmark/runner` for a unified test workflow
-- ✅ Defines test tasks in `benchmark/suites/*.json`
-- ✅ The Bridge Server exposes environment bridge interfaces aligned with the Go agent's dispatch protocol
-- ✅ Connects through environment bridge mode without special configuration
-- ❌ Does not use MobileGym's `SerialRunner`, `factory`, or agent registration
+## Start the bridge
 
-## 🚀 Quick start
-
-### Option 1: Run locally (development)
+From `benchmark/`, choose a CLI bridge or the WebUI.
 
 ```bash
-# 1. Start the MobileGym simulator and Bridge Server in the background
-python benchmark/mobilegym/scripts/start_simulator.py \
-  --env-url http://localhost:4173 \
-  --bridge-port 8888 &
-
-# 2. Start the Aico daemon in environment bridge mode.
-# When manually debugging a single task, use the same benchmark-task-id for the daemon and runner.
-go run src/agent/cmd/daemon/main.go \
-  --config /path/to/agent.toml \
-  --environment-bridge-mode \
-  --environment-bridge-endpoint http://localhost:8888 \
-  --benchmark-task-id cli-task &
-
-# 3. Run the benchmark with the standard runner
-cd benchmark
-uv run python -m runner run \
-  --suite suites/mobilegym_basic.json \
-  --agent-url http://localhost:8080 \
-  --environment-url http://localhost:8888 \
-  --benchmark-task-id cli-task
+uv run --locked python -m runner start-mobilegym-env --envs 2 --phone-api-timing
 ```
 
-**Note**: The unified environment bridge mode is now used; `device.backend=mobilegym` is no longer required.
+Pass the printed `environment_url` to the runner with `--environment-url`.
+The Agent container uses `docker_environment_url`. Run the printed
+`stop_command` to remove that launch’s lifetime file. The bridge checks
+it every two seconds, then stops and releases its phones. To manage the
+bridge interactively, use `uv run --locked python -m runner webui` and
+select **Start MobileGym**. Use the task screen for screenshots.
 
-### Option 2: WebUI / CLI services (recommended)
+On native Linux the bridge binds to the Docker gateway so containerized agents
+can reach it. For a host-only client set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1`.
+Keep this unauthenticated bridge on a trusted host.
+
+Each slot leases one phone. Check `GET /health` for API v1 and authenticated
+`GET /v1/capacity` for available slots. By default the bridge releases any partial
+allocation and retries. With `--allow-partial`, it starts with the phones
+already leased when the next allocation returns HTTP 429. The CLI reports
+the actual count in `parallel_envs`. A running bridge renews leases even while tasks are idle.
+If the bridge dies, its leases expire within ten minutes. Only a new setup
+can replace a lost benchmark phone. A failed
+benchmark action is never replayed. Launcher keeps idle chat sessions alive
+until the instance stops. On a missing lease (HTTP 404), Launcher acquires
+a fresh phone and restores the default Aico App. The bridge logs the
+replacement and retries read-only GET requests once. A pending tap, text
+input or other write fails with a prompt to capture the screen again.
+Writes remain blocked until a successful screenshot, including after a
+background renewal replaces the phone. The new phone starts at the home screen with no data from the previous phone.
+Recovery can continue after a command times out. Canceled commands are
+never replayed.
+
+## CI and timing
+
+Benchmark, Agent Experiment and Auto-Improve connect directly to the phone API
+using the repository variable `MOBILEGYM_PHONE_API_URL` and secret `MOBILEGYM_API_KEY`.
+Auto-Improve can reproduce daemon-only cases on earlier revisions whose
+image preparer requires a MobileGym log path. MobileGym cases require a
+revision with the standalone bridge. Auto-Improve rejects legacy simulator
+revisions before building an image for those cases.
+
+Jobs that run only MobileGym check capacity before building the daemon.
+For mixed Benchmark jobs, the case driver checks capacity on each pass.
+If the check fails, it records `mobilegym_setup_failed` for the affected cases
+and runs the other cases. The batch stays incomplete. A baseline gate retry
+checks the service again if any MobileGym task needs another attempt.
+
+Benchmark CI schedules MobileGym cases with the most runnable task attempts
+first. It counts only selected tasks, accounts for repeats and excludes tasks
+incompatible with the target platform or bridge. Ties follow matrix order.
+When several MobileGym cases can run in parallel, they share one bridge
+for the batch. CI requests at most the service capacity and the combined
+limits of cases that can run together. With `--allow-partial`, the bridge
+opens at most two phones at a time and can start with fewer phones if
+another job holds leases. CI checks all leased phones once before running
+tasks. Each case still has its own `max_concurrency`, timeout and results.
+Waiting for startup and preflight counts against that timeout. A case that
+times out leaves initialization running for the other cases.
+
+Each runnable attempt takes one slot before starting its Agent. After the
+Agent stops and the bridge releases the task route, any active case can
+reuse the slot. For example, a case capped at three can start with two and
+pick up a third phone when a task in another case finishes. The case log
+records the time each attempt waited for a phone as `slot_wait_ms`.
+Platform skips take no slots. Task routes include the run ID so cases can
+select the same task independently. The POSIX runner uses file locks in a
+private temporary directory to track each slot's Agent project and route.
+It confirms Agent shutdown before releasing the route. If either step fails
+or a worker dies, the next claimant retries the unfinished cleanup before
+reuse. Completed results survive cleanup failures. If cleanup still fails,
+the claimant tries another slot. If every slot fails cleanup, the attempt
+is skipped and CI marks the run incomplete.
+
+The shared bridge returns its leases to the service after the last MobileGym
+case finishes. Single-case runs keep their own bridge. ADB cases continue to
+reserve whole groups of emulators.
+
+Agent Experiment defaults to two phones and rejects requests above the
+service capacity. A full service with no leases acquired (HTTP 429) or a
+drain (HTTP 503 with `Retry-After`) triggers a retry within the startup
+budget. A draining service always releases partial allocations first. CI allows 20 minutes including a final minute for
+startup and cleanup. The CLI and WebUI default to a 200-second startup
+budget including up to 140 seconds for retries. Each create or reset request
+allows 185 seconds for queueing, browser work, cleanup and transport.
+Input and full-resolution screenshot deadlines are unchanged.
+A drain caps renewals at ten minutes from its start. Each replacement gets
+a fresh allocation budget (`--pool-retry-sec`), including retries for failed
+connections. The bridge advertises `setup_timeout_sec` in its health response
+so the runner can wait through a drain at the next episode boundary. A task
+in progress can still fail if the service restarts or a phone operation times out.
+
+The bridge reads the service commit from `/health` and reports it at setup.
+The runner records `mobilegym_commit` in each task's metrics. If a deployment
+changes the version between tasks, `manifest.json`, the summary and the HTML
+report list the distinct commits used in the run, separated by commas.
+
+CI marks a case with multiple task versions as incomplete and reports
+`mobilegym_version_mixed` in the job summary. The baseline gate discards
+all verdicts from that pass and includes the affected tasks in its usual
+retry. Regular Benchmark jobs rerun the affected case once within its
+original time limit. Only the replacement run is eligible for publication.
+If the retry also spans versions, the case remains incomplete. For each
+discarded regular attempt, the workflow artifact includes `manifest.json`,
+`results.jsonl` and `ci-case.log` under `runs/mixed-<run-id>-<attempt>/`.
+Single-case bridges also archive `mobilegym-env.log` there. Shared bridges
+keep one log for the batch under
+`runs/cli-services/mobilegym-<run-id-prefix>-pool/mobilegym-env.log`.
+Gate retries keep their original pass directories. If the first attempt
+spans two versions and the retry passes,
+the gate excludes the task from its list of flaky results.
+
+Agent Experiment applies the same rule across all agents. If two versions
+appear, it discards the comparison and reruns the entire paired schedule
+once. A second mixed pass leaves the experiment incomplete with no published
+comparison. Rejected attempts stay in separate `mixed-1` and `mixed-2`
+directories outside the current runs.
+
+Manual Benchmark runs with `validation_only` skip Langfuse telemetry and
+publication and require no Langfuse credentials. Agent and Judge credentials
+are still required. Inspect case logs and traces in the workflow artifact.
+
+Task wall time includes HTTP calls. Initial phone allocation precedes task timing.
+`--phone-api-timing` records client elapsed milliseconds and the service's
+`Server-Timing` in the bridge log. The difference includes transport,
+response transfer and scheduling. Compare identical actions to isolate that
+cost. Model inference, tool counts and verdicts can vary between runs.
+
+The screenshot provider requests JPEG directly from Chromium. For older
+services without the `jpeg_quality` capability, non-default JPEG quality
+uses lossless PNG and local conversion. Explicit PNG requests stay lossless.
+Mouse and keyboard provider calls request no post-action image. The Agent
+captures its own frames, while direct tools still return their usual results.
+
+For full-screen stability polling, the bridge checks the service's
+`stability_grid_v1` capability. Each supported poll takes a fresh CSS-sized
+sample on the phone service and sends a 40×80 brightness grid to the Agent.
+The bridge deducts time spent waiting for the phone from the polling budget.
+Queueing, lease renewal and the grid request share one deadline. An expired
+poll reports an unstable screen. If the service is still finishing that read,
+the next screenshot can retry a busy response for up to one second after
+cancellation. Older clients and services keep
+the full-frame path. Conditional waits, cropped regions, tap sequence guards,
+Agent observations and evaluation screenshots continue to request pixels.
+In timing logs, compare `/stability-grid` separately from `/screenshot`.
+
+## Connect GitHub Actions to the deployment host
+
+Deploy the persistent service using the MobileGym
+[service guide](https://github.com/AidenAI-IO/mobilegym/blob/main/service/README.md#operate-a-persistent-instance).
+Configure these settings in the Aico Link repository under **Settings → Secrets
+and variables → Actions**.
+
+- Set the variable `MOBILEGYM_PHONE_API_URL` to the API root reachable from
+  `aiden-hosted-02`, without `/v1`. Use a private address restricted to the runner
+  or an HTTPS endpoint with a trusted certificate. A loopback address works only
+  when the runner and service share the same host.
+- Set the secret `MOBILEGYM_API_KEY` to the service's client key. Keep deployment
+  credentials off the benchmark runner.
+
+From the runner, check that `GET /health` returns `api_version: 1` and that
+`GET /v1/capacity` succeeds with the client key. The service uses HTTP by
+default. Keep its port closed to the public internet.
+
+To verify a switch, dispatch Benchmark with `validation_only`, one repeat and
+`suites/mobilegym_scroll_regression.json`. Confirm the reported
+`mobilegym_commit` and that the leases are released. For a move, provision
+and check the new host before updating the URL and key between jobs. Keep the
+old host running until its last lease closes.
+
+## Test definitions
+
+Suites live in [benchmark/suites](../suites). The [Scroll Lab fixture](scroll_lab.json)
+contains the Chinese titles and previews from MobileGym's
+[`apps/ScrollLab/data/defaults.json`](https://github.com/AidenAI-IO/mobilegym/blob/d0549195beccbe08f963bf7758bef3a65fe3ac08/apps/ScrollLab/data/defaults.json)
+at `d0549195beccbe08f963bf7758bef3a65fe3ac08`. When the service reports a
+fixture digest, CI warns if it differs from the local copy. To check a different checkout,
+run `uv run python scripts/generate_mobilegym_scroll_sweep.py --check-source "$MOBILEGYM_CHECKOUT"`
+from `benchmark/`. This compares all titles and previews without writing files.
+When that data changes, update the revision here, set
+`MOBILEGYM_CHECKOUT` to the corresponding MobileGym checkout, regenerate the
+suites from `benchmark/` and review the diff.
 
 ```bash
-# The WebUI builds the MobileGym simulator and agent daemon images on demand.
-cd benchmark
-uv run python -m runner webui
+jq '[.items[] | {title: .title.zh, preview: .preview.zh}]' \
+  "$MOBILEGYM_CHECKOUT/apps/ScrollLab/data/defaults.json" > mobilegym/scroll_lab.json
+uv run python scripts/generate_mobilegym_scroll_sweep.py
 ```
 
-You can also start the environment and daemon from the CLI:
-
-```bash
-cd benchmark
-uv run python -m runner start-mobilegym-env --envs 5
-uv run python -m runner start-agent-daemon --environment-bridge-endpoint http://127.0.0.1:<bridge-port>
-uv run python -m runner run \
-  --suite suites/mobilegym_basic.json \
-  --agent-url http://127.0.0.1:<agent-port> \
-  --environment-url http://127.0.0.1:<bridge-port>
-```
-
-## 📁 Directory structure
-
-```text
-benchmark/mobilegym/
-├── README.md                       # This file
-├── bridge/                         # Bridge server (HTTP ↔ MobileGym env) ⭐
-│   ├── server.py                   # HTTP endpoints
-│   ├── episode.py                  # Episode state management
-│   ├── protocol.py                 # Protocol definitions
-│   └── actions.py                  # Action conversion
-├── docker/                         # MobileGym base image used by the WebUI/CLI
-│   ├── Dockerfile                  # mobilegym-base target
-│   └── README.md                   # Current Docker entry point documentation
-├── scripts/                        # Startup scripts ⭐
-│   ├── start_simulator.py          # Start the standalone simulator
-│   └── configure_daemon.py         # Configure the daemon bridge
-└── vendor/mobilegym/               # Upstream MobileGym (submodule)
-```
-
-**Removed components** (no longer needed):
-- ❌ `adapter/register.py` - agent registration
-- ❌ `adapter/aico_go_agent.py` - MobileGym Agent adapter
-- ❌ `scripts/run_aico.py` - MobileGym test framework entry point
-- ❌ `suites/*.yaml` - custom MobileGym suites (replaced by benchmark/suites/*.json)
-
-## 🎯 Test definitions
-
-All test tasks are defined in `benchmark/suites/*.json` using a unified format:
-
-```json
-{
-  "name": "mobilegym_basic",
-  "prompt_prefix": "You are controlling an Android emulator.",
-  "global_reset": {
-    "type": "agent_prompt",
-    "prompt": "Please reset the device to its initial state",
-    "timeout_sec": 30,
-    "clear_history_after": true
-  },
-  "tasks": [
-    {
-      "id": "clock_count_alarms",
-      "category": "device_operation",
-      "prompt": "Open the Clock app and tell me how many alarms there are.",
-      "description_for_judge": "The agent should open the Clock app and correctly report the number of alarms",
-      "rubric": [
-        {
-          "id": "opened_clock_app",
-          "check": "Post-screenshot shows the Clock app."
-        },
-        {
-          "id": "counted_alarms",
-          "check": "Final response reports the correct alarm count."
-        }
-      ],
-      "hard_assertions": {
-        "must_complete_within_sec": 120,
-        "min_tool_calls": 2,
-        "required_tools": ["screenshot", "touch_gesture"]
-      }
-    }
-  ]
-}
-```
+In `mobilegym_basic.json`, the alarm task checks the full simulator list length.
+The judge compares the reported total with all seven entries, including disabled
+alarms and entries scrolled out of view. Review the rubric if the fixture changes.
 
 Use `benchmark/suites/mobilegym_scroll_regression.json` for the two fixed
 Scroll Lab targets (positions 24 and 83). Final selection and irreversible
@@ -146,8 +226,8 @@ Use `benchmark/suites/mobilegym_touch_v1.json` for touch-control regressions on
 built-in apps: repeated presses of the same key whose visible effect is one
 character (Calculator 2 and the Phone dial pad), repeated delete presses, and
 recording stopwatch laps while the time display keeps changing. Calculator
-results are checked through `/state`; dial-pad digits and stopwatch laps live
-in page-local UI state, so those tasks are judged from the post-screenshot. The
+results, dial-pad digits, stopwatch pause state and lap count are checked
+through `/state`. The judge also reviews the action trace and screenshot. The
 stopwatch task starts from the home screen because opening Clock directly at
 `/` through the foreground setup leaves it on the redirect route, where tab
 transitions are rejected.
@@ -261,106 +341,6 @@ Limits: there is no Aico App screen to tap, so the Agent cannot bring the app to
 the foreground or grant a permission through the GUI. Whether the browser can
 render the page depends on the simulator's network access. iOS-only routes
 (PiP, BLE wake, Live Activity) are not simulated.
-
-## 🔧 Configuration
-
-### Environment Bridge mode
-
-Start the daemon with these command-line arguments:
-
-```bash
-go run cmd/daemon/main.go \
-  --config agent.toml \
-  --environment-bridge-mode \
-  --environment-bridge-endpoint http://localhost:8888 \
-  --benchmark-task-id cli-task
-```
-
-### Bridge environment variables
-
-Environment variables available when starting the simulator:
-
-- `MOBILEGYM_ENV_URL`: MobileGym web simulator URL (default: `http://localhost:4173`)
-- `AICO_BRIDGE_BIND_HOST`: Bridge bind address (default: `127.0.0.1`)
-- `AICO_BRIDGE_PORT`: Bridge port (automatically assigned by default)
-- `AICO_BRIDGE_PUBLIC_HOST`: Bridge public address (required for Docker)
-
-The Docker-published bridge is unauthenticated and is bound only to Docker's
-host-gateway interface on Linux (`docker network inspect bridge` gateway), so
-Agent containers can reach it without exposing it on every host interface.
-This binding does not restrict access to Agent workers: other containers on the
-same host may reach the control port, including automatically assigned ports.
-Use this setup only on a trusted benchmark host. It does not provide isolation
-from untrusted workloads sharing the Docker daemon.
-Docker Desktop on macOS and Windows keeps the binding on loopback. Set
-`AICO_MOBILEGYM_BRIDGE_BIND_HOST` to the address that `host.docker.internal`
-resolves to from Agent containers when the default lookup does not match it:
-a non-default Docker network, a daemon configured with `host-gateway-ip`, or
-Docker Desktop on Linux (use `127.0.0.1`).
-
-## ✅ Validation
-
-```bash
-# Check simulator health
-curl http://localhost:8888/health
-
-# Claim a task route
-curl -X POST http://localhost:8888/api/setup \
-  -H "Content-Type: application/json" \
-  -H "benchmark-task-id: cli-task" \
-  -d '{}'
-
-# Get a screenshot for the runner/judge
-curl -X POST http://localhost:8888/api/providers/screenshot \
-  -H "Content-Type: application/json" \
-  -H "benchmark-task-id: cli-task" \
-  -d '{"format": "jpeg", "quality": 80}'
-
-# Test an MNK provider operation
-curl -X POST http://localhost:8888/api/providers/mnk \
-  -H "Content-Type: application/json" \
-  -H "benchmark-task-id: cli-task" \
-  -d '{"operation":"click","click":{"x":500,"y":800,"button":"left","hold_ms":0}}'
-
-# Run a single test
-cd benchmark
-uv run python -m runner run \
-  --suite suites/mobilegym_basic.json \
-  --agent-url http://localhost:8080 \
-  --environment-url http://localhost:8888 \
-  --benchmark-task-id cli-task \
-  --no-judge  # Skip the judge for quick validation
-```
-
-## 📚 Related documentation
-
-- **Unified Tool API**: [bridge/TOOLS_API.md](bridge/TOOLS_API.md) ⭐ **New**
-- **Using Docker**: [docker/README.md](docker/README.md)
-- **Bridge protocol**: See the Python implementation in `bridge/`
-
-## 🐛 Troubleshooting
-
-### Simulator fails to start
-```bash
-# Check MobileGym dependencies
-pip install -r benchmark/mobilegym/vendor/mobilegym/bench_env/requirements.txt
-playwright install chromium
-```
-
-### Bridge connection fails
-```bash
-# Check bridge health
-curl http://localhost:8888/health
-```
-
-### Daemon cannot call device tools
-```bash
-# Verify daemon health
-curl http://localhost:8080/health
-
-# Verify the bridge tool catalog
-curl http://localhost:8888/api/tools
-```
 
 ## Input coverage and result interpretation
 

@@ -8,4 +8,8 @@ namespace aico {
 bool acquire_rockit_system();
 void release_rockit_system();
 
+// Frame Service opts in before starting its workers. Initialization is still
+// lazy; after the first successful acquire, only process exit tears down SYS.
+void retain_rockit_system_for_process();
+
 }  // namespace aico

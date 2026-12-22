@@ -174,8 +174,7 @@ func waitLiveActivity(t *testing.T, server *Server, id string, ok func(*LiveActi
 
 // A background task drives the Live Activity like a chat run, for the task's
 // whole lifecycle: a rerun after a goal update keeps one running activity
-// under the task's title, and a task cancelled while it waits for the
-// user settles the activity even though no run is active.
+// under the task's title, and a final request for help settles the activity.
 func TestBackgroundTaskActivity(t *testing.T) {
 	server := &Server{logger: newTestLogger()}
 	server.liveActivity = NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
@@ -211,16 +210,8 @@ func TestBackgroundTaskActivity(t *testing.T) {
 		t.Fatalf("rerun task = %#v", state)
 	}
 
-	// The run asks the user to take over and returns; cancelling then has no
-	// run to report through.
-	agenttask.UserActionHandlerFromContext(second.ctx)(agenttask.UserAction{Reason: "pay"})
-	activity.Event(task.ID, RunEvent{Type: "tool_result", ToolName: toolUserActionStep, Content: "Confirm the payment"})
-	second.done <- ""
-	waitLiveActivity(t, server, task.ID, func(s *LiveActivityState) bool { return s.Status == LiveActivityStatusNeedsApp })
-	if _, _, err := manager.Cancel(task.ID); err != nil {
-		t.Fatal(err)
-	}
-	waitLiveActivity(t, server, task.ID, func(s *LiveActivityState) bool { return s.Status == LiveActivityStatusCanceled })
+	second.done <- "Please confirm the payment on your phone."
+	waitLiveActivity(t, server, task.ID, func(s *LiveActivityState) bool { return s.Status == LiveActivityStatusCompleted })
 
 	// Without a Live Activity there is nothing to report to.
 	var disabled *BackgroundTaskActivity

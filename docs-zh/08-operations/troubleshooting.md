@@ -46,9 +46,13 @@ systemctl status aico-frame.service --no-pager
 frame_service_cli --socket /run/frame_service/frame_service.sock health
 ```
 
-即使没有 HDMI 信号源，服务也会有意让套接字处于就绪状态。此时 `health` 返回
-`state=RECOVERING`（或 `STARTING`），在收到帧之前无法截图；套接字不存在则说明服务或启动确实
-失败。之后接入 HDMI 时，采集管理器会自动重试并转为 `RUNNING`。
+空闲时服务报告 `RUNNING`，不会探测 HDMI。请查看 `active_capture_sessions`、`active_video_streams`
+以及有采集需求时 `latest_seq` 是否递增。会话期间 `RECOVERING` 可能表示信号源未就绪。
+没有会话时，接入 HDMI 后需重新请求截图。套接字不存在则说明服务或启动失败。
+
+`STALLED` 表示套接字仍可响应，但采集线程已阻塞至少 15 秒。若阻塞持续 30 秒，
+systemd 会重启 Frame Service。请在服务日志中查看 `capture worker stalled` 及其前面的
+最后一次操作。仅发送 UDS `restart` 请求无法解除厂商 SDK 内部的线程阻塞。
 
 ## Frame Service 不断重启
 
@@ -156,12 +160,6 @@ for task in "/proc/$pid"/task/*; do
   } >> /tmp/rk628-incident/frame-thread-stacks.txt 2>&1
 done
 cp /etc/aico_frame_service.conf /tmp/rk628-incident/
-awk '
-  /^\[advanced_settings\.hardware\.frame_service\]$/ { copy = 1 }
-  copy && /^\[/ && $0 !~ /^\[advanced_settings\.hardware\.frame_service\]$/ { exit }
-  copy { print }
-' /userdata/agent/agent.toml \
-  > /tmp/rk628-incident/frame-agent-config.txt 2>/dev/null || true
 ```
 
 不要对已经在超时的总线运行 `i2cdetect`、`i2cget` 或 `i2cdump`。这些命令会增加总线事务，可能

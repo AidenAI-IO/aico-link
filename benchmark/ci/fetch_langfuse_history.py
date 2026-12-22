@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from runner.metrics import FAILURE_CLASSES, FAILURE_STAGES
+from ci.run_case import mixed_mobilegym_run
 from ci.dashboard_metrics import DISTRIBUTION_FIELDS, DISTRIBUTION_SCORE_NAMES, distribution_score_name
 
 
@@ -23,6 +24,8 @@ REPORT_SCORE_NAMES = tuple(dict.fromkeys((
     "efficiency.cost_usd.p50", "efficiency.cost_usd.sum", "efficiency.total_tokens.sum",
     *DISTRIBUTION_SCORE_NAMES,
     "coverage.agent_eligible_attempts",
+    "observations.skill_read_device_cli.passed_tasks",
+    "observations.skill_read_device_cli.observed_tasks",
     "observations.skill_read_device_operator.passed_tasks",
     "observations.skill_read_device_operator.observed_tasks",
     "diagnostics.failure_stage_coverage", "diagnostics.failure_stage_coverage.classified",
@@ -247,8 +250,10 @@ def _record(*, metadata: dict[str, Any], run_id: str, timestamp: datetime,
         "workload_task_ids": metadata.get("workload_task_ids"),
         "execution_environment": metadata.get("execution_environment"),
         "skill_discovery": {
-            "read": scores.get("observations.skill_read_device_operator.passed_tasks"),
-            "observed": scores.get("observations.skill_read_device_operator.observed_tasks"),
+            "read": scores.get("observations.skill_read_device_cli.passed_tasks",
+                               scores.get("observations.skill_read_device_operator.passed_tasks")),
+            "observed": scores.get("observations.skill_read_device_cli.observed_tasks",
+                                   scores.get("observations.skill_read_device_operator.observed_tasks")),
         },
         "tasks": scores.get("capability.pass_at_1.total_tasks"),
         "eligible_tasks": scores.get("capability.pass_at_1.eligible_tasks"),
@@ -322,6 +327,8 @@ def _read_local_runs(runs_dir: Path | None, prefix: str | None, branch_filter: s
             continue
         if not (run_dir / "manifest.json").exists() and not (run_dir / "metrics.json").exists():
             # Image-preparation logs share the prefix but are not suite runs.
+            continue
+        if mixed_mobilegym_run(run_dir):
             continue
         try:
             artifacts = _load_run_artifacts(run_dir)

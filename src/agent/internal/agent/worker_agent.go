@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"aico-agent/internal/agent/compactor"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
@@ -126,14 +125,13 @@ func resolveWorkerTools(definitions []agenttask.Tool, registered []langtools.Too
 
 // workerToolRequiresDevice reports whether a registered runtime tool touches
 // exclusive device/GUI state and must serialize with the main device runtime.
-// Pure read-only, memory, skill, web, and handoff tools can run concurrently.
+// Aico playback uses a separate audio service, not the phone or GUI session.
 func workerToolRequiresDevice(name string) bool {
 	switch name {
-	case "recall_memory", "save_memory", "forget_memory",
+	case toolAicoStatus, "audio_volume", "recall_memory", "save_memory", "forget_memory",
 		"recall_session_chunks", "recall_device_memory", "inspect_episode",
 		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
-		"weather", "wikipedia", "web_scraper", "web_search",
-		"request_user_action":
+		"weather", "wikipedia", "web_scraper", "web_search":
 		return false
 	default:
 		return true
@@ -235,12 +233,13 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		logf = r.logger.Info
 		logf("worker run: task=%s kind=%s conversation=in-memory tools=%d device=%t", req.StreamScope.TaskID, task.Kind, len(tools), needsDevice)
 	}
-	if req.UserActionHandler != nil {
-		ctx = WithUserActionHandler(ctx, req.UserActionHandler)
-	}
 	cfg := r.ConfigSnapshot()
 	input := req.Input
-	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: task.SystemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
+	systemPrompt := task.SystemPrompt
+	if visible {
+		systemPrompt += "\n\n" + workerReportInstructions
+	}
+	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
 	tracked := &workerModel{Model: m, maxTokens: task.MaxTokens, logf: logf}
 	if episode != nil {
 		tracked.Model = &usageTrackingModel{inner: m, metrics: metrics}
@@ -249,7 +248,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if iterations <= 0 {
 		iterations = cfg.MaxIterations
 	}
-	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: task.SystemPrompt, Tools: tools}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
+	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
 	var recorder rejectionRecorder
 	for _, tool := range tools {
 		if r, ok := tool.(rejectionRecorder); ok {
@@ -289,10 +288,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if contextWindow := m.Spec().ContextWindow; contextWindow > 0 {
 		maxResponseTokens := workerOutputReservation(m, cfg, task.MaxTokens)
 		if usableInputBudget := toolResultUsableInputBudget(contextWindow, maxResponseTokens); usableInputBudget > 0 {
-			contextCompactor := compactor.NewCompactor(compactor.DefaultProtectRule, tracked)
-			if location, _, tzErr := loadConfiguredTimezone(cfg.TimezoneOrDefault()); tzErr == nil {
-				contextCompactor.Location = location
-			}
+			contextCompactor := newRunCompactor(cfg, m, tracked, metrics, nil)
 			contextBudget := newRunContextBudget(r, cfg, contextCompactor, nil, usableInputBudget, contextWindow)
 			contextBudget.ephemeral = true
 			loop.ContextBudgetGuard = contextBudget.guard

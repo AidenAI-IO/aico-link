@@ -260,6 +260,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 	if !hidCfg.PointerDirectTouch() {
 		pointerTrack = &pointerTracker{}
 	}
+	waitStable.pointer = pointerTrack
 	tools := map[string]langtools.Tool{
 		"keyboard_tap":           newPostActionStableScreenshotTool(keyboardTap, waitStable, screenshot, postActionScreenshotDelay, screenStable),
 		"mouse_move":             newPostActionStableScreenshotTool(&MouseMoveTool{mnkProvider: mnkProvider}, waitStable, screenshot, postActionScreenshotDelay, screenStable).(*postActionScreenshotTool).withPointerTracker(pointerTrack).withTurnedScreenGuard(screen),
@@ -269,6 +270,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 		"screenshot":             screenshot,
 		"wait_for_stable_screen": waitStable,
 		"audio_volume":           NewAudioVolumeTool(audioCfg.SocketOrDefault()),
+		toolAicoStatus:           AicoStatusTool{},
 		"shell": &ShellTool{execution: shellExecutionConfig{
 			proxy:              proxyCfg,
 			temporaryDirectory: toolOptions.shellTemporaryDirectory,
@@ -283,8 +285,6 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 	if toolOptions.waitForWakeupController != nil {
 		tools[toolWaitForWakeup] = NewWaitForWakeupTool(toolOptions.waitForWakeupController)
 	}
-	// Always register human handoff tool - no callback needed for non-blocking version
-	tools["request_user_action"] = NewHumanHandoffTool()
 
 	toolSet := &ToolSet{
 		tools:                        tools,

@@ -22,6 +22,63 @@ password is set. When no password is set, the disabled row prompts the user
 to set one first. In the companion app, going back from the terminal returns
 to the settings WebView that opened it.
 
+## Tailscale Remote Access
+
+On board profiles, **Advanced → Remote access** manages a separately running
+`aico-tailscale.service`. Enable LAN access and set a device password first,
+then select **Connect Tailscale** and open the authorization link. Install the
+Tailscale client on the viewing computer or phone and join the same tailnet.
+The page displays the board's IPv4 address, Agent and settings links, and the
+connection type of active peers (direct, DERP relay, or peer relay). Idle peers
+do not have an established path, so their connection type is not advertised.
+
+Use the displayed `http://100.x.y.z:8080/` Agent URL or
+`http://100.x.y.z/` settings URL. The tunnel encrypts traffic between devices.
+The device's existing LAN-access guard and device-password login still apply.
+DNS names are informational: the current DNS-rebinding protection accepts IP
+addresses and localhost, not MagicDNS hostnames. This first integration exposes
+HTTP URLs inside the encrypted tunnel. The existing local CA does not permit
+the Tailscale `100.64.0.0/10` address range, so it cannot provide valid remote
+HTTPS certificates. Browser features requiring a secure context, such as audio
+capture, need a separate trusted HTTPS integration.
+
+The integration uses TUN networking so HTTP, WebSockets, and WebRTC UDP
+media can share the overlay. It does not enable Tailscale SSH, subnet
+advertisements, exit nodes, accepted subnet routes, or Tailscale DNS management.
+The board does not modify netfilter rules; tailnet policy and the existing
+application guard control access. Tailnet policy should allow only the intended
+viewers to reach the board. The [video preview](frame-service.md#browser-video-preview)
+also requires policy access to the dynamically allocated UDP media ports.
+A direct path is preferable for interactive video; relay latency and bandwidth
+must be measured on the deployment network.
+
+**Disconnect** stops the daemon and disables autostart while keeping its device
+binding. Connecting again resumes the saved login without resetting the backend
+or opening a new authorization flow. While the daemon restores its profile,
+`NoState` is treated as initialization; interactive sign-in starts only after
+the daemon reports `NeedsLogin`. **Sign out of Tailscale** logs out before
+stopping the service; another
+connection requires authorization. Both actions can terminate the page's own
+remote connection. Disabling LAN access or clearing the device password also
+stops remote access. Re-enable it explicitly after restoring these prerequisites.
+An approved, enabled node reconnects after reboot. Nodes awaiting admin approval
+show that state instead of reporting that they are online.
+
+Debian application builds bundle the official static ARM Tailscale release,
+with version and SHA-256 pinned in
+[`container-install-tailscale.sh`](../../scripts/debian-apps/container-install-tailscale.sh).
+Only the Unix LocalAPI socket under `/run/aico-tailscale/` is exposed to the
+portal; daemon keys and the autostart marker stay in the root-only
+`/userdata/system/tailscale/` directory. They survive application updates and
+reboots, are excluded from normal configuration backups, and are erased by a
+factory reset. Login URLs are returned only to USB owners or authenticated
+administrators, are not cached, and are never passed in process arguments.
+
+System firmware must include `CONFIG_TUN=y` and `/dev/net/tun`. Updating only
+the business package cannot add missing kernel support; the page reports that
+a system firmware update is required. Native PC and Launcher profiles do not
+manage their host's Tailscale installation.
+
 ## Frontend Development
 
 The frontend uses React, TypeScript, Jotai and Vite. Build static assets with
@@ -218,7 +275,6 @@ separate from `[voice_settings.classic.stt].language`, which only configures spe
 | Ordinary settings: locale/prompts, iteration and context limits, screenshot retention, telemetry, log retention, notifications, Live Activity, quick-capture TTL | Published online for subsequent tasks/operations; shared managers keep their identity |
 | Model Settings: ordinary model/provider, credentials, endpoint, and model options | Wait for the current Agent task to finish, then replace the model client; subsequent tasks use the new settings even while a voice session remains open |
 | Components: input mode, STT/TTS/realtime voice and their provider credentials, audio/VAD, HID clients, capture backend, search, quick-capture GPIO, storage policies | Drain affected work, prepare replacements, and switch components without restarting Agent; HTTP and Phone Bridge remain alive |
-| `frame_service.keep_streamon` | Restart only `frame_service`, wait for its listening socket, then queue the Agent snapshot; capture is briefly unavailable |
 
 Existing exceptions remain: Android/non-Android USB pointer descriptor changes
 and `hid.keyboard_layout` need a device reboot. Other device-type changes can

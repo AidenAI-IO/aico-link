@@ -5,9 +5,9 @@
   "description": "Agent-driven phone control benchmark v1.",
   "trace_observations": [
     {
-      "id": "skill_read_device_operator",
-      "description": "Agent loaded device-operator via skill_read before operating the phone UI (informational only).",
-      "skill_name": "device-operator"
+      "id": "skill_read_device_cli",
+      "description": "Agent explicitly read device-cli during the task (informational only).",
+      "skill_name": "device-cli"
     }
   ],
   "prompt_prefix": "",
@@ -479,6 +479,7 @@
       "setup": {
         "type": "agent_prompt",
         "prompt": "回到桌面，选一个图标比较少的桌面页。",
+        "device_prepare": {"recipe": "mobilegym_sparse_home"},
         "timeout_sec": 30,
         "clear_history_after": true
       },

@@ -63,16 +63,6 @@ func realtimeProviderEnumOptions() []EnumOption {
 	return options
 }
 
-func realtimeBackendAgentVisibility() *VisibleRule {
-	conditions := []Condition{eq("agent.input_mode", "realtime")}
-	for _, descriptor := range realtimevoice.ProviderDescriptors() {
-		if descriptor.NoTaskUpdates {
-			conditions = append(conditions, ne("voice_model_providers.type", descriptor.Name))
-		}
-	}
-	return all(conditions...)
-}
-
 func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	descriptors := realtimevoice.ProviderDescriptors()
 	placeholders := make([]ConditionalPlaceholder, 0, len(descriptors))
@@ -81,11 +71,6 @@ func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 		value := descriptor.ModelPlaceholder
 		if field == "voice" {
 			value = descriptor.VoicePlaceholder
-			if descriptor.Name == realtimevoice.ProviderQwen {
-				placeholders = append(placeholders, placeholderWhen(value, provider,
-					in("voice_model_providers.model", "", realtimevoice.DefaultQwenRealtimeModel)))
-				value = realtimevoice.LegacyQwenRealtimeVoice
-			}
 		}
 		if value == "" {
 			continue
@@ -284,6 +269,9 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "model", Label: "Model", Widget: WidgetText,
 						Help:    "Select or enter the model name exposed by the configured provider.",
 						Default: defaults.Model.Model, Layout: "wide"},
+					{Key: "helper_model", Label: "Helper model", Widget: WidgetText,
+						Help:    "Handles routing, vision, memory and summaries. Choose a model with image and JSON support or leave blank to use the main model.",
+						Default: defaults.Model.HelperModel, Layout: "wide"},
 					{Key: "api_mode", Label: "Conversation API", Widget: WidgetSelect,
 						Help: "Choose the conversation wire protocol and who manages context. Local modes submit the transcript; provider modes continue from provider state.",
 						Enum: []EnumOption{
@@ -548,11 +536,6 @@ func ConfigMeta() ConfigMetadata {
 						Enum:        realtimeProviderEnumOptions(),
 						Default:     defaults.VoiceModel.Provider,
 						VisibleWhen: all(eq("agent.input_mode", "realtime"))},
-					{Key: "use_backend_agent", Label: "Use Backend Agent", Widget: WidgetBoolean,
-						Help:        "Enabled by default when the backend model has a credential. Uses the backend agent and exposes its communication tools. When disabled, the realtime model gets the runtime tools that the backend agent would otherwise use. Provider reasoning is unaffected. Hidden for providers that cannot deliver task updates.",
-						Default:     defaults.VoiceModel.UseBackendAgent,
-						Advanced:    true,
-						VisibleWhen: realtimeBackendAgentVisibility()},
 				},
 			},
 			{
@@ -561,16 +544,13 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "type", Label: "Realtime Provider Type", Widget: WidgetSelect,
 						Enum:    realtimeProviderEnumOptions(),
 						Default: defaults.VoiceModel.Provider},
-					// OpenAI is absent on purpose: Speko serves that upstream over WebRTC
-					// and every adapter here speaks WebSocket, so the option could only
-					// fail after spending a mint request. Select the standalone "OpenAI
-					// Realtime" provider type for a direct WebSocket session instead.
+					// Speko's WebRTC route is not the direct GPT-Live API.
 					{Key: "upstream_provider", Label: "Realtime Engine", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "google", Label: "Google Gemini Live"},
 							{Value: "xai", Label: "xAI Grok Voice"},
 						},
-						Help:        "Required Speko S2S engine. Select Google or xAI and set its Model. Automatic routing is disabled because it may select an unsupported WebRTC route. For OpenAI Realtime, select it as the provider type instead. No separate engine API key is needed here.",
+						Help:        "Required Speko S2S engine. Select Google or xAI and set its Model. Automatic routing is disabled because it may select an unsupported WebRTC route. For OpenAI GPT-Live, select it as the provider type instead. No separate engine API key is needed here.",
 						VisibleWhen: all(eq("voice_model_providers.type", "speko"))},
 					{Key: "agent_id", Label: "Speko Agent ID", Widget: WidgetText,
 						Help: "Optional Speko agent ID.", Advanced: true,
@@ -591,12 +571,15 @@ func ConfigMeta() ConfigMetadata {
 						Help:            "Realtime model ID (provider-specific).",
 						PlaceholderWhen: realtimeProviderPlaceholders("model")},
 					{Key: "workspace_id", Label: "DashScope Workspace ID", Widget: WidgetText,
-						Advanced:    true,
+						Help:        "Qwen Live requires a Beijing workspace ID and an API key from that workspace unless you provide a custom endpoint.",
 						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
 					{Key: "endpoint", Label: "WebSocket Endpoint", Widget: WidgetText, Layout: "wide",
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
 						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine"))},
+					{Key: "screen_video", Label: "Share connected screen", Widget: WidgetBoolean, Default: false,
+						Help:        "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
+						VisibleWhen: all(eq("voice_model_providers.type", realtimevoice.ProviderOpenAI), eq("voice_model_providers.model", realtimevoice.OpenAILiveVideoModel))},
 					{Key: "thinking_level", Label: "Thinking Level", Widget: WidgetSelect,
 						Enum: []EnumOption{
 							{Value: "", Label: "LOW (default)"},
@@ -608,14 +591,6 @@ func ConfigMeta() ConfigMetadata {
 						Help:        "Thinking depth for Gemini Live Extended Thinking models. Only applies to models that support thinking; other providers ignore it.",
 						Advanced:    true,
 						VisibleWhen: all(eq("voice_model_providers.type", "gemini"))},
-					{Key: "realtime_protocol", Label: "Realtime Protocol", Widget: WidgetSelect,
-						Enum: []EnumOption{
-							{Value: "", Label: "OpenAI GA (default)"},
-							{Value: "legacy", Label: "Legacy / Beta-compatible"},
-						},
-						Help:        "Use Legacy / Beta-compatible for OpenAI-compatible gateways that reject session.output_modalities or session.audio, such as MixRoute.",
-						Advanced:    true,
-						VisibleWhen: all(eq("voice_model_providers.type", "openai"))},
 					{Key: "base_url", Label: "Provider Base URL", Widget: WidgetText, Layout: "wide",
 						Help: "Optional provider API base URL; useful for Speko-compatible deployments or tests.", Advanced: true,
 						VisibleWhen: all(eq("voice_model_providers.type", "speko"))},
@@ -623,37 +598,9 @@ func ConfigMeta() ConfigMetadata {
 						Enum: []EnumOption{
 							{Value: "", Label: "Automatic"},
 							{Value: "cn-beijing", Label: "China (Beijing)"},
-							{Value: "ap-southeast-1", Label: "Singapore"},
 						},
 						Default: defaults.VoiceModel.Region, Advanced: true,
 						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
-					{Key: "turn_detection", Label: "Turn Detection", Widget: WidgetSelect,
-						Enum: []EnumOption{
-							// Listed first: an OpenAI-type provider shows its first choice as the default.
-							{Value: "semantic_vad", Label: "Semantic VAD", Providers: []string{"openai"}},
-							{Value: "server_vad", Label: "Server VAD"},
-							{Value: "smart_turn", Label: "Smart Turn", Providers: []string{"qwen"}},
-							{Value: "smart_turn_v2", Label: "Smart Turn v2", Providers: []string{"qwen"}},
-						},
-						Default: defaults.VoiceModel.TurnDetection, Advanced: true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai"))},
-					{Key: "turn_detection_threshold", Label: "Turn Detection Threshold", Widget: WidgetNumber,
-						Help: "Optional turn detection threshold; lower is more sensitive. Leave empty to use the provider default.", Placeholder: "0.5", Nullable: true, Advanced: true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai"), ne("voice_model_providers.turn_detection", "semantic_vad"))},
-					{Key: "turn_detection_silence_ms", Label: "Turn Detection Silence (ms)", Widget: WidgetNumber,
-						Help: "Optional server_vad silence duration before completing a turn. Leave empty to use the provider default.", Placeholder: "800", Advanced: true,
-						PlaceholderWhen: []ConditionalPlaceholder{placeholderWhen("500", eq("voice_model_providers.type", "openai"))},
-						VisibleWhen:     all(in("voice_model_providers.type", "qwen", "openai"), eq("voice_model_providers.turn_detection", "server_vad"))},
-					{Key: "turn_detection_eagerness", Label: "Turn Detection Eagerness", Widget: WidgetSelect,
-						Enum: []EnumOption{
-							{Value: "auto", Label: "Auto"},
-							{Value: "low", Label: "Low"},
-							{Value: "medium", Label: "Medium"},
-							{Value: "high", Label: "High"},
-						},
-						Default: "auto", Advanced: true,
-						Help:        "How quickly semantic_vad ends a turn. Low lets the user take their time; high replies sooner.",
-						VisibleWhen: all(eq("voice_model_providers.type", "openai"), eq("voice_model_providers.turn_detection", "semantic_vad"))},
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
 						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona.",
 						PlaceholderWhen: realtimeProviderPlaceholders("voice"),
@@ -673,14 +620,6 @@ func ConfigMeta() ConfigMetadata {
 						VisibleWhen: all(eq("agent.input_mode", "stt"), truthy("audio_archive.enabled"))},
 					{Key: "max_size_mb", Widget: WidgetNumber, Default: defaults.AudioArchive.MaxSizeMBOrDefault(),
 						VisibleWhen: all(eq("agent.input_mode", "stt"), truthy("audio_archive.enabled"))},
-				},
-			},
-			{
-				Name: "frame_service",
-				Fields: []FieldMeta{
-					{Key: "keep_streamon", Label: "Keep STREAMON", Widget: WidgetBoolean,
-						Default: defaults.FrameService.KeepStreamOn,
-						Help:    "Keep the RK628 CSI capture stream enabled between screenshots. This reduces screenshot latency but increases idle power consumption."},
 				},
 			},
 			{
@@ -799,14 +738,14 @@ func ConfigMeta() ConfigMetadata {
 						},
 						Default: defaults.Decision.ProviderOrDefault()},
 					{Key: "enabled", Label: "Enable decision model", Widget: WidgetBoolean, Default: false,
-						Help: "Fixed workflow checks ask the decision model and the main model at once; confident decision-model answers are used. Requires an API key."},
+						Help: "Fixed workflow checks ask the decision model and the helper model at once; confident decision-model answers are used. Requires an API key."},
 					{Key: "api_key", Label: "Decision model API key", Widget: WidgetText, Secret: true, Layout: "wide"},
 					{Key: "base_url", Label: "Decision model Base URL", Widget: WidgetText, Layout: "wide",
 						Default: defaults.Decision.BaseURLOrDefault()},
 					{Key: "model", Label: "Decision model", Widget: WidgetText,
 						Default: defaults.Decision.ModelOrDefault()},
 					{Key: "min_confidence", Label: "Minimum confidence", Widget: WidgetNumber,
-						Help:    "Answers below this confidence (0 to 1) are handed back to the main model.",
+						Help:    "Answers below this confidence (0 to 1) are handed back to the helper model.",
 						Default: defaults.Decision.MinConfidenceOrDefault()},
 				},
 			},

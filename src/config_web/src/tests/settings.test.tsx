@@ -342,9 +342,42 @@ it('saves a typed main model id through the combobox field', async () => {
   expect(JSON.stringify(app.model.store.get(app.model.modelHistory))).toContain('custom/saved');
   app.model.dispose();
 });
+it('sets and clears a helper from the main provider without changing the main model', async () => {
+  let config: Configuration = {
+    model: { provider: 'demo', model: 'main' },
+    model_providers: { demo: { type: 'openai' } },
+  };
+  const writes: unknown[] = [];
+  const app = setup(async (path, options) => {
+    if (path.startsWith('/api/models')) {
+      const record = new URL(path, 'http://board').searchParams.get('record');
+      return { models: record === 'demo' ? [{ id: 'fast' }] : [] };
+    }
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (options?.method === 'PATCH') {
+      const patch = JSON.parse(String(options.body)).config;
+      writes.push(patch);
+      config = { ...config, model: { ...config.model, ...patch.model } };
+    }
+    return { config, config_valid: true, apply: 'live' };
+  }, config);
+  app.props.route.path = '/model/main';
+  app.mount(<MainModelPage {...app.props} />);
+  await act(flush);
+  const field = screen.getByRole('combobox', { name: 'Helper model' });
+  expect(field.getAttribute('placeholder')).toBe('main');
+  fireEvent.focus(field);
+  fireEvent.click(screen.getByRole('option', { name: /fast/i }));
+  await act(flush);
+  fireEvent.change(field, { target: { value: '' } });
+  fireEvent.blur(field);
+  await act(flush);
+  expect(writes).toEqual([{ model: { helper_model: 'fast' } }, { model: { helper_model: null } }]);
+  app.model.dispose();
+});
 it('opens the selected account during a switch and saves a manual ID after catalog authentication fails', async () => {
   const config = {
-    model: { provider: 'old', model: 'saved-id' },
+    model: { provider: 'old', model: 'saved-id', helper_model: 'old-only' },
     model_providers: { old: { type: 'openai' }, next: { type: 'openai' } },
   };
   const writes: unknown[] = [];
@@ -384,7 +417,7 @@ it('opens the selected account during a switch and saves a manual ID after catal
   fireEvent.change(input, { target: { value: 'manual-id' } });
   fireEvent.blur(input);
   await act(flush);
-  expect(writes).toEqual([{ model: { provider: 'next', model: 'manual-id' } }]);
+  expect(writes).toEqual([{ model: { provider: 'next', model: 'manual-id', helper_model: null } }]);
   expect(app.props.navigate).toHaveBeenCalledWith('/model/main', { replace: true });
   app.model.dispose();
 });

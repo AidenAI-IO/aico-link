@@ -175,7 +175,7 @@ User messages, oldest first:
 ` + quoted.String()
 		callCtx, cancel := context.WithTimeout(ctx, memoryRequestJudgeTimeout)
 		defer cancel()
-		raw, err := llms.GenerateFromSinglePrompt(callCtx, model, prompt, llms.WithJSONMode(), llms.WithMaxTokens(64))
+		raw, err := llms.GenerateFromSinglePrompt(callCtx, workflowModel(model), prompt, llms.WithJSONMode(), llms.WithMaxTokens(64))
 		if err != nil {
 			return memoryRequestVerdict{}, err
 		}

@@ -76,14 +76,19 @@ def encode_screenshot(
 def encode_provider_frame(
     payload: bytes,
     *,
-    width: int,
-    height: int,
+    width: int | None = None,
+    height: int | None = None,
     pixel_format: str = "jpeg",
     backend: str = "mobilegym",
     seq: int = 1,
     source_width: int | None = None,
     source_height: int | None = None,
 ) -> dict[str, Any]:
+    if width is None or height is None:
+        dimensions = _image_dimensions(payload)
+        if dimensions is None:
+            raise ValueError("cannot determine screenshot dimensions")
+        width, height = dimensions
     source_width = int(source_width or width)
     source_height = int(source_height or height)
     return {
@@ -98,7 +103,7 @@ def encode_provider_frame(
             "crop_width": int(width),
             "crop_height": int(height),
             "pixel_format": pixel_format,
-            "stride": 0,
+            "stride": 8 * width if pixel_format == "luma_grid" else 0,
             "bytes": len(payload),
             "stale": False,
         },

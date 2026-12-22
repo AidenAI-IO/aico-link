@@ -101,7 +101,10 @@ func (r *Runtime) queueCoordinatePointerRecovery(pointer mnk.LivePointerProvider
 			unlock, err := r.lockRun(attempt)
 			if err == nil {
 				if r.configOperations.TryRLock() {
-					_ = r.recoverCoordinatePointer(attempt)
+					if release, _, _ := r.devicePermission.tryAcquire(""); release != nil {
+						_ = r.recoverCoordinatePointer(attempt)
+						release()
+					}
 					r.configOperations.RUnlock()
 				}
 				unlock()
@@ -163,9 +166,8 @@ func pointerCapabilities(runtime *Runtime, provider mnk.Provider) coordinatePoin
 		pinch: ok && pinch.SupportsLivePinch(), providerType: reflect.TypeOf(provider)}
 }
 
-// One connection owns one pressed contact. The run gate and configuration read
-// lock are held only during that contact (or a navigation action), never while
-// an idle viewer is connected. Both are released after independent cleanup.
+// One connection owns one pressed contact. Hold the run gate, configuration
+// lock and device permission through cleanup, never for an idle viewer.
 type coordinatePointerSession struct {
 	runtime        *Runtime
 	provider       mnk.Provider
@@ -190,7 +192,13 @@ func (s *coordinatePointerSession) acquire(ctx context.Context) error {
 		unlock()
 		return errors.New("device configuration is changing")
 	}
-	s.unlock = func() { s.runtime.configOperations.RUnlock(); unlock() }
+	release, _, _ := s.runtime.devicePermission.tryAcquire("")
+	if release == nil {
+		s.runtime.configOperations.RUnlock()
+		unlock()
+		return errors.New("device input is busy")
+	}
+	s.unlock = func() { release(); s.runtime.configOperations.RUnlock(); unlock() }
 	s.provider = mnkProviderFromRuntime(s.runtime)
 	if s.provider == nil {
 		s.release()

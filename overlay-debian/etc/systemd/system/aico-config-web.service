@@ -14,7 +14,6 @@ Type=simple
 EnvironmentFile=/etc/aico_boot.conf
 EnvironmentFile=/run/aico/system.env
 Environment=AICO_AGENT_INIT_SCRIPT=/usr/lib/aico/aico-agent-control
-Environment=AICO_FRAME_SERVICE_INIT_SCRIPT=/usr/lib/aico/aico-frame-control
 Environment=AICO_WIFI_PROXY_INIT_SCRIPT=/usr/lib/aico/aico-wifi-proxy-control
 Environment=AICO_ENV_RUN_BIN=/usr/lib/aico/aico-managed-env-run
 ExecCondition=/usr/lib/aico/aico-feature-enabled ENABLE_CONFIG_WEB

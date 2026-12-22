@@ -14,6 +14,7 @@ sidebar_position: 3
 | --- | --- | --- |
 | `GET` | `/api/tools` | 列出 HTTP 可见的工具，包括说明、输入模式、示例和 HTTP 绑定 |
 | `POST` | `/api/tools/{tool_name}` | 调用指定的工具 |
+| `POST` | `/api/device-cli/wait` | 独立条件等待，例如 `["wait","--change","1500"]`。从第一帧新样本开始轮询，在输出中返回 `changed`、`stable`、`timed_out`、`elapsed_ms`、`samples` 和可选的 `reason`。普通等待在本地执行。 |
 | `POST` | `/api/device-cli/drag` | 在控制器上执行完整拖动或分步拖动的起始动作。独立 CLI 发送 JSON 数组，如 `["drag","100","250","800","900"]` 或 `["drag-start","100","250"]`。 |
 | `POST` | `/api/device-cli/type` | 通过 JSON 参数数组执行 `type --at`，如 `["type","--at","500","650","Hello"]`：点按编辑框，等待其稳定（最多 1 秒），再按不带 `route` 的 `enter_text` 路径输入文本。 |
 | `POST` | `/api/device-cli/app` | 通过 JSON 参数数组执行 App 命令，如 `["app","clipboard","read"]`。App 输入要求 `app_connected`、`app_fgs_enabled` 或 `app_pip_enabled` 至少有一项为真。支持的 App 数据操作还可在 iOS 后台使用 BLE Wake，或使用可用的返回入口。 |
@@ -105,7 +106,7 @@ HTTP 目录在运行时根据已注册的 Agent 自有工具生成。它可能�
 - 当一个名义上平台专用的命名空间存在可移植的子集时，在其他平台上只暴露该子集，而不是完全隐藏该命名空间；例如非 Android 平台的 `keyboard_tap` 可以只列出媒体键 `KEYCODE_*` 中的音量、媒体、截图和亮度别名。
 - 每当引入某个工具或在平台分组之间移动工具时，为 `AgentToolsForPlatform`、`Runtime.availableTools()` 或平台专用的工具 schema 添加针对性的测试。
 
-影响 HID 的工具调用一旦被接受，其执行就独立于客户端套接字，并有五分钟的服务端超时。当客户端通过 USB ECM 连接开发板时，这一点很重要：挂载或卸载 iOS 键盘会让 USB 复合设备短暂重新枚举，并可能断开 HTTP 连接，但工具会继续运行，并在结束时仍然卸载键盘。如果响应套接字已丢失，调用方可能需要重新连接并观察结果屏幕。这适用于键盘、指针/触摸、复合文本/搜索，以及可能参与串行化 HID 流程的快捷操作工具。在一次 HTTP 调用内，第一个键盘操作会挂载键盘，后续操作复用它；触摸输入不会卸载键盘。各次独立的 HTTP 调用各自管理自己的键盘作用域。其他 HTTP 工具保留正常的客户端取消行为。
+影响 HID 的工具调用一旦被接受，其执行就独立于客户端套接字，并有五分钟的服务端超时。当客户端通过 USB ECM 连接开发板时，这一点很重要：挂载或卸载 iOS 键盘会让 USB 复合设备短暂重新枚举，并可能断开 HTTP 连接，但工具会继续运行，并在结束时仍然卸载键盘。如果响应套接字已丢失，调用方可能需要重新连接并观察结果屏幕。这适用于键盘、指针/触摸、复合文本/搜索，以及可能参与串行化 HID 流程的快捷操作工具。复合工具在首次发送 HID 输入时挂载键盘，同一次调用内的后续操作复用它。独立键盘请求结束后会卸载键盘，独立的底层触控和媒体键请求不会挂载键盘。其他 HTTP 工具保留正常的客户端取消行为。
 
 HTTP 目录采用单独的策略。它会连同 `args_schema` 一起暴露已注册的操作类工具和专用工具，但以下工具永远不会通过默认的 HTTP 工具 API 列出或调用：
 
@@ -129,6 +130,10 @@ Android 可见 UI 回退流程从记住的启动器搜索入口开始，首次�
 ```bash
 curl http://127.0.0.1:8080/api/tools
 
+curl -X POST http://127.0.0.1:8080/api/tools/aico_status \
+  -H 'Content-Type: application/json' \
+  -d '{"input":{}}'
+
 curl -X POST http://127.0.0.1:8080/api/tools/shell \
   -H 'Content-Type: application/json' \
   -d '{"input":{"command":"pwd"}}'
@@ -145,6 +150,8 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
   -H 'Content-Type: application/json' \
   -d '{"input":{"location":"Shanghai"}}'
 ```
+
+`aico_status` 无需参数，返回的是 Aico Link 控制器本身的硬件资源状态，而不是所连接手机或电脑的状态。它与 Web UI 的 **Hardware resources** 面板共用数据源，提供电池电量、电压和充电状态、Wi-Fi 地址和收发速率（字节/秒）、CPU 和 NPU 利用率，以及内存、CMA 和磁盘使用情况。每次调用会以约 250 毫秒的间隔对 CPU 和 Wi-Fi 计数器采样两次。无法获取的读数为 `null`，不影响其他读数。
 
 成功的 `screenshot` 输出通常包含 `width`、`height`、`format`、`size` 以及 base64 编码的 JPEG `data`。
 `screenshot` 接受可选的 `{"grounding":true}`；不传时，无论 UI Grounding 设置如何，截图都是普通截图。当 `ui_grounding_enabled` 开启时（默认），`touch_gesture`、`keyboard_tap`、`quick_action`、`mouse_move`、`mouse_scroll`、`enter_text`、`open_app` 和 `open_url` 的操作后截图也会以同样方式进行 grounding。此时 Agent 会在截图上运行 UI-DETR 组件检测器（参见 [UI grounding](ui-grounding.md)），在返回的图像上绘制带编号的 Set-of-Mark 框，并添加一个 `grounding` 对象 `{"elements":[{"id":1,"center":[x,y],"box":[x1,y1,x2,y2]},...]}`，使用 0-1000 归一化坐标（即 `touch_gesture` 接受的单位），最多 50 个元素，按检测器得分从高到低排列。`action_output` 保持为 `ok`。低分、重复以及与屏幕等大的框会被排除，因此某些控件可能不会被标注。如果检测失败，会返回普通截图，并由 `grounding.error` 给出原因；在没有检测器的设备上，错误会说明 grounding 不可用。

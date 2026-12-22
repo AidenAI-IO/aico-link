@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,22 +17,263 @@ import (
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	streamcontract "aico-agent/internal/stream"
 
 	"github.com/gorilla/websocket"
+	"github.com/tmc/langchaingo/llms"
 )
+
+type delegationTestModel struct {
+	model.Model
+	answer func(string) string
+}
+
+func (m delegationTestModel) Spec() model.ModelSpec { return model.ModelSpec{} }
+
+func (m delegationTestModel) GenerateContent(_ context.Context, input []llms.MessageContent, _ ...llms.CallOption) (*llms.ContentResponse, error) {
+	text := input[len(input)-1].Parts[0].(llms.TextContent).Text
+	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: m.answer(text)}}}, nil
+}
 
 // Neither kind of commentary requires a user message, a tool call, or
 // an explicit response.create.
-func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
-	previous := decideRealtimeInterruptedResult
-	decideRealtimeInterruptedResult = func(context.Context, *agent.Runtime, string, string) agent.InterruptedReportVerdict {
-		return agent.InterruptedReportWanted
+func TestLiveNotificationsAndTaskDelivery(t *testing.T) {
+	for _, provider := range []string{"moss", "qwen", "openai"} {
+		t.Run(provider, func(t *testing.T) { testLiveTaskDelivery(t, provider) })
 	}
-	defer func() { decideRealtimeInterruptedResult = previous }()
+}
+
+func TestRealtimeFunctionDelegation(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	tasks.Suspend() // Hold the goal in the queue across all three calls.
+	t.Cleanup(tasks.Close)
+	busyTestTasks = tasks
+	sink := &lockedSemanticSink{}
+	busyTestSemanticSink = sink
+	t.Cleanup(func() { busyTestTasks, busyTestSemanticSink = nil, nil })
+	router := &delegationTestModel{answer: func(input string) string {
+		var state struct {
+			Request    realtimevoice.Delegation    `json:"request"`
+			Candidates []agent.DelegationCandidate `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(input), &state); err != nil {
+			t.Error(err)
+			return ""
+		}
+		switch state.Request.Objective {
+		case "open it":
+			if len(state.Request.Context) != 1 || state.Request.Context[0].Content != "Settings" {
+				t.Error("missing provider context")
+			}
+			return `{"actions":[{"action":"create","kind":"gui","task":"open Settings"}]}`
+		case "change", "stop":
+			if len(state.Candidates) != 1 {
+				t.Errorf("missing previous goal: %s", input)
+				return ""
+			}
+			target := state.Candidates[0]
+			if state.Request.Objective == "change" && target.Goal == "open Settings" {
+				return `{"actions":[{"action":"update","task_id":"` + target.ID + `","task":"open Maps"}]}`
+			}
+			if state.Request.Objective == "stop" && target.Goal == "open Maps" {
+				return `{"actions":[{"action":"cancel","task_id":"` + target.ID + `"}]}`
+			}
+		}
+		t.Errorf("unexpected helper input: %s", input)
+		return ""
+	}}
+	s, bridge, done := startBusyTestSessionWithRouter(t, 5*time.Second, false, nil, 0,
+		realtimevoice.Capabilities{ExplicitToolContinuation: true}, router)
+	chat := busyTestRequest(t, s, bridge, done, "user-turn")
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+	send := func(id, name, arguments string) {
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: id, Name: name, Arguments: arguments}
+	}
+	send("old", "create_agent_task", `{"task":"must not run"}`)
+	send("empty", "delegate", `{"objective":" "}`)
+	send("one", "delegate", `{"objective":"open it","context":"Settings","kind":"background"}`)
+	send("one", "delegate", `{"objective":"duplicate"}`)
+	send("two", "delegate", `{"objective":"change"}`)
+	send("three", "delegate", `{"objective":"stop"}`)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r"}
+	for range 5 {
+		select {
+		case <-s.toolResults:
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing function receipt")
+		}
+	}
+	select {
+	case <-s.created:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing explicit continuation")
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reply"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reply"}
+	requireBusyEvent(t, chat, agent.RealtimeChatEventDone)
+	outstanding := tasks.Outstanding()
+	if len(outstanding) != 1 || outstanding[0].Status != agenttask.StatusCancelled ||
+		outstanding[0].Prompt != "open Maps" || outstanding[0].Kind != agenttask.KindGUI {
+		t.Fatalf("unexpected tasks: %+v", outstanding)
+	}
+	receipts := map[string]streamcontract.EventKind{}
+	for _, e := range sink.snapshot() {
+		if e.Kind == streamcontract.EventToolCompleted || e.Kind == streamcontract.EventToolFailed {
+			receipts[e.CallID] = e.Kind
+		}
+	}
+	if len(receipts) != 5 || receipts["old"] != streamcontract.EventToolFailed || receipts["empty"] != streamcontract.EventToolFailed ||
+		receipts["one"] != streamcontract.EventToolCompleted || receipts["two"] != streamcontract.EventToolCompleted || receipts["three"] != streamcontract.EventToolCompleted {
+		t.Fatalf("unexpected function receipts: %v", receipts)
+	}
+}
+
+func TestRealtimeFunctionProgressWaitsForIdleWithoutRequestingResponse(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported, finish := make(chan struct{}), make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
+		report := agenttask.StepRecorderFromContext(ctx)
+		report(agenttask.ProgressStep("Searching records"))
+		report(agenttask.ProgressStep("Checking shipment"))
+		close(reported)
+		select {
+		case <-finish:
+			return "Order shipped", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}))
+	t.Cleanup(tasks.Close)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	busyTestTasks = tasks
+	t.Cleanup(func() { busyTestTasks = nil })
+	router := &delegationTestModel{answer: func(string) string {
+		return `{"actions":[{"action":"create","kind":"gui","task":"find my order"}]}`
+	}}
+	s, bridge, done := startBusyTestSessionWithRouter(t, 5*time.Second, false, nil, 0,
+		realtimevoice.Capabilities{ExplicitToolContinuation: true}, router)
+	chat := busyTestRequest(t, s, bridge, done, "order")
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "call"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "call", CallID: "fc", Name: "delegate", Arguments: `{"objective":"find my order"}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "call"}
+	wait := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case err := <-done:
+			t.Fatalf("session ended waiting for %s: %v", what, err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	wait(s.toolResults, "delegate receipt")
+	wait(s.created, "tool continuation")
+	wait(reported, "Worker progress")
+	changed := q.Subscribe()
+	if pending := q.ListPending(); len(pending) != 1 || pending[0].Kind != agenttask.EventProgress || s.countTexts("shipment") != 0 {
+		t.Fatalf("progress interrupted the continuation: pending=%v text=%q", pending, s.lastText())
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "ack"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "ack"}
+	requireBusyEvent(t, chat, agent.RealtimeChatEventDone)
+	wait(changed, "progress acknowledgement")
+	if s.countTexts("Searching records") != 0 || s.countTexts("Checking shipment") != 1 || !strings.Contains(s.lastText(), "status=running") {
+		t.Fatalf("expected only the latest running milestone, got %q", s.lastText())
+	}
+	if len(s.created) != 0 || len(s.toolResults) != 0 || len(q.ListPending()) != 0 {
+		t.Fatal("progress requested a response, repeated the receipt or remained pending")
+	}
+	close(finish)
+	wait(s.created, "final result response")
+	if !strings.Contains(s.lastText(), "Order shipped") || s.countTexts("Checking shipment") != 1 {
+		t.Fatalf("unexpected final result: %q", s.lastText())
+	}
+}
+
+func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	tasks.Suspend()
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	model := delegationTestModel{answer: func(input string) string {
+		if strings.Contains(input, "end navigation") {
+			return `{"actions":[{"action":"create","task":"stop navigation"}]}`
+		}
+		if strings.Contains(input, "replace Maps") {
+			return `{"actions":[{"action":"cancel","task_id":"` + tasks.Active()[0].ID + `"},{"action":"create","kind":"gui","task":"open Settings"}]}`
+		}
+		if len(tasks.Active()) > 0 {
+			return `{"actions":[]}`
+		}
+		return `{"actions":[{"action":"create","kind":"gui","task":"open Maps"}]}`
+	}}
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	defer runtime.Close()
+	d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	enqueue := func(ctx context.Context, id string) {
+		call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"open Maps"}`, CallID: id}
+		call.Delegation = functionDelegation(call, "turn")
+		startRealtimeToolCall(ctx, &d, call, nil, &wg)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	enqueue(ctx, "withdrawn")
+	enqueue(ctx, "queued-withdrawn")
+	enqueue(t.Context(), "kept")
+	// Even a valid decision already returned by the model must be discarded.
+	first := <-d.results
+	cancel()
+	if end, receipt, err := d.apply(&wg, first); err != nil || end || receipt != nil || len(tasks.Active()) != 0 {
+		t.Fatal("withdrawal started work or returned a function result")
+	}
+	_, receipt, err := d.apply(&wg, <-d.results)
+	if err != nil || receipt == nil || receipt.call.CallID != "kept" || receipt.isError || len(tasks.Active()) != 1 {
+		t.Fatalf("next delegation lost: %+v, %v", receipt, err)
+	}
+	if strings.Contains(receipt.output, tasks.Active()[0].ID) || strings.Contains(receipt.output, "open Maps") {
+		t.Fatal("function receipt exposed the Worker ID or rewritten prompt")
+	}
+	enqueue(t.Context(), "repeat")
+	end, receipt, err := d.apply(&wg, <-d.results)
+	if err != nil || end || receipt == nil || receipt.isError || receipt.created != nil || receipt.output != `{"status":"noop"}` || len(tasks.Active()) != 1 {
+		t.Fatalf("repeated request should receive a neutral receipt: %+v, %v", receipt, err)
+	}
+	guiID := tasks.Active()[0].ID
+	call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"end navigation"}`, CallID: "append"}
+	call.Delegation = functionDelegation(call, "turn")
+	startRealtimeToolCall(t.Context(), &d, call, nil, &wg)
+	_, receipt, err = d.apply(&wg, <-d.results)
+	if err != nil || receipt == nil || receipt.isError || receipt.created != nil || !strings.Contains(receipt.output, `"action":"update"`) {
+		t.Fatalf("appended goal should return an update, not a second creation: %+v, %v", receipt, err)
+	}
+	if active := tasks.Active(); len(active) != 1 || active[0].ID != guiID || !strings.Contains(active[0].Prompt, "open Maps") || !strings.Contains(active[0].Prompt, "stop navigation") {
+		t.Fatalf("queued GUI goal was not extended: %+v", active)
+	}
+	call = realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"replace Maps"}`, CallID: "replace"}
+	call.Delegation = functionDelegation(call, "turn")
+	startRealtimeToolCall(t.Context(), &d, call, nil, &wg)
+	_, receipt, err = d.apply(&wg, <-d.results)
+	if err != nil || receipt == nil || receipt.isError || receipt.created == nil || receipt.created.Prompt != "open Settings" ||
+		len(tasks.Active()) != 1 || tasks.Active()[0].ID != receipt.created.ID || !strings.Contains(receipt.output, `["cancel","create"]`) ||
+		strings.Contains(receipt.output, "task_") || strings.Contains(receipt.output, "Settings") {
+		t.Fatalf("expected one private, combined receipt linking the replacement: %+v, %v", receipt, err)
+	}
+}
+
+func testLiveTaskDelivery(t *testing.T, provider string) {
 	connected := make(chan *websocket.Conn, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var upgrader websocket.Upgrader
@@ -44,10 +287,39 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	cfg.ConfigDir = t.TempDir()
 	cfg.Locale = "zh-CN"
 	cfg.InputMode = "realtime"
-	cfg.VoiceModel = agent.VoiceModelConfig{Provider: "moss", Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), APIKey: "test"}
+	cfg.VoiceModel = agent.VoiceModelConfig{Provider: provider, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http"), APIKey: "test"}
 	cfg.Audio = agent.AudioConfig{Backend: "audio_service", Socket: busyTestAudio(t), SampleRate: 16000, Channels: 1, BitWidth: 16}
-	runtime := agent.NewRuntimeWithDeps(cfg, nil, nil, nil, agent.NewSkillIndex())
+	model := delegationTestModel{answer: func(input string) string {
+		if strings.Contains(input, "wrap up our chat") {
+			return `{"actions":[{"action":"end_conversation"}]}`
+		}
+		if strings.Contains(input, "Open Bilibili") {
+			return `{"actions":[{"action":"create","task":"Open Bilibili","kind":"gui"}]}`
+		}
+		if !strings.Contains(input, "prepare report") || !strings.Contains(input, "use last month") {
+			t.Errorf("missing objective or conversation: %s", input)
+		}
+		return `{"actions":[{"action":"create","task":"prepare last month's report","kind":"background"}]}`
+	}}
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
 	defer runtime.Close()
+	// Reopen a persisted conversation. Neither the restored question nor
+	// the old outcome should trigger a new response or commentary append.
+	setup, _ := realtimeSessionSetup(cfg, runtime, nil, false)
+	if err := runtime.PrepareUserContext(setup.Instructions); err != nil {
+		t.Fatal(err)
+	}
+	history, err := agent.InitializeContextManager(setup.Instructions, agentpath.UserContextManagerSessionFolder(cfg.ConfigDir), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := history.AppendMessages([]messages.Message{
+		{Role: messages.MessageRoleUser, Content: "previous question"},
+		{Role: messages.MessageRoleAssistant, Content: "previous answer"},
+		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates([]agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtime.VoiceNotificationSink().Publish(context.Background(), agent.VoiceNotificationEvent{
 		Code: "storage", Severity: agent.SeverityWarning, State: agent.VoiceNotificationActive, DedupeKey: "storage:device",
 	}); err != nil {
@@ -57,16 +329,51 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := agenttask.NewManager(staticTaskRunner{result: "report ready"})
+	finishReport := make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		if prompt == "Open Bilibili" {
+			observation, ok := agenttask.TaskObservationFromContext(ctx)
+			if !ok || observation.Task.Kind != agenttask.KindGUI {
+				t.Error("app launch was not routed to a device Worker")
+			}
+			return "Bilibili is open.", nil
+		}
+		if prompt == "prepare last month's report" {
+			agenttask.StepRecorderFromContext(ctx)(agenttask.Step{Kind: "progress", Detail: "Found the records."})
+			select {
+			case <-finishReport:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return "report ready", nil
+	}))
 	defer tasks.Close()
 	if err := tasks.SetDeliveryQueue(q); err != nil {
 		t.Fatal(err)
 	}
+	taskEvents := &lockedSemanticSink{}
+	tasks.SetEventSink(taskEvents)
 	signals := make(chan os.Signal, 1)
 	done := make(chan error, 1)
-	sink := &lockedSemanticSink{}
+	waitForDelivery := func() {
+		t.Helper()
+		timeout := time.After(2 * time.Second)
+		for {
+			changed := q.Subscribe()
+			if len(q.ListPending()) == 0 {
+				return
+			}
+			select {
+			case <-changed:
+			case <-timeout:
+				t.Fatal("commentary was not settled without playback")
+			}
+		}
+	}
+	bridge := newRealtimeChatBridge()
 	go func() {
-		done <- runRealtimeSessionWithSink(cfg, signals, runtime, tasks, sink, nil)
+		done <- runRealtimeSessionWithSink(cfg, signals, runtime, tasks, nil, nil, bridge)
 		close(done)
 	}()
 	defer func() {
@@ -80,11 +387,16 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("session ended: %v", err)
 	case <-time.After(3 * time.Second):
-		t.Fatal("Moss did not connect")
+		t.Fatalf("%s did not connect", provider)
 	}
 	send := func(action string, data map[string]any) {
 		t.Helper()
-		if err := conn.WriteJSON(map[string]any{"action": action, "data": data}); err != nil {
+		frame := map[string]any{"action": action, "data": data}
+		if provider != "moss" {
+			frame = data
+			frame["type"] = action
+		}
+		if err := conn.WriteJSON(frame); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,100 +415,658 @@ func TestMossVoiceNotificationsAndTaskDelivery(t *testing.T) {
 			if err := json.Unmarshal(body, &frame); err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasPrefix(frame["action"].(string), "playback.") {
+			action, _ := frame["action"].(string)
+			if provider != "moss" {
+				action, _ = frame["type"].(string)
+			}
+			if strings.HasPrefix(action, "playback.") || action == "session.input_audio.append" {
 				continue
 			}
-			if frame["action"] != want {
+			if action != want {
 				t.Fatalf("expected %s, got %s", want, body)
 			}
 			return frame
 		}
 	}
-	next("attach_session")
-	send("session_attached", map[string]any{"session_id": "test"})
-	next("session.update")
-	send("session.updated", nil)
-	next("mic_state")
+	var completed, running any
+	checkInstructions := func(session map[string]any) {
+		t.Helper()
+		descriptor, _ := realtimevoice.LookupProviderDescriptor(provider)
+		instructions, _ := session["instructions"].(string)
+		if !strings.HasPrefix(instructions, cfg.RealtimeInstructions(descriptor, false)) || !strings.Contains(instructions, "flight CA1234") || strings.Contains(instructions, "private_id") {
+			t.Fatalf("%s did not receive localized instructions and a private outcome: %s", provider, instructions)
+		}
+		turns := instructions
+		if provider == "openai" {
+			turns = realtimeToolJSON(session["input"])
+			if strings.Contains(turns, "CA1234") || strings.Contains(instructions, "previous question") {
+				t.Fatal("GPT-Live mixed the reference and the delegation transcript")
+			}
+		}
+		if !strings.Contains(turns, "previous question") || !strings.Contains(turns, "previous answer") {
+			t.Fatalf("%s did not restore the previous exchange", provider)
+		}
+	}
+	if provider != "moss" {
+		setup, ready := "session.start", "session.started"
+		if provider == "qwen" {
+			setup, ready = "session.update", "session.updated"
+			send("session.created", map[string]any{"session": map[string]string{"id": "initial"}})
+		}
+		start := next(setup)["session"].(map[string]any)
+		checkInstructions(start)
+		if start["tools"] != nil || start["delegation"].(map[string]any)["type"] != "client" {
+			t.Fatalf("invalid Live setup: %v", start)
+		}
+		send(ready, map[string]any{"session": map[string]any{"id": "live", "delegation": start["delegation"]}})
+	} else {
+		completed, running = "completed", "in_progress"
+		if got := next("attach_session")["delegation"].(map[string]any)["type"]; got != "client" {
+			t.Fatalf("delegation = %v", got)
+		}
+		send("session_attached", map[string]any{"session_id": "test", "delegation": "client"})
+		session := next("session.update")["session"].(map[string]any)
+		if session["tools"] != nil {
+			t.Fatal("Moss advertised foreground tools")
+		}
+		checkInstructions(session)
+		send("session.updated", nil)
+		next("mic_state")
+	}
 	accept := func(want string) {
 		t.Helper()
 		frame := next("session.commentary.append")
 		eventID, _ := frame["event_id"].(string)
-		if eventID == "" || len(eventID) > 256 || frame["content"] != want || frame["status"] != "completed" || frame["delegation_id"] != nil {
+		if eventID == "" || len(eventID) > 256 || frame["content"] != want || frame["status"] != completed || frame["delegation_id"] != nil {
 			t.Fatalf("unexpected commentary: %v", frame)
 		}
-		send("session.commentary.appended", map[string]any{"client_event_id": eventID})
 	}
-	announce := func(id, want string) {
-		t.Helper()
-		accept(want)
-		send("response.created", map[string]any{"run_id": id})
-		send("response.audio.context", map[string]any{"run_id": id, "chunk_id": "chunk-" + id})
-		if err := conn.WriteMessage(websocket.BinaryMessage, make([]byte, 6400)); err != nil {
+	// No append receipts or audio. The provider can be busy speaking and
+	// still accept separate events without a local batching window.
+	accept("另外提醒一下，设备存储空间不足。")
+	if provider == "moss" {
+		// A farewell transcript alone must not close the session.
+		send("input.transcript.done", map[string]any{"text": "goodbye"})
+		send("response.created", map[string]any{"run_id": "busy"})
+	} else if provider == "openai" {
+		send("session.output_transcript.delta", map[string]any{"delta": "Hello", "start_ms": 0, "end_ms": 100})
+	}
+	const full = "First sentence. Second sentence. Third sentence.\nSee [details](/share/report.txt)."
+	tasks.PublishScheduledResult(q, agenttask.Task{ID: "one", Status: agenttask.StatusCompleted, Result: full})
+	tasks.PublishScheduledResult(q, agenttask.Task{ID: "two", Status: agenttask.StatusCompleted, Result: "Second report."})
+	accept(full)
+	accept("Second report.")
+	waitForDelivery()
+	request := map[string]any{
+		"delegation": map[string]string{"id": "report-id", "target": "client"},
+	}
+	var reportChat <-chan agent.RealtimeChatEvent
+	if provider == "openai" {
+		send("session.input_transcript.delta", map[string]any{"delta": "use last month", "start_ms": 200, "end_ms": 800})
+		send("session.input_transcript.delta", map[string]any{"delta": "prepare report", "start_ms": 2000, "end_ms": 3000})
+		request["offset_ms"] = 3100
+	} else if provider == "qwen" {
+		reportChat, err = bridge.Handle(t.Context(), agent.RealtimeChatRequest{RequestID: "local-turn", Message: "prepare report, use last month"})
+		if err != nil {
 			t.Fatal(err)
 		}
+		next("session.item.create")
+		request = map[string]any{"event_id": "report", "delegation_id": "report-id", "summary": "prepare report",
+			"context": map[string]any{"messages": []map[string]string{{"role": "user", "content": "use last month"}}}}
+	} else {
+		send("response.interrupted", map[string]any{"run_id": "busy"})
+		request["objective"] = "prepare report"
+		request["context"] = []map[string]string{{"role": "user", "content": "use last month"}}
 	}
-	announce("storage", "另外提醒一下，设备存储空间不足。")
-	send("output.transcript.updated", map[string]any{"run_id": "storage", "text": "设备存储空间不足"})
-	send("output.transcript.done", map[string]any{"run_id": "storage", "text": "设备存储空间不足"})
-	send("response.ended", map[string]any{"run_id": "storage", "status": "completed"})
-	if _, err := tasks.Create("prepare report"); err != nil {
-		t.Fatal(err)
+	send("session.delegation.created", request)
+	send("session.delegation.created", request)
+	progress := next("session.thinking.append")
+	if progress["delegation_id"] != "report-id" || progress["status"] != running || progress["content"] != "Found the records." {
+		t.Fatalf("unexpected progress: %v", progress)
 	}
-	// An append acknowledgement alone does not mean the report was heard.
-	// If the user speaks first, the reply to them must not consume it.
-	accept("report ready")
-	send("input.speech.started", nil)
-	send("input.speech.stopped", nil)
-	send("input.transcript.done", map[string]any{"text": "现在几点了？"})
-	send("response.created", map[string]any{"run_id": "time"})
-	send("response.ended", map[string]any{"run_id": "time", "status": "completed"})
-	announce("report", "report ready")
-	for _, event := range sink.snapshot() {
-		if event.ResponseID == "storage" && (event.Kind == streamcontract.EventTextDelta || event.Kind == streamcontract.EventTextFinal) {
-			t.Fatal("private reminder appeared in chat")
+	// The peer can observe the frame before the local write returns and
+	// settles the milestone. No provider receipt or playback is required.
+	waitForDelivery()
+	send("session.thinking.appended", map[string]any{"client_event_id": progress["event_id"], "delegation_id": "report-id"})
+	if outstanding := tasks.Outstanding(); len(outstanding) != 1 || outstanding[0].Kind != agenttask.KindBackground || outstanding[0].Prompt != "prepare last month's report" {
+		t.Fatalf("unexpected delegated tasks: %+v", outstanding)
+	}
+	close(finishReport)
+	frame := next("session.commentary.append")
+	if frame["delegation_id"] != "report-id" || frame["content"] != "report ready" || frame["status"] != completed {
+		t.Fatalf("unexpected delegation report: %v", frame)
+	}
+	waitForDelivery()
+	if reportChat != nil {
+		created := taskEvents.snapshot()[0]
+		if created.TurnID != "local-turn" || created.ItemID != "report" || created.CallID != "report-id" {
+			t.Fatalf("task lost local turn or provider identity: %+v", created.EventIdentity)
+		}
+		send("session.commentary.appended", map[string]any{"client_event_id": frame["event_id"]})
+		send("session.output_transcript.delta", map[string]any{"delta": "The report is ready."})
+		for event := range reportChat {
+			if event.Type == agent.RealtimeChatEventError {
+				t.Fatal(event.Error)
+			}
 		}
 	}
-	// Moss can interrupt without sending response.ended. An interrupted
-	// report must not require SendText for the silent note or count as heard.
-	send("input.speech.started", nil)
-	send("response.interrupted", map[string]any{"run_id": "report"})
-	send("input.speech.stopped", nil)
-	send("input.transcript.done", map[string]any{"text": "请再说一次"})
-	send("response.created", map[string]any{"run_id": "reply"})
-	send("response.ended", map[string]any{"run_id": "reply", "status": "completed"})
-	announce("retry", "report ready")
-	if len(q.ListPending()) != 1 {
-		t.Fatal("task acknowledged before playback finished")
+	if provider == "moss" {
+		// The provider's objective carries the action even when the displayed
+		// transcript misrecognizes the app name. Only the delegation starts work.
+		send("input.transcript.done", map[string]any{"text": "你好，请打开比利比利。"})
+		send("session.delegation.created", map[string]any{
+			"delegation": map[string]string{"id": "launch-id", "target": "client"},
+			"objective":  "Open Bilibili",
+		})
+		result := next("session.commentary.append")
+		if result["delegation_id"] != "launch-id" || result["content"] != "Bilibili is open." {
+			t.Fatalf("unexpected device result: %v", result)
+		}
+		waitForDelivery()
 	}
-	changed := q.Subscribe()
-	send("response.ended", map[string]any{"run_id": "retry", "status": "completed"})
+
+	// End by delegation alone, without a fixed phrase, tool call, or
+	// commentary. Cover an idle session, a typed request without a reply,
+	// and a session that may still be speaking.
+	var typed <-chan agent.RealtimeChatEvent
+	switch provider {
+	case "moss":
+		send("session.delegation.created", map[string]any{"delegation_id": "end", "objective": "wrap up our chat"})
+	case "qwen":
+		typed, err = bridge.Handle(t.Context(), agent.RealtimeChatRequest{RequestID: "finish", Message: "wrap up our chat"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next("session.item.create")
+		send("session.delegation.created", map[string]any{"event_id": "finish", "delegation_id": "end", "summary": "wrap up our chat"})
+	case "openai":
+		send("session.input_transcript.delta", map[string]any{"delta": "wrap up our chat", "start_ms": 5000, "end_ms": 5500})
+		send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "end", "target": "client"}, "offset_ms": 5600})
+	}
+	if provider != "moss" {
+		next("session.close")
+		send("session.closed", map[string]any{"reason": "close_requested"})
+	}
 	select {
-	case <-changed:
-		if len(q.ListPending()) != 0 {
-			t.Fatal("completed notification did not acknowledge the task")
-		}
 	case err := <-done:
-		t.Fatalf("session ended: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("no task acknowledgement after playback")
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("delegated conversation end did not return to standby")
+	}
+	if typed != nil {
+		if event := <-typed; event.Type != agent.RealtimeChatEventDone {
+			t.Fatalf("silent session end failed the chat request: %+v", event)
+		}
 	}
 }
 
-func TestRealtimeCommentaryBatchSeparatesStatusAndBoundsContent(t *testing.T) {
-	tasks := []agenttask.Task{
-		{ID: "first", Status: agenttask.StatusCompleted, Result: strings.Repeat("甲", 48)},
-		{ID: "second", Status: agenttask.StatusCompleted, Result: "ready"},
-		{ID: "third", Status: agenttask.StatusFailed, Error: "private error"},
-		{ID: "fourth", Status: agenttask.StatusRunning, PendingUserAction: &agenttask.UserAction{Reason: "Please sign in"}},
+type delegationTestSession struct {
+	retired string
+	failed  string
+	message string
+}
+
+func (s *delegationTestSession) CancelDelegation(_ context.Context, id string) error {
+	s.retired = id
+	return nil
+}
+
+func (s *delegationTestSession) SendCommentary(_ context.Context, content, status, id string) ([]string, error) {
+	s.message = content
+	if status == "failed" {
+		s.failed = id
 	}
-	for i, want := range []string{"completed", "completed", "failed", "in_progress"} {
-		message, status, sent := realtimeCommentaryBatch(tasks[i:], nil, "en-US", 50)
-		if sent != 1 || status != want || message == "" || strings.Contains(message, "private error") || strings.Contains(message, "task_id=") {
-			t.Fatalf("batch %d: got %d tasks, status=%s, content=%q", i, sent, status, message)
+	return nil, nil
+}
+
+func TestRealtimeDelegationFollowUpWhileGUIRunning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		if prompt != "check alarms" {
+			t.Error("follow-up started a separate run")
+			return "", errors.New("unexpected run")
+		}
+		interrupt := agenttask.SteerInterruptFromContext(ctx)()
+		close(started)
+		select {
+		case <-interrupt:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		steer, ok := agenttask.SteerProviderFromContext(ctx)(ctx)
+		if !ok || !strings.Contains(steer.Content, "check alarms") || !strings.Contains(steer.Content, "open Bilibili") {
+			return "", errors.New("incomplete GUI steer")
+		}
+		agenttask.SteerAcknowledgerFromContext(ctx)(steer)
+		return "both done", nil
+	}))
+	defer tasks.Close()
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Locale = "zh-CN"
+	model := delegationTestModel{answer: func(input string) string {
+		var state struct {
+			Request    realtimevoice.Delegation    `json:"request"`
+			Candidates []agent.DelegationCandidate `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(input), &state); err != nil {
+			t.Error(err)
+			return ""
+		}
+		switch state.Request.Objective {
+		case "check alarms":
+			return `{"actions":[{"action":"create","task":"check alarms"}]}`
+		case "repeat":
+			return `{"actions":[]}`
+		case "private request":
+			return `private malformed reply`
+		case "after that open Bilibili":
+			if len(state.Candidates) != 1 || state.Candidates[0].Status != agenttask.StatusRunning || state.Candidates[0].DelegationID != "alarm" {
+				t.Error("lost running alarm task before follow-up")
+			}
+			return `{"actions":[{"action":"create","kind":"gui","task":"open Bilibili"}]}`
+		}
+		return `{"actions":[{"action":"private invalid action"}]}`
+	}}
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	defer runtime.Close()
+	session := &delegationTestSession{}
+	d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks, clientDelegation: true})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	var logs strings.Builder
+	restore := sync.OnceFunc(logging.SetOutput(&logs))
+	defer restore()
+	route := func(kind realtimevoice.EventKind, id, goal string, supplement bool) {
+		t.Helper()
+		d.enqueue(ctx, &wg, realtimevoice.Event{Kind: kind, Delegation: &realtimevoice.Delegation{ID: id, Objective: goal, Supplement: supplement}})
+		select {
+		case result := <-d.results:
+			if end, receipt, err := d.apply(&wg, result); end || receipt != nil || err != nil {
+				t.Fatalf("unexpected Live outcome: %t, %+v, %v", end, receipt, err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
 	}
-	if message, _, count := realtimeCommentaryBatch(tasks, nil, "en-US", 2000); count != 2 || message != tasks[0].Result+" ready" {
-		t.Fatalf("unexpected combined result: %q (%d tasks)", message, count)
+	route(realtimevoice.EventDelegationCreated, "alarm", "check alarms", false)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	alarm := d.boundTaskID("alarm")
+	route(realtimevoice.EventDelegationCreated, "alarm", "repeat", true)
+	route(realtimevoice.EventDelegationCancel, "alarm", "repeat", false)
+	if session.message != "" || session.retired != "" || d.closed["alarm"] || d.boundTaskID("alarm") != alarm {
+		t.Fatal("a no-op announced or retired the running task")
+	}
+	route(realtimevoice.EventDelegationCreated, "invalid", "bad plan", false)
+	route(realtimevoice.EventDelegationCreated, "failed", "private request", false)
+	if session.failed != "failed" || !strings.Contains(session.message, "没能提交") || strings.Contains(session.message, "private") {
+		t.Fatalf("expected a submission failure, got %q", session.message)
+	}
+	route(realtimevoice.EventDelegationCreated, "next", "after that open Bilibili", false)
+	active := tasks.Active()
+	if len(active) != 1 || active[0].ID != alarm || active[0].GoalRevision != 2 || active[0].Status != agenttask.StatusRunning ||
+		!strings.HasPrefix(active[0].Prompt, "check alarms") || !strings.HasSuffix(active[0].Prompt, "open Bilibili") ||
+		d.boundTaskID("next") != alarm || session.retired != "alarm" {
+		t.Fatalf("follow-up did not extend the running GUI task: %+v", active)
+	}
+	close(release)
+	if done, err := tasks.Wait(ctx, alarm); err != nil || done.Status != agenttask.StatusCompleted || done.Result != "both done" {
+		t.Fatalf("follow-up did not finish: %+v, %v", done, err)
+	}
+	restore()
+	got := logs.String()
+	if !strings.Contains(got, "outcome=noop") || !strings.Contains(got, "reason=malformed_json") ||
+		!strings.Contains(got, "reason=invalid_plan") || !strings.Contains(got, "actions=create") || !strings.Contains(got, "reason=gui_append") ||
+		strings.Contains(got, "private") || strings.Contains(got, "Bilibili") || strings.Contains(got, "check alarms") {
+		t.Fatalf("missing routing diagnostics or leaked private content: %s", got)
+	}
+}
+
+func TestUserAgentMossRoutesCorrectionsAndCancellationInOrder(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	tasks.Suspend() // Keep both goals queued while decisions are made.
+	other, err := tasks.CreateKind(agenttask.KindBackground, "look up restaurant hours")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := delegationTestModel{answer: func(input string) string {
+		var state struct {
+			Request    realtimevoice.Delegation    `json:"request"`
+			Candidates []agent.DelegationCandidate `json:"candidates"`
+		}
+		if err := json.Unmarshal([]byte(input), &state); err != nil {
+			t.Error(err)
+			return ""
+		}
+		switch state.Request.Objective {
+		case "finish our conversation":
+			return `{"actions":[{"action":"end_conversation"}]}`
+		case "send the note":
+			return `{"actions":[{"action":"create","task":"send the note"}]}`
+		case "wrong action":
+			return `{"actions":[{"action":"cancel","task_id":"` + other.ID + `"},{"action":"end_conversation"}]}`
+		case "replace the lookup with a weather check":
+			return `{"actions":[{"action":"cancel","task_id":"` + other.ID + `"},{"action":"create","kind":"background","task":"check the weather"}]}`
+		case "cancel both":
+			if len(state.Candidates) == 2 {
+				return `{"actions":[{"action":"cancel","task_id":"` + state.Candidates[0].ID + `"},{"action":"cancel","task_id":"` + state.Candidates[1].ID + `"}]}`
+			}
+		case "routing failure":
+			return `invalid JSON`
+		}
+		for _, candidate := range state.Candidates {
+			if candidate.Goal == "send the note" && state.Request.Objective == "to Alex" {
+				return `{"actions":[{"action":"update","task_id":"` + candidate.ID + `","task":"send the note to Alex"}]}`
+			}
+			if candidate.Goal == "send the note to Alex" && state.Request.Supplement {
+				return `{"actions":[{"action":"update","task_id":"` + candidate.ID + `","task":"send the note to Alex tomorrow"}]}`
+			}
+			if candidate.DelegationID == state.Request.ID && candidate.Goal == "send the note to Alex tomorrow" {
+				return `{"actions":[{"action":"cancel","task_id":"` + candidate.ID + `"}]}`
+			}
+		}
+		t.Errorf("no matching candidate: %s", input)
+		return ""
+	}}
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	defer runtime.Close()
+	session := &delegationTestSession{}
+	d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks, clientDelegation: true})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	ctx := t.Context()
+	enqueue := func(kind realtimevoice.EventKind, id, goal string) {
+		d.enqueue(ctx, &wg, realtimevoice.Event{Kind: kind, Delegation: &realtimevoice.Delegation{ID: id, Objective: goal}})
+	}
+	apply := func() bool {
+		t.Helper()
+		select {
+		case result := <-d.results:
+			end, receipt, err := d.apply(&wg, result)
+			if receipt != nil {
+				t.Fatal("native delegation returned a function response")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return end
+		case <-time.After(time.Second):
+			t.Fatal("no delegation decision")
+			return false
+		}
+	}
+	enqueue(realtimevoice.EventDelegationCreated, "original", "send the note")
+	enqueue(realtimevoice.EventDelegationCreated, "revision", "to Alex")
+	apply()
+	original := tasks.Active()[1]
+	apply()
+	revised, _ := tasks.Query(original.ID)
+	if revised.Prompt != "send the note to Alex" || session.retired != "original" || d.byTask[original.ID] != "revision" {
+		t.Fatalf("revision did not replace the original goal: %+v", revised)
+	}
+	d.enqueue(ctx, &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
+		Delegation: &realtimevoice.Delegation{ID: "revision", Supplement: true, Objective: "tomorrow"}})
+	apply()
+	revised, _ = tasks.Query(original.ID)
+	if revised.Prompt != "send the note to Alex tomorrow" || d.closed["revision"] || session.retired != "original" {
+		t.Fatalf("supplement did not preserve the delegation binding: %+v", revised)
+	}
+	enqueue(realtimevoice.EventDelegationCancel, "original", "")
+	enqueue(realtimevoice.EventDelegationCreated, "bad", "wrong action")
+	apply()
+	if session.failed != "bad" || len(tasks.Active()) != 2 {
+		t.Fatal("a superseded cancellation or invalid model action changed work")
+	}
+	enqueue(realtimevoice.EventDelegationCancel, "revision", "routing failure")
+	enqueue(realtimevoice.EventDelegationCancel, "revision", "")
+	apply()
+	if len(d.pending) != 0 || len(tasks.Active()) != 2 || d.boundTaskID("revision") != original.ID {
+		t.Fatal("failed cancellation lost its binding or queued a duplicate")
+	}
+	enqueue(realtimevoice.EventDelegationCancel, "revision", "")
+	apply()
+	enqueue(realtimevoice.EventDelegationCancel, "revision", "")
+	if len(d.pending) != 0 || session.retired != "original" {
+		t.Fatal("successful cancellation was retried or echoed to the provider")
+	}
+	if active := tasks.Active(); len(active) != 1 || active[0].ID != other.ID {
+		t.Fatalf("wrong cancellation target: %+v", active)
+	}
+	enqueue(realtimevoice.EventDelegationCreated, "withdrawn", "send the note")
+	enqueue(realtimevoice.EventDelegationCancel, "withdrawn", "")
+	apply()
+	if len(tasks.Active()) != 1 {
+		t.Fatal("a late model answer started withdrawn work")
+	}
+	enqueue(realtimevoice.EventDelegationCreated, "withdrawn-end", "finish our conversation")
+	enqueue(realtimevoice.EventDelegationCancel, "withdrawn-end", "")
+	if apply() {
+		t.Fatal("a withdrawn request ended the session")
+	}
+	enqueue(realtimevoice.EventDelegationCreated, "old-end", "finish our conversation")
+	enqueue(realtimevoice.EventDelegationCreated, "end", "finish our conversation")
+	if apply() {
+		t.Fatal("a stale close overtook a newer request")
+	}
+	if !apply() || len(tasks.Active()) != 1 || tasks.Active()[0].ID != other.ID {
+		t.Fatal("ending the conversation should leave existing work alone")
+	}
+	d.byTask[other.ID] = "lookup"
+	d.seen["lookup"] = true
+	enqueue(realtimevoice.EventDelegationCreated, "weather", "replace the lookup with a weather check")
+	apply()
+	if active := tasks.Active(); len(active) != 1 || active[0].Prompt != "check the weather" || d.boundTaskID("weather") != active[0].ID ||
+		session.retired != "lookup" || !d.closed["lookup"] {
+		t.Fatalf("replacement failed to transfer result ownership: %+v", active)
+	}
+	enqueue(realtimevoice.EventDelegationCancel, "lookup", "")
+	cancelled, _ := tasks.Query(other.ID)
+	if _, err := d.report(ctx, cancelled, "en"); err != nil || d.closed["weather"] || len(d.pending) != 0 {
+		t.Fatalf("late cancellation affected the replacement: %v", err)
+	}
+	enqueue(realtimevoice.EventDelegationCreated, "note", "send the note")
+	enqueue(realtimevoice.EventDelegationCreated, "both", "cancel both")
+	apply()
+	apply()
+	if len(tasks.Active()) != 0 || len(d.byTask) != 0 || !d.closed["weather"] || !d.closed["note"] || !d.closed["both"] {
+		t.Fatalf("batch cancellation left active work or bindings: %+v, %+v", tasks.Active(), d.byTask)
+	}
+}
+
+func TestOpenAILiveStopRequestTargetsOnlyKnownUnfinishedWork(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	tasks.Suspend()
+	task, err := tasks.Create("prepare a report")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{tasks: tasks})
+	event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
+		ID: "stop", Objective: "cancel the report", FromTranscript: true,
+	}}
+	result := delegationResult{actions: []agent.DelegationAction{{Action: "cancel", TaskID: task.ID}}}
+	if _, err := d.dispatch(t.Context(), event, result); err == nil {
+		t.Fatal("cancel accepted an ID outside the router's candidate list")
+	}
+	result.candidates = []agent.DelegationCandidate{{ID: task.ID}}
+	if got, err := d.dispatch(t.Context(), event, result); err != nil || got.Status != agenttask.StatusCancelled {
+		t.Fatalf("cancel = %+v, %v", got, err)
+	}
+	if _, err := d.dispatch(t.Context(), event, result); err == nil {
+		t.Fatal("stale cancellation withdrew a terminal result")
+	}
+}
+
+func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		agenttask.StepRecorderFromContext(ctx)(agenttask.Step{Kind: "progress", Detail: "searching"})
+		select {
+		case <-finish:
+			return "found", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}))
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	events := newRealtimeTaskEvents(tasks)
+	changed := events.subscribe()
+	task, err := tasks.Create("find the order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("progress did not wake the delivery reader")
+	}
+	if pending := events.pending(); len(pending) != 0 {
+		t.Fatalf("progress entered the playback and standby path: %+v", pending)
+	}
+	if err := events.pushUpdates(func(update agenttask.Task) error {
+		if update.ID != task.ID || update.Progress != "searching" {
+			t.Fatalf("unexpected commentary: %+v", update)
+		}
+		// Finish while the progress write is in flight.
+		close(finish)
+		_, err := tasks.Wait(t.Context(), task.ID)
+		return err
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if pending := events.pending(); len(pending) != 1 || pending[0].Result != "found" {
+		t.Fatalf("progress acknowledgement lost the final result: %+v", pending)
+	}
+}
+
+func TestRealtimeCommentaryRetriesOnlyUnsentEvents(t *testing.T) {
+	for _, mode := range []string{"volatile", "persistent"} {
+		t.Run(mode, func(t *testing.T) {
+			tasks := agenttask.NewManager(userAgentRunnerFunc(func(_ context.Context, prompt string) (string, error) { return prompt, nil }))
+			defer tasks.Close()
+			if mode == "persistent" {
+				q, err := eventqueue.Open(filepath.Join(t.TempDir(), "queue.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tasks.SetDeliveryQueue(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, prompt := range []string{"one", "two", "three"} {
+				task, err := tasks.Create(prompt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tasks.Wait(t.Context(), task.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			events := newRealtimeTaskEvents(tasks)
+			writeErr := errors.New("connection closed")
+			var sent []string
+			push := func(task agenttask.Task) error {
+				sent = append(sent, task.Result)
+				if len(sent) == 2 {
+					return writeErr
+				}
+				return nil
+			}
+			if err := events.pushUpdates(nil, push); !errors.Is(err, writeErr) {
+				t.Fatalf("push error: %v", err)
+			}
+			if err := events.pushUpdates(nil, push); err != nil || strings.Join(sent, ",") != "one,two,two,three" || len(tasks.Outstanding()) != 0 {
+				t.Fatalf("retry: sent=%v outstanding=%v error=%v", sent, tasks.Outstanding(), err)
+			}
+		})
+	}
+}
+
+// A Live adapter can expose commentary without implementing direct speech.
+// Even when it also supports text, pushes must not request a response.
+type liveCommentarySession struct {
+	*busyTestSession
+	pushes chan string
+}
+
+func (s *liveCommentarySession) SendCommentary(ctx context.Context, content, status, id string) ([]string, error) {
+	select {
+	case s.pushes <- status + ":" + id + ":" + content:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestRealtimeCommentaryDeliveryUsesSessionCapability(t *testing.T) {
+	s := &liveCommentarySession{
+		busyTestSession: &busyTestSession{events: make(chan realtimevoice.Event), created: make(chan struct{}, 1), closed: make(chan struct{})},
+		pushes:          make(chan string, 2),
+	}
+	registry := realtimevoice.NewProviderRegistry()
+	registry.Register("test-live", func(realtimevoice.ProviderConfig) realtimevoice.Provider { return busyTestProvider{s} })
+	cfg := agent.Config{ConfigDir: t.TempDir(), Locale: "en-US", VoiceModel: agent.VoiceModelConfig{Provider: "test-live"}}
+	var server agent.Server
+	voice := server.ClaimRealtimeVoiceSession(cfg, agent.RealtimeAudioRouteText)
+	tasks := agenttask.NewManager(nil)
+	defer tasks.Close()
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	tasks.PublishScheduledResult(q, agenttask.Task{ID: "a", Status: agenttask.StatusCompleted, Result: "First."})
+	tasks.PublishScheduledResult(q, agenttask.Task{ID: "b", Status: agenttask.StatusCompleted, Result: "Second."})
+	signals := make(chan os.Signal, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runRealtimeSessionWithRegistryAndSink(cfg, signals, nil, tasks, registry, nil, time.Second, voice)
+		close(done)
+	}()
+	defer func() {
+		signals <- os.Interrupt
+		<-done
+	}()
+	for _, want := range []string{"completed::First.", "completed::Second."} {
+		select {
+		case got := <-s.pushes:
+			if got != want {
+				t.Fatalf("commentary = %q, want %q", got, want)
+			}
+		case <-s.created:
+			t.Fatal("commentary requested a response")
+		case err := <-done:
+			t.Fatalf("session ended: %v", err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("commentary blocked on playback")
+		}
 	}
 }
 
@@ -406,59 +1276,5 @@ func TestRealtimeDirectSpeechUsesNotificationAndTaskQueues(t *testing.T) {
 	}
 	if len(replies) != 1 || replies[0] != "Your report is ready." {
 		t.Fatalf("expected the task speech but not the private notification in history: %q", replies)
-	}
-}
-
-func TestRealtimeTaskQueryIncludesActionConfirmationFields(t *testing.T) {
-	task := agenttask.Task{ID: "task", GoalRevision: 4, PendingUserAction: &agenttask.UserAction{ID: "action"}}
-	var reply struct {
-		Tasks []struct {
-			PendingUserAction *agenttask.UserAction `json:"pending_user_action"`
-			Revision          uint64                `json:"goal_revision"`
-		} `json:"tasks"`
-	}
-	if err := json.Unmarshal([]byte(realtimeToolJSON(newRealtimeTaskQuery([]agenttask.Task{task}))), &reply); err != nil {
-		t.Fatal(err)
-	}
-	if len(reply.Tasks) != 1 || reply.Tasks[0].Revision != task.GoalRevision || reply.Tasks[0].PendingUserAction == nil || reply.Tasks[0].PendingUserAction.ID != task.PendingUserAction.ID {
-		t.Fatalf("query omitted action confirmation fields: %+v", reply)
-	}
-}
-
-func TestUserAgentStandbyActionWaitsForConfirmation(t *testing.T) {
-	q, err := eventqueue.Open("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
-		return "", agenttask.UserActionPublisherFromContext(ctx)(agenttask.UserAction{Reason: "Please sign in", SuggestedAction: "Open Settings"})
-	}))
-	defer tasks.Close()
-	if err := tasks.SetDeliveryQueue(q); err != nil {
-		t.Fatal(err)
-	}
-	changed := q.Subscribe()
-	task, err := tasks.Create("check settings")
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-changed:
-	case <-time.After(time.Second):
-		t.Fatal("action not published")
-	}
-	events := newRealtimeTaskEvents(tasks)
-	var standby standbyDelivery
-	standby.poll(events, func(_ context.Context, body string) (bool, error) {
-		if !strings.Contains(body, "Please sign in") || !strings.Contains(body, "Open Settings") {
-			t.Errorf("missing action details: %q", body)
-		}
-		return true, nil
-	})
-	// Activation must collect a successful in-flight reply before reading.
-	standby.finish(events)
-	pending := q.ListPending()
-	if len(pending) != 1 || tasks.ActionDelivery(task.ID, pending[0].ID) != agenttask.ActionAwaitingUser || len(events.pending()) != 0 {
-		t.Fatalf("notified action was repeated or treated as confirmed: %+v", pending)
 	}
 }

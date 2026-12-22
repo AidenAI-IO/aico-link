@@ -280,7 +280,7 @@ func TestLiveActivityManagerFailTaskUnlessSettledStillFailsRunningTask(t *testin
 }
 
 func TestRealtimeChatStreamMarksLiveActivityFailedOnError(t *testing.T) {
-	server := &Server{logger: newTestLogger(), runtime: newHistoryPageTestServer(t, 0).runtime}
+	server := newHistoryPageTestServer(t, 0)
 	server.liveActivity = NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 	server.SetRealtimeChatHandler(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
 		return nil, errors.New("connect realtime voice model: context deadline exceeded")
@@ -307,7 +307,7 @@ func TestRealtimeChatStreamMarksLiveActivityFailedOnError(t *testing.T) {
 // the handler observes runCtx.Done() for the same request. The handler must not
 // overwrite canceled with failed.
 func TestRealtimeChatStreamCancelKeepsCanceledState(t *testing.T) {
-	server := &Server{logger: newTestLogger(), runtime: newHistoryPageTestServer(t, 0).runtime}
+	server := newHistoryPageTestServer(t, 0)
 	server.liveActivity = NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 
 	const requestID = "realtime-stream-cancel"

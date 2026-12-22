@@ -597,8 +597,7 @@ func TestRawConversationResetClearsJournalBeforeInputsResume(t *testing.T) {
 	}
 }
 
-// Qwen starts its reply before it finalizes the user's audio transcript, and
-// the transcript carries only the audio item ID, never the response ID.
+// Providers can start a reply before finalizing the user's audio transcript.
 func TestConversationAnchorsLateTranscriptAboveItsReply(t *testing.T) {
 	store := newConversationStore("", nil)
 	emit := func(kind stream.EventKind, itemID, responseID, text string) {
@@ -617,12 +616,22 @@ func TestConversationAnchorsLateTranscriptAboveItsReply(t *testing.T) {
 	emit(stream.EventTranscriptFinal, "item-2", "", "second question")
 	emit(stream.EventResponseStarted, "", "resp-2", "")
 	emit(stream.EventTextDelta, "", "resp-2", "second reply")
+	emit(stream.EventResponseTerminal, "", "resp-2", "")
+	// Qwen Live has no input item ID or commit. The adapter associates
+	// lagging ASR with the reply using their media timestamps.
+	emit(stream.EventResponseStarted, "", "resp-3", "")
+	emit(stream.EventTextDelta, "", "resp-3", "third reply")
+	emit(stream.EventTranscriptFinal, "", "resp-3", "third question")
+	emit(stream.EventTextFinal, "", "resp-3", "third reply, complete")
 	var got []string
 	for _, message := range store.messages {
 		got = append(got, message.Content)
 	}
-	want := []string{"first question", "first reply", "second question", "second reply"}
+	want := []string{"first question", "first reply", "second question", "second reply", "third question", "third reply, complete"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("order = %q, want %q", got, want)
+	}
+	if store.messages[4].BeforeID != store.messages[5].ID {
+		t.Fatal("live clients need the assistant row ID to place late ASR")
 	}
 }

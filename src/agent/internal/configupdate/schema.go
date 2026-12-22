@@ -25,7 +25,6 @@ type Config struct {
 	Audio               Audio                         `json:"audio"`
 	VoiceModel          VoiceModel                    `json:"voice_model"`
 	AudioArchive        AudioArchive                  `json:"audio_archive"`
-	FrameService        FrameService                  `json:"frame_service"`
 	QuickCapture        QuickCapture                  `json:"quick_capture"`
 	Storage             Storage                       `json:"storage"`
 	VoiceNotifications  VoiceNotifications            `json:"voice_notifications"`
@@ -63,6 +62,7 @@ type Model struct {
 	HasSavedProvider                  bool     `json:"has_saved_provider"`
 	APIKey                            string   `json:"api_key,omitempty"`
 	Model                             string   `json:"model"`
+	HelperModel                       string   `json:"helper_model"`
 	APIMode                           string   `json:"api_mode,omitempty"`
 	ResponsesContextManagement        string   `json:"responses_context_management,omitempty"`
 	ResponsesCompactThreshold         int      `json:"responses_compact_threshold,omitempty"`
@@ -169,26 +169,22 @@ type STTProvider struct {
 // VoiceModelProvider mirrors one [voice_model_providers.<name>] record. The
 // selected record name stays in voice_model.provider.
 type VoiceModelProvider struct {
-	Type                   string   `json:"type"`
-	UpstreamProvider       string   `json:"upstream_provider,omitempty"`
-	AgentID                string   `json:"agent_id,omitempty"`
-	APIKey                 string   `json:"api_key,omitempty"`
-	HasAPIKey              bool     `json:"has_api_key,omitempty"`
-	Model                  string   `json:"model,omitempty"`
-	WorkspaceID            string   `json:"workspace_id,omitempty"`
-	Region                 string   `json:"region,omitempty"`
-	AuthMode               string   `json:"auth_mode,omitempty"`
-	ProjectID              string   `json:"project_id,omitempty"`
-	Location               string   `json:"location,omitempty"`
-	Endpoint               string   `json:"endpoint,omitempty"`
-	BaseURL                string   `json:"base_url,omitempty"`
-	RealtimeProtocol       string   `json:"realtime_protocol,omitempty"`
-	ThinkingLevel          string   `json:"thinking_level,omitempty"`
-	Voice                  string   `json:"voice,omitempty"`
-	TurnDetection          string   `json:"turn_detection,omitempty"`
-	TurnDetectionThreshold *float64 `json:"turn_detection_threshold,omitempty"`
-	TurnDetectionSilenceMs int      `json:"turn_detection_silence_ms,omitempty"`
-	TurnDetectionEagerness string   `json:"turn_detection_eagerness,omitempty"`
+	Type             string `json:"type"`
+	UpstreamProvider string `json:"upstream_provider,omitempty"`
+	AgentID          string `json:"agent_id,omitempty"`
+	APIKey           string `json:"api_key,omitempty"`
+	HasAPIKey        bool   `json:"has_api_key,omitempty"`
+	Model            string `json:"model,omitempty"`
+	WorkspaceID      string `json:"workspace_id,omitempty"`
+	Region           string `json:"region,omitempty"`
+	AuthMode         string `json:"auth_mode,omitempty"`
+	ProjectID        string `json:"project_id,omitempty"`
+	Location         string `json:"location,omitempty"`
+	Endpoint         string `json:"endpoint,omitempty"`
+	BaseURL          string `json:"base_url,omitempty"`
+	ScreenVideo      bool   `json:"screen_video,omitempty"`
+	ThinkingLevel    string `json:"thinking_level,omitempty"`
+	Voice            string `json:"voice,omitempty"`
 }
 
 func (d *VoiceModelProvider) UnmarshalJSON(data []byte) error {
@@ -265,28 +261,22 @@ type STT struct {
 // VoiceModel mirrors the realtime voice model settings. The credential itself
 // is write-only; has_api_key reports whether one is already configured.
 type VoiceModel struct {
-	Provider               string   `json:"provider"`
-	UpstreamProvider       string   `json:"upstream_provider"`
-	AgentID                string   `json:"agent_id"`
-	APIKey                 string   `json:"api_key,omitempty"`
-	HasAPIKey              bool     `json:"has_api_key"`
-	Model                  string   `json:"model"`
-	WorkspaceID            string   `json:"workspace_id"`
-	Region                 string   `json:"region"`
-	AuthMode               string   `json:"auth_mode"`
-	ProjectID              string   `json:"project_id"`
-	Location               string   `json:"location"`
-	Endpoint               string   `json:"endpoint"`
-	BaseURL                string   `json:"base_url"`
-	RealtimeProtocol       string   `json:"realtime_protocol,omitempty"`
-	Voice                  string   `json:"voice"`
-	EnableSpeechEmotion    *bool    `json:"enable_speech_emotion,omitempty"`
-	InputAudioFormat       string   `json:"input_audio_format"`
-	OutputAudioFormat      string   `json:"output_audio_format"`
-	TurnDetection          string   `json:"turn_detection"`
-	TurnDetectionThreshold *float64 `json:"turn_detection_threshold,omitempty"`
-	TurnDetectionSilenceMs int      `json:"turn_detection_silence_ms"`
-	UseBackendAgent        bool     `json:"use_backend_agent"`
+	Provider          string `json:"provider"`
+	UpstreamProvider  string `json:"upstream_provider"`
+	AgentID           string `json:"agent_id"`
+	APIKey            string `json:"api_key,omitempty"`
+	HasAPIKey         bool   `json:"has_api_key"`
+	Model             string `json:"model"`
+	WorkspaceID       string `json:"workspace_id"`
+	Region            string `json:"region"`
+	AuthMode          string `json:"auth_mode"`
+	ProjectID         string `json:"project_id"`
+	Location          string `json:"location"`
+	Endpoint          string `json:"endpoint"`
+	BaseURL           string `json:"base_url"`
+	Voice             string `json:"voice"`
+	InputAudioFormat  string `json:"input_audio_format"`
+	OutputAudioFormat string `json:"output_audio_format"`
 }
 
 func (d STT) TranscriptionTestRequest(wavData []byte) agent.STTTranscriptionTestRequest {
@@ -338,10 +328,6 @@ type QuickCapture struct {
 	Enabled         bool   `json:"enabled"`
 	GPIOPin         int    `json:"gpio_pin"`
 	ScreenMemoryTTL string `json:"screen_memory_ttl"`
-}
-
-type FrameService struct {
-	KeepStreamOn bool `json:"keep_streamon"`
 }
 
 type Storage struct {
@@ -573,6 +559,7 @@ func (d Config) ToAgentConfig() agent.Config {
 			Provider:                          d.Model.Provider,
 			APIKey:                            d.Model.APIKey,
 			Model:                             d.Model.Model,
+			HelperModel:                       d.Model.HelperModel,
 			APIMode:                           d.Model.APIMode,
 			ResponsesContextManagement:        d.Model.ResponsesContextManagement,
 			ResponsesCompactThreshold:         d.Model.ResponsesCompactThreshold,
@@ -619,36 +606,27 @@ func (d Config) ToAgentConfig() agent.Config {
 			Backend:        d.Audio.backend(),
 		},
 		VoiceModel: agent.VoiceModelConfig{
-			Provider:               d.VoiceModel.Provider,
-			UpstreamProvider:       d.VoiceModel.UpstreamProvider,
-			AgentID:                d.VoiceModel.AgentID,
-			APIKey:                 voiceModelKey,
-			Model:                  d.VoiceModel.Model,
-			WorkspaceID:            d.VoiceModel.WorkspaceID,
-			Region:                 d.VoiceModel.Region,
-			AuthMode:               d.VoiceModel.AuthMode,
-			ProjectID:              d.VoiceModel.ProjectID,
-			Location:               d.VoiceModel.Location,
-			Endpoint:               d.VoiceModel.Endpoint,
-			BaseURL:                d.VoiceModel.BaseURL,
-			RealtimeProtocol:       d.VoiceModel.RealtimeProtocol,
-			Voice:                  d.VoiceModel.Voice,
-			EnableSpeechEmotion:    d.VoiceModel.EnableSpeechEmotion,
-			InputAudioFormat:       d.VoiceModel.InputAudioFormat,
-			OutputAudioFormat:      d.VoiceModel.OutputAudioFormat,
-			TurnDetection:          d.VoiceModel.TurnDetection,
-			TurnDetectionThreshold: d.VoiceModel.TurnDetectionThreshold,
-			TurnDetectionSilenceMs: d.VoiceModel.TurnDetectionSilenceMs,
-			UseBackendAgent:        d.VoiceModel.UseBackendAgent,
+			Provider:          d.VoiceModel.Provider,
+			UpstreamProvider:  d.VoiceModel.UpstreamProvider,
+			AgentID:           d.VoiceModel.AgentID,
+			APIKey:            voiceModelKey,
+			Model:             d.VoiceModel.Model,
+			WorkspaceID:       d.VoiceModel.WorkspaceID,
+			Region:            d.VoiceModel.Region,
+			AuthMode:          d.VoiceModel.AuthMode,
+			ProjectID:         d.VoiceModel.ProjectID,
+			Location:          d.VoiceModel.Location,
+			Endpoint:          d.VoiceModel.Endpoint,
+			BaseURL:           d.VoiceModel.BaseURL,
+			Voice:             d.VoiceModel.Voice,
+			InputAudioFormat:  d.VoiceModel.InputAudioFormat,
+			OutputAudioFormat: d.VoiceModel.OutputAudioFormat,
 		},
 		AudioArchive: agent.AudioArchiveConfig{
 			Enabled:     d.AudioArchive.Enabled,
 			MaxFiles:    d.AudioArchive.MaxFiles,
 			MaxSizeMB:   d.AudioArchive.MaxSizeMB,
 			StoragePath: d.AudioArchive.StoragePath,
-		},
-		FrameService: agent.FrameServiceConfig{
-			KeepStreamOn: d.FrameService.KeepStreamOn,
 		},
 		QuickCapture: agent.QuickCaptureConfig{
 			Enabled:         boolPtr(d.QuickCapture.Enabled),
@@ -913,25 +891,21 @@ func voiceModelProvidersFromConfig(providers map[string]agent.VoiceModelProvider
 	result := make(map[string]VoiceModelProvider, len(providers))
 	for name, provider := range providers {
 		result[name] = VoiceModelProvider{
-			Type:                   provider.Type,
-			UpstreamProvider:       provider.UpstreamProvider,
-			AgentID:                provider.AgentID,
-			HasAPIKey:              agent.ProviderAPIKeyConfigured(provider.APIKey),
-			Model:                  provider.Model,
-			WorkspaceID:            provider.WorkspaceID,
-			Region:                 provider.Region,
-			AuthMode:               provider.AuthMode,
-			ProjectID:              provider.ProjectID,
-			Location:               provider.Location,
-			Endpoint:               provider.Endpoint,
-			BaseURL:                provider.BaseURL,
-			RealtimeProtocol:       provider.RealtimeProtocol,
-			ThinkingLevel:          provider.ThinkingLevel,
-			Voice:                  provider.Voice,
-			TurnDetection:          provider.TurnDetection,
-			TurnDetectionThreshold: provider.TurnDetectionThreshold,
-			TurnDetectionSilenceMs: provider.TurnDetectionSilenceMs,
-			TurnDetectionEagerness: provider.TurnDetectionEagerness,
+			Type:             provider.Type,
+			UpstreamProvider: provider.UpstreamProvider,
+			AgentID:          provider.AgentID,
+			HasAPIKey:        agent.ProviderAPIKeyConfigured(provider.APIKey),
+			Model:            provider.Model,
+			WorkspaceID:      provider.WorkspaceID,
+			Region:           provider.Region,
+			AuthMode:         provider.AuthMode,
+			ProjectID:        provider.ProjectID,
+			Location:         provider.Location,
+			Endpoint:         provider.Endpoint,
+			BaseURL:          provider.BaseURL,
+			ScreenVideo:      provider.ScreenVideo,
+			ThinkingLevel:    provider.ThinkingLevel,
+			Voice:            provider.Voice,
 		}
 	}
 	return result
@@ -944,25 +918,21 @@ func (d Config) voiceModelProvidersToAgentConfig() map[string]agent.VoiceModelPr
 	result := make(map[string]agent.VoiceModelProvider, len(d.VoiceModelProviders))
 	for name, provider := range d.VoiceModelProviders {
 		mapped := agent.VoiceModelProvider{
-			Type:                   provider.Type,
-			UpstreamProvider:       provider.UpstreamProvider,
-			AgentID:                provider.AgentID,
-			APIKey:                 provider.APIKey,
-			Model:                  provider.Model,
-			WorkspaceID:            provider.WorkspaceID,
-			Region:                 provider.Region,
-			AuthMode:               provider.AuthMode,
-			ProjectID:              provider.ProjectID,
-			Location:               provider.Location,
-			Endpoint:               provider.Endpoint,
-			BaseURL:                provider.BaseURL,
-			RealtimeProtocol:       provider.RealtimeProtocol,
-			ThinkingLevel:          provider.ThinkingLevel,
-			Voice:                  provider.Voice,
-			TurnDetection:          provider.TurnDetection,
-			TurnDetectionThreshold: provider.TurnDetectionThreshold,
-			TurnDetectionSilenceMs: provider.TurnDetectionSilenceMs,
-			TurnDetectionEagerness: provider.TurnDetectionEagerness,
+			Type:             provider.Type,
+			UpstreamProvider: provider.UpstreamProvider,
+			AgentID:          provider.AgentID,
+			APIKey:           provider.APIKey,
+			Model:            provider.Model,
+			WorkspaceID:      provider.WorkspaceID,
+			Region:           provider.Region,
+			AuthMode:         provider.AuthMode,
+			ProjectID:        provider.ProjectID,
+			Location:         provider.Location,
+			Endpoint:         provider.Endpoint,
+			BaseURL:          provider.BaseURL,
+			ScreenVideo:      provider.ScreenVideo,
+			ThinkingLevel:    provider.ThinkingLevel,
+			Voice:            provider.Voice,
 		}
 		if mapped.APIKey == "" && provider.HasAPIKey {
 			mapped.APIKey = hasAPIKeyPlaceholder
@@ -985,6 +955,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			Provider:                          cfg.Model.Provider,
 			HasSavedProvider:                  !cfg.ModelProviderDefaulted && strings.TrimSpace(cfg.Model.Provider) != "",
 			Model:                             cfg.Model.Model,
+			HelperModel:                       cfg.Model.HelperModel,
 			APIMode:                           cfg.Model.APIMode,
 			ResponsesContextManagement:        cfg.Model.ResponsesContextManagement,
 			ResponsesCompactThreshold:         cfg.Model.ResponsesCompactThreshold,
@@ -1028,36 +999,27 @@ func FromAgentConfig(cfg agent.Config) Config {
 			Backend:        cfg.Audio.BackendOrDefault(),
 		},
 		VoiceModel: VoiceModel{
-			Provider:               cfg.VoiceModel.Provider,
-			UpstreamProvider:       cfg.VoiceModel.UpstreamProvider,
-			AgentID:                cfg.VoiceModel.AgentID,
-			HasAPIKey:              agent.ProviderAPIKeyConfigured(cfg.VoiceModel.APIKey),
-			Model:                  cfg.VoiceModel.Model,
-			WorkspaceID:            cfg.VoiceModel.WorkspaceID,
-			Region:                 cfg.VoiceModel.Region,
-			AuthMode:               cfg.VoiceModel.AuthMode,
-			ProjectID:              cfg.VoiceModel.ProjectID,
-			Location:               cfg.VoiceModel.Location,
-			Endpoint:               cfg.VoiceModel.Endpoint,
-			BaseURL:                cfg.VoiceModel.BaseURL,
-			RealtimeProtocol:       cfg.VoiceModel.RealtimeProtocol,
-			Voice:                  cfg.VoiceModel.Voice,
-			EnableSpeechEmotion:    cfg.VoiceModel.EnableSpeechEmotion,
-			InputAudioFormat:       cfg.VoiceModel.InputAudioFormat,
-			OutputAudioFormat:      cfg.VoiceModel.OutputAudioFormat,
-			TurnDetection:          cfg.VoiceModel.TurnDetection,
-			TurnDetectionThreshold: cfg.VoiceModel.TurnDetectionThreshold,
-			TurnDetectionSilenceMs: cfg.VoiceModel.TurnDetectionSilenceMs,
-			UseBackendAgent:        cfg.VoiceModel.UseBackendAgent,
+			Provider:          cfg.VoiceModel.Provider,
+			UpstreamProvider:  cfg.VoiceModel.UpstreamProvider,
+			AgentID:           cfg.VoiceModel.AgentID,
+			HasAPIKey:         agent.ProviderAPIKeyConfigured(cfg.VoiceModel.APIKey),
+			Model:             cfg.VoiceModel.Model,
+			WorkspaceID:       cfg.VoiceModel.WorkspaceID,
+			Region:            cfg.VoiceModel.Region,
+			AuthMode:          cfg.VoiceModel.AuthMode,
+			ProjectID:         cfg.VoiceModel.ProjectID,
+			Location:          cfg.VoiceModel.Location,
+			Endpoint:          cfg.VoiceModel.Endpoint,
+			BaseURL:           cfg.VoiceModel.BaseURL,
+			Voice:             cfg.VoiceModel.Voice,
+			InputAudioFormat:  cfg.VoiceModel.InputAudioFormat,
+			OutputAudioFormat: cfg.VoiceModel.OutputAudioFormat,
 		},
 		AudioArchive: AudioArchive{
 			Enabled:     audioArchive.Enabled,
 			MaxFiles:    audioArchive.MaxFilesOrDefault(),
 			MaxSizeMB:   audioArchive.MaxSizeMBOrDefault(),
 			StoragePath: audioArchive.StoragePathOrDefault(),
-		},
-		FrameService: FrameService{
-			KeepStreamOn: cfg.FrameService.KeepStreamOn,
 		},
 		QuickCapture: QuickCapture{
 			Enabled:         cfg.QuickCapture.EnabledOrDefault(),

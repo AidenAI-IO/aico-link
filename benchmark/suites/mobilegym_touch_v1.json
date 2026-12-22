@@ -101,7 +101,8 @@
       "foreground_app_id": "contacts",
       "environment_assertions": {
         "route.app": "contacts",
-        "route.path": "/?dialpad=true"
+        "route.path": "/?dialpad=true",
+        "ui.dialpad.digits": "4008800011"
       },
       "repeats": 1
     },
@@ -139,7 +140,8 @@
       "foreground_app_id": "contacts",
       "environment_assertions": {
         "route.app": "contacts",
-        "route.path": "/?dialpad=true"
+        "route.path": "/?dialpad=true",
+        "ui.dialpad.digits": "139000077"
       },
       "repeats": 1
     },
@@ -171,7 +173,9 @@
       ],
       "environment_assertions": {
         "route.app": "clock",
-        "route.path": "/stopwatch"
+        "route.path": "/stopwatch",
+        "ui.stopwatch.running": false,
+        "ui.stopwatch.laps": 2
       },
       "repeats": 1
     }

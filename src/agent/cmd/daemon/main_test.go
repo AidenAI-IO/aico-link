@@ -9,10 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -27,13 +24,10 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/realtimevoice"
-	"aico-agent/internal/agent/screenprovider"
+	"aico-agent/internal/agent/tokencounter"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	streamcontract "aico-agent/internal/stream"
-	"aico-agent/internal/util"
-
-	langtools "github.com/tmc/langchaingo/tools"
 )
 
 func TestDaemonDeviceTypeFlag(t *testing.T) {
@@ -48,254 +42,19 @@ func TestDaemonDeviceTypeFlag(t *testing.T) {
 }
 
 func TestRealtimeSessionConfigUsesAgentPrompt(t *testing.T) {
-	emotion := false
 	cfg := agent.Config{
-		Prompt: "speak naturally",
+		Instruction: "legacy phone automation prompt",
+		Prompt:      "speak naturally",
 		VoiceModel: agent.VoiceModelConfig{
-			Provider:               realtimevoice.ProviderQwen,
-			Voice:                  "custom-voice",
-			EnableSpeechEmotion:    &emotion,
-			InputAudioFormat:       "pcm",
-			OutputAudioFormat:      "pcm",
-			TurnDetection:          "smart_turn",
-			TurnDetectionThreshold: floatPtr(0.2),
-			TurnDetectionSilenceMs: 900,
+			Provider:          realtimevoice.ProviderQwen,
+			Voice:             "custom-voice",
+			InputAudioFormat:  "pcm",
+			OutputAudioFormat: "pcm",
 		},
 	}
-	got := realtimeProviderSessionConfig(cfg, nil)
-	wantInstructionsPrefix := agent.DefaultRealtimeToolExecutionInstructions + "\n\n" + cfg.Prompt
-	if got.Voice != "custom-voice" || !strings.HasPrefix(got.Instructions, wantInstructionsPrefix) || got.TurnDetection != "smart_turn" {
+	got, _ := realtimeSessionSetup(cfg, nil, nil, false)
+	if got.Voice != "custom-voice" || strings.Count(got.Instructions, "\n\n"+cfg.Prompt+"\n\n") != 1 {
 		t.Fatalf("unexpected realtime session config: %+v", got)
-	}
-	if got.TurnDetectionSilenceMs != 900 || got.TurnDetectionThresh == nil || *got.TurnDetectionThresh != 0.2 {
-		t.Fatalf("unexpected turn detection config: %+v", got.TurnDetection)
-	}
-	if got.EnableSpeechEmotion == nil || *got.EnableSpeechEmotion {
-		t.Fatalf("enable_speech_emotion = %#v, want false", got.EnableSpeechEmotion)
-	}
-	wantTools := []string{
-		"get_current_time", "recall_memory", "save_memory", "forget_memory",
-		"recall_session_chunks", "audio_volume", "end_conversation",
-	}
-	if len(got.Tools) != len(wantTools) {
-		t.Fatalf("realtime tools = %#v, want %v", got.Tools, wantTools)
-	}
-	for i, want := range wantTools {
-		if got.Tools[i].Name != want {
-			t.Fatalf("realtime tool[%d] = %q, want %q", i, got.Tools[i].Name, want)
-		}
-	}
-}
-
-func TestRealtimeSessionConfigSwitchesBackendCommunicationTools(t *testing.T) {
-	backendTools := map[string]bool{
-		realtimeCreateTaskTool:         true,
-		realtimeCancelTaskTool:         true,
-		realtimeUpdateTaskTool:         true,
-		realtimeQueryTaskTool:          true,
-		realtimeResponseUserActionTool: true,
-	}
-	backendDisabledConfigs := []agent.Config{
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking"}},
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live"}},
-	}
-	for _, cfg := range backendDisabledConfigs {
-		got := realtimeProviderSessionConfig(cfg, nil)
-		for _, tool := range got.Tools {
-			if backendTools[tool.Name] {
-				t.Fatalf("backend-disabled setup exposed communication tool %q", tool.Name)
-			}
-		}
-		if strings.Contains(got.Instructions, "query_agent_task") {
-			t.Fatalf("backend-disabled instructions still reference communication tools: %s", got.Instructions)
-		}
-	}
-
-	retainedConfigs := []struct {
-		name string
-		cfg  agent.Config
-	}{
-		{name: "thinking model", cfg: agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking", UseBackendAgent: true}}},
-		{name: "regular 3.8 live", cfg: agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true}}},
-		{
-			name: "named provider",
-			cfg: agent.Config{
-				VoiceModel:          agent.VoiceModelConfig{Provider: "gemini-main", UseBackendAgent: true},
-				VoiceModelProviders: map[string]agent.VoiceModelProvider{"gemini-main": {Type: "gemini", Model: "models/gemini-3.8-live-extended-thinking"}},
-			},
-		},
-	}
-	for _, tc := range retainedConfigs {
-		t.Run(tc.name, func(t *testing.T) {
-			got := realtimeProviderSessionConfig(tc.cfg, nil)
-			toolNames := make(map[string]bool, len(got.Tools))
-			for _, tool := range got.Tools {
-				toolNames[tool.Name] = true
-			}
-			for name := range backendTools {
-				if !toolNames[name] {
-					t.Fatalf("backend-agent mode lost tool %q", name)
-				}
-			}
-			if !strings.Contains(got.Instructions, "query_agent_task") {
-				t.Fatalf("backend-agent mode lost backend instructions: %s", got.Instructions)
-			}
-		})
-	}
-}
-
-func TestRealtimeSessionConfigTransfersRuntimeToolsWhenBackendDisabled(t *testing.T) {
-	toolSet := agent.NewBuiltinToolSet(
-		agent.HIDConfig{},
-		agent.AudioConfig{},
-		agent.SearchConfig{},
-		agent.ProxyConfig{},
-		agent.WithWaitForWakeupController(agent.NewWaitForWakeupController()),
-	)
-	runtime := agent.NewRuntimeWithDeps(agent.Config{InputMode: "realtime"}, nil, nil, toolSet, agent.NewSkillIndex())
-	defer runtime.Close()
-
-	backendDisabledConfigs := []agent.Config{
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking"}},
-		{VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: "gemini-3.8-live"}},
-		{
-			VoiceModel:          agent.VoiceModelConfig{Provider: "seed"},
-			VoiceModelProviders: map[string]agent.VoiceModelProvider{"seed": {Type: "volcengine"}},
-		},
-	}
-	for _, cfg := range backendDisabledConfigs {
-		t.Run(cfg.VoiceModel.Provider+cfg.VoiceModel.Model, func(t *testing.T) {
-			got := realtimeProviderSessionConfig(cfg, runtime)
-			definitions := make(map[string]realtimevoice.Tool, len(got.Tools))
-			counts := make(map[string]int, len(got.Tools))
-			for _, definition := range got.Tools {
-				definitions[definition.Name] = definition
-				counts[definition.Name]++
-			}
-			for _, name := range []string{"weather", "web_search", "shell"} {
-				if _, ok := definitions[name]; !ok {
-					t.Fatalf("backend-disabled setup missing transferred runtime tool %q", name)
-				}
-			}
-			for _, name := range []string{realtimeCreateTaskTool, realtimeCancelTaskTool, realtimeUpdateTaskTool, realtimeQueryTaskTool, realtimeResponseUserActionTool, "request_user_action", "wait_for_wakeup", "screenshot", "touch_gesture", "open_app"} {
-				if _, ok := definitions[name]; ok {
-					t.Fatalf("backend-disabled setup exposed control tool %q", name)
-				}
-			}
-			if counts[realtimeAudioVolumeTool] != 1 {
-				t.Fatalf("audio_volume declaration count = %d, want 1", counts[realtimeAudioVolumeTool])
-			}
-			if cfg.VoiceModel.Model == "gemini-3.8-live-extended-thinking" {
-				weather, ok := runtime.Tool("weather")
-				if !ok {
-					t.Fatal("runtime is missing weather tool")
-				}
-				wantSchema, err := json.Marshal(agent.NewToolSpec(weather).LLMSchema())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(definitions["weather"].Parameters, wantSchema) {
-					t.Fatalf("weather schema = %s, want %s", definitions["weather"].Parameters, wantSchema)
-				}
-			}
-		})
-	}
-
-	for _, voice := range []agent.VoiceModelConfig{
-		{Provider: "gemini", Model: "gemini-3.8-live-extended-thinking", UseBackendAgent: true},
-		{Provider: "gemini", Model: "gemini-3.8-live", UseBackendAgent: true},
-		{Provider: "volcengine", Model: "1.3.0.0", UseBackendAgent: true},
-	} {
-		retained := realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, runtime)
-		retainedNames := make(map[string]bool, len(retained.Tools))
-		for _, definition := range retained.Tools {
-			retainedNames[definition.Name] = true
-		}
-		for _, name := range []string{"weather", "web_search", "shell"} {
-			if retainedNames[name] {
-				t.Fatalf("backend-agent mode unexpectedly exposed runtime tool %q for model %q", name, voice.Model)
-			}
-		}
-		for _, name := range []string{realtimeCreateTaskTool, realtimeCancelTaskTool, realtimeUpdateTaskTool, realtimeQueryTaskTool, realtimeResponseUserActionTool} {
-			if !retainedNames[name] {
-				t.Fatalf("backend-agent mode lost communication tool %q for model %q", name, voice.Model)
-			}
-		}
-	}
-}
-
-func TestRealtimeSessionConfigAppliesTurnDetectionToQwenAndOpenAITypes(t *testing.T) {
-	threshold := 0.2
-	for _, provider := range []string{"gemini", "xai", "speko"} {
-		t.Run(provider, func(t *testing.T) {
-			cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{
-				Provider: provider, TurnDetection: "smart_turn",
-				TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 900,
-			}}
-			got := realtimeProviderSessionConfig(cfg, nil)
-			if got.TurnDetection != "" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
-				t.Fatalf("%s received Qwen turn detection settings: %+v", provider, got)
-			}
-		})
-	}
-
-	got := realtimeProviderSessionConfig(agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: realtimevoice.ProviderQwen}}, nil)
-	if got.TurnDetection != "smart_turn_v2" {
-		t.Fatalf("Qwen default turn detection = %q, want smart_turn_v2", got.TurnDetection)
-	}
-
-	t.Run(realtimevoice.ProviderOpenAI, func(t *testing.T) {
-		session := func(voice agent.VoiceModelConfig) realtimevoice.SessionConfig {
-			voice.Provider = realtimevoice.ProviderOpenAI
-			return realtimeProviderSessionConfig(agent.Config{VoiceModel: voice}, nil)
-		}
-		if got := session(agent.VoiceModelConfig{TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
-			t.Fatalf("default turn detection = %+v, want semantic_vad without server_vad tuning", got)
-		}
-		if got := session(agent.VoiceModelConfig{TurnDetection: "semantic_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 500}); got.TurnDetection != "semantic_vad" || got.TurnDetectionEagerness != "low" || got.TurnDetectionThresh != nil || got.TurnDetectionSilenceMs != 0 {
-			t.Fatalf("semantic VAD = %+v, want eagerness only", got)
-		}
-		if got := session(agent.VoiceModelConfig{TurnDetection: "server_vad", TurnDetectionEagerness: "low", TurnDetectionThreshold: &threshold}); got.TurnDetectionEagerness != "" || got.TurnDetectionThresh == nil {
-			t.Fatalf("server VAD = %+v, want threshold without eagerness", got)
-		}
-	})
-}
-
-func TestRealtimeDelegatedToolSchemasMatchRuntimeTools(t *testing.T) {
-	canonical := []langtools.Tool{
-		agent.NewRecallMemoryTool(nil),
-		agent.NewSaveMemoryTool(nil),
-		agent.NewForgetMemoryTool(nil),
-		agent.NewRecallSessionChunksTool(nil),
-		agent.NewAudioVolumeTool(""),
-	}
-	definitions := make(map[string]realtimevoice.Tool)
-	for _, definition := range realtimeVoiceToolDefinitions(agent.Config{}, nil) {
-		definitions[definition.Name] = definition
-	}
-	for _, tool := range canonical {
-		t.Run(tool.Name(), func(t *testing.T) {
-			definition, ok := definitions[tool.Name()]
-			if !ok {
-				t.Fatalf("realtime tool definition missing %q", tool.Name())
-			}
-			want, err := json.Marshal(agent.NewToolSpec(tool).LLMSchema())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(definition.Parameters, want) {
-				t.Fatalf("realtime schema for %s = %s, want %s", tool.Name(), definition.Parameters, want)
-			}
-		})
-	}
-}
-
-func TestRealtimeSessionConfigUsesDedicatedDefaultInstructions(t *testing.T) {
-	cfg := agent.Config{Instruction: "legacy phone automation prompt", Prompt: "Use concise replies."}
-	got := realtimeProviderSessionConfig(cfg, nil)
-	wantPrefix := agent.DefaultRealtimeToolExecutionInstructions + "\n\n" + cfg.Prompt
-	if !strings.HasPrefix(got.Instructions, wantPrefix) {
-		t.Fatalf("instructions = %q, want direct-tool default followed by configured prompt and shared guidance", got.Instructions)
 	}
 	if strings.Contains(got.Instructions, cfg.Instruction) {
 		t.Fatal("realtime session reused the legacy agent instruction")
@@ -303,30 +62,16 @@ func TestRealtimeSessionConfigUsesDedicatedDefaultInstructions(t *testing.T) {
 }
 
 func TestRealtimeSessionConfigIncludesConfiguredResponseLanguage(t *testing.T) {
-	for _, tc := range []struct {
-		locale, language string
-	}{
-		{locale: "zh-CN", language: "Simplified Chinese"},
-		{locale: "en-US", language: "English"},
+	for _, tc := range []struct{ locale, language string }{
+		{"zh-CN", "简体中文"}, {"en-US", "English"}, {"", "English"},
 	} {
-		t.Run(tc.locale, func(t *testing.T) {
-			cfg := agent.Config{Locale: tc.locale, Prompt: "speak naturally"}
-			got := realtimeProviderSessionConfig(cfg, nil)
-			if !strings.Contains(got.Instructions, "The configured response locale is "+tc.locale+".") {
-				t.Fatalf("realtime instructions missing configured locale: %q", got.Instructions)
+		for _, provider := range []string{"openai", "qwen", "gemini"} {
+			cfg := agent.Config{Locale: tc.locale, VoiceModel: agent.VoiceModelConfig{Provider: provider}}
+			session, _ := realtimeSessionSetup(cfg, nil, nil, false)
+			if !strings.Contains(session.Instructions, tc.language) || strings.Contains(session.Instructions, "<tts>") {
+				t.Fatalf("%s/%s: expected spoken instructions in %s: %s", provider, tc.locale, tc.language, session.Instructions)
 			}
-			if !strings.Contains(got.Instructions, "Keep explanatory prose in "+tc.language) {
-				t.Fatalf("realtime instructions missing fixed response language: %q", got.Instructions)
-			}
-			// The realtime model speaks directly; a <tts> requirement belongs
-			// to the backend agent's text output only.
-			for _, useBackend := range []bool{true, false} {
-				cfg.VoiceModel.UseBackendAgent = useBackend
-				if got := realtimeProviderSessionConfig(cfg, nil).Instructions; strings.Contains(got, "<tts>") {
-					t.Fatalf("use_backend_agent=%t: realtime instructions require <tts>: %q", useBackend, got)
-				}
-			}
-		})
+		}
 	}
 }
 
@@ -341,9 +86,21 @@ func TestRealtimeSessionConfigEndsWithUserProfile(t *testing.T) {
 	if _, err := store.AddMemory(context.Background(), agent.MemoryItem{Type: "preference", Priority: 80, Confidence: 0.9, Content: "Prefers metric units.", EvidenceExcerpts: []string{"use metric"}}); err != nil {
 		t.Fatal(err)
 	}
-	got := realtimeProviderSessionConfig(agent.Config{ConfigDir: configDir}, runtime).Instructions
+	cfg := agent.Config{ConfigDir: configDir}
+	session, _ := realtimeSessionSetup(cfg, runtime, nil, false)
+	got := session.Instructions
 	if !strings.HasSuffix(got, "\n- (preference) Prefers metric units.") || !strings.Contains(got, "\n\n## User profile\n") {
 		t.Fatalf("realtime instructions do not end with the user profile:\n%s", got)
+	}
+
+	wire := agent.RealtimeProviderInstructions(got, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), "UTC", "Connected app summary.")
+	if !strings.Contains(wire, "Prefers metric units.") || !strings.Contains(wire, "2026-01-02 03:04:05") || !strings.HasSuffix(wire, "Connected app summary.") {
+		t.Fatalf("missing provider context: %q", wire)
+	}
+	for _, tool := range []string{"recall_memory", "save_memory", "recall_session_chunks"} {
+		if strings.Contains(wire, tool) {
+			t.Fatalf("realtime profile advertised backend tool %q", tool)
+		}
 	}
 
 	// A failed read keeps the section the stored user context carries rather
@@ -360,67 +117,13 @@ func TestRealtimeSessionConfigEndsWithUserProfile(t *testing.T) {
 	if _, err := runtime.UserProfilePrompt(context.Background()); err == nil {
 		t.Fatal("corrupt memory index did not fail the profile read")
 	}
-	if kept := realtimeProviderSessionConfig(agent.Config{ConfigDir: configDir}, runtime).Instructions; kept != got {
-		t.Fatalf("failed profile read changed the instructions:\n%s", kept)
-	}
-}
-
-func TestRealtimeSessionConfigPreservesSpekoAutomaticVoice(t *testing.T) {
-	cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: "speko"}}
-	got := realtimeProviderSessionConfig(cfg, nil)
-	if got.Voice != "" {
-		t.Fatalf("Speko voice = %q, want empty automatic selection", got.Voice)
-	}
-}
-
-func TestRealtimeSessionConfigResolvesNamedSpekoProviderForDefaults(t *testing.T) {
-	cfg := agent.Config{
-		VoiceModel:          agent.VoiceModelConfig{Provider: "speko-main"},
-		VoiceModelProviders: map[string]agent.VoiceModelProvider{"speko-main": {Type: "speko"}},
-	}
-	got := realtimeProviderSessionConfig(cfg, nil)
-	if got.Voice != "" {
-		t.Fatalf("named Speko voice = %q, want empty automatic selection", got.Voice)
-	}
-}
-
-func TestRealtimeSessionConfigLeavesProviderNativeRatesToAdapters(t *testing.T) {
-	cases := []struct {
-		provider, upstream string
-	}{
-		{provider: "qwen"},
-		{provider: "gemini"},
-		{provider: "openai"},
-		{provider: "xai"},
-		{provider: "speko", upstream: "google"},
-		{provider: "speko", upstream: "xai"},
-		{provider: "speko"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.provider+"/"+tc.upstream, func(t *testing.T) {
-			cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: tc.provider, UpstreamProvider: tc.upstream}}
-			got := realtimeProviderSessionConfig(cfg, nil)
-			if got.InputSampleRate != 0 || got.OutputSampleRate != 0 {
-				t.Fatalf("provider rates = %d/%d, want adapter-owned defaults", got.InputSampleRate, got.OutputSampleRate)
-			}
-		})
-	}
-}
-
-func TestRealtimeSessionConfigDoesNotApplyQwenVoiceToNativeProviders(t *testing.T) {
-	for _, provider := range []string{"openai", "gemini", "xai"} {
-		t.Run(provider, func(t *testing.T) {
-			cfg := agent.Config{VoiceModel: agent.VoiceModelConfig{Provider: provider}}
-			got := realtimeProviderSessionConfig(cfg, nil)
-			if got.Voice != "" {
-				t.Fatalf("voice = %q, want native provider default", got.Voice)
-			}
-		})
+	if kept, _ := realtimeSessionSetup(cfg, runtime, nil, false); kept.Instructions != got {
+		t.Fatalf("failed profile read changed the instructions:\n%s", kept.Instructions)
 	}
 }
 
 func TestRealtimeClientTurnEndpointDetectsSilenceAfterSpeech(t *testing.T) {
-	endpoint := newRealtimeClientTurnEndpoint(100)
+	endpoint := &realtimeClientTurnEndpoint{}
 	speech := make([]byte, 640)
 	for i := 0; i < len(speech); i += 2 {
 		binary.LittleEndian.PutUint16(speech[i:], uint16(1000))
@@ -429,10 +132,10 @@ func TestRealtimeClientTurnEndpointDetectsSilenceAfterSpeech(t *testing.T) {
 	if !endpoint.Observe(speech, start) {
 		t.Fatal("speech PCM was not detected")
 	}
-	if endpoint.Due(start.Add(99 * time.Millisecond)) {
+	if endpoint.Due(start.Add(realtimeClientTurnEndpointSilence - time.Millisecond)) {
 		t.Fatal("endpoint became due before the configured silence duration")
 	}
-	if !endpoint.Due(start.Add(100 * time.Millisecond)) {
+	if !endpoint.Due(start.Add(realtimeClientTurnEndpointSilence)) {
 		t.Fatal("endpoint did not become due after the configured silence duration")
 	}
 	endpoint.Reset()
@@ -441,119 +144,14 @@ func TestRealtimeClientTurnEndpointDetectsSilenceAfterSpeech(t *testing.T) {
 	}
 }
 
-func TestRealtimeCurrentTimeTool(t *testing.T) {
-	// The process clock is UTC; the reply follows the configured zone.
-	utc := time.Date(2026, time.August, 20, 6, 30, 0, 0, time.UTC)
-	executor := realtimeVoiceToolExecutor{now: func() time.Time { return utc }, timezone: func() string { return "Asia/Shanghai" }}
-	output := executor.call(context.Background(), realtimeCurrentTimeTool, `{}`)
-	var got struct {
-		Datetime         string `json:"datetime"`
-		Timezone         string `json:"timezone"`
-		UTCOffsetSeconds int    `json:"utc_offset_seconds"`
-	}
-	if err := json.Unmarshal([]byte(output), &got); err != nil {
-		t.Fatalf("decode output: %v", err)
-	}
-	if got.Datetime != "2026-08-20T14:30:00+08:00" || got.Timezone != "CST" || got.UTCOffsetSeconds != 8*60*60 {
-		t.Fatalf("current time output = %+v", got)
-	}
-}
-
-func TestRealtimeRecallToolDelegatesToRuntimeTool(t *testing.T) {
-	recall := &fakeRealtimeTool{output: `{"results":[{"content":"likes concise replies"}]}`}
-	executor := realtimeVoiceToolExecutor{
-		delegated: map[string]langtools.Tool{realtimeRecallTool: recall},
-		now:       time.Now,
-	}
-	input := `{"tags":["preference"],"limit":3}`
-	if got := executor.call(context.Background(), realtimeRecallTool, input); got != recall.output {
-		t.Fatalf("recall output = %q, want %q", got, recall.output)
-	}
-	if recall.input != input {
-		t.Fatalf("recall input = %q, want %q", recall.input, input)
-	}
-}
-
-func TestRealtimeDelegatedToolsReuseRuntimeImplementations(t *testing.T) {
-	for _, name := range []string{
-		realtimeSaveMemoryTool,
-		realtimeForgetMemoryTool,
-		realtimeRecallChunksTool,
-		realtimeAudioVolumeTool,
-	} {
-		t.Run(name, func(t *testing.T) {
-			tool := &fakeRealtimeTool{output: `{"status":"saved"}`}
-			executor := realtimeVoiceToolExecutor{
-				delegated: map[string]langtools.Tool{name: tool},
-				now:       time.Now,
-			}
-			input := `{"content":"prefers metric units"}`
-			if got := executor.call(context.Background(), name, input); got != tool.output {
-				t.Fatalf("%s output = %q, want %q", name, got, tool.output)
-			}
-			if tool.input != input {
-				t.Fatalf("%s input = %q, want %q", name, tool.input, input)
-			}
-		})
-	}
-}
-
-func TestRealtimeRuntimeToolCallsReuseUnderlyingTool(t *testing.T) {
-	tool := &fakeRealtimeTool{name: "weather", output: `{"location":"Guangzhou"}`}
-	executor := realtimeVoiceToolExecutor{
-		delegated: map[string]langtools.Tool{"weather": tool},
-		now:       time.Now,
-	}
-	input := `{"location":"Guangzhou"}`
-	if got := executor.call(context.Background(), "weather", input); got != tool.output {
-		t.Fatalf("weather output = %q, want %q", got, tool.output)
-	}
-	if tool.input != input {
-		t.Fatalf("weather input = %q, want %q", tool.input, input)
-	}
-}
-
-func TestRealtimeDelegatedToolReportsUnavailableWithoutRuntime(t *testing.T) {
-	executor := realtimeVoiceToolExecutor{now: time.Now}
-	for _, name := range realtimeDelegatedTools {
-		output := executor.call(context.Background(), name, `{}`)
-		var got struct {
-			Error string `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(output), &got); err != nil {
-			t.Fatalf("decode %s output: %v", name, err)
-		}
-		if !strings.Contains(got.Error, name) {
-			t.Fatalf("%s error = %q, want it to name the tool", name, got.Error)
-		}
-	}
-}
-
-func TestRealtimeEndConversationToolDefersTeardownToSessionLoop(t *testing.T) {
-	executor := realtimeVoiceToolExecutor{now: time.Now}
-	output := executor.call(context.Background(), realtimeEndConversationTool, `{}`)
-	var got struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
-	}
-	if err := json.Unmarshal([]byte(output), &got); err != nil {
-		t.Fatalf("decode output: %v", err)
-	}
-	// The tool must succeed without a runtime or task manager: the session
-	// loop performs the teardown after the farewell finishes speaking.
-	if got.Status != "ending" || got.Error != "" {
-		t.Fatalf("end_conversation output = %+v", got)
-	}
-}
-
-func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
+func TestClassicAgentTaskToolsAreNonBlocking(t *testing.T) {
 	runner := &fakeBackgroundTaskRunner{
 		started: make(chan string, 1),
 		release: make(chan struct{}),
 	}
 	manager := agenttask.NewManager(runner)
 	defer manager.Close()
-	executor := realtimeVoiceToolExecutor{tasks: manager, now: time.Now}
+	executor := realtimeVoiceToolExecutor{tasks: manager}
 
 	startedAt := time.Now()
 	output := executor.call(context.Background(), realtimeCreateTaskTool, `{"task":"open settings"}`)
@@ -617,11 +215,11 @@ func TestRealtimeAgentTaskToolsAreNonBlocking(t *testing.T) {
 	}
 }
 
-func TestRealtimeQueryTaskWithoutTaskIDListsOutstandingWork(t *testing.T) {
+func TestClassicQueryTaskWithoutTaskIDListsOutstandingWork(t *testing.T) {
 	runner := &fakeBackgroundTaskRunner{started: make(chan string, 1), release: make(chan struct{})}
 	manager := agenttask.NewManager(runner)
 	defer manager.Close()
-	executor := realtimeVoiceToolExecutor{tasks: manager, now: time.Now}
+	executor := realtimeVoiceToolExecutor{tasks: manager}
 
 	// With nothing outstanding the result is an empty list, not null: the model
 	// reads both modes of the tool as a list of tasks.
@@ -655,29 +253,29 @@ func TestRealtimeQueryTaskWithoutTaskIDListsOutstandingWork(t *testing.T) {
 			if tool == realtimeUpdateTaskTool {
 				args = `{"task_id":"task_missing","task":"change the goal"}`
 			}
-			result := executor.result(t.Context(), realtimevoice.Event{Name: tool, Arguments: args})
+			result := executor.call(t.Context(), tool, args)
 			var missing struct {
 				Error string           `json:"error"`
 				Tasks []agenttask.Task `json:"tasks"`
 			}
-			if err := json.Unmarshal([]byte(result.output), &missing); err != nil {
+			if err := json.Unmarshal([]byte(result), &missing); err != nil {
 				t.Fatal(err)
 			}
-			if !result.isError || missing.Error != "agent task not found" {
-				t.Fatalf("missing ID was not reported as an error: %s", result.output)
+			if missing.Error != "agent task not found" {
+				t.Fatalf("missing ID was not reported as an error: %s", result)
 			}
 			if len(missing.Tasks) != 2 || missing.Tasks[0].ID != queued.ID || missing.Tasks[0].Status != agenttask.StatusQueued ||
 				missing.Tasks[1].ID != created.ID || missing.Tasks[1].Status != agenttask.StatusRunning || missing.Tasks[1].Prompt != created.Prompt {
-				t.Fatalf("expected only the queued and running user tasks: %s", result.output)
+				t.Fatalf("expected only the queued and running user tasks: %s", result)
 			}
 		})
 	}
 }
 
-func TestRealtimeCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing.T) {
+func TestClassicCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing.T) {
 	manager := agenttask.NewManager(staticTaskRunner{result: "stale private result"})
 	defer manager.Close()
-	executor := realtimeVoiceToolExecutor{tasks: manager, now: time.Now}
+	executor := realtimeVoiceToolExecutor{tasks: manager}
 	task, err := manager.Create("old request")
 	if err != nil {
 		t.Fatal(err)
@@ -737,11 +335,16 @@ func TestRealtimeCancelCompletedTaskSuppressesAndRedactsPendingResult(t *testing
 	if deliverable := manager.BeginTaskUpdateDelivery(claimed); len(deliverable) != 0 {
 		t.Fatalf("suppressed result remained deliverable: %+v", deliverable)
 	}
+	receipt := messages.Message{Role: messages.MessageRoleToolResult, ToolResults: []messages.ToolResult{{Name: realtimeDelegateTool, Content: realtimeToolJSON(task)}}}
+	h := buildRealtimeContext([]messages.Message{receipt}, manager, time.Now(), "UTC")
+	if !strings.Contains(h.Reference, "old request") || strings.Contains(h.Reference, "stale private result") {
+		t.Fatalf("restoring an acceptance receipt must not bypass withdrawal: %s", h.Reference)
+	}
 }
 
-func TestRealtimeQueryTaskAcceptsOmittedTaskID(t *testing.T) {
+func TestClassicQueryTaskAcceptsOmittedTaskID(t *testing.T) {
 	definitions := make(map[string]realtimevoice.Tool)
-	for _, definition := range realtimeVoiceToolDefinitions(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: true}}, nil) {
+	for _, definition := range agentTaskToolDefinitions() {
 		definitions[definition.Name] = definition
 	}
 	// The instructions let the model check work in progress without knowing
@@ -768,9 +371,9 @@ func TestRealtimeQueryTaskAcceptsOmittedTaskID(t *testing.T) {
 	}
 }
 
-func TestRealtimeUpdateTaskRequiresCompleteGoal(t *testing.T) {
+func TestClassicUpdateTaskRequiresCompleteGoal(t *testing.T) {
 	definitions := make(map[string]realtimevoice.Tool)
-	for _, definition := range realtimeVoiceToolDefinitions(agent.Config{VoiceModel: agent.VoiceModelConfig{UseBackendAgent: true}}, nil) {
+	for _, definition := range agentTaskToolDefinitions() {
 		definitions[definition.Name] = definition
 	}
 	update, ok := definitions[realtimeUpdateTaskTool]
@@ -816,6 +419,12 @@ func TestFormatRealtimeTaskUpdatesAggregatesResults(t *testing.T) {
 			t.Fatalf("aggregated message missing %q: %s", value, message)
 		}
 	}
+	// Reconnecting after a retell must recover both outcomes, but not the
+	// live instructions to tell them again.
+	h := buildRealtimeContext([]messages.Message{{Role: messages.MessageRoleNotice, Content: message}}, nil, time.Now(), "UTC")
+	if !strings.Contains(h.Reference, "done") || !strings.Contains(h.Reference, "boom") || strings.Contains(h.Reference, "not_heard") {
+		t.Fatalf("unexpected restored outcomes: %s", h.Reference)
+	}
 	// Only the update the user did not hear in full is marked to be told again.
 	for _, line := range strings.Split(message, "\n") {
 		if strings.Contains(line, "not_heard=true") != strings.Contains(line, "task_2") {
@@ -842,94 +451,22 @@ func TestRealtimeToolCallAndResultPersistInUserContext(t *testing.T) {
 	}
 }
 
-type realtimeFixtureScreen []byte
-
-func (s realtimeFixtureScreen) LatestFrameWithFormat(string, int, bool, screenprovider.CropHint) (*screenprovider.FrameMetadata, []byte, screenprovider.CaptureInfo, error) {
-	return &screenprovider.FrameMetadata{Width: 8, Height: 12, PixelFormat: "jpeg", Bytes: uint64(len(s))}, s, screenprovider.CaptureInfo{}, nil
-}
-
-func TestRealtimeDeviceCLIShellReturnsScreenshot(t *testing.T) {
-	if _, err := exec.LookPath("curl"); err != nil {
-		t.Skip("curl required")
-	}
-	var frame bytes.Buffer
-	if err := jpeg.Encode(&frame, image.NewRGBA(image.Rect(0, 0, 8, 12)), nil); err != nil {
-		t.Fatal(err)
-	}
-	cfg := agent.Config{InputMode: "realtime"}
-	tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{}, agent.WithScreenProvider(realtimeFixtureScreen(frame.Bytes())))
-	runtime := agent.NewRuntimeWithDeps(cfg, nil, nil, tools, agent.NewSkillIndex())
-	defer runtime.Close()
-	_, executor := realtimeSessionSetup(cfg, runtime, nil, false)
-	// Exercise the CLI's scoped request protocol without requiring an installed binary.
-	args, err := json.Marshal(map[string]string{"command": `curl -fsS -H "Authorization: Bearer $AICO_DEVICE_CLI_TOKEN" -d '["wait","0"]' "$AICO_DEVICE_CLI_URL/command"`})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := executor.result(context.Background(), realtimevoice.Event{Name: "shell", CallID: "call_1", Arguments: string(args)})
-	if result.visual == nil || !strings.Contains(result.output, "[Image omitted:") {
-		t.Fatalf("expected a screenshot with text-only fallback, got %q", result.output)
-	}
-	sender := &recordingToolResultSender{}
-	if err := sendRealtimeToolResult(context.Background(), sender, sender, result); err != nil {
-		t.Fatal(err)
-	}
-	if len(sender.images) != 1 || !bytes.Equal(sender.images[0].Data, frame.Bytes()) ||
-		!strings.Contains(sender.images[0].Caption, "Device CLI screenshot.") {
-		t.Fatalf("expected one Device CLI screenshot, got %d images", len(sender.images))
-	}
-
-	failure := executor.result(context.Background(), realtimevoice.Event{Name: "shell", Arguments: `{"command":"echo failed >&2; exit 1"}`})
-	var output map[string]string
-	if err := json.Unmarshal([]byte(failure.output), &output); err != nil || !strings.Contains(output["error"], "failed") {
-		t.Fatalf("expected shell failure to reach the provider, got %q", failure.output)
-	}
-}
-
-// A visual tool's image never reaches the provider or the user context as
-// base64: the context stores it as the backend loop does, a model without
-// image input gets a placeholder, and one with image input gets the image.
-func TestRealtimeVisualToolResultHandlesImages(t *testing.T) {
+// Older conversations can contain screenshots from direct tool execution.
+func TestRealtimeDoesNotReplayHistoricalVisualToolResults(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte("jpeg-bytes"))
 	tool := &fakeRealtimeVisualTool{fakeRealtimeTool{name: "screenshot",
 		output: `{"action_output":"ok","width":120,"height":80,"format":"jpeg","size":10,"data":"` + encoded + `"}`}}
-	executor := realtimeVoiceToolExecutor{delegated: map[string]langtools.Tool{"screenshot": tool}, now: time.Now}
 	call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, CallID: "call_1", Name: "screenshot", Arguments: `{}`}
-
-	result := executor.result(context.Background(), call)
-	if result.visual == nil || strings.Contains(result.output, encoded) ||
-		!strings.Contains(result.output, "Screenshot size: 120x80 px") || !strings.Contains(result.output, "[Image omitted: "+agent.ImageOmittedModelUnsupported) {
-		t.Fatalf("output = %q, want caption and placeholder without image data", result.output)
-	}
-
-	// Without action_output the tool content is the observation itself; it
-	// still must not carry the image data.
-	bare := &fakeRealtimeVisualTool{fakeRealtimeTool{name: "screenshot",
-		output: `{"width":120,"height":80,"format":"jpeg","size":10,"data":"` + encoded + `"}`}}
-	if observation, ok := agent.SplitVisualToolOutput(bare, bare.output); !ok || strings.Contains(observation.ToolContent(), encoded) {
-		t.Fatalf("tool content = %q, want no image data", observation.ToolContent())
-	}
-
-	sender := &recordingToolResultSender{}
-	if err := sendRealtimeToolResult(context.Background(), sender, nil, result); err != nil {
-		t.Fatal(err)
-	}
-	if sender.output != result.output || sender.images != nil {
-		t.Fatalf("text-only send = %+v", sender)
-	}
-	if err := sendRealtimeToolResult(context.Background(), sender, sender, result); err != nil {
-		t.Fatal(err)
-	}
-	if sender.output != "ok" || len(sender.images) != 1 || string(sender.images[0].Data) != "jpeg-bytes" ||
-		!strings.Contains(sender.images[0].Caption, "Screenshot size: 120x80 px") {
-		t.Fatalf("image send = %+v, want backend tool content and captioned image", sender)
+	visual, ok := agent.SplitVisualToolOutput(tool, tool.output)
+	if !ok {
+		t.Fatal("missing historical screenshot")
 	}
 
 	manager, err := contextmanager.NewContextManager(t.TempDir(), "system")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := appendRealtimeToolExecution(manager, call, result.output, result.visual); err != nil {
+	if err := appendRealtimeToolExecution(manager, call, visual.ToolContent(), &visual); err != nil {
 		t.Fatal(err)
 	}
 	got := manager.MessageListDump().Messages
@@ -940,31 +477,17 @@ func TestRealtimeVisualToolResultHandlesImages(t *testing.T) {
 		t.Fatalf("state message = %+v, want stored image attachment", got[3])
 	}
 
-	// A state message that does not follow a tool result is replayed as a
-	// message of its own.
 	if err := manager.AppendMessages([]messages.Message{
 		{Role: messages.MessageRoleAssistant, Content: "done"},
 		{Role: messages.MessageRoleState, Content: "app_connected: true"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, imageInput := range []bool{false, true} {
-		replayer := &recordingContextReplayer{}
-		if err := replayRealtimeContext(context.Background(), replayer, manager, nil, imageInput, time.Now(), "UTC"); err != nil {
-			t.Fatal(err)
-		}
-		// The fifth item is the closing time note.
-		if len(replayer.items) != 5 || replayer.items[1].Type != "function_call_output" ||
-			replayer.items[3].Role != "user" || !strings.Contains(replayer.items[3].Content, "app_connected: true") {
-			t.Fatalf("imageInput=%t replayed = %+v", imageInput, replayer.items)
-		}
-		output := replayer.items[1]
-		if imageInput && (len(output.Images) != 1 || string(output.Images[0].Data) != "jpeg-bytes" || output.Output != "ok") {
-			t.Fatalf("image replay = %+v", output)
-		}
-		if !imageInput && (output.Images != nil || !strings.Contains(output.Output, "[Image omitted: ")) {
-			t.Fatalf("text replay = %+v", output)
-		}
+	h := buildRealtimeContext(manager.MessageListDump().Messages, nil, time.Now(), "UTC")
+	items := h.Prepare("gemini", &realtimevoice.SessionConfig{})
+	if len(items) != 2 || items[0].Content != "done" || !items[1].ReplayReference ||
+		strings.Contains(h.Reference, "app_connected") || strings.Contains(h.Reference, encoded) {
+		t.Fatalf("restored visual observation instead of just the reply and clock: %+v", items)
 	}
 }
 
@@ -982,36 +505,14 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 		t.Fatalf("messages = %+v, want notice role", got)
 	}
 
-	// A recent conversation is replayed with the notice kept apart from user
-	// speech, then closed with the time since it ended.
-	replayer := &recordingContextReplayer{}
-	now := got[1].Timestamp.Add(10 * time.Minute)
-	if err := replayRealtimeContext(context.Background(), replayer, manager, nil, false, now, "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || replayer.items[0].Content != util.STag("notice", notice) {
-		t.Fatalf("replayed = %+v, want tagged notice then time note", replayer.items)
-	}
-	if note := replayer.items[1].Content; !replayer.items[1].ReplayReference || replayer.items[1].Role != "user" || !strings.Contains(note, "elapsed: 10m0s") ||
-		!strings.Contains(note, "current_time: "+agent.ControllerTimeState(now, "UTC")) {
-		t.Fatalf("time note = %q", note)
-	}
-
-	// A conversation resumed after a long gap is not replayed as live turns:
-	// it comes back as one transcript marked old, then the time note. The
-	// work update keeps its outcome, not its instructions for the live turn.
-	replayer = &recordingContextReplayer{}
-	if err := replayRealtimeContext(context.Background(), replayer, manager, nil, false, got[1].Timestamp.Add(2*time.Hour), "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	instructions, _, _ := strings.Cut(notice, "\n")
-	if len(replayer.items) != 2 || !replayer.items[0].ReplayReference || !replayer.items[1].ReplayReference ||
-		!strings.HasPrefix(replayer.items[0].Content, "<earlier_conversation>") ||
-		!strings.Contains(replayer.items[0].Content, got[1].Timestamp.UTC().Format("2006-01-02")+"\nwork update:") ||
-		!strings.Contains(replayer.items[0].Content, `work update: task_id=task_news status=completed task="read the news" result="three headlines"`) ||
-		strings.Contains(replayer.items[0].Content, instructions) ||
-		!strings.Contains(replayer.items[1].Content, "elapsed: 2h0m0s") {
-		t.Fatalf("replayed after gap = %+v, want the old transcript then the time note", replayer.items)
+	for _, gap := range []time.Duration{10 * time.Minute, 2 * time.Hour} {
+		now := got[1].Timestamp.Add(gap)
+		h := buildRealtimeContext(got, nil, now, "UTC")
+		if len(h.Recent) != 0 || !strings.Contains(h.Reference, "three headlines") ||
+			strings.Contains(h.Reference, "task_news") || strings.Contains(h.Reference, "Private work-status") ||
+			!strings.Contains(h.Reference, "elapsed: "+gap.String()) || !strings.Contains(h.Reference, "current_time: "+agent.ControllerTimeState(now, "UTC")) {
+			t.Fatalf("expected just a reference to the result and time: %+v", h)
+		}
 	}
 }
 
@@ -1035,6 +536,11 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if _, err := tasks.Update(live.ID, "check the calendar for tomorrow"); err != nil {
 		t.Fatal(err)
 	}
+	// Native Live sessions can rotate without a single persisted caption.
+	h := buildRealtimeContext(nil, tasks, time.Now(), "UTC")
+	if len(h.Recent) != 0 || !strings.Contains(h.Reference, "check the calendar for tomorrow") || strings.Contains(h.Reference, live.ID) {
+		t.Fatalf("missing current work or exposed its ID without a transcript: %+v", h)
+	}
 	manager, err := contextmanager.NewContextManager(t.TempDir(), "system")
 	if err != nil {
 		t.Fatal(err)
@@ -1050,10 +556,10 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 		}
 	}
 	// Only a terminal status for that same task records an outcome: a
-	// user-action update, or a finished query result for another task whose
+	// progress update, or a finished query result for another task whose
 	// goal mentions this one, does not.
 	if err := appendRealtimeNoticeMessage(manager, "- task_id=task_done status=completed task=\"read the news\" result=\"three headlines\"\n"+
-		"- task_id=task_gone status=running task=\"browse the feed\" pending_user_action=\"unlock the phone\""); err != nil {
+		"- task_id=task_gone status=running task=\"browse the feed\" progress=\"opened the app\""); err != nil {
 		t.Fatal(err)
 	}
 	query := realtimevoice.Event{CallID: "call_query", Name: realtimeQueryTaskTool, Arguments: `{}`}
@@ -1064,142 +570,52 @@ func TestRealtimeReplayReportsCurrentWorkStatus(t *testing.T) {
 	if err := appendRealtimeToolExecution(manager, query, `{"error":"agent task not found","tasks":[{"id":"task_gone","status":"completed","prompt":"browse the feed"}]}`, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Long turns are kept whole in the old transcript.
-	detail := strings.Repeat("keep every detail ", 30) + "end of request"
-	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: detail}); err != nil {
-		t.Fatal(err)
-	}
-	replayer := &recordingContextReplayer{}
-	if err := replayRealtimeContext(context.Background(), replayer, manager, tasks, false, time.Now(), "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	note := replayer.items[len(replayer.items)-1].Content
-	for _, want := range []string{
-		`work: "browse the feed" stopped without a result when the device restarted`,
-		`work: "open the files" was stopped; it is not running.`,
-		`work: "read the news" finished and its result was reported earlier`,
-		`work: "check the calendar for tomorrow" status=`,
-	} {
-		if !strings.Contains(note, want) {
-			t.Fatalf("time note = %q, want %q", note, want)
+	for _, gap := range []time.Duration{0, 2 * time.Hour} {
+		h := buildRealtimeContext(manager.MessageListDump().Messages, tasks, time.Now().Add(gap), "UTC")
+		for _, want := range []string{
+			`"status":"no longer running; outcome unknown","goal":"browse the feed"`,
+			`"status":"cancelled","goal":"open the files"`,
+			`"goal":"read the news","result":"three headlines"`,
+			`"goal":"check the calendar for tomorrow"`,
+			`"goal":"inspect task_gone","result":"no change"`,
+		} {
+			if strings.Count(h.Reference, want) != 1 {
+				t.Fatalf("reference = %q, want one %q", h.Reference, want)
+			}
 		}
-	}
-
-	// After a long gap a queried outcome stays in the old transcript, since
-	// it may be the only copy of that result.
-	replayer = &recordingContextReplayer{}
-	if err := replayRealtimeContext(context.Background(), replayer, manager, tasks, false, time.Now().Add(2*time.Hour), "UTC"); err != nil {
-		t.Fatal(err)
-	}
-	transcript := replayer.items[0].Content
-	if strings.Contains(transcript, "work update: task_id=task_gone status=completed") {
-		t.Fatalf("invalid-ID suggestion was replayed as a result: %q", transcript)
-	}
-	for _, want := range []string{
-		`work update: task_id=task_other status=completed task="inspect task_gone" result="no change"`,
-		"user: " + detail,
-	} {
-		if !strings.Contains(transcript, want) {
-			t.Fatalf("old transcript = %q, want %q", transcript, want)
+		if strings.Contains(h.Reference, "opened the app") || strings.Contains(h.Reference, "agent task not found") {
+			t.Fatalf("unexpected progress or invalid query: %q", h.Reference)
 		}
 	}
 }
 
-func TestRecentRealtimeContextMessagesKeepsLatestTenUserTurns(t *testing.T) {
+func TestRealtimeContextBoundsAndAgesHistory(t *testing.T) {
+	at := time.Date(2026, 3, 1, 18, 0, 0, 0, time.UTC)
 	var all []messages.Message
-	// Each turn's state comes before its user message; a tool image's state
-	// follows the tool result. The turn keeps its own state at the cutoff.
 	for i := 1; i <= 12; i++ {
 		all = append(all,
-			messages.Message{Role: messages.MessageRoleState, Content: fmt.Sprintf("turn-state-%d", i)},
-			messages.Message{Role: messages.MessageRoleUser, Content: fmt.Sprintf("user-%d", i)},
-			messages.Message{Role: messages.MessageRoleToolCall, ToolCalls: []messages.ToolCall{{ID: fmt.Sprintf("call-%d", i)}}},
-			messages.Message{Role: messages.MessageRoleToolResult, ToolResults: []messages.ToolResult{{ToolCallID: fmt.Sprintf("call-%d", i)}}},
-			messages.Message{Role: messages.MessageRoleState, Content: fmt.Sprintf("tool-state-%d", i)},
-			messages.Message{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("assistant-%d", i)},
+			messages.Message{Role: messages.MessageRoleUser, Content: fmt.Sprintf("user-%d", i), Timestamp: at},
+			messages.Message{Role: messages.MessageRoleToolCall, ToolCalls: []messages.ToolCall{{Arguments: "private args"}}, Timestamp: at},
+			messages.Message{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("assistant-%d", i), Timestamp: at},
 		)
 	}
-	got := recentRealtimeContextMessages(all, 10)
-	if len(got) != 60 || got[0].Content != "turn-state-3" || got[1].Content != "user-3" || got[len(got)-1].Content != "assistant-12" {
-		t.Fatalf("recent messages = %+v", got)
+	all = append(all, messages.Message{Role: messages.MessageRoleUser, Content: "synthetic summary", CompactionSummary: true, Timestamp: at})
+	h := buildRealtimeContext(all, nil, at.Add(30*time.Minute), "Asia/Shanghai")
+	if len(h.Recent) != 20 || h.Recent[0].Content != "user-3" || h.Recent[19].Content != "assistant-12" {
+		t.Fatalf("recent = %+v", h.Recent)
 	}
-	// A tool state is not taken for the next turn's state at the cutoff.
-	withoutAssistant := append([]messages.Message(nil), all[:5]...)
-	withoutAssistant = append(withoutAssistant, all[7:]...)
-	if got := recentRealtimeContextMessages(withoutAssistant, 11); got[0].Content != "user-2" {
-		t.Fatalf("cutoff after a tool state starts at %+v", got[0])
+	h = buildRealtimeContext(all, nil, at.Add(30*time.Minute+1), "Asia/Shanghai")
+	if len(h.Recent) != 0 || !strings.Contains(h.Reference, "<earlier_conversation>") || !strings.Contains(h.Reference, "2026-03-02") ||
+		!strings.Contains(h.Reference, "assistant-12") || strings.Contains(h.Reference, "private args") || strings.Contains(h.Reference, "synthetic summary") {
+		t.Fatalf("old conversation = %+v", h)
 	}
-	for i := 0; i < len(got); i++ {
-		if got[i].Role != messages.MessageRoleToolCall {
-			continue
-		}
-		if i+1 >= len(got) || got[i+1].Role != messages.MessageRoleToolResult ||
-			got[i].ToolCalls[0].ID != got[i+1].ToolResults[0].ToolCallID {
-			t.Fatalf("tool exchange was split: %+v", got[i:])
-		}
+	for i := range all {
+		all[i].Content += strings.Repeat("飞", 3000)
 	}
-}
-
-func TestRotateRealtimeContextForReplayStartsRevisionWhenTruncated(t *testing.T) {
-	sessionFolder := t.TempDir()
-	manager, err := contextmanager.NewContextManager(sessionFolder, "system")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := 1; i <= 3; i++ {
-		if err := manager.AppendMessages([]messages.Message{
-			{Role: messages.MessageRoleUser, Content: fmt.Sprintf("user-%d", i)},
-			{Role: messages.MessageRoleAssistant, Content: fmt.Sprintf("assistant-%d", i)},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	originalSessionID := manager.GetSessionID()
-
-	rotated, err := rotateRealtimeContextForReplay(manager, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rotated.GetSessionID() == originalSessionID {
-		t.Fatal("truncated context reused the original session")
-	}
-	if rotated != manager {
-		t.Fatal("context manager pointer changed during replay rotation")
-	}
-	dump := rotated.MessageListDump()
-	if dump.ParentSessionID != originalSessionID {
-		t.Fatalf("parent session = %q, want %q", dump.ParentSessionID, originalSessionID)
-	}
-	if len(dump.Messages) != 5 ||
-		dump.Messages[0].Role != messages.MessageRoleSystem ||
-		dump.Messages[1].Content != "user-2" ||
-		dump.Messages[4].Content != "assistant-3" {
-		t.Fatalf("rotated messages = %+v", dump.Messages)
-	}
-	current, err := contextmanager.LoadContextManagerFromCurrentSession(sessionFolder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if current.GetSessionID() != rotated.GetSessionID() {
-		t.Fatalf("current session = %q, want %q", current.GetSessionID(), rotated.GetSessionID())
-	}
-}
-
-func TestRotateRealtimeContextForReplayReusesSessionWithoutTruncation(t *testing.T) {
-	manager, err := contextmanager.NewContextManager(t.TempDir(), "system")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "hello"}); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := rotateRealtimeContextForReplay(manager, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.GetSessionID() != manager.GetSessionID() {
-		t.Fatal("untruncated context started a new session")
+	h = buildRealtimeContext(all, nil, at, "UTC")
+	encoded, _ := json.Marshal(h.Recent)
+	if tokencounter.EstimateTextTokens(string(encoded)) > realtimeTranscriptBudget || len(h.Recent) == 0 || !strings.Contains(string(encoded), "assistant-12飞") {
+		t.Fatalf("expected bounded UTF-8 ending with latest exchange: %s", encoded)
 	}
 }
 
@@ -1228,7 +644,7 @@ func (t *fakeRealtimeTool) Name() string {
 	if t.name != "" {
 		return t.name
 	}
-	return realtimeRecallTool
+	return "recall_memory"
 }
 func (t *fakeRealtimeTool) Description() string { return "fake recall" }
 func (t *fakeRealtimeTool) Call(_ context.Context, input string) (string, error) {
@@ -1239,28 +655,6 @@ func (t *fakeRealtimeTool) Call(_ context.Context, input string) (string, error)
 type fakeRealtimeVisualTool struct{ fakeRealtimeTool }
 
 func (t *fakeRealtimeVisualTool) ReturnsVisualObservation() bool { return true }
-
-type recordingToolResultSender struct {
-	output string
-	images []realtimevoice.Image
-}
-
-func (r *recordingToolResultSender) SendToolResult(_ context.Context, _ string, output string) error {
-	r.output, r.images = output, nil
-	return nil
-}
-
-func (r *recordingToolResultSender) SendToolResultWithImages(_ context.Context, _ string, output string, images []realtimevoice.Image) error {
-	r.output, r.images = output, images
-	return nil
-}
-
-type recordingContextReplayer struct{ items []realtimevoice.ContextItem }
-
-func (r *recordingContextReplayer) ReplayContext(_ context.Context, items []realtimevoice.ContextItem) error {
-	r.items = append(r.items, items...)
-	return nil
-}
 
 func floatPtr(value float64) *float64 { return &value }
 

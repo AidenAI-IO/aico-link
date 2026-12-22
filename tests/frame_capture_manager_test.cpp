@@ -4,6 +4,7 @@
 #include "frame_service_client.h"
 #include "frame_service_server.h"
 #include "uds_client.h"
+#include <cerrno>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -86,8 +87,9 @@ public:
     int discard_count = 0;
     int capture_delay_ms = 0;
     bool pause_failure = false;
-    bool pause_always_fails = false;
+    bool rearm_timeout = false;
     bool resume_failure = false;
+    std::atomic<bool> timestamp_repeats{false};
 
     bool open() override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -102,11 +104,15 @@ public:
     bool pause() override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++pause_count;
-        if (pause_failure || pause_always_fails) {
+        if (pause_failure) {
             pause_failure = false;
             return false;
         }
         return true;
+    }
+
+    bool pause_for_rearm() override {
+        return rearm_timeout && pause();
     }
 
     bool resume() override {
@@ -126,11 +132,17 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (fail_after >= 0 && captures_ == fail_after) {
             fail_after = -1;
+            errno = rearm_timeout ? ETIMEDOUT : EIO;
             return false;
         }
         if (frames.empty()) {
             if (repeat_last && has_last_) {
                 *frame = last_;
+                if (timestamp_repeats) {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_MONOTONIC, &ts);
+                    frame->metadata.capture_ts_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
+                }
                 ++captures_;
                 return true;
             }
@@ -202,26 +214,6 @@ bool wait_for_latest(FrameServiceClient* client, uint64_t since_seq, FrameResult
     return false;
 }
 
-bool wait_for_source_ready(FakeCaptureSource* source) {
-    for (int i = 0; i < 50; ++i) {
-        if (source->opened_count() > 0 && source->paused_count() > 0) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return false;
-}
-
-bool wait_for_source_open(FakeCaptureSource* source) {
-    for (int i = 0; i < 50; ++i) {
-        if (source->opened_count() > 0) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return false;
-}
-
 void connect_on_demand_capture(FrameServiceServer* server, FrameCaptureManager* manager) {
     server->set_stream_handler([manager](bool enabled) { manager->set_streaming(enabled); });
     server->set_capture_handler(
@@ -285,7 +277,6 @@ TEST_CASE("FrameCaptureManager logs request and capture operation boundaries") {
     FrameCaptureManager manager(&source, &server, options);
 
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_ready(&source));
     CapturedFrame captured;
     CHECK(manager.capture(1000, &captured) == FrameServiceStatus::OK);
     manager.stop();
@@ -405,9 +396,9 @@ TEST_CASE("FrameCaptureManager stays paused while idle and captures once per req
     FrameCaptureManager manager(&source, &server, options);
     connect_on_demand_capture(&server, &manager);
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_ready(&source));
 
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(source.opened_count() == 0);
     CHECK(source.capture_count() == 0);
     CHECK(source.resumed_count() == 0);
 
@@ -421,9 +412,10 @@ TEST_CASE("FrameCaptureManager stays paused while idle and captures once per req
     REQUIRE(client.latest_frame(first_seq, 0, &frame) == FrameServiceStatus::OK);
     CHECK(frame.metadata.seq > first_seq);
     CHECK(source.capture_count() == 2);
-    CHECK(source.resumed_count() == 2);
+    CHECK(source.opened_count() == 1);
+    CHECK(source.resumed_count() == 1);
     CHECK(source.discarded_count() == 6);
-    CHECK(source.paused_count() >= 3);
+    CHECK(source.paused_count() == 2);
 
     HealthResult health;
     REQUIRE(client.health(&health) == FrameServiceStatus::OK);
@@ -435,7 +427,7 @@ TEST_CASE("FrameCaptureManager stays paused while idle and captures once per req
     server.stop();
 }
 
-TEST_CASE("FrameCaptureManager reports RUNNING before the first capture request") {
+TEST_CASE("health and idle restarts never probe HDMI, even after a failed one-shot request") {
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 4);
     REQUIRE(server.start() == FrameServiceStatus::OK);
@@ -451,30 +443,22 @@ TEST_CASE("FrameCaptureManager reports RUNNING before the first capture request"
     FrameCaptureManager manager(&source, &server, options);
     connect_on_demand_capture(&server, &manager);
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_ready(&source));
-
-    // An on-demand client gates its first capture on this state. It has to
-    // reach RUNNING from the open alone, with no request ever sent, otherwise
-    // client and service deadlock.
+    manager.request_restart();
     FrameServiceClient client(socket_path.path.c_str());
     HealthResult health;
-    bool running = false;
-    for (int i = 0; i < 50 && !running; ++i) {
-        REQUIRE(client.health(&health) == FrameServiceStatus::OK);
-        running = health.state == "RUNNING";
-        if (!running) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-    }
-    CHECK(running);
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.state == "RUNNING");
     CHECK(health.capture_mode == "on_demand");
     CHECK(health.latest_seq == 0);
-    CHECK(source.capture_count() == 0);
-    // The failed first open still counted, so RUNNING is published by the
-    // reopen rather than by clearing the failure.
-    CHECK(health.consecutive_failures == 1);
+    CHECK(source.opened_count() == 0);
 
     FrameResult frame;
+    REQUIRE(client.latest_frame(0, 0, &frame) == FrameServiceStatus::SERVICE_RECOVERING);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(source.opened_count() == 1);
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.state == "RUNNING");
+    CHECK(health.consecutive_failures == 1);
     REQUIRE(client.latest_frame(0, 0, &frame) == FrameServiceStatus::OK);
     CHECK(frame.data == std::vector<uint8_t>{1, 2});
 
@@ -509,37 +493,114 @@ TEST_CASE("FrameCaptureManager reopens source after capture failure") {
     server.stop();
 }
 
-TEST_CASE("FrameCaptureManager can keep STREAMON between requests") {
+TEST_CASE("capture session owns continuous capture without a video client until disconnect") {
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 4);
-    REQUIRE(server.start() == FrameServiceStatus::OK);
-
     FakeCaptureSource source;
     source.repeat_last = true;
+    source.capture_delay_ms = 5;
     source.frames.push_back(CapturedFrame{metadata(20), std::vector<uint8_t>{3, 4}});
     FrameCaptureManagerOptions options;
-    options.recovery_initial_backoff_ms = 1;
-    options.recovery_max_backoff_ms = 1;
     options.warmup_frames = 2;
-    options.keep_streamon = true;
     FrameCaptureManager manager(&source, &server, options);
+    ServerStopGuard stop_server{server};
     connect_on_demand_capture(&server, &manager);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_open(&source));
 
+    const int session = aico::uds_connect(socket_path.path);
+    REQUIRE(session >= 0);
+    REQUIRE(aico::write_uds_message(session, R"({"method":"capture_session"})", {}) == FrameServiceStatus::OK);
+    aico::UdsMessage response;
+    REQUIRE(aico::read_uds_message(session, &response) == FrameServiceStatus::OK);
+    REQUIRE(response.header_json.find("\"status\":\"OK\"") != std::string::npos);
+    for (int i = 0; i < 100 && source.capture_count() < 2; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(source.capture_count() >= 2);
     FrameServiceClient client(socket_path.path.c_str());
+    HealthResult health;
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.active_video_streams == 0);
+    CHECK(health.active_capture_sessions == 1);
     FrameResult frame;
     REQUIRE(client.latest_frame(0, 0, &frame) == FrameServiceStatus::OK);
     const uint64_t first_seq = frame.metadata.seq;
     REQUIRE(client.latest_frame(first_seq, 0, &frame) == FrameServiceStatus::OK);
-
-    CHECK(source.capture_count() == 2);
-    CHECK(source.discarded_count() == 4);
+    CHECK(frame.metadata.seq > first_seq);
+    CHECK(source.discarded_count() == 2);
     CHECK(source.resumed_count() == 0);
     CHECK(source.paused_count() == 0);
 
+    // The fake keeps publishing a pre-request timestamp. A post-action
+    // screenshot must not accept it just because its sequence advanced.
+    REQUIRE(aico::uds_request_once(socket_path.path,
+        R"({"method":"latest_frame","fresh":true,"timeout_ms":50})", {}, &response) == FrameServiceStatus::OK);
+    CHECK(response.header_json.find("\"status\":\"TIMEOUT\"") != std::string::npos);
+    source.timestamp_repeats = true;
+    REQUIRE(aico::uds_request_once(socket_path.path,
+        R"({"method":"latest_frame","fresh":true,"timeout_ms":1000})", {}, &response) == FrameServiceStatus::OK);
+    CHECK(response.payload == frame.data);
+    CHECK(source.resumed_count() == 0);
+    SUBCASE("ending a User Agent session does not stop an independent video subscriber") {
+        aico::VideoStreamOptions video;
+        video.format = "raw";
+        aico::FrameVideoStream stream;
+        REQUIRE(stream.open(socket_path.path.c_str(), video) == FrameServiceStatus::OK);
+        REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
+        ::close(session);
+        for (int i = 0; i < 100 && server.has_capture_sessions(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK_FALSE(server.has_capture_sessions());
+        REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
+        CHECK(source.paused_count() == 0);
+    }
+    SUBCASE("Agent disconnects without an explicit stop") {
+        ::close(session);
+    }
+    for (int i = 0; i < 100 && source.paused_count() < 1; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(source.paused_count() == 1);
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.active_capture_sessions == 0);
+    REQUIRE(client.latest_frame(0, 1000, &frame) == FrameServiceStatus::OK);
+    CHECK(source.resumed_count() == 1);
+    CHECK(source.paused_count() == 2);
+
     manager.stop();
     server.stop();
+}
+
+TEST_CASE("fresh session screenshot waits for HDMI recovery without reusing the last frame") {
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    FakeCaptureSource source;
+    source.open_failures_remaining = 1;
+    source.frames.push_back(nv12_frame(100, 4, 2));
+    source.repeat_last = true;
+    source.timestamp_repeats = true;
+    source.capture_delay_ms = 10;
+    FrameCaptureManagerOptions options;
+    options.recovery_initial_backoff_ms = 150;
+    FrameCaptureManager manager(&source, &server, options);
+    ServerStopGuard stop_server{server};
+    connect_on_demand_capture(&server, &manager);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    REQUIRE(manager.start());
+    const int session = aico::uds_connect(socket_path.path);
+    REQUIRE(session >= 0);
+    REQUIRE(aico::write_uds_message(session, R"({"method":"capture_session"})", {}) == FrameServiceStatus::OK);
+    aico::UdsMessage response;
+    REQUIRE(aico::read_uds_message(session, &response) == FrameServiceStatus::OK);
+    FrameServiceClient client(socket_path.path.c_str());
+    HealthResult health;
+    REQUIRE(wait_for_health_failure(&client, &health));
+    REQUIRE(health.state == "RECOVERING");
+    REQUIRE(aico::uds_request_once(socket_path.path,
+        R"({"method":"latest_frame","fresh":true,"timeout_ms":1000})", {}, &response) == FrameServiceStatus::OK);
+    CHECK(response.payload == nv12_frame(100, 4, 2).data);
+    CHECK(response.header_json.find("\"capture_ts_ns\":\"100\"") == std::string::npos);
+    CHECK(source.opened_count() == 2);
+    ::close(session);
 }
 
 TEST_CASE("FrameCaptureManager stop interrupts recovery backoff promptly") {
@@ -554,6 +615,7 @@ TEST_CASE("FrameCaptureManager stop interrupts recovery backoff promptly") {
     options.recovery_max_backoff_ms = 1000;
     FrameCaptureManager manager(&source, &server, options);
     REQUIRE(manager.start());
+    manager.set_streaming(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     auto start = std::chrono::steady_clock::now();
@@ -571,15 +633,21 @@ TEST_CASE("FrameCaptureManager slows retries before the first valid frame") {
     REQUIRE(server.start() == FrameServiceStatus::OK);
 
     FakeCaptureSource source;
-    source.pause_always_fails = true;
+    source.open_failures_remaining = 100;
     FrameCaptureManagerOptions options;
     options.recovery_initial_backoff_ms = 10;
     options.recovery_max_backoff_ms = 10;
     options.recovery_idle_max_backoff_ms = 160;
     FrameCaptureManager manager(&source, &server, options);
     REQUIRE(manager.start());
+    manager.set_streaming(true);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    manager.set_streaming(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const int idle_opens = source.opened_count();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(source.opened_count() == idle_opens);
     manager.stop();
 
     CHECK(source.opened_count() >= 2);
@@ -587,19 +655,20 @@ TEST_CASE("FrameCaptureManager slows retries before the first valid frame") {
     server.stop();
 }
 
-TEST_CASE("FrameCaptureManager restart interrupts the idle HDMI backoff") {
+TEST_CASE("FrameCaptureManager restart interrupts an active HDMI backoff") {
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 4);
     REQUIRE(server.start() == FrameServiceStatus::OK);
 
     FakeCaptureSource source;
-    source.pause_always_fails = true;
+    source.open_failures_remaining = 100;
     FrameCaptureManagerOptions options;
     options.recovery_initial_backoff_ms = 5000;
     options.recovery_max_backoff_ms = 5000;
     options.recovery_idle_max_backoff_ms = 5000;
     FrameCaptureManager manager(&source, &server, options);
     REQUIRE(manager.start());
+    manager.set_streaming(true);
 
     int opens_before = 0;
     for (int i = 0; i < 100 && opens_before == 0; ++i) {
@@ -642,13 +711,13 @@ TEST_CASE("FrameCaptureManager publishes failure and copy latency health metrics
 
     FrameServiceClient client(socket_path.path.c_str());
     HealthResult health;
+    FrameResult frame;
+    REQUIRE(client.latest_frame(0, 1000, &frame) == FrameServiceStatus::SERVICE_RECOVERING);
     REQUIRE(wait_for_health_failure(&client, &health));
-    CHECK(health.state == "RECOVERING");
     CHECK(health.consecutive_failures == 1);
     CHECK(health.last_error == "open failed");
     CHECK(health.last_recovery_ts > 0);
 
-    FrameResult frame;
     REQUIRE(wait_for_latest_ts(&client, 40, &frame));
     manager.stop();
     REQUIRE(client.health(&health) == FrameServiceStatus::OK);
@@ -676,7 +745,6 @@ TEST_CASE("FrameCaptureManager honors a bounded on-demand request timeout") {
     FrameCaptureManager manager(&source, &server, options);
     connect_on_demand_capture(&server, &manager);
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_ready(&source));
 
     FrameServiceClient client(socket_path.path.c_str());
     FrameResult frame;
@@ -688,10 +756,66 @@ TEST_CASE("FrameCaptureManager honors a bounded on-demand request timeout") {
     server.stop();
 }
 
+TEST_CASE("video-only teardown remains watched after disconnect and idle never looks stalled") {
+    using Watchdog = aico::FrameCaptureWatchdog;
+    using namespace std::chrono;
+    class SlowPause : public FakeCaptureSource {
+    public:
+        std::atomic<bool> pausing{false};
+        std::atomic<bool> resume_pause{false};
+        bool pause() override {
+            pausing = true;
+            const auto end = steady_clock::now() + seconds(3);
+            while (!resume_pause && steady_clock::now() < end)
+                std::this_thread::sleep_for(milliseconds(1));
+            return FakeCaptureSource::pause();
+        }
+    } source;
+    source.frames.push_back(CapturedFrame{metadata(10), {1, 2}});
+    source.repeat_last = true;
+    source.capture_delay_ms = 2;
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 1);
+    FrameCaptureManager manager(&source, &server, {});
+    ServerStopGuard stop_server{server};
+    connect_on_demand_capture(&server, &manager);
+    REQUIRE(server.start() == FrameServiceStatus::OK);
+    REQUIRE(manager.start());
+    auto& watchdog = server.capture_watchdog();
+    CHECK(watchdog.status(steady_clock::now() + hours(1)) == Watchdog::Status::Healthy);
+    aico::VideoStreamOptions options;
+    options.format = "raw";
+    aico::FrameVideoStream stream;
+    REQUIRE(stream.open(socket_path.path.c_str(), options) == FrameServiceStatus::OK);
+    FrameResult frame;
+    REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
+    stream.close();
+    for (int i = 0; i < 200 && !source.pausing; ++i)
+        std::this_thread::sleep_for(milliseconds(5));
+    REQUIRE(source.pausing);
+    const auto now = steady_clock::now();
+    CHECK(watchdog.status(now + seconds(11)) == Watchdog::Status::Healthy);
+    CHECK(watchdog.status(now + seconds(16)) == Watchdog::Status::Stalled);
+    CHECK(watchdog.status(now + seconds(31)) == Watchdog::Status::Restart);
+
+    // Backdate the outstanding operation instead of sleeping for 15 seconds.
+    watchdog.progress(now - seconds(16));
+    FrameServiceClient client(socket_path.path.c_str());
+    HealthResult health;
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.active_video_streams == 0);
+    CHECK(health.active_capture_sessions == 0);
+    CHECK(health.state == "STALLED");
+    source.resume_pause = true;
+    REQUIRE(client.latest_frame(0, 1000, &frame) == FrameServiceStatus::OK);
+    REQUIRE(client.health(&health) == FrameServiceStatus::OK);
+    CHECK(health.state == "RUNNING");
+    for (int i = 0; i < 100 && watchdog.status(steady_clock::now() + hours(1)) != Watchdog::Status::Healthy; ++i)
+        std::this_thread::sleep_for(milliseconds(5));
+    CHECK(watchdog.status(steady_clock::now() + hours(1)) == Watchdog::Status::Healthy);
+}
+
 TEST_CASE("video subscribers share continuous capture and screenshots then restore idle policy") {
-    bool keep_streamon = false;
-    SUBCASE("pause between captures") {}
-    SUBCASE("keep stream on between captures") { keep_streamon = true; }
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 4);
     FakeCaptureSource source;
@@ -699,14 +823,12 @@ TEST_CASE("video subscribers share continuous capture and screenshots then resto
     source.repeat_last = true;
     source.capture_delay_ms = 10;
     FrameCaptureManagerOptions options;
-    options.keep_streamon = keep_streamon;
     options.warmup_frames = 2;
     FrameCaptureManager manager(&source, &server, options);
     ServerStopGuard stop_server{server};
     connect_on_demand_capture(&server, &manager);
     REQUIRE(server.start() == FrameServiceStatus::OK);
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_open(&source));
     aico::VideoStreamOptions stream_options;
     stream_options.format = "raw";
     stream_options.fps = 60;
@@ -731,8 +853,8 @@ TEST_CASE("video subscribers share continuous capture and screenshots then resto
         R"({"method":"latest_frame","format":"raw","crop_black":true,"minimal_width":2})",
         {}, &cropped) == FrameServiceStatus::OK);
     CHECK(cropped.payload.size() == 6);
-    CHECK(source.resumed_count() == (keep_streamon ? 0 : 1));
-    CHECK(source.paused_count() == (keep_streamon ? 0 : 1));
+    CHECK(source.resumed_count() == 0);
+    CHECK(source.paused_count() == 0);
     CHECK(source.discarded_count() == 2);
 
     aico::FrameVideoStream second;
@@ -752,8 +874,7 @@ TEST_CASE("video subscribers share continuous capture and screenshots then resto
     second.close();
     for (int i = 0; i < 100; ++i) {
         REQUIRE(client.health(&health) == FrameServiceStatus::OK);
-        if (health.active_video_streams == 0 &&
-            source.paused_count() == (keep_streamon ? 0 : 2)) break;
+        if (health.active_video_streams == 0 && source.paused_count() == 1) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(health.active_video_streams == 0);
@@ -763,19 +884,21 @@ TEST_CASE("video subscribers share continuous capture and screenshots then resto
     CHECK(source.capture_count() == captures);
     REQUIRE(client.latest_frame(0, 1000, &screenshot) == FrameServiceStatus::OK);
     CHECK(screenshot.metadata.seq > frame.metadata.seq);
-    CHECK(source.resumed_count() == (keep_streamon ? 0 : 2));
-    CHECK(source.paused_count() == (keep_streamon ? 0 : 3));
+    CHECK(source.resumed_count() == 1);
+    CHECK(source.paused_count() == 2);
     manager.stop();
     server.stop();
 }
 
-TEST_CASE("video capture failure ends subscriptions and allows fresh on-demand recovery") {
+TEST_CASE("video survives a same-mode timeout but terminates for a full reopen") {
     TempSocketPath socket_path;
     FrameServiceServer server(socket_path.path.c_str(), 1);
     FakeCaptureSource source;
     source.frames.push_back(nv12_frame(100, 4, 2));
     source.repeat_last = true;
     source.capture_delay_ms = 10;
+    SUBCASE("receiver regained lock") { source.rearm_timeout = true; }
+    SUBCASE("unrecoverable failure") {}
     FrameCaptureManagerOptions options;
     options.recovery_initial_backoff_ms = 200;
     options.recovery_max_backoff_ms = 200;
@@ -784,7 +907,6 @@ TEST_CASE("video capture failure ends subscriptions and allows fresh on-demand r
     connect_on_demand_capture(&server, &manager);
     REQUIRE(server.start() == FrameServiceStatus::OK);
     REQUIRE(manager.start());
-    REQUIRE(wait_for_source_ready(&source));
     aico::VideoStreamOptions stream_options;
     stream_options.format = "raw";
     aico::FrameVideoStream stream;
@@ -792,6 +914,16 @@ TEST_CASE("video capture failure ends subscriptions and allows fresh on-demand r
     FrameResult frame;
     REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
     source.fail_next_capture();
+    if (source.rearm_timeout) {
+        const uint64_t seq = frame.metadata.seq;
+        for (int i = 0; i < 5 && !source.resumed_count(); ++i)
+            REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
+        CHECK(source.resumed_count() == 1);
+        REQUIRE(stream.read_frame(&frame) == FrameServiceStatus::OK);
+        CHECK(frame.metadata.seq > seq);
+        CHECK(source.opened_count() == 1);
+        return;
+    }
     FrameServiceStatus failure = FrameServiceStatus::OK;
     for (int i = 0; i < 10 && failure == FrameServiceStatus::OK; ++i) failure = stream.read_frame(&frame);
     CHECK(failure == FrameServiceStatus::SERVICE_RECOVERING);

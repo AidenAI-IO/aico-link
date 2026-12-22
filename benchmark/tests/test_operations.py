@@ -63,7 +63,7 @@ def test_operation_attempt_resets_captures_and_releases_every_route(tmp_path, mo
         routes.append(kwargs["task_id"])
         if stage == "setup_error":
             raise RuntimeError("reset failed")
-        return {"ok": True}
+        return {"ok": True, "data": {"mobilegym_commit": "abc"}}
     def capture(url, path, **kwargs):
         lifecycle.append(path.name)
         assert kwargs["benchmark_task_id"] == routes[0]
@@ -97,6 +97,7 @@ def test_operation_attempt_resets_captures_and_releases_every_route(tmp_path, mo
             adapter.execute_operation("task", 10, tmp_path, stop, comparison_suite(SUITE).tasks[0])
     else:
         result = adapter.execute_operation("task", 10, tmp_path, stop, comparison_suite(SUITE).tasks[0])
+        assert result.metrics["mobilegym_commit"] == "abc"
         assert result.pre_screenshot.exists() and result.post_screenshot.exists()
         assert bool(result.environment_state_error) is (stage == "state_error")
         assert stop.is_set() is (stage == "release_error")
@@ -208,7 +209,8 @@ def test_rubric_only_task_does_not_require_environment_state_endpoint(tmp_path, 
     class Daemon:
         def execute(self, *args, **kwargs):
             return successful_execution()
-    task = comparison_suite(SUITE.with_name("mobilegym_basic.json")).tasks[0]
+    suite = comparison_suite(SUITE.with_name("mobilegym_basic.json"))
+    task = next(t for t in suite.tasks if not t.environment_assertions)
     result = operations.OperationAdapter(daemon=Daemon(), environment_url="http://env").execute_operation(
         task.prompt, 10, tmp_path, threading.Event(), task)
     assert result.pre_screenshot.exists() and result.post_screenshot.exists()
@@ -234,6 +236,28 @@ def test_shared_preparation_precedes_evaluated_agent_and_is_not_in_task_history(
     assert lifecycle == ["reset", "Home", "Open settings", "pre.jpg", "task", "post.jpg", "release"]
     assert len(result.history) == 3
     assert (tmp_path / "preparation/1/history.json").exists()
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_shared_recipe_skips_only_confirmed_preparation(tmp_path, monkeypatch, confirmed):
+    calls = []
+    monkeypatch.setattr(operations, "call_environment_setup", lambda *a, **kw: {})
+    monkeypatch.setattr(operations, "call_environment_release", lambda *a, **kw: None)
+    monkeypatch.setattr(operations, "take_environment_screenshot", lambda url, path, **kw: path.write_bytes(b"image"))
+    record = {"device_prepare": {"page": 1}} if confirmed else {"device_prepare_fallback": {"error": "unavailable"}}
+    monkeypatch.setattr(operations, "try_device_prepare", lambda *a: record)
+
+    class Daemon:
+        def execute(self, prompt, *args, **kwargs):
+            calls.append(prompt)
+            return successful_execution()
+
+    task = next(t for t in comparison_suite(SUITE.with_name("phone_control_v1.json")).tasks
+                if t.id == "drag_app_icon")
+    operations.OperationAdapter(daemon=Daemon(), environment_url="http://env").execute_operation(
+        "task", 10, tmp_path, threading.Event(), task)
+    assert calls == (["task"] if confirmed else [task.setup["prompt"], "task"])
+    assert json.loads((tmp_path / "preparation/1/setup.json").read_text()) == record
 
 
 def test_environment_preparation_checks_seeded_state_before_agent(tmp_path, monkeypatch):

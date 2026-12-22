@@ -64,8 +64,6 @@ stage picks the icon, the colour, and whether the elapsed timer runs.
   shown, because private tools can echo the user's data in an error.
 - `waiting_app`: an operation needs the foreground companion app. Its compact
   word is `点我跳转` / `Open app`; tapping the activity opens Aico.
-- `waiting_user`: after `request_user_action`, the handoff instruction stays
-  visible until the user takes over, including after the Agent turn stops.
 - `completed` / `failed` / `canceled`: the terminal text stays visible in the
   existing Live Activity instead of immediately being replaced with standby.
   A failed task shows a fixed detail (“任务没有完成，详情见 App” / “The task
@@ -77,8 +75,7 @@ coalesced BLE Wake and returns standby, or the next eligible task. Failed and
 canceled outcomes are retained for up to five minutes. These are upper limits:
 new activity replaces a retained `completed`, `failed`, or `canceled` outcome
 immediately: a new task, or any user turn, typed or spoken in Realtime or
-Classic mode. A reply to that turn therefore plays over standby. Unresolved
-handoff does not expire.
+Classic mode. A reply to that turn therefore plays over standby.
 
 App return-entry maintenance fetches the current board snapshot instead of
 assuming that no locally tracked chat means standby. Refresh failures preserve
@@ -91,7 +88,7 @@ Voice is independent of task progress. `voice_active` adds a small phone badge
 to the cat while a voice conversation is starting or running. When replies play
 on the phone, native playback state changes the badge to a speaker in both
 Realtime and Classic modes. Only `standby` temporarily displays the board's
-`local_display.speaking_short` (“播报中” / “Speaking”); task steps, retained outcomes, handoff, and connection states keep
+`local_display.speaking_short` (“播报中” / “Speaking”); task steps, retained outcomes, and connection states keep
 their own text. Playback does not change the task's `stage`, ID, timer, or stop
 control. On playback end or interruption, the widget shows the latest underlying
 state. The optional `voice_playing` flag belongs to the App's Activity content,
@@ -137,7 +134,7 @@ acceptance durations separately; iOS controls the actual rendering time. On a lo
 phone iOS may require authentication before executing a button.
 
 The app requests a one-time system alert only for high-value transitions:
-initial USB ECM connection, human handoff, foreground companion-app recovery,
+initial USB ECM connection, foreground companion-app recovery,
 completion, and failure. Ordinary tool calls, progress changes, and repeated
 snapshots update silently. Alerts are deduplicated by request and transition;
 an explicit new USB connection session receives a new connection event ID.
@@ -159,7 +156,6 @@ presentation and does not add states to the task manager. The board catalog in
 | `recovering` | 操作受阻 / Action blocked | 受阻 / Blocked |
 | `answering` | 整理结果 / Preparing results | 整理结果 / Summarize |
 | `waiting_app` | 打开 Aico App / Open Aico App | 点我跳转 / Open app |
-| `waiting_user` | 请你接管 / Your turn | 请求接管 / Take over |
 | `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
 | `completed` | 任务完成 / Task completed | 完成 / Done |
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
@@ -251,8 +247,7 @@ reachable board is asked for its snapshot first.
 
 - `ready`: no active or retained task; the display is standby.
 - `running`: the task is executing.
-- `needs_app`: the user must act on the phone (`waiting_app` or
-  `waiting_user`).
+- `needs_app`: the companion app must be in the foreground (`waiting_app`).
 - `completed`, `failed`, `canceled`: the task ended.
 
 `display` is what the phone shows:
@@ -374,9 +369,8 @@ board snapshot.
    `Ready`).
 4. Start a task from Agent Web UI and confirm the card changes to `running`
    without reopening the app.
-5. Trigger `request_user_action` and confirm the card alerts once, displays
-   the suggested action, and remains in the handoff state after the Agent turn
-   stops.
+5. Try a task that needs sign-in and confirm the card shows the final
+   instructions and stops running.
 6. Confirm completed and failed text remains visible and alerts once; ordinary
    progress and tool updates must not alert.
 7. Inspect App and Agent logs for `live_activity` Wake delivery and local board

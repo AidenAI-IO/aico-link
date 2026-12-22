@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agenttask"
@@ -14,7 +12,7 @@ import (
 )
 
 // realtimeTaskEvents owns only the current delivery attempts. The queue owns
-// all pending outcomes and retains them across provider and process restarts.
+// pending progress and retains terminal outcomes across process restarts.
 type realtimeTaskEvents struct {
 	queue  *eventqueue.Queue
 	tasks  *agenttask.Manager
@@ -53,6 +51,7 @@ func (e *realtimeTaskEvents) initialSignal() <-chan struct{} {
 	return ready
 }
 
+// Only terminal outcomes participate in batching, playback and phone notices.
 func (e *realtimeTaskEvents) pending() (out []agenttask.Task) {
 	if e.queue == nil {
 		return nil
@@ -61,49 +60,35 @@ func (e *realtimeTaskEvents) pending() (out []agenttask.Task) {
 		if _, settling := e.acking[record.ID]; settling {
 			continue
 		}
-		switch record.Kind {
-		case agenttask.EventFinished:
-			if task, ok := agenttask.DecodeFinished(record.Event); ok {
-				out = append(out, task)
-			}
-		case agenttask.EventUserAction:
-			if task, ok := agenttask.DecodeUserAction(record.Event); ok && e.tasks.ActionDelivery(task.ID, record.ID) == agenttask.ActionNeedsPrompt {
-				out = append(out, task)
-			}
+		if task, ok := agenttask.DecodeFinished(record.Event); ok {
+			out = append(out, task)
 		}
 	}
 	return out
 }
 
-// Reconcile applies task lifecycle changes to the delivery queue. Reads used
-// for batching and send admission have no settlement side effects.
 func (e *realtimeTaskEvents) reconcile() {
 	if e.queue == nil {
 		return
 	}
-	e.flushAcks()
-	for _, record := range e.queue.ListPending() {
-		if record.Kind != agenttask.EventUserAction {
-			continue
-		}
-		task, ok := agenttask.DecodeUserAction(record.Event)
-		if !ok {
-			continue
-		}
-		var err error
-		switch e.tasks.ActionDelivery(task.ID, record.ID) {
-		case agenttask.ActionObsolete:
-			err = e.queue.Withdraw(record.ID)
-		case agenttask.ActionConfirmed:
-			err = e.queue.Ack(record.ID)
-		}
-		if err != nil {
-			logging.Warnf("agent", "realtime", "Settle action event %s: %v", record.ID, err)
-		}
+	for id := range e.acking {
+		e.acknowledge(id)
 	}
 }
 
-func (e *realtimeTaskEvents) settle(updates []agenttask.Task) {
+func (e *realtimeTaskEvents) acknowledge(id string) {
+	if err := e.queue.Ack(id); err != nil {
+		logging.Warnf("agent", "realtime", "Persist acknowledgement for %s: %v", id, err)
+		if e.acking == nil {
+			e.acking = make(map[string]struct{})
+		}
+		e.acking[id] = struct{}{}
+		return
+	}
+	delete(e.acking, id)
+}
+
+func (e *realtimeTaskEvents) delivered(updates []agenttask.Task) {
 	if e.queue == nil {
 		if e.tasks != nil {
 			e.tasks.CompleteTaskUpdateDelivery(updates)
@@ -111,45 +96,12 @@ func (e *realtimeTaskEvents) settle(updates []agenttask.Task) {
 		return
 	}
 	for _, task := range updates {
-		if task.PendingUserAction == nil {
-			if e.acking == nil {
-				e.acking = make(map[string]struct{})
-			}
-			e.acking[agenttask.FinishedEventID(task.ID)] = struct{}{}
-		}
-	}
-	e.flushAcks()
-}
-
-func (e *realtimeTaskEvents) delivered(updates []agenttask.Task) {
-	defer e.settle(updates)
-	if e.queue == nil {
-		return
-	}
-	for _, task := range updates {
-		if action := task.PendingUserAction; action != nil {
-			if err := e.tasks.MarkActionPrompted(task.ID, action.ID); err != nil {
-				logging.Warnf("agent", "realtime", "Persist delivered action prompt %s: %v", action.ID, err)
-			}
-		}
+		e.acknowledge(deliveryEventID(task))
 	}
 }
 
 func deliveryEventID(task agenttask.Task) string {
-	if action := task.PendingUserAction; action != nil {
-		return action.ID
-	}
 	return agenttask.FinishedEventID(task.ID)
-}
-
-func (e *realtimeTaskEvents) flushAcks() {
-	for id := range e.acking {
-		if err := e.queue.Ack(id); err != nil {
-			logging.Warnf("agent", "realtime", "Persist acknowledgement for %s: %v", id, err)
-			continue
-		}
-		delete(e.acking, id)
-	}
 }
 
 func (e *realtimeTaskEvents) resolve(updates []agenttask.Task) []agenttask.Task {
@@ -170,14 +122,7 @@ func (e *realtimeTaskEvents) resolve(updates []agenttask.Task) []agenttask.Task 
 // The volatile task manager is also used by standalone callers and tests.
 func (e *realtimeTaskEvents) restore(updates []agenttask.Task) {
 	if e.queue == nil && e.tasks != nil && len(updates) != 0 {
-		restoreRealtimeTaskUpdates(e.tasks, updates)
-	}
-}
-
-func (e *realtimeTaskEvents) endSession(updates []agenttask.Task) {
-	e.restore(updates)
-	if e.queue == nil && e.tasks != nil {
-		e.tasks.RestoreUserActionTasks(e.tasks.PendingUserActionTasks())
+		e.tasks.RestoreTerminalTasks(updates)
 	}
 }
 
@@ -193,9 +138,6 @@ type standbyDelivery struct {
 }
 
 func taskNoticeText(task agenttask.Task) string {
-	if action := task.PendingUserAction; action != nil {
-		return strings.TrimSpace(action.Reason + "\n" + action.Details + "\n" + action.SuggestedAction)
-	}
 	if task.Error != "" {
 		return task.Error
 	}
@@ -208,41 +150,48 @@ func taskNoticeText(task agenttask.Task) string {
 	return string(task.Status) + ": " + task.Prompt
 }
 
-// A commentary event has one status and a bounded user-facing body. Leave
-// tasks that need another event in the queue until this one has played.
-func realtimeCommentaryBatch(tasks []agenttask.Task, unheard map[string]realtimeRetelling, locale string, limit int) (content, status string, count int) {
-	var body strings.Builder
-	used := 0
-	for i, task := range tasks {
-		state := "completed"
-		switch {
-		case realtimeTaskAwaitsUserAction(task):
-			state = "in_progress"
-		case task.Status == agenttask.StatusFailed || task.Error != "":
-			state = "failed"
+// pushUpdates settles each event after a successful write. A nil handler
+// leaves that kind pending, e.g. for batched results that require playback.
+func (e *realtimeTaskEvents) pushUpdates(progress, finished func(agenttask.Task) error) error {
+	if e.queue == nil {
+		if finished == nil {
+			return nil
 		}
-		if i > 0 && status != state {
-			break
-		}
-		part := spokenRealtimeTaskUpdates(tasks[i:i+1], unheard, locale)
-		size := utf8.RuneCountInString(part)
-		if i > 0 {
-			size++ // separator
-		}
-		if limit > 0 && used+size > limit {
-			if i == 0 {
-				return limitRealtimeTaskField(part, limit-1), state, 1
+		pending := e.tasks.BeginTaskUpdateDelivery(e.tasks.DrainTerminalTasks())
+		for i, task := range pending {
+			if err := finished(task); err != nil {
+				e.restore(pending[i:])
+				return err
 			}
-			break
+			e.delivered(pending[i : i+1])
 		}
-		if i > 0 {
-			body.WriteByte(' ')
-		}
-		body.WriteString(part)
-		used += size
-		status, count = state, i+1
+		return nil
 	}
-	return body.String(), status, count
+	for _, record := range e.queue.ListPending() {
+		if _, settling := e.acking[record.ID]; settling {
+			continue
+		}
+		var task agenttask.Task
+		var ok bool
+		var push func(agenttask.Task) error
+		switch {
+		case record.Kind == agenttask.EventProgress && progress != nil:
+			push = progress
+			task, ok = e.tasks.ResolveProgress(record.Event)
+		case record.Kind == agenttask.EventFinished && finished != nil:
+			push = finished
+			task, ok = agenttask.DecodeFinished(record.Event)
+		}
+		if !ok {
+			continue
+		}
+		if err := push(task); err != nil {
+			return err
+		}
+		// A new milestone or final result may have arrived during the write.
+		e.acknowledge(record.ID)
+	}
+	return nil
 }
 
 // Direct speech and commentary need user-facing content. Never read the
@@ -259,9 +208,6 @@ func spokenRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realti
 	for _, task := range tasks {
 		var text string
 		switch {
-		case realtimeTaskAwaitsUserAction(task):
-			text = speech.FallbackText(taskNoticeText(task))
-			text = strings.TrimSpace(text + " " + localized("完成后请告诉我。", "Let me know when you're done."))
 		case unheard[task.ID] == realtimeAskToRetell:
 			ask = true
 			continue
@@ -392,18 +338,14 @@ func (b *realtimeTaskBatch) collect(events *realtimeTaskEvents, inFlight ...[]ag
 		}
 	}
 	pending := events.pending()
-	addedNormal := false
+	before := len(b.pending)
 	for _, task := range pending {
 		if !occupied[deliveryEventID(task)] {
 			b.pending = append(b.pending, task)
-			addedNormal = addedNormal || !realtimeTaskAwaitsUserAction(task)
 		}
 	}
-	if addedNormal {
+	if len(b.pending) > before {
 		b.debounce()
-	}
-	if slices.ContainsFunc(b.pending, realtimeTaskAwaitsUserAction) {
-		b.ready = true
 	}
 }
 
@@ -413,21 +355,10 @@ func (b *realtimeTaskBatch) prepare(events *realtimeTaskEvents) (sending, remain
 		return b.pending, nil
 	}
 	b.pending = events.resolve(b.pending)
-	var urgent, normal []agenttask.Task
-	for _, task := range b.pending {
-		if realtimeTaskAwaitsUserAction(task) {
-			urgent = append(urgent, task)
-		} else {
-			normal = append(normal, task)
-		}
-	}
-	if len(urgent) != 0 {
-		return urgent, normal
-	}
 	if b.deadline != nil {
 		return nil, b.pending
 	}
-	return normal, nil
+	return b.pending, nil
 }
 
 func (b *realtimeTaskBatch) sent(remaining []agenttask.Task) {

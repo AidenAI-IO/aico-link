@@ -1,6 +1,8 @@
 #include "frame_capture_manager.h"
 #include "aico_log.h"
 #include "frame_jpeg_encoder.h"
+#include "frame_service_defaults.h"
+#include <cerrno>
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -35,10 +37,12 @@ bool FrameCaptureManager::start() {
         return false;
     }
     running_ = true;
-    server_->set_state("STARTING");
+    // RUNNING means the on-demand endpoint can accept work, not HDMI lock.
+    // Clients check this before sending the very first capture request.
+    server_->set_state("RUNNING");
     AICO_LOG_INFO("capture", "manager_started",
-                   "keep_streamon=%d warmup_frames=%d request_timeout_ms=%d recovery_initial_backoff_ms=%d recovery_max_backoff_ms=%d recovery_idle_max_backoff_ms=%d",
-                   options_.keep_streamon ? 1 : 0, options_.warmup_frames,
+                   "warmup_frames=%d request_timeout_ms=%d recovery_initial_backoff_ms=%d recovery_max_backoff_ms=%d recovery_idle_max_backoff_ms=%d",
+                   options_.warmup_frames,
                    options_.request_timeout_ms, options_.recovery_initial_backoff_ms,
                    options_.recovery_max_backoff_ms,
                    options_.recovery_idle_max_backoff_ms);
@@ -90,7 +94,10 @@ bool FrameCaptureManager::is_running() const {
 }
 
 void FrameCaptureManager::request_restart() {
-    restart_requested_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        restart_requested_ = true;
+    }
     work_cv_.notify_all();
 }
 
@@ -103,18 +110,23 @@ void FrameCaptureManager::set_streaming(bool enabled) {
 }
 
 void FrameCaptureManager::maybe_start_jpeg_warmup(const CapturedFrame& frame) {
-    if (frame.image || frame.metadata.pixel_format != "nv12" ||
-        (have_jpeg_warmup_key_ && frame.metadata.width == jpeg_warmup_width_ &&
+    // The DMA encoder owns a different channel from on-demand JPEG. Prime
+    // it from the first session frame, without holding up camera dequeues.
+    const bool dma = static_cast<bool>(frame.image);
+    if (frame.metadata.pixel_format != "nv12" ||
+        (have_jpeg_warmup_key_ && dma == jpeg_warmup_dma_ &&
+         frame.metadata.width == jpeg_warmup_width_ &&
          frame.metadata.height == jpeg_warmup_height_)) {
         return;
     }
+    if (dma && !server_->has_capture_sessions()) return;
     if (jpeg_warmup_thread_.joinable()) {
         if (jpeg_warmup_running_.load()) {
             return;
         }
         jpeg_warmup_thread_.join();
     }
-    if (!prepare_jpeg_encoder_warmup(frame.metadata)) {
+    if (!dma && !prepare_jpeg_encoder_warmup(frame.metadata)) {
         return;
     }
 
@@ -122,15 +134,21 @@ void FrameCaptureManager::maybe_start_jpeg_warmup(const CapturedFrame& frame) {
     jpeg_warmup_running_ = true;
     try {
         jpeg_warmup_thread_ = std::thread([this, warmup_frame]() {
-            warmup_jpeg_encoder(warmup_frame->metadata, warmup_frame->data);
+            if (warmup_frame->image) {
+                std::vector<uint8_t> jpeg;
+                warmup_frame->image->encode_jpeg(kDefaultScreenshotJpegQuality, &jpeg);
+            } else {
+                warmup_jpeg_encoder(warmup_frame->metadata, warmup_frame->data);
+            }
             jpeg_warmup_running_ = false;
         });
         have_jpeg_warmup_key_ = true;
+        jpeg_warmup_dma_ = dma;
         jpeg_warmup_width_ = frame.metadata.width;
         jpeg_warmup_height_ = frame.metadata.height;
     } catch (...) {
         jpeg_warmup_running_ = false;
-        cancel_jpeg_encoder_warmup();
+        if (!dma) cancel_jpeg_encoder_warmup();
         AICO_LOG_ERROR("jpeg", "venc_warmup_thread_failed",
                         "width=%u height=%u", frame.metadata.width,
                         frame.metadata.height);
@@ -188,7 +206,11 @@ FrameServiceStatus FrameCaptureManager::capture(uint32_t timeout_ms, CapturedFra
             return !running_ || completed_generation_ >= generation;
         })) {
         const uint64_t completed_generation = completed_generation_;
+        // Withdraw a timed-out request, including while open() is in flight.
+        // request_mutex_ serializes generations until this call returns.
+        completed_generation_ = generation;
         lock.unlock();
+        work_cv_.notify_all();
         const uint64_t elapsed_ms = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - request_started).count());
@@ -234,7 +256,8 @@ FrameServiceStatus FrameCaptureManager::capture(uint32_t timeout_ms, CapturedFra
 void FrameCaptureManager::recover(int* backoff_ms,
                                   int max_backoff_ms,
                                   const char* error,
-                                  bool count_failure) {
+                                  bool count_failure,
+                                  std::chrono::steady_clock::time_point failed_at) {
     const uint64_t recovery_id = ++recovery_count_;
     uint64_t requested_generation = 0;
     uint64_t completed_generation = 0;
@@ -251,12 +274,17 @@ void FrameCaptureManager::recover(int* backoff_ms,
                    static_cast<unsigned long long>(requested_generation),
                    static_cast<unsigned long long>(completed_generation));
     server_->record_recovery(error ? error : "", count_failure);
+    // STREAMOFF can itself block for seconds during receiver training. Count
+    // that time toward the retry interval instead of sleeping again afterwards.
+    const auto retry_at = failed_at + std::chrono::milliseconds(*backoff_ms);
+    server_->capture_watchdog().progress();
     source_->close();
+    server_->capture_watchdog().waiting();
     bool interrupted = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        interrupted = work_cv_.wait_for(lock, std::chrono::milliseconds(*backoff_ms), [&]() {
-            return !running_ || restart_requested_.load();
+        interrupted = work_cv_.wait_until(lock, retry_at, [&]() {
+            return !running_ || restart_requested_.load() || !streaming_;
         });
     }
     if (restart_requested_.exchange(false)) {
@@ -280,6 +308,7 @@ void FrameCaptureManager::recover(int* backoff_ms,
 }
 
 void FrameCaptureManager::run() {
+    auto& watchdog = server_->capture_watchdog();
     int backoff_ms = initial_backoff_ms();
     uint64_t open_attempt = 0;
     if (options_.recovery_max_backoff_ms <= 0) options_.recovery_max_backoff_ms = backoff_ms;
@@ -288,14 +317,30 @@ void FrameCaptureManager::run() {
     }
 
     while (running_) {
+        // Do not probe HDMI at boot, on idle restart, or after the last
+        // subscriber leaves recovery. Never take the server lock under mutex_.
+        uint64_t opening_generation;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (!demand_locked()) {
+                lock.unlock();
+                server_->set_state("RUNNING");
+                backoff_ms = initial_backoff_ms();
+                lock.lock();
+                watchdog.waiting();
+                work_cv_.wait(lock, [&]() { return !running_ || demand_locked(); });
+            }
+            if (!running_) break;
+            restart_requested_ = false;
+            opening_generation = requested_generation_;
+        }
         bool captured_since_open = false;
         ++open_attempt;
         const std::chrono::steady_clock::time_point open_started =
             std::chrono::steady_clock::now();
+        watchdog.progress(open_started);
         AICO_LOG_INFO("capture", "source_open_started",
-                       "open_attempt=%llu keep_streamon=%d",
-                       static_cast<unsigned long long>(open_attempt),
-                       options_.keep_streamon ? 1 : 0);
+                       "open_attempt=%llu", static_cast<unsigned long long>(open_attempt));
         const bool source_opened = source_->open();
         const uint64_t open_elapsed_ms = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -305,6 +350,16 @@ void FrameCaptureManager::run() {
                            "open_attempt=%llu ok=0 elapsed_ms=%llu",
                            static_cast<unsigned long long>(open_attempt),
                            static_cast<unsigned long long>(open_elapsed_ms));
+            // An explicit one-shot request is not a persistent subscription.
+            // Return the failed open instead of repeatedly probing without it.
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (completed_generation_ < opening_generation) {
+                    completed_generation_ = opening_generation;
+                    completed_status_ = FrameServiceStatus::SERVICE_RECOVERING;
+                }
+            }
+            capture_cv_.notify_all();
             recover(&backoff_ms,
                     options_.recovery_idle_max_backoff_ms,
                     "open failed",
@@ -315,56 +370,9 @@ void FrameCaptureManager::run() {
                        "open_attempt=%llu ok=1 elapsed_ms=%llu",
                        static_cast<unsigned long long>(open_attempt),
                        static_cast<unsigned long long>(open_elapsed_ms));
-        if (!options_.keep_streamon) {
-            const std::chrono::steady_clock::time_point pause_started =
-                std::chrono::steady_clock::now();
-            AICO_LOG_INFO("capture", "initial_pause_started",
-                           "open_attempt=%llu",
-                           static_cast<unsigned long long>(open_attempt));
-            const bool initially_paused = source_->pause();
-            const uint64_t pause_elapsed_ms = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - pause_started).count());
-            if (!initially_paused) {
-                AICO_LOG_WARN("capture", "initial_pause_completed",
-                               "open_attempt=%llu ok=0 elapsed_ms=%llu",
-                               static_cast<unsigned long long>(open_attempt),
-                               static_cast<unsigned long long>(pause_elapsed_ms));
-                recover(&backoff_ms,
-                        options_.recovery_idle_max_backoff_ms,
-                        "initial pause failed",
-                        true);
-                continue;
-            }
-            AICO_LOG_INFO("capture", "initial_pause_completed",
-                           "open_attempt=%llu ok=1 elapsed_ms=%llu",
-                           static_cast<unsigned long long>(open_attempt),
-                           static_cast<unsigned long long>(pause_elapsed_ms));
-        }
-
-        // Publish readiness as soon as the source is open. On-demand clients
-        // gate their first capture on this state, so leaving it at STARTING or
-        // RECOVERING until a capture succeeds deadlocks them: no request is
-        // sent, so no capture can succeed, so the state never advances. open()
-        // already synced HDMI timings and ran the warmup, so the pipeline is
-        // genuinely ready here. Losing the link still fails open() and keeps
-        // the service in RECOVERING on the idle backoff.
-        server_->set_state("RUNNING");
-        uint64_t idle_requested_generation = 0;
-        uint64_t idle_completed_generation = 0;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            idle_requested_generation = requested_generation_;
-            idle_completed_generation = completed_generation_;
-        }
-        AICO_LOG_INFO("capture", "worker_idle",
-                       "open_attempt=%llu stream_active=%d requested_generation=%llu completed_generation=%llu",
-                       static_cast<unsigned long long>(open_attempt),
-                       options_.keep_streamon ? 1 : 0,
-                       static_cast<unsigned long long>(idle_requested_generation),
-                       static_cast<unsigned long long>(idle_completed_generation));
-
-        bool stream_active = options_.keep_streamon;
+        // open() already started the camera. Consume that frame directly,
+        // including on the first one-shot request.
+        bool stream_active = true;
         bool stream_warmed = false;
         uint64_t warmed_stream_generation = 0;
         while (running_) {
@@ -374,10 +382,12 @@ void FrameCaptureManager::run() {
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 // The worker alone owns STREAMON/OFF, including the transition
-                // back to idle after the last video subscriber disconnects.
+                // back to idle after the last session or video subscriber exits.
                 if (!streaming_) stream_warmed = false;
-                if (!streaming_ && stream_active && !options_.keep_streamon) {
+                if (!demand_locked() && stream_active) {
                     lock.unlock();
+                    // The last subscriber is gone but teardown is still work.
+                    watchdog.progress();
                     const bool paused = source_->pause();
                     stream_active = false;
                     stream_warmed = false;
@@ -388,10 +398,12 @@ void FrameCaptureManager::run() {
                     }
                     lock.lock();
                 }
-                work_cv_.wait(lock, [&]() {
-                    return !running_ || restart_requested_ || streaming_ ||
-                           completed_generation_ < requested_generation_;
-                });
+                if (!demand_locked() && !restart_requested_) {
+                    watchdog.waiting();
+                    work_cv_.wait(lock, [&]() {
+                        return !running_ || restart_requested_ || demand_locked();
+                    });
+                }
                 if (!running_) {
                     break;
                 }
@@ -422,10 +434,11 @@ void FrameCaptureManager::run() {
             CapturedFrame frame;
             const std::chrono::steady_clock::time_point cycle_started =
                 std::chrono::steady_clock::now();
+            watchdog.progress(cycle_started);
             if (!streaming || !stream_warmed) AICO_LOG_INFO("capture", "cycle_started",
-                           "generation=%llu keep_streamon=%d warmup_frames=%d",
+                           "generation=%llu streaming=%d warmup_frames=%d",
                            static_cast<unsigned long long>(generation),
-                           options_.keep_streamon ? 1 : 0, options_.warmup_frames);
+                           streaming ? 1 : 0, options_.warmup_frames);
             uint64_t resume_elapsed_ms = 0;
             uint64_t warmup_elapsed_ms = 0;
             uint64_t frame_elapsed_ms = 0;
@@ -449,6 +462,7 @@ void FrameCaptureManager::run() {
                                options_.warmup_frames);
             }
             for (int i = 0; warmed_up && i < warmup_frames; ++i) {
+                watchdog.progress();
                 warmed_up = source_->discard();
             }
             warmup_elapsed_ms = static_cast<uint64_t>(
@@ -461,15 +475,31 @@ void FrameCaptureManager::run() {
                                static_cast<unsigned long long>(generation));
                 const std::chrono::steady_clock::time_point frame_started =
                     std::chrono::steady_clock::now();
+                watchdog.progress(frame_started);
+                errno = 0;
                 captured = streaming ? source_->capture_stream(&frame) : source_->capture(&frame);
+                const int capture_errno = errno;
                 frame_elapsed_ms = static_cast<uint64_t>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - frame_started).count());
+                if (!captured && streaming && stream_warmed && capture_errno == ETIMEDOUT) {
+                    // Never hand out the last pre-loss frame. Keep video clients
+                    // connected for one same-mode rearm; a second failure before
+                    // a good frame always falls back to full recovery.
+                    server_->invalidate_stream_frame();
+                    watchdog.progress();
+                    if (source_->pause_for_rearm()) {
+                        stream_active = false;
+                        stream_warmed = false;
+                        continue;
+                    }
+                }
             }
             const std::chrono::steady_clock::time_point pause_started =
                 std::chrono::steady_clock::now();
-            const bool paused = streaming || options_.keep_streamon || source_->pause();
-            stream_active = (streaming || options_.keep_streamon) && resumed;
+            if (!streaming) watchdog.progress(pause_started);
+            const bool paused = streaming || source_->pause();
+            stream_active = streaming && resumed;
             stream_warmed = streaming && captured;
             pause_elapsed_ms = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -509,7 +539,7 @@ void FrameCaptureManager::run() {
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (generation > 0) {
+                if (generation > completed_generation_) {
                     completed_generation_ = generation;
                     completed_status_ = ok ? FrameServiceStatus::OK
                                            : FrameServiceStatus::SERVICE_RECOVERING;
@@ -536,7 +566,7 @@ void FrameCaptureManager::run() {
                                   : !warmed_up ? "warmup failed"
                                   : !captured ? "capture failed"
                                               : "pause failed";
-                recover(&backoff_ms, max_backoff_ms, error, true);
+                recover(&backoff_ms, max_backoff_ms, error, true, cycle_started);
                 break;
             }
             captured_since_open = true;
@@ -545,11 +575,12 @@ void FrameCaptureManager::run() {
             if (!streaming) AICO_LOG_INFO("capture", "worker_idle",
                            "open_attempt=%llu stream_active=%d requested_generation=%llu completed_generation=%llu",
                            static_cast<unsigned long long>(open_attempt),
-                           options_.keep_streamon ? 1 : 0,
+                           stream_active ? 1 : 0,
                            static_cast<unsigned long long>(generation),
                            static_cast<unsigned long long>(generation));
         }
     }
+    watchdog.waiting();
 }
 
 }  // namespace aico

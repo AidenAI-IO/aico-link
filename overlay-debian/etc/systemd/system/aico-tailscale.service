@@ -1,0 +1,26 @@
+[Unit]
+Description=Aico Link private remote access
+Requires=aico-userdata-migrate.service aico-environment.service
+After=aico-userdata-migrate.service aico-environment.service
+Wants=aico-wifi-proxy.service
+After=aico-wifi-proxy.service
+ConditionPathExists=/userdata/system/tailscale/enabled
+ConditionPathExists=/dev/net/tun
+ConditionPathExists=/usr/lib/aico/tailscaled
+
+[Service]
+Type=notify
+EnvironmentFile=/etc/aico_boot.conf
+EnvironmentFile=/run/aico/system.env
+UMask=0077
+RuntimeDirectory=aico-tailscale
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -d -m 0700 /userdata/system/tailscale
+ExecStart=/usr/lib/aico/aico-managed-env-run /usr/lib/aico/tailscaled --state=/userdata/system/tailscale/tailscaled.state --socket=/run/aico-tailscale/tailscaled.sock
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=aico.target

@@ -234,7 +234,29 @@ func TestCoordinateDebugVideoTransportAndControlGeometry(t *testing.T) {
 					t.Fatalf("no RTP timestamp with matching geometry: RTP=%d", received)
 				}
 			}
-			if scenario != "increasing" {
+			if scenario == "increasing" {
+				// Ownership changes must not require renegotiating the video.
+				release, _, _ := server.runtime.devicePermission.tryAcquire("gui-worker")
+				for _, want := range []string{"1", ""} {
+					if want == "" {
+						release()
+					}
+					for {
+						select {
+						case frame := <-metadata:
+							if frame.Headers["x-frame-view-only"] != want {
+								continue
+							}
+							if frame.Headers["x-frame-active-width"] != "40" {
+								t.Fatal("lost video geometry during ownership change")
+							}
+						case <-ctx.Done():
+							t.Fatalf("no frame with view-only=%q", want)
+						}
+						break
+					}
+				}
+			} else {
 				close(invalidTimestamps)
 				_, body, err := conn.Read(ctx)
 				if err != nil {

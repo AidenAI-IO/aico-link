@@ -35,21 +35,42 @@ sudo scripts/flash.sh flash --tool "${FLASH_TOOL}" \
 The repository-root `upgrade_tool/upgrade_tool` is a macOS Mach-O binary; use
 the Linux SDK tool above on Linux hosts.
 
-After device boots, check:
+After the board boots, run the entire block in Bash as root on the board. If any check
+fails, stop acceptance and correct the problem before continuing.
 
 ```bash
+(
+set -e
+fail() { echo "FAIL: $*" >&2; exit 1; }
 cat /proc/cmdline
 findmnt /
-ota_device="$(readlink -f /dev/disk/by-partlabel/ota)"
-ota_mount_device="$(awk '$2 == "/userdata/ota" && $3 == "ext4" { print $1 }' /proc/mounts)"
-userdata_mount_device="$(awk '$2 == "/userdata" { print $1 }' /proc/mounts)"
-test -n "$ota_mount_device"
-test "$(readlink -f "$ota_mount_device")" = "$ota_device"
-test -n "$userdata_mount_device"
-test "$(readlink -f "$userdata_mount_device")" != "$ota_device"
+ota_device=$(readlink -e /dev/disk/by-partlabel/ota) || fail "Missing OTA device"
+userdata_device=$(readlink -e /dev/disk/by-partlabel/userdata) || fail "Missing userdata device"
+disk_bytes=$(blockdev --getsize64 /dev/mmcblk0)
+ota_start=$(cat /sys/class/block/"${ota_device##*/}"/start)
+ota_bytes=$(blockdev --getsize64 "$ota_device")
+test "$disk_bytes" -ge 7818182656 || fail "eMMC has $disk_bytes bytes; need at least 7818182656"
+test "$ota_start" -eq 13772352 || fail "OTA starts at sector $ota_start; expected 13772352"
+test "$ota_bytes" -eq "$((disk_bytes - ota_start * 512))" || fail "OTA does not extend to the end of eMMC"
+test "$userdata_device" != "$ota_device" || fail "Userdata and OTA share a device"
+check_mount() {
+    source_device=$(findmnt -rn -t ext4 -o SOURCE -M "$1") || fail "No ext4 mount at $1"
+    test "$(readlink -e "$source_device")" = "$2" || fail "Wrong device mounted at $1"
+}
+check_mount /userdata "$userdata_device"
+check_mount /userdata/ota "$ota_device"
+geometry=$(LC_ALL=C dumpe2fs -h "$ota_device")
+blocks=$(awk '/^Block count:/ {print $3}' <<<"$geometry")
+block_size=$(awk '/^Block size:/ {print $3}' <<<"$geometry")
+test "$block_size" -gt 0 || fail "Invalid OTA block size"
+test "$blocks" -eq "$((ota_bytes / block_size))" || fail "OTA filesystem did not fill its partition"
+available=$(stat -f -c '%a' /userdata/ota)
+unit=$(stat -f -c '%S' /userdata/ota)
+test "$((available * unit))" -ge "$(((641 + 16) * 1024 * 1024))" || fail "Less than 657 MiB available for OTA"
 df -h /userdata /userdata/ota
 /usr/lib/aico/abctl read /dev/disk/by-partlabel/misc
 /usr/lib/aico/ota status
+)
 ```
 
 Expected:
@@ -57,6 +78,8 @@ Expected:
 - Factory boot is in slot A.
 - `/proc/cmdline` contains `aico.slot_suffix=_a` and `root=PARTLABEL=rootfs_a`.
 - `/` is mounted from `rootfs_a` (`/dev/mmcblk0p7`); `/oem` is absent.
+- The kernel uses `blkdevparts`, not GPT. `ota` starts at sector `13772352` and extends to the end of `mmcblk0` (766,738,432 bytes on a 7456 MiB device). No sectors are reserved for a backup GPT.
+- After first-boot expansion, ext4 fills the OTA partition and has at least 657 MiB available for the 641 MiB download budget and 16 MiB safety margin.
 - `/userdata/ota` is an ext4 mount whose source resolves to `/dev/disk/by-partlabel/ota`, and it reports an independent filesystem from `/userdata`.
 - `misc` metadata can be parsed normally from byte offset `2048`, slot A is successful.
 - `/userdata/debian/ota/config.json` exists, `ota status` does not report missing factory baseline.

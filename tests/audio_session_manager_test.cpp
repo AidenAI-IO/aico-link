@@ -42,20 +42,10 @@ TEST_CASE("Recording sensitivity preserves echo headroom and saturates after VQE
     check_gain(R"({"mic_sensitivity":"high"})", 32);
 }
 
-class CountingDenoiseHop : public aico::DenoiseHop {
-public:
-    void process(const float*, float*) override {}
-    void reset() override { ++resets; }
-    std::atomic<int> resets{0};
-};
-
 TEST_CASE("Debug recording preserves the raw ADC channel and never replaces active capture") {
     using Mode = aico::AudioSessionManager::RecordingMode;
     using Status = aico::AicoServiceStatus;
     aico::AudioSessionManager manager;
-    manager.denoise_model_dir_ = "/unused";
-    manager.denoiser_ = std::make_shared<aico::AudioDenoiser>(
-        std::unique_ptr<aico::DenoiseHop>(new CountingDenoiseHop));
     aico::AudioFormat fmt;
     fmt.mic_sensitivity = aico::MicSensitivity::High;
     aico::RecordStartResult started, other;
@@ -65,7 +55,6 @@ TEST_CASE("Debug recording preserves the raw ADC channel and never replaces acti
     CHECK_FALSE(cfg.enable_vqe);
     CHECK(cfg.channels == 2);
     CHECK(cfg.mic_alc_volume == 10);
-    CHECK(raw->denoiser_.get() == nullptr);
     uint8_t stereo[] = {1, 0, 255, 127, 255, 255, 0, 128};
     aico::AudioFrame frame{stereo, sizeof(stereo), 0, 2, 16000};
     CHECK(raw->raw_microphone_pcm(frame) == std::vector<uint8_t>{1, 0, 255, 255});
@@ -78,7 +67,6 @@ TEST_CASE("Debug recording preserves the raw ADC channel and never replaces acti
     REQUIRE(manager.start_recording(fmt, &other, Mode::DebugProcessed) == Status::OK);
     const auto processed = manager.record_sessions_.at(other.session_id);
     CHECK(processed->hardware_capture_config().enable_vqe);
-    CHECK(processed->denoiser_.get() == manager.denoiser_.get());
 }
 
 TEST_CASE("AudioRecordSession waits for capture tail before reporting EOF") {
@@ -136,13 +124,8 @@ TEST_CASE("AudioSessionManager keeps a stopped record session readable until EOF
           aico::AicoServiceStatus::SESSION_NOT_FOUND);
 }
 
-TEST_CASE("AudioSessionManager reuses DTLN across compatible captures") {
+TEST_CASE("AudioSessionManager stops the previous recording before starting another") {
     aico::AudioSessionManager manager;
-    auto* model = new CountingDenoiseHop;
-    auto denoiser = std::make_shared<aico::AudioDenoiser>(
-        std::unique_ptr<aico::DenoiseHop>(model));
-    manager.denoise_model_dir_ = "/unused";
-    manager.denoiser_ = denoiser;
 
     aico::AudioFormat fmt;
     fmt.sample_rate = 16000;
@@ -151,13 +134,10 @@ TEST_CASE("AudioSessionManager reuses DTLN across compatible captures") {
     aico::RecordStartResult first;
     REQUIRE(manager.start_recording(fmt, &first) == aico::AicoServiceStatus::OK);
     const auto first_session = manager.record_sessions_.at(first.session_id);
-    CHECK(first_session->denoiser_.get() == denoiser.get());
     aico::RecordStartResult second;
     REQUIRE(manager.start_recording(fmt, &second) == aico::AicoServiceStatus::OK);
     CHECK(first_session->is_stopped());
-    CHECK(manager.record_sessions_.at(second.session_id)->denoiser_.get() == denoiser.get());
-    // Reset before each session plus the old session's final flush.
-    CHECK(model->resets.load() >= 3);
+    CHECK_FALSE(manager.record_sessions_.at(second.session_id)->is_stopped());
 }
 
 TEST_CASE("AudioSessionManager rejects new playback while another session is draining") {

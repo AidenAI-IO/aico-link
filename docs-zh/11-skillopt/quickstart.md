@@ -25,7 +25,7 @@ sidebar_position: 1
 3. 确认 Skill 存在：
 
    ```text
-   src/agent/config/skills/device-operator/SKILL.md
+   src/agent/config/skills/device-cli/SKILL.md
    ```
 
 4. 对于 MobileGym 或基于桥接的运行，启动或选择一个环境桥接。
@@ -54,26 +54,31 @@ SkillOpt 自己的阶段记录，包括当前阶段、任务数量、失败的�
 
 ## MobileGym CLI 运行
 
+桥接进程从独立部署的 MobileGym 服务租用手机。启动桥接进程或 WebUI 前，
+请将 `MOBILEGYM_PHONE_API_URL` 设为不含 `/v1` 的 API 根地址，并设置 `MOBILEGYM_API_KEY`。
+`--envs` 不能超过可用手机数。后续命令使用桥接进程输出的 `environment_url`，
+完成后执行 `stop_command` 释放手机。
+
 在 benchmark 项目中启动 MobileGym 桥接：
 
 ```bash
 cd benchmark
-uv run python -m runner start-mobilegym-env --envs 5 --bridge-port 19090
+uv run python -m runner start-mobilegym-env --envs 2 --bridge-port 19090
 ```
 
 在另一个 shell 中，从仓库根目录通过 benchmark runner 后端运行 SkillOpt：
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend mobilegym \
   --environment-url http://127.0.0.1:19090 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
   --edit-budget 2 \
   --min-delta 0.03 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 请传入 `start-mobilegym-env` 输出的 `environment_url`；在原生 Linux 上它是 Docker 网桥网关，而不是 `127.0.0.1`。
@@ -88,13 +93,13 @@ MobileGym 运行使用隔离的 benchmark 守护进程 worker，并以稳定的 
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend device \
   --agent-url http://127.0.0.1:8080 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 该模式在 rollout 期间临时覆盖目标 Skill，并重新加载 Agent 的 Skill 注册表。
@@ -107,13 +112,13 @@ device`，但提供 `--environment-url`：
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend device \
   --environment-url http://127.0.0.1:19090 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 3 \
-  --output /tmp/device-operator-best.md
+  --output /tmp/device-cli-best.md
 ```
 
 设置了 `--environment-url` 后，即使使用 `--backend device`，SkillOpt 也会使用
@@ -125,11 +130,11 @@ benchmark runner 后端。
 
 ```bash
 uv run --project skillopt python -m skillopt \
-  --skill device-operator \
+  --skill device-cli \
   --backend device \
   --agent-url http://127.0.0.1:8080 \
-  --train-suite skillopt/device-operator/device_operator_train \
-  --validation-suite skillopt/device-operator/device_operator_verification \
+  --train-suite skillopt/device-cli/device_cli_train \
+  --validation-suite skillopt/device-cli/device_cli_verification \
   --budget 1 \
   --dry-run
 ```
@@ -137,7 +142,7 @@ uv run --project skillopt python -m skillopt \
 正常运行后，应用前先审阅：
 
 ```bash
-diff src/agent/config/skills/device-operator/SKILL.md /tmp/device-operator-best.md
+diff src/agent/config/skills/device-cli/SKILL.md /tmp/device-cli-best.md
 ```
 
 查看产物：

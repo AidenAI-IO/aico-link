@@ -26,8 +26,8 @@ func TestConfigWire_VoiceProvidersRoundTrip(t *testing.T) {
 			"whisper": {Type: "openai-whisper", APIKey: "sk-w", BaseURL: "https://api.openai.com/v1", Model: "whisper-1"},
 		},
 		VoiceModelProviders: map[string]agent.VoiceModelProvider{
-			"qwen-main":    {Type: "qwen", APIKey: "qwen-secret", Model: "qwen-realtime", Voice: "longanqian"},
-			"openai-proxy": {Type: "openai", APIKey: "openai-secret", Endpoint: "wss://gateway.example/realtime", RealtimeProtocol: "legacy"},
+			"qwen-main":    {Type: "qwen", APIKey: "qwen-secret", WorkspaceID: "ws-demo", Model: "qwen-audio-3.1-realtime-flash", Voice: "yunshu"},
+			"openai-proxy": {Type: "openai", Model: "gpt-live-1.2", ScreenVideo: true, APIKey: "openai-secret", Endpoint: "wss://gateway.example/v1/live/sessions"},
 			"speko-main":   {Type: "speko", APIKey: "$SPEKO_KEY", UpstreamProvider: "xai", Model: "grok-voice-latest", Voice: "eve"},
 			"vertex":       {Type: "gemini", APIKey: "$VERTEX_TOKEN", AuthMode: "vertex", ProjectID: "project-1", Location: "us-central1"},
 		},
@@ -60,7 +60,7 @@ func TestConfigWire_VoiceProvidersRoundTrip(t *testing.T) {
 	if got := dto.VoiceModelProviders["speko-main"]; got.APIKey != "" || !got.HasAPIKey || got.UpstreamProvider != "xai" || got.Model != "grok-voice-latest" {
 		t.Errorf("dto.VoiceModelProviders[speko-main] = %#v", got)
 	}
-	if got := dto.VoiceModelProviders["openai-proxy"]; got.RealtimeProtocol != "legacy" || got.Endpoint != "wss://gateway.example/realtime" {
+	if got := dto.VoiceModelProviders["openai-proxy"]; !got.ScreenVideo || got.Endpoint != cfg.VoiceModelProviders["openai-proxy"].Endpoint || !got.HasAPIKey || got.APIKey != "" {
 		t.Errorf("dto.VoiceModelProviders[openai-proxy] = %#v", got)
 	}
 	if got := dto.VoiceModelProviders["vertex"]; got.AuthMode != "vertex" || got.ProjectID != "project-1" || got.Location != "us-central1" {
@@ -78,8 +78,8 @@ func TestConfigWire_VoiceProvidersRoundTrip(t *testing.T) {
 	if got := back.VoiceModelProviders["speko-main"]; got.Type != "speko" || got.APIKey != hasAPIKeyPlaceholder || got.UpstreamProvider != "xai" {
 		t.Errorf("redacted voice_model_providers conversion = %#v", back.VoiceModelProviders)
 	}
-	if got := back.VoiceModelProviders["openai-proxy"]; got.RealtimeProtocol != "legacy" || got.Endpoint != "wss://gateway.example/realtime" {
-		t.Errorf("OpenAI compatibility fields conversion = %#v", got)
+	if got := back.VoiceModelProviders["openai-proxy"]; !got.ScreenVideo || got.Endpoint != cfg.VoiceModelProviders["openai-proxy"].Endpoint || got.APIKey != hasAPIKeyPlaceholder {
+		t.Errorf("OpenAI gateway conversion = %#v", got)
 	}
 	if got := back.VoiceModelProviders["vertex"]; got.AuthMode != "vertex" || got.ProjectID != "project-1" || got.Location != "us-central1" {
 		t.Errorf("Vertex voice_model_providers conversion = %#v", back.VoiceModelProviders)

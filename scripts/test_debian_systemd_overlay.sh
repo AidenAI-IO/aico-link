@@ -396,8 +396,6 @@ grep -q 'watchdog=running pid=\$pid supervisor=systemd' \
 grep -q 'systemctl show aico-agent.service -p MainPID --value' \
     "${OVERLAY}/usr/lib/aico/aico-agent-control"
 grep -q 'aico-boot-timeline-init.service' "${UNIT_DIR}/aico-agent.service"
-grep -q 'AICO_FRAME_SERVICE_INIT_SCRIPT=/usr/lib/aico/aico-frame-control' \
-    "${UNIT_DIR}/aico-config-web.service"
 grep -q 'aico-userdata-migrate.service' "${UNIT_DIR}/aico-frame.service"
 grep -qx 'StartLimitIntervalSec=0' "${UNIT_DIR}/aico-frame.service"
 grep -qx 'Restart=on-failure' "${UNIT_DIR}/aico-frame.service"

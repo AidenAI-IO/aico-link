@@ -853,51 +853,6 @@ func TestSkillManageToolEmptyInputExplainsJSONContract(t *testing.T) {
 	}
 }
 
-func TestBundledDeviceOperatorHasNoLegacyChildSkills(t *testing.T) {
-	skillsDir := filepath.Join("..", "..", "config", "skills")
-	for _, childName := range []string{"app-switching", "frame-service-recovery", "scroll-and-picker", "text-entry"} {
-		if fileExists(filepath.Join(skillsDir, childName, "SKILL.md")) {
-			t.Fatalf("bundled child skill %q should be folded into device-operator", childName)
-		}
-	}
-}
-
-func TestBundledDeviceOperatorAllowedToolsCoverEmbeddedPlaybooks(t *testing.T) {
-	skillsDir := filepath.Join("..", "..", "config", "skills")
-	index, err := LoadSkillsFromDirs([]string{skillsDir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, ok := index.Get("device-operator")
-	if !ok {
-		t.Fatal("device-operator skill not found")
-	}
-	deviceTools := map[string]struct{}{}
-	for _, tool := range device.AllowedTools {
-		deviceTools[tool] = struct{}{}
-	}
-	for _, tool := range []string{
-		"screenshot",
-		"wait_for_stable_screen",
-		"quick_action",
-		"touch_gesture",
-		"mouse_move",
-		"mouse_scroll",
-		"keyboard_tap",
-		"enter_text",
-		"open_app",
-		"open_url",
-		"request_user_action",
-		"recall_memory",
-		"save_memory",
-		"shell",
-	} {
-		if _, ok := deviceTools[tool]; !ok {
-			t.Fatalf("device-operator allowed_tools missing %q required by embedded playbooks", tool)
-		}
-	}
-}
-
 func TestSkillManageTool_CreateAndPatch(t *testing.T) {
 	dir := t.TempDir()
 	tool := NewSkillManageTool(dir, "")

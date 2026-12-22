@@ -111,8 +111,8 @@ amixer -c rv1106acodec sget 'ADC ALC Right'
 也可在离开该标签页前点击 **Download WAV** 下载。Agent 不使用浏览器麦克风，
 不会把音频发送给 STT，也不会在板端保存录音文件。
 
-- **Processed** 走正常语音处理链路，包括 VQE/AEC、配置的麦克风灵敏度增益和可用时的 DTLN 降噪。
-- **Raw** 直接提取 ADC 麦克风通道，不混入数字播放参考信号，跳过 VQE/AEC、数字增益和 DTLN，
+- **Processed** 走正常语音处理链路，包括 VQE/AEC 和配置的麦克风灵敏度增益。
+- **Raw** 直接提取 ADC 麦克风通道，不混入数字播放参考信号，跳过 VQE/AEC 和数字增益，
   因此音量可能明显偏低。两种模式的硬件增益均保持为 `10`。
 
 请同时更新 Agent 和 `audio_service`。`start_debug_recording` 套接字操作接收 `mode`
@@ -145,53 +145,14 @@ AEC 使用播放通路的数字回环作为参考信号。其他已启用的阶�
 `echo canceller` 重置警告。再请人在播放期间说话并重复测试：如果近端人声也被抑制，
 就不能认定回声测试通过。CLI 省略 `mic_sensitivity`，因此还需通过 Agent 验证中档和高档。
 
-## DTLN 降噪（默认启用）
+## 经过处理的录音
 
-对于启用语音处理的 16 或 24 kHz 单声道 PCM16 录音会话，采集管线如下：
-
-1. 硬件采集以及现有的 Rockchip VQE/AEC 管线；
-2. 转换为 16 kHz 单声道，应用灵敏度增益并进行直流高通滤波；
-3. 混合式 DTLN 降噪（四个 RKNN 门控图，加上 CPU float32 状态和 DSP）；
-4. 转换为请求的 16 或 24 kHz 采样率，并通过 socket 输出。
-
-这适用于 Agent 录音和 `audio_service_cli record-stream`。播放和 AEC 参考通路保持不变。
-其他录音格式会绕过 DTLN，并记录一条 `dtln_format_bypassed` 日志。VQE 降噪仍然启用；
-VQE/DTLN 组合链路仍需在设备上进行试听和负载验证。
-
-该模型使用 512 个采样点的块和 128 个采样点的跳步（8 ms）。其 384 个采样点的算法延迟为 24 ms，
-另外还有不完整跳步的缓冲、采集缓冲和处理时间。启动阶段的填充会被丢弃，延迟的尾部会在 EOF
-之前全部输出，因此短录音和词尾都能保留。每个录音会话和每次采集重启时都会重置状态。
+对于 16 或 24 kHz 的单声道 PCM16，服务以 16 kHz 采集并使用 Rockchip VQE 降噪和回声消除。
+服务将音频转换为请求的采样率，应用麦克风灵敏度增益后将 PCM 排队发送。采集循环不提交神经网络推理任务。
 
 `stop_recording` 会请求关闭采集；客户端必须持续读取直到收到 `end_of_stream`，才能关闭会话。
 CLI 会将最后这段 PCM 写到 stdout，Agent 则会在完成流式 STT 之前以及在回退的 WAV/音频归档中包含它。
 缺少 EOF 会被报告为排空（drain）错误，而不是静默接受被截断的录音。
-
-业务软件包在 `/usr/lib/aico/models/dtln/` 下包含模型、浮点权重以及经过测试的私有
-RKNN Mini Runtime 2.5.0，并在打包时校验它们的 SHA256。该运行时仅为 DTLN 加载，
-不会替换 VAD 使用的 RKNN 运行时。参见[模型来源](../../assets/business/models/dtln/README.md)。
-
-`/etc/aico_audio_service.conf` 中的设置（直接运行服务时也可以作为环境变量传入）：
-
-| 变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `AUDIO_SERVICE_DENOISE` | `1` | 设为 `0` 可绕过 DTLN |
-| `AUDIO_SERVICE_DTLN_DIR` | `/usr/lib/aico/models/dtln` | 包含全部四个模型、权重和私有运行时的目录 |
-| `AUDIO_SERVICE_CAPTURE_RT_PRIORITY` | `10` | 采集工作线程的 FIFO 优先级；设为 `0` 使用普通调度 |
-
-修改配置后请重启 `aico-audio.service`。服务单元设置了 `LimitRTPRIO=10`；只有采集工作线程会请求实时调度。
-如果请求失败，录音会继续进行，并记录一条 `capture_rt_unavailable` 警告。源实验在 NEON 和
-FIFO 优先级 10 下达到了离线 8 ms 跳步的时间预算，但实际端到端延迟和持续并发负载仍需在设备上测量。
-
-启用 DTLN 后，音频服务启动时预加载模型，符合条件的录音会话会复用它。成功加载模型时记录
-`dtln_loaded`，每次使用 DTLN 的录音会记录 `dtln_enabled`。将
-`AUDIO_SERVICE_DENOISE` 设为 `0` 并重启服务后释放模型。
-
-初始化失败时会记录 `dtln_unavailable`，并保留仅 VQE 的采集。推理失败时会记录 `dtln_failed`，
-返回已缓冲的原始音频，并在该会话剩余时间内绕过 DTLN。下一个录音会话会重新尝试初始化。
-
-如需与仅 VQE 的采集进行对比，请设置 `AUDIO_SERVICE_DENOISE=0`，重启服务，然后重复上面的录音 CLI 示例。
-在默认配置下检查服务日志中是否有 `dtln_enabled`，并在播放静音和播放进行中两种情况下试听轻声说话和词尾。
-主机测试覆盖了流式处理和失败处理；它们无法验证 NPU 推理或麦克风质量。
 
 ## 播放响度均一化
 

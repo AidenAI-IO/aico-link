@@ -89,6 +89,11 @@ type toolSpecMetadata struct {
 }
 
 var builtInToolSpecMetadata = map[string]toolSpecMetadata{
+	toolAicoStatus: {
+		Category:     "general",
+		InputMode:    toolInputModeJSON,
+		ExampleInput: `{}`,
+	},
 	"audio_volume": {
 		Category:     "audio",
 		InputMode:    toolInputModeJSON,
@@ -197,13 +202,13 @@ var builtInToolSpecMetadata = map[string]toolSpecMetadata{
 	"skill_mark_used": {
 		Category:     "skills",
 		InputMode:    toolInputModeJSON,
-		ExampleInput: `{"name":"device-operator"}`,
+		ExampleInput: `{"name":"device-cli"}`,
 		HTTPExposed:  toolSpecBoolPtr(false),
 	},
 	"skill_read": {
 		Category:     "skills",
 		InputMode:    toolInputModeJSON,
-		ExampleInput: `{"name":"device-operator"}`,
+		ExampleInput: `{"name":"device-cli"}`,
 		// Skill files are instructions bounded by maxSkillReadBytes; a summary
 		// of them cannot be followed.
 		RequiresCompleteResult: true,
@@ -245,11 +250,6 @@ var builtInToolSpecMetadata = map[string]toolSpecMetadata{
 		InputMode:    toolInputModeJSON,
 		ExampleInput: `{"timeout_ms":2200,"stable_ms":250,"diff_threshold":6}`,
 		UIOperation:  true,
-	},
-	"request_user_action": {
-		Category:     "handoff",
-		InputMode:    toolInputModeJSON,
-		ExampleInput: `{"reason":"authentication","details":"Login screen requires password","suggested_action":"Please enter your credentials on the device"}`,
 	},
 	"skill_manage": {
 		Category:     "skills",

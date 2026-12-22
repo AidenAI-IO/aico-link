@@ -3,6 +3,7 @@ package devicecli
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,16 @@ type Call struct {
 	AppData bool // companion app required; no visual observation
 }
 
+// Grounding reports fractional coordinates. Check the unrounded value so
+// points just outside the screen cannot turn into valid edge taps.
+func coordinate(s string) (int, error) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || !(v >= 0 && v <= 1000) || strings.ContainsAny(s, "xX_eE") {
+		return 0, fmt.Errorf("coordinates must be decimal numbers between 0 and 1000")
+	}
+	return int(math.Round(v)), nil
+}
+
 func Calls(args []string) ([]Call, error) {
 	if len(args) == 0 {
 		return nil, fmt.Errorf("missing command")
@@ -36,10 +47,13 @@ func Calls(args []string) ([]Call, error) {
 		if len(a) < i+2 {
 			return nil, fmt.Errorf("%s expects coordinate pairs", cmd)
 		}
-		x, ex := strconv.Atoi(a[i])
-		y, ey := strconv.Atoi(a[i+1])
-		if ex != nil || ey != nil || x < 0 || x > 1000 || y < 0 || y > 1000 {
-			return nil, fmt.Errorf("coordinates must be integers between 0 and 1000")
+		x, err := coordinate(a[i])
+		if err != nil {
+			return nil, err
+		}
+		y, err := coordinate(a[i+1])
+		if err != nil {
+			return nil, err
 		}
 		return map[string]int{"x": x, "y": y}, nil
 	}
@@ -158,19 +172,28 @@ func Calls(args []string) ([]Call, error) {
 	return nil, fmt.Errorf("invalid arguments or unknown command: %s", cmd)
 }
 
-// ParseWaitDuration parses the arguments after wait. An omitted duration
-// keeps the previous default two-second budget as a fixed delay.
-func ParseWaitDuration(args []string) (time.Duration, error) {
+type WaitOptions struct {
+	Change   bool
+	Duration time.Duration
+}
+
+// ParseWaitOptions is shared by direct dispatch, the scoped controller and
+// the standalone CLI. Only --change turns the delay into a polling budget.
+func ParseWaitOptions(args []string) (WaitOptions, error) {
+	opts := WaitOptions{Duration: 2 * time.Second}
+	if len(args) > 0 && args[0] == "--change" {
+		opts.Change = true
+		args = args[1:]
+	}
 	if len(args) == 0 {
-		return 2 * time.Second, nil
+		return opts, nil
 	}
-	if len(args) == 1 {
-		ms, err := strconv.Atoi(args[0])
-		if err == nil && ms >= 0 && ms <= 30000 {
-			return time.Duration(ms) * time.Millisecond, nil
-		}
+	ms, err := strconv.Atoi(args[0])
+	if len(args) != 1 || err != nil || ms < 0 || ms > 30000 {
+		return WaitOptions{}, fmt.Errorf("usage: device-cli wait [--change] [milliseconds] (0–30000)")
 	}
-	return 0, fmt.Errorf("usage: device-cli wait [milliseconds] (0–30000)")
+	opts.Duration = time.Duration(ms) * time.Millisecond
+	return opts, nil
 }
 
 // App data commands reuse the existing Bridge schemas.

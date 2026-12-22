@@ -107,9 +107,6 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	revision := agent.ConfigRevision(resetData)
 	s.configMu.Lock()
 	s.configSavePending = true
-	if currentErr != nil || current.FrameService != candidate.FrameService {
-		s.frameApplyPending = true
-	}
 	if currentErr != nil || !reflect.DeepEqual(current.Storage, candidate.Storage) {
 		s.storageApplyPending = true
 	}
@@ -178,7 +175,7 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// buildHandoffResetAgentTOML keeps device/storage/frame/OTA tables from the
+// buildHandoffResetAgentTOML keeps device/storage/OTA tables from the
 // current grouped document and drops everything else so runtime defaults and
 // companion-app setup run again without changing USB identity.
 func buildHandoffResetAgentTOML(current []byte) ([]byte, error) {
@@ -193,7 +190,6 @@ func buildHandoffResetAgentTOML(current []byte) ([]byte, error) {
 		}
 		copyGroupedPath(reset, grouped, "basic_settings", "device")
 		copyGroupedPath(reset, grouped, "storage_settings")
-		copyGroupedPath(reset, grouped, "advanced_settings", "hardware", "frame_service")
 		copyGroupedPath(reset, grouped, "advanced_settings", "runtime", "ota")
 	}
 	if len(reset) == 0 {

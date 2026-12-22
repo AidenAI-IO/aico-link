@@ -222,10 +222,12 @@ sudo scripts/flash.sh flash \
 | `boot_b` | 32 MB | 槽位 B 的 FIT 启动镜像，指向 `rootfs_b` |
 | `rootfs_a` | 1792 MiB | 槽位 A 的根文件系统 |
 | `rootfs_b` | 1792 MiB | 槽位 B 的根文件系统 |
-| `userdata` | 3 GB | 共享的非 OTA 持久化数据 |
-| `ota` | 300 MiB | 专用的 OTA 状态、健康标记和下载缓存 |
+| `userdata` | 3 GiB | 共享的非 OTA 持久化数据 |
+| `ota` | eMMC 全部剩余空间 | 专用的 OTA 状态、健康标记和下载缓存 |
 
 `upgrade_tool` 支持更新单个分区；完整升级通常使用 `uf update.img`。
+
+从固定大小的 OTA 布局切换时，请先备份 `/userdata`，再完整烧录 `update.img`。在线 OTA 更新无法完成这次迁移。发布预算按 `/dev/mmcblk0` 至少有 7,818,182,656 字节（7456 MiB）计算。在此容量下，`-(ota)` 可分得 731.22 MiB。容量更大的设备会把全部额外空间分配给 `ota`。
 
 生产镜像使用 A/B 分区布局。在线 OTA 只写入非活动槽位的 `boot_*` 和 `rootfs_*` 分区；`env`、`idblock` 和 `uboot` 只用于出厂或 USB 恢复烧录，不会通过 OTA 更新。`misc` 分区保存 Rockchip SPL A/B 元数据，位于字节偏移 `2048`。
 

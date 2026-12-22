@@ -96,6 +96,41 @@ type = "openrouter"
 	}
 }
 
+func TestHelperModelRoundTripUsesMainProvider(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	const source = `[model_settings.providers.gateway]
+type = "openai"
+base_url = "https://gateway.example/v1"
+[model_settings.model]
+provider = "gateway"
+model = "main"
+`
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	for _, tc := range []struct{ patch, want string }{{`"fast"`, "fast"}, {`null`, ""}} {
+		result, err := service.Update(path, []byte(`{"config":{"model":{"helper_model":`+tc.patch+`}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(result.ChangedPaths, ","); got != "model_settings.model.helper_model" {
+			t.Fatalf("changed paths = %s", got)
+		}
+		if result.Config.Model.HelperModel != tc.want || result.Config.ToAgentConfig().Model.HelperModel != tc.want {
+			t.Fatalf("helper model did not round trip: want %q", tc.want)
+		}
+		cfg, err := agent.LoadRuntimeConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Model.Provider != "openai" || cfg.Model.BaseURL != "https://gateway.example/v1" ||
+			cfg.Model.Model != "main" || cfg.Model.HelperModel != tc.want {
+			t.Fatal("unexpected model settings after reload")
+		}
+	}
+}
+
 func TestUpdateConfigFilePreservesCommentsAndUnknownFields(t *testing.T) {
 	source := `[basic_settings.language_timezone]
 locale = "en-US" # locale comment
@@ -194,7 +229,7 @@ api_key = "tts-secret"
 		t.Fatal(err)
 	}
 
-	result, err := NewService().Update(path, []byte(`{"config":{"agent":{"input_mode":"realtime"},"voice_model":{"provider":"qwen-main"},"voice_model_providers":{"qwen-main":{"type":"qwen","api_key":"realtime-secret","model":"qwen-audio-3.0-realtime-plus","voice":"longanqian"}}}}`))
+	result, err := NewService().Update(path, []byte(`{"config":{"agent":{"input_mode":"realtime"},"voice_model":{"provider":"qwen-main"},"voice_model_providers":{"qwen-main":{"type":"qwen","api_key":"realtime-secret","workspace_id":"ws-demo","model":"qwen-audio-4.0-realtime-preview","voice":"zhixia"}}}}`))
 	if err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
@@ -543,8 +578,9 @@ input_mode = "realtime"
 [voice_settings.realtime.providers.qwen-main]
 type = "qwen"
 api_key = "qwen-secret"
-model = "qwen-realtime"
-voice = "longanqian"
+model = "qwen-audio-3.1-realtime-flash"
+voice = "yunshu"
+workspace_id = "ws-demo"
 
 [voice_settings.realtime.providers.speko-main]
 type = "speko"
@@ -574,7 +610,7 @@ provider = "qwen-main"
 	}
 	text := string(got)
 	for _, want := range []string{
-		`[voice_settings.realtime.providers.qwen-main]`, `api_key = "qwen-secret"`, `model = "qwen-realtime"`,
+		`[voice_settings.realtime.providers.qwen-main]`, `api_key = "qwen-secret"`, `model = "qwen-audio-3.1-realtime-flash"`,
 		`[voice_settings.realtime.providers.speko-main]`, `api_key = "speko-secret"`, `model = "grok-voice-latest"`,
 		`provider = "speko-main"`,
 	} {
@@ -611,12 +647,14 @@ realtime_protocol = "legacy"
 	text := string(got)
 	for _, want := range []string{
 		`[voice_settings.realtime.providers.openai]`, `type = "openai"`, `api_key = "openai-secret"`,
-		`model = "gpt-realtime-2"`, `voice = "alloy"`, `endpoint = "wss://gateway.example/v1/realtime"`,
-		`realtime_protocol = "legacy"`,
+		`endpoint = "wss://gateway.example/v1/realtime"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("legacy voice model migration lost %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "gpt-realtime") || strings.Contains(text, "alloy") || strings.Contains(text, "realtime_protocol") {
+		t.Fatal("retired OpenAI settings survived migration")
 	}
 	start := strings.Index(text, "[voice_settings.realtime]")
 	if start < 0 {
@@ -633,10 +671,13 @@ realtime_protocol = "legacy"
 	}
 }
 
-func TestUpdateMigratesLegacyQwenTurnDetectionToProviderRecord(t *testing.T) {
+func TestUpdateRemovesLegacyQwenSettingsAndKeepsCredentials(t *testing.T) {
 	source := `[voice_settings.realtime]
 provider = "qwen"
 api_key = "qwen-secret"
+workspace_id = "ws-demo"
+model = "qwen3.8-omni-flash-realtime"
+voice = "Tina"
 turn_detection = "smart_turn"
 turn_detection_threshold = 0.35
 turn_detection_silence_ms = 900
@@ -655,54 +696,53 @@ turn_detection_silence_ms = 900
 	}
 	text := string(got)
 	for _, want := range []string{
-		`[voice_settings.realtime.providers.qwen]`, `turn_detection = "smart_turn"`,
-		`turn_detection_threshold = 0.35`, `turn_detection_silence_ms = 900`,
+		`[voice_settings.realtime.providers.qwen]`, `api_key = "qwen-secret"`, `workspace_id = "ws-demo"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("legacy Qwen migration lost %q:\n%s", want, text)
 		}
 	}
-	start := strings.Index(text, "[voice_settings.realtime]")
-	if start < 0 {
-		t.Fatalf("missing [voice_settings.realtime] after migration:\n%s", text)
-	}
-	voiceModelTable := text[start:]
-	if next := strings.Index(voiceModelTable[1:], "\n["); next >= 0 {
-		voiceModelTable = voiceModelTable[:next+1]
-	}
-	if strings.Contains(voiceModelTable, "turn_detection") {
-		t.Fatalf("legacy turn detection remains in [voice_settings.realtime]:\n%s", text)
+	if strings.Contains(text, "turn_detection") || strings.Contains(text, "omni-flash") || strings.Contains(text, "Tina") {
+		t.Fatalf("retired Qwen settings remain:\n%s", text)
 	}
 }
 
-func TestUpdateWritesQwenProviderTurnDetectionNumbers(t *testing.T) {
-	source := `[voice_settings.realtime.providers.qwen-main]
-type = "qwen"
+func TestUpdateMigratesNamedOpenAIRealtimeProvider(t *testing.T) {
+	source := `[voice_settings.realtime.providers.openai-main]
+type = "openai"
+api_key = "test"
+turn_detection = "semantic_vad"
+turn_detection_eagerness = "high"
+realtime_protocol = "ga"
+model = "gpt-realtime-2.1"
 
 [voice_settings.realtime]
-provider = "qwen-main"
+provider = "openai-main"
+use_backend_agent = false
 `
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	if err := os.WriteFile(path, []byte(source), 0o640); err != nil {
 		t.Fatal(err)
 	}
-
-	result, err := NewService().Update(path, []byte(`{"config":{"voice_model_providers":{"qwen-main":{"type":"qwen","turn_detection":"smart_turn","turn_detection_threshold":0.45,"turn_detection_silence_ms":850}}}}`))
-	if err != nil {
+	if _, err := NewService().Update(path, []byte(`{"config":{"agent":{"locale":"zh-CN"}}}`)); err != nil {
 		t.Fatal(err)
-	}
-	record := result.Config.VoiceModelProviders["qwen-main"]
-	if record.TurnDetection != "smart_turn" || record.TurnDetectionThreshold == nil || *record.TurnDetectionThreshold != 0.45 || record.TurnDetectionSilenceMs != 850 {
-		t.Fatalf("saved Qwen provider = %+v", record)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(got)
-	for _, want := range []string{`turn_detection = "smart_turn"`, `turn_detection_threshold = 0.45`, `turn_detection_silence_ms = 850`} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("Qwen provider update lost %q:\n%s", want, text)
+	if !strings.Contains(text, `api_key = "test"`) || !strings.Contains(text, `provider = "openai-main"`) ||
+		strings.Contains(text, "turn_detection") || strings.Contains(text, "realtime_protocol") || strings.Contains(text, "gpt-realtime") || strings.Contains(text, "use_backend_agent") {
+		t.Fatalf("failed to migrate named OpenAI provider: %s", text)
+	}
+	// Saved legacy settings migrate, but new edits must not reintroduce them.
+	for _, patch := range []string{
+		`{"config":{"voice_model_providers":{"openai-main":{"realtime_protocol":"legacy"}}}}`,
+		`{"config":{"voice_model":{"turn_detection":"server_vad"}}}`,
+	} {
+		if _, err := NewService().Plan(path, []byte(patch)); err == nil || !strings.Contains(err.Error(), "unknown config field") {
+			t.Fatalf("expected an unknown field error for %s, got %v", patch, err)
 		}
 	}
 }
@@ -1777,30 +1817,22 @@ provider = "fake"
 }
 
 func TestVoiceModelConfigRoundTripPreservesSettingsAndCredentialPresence(t *testing.T) {
-	emotion := true
-	threshold := 0.72
 	want := agent.Config{VoiceModel: agent.VoiceModelConfig{
-		Provider:               "speko",
-		UpstreamProvider:       "xai",
-		AgentID:                "agent-1",
-		APIKey:                 "voice-secret",
-		Model:                  "qwen-audio-3.0-realtime-plus",
-		WorkspaceID:            "workspace-1",
-		Region:                 "cn-beijing",
-		AuthMode:               "vertex",
-		ProjectID:              "project-1",
-		Location:               "us-central1",
-		Endpoint:               "wss://voice.example.test/realtime",
-		BaseURL:                "https://api.speko.dev",
-		RealtimeProtocol:       "legacy",
-		Voice:                  "longanqian",
-		EnableSpeechEmotion:    &emotion,
-		InputAudioFormat:       "pcm16",
-		OutputAudioFormat:      "pcm16",
-		TurnDetection:          "smart_turn",
-		TurnDetectionThreshold: &threshold,
-		TurnDetectionSilenceMs: 900,
-		UseBackendAgent:        true,
+		Provider:          "speko",
+		UpstreamProvider:  "xai",
+		AgentID:           "agent-1",
+		APIKey:            "voice-secret",
+		Model:             "grok-voice-latest",
+		WorkspaceID:       "workspace-1",
+		Region:            "cn-beijing",
+		AuthMode:          "vertex",
+		ProjectID:         "project-1",
+		Location:          "us-central1",
+		Endpoint:          "wss://voice.example.test/realtime",
+		BaseURL:           "https://api.speko.dev",
+		Voice:             "eve",
+		InputAudioFormat:  "pcm16",
+		OutputAudioFormat: "pcm16",
 	}}
 	dto := FromAgentConfig(want)
 	if dto.VoiceModel.APIKey != "" || !dto.VoiceModel.HasAPIKey {
@@ -1817,12 +1849,8 @@ func TestVoiceModelConfigRoundTripPreservesSettingsAndCredentialPresence(t *test
 }
 
 func TestVoiceModelProviderSettingsRoundTrip(t *testing.T) {
-	threshold := 0.4
 	want := map[string]agent.VoiceModelProvider{
-		"qwen-main": {
-			Type: "qwen", TurnDetection: "smart_turn",
-			TurnDetectionThreshold: &threshold, TurnDetectionSilenceMs: 875,
-		},
+		"openai-main": {Type: "openai", Model: "gpt-live-1.1", Voice: "marin"},
 		"gemini-main": {Type: "gemini", ThinkingLevel: "HIGH"},
 	}
 	dto := FromAgentConfig(agent.Config{

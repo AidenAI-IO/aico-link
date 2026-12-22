@@ -6,14 +6,14 @@ sidebar_position: 5
 
 ## 目的
 
-OTA 下载、状态和健康标记存放在一个专用的 300 MiB ext4 分区上。它取代了之前在 `/userdata` 上
+OTA 下载、状态和健康标记存放在一个专用的 ext4 分区上。它取代了之前在 `/userdata` 上
 使用预留文件的设计。普通日志、录音、swap 和 Agent 状态不会占用 OTA 容量，OTA 活动也不会让
 `/userdata` 看起来被人为占满。
 
 生产布局在不缩小 userdata 的情况下追加该分区：
 
 ```text
-...,1792M(rootfs_b),3G(userdata),300M(ota)
+...,1792M(rootfs_b),3G(userdata),-(ota)
 ```
 
 该分区挂载在 `/userdata/ota`，保留现有的 OTA 运行时路径，同时将它们放在独立的文件系统上。
@@ -23,7 +23,7 @@ OTA 下载、状态和健康标记存放在一个专用的 300 MiB ext4 分区�
 Debian 开发板配置定义了该专用分区，systemd 通过 `userdata-ota.mount` 挂载它：
 
 ```text
-300M(ota)
+-(ota)
 /dev/mmcblk0p10 -> /userdata/ota (ext4)
 ```
 
@@ -35,8 +35,7 @@ Go 升级程序在创建锁、状态或下载文件之前，会独立检查 `/pr
 拒绝。如果预期的挂载未生效，`ota update`、`ota health` 和 `ota status` 会失败，而不是写入底层的
 userdata 目录。
 
-有意不提供旧的预留文件回退方案，也没有 SD 卡 OTA 缓存路径。产品从未以旧布局出货，因此出厂镜像
-可以直接切换到分区设计。
+有意不提供旧的预留文件回退方案，也没有 SD 卡 OTA 缓存路径。使用旧布局的开发板需要[完整重新烧录](../01-getting-started/firmware.md)。
 
 ## 容量模型
 
@@ -58,21 +57,23 @@ required = remaining signed asset bytes + download safety margin
 默认的 `download_safety_margin_bytes` 为 16 MiB。它用于覆盖文件系统元数据、目录更新和同步开销；
 它不是一个预留文件，设备空闲时也不会减少容量。
 
-Debian 构建还会拒绝不可能完成的目标槽位下载集合。其上限由共享的分区布局推导得出：
+`-(ota)` 占用 eMMC 的全部剩余空间。构建以 Debian 板级配置中的 `AICO_MIN_EMMC_MIB` 指定的最低容量为基准，
+而不是构建主机的磁盘容量。扣除固定分区后，可用容量向下取整到 MiB，10% 的 ext4 预留量向上取整：
 
 ```text
-300 MiB partition - 30 MiB ext4 unavailable-space allowance - 16 MiB runtime margin
-= 254 MiB maximum compressed target-slot download set
+7456 MiB eMMC - 6724.78125 MiB fixed partitions = 731.21875 MiB for OTA
+731 MiB - 74 MiB ext4 allowance - 16 MiB runtime margin
+= 641 MiB maximum compressed target-slot download set
 ```
 
-这 30 MiB 的余量保守地按分区的 10% 为 ext4 元数据和保留块做预算，依据是经过验证的 256 MiB 镜像
-通过 `statfs` 暴露约 232.4 MiB 可用空间。运行时的 `statfs` 检查仍是最终依据，因为文件系统元数据、
-缓存资源和部分下载因设备而异。
+容量更大的设备会获得更多缓存空间，但发布上限相同。引入新型号 eMMC 前，请用
+`blockdev --getsize64 /dev/mmcblk0` 检查容量。实际可用空间仍以运行时 `statfs` 检查为准。
 
 ## 出厂镜像流程
 
-固件构建会生成一个空的通用 `ota.img`，并将其包含在 `update.img` 中。只有在设备启动后，运行时
-状态和下载内容才会写入该文件系统。
+由于 SDK 打包脚本会跳过大小为 `-` 的分区，Debian 打包脚本会显式将缩小后的 ext4 `ota.img`
+包含在 `update.img` 中。首次启动时，`aico-rootfs-grow` 会在 `userdata-ota.mount` 挂载前
+将文件系统扩展到实际分区大小。
 
 生成签名清单后，Debian 系统配置步骤会将出厂基线写入 `userdata.img` 中的以下位置：
 

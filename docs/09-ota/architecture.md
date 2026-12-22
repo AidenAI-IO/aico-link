@@ -11,7 +11,7 @@ OTA is accomplished through three layers: `debian_build.sh` orchestrates the Deb
 Production images use A/B layout:
 
 ```text
-32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),300M(ota)
+32K(env),512K@32K(idblock),256K(uboot),4M(misc),32M(boot_a),32M(boot_b),1792M(rootfs_a),1792M(rootfs_b),3G(userdata),-(ota)
 ```
 
 | Partition | A/B | OTA Behavior |
@@ -129,10 +129,9 @@ requires `/dev/disk/by-partlabel/ota` mounted as an ext4 filesystem rooted at `/
 on `/userdata/ota`. Test code can inject synthetic mount information without
 exposing a device-side configuration bypass.
 
-The Debian build derives its target-slot download limit from the same layout contract.
-The current 300 MiB partition reserves a conservative 30 MiB for ext4 metadata
-and reserved blocks plus the 16 MiB runtime safety margin, producing a 254 MiB
-maximum compressed download set.
+The final `-(ota)` partition extends to the end of the device. The Debian build
+uses the minimum supported eMMC size (7456 MiB) to [budget 641 MiB](no-space-plan.md)
+for the compressed boot and rootfs assets of one target slot.
 
 Factory baseline must be slot-aware because `boot_a.img` and `boot_b.img` have different hashes. When baseline is missing, OTA initialization must fail; it should not guess current partition versions.
 
