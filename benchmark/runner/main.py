@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from runner.adb_pool import AndroidPool, android_serials, task_environment
+from runner.adb_pool import AndroidPool, UnhealthyDevice, android_serials, check_black_result, task_environment
 from runner.agent_client import AgentClient
 from runner.android_phone_bridge import (
     ANDROID_BRIDGE_PACKAGE,
@@ -834,8 +834,9 @@ def _cmd_run_auto_agent_setup_inner(
         wait = 0.0
         owner = f"{run_id}/{unit.task.id}/{unit.attempt}"
         failed_serial = ""
+        unhealthy = []
         try:
-            for launch in range(2):
+            while True:
                 started_waiting = time.monotonic()
                 try:
                     with pool.lease(owner, phone_bridge=pooled_bridge) as serial:
@@ -846,9 +847,17 @@ def _cmd_run_auto_agent_setup_inner(
                             result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "", route_id)
                         if error := result.metrics.get("android_bridge_cleanup_error"):
                             raise RuntimeError(error)
+                        check_black_result(serial, art_dir)
                     break
+                except UnhealthyDevice as exc:
+                    # The lease marker stays set across suites and gate retries.
+                    # A post-task check must never replay an executed attempt.
+                    unhealthy.append(serial)
+                    if result is not None or len(pool.serials) == 1:
+                        raise
+                    print(f"Quarantined {serial}: {exc}, rescheduling {owner}", flush=True)
                 except BridgeStartupError:
-                    if launch or len(pool.serials) == 1:
+                    if failed_serial or len(pool.serials) == 1:
                         raise
                     failed_serial = serial
                     print(f"Bridge startup failed on {serial}, rescheduling {owner}", flush=True)
@@ -860,6 +869,8 @@ def _cmd_run_auto_agent_setup_inner(
             result.metrics["adb_pool_error"] = message
         if failed_serial:
             result.metrics["adb_bridge_startup_failed_serial"] = failed_serial
+        if unhealthy:
+            result.metrics["adb_quarantined_serials"] = unhealthy
         if serial:
             result.metrics.update(adb_serial=serial, adb_wait_seconds=round(wait, 3))
         return result

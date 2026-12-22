@@ -370,13 +370,18 @@ def remove_board_network(serial: str) -> None:
 
 
 @contextmanager
-def emulator_board_network(serial: str, timeout_sec: int = 90) -> Iterator[None]:
+def emulator_board_network(
+    serial: str, timeout_sec: int = 90, *, ethernet_prepared: bool = False,
+) -> Iterator[None]:
     """Give the emulator a board-like Ethernet link for the App's FGS Bridge.
 
     While the link is up, Android prefers it as the default network, which
     has no internet route, so the emulator is offline until it is removed.
     """
-    ensure_emulator_ethernet(serial)
+    # The CI pool prepares Ethernet before dispatch. A framework restart
+    # during a lease would invalidate the device's UI readiness check.
+    if not ethernet_prepared:
+        ensure_emulator_ethernet(serial)
     # ensure_emulator_ethernet only restores root on its install path, and its
     # framework restart is not the only way adbd can lose root. The veth pair
     # needs CAP_NET_ADMIN, so root is re-established at the operation boundary.

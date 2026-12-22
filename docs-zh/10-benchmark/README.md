@@ -586,6 +586,10 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 释放路由并关闭 ADB 桥接服务后，任意套件的任务都可以使用该设备。ADB 目录中的 `max_concurrency`
 仅适用于单独执行 `ci.run_case`。CI 在每次执行的指标中用 `adb_serial` 和 `adb_wait_seconds`
 记录设备序列号和等待时长。报告仍按套件生成。
+启动 Agent 前，worker 会唤醒模拟器，发送 Home 键并检查截图。遇到短暂异常时最多重试两次。
+如果设备持续黑屏或无响应，作业会隔离该设备，门禁重试也会跳过它。尚未执行的任务可以改派到
+其他设备，被隔离的序列号记录在 `adb_quarantined_serials` 中。如果任务结束时截图全黑，
+worker 会在释放设备前再次检查主屏幕，并保留已完成的任务结果。
 如果配套 App 启动两次仍未连接，CI 可以将尚未开始的任务改派到另一台设备一次。
 原设备序列号记录在 `adb_bridge_startup_failed_serial` 中。清理成功后，该设备仍可执行原生任务。
 已经进入评分流程的任务不会重跑。
@@ -597,7 +601,9 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 1. runner 分别检查 `android.hardware.ethernet` 特性及其静态 `eth1` 配置（`192.168.42.2/24`）。
    如果缺少该特性，它会 bind-mount 一份添加了该特性的 `/vendor/etc/permissions` 副本。
    如果已存储的配置不同，它会安装基准测试配置。任一变更都会触发一次 Android 框架重启，以便 EthernetService
-   加载配置。bind mount 在重启后会丢失，因此两项检查在每次 Bridge 运行时都会执行。
+   加载配置。bind mount 在重启后会丢失。CI 会在所有 ADB 套件启动前并行为各台模拟器配置以太网，
+   同时允许其他独立套件运行。每台模拟器都必须能响应按键、返回界面层级并显示非全黑画面。
+   如果只有以太网配置失败，设备仍可执行原生任务。
 2. 它添加一对 veth：`eth1` 及其对端 `aicobd`（`192.168.42.1/24`），Android 会将其配置为一个以太网网络。
    App 将其开发板客户端绑定到该网络。发往 `192.168.42.1:8080` 的请求仍会通过已有的 iptables DNAT 规则和
    `adb reverse` 到达任务 Agent。

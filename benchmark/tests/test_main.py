@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from runner.agent_client import ToolInvokeResult
 from runner.analysis import AnalysisResult
@@ -1388,8 +1389,7 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
             str(tmp_path / "runs"),
             "--run-id",
             "auto-run",
-            "--environment-url",
-            "http://127.0.0.1:19090",
+            *([] if "--adb-pool-dir" in extra_args else ["--environment-url", "http://127.0.0.1:19090"]),
             "--auto-agent-setup",
             "--no-judge",
             *extra_args,
@@ -1397,6 +1397,38 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
              if bridge_mode != "none" else [])
     )
     return rc, captured, stale_clears, bridge_actions
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_unhealthy_emulator_only_reassigns_unstarted_tasks(monkeypatch, tmp_path, when):
+    from runner import adb_pool
+
+    @contextmanager
+    def environment(serial, phone_bridge):
+        if serial == "broken" and when == "before":
+            raise main.UnhealthyDevice("black Home screenshot")
+        yield "http://127.0.0.1:19090"
+        if serial == "broken":
+            directory = tmp_path / "runs/auto-run/tasks/open_clock"
+            directory.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (8, 8)).save(directory / "post.jpg")
+
+    def check(device, *, full):
+        raise main.UnhealthyDevice("still black")
+
+    monkeypatch.setenv("ANDROID_SERIAL", "broken,ok")
+    monkeypatch.setattr(main, "task_environment", environment)
+    monkeypatch.setattr(adb_pool, "_check_display", check)
+    _, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
+        extra_args=("--adb-pool-dir", str(tmp_path), "--target-platform", "android"),
+    )
+    row = json.loads((tmp_path / "runs/auto-run/results.jsonl").read_text())
+    assert row["status"] == "passed" and len(captured["released"]) == 1
+    assert row["metrics"]["adb_quarantined_serials"] == ["broken"]
+    assert row["metrics"]["adb_serial"] == ("ok" if when == "before" else "broken")
+    with main.AndroidPool(tmp_path, ["broken", "ok"]).lease("next") as serial:
+        assert serial == "ok"
 
 
 @pytest.mark.parametrize("failure", ["compose_exit", "compose_launch", "release"])

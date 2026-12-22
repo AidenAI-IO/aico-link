@@ -781,6 +781,13 @@ its Agent, released its route and shut down the ADB bridge. The catalog
 `max_concurrency` for ADB applies only to standalone `ci.run_case` runs.
 CI records the serial and time spent waiting in `adb_serial` and
 `adb_wait_seconds` in each attempt's metrics. Reports remain per suite.
+Before starting an Agent, each worker wakes the emulator, sends Home and
+checks the screenshot. It retries transient failures up to twice. A device
+that stays black or unresponsive is quarantined for the rest of the job,
+including gate retries. The worker can lease another device for the unstarted
+attempt and records rejected serials in `adb_quarantined_serials`. If the
+final screenshot is black, the worker probes Home again before releasing
+the device and preserves the completed result.
 If the companion App cannot connect after two launches, CI can move the
 unstarted attempt to a different device once. The original serial is recorded
 in `adb_bridge_startup_failed_serial`. After successful cleanup that emulator
@@ -799,8 +806,11 @@ trigger this setup:
    missing, it bind-mounts a copy of `/vendor/etc/permissions` that adds it.
    If the stored configuration differs, it installs the benchmark configuration.
    Either change triggers one Android framework restart so EthernetService
-   loads the configuration. The bind mount is lost on reboot, so both checks
-   run on every Bridge run.
+   loads the configuration. The bind mount is lost on reboot. In CI the
+   emulators prepare Ethernet in parallel before any ADB suite starts.
+   Independent suites can run during preparation. Each emulator must accept
+   key events, return a UI hierarchy and show a nonblack screen. If only
+   Ethernet setup fails, the emulator can still run native tasks.
 2. It adds a veth pair, `eth1` with peer `aicobd` (`192.168.42.1/24`), which
    Android provisions as an Ethernet network. The App binds its board clients
    to that network. Requests to `192.168.42.1:8080` still reach the task Agent

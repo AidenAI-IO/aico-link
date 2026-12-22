@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -11,10 +12,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from PIL import Image
 
 from ci import run_case as run_case_module
 from ci import run_cases as run_cases_module
 from ci.plan import SuiteCase
+from runner import adb_pool
 from runner.adb_pool import AndroidPool, android_serials
 from runner.android_phone_bridge import BridgeStartupError
 
@@ -823,6 +826,62 @@ def test_adb_suites_reuse_devices_before_a_sibling_finishes(monkeypatch, tmp_pat
     )
     assert all(outcome.ok for outcome in outcomes)
     assert leased["long"] != leased["short"] == leased["next"]
+
+
+def test_android_preparation_overlaps_containers_and_filters_unhealthy_devices(monkeypatch, tmp_path):
+    bridge = SuiteCase(id="bridge", suite="suites/bridge.json", environment="adb",
+                       target_platform="android", android_phone_bridge=True)
+    started = threading.Event()
+    checked = set()
+    screenshots = {}
+
+    def ethernet(serial):
+        assert started.wait(3)
+        if serial == "native":
+            raise RuntimeError("Ethernet unavailable")
+        return True
+
+    class Device:
+        def __init__(self, serial):
+            self.serial = serial
+
+        def check_device(self):
+            pass
+
+        def keyevent(self, key):
+            if self.serial == "stuck":
+                raise adb_pool.ADBCommandError("input timeout")
+
+        def dump_window_xml(self):
+            checked.add(self.serial)
+
+        def screenshot_jpeg(self):
+            screenshots[self.serial] = screenshots.get(self.serial, 0) + 1
+            black = self.serial == "black" or screenshots[self.serial] == 1
+            buffer = io.BytesIO()
+            Image.new("RGB", (8, 8), "black" if black else "white").save(buffer, "JPEG")
+            return buffer.getvalue(), 8, 8
+
+    def run_case(case, *, environment, adb_pool_dir=None, **kwargs):
+        if case.environment == "isolated":
+            started.set()
+            return 0
+        pool = AndroidPool(Path(adb_pool_dir), android_serials(environment))
+        with pool.lease(case.id, phone_bridge=case.android_phone_bridge) as serial:
+            assert serial == ("ok" if case.android_phone_bridge else "native")
+        return 0
+
+    monkeypatch.setattr(adb_pool, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: None))
+    monkeypatch.setattr(adb_pool, "ADBAndroidDevice", Device)
+    monkeypatch.setattr(adb_pool, "ensure_emulator_ethernet", ethernet)
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run_case)
+    outcomes = run_cases_module.run_cases(
+        (bridge, _case("plain", "adb"), _case("memory", "isolated")),
+        run_id_prefix="ci-test", environment={"ANDROID_SERIAL": "black,stuck,native,ok"},
+    )
+    assert all(outcome.ok for outcome in outcomes)
+    assert checked == {"black", "native", "ok"}
 
 
 def test_interrupted_adb_worker_does_not_return_a_dirty_device(tmp_path):
