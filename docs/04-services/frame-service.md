@@ -480,19 +480,25 @@ The compact toolbar keeps playback settings and control status above the video;
 click the info icon beside the page title for mouse, zoom, and keyboard help.
 
 Printable ASCII characters preserve their case and punctuation through the
-configured keyboard layout. Enter, Tab/Shift+Tab, Backspace, Delete, arrows,
-Home/End, Page Up/Down, Insert, F1–F12 and modifier chords use the existing MNK
-keyboard backend. Repeated keydown events generate repeated complete taps;
-there is no persistent modifier or key-down state. Escape stays local and
-releases control (or closes the Inspector preview). Browser and operating
+configured keyboard layout. Characters that the layout cannot type, such as
+`^` on QWERTZ, are rejected with an error. Enter, Tab/Shift+Tab, Backspace,
+Delete, arrows, Home/End, Page Up/Down, Insert, F1–F12 and modifier chords use
+the existing MNK keyboard backend. Repeated keydown events generate repeated complete taps;
+there is no persistent modifier or key-down state. Escape stays local, removes
+keyboard focus from the video, and releases control (or closes the Inspector
+preview). Reconnecting does not restore keyboard focus. Browser and operating
 system shortcuts can take precedence over the page.
 
 Ctrl/Cmd+V pastes the browser clipboard's plain text, up to 128 ASCII characters
 per paste, including newline and tab. CRLF/CR is normalized to newline before
-delivery. The entire paste is validated before sending. Unicode and local IME
-composition are not forwarded; use an English keyboard in the browser and the
-phone's input method for Chinese and other non-ASCII text. Input never focuses,
-clears, submits, or verifies a field automatically.
+delivery. The browser validates the whole paste's length and characters before
+splitting it into batches of up to 16 characters. The backend checks each batch
+against the configured layout, so earlier batches may be typed before a later
+batch is rejected. Check the phone after a failed paste before retrying to avoid
+duplicating text. Unicode and local IME composition are not forwarded; use an
+English keyboard in the browser and the phone's input method for Chinese and
+other non-ASCII text. Input never focuses, clears, submits, or verifies a field
+automatically.
 
 The same control WebSocket advertises `keyboard` and `keyboard_text` in `ready`.
 `keyboard_tap` carries `keys` (one standard key plus optional `ctrl`, `alt`,

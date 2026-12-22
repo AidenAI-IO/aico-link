@@ -454,7 +454,8 @@
         const punctuationCodes = { Minus: 'minus', Equal: 'equal', BracketLeft: 'leftbrace', BracketRight: 'rightbrace', Backslash: 'backslash',
             Semicolon: 'semicolon', Quote: 'apostrophe', Backquote: 'grave', Comma: 'comma', Period: 'dot', Slash: 'slash' };
         canvas.addEventListener('keydown', event => {
-            if (event.key === 'Escape' || !keyboardReady()) return;
+            if (event.key === 'Escape') { canvas.blur(); return; }
+            if (!keyboardReady()) return;
             if (event.isComposing || event.keyCode === 229 || ['Dead', 'Process', 'Unidentified'].includes(event.key)) {
                 status.textContent = 'Use an English keyboard here and the phone input method for non-ASCII text.';
                 return;

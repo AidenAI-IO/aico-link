@@ -14,6 +14,11 @@ function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pin
     nodes.set('videoViewOnly', { hidden: true });
     const canvas = { ...target(), classList: { add() {}, remove() {} },
         focus() { document.activeElement = this; },
+        blur() {
+            if (document.activeElement !== this) return;
+            document.activeElement = null;
+            this.listeners.blur?.();
+        },
         getBoundingClientRect: () => ({ left: 10, top: 20, width: 960, height: 540 }),
         setPointerCapture(id) { captured = id; }, hasPointerCapture: id => captured === id,
         releasePointerCapture() { captured = null; this.listeners.lostpointercapture({ pointerId: 1 }); } };
@@ -558,12 +563,28 @@ test('keyboard events wait for pointer release and queued text is discarded on d
     assert.equal(app.requests.at(-1).text, 'z');
 });
 
-test('Escape retains its local control-release behavior', () => {
-    const app = setup(); app.canvas.focus();
-    app.key('Escape');
-    app.window.listeners.keydown({ key: 'Escape' });
-    assert.ok(app.sockets[0].closed);
-    assert.equal(app.requests.length, 0);
+test('Escape releases keyboard focus and keeps keys local after reconnect until the video is refocused', () => {
+    for (const pending of [false, true]) {
+        const app = setup(); app.canvas.focus();
+        if (pending) { app.key('a'); app.key('b'); }
+        assert.ok(!app.key('Escape').prevented);
+        app.window.listeners.keydown({ key: 'Escape' });
+        assert.notEqual(app.document.activeElement, app.canvas);
+        assert.ok(app.sockets[0].closed);
+        assert.equal(app.requests.length, 1);
+        assert.equal(app.requests[0].type, pending ? 'keyboard_text' : 'keyboard_release');
+
+        app.advance(1100); app.frame(); app.ready();
+        assert.equal(app.sockets.length, 2);
+        for (const key of ['x', 'Tab', 'ArrowLeft']) assert.ok(!app.key(key).prevented);
+        app.paste('local text');
+        assert.equal(app.requests.length, 1, 'reconnect must not recapture or replay keyboard input');
+
+        app.pointer('pointerdown'); app.pointer('pointerup'); app.ack(); app.ack();
+        assert.equal(app.document.activeElement, app.canvas);
+        assert.ok(app.key('z').prevented);
+        assert.equal(app.requests.at(-1).text, 'z');
+    }
 });
 
 test('moving focus to local controls cancels pending keys and preserves an idle pointer connection', () => {
