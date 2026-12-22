@@ -883,6 +883,21 @@ job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks
 capacity again when it includes MobileGym tasks.
 
+By default, Benchmark CI keeps one stopped Agent container and its private
+network per ADB emulator or MobileGym slot between attempts. Each attempt
+starts a fresh process tree with a new control token, task route, read-only
+configuration and separate log. The root filesystem is read-only. Docker
+discards the temporary files, home directory and working directory on stop.
+The worker waits for shutdown and log capture to finish before handing off
+the container. The existing phone reset and fixture checks still run.
+Set the repository variable `BENCHMARK_CI_REUSE_AGENTS` to `0` to restore
+per-attempt Compose projects. Standalone CLI and WebUI runs are unchanged.
+
+In each worker's `runner.log`, `reused` distinguishes later starts from
+the first start. `start_elapsed` covers staging the slot configuration
+through port publication. `setup_elapsed` includes that interval, worker
+configuration, Agent readiness and clock checks. Stop time is logged separately.
+
 Isolated and MobileGym cases share up to ten CI slots. The runner ranks
 isolated cases by the estimated number of sequential batches, rounding the
 selected attempt count divided by worker concurrency up to a whole number.
@@ -892,7 +907,9 @@ needs more Agent networks than are free. Reports retain matrix order.
 Each Agent needs a separate Compose network. On this runner the workflow budgets
 29 networks minus the existing custom Docker bridges. It reserves capacity for
 validated Android devices and the largest exclusive hardware case before
-admitting container cases. The workflow passes this limit with `--max-agents`
+admitting container cases. With reuse enabled, the runner reserves the
+MobileGym pool's network budget until the last MobileGym case finishes and
+its projects are removed. The workflow passes this limit with `--max-agents`
 on both the first pass and gate retries. Revisit the budget if the host's
 Docker address pools or LAN routes change.
 

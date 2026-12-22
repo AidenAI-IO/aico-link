@@ -1469,6 +1469,67 @@ def test_android_teardown_releases_route_and_preserves_errors(monkeypatch, tmp_p
             pytest.fail("failed shutdown must prevent reuse")
 
 
+@pytest.mark.parametrize("mode", ["adb", "mobilegym", "failed_stop"])
+def test_slot_reuse_requires_clean_stop_and_new_task_config(monkeypatch, tmp_path, mode):
+    from runner import agent_slot
+
+    pool = tmp_path / "aico-benchmark-agent-test"
+    pool.mkdir()
+    monkeypatch.setenv(agent_slot.POOL_ENV, str(pool))
+    slots = tmp_path / "leases"
+    slots.mkdir()
+    if mode == "adb":
+        monkeypatch.setenv("ANDROID_SERIAL", "phone")
+        monkeypatch.setattr(main, "task_environment", lambda *args: nullcontext("http://127.0.0.1:19191"))
+        args = ("--adb-pool-dir", str(slots), "--target-platform", "android")
+    else:
+        args = ("--mobilegym-slot-dir", str(slots))
+    creates, starts, stopped, released = [], [], [], []
+
+    def create(command, log, *, env):
+        creates.append(Path(env["AICO_CONFIG_DIR"]))
+
+    def attach(command, *, stdout, stderr):
+        config = creates[-1]
+        task = json.loads((config / ".slot-env.json").read_text())["AICO_BENCHMARK_TASK_ID"]
+        assert len(starts) == len(stopped) == len(released)
+        assert not (config / "previous").exists()
+        (config / "previous").touch()
+        starts.append((task, (config / "control_token").read_text(), stdout.name))
+        return SimpleNamespace(poll=lambda: None, wait=lambda timeout: 0)
+
+    def stop(command, **kwargs):
+        if mode == "failed_stop":
+            raise OSError("Docker unavailable")
+        stopped.append(command[-1])
+
+    def release(url, task_id):
+        assert len(stopped) == len(released) + 1
+        released.append(task_id)
+
+    monkeypatch.setattr(agent_slot, "subprocess", SimpleNamespace(
+        Popen=attach, run=stop, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+        check_output=lambda command, **kw: "18081" if "inspect" in command else "container-id",
+    ))
+    monkeypatch.setattr(webui, "run_logged_command", create)
+    monkeypatch.setattr(webui, "stop_daemon_project", lambda project, **kw: stop([project]))
+    _, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none", mock_shutdown=False,
+        extra_args=(*args, "--repeats", "2"), release_route=release,
+    )
+    rows = [json.loads(line) for line in (tmp_path / "runs/auto-run/results.jsonl").read_text().splitlines()]
+    assert len(creates) == 1 and rows[0]["status"] == "passed"
+    if mode == "failed_stop":
+        assert len(starts) == 1 and not released and (slots / "0.agent").exists()
+        assert rows[1]["metrics"]["preconditions_passed"] is False
+    else:
+        assert stopped == ["container-id", "container-id"]
+        assert released == [entry[0] for entry in starts] and released[0] != released[1]
+        assert starts[0][1] != starts[1][1] == captured["client_benchmark_token"]
+        assert starts[0][2] != starts[1][2]
+        assert rows[1]["status"] == "passed"
+
+
 @pytest.mark.parametrize("failure", ["compose_exit", "compose_launch", "release"])
 def test_shared_cleanup_keeps_reports_and_blocks_unsafe_reuse(monkeypatch, tmp_path, failure):
     slots = tmp_path / "slots"

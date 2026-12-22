@@ -98,10 +98,17 @@ reuse. Completed results survive cleanup failures. If cleanup still fails,
 the claimant tries another slot. If every slot fails cleanup, the attempt
 is skipped and CI marks the run incomplete.
 
+Benchmark CI also uses phone slots for a single MobileGym case when Agent
+reuse is enabled. The next attempt starts a fresh Agent process in the same
+stopped container with a new token, route and config. Only a successful
+shutdown and a closed log stream allow reuse. The container's writable
+directories are temporary and disappear when it stops. Set the repository
+variable `BENCHMARK_CI_REUSE_AGENTS` to `0` to disable this optimization.
+
 The shared bridge returns its leases to the service after the last MobileGym
-case finishes. Single-case runs keep their own bridge. ADB tasks lease emulators from
-a separate pool. CI counts concurrent MobileGym Agents up to the shared
-phone capacity when budgeting Docker networks across both pools.
+case finishes. CI reserves networks for the MobileGym slot pool until it
+removes the retained containers and networks. ADB tasks lease emulators from
+a separate pool.
 
 Agent Experiment defaults to two phones and rejects requests above the
 service capacity. A full service with no leases acquired (HTTP 429) or a

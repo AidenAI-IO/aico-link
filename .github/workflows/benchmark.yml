@@ -200,6 +200,7 @@ jobs:
       DAEMON_IMAGE: ${{ vars.DAEMON_IMAGE || 'aico-agent-daemon:local' }}
       DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
       BENCHMARK_CI_IMAGES_PREPARED: '1'
+      BENCHMARK_CI_REUSE_AGENTS: ${{ vars.BENCHMARK_CI_REUSE_AGENTS || '1' }}
       # The runner reaches openrouter.ai, the Cloudflare-fronted Langfuse host and
       # GitHub artifact storage through this proxy. Only https is proxied because all
       # three endpoints are https. Docker builds never inherit it. Realtime-text

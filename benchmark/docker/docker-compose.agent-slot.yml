@@ -1,0 +1,23 @@
+# Applied only to a CI phone slot. Docker discards the process tree and
+# all writable mounts at stop, including files left by shell tools.
+services:
+  daemon:
+    read_only: true
+    tmpfs:
+      - /tmp:exec,mode=1777
+      - /home/agent:exec,uid=10001,mode=0700
+      - /app:exec,uid=10001,mode=0755
+    # The worker attaches to this start only. Do not retain a second,
+    # cross-task log on the container.
+    logging:
+      driver: none
+    # Docker fixes the container environment at create time. Load only the
+    # runner's per-attempt settings from the new read-only config mount.
+    command:
+      - python3
+      - -c
+      - |
+        import json, os
+        with open("/config/.slot-env.json") as settings:
+            os.environ.update(json.load(settings))
+        os.execlp("agent-daemon-entrypoint", "agent-daemon-entrypoint")

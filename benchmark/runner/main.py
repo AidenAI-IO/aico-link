@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from runner.adb_pool import AndroidPool, UnhealthyDevice, android_serials, check_black_result, task_environment
 from runner.agent_client import AgentClient
+from runner.agent_slot import POOL_ENV, AgentSlot
 from runner.android_phone_bridge import (
     ANDROID_BRIDGE_PACKAGE,
     BridgeStartupError,
@@ -773,9 +774,12 @@ def _cmd_run_auto_agent_setup_inner(
         )
 
     slot_dir = getattr(args, "mobilegym_slot_dir", None)
+    agent_pool_dir = os.environ.get(POOL_ENV)
 
-    def stop_pooled_agent(job: Job, runner_log: Path, url: str, route_id: str) -> None:
+    def stop_pooled_agent(job: Job, runner_log: Path, url: str, route_id: str,
+                          slot: AgentSlot | None) -> None:
         errors = []
+        operation = "Agent stop" if slot else "Compose down"
         try:
             project = daemon_compose_project(job)
             for attempt in range(2):
@@ -783,23 +787,26 @@ def _cmd_run_auto_agent_setup_inner(
                 try:
                     # Allow the daemon its full 90s SIGTERM grace period,
                     # plus time for Compose to remove the network and volumes.
-                    stop_daemon_project(project, timeout=120)
+                    if slot:
+                        slot.stop()
+                    else:
+                        stop_daemon_project(project, timeout=120)
                     break
                 except subprocess.TimeoutExpired:
                     if attempt:
                         raise
-                    append_log(runner_log, "Compose shutdown timed out, retrying once")
+                    append_log(runner_log, f"{operation} timed out, retrying once")
                 finally:
                     elapsed = time.monotonic() - started
                     try:
-                        append_log(runner_log, f"Compose down elapsed={elapsed:.3f}s")
+                        append_log(runner_log, f"{operation} elapsed={elapsed:.3f}s")
                     except OSError:
                         pass  # Timing is optional, teardown errors must survive.
         except Exception as exc:
             stderr = getattr(exc, "stderr", None) or ""
             if isinstance(stderr, bytes):
                 stderr = stderr.decode("utf-8", errors="replace")
-            errors.append(f"Compose down: {exc} {stderr.strip()[-1000:]}".rstrip())
+            errors.append(f"{operation}: {exc} {stderr.strip()[-1000:]}".rstrip())
         finally:
             try:
                 call_environment_release(url, task_id=route_id)
@@ -869,7 +876,8 @@ def _cmd_run_auto_agent_setup_inner(
                         print(f"[{progress}] LEASE      {unit.task.id} attempt={unit.attempt} "
                               f"serial={serial} wait={wait:.2f}s", flush=True)
                         with task_environment(serial, pooled_bridge) as url:
-                            result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "", route_id)
+                            result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "",
+                                                  route_id, leased_serial=serial)
                         if error := result.metrics.get("android_bridge_cleanup_error"):
                             raise RuntimeError(error)
                         check_black_result(serial, art_dir)
@@ -902,18 +910,27 @@ def _cmd_run_auto_agent_setup_inner(
 
     def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path,
                      environment_url: str, bridge_serial: str, route_id: str,
-                     agent_marker: Path | None = None) -> TaskResult:
+                     agent_marker: Path | None = None, leased_serial: str = "") -> TaskResult:
         token = worker_token(str(suite.source_path), f"{unit.task.id}-{unit.attempt}")
         worker_dir = workers_dir / token
         config_dir = worker_dir / "config"
         runner_log = worker_dir / "runner.log"
         daemon_log = worker_dir / "daemon.log"
+        setup_started = time.monotonic()
         worker_dir.mkdir(parents=True, exist_ok=True)
         prepare_run_config(
             Path(args.base_config_dir),
             config_dir,
             agent_config_text=agent_config_text,
         )
+        slot = None
+        if agent_pool_dir and (leased_serial or agent_marker is not None):
+            key = (hashlib.sha256(leased_serial.encode()).hexdigest()[:24]
+                   if leased_serial else agent_marker.stem)
+            slot = AgentSlot(agent_pool_dir, key, agent_marker)
+            # Even a base config containing a control token must not grant
+            # the previous attempt access to this one.
+            (config_dir / "control_token").write_text(os.urandom(24).hex(), encoding="utf-8")
         benchmark_token = _read_optional_token(config_dir / "control_token")
         host_port = 0
         agent_url = f"http://127.0.0.1:{host_port}"
@@ -952,12 +969,7 @@ def _cmd_run_auto_agent_setup_inner(
                         "task has no mock_environment and the suite has no default",
                     )
                 mock_server.activate(task_mock_environment)
-            if agent_marker is not None:
-                # Record ownership before Compose can start a container. The
-                # slot holder also handles partial starts and process death.
-                agent_marker.write_text(job.container_name, encoding="utf-8")
-            container_id = start_daemon_compose(
-                job,
+            settings = dict(
                 image=args.daemon_image,
                 host_port=host_port,
                 config_dir=config_dir,
@@ -970,25 +982,31 @@ def _cmd_run_auto_agent_setup_inner(
                 benchmark_realtime_text=getattr(args, "execution_mode", "backend-text") == "realtime-text",
                 log_path=runner_log,
             )
-            append_log(runner_log, f"container {container_id}")
-            # Stream daemon logs before probing the published port so a
-            # container that exits at startup (e.g. config validation failure)
-            # still leaves its output in daemon.log.
-            log_proc = start_daemon_logs(job, daemon_log)
-            try:
-                published_port = docker_published_port(container_id, 8080)
-            except Exception as exc:
-                boot_detail = container_boot_failure_detail(container_id)
-                append_log(runner_log, f"daemon failed to publish port 8080: {exc}")
-                if boot_detail:
-                    append_log(runner_log, boot_detail)
-                raise RuntimeError(
-                    "daemon container is not serving port 8080: "
-                    + (boot_detail or str(exc))
-                ) from exc
+            if slot:
+                published_port = slot.start(daemon_log, **settings)
+            else:
+                if agent_marker is not None:
+                    # A new owner can clean up a partial start after process death.
+                    agent_marker.write_text(job.container_name, encoding="utf-8")
+                container_id = start_daemon_compose(job, **settings)
+                append_log(runner_log, f"container {container_id}")
+                # Capture boot failures even if the container never publishes a port.
+                log_proc = start_daemon_logs(job, daemon_log)
+                try:
+                    published_port = docker_published_port(container_id, 8080)
+                except Exception as exc:
+                    boot_detail = container_boot_failure_detail(container_id)
+                    append_log(runner_log, f"daemon failed to publish port 8080: {exc}")
+                    if boot_detail:
+                        append_log(runner_log, boot_detail)
+                    raise RuntimeError(
+                        "daemon container is not serving port 8080: "
+                        + (boot_detail or str(exc))
+                    ) from exc
             job.agent_url = f"http://127.0.0.1:{published_port}"
             client = _new_agent_client(job.agent_url, benchmark_token)
-            if not wait_for_agent_ready(client, timeout_sec=args.agent_ready_timeout_sec):
+            if not wait_for_agent_ready(client, timeout_sec=args.agent_ready_timeout_sec,
+                                        poll_sec=0.5 if slot else 3):
                 return skipped_task_result(
                     suite,
                     unit.task,
@@ -1011,6 +1029,8 @@ def _cmd_run_auto_agent_setup_inner(
                     run_id,
                     "agent board clock did not sync before benchmark start",
                 )
+            if slot:
+                append_log(runner_log, f"Agent ready setup_elapsed={time.monotonic() - setup_started:.3f}s")
             print(
                 f"[{progress}] RUNNING    {unit.task.id} attempt={unit.attempt}",
                 flush=True,
@@ -1108,7 +1128,17 @@ def _cmd_run_auto_agent_setup_inner(
                 if pool is not None:
                     # The per-task server shuts down before the lock is released,
                     # even when a failed teardown quarantines this emulator.
-                    stop_pooled_agent(job, runner_log, environment_url, route_id)
+                    stop_pooled_agent(job, runner_log, environment_url, route_id, slot)
+                elif slot:
+                    # On failure leave the marker for phone_slot to verify
+                    # project removal before releasing this task's route.
+                    started_stop = time.monotonic()
+                    try:
+                        slot.stop()
+                    except Exception as exc:
+                        append_log(runner_log, f"Agent stop failed, removing project: {exc}")
+                    else:
+                        append_log(runner_log, f"Agent stop elapsed={time.monotonic() - started_stop:.3f}s")
                 elif agent_marker is None:
                     stop_daemon_compose(job)
                     if environment_url:

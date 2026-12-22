@@ -112,6 +112,45 @@ def test_agent_network_budget_backfills_a_gap_and_releases_capacity(monkeypatch,
     assert started[2] == ("wide", 2)
 
 
+def test_retained_phone_networks_are_removed_before_readmission(monkeypatch, tmp_path):
+    from runner import agent_slot
+
+    cases = (
+        SuiteCase(id="large", suite="large.json", environment="mobilegym", max_concurrency=2),
+        _case("last", "mobilegym"),
+        SuiteCase(id="wide", suite="wide.json", environment="isolated", max_concurrency=2),
+        _case("narrow", "isolated"),
+    )
+    narrow_running = threading.Event()
+    removed = []
+
+    def run(case, *, environment, **kwargs):
+        if case.id == "wide":
+            assert agent_slot.POOL_ENV not in environment
+            assert removed == ["phone-project"]
+        elif case.id == "narrow":
+            # The large case has finished, but its idle phone still needs
+            # a network. Only the one-network case fits beside the last phone.
+            assert not removed
+            narrow_running.set()
+        else:
+            directory = Path(environment[agent_slot.POOL_ENV])
+            if case.id == "large":
+                (directory / "phone-project").mkdir()
+            else:
+                assert narrow_running.wait(5)
+        return 0
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    monkeypatch.setattr(agent_slot.webui, "stop_daemon_project", lambda name, **kw: removed.append(name))
+    outcomes = run_cases_module.run_cases(
+        cases, run_id_prefix="test", max_parallel=2, max_agents=3,
+        environment={"BENCHMARK_MOBILEGYM_CAPACITY": "2", "BENCHMARK_CI_REUSE_AGENTS": "1"},
+    )
+    assert all(outcome.ok for outcome in outcomes)
+
+
 def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
     monkeypatch,
     tmp_path: Path,
