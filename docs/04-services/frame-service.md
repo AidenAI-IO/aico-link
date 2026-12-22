@@ -489,10 +489,12 @@ keyboard focus from the video, and releases control (or closes the Inspector
 preview). Reconnecting does not restore keyboard focus. Browser and operating
 system shortcuts can take precedence over the page.
 
-Ctrl/Cmd+V pastes the browser clipboard's plain text, up to 128 ASCII characters
-per paste, including newline and tab. CRLF/CR is normalized to newline before
-delivery. The browser validates the whole paste's length and characters before
-splitting it into batches of up to 16 characters. The backend checks each batch
+Ctrl/Cmd+V, Ctrl/Cmd+Shift+V, and Shift+Insert stay local for browser paste.
+When the browser emits a paste event, the preview sends its clipboard's plain
+text, up to 128 ASCII characters per paste, including newline and tab.
+CRLF/CR is normalized to newline before delivery. The browser validates the
+whole paste's length and characters before splitting it into batches of up to
+16 characters. The backend checks each batch
 against the configured layout, so earlier batches may be typed before a later
 batch is rejected. Check the phone after a failed paste before retrying to avoid
 duplicating text. Unicode and local IME composition are not forwarded; use an
@@ -527,6 +529,9 @@ down/up transitions and editing keys are preserved. Navigation buttons remain
 available while earlier actions await acknowledgement, so repeated clicks
 queue in order without disabled-state flicker. Successful acknowledgements
 keep a stable control status instead of rewriting it for every event.
+Moving focus from the video to phone navigation keeps pending input ordered
+before the navigation action. Leaving these remote controls for a local page
+control cancels pending keyboard input.
 Final release includes the last coordinate even outside the canvas.
 Input is never replayed after failure or reconnection. Slow networks reduce the
 rate of delivered moves and may change the phone's double-click recognition;

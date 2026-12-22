@@ -495,26 +495,33 @@ test('keyboard focus follows a screen click and keeps local editors local', () =
 
 test('keyboard shortcuts and editing keys preserve order while repeats remain complete taps', () => {
     const app = setup(); app.canvas.focus();
-    for (const [key, extra] of [['a', { ctrlKey: true }], ['a', { metaKey: true }], ['Tab', { shiftKey: true }], ['Backspace', {}], ['ArrowLeft', { repeat: true }]]) {
+    const shortcuts = [['a', { ctrlKey: true }], ['a', { metaKey: true }], ['Tab', { shiftKey: true }], ['Backspace', {}],
+        ['ArrowLeft', { repeat: true }], ['C', { ctrlKey: true, shiftKey: true }], ['Insert', { ctrlKey: true }], ['v', { ctrlKey: true, altKey: true }]];
+    for (const [key, extra] of shortcuts) {
         assert.ok(app.key(key, extra).prevented);
     }
-    for (let i = 0; i < 5; i++) app.ack();
-    assert.deepEqual(app.requests.map(e => e.keys), [['ctrl', 'a'], ['meta', 'a'], ['shift', 'tab'], ['backspace'], ['left']]);
+    for (let i = 0; i < shortcuts.length; i++) app.ack();
+    assert.deepEqual(app.requests.map(e => e.keys), [['ctrl', 'a'], ['meta', 'a'], ['shift', 'tab'], ['backspace'], ['left'],
+        ['ctrl', 'shift', 'c'], ['ctrl', 'insert'], ['ctrl', 'alt', 'v']]);
     assert.ok(app.requests.every(e => e.type === 'keyboard_tap' && e.frame_seq === '42'));
     app.key('Control', { ctrlKey: true }); app.key('Alt'); app.key('Shift');
-    assert.equal(app.requests.length, 5, 'modifier-only presses leave no held key');
+    assert.equal(app.requests.length, shortcuts.length, 'modifier-only presses leave no held key');
 });
 
-test('paste uses local plain text with bounded batches and never sends remote Ctrl+V', () => {
-    const app = setup(); app.canvas.focus();
-    assert.ok(!app.key('v', { ctrlKey: true }).prevented);
-    const text = 'hello world!\r\nnext\tline with symbols <>!';
-    app.paste(text);
-    while (app.requests.length < 3) app.ack();
-    assert.equal(app.requests.map(e => e.text).join(''), text.replace(/\r\n/g, '\n'));
-    assert.ok(app.requests.every(e => e.type === 'keyboard_text' && e.text.length <= 16));
-    app.ack();
-    assert.ok(!app.sockets[0].closed);
+test('paste shortcuts use local plain text with bounded batches and never send remote paste chords', () => {
+    for (const [key, modifiers] of [['v', { ctrlKey: true }], ['v', { metaKey: true }], ['V', { ctrlKey: true, shiftKey: true }],
+        ['V', { metaKey: true, shiftKey: true }], ['Insert', { shiftKey: true }]]) {
+        const app = setup(); app.canvas.focus();
+        assert.ok(!app.key(key, modifiers).prevented);
+        assert.equal(app.requests.length, 0, 'the browser must handle the paste chord');
+        const text = 'hello world!\r\nnext\tline with symbols <>!';
+        app.paste(text);
+        while (app.requests.length < 3) app.ack();
+        assert.equal(app.requests.map(e => e.text).join(''), text.replace(/\r\n/g, '\n'));
+        assert.ok(app.requests.every(e => e.type === 'keyboard_text' && e.text.length <= 16));
+        app.ack();
+        assert.ok(!app.sockets[0].closed);
+    }
 });
 
 test('invalid text is rejected before any paste is sent', () => {
@@ -588,22 +595,49 @@ test('Escape releases keyboard focus and keeps keys local after reconnect until 
 });
 
 test('moving focus to local controls cancels pending keys and preserves an idle pointer connection', () => {
-    const app = setup(); app.canvas.focus();
-    app.key('a'); app.key('b');
-    app.document.activeElement = { tagName: 'TEXTAREA' };
-    app.canvas.listeners.blur();
-    assert.ok(app.sockets[0].closed);
-    app.advance(1100); app.frame(); app.ready(); app.canvas.focus();
-    app.key('c');
-    assert.deepEqual(app.requests.map(e => e.text), ['a', 'c']);
-    app.ack();
-    app.document.activeElement = app.nodes.get('videoBack');
-    app.canvas.listeners.blur();
-    assert.ok(!app.sockets[1].closed, 'an idle blur must keep phone navigation available');
-    assert.equal(app.requests.at(-1).type, 'keyboard_release');
-    app.ack();
-    app.nodes.get('videoBack').listeners.click();
-    assert.equal(app.requests.at(-1).type, 'navigation');
+    for (const throughNavigation of [false, true]) {
+        const app = setup(); app.canvas.focus();
+        app.key('a'); app.key('b');
+        const home = app.nodes.get('videoHome');
+        if (throughNavigation) {
+            app.document.activeElement = home;
+            app.canvas.listeners.blur({ relatedTarget: home });
+            home.listeners.click();
+        }
+        const editor = app.document.activeElement = { tagName: 'TEXTAREA' };
+        (throughNavigation ? home : app.canvas).listeners.blur({ relatedTarget: editor });
+        assert.ok(app.sockets[0].closed);
+        app.advance(1100); app.frame(); app.ready(); app.canvas.focus();
+        app.key('c');
+        assert.deepEqual(app.requests.map(e => e.text), ['a', 'c']);
+        app.ack();
+        const back = app.document.activeElement = app.nodes.get('videoBack');
+        app.canvas.listeners.blur({ relatedTarget: back });
+        assert.ok(!app.sockets[1].closed, 'an idle blur must keep phone navigation available');
+        assert.equal(app.requests.at(-1).type, 'keyboard_release');
+        app.ack();
+        back.listeners.click();
+        assert.equal(app.requests.at(-1).type, 'navigation');
+    }
+});
+
+test('the first navigation click survives video blur while keyboard acknowledgements are pending', () => {
+    for (const [id, action] of [['videoBack', 'back'], ['videoHome', 'home'], ['videoAppSwitch', 'app_switch']]) {
+        const app = setup(); app.canvas.focus();
+        app.key('a'); app.key('b'); app.key('Backspace');
+        const button = app.document.activeElement = app.nodes.get(id);
+        app.canvas.listeners.blur({ relatedTarget: button });
+        assert.ok(!app.sockets[0].closed);
+        assert.ok(!app.key('x').prevented, 'navigation focus must not capture keyboard input');
+        button.listeners.click();
+        assert.equal(app.requests.length, 1, 'navigation must wait behind the pending keyboard input');
+        for (let i = 0; i < 4; i++) app.ack();
+        assert.deepEqual(app.requests.map(e => e.type), ['keyboard_text', 'keyboard_text', 'keyboard_tap', 'keyboard_release', 'navigation']);
+        assert.equal(app.requests.at(-1).action, action);
+        assert.equal(app.requests.filter(e => e.text).map(e => e.text).join(''), 'ab');
+        app.ack();
+        assert.ok(!app.sockets[0].closed);
+    }
 });
 
 test('rapid typing coalesces unsent text without losing characters or disabling navigation', () => {

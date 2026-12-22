@@ -461,8 +461,10 @@
                 return;
             }
             // Paste comes from the explicit clipboard event, never from a
-            // remote Ctrl/Cmd+V that would use the phone's unrelated clipboard.
-            if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v') return;
+            // remote paste shortcut that would use the phone's unrelated clipboard.
+            const pasteChord = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'v';
+            const shiftInsert = event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Insert';
+            if (pasteChord || shiftInsert) return;
             const altGraph = event.getModifierState?.('AltGraph');
             if ((!event.ctrlKey && !event.metaKey && !event.altKey || altGraph) && event.key.length === 1) {
                 event.preventDefault();
@@ -486,10 +488,14 @@
             event.preventDefault();
             sendText(event.clipboardData?.getData('text/plain') || '');
         }, { signal });
-        canvas.addEventListener('blur', () => {
-            if ([inFlight, ...queue].some(event => event?.type.startsWith('keyboard_'))) {
-                closeControl('Keyboard paused: video lost focus; pending input canceled.');
-            } else if (ready?.keyboard) {
+        // Phone navigation shares the ordered input queue. Moving within these
+        // controls must not discard the navigation click before it is dispatched.
+        const keyboardControls = [canvas, ...Object.values(buttons)];
+        for (const control of keyboardControls) control.addEventListener('blur', event => {
+            const staysInControls = event?.relatedTarget && keyboardControls.includes(event.relatedTarget);
+            if (!staysInControls && [inFlight, ...queue].some(event => event?.type.startsWith('keyboard_'))) {
+                closeControl('Keyboard paused: remote controls lost focus; pending input canceled.');
+            } else if (ready?.keyboard && (control === canvas || !staysInControls)) {
                 send({ type: 'keyboard_release' });
             }
         }, { signal });
