@@ -55,6 +55,8 @@ type RunState struct {
 	// LastFullEvalAt is the last finished evaluation that included the daily
 	// sources.
 	LastFullEvalAt time.Time `json:"last_full_eval_at,omitzero"`
+	// LastDiscoveryAt is the last evaluation that published a discovery.
+	LastDiscoveryAt time.Time `json:"last_discovery_at,omitzero"`
 	// RecheckAt is an earlier evaluation the model asked for.
 	RecheckAt time.Time `json:"recheck_at,omitzero"`
 	// Failures counts consecutive definitive failures of the material named
@@ -85,6 +87,13 @@ func (s RunState) NextEvalAt(now time.Time) time.Time {
 // sources and run without new material.
 func (s RunState) FullEvalDue(now time.Time) bool {
 	return s.LastFullEvalAt.IsZero() || clockSetBack(s.LastFullEvalAt, now) || now.Sub(s.LastFullEvalAt) >= FullInterval
+}
+
+// DiscoveryOpen reports whether no discovery was published since the last
+// finished full evaluation. A capped one is not finished, so its follow-up
+// cannot add a second, even when the user deleted the first.
+func (s RunState) DiscoveryOpen(now time.Time) bool {
+	return !s.LastDiscoveryAt.After(s.LastFullEvalAt) || clockSetBack(s.LastDiscoveryAt, now)
 }
 
 // RecheckDue reports whether a recheck the model asked for has come.

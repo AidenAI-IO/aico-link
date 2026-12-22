@@ -99,9 +99,9 @@ A time that has passed means now. Without `expires_at`, a deadline with a time e
 
 A full evaluation may also publish one **discovery** (`kind: "discovery"`): something the user did not ask about but may like, such as an event nearby, something in season or news about an interest. It has no switch of its own. The board enforces these limits:
 
-- At most one per full evaluation, so about one a day. Other evaluations can only update an existing one.
+- At most one per full evaluation, so about one a day, even when the user deletes it. Other evaluations can only update an existing one.
 - It cites a web page, and it has an end (`happens_at` or `expires_at`).
-- It notifies between 10:00 and 20:00 local time; outside these hours it waits until 10:00.
+- It notifies between 10:00 and 20:00 local time; outside these hours it waits until 10:00, also when the frequency or an unreachable phone delayed it.
 - It waits for the notification frequency like any item, but a notification with only a discovery does not count toward it. A discovery therefore never holds back a reminder, and `low` can send one reminder and one discovery on the same day.
 
 The model is told to rest a discovery on an interest the user expressed or a plain fact about their life, never on health data or past whereabouts, and to publish none when there is no such basis.

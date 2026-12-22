@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"time"
 
@@ -337,11 +336,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	existing, _ := s.store.List(feedListLimit, "")
 	material.FeedItems = summarizeFeedItems(existing)
 	material.Dismissed = summarizeDismissals(s.store.Dismissed())
-	// One discovery a day. A capped full evaluation is followed by another
-	// one, which finds the first one's discovery in the feed.
-	material.DiscoveryOpen = full && !slices.ContainsFunc(existing, func(item feed.Item) bool {
-		return item.Kind == feed.KindDiscovery && now.Sub(item.CreatedAt) < feed.TickInterval
-	})
+	material.DiscoveryOpen = full && state.DiscoveryOpen(now)
 	work := &feedAgentRun{now: now, location: s.location(cfg), runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
 	s.info("evaluation started: trigger=%s new=%v", trigger, material.newReasons)
 	if err := s.evaluate(ctx, work); err != nil {
@@ -385,7 +380,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	if generation != s.generation {
 		return
 	}
-	published, failed := 0, 0
+	published, failed, discovered := 0, 0, false
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
 		if _, err := s.store.Publish(item); err != nil {
@@ -397,10 +392,14 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			continue
 		}
 		published++
+		discovered = discovered || item.Kind == feed.KindDiscovery
 	}
 	state, err := feed.LoadState(s.dir)
 	if err != nil {
 		s.warn("load run state: %v", err)
+	}
+	if discovered {
+		state.LastDiscoveryAt = now
 	}
 	if failed > 0 {
 		// The material is evaluated again soon instead of being marked as

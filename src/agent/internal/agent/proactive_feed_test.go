@@ -1178,6 +1178,11 @@ func TestProactiveFeedDiscoveryIsOpenOncePerDay(t *testing.T) {
 		return nil
 	}
 	h.service.evaluateOnce(context.Background())
+	// Deleting it does not make room for another one the same day.
+	items, _ := h.store.List(1, "")
+	if _, err := h.service.Delete(items[0].ID); err != nil {
+		t.Fatal(err)
+	}
 	for _, wait := range []time.Duration{feed.MinRecheck, feed.TickInterval, feed.FullInterval} {
 		h.clock.add(wait)
 		h.service.evaluateOnce(context.Background())
@@ -1210,5 +1215,27 @@ func TestProactiveFeedDiscoveryDoesNotUseUpTheFrequency(t *testing.T) {
 	h.service.deliver(context.Background(), h.cfg)
 	if len(h.notifier.sent) != 2 {
 		t.Fatal("a discovery was sent over the daily limit")
+	}
+}
+
+func TestProactiveFeedHoldsADiscoveryOutsideItsHours(t *testing.T) {
+	h := newFeedHarness(t)
+	discovery := stagedFeedItem("Exhibition")
+	discovery.Kind = feed.KindDiscovery
+	if _, err := h.store.Publish(discovery); err != nil {
+		t.Fatal(err)
+	}
+	// It became due during the day, but the phone was away until 23:00.
+	h.clock.add(13 * time.Hour)
+	if _, err := h.store.Publish(stagedFeedItem("Meeting")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || h.notifier.sent[0].Title != "Meeting" {
+		t.Fatalf("sent = %+v, want only the reminder at night", h.notifier.sent)
+	}
+	next := h.store.NextNotifyAt(time.Time{})
+	if want := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC); !next.Equal(want) {
+		t.Fatalf("discovery waits until %s, want %s", next, want)
 	}
 }

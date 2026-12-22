@@ -106,6 +106,9 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		}
 		return
 	}
+	if due = s.holdDiscoveries(due, location); len(due) == 0 {
+		return
+	}
 	if slot, open := s.notificationSlot(cfg, location); !open {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
@@ -164,6 +167,30 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	}
 }
 
+// holdDiscoveries postpones due discoveries outside the hours in which they
+// may notify and returns the other items. They can become due there after the
+// frequency deferred them or the phone was away.
+func (s *proactiveFeedService) holdDiscoveries(due []feed.Item, location *time.Location) []feed.Item {
+	at := feed.DiscoveryTime(s.now(), location)
+	if at.IsZero() {
+		return due
+	}
+	var held, others []feed.Item
+	for _, item := range due {
+		if item.Kind == feed.KindDiscovery {
+			held = append(held, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	if len(held) > 0 {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		s.deferNotifications(s.stillPending(held), at)
+	}
+	return others
+}
+
 // notificationSlot is the earliest time the frequency allows a notification;
 // open reports that it is now.
 func (s *proactiveFeedService) notificationSlot(cfg Config, location *time.Location) (slot time.Time, open bool) {
@@ -207,7 +234,7 @@ func (s *proactiveFeedService) finishDelivery(items []feed.Item, status string) 
 	s.info("delivered %d item(s) as %s", len(items), status)
 }
 
-// deferNotifications moves due items to the next slot the frequency allows.
+// deferNotifications moves due items to the next time they may notify.
 // An item that expires before that slot is not notified at all.
 func (s *proactiveFeedService) deferNotifications(due []feed.Item, slot time.Time) {
 	var later, skipped []string
@@ -221,7 +248,7 @@ func (s *proactiveFeedService) deferNotifications(due []feed.Item, slot time.Tim
 	if err := s.store.Defer(later, slot); err != nil {
 		s.warn("defer notifications: %v", err)
 	}
-	if err := s.store.SetNotification(skipped, feed.Notification{Status: feed.NotifySkipped, Reason: "expires before the notification frequency allows another notification"}); err != nil {
+	if err := s.store.SetNotification(skipped, feed.Notification{Status: feed.NotifySkipped, Reason: "expires before the next time a notification is allowed"}); err != nil {
 		s.warn("skip notifications: %v", err)
 	}
 	if len(later) > 0 {

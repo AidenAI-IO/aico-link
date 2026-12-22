@@ -284,10 +284,9 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 // discovery applies the limits of a discovery. An update of one stays a
 // discovery, whatever the call says.
 func (w *feedAgentRun) discovery(item *feed.Item) string {
-	index := slices.IndexFunc(w.existing, func(old feed.Item) bool {
-		return old.DedupeKey == item.DedupeKey && old.Kind == feed.KindDiscovery
-	})
-	if index < 0 && item.Kind != feed.KindDiscovery {
+	same := func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey && old.Kind == feed.KindDiscovery }
+	index := slices.IndexFunc(w.existing, same)
+	if index < 0 && !slices.ContainsFunc(w.staged, same) && item.Kind != feed.KindDiscovery {
 		return ""
 	}
 	item.Kind, item.Priority = feed.KindDiscovery, feed.PriorityNormal

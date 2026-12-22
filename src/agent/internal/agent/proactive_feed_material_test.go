@@ -611,6 +611,12 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	if got := work.publish(find("fair")); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("second discovery accepted: %s", got)
 	}
+	// A correction in the same review stays a discovery without saying so.
+	again := find("show")
+	again.Kind = ""
+	if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Kind != feed.KindDiscovery {
+		t.Fatalf("staged discovery updated: %s %+v", got, work.staged[0])
+	}
 	item := work.staged[0]
 	if want := time.Date(2026, 12, 23, 10, 0, 0, 0, zone); !item.NotifyAt.Equal(want) || item.Priority != feed.PriorityNormal {
 		t.Fatalf("notify %s priority %s, want %s and normal", item.NotifyAt, item.Priority, want)
