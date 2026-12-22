@@ -106,7 +106,10 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		}
 		return
 	}
-	if due = s.holdDiscoveries(due, location); len(due) == 0 {
+	s.dispatchMu.Lock()
+	due = s.holdDiscoveriesLocked(due, location)
+	s.dispatchMu.Unlock()
+	if len(due) == 0 {
 		return
 	}
 	if slot, open := s.notificationSlot(cfg, location); !open {
@@ -133,7 +136,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
 		return
 	}
-	due = s.stillPending(due)
+	due = s.holdDiscoveriesLocked(s.stillPending(due), location)
 	if len(due) == 0 {
 		s.info("due items were deleted or postponed before their notification")
 		return
@@ -167,10 +170,11 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	}
 }
 
-// holdDiscoveries postpones due discoveries outside the hours in which they
+// holdDiscoveriesLocked postpones due discoveries outside the hours in which they
 // may notify and returns the other items. They can become due there after the
-// frequency deferred them or the phone was away.
-func (s *proactiveFeedService) holdDiscoveries(due []feed.Item, location *time.Location) []feed.Item {
+// frequency deferred them, the phone was away or a refresh took long. Callers
+// hold dispatchMu.
+func (s *proactiveFeedService) holdDiscoveriesLocked(due []feed.Item, location *time.Location) []feed.Item {
 	at := feed.DiscoveryTime(s.now(), location)
 	if at.IsZero() {
 		return due
@@ -184,8 +188,6 @@ func (s *proactiveFeedService) holdDiscoveries(due []feed.Item, location *time.L
 		}
 	}
 	if len(held) > 0 {
-		s.dispatchMu.Lock()
-		defer s.dispatchMu.Unlock()
 		s.deferNotifications(s.stillPending(held), at)
 	}
 	return others

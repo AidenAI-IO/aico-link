@@ -383,7 +383,8 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	published, failed, discovered := 0, 0, false
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
-		if _, err := s.store.Publish(item); err != nil {
+		stored, err := s.store.Publish(item)
+		if err != nil {
 			s.warn("publish %q: %v", item.Title, err)
 			// The user deleted this matter; it stays dropped.
 			if !errors.Is(err, feed.ErrDismissed) {
@@ -392,7 +393,8 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			continue
 		}
 		published++
-		discovered = discovered || item.Kind == feed.KindDiscovery
+		// An update keeps the creation time and is not another discovery.
+		discovered = discovered || (stored.Kind == feed.KindDiscovery && stored.CreatedAt.Equal(stored.UpdatedAt))
 	}
 	state, err := feed.LoadState(s.dir)
 	if err != nil {

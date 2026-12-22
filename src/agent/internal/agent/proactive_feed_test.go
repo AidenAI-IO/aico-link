@@ -1239,3 +1239,44 @@ func TestProactiveFeedHoldsADiscoveryOutsideItsHours(t *testing.T) {
 		t.Fatalf("discovery waits until %s, want %s", next, want)
 	}
 }
+
+func TestProactiveFeedDiscoveryPassingItsHoursDuringDeliveryWaits(t *testing.T) {
+	h := newFeedHarness(t)
+	h.clock.add(10*time.Hour - time.Second) // 19:59:59
+	discovery := stagedFeedItem("Exhibition")
+	discovery.Kind, discovery.RefreshBeforeNotify = feed.KindDiscovery, true
+	for _, item := range []feed.Item{discovery, stagedFeedItem("Meeting")} {
+		if _, err := h.store.Publish(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		h.clock.add(2 * time.Second)
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || h.notifier.sent[0].Title != "Meeting" {
+		t.Fatalf("sent = %+v, want only the reminder after 20:00", h.notifier.sent)
+	}
+}
+
+func TestProactiveFeedUpdatingADiscoveryKeepsTheNextOneOpen(t *testing.T) {
+	h := newFeedHarness(t)
+	discovery := stagedFeedItem("Exhibition")
+	discovery.Kind = feed.KindDiscovery
+	var open bool
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		open = work.material.DiscoveryOpen
+		work.staged = []feed.Item{discovery}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	// A regular evaluation updates it; the next daily one may add another.
+	h.clock.add(feed.TickInterval)
+	h.service.evaluateOnce(context.Background())
+	h.clock.add(feed.FullInterval)
+	h.service.evaluateOnce(context.Background())
+	if !open {
+		t.Fatal("updating a discovery closed the next day's")
+	}
+}
