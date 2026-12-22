@@ -103,7 +103,7 @@ def encode_provider_frame(
             "crop_width": int(width),
             "crop_height": int(height),
             "pixel_format": pixel_format,
-            "stride": 0,
+            "stride": 8 * width if pixel_format == "luma_grid" else 0,
             "bytes": len(payload),
             "stale": False,
         },
