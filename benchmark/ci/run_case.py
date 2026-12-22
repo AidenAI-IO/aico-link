@@ -17,7 +17,7 @@ from typing import Any, Mapping
 
 from ci.plan import BENCHMARK_ROOT, CatalogError, SuiteCase, load_catalog
 from runner.adb_pool import android_serials
-from runner.agent_slot import POOL_ENV
+from runner.agent_slot import ISOLATED_SLOTS_ENV, POOL_ENV
 from runner.android_phone_bridge import ANDROID_BRIDGE_PACKAGE, remove_board_network
 from runner.environment import start_remote_bridge, stop_remote_bridge
 from runner.platform import read_environment_health
@@ -626,6 +626,8 @@ def run_case(
         )
     if case.environment != "mobilegym":
         runtime_environment.pop("MOBILEGYM_API_KEY", None)
+    if case.environment == "isolated":
+        runtime_environment.pop("AICO_ENVIRONMENT_URL", None)
     services: list[dict[str, Any]] = []
     deadline = (
         time.monotonic() + timeout_seconds
@@ -768,7 +770,8 @@ def run_case(
                 print(f"Warning: failed to remove emulator board network: {exc}", file=sys.stderr)
         # Slot projects belong to the batch. A sibling suite may already
         # own the container when this case finishes.
-        if not (runtime_environment.get(POOL_ENV) and (adb_pool_dir or slot_dir)):
+        pooled = adb_pool_dir or slot_dir or runtime_environment.get(ISOLATED_SLOTS_ENV)
+        if not (runtime_environment.get(POOL_ENV) and pooled):
             _stop_daemon_projects_by_run_id(run_id)
         for service in services:
             _stop_service(service)

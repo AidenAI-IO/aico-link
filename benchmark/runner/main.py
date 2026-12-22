@@ -9,13 +9,14 @@ import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from runner.adb_pool import AndroidPool, UnhealthyDevice, android_serials, check_black_result, task_environment
 from runner.agent_client import AgentClient
-from runner.agent_slot import POOL_ENV, SUBNETS_ENV, AgentSlot
+from runner.agent_slot import ISOLATED_SLOTS_ENV, POOL_ENV, SUBNETS_ENV, AgentSlot
 from runner.android_phone_bridge import (
     ANDROID_BRIDGE_PACKAGE,
     BridgeStartupError,
@@ -31,8 +32,8 @@ from runner.analysis import AnalysisConfig, _int_env, analyze_run
 from runner.config import BENCHMARK_AGENT_MODEL_ENV
 from runner.html_report import generate_report_html, upload_report
 from runner.judge import DEFAULT_JUDGE_BASE_URL, JUDGE_PROMPT_VERSION, JudgeConfig
-from runner.mobilegym_slots import PhoneSlotUnavailable, phone_slot
 from runner.models import HardAssertionFailure, TaskResult
+from runner.worker_slots import SlotUnavailable, worker_slot
 from runner.platform import (
     TargetPlatform,
     read_environment_health,
@@ -608,7 +609,11 @@ def _cmd_run_auto_agent_setup(
     environment_health: dict | None = None,
 ) -> int:
     mock_server = None
-    if _suite_has_mock_environment(suite):
+    if os.environ.get(ISOLATED_SLOTS_ENV):
+        if args.environment_url or not os.environ.get(POOL_ENV):
+            print("Error: isolated slots require an Agent pool and no external bridge", file=sys.stderr)
+            return 2
+    elif _suite_has_mock_environment(suite):
         if args.environment_url:
             print(
                 "Error: suites or tasks with mock_environment manage their own environment; "
@@ -702,7 +707,7 @@ def _cmd_run_auto_agent_setup_inner(
         mock_platform_fallback = suite.mock_environment.platform.value
     manifest_target_platform = (
         _run_target_platform(units, mock_platform_fallback)
-        if mock_server is not None
+        if _suite_has_mock_environment(suite)
         else target_platform
     )
     total_runs = len(units)
@@ -775,6 +780,8 @@ def _cmd_run_auto_agent_setup_inner(
 
     slot_dir = getattr(args, "mobilegym_slot_dir", None)
     agent_pool_dir = os.environ.get(POOL_ENV)
+    isolated_slots = int(os.environ.get(ISOLATED_SLOTS_ENV, "0"))
+    wait_lock = threading.Lock()
     subnets = os.environ.get(SUBNETS_ENV, "").split()
 
     def stop_pooled_agent(job: Job, runner_log: Path, url: str, route_id: str,
@@ -836,19 +843,36 @@ def _cmd_run_auto_agent_setup_inner(
                 unit.skip_reason,
             )
         route_id = _task_route_id(args, suite, unit.task.id, unit.attempt, unit.repeats)
-        if slot_dir is not None:
-            # Distinct cases may select the same suite file, task and attempt.
-            route_id = f"{run_id}:{route_id}"
+        if slot_dir is not None or isolated_slots:
             queued = time.monotonic()
-            try:
-                with phone_slot(
+            if isolated_slots:
+                lease = worker_slot(Path(agent_pool_dir), isolated_slots, wait_lock=wait_lock)
+                kind = "ISOLATED"
+            else:
+                # Distinct cases may select the same suite file, task and attempt.
+                route_id = f"{run_id}:{route_id}"
+                lease = worker_slot(
                     slot_dir, len(slots), route_id,
                     lambda route: call_environment_release(args.environment_url, task_id=route),
-                ) as agent_marker:
+                    wait_lock=wait_lock,
+                )
+                kind = "PHONE"
+            try:
+                with lease as agent_marker:
                     wait_ms = (time.monotonic() - queued) * 1000
-                    print(f"[{progress}] PHONE      {route_id} acquired_at={now_iso()} slot_wait_ms={wait_ms:.0f}", flush=True)
+                    print(f"[{progress}] {kind:<10} {route_id} acquired_at={now_iso()} slot_wait_ms={wait_ms:.0f}", flush=True)
+                    if isolated_slots and (spec := effective_mock_environment(suite, unit.task)) is not None:
+                        from runner.mock_environment import MockEnvironmentServer
+
+                        # Each attempt owns its fixture, capability URL and control token.
+                        server = MockEnvironmentServer(spec, suite.source_path.parent, host="0.0.0.0")  # noqa: S104
+                        try:
+                            return execute_unit(unit, progress, art_dir, server.start(), "", route_id,
+                                                agent_marker, fixture_token=server.control_token)
+                        finally:
+                            server.stop()
                     return execute_unit(unit, progress, art_dir, args.environment_url, bridge_serial, route_id, agent_marker)
-            except PhoneSlotUnavailable as exc:
+            except SlotUnavailable as exc:
                 result = skipped_task_result(suite, unit.task, unit.attempt, art_dir, run_id, str(exc))
                 # Keep collecting results but mark the run incomplete in CI.
                 result.metrics["preconditions_passed"] = False
@@ -911,7 +935,8 @@ def _cmd_run_auto_agent_setup_inner(
 
     def execute_unit(unit: TaskRunUnit, progress: str, art_dir: Path,
                      environment_url: str, bridge_serial: str, route_id: str,
-                     agent_marker: Path | None = None, leased_serial: str = "") -> TaskResult:
+                     agent_marker: Path | None = None, leased_serial: str = "",
+                     fixture_token: str = "") -> TaskResult:
         token = worker_token(str(suite.source_path), f"{unit.task.id}-{unit.attempt}")
         worker_dir = workers_dir / token
         config_dir = worker_dir / "config"
@@ -1064,7 +1089,7 @@ def _cmd_run_auto_agent_setup_inner(
                     environment_url=environment_url or None,
                     benchmark_task_id=route_id,
                     setup_timeout_sec=environment_setup_timeout(environment_health),
-                    **({"execution_mode": "realtime-text", "fixture_token": mock_server.control_token if mock_server else ""}
+                    **({"execution_mode": "realtime-text", "fixture_token": mock_server.control_token if mock_server else fixture_token}
                        if getattr(args, "execution_mode", "backend-text") == "realtime-text" else {}),
                     after_setup=(
                         (lambda: foreground_android_phone_bridge(bridge_serial, client)
@@ -1135,7 +1160,7 @@ def _cmd_run_auto_agent_setup_inner(
                     # even when a failed teardown quarantines this emulator.
                     stop_pooled_agent(job, runner_log, environment_url, route_id, slot)
                 elif slot:
-                    # On failure leave the marker for phone_slot to verify
+                    # On failure leave the marker for worker_slot to verify
                     # project removal before releasing this task's route.
                     started_stop = time.monotonic()
                     try:

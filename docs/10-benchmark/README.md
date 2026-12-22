@@ -875,34 +875,39 @@ limits how many isolated and MobileGym cases can run at once. The runner
 schedules larger MobileGym cases first, based on runnable task attempts.
 Concurrent MobileGym cases share one bridge. Each task holds a phone until
 its Agent stops and its route is released. Other active cases can then use
-that phone, subject to each case's `max_concurrency` and the number of phones
-the bridge actually leased. Reports and timeouts stay separate for each case.
+that phone. Reports and timeouts stay separate for each case.
 The bridge returns all leases when the last MobileGym case finishes.
 MobileGym-only jobs check capacity before building the daemon. In a mixed
 job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks
 capacity again when it includes MobileGym tasks.
 
-By default, Benchmark CI keeps one stopped Agent container and its private
-network per ADB emulator or MobileGym slot between attempts. Each attempt
-starts a fresh process tree with a new control token, task route, read-only
-configuration and separate log. The root filesystem is read-only. Docker
-discards the temporary files, home directory and working directory on stop.
-The worker waits for shutdown and log capture to finish before handing off
-the container. The existing phone reset and fixture checks still run.
+By default, CI schedules tasks across suites in three independent pools.
+An active suite can use every free slot in its pool, up to its runnable
+attempt count. The catalog's `max_concurrency` still applies outside shared
+pools. ADB uses the healthy emulators, MobileGym uses the phones the bridge
+actually leased, and isolated cases share up to 16 Agent slots. The workflow
+can run up to 16 isolated and MobileGym suite processes in total. It starts
+larger cases first within each pool. Each process queues one request at a
+time and can request another slot immediately after admission. Reports
+retain matrix order.
+
+Each slot retains one stopped Agent container and its private network.
+Every attempt starts a fresh process tree with a new control token, read-only
+configuration and separate log. Scripted tasks get private mock servers
+with independent capability URLs, fixtures and call histories. The root
+filesystem is read-only. Docker discards the temporary files, home directory
+and working directory on stop. The worker waits for shutdown and log capture
+before handing off the container. Phone reset and fixture checks still run.
 Set the repository variable `BENCHMARK_CI_REUSE_AGENTS` to `0` to restore
-per-attempt Compose projects. Standalone CLI and WebUI runs are unchanged.
+per-attempt Compose projects and case-level admission for isolated work.
+Standalone CLI and WebUI runs are unchanged.
 
-In each worker's `runner.log`, `reused` distinguishes later starts from
-the first start. `start_elapsed` covers staging the slot configuration
-through port publication. `setup_elapsed` includes that interval, worker
-configuration, Agent readiness and clock checks. Stop time is logged separately.
-
-Isolated and MobileGym cases share up to 16 CI slots. The runner ranks
-isolated cases by the estimated number of sequential batches, rounding the
-selected attempt count divided by worker concurrency up to a whole number.
-Ties preserve matrix order. A shorter case can fill a gap if the next case
-needs more Agent networks than are free. Reports retain matrix order.
+Up to six containers can be created concurrently across the pools. Restarts
+bypass that limit. In each worker's `runner.log`, `reused` identifies restarts.
+`start_elapsed` covers configuration staging through port publication and
+includes any `cold_start_wait`. `setup_elapsed` also includes worker configuration,
+Agent readiness and clock checks. Stop time is logged separately.
 
 Each Agent gets a private Compose network. On this runner the workflow sets
 `BENCHMARK_CI_PHONE_SUBNET` to `10.253.240.0/24`. With reuse enabled, the
