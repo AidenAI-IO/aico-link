@@ -37,7 +37,7 @@ func ReadPointerMode(path string) (string, error) {
 }
 
 // KeyboardOnDemand reports whether the gadget at path boots without the HID
-// keyboard: in touchpad mode /dev/hidg0 exists only while the Agent types.
+// keyboard: in touchpad mode /dev/hidg0 exists only during GUI operations.
 func KeyboardOnDemand(path string) bool {
 	mode, err := ReadPointerMode(path)
 	return err == nil && mode == "touchpad"
