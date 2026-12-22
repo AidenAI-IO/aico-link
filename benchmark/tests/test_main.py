@@ -1352,7 +1352,7 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(webui, "start_daemon_logs", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "stop_daemon_compose", lambda *args, **kwargs: None)
     if mock_shutdown:
-        monkeypatch.setattr(webui, "stop_daemon_project", lambda project: None)
+        monkeypatch.setattr(webui, "stop_daemon_project", lambda project, **kwargs: None)
 
     def fake_start_daemon_compose(job, **kwargs):
         captured["job"] = job
@@ -1431,6 +1431,44 @@ def test_unhealthy_emulator_only_reassigns_unstarted_tasks(monkeypatch, tmp_path
         assert serial == "ok"
 
 
+@pytest.mark.parametrize("timeout", [False, True])
+def test_android_teardown_releases_route_and_preserves_errors(monkeypatch, tmp_path, timeout):
+    released, stops = [], []
+
+    def down(command, **kwargs):
+        stops.append(command)
+        assert kwargs["stderr"] == subprocess.PIPE
+        if timeout:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        raise subprocess.CalledProcessError(1, command, stderr=b"network still in use")
+
+    def release(url, task_id):
+        released.append(task_id)
+        if not timeout:
+            raise main.ResetError("route still in use")
+
+    monkeypatch.setenv("ANDROID_SERIAL", "a")
+    monkeypatch.setattr(main, "task_environment", lambda *args: nullcontext("http://127.0.0.1:19090"))
+    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(
+        run=down, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+    ))
+    _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
+        extra_args=("--adb-pool-dir", str(tmp_path), "--target-platform", "android"),
+        release_route=release, mock_shutdown=False,
+    )
+    row = json.loads((tmp_path / "runs/auto-run/results.jsonl").read_text())
+    assert row["status"] == "passed" and len(released) == 1
+    error = row["metrics"]["android_bridge_cleanup_error"]
+    if timeout:
+        assert len(stops) == 2 and "timed out" in error
+    else:
+        assert len(stops) == 1 and "network still in use" in error and "route still in use" in error
+    with pytest.raises(RuntimeError, match="quarantined"):
+        with main.AndroidPool(tmp_path, ["a"]).lease("next"):
+            pytest.fail("failed shutdown must prevent reuse")
+
+
 @pytest.mark.parametrize("failure", ["compose_exit", "compose_launch", "release"])
 def test_shared_cleanup_keeps_reports_and_blocks_unsafe_reuse(monkeypatch, tmp_path, failure):
     slots = tmp_path / "slots"
@@ -1452,7 +1490,9 @@ def test_shared_cleanup_keeps_reports_and_blocks_unsafe_reuse(monkeypatch, tmp_p
         if len(released) == 1:
             raise main.ResetError("temporary release failure")
 
-    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(run=down, DEVNULL=subprocess.DEVNULL))
+    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(
+        run=down, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+    ))
     rc, captured, _, _ = _run_auto_bridge_suite(
         monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
         extra_args=("--mobilegym-slot-dir", str(slots), "--repeats", "2"),
@@ -2451,10 +2491,11 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
         monkeypatch.setenv("ANDROID_SERIAL", "a,b,a")
         shutdowns = []
 
-        def stop_project(project):
-            shutdowns.append(project)
-            if len(shutdowns) == 1:
-                raise subprocess.TimeoutExpired("compose down", 30)
+        def stop_project(project, *, timeout):
+            with lock:
+                shutdowns.append(project)
+                if len(shutdowns) == 1:
+                    raise subprocess.TimeoutExpired("compose down", timeout)
 
         monkeypatch.setattr(webui, "stop_daemon_project", stop_project)
         args = ["--adb-pool-dir", str(tmp_path)]

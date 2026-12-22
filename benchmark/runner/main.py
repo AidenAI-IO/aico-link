@@ -774,14 +774,39 @@ def _cmd_run_auto_agent_setup_inner(
 
     slot_dir = getattr(args, "mobilegym_slot_dir", None)
 
-    def stop_pooled_agent(job: Job, runner_log: Path) -> None:
-        project = daemon_compose_project(job)
+    def stop_pooled_agent(job: Job, runner_log: Path, url: str, route_id: str) -> None:
+        errors = []
         try:
-            stop_daemon_project(project)
-        except subprocess.TimeoutExpired:
-            # Compose may still be removing the network under load.
-            append_log(runner_log, "Compose shutdown timed out, retrying once")
-            stop_daemon_project(project)
+            project = daemon_compose_project(job)
+            for attempt in range(2):
+                started = time.monotonic()
+                try:
+                    # Allow the daemon its full 90s SIGTERM grace period,
+                    # plus time for Compose to remove the network and volumes.
+                    stop_daemon_project(project, timeout=120)
+                    break
+                except subprocess.TimeoutExpired:
+                    if attempt:
+                        raise
+                    append_log(runner_log, "Compose shutdown timed out, retrying once")
+                finally:
+                    elapsed = time.monotonic() - started
+                    try:
+                        append_log(runner_log, f"Compose down elapsed={elapsed:.3f}s")
+                    except OSError:
+                        pass  # Timing is optional, teardown errors must survive.
+        except Exception as exc:
+            stderr = getattr(exc, "stderr", None) or ""
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            errors.append(f"Compose down: {exc} {stderr.strip()[-1000:]}".rstrip())
+        finally:
+            try:
+                call_environment_release(url, task_id=route_id)
+            except Exception as exc:
+                errors.append(f"environment release: {exc}")
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
     def run_unit(unit: TaskRunUnit):
         progress = f"{unit.index}/{total_runs}"
@@ -1083,10 +1108,7 @@ def _cmd_run_auto_agent_setup_inner(
                 if pool is not None:
                     # The per-task server shuts down before the lock is released,
                     # even when a failed teardown quarantines this emulator.
-                    try:
-                        stop_pooled_agent(job, runner_log)
-                    finally:
-                        call_environment_release(environment_url, task_id=route_id)
+                    stop_pooled_agent(job, runner_log, environment_url, route_id)
                 elif agent_marker is None:
                     stop_daemon_compose(job)
                     if environment_url:
@@ -1097,7 +1119,10 @@ def _cmd_run_auto_agent_setup_inner(
             except Exception as exc:
                 if pool is None or completed_result is None:
                     raise
-                completed_result.metrics["android_bridge_cleanup_error"] = str(exc)
+                previous = completed_result.metrics.get("android_bridge_cleanup_error")
+                completed_result.metrics["android_bridge_cleanup_error"] = (
+                    f"{previous}; {exc}" if previous else str(exc)
+                )
             finally:
                 if client is not None:
                     client.close()
