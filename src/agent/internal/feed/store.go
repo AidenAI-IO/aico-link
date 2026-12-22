@@ -479,7 +479,8 @@ func (s *Store) NextNotifyAt() time.Time {
 }
 
 // SetNotification records the notification outcome of items. A missing
-// time is the current time.
+// time is the current time. The outcome is kept in memory even when saving
+// it fails, and the error is returned.
 func (s *Store) SetNotification(ids []string, n Notification) error {
 	if len(ids) == 0 {
 		return nil
@@ -499,14 +500,19 @@ func (s *Store) SetNotification(ids []string, n Notification) error {
 	}
 	var err error
 	if changed {
-		err = s.commit(next, s.dismissed)
+		// The outcome already happened, such as a notification already on
+		// the phone, so it holds in memory even when the write fails; the
+		// next successful write persists it. Otherwise a failed write would
+		// send the same items again.
+		if err = s.commit(next, s.dismissed); err != nil {
+			s.items = next
+		}
 	}
 	s.mu.Unlock()
-	if err != nil || !changed {
-		return err
+	if changed {
+		s.changed()
 	}
-	s.changed()
-	return nil
+	return err
 }
 
 // Defer moves pending items to a later notify time without changing them.

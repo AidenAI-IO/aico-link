@@ -565,6 +565,14 @@ func (s *proactiveFeedService) Reconfigure() {
 	s.kick()
 }
 
+// holdDispatch blocks notification dispatch until the returned release is
+// called. A configuration write holds it, so a dispatch never checks the
+// configuration and then sends after a disable was written.
+func (s *proactiveFeedService) holdDispatch() (release func()) {
+	s.dispatchMu.Lock()
+	return s.dispatchMu.Unlock
+}
+
 func (s *proactiveFeedService) location(cfg Config) *time.Location {
 	if loaded, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil && loaded != nil {
 		return loaded
@@ -600,15 +608,20 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	}
 	now := s.now()
 	location := s.location(cfg)
-	ids := feedItemIDs(due)
 	// The App shows the feed itself while the user is in it.
 	if proactiveAppInForeground(s.notifier.Status()) {
-		s.finishDelivery(ids, feed.NotifyInApp, "", location)
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		if due = s.stillPending(due); len(due) > 0 {
+			s.finishDelivery(feedItemIDs(due), feed.NotifyInApp, "", location)
+		}
 		return
 	}
 	slot := feed.NextNotificationSlot(cfg.ProactiveFeed.FrequencyOrDefault(), s.state().Delivery, now, location)
 	if slot.After(now) {
-		s.deferNotifications(due, slot)
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		s.deferNotifications(s.stillPending(due), slot)
 		return
 	}
 	if !s.waitForRoute(ctx, woke) {
@@ -633,7 +646,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.info("due items were deleted before their notification")
 		return
 	}
-	ids = feedItemIDs(due)
+	ids := feedItemIDs(due)
 	notification := composeFeedNotification(due, cfg.LocaleOrDefault())
 	if err := s.notifier.Send(ctx, notification); err != nil {
 		var appErr *bridgeAppError

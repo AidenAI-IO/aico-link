@@ -152,3 +152,36 @@ func TestCompanionFactsRetryAFailedWrite(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestHandoffResetSucceedsWhileCompanionFactsAreBeingSaved(t *testing.T) {
+	for range 100 {
+		configDir := t.TempDir()
+		bridge := newPhoneBridgeForTest()
+		if err := bridge.UseCompanionFactsFile(filepath.Join(configDir, "phone-bridge", "companion.json")); err != nil {
+			t.Fatal(err)
+		}
+		stop := make(chan struct{})
+		reporting := make(chan struct{})
+		go func() {
+			defer close(reporting)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment",
+					Data: json.RawMessage(`{"platform":"ios","connected_apps":["calendar"]}`)})
+			}
+		}()
+		runtime := &Runtime{config: Config{ConfigDir: configDir}, phoneBridge: bridge}
+		err := runtime.clearHandoffSidecars()
+		close(stop)
+		<-reporting
+		bridge.WaitCompanionFactsSaved()
+		bridge.queue.Stop()
+		if err != nil {
+			t.Fatalf("reset failed while facts were being saved: %v", err)
+		}
+	}
+}

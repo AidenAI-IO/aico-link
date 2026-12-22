@@ -156,30 +156,49 @@ func (s *companionFactsFile) retry() {
 	s.failed = nil
 }
 
-// ForgetCompanionFacts drops the reported facts and their saved file, as on a
-// handoff reset. A save still pending from an earlier report is superseded,
-// so it cannot write the previous phone's facts back.
-func (pb *PhoneBridge) ForgetCompanionFacts() error {
-	if pb == nil {
-		return nil
-	}
-	pb.mu.Lock()
-	pb.companionFacts, pb.companionFactsPhone = CompanionFacts{}, ""
-	store := pb.companionStore
+// ResetCompanionFacts drops the reported facts and removes dir, the
+// directory of their saved file, as on a handoff reset. It holds the file
+// while it removes dir: a write in progress finishes first, and writes of
+// earlier facts that have not started are skipped, so none can recreate the
+// file or race the removal.
+func (pb *PhoneBridge) ResetCompanionFacts(dir string) error {
+	var store *companionFactsFile
 	var generation uint64
-	if store != nil {
-		store.mu.Lock()
-		store.queued++
-		generation = store.queued
-		store.mu.Unlock()
+	if pb != nil {
+		pb.mu.Lock()
+		pb.companionFacts, pb.companionFactsPhone = CompanionFacts{}, ""
+		store = pb.companionStore
+		if store != nil {
+			store.mu.Lock()
+			store.queued++
+			generation = store.queued
+			store.mu.Unlock()
+		}
+		pb.mu.Unlock()
 	}
-	pb.mu.Unlock()
 	if store == nil {
-		return nil
+		return removeCompanionFactsDir(dir)
 	}
-	// The removal waits for a write in progress, and older writes that have
-	// not started are skipped.
-	return store.apply(companionFactsChange{generation: generation})
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	defer store.written.Broadcast()
+	if generation > store.attempted {
+		store.attempted, store.failed = generation, nil
+	}
+	if err := removeCompanionFactsDir(dir); err != nil {
+		return err
+	}
+	if err := os.Remove(store.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove companion facts: %w", err)
+	}
+	return nil
+}
+
+func removeCompanionFactsDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove handoff path %q: %w", dir, err)
+	}
+	return nil
 }
 
 // WaitCompanionFactsSaved returns once every change made so far has been

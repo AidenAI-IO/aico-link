@@ -138,7 +138,7 @@ Notification frequency limits how often the phone is notified:
 | `medium` (default) | At least 2 hours between notifications, at most 4 per day |
 | `low` | One notification per day |
 
-The day is the local day in the device time zone. Items that become due while the frequency holds them back are merged into one notification at the next allowed time. When today's cap is reached, an item that becomes due later today waits until 08:00 local time the next day, even if the minimum gap would end shortly after midnight. The count starts again on a new local day, so an item due after midnight that was not held back by the cap is sent at once. An item that expires before its slot is marked `skipped`.
+The day is the local day in the device time zone. Items that become due while the frequency holds them back are merged into one notification at the next allowed time. When today's cap is reached, an item that becomes due later today waits until 08:00 local time the next day, even if the minimum gap would end shortly after midnight. The count starts again on a new local day, so an item due after midnight that was not held back by the cap is sent as soon as the minimum gap has elapsed. An item that expires before its slot is marked `skipped`.
 
 Delivery outcomes:
 

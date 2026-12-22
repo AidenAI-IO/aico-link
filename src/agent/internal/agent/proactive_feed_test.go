@@ -74,11 +74,16 @@ type fakeFeedNotifier struct {
 	available bool
 	sendErr   error
 	sent      []feedNotification
-	// onSend runs while Send is in progress, without the notifier lock.
-	onSend func()
+	// onSend runs while Send is in progress, and onStatus while Status is
+	// read, both without the notifier lock.
+	onSend   func()
+	onStatus func()
 }
 
 func (f *fakeFeedNotifier) Status() PhoneBridgeStatus {
+	if f.onStatus != nil {
+		f.onStatus()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.status
@@ -687,22 +692,80 @@ func TestProactiveFeedPublishWaitsForDispatchToFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	later := h.clock.now().Add(time.Hour)
-	done := make(chan struct{})
+	ready, done := make(chan struct{}), make(chan struct{})
 	h.notifier.onSend = func() {
+		if h.service.dispatchMu.TryLock() {
+			h.service.dispatchMu.Unlock()
+			t.Error("Send ran without the dispatch lock")
+		}
 		go func() {
 			defer close(done)
 			revised := stagedFeedItem("Trip")
 			revised.Body, revised.NotifyAt = "new plan", later
 			work := &feedAgentRun{now: h.clock.now(), runID: "r2", trigger: feedTriggerScheduled, staged: []feed.Item{revised}}
+			close(ready)
 			h.service.commitEvaluation(h.service.generation, h.clock.now(), false, &feedMaterial{}, work)
 		}()
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ready:
+		case <-time.After(time.Second):
+			t.Error("publisher did not start")
+		}
 	}
 	h.service.deliver(context.Background(), h.cfg)
-	<-done
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("publisher still blocked after the dispatch finished")
+	}
 	items, _ := h.store.List(10, "")
 	if len(items) != 1 || items[0].Body != "new plan" || items[0].Notification.Status != feed.NotifyPending || !items[0].NotifyAt.Equal(later) {
 		t.Fatalf("item = %+v, want the newer version still pending at its own time", items)
+	}
+}
+
+func TestProactiveFeedInAppDeliveryLeavesAPostponedItemPending(t *testing.T) {
+	h := newFeedHarness(t)
+	h.notifier.status = PhoneBridgeStatus{Connected: true, AppState: "active"}
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	later := h.clock.now().Add(10 * time.Hour)
+	h.notifier.onStatus = func() {
+		h.notifier.onStatus = nil
+		postponed := stagedFeedItem("Trip")
+		postponed.NotifyAt = later
+		if _, err := h.store.Publish(postponed); err != nil {
+			t.Error(err)
+		}
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	items, _ := h.store.List(10, "")
+	if items[0].Notification.Status != feed.NotifyPending || !items[0].NotifyAt.Equal(later) {
+		t.Fatalf("item = %+v at %s, want it still pending at its new time", items[0].Notification, items[0].NotifyAt)
+	}
+}
+
+func TestProactiveFeedDeferLeavesAPostponedItemAlone(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Day: "2026-12-21", Count: 1, LastAt: now.Add(-time.Hour)}})
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(10 * time.Hour)
+	h.notifier.onStatus = func() {
+		h.notifier.onStatus = nil
+		postponed := stagedFeedItem("Trip")
+		postponed.NotifyAt = later
+		if _, err := h.store.Publish(postponed); err != nil {
+			t.Error(err)
+		}
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	items, _ := h.store.List(10, "")
+	if items[0].Notification.Status != feed.NotifyPending || !items[0].NotifyAt.Equal(later) {
+		t.Fatalf("item = %+v at %s, want its new time kept", items[0].Notification, items[0].NotifyAt)
 	}
 }
 
@@ -859,5 +922,47 @@ func TestProactiveFeedWithoutNotifierDoesNotWakeForNotifications(t *testing.T) {
 	h.service.reschedule()
 	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.TickInterval)) {
 		t.Fatalf("wake-up = %s, want the next tick only", got)
+	}
+}
+
+func TestDisablingTheFeedWaitsForANotificationBeingSent(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	r := &Runtime{config: cfg}
+	defer r.Close()
+	dir := t.TempDir()
+	store, err := feed.Open(dir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.proactiveFeed = newProactiveFeedService(dir, store)
+	// A dispatch holds the lock from its enabled check through Send.
+	r.proactiveFeed.dispatchMu.Lock()
+	next := cfg
+	disabled := false
+	next.ProactiveFeed.Enabled = &disabled
+	done := make(chan error, 1)
+	go func() { done <- r.applyConfig(context.Background(), next) }()
+	select {
+	case err := <-done:
+		r.proactiveFeed.dispatchMu.Unlock()
+		t.Fatalf("the feed was disabled during a send: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if !r.ConfigSnapshot().ProactiveFeed.EnabledOrDefault() {
+		r.proactiveFeed.dispatchMu.Unlock()
+		t.Fatal("the disable was written during a send")
+	}
+	r.proactiveFeed.dispatchMu.Unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the disable never applied after the send")
+	}
+	if r.ConfigSnapshot().ProactiveFeed.EnabledOrDefault() {
+		t.Fatal("the feed is still enabled")
 	}
 }

@@ -127,13 +127,17 @@ func (r *Runtime) clearHandoffSidecars() error {
 	if strings.TrimSpace(cfg.ConfigDir) == "" {
 		return nil
 	}
+	// The phone bridge may be saving the previous phone's report; the
+	// reset removes its directory while no write can run.
+	if err := r.phoneBridge.ResetCompanionFacts(filepath.Join(cfg.ConfigDir, "phone-bridge")); err != nil {
+		return err
+	}
 	for _, path := range []string{
 		agentpath.RealtimeEventQueueFile(cfg.ConfigDir),
 		filepath.Join(cfg.ConfigDir, "mcp-servers.json"),
 		filepath.Join(cfg.ConfigDir, QuickActionsFileName),
 		filepath.Join(cfg.ConfigDir, androidSearchEntriesFileName),
 		filepath.Join(cfg.ConfigDir, phoneScreenCacheFileName),
-		filepath.Join(cfg.ConfigDir, "phone-bridge"),
 		filepath.Join(cfg.ConfigDir, "memory", "skill-utg"),
 		filepath.Join(cfg.ConfigDir, "skills"),
 		filepath.Join(cfg.ConfigDir, "skill-state"),
@@ -142,7 +146,5 @@ func (r *Runtime) clearHandoffSidecars() error {
 			return fmt.Errorf("remove handoff path %q: %w", path, err)
 		}
 	}
-	// The bridge still holds the previous phone's report in memory, and a
-	// pending save could write it back under phone-bridge/.
-	return r.phoneBridge.ForgetCompanionFacts()
+	return nil
 }

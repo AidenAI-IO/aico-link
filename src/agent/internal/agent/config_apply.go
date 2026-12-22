@@ -349,10 +349,18 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	if tools != oldTools && r.phoneBridge != nil {
 		tools.RegisterPhoneBridge(r.phoneBridge)
 	}
+	// A feed notification checks that the feed is enabled and sends under
+	// its dispatch lock; holding it here orders a disable before or after a
+	// whole dispatch, never between its check and its send.
+	releaseFeedDispatch := func() {}
+	if service := r.ProactiveFeed(); service != nil && !reflect.DeepEqual(current.ProactiveFeed, cfg.ProactiveFeed) {
+		releaseFeedDispatch = service.holdDispatch()
+	}
 	r.configMu.Lock()
 	r.config = cfg
 	r.tools = tools
 	r.configMu.Unlock()
+	releaseFeedDispatch()
 	if current.InputModeOrDefault() != cfg.InputModeOrDefault() ||
 		current.VoiceSpeakerGateEnabledOrDefault() != cfg.VoiceSpeakerGateEnabledOrDefault() ||
 		current.VoiceSpeakerToolsDir != cfg.VoiceSpeakerToolsDir ||

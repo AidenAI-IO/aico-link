@@ -439,3 +439,35 @@ func TestRepublishWithAnyPastNotifyTimeKeepsDelivery(t *testing.T) {
 		t.Fatalf("republishing a past notify time re-notified: %+v", got.Notification)
 	}
 }
+
+func TestSetNotificationKeepsTheOutcomeWhenTheWriteFails(t *testing.T) {
+	s, _, dir := newTestStore(t)
+	a, err := s.Publish(item("Trip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A file where the store directory should be makes every write fail.
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.dir = filepath.Join(blocked, "feed")
+	if err := s.SetNotification([]string{a.ID}, Notification{Status: NotifySent}); err == nil {
+		t.Fatal("write into a file succeeded")
+	}
+	if due := s.DueNotifications(); len(due) != 0 {
+		t.Fatalf("a sent item is due again after a failed write: %v", titles(due))
+	}
+	// The next successful write persists the outcome.
+	s.dir = dir
+	if _, err := s.Publish(item("Parcel")); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir, s.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := reopened.Get(a.ID); got.Notification.Status != NotifySent {
+		t.Fatalf("persisted notification = %+v", got.Notification)
+	}
+}
