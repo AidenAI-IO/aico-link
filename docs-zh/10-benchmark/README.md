@@ -431,8 +431,7 @@ Actions 摘要会提供仪表盘链接。
 | 手动分派 | `baseline-gate` | 在任意仓库分支上运行同样的必过任务，例如合入前的 pull request 分支 |
 
 定时全量运行每天 Asia/Shanghai 时间 02:07 执行。它会选择环境为 `isolated`、`mobilegym` 或 `adb`
-且目录中 `runnable` 标志为 true 的所有用例。这包括两组 ADB 对比（四个用例），以及在 runner 所配置的 Android
-模拟器上运行的内置 App 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
+且目录中 `runnable` 标志为 true 的所有用例。这包括全部五个 ADB 用例。ADB 用例仍可通过手动 `hardware` profile 运行，并且在每个 profile 中都从同一个
 Android 设备池租用设备。`all` profile 会将每个目录用例各运行一次，不会重复。
 MobileGym 用例直接连接手机服务。将仓库变量 `MOBILEGYM_PHONE_API_URL` 设为 runner 可访问的
 API 根地址（不含 `/v1`），并将客户端密钥存入仓库密钥 `MOBILEGYM_API_KEY`。
@@ -441,6 +440,7 @@ API 根地址（不含 `/v1`），并将客户端密钥存入仓库密钥 `MOBIL
 只有使用 Android Phone Bridge 的 ADB 用例需要安装 Aico App APK。MobileGym 在本地桥接进程中模拟
 App，无需操作 ADB 设备。手动运行时启用 `validation_only` 会跳过 Langfuse 遥测和发布，
 只需提供 Agent、Judge 和所选环境的凭据。工作流仍会上传诊断产物。
+如果主机安装了 `vmstat`，手动验证期间每 15 秒采样一次主机负载。用例执行步骤结束时，日志会输出一行 CPU、I/O 等待、内存和交换区统计摘要。
 isolated 和 mock 套件使用隔离的 Agent worker 运行，不需要外部设备。
 VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple Silicon 桥接；一旦
 `BENCHMARK_VPHONE_ENVIRONMENT_URL` 指向一个可达的桥接，仍可通过手动 `hardware`/`all` 分派运行。
@@ -458,11 +458,12 @@ VPhone 目前被排除在外，因为它需要一个单独托管的 macOS Apple 
 `suites/adb_android_basic.json`，文本编辑用
 `suites/adb_android_text_editing.json`，Chrome、地图、相机、相册、文件、信息、时钟和通讯录工作流用
 `suites/adb_android_builtin_apps.json`。
-将 suite 输入留空，则会运行两组对比、内置 App 套件以及专门的 Bridge 能力套件（六个用例）。覆盖范围和设备前提条件见
+将 suite 输入留空，则会运行基础操作、两种文本编辑用例、内置 App 和 Bridge 能力测试。覆盖范围和设备前提条件见
 [Android 套件](../../benchmark/adbandroid/README.md#test-suite)。
 
 用例可以声明 `task_ids` 来复用已有套件的一个子集。ID 必须存在、唯一，并支持该用例的目标平台。空列表表示选择整个套件
-（仍受平台过滤约束）。ADB 用例要求并发数为 1。
+（仍受平台过滤约束）。单独运行 Android Phone Bridge 时，指定的设备只使用一个 worker。
+CI 可以在不同模拟器上并行运行多个 Bridge 任务。
 
 当一个套件在多个环境 profile 中都有用例时，显式选择套件只会运行属于所请求 profile 的用例。没有匹配用例的选择仍会报错。
 
@@ -540,7 +541,7 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 
 ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android 设备或模拟器。将 `BENCHMARK_ANDROID_SERIAL`
 设为其 adb 序列号，例如 `emulator-5554`；或设为逗号分隔的列表，例如
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562`，为 ADB 用例提供一个设备池；
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568,emulator-5570,emulator-5572`。
 工作流会将其作为 `ANDROID_SERIAL` 传给 runner。池中的每台设备都必须是独立的模拟器，且具有与单台设备相同的系统镜像，
 以及相同的 root、Aico App 和 SystemUI 就绪状态。当 `adb` 不在 runner 的 `PATH` 中时，工作流会使用
 `<sdk>/platform-tools/adb`，其中 `<sdk>` 是可选的 `BENCHMARK_ANDROID_SDK_DIR` 变量，默认为 `~/android-sdk`。
@@ -581,9 +582,19 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 同样会运行两种变体。基线变体会在开始前停止任何残留的配套 App，并在没有 Phone Bridge 连接的情况下使用 ADB 环境。
 连接变体会在每个任务的 Agent 上建立 Phone Bridge，同时仍由 ADB 提供截图和输入。两种变体都会保留任务准备好的屏幕；
 连接变体不会在任务 setup 之后将配套 App 切到前台。
-每个 ADB 用例在整个运行期间从设备池租用设备，因此不会有两个用例共享同一个模拟器。用例在目录中的 `max_concurrency`
-是它最多租用的设备数，每台设备一个任务；配置的设备较少时它会使用更少的设备。Aico App 用例始终使用一台设备。
-用例按先到先得的方式获取设备，需要设备最多的用例优先申请。
+CI 在调度前统一查询 Docker 网桥的网关地址，超时后再试一次。查询持续失败时只影响 ADB 套件，
+模拟器仍可用于门禁重试。
+每次执行可运行的 ADB 任务时，runner 都从作业共享池租用一台空闲模拟器。上一个任务停止 Agent、
+释放路由并关闭 ADB 桥接服务后，任意套件的任务都可以使用该设备。ADB 目录中的 `max_concurrency`
+仅适用于单独执行 `ci.run_case`。CI 在每次执行的指标中用 `adb_serial` 和 `adb_wait_seconds`
+记录设备序列号和等待时长。报告仍按套件生成。
+启动 Agent 前，worker 会唤醒模拟器，发送 Home 键并检查截图。遇到短暂异常时最多重试两次。
+如果设备持续黑屏或无响应，作业会隔离该设备，门禁重试也会跳过它。尚未执行的任务可以改派到
+其他设备，被隔离的序列号记录在 `adb_quarantined_serials` 中。如果任务结束时截图全黑，
+worker 会在释放设备前再次检查主屏幕，并保留已完成的任务结果。
+如果配套 App 启动两次仍未连接，CI 可以将尚未开始的任务改派到另一台设备一次。
+原设备序列号记录在 `adb_bridge_startup_failed_serial` 中。清理成功后，该设备仍可执行原生任务。
+已经进入评分流程的任务不会重跑。
 
 配套 App 只有在绑定到一个可路由到开发板子网的 USB 或以太网 Android Network 之后，才能访问开发板，而模拟器两者都没有。
 在前台，没有这种绑定时 App 会拒绝打开 WebSocket；在后台，其前台服务（FGS）只会通过该网络轮询 HTTP 命令队列。
@@ -592,13 +603,15 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 1. runner 分别检查 `android.hardware.ethernet` 特性及其静态 `eth1` 配置（`192.168.42.2/24`）。
    如果缺少该特性，它会 bind-mount 一份添加了该特性的 `/vendor/etc/permissions` 副本。
    如果已存储的配置不同，它会安装基准测试配置。任一变更都会触发一次 Android 框架重启，以便 EthernetService
-   加载配置。bind mount 在重启后会丢失，因此两项检查在每次 Bridge 运行时都会执行。
+   加载配置。bind mount 在重启后会丢失。CI 在设备接收首个任务前配置以太网，同时最多重启两台设备的
+   Android 框架。每台模拟器能响应按键、返回界面层级并显示非全黑画面后，就能加入设备池。
+   如果框架重启后界面检查失败，CI 会再重启框架并检查一次。如果只有以太网配置失败，设备仍可执行原生任务。
 2. 它添加一对 veth：`eth1` 及其对端 `aicobd`（`192.168.42.1/24`），Android 会将其配置为一个以太网网络。
    App 将其开发板客户端绑定到该网络。发往 `192.168.42.1:8080` 的请求仍会通过已有的 iptables DNAT 规则和
    `adb reverse` 到达任务 Agent。
 3. 后台任务会等待 Agent 报告 `fgs_bridge_enabled=true`，否则 setup 失败，而不是悄悄回退到 ADB 文本输入。
-   运行结束时 runner 会删除这对 veth。CI 在终止超时的 runner 后，也会在父用例的清理步骤中删除它，
-   赶在另一个用例使用共享模拟器之前。工作流中始终运行的清理步骤为作业取消提供了进一步的兜底。
+   在 CI 中，runner 会在归还设备之前删除这对 veth。如果 worker 异常退出或清理失败，作业会隔离该设备，
+   门禁重试时也会保持隔离。所有用例结束后，工作流会清理残留路由。
 
 `eth1` 存在期间，Android 会优先将其作为默认网络，因此模拟器无法访问互联网。“设置”文本编辑和 Aico App
 能力任务不需要互联网，而不含 Bridge 任务的运行永远不会创建该链路。
@@ -609,8 +622,8 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 套件哈希不同的历史运行不构成受控的 Bridge 对比。
 
 `aico_app/android_bridge_capabilities_v1.json` 是连接状态下的 Aico App 套件。它测试的是 Bridge 专有的 API，
-而不是作为无 Bridge 的对比工作负载。它明确地在配套 App 处于前台时开始其任务。它在已 root 的 Android 模拟器上用一个
-Agent worker 运行，逐个任务检查 Phone Bridge 连接，覆盖剪贴板往返、按语义打开 App 和 URL、日历创建/查询/删除、
+而不是作为无 Bridge 的对比工作负载。它明确地在配套 App 处于前台时开始其任务。每个任务使用一台已 root 的 Android 模拟器
+和独立的 Agent，检查 Phone Bridge 连接，覆盖剪贴板往返、按语义打开 App 和 URL、日历创建/查询/删除、
 通讯录创建/查询/更新、本地通知，以及单行和多行 Unicode 文本输入。写入类任务使用保留的 fixture
 （`AidenBridgeBenchmark` 本地日历、`AidenBridgeBenchmarkContact` 联系人，以及发给 `+12025550147` 的信息草稿）。
 runner 在每个写入任务前后（包括失败时）只删除这些 fixture。每个任务的 ADB setup 只会让模拟器回到主屏幕，而“信息”会在下次打开时
@@ -634,10 +647,36 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 仅运行 MobileGym 的作业会在构建守护进程镜像前检查容量。混合作业中，如果容量检查失败，
 MobileGym 用例会标记为环境失败，整批结果显示未完成，其他用例仍会运行。
 门禁重试中如果包含 MobileGym 任务，工作流会再次检查容量。
-基于设备的用例不占用这些槽位，会立即开始，因为它们通常处于关键路径上：ADB 用例只等待 Android 池中的空闲设备，
-外部硬件用例共享一把互斥锁以避免设备/桥接争用。需要设备最多的设备用例优先申请；数量相同时按目录顺序决定，
-因此目录把耗时最长的单设备用例排在最前。在有五个模拟器时，`adb_android_builtin_apps` 使用三个，其余每个 ADB 用例各使用一个，
-因此 ADB 用例大约 20 分钟即可完成，而不是在一个模拟器上依次运行所需的 67 分钟。
+
+默认情况下，Benchmark CI 为每台 ADB 模拟器和每个 MobileGym 槽位保留一个已停止的 Agent 容器及其独立网络。
+每次尝试都启动新的进程树，使用新的控制令牌、任务路由、只读配置和单独的日志。容器根文件系统只读。
+容器停止时，Docker 会丢弃临时文件、用户主目录和工作目录中的内容。worker 确认容器已停止且日志采集结束后，
+才允许下一个任务复用容器。手机重置与任务环境检查照常执行。将仓库变量 `BENCHMARK_CI_REUSE_AGENTS` 设为
+`0` 可恢复每次尝试单独创建 Compose 项目的方式。独立 CLI 和 WebUI 的行为不变。
+
+每个 worker 的 `runner.log` 用 `reused` 区分首次启动和后续复用。`start_elapsed` 记录从为槽位准备配置到
+容器端口发布的时间。`setup_elapsed` 包含这段时间，以及准备 worker 配置、等待 Agent 就绪和检查时钟的时间。
+停止耗时单独记录。
+
+CI 最多同时运行 16 个 isolated 和 MobileGym 用例。runner 优先启动预计需要更多串行批次的 isolated 用例。
+批次数按选中任务的执行次数除以 worker 并发数向上取整，批次数相同则保留矩阵顺序。
+如果剩余的 Agent 网络数量不足以启动下一个用例，较小的用例可以先运行。报告仍按矩阵顺序排列。
+
+每个 Agent 使用独立的 Compose 网络。工作流在这台 runner 上将 `BENCHMARK_CI_PHONE_SUBNET` 设为
+`10.253.240.0/24`。启用容器复用后，runner 会先检查主机路由与 Docker 网络，再为每台 ADB 模拟器和每个
+MobileGym 槽位分配独立的 `/29` 子网。isolated 用例和外部硬件可以使用 Docker 自动分配的地址池。
+如果网段冲突或查询失败，所有用例共用自动地址池。地址紧张时，调度器会限制 MobileGym 并发，尽量给 isolated
+用例留出空间。首次执行和门禁重试都通过 `--max-agents` 传入自动网络预算，按 29 减去已有的自定义网桥数计算。
+主机的局域网路由或 Docker 地址池发生变化时，需要重新核对两个地址范围。
+
+runner 需要运行用户级 systemd 管理器。每轮执行使用独立的 scope，取消时先停止 worker，再清理对应的容器与网络。
+工作流启动时通过 GitHub Actions API 查询历史运行的状态，在统计可用网络前清理已结束运行的残留 scope 和
+Compose 资源，包括已取消的运行。仍在运行的任务以及无法确认归属或状态的资源都会保留。
+
+ADB 用例使用独立的设备池，外部硬件用例共享一把互斥锁。
+当十台模拟器通过健康检查时，五个用例合计最多可以同时运行十个 Android 任务。
+一个套件可以使用所有空闲模拟器。通过健康检查的设备较少时，总并发上限随之降低。
+
 每次运行在其用例结束后会立即发布到 Langfuse（此时后续用例仍在运行），并被标记为已发布。用例结束后的独立发布步骤只发布没有该标记的运行，
 例如发布失败的运行，或用例步骤被中断后的所有运行。
 每个已完成的运行都会上传一个保留 14 天的诊断包，其中包含 manifest、指标、结果、摘要、HTML 报告、套件快照、

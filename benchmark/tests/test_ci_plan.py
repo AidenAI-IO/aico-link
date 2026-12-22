@@ -505,7 +505,11 @@ def test_ci_allows_complete_run_with_judge_error_or_timeout(
     assert _incomplete_run_reasons(1, manifest) == ["report_missing"]
 
 
-def test_ci_flags_invalid_start_state_without_conflating_agent_failures(tmp_path: Path) -> None:
+@pytest.mark.parametrize("metrics, reason", [
+    ({"preconditions_passed": False}, "invalid_preconditions=1"),
+    ({"adb_pool_error": "interrupted"}, "adb_pool_errors=1"),
+])
+def test_ci_flags_invalid_start_state_without_conflating_agent_failures(tmp_path, metrics, reason):
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"totals": {"tasks": 2, "passed": 0, "failed": 1,
                                                "skipped": 1, "judge_error": 0, "timeout": 0}}))
@@ -513,10 +517,10 @@ def test_ci_flags_invalid_start_state_without_conflating_agent_failures(tmp_path
         json.dumps({"task_id": "agent-failure", "attempt": 1, "status": "failed",
                     "metrics": {"agent_eligible": True}}) + "\n"
         + json.dumps({"task_id": "bad-setup", "attempt": 1, "status": "skipped",
-                      "metrics": {"agent_eligible": False, "preconditions_passed": False}}) + "\n"
+                      "metrics": {"agent_eligible": False, **metrics}}) + "\n"
     )
     _write_generated_reports(tmp_path)
-    assert "invalid_preconditions=1" in _incomplete_run_reasons(0, manifest)
+    assert reason in _incomplete_run_reasons(0, manifest)
     assert _effective_exit_code(0, manifest) == 1
 
 
