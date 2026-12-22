@@ -148,6 +148,12 @@ Example:
 }
 ```
 
+The status also has `companion: {"known": bool, "connected_apps": [...]}`: the
+last `connected_apps` and whether the App has reported them. These facts are
+persisted in `<config_dir>/phone-bridge/companion.json`, so they survive an Agent
+restart. They are cleared when the HID connection ends or a different phone
+connects.
+
 The board writes the latest complete environment to the `environment` field of
 `GET /api/phone-bridge/status`, and keeps `app_state`, `return_entry`,
 `return_entry_available`, `pip_bridge_enabled`, and `fgs_bridge_enabled` for
@@ -584,6 +590,7 @@ Send local notification.
 - `schedule_at` (optional): Scheduled send time (RFC3339), send immediately if not filled
 - `sound` (optional): Whether to play sound. The board always sends this field; `bridge_notification` sends `false` unless the call sets `sound: true`
 - `badge` (optional): App badge number (iOS)
+- `feed_ids` (optional): IDs of the [proactive feed](proactive-feed.md) items the notification announces. The App opens the item, or the feed for several, when the notification is tapped.
 
 **iOS implementation**: Uses `UNUserNotificationCenter` to send local notification, requires user authorization.
 **Android implementation**: Uses `NotificationManager` and `AlarmManager` (scheduled), Android 13+ requires `POST_NOTIFICATIONS` permission.

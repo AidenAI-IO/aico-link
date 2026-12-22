@@ -54,6 +54,7 @@ load boundary; Config Web writes only the grouped paths below.
 6. **Memory Settings**:
    - Screen Memory Retention: `[memory_settings.screen].screen_memory_ttl`
    - Notification Memory: `[memory_settings.notification]` and expiration policies
+   - Proactive Feed: `[memory_settings.proactive_feed]` switch, notification frequency and phone data sources
    - Reset Conversation: Handled through Config Web UI
 
 7. **Storage Settings**:
@@ -101,6 +102,7 @@ creating another top-level section.
 - [`[advanced_settings.hardware.frame_service]`](#advanced_settingshardwareframe_service)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` and `[voice_settings.classic.tts]`](#voice_settingsclassicstt-and-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -244,6 +246,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[advanced_settings.hardware.frame_service]`: whether Frame Service keeps capture STREAMON between screenshots
 - `[memory_settings.screen]`: GPIO capture and Screen Memory retention
 - `[memory_settings.notification]`: notification retention and expiration policies
+- `[memory_settings.proactive_feed]`: proactive feed switch, notification frequency and phone data sources
 - `[advanced_settings.log]`: LLM HTTP log retention
 - `[advanced_settings.runtime.ota]`: optional GitHub download proxy URL
 - `[basic_settings.device]`: device_type
@@ -1163,6 +1166,31 @@ for both task reports and voice notifications, without another user turn.
 | Field | Default | Description |
 | --- | --- | --- |
 | `keep_streamon` | `false` | When `true`, Frame Service keeps capture STREAMON between screenshots and discards 6 warm-up frames for each request. When `false`, it pauses between screenshots and uses 0 warm-up frames. |
+
+## `[memory_settings.proactive_feed]`
+
+The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items, each also notified on the phone.
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Run evaluations and send notifications. `false` keeps existing items. |
+| `notification_frequency` | `medium` | `high`: at least 15 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. |
+| `sources.calendar` | `true` | Read the next 48 hours of calendar events |
+| `sources.location` | `false` | Read the current city and district |
+| `sources.health` | `false` | Read a daily health summary in the full evaluation |
+
+A source is read only when the companion App also reports it in `connected_apps`. Config Web shows source toggles only for those sources. A PC agent offers only `enabled`.
 
 ## `[memory_settings.notification]`
 

@@ -1,0 +1,600 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"aico-agent/internal/feed"
+	"aico-agent/internal/routines"
+)
+
+type feedTestClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *feedTestClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *feedTestClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.at = c.at.Add(d)
+	c.mu.Unlock()
+}
+
+type fakeFeedSystem struct {
+	mu       sync.Mutex
+	saved    []time.Time
+	cancels  int
+	handlers map[string]func(routines.Routine)
+}
+
+func (f *fakeFeedSystem) HandleSystem(owner string, fn func(routines.Routine)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.handlers == nil {
+		f.handlers = map[string]func(routines.Routine){}
+	}
+	f.handlers[owner] = fn
+}
+
+func (f *fakeFeedSystem) SaveSystem(_ context.Context, owner string, at time.Time) (routines.Routine, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saved = append(f.saved, at)
+	return routines.Routine{Owner: owner, RunAt: at}, nil
+}
+
+func (f *fakeFeedSystem) CancelSystem(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels++
+	return nil
+}
+
+func (f *fakeFeedSystem) lastSaved() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.saved) == 0 {
+		return time.Time{}
+	}
+	return f.saved[len(f.saved)-1]
+}
+
+type fakeFeedNotifier struct {
+	mu        sync.Mutex
+	status    PhoneBridgeStatus
+	available bool
+	sendErr   error
+	sent      []feedNotification
+}
+
+func (f *fakeFeedNotifier) Status() PhoneBridgeStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status
+}
+
+func (f *fakeFeedNotifier) RouteAvailable(context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.available
+}
+
+func (f *fakeFeedNotifier) Send(_ context.Context, n feedNotification) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.sendErr != nil {
+		return f.sendErr
+	}
+	f.sent = append(f.sent, n)
+	return nil
+}
+
+func (f *fakeFeedNotifier) OnAvailabilityChange(func()) {}
+
+type feedHarness struct {
+	t        *testing.T
+	service  *proactiveFeedService
+	store    *feed.Store
+	clock    *feedTestClock
+	cfg      Config
+	material func() *feedMaterial
+	evaluate func(context.Context, *feedAgentRun) error
+	evals    int
+	system   *fakeFeedSystem
+	notifier *fakeFeedNotifier
+}
+
+func newFeedHarness(t *testing.T) *feedHarness {
+	t.Helper()
+	dir := t.TempDir()
+	clock := &feedTestClock{at: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)}
+	store, err := feed.Open(dir, clock.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &feedHarness{t: t, store: store, clock: clock, system: &fakeFeedSystem{}, notifier: &fakeFeedNotifier{available: true}}
+	h.cfg.Timezone = "UTC"
+	h.material = func() *feedMaterial { return &feedMaterial{newReasons: []string{"conversation"}} }
+	h.evaluate = func(context.Context, *feedAgentRun) error { return nil }
+	service := newProactiveFeedService(dir, store)
+	service.now = clock.now
+	service.config = func() Config { return h.cfg }
+	service.gate = &foregroundGate{}
+	service.gather = func(context.Context, Config, feedCollectRequest) (*feedMaterial, error) {
+		m := h.material()
+		if m.cursors == nil {
+			m.cursors, m.records, m.signatures = map[string]string{"f": "c"}, map[string]string{}, map[string]string{}
+		}
+		return m, nil
+	}
+	service.evaluate = func(ctx context.Context, work *feedAgentRun) error {
+		h.evals++
+		return h.evaluate(ctx, work)
+	}
+	service.system = h.system
+	service.notifier = h.notifier
+	h.service = service
+	t.Cleanup(service.stop)
+	return h
+}
+
+func (h *feedHarness) state() feed.RunState {
+	h.t.Helper()
+	state, err := feed.LoadState(h.service.dir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return state
+}
+
+func (h *feedHarness) saveState(state feed.RunState) {
+	h.t.Helper()
+	if err := feed.SaveState(h.service.dir, state); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func stagedFeedItem(title string) feed.Item {
+	return feed.Item{Title: title, Body: "body of " + title, Sources: []feed.Source{{Type: feed.SourceMemory, Ref: "mem_1"}}}
+}
+
+func TestProactiveFeedSkipsTickWithoutNewMaterial(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
+	h.material = func() *feedMaterial { return &feedMaterial{} }
+	if h.service.evaluateOnce(context.Background()) {
+		t.Fatal("reported preemption")
+	}
+	if h.evals != 0 {
+		t.Fatalf("model called %d times without new material", h.evals)
+	}
+	state := h.state()
+	if !state.LastTickAt.Equal(now) || state.Cursors["f"] != "c" {
+		t.Fatalf("state = %+v, want tick recorded and progress kept", state)
+	}
+}
+
+func TestProactiveFeedFullEvaluationRunsWithoutNewMaterial(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-25 * time.Hour)})
+	h.material = func() *feedMaterial { return &feedMaterial{} }
+	var trigger string
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		trigger = work.trigger
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if h.evals != 1 || trigger != feedTriggerDaily {
+		t.Fatalf("evals = %d trigger = %q, want one daily evaluation", h.evals, trigger)
+	}
+	if state := h.state(); !state.LastFullEvalAt.Equal(now) || !state.LastEvalAt.Equal(now) {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestProactiveFeedCommitsStagedItemsAndRecheck(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour), Failures: 2, FailedMaterial: "old"})
+	recheck := now.Add(time.Hour)
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.staged = []feed.Item{stagedFeedItem("Trip"), stagedFeedItem("Parcel")}
+		work.recheck = recheck
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	items, _ := h.store.List(10, "")
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	if items[0].Trigger != feedTriggerScheduled || items[0].RunID == "" {
+		t.Fatalf("item provenance = %q/%q", items[0].Trigger, items[0].RunID)
+	}
+	state := h.state()
+	if !state.RecheckAt.Equal(recheck) || state.Failures != 0 || state.FailedMaterial != "" || state.Cursors["f"] != "c" {
+		t.Fatalf("state = %+v", state)
+	}
+	if !state.NextEvalAt(now).Equal(recheck) {
+		t.Fatalf("next evaluation = %s, want recheck %s", state.NextEvalAt(now), recheck)
+	}
+}
+
+func TestProactiveFeedUnconfirmedRunCommitsNothing(t *testing.T) {
+	h := newFeedHarness(t)
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.staged = []feed.Item{stagedFeedItem("Trip")}
+		return errMemoryTaskUnconfirmed
+	}
+	h.service.evaluateOnce(context.Background())
+	if items, _ := h.store.List(10, ""); len(items) != 0 {
+		t.Fatalf("unconfirmed run published %d items", len(items))
+	}
+	state := h.state()
+	if state.Failures != 1 || state.FailedMaterial == "" || state.Cursors != nil {
+		t.Fatalf("state = %+v, want one counted failure and no progress", state)
+	}
+}
+
+func TestProactiveFeedDropsMaterialAfterRepeatedFailures(t *testing.T) {
+	h := newFeedHarness(t)
+	h.evaluate = func(context.Context, *feedAgentRun) error { return errMemoryTaskUnconfirmed }
+	for range feedMaxFailures {
+		h.clock.add(feed.TickInterval)
+		h.service.evaluateOnce(context.Background())
+	}
+	if h.state().Failures != feedMaxFailures {
+		t.Fatalf("failures = %d", h.state().Failures)
+	}
+	h.clock.add(feed.TickInterval)
+	h.service.evaluateOnce(context.Background())
+	if h.evals != feedMaxFailures {
+		t.Fatalf("evals = %d, want the failing material not evaluated again", h.evals)
+	}
+	if state := h.state(); state.Failures != 0 || state.Cursors["f"] != "c" {
+		t.Fatalf("state = %+v, want the material dropped", state)
+	}
+}
+
+func TestProactiveFeedOutageRetriesSoonWithoutCountingFailure(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.evaluate = func(context.Context, *feedAgentRun) error { return errors.New("connection refused") }
+	h.service.evaluateOnce(context.Background())
+	state := h.state()
+	if state.Failures != 0 || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+		t.Fatalf("state = %+v", state)
+	}
+}
+
+func TestProactiveFeedForegroundPreemptsAndRestartsEvaluation(t *testing.T) {
+	h := newFeedHarness(t)
+	gate := h.service.gate
+	started := make(chan struct{}, 2)
+	h.evaluate = func(ctx context.Context, work *feedAgentRun) error {
+		started <- struct{}{}
+		if h.evals == 1 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		work.staged = []feed.Item{stagedFeedItem("Trip")}
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		h.service.runEvaluation(context.Background())
+		close(done)
+	}()
+	<-started
+	gate.begin()
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-started:
+		t.Fatal("evaluation restarted during foreground work")
+	default:
+	}
+	gate.end()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("evaluation did not finish after the foreground ended")
+	}
+	if h.evals != 2 || h.state().Failures != 0 {
+		t.Fatalf("evals = %d failures = %d", h.evals, h.state().Failures)
+	}
+	if items, _ := h.store.List(10, ""); len(items) != 1 {
+		t.Fatalf("items = %d", len(items))
+	}
+}
+
+func TestProactiveFeedClearDuringEvaluationDiscardsResult(t *testing.T) {
+	h := newFeedHarness(t)
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		if err := h.service.Clear(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		work.staged = []feed.Item{stagedFeedItem("Trip")}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if items, _ := h.store.List(10, ""); len(items) != 0 {
+		t.Fatalf("cleared feed got %d items", len(items))
+	}
+	if state := h.state(); state.Cursors != nil || !state.LastTickAt.Equal(h.clock.now()) {
+		t.Fatalf("state = %+v, want the cleared state", state)
+	}
+}
+
+func TestProactiveFeedRescheduleArmsEarliestWakeUp(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now})
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.TickInterval)) {
+		t.Fatalf("wake-up = %s, want next tick", got)
+	}
+	notify := now.Add(time.Hour)
+	item := stagedFeedItem("Trip")
+	item.NotifyAt = notify
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(notify) {
+		t.Fatalf("wake-up = %s, want notification time", got)
+	}
+	saves := len(h.system.saved)
+	h.service.reschedule()
+	if len(h.system.saved) != saves {
+		t.Fatal("an unchanged wake-up was saved again")
+	}
+	h.cfg.ProactiveFeed.Enabled = boolPtr(false)
+	h.service.step()
+	if h.system.cancels == 0 {
+		t.Fatal("disabling the feed kept the wake-up")
+	}
+}
+
+func TestProactiveFeedDeliversInAppWhenForeground(t *testing.T) {
+	h := newFeedHarness(t)
+	h.notifier.status = PhoneBridgeStatus{Connected: true, AppState: "active"}
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	items, _ := h.store.List(10, "")
+	if items[0].Notification.Status != feed.NotifyInApp || len(h.notifier.sent) != 0 {
+		t.Fatalf("notification = %+v sent = %d", items[0].Notification, len(h.notifier.sent))
+	}
+	if h.state().Delivery.Count != 1 {
+		t.Fatal("in-app delivery not counted")
+	}
+}
+
+func TestProactiveFeedMergesDueItemsIntoOneNotification(t *testing.T) {
+	h := newFeedHarness(t)
+	for _, title := range []string{"Trip", "Parcel"} {
+		if _, err := h.store.Publish(stagedFeedItem(title)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || len(h.notifier.sent[0].IDs) != 2 || !strings.HasPrefix(h.notifier.sent[0].Body, "2 new updates") {
+		t.Fatalf("sent = %+v", h.notifier.sent)
+	}
+	items, _ := h.store.List(10, "")
+	for _, item := range items {
+		if item.Notification.Status != feed.NotifySent {
+			t.Fatalf("notification = %+v", item.Notification)
+		}
+	}
+}
+
+func TestProactiveFeedFrequencyDefersAndSkipsExpiring(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Day: "2026-12-21", Count: 1, LastAt: now.Add(-time.Hour)}})
+	later := stagedFeedItem("Later")
+	soon := stagedFeedItem("Soon")
+	expires := now.Add(30 * time.Minute)
+	soon.ExpiresAt = &expires
+	for _, item := range []feed.Item{later, soon} {
+		if _, err := h.store.Publish(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 0 {
+		t.Fatal("sent within the medium frequency gap")
+	}
+	items, _ := h.store.List(10, "")
+	for _, item := range items {
+		switch item.Title {
+		case "Later":
+			if item.Notification.Status != feed.NotifyPending || !item.NotifyAt.Equal(now.Add(time.Hour)) {
+				t.Fatalf("later = %+v at %s", item.Notification, item.NotifyAt)
+			}
+		case "Soon":
+			if item.Notification.Status != feed.NotifySkipped {
+				t.Fatalf("soon = %+v", item.Notification)
+			}
+		}
+	}
+}
+
+func TestProactiveFeedWithoutRouteStaysPendingUntilAvailable(t *testing.T) {
+	h := newFeedHarness(t)
+	h.notifier.available = false
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if !h.service.routeBlocked {
+		t.Fatal("route not marked blocked")
+	}
+	items, _ := h.store.List(10, "")
+	if items[0].Notification.Status != feed.NotifyPending {
+		t.Fatalf("notification = %+v", items[0].Notification)
+	}
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(h.clock.now()) {
+		t.Fatalf("wake-up = %s, want the evaluation, not the blocked notification", got)
+	}
+}
+
+func TestProactiveFeedAppRejectionMarksFailed(t *testing.T) {
+	h := newFeedHarness(t)
+	h.notifier.sendErr = &bridgeAppError{code: "permission_denied", message: "notifications off"}
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	items, _ := h.store.List(10, "")
+	if items[0].Notification.Status != feed.NotifyFailed {
+		t.Fatalf("notification = %+v", items[0].Notification)
+	}
+}
+
+func TestProactiveFeedRefreshRevisesBeforeSending(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		item.Title, item.Body = "Weather changed", "rain from 15:00"
+		return item, true, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || h.notifier.sent[0].Title != "Weather changed" {
+		t.Fatalf("sent = %+v", h.notifier.sent)
+	}
+	items, _ := h.store.List(10, "")
+	if items[0].Body != "rain from 15:00" {
+		t.Fatalf("stored body = %q", items[0].Body)
+	}
+}
+
+func TestComposeFeedNotification(t *testing.T) {
+	health := stagedFeedItem("Sleep was short this week")
+	health.Sources = []feed.Source{{Type: feed.SourceHealth}}
+	if n := composeFeedNotification([]feed.Item{health}, "en"); n.Title != proactiveNotificationTitle || n.Body != health.Title {
+		t.Fatalf("health notification = %+v", n)
+	}
+	long := stagedFeedItem("Trip")
+	long.Body = strings.Repeat("x", 500)
+	if n := composeFeedNotification([]feed.Item{long}, "en"); n.Title != "Trip" || len([]rune(n.Body)) != proactiveNotificationBodyRunes {
+		t.Fatalf("single notification = %+v", n)
+	}
+	n := composeFeedNotification([]feed.Item{stagedFeedItem("A"), stagedFeedItem("B")}, "zh-CN")
+	if n.Body != "2 条新动态：A；B" || len(n.IDs) != 2 {
+		t.Fatalf("digest = %+v", n)
+	}
+}
+
+func TestProactiveFeedClearItemsKeepsProgress(t *testing.T) {
+	h := newFeedHarness(t)
+	h.saveState(feed.RunState{Cursors: map[string]string{"f": "kept"}, LastTickAt: h.clock.now()})
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.service.ClearItems(); err != nil {
+		t.Fatal(err)
+	}
+	if items, _ := h.store.List(10, ""); len(items) != 0 {
+		t.Fatalf("items = %d", len(items))
+	}
+	if h.state().Cursors["f"] != "kept" {
+		t.Fatal("clearing items reset the evaluation progress")
+	}
+	if got := h.store.Dismissed(); len(got) != 1 || got[0].Title != "Trip" {
+		t.Fatalf("dismissed = %+v, want the cleared item remembered", got)
+	}
+}
+
+func TestProactiveFeedShowsDismissedItemsToEvaluator(t *testing.T) {
+	h := newFeedHarness(t)
+	expires := h.clock.now().Add(48 * time.Hour)
+	trip := stagedFeedItem("Beijing trip")
+	trip.DedupeKey, trip.ExpiresAt = "trip:beijing", &expires
+	published, err := h.store.Publish(trip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.Delete(published.ID); err != nil {
+		t.Fatal(err)
+	}
+	var dismissed []feedDismissedSummary
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		dismissed = work.material.Dismissed
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if len(dismissed) != 1 || dismissed[0].DedupeKey != "trip:beijing" || dismissed[0].Title != "Beijing trip" {
+		t.Fatalf("dismissed material = %+v", dismissed)
+	}
+}
+
+func TestProactiveFeedWaitsForPhoneBeforeReadingIt(t *testing.T) {
+	h := newFeedHarness(t)
+	h.notifier.available = false
+	h.service.phoneWanted = func(Config, bool) bool { return true }
+	h.service.routePoll = time.Millisecond
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		h.notifier.mu.Lock()
+		h.notifier.available = true
+		h.notifier.mu.Unlock()
+	}()
+	var routeAtGather bool
+	h.service.gather = func(ctx context.Context, _ Config, _ feedCollectRequest) (*feedMaterial, error) {
+		routeAtGather = h.notifier.RouteAvailable(ctx)
+		return &feedMaterial{newReasons: []string{"conversation"}, cursors: map[string]string{}, records: map[string]string{}, signatures: map[string]string{}}, nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if !routeAtGather {
+		t.Fatal("material was gathered before the phone reconnected")
+	}
+}
+
+func TestProactiveFeedDoesNotWaitWithoutPhoneSources(t *testing.T) {
+	h := newFeedHarness(t)
+	h.notifier.available = false
+	h.service.phoneWanted = func(Config, bool) bool { return false }
+	h.service.routeWait = time.Hour
+	done := make(chan struct{})
+	go func() {
+		h.service.evaluateOnce(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("evaluation waited for the phone although no phone source is wanted")
+	}
+}
+
+func TestProactiveFeedWithoutNotifierDoesNotWakeForNotifications(t *testing.T) {
+	h := newFeedHarness(t)
+	h.service.notifier = nil
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now})
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.TickInterval)) {
+		t.Fatalf("wake-up = %s, want the next tick only", got)
+	}
+}

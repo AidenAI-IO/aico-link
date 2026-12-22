@@ -43,6 +43,9 @@ type FilesystemMemoryPlane struct {
 	// afterNotificationMemory runs after notifications are processed on
 	// request, so derived memory can follow without waiting for idle.
 	afterNotificationMemory func(context.Context)
+	// foreground tracks foreground runs and live voice sessions for
+	// background work outside the memory worker, such as the proactive feed.
+	foreground foregroundGate
 }
 
 type MemoryRetrieveRequest struct {
@@ -334,6 +337,7 @@ func (p *FilesystemMemoryPlane) MemoryTaskStarted() {
 	if p == nil {
 		return
 	}
+	p.foreground.begin()
 	p.memoryWorkerMu.RLock()
 	worker := p.memoryWorker
 	p.memoryWorkerMu.RUnlock()
@@ -346,12 +350,22 @@ func (p *FilesystemMemoryPlane) MemoryTaskFinished() {
 	if p == nil {
 		return
 	}
+	p.foreground.end()
 	p.memoryWorkerMu.RLock()
 	worker := p.memoryWorker
 	p.memoryWorkerMu.RUnlock()
 	if worker != nil {
 		worker.TaskFinished()
 	}
+}
+
+// Foreground returns the gate that background work waits on and is
+// preempted by.
+func (p *FilesystemMemoryPlane) Foreground() *foregroundGate {
+	if p == nil {
+		return nil
+	}
+	return &p.foreground
 }
 
 // NotifyMemory wakes the shared worker's idle timer without polling. It is

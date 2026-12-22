@@ -74,6 +74,8 @@ func ParseConfigValidationErrors(err error) []ConfigValidationError {
 		field = firstConfigField(errMsg, "ota.")
 	case strings.Contains(errMsg, "voice_notifications."):
 		field = firstConfigField(errMsg, "voice_notifications.")
+	case strings.Contains(errMsg, "proactive_feed."):
+		field = firstConfigField(errMsg, "proactive_feed.")
 	case strings.Contains(errMsg, "input_mode"):
 		field = "input_mode"
 	case strings.Contains(errMsg, "hid.keyboard_layout"), strings.Contains(errMsg, "keyboard_layout"):

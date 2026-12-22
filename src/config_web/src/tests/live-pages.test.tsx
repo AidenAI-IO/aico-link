@@ -780,7 +780,12 @@ describe('live React views', () => {
       fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
       expect(screen.queryByRole('dialog')).toBe(null);
       expect(view.container.querySelector('[data-action="reset-memory"]')).toBeTruthy();
-      expect(screen.queryByRole('switch')).toBe(null);
+      // Screen memory is a board feature; the PC agent offers only the
+      // proactive feed switch, without phone-bound frequency or sources.
+      expect(screen.queryByRole('switch', { name: '屏幕记忆' })).toBe(null);
+      expect(screen.getByRole('switch', { name: '主动动态' })).toBeTruthy();
+      expect(screen.queryByText('通知频率')).toBe(null);
+      expect(screen.queryByText('可使用的手机数据')).toBe(null);
       fireEvent.click(view.container.querySelector('[data-action="open-logs"]')!);
       await act(flush);
       expect(view.container.querySelector('[data-action="export-logs"]')).toBeTruthy();

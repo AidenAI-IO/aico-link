@@ -1,0 +1,204 @@
+---
+sidebar_position: 20
+---
+
+# Proactive Feed
+
+The proactive feed is a background task that looks for things the Agent can move forward for the user, mostly by putting information together, and publishes them as feed items. Each item can also be sent to the phone as a notification. The companion App lists the feed through the [HTTP API](#http-api).
+
+The implementation is in `internal/feed` (the store, the notification frequency policy and the run state) and `internal/agent/proactive_feed*.go` (material, evaluation, scheduling and delivery).
+
+## When an evaluation runs
+
+Evaluation runs on a schedule. It does not depend on the idle memory worker.
+
+- A regular check runs every 4 hours.
+- During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now.
+- At least once every 24 hours a **full evaluation** runs. It also reads health data, and it calls the model even when there is no new material.
+- A regular check calls the model only when there is new material or a recheck is due. Otherwise it records the check and waits for the next one.
+
+Only one evaluation runs at a time. If a foreground run or a Realtime voice session is active, the evaluation waits for it to end. If foreground work starts during an evaluation, the evaluation is cancelled, waits, and starts again. This cancellation does not count as a failure.
+
+An evaluation commits only when the model ends with `DONE`. A run that is not confirmed publishes nothing. If the same material fails definitively three times in a row, that material is dropped. An outage does not count as a failure; it schedules a recheck in 30 minutes.
+
+The next check is armed in two ways:
+
+- While the board is awake, a timer runs. It is capped at 5 minutes so that a wall-clock jump is noticed.
+- While the board sleeps, the hidden `feed` system routine sets the MCU wakeup countdown (see [Schedules and Routines](schedules-and-routines.md#system-routines)).
+
+After waking, every step re-checks against the wall clock.
+
+## Material
+
+Each evaluation sees the following:
+
+| Material | Scope | Counts as new |
+| --- | --- | --- |
+| Conversation | The conversation after the feed's own cursor, in order: the user's messages and the assistant's text replies, each reply shortened to 300 characters. Tool calls are left out. It keeps the latest 40 user messages with the replies between them. This is the voice conversation in Realtime mode. Compaction summaries, scheduled-task prompts and the replies to them are skipped. The replies show what was already answered or done, and let the evaluation reuse what the assistant found. | Only a new user message |
+| `user.md`, `now.md` | Full text | When either changed |
+| Saved memories | Records added or revised since the last evaluation, at most 30 | Yes |
+| Notification facts | Facts written by [Notification Memory](notification-context-memory.md) that are new, or that expire within 48 hours | When new or revised |
+| Calendar | Events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
+| Location | A coarse fix (`location_get`), reduced to city and district | When the city changed |
+| Health | Full evaluation only: 7 days of daily sleep, steps, workouts and resting heart rate, plus the latest weight and its 30-day change (`health_query`, two calls) | Never |
+| Existing items | The newest 20 live feed items | — |
+
+The board reads phone data itself; the model has no phone tools. A phone source is read only when both of these hold:
+
+- The App reports it in `connected_apps`.
+- Its toggle in `[memory_settings.proactive_feed.sources]` is on.
+
+When an evaluation would read a phone source and the phone is not reachable, as right after a wake-up or an Agent restart, it first waits up to 60 seconds for Wi-Fi and the App to reconnect. All phone reads share a 40-second budget. They never bring the App to the foreground. A source that cannot be read over a background route, or that fails, is marked `unavailable` for this evaluation. Raw phone data is never stored: the run state keeps only hashes, used to detect changes.
+
+The App's `connected_apps` and time zone are persisted in `<config_dir>/phone-bridge/companion.json`. After an Agent restart the feed still knows which sources the user connected, before the App reports again.
+
+## Evaluation tools
+
+The evaluation runs as a silent recap task. It can use these board-side read tools when they are registered: `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper`, `weather`. It also has three feed tools:
+
+| Tool | Effect |
+| --- | --- |
+| `feed_list` | Lists live items and the items staged in this run |
+| `feed_publish` | Stages an item. An item with an existing `dedupe_key` replaces it. Zero items is normal. A run stages at most 10 items, as a guard against a runaway model; an item over the cap is rejected and a follow-up evaluation is scheduled 30 minutes later for the rest. |
+| `feed_recheck` | Requests the next evaluation, clamped to 30 minutes–4 hours |
+
+`feed_publish` rejects the following:
+
+- A citation of `calendar`, `location` or `health` when that source was not read in this run.
+- A `web` source without a URL.
+- A malformed time, or a `notify_at` that is not before `expires_at`.
+- An item over the limits: title 80 characters, body 2000, 1–10 sources.
+- A `dedupe_key` the user deleted (see [Items](#items)).
+
+### What the evaluation publishes
+
+- **Calendar events and dated plans.** Every event in the calendar snapshot, and every dated plan in memory (trip, appointment, meeting, deadline), gets an item unless the feed already has one or the user deleted it.
+- **One item per matter.** Two matters that affect each other, such as two plans at the same time, share one item.
+- **Other material.** Items from conversation, notifications and health data are published only when they save the user real work or keep them from missing something.
+
+The model prepares each item before writing it. It recalls what the user said about the matter. For a task or procedure, it searches the web for what it involves: steps, documents, where or how to do it, the deadline. When the user goes out or travels, it checks the weather. If a lookup fails, it falls back on well-established general knowledge and leaves out uncertain specifics such as amounts, dates or local rules. The body leads with when, where and the main action, because a notification shows only its start. Filler without a concrete fact is not allowed. Details the user needs to act, such as pickup codes, booking numbers, amounts and addresses, are copied exactly from the source. Items name the weekday and date instead of relative days such as "tomorrow", because a notification can arrive later than planned.
+
+Notification times follow fixed rules:
+
+- A matter that needs preparation taking time, such as buying a gift or gathering documents, is notified at 20:00 on the day the preparation should start, often two or three days ahead.
+- An all-day event or a deadline is notified at 20:00 the evening before. If that time has passed, it is notified at 08:00 on the day.
+- A timed event before noon is notified at 20:00 the evening before.
+- A later event is notified about 2 hours before it starts, or earlier when the user has to travel.
+
+An evaluation may run up to 24 model iterations within 5 minutes.
+
+## Items
+
+```json
+{
+  "id": "feed_…",
+  "created_at": "2026-12-21T10:00:00Z",
+  "updated_at": "2026-12-21T10:00:00Z",
+  "title": "Tomorrow: flight to Tokyo",
+  "body": "CA925 departs 09:40 from PVG T2…",
+  "priority": "normal",
+  "dedupe_key": "trip:2026-12-22:tokyo",
+  "sources": [{"type": "memory", "ref": "mem_123"}, {"type": "calendar", "ref": "e1"}],
+  "expires_at": "2026-12-22T12:00:00Z",
+  "notify_at": "2026-12-21T12:00:00Z",
+  "refresh_before_notify": true,
+  "notification": {"status": "pending"},
+  "trigger": "scheduled",
+  "run_id": "…"
+}
+```
+
+`trigger` is one of the following: `scheduled`, `recheck` or `daily` (a full evaluation).
+
+Items are stored in `<config_dir>/feed/items.json`, and the evaluation progress in `<config_dir>/feed/run-state.json`. These retention limits are code constants, not settings:
+
+- An item is removed when it expires.
+- An item without `expires_at` is removed 30 days after its last update.
+- The feed keeps at most 200 items.
+
+When the user deletes an item, or clears the feed, the feed remembers each deleted item (its `dedupe_key` and title) until the item would have expired, or for 30 days when it had no `expires_at`. At most 50 are kept. Evaluations see them as `dismissed_items` and are told not to publish the same matter again, and `feed_publish` rejects a deleted `dedupe_key`.
+
+Clearing the conversation history (`/api/clear`) clears the feed, the deleted-item records and the run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also cancels the `feed` routine.
+
+## Notifications
+
+Every item is notified. `notify_at` comes from the model:
+
+- It cannot be earlier than publication or later than `expires_at`.
+- Without it, the item is notified right away.
+
+Notification frequency limits how often the phone is notified:
+
+| `notification_frequency` | Rule |
+| --- | --- |
+| `high` | At least 15 minutes between notifications |
+| `medium` (default) | At least 2 hours between notifications, at most 4 per day |
+| `low` | One notification per day |
+
+The day is the local day in the device time zone. Items that become due while the frequency holds them back are merged into one notification at the next allowed time. When the daily cap is reached, the next notification waits until 08:00 local time the next day. An item that expires before its slot is marked `skipped`.
+
+Delivery outcomes:
+
+| Situation | Result |
+| --- | --- |
+| The App is in the foreground | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
+| A notification route is available | `notification_send` is sent, and the item is marked `sent`. |
+| No route | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. |
+| The App rejects the notification | The item is marked `failed` and is not retried. |
+
+A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
+
+When an item has `refresh_before_notify`, a single-item refresh runs before sending:
+
+- It re-reads the calendar and location the item cites.
+- It may revise the title and body.
+- It is limited to 2 minutes.
+- It retries an outage for up to 60 seconds.
+
+If the refresh fails, the original content is sent.
+
+The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.
+
+## HTTP API
+
+| Request | Result |
+| --- | --- |
+| `GET /api/feed?limit=20&before=<id>` | `{"items": [...], "next_before": "<id>"}`, newest first, without expired items. `limit` is 1–100. `next_before` is omitted on the last page. |
+| `GET /api/feed/{id}` | The item, or `404` |
+| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification, and keeps later evaluations from publishing it again. |
+| `DELETE /api/feed` | `204`. This removes every item and keeps later evaluations from publishing them again. Evaluation progress is kept. |
+
+The endpoints return `503` before the feed starts. Every change publishes the semantic event `feed.updated` with an empty payload; clients reload the feed.
+
+`GET /api/phone-bridge/status` includes `companion: {"known": bool, "connected_apps": [...]}`. Config Web reads it through `GET /api/proactive-feed/sources`, and clears the feed through `POST /api/proactive-feed/clear`.
+
+## Configuration
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+Setting `enabled = false` stops evaluations and wake-ups, and keeps existing items. Changes apply without a restart.
+
+In Config Web, Memory settings show these controls:
+
+- The feed switch.
+- The notification frequency, shown only when the feed is enabled.
+- A toggle for each phone source the user connected in the App. The source section is hidden when none is connected.
+- A button to clear the feed.
+
+On a PC agent, only the switch is available.
+
+## Companion App requirements
+
+- A feed page that lists the items through the HTTP API and reloads on `feed.updated`.
+- `notification_send` accepting `feed_ids`, and opening the item when the notification is tapped.
+- The phone's Do Not Disturb applied to these notifications.
+- `connected_apps` reported again soon after the user connects or disconnects data.

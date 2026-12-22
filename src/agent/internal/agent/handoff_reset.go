@@ -133,6 +133,7 @@ func (r *Runtime) clearHandoffSidecars() error {
 		filepath.Join(cfg.ConfigDir, QuickActionsFileName),
 		filepath.Join(cfg.ConfigDir, androidSearchEntriesFileName),
 		filepath.Join(cfg.ConfigDir, phoneScreenCacheFileName),
+		filepath.Join(cfg.ConfigDir, "phone-bridge"),
 		filepath.Join(cfg.ConfigDir, "memory", "skill-utg"),
 		filepath.Join(cfg.ConfigDir, "skills"),
 		filepath.Join(cfg.ConfigDir, "skill-state"),

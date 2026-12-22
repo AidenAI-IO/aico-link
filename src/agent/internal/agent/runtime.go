@@ -134,6 +134,9 @@ type Runtime struct {
 	telemetryExports        asyncRuntimeWork
 	episodeMemoryInitErr    error
 	routines                *routines.Manager
+	proactiveFeedMu         sync.Mutex
+	proactiveFeed           *proactiveFeedService
+	proactiveFeedListeners  []func()
 
 	// turnDecisionWorkerDone, when set by a test before any turn, runs after
 	// a turn decision worker has sent its result and cancelled its context.
@@ -715,6 +718,11 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 		}
 	} else {
 		rt.phoneBridge = NewPhoneBridge(logger)
+		if cfg.ConfigDir != "" {
+			if err := rt.phoneBridge.UseCompanionFactsFile(filepath.Join(cfg.ConfigDir, "phone-bridge", "companion.json")); err != nil && logger != nil {
+				logger.Warn("phone-bridge: restore companion facts: %v", err)
+			}
+		}
 	}
 	rt.phoneBridge.SetConfiguredPlatform(cfg.DevicePlatformOrDefault())
 	rt.stateManager.RegisterUpdater(rt.phoneBridge)
@@ -2018,6 +2026,9 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
+	if err := r.clearProactiveFeed(ctx); err != nil {
+		return err
+	}
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)
 	}
@@ -2138,6 +2149,9 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	}
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
+	}
+	if err := r.clearProactiveFeed(ctx); err != nil {
+		return err
 	}
 	if err := r.memories.ClearAll(ctx, "default"); err != nil {
 		return err
@@ -3472,6 +3486,7 @@ func (r *Runtime) Close() error {
 	if r.mcpClients != nil {
 		r.mcpClients.Close()
 	}
+	r.stopProactiveFeed()
 	if r.routines != nil {
 		r.routines.Close()
 	}

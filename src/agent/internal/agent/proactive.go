@@ -212,28 +212,40 @@ func (r *Runtime) SendTaskNotification(ctx context.Context, body string) (bool, 
 }
 
 func sendProactiveNotification(ctx context.Context, bridge *PhoneBridge, message Message) error {
-	payload, err := json.Marshal(map[string]any{
+	return sendBridgeNotification(ctx, bridge, map[string]any{
 		"title": proactiveNotificationTitle,
 		"body":  truncateRunes(message.Content, proactiveNotificationBodyRunes),
 		"sound": true,
 	})
+}
+
+// bridgeAppError is a notification the App received and refused. Sending it
+// again would fail the same way.
+type bridgeAppError struct{ code, message string }
+
+func (e *bridgeAppError) Error() string { return e.code + ": " + e.message }
+
+// sendBridgeNotification posts a local notification on the phone. Callers
+// check the route first: it never restores the App, which would interrupt the
+// user, the opposite of a notification.
+func sendBridgeNotification(ctx context.Context, bridge *PhoneBridge, payload map[string]any) error {
+	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, proactiveNotificationSendBudget)
 	defer cancel()
-	// No restorer: the route check above already excluded restoring the App.
 	resp, _, err := sendRoutedBridgeCommand(sendCtx, bridge, nil, BridgeCommand{
 		ID:        nextBridgeCmdID("proactive"),
 		Type:      "notification_send",
-		Payload:   payload,
+		Payload:   encoded,
 		TimeoutMs: 5000,
 	})
 	if err != nil {
 		return err
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("%s: %s", resp.Error.Code, resp.Error.Message)
+		return &bridgeAppError{code: resp.Error.Code, message: resp.Error.Message}
 	}
 	return nil
 }

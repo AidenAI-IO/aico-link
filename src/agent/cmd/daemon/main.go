@@ -264,6 +264,10 @@ func main() {
 	if startRoutines != nil {
 		startRoutines()
 	}
+	// The feed arms its wake-ups through routines, so it starts after them.
+	if err := runtime.StartProactiveFeed(); err != nil {
+		logging.Warnf("agent", "proactive_feed", "startup failed; the proactive feed is disabled: %v", err)
+	}
 	runtime.SetClassicSpeakerAvailable(*classicVoice)
 	defer func() {
 		inputs.StopForShutdown()

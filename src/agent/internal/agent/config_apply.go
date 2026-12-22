@@ -372,6 +372,11 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	if r.phoneBridge != nil {
 		r.phoneBridge.SetConfiguredPlatform(cfg.DevicePlatformOrDefault())
 	}
+	if !reflect.DeepEqual(current.ProactiveFeed, cfg.ProactiveFeed) || current.TimezoneOrDefault() != cfg.TimezoneOrDefault() {
+		if service := r.ProactiveFeed(); service != nil {
+			service.Reconfigure()
+		}
+	}
 	if tools != oldTools && oldTools != nil {
 		oldTools.closeInputDevices()
 	}

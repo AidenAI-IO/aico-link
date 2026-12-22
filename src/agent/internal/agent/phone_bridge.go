@@ -120,6 +120,15 @@ type PhoneBridgeStatus struct {
 	FgsBridgeUpdatedAt   *time.Time        `json:"fgs_bridge_updated_at,omitempty"`
 	Environment          *PhoneEnvironment `json:"environment,omitempty"`
 	EnvironmentUpdatedAt *time.Time        `json:"environment_updated_at,omitempty"`
+	// Companion is the last report of connected phone data, which outlives
+	// a dropped connection. Only the status endpoint fills it.
+	Companion *CompanionStatus `json:"companion,omitempty"`
+}
+
+// CompanionStatus is the public form of CompanionFacts.
+type CompanionStatus struct {
+	Known         bool     `json:"known"`
+	ConnectedApps []string `json:"connected_apps"`
 }
 
 type PhoneBridge struct {
@@ -150,6 +159,8 @@ type PhoneBridge struct {
 	// commands. They clear when HID disconnects or another phone connects.
 	companionFacts         CompanionFacts
 	companionFactsPhone    string
+	companionStore         *companionFactsFile
+	availabilityHook       func()
 	hidConnectionState     func() (connected, known bool)
 	hidConnected           bool
 	hidConnectionKnown     bool
@@ -369,6 +380,7 @@ func (pb *PhoneBridge) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	pb.conn = conn
 	pb.connected = true
+	pb.notifyAvailabilityChangeLocked()
 	pb.platform = platform
 	pb.updateHIDConnectionPhoneLocked(phoneID)
 	pb.forgetOtherPhoneCompanionFactsLocked(phoneID)
@@ -587,6 +599,9 @@ func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
 		}
 	}
 	pb.mu.Lock()
+	if pb.appState != appState {
+		pb.notifyAvailabilityChangeLocked()
+	}
 	pb.appState = appState
 	pb.appStateAt = appStateAt
 	if payload.ReturnEntryAvailable != nil {
@@ -1118,8 +1133,7 @@ func (pb *PhoneBridge) applyHIDConnectionStateLocked(connected, known bool) {
 	pb.hidConnectionPhone = ""
 	pb.environment = nil
 	pb.environmentAt = time.Time{}
-	pb.companionFacts = CompanionFacts{}
-	pb.companionFactsPhone = ""
+	pb.setCompanionFactsLocked(CompanionFacts{}, "")
 	pb.screenCache = screen.PhoneScreenInfo{}
 	pb.screenCachePhoneID = ""
 	pb.screenCacheHIDID = ""
@@ -1222,8 +1236,9 @@ type CompanionFacts struct {
 // Callers hold pb.mu.
 func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 	pb.forgetOtherPhoneCompanionFactsLocked(pb.phoneID)
+	facts, phone := pb.companionFacts, pb.companionFactsPhone
 	if pb.phoneID != "" {
-		pb.companionFactsPhone = pb.phoneID
+		phone = pb.phoneID
 	}
 	if tz := strings.TrimSpace(env.TimeZone); tz != "" {
 		// A zone the controller cannot render would fall back to UTC; drop
@@ -1231,7 +1246,7 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 		if !KnownTimezone(tz) {
 			tz = ""
 		}
-		pb.companionFacts.TimeZone = tz
+		facts.TimeZone = tz
 	}
 	apps := make([]string, 0, len(env.ConnectedApps))
 	for _, app := range env.ConnectedApps {
@@ -1239,8 +1254,9 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 			apps = append(apps, app)
 		}
 	}
-	pb.companionFacts.Known = true
-	pb.companionFacts.ConnectedApps = apps
+	facts.Known = true
+	facts.ConnectedApps = apps
+	pb.setCompanionFactsLocked(facts, phone)
 }
 
 // forgetOtherPhoneCompanionFactsLocked clears facts reported by a different
@@ -1250,8 +1266,7 @@ func (pb *PhoneBridge) forgetOtherPhoneCompanionFactsLocked(phoneID string) {
 	if phoneID == "" || pb.companionFactsPhone == "" || pb.companionFactsPhone == phoneID {
 		return
 	}
-	pb.companionFacts = CompanionFacts{}
-	pb.companionFactsPhone = ""
+	pb.setCompanionFactsLocked(CompanionFacts{}, "")
 }
 
 // CompanionAppFacts returns the connected apps and phone time zone last
@@ -1314,8 +1329,7 @@ func (pb *PhoneBridge) ApplyBenchmarkStatus(status PhoneBridgeStatus) error {
 	pb.updateHIDConnectionPhoneLocked(status.PhoneID)
 	// Each benchmark case states the whole bridge state; facts from the
 	// previous case must not carry over.
-	pb.companionFacts = CompanionFacts{}
-	pb.companionFactsPhone = ""
+	pb.setCompanionFactsLocked(CompanionFacts{}, "")
 	pb.connected = status.Connected
 	pb.platform = platform
 	pb.phoneID = strings.TrimSpace(status.PhoneID)

@@ -41,6 +41,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 6. **记忆设置**：
    - 屏幕记忆保留时长：`[memory_settings.screen].screen_memory_ttl`
    - 通知记忆：`[memory_settings.notification]` 及过期策略
+   - 主动动态：`[memory_settings.proactive_feed]` 开关、通知频率和手机数据源
    - 重置对话：通过 Config Web UI 处理
 
 7. **存储设置**：
@@ -83,6 +84,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 - [`[advanced_settings.hardware.frame_service]`](#advanced_settingshardwareframe_service)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` 和 `[voice_settings.classic.tts]`](#voice_settingsclassicstt-和-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -172,6 +174,7 @@ http://192.168.42.1
 - `[advanced_settings.hardware.frame_service]`：Frame Service 是否在两次截图之间保持采集 STREAMON
 - `[memory_settings.screen]`：GPIO 采集和屏幕记忆保留时长
 - `[memory_settings.notification]`：通知保留时长和过期策略
+- `[memory_settings.proactive_feed]`：主动动态开关、通知频率和手机数据源
 - `[advanced_settings.log]`：LLM HTTP 日志保留时长
 - `[advanced_settings.runtime.ota]`：可选的 GitHub 下载代理 URL
 - `[basic_settings.device]`：device_type
@@ -830,6 +833,31 @@ provider = "speko-main"
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `keep_streamon` | `false` | 为 `true` 时，Frame Service 在两次截图之间保持采集 STREAMON，并为每个请求丢弃 6 个预热帧。为 `false` 时，它会在两次截图之间暂停，并使用 0 个预热帧。 |
+
+## `[memory_settings.proactive_feed]`
+
+[主动动态](proactive-feed.md) 按计划结合记忆与最近的对话生成动态条目，每条也会推送为手机通知。
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 运行评估并推送通知；`false` 时保留已有条目 |
+| `notification_frequency` | `medium` | `high`：至少间隔 15 分钟；`medium`：至少间隔 2 小时，每天最多 4 次；`low`：每天一次 |
+| `sources.calendar` | `true` | 读取未来 48 小时的日程 |
+| `sources.location` | `false` | 读取当前城市和区县 |
+| `sources.health` | `false` | 在完整评估中读取每日健康摘要 |
+
+只有配套 App 也在 `connected_apps` 中报告的数据源才会被读取；Config Web 只为这些数据源显示开关。PC 本地模式只提供 `enabled`。
 
 ## `[memory_settings.notification]`
 

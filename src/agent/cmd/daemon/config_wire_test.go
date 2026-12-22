@@ -535,6 +535,7 @@ func TestWebConfigDTOTopLevelSectionsAreCovered(t *testing.T) {
 		"model",
 		"model_providers",
 		"ota",
+		"proactive_feed",
 		"quick_capture",
 		"search",
 		"storage",

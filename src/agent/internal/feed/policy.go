@@ -1,0 +1,88 @@
+package feed
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Frequency limits how often feed items reach the phone as notifications.
+type Frequency string
+
+const (
+	FrequencyHigh   Frequency = "high"
+	FrequencyMedium Frequency = "medium"
+	FrequencyLow    Frequency = "low"
+)
+
+// NextDayHour is the local hour a notification deferred by a daily cap is
+// sent the next day, so a capped day never spills into the night.
+const NextDayHour = 8
+
+type frequencyRule struct {
+	minGap   time.Duration
+	dailyCap int // 0 is unlimited
+}
+
+var frequencyRules = map[Frequency]frequencyRule{
+	FrequencyHigh:   {minGap: 15 * time.Minute},
+	FrequencyMedium: {minGap: 2 * time.Hour, dailyCap: 4},
+	FrequencyLow:    {dailyCap: 1},
+}
+
+// ParseFrequency accepts high, medium or low; empty is medium.
+func ParseFrequency(value string) (Frequency, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return FrequencyMedium, nil
+	}
+	if _, ok := frequencyRules[Frequency(value)]; !ok {
+		return "", fmt.Errorf("notification frequency must be high, medium or low, got %q", value)
+	}
+	return Frequency(value), nil
+}
+
+// DeliveryLog counts notifications on the local day of the last one.
+type DeliveryLog struct {
+	Day    string    `json:"day,omitempty"`
+	Count  int       `json:"count,omitempty"`
+	LastAt time.Time `json:"last_at,omitzero"`
+}
+
+// Record counts one notification sent at the given time.
+func (l DeliveryLog) Record(at time.Time, loc *time.Location) DeliveryLog {
+	day := localDay(at, loc)
+	if day != l.Day {
+		l.Day, l.Count = day, 0
+	}
+	l.Count++
+	l.LastAt = at
+	return l
+}
+
+// NextNotificationSlot is the earliest time at or after now when the
+// frequency allows another notification.
+func NextNotificationSlot(freq Frequency, log DeliveryLog, now time.Time, loc *time.Location) time.Time {
+	rule, ok := frequencyRules[freq]
+	if !ok {
+		rule = frequencyRules[FrequencyMedium]
+	}
+	slot := now
+	if !log.LastAt.IsZero() && rule.minGap > 0 {
+		if gapEnd := log.LastAt.Add(rule.minGap); gapEnd.After(slot) {
+			slot = gapEnd
+		}
+	}
+	if rule.dailyCap > 0 && log.Count >= rule.dailyCap && log.Day == localDay(slot, loc) {
+		local := slot.In(loc)
+		slot = time.Date(local.Year(), local.Month(), local.Day()+1, NextDayHour, 0, 0, 0, loc)
+	}
+	return slot
+}
+
+func localDay(at time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	return at.In(loc).Format(time.DateOnly)
+}

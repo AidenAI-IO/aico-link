@@ -29,6 +29,7 @@ type Config struct {
 	QuickCapture        QuickCapture                  `json:"quick_capture"`
 	Storage             Storage                       `json:"storage"`
 	VoiceNotifications  VoiceNotifications            `json:"voice_notifications"`
+	ProactiveFeed       ProactiveFeed                 `json:"proactive_feed"`
 	Device              Device                        `json:"device"`
 	Log                 Log                           `json:"log"`
 	OTA                 OTA                           `json:"ota"`
@@ -381,6 +382,18 @@ type Device struct {
 	DeviceType string `json:"device_type"`
 }
 
+type ProactiveFeed struct {
+	Enabled               bool                 `json:"enabled"`
+	NotificationFrequency string               `json:"notification_frequency"`
+	Sources               ProactiveFeedSources `json:"sources"`
+}
+
+type ProactiveFeedSources struct {
+	Calendar bool `json:"calendar"`
+	Location bool `json:"location"`
+	Health   bool `json:"health"`
+}
+
 type VoiceNotifications struct {
 	Enabled       *bool                         `json:"enabled"`
 	MaxPending    int                           `json:"max_pending"`
@@ -655,6 +668,15 @@ func (d Config) ToAgentConfig() agent.Config {
 			Expiration: agent.VoiceNotificationExpirationConfig{
 				DefaultTTLSeconds: d.VoiceNotifications.Expiration.DefaultTTLSeconds,
 				CodeTTLSeconds:    d.VoiceNotifications.Expiration.CodeTTLSeconds,
+			},
+		},
+		ProactiveFeed: agent.ProactiveFeedConfig{
+			Enabled:               boolPtr(d.ProactiveFeed.Enabled),
+			NotificationFrequency: d.ProactiveFeed.NotificationFrequency,
+			Sources: agent.ProactiveFeedSourcesConfig{
+				Calendar: boolPtr(d.ProactiveFeed.Sources.Calendar),
+				Location: boolPtr(d.ProactiveFeed.Sources.Location),
+				Health:   boolPtr(d.ProactiveFeed.Sources.Health),
 			},
 		},
 		Log: agent.LogConfig{
@@ -1086,6 +1108,15 @@ func FromAgentConfig(cfg agent.Config) Config {
 			Expiration: VoiceNotificationExpiration{
 				DefaultTTLSeconds: cfg.VoiceNotifications.Expiration.DefaultTTLSeconds,
 				CodeTTLSeconds:    cfg.VoiceNotifications.Expiration.CodeTTLSeconds,
+			},
+		},
+		ProactiveFeed: ProactiveFeed{
+			Enabled:               cfg.ProactiveFeed.EnabledOrDefault(),
+			NotificationFrequency: string(cfg.ProactiveFeed.FrequencyOrDefault()),
+			Sources: ProactiveFeedSources{
+				Calendar: cfg.ProactiveFeed.Sources.CalendarOrDefault(),
+				Location: cfg.ProactiveFeed.Sources.LocationOrDefault(),
+				Health:   cfg.ProactiveFeed.Sources.HealthOrDefault(),
 			},
 		},
 		Log: Log{

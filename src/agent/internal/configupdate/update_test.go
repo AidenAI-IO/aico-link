@@ -2073,3 +2073,30 @@ func TestUpdateRejectsNewUnknownProvider(t *testing.T) {
 		t.Fatal("invalid update was written")
 	}
 }
+
+func TestUpdateConfigFileWritesProactiveFeedUnderMemorySettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	if err := os.WriteFile(path, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewService().Update(path, []byte(`{"config":{"proactive_feed":{"notification_frequency":"low","sources":{"health":true}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(result.ChangedPaths, ",") != "memory_settings.proactive_feed.notification_frequency,memory_settings.proactive_feed.sources.health" {
+		t.Fatalf("changed paths = %v", result.ChangedPaths)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "[memory_settings.proactive_feed]") ||
+		!strings.Contains(string(got), `notification_frequency = "low"`) ||
+		!strings.Contains(string(got), "[memory_settings.proactive_feed.sources]") ||
+		!strings.Contains(string(got), "health = true") {
+		t.Fatalf("proactive feed settings were not written to Memory Settings:\n%s", got)
+	}
+	if _, err := NewService().Update(path, []byte(`{"config":{"proactive_feed":{"notification_frequency":"off"}}}`)); err == nil {
+		t.Fatal("an invalid notification frequency was accepted")
+	}
+}

@@ -141,6 +141,11 @@ App 也可以主动发送事件消息。事件复用 `BridgeCommandResponse` 的
 }
 ```
 
+状态中还有 `companion: {"known": bool, "connected_apps": [...]}`：最近一次上报的
+`connected_apps` 以及 App 是否已上报过。这些信息持久化在
+`<config_dir>/phone-bridge/companion.json`，Agent 重启后仍然保留；HID 连接断开或换了
+另一部手机时会被清除。
+
 开发板将最新的完整环境写入 `GET /api/phone-bridge/status` 的 `environment` 字段，
 并保留 `app_state`、`return_entry`、`return_entry_available`、`pip_bridge_enabled`
 和 `fgs_bridge_enabled`，供 Agent 运行时上下文和内部路由使用。状态中还报告
@@ -570,6 +575,7 @@ Agent 暴露的 `open_app` 和 `open_url` 工具会将配套 App 的底层机制
 - `schedule_at`（可选）：计划发送时间（RFC3339），不填则立即发送
 - `sound`（可选）：是否播放声音。开发板总会发送该字段；除非调用设置了 `sound: true`，否则 `bridge_notification` 发送 `false`
 - `badge`（可选）：App 角标数字（iOS）
+- `feed_ids`（可选）：该通知对应的[主动动态](proactive-feed.md)条目 id。点击通知时 App 打开对应条目，多条时打开动态列表
 
 **iOS 实现**：使用 `UNUserNotificationCenter` 发送本地通知，需要用户授权。
 **Android 实现**：使用 `NotificationManager` 和 `AlarmManager`（定时），Android 13+ 需要 `POST_NOTIFICATIONS` 权限。

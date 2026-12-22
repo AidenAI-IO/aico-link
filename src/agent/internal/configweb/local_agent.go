@@ -40,6 +40,9 @@ var localConfigFields = map[string]map[string]bool{
 	"tts_providers":         jsonFields(configupdate.TTSProvider{}),
 	"quick_capture":         {"screen_memory_ttl": true},
 	"voice_notifications":   {"retention_days": true},
+	// The PC agent has no companion App route of its own, so only the
+	// switch is editable there.
+	"proactive_feed": {"enabled": true},
 }
 
 func jsonFields(value any) map[string]bool {
@@ -93,7 +96,7 @@ func (s *Server) localAgentEndpoint(endpoint apiEndpoint) bool {
 	case apiMCPServers, apiMCPServersChange, apiIPhoneMirroring, apiIPhoneMirroringReconnect, apiDeviceSnapshot, apiDeviceStatus, apiConfigGet, apiConfigSchema, apiConfigUpdate,
 		apiConfigPlan, apiConfigLocale, apiConfigApplication, apiConfigTest, apiModels,
 		apiConversationReset, apiAgentLogs, apiLLMLogs, apiLLMLogExport, apiLLMLogImport,
-		apiMemoryReset, apiSupportArchive:
+		apiMemoryReset, apiProactiveFeedClear, apiSupportArchive:
 		return true
 	}
 	return false

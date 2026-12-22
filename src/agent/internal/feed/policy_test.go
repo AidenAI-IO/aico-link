@@ -1,0 +1,61 @@
+package feed
+
+import (
+	"testing"
+	"time"
+)
+
+func TestParseFrequency(t *testing.T) {
+	for in, want := range map[string]Frequency{"": FrequencyMedium, "HIGH": FrequencyHigh, " low ": FrequencyLow, "medium": FrequencyMedium} {
+		got, err := ParseFrequency(in)
+		if err != nil || got != want {
+			t.Errorf("ParseFrequency(%q) = %q, %v", in, got, err)
+		}
+	}
+	if _, err := ParseFrequency("off"); err == nil {
+		t.Error("off is not a frequency")
+	}
+}
+
+func TestNextNotificationSlot(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 12, day, hour, minute, 0, 0, loc) }
+	tomorrowMorning := at(21, NextDayHour, 0)
+	cases := []struct {
+		name string
+		freq Frequency
+		log  DeliveryLog
+		now  time.Time
+		want time.Time
+	}{
+		{"first ever", FrequencyMedium, DeliveryLog{}, at(20, 10, 0), at(20, 10, 0)},
+		{"high gap open", FrequencyHigh, DeliveryLog{LastAt: at(20, 9, 40), Day: "2026-12-20", Count: 9}, at(20, 10, 0), at(20, 10, 0)},
+		{"high gap closed", FrequencyHigh, DeliveryLog{LastAt: at(20, 9, 50), Day: "2026-12-20", Count: 1}, at(20, 10, 0), at(20, 10, 5)},
+		{"medium gap closed", FrequencyMedium, DeliveryLog{LastAt: at(20, 9, 0), Day: "2026-12-20", Count: 1}, at(20, 10, 0), at(20, 11, 0)},
+		{"medium daily cap", FrequencyMedium, DeliveryLog{LastAt: at(20, 7, 0), Day: "2026-12-20", Count: 4}, at(20, 10, 0), tomorrowMorning},
+		{"medium cap from yesterday resets", FrequencyMedium, DeliveryLog{LastAt: at(19, 22, 0), Day: "2026-12-19", Count: 4}, at(20, 10, 0), at(20, 10, 0)},
+		{"medium gap crossing midnight", FrequencyMedium, DeliveryLog{LastAt: at(20, 23, 30), Day: "2026-12-20", Count: 1}, at(21, 0, 30), at(21, 1, 30)},
+		{"low second today", FrequencyLow, DeliveryLog{LastAt: at(20, 8, 0), Day: "2026-12-20", Count: 1}, at(20, 18, 0), tomorrowMorning},
+		{"low new day", FrequencyLow, DeliveryLog{LastAt: at(20, 8, 0), Day: "2026-12-20", Count: 1}, at(21, 7, 0), at(21, 7, 0)},
+	}
+	for _, tc := range cases {
+		got := NextNotificationSlot(tc.freq, tc.log, tc.now, loc)
+		if !got.Equal(tc.want) {
+			t.Errorf("%s: slot = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDeliveryLogRecord(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	first := time.Date(2026, 12, 20, 23, 0, 0, 0, loc)
+	log := DeliveryLog{}.Record(first, loc)
+	log = log.Record(first.Add(30*time.Minute), loc)
+	if log.Day != "2026-12-20" || log.Count != 2 {
+		t.Fatalf("same day = %+v", log)
+	}
+	log = log.Record(first.Add(2*time.Hour), loc)
+	if log.Day != "2026-12-21" || log.Count != 1 || !log.LastAt.Equal(first.Add(2*time.Hour)) {
+		t.Fatalf("next day = %+v", log)
+	}
+}
