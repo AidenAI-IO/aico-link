@@ -640,6 +640,27 @@ test('the first navigation click survives video blur while keyboard acknowledgem
     }
 });
 
+test('release-only keyboard traffic keeps navigation queued when focus moves to a local editor', () => {
+    for (const [id, action] of [['videoBack', 'back'], ['videoHome', 'home'], ['videoAppSwitch', 'app_switch']]) {
+        const app = setup(); app.canvas.focus();
+        const button = app.document.activeElement = app.nodes.get(id);
+        app.canvas.listeners.blur({ relatedTarget: button });
+        button.listeners.click();
+        assert.equal(app.requests[0].type, 'keyboard_release');
+
+        const editor = app.document.activeElement = { tagName: 'TEXTAREA' };
+        button.listeners.blur({ relatedTarget: editor });
+        assert.ok(!app.sockets[0].closed, 'release without pending typing must not cancel navigation');
+        assert.ok(!app.key('x').prevented);
+        app.ack();
+        assert.equal(app.requests.at(-1).type, 'navigation');
+        assert.equal(app.requests.at(-1).action, action);
+        app.ack(); app.ack();
+        assert.ok(!app.sockets[0].closed);
+        assert.equal(app.requests.filter(event => event.type === 'navigation').length, 1);
+    }
+});
+
 test('rapid typing coalesces unsent text without losing characters or disabling navigation', () => {
     const app = setup(); app.canvas.focus();
     const text = 'Continuous typing keeps every character, symbol and SPACE! '.repeat(2);

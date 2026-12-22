@@ -493,7 +493,8 @@
         const keyboardControls = [canvas, ...Object.values(buttons)];
         for (const control of keyboardControls) control.addEventListener('blur', event => {
             const staysInControls = event?.relatedTarget && keyboardControls.includes(event.relatedTarget);
-            if (!staysInControls && [inFlight, ...queue].some(event => event?.type.startsWith('keyboard_'))) {
+            const pendingTyping = [inFlight, ...queue].some(event => ['keyboard_text', 'keyboard_tap'].includes(event?.type));
+            if (!staysInControls && pendingTyping) {
                 closeControl('Keyboard paused: remote controls lost focus; pending input canceled.');
             } else if (ready?.keyboard && (control === canvas || !staysInControls)) {
                 send({ type: 'keyboard_release' });
