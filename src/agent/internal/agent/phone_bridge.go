@@ -56,6 +56,10 @@ type BridgeCommandResponse struct {
 	Method string          `json:"method,omitempty"`
 	Error  *ToolError      `json:"error,omitempty"` // nil ⇔ success
 	Data   json.RawMessage `json:"data,omitempty"`
+	// fromApp marks a response decoded from the App's own answer, directly
+	// or through a relay. A response the board built itself, such as for a
+	// timeout or a write failure, leaves it false. It is never serialized.
+	fromApp bool
 }
 
 type PhoneEnvironment struct {
@@ -471,6 +475,7 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 			}
 			continue
 		}
+		resp.fromApp = true
 
 		if pb.handleAppEvent(resp) {
 			continue
@@ -1531,6 +1536,7 @@ func (pb *PhoneBridge) sendProxyWebSocketCommand(ctx context.Context, cmd Bridge
 			Error: NewToolError(CodeToolExecutionFailed, fmt.Sprintf("decode relayed command response: %v", err)),
 		}, nil
 	}
+	resp.fromApp = true
 	return resp, nil
 }
 

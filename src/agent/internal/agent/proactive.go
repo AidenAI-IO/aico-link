@@ -245,24 +245,26 @@ func sendBridgeNotification(ctx context.Context, bridge *PhoneBridge, payload ma
 	if err != nil {
 		return err
 	}
-	return bridgeNotificationError(resp.Error)
+	return bridgeNotificationError(resp)
 }
 
-// bridgeUndeliveredCodes are the errors of a notification that never got an
-// answer from the App: the bridge failed locally, timed out, or could not
-// reach the App right now. Sending it later can succeed.
+// bridgeUndeliveredCodes are transport failures a relay can carry from the
+// remote bridge: the notification did not reach the App, or not yet.
+// Sending it later can succeed.
 var bridgeUndeliveredCodes = []string{
 	CodeBridgeNotConnected, CodeBridgeWriteFailed, CodeBridgeConnectionClosed, CodeBridgeTimeout,
 	CodeCommandMarshalFailed, CodeCommandIDCollision, CodeCanceled, CodeDeadlineExceeded, CodeAppBackgrounded,
 }
 
 // bridgeNotificationError returns *bridgeAppError only when the App answered
-// and refused the notification.
-func bridgeNotificationError(toolErr *ToolError) error {
+// and refused the notification. An error the board built itself, whatever
+// its code, means the notification was not delivered.
+func bridgeNotificationError(resp BridgeCommandResponse) error {
+	toolErr := resp.Error
 	if toolErr == nil {
 		return nil
 	}
-	if slices.Contains(bridgeUndeliveredCodes, toolErr.Code) {
+	if !resp.fromApp || slices.Contains(bridgeUndeliveredCodes, toolErr.Code) {
 		return fmt.Errorf("notification not delivered: %s: %s", toolErr.Code, toolErr.Message)
 	}
 	return &bridgeAppError{code: toolErr.Code, message: toolErr.Message}
