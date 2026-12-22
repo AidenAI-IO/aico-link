@@ -618,9 +618,28 @@ jobs:
           # Sample host pressure during manual validation, including when SSH
           # access to the self-hosted runner is unavailable.
           if [[ "${{ inputs.validation_only }}" == "true" ]] && command -v vmstat >/dev/null; then
-            vmstat -w -t 15 &
+            samples="$RUNNER_TEMP/benchmark-vmstat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            vmstat -n -w -S K 15 > "$samples" &
             monitor_pid=$!
-            trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+            summarize_host_load() {
+              kill "$monitor_pid" 2>/dev/null || true
+              wait "$monitor_pid" 2>/dev/null || true
+              # Skip headers and the first row (averages since boot).
+              awk '
+                $1 ~ /^[0-9]+$/ && NF >= 17 && rows++ {
+                  if (!n || $15 < idle_min) idle_min = $15
+                  if (!n || $4 < free_min) free_min = $4
+                  if ($3 > swap_max) swap_max = $3
+                  if ($16 > io_max) io_max = $16
+                  idle += $15
+                  n++
+                }
+                END {
+                  if (n) printf "Runner (%d samples): CPU idle avg %.1f%% min %d%%, I/O wait max %d%%, free RAM min %.1f GiB, swap max %.1f MiB\n", n, idle/n, idle_min, io_max, free_min/1048576, swap_max/1024
+                }
+              ' "$samples" || true
+            }
+            trap summarize_host_load EXIT
           fi
           BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}" \
             uv run python -m ci.run_cases \

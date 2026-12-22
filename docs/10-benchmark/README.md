@@ -549,8 +549,9 @@ Only ADB cases that use the Android Phone Bridge require the Aico App APK.
 MobileGym simulates the app in the local bridge and leaves ADB devices untouched.
 Manual runs with `validation_only` skip Langfuse telemetry and publication,
 so they need only Agent, Judge and selected environment credentials. The
-workflow still uploads diagnostic artifacts. When available, `vmstat` logs host
-CPU, memory and swap statistics every 15 seconds during manual validation.
+workflow still uploads diagnostic artifacts. When available, `vmstat` samples host
+load every 15 seconds during manual validation. The case step logs one CPU,
+I/O wait, memory and swap summary when it exits.
 Isolated and mock
 suites run with isolated Agent workers and need no external device.
 VPhone is currently excluded because it requires a separately hosted macOS
