@@ -157,34 +157,30 @@ func (s *companionFactsFile) retry() {
 }
 
 // ResetCompanionFacts drops the reported facts and removes dir, the
-// directory of their saved file, as on a handoff reset. It holds the file
-// while it removes dir: a write in progress finishes first, and writes of
-// earlier facts that have not started are skipped, so none can recreate the
-// file or race the removal.
+// directory of their saved file, as on a handoff reset. The reset is one
+// step for reports: one handled before it is cleared from memory and its
+// write is skipped or waited for; one handled after it queues its write
+// behind the removal, so memory and disk end up holding the same facts.
 func (pb *PhoneBridge) ResetCompanionFacts(dir string) error {
-	var store *companionFactsFile
-	var generation uint64
-	if pb != nil {
-		pb.mu.Lock()
-		pb.companionFacts, pb.companionFactsPhone = CompanionFacts{}, ""
-		store = pb.companionStore
-		if store != nil {
-			store.mu.Lock()
-			store.queued++
-			generation = store.queued
-			store.mu.Unlock()
-		}
-		pb.mu.Unlock()
-	}
-	if store == nil {
+	if pb == nil {
 		return removeCompanionFactsDir(dir)
 	}
+	pb.mu.Lock()
+	pb.companionFacts, pb.companionFactsPhone = CompanionFacts{}, ""
+	store := pb.companionStore
+	if store == nil {
+		pb.mu.Unlock()
+		return removeCompanionFactsDir(dir)
+	}
+	// Same order as setCompanionFactsLocked: bridge, then store. Taking the
+	// store before the bridge is released makes the clear and the removal
+	// one step; a write in progress finishes first.
 	store.mu.Lock()
+	pb.mu.Unlock()
 	defer store.mu.Unlock()
 	defer store.written.Broadcast()
-	if generation > store.attempted {
-		store.attempted, store.failed = generation, nil
-	}
+	store.queued++
+	store.attempted, store.failed = store.queued, nil
 	if err := removeCompanionFactsDir(dir); err != nil {
 		return err
 	}

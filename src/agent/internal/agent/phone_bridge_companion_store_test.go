@@ -179,9 +179,22 @@ func TestHandoffResetSucceedsWhileCompanionFactsAreBeingSaved(t *testing.T) {
 		close(stop)
 		<-reporting
 		bridge.WaitCompanionFactsSaved()
-		bridge.queue.Stop()
 		if err != nil {
+			bridge.queue.Stop()
 			t.Fatalf("reset failed while facts were being saved: %v", err)
+		}
+		// Reports keep arriving after the reset, so the file may hold them;
+		// it must hold exactly what memory holds.
+		live := bridge.CompanionAppFacts()
+		bridge.queue.Stop()
+		restored := newPhoneBridgeForTest()
+		if err := restored.UseCompanionFactsFile(filepath.Join(configDir, "phone-bridge", "companion.json")); err != nil {
+			t.Fatal(err)
+		}
+		saved := restored.CompanionAppFacts()
+		restored.queue.Stop()
+		if saved.Known != live.Known || !slices.Equal(saved.ConnectedApps, live.ConnectedApps) {
+			t.Fatalf("saved facts %#v differ from live facts %#v", saved, live)
 		}
 	}
 }
