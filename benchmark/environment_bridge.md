@@ -186,6 +186,16 @@ handlers share that budget so a hung env fails at the caller instead of
 continuing after the client has already given up. Action and setup requests
 may use a longer timeout.
 
+For ordinary full-screen stability checks the HTTP provider can send
+`format=raw` with the optional header `X-Aico-Stability-Grid-Ms` set to the
+remaining polling time in milliseconds (1–30000). Bridges may ignore the
+header and return pixels. The MobileGym bridge can instead return
+`meta.pixel_format=luma_grid` with width 40, height 80, stride 320 and a
+fresh sequence number. The base64 payload carries row-major pairs of
+little-endian uint32 luminance sums and sample counts. The top 8% of the
+screen is excluded. HTTP 204 ends the poll as unstable without triggering
+a JPEG retry. The Agent still requests the final observation separately.
+
 ### `POST /state` and `POST /route`
 
 Environments that support deterministic state judging may expose a final state

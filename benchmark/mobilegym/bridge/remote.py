@@ -53,12 +53,14 @@ class RemotePhone:
         self._needs_capture = False
         self.commit = ""
         self.jpeg_quality = False
+        self.stability_grid_v1 = False
         self._client = client
         self._key = key
         self._path = ""
         self._token = ""
         self._renew_at = 0.0
         self._request_lock = asyncio.Lock()
+        self._grid_busy_until = 0.0
 
     async def _send(self, method: str, endpoint: str, body=None) -> httpx.Response:
         create = method == "POST" and not endpoint
@@ -127,7 +129,7 @@ class RemotePhone:
                 await asyncio.sleep(delay)
         try:
             if self.commit:
-                self.commit, self.jpeg_quality = await _service_info(self._client)
+                self.commit, self.jpeg_quality, self.stability_grid_v1 = await _service_info(self._client)
             if self.on_replaced is not None:
                 # A heartbeat can finish the replacement before the next command.
                 # Keep the write barrier until a new screen was actually captured.
@@ -186,8 +188,19 @@ class RemotePhone:
                     or (self._needs_capture and method != "GET")):
                 return await self._after_launcher_replacement(method, endpoint, body)
             try:
-                await self._renew_if_due()
-                return await self._send(method, endpoint, body)
+                # Cancelling an HTTP read does not stop a server-side capture.
+                # Only the next screenshot may retry a busy rejection.
+                screenshot = method == "GET" and endpoint.partition("?")[0] == "/screenshot"
+                until = self._grid_busy_until if screenshot else 0.0
+                self._grid_busy_until = 0.0
+                while True:
+                    try:
+                        await self._renew_if_due()
+                        return await self._send(method, endpoint, body)
+                    except PhoneError as exc:
+                        if exc.status != 409 or time.monotonic() >= until:
+                            raise
+                        await asyncio.sleep(0.05)
             except PhoneError as exc:
                 if exc.status != 404:
                     raise
@@ -252,6 +265,39 @@ class RemotePhone:
     async def capture_png(self) -> bytes:
         return (await self._request("GET", "/screenshot?format=png")).content
 
+    async def capture_stability_grid(self, deadline: float) -> bytes | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        # Bound lock contention, renewal and HTTP I/O together. wait_for
+        # waits for cancellation to unwind before the next operation runs.
+        try:
+            return await asyncio.wait_for(self._sample_grid(deadline), remaining)
+        except (asyncio.TimeoutError, TimeoutError):
+            return None
+
+    async def _sample_grid(self, deadline: float) -> bytes | None:
+        # A motion sample cannot satisfy the Launcher's fresh screenshot
+        # requirement or initiate a replacement during an input sequence.
+        async with self._request_lock:
+            if self._replacement is not None or self._needs_capture or time.monotonic() >= deadline:
+                return None
+            try:
+                await self._renew_if_due()
+                remaining = int((deadline - time.monotonic()) * 1000)
+                if remaining < 1:
+                    return None
+                response = await self._send("GET", f"/stability-grid?timeout_ms={remaining}")
+            except (asyncio.CancelledError, TimeoutError):
+                self._grid_busy_until = time.monotonic() + 1
+                raise
+            self._grid_busy_until = 0.0
+            if response.status_code == 204 or time.monotonic() >= deadline:
+                return None
+            if len(response.content) != 40 * 80 * 8:
+                raise ValueError("Invalid MobileGym stability grid size")
+            return response.content
+
     async def scroll_top(self) -> float | None:
         return (await self._request("GET", "/scroll")).json()["scroll_top"]
 
@@ -280,13 +326,14 @@ def validate_service(url: str, key: str) -> None:
         raise ValueError("Set MOBILEGYM_API_KEY to the service key")
 
 
-async def _service_info(client: httpx.AsyncClient) -> tuple[str, bool]:
+async def _service_info(client: httpx.AsyncClient) -> tuple[str, bool, bool]:
     response = await client.get("health", timeout=5)
     response.raise_for_status()
     health = response.json()
     if health.get("api_version") != 1:
         raise RuntimeError("MobileGym phone API v1 is required")
-    return str(health.get("commit") or "unknown"), health.get("jpeg_quality") is True
+    return (str(health.get("commit") or "unknown"), health.get("jpeg_quality") is True,
+            health.get("stability_grid_v1") is True)
 
 
 @asynccontextmanager
@@ -305,26 +352,43 @@ async def remote_phones(
             # starting together could otherwise block each other indefinitely.
             async with AsyncExitStack() as leases:
                 phones = []
+
+                async def acquire() -> RemotePhone:
+                    phone = RemotePhone(client, key, retry_seconds=retry_seconds)
+                    await phone.allocate()
+                    leases.push_async_callback(phone.close)
+                    return phone
+
                 try:
-                    for _ in range(count):
-                        phone = RemotePhone(client, key, retry_seconds=retry_seconds)
-                        try:
-                            await phone.allocate()
-                        except PhoneError as exc:
-                            if allow_partial and phones and exc.status == 429:
+                    # The shared CI bridge replaces several parallel launches.
+                    # Admit at most two pages at a time and settle both requests
+                    # before deciding whether to use or release a partial pool.
+                    width = 2 if allow_partial else 1
+                    while len(phones) < count:
+                        size = min(width, count - len(phones))
+                        results = await asyncio.gather(
+                            *(acquire() for _ in range(size)), return_exceptions=True,
+                        )
+                        busy = None
+                        for result in results:
+                            if isinstance(result, PhoneError) and result.status == 429:
+                                busy = result
+                            elif isinstance(result, BaseException):
+                                raise result
+                            else:
+                                phones.append(result)
+                        if busy:
+                            if allow_partial and phones:
                                 break
-                            raise
-                        leases.push_async_callback(phone.close)
-                        phones.append(phone)
+                            raise busy
                 except (PhoneError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     delay = _retry_delay(exc, deadline)
                     if delay is None:
                         raise
                 else:
-                    commit, jpeg_quality = await _service_info(client)
+                    info = await _service_info(client)
                     for phone in phones:
-                        phone.commit = commit
-                        phone.jpeg_quality = jpeg_quality
+                        phone.commit, phone.jpeg_quality, phone.stability_grid_v1 = info
                     yield phones
                     return
             await asyncio.sleep(delay)

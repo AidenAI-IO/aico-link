@@ -513,7 +513,7 @@ func TestRuntimeDoesNotForceDeviceMemoryRecallForRelevantQuestion(t *testing.T) 
 	}
 }
 
-// A whole Agent run attaches the keyboard once, on its first keyboard action,
+// A GUI Worker attaches the keyboard before running any tools,
 // keeps it for nested composite tools, and detaches it when the run ends,
 // also when the run is canceled (the user stops the task).
 func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
@@ -523,7 +523,8 @@ func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
 		runtime := &Runtime{tools: &ToolSet{iosKeyboardIsolation: controller}}
 		ctx, cancel := context.WithCancel(context.Background())
 
-		_, err := runtime.withIOSKeyboardIsolationRun(ctx, func(runCtx context.Context) (RunResult, error) {
+		_, err := runtime.withIOSKeyboardIsolationRun(ctx, true, func(runCtx context.Context) (RunResult, error) {
+			events = append(events, "start")
 			if err := controller.withKeyboard(runCtx, false, keyboardAction(&events, "type")); err != nil {
 				return RunResult{}, err
 			}
@@ -544,7 +545,7 @@ func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
 		if canceled != errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled=%t: error = %v", canceled, err)
 		}
-		if want := []string{"attach", "type", "shortcut", "detach"}; !slices.Equal(events, want) {
+		if want := []string{"attach", "start", "type", "shortcut", "detach"}; !slices.Equal(events, want) {
 			t.Fatalf("canceled=%t: events = %v, want %v", canceled, events, want)
 		}
 	}

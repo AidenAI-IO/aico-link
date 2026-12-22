@@ -362,7 +362,7 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 		if ctx.Err() != nil {
 			return waitStableScreenResult{}, ctx.Err()
 		}
-		if pollCtx.Err() != nil || !time.Now().Before(deadline) {
+		if pollCtx.Err() != nil || !time.Now().Before(deadline) || errors.Is(err, context.DeadlineExceeded) {
 			return finish(false), nil
 		}
 		return waitStableScreenResult{}, err
@@ -479,7 +479,14 @@ func (t *WaitStableScreenTool) waitFrameCapture(ctx context.Context, change bool
 					return nil, lumaBlockMeans{}, err
 				}
 			} else if remote, ok := t.client.(*screenprovider.HTTP); ok {
-				meta, data, _, err = remote.LatestFrameWithFormatContext(ctx, "raw", 0, false, screenprovider.CropHint{})
+				// Conditional waits compare with an existing full-resolution
+				// sample. Never mix that reference or a cropped area with a
+				// full-screen CSS grid.
+				if !change && t.fullScreenWait() {
+					meta, data, _, err = remote.StabilityFrameContext(ctx)
+				} else {
+					meta, data, _, err = remote.LatestFrameWithFormatContext(ctx, "raw", 0, false, screenprovider.CropHint{})
+				}
 			} else {
 				meta, data, _, err = t.client.LatestFrameWithFormat("raw", 0, false, screenprovider.CropHint{})
 			}
@@ -514,6 +521,14 @@ func (t *WaitStableScreenTool) waitFrameCapture(ctx context.Context, change bool
 		}
 		return meta, newLumaBlockMeans(frame, region), nil
 	}
+}
+
+func (t *WaitStableScreenTool) fullScreenWait() bool {
+	if t.screen == nil {
+		return true
+	}
+	w, h, area, _, ok := t.screen.ActiveAreaWithAge()
+	return !ok || !area.Valid || (area.X == 0 && area.Y == 0 && area.Width == w && area.Height == h)
 }
 
 func waitStableBoolPtr(value bool) *bool {

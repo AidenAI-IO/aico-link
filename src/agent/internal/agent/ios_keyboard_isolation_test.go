@@ -39,10 +39,6 @@ func keyboardAction(events *[]string, name string) func() error {
 	}
 }
 
-// The keyboard is attached on the first keyboard action of a run, reused by
-// later ones (with or without modifiers), kept across pointer and media-key
-// input, and detached once when the run ends. A run without keyboard input
-// never re-enumerates.
 func TestIOSKeyboardAttachScope(t *testing.T) {
 	cases := []struct {
 		name string
@@ -50,11 +46,20 @@ func TestIOSKeyboardAttachScope(t *testing.T) {
 		want []string
 	}{
 		{
-			name: "no keyboard input",
+			name: "conversation leaves HID available",
+			run: func(c *iosKeyboardIsolationController, ctx context.Context, events *[]string) error {
+				other, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				return c.withPointerAction(other, func(context.Context) error { return nil })
+			},
+			want: []string{},
+		},
+		{
+			name: "touch only",
 			run: func(c *iosKeyboardIsolationController, ctx context.Context, events *[]string) error {
 				return c.withPointerAction(ctx, func(context.Context) error { *events = append(*events, "tap"); return nil })
 			},
-			want: []string{"tap"},
+			want: []string{"attach", "tap", "detach"},
 		},
 		{
 			name: "keyboard reused across pointer and extra keys",
