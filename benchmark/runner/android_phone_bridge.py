@@ -401,6 +401,10 @@ def emulator_board_network(serial: str, timeout_sec: int = 90) -> Iterator[None]
         remove_board_network(serial)
 
 
+class BridgeStartupError(RuntimeError):
+    """The companion failed to connect before any fixture or task ran."""
+
+
 @contextmanager
 def connected_android_phone_bridge(
     serial: str, host_port: int, client: AgentClient
@@ -422,9 +426,9 @@ def connected_android_phone_bridge(
             try:
                 wait_for_android_phone_bridge(client, timeout_sec=30)
                 break
-            except RuntimeError:
+            except RuntimeError as exc:
                 if attempt:
-                    raise
+                    raise BridgeStartupError(str(exc)) from exc
                 print(f"Retrying Aico App launch on {serial}", flush=True)
         yield
     finally:

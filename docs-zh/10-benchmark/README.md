@@ -586,6 +586,9 @@ ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android �
 释放路由并关闭 ADB 桥接服务后，任意套件的任务都可以使用该设备。ADB 目录中的 `max_concurrency`
 仅适用于单独执行 `ci.run_case`。CI 在每次执行的指标中用 `adb_serial` 和 `adb_wait_seconds`
 记录设备序列号和等待时长。报告仍按套件生成。
+如果配套 App 启动两次仍未连接，CI 可以将尚未开始的任务改派到另一台设备一次。
+原设备序列号记录在 `adb_bridge_startup_failed_serial` 中。清理成功后，该设备仍可执行原生任务。
+已经进入评分流程的任务不会重跑。
 
 配套 App 只有在绑定到一个可路由到开发板子网的 USB 或以太网 Android Network 之后，才能访问开发板，而模拟器两者都没有。
 在前台，没有这种绑定时 App 会拒绝打开 WebSocket；在后台，其前台服务（FGS）只会通过该网络轮询 HTTP 命令队列。

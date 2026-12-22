@@ -17,6 +17,7 @@ from runner.adb_pool import AndroidPool, android_serials, task_environment
 from runner.agent_client import AgentClient
 from runner.android_phone_bridge import (
     ANDROID_BRIDGE_PACKAGE,
+    BridgeStartupError,
     android_bridge_fixture,
     clipboard_write_ids,
     connected_android_phone_bridge,
@@ -806,24 +807,37 @@ def _cmd_run_auto_agent_setup_inner(
                 if url:
                     environment_slots.put(url)
 
-        started_waiting = time.monotonic()
         result = None
         serial = ""
+        wait = 0.0
+        owner = f"{run_id}/{unit.task.id}/{unit.attempt}"
+        failed_serial = ""
         try:
-            with pool.lease(f"{run_id}/{unit.task.id}/{unit.attempt}") as serial:
-                wait = time.monotonic() - started_waiting
-                print(f"[{progress}] LEASE      {unit.task.id} attempt={unit.attempt} "
-                      f"serial={serial} wait={wait:.2f}s", flush=True)
-                with task_environment(serial, pooled_bridge) as url:
-                    result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "")
-                if error := result.metrics.get("android_bridge_cleanup_error"):
-                    raise RuntimeError(error)
+            for launch in range(2):
+                started_waiting = time.monotonic()
+                try:
+                    with pool.lease(owner, phone_bridge=pooled_bridge) as serial:
+                        wait += time.monotonic() - started_waiting
+                        print(f"[{progress}] LEASE      {unit.task.id} attempt={unit.attempt} "
+                              f"serial={serial} wait={wait:.2f}s", flush=True)
+                        with task_environment(serial, pooled_bridge) as url:
+                            result = execute_unit(unit, progress, art_dir, url, serial if pooled_bridge else "")
+                        if error := result.metrics.get("android_bridge_cleanup_error"):
+                            raise RuntimeError(error)
+                    break
+                except BridgeStartupError:
+                    if launch or len(pool.serials) == 1:
+                        raise
+                    failed_serial = serial
+                    print(f"Bridge startup failed on {serial}, rescheduling {owner}", flush=True)
         except Exception as exc:
             message = f"ADB pool ({serial or 'no device'}): {exc}"
             print(message, file=sys.stderr, flush=True)
             if result is None:
                 result = skipped_task_result(suite, unit.task, unit.attempt, art_dir, run_id, message)
             result.metrics["adb_pool_error"] = message
+        if failed_serial:
+            result.metrics["adb_bridge_startup_failed_serial"] = failed_serial
         if serial:
             result.metrics.update(adb_serial=serial, adb_wait_seconds=round(wait, 3))
         return result

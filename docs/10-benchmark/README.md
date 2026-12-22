@@ -780,6 +780,10 @@ its Agent, released its route and shut down the ADB bridge. The catalog
 `max_concurrency` for ADB applies only to standalone `ci.run_case` runs.
 CI records the serial and time spent waiting in `adb_serial` and
 `adb_wait_seconds` in each attempt's metrics. Reports remain per suite.
+If the companion App cannot connect after two launches, CI can move the
+unstarted attempt to a different device once. The original serial is recorded
+in `adb_bridge_startup_failed_serial`. After successful cleanup that emulator
+remains eligible for native tasks only. A scored task is never replayed.
 
 The companion App reaches the board only after binding to a USB or Ethernet
 Android Network that routes to the board subnet, and the emulator has neither.

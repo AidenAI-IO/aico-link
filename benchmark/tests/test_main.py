@@ -2372,9 +2372,14 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
             local.serial = serial
             yield first if serial == "a" else second
 
+        connections = []
+
         @contextmanager
         def connect(serial, port, client):
             assert serial == local.serial
+            connections.append(serial)
+            if len(connections) == 3:
+                raise main.BridgeStartupError("cold start failed")
             yield
 
         monkeypatch.setattr(main, "task_environment", task_environment)
@@ -2390,7 +2395,8 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
         return
     assert rc == 0
     assert used == {first, second}
-    assert len(released) == 4 and set(released) == used  # Released where it ran.
+    assert set(released) == used
+    assert len(released) == (5 if second == "phone-pool" else 4)
     manifest = json.loads((tmp_path / "runs" / "pool-run" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["concurrency"] == 2
     # A broken overlap barrier would turn tasks into skipped results.
@@ -2399,7 +2405,11 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
         assert shutdowns.count(shutdowns[0]) == 2
         assert manifest["execution_environment"] == ("adb_aidenbridge" if second == "phone-pool" else "adb")
         rows = (tmp_path / "runs" / "pool-run" / "results.jsonl").read_text().splitlines()
-        assert {json.loads(row)["metrics"]["adb_serial"] for row in rows} == {"a", "b"}
+        metrics = [json.loads(row)["metrics"] for row in rows]
+        assert {m["adb_serial"] for m in metrics} == {"a", "b"}
+        if second == "phone-pool":
+            retried, = [m for m in metrics if "adb_bridge_startup_failed_serial" in m]
+            assert retried["adb_serial"] != retried["adb_bridge_startup_failed_serial"]
     else:
         assert manifest["environment_url"] == first
         assert manifest["additional_environment_urls"] == [second]

@@ -14,6 +14,7 @@ from ci import run_case as run_case_module
 from ci import run_cases as run_cases_module
 from ci.plan import SuiteCase
 from runner.adb_pool import AndroidPool, android_serials
+from runner.android_phone_bridge import BridgeStartupError
 
 
 def _case(case_id: str, environment: str) -> SuiteCase:
@@ -616,6 +617,14 @@ with AndroidPool(Path(sys.argv[1]), ["a"]).lease("crash"):
 """, str(tmp_path)], timeout=10)
     assert child.returncode == 23
     pool = AndroidPool(tmp_path, ["a", "b"])
+    with pytest.raises(BridgeStartupError):
+        with pool.lease("bridge", phone_bridge=True) as serial:
+            assert serial == "b"
+            raise BridgeStartupError("cold start failed")
+    with pytest.raises(RuntimeError, match="quarantined"):
+        with pool.lease("another bridge", phone_bridge=True):
+            pytest.fail("no device can run a Bridge task")
+    # A cleanly disconnected device still serves native tasks.
     with pytest.raises(ValueError, match="cleanup"):
         with pool.lease("next") as serial:
             assert serial == "b"

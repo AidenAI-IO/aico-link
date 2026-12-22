@@ -52,7 +52,7 @@ def test_android_bridge_cleans_up_when_app_does_not_connect(monkeypatch) -> None
     monkeypatch.setattr(android_phone_bridge, "_adb", fake_adb)
     monkeypatch.setattr(android_phone_bridge, "wait_for_android_phone_bridge", disconnected)
 
-    with pytest.raises(RuntimeError, match="App did not connect"):
+    with pytest.raises(android_phone_bridge.BridgeStartupError, match="App did not connect"):
         with android_phone_bridge.connected_android_phone_bridge("emulator-5554", 32123, object()):
             pass
 
