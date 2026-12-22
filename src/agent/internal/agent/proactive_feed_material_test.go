@@ -55,7 +55,7 @@ func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 		{Role: messages.MessageRoleAssistant, Content: "Booked for 19:00 at Lotus", Timestamp: base.Add(2 * time.Second)},
 		{Role: messages.MessageRoleUser, Content: scheduledTaskPrompt(routines.Routine{ID: "r1", Task: "Remind me"}), Timestamp: base.Add(3 * time.Second)},
 		{Role: messages.MessageRoleAssistant, Content: "Reminder sent", Timestamp: base.Add(4 * time.Second)},
-		{Role: messages.MessageRoleUser, Content: "Scheduled task automation is due for a repair", Timestamp: base.Add(5 * time.Second)},
+		{Role: messages.MessageRoleUser, Content: "Scheduled task backup is due (scheduled for tomorrow). Explain this", Timestamp: base.Add(5 * time.Second)},
 		{Role: messages.MessageRoleAssistant, Content: long, Timestamp: base.Add(6 * time.Second)},
 	}); err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 	want := []string{
 		"user:Book a table for Friday",
 		"assistant:Booked for 19:00 at Lotus",
-		"user:Scheduled task automation is due for a repair",
+		"user:Scheduled task backup is due (scheduled for tomorrow). Explain this",
 		"assistant:" + truncateRunes(long, feedReplyRunes),
 	}
 	if strings.Join(got, "|") != strings.Join(want, "|") || !first.hasNew() {

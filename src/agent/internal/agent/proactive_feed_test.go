@@ -527,7 +527,7 @@ func TestProactiveFeedDeliversInAppWhenForeground(t *testing.T) {
 	if items[0].Notification.Status != feed.NotifyInApp || len(h.notifier.sent) != 0 {
 		t.Fatalf("notification = %+v sent = %d", items[0].Notification, len(h.notifier.sent))
 	}
-	if h.state().Delivery.Count != 1 {
+	if len(h.state().Delivery.Recent) != 1 {
 		t.Fatal("in-app delivery not counted")
 	}
 }
@@ -554,7 +554,7 @@ func TestProactiveFeedMergesDueItemsIntoOneNotification(t *testing.T) {
 func TestProactiveFeedFrequencyDefersAndSkipsExpiring(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
-	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Count: 1, LastAt: now.Add(-time.Hour)}})
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Recent: []time.Time{now.Add(-time.Hour)}}})
 	later := stagedFeedItem("Later")
 	soon := stagedFeedItem("Soon")
 	expires := now.Add(30 * time.Minute)
@@ -661,7 +661,7 @@ func TestProactiveFeedDoesNotSendItemsDeletedBeforeDispatch(t *testing.T) {
 	if len(h.notifier.sent) != 1 || len(h.notifier.sent[0].IDs) != 1 || h.notifier.sent[0].IDs[0] != ids[1] {
 		t.Fatalf("sent = %+v, want only the item still in the feed", h.notifier.sent)
 	}
-	if got := h.service.state().Delivery.Count; got != 1 {
+	if got := len(h.service.state().Delivery.Recent); got != 1 {
 		t.Fatalf("delivery count = %d", got)
 	}
 }
@@ -683,7 +683,7 @@ func TestProactiveFeedSkipsSendWhenEveryDueItemWasCleared(t *testing.T) {
 	if len(h.notifier.sent) != 0 {
 		t.Fatalf("sent = %+v after the feed was cleared", h.notifier.sent)
 	}
-	if got := h.service.state().Delivery.Count; got != 0 {
+	if got := len(h.service.state().Delivery.Recent); got != 0 {
 		t.Fatalf("delivery count = %d, want nothing counted", got)
 	}
 }
@@ -751,7 +751,7 @@ func TestProactiveFeedInAppDeliveryLeavesAPostponedItemPending(t *testing.T) {
 func TestProactiveFeedDeferLeavesAPostponedItemAlone(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
-	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Count: 1, LastAt: now.Add(-time.Hour)}})
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Recent: []time.Time{now.Add(-time.Hour)}}})
 	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
 		t.Fatal(err)
 	}
@@ -1086,7 +1086,7 @@ func TestProactiveFeedFrequencyLoweredDuringDeliveryDefersTheSend(t *testing.T) 
 	h := newFeedHarness(t)
 	now := h.clock.now()
 	// Outside the medium gap, but today's only notification under low.
-	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Count: 1, LastAt: now.Add(-3 * time.Hour)}})
+	h.saveState(feed.RunState{Delivery: feed.DeliveryLog{Recent: []time.Time{now.Add(-3 * time.Hour)}}})
 	item := stagedFeedItem("Weather")
 	item.RefreshBeforeNotify = true
 	if _, err := h.store.Publish(item); err != nil {

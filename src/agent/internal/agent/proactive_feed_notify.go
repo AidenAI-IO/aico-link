@@ -101,7 +101,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
 		if due = s.stillPending(due); len(due) > 0 {
-			s.finishDelivery(feedItemIDs(due), feed.NotifyInApp, location)
+			s.finishDelivery(feedItemIDs(due), feed.NotifyInApp)
 		}
 		return
 	}
@@ -137,7 +137,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	ids := feedItemIDs(due)
 	// The user may have opened the App during the route wait or refresh.
 	if proactiveAppInForeground(s.notifier.Status()) {
-		s.finishDelivery(ids, feed.NotifyInApp, location)
+		s.finishDelivery(ids, feed.NotifyInApp)
 		return
 	}
 	if slot, open := s.notificationSlot(cfg, location); !open {
@@ -152,7 +152,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	s.setRouteBlocked(err != nil && !refused)
 	switch {
 	case err == nil:
-		s.finishDelivery(ids, feed.NotifySent, location)
+		s.finishDelivery(ids, feed.NotifySent)
 	case refused:
 		s.warn("notification rejected by the App: %v", err)
 		if setErr := s.store.SetNotification(ids, feed.Notification{Status: feed.NotifyFailed, Reason: err.Error()}); setErr != nil {
@@ -191,13 +191,13 @@ func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
 	return current
 }
 
-func (s *proactiveFeedService) finishDelivery(ids []string, status string, location *time.Location) {
+func (s *proactiveFeedService) finishDelivery(ids []string, status string) {
 	at := s.now().UTC()
 	if err := s.store.SetNotification(ids, feed.Notification{Status: status, At: &at}); err != nil {
 		s.warn("record notification: %v", err)
 	}
 	s.stateMu.Lock()
-	s.updateLocked(func(st *feed.RunState) { st.Delivery = st.Delivery.Record(at, location) })
+	s.updateLocked(func(st *feed.RunState) { st.Delivery = st.Delivery.Record(at) })
 	s.stateMu.Unlock()
 	s.info("delivered %d item(s) as %s", len(ids), status)
 }

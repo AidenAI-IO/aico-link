@@ -179,8 +179,8 @@ App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-brid
 | --- | --- |
 | `GET /api/feed?limit=20&before=<id>` | `{"items": [...], "next_before": "<id>"}`，按时间倒序，不含已过期条目；`limit` 取值 1 到 100；最后一页不含 `next_before` |
 | `GET /api/feed/{id}` | 返回条目，不存在时返回 `404` |
-| `DELETE /api/feed/{id}` | 返回 `204`，不存在时返回 `404`；同时删除该条目待发送的通知；在删除记录保留期间，之后的评估不会再发布它（见[动态条目](#动态条目)） |
-| `DELETE /api/feed` | `204`，删除全部条目；在删除记录保留期间，之后的评估不会再发布它们（见[动态条目](#动态条目)）；保留评估进度 |
+| `DELETE /api/feed/{id}` | 返回 `204`，不存在时返回 `404`；同时删除该条目待发送的通知；在删除记录保留期间，`feed_publish` 会拒绝它的 `dedupe_key`（见[动态条目](#动态条目)） |
+| `DELETE /api/feed` | `204`，删除全部条目；在删除记录保留期间，`feed_publish` 会拒绝它们的 `dedupe_key`（见[动态条目](#动态条目)）；保留评估进度 |
 
 主动动态启动前，这些接口返回 `503`。每次变化都会发布语义事件 `feed.updated`（payload 为空），客户端应重新拉取列表。
 

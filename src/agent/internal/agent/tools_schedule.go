@@ -54,7 +54,7 @@ func (r *Runtime) PrepareRoutines() (func(), error) {
 // scheduledTaskPromptPattern matches the start of scheduledTaskPrompt. Stored
 // conversations keep that message, so the pattern must still match the old
 // wording after a change.
-var scheduledTaskPromptPattern = regexp.MustCompile(`^\s*Scheduled task \S+ is due \(scheduled for [^)]+\)\. `)
+var scheduledTaskPromptPattern = regexp.MustCompile(`^\s*Scheduled task \S+ is due \(scheduled for \d{4}-\d{2}-\d{2}T[^)]+\)\. `)
 
 // scheduledTaskPrompt is the user-role message a due routine adds to the
 // conversation.

@@ -168,8 +168,8 @@ The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.
 | --- | --- |
 | `GET /api/feed?limit=20&before=<id>` | `{"items": [...], "next_before": "<id>"}`, newest first, without expired items. `limit` is 1–100. `next_before` is omitted on the last page. |
 | `GET /api/feed/{id}` | The item, or `404` |
-| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification. Later evaluations do not publish it again while its deletion record is kept (see [Items](#items)). |
-| `DELETE /api/feed` | `204`. This removes every item. Later evaluations do not publish them again while their deletion records are kept (see [Items](#items)). Evaluation progress is kept. |
+| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification. While its deletion record is kept, `feed_publish` rejects its `dedupe_key` (see [Items](#items)). |
+| `DELETE /api/feed` | `204`. This removes every item. While their deletion records are kept, `feed_publish` rejects their `dedupe_key`s (see [Items](#items)). Evaluation progress is kept. |
 
 The endpoints return `503` before the feed starts. Every change publishes the semantic event `feed.updated` with an empty payload; clients reload the feed.
 
