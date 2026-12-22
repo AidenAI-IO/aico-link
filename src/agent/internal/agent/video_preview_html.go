@@ -35,7 +35,7 @@ const videoPreviewHTML = `<!DOCTYPE html>
 .video-stage { display: flex; justify-content: center; align-items: center; margin-top: 12px; min-height: 180px; overflow: hidden; border-radius: var(--radius-md); background: #080a0c; }
 .video-control-toggle { display: inline-flex; gap: 8px; align-items: center; color: var(--text); font-size: 13px; }
 .video-stage video.controllable { cursor: crosshair; touch-action: none; user-select: none; }
-.video-stage video { display: block; max-width: 100%; max-height: calc(100dvh - 280px); width: auto; height: auto; object-fit: contain; }
+.video-stage video { display: block; max-width: 100%; max-height: max(240px, calc(100dvh - 280px)); width: auto; height: auto; object-fit: contain; }
 .video-stage video:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .video-surface { position: relative; display: inline-flex; max-width: 100%; }
 .video-pinch-overlay { position: absolute; inset: 0; pointer-events: none; }
