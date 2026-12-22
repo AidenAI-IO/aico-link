@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"aico-agent/internal/agent/mnk"
 )
+
+const coordinateKeyboardIdleTimeout = 1200 * time.Millisecond
 
 // Keyboard messages are bounded, complete taps or short ASCII batches. They
 // share the pointer queue and device permission, without persistent key state.
@@ -99,22 +102,57 @@ func validateCoordinateKeyboardEvent(e coordinatePointerEvent) error {
 	return nil
 }
 
-func (s *coordinatePointerSession) keyboard(ctx context.Context, e coordinatePointerEvent) error {
-	if s.unlock != nil {
+func (s *coordinatePointerSession) releaseKeyboard() error {
+	if s.keyboardBatch == nil {
+		return nil
+	}
+	batch := s.keyboardBatch
+	s.keyboardBatch = nil
+	s.keyboardIdleAt = time.Time{}
+	defer s.release()
+	if !batch.attached {
+		return nil
+	}
+	defer batch.controller.release()
+	return batch.controller.detachLocked()
+}
+
+func (s *coordinatePointerSession) keyboard(ctx context.Context, e coordinatePointerEvent) (err error) {
+	if s.unlock != nil && s.keyboardBatch == nil {
 		return errors.New("release the current pointer before typing")
 	}
 	if err := validateCoordinateKeyboardEvent(e); err != nil {
 		return err
 	}
-	if err := s.acquire(ctx); err != nil {
-		return err
+	if s.keyboardBatch == nil {
+		if err := s.acquire(ctx); err != nil {
+			return err
+		}
+		if tools := s.runtime.toolSnapshot(); tools != nil && tools.iosKeyboardIsolation != nil {
+			s.keyboardBatch = &iosKeyboardIsolationBatch{controller: tools.iosKeyboardIsolation}
+		}
 	}
-	defer s.release()
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.releaseKeyboard())
+		}
+		if s.keyboardBatch == nil {
+			s.release()
+		}
+	}()
 	if err := validateCoordinatePointerMapping(e, s.provider); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.keyboardBatch != nil {
+		ctx = context.WithValue(ctx, iosKeyboardIsolationBatchContextKey{}, s.keyboardBatch)
+		if err := s.keyboardBatch.beginGUI(ctx); err != nil {
+			return err
+		}
+		// Bound the retained permission even if the backend fails before I/O.
+		defer func() { s.keyboardIdleAt = time.Now().Add(coordinateKeyboardIdleTimeout) }()
 	}
 	if e.Type == "keyboard_tap" {
 		return s.provider.Keypress(ctx, e.Keys)

@@ -208,3 +208,121 @@ func TestCoordinateDebugKeyboardWebSocketAcknowledgesOrderedInput(t *testing.T) 
 		}
 	}
 }
+
+func TestCoordinateDebugKeyboardReusesIOSProfileAndReleasesAtInputBoundaries(t *testing.T) {
+	for _, boundary := range []string{"blur", "disconnect", "navigation", "pointer", "invalid", "backend failure"} {
+		t.Run(boundary, func(t *testing.T) {
+			var events []string
+			controller := newTestIOSKeyboardIsolationController(&events)
+			p := &coordinateKeyboardRecorder{MockProvider: mnk.NewMockProvider()}
+			r := &Runtime{tools: &ToolSet{mnkProvider: p, iosKeyboardIsolation: controller}}
+			s := &coordinatePointerSession{runtime: r}
+			defer s.cancel()
+			for _, kind := range []string{"keyboard_text", "keyboard_tap", "keyboard_text"} {
+				if err := s.dispatch(t.Context(), coordinateKeyboardTestEvent(kind)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(events, []string{"attach"}) {
+				t.Fatalf("profile switched between keystrokes: %v", events)
+			}
+			if release, _, _ := r.devicePermission.tryAcquire("worker"); release != nil {
+				release()
+				t.Fatal("worker interrupted an active typing burst")
+			}
+			var err error
+			switch boundary {
+			case "blur":
+				err = s.dispatch(t.Context(), coordinatePointerEvent{Type: "keyboard_release"})
+			case "disconnect":
+				err = s.cancel()
+			case "navigation":
+				e := pointerTestEvent("navigation")
+				e.Action = "home"
+				err = s.dispatch(t.Context(), e)
+			case "pointer":
+				err = s.dispatch(t.Context(), pointerTestEvent("pointer_down"))
+			case "invalid":
+				e := coordinateKeyboardTestEvent("keyboard_text")
+				e.Mapping.Active.Valid = false
+				err = s.dispatch(t.Context(), e)
+			case "backend failure":
+				p.fail = true
+				err = s.dispatch(t.Context(), coordinateKeyboardTestEvent("keyboard_text"))
+			}
+			if (err != nil) != (boundary == "invalid" || boundary == "backend failure") {
+				t.Fatal("unexpected boundary result:", err)
+			}
+			if !reflect.DeepEqual(events, []string{"attach", "detach"}) || s.keyboardBatch != nil {
+				t.Fatalf("typing profile not released: %v", events)
+			}
+			if err := s.cancel(); err != nil {
+				t.Fatal(err)
+			}
+			if release, _, _ := r.devicePermission.tryAcquire("worker"); release == nil {
+				t.Fatal("input permission retained")
+			} else {
+				release()
+			}
+		})
+	}
+}
+
+func TestCoordinateDebugKeyboardIdleReleasesIOSProfileWithoutDisconnect(t *testing.T) {
+	profileEvents := make(chan string, 8)
+	controller := &iosKeyboardIsolationController{run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		profileEvents <- args[0]
+		return nil, nil
+	}}
+	p := &coordinateKeyboardRecorder{MockProvider: mnk.NewMockProvider()}
+	r := &Runtime{tools: &ToolSet{mnkProvider: p, iosKeyboardIsolation: controller}}
+	s := &Server{runtime: r}
+	server := httptest.NewServer(http.HandlerFunc(s.handleCoordinateDebugPointer))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for id := uint64(1); id <= 2; id++ {
+		e := coordinateKeyboardTestEvent("keyboard_text")
+		e.ID = id
+		body, _ := json.Marshal(e)
+		if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
+			t.Fatal(err)
+		}
+		_, body, err := conn.Read(ctx)
+		var ack struct {
+			Success bool `json:"success"`
+		}
+		if err != nil || json.Unmarshal(body, &ack) != nil || !ack.Success {
+			t.Fatalf("keyboard ack: %s %v", body, err)
+		}
+		for _, want := range []string{"attach", "detach"} {
+			select {
+			case got := <-profileEvents:
+				if got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			case <-ctx.Done():
+				t.Fatal("idle keyboard cleanup timed out")
+			}
+		}
+		deadline := time.Now().Add(time.Second)
+		for {
+			if release, _, _ := r.devicePermission.tryAcquire("worker"); release != nil {
+				release()
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("idle keyboard retained permission")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}

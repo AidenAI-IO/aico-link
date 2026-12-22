@@ -340,7 +340,7 @@ test('cancellation closes the owning connection and discards unsent input withou
     }
 });
 
-test('platform navigation shows Android and iOS actions and uses the same ordered channel', () => {
+test('platform navigation stays enabled for queued actions and keeps a stable status', () => {
     for (const actions of [['back', 'home', 'app_switch'], ['home', 'app_switch']]) {
         const app = setup({ actions });
         assert.equal(app.nodes.get('videoBack').hidden, !actions.includes('back'));
@@ -348,9 +348,18 @@ test('platform navigation shows Android and iOS actions and uses the same ordere
         app.nodes.get('videoHome').listeners.click();
         assert.equal(app.requests[0].type, 'navigation');
         assert.equal(app.requests[0].action, 'home');
-        assert.equal(app.nodes.get('videoHome').disabled, true);
+        const status = app.status;
+        assert.equal(app.nodes.get('videoHome').disabled, false);
+        app.nodes.get('videoAppSwitch').listeners.click();
+        app.nodes.get('videoHome').listeners.click();
+        assert.equal(app.requests.length, 1);
+        app.ack();
+        assert.equal(app.requests[1].action, 'app_switch');
+        app.ack();
+        assert.equal(app.requests[2].action, 'home');
         app.ack();
         assert.equal(app.nodes.get('videoHome').disabled, false);
+        assert.equal(app.status, status, 'acknowledgements must not animate or rewrite status');
     }
 });
 
@@ -570,6 +579,36 @@ test('moving focus to local controls cancels pending keys and preserves an idle 
     app.document.activeElement = app.nodes.get('videoBack');
     app.canvas.listeners.blur();
     assert.ok(!app.sockets[1].closed, 'an idle blur must keep phone navigation available');
+    assert.equal(app.requests.at(-1).type, 'keyboard_release');
+    app.ack();
     app.nodes.get('videoBack').listeners.click();
     assert.equal(app.requests.at(-1).type, 'navigation');
+});
+
+test('rapid typing coalesces unsent text without losing characters or disabling navigation', () => {
+    const app = setup(); app.canvas.focus();
+    const text = 'Continuous typing keeps every character, symbol and SPACE! '.repeat(2);
+    const status = app.status;
+    for (const key of text) app.key(key);
+    assert.ok(!app.sockets[0].closed);
+    assert.equal(app.nodes.get('videoHome').disabled, false);
+    assert.equal(app.requests.length, 1);
+    let received = '';
+    for (let i = 0; received.length < text.length; i++) {
+        assert.ok(i < 10, 'text should be batched behind the first immediate character');
+        received += app.requests[i].text;
+        assert.ok(app.requests[i].text.length <= 16);
+        app.ack();
+    }
+    assert.equal(received, text);
+    assert.equal(app.status, status);
+});
+
+test('text batches preserve editing and shortcut boundaries', () => {
+    const app = setup(); app.canvas.focus();
+    app.key('a'); app.key('b'); app.key('c'); app.key('Backspace'); app.key('d'); app.key('e');
+    for (let i = 0; i < 4; i++) app.ack();
+    assert.deepEqual(app.requests.map(e => e.type), ['keyboard_text', 'keyboard_text', 'keyboard_tap', 'keyboard_text']);
+    assert.deepEqual(app.requests.filter(e => e.text).map(e => e.text), ['a', 'bc', 'de']);
+    assert.deepEqual(app.requests[2].keys, ['backspace']);
 });

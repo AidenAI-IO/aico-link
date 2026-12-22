@@ -75,8 +75,13 @@
             navigation.hidden = !enabled.checked || !ready || !ready.actions.length;
             for (const [action, button] of Object.entries(buttons)) {
                 button.hidden = !ready || !ready.actions.includes(action);
-                button.disabled = !playing || !currentFrame() || !!pointer || !!inFlight || queue.length > 0;
+                button.disabled = !playing || !ready || !currentFrame() || !!pointer;
             }
+        }
+
+        function readyStatus() {
+            const message = ready?.keyboard ? 'Control ready · Keyboard enabled' : 'Control ready';
+            if (status.textContent !== message) status.textContent = message;
         }
 
         function releaseCapture() {
@@ -123,8 +128,13 @@
 
         function send(event) {
             if (!socket || !ready) return false;
+            const pending = queue.at(-1);
             // Replace only an unsent move. Button transitions always remain ordered.
-            if (['pointer_move', 'pinch_move'].includes(event.type) && queue.at(-1)?.type === event.type) queue[queue.length - 1] = event;
+            if (event.type === 'keyboard_text' && pending?.type === 'keyboard_text' &&
+                pending.text.length + event.text.length <= 16 && JSON.stringify(pending.mapping) === JSON.stringify(event.mapping)) {
+                pending.text += event.text;
+            }
+            else if (['pointer_move', 'pinch_move'].includes(event.type) && pending?.type === event.type) queue[queue.length - 1] = event;
             else queue.push(event);
             if (queue.length > 16) {
                 closeControl('Control queue is full; pointer canceled. Check the connection.');
@@ -160,10 +170,7 @@
                         return;
                     }
                     ready = result;
-                    status.textContent = 'Ready · click, double-click, hold or drag · right-click: ' +
-                        (result.right_click === 'long_press' ? 'long press' : 'mouse secondary button') +
-                        (result.pinch ? ' · Option/Alt + drag or trackpad pinch: zoom' : ' · two-finger input unavailable') +
-                        (result.keyboard ? ' · click the screen to type · Escape releases control' : '');
+                    readyStatus();
                     heartbeat = setInterval(() => {
                         if (pointer && (!currentFrame() || performance.now() - pointer.started >= 30000)) {
                             closeControl('Pointer canceled: video is stale or the 30-second hold limit was reached.');
@@ -186,13 +193,12 @@
                     return;
                 }
                 clearTimeout(timeout);
-                const completed = inFlight;
                 inFlight = null;
                 if (!result.success) {
                     closeControl('Control failed: ' + (result.error || 'unknown result') + '. Check the video before trying again.');
                     return;
                 }
-                if (completed.type !== 'ping') status.textContent = 'Live control · ' + completed.type.replace('pointer_', '') + ' acknowledged';
+                readyStatus();
                 flush();
                 updateButtons();
             };
@@ -482,6 +488,8 @@
         canvas.addEventListener('blur', () => {
             if ([inFlight, ...queue].some(event => event?.type.startsWith('keyboard_'))) {
                 closeControl('Keyboard paused: video lost focus; pending input canceled.');
+            } else if (ready?.keyboard) {
+                send({ type: 'keyboard_release' });
             }
         }, { signal });
 

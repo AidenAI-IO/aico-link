@@ -476,6 +476,8 @@ screen. Enable remote control and click the phone image to give the video
 keyboard focus, then type into the field selected on the phone. Tab can also
 focus the video. Typing in the local chat composer or another page control
 does not send input to the device. A visible outline identifies keyboard focus.
+The compact toolbar keeps playback settings and control status above the video;
+click the info icon beside the page title for mouse, zoom, and keyboard help.
 
 Printable ASCII characters preserve their case and punctuation through the
 configured keyboard layout. Enter, Tab/Shift+Tab, Backspace, Delete, arrows,
@@ -496,17 +498,29 @@ The same control WebSocket advertises `keyboard` and `keyboard_text` in `ready`.
 `keyboard_tap` carries `keys` (one standard key plus optional `ctrl`, `alt`,
 `shift`, `meta`), while `keyboard_text` carries `text` (1–16 ASCII characters).
 Both carry `frame_seq` and `mapping` and use the existing ordered acknowledgement
-queue. Paste is split into bounded text messages. Keyboard messages acquire and
-release the runtime input gate, configuration lock, and device permission for
-each operation; they are rejected while a pointer contact is held or a worker
-owns the device. A stale frame, hidden/unfocused window, playback stop, or lost
+queue. Adjacent unsent text is combined into batches of up to 16 characters;
+editing keys and shortcuts keep their order between batches. Paste is split
+into the same bounded text messages.
+
+On iOS touchpad hardware, a typing burst reuses one USB keyboard attachment and
+retains the runtime input gate, configuration lock, and device permission. The
+keyboard detaches after 1.2 seconds without typing, on video blur, before
+navigation or a pointer press, and on disconnect or input failure. This avoids
+USB attach/detach cycles for each character while still returning the software
+keyboard after typing stops. Other backends release permission after each
+operation. Keyboard input is rejected while a pointer contact is held or a
+worker owns the device. A stale frame, hidden/unfocused window, playback stop, or lost
 connection stops input and discards queued keys instead of replaying them.
 
 ### Input queue and lifecycle
 
 The browser keeps one input event awaiting acknowledgement and at most 16 queued
 events. Heartbeat acknowledgements use a separate slot and do not block input.
-Only consecutive unsent moves are coalesced; down/up transitions are preserved.
+Consecutive unsent moves are coalesced, and adjacent text is batched;
+down/up transitions and editing keys are preserved. Navigation buttons remain
+available while earlier actions await acknowledgement, so repeated clicks
+queue in order without disabled-state flicker. Successful acknowledgements
+keep a stable control status instead of rewriting it for every event.
 Final release includes the last coordinate even outside the canvas.
 Input is never replayed after failure or reconnection. Slow networks reduce the
 rate of delivered moves and may change the phone's double-click recognition;
