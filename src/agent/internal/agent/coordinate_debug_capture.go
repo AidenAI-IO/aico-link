@@ -4,6 +4,7 @@ import (
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -11,11 +12,36 @@ import (
 )
 
 type coordinateDebugScreenshotOptions struct {
-	CropBlackBars bool
+	CropBlackBars bool     `json:"crop_black_bars"`
+	Grounding     bool     `json:"grounding"`
+	Confidence    *float64 `json:"confidence,omitempty"`
+}
+
+func (o coordinateDebugScreenshotOptions) validConfidence() bool {
+	return o.Confidence == nil || (*o.Confidence >= 0 && *o.Confidence <= 1)
+}
+
+func (o coordinateDebugScreenshotOptions) groundingContext(ctx context.Context) context.Context {
+	if !o.Grounding || o.Confidence == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, groundingConfidenceKey{}, float32(*o.Confidence))
+}
+
+func (o coordinateDebugScreenshotOptions) previewConfidence() *float64 {
+	if !o.Grounding {
+		return nil
+	}
+	if o.Confidence != nil {
+		return o.Confidence
+	}
+	confidence := uiGroundingConfidence
+	return &confidence
 }
 
 type coordinateDebugScreenshotResult struct {
 	screenshotResult
+	Confidence                 *float64                 `json:"confidence,omitempty"`
 	SourceWidth                int                      `json:"source_width"`
 	SourceHeight               int                      `json:"source_height"`
 	SourceActiveArea           *screen.ScreenActiveArea `json:"source_active_area,omitempty"`
@@ -156,22 +182,23 @@ func (s *Server) providerScreenshotClient() screenprovider.Provider {
 	}
 }
 
-func (s *Server) captureCoordinateDebugScreenshot(options coordinateDebugScreenshotOptions) (*coordinateDebugScreenshotResult, []byte, error) {
+func (s *Server) captureCoordinateDebugScreenshot(ctx context.Context, options coordinateDebugScreenshotOptions) (*coordinateDebugScreenshotResult, error) {
 	if s == nil || s.runtime == nil {
-		return nil, nil, fmt.Errorf("runtime not configured")
+		return nil, fmt.Errorf("runtime not configured")
 	}
-	_ = s.bridgeEnvironment()
 
 	client := s.coordinateDebugCaptureClient()
 	if client == nil {
-		return nil, nil, fmt.Errorf("screen capture client not configured")
+		return nil, fmt.Errorf("screen capture client not configured")
 	}
-	meta, jpegData, captureInfo, err := captureScreenshotJPEG(client, s.coordinateDebugScreen(), options.CropBlackBars)
+	tool := NewScreenshotTool(client, s.coordinateDebugScreen())
+	ctx = options.groundingContext(ctx)
+	meta, jpegData, captureInfo, err := tool.captureJPEG(ctx, false, options.CropBlackBars, options.Grounding, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if meta == nil || meta.PixelFormat != "jpeg" {
-		return nil, nil, fmt.Errorf("expected jpeg frame from screen capture")
+		return nil, fmt.Errorf("expected jpeg frame from screen capture")
 	}
 
 	sourceWidth := int(meta.Width)
@@ -180,16 +207,19 @@ func (s *Server) captureCoordinateDebugScreenshot(options coordinateDebugScreens
 	if width, height, active, ok := frameMetadataSourceActiveArea(meta); ok {
 		sourceWidth = width
 		sourceHeight = height
-		currentScreen := s.coordinateDebugScreen()
-		if currentScreen != nil {
-			currentScreen.UpdateActiveArea(sourceWidth, sourceHeight, active)
-		}
 		sourceActive = coordinateDebugSourceActiveArea(active, sourceWidth, sourceHeight)
 	}
 	display := coordinateDebugDisplayScreenshot(jpegData, int(meta.Width), int(meta.Height))
 	applyScreenCaptureInfo(&display, captureInfo)
+	if options.Grounding {
+		// Use the live crop hint, but never replace the Agent's observation
+		// or touch mapping with a debug preview.
+		tool.screen = nil
+		tool.groundCapture(ctx, &display, meta, jpegData, nil, true)
+	}
 	result := s.newCoordinateDebugScreenshotResult(display, sourceWidth, sourceHeight, sourceActive)
-	return result, jpegData, nil
+	result.Confidence = options.previewConfidence()
+	return result, nil
 }
 
 func preferredPhoneScreenPixels(screen screen.PhoneScreenInfo) (int, int, bool) {
@@ -202,14 +232,6 @@ func preferredPhoneScreenPixels(screen screen.PhoneScreenInfo) (int, int, bool) 
 		return *screen.WidthPixels, *screen.HeightPixels, true
 	}
 	return 0, 0, false
-}
-
-func (s *Server) captureCoordinateDebugScreenshotResult(options coordinateDebugScreenshotOptions) (*coordinateDebugScreenshotResult, error) {
-	result, _, err := s.captureCoordinateDebugScreenshot(options)
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 func cropJPEGToActiveArea(jpegData []byte, active screen.ScreenActiveArea, quality int) ([]byte, int, int, error) {

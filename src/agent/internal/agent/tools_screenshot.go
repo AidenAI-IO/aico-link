@@ -454,6 +454,11 @@ func (t *ScreenshotTool) captureJPEG(ctx context.Context, waitForReady, cropBlac
 		return nil, nil, screenCaptureInfo{}, err
 	}
 	if client, ok := t.client.(observationFrameClient); ok {
+		// Frame Service always marks at the resident helper's default. For
+		// overrides, request plain pixels and mark that JPEG over stdin.
+		if ctx.Value(groundingConfidenceKey{}) != nil {
+			ground = false
+		}
 		options := screenprovider.ObservationOptions{Grounding: ground}
 		if progress != nil {
 			options.Progress = &progress.request
@@ -583,17 +588,8 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 			progress.plain = displayData
 		}
 	}
-	if wantGround && meta.Grounding != nil && displayWidth == int(meta.Width) && displayHeight == int(meta.Height) &&
-		meta.Grounding.Error != "unsupported image size" {
-		if deferred != nil {
-			deferred.frame = meta.Grounding
-		} else {
-			t.applyGroundedFrame(&result, meta.Grounding)
-		}
-	} else if args.Grounding {
-		result.Grounding = t.ground(ctx, &result, displayData)
-	} else if args.autoGround {
-		t.groundResult(ctx, &result)
+	if wantGround {
+		t.groundCapture(ctx, &result, meta, displayData, deferred, args.Grounding)
 	}
 
 	out, _ := json.Marshal(postActionScreenshotResult{
@@ -601,6 +597,23 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 		ActionOutput:     "ok",
 	})
 	return string(out), nil
+}
+
+// Reuse the paired frame only when it matches the displayed crop. A
+// post-action capture defers marking until after the screen comparison.
+func (t *ScreenshotTool) groundCapture(ctx context.Context, result *screenshotResult, meta *frameMetadata, jpegData []byte, deferred *deferredGrounding, explicit bool) {
+	if meta.Grounding != nil && result.Width == int(meta.Width) && result.Height == int(meta.Height) &&
+		meta.Grounding.Error != "unsupported image size" {
+		if deferred != nil {
+			deferred.frame = meta.Grounding
+		} else {
+			t.applyGroundedFrame(result, meta.Grounding)
+		}
+	} else if explicit {
+		result.Grounding = t.ground(ctx, result, jpegData)
+	} else if deferred == nil {
+		t.groundResult(ctx, result)
+	}
 }
 
 func (t *ScreenshotTool) applyGroundedFrame(result *screenshotResult, frame *screenprovider.GroundedFrame) {

@@ -26,6 +26,22 @@ live, so a change applies to the next screenshot without a restart.
 The `screenshot` tool is a plain capture tool: it grounds only when the model
 passes `grounding: true`, whatever the setting.
 
+To inspect detection results without changing the Agent setting, open
+**Debug → Coordinate** (`/debug#coordinate`), select **Grounding (numbered boxes)**,
+and capture the device screen. The preview shows the numbered boxes and reports
+their count. Auto-refresh and post-action screenshots use the same checkbox.
+If detection fails, the preview shows the plain screenshot and the error.
+Uploaded images stay in the browser and are not sent to the detector.
+
+With grounding on, enter a **Confidence threshold** from `0` to `1`. Press
+Enter to capture, or let the next refresh or action use it. Higher values
+keep fewer boxes. Clear the field to use the Agent default (`0.9`). The
+preview reports the count and threshold for the displayed capture.
+The optional `confidence` number on `POST /api/debug/coordinate/screenshot`
+and `POST /api/debug/coordinate/tap` applies only to that request. An explicit
+value uses the JPEG path so the shared detector keeps its normal settings.
+For direct comparisons, enter both values explicitly, including `0.9`.
+
 Post-action `screen_changed` comparisons and detail crops use the original
 image. Only the model-facing observation uses the marked image. Touch
 markers are added afterward, so the detector never sees them.
@@ -108,9 +124,9 @@ differ from the JPEG path's half-pixel bilinear resize. Both paths use the
 same coordinate transform, score equal to objectness times class
 probability, NMS on normalized source coordinates, at most 50 boxes. The runner
 was tuned for recall (confidence 0, NMS IoU 0.8), which leaves several
-near-identical boxes on one control. The Agent passes `--confidence 0.5
---nms-iou 0.5` instead, so each mark is distinct, accepting that some controls
-go unmarked.
+near-identical boxes on one control. The Agent passes `--confidence 0.9
+--nms-iou 0.5` to discard boxes with scores below 0.9 and suppress duplicates.
+Some controls may go unmarked.
 
 ## Helper process
 
@@ -143,7 +159,8 @@ Protocol (stdin binary, little-endian; stdout text lines):
 
 | Request | Response |
 | --- | --- |
-| startup (`--confidence C --nms-iou T`, both 0 to 1, default 0 and 0.8) | `READY <model_width> <model_height> [SHARED] JPEG` |
+| startup (`--confidence C --nms-iou T`, both 0 to 1, default 0 and 0.8) | `READY <model_width> <model_height> [CONFIDENCE] [SHARED] JPEG` |
+| `'C'` float32 confidence followed by one `'J'` or `'D'` request | Same response as the prefixed request; requires `CONFIDENCE` |
 | `'J'` u32 width, u32 height, u32 length, JPEG bytes | Same response as `'D'` |
 | `'D'` u32 width, u32 height, RGB888 bytes | `OK <n> <inference_ms>`, then `n` lines `<x1> <y1> <x2> <y2> <score>` in source pixels |
 | `'Q'` | exit |
@@ -157,7 +174,8 @@ Only this socket accepts `R`: the helper acknowledges with `R` before
 Frame Service sends the original crop width, height and byte length as
 three little-endian uint32 values, then packed RGB888 without padding.
 Older helpers close on `R`; Frame Service reconnects with `J` before sending
-pixels. The stdin protocol does not change.
+pixels. Only stdin accepts the `C` prefix. If the helper does not advertise
+`CONFIDENCE`, custom thresholds return a plain image with a grounding error.
 
 Check the helper and model on a device:
 

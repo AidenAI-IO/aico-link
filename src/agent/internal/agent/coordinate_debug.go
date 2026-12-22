@@ -29,10 +29,10 @@ func (s *Server) handleCoordinateDebugRedirect(w http.ResponseWriter, r *http.Re
 }
 
 type coordinateDebugTapRequest struct {
-	X             int    `json:"x"`
-	Y             int    `json:"y"`
-	Type          string `json:"type"`
-	CropBlackBars *bool  `json:"crop_black_bars,omitempty"`
+	coordinateDebugScreenshotOptions
+	X    int    `json:"x"`
+	Y    int    `json:"y"`
+	Type string `json:"type"`
 }
 
 type coordinateDebugTapResponse struct {
@@ -60,40 +60,62 @@ func writeCoordinateDebugTapError(w http.ResponseWriter, statusCode int, message
 	})
 }
 
-func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request) {
+func (s *Server) readCoordinateDebugRequest(w http.ResponseWriter, r *http.Request, req interface{ validConfidence() bool }) bool {
 	if r.Method != http.MethodPost {
 		writeCoordinateDebugTapError(w, http.StatusMethodNotAllowed, "Method not allowed")
-		return
+		return false
 	}
 	if s.runtime == nil || s.runtime.toolSnapshot() == nil {
 		writeCoordinateDebugTapError(w, http.StatusServiceUnavailable, "runtime not configured")
-		return
+		return false
 	}
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || contentType != "application/json" {
 		writeCoordinateDebugTapError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-		return
+		return false
 	}
 
-	var req coordinateDebugTapRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
+	if err := decoder.Decode(req); err != nil {
 		writeCoordinateDebugTapError(w, http.StatusBadRequest, "invalid JSON request")
-		return
+		return false
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		writeCoordinateDebugTapError(w, http.StatusBadRequest, "invalid JSON request")
+		return false
+	}
+	if !req.validConfidence() {
+		writeCoordinateDebugTapError(w, http.StatusBadRequest, "confidence must be in range 0–1")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleCoordinateDebugScreenshot(w http.ResponseWriter, r *http.Request) {
+	options := coordinateDebugScreenshotOptions{CropBlackBars: true}
+	if !s.readCoordinateDebugRequest(w, r, &options) {
+		return
+	}
+	result, err := s.captureCoordinateDebugScreenshot(r.Context(), options)
+	if err != nil {
+		writeCoordinateDebugTapError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request) {
+	var req coordinateDebugTapRequest
+	req.CropBlackBars = true
+	if !s.readCoordinateDebugRequest(w, r, &req) {
 		return
 	}
 	if req.X < 0 || req.X > 1000 || req.Y < 0 || req.Y > 1000 {
 		writeCoordinateDebugTapError(w, http.StatusBadRequest, "x and y must be in range 0-1000")
 		return
-	}
-
-	options := coordinateDebugScreenshotOptions{CropBlackBars: true}
-	if req.CropBlackBars != nil {
-		options.CropBlackBars = *req.CropBlackBars
 	}
 
 	gestureType := req.Type
@@ -141,7 +163,16 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	toolCtx, _ := WithToolError(r.Context())
+	// Override the live setting only for this action, before touch markers
+	// are drawn. An uncropped preview needs its own full-frame capture below.
+	if action, ok := tool.(*postActionScreenshotTool); ok {
+		local := *action
+		local.SetUIGroundingFunc(func() bool {
+			return req.Grounding && req.CropBlackBars && mappingState.Width > 0 && mappingState.Height > 0
+		})
+		tool = &local
+	}
+	toolCtx, _ := WithToolError(req.groundingContext(r.Context()))
 	output, err := tool.Call(toolCtx, string(toolInput))
 	if err != nil {
 		http.Error(w, fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error()), http.StatusInternalServerError)
@@ -161,7 +192,7 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var screenshotPayload coordinateDebugPostActionScreenshotResult
-	if options.CropBlackBars && actionResult.Data != "" && actionResult.Format != "" &&
+	if req.CropBlackBars && actionResult.Data != "" && actionResult.Format != "" &&
 		coordinateDebugScreenshotMatchesMapping(actionResult.screenshotResult, mappingState) {
 		screenshotPayload = coordinateDebugPostActionScreenshotResult{
 			coordinateDebugScreenshotResult: *s.coordinateDebugScreenshotResultFromScreenState(actionResult.screenshotResult),
@@ -170,8 +201,9 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 			StableWaitMs:                    actionResult.StableWaitMs,
 			LastDiff:                        actionResult.LastDiff,
 		}
+		screenshotPayload.Confidence = req.previewConfidence()
 	} else {
-		screenshotResult, err := s.captureCoordinateDebugScreenshotResult(options)
+		screenshotResult, err := s.captureCoordinateDebugScreenshot(r.Context(), req.coordinateDebugScreenshotOptions)
 		if err != nil {
 			http.Error(w, fmt.Sprintf(`{"ok":false,"error":"post-action screenshot failed: %s"}`, err), http.StatusInternalServerError)
 			return
@@ -190,6 +222,11 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// Automatic post-action marking silently skips unsupported devices and
+	// direction checks. An explicit preview should explain a plain image.
+	if req.Grounding && screenshotPayload.Grounding == nil {
+		screenshotPayload.Grounding = newScreenshotGrounding(nil, fmt.Errorf("grounding unavailable for this action"))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(coordinateDebugTapResponse{
 		OK:         true,
